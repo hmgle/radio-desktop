@@ -363,23 +363,28 @@ func (s *Store) AddCustomStation(st *model.Station) error {
 // RemoveCustomStation deletes a user-defined station. Catalog stations
 // cannot be removed this way.
 func (s *Store) RemoveCustomStation(uuid string) error {
-	res, err := s.db.Exec("DELETE FROM stations WHERE uuid = ? AND custom = 1", uuid)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	defer tx.Rollback()
+	res, err := tx.Exec("DELETE FROM stations WHERE uuid = ? AND custom = 1", uuid)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
 		return fmt.Errorf("store: %s is not a custom station", uuid)
 	}
-	if _, err := s.db.Exec("DELETE FROM station_lang WHERE uuid = ?", uuid); err != nil {
-		return err
+	for _, table := range []string{"station_lang", "station_tag", "favorites", "history"} {
+		if _, err := tx.Exec("DELETE FROM "+table+" WHERE uuid = ?", uuid); err != nil {
+			return err
+		}
 	}
-	if _, err := s.db.Exec("DELETE FROM station_tag WHERE uuid = ?", uuid); err != nil {
-		return err
-	}
-	if _, err := s.db.Exec("DELETE FROM favorites WHERE uuid = ?", uuid); err != nil {
-		return err
-	}
-	return nil
+	return tx.Commit()
 }
 
 // ---- facets ----

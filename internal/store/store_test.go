@@ -305,6 +305,41 @@ func TestCustomStations(t *testing.T) {
 	}
 }
 
+func TestRemoveCustomStationIsAtomic(t *testing.T) {
+	s := testStore(t)
+	st := station("custom-test", "Custom")
+	if err := s.AddCustomStation(&st); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddFavorite(st.StationUUID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddPlay(st.StationUUID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("CREATE TRIGGER fail_delete BEFORE DELETE ON station_tag BEGIN SELECT RAISE(ABORT, 'disk failure'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveCustomStation(st.StationUUID); err == nil {
+		t.Fatal("expected deletion failure")
+	}
+	if got, ok, err := s.GetStation(st.StationUUID); err != nil || !ok || !got.Favorite {
+		t.Fatalf("failed deletion lost the station: %+v, %v, %v", got, ok, err)
+	}
+	if _, err := s.db.Exec("DROP TRIGGER fail_delete"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveCustomStation(st.StationUUID); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"stations", "station_lang", "station_tag", "favorites", "history"} {
+		var n int
+		if err := s.db.QueryRow("SELECT COUNT(*) FROM "+table+" WHERE uuid = ?", st.StationUUID).Scan(&n); err != nil || n != 0 {
+			t.Errorf("%s retained deleted station: count %d, %v", table, n, err)
+		}
+	}
+}
+
 func TestCustomTokensSurviveUpdateAndPublish(t *testing.T) {
 	s := testStore(t)
 	catalog := station("aaaaaaaa-1111-2222-3333-444444444444", "Catalog")
