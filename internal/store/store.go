@@ -66,8 +66,10 @@ CREATE TABLE IF NOT EXISTS stations (
 	active     INTEGER NOT NULL DEFAULT 1,
 	json       TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_stations_active_pop ON stations(active, custom, clickcount DESC, name);
-CREATE INDEX IF NOT EXISTS idx_stations_active_name ON stations(active, custom, name);
+DROP INDEX IF EXISTS idx_stations_active_pop;
+DROP INDEX IF EXISTS idx_stations_active_name;
+CREATE INDEX IF NOT EXISTS idx_stations_popularity ON stations(active, clickcount DESC, votes DESC, name COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_stations_name ON stations(active, name COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS idx_stations_active_bitrate ON stations(active, custom, bitrate DESC);
 CREATE INDEX IF NOT EXISTS idx_stations_country ON stations(country);
 

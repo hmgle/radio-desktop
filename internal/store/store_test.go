@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -643,5 +644,42 @@ func TestClearHistoryPreservesOtherData(t *testing.T) {
 	last, _, err := s.GetMeta("pref_last_station")
 	if err != nil || last != custom.StationUUID {
 		t.Fatal("last selection changed")
+	}
+}
+
+func TestCatalogOrderUsesMatchingIndex(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "catalog.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, sort := range []string{"popularity", "name"} {
+		t.Run(sort, func(t *testing.T) {
+			req := SearchRequest{Sort: sort}
+			where, args := searchWhere(req)
+			rows, err := s.db.Query("EXPLAIN QUERY PLAN SELECT json FROM stations "+where+" "+searchOrder(req)+" LIMIT 50", args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			usesIndex := false
+			for rows.Next() {
+				var id, parent, unused int
+				var detail string
+				if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(detail, "TEMP B-TREE") {
+					t.Fatalf("catalog ordering still needs a temporary sort: %s", detail)
+				}
+				usesIndex = usesIndex || strings.Contains(detail, "idx_stations_"+sort)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			if !usesIndex {
+				t.Fatal("catalog order does not use its matching index")
+			}
+		})
 	}
 }

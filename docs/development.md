@@ -47,6 +47,38 @@ This uses a private GSettings keyfile and fresh subprocesses; it does not change
 
 The network package also tests explicit HTTP proxies, HTTPS CONNECT, SOCKS5 remote DNS, direct mode, continuous stream cancellation, byte ranges, and proxy failure without direct fallback. Native HLS relay tests traverse redirected master playlists, alternate audio, media playlists, segments, initialization maps, and encryption keys. Relay access requires a signed URL and the exact loopback Host; unsupported external references fail instead of escaping the configured policy. Network preferences take effect at the next launch so active streams keep a consistent policy.
 
+### Catalog query benchmark
+
+Provide a public Radio Browser JSON snapshot containing 30,000–50,000 stations:
+
+```sh
+RADIO_BENCH_CATALOG=/path/to/catalog.json CGO_ENABLED=0 go test ./internal/store -run '^$' -bench BenchmarkCatalog -benchtime=300ms -count=3 -v
+```
+
+The benchmark imports the snapshot into a temporary database; it never opens
+an application profile. It measures complete first-page queries (including
+total counts and JSON decoding), catalog publication, allocations, and database
+page size. Without the environment variable it is skipped.
+
+A deterministic 40,000-station sample from a cached public directory, tested
+on Linux amd64 / Intel i5-8365U, gave these ranges over three runs:
+
+| Measurement | Previous indexes | Matching popularity/name indexes |
+| --- | --- | --- |
+| Popularity, first 50 | 58.2–58.6 ms | 2.81–2.85 ms |
+| Name, first 50 | 60.5–61.1 ms | 2.99–3.05 ms |
+| Republish 40,000 | 5.35–5.36 s | 5.29–5.35 s |
+| Database pages in bytes | 69,783,552 | 69,828,608 |
+
+Popularity exceeded the 20 ms review threshold, so its index now follows the
+actual ordering, including votes and the NOCASE name tie-breaker. The name
+index uses NOCASE too; both omit the unconstrained custom column. They replace
+the old indexes on existing profiles at startup. Query-plan tests reject a
+temporary sort for these two unfiltered orders. The measured size increase was
+45,056 bytes (0.065%); publication differences are within the observed noise.
+Votes and bitrate still measured about 55–56 ms; these less frequent sorts
+retain their existing behavior. Filtered queries and other machines can differ.
+
 ### HLS playback and relay boundaries
 
 For identified HLS streams under Manual or Direct proxy mode, prefer hls.js with `RadioHlsLoader` when `Hls.isSupported()` succeeds. This uses the original upstream URLs and the selected Go network policy for playlists, segments, and keys. Platforms with native HLS and no compatible MSE implementation use the native media relay. Automatic mode retains the platform's native HLS preference. Unknown formats are probed after a native failure, through the existing bounded fallback path.
