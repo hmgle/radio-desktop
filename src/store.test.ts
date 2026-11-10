@@ -3,7 +3,7 @@ import type { SearchResult, Station } from "./mygo";
 
 vi.mock("./player", () => ({ player: { setVolume: vi.fn(), arm: vi.fn(), stop: vi.fn(), toggle: vi.fn(), play: vi.fn(), recover: vi.fn() } }));
 vi.mock("./mygo", () => ({
-  Service: { search: vi.fn(), getStatus: vi.fn(), getSleepTimer: vi.fn().mockResolvedValue({ deadline: 0, generation: 0, expired: false }), setSleepTimer: vi.fn(), getPlayInfo: vi.fn(), setLastSource: vi.fn().mockResolvedValue(undefined), getSettings: vi.fn().mockResolvedValue({ language: "system", appearance: "system", resume: "selection", autoSyncDays: 7, closeBehavior: "hide", playbackAnimations: false }), reportPlaybackState: vi.fn(), playStation: vi.fn(), playURL: vi.fn(), setVolume: vi.fn().mockResolvedValue(undefined) },
+  Service: { search: vi.fn(), getStatus: vi.fn(), getSleepTimer: vi.fn().mockResolvedValue({ deadline: 0, generation: 0, expired: false }), setSleepTimer: vi.fn(), getPlayInfo: vi.fn(), setLastSource: vi.fn().mockResolvedValue(undefined), getSettings: vi.fn().mockResolvedValue({ language: "system", appearance: "system", resume: "selection", autoSyncDays: 7, closeBehavior: "hide", playbackAnimations: false }), reportPlaybackState: vi.fn(), playStation: vi.fn(), playURL: vi.fn(), setVolume: vi.fn().mockResolvedValue(undefined), addFavorite: vi.fn(), removeFavorite: vi.fn() },
   events: Object.fromEntries(["mediaCommand", "uiCommand", "playbackRecovery", "icyMeta", "syncProgress", "syncDone", "settingsChanged", "sleepTimerChanged"].map((name) => [name, { on: vi.fn() }])),
 }));
 
@@ -241,6 +241,27 @@ describe("radio store", () => {
     useRadio.getState().handleUICommand("random");
     await Promise.resolve();
     expect(playStation).toHaveBeenCalledWith(expect.objectContaining({ stationuuid: "b" }));
+  });
+
+  it("serializes rapid favorite changes and rolls back to the last saved value", async () => {
+    const { Service } = await import("./mygo");
+    const { useRadio } = await import("./store");
+    for (const firstSucceeds of [true, false]) {
+      vi.mocked(Service.removeFavorite).mockClear();
+      let finish!: () => void;
+      vi.mocked(Service.addFavorite).mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+        finish = () => firstSucceeds ? resolve() : reject(new Error("write failed"));
+      }));
+      vi.mocked(Service.removeFavorite).mockRejectedValueOnce(new Error("remove failed"));
+      useRadio.setState({ station: { stationuuid: "a", favorite: false } as Station });
+      const first = useRadio.getState().toggleFavorite(useRadio.getState().station!);
+      const second = useRadio.getState().toggleFavorite(useRadio.getState().station!);
+      await Promise.resolve();
+      expect(Service.removeFavorite).not.toHaveBeenCalled();
+      finish();
+      await Promise.all([first, second]);
+      expect(useRadio.getState().station?.favorite).toBe(firstSucceeds);
+    }
   });
 
   it("flushes pending volume and recovers a value newer than the backend", async () => {

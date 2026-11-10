@@ -78,6 +78,7 @@ let restoreSeq = 0;
 let sourceSave = Promise.resolve();
 let pendingPlayback = false;
 const pendingMetadata = new Map<number, PlaybackMeta>();
+const favoriteSaves = new Map<string, { queue: Promise<void>; confirmed: boolean; revision: number }>();
 
 function applySleepTimer(timer: SleepTimer) {
   const s = useRadio.getState();
@@ -362,26 +363,36 @@ export const useRadio = create<RadioState>((set, get) => ({
 
   toggleFavorite: async (station) => {
     if (!station.stationuuid) return;
-    const optimistic = !station.favorite;
-    set((st) => ({
+    const uuid = station.stationuuid;
+    const state = get();
+    const current = (state.station?.stationuuid === uuid ? state.station : state.items.find((it) => it.stationuuid === uuid)) ?? station;
+    const optimistic = !current.favorite;
+    const save = favoriteSaves.get(uuid) ?? { queue: Promise.resolve(), confirmed: current.favorite, revision: 0 };
+    favoriteSaves.set(uuid, save);
+    const revision = ++save.revision;
+    const apply = (favorite: boolean) => set((st) => ({
       items: st.items.map((it) =>
-        it.stationuuid === station.stationuuid ? { ...it, favorite: optimistic } : it,
+        it.stationuuid === uuid ? { ...it, favorite } : it,
       ),
-      station: st.station?.stationuuid === station.stationuuid ? { ...st.station, favorite: optimistic } : st.station,
+      station: st.station?.stationuuid === uuid ? { ...st.station, favorite } : st.station,
     }));
-    try {
-      if (optimistic) await Service.addFavorite(station.stationuuid);
-      else await Service.removeFavorite(station.stationuuid);
-      if (get().source === "favorites") void get().refresh();
-    } catch (e) {
-      console.error("favorite failed", e);
-      set((st) => ({
-        items: st.items.map((it) =>
-          it.stationuuid === station.stationuuid ? { ...it, favorite: station.favorite } : it,
-        ),
-        station: st.station?.stationuuid === station.stationuuid ? { ...st.station, favorite: station.favorite } : st.station,
-      }));
-    }
+    apply(optimistic);
+    save.queue = save.queue.then(async () => {
+      try {
+        if (optimistic) await Service.addFavorite(uuid);
+        else await Service.removeFavorite(uuid);
+        save.confirmed = optimistic;
+      } catch (e) {
+        console.error("favorite failed", e);
+        if (save.revision === revision) apply(save.confirmed);
+      } finally {
+        if (save.revision === revision) {
+          favoriteSaves.delete(uuid);
+          if (get().source === "favorites") void get().refresh();
+        }
+      }
+    });
+    await save.queue;
   },
 
   syncNow: () => {
