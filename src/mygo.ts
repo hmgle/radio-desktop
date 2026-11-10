@@ -311,7 +311,7 @@ export const Service = {
 export const events = {
   /**
    * EventMediaCommand carries a media-key or menu action to the frontend:
-   * "toggle" (play/pause), the only command meaningful for a live stream.
+   * "play", "pause", or "stop".
    */
   mediaCommand: event<string>("mediaCommand"),
   /**

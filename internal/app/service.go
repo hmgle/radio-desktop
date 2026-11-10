@@ -148,11 +148,19 @@ func New(st *store.Store, dir *directory.Client) *Service {
 	// The media keys and Control Center drive playback through the
 	// frontend's player, the only thing that can touch the audio element.
 	mygo.NowPlaying.OnCommand(func(cmd mygo.MediaCommand, _ time.Duration) {
+		var action string
 		switch cmd {
-		case mygo.MediaPlay, mygo.MediaPause, mygo.MediaStop:
-			if err := EventMediaCommand.Broadcast("toggle"); err != nil {
-				log.Printf("media command: %v", err)
-			}
+		case mygo.MediaPlay:
+			action = "play"
+		case mygo.MediaPause:
+			action = "pause"
+		case mygo.MediaStop:
+			action = "stop"
+		default:
+			return
+		}
+		if err := EventMediaCommand.Broadcast(action); err != nil {
+			log.Printf("media command: %v", err)
 		}
 	})
 	return &Service{store: st, dir: dir, np: np, settings: loadSettings(st)}

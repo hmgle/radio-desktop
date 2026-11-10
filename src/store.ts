@@ -178,6 +178,13 @@ export const useRadio = create<RadioState>((set, get) => ({
       case "toggle":
         s.togglePlay();
         break;
+      case "play":
+        if (s.playState !== "playing" && s.playState !== "connecting" && !pendingPlayback) s.togglePlay();
+        break;
+      case "pause":
+        if (pendingPlayback) s.handleUICommand("stop");
+        else if (s.playState === "playing" || s.playState === "connecting") s.togglePlay();
+        break;
       case "random": {
         const request = ++restoreSeq;
         // A random station over the whole catalog, ignoring filters.
@@ -400,11 +407,8 @@ export const useRadio = create<RadioState>((set, get) => ({
       Service.reportPlaybackState(snap.state, get().sessionId).catch(() => {});
     };
 
-    // The media keys and Control Center toggle playback through the same
-    // path as the play button.
-    events.mediaCommand.on((action: string) => {
-      if (action === "toggle") get().togglePlay();
-    });
+    // Preserve explicit media commands, including repeated Play/Pause.
+    events.mediaCommand.on((action: string) => get().handleUICommand(action));
 
     // Menu-bar and tray actions arrive here too.
     events.uiCommand.on((action: string) => get().handleUICommand(action));

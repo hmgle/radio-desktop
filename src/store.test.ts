@@ -67,6 +67,34 @@ describe("radio store", () => {
     expect(player.recover).toHaveBeenCalledOnce();
   });
 
+  it("treats native play and pause commands as idempotent actions", async () => {
+    const { Service, events } = await import("./mygo");
+    const { useRadio } = await import("./store");
+    vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "", lastSyncAt: 0, catalogSize: 0, syncing: false });
+    vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
+    await useRadio.getState().init();
+    const listener = vi.mocked(events.mediaCommand.on).mock.calls.at(-1)![0];
+    const toggle = vi.fn();
+    useRadio.setState({ togglePlay: toggle, playState: "playing" });
+    listener("play");
+    expect(toggle).not.toHaveBeenCalled();
+    listener("pause");
+    expect(toggle).toHaveBeenCalledOnce();
+    useRadio.setState({ playState: "paused" });
+    listener("pause");
+    expect(toggle).toHaveBeenCalledOnce();
+    listener("play");
+    expect(toggle).toHaveBeenCalledTimes(2);
+    useRadio.setState({ playState: "connecting" });
+    listener("play");
+    expect(toggle).toHaveBeenCalledTimes(2);
+    listener("pause");
+    expect(toggle).toHaveBeenCalledTimes(3);
+    const { player } = await import("./player");
+    listener("stop");
+    expect(player.stop).toHaveBeenCalledOnce();
+  });
+
   it("exposes search failures and preserves rows when a later page fails", async () => {
     const { Service } = await import("./mygo");
     const { useRadio } = await import("./store");

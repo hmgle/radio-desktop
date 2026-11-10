@@ -16,7 +16,7 @@ import (
 )
 
 // EventMediaCommand carries a media-key or menu action to the frontend:
-// "toggle" (play/pause), the only command meaningful for a live stream.
+// "play", "pause", or "stop".
 var EventMediaCommand = mygo.NewEvent[string]("mediaCommand")
 
 // EventUICommand carries app-menu and tray actions to the frontend:
