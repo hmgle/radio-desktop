@@ -232,6 +232,28 @@ describe("radio store", () => {
     expect(Service.reportPlaybackState).toHaveBeenCalledWith("idle", 7);
   });
 
+  it("orders backend playback selections and skips superseded queued choices", async () => {
+    const { Service } = await import("./mygo");
+    const { player } = await import("./player");
+    const { useRadio } = await import("./store");
+    const old = deferred<Awaited<ReturnType<typeof Service.playURL>>>();
+    const latest = deferred<Awaited<ReturnType<typeof Service.playURL>>>();
+    vi.mocked(Service.playURL).mockReturnValueOnce(old.promise).mockReturnValueOnce(latest.promise);
+    vi.mocked(Service.reportPlaybackState).mockResolvedValue(undefined);
+    const first = useRadio.getState().playURL("https://test/old");
+    const middle = useRadio.getState().playURL("https://test/skipped");
+    const last = useRadio.getState().playURL("https://test/latest");
+    expect(Service.playURL).toHaveBeenCalledTimes(1);
+    old.resolve({ sessionId: 1, station: {} as Station, candidates: ["https://test/old"] });
+    await first;
+    await vi.waitFor(() => expect(Service.playURL).toHaveBeenCalledTimes(2));
+    expect(Service.playURL).toHaveBeenLastCalledWith("https://test/latest");
+    latest.resolve({ sessionId: 2, station: {} as Station, candidates: ["https://test/latest"] });
+    await Promise.all([middle, last]);
+    expect(player.play).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: 2 }));
+    expect(Service.reportPlaybackState).toHaveBeenCalledWith("idle", 1);
+  });
+
   it("random playback excludes the current station", async () => {
     const { Service } = await import("./mygo");
     const { useRadio } = await import("./store");

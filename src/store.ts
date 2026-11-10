@@ -77,6 +77,7 @@ let playSeq = 0;
 let restoreSeq = 0;
 let sourceSave = Promise.resolve();
 let pendingPlayback = false;
+let playbackQueue: Promise<PlayInfo | null> | null = null;
 const pendingMetadata = new Map<number, PlaybackMeta>();
 const favoriteSaves = new Map<string, { queue: Promise<void>; confirmed: boolean; revision: number }>();
 
@@ -101,7 +102,16 @@ async function startPlayback(load: () => Promise<PlayInfo>, failedStation?: Stat
   const seq = ++playSeq;
   pendingPlayback = true;
   try {
-    const info = await load();
+    // The backend selects a session while handling each call. Send choices
+    // in order so an older call cannot select its station after a newer one.
+    const loading = playbackQueue
+      ? playbackQueue.catch(() => null).then(() => seq === playSeq ? load() : null)
+      : load();
+    playbackQueue = loading;
+    const clear = () => { if (playbackQueue === loading) playbackQueue = null; };
+    void loading.then(clear, clear);
+    const info = await loading;
+    if (!info) return;
     if (seq !== playSeq) {
       void Service.reportPlaybackState("idle", info.sessionId).catch(() => {});
       return;
