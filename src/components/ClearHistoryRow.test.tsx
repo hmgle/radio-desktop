@@ -4,9 +4,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ClearHistoryRow } from "./ClearHistoryRow";
 import { Service } from "../mygo";
 import { useRadio } from "../store";
+import { useNotifications } from "../notifications";
 vi.mock("../player", () => ({ player: {} }));
 vi.mock("../mygo", () => ({ Service: { clearHistory: vi.fn() }, events: {} }));
-afterEach(cleanup);
+afterEach(() => { cleanup(); useNotifications.setState({ notice: null }); });
 
 it("requires confirmation and keeps the confirmation open on failure", async () => {
   const refresh = vi.fn().mockResolvedValue(undefined);
@@ -27,8 +28,11 @@ it("requires confirmation and keeps the confirmation open on failure", async () 
   const summary = within(alert).getByText("Error details");
   // Error details appear dynamically in this modal and must stay in its
   // keyboard cycle alongside the cancel and retry buttons.
-  confirm.focus();
-  fireEvent.keyDown(confirm, { key: "Tab" });
+  const toastSummary = within(screen.getByRole("status")).getByText("Error details");
+  summary.focus();
+  fireEvent.keyDown(summary, { key: "Tab", shiftKey: true });
+  expect(document.activeElement).toBe(toastSummary);
+  fireEvent.keyDown(toastSummary, { key: "Tab" });
   expect(document.activeElement).toBe(summary);
   fireEvent.click(summary);
   expect(details.open).toBe(true);

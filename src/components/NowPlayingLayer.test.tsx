@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Service, type Station } from "../mygo";
 import { useRadio } from "../store";
+import { useNotifications } from "../notifications";
 import { NowPlayingLayer } from "./NowPlayingLayer";
 
 vi.mock("../player", () => ({ player: {} }));
@@ -18,6 +19,7 @@ const station: Station = {
 };
 
 beforeEach(() => {
+  useNotifications.setState({ notice: null });
   vi.clearAllMocks();
   vi.mocked(Service.copyText).mockResolvedValue(undefined);
   vi.mocked(Service.openHomepage).mockResolvedValue(undefined);

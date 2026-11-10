@@ -3,12 +3,13 @@ import { errorText } from "../i18n";
 import { messages as m } from "../locales";
 import { dismissNotice, notifyError, useNotifications, type Notice } from "../notifications";
 
-export function Toast() {
+export function Toast({ modal = false }: { modal?: boolean }) {
   const notice = useNotifications((s) => s.notice);
-  return notice ? <Message key={notice.id} notice={notice} /> : null;
+  const modalCount = useNotifications((s) => s.modalCount);
+  return notice && (modal || !modalCount) ? <Message key={notice.id} notice={notice} modal={modal} /> : null;
 }
 
-function Message({ notice }: { notice: Notice }) {
+function Message({ notice, modal }: { notice: Notice; modal: boolean }) {
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -18,7 +19,7 @@ function Message({ notice }: { notice: Notice }) {
     return () => clearTimeout(timer);
   }, [notice.id, hovered, focused, expanded]);
 
-  return <div role="status" className="fixed bottom-20 right-4 z-[60] max-h-[50vh] w-96 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-xl border border-red-300 bg-white p-3 text-sm shadow-lg dark:border-red-900 dark:bg-neutral-900"
+  return <div role="status" className={`${modal ? "my-3 w-full shrink-0" : "fixed bottom-20 right-4 z-[60] w-96 max-w-[calc(100vw-2rem)]"} max-h-[35vh] overflow-y-auto rounded-xl border border-red-300 bg-white p-3 text-sm shadow-lg dark:border-red-900 dark:bg-neutral-900`}
     onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
     onFocus={() => setFocused(true)} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setFocused(false); }}>
     <div className="flex items-center gap-3">

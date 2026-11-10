@@ -5,9 +5,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { AddStationDialog, Modal, PlayURLDialog } from "./Dialogs";
 import { Service } from "../mygo";
 import { useRadio } from "../store";
+import { Toast } from "./Toast";
+import { notifyError, useNotifications } from "../notifications";
 vi.mock("../player", () => ({ player: {} }));
 vi.mock("../mygo", () => ({ Service: { addCustomStation: vi.fn() }, events: {} }));
-afterEach(cleanup);
+afterEach(() => { cleanup(); useNotifications.setState({ notice: null }); });
 
 it("restores trigger focus after closing a dialog with autofocus", () => {
   function Harness() {
@@ -59,4 +61,20 @@ it.each(["add", "url"])("does not close a new dialog after a dismissed %s reques
   const current = screen.getByRole("dialog");
   await act(async () => resolve());
   expect(screen.getByRole("dialog")).toBe(current);
+});
+
+it("keeps global message actions inside the modal keyboard scope", () => {
+  render(<><Toast /><Modal title="Help" onClose={() => {}}><button>First</button></Modal></>);
+  const first = screen.getByRole("button", { name: "First" });
+  expect(document.activeElement).toBe(first);
+  act(() => notifyError("Database busy", () => {}));
+  const status = screen.getByRole("status");
+  expect(screen.getByRole("dialog").contains(status)).toBe(true);
+  expect(document.activeElement).toBe(first);
+  fireEvent.keyDown(first, { key: "Tab", shiftKey: true });
+  expect(document.activeElement?.textContent).toBe("Error details");
+  fireEvent.keyDown(document.activeElement!, { key: "Tab" });
+  expect(document.activeElement).toBe(first);
+  screen.getByRole("button", { name: "Retry" }).focus();
+  expect(document.activeElement?.textContent).toBe("Retry");
 });

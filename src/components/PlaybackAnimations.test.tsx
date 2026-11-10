@@ -7,6 +7,7 @@ import { StationList } from "./StationList";
 import { NowPlayingLayer } from "./NowPlayingLayer";
 import { defaultSettings, useSettings } from "../settings";
 import { useRadio } from "../store";
+import { useNotifications } from "../notifications";
 import { Service, type Station } from "../mygo";
 
 vi.mock("../player", () => ({ player: {} }));
@@ -19,6 +20,7 @@ const station: Station = {
 };
 
 beforeEach(() => {
+  useNotifications.setState({ notice: null });
   vi.useFakeTimers();
   vi.clearAllMocks();
   vi.stubGlobal("IntersectionObserver", undefined);

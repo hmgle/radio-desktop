@@ -1,9 +1,10 @@
 import { errorText } from "../i18n";
 import { messages as m } from "../locales";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Service } from "../mygo";
 import { useRadio } from "../store";
-import { notifyError } from "../notifications";
+import { notifyError, registerNoticeModal } from "../notifications";
+import { Toast } from "./Toast";
 
 /** Modal shell with a keyboard focus trap and focus restoration. */
 export function Modal(props: { title: string; onClose: () => void; children: React.ReactNode; className?: string }) {
@@ -12,6 +13,7 @@ export function Modal(props: { title: string; onClose: () => void; children: Rea
   const panel = useRef<HTMLDivElement>(null);
   const close = useRef(props.onClose);
   close.current = props.onClose;
+  useLayoutEffect(registerNoticeModal, []);
   useEffect(() => {
     const previous = previousFocus.current;
     const focusable = () => [...(panel.current?.querySelectorAll<HTMLElement>('a[href]:not([tabindex="-1"]), summary:not([tabindex="-1"]), button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]') ?? [])];
@@ -37,9 +39,10 @@ export function Modal(props: { title: string; onClose: () => void; children: Rea
         if (e.target === e.currentTarget) props.onClose();
       }}
     >
-      <div ref={panel} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className={props.className ?? "w-88 max-w-[calc(100vw-2rem)] rounded-2xl border border-neutral-200 bg-white p-4 shadow-2xl dark:border-neutral-700 dark:bg-neutral-900"}>
+      <div ref={panel} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} className={props.className ?? "max-h-[calc(100vh-var(--app-titlebar-height)-2rem)] w-88 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border border-neutral-200 bg-white p-4 shadow-2xl dark:border-neutral-700 dark:bg-neutral-900"}>
         <h2 id={titleId} className="mb-3 text-sm font-semibold">{props.title}</h2>
         {props.children}
+        <Toast modal />
       </div>
     </div>
   );
@@ -143,7 +146,7 @@ export function PlayURLDialog(props: { onClose: () => void }) {
       await useRadio.getState().playURL(url.trim());
       if (mounted.current) props.onClose();
     } catch (err) {
-      if (mounted.current) { setError(String(err)); notifyError(err); }
+      if (mounted.current) { setError(String(err)); }
     }
   };
 
