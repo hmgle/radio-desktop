@@ -16,9 +16,9 @@ Browse stations around the world, find a favorite, and keep listening from the s
 
 ## Features
 
-- **A local radio catalog.** Search the [Radio Browser](https://www.radio-browser.info/) directory by station name, country, language, or tag. Filter by bitrate and sort by popularity, votes, name, bitrate, or randomly. A small initial catalog is followed by a full background sync.
-- **Your own collection.** Favorites, recently played stations, custom stations, and quick playback of a stream URL.
-- **Live track information.** ICY titles and artwork when supplied by the broadcaster, plus an expanded station details view.
+- **A local radio catalog.** Search the [Radio Browser](https://www.radio-browser.info/) directory by station name, country, language, or tag. Filter by bitrate and sort by popularity, votes, name, bitrate, or randomly (one sample of up to 50, replaced with Shuffle). A small initial catalog is followed by a full background sync.
+- **Your own collection.** Favorites, recently played stations, custom stations, and quick playback of a stream URL. Delisted favorites and history remain accessible.
+- **Live track information.** ICY titles and artwork when supplied by the broadcaster, plus an expanded station details view. Metadata follows stream changes and disconnects while paused.
 - **Desktop controls.** System tray, media play/pause keys, and Now Playing integration where supported by the OS and desktop environment.
 - **Comfortable listening.** Volume memory, playback fades, startup restore options, and a sleep timer.
 - **Network proxy settings.** Automatic system proxy, a manual HTTP/HTTPS/SOCKS5 proxy, or direct connections for the catalog, playback, artwork, and track information. Restart after applying a change.

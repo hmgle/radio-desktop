@@ -27,6 +27,9 @@ catalog-value prefixes.
 
 Click a station to play it. The bottom bar has play/pause, stop, favorite, and volume controls. Click the artwork or station information to expand station details. Track titles and artwork appear only when the broadcaster supplies compatible metadata; missing artwork does not mean playback has failed.
 
+Switching streams or reconnecting clears the previous song and cover immediately. The station name and logo remain until fresh metadata arrives; new track text and artwork fade in briefly (unless reduced motion is enabled).
+Pausing disconnects the metadata connection too; resuming opens a fresh one.
+
 **Play URL** previews an HTTP(S) stream without saving it. Use a direct audio or HLS URL, rather than a station's website. **Add station** saves a name, stream URL, and optional homepage to **My stations**. Temporary URL previews cannot be favorited; save them as a custom station first. Deleting a custom station removes its saved entry.
 
 ## Favorites, history, and settings
@@ -126,6 +129,3 @@ Manual and Direct modes support ordinary audio, standard HLS playlists and their
 | Catalog update rejected | The app retains the old catalog if the new one unexpectedly shrinks by more than 25%; retry later. |
 
 For a bug report, include OS/architecture, app version, steps, and relevant error details. Remove tokens, private stream URLs, and personal data from logs. See [contributing](../CONTRIBUTING.md).
-
-Switching streams or reconnecting clears the previous song and cover immediately. The station name and logo remain until fresh metadata arrives; new track text and artwork fade in briefly (unless reduced motion is enabled).
-Pausing disconnects the metadata connection too; resuming opens a fresh one.
