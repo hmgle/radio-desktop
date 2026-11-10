@@ -60,12 +60,14 @@ func httpURL(raw string) bool {
 }
 
 // splitList splits a comma-separated radio-browser field, dropping blanks
-// and lower-casing the tokens.
+// lower-casing the tokens, and keeping only the first occurrence.
 func splitList(s string) []string {
 	parts := strings.Split(s, ",")
 	out := make([]string, 0, len(parts))
+	seen := make(map[string]bool, len(parts))
 	for _, p := range parts {
-		if p = strings.ToLower(strings.TrimSpace(p)); p != "" {
+		if p = strings.ToLower(strings.TrimSpace(p)); p != "" && !seen[p] {
+			seen[p] = true
 			out = append(out, p)
 		}
 	}

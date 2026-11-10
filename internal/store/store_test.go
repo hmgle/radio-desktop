@@ -105,6 +105,36 @@ func mustPublish(t *testing.T, s *Store, stations ...model.Station) {
 	}
 }
 
+func TestFacetCountsDistinctStations(t *testing.T) {
+	s := testStore(t)
+	st := station("aaaaaaaa-1111-2222-3333-444444444444", "A")
+	st.Language, st.LanguageCodes, st.Tags = "French,french", "french,fr", "jazz,Jazz"
+	mustPublish(t, s, st)
+	// Existing databases may already contain repeated tokens.
+	for _, query := range []string{
+		"INSERT INTO station_lang(uuid, lang) VALUES(?, 'french')",
+		"INSERT INTO station_tag(uuid, tag) VALUES(?, 'jazz')",
+	} {
+		if _, err := s.db.Exec(query, st.StationUUID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, query := range []struct {
+		name string
+		load func(string, int) ([]Facet, error)
+	}{{"language", s.Languages}, {"tag", s.Tags}} {
+		rows, err := query.load("", 300)
+		if err != nil || len(rows) == 0 {
+			t.Fatalf("%s facets: %v, %v", query.name, rows, err)
+		}
+		for _, row := range rows {
+			if row.Count != 1 {
+				t.Errorf("%s %q counts %d stations, want 1", query.name, row.Value, row.Count)
+			}
+		}
+	}
+}
+
 func TestPublishAndSearch(t *testing.T) {
 	s := testStore(t)
 	jazz := station("aaaaaaaa-1111-2222-3333-444444444444", "Jazz Radio")

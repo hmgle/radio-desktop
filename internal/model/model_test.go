@@ -34,3 +34,13 @@ func TestStationIDs(t *testing.T) {
 		t.Fatalf("custom IDs = %q, %q", a, b)
 	}
 }
+
+func TestStationTokensAreUnique(t *testing.T) {
+	s := Station{Language: "French, french, English", LanguageCodes: "french,en", Tags: "jazz, Jazz, news"}
+	if got := s.Languages(); !reflect.DeepEqual(got, []string{"french", "english", "en"}) {
+		t.Fatalf("languages = %v", got)
+	}
+	if got := s.TagList(); !reflect.DeepEqual(got, []string{"jazz", "news"}) {
+		t.Fatalf("tags = %v", got)
+	}
+}

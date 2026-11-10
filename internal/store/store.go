@@ -430,7 +430,7 @@ func chineseCountryPrefixCodes(prefix string) []string {
 
 // Languages lists language facets from the lang junction table.
 func (s *Store) Languages(prefix string, limit int) ([]Facet, error) {
-	q := "SELECT lang, lang, COUNT(*) n FROM station_lang WHERE lang <> ''"
+	q := "SELECT lang, lang, COUNT(DISTINCT uuid) n FROM station_lang WHERE lang <> ''"
 	args := []any{}
 	if p := strings.TrimSpace(prefix); p != "" {
 		q += " AND lang LIKE ? ESCAPE '\\'"
@@ -441,7 +441,7 @@ func (s *Store) Languages(prefix string, limit int) ([]Facet, error) {
 
 // Tags lists tag facets from the tag junction table.
 func (s *Store) Tags(prefix string, limit int) ([]Facet, error) {
-	q := "SELECT tag, tag, COUNT(*) n FROM station_tag WHERE tag <> ''"
+	q := "SELECT tag, tag, COUNT(DISTINCT uuid) n FROM station_tag WHERE tag <> ''"
 	args := []any{}
 	if p := strings.TrimSpace(prefix); p != "" {
 		q += " AND tag LIKE ? ESCAPE '\\'"
