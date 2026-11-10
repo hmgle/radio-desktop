@@ -55,10 +55,14 @@ func TestClearCancelsPendingArtworkAndCannotRevivePlayback(t *testing.T) {
 	n.setStation("Station", "")
 	n.setArtURL(srv.URL)
 	n.announce()
+	defer n.clear()
 	select {
 	case <-started:
 	case <-time.After(time.Second):
 		t.Fatal("artwork request not started")
+	}
+	if info, showing := mygo.NowPlaying.Info(); !showing || info.Title != "Station" {
+		t.Fatal("pending artwork delayed the playback information")
 	}
 	n.clear()
 	select {

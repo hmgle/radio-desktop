@@ -161,6 +161,11 @@ func (n *nowPlaying) publish() {
 		art, cached := n.artC[artURL]
 		ctx, cancel := context.WithCancel(context.Background())
 		n.artCancel = cancel
+		if !cached && artURL != "" {
+			// Publish controls and text before a slow artwork server can
+			// delay them. The revision check below protects its later cover.
+			mygo.NowPlaying.Set(info)
+		}
 		n.mu.Unlock()
 		if !cached && artURL != "" {
 			if fetched, err := fetchArtworkWithClient(ctx, artURL, n.httpClient); err == nil {
