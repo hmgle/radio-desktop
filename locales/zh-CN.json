@@ -30,6 +30,8 @@
   "sortName": "名称",
   "sortBitrate": "码率",
   "sortRandom": "随机",
+  "shuffle": "换一批",
+  "randomSample": "随机抽样：{shown, number} / {total, number} 台",
   "addCustom": "添加自定义电台",
   "stationName": "电台名称",
   "streamURL": "流地址 https://… (mp3/aac/HLS)",

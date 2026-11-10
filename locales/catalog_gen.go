@@ -335,6 +335,26 @@ func (msgs Messages) SortRandom() string {
 	return Catalog.Format(msgs.locale, "sortRandom", nil)
 }
 
+// Shuffle says "Shuffle"
+// in the language the app shows.
+func Shuffle() string { return In(i18n.Locale()).Shuffle() }
+
+// Shuffle says "Shuffle"
+// in the language of msgs.
+func (msgs Messages) Shuffle() string {
+	return Catalog.Format(msgs.locale, "shuffle", nil)
+}
+
+// RandomSample says "Random sample: {shown, number} of {total, number}"
+// in the language the app shows.
+func RandomSample(shown int, total int) string { return In(i18n.Locale()).RandomSample(shown, total) }
+
+// RandomSample says "Random sample: {shown, number} of {total, number}"
+// in the language of msgs.
+func (msgs Messages) RandomSample(shown int, total int) string {
+	return Catalog.Format(msgs.locale, "randomSample", map[string]any{"shown": shown, "total": total})
+}
+
 // AddCustom says "Add custom station"
 // in the language the app shows.
 func AddCustom() string { return In(i18n.Locale()).AddCustom() }

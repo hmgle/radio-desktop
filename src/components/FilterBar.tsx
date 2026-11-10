@@ -21,6 +21,7 @@ export function FilterBar() {
   const [countryLabel, setCountryLabel] = useState("");
   const [languageLabel, setLanguageLabel] = useState("");
   const [tagLabel, setTagLabel] = useState("");
+  const loading = useRadio((s) => s.loading);
 
   const hasFilter = country || language || tag || minBitrate > 0;
   const searchLabel = source === "all" ? m.searchAll() : source === "favorites" ? m.searchFavorites() : source === "history" ? m.searchHistory() : m.searchCustom();
@@ -120,6 +121,8 @@ export function FilterBar() {
             <path d="M4 6l4 4 4-4" strokeLinecap="round" />
           </svg>
         </div>
+        {sort === "random" && source !== "history" && <button type="button" disabled={loading} onClick={() => void useRadio.getState().refresh()}
+          className="h-8 rounded-lg border border-neutral-300 px-2.5 text-xs hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:hover:bg-neutral-800">{m.shuffle()}</button>}
         {hasFilter && (
           <button
             type="button"

@@ -8,6 +8,10 @@ On first launch, Radio Desktop downloads a small popular-station catalog, then s
 
 Search matches names, countries, languages, and tags. Combine it with country, language, tag, and minimum bitrate filters. Dropdowns have their own search fields. Use **Reset** or **Clear search and filters** to remove restrictions. Scroll to load more stations.
 
+Random sorting shows one sample of up to 50 matching stations;
+select **Shuffle** to replace it. Random samples do not load additional pages.
+Recently played always uses recency order.
+
 The country dropdown accepts code, catalog-name, or Simplified Chinese-name
 prefixes, including a single character. For example, `中` finds locally available
 entries such as China and the Central African Republic; `中国` narrows the list

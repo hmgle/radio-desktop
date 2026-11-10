@@ -17,3 +17,11 @@ it("clears only the query and restores search focus", () => {
   expect(useRadio.getState().country).toBe("DE");
   expect(document.activeElement).toBe(screen.getByRole("textbox"));
 });
+
+it("replaces a random sample with the Shuffle control", () => {
+  const refresh = vi.fn().mockResolvedValue(undefined);
+  useRadio.setState({ sort: "random", source: "all", loading: false, refresh });
+  render(<FilterBar />);
+  fireEvent.click(screen.getByRole("button", { name: "Shuffle" }));
+  expect(refresh).toHaveBeenCalledOnce();
+});

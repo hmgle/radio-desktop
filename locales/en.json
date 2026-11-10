@@ -30,6 +30,8 @@
   "sortName": "Name",
   "sortBitrate": "Bitrate",
   "sortRandom": "Random",
+  "shuffle": "Shuffle",
+  "randomSample": "Random sample: {shown, number} of {total, number}",
   "addCustom": "Add custom station",
   "stationName": "Station name",
   "streamURL": "Stream URL https://… (mp3/aac/HLS)",

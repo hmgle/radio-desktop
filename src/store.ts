@@ -294,7 +294,7 @@ export const useRadio = create<RadioState>((set, get) => ({
 
   loadMore: async () => {
     const s = get();
-    if (s.loading || s.loadingMore || s.items.length >= s.total) return;
+    if (s.loading || s.loadingMore || s.items.length >= s.total || (s.sort === "random" && s.source !== "history")) return;
     const seq = searchSeq;
     set({ loadingMore: true, searchError: "" });
     try {

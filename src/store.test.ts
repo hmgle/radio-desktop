@@ -17,6 +17,18 @@ describe("radio store", () => {
   beforeEach(() => { vi.resetModules(); vi.clearAllMocks(); });
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+  it("keeps random browsing to one sample and refreshes from offset zero", async () => {
+    const { Service } = await import("./mygo");
+    const { useRadio } = await import("./store");
+    useRadio.setState({ sort: "random", items: [{ stationuuid: "a" } as Station], total: 500 });
+    await useRadio.getState().loadMore();
+    expect(Service.search).not.toHaveBeenCalled();
+    vi.mocked(Service.search).mockResolvedValue({ items: [{ stationuuid: "b" } as Station], total: 500 });
+    await useRadio.getState().refresh();
+    expect(Service.search).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sort: "random", offset: 0, limit: 50 }));
+    expect(useRadio.getState().items.map((s) => s.stationuuid)).toEqual(["b"]);
+  });
+
   it("dismisses station details before opening another modal, including menu commands", async () => {
     const { useRadio } = await import("./store");
     for (const action of [() => useRadio.getState().openDialog("add"),

@@ -124,6 +124,14 @@ export interface Messages {
    */
   sortRandom(): string;
   /**
+   * `Shuffle`
+   */
+  shuffle(): string;
+  /**
+   * `Random sample: {shown, number} of {total, number}`
+   */
+  randomSample(shown: number, total: number): string;
+  /**
    * `Add custom station`
    */
   addCustom(): string;
@@ -795,6 +803,8 @@ const catalog = createCatalog<Messages>({
     "sortName": [],
     "sortBitrate": [],
     "sortRandom": [],
+    "shuffle": [],
+    "randomSample": ["shown", "total"],
     "addCustom": [],
     "stationName": [],
     "streamURL": [],
@@ -986,6 +996,8 @@ const catalog = createCatalog<Messages>({
       "sortName": "Name",
       "sortBitrate": "Bitrate",
       "sortRandom": "Random",
+      "shuffle": "Shuffle",
+      "randomSample": "Random sample: {shown, number} of {total, number}",
       "addCustom": "Add custom station",
       "stationName": "Station name",
       "streamURL": "Stream URL https://… (mp3/aac/HLS)",
@@ -1176,6 +1188,8 @@ const catalog = createCatalog<Messages>({
       "sortName": "名称",
       "sortBitrate": "码率",
       "sortRandom": "随机",
+      "shuffle": "换一批",
+      "randomSample": "随机抽样：{shown, number} / {total, number} 台",
       "addCustom": "添加自定义电台",
       "stationName": "电台名称",
       "streamURL": "流地址 https://… (mp3/aac/HLS)",

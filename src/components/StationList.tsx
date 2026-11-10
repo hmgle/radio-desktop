@@ -126,6 +126,7 @@ export function StationList() {
   const tag = useRadio((s) => s.tag);
   const minBitrate = useRadio((s) => s.minBitrate);
   const sort = useRadio((s) => s.sort);
+  const random = sort === "random" && source !== "history";
   const searchError = useRadio((s) => s.searchError);
   const clearSearch = useRadio((s) => s.clearSearch);
   const filtered = !!(query || country || language || tag || minBitrate);
@@ -166,7 +167,7 @@ export function StationList() {
   const hasItems = !loading && items.length > 0;
   useEffect(() => {
     const el = sentinelRef.current;
-    if (!el || !hasItems || items.length >= total || searchError) return;
+    if (!el || !hasItems || items.length >= total || searchError || random) return;
     const io = new IntersectionObserver(
       (entries) => {
         if (entries.some((e) => e.isIntersecting)) void loadMore();
@@ -175,7 +176,7 @@ export function StationList() {
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [loadMore, hasItems, items.length, total, searchError]);
+  }, [loadMore, hasItems, items.length, total, searchError, random]);
 
   const emptyHint =
     source === "all"
@@ -224,7 +225,7 @@ export function StationList() {
           {!searchError && <p className="py-2 text-center text-[11px] text-neutral-400">
             {loadingMore
               ? m.loading()
-              : items.length >= total
+              : random ? m.randomSample(items.length, total) : items.length >= total
                 ? m.stations(total)
                 : m.shown(items.length, total)}
           </p>}

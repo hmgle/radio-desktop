@@ -23,13 +23,20 @@ beforeEach(() => {
   vi.stubGlobal("CSS", { escape: (value: string) => value });
   Element.prototype.scrollIntoView = vi.fn();
   useRadio.setState({ items: [], total: 0, loading: false, loadingMore: false,
-    query: "", country: "", language: "", tag: "", minBitrate: 0, searchError: "",
+    query: "", country: "", language: "", tag: "", minBitrate: 0, searchError: "", sort: "popularity", source: "all",
     loadMore: vi.fn().mockResolvedValue(undefined), playStation: vi.fn().mockResolvedValue(undefined),
     refresh: vi.fn().mockResolvedValue(undefined), clearSearch: vi.fn(),
     toggleFavorite: vi.fn().mockResolvedValue(undefined) });
 });
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+it("shows a random sample without observing infinite scroll", () => {
+  useRadio.setState({ sort: "random", items: [station("a")], total: 500 });
+  render(<StationList />);
+  expect(observers).toHaveLength(0);
+  expect(screen.getByText("Random sample: 1 of 500")).toBeTruthy();
+});
 
 it("observes a sentinel appearing after an empty/loading render, including refresh", () => {
   render(<StationList />);
