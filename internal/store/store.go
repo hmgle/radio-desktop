@@ -96,6 +96,7 @@ CREATE TABLE IF NOT EXISTS history (
 	played_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_history_played ON history(played_at DESC);
+CREATE INDEX IF NOT EXISTS idx_history_uuid_played ON history(uuid, played_at DESC, id DESC);
 
 CREATE TABLE IF NOT EXISTS meta (
 	key   TEXT PRIMARY KEY,
@@ -238,7 +239,8 @@ func searchWhere(req SearchRequest) (string, []any) {
 
 func searchOrder(req SearchRequest) string {
 	if req.Source == "history" {
-		return "ORDER BY (SELECT MAX(played_at) FROM history h WHERE h.uuid = stations.uuid) DESC"
+		return "ORDER BY (SELECT MAX(played_at) FROM history h WHERE h.uuid = stations.uuid) DESC, " +
+			"(SELECT id FROM history h WHERE h.uuid = stations.uuid ORDER BY played_at DESC, id DESC LIMIT 1) DESC"
 	}
 	switch req.Sort {
 	case "votes":

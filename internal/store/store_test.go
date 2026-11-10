@@ -274,6 +274,22 @@ func TestFavoritesAndHistorySources(t *testing.T) {
 	}
 }
 
+func TestHistoryOrdersPlaysWithinTheSameSecond(t *testing.T) {
+	s := testStore(t)
+	a := station("aaaaaaaa-1111-2222-3333-444444444444", "A")
+	b := station("bbbbbbbb-1111-2222-3333-444444444444", "B")
+	mustPublish(t, s, a, b)
+	for _, uuid := range []string{a.StationUUID, b.StationUUID} {
+		if _, err := s.db.Exec("INSERT INTO history(uuid, played_at) VALUES(?, 123)", uuid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := s.Search(SearchRequest{Source: "history"})
+	if err != nil || len(res.Items) != 2 || res.Items[0].StationUUID != b.StationUUID {
+		t.Fatalf("latest play should come first: %+v, %v", res, err)
+	}
+}
+
 func TestCustomStations(t *testing.T) {
 	s := testStore(t)
 	mustPublish(t, s, station("aaaaaaaa-1111-2222-3333-444444444444", "Catalog"))
