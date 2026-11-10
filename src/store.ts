@@ -98,7 +98,7 @@ function applySleepTimer(timer: SleepTimer) {
 
 function applyMetadata(event: PlaybackMeta) {
   const s = useRadio.getState();
-  if (pendingPlayback || event.sessionId !== s.sessionId || !s.sessionId || event.sourceId !== s.sourceId || !s.sourceId || s.playState === "idle" || s.playState === "failed") return;
+  if (pendingPlayback || event.sessionId !== s.sessionId || !s.sessionId || event.sourceId !== s.sourceId || !s.sourceId || s.playState === "idle" || s.playState === "failed" || s.playState === "paused" || s.playState === "ready") return;
   const m = event.meta;
   useRadio.setState({ title: m.title, icyName: m.name, artworkUrl: m.artworkUrl,
     station: s.station && !s.station.stationuuid && m.name ? { ...s.station, name: m.name } : s.station });

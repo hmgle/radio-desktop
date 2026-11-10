@@ -52,3 +52,45 @@ func TestSidecarFollowsSelectedCandidate(t *testing.T) {
 		t.Fatal("stale or invalid source report restarted sidecar")
 	}
 }
+
+func TestPauseDisconnectsSidecarAndResumeReconnects(t *testing.T) {
+	requests := make(chan struct{}, 4)
+	closed := make(chan struct{}, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- struct{}{}
+		w.Header().Set("icy-metaint", "1024")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+		closed <- struct{}{}
+	}))
+	defer srv.Close()
+	s := New(nil, nil)
+	defer s.StopPlayback()
+	info, err := s.PlayURL(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ReportPlaybackSource(info.SessionID, 1, 0)
+	await := func(ch <-chan struct{}, what string) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-time.After(time.Second):
+			t.Fatal(what)
+		}
+	}
+	await(requests, "initial ICY request missing")
+	s.ReportPlaybackState("paused", info.SessionID)
+	await(closed, "pause did not disconnect ICY")
+	s.ReportPlaybackState("paused", info.SessionID)
+	if s.sidecar != nil {
+		t.Fatal("repeated pause restarted sidecar")
+	}
+	s.ReportPlaybackState("connecting", info.SessionID)
+	await(requests, "resume did not reconnect ICY")
+	resumed := s.sidecar
+	s.ReportPlaybackState("playing", info.SessionID)
+	if s.sidecar != resumed || !s.PlayingNow() {
+		t.Fatal("playing report duplicated the resumed sidecar")
+	}
+}

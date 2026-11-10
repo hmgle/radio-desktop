@@ -370,8 +370,13 @@ func (s *Service) ReportPlaybackState(state string, sessionID uint64) {
 	}
 	switch state {
 	case "playing":
+		s.resumeSidecarLocked()
 		s.np.setState(mygo.PlaybackPlaying)
-	case "paused", "ready", "connecting":
+	case "paused", "ready":
+		s.stopSidecarLocked()
+		s.np.setState(mygo.PlaybackPaused)
+	case "connecting":
+		s.resumeSidecarLocked()
 		s.np.setState(mygo.PlaybackPaused)
 	default: // idle, failed
 		s.stopPlaybackLocked()
@@ -554,6 +559,13 @@ func (s *Service) startSidecarLocked() {
 	s.sidecar = icy.StartWithTransport(s.selected.Candidates[s.candidate], userAgent, func(m icy.Meta) {
 		s.applySidecarMeta(epoch, sessionID, sourceID, m)
 	}, transport)
+}
+
+func (s *Service) resumeSidecarLocked() {
+	if s.sidecar == nil && s.sourceID != 0 && s.candidate >= 0 && s.candidate < len(s.selected.Candidates) {
+		s.np.setMeta("", "")
+		s.startSidecarLocked()
+	}
 }
 
 func (s *Service) applySidecarMeta(epoch, sessionID, sourceID uint64, m icy.Meta) {

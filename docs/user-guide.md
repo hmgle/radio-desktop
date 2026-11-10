@@ -128,3 +128,4 @@ Manual and Direct modes support ordinary audio, standard HLS playlists and their
 For a bug report, include OS/architecture, app version, steps, and relevant error details. Remove tokens, private stream URLs, and personal data from logs. See [contributing](../CONTRIBUTING.md).
 
 Switching streams or reconnecting clears the previous song and cover immediately. The station name and logo remain until fresh metadata arrives; new track text and artwork fade in briefly (unless reduced motion is enabled).
+Pausing disconnects the metadata connection too; resuming opens a fresh one.

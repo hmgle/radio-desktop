@@ -197,6 +197,9 @@ describe("radio store", () => {
     expect(useRadio.getState().title).toBe("");
     onMeta({ sessionId: 8, sourceId: 2, meta: { ...meta, title: "new" } });
     expect(useRadio.getState().title).toBe("new");
+    useRadio.setState({ playState: "paused" });
+    onMeta({ sessionId: 8, sourceId: 2, meta });
+    expect(useRadio.getState().title).toBe("new");
     await vi.waitFor(() => expect(Service.reportPlaybackSource).toHaveBeenCalledWith(8, 2, 1));
   });
 
