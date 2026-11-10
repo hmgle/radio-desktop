@@ -230,7 +230,7 @@ export const useRadio = create<RadioState>((set, get) => ({
   setQuery: (query) => {
     restoreSeq++;
     searchSeq++;
-    set({ query });
+    set({ query, loading: true, loadingMore: false });
     // 200ms debounce, like radio-cli's TUI search.
     if (searchTimer) clearTimeout(searchTimer);
     searchTimer = setTimeout(() => void get().refresh(), 200);
@@ -250,6 +250,8 @@ export const useRadio = create<RadioState>((set, get) => ({
   },
 
   refresh: async () => {
+    if (searchTimer !== null) clearTimeout(searchTimer);
+    searchTimer = null;
     const seq = ++searchSeq;
     const s = get();
     set({ loading: true, loadingMore: false, searchError: "", items: [], total: 0 });

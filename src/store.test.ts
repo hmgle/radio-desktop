@@ -100,6 +100,30 @@ describe("radio store", () => {
     expect(Service.search).toHaveBeenCalledWith(expect.objectContaining({ query: "", country: "", language: "", tag: "", minBitrate: 0 }));
   });
 
+  it("blocks pagination while a changed query waits for its debounce", async () => {
+    vi.useFakeTimers();
+    const { Service } = await import("./mygo");
+    const { useRadio } = await import("./store");
+    vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
+    useRadio.setState({ items: [{ name: "old" } as Station], total: 100 });
+    useRadio.getState().setQuery("new");
+    await useRadio.getState().loadMore();
+    expect(Service.search).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(Service.search).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ query: "new", offset: 0 }));
+  });
+
+  it("consumes a pending query debounce when a filter refreshes immediately", async () => {
+    vi.useFakeTimers();
+    const { Service } = await import("./mygo");
+    const { useRadio } = await import("./store");
+    vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
+    useRadio.getState().setQuery("new");
+    useRadio.getState().setFilter({ country: "FR" });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(Service.search).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ query: "new", country: "FR", offset: 0 }));
+  });
+
   it("rejects stale metadata and clears an empty track title", async () => {
     const { Service, events } = await import("./mygo");
     const { useRadio } = await import("./store");
