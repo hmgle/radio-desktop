@@ -20,9 +20,9 @@ import (
 	"radio-desktop/internal/model"
 )
 
-// ErrShrink is returned by PublishCatalog when the new catalog is less
-// than 75% of the previous one, which almost certainly means a broken
-// sync rather than a real directory shrink (radio-cli's catalog_shrink).
+// ErrShrink rejects empty replacements of an existing catalog. Catalogs
+// larger than 1000 stations also reject replacements below 75% of their
+// previous size (radio-cli's catalog_shrink safeguard).
 var ErrShrink = errors.New("store: catalog shrank below 75% of its previous size")
 
 // Facet is a filter value with its station count.
@@ -523,7 +523,7 @@ func (s *Store) PublishCatalog(stations []model.Station) error {
 	if err := s.db.QueryRow("SELECT COUNT(*) FROM stations WHERE active = 1 AND custom = 0").Scan(&prev); err != nil {
 		return err
 	}
-	if prev > 1000 && len(uniq) < prev*3/4 {
+	if prev > 0 && len(uniq) == 0 || prev > 1000 && len(uniq) < prev*3/4 {
 		return fmt.Errorf("%w: previous %d, incoming %d", ErrShrink, prev, len(uniq))
 	}
 

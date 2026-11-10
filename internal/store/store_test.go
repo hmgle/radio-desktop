@@ -431,6 +431,17 @@ func TestShrinkProtection(t *testing.T) {
 	}
 }
 
+func TestEmptyCatalogCannotEraseBootstrap(t *testing.T) {
+	s := testStore(t)
+	mustPublish(t, s, station("aaaaaaaa-1111-2222-3333-444444444444", "Bootstrap"))
+	if err := s.PublishCatalog(nil); !errors.Is(err, ErrShrink) {
+		t.Fatalf("empty sync should be rejected: %v", err)
+	}
+	if n, err := s.CatalogSize(); err != nil || n != 1 {
+		t.Fatalf("bootstrap catalog lost: count %d, %v", n, err)
+	}
+}
+
 func TestFacets(t *testing.T) {
 	s := testStore(t)
 	de := station("aaaaaaaa-1111-2222-3333-444444444444", "De")
