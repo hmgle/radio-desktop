@@ -3,8 +3,10 @@ package store
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 	"time"
 
@@ -19,6 +21,35 @@ func testStore(t *testing.T) *Store {
 	}
 	t.Cleanup(func() { s.Close() })
 	return s
+}
+
+func TestOpenEscapesDatabasePath(t *testing.T) {
+	name := "radio #1%.db"
+	if runtime.GOOS != "windows" {
+		name = "radio #1%?.db"
+	}
+	path := filepath.Join(t.TempDir(), name)
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetMeta("test", "saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("database was not created at the requested path: %v", err)
+	}
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if value, ok, err := s.GetMeta("test"); err != nil || !ok || value != "saved" {
+		t.Fatalf("reopened database: %q, %v, %v", value, ok, err)
+	}
 }
 
 func TestReadDuringCatalogWrite(t *testing.T) {
