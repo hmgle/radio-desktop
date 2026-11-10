@@ -47,7 +47,17 @@ export function Modal(props: { title: string; onClose: () => void; children: Rea
 const inputClass =
   "h-9 w-full rounded-lg border border-neutral-300 bg-white px-2.5 text-sm outline-none transition-colors focus:border-[var(--accent)] dark:border-neutral-700 dark:bg-neutral-800";
 
+function useMounted() {
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  return mounted;
+}
+
 export function AddStationDialog(props: { onClose: () => void }) {
+  const mounted = useMounted();
   const [name, setName] = useState("");
   const [url, setURL] = useState("");
   const [homepage, setHomepage] = useState("");
@@ -63,11 +73,11 @@ export function AddStationDialog(props: { onClose: () => void }) {
       const st = useRadio.getState();
       if (st.source !== "custom") st.setSource("custom");
       else void st.refresh();
-      props.onClose();
+      if (mounted.current) props.onClose();
     } catch (err) {
-      setError(String(err));
+      if (mounted.current) setError(String(err));
     } finally {
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   };
 
@@ -121,6 +131,7 @@ export function AddStationDialog(props: { onClose: () => void }) {
 }
 
 export function PlayURLDialog(props: { onClose: () => void }) {
+  const mounted = useMounted();
   const [url, setURL] = useState("");
   const [error, setError] = useState("");
 
@@ -129,9 +140,9 @@ export function PlayURLDialog(props: { onClose: () => void }) {
     setError("");
     try {
       await useRadio.getState().playURL(url.trim());
-      props.onClose();
+      if (mounted.current) props.onClose();
     } catch (err) {
-      setError(String(err));
+      if (mounted.current) setError(String(err));
     }
   };
 

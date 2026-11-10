@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import { AddStationDialog, Modal } from "./Dialogs";
+import { AddStationDialog, Modal, PlayURLDialog } from "./Dialogs";
+import { Service } from "../mygo";
+import { useRadio } from "../store";
 vi.mock("../player", () => ({ player: {} }));
-vi.mock("../mygo", () => ({ Service: {}, events: {} }));
+vi.mock("../mygo", () => ({ Service: { addCustomStation: vi.fn() }, events: {} }));
 afterEach(cleanup);
 
 it("restores trigger focus after closing a dialog with autofocus", () => {
@@ -34,4 +36,27 @@ it("includes links in modal tab wrapping while skipping negative tabindex contro
   expect(document.activeElement).toBe(link);
   fireEvent.keyDown(link, { key: "Tab" });
   expect(document.activeElement).toBe(first);
+});
+
+it.each(["add", "url"])("does not close a new dialog after a dismissed %s request completes", async (kind) => {
+  let resolve!: () => void;
+  const pending = new Promise<void>((done) => { resolve = done; });
+  vi.mocked(Service.addCustomStation).mockImplementation(async () => { await pending; return {} as never; });
+  useRadio.setState({ source: "custom", refresh: vi.fn().mockResolvedValue(undefined), playURL: vi.fn(() => pending) });
+  function Harness() {
+    const [dialog, setDialog] = useState<string | null>(kind);
+    return <><button onClick={() => setDialog("url")}>Open URL</button>
+      {dialog === "add" && <AddStationDialog onClose={() => setDialog(null)} />}
+      {dialog === "url" && <PlayURLDialog onClose={() => setDialog(null)} />}</>;
+  }
+  render(<Harness />);
+  const old = screen.getByRole("dialog");
+  if (kind === "add") fireEvent.change(screen.getByLabelText("Station name"), { target: { value: "Test" } });
+  fireEvent.change(old.querySelectorAll("input")[kind === "add" ? 1 : 0]!, { target: { value: "https://test/live" } });
+  fireEvent.submit(old.querySelector("form")!);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open URL" }));
+  const current = screen.getByRole("dialog");
+  await act(async () => resolve());
+  expect(screen.getByRole("dialog")).toBe(current);
 });
