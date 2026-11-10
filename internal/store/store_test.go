@@ -290,6 +290,45 @@ func TestHistoryOrdersPlaysWithinTheSameSecond(t *testing.T) {
 	}
 }
 
+func TestDelistedStationsRemainInFavoritesAndHistory(t *testing.T) {
+	s := testStore(t)
+	a, b := station("a", "Archived"), station("b", "Active")
+	mustPublish(t, s, a, b)
+	if err := s.AddFavorite("a"); err != nil {
+		t.Fatal(err)
+	}
+	for _, uuid := range []string{"a", "a", "b"} {
+		if err := s.AddPlay(uuid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustPublish(t, s, b)
+	for _, source := range []string{"favorites", "history"} {
+		res, err := s.Search(SearchRequest{Source: source, Query: "Archived"})
+		if err != nil || len(res.Items) != 1 || !res.Items[0].Inactive {
+			t.Fatalf("%s lost delisted station: %+v, %v", source, res, err)
+		}
+	}
+	res, err := s.Search(SearchRequest{Query: "Archived"})
+	if err != nil || res.Total != 0 {
+		t.Fatalf("delisted station in exploration: %+v, %v", res, err)
+	}
+	if err := s.RemoveHistory("a"); err != nil {
+		t.Fatal(err)
+	}
+	res, err = s.Search(SearchRequest{Source: "history"})
+	if err != nil || res.Total != 1 || res.Items[0].StationUUID != "b" {
+		t.Fatalf("history cleanup: %+v, %v", res, err)
+	}
+	got, ok, err := s.GetStation("a")
+	if err != nil || !ok || !got.Favorite || !got.Inactive {
+		t.Fatalf("cleanup changed station: %+v, %v", got, err)
+	}
+	if err := s.RemoveFavorite("a"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCustomStations(t *testing.T) {
 	s := testStore(t)
 	mustPublish(t, s, station("aaaaaaaa-1111-2222-3333-444444444444", "Catalog"))
@@ -405,8 +444,8 @@ func TestRepublishDeactivatesMissingAndKeepsFavorites(t *testing.T) {
 		t.Fatal("B should still exist as a row")
 	}
 	res, _ := s.Search(SearchRequest{Source: "favorites"})
-	if res.Total != 0 {
-		t.Fatalf("favorites of inactive station should not show: %+v", res)
+	if res.Total != 1 || !res.Items[0].Inactive {
+		t.Fatalf("favorites should retain inactive station: %+v", res)
 	}
 	if err := s.AddFavorite("bbbbbbbb-1111-2222-3333-444444444444"); err != nil {
 		t.Fatal(err)

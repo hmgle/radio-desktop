@@ -65,6 +65,7 @@ interface RadioState {
   setVolume: (v: number) => void;
   flushVolume: () => Promise<void>;
   toggleFavorite: (station: Station) => Promise<void>;
+  removeHistory: (station: Station) => Promise<void>;
   syncNow: () => void;
   init: () => Promise<void>;
 }
@@ -403,6 +404,13 @@ export const useRadio = create<RadioState>((set, get) => ({
       }
     });
     await save.queue;
+  },
+
+  removeHistory: async (station) => {
+    try {
+      await Service.removeHistory(station.stationuuid);
+      if (get().source === "history") await get().refresh();
+    } catch (e) { console.error("remove history failed", e); }
   },
 
   syncNow: () => {

@@ -120,6 +120,7 @@ export interface Station {
   clickcount: number;
   custom: boolean;
   favorite: boolean;
+  inactive: boolean;
 }
 
 /** Status is the startup snapshot for resuming the previous session. */
@@ -239,6 +240,10 @@ export const Service = {
   /** RemoveFavorite unmarks a station. */
   removeFavorite(uuid: string): Promise<void> {
     return call("Service.RemoveFavorite", uuid);
+  },
+  /** RemoveHistory removes one station's listening records without changing playback. */
+  removeHistory(uuid: string): Promise<void> {
+    return call("Service.RemoveHistory", uuid);
   },
   /**
    * ReportPlaybackState mirrors the frontend audio element's state into

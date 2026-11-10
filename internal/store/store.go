@@ -176,7 +176,7 @@ func (s *Store) Search(req SearchRequest) (SearchResult, error) {
 		offset = 0
 	}
 
-	query := "SELECT json, (SELECT COUNT(*) FROM favorites f WHERE f.uuid = stations.uuid) FROM stations " +
+	query := "SELECT json, (SELECT COUNT(*) FROM favorites f WHERE f.uuid = stations.uuid), active FROM stations " +
 		where + " " + order + " LIMIT ? OFFSET ?"
 	rows, err := s.db.Query(query, append(args, limit, offset)...)
 	if err != nil {
@@ -188,7 +188,8 @@ func (s *Store) Search(req SearchRequest) (SearchResult, error) {
 	for rows.Next() {
 		var raw string
 		var fav int
-		if err := rows.Scan(&raw, &fav); err != nil {
+		var active int
+		if err := rows.Scan(&raw, &fav, &active); err != nil {
 			return SearchResult{}, err
 		}
 		var st model.Station
@@ -196,6 +197,7 @@ func (s *Store) Search(req SearchRequest) (SearchResult, error) {
 			continue // skip corrupt rows
 		}
 		st.Favorite = fav != 0
+		st.Inactive = active == 0
 		st.TagsList = st.TagList()
 		items = append(items, st)
 	}
@@ -203,7 +205,10 @@ func (s *Store) Search(req SearchRequest) (SearchResult, error) {
 }
 
 func searchWhere(req SearchRequest) (string, []any) {
-	conds := []string{"active = 1"}
+	conds := []string{"1 = 1"}
+	if req.Source != "favorites" && req.Source != "history" {
+		conds = append(conds, "active = 1")
+	}
 	var args []any
 
 	if req.Query != "" {
@@ -265,9 +270,10 @@ func escapeLike(s string) string {
 func (s *Store) GetStation(uuid string) (model.Station, bool, error) {
 	var raw string
 	var fav int
+	var active int
 	err := s.db.QueryRow(
-		"SELECT json, (SELECT COUNT(*) FROM favorites f WHERE f.uuid = stations.uuid) FROM stations WHERE uuid = ?",
-		uuid).Scan(&raw, &fav)
+		"SELECT json, (SELECT COUNT(*) FROM favorites f WHERE f.uuid = stations.uuid), active FROM stations WHERE uuid = ?",
+		uuid).Scan(&raw, &fav, &active)
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.Station{}, false, nil
 	}
@@ -279,6 +285,7 @@ func (s *Store) GetStation(uuid string) (model.Station, bool, error) {
 		return model.Station{}, false, err
 	}
 	st.Favorite = fav != 0
+	st.Inactive = active == 0
 	st.TagsList = st.TagList()
 	return st, true, nil
 }
@@ -316,6 +323,12 @@ func (s *Store) AddPlay(uuid string) error {
 // ClearHistory removes listening records without changing stations or favorites.
 func (s *Store) ClearHistory() error {
 	_, err := s.db.Exec("DELETE FROM history")
+	return err
+}
+
+// RemoveHistory removes every listening record for one station.
+func (s *Store) RemoveHistory(uuid string) error {
+	_, err := s.db.Exec("DELETE FROM history WHERE uuid = ?", uuid)
 	return err
 }
 

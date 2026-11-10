@@ -605,6 +605,36 @@ func (msgs Messages) EmptyHistory() string {
 	return Catalog.Format(msgs.locale, "emptyHistory", nil)
 }
 
+// InactiveStation says "Delisted"
+// in the language the app shows.
+func InactiveStation() string { return In(i18n.Locale()).InactiveStation() }
+
+// InactiveStation says "Delisted"
+// in the language of msgs.
+func (msgs Messages) InactiveStation() string {
+	return Catalog.Format(msgs.locale, "inactiveStation", nil)
+}
+
+// InactiveHint says "No longer in the directory. You can still try playing this station."
+// in the language the app shows.
+func InactiveHint() string { return In(i18n.Locale()).InactiveHint() }
+
+// InactiveHint says "No longer in the directory. You can still try playing this station."
+// in the language of msgs.
+func (msgs Messages) InactiveHint() string {
+	return Catalog.Format(msgs.locale, "inactiveHint", nil)
+}
+
+// RemoveHistory says "Remove this station from history"
+// in the language the app shows.
+func RemoveHistory() string { return In(i18n.Locale()).RemoveHistory() }
+
+// RemoveHistory says "Remove this station from history"
+// in the language of msgs.
+func (msgs Messages) RemoveHistory() string {
+	return Catalog.Format(msgs.locale, "removeHistory", nil)
+}
+
 // EmptyCustom says "No custom stations yet. Choose Add station to create one."
 // in the language the app shows.
 func EmptyCustom() string { return In(i18n.Locale()).EmptyCustom() }

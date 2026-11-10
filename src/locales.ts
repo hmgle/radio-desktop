@@ -232,6 +232,18 @@ export interface Messages {
    */
   emptyHistory(): string;
   /**
+   * `Delisted`
+   */
+  inactiveStation(): string;
+  /**
+   * `No longer in the directory. You can still try playing this station.`
+   */
+  inactiveHint(): string;
+  /**
+   * `Remove this station from history`
+   */
+  removeHistory(): string;
+  /**
    * `No custom stations yet. Choose Add station to create one.`
    */
   emptyCustom(): string;
@@ -830,6 +842,9 @@ const catalog = createCatalog<Messages>({
     "emptyAll": [],
     "emptyFavorites": [],
     "emptyHistory": [],
+    "inactiveStation": [],
+    "inactiveHint": [],
+    "removeHistory": [],
     "emptyCustom": [],
     "stationList": [],
     "refresh": [],
@@ -1023,6 +1038,9 @@ const catalog = createCatalog<Messages>({
       "emptyAll": "No matching stations. Update the catalog or try another search.",
       "emptyFavorites": "No favorites yet. Use the heart beside a station to add one.",
       "emptyHistory": "No listening history yet.",
+      "inactiveStation": "Delisted",
+      "inactiveHint": "No longer in the directory. You can still try playing this station.",
+      "removeHistory": "Remove this station from history",
       "emptyCustom": "No custom stations yet. Choose Add station to create one.",
       "stationList": "Station list",
       "refresh": "Refresh",
@@ -1215,6 +1233,9 @@ const catalog = createCatalog<Messages>({
       "emptyAll": "目录为空或没有匹配的电台，试试更新目录或更换关键词",
       "emptyFavorites": "还没有收藏，点击列表右侧的 ♥ 收藏电台",
       "emptyHistory": "还没有播放记录",
+      "inactiveStation": "已下架",
+      "inactiveHint": "电台已不在最新目录中，仍可尝试播放。",
+      "removeHistory": "删除此电台的播放历史",
       "emptyCustom": "还没有自定义电台，点击左侧“添加电台”",
       "stationList": "电台列表",
       "refresh": "刷新",

@@ -15,6 +15,8 @@ function StationRow(props: { station: Station; selected: boolean }) {
   const currentUUID = useRadio((s) => s.station?.stationuuid);
   const active = currentUUID === station.stationuuid;
   const playing = active && playState === "playing";
+  const history = useRadio((s) => s.source === "history");
+  const removeHistory = useRadio((s) => s.removeHistory);
 
   const [imgFailed, setImgFailed] = useState(false);
 
@@ -57,6 +59,7 @@ function StationRow(props: { station: Station; selected: boolean }) {
       <div className="min-w-0 flex-1">
         <p title={station.name} className={`truncate text-sm ${active ? "font-medium text-[var(--accent)]" : ""}`}>
           {station.name}
+          {station.inactive && <span title={m.inactiveHint()} className="ml-2 inline-block rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-normal text-amber-700 dark:text-amber-400">{m.inactiveStation()}</span>}
         </p>
         <p className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-neutral-500 dark:text-neutral-400">
           {station.countrycode && <CountryFlag code={station.countrycode} />}
@@ -92,6 +95,9 @@ function StationRow(props: { station: Station; selected: boolean }) {
       >
         <HeartIcon filled={station.favorite} />
       </button>
+
+      {history && <button type="button" title={m.removeHistory()} onClick={(e) => { e.stopPropagation(); void removeHistory(station); }}
+        className="shrink-0 rounded-lg p-1.5 text-neutral-400 hover:text-red-500">×</button>}
 
       {station.custom && (
         <button

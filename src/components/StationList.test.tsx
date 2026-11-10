@@ -38,6 +38,18 @@ it("shows a random sample without observing infinite scroll", () => {
   expect(screen.getByText("Random sample: 1 of 500")).toBeTruthy();
 });
 
+it("keeps delisted history playable and allows removing its records", () => {
+  const removeHistory = vi.fn().mockResolvedValue(undefined);
+  useRadio.setState({ source: "history", items: [{ ...station("old"), inactive: true }], total: 1, removeHistory });
+  render(<StationList />);
+  expect(screen.getByText("Delisted")).toBeTruthy();
+  fireEvent.click(screen.getByText("old"));
+  expect(useRadio.getState().playStation).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByTitle("Remove this station from history"));
+  expect(removeHistory).toHaveBeenCalledWith(expect.objectContaining({ stationuuid: "old" }));
+  expect(useRadio.getState().playStation).toHaveBeenCalledOnce();
+});
+
 it("observes a sentinel appearing after an empty/loading render, including refresh", () => {
   render(<StationList />);
   expect(observers).toHaveLength(0);

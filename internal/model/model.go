@@ -35,6 +35,7 @@ type Station struct {
 	ClickCount uint64 `json:"clickcount"`
 	Custom     bool   `json:"custom"`
 	Favorite   bool   `json:"favorite"`
+	Inactive   bool   `json:"inactive"` // absent from the latest directory, not a playback failure
 }
 
 // StreamCandidates lists playable URLs in priority order: resolved URL,

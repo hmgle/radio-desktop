@@ -14,7 +14,7 @@ const station: Station = {
   favicon: "https://radio.example/logo.png", country: "China", countrycode: "CN",
   state: "Shanghai", language: "Chinese", languagecodes: "zh", tags: "",
   tagsList: ["jazz", "soul", "news", "culture", "talk", "music", "local", "jazz"],
-  codec: "mp3", bitrate: 128, hls: 0, votes: 0, clickcount: 0, custom: false, favorite: false,
+  codec: "mp3", bitrate: 128, hls: 0, votes: 0, clickcount: 0, custom: false, favorite: false, inactive: false,
 };
 
 beforeEach(() => {

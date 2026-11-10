@@ -15,7 +15,7 @@ vi.mock("../mygo", () => ({ Service: { updateSettings: vi.fn() }, events: {} }))
 const station: Station = {
   stationuuid: "sample", name: "Sample", tags: "", tagsList: [], url: "https://example.com/live.mp3",
   url_resolved: "", homepage: "", favicon: "", country: "", countrycode: "", state: "", language: "",
-  languagecodes: "", codec: "MP3", bitrate: 128, hls: 0, votes: 0, clickcount: 0, custom: false, favorite: false,
+  languagecodes: "", codec: "MP3", bitrate: 128, hls: 0, votes: 0, clickcount: 0, custom: false, favorite: false, inactive: false,
 };
 
 beforeEach(() => {

@@ -554,3 +554,6 @@ func shouldStartupSync(size int, last time.Time, days int, now time.Time) bool {
 
 // ClearHistory deletes listening records and preserves the current selection.
 func (s *Service) ClearHistory() error { return s.store.ClearHistory() }
+
+// RemoveHistory removes one station's listening records without changing playback.
+func (s *Service) RemoveHistory(uuid string) error { return s.store.RemoveHistory(uuid) }
