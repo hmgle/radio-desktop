@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -25,6 +26,8 @@ type relay struct {
 	server       *http.Server
 	client       *http.Client
 	types        sync.Map
+	typeCount    atomic.Uint64
+	typeWarning  sync.Once
 	probeTimeout time.Duration
 }
 

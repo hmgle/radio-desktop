@@ -139,6 +139,11 @@ Publish the reviewed draft from GitHub or with `gh release edit v0.3.0 --draft=f
 
 ## Source map
 
+The relay logs one warning per process after its classification state exceeds
+1024 distinct URLs. This is an observation threshold, not a cache size limit:
+entries remain until exit to preserve concurrent probes and revision checks.
+The warning contains no stream addresses. Typed HLS resources bypass this cache.
+
 Station rows use memoization and subscribe only to their own playback state.
 The 500-row Profiler regression verifies that playback changes update the
 active row, and a station switch updates the old and new rows. The list is

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -79,6 +80,18 @@ func (o *typeObservation) acceptBinary(resp *http.Response) {
 
 var errProbeTimeout = errors.New("media type probe timed out")
 
+const classificationWarningThreshold = 1024
+
+func (r *relay) resourceTypeFor(identity string) *resourceType {
+	value, loaded := r.types.LoadOrStore(identity, &resourceType{probe: make(chan struct{}, 1), kind: resourceUnknown})
+	if !loaded && r.typeCount.Add(1) > classificationWarningThreshold {
+		r.typeWarning.Do(func() {
+			log.Printf("media classification cache exceeded %d URLs; entries are retained until exit", classificationWarningThreshold)
+		})
+	}
+	return value.(*resourceType)
+}
+
 func (r *relay) request(req *http.Request, target *url.URL, kind resourceKind) (*http.Response, error) {
 	method := req.Method
 	if kind == resourcePlaylist {
@@ -112,8 +125,7 @@ func (r *relay) open(req *http.Request, target *url.URL, kind resourceKind, iden
 	}
 	// Entries exist only for signed targets actually requested by a player.
 	// A failed probe is not cached, so a later attempt can recover.
-	value, _ := r.types.LoadOrStore(identity, &resourceType{probe: make(chan struct{}, 1), kind: resourceUnknown})
-	state := value.(*resourceType)
+	state := r.resourceTypeFor(identity)
 	kind, observation := state.observe()
 	if kind != resourceUnknown {
 		return r.requestDetected(req, target, kind, observation)
