@@ -398,7 +398,7 @@ func (s *Service) GetStatus() (Status, error) {
 		return Status{}, err
 	} else if ok {
 		if n, err := strconv.Atoi(v); err == nil {
-			vol = n
+			vol = min(100, max(0, n))
 		}
 	}
 	lastUUID, _, _ := s.store.GetMeta("pref_last_station")

@@ -25,6 +25,27 @@ func TestServiceValidationAndStatus(t *testing.T) {
 	}
 }
 
+func TestStatusBoundsPersistedVolume(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	s := New(st, nil)
+	for _, test := range []struct {
+		raw  string
+		want int
+	}{{"-1", 0}, {"101", 100}, {"37", 37}, {"invalid", defaultVolume}} {
+		if err := st.SetMeta("pref_volume", test.raw); err != nil {
+			t.Fatal(err)
+		}
+		status, err := s.GetStatus()
+		if err != nil || status.Volume != test.want {
+			t.Errorf("volume %q = %d, %v; want %d", test.raw, status.Volume, err, test.want)
+		}
+	}
+}
+
 func TestStopPlaybackCallbackCanReadService(t *testing.T) {
 	s := New(nil, nil)
 	s.currentUUID = ""
