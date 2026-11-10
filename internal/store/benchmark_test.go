@@ -60,4 +60,12 @@ func BenchmarkCatalog(b *testing.B) {
 			}
 		}
 	})
+	b.Run("publish-cancellable", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if err := s.PublishCatalogContext(b.Context(), stations); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }

@@ -93,6 +93,11 @@ index uses NOCASE too; both omit the unconstrained custom column. They replace
 the old indexes on existing profiles at startup. Query-plan tests reject a
 temporary sort for these two unfiltered orders. The measured size increase was
 45,056 bytes (0.065%); publication differences are within the observed noise.
+The application now publishes with a cancellable context. A separate
+`publish-cancellable` sub-benchmark measured 5.90–5.93 s on the same sample
+after the shutdown change, about 11% above the ordinary publication benchmark.
+This cancellation overhead is separate from the index comparison above.
+
 Votes and bitrate still measured about 55–56 ms; these less frequent sorts
 retain their existing behavior. Filtered queries and other machines can differ.
 
