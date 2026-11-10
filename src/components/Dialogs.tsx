@@ -3,6 +3,7 @@ import { messages as m } from "../locales";
 import { useEffect, useId, useRef, useState } from "react";
 import { Service } from "../mygo";
 import { useRadio } from "../store";
+import { notifyError } from "../notifications";
 
 /** Modal shell with a keyboard focus trap and focus restoration. */
 export function Modal(props: { title: string; onClose: () => void; children: React.ReactNode; className?: string }) {
@@ -75,7 +76,7 @@ export function AddStationDialog(props: { onClose: () => void }) {
       else void st.refresh();
       if (mounted.current) props.onClose();
     } catch (err) {
-      if (mounted.current) setError(String(err));
+      if (mounted.current) { setError(String(err)); notifyError(err); }
     } finally {
       if (mounted.current) setBusy(false);
     }
@@ -142,7 +143,7 @@ export function PlayURLDialog(props: { onClose: () => void }) {
       await useRadio.getState().playURL(url.trim());
       if (mounted.current) props.onClose();
     } catch (err) {
-      if (mounted.current) setError(String(err));
+      if (mounted.current) { setError(String(err)); notifyError(err); }
     }
   };
 

@@ -4,6 +4,7 @@ import { errorText } from "../i18n";
 import { messages as m } from "../locales";
 import { Service } from "../mygo";
 import { useRadio } from "../store";
+import { notifyError } from "../notifications";
 import { Modal } from "./Dialogs";
 import { EqBars, HeartIcon, RadioIcon, CountryFlag } from "./ui";
 
@@ -136,12 +137,13 @@ function AddressRow({ label, value, homepage = false }: { label: string; value: 
     } catch {
       setCopied(false);
       setError("radio:copyFailed");
+      notifyError("radio:copyFailed", copy);
     }
   };
   const open = async () => {
     setError("");
     try { await Service.openHomepage(value); }
-    catch { setError("radio:openHomepageFailed"); }
+    catch { setError("radio:openHomepageFailed"); notifyError("radio:openHomepageFailed", open); }
   };
 
   return (

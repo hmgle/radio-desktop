@@ -6,6 +6,8 @@
   "retry": "重试",
   "sortOrder": "排序方式",
   "errorDetails": "错误详情",
+  "actionFailed": "操作未完成，请重试。",
+  "dismissMessage": "关闭消息",
   "all": "全部电台",
   "favorite": "收藏",
   "history": "最近播放",

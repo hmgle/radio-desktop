@@ -4,6 +4,7 @@ import { useRadio } from "../store";
 import { messages as m } from "../locales";
 import { Modal } from "./Dialogs";
 import { ErrorDetails } from "./ErrorDetails";
+import { notifyError } from "../notifications";
 
 export function ClearHistoryRow() {
   const [open, setOpen] = useState(false);
@@ -28,7 +29,7 @@ export function ClearHistoryRow() {
             await Service.clearHistory();
             setOpen(false); setCleared(true);
             if (useRadio.getState().source === "history") void useRadio.getState().refresh();
-          } catch (e) { setError(String(e)); }
+          } catch (e) { setError(String(e)); notifyError(e); }
           finally { setBusy(false); }
         }} className="rounded-lg bg-red-600 px-3 py-2 text-sm text-white disabled:opacity-50">{busy ? m.clearing() : m.clear()}</button>
       </div>

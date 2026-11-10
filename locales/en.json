@@ -1,6 +1,8 @@
 {
   "@@locale": "en",
   "errorDetails": "Error details",
+  "actionFailed": "Could not complete the action.",
+  "dismissMessage": "Dismiss message",
   "all": "All stations",
   "favorite": "Favorite",
   "history": "Recently played",

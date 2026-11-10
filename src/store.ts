@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { Service, events } from "./mygo";
 import type { PlaybackMeta, PlayInfo, Progress, Station, Status, SyncResult, SleepTimer } from "./mygo";
 import { player, type PlayState } from "./player";
+import { notifyError } from "./notifications";
 
 export type Source = "all" | "favorites" | "history" | "custom";
 export type SortKey = "popularity" | "votes" | "name" | "bitrate" | "random";
@@ -66,6 +67,7 @@ interface RadioState {
   flushVolume: () => Promise<void>;
   toggleFavorite: (station: Station) => Promise<void>;
   removeHistory: (station: Station) => Promise<void>;
+  removeCustomStation: (station: Station) => Promise<void>;
   syncNow: () => void;
   init: () => Promise<void>;
 }
@@ -162,7 +164,7 @@ export const useRadio = create<RadioState>((set, get) => ({
   setSleepTimer: async (minutes) => {
     set({ sleepError: "" });
     try { applySleepTimer(await Service.setSleepTimer(minutes)); }
-    catch (e) { set({ sleepError: String(e) }); }
+    catch (e) { set({ sleepError: String(e) }); notifyError(e, () => get().setSleepTimer(minutes)); }
   },
 
   playState: "idle",
@@ -216,7 +218,7 @@ export const useRadio = create<RadioState>((set, get) => ({
             const station = res.items.find((item) => item.stationuuid !== get().station?.stationuuid);
             if (station) return get().playStation(station);
           })
-          .catch((e) => console.error("random play failed", e));
+          .catch((e) => notifyError(e, () => get().handleUICommand("random")));
         break;
       }
       case "favorite":
@@ -241,7 +243,7 @@ export const useRadio = create<RadioState>((set, get) => ({
 
   setSource: (source) => {
     restoreSeq++;
-    sourceSave = sourceSave.then(() => Service.setLastSource(source)).catch((e) => console.error("save source failed", e));
+    sourceSave = sourceSave.then(() => Service.setLastSource(source)).catch((e) => notifyError(e, () => get().setSource(get().source)));
     set({ source, settingsOpen: false });
     void get().refresh();
   },
@@ -289,6 +291,7 @@ export const useRadio = create<RadioState>((set, get) => ({
       if (seq === searchSeq) set({ items: res.items, total: res.total, loading: false });
     } catch (e) {
       if (seq === searchSeq) set({ loading: false, searchError: String(e) });
+      if (seq === searchSeq) notifyError(e, () => get().refresh());
       console.error("search failed", e);
     }
   },
@@ -313,6 +316,7 @@ export const useRadio = create<RadioState>((set, get) => ({
       if (seq === searchSeq) set((st) => ({ items: [...st.items, ...res.items], loadingMore: false }));
     } catch (e) {
       if (seq === searchSeq) set({ loadingMore: false, searchError: String(e) });
+      if (seq === searchSeq) notifyError(e, () => get().loadMore());
       console.error("loadMore failed", e);
     }
   },
@@ -322,6 +326,7 @@ export const useRadio = create<RadioState>((set, get) => ({
       await startPlayback(() => Service.playStation(station.stationuuid), station);
     } catch (e) {
       console.error("playStation failed", e);
+      notifyError(e, () => get().playStation(station));
     }
   },
 
@@ -332,6 +337,7 @@ export const useRadio = create<RadioState>((set, get) => ({
       await startPlayback(() => Service.playStation(uuid));
     } catch (e) {
       console.error("resume failed", e);
+      notifyError(e, () => get().playLastStation());
     }
   },
 
@@ -340,6 +346,7 @@ export const useRadio = create<RadioState>((set, get) => ({
       await startPlayback(() => Service.playURL(url));
     } catch (e) {
       console.error("playURL failed", e);
+      notifyError(e, () => get().playURL(url));
       throw e;
     }
   },
@@ -369,7 +376,7 @@ export const useRadio = create<RadioState>((set, get) => ({
     if (volumeTimer === null) return;
     clearTimeout(volumeTimer);
     volumeTimer = null;
-    try { await Service.setVolume(get().volume); } catch (e) { console.error("save volume failed", e); }
+    try { await Service.setVolume(get().volume); } catch (e) { notifyError(e, () => get().setVolume(get().volume)); }
   },
 
   toggleFavorite: async (station) => {
@@ -395,7 +402,14 @@ export const useRadio = create<RadioState>((set, get) => ({
         save.confirmed = optimistic;
       } catch (e) {
         console.error("favorite failed", e);
-        if (save.revision === revision) apply(save.confirmed);
+        if (save.revision === revision) {
+          apply(save.confirmed);
+          notifyError(e, () => {
+            const s = get();
+            const current = (s.station?.stationuuid === uuid ? s.station : s.items.find((it) => it.stationuuid === uuid)) ?? { ...station, favorite: save.confirmed };
+            if (current.favorite !== optimistic) return s.toggleFavorite(current);
+          });
+        }
       } finally {
         if (save.revision === revision) {
           favoriteSaves.delete(uuid);
@@ -410,7 +424,14 @@ export const useRadio = create<RadioState>((set, get) => ({
     try {
       await Service.removeHistory(station.stationuuid);
       if (get().source === "history") await get().refresh();
-    } catch (e) { console.error("remove history failed", e); }
+    } catch (e) { notifyError(e, () => get().removeHistory(station)); }
+  },
+
+  removeCustomStation: async (station) => {
+    try {
+      await Service.removeCustomStation(station.stationuuid);
+      await get().refresh();
+    } catch (e) { notifyError(e, () => get().removeCustomStation(station)); }
   },
 
   syncNow: () => {
@@ -418,6 +439,7 @@ export const useRadio = create<RadioState>((set, get) => ({
     Service.syncNow().catch((e) => {
       set((s) => ({ status: s.status ? { ...s.status, syncing: false } : s.status }));
       console.error("sync failed", e);
+      notifyError(e, () => get().syncNow());
     });
   },
 
@@ -455,6 +477,7 @@ export const useRadio = create<RadioState>((set, get) => ({
     });
     events.syncProgress.on((p: Progress) => set({ syncProgress: p }));
     events.syncDone.on((r: SyncResult) => {
+      if (r.error) notifyError(r.error, () => get().syncNow());
       set((s) => ({ syncProgress: null, lastSyncResult: r, status: s.status ? { ...s.status, syncing: r.phase === "bootstrap" } : s.status }));
       if (!r.error) {
         void get().refresh();
@@ -494,6 +517,7 @@ export const useRadio = create<RadioState>((set, get) => ({
       }
     } catch (e) {
       console.error("getStatus failed", e);
+      notifyError(e);
     }
     void get().refresh();
   },

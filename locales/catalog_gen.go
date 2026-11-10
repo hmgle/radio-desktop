@@ -45,6 +45,26 @@ func (msgs Messages) ErrorDetails() string {
 	return Catalog.Format(msgs.locale, "errorDetails", nil)
 }
 
+// ActionFailed says "Could not complete the action."
+// in the language the app shows.
+func ActionFailed() string { return In(i18n.Locale()).ActionFailed() }
+
+// ActionFailed says "Could not complete the action."
+// in the language of msgs.
+func (msgs Messages) ActionFailed() string {
+	return Catalog.Format(msgs.locale, "actionFailed", nil)
+}
+
+// DismissMessage says "Dismiss message"
+// in the language the app shows.
+func DismissMessage() string { return In(i18n.Locale()).DismissMessage() }
+
+// DismissMessage says "Dismiss message"
+// in the language of msgs.
+func (msgs Messages) DismissMessage() string {
+	return Catalog.Format(msgs.locale, "dismissMessage", nil)
+}
+
 // All says "All stations"
 // in the language the app shows.
 func All() string { return In(i18n.Locale()).All() }

@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { Service, events, type Settings, type SettingsPatch } from "./mygo";
+import { notifyError } from "./notifications";
 
 export const defaultSettings: Settings = {
   language: "system", appearance: "system", resume: "selection", autoSyncDays: 7, closeBehavior: "hide",
@@ -33,6 +34,7 @@ export const useSettings = create<SettingsState>((set) => ({
       if (revision === seq) set({ value, ready: true, error: "" });
     } catch (e) {
       set({ error: String(e) });
+      notifyError(e, () => useSettings.getState().load());
     }
   },
   update: (patch) => {
@@ -45,6 +47,7 @@ export const useSettings = create<SettingsState>((set) => ({
         set({ value, error: "" });
       } catch (e) {
         set({ error: String(e) });
+        notifyError(e, () => useSettings.getState().update(patch));
       } finally {
         pending--;
         set({ saving: pending > 0 });

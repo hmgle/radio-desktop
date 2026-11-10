@@ -11,6 +11,7 @@ import { PlayerBar } from "./components/PlayerBar";
 import { AddStationDialog, PlayURLDialog } from "./components/Dialogs";
 import { NowPlayingLayer } from "./components/NowPlayingLayer";
 import { TitleBar } from "./components/TitleBar";
+import { Toast } from "./components/Toast";
 
 export default function App() {
   useLocale();
@@ -111,6 +112,7 @@ export default function App() {
       </div>
       <PlayerBar />
       <NowPlayingLayer />
+      <Toast />
       {dialog === "add" && <AddStationDialog onClose={() => openDialog(null)} />}
       {dialog === "url" && <PlayURLDialog onClose={() => openDialog(null)} />}
     </div>

@@ -38,6 +38,10 @@ using the × control in Recently played. Removing history does not stop playback
 
 Use the heart beside a station or in the player bar to toggle favorites. **Recently played** keeps up to 1,000 listening records. In Settings, **Clear listening history** removes these records after confirmation; favorites, custom stations, and current playback remain.
 
+Failed actions show a message for four seconds, with error details and a retry
+when available. Hovering, focusing, or expanding the details keeps it visible.
+You can dismiss it without interrupting playback or closing the current dialog.
+
 Settings persist locally. Network proxy changes require fully quitting and reopening the app; other settings apply immediately:
 
 | Setting | Behavior |

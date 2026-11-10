@@ -8,6 +8,14 @@ export interface Messages {
    */
   errorDetails(): string;
   /**
+   * `Could not complete the action.`
+   */
+  actionFailed(): string;
+  /**
+   * `Dismiss message`
+   */
+  dismissMessage(): string;
+  /**
    * `All stations`
    */
   all(): string;
@@ -786,6 +794,8 @@ const catalog = createCatalog<Messages>({
   },
   params: {
     "errorDetails": [],
+    "actionFailed": [],
+    "dismissMessage": [],
     "all": [],
     "favorite": [],
     "history": [],
@@ -982,6 +992,8 @@ const catalog = createCatalog<Messages>({
   messages: {
     "en": {
       "errorDetails": "Error details",
+      "actionFailed": "Could not complete the action.",
+      "dismissMessage": "Dismiss message",
       "all": "All stations",
       "favorite": "Favorite",
       "history": "Recently played",
@@ -1177,6 +1189,8 @@ const catalog = createCatalog<Messages>({
     },
     "zh-CN": {
       "errorDetails": "错误详情",
+      "actionFailed": "操作未完成，请重试。",
+      "dismissMessage": "关闭消息",
       "all": "全部电台",
       "favorite": "收藏",
       "history": "最近播放",

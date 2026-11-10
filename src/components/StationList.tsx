@@ -3,7 +3,6 @@ import { memo, useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useRadio } from "../store";
 import type { Station } from "../mygo";
-import { Service } from "../mygo";
 import { EqBars, HeartIcon, RadioIcon, CountryFlag } from "./ui";
 import { ErrorDetails } from "./ErrorDetails";
 
@@ -16,6 +15,7 @@ export const StationRow = memo(function StationRow(props: { station: Station; se
   const playing = active && playState === "playing";
   const history = useRadio((s) => s.source === "history");
   const removeHistory = useRadio((s) => s.removeHistory);
+  const removeCustomStation = useRadio((s) => s.removeCustomStation);
 
   const [imgFailed, setImgFailed] = useState(false);
 
@@ -101,14 +101,9 @@ export const StationRow = memo(function StationRow(props: { station: Station; se
       {station.custom && (
         <button
           type="button"
-          onClick={async (e) => {
+          onClick={(e) => {
             e.stopPropagation();
-            try {
-              await Service.removeCustomStation(station.stationuuid);
-              void useRadio.getState().refresh();
-            } catch (err) {
-              console.error("remove custom station failed", err);
-            }
+            void removeCustomStation(station);
           }}
           className="shrink-0 rounded-lg p-1.5 text-neutral-400 opacity-0 transition-colors hover:text-red-500 group-hover:opacity-100 group-focus-within:opacity-100 dark:text-neutral-500"
           title={m.removeCustom()}
