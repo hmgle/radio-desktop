@@ -29,33 +29,41 @@ var trayIconPNG []byte
 var trayTemplatePNG []byte
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
 	if !mygo.App.RequestSingleInstanceLock() {
-		return // a second launch forwarded to the running instance
+		return nil // a second launch forwarded to the running instance
 	}
 	// Binding generation runs main without opening a WebView and must work
 	// on build machines that have no native audio libraries installed.
 	if os.Getenv("MYGO_GENERATE") == "" {
 		if err := audio.Prepare(); err != nil {
-			log.Fatal(err)
+			return err
 		}
 	}
 
 	dataDir, err := mygo.App.Path(mygo.PathUserData)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	st, err := store.Open(filepath.Join(dataDir, "radio.db"))
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	defer st.Close()
 
 	svc := app.New(st, nil)
 	network, err := app.StartNetwork(svc)
 	if err != nil {
-		log.Fatal(err)
+		app.Close(svc)
+		return err
 	}
 	defer network.Close()
+	defer app.Close(svc) // wait before closing network and SQLite
 	mygo.Bind(svc)
 	// HLS manifests, segments and keys use Go's HTTP client, including
 	// streams whose servers do not provide browser CORS headers.
@@ -97,7 +105,10 @@ func main() {
 		// are asked to close, so it can arm the escape hatch.
 		var tray *mygo.Tray
 		quitting := false
-		mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { quitting = true })
+		mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+			quitting = true
+			app.BeginShutdown(svc)
+		})
 		win.OnClose(func(e *mygo.CloseEvent) {
 			if quitting {
 				return
@@ -118,12 +129,10 @@ func main() {
 		mygo.App.OnLocaleChanged(func(string) { setMenuBar(svc); syncTray(tray, svc) })
 		syncTray(tray, svc)
 
-		go svc.StartupSync()
+		svc.StartupSync()
 	})
 
-	if err := mygo.App.Run(); err != nil {
-		log.Fatal(err)
-	}
+	return mygo.App.Run()
 }
 
 // showMainWindow also reveals a hidden window: App.Focus alone only

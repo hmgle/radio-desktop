@@ -31,6 +31,9 @@ var EventUICommand = mygo.NewEvent[string]("uiCommand")
 // cover or station logo as the artwork.
 type nowPlaying struct {
 	mu             sync.Mutex
+	ctx            context.Context
+	closed         bool
+	workers        sync.WaitGroup
 	title          string // ICY StreamTitle, if the stream sends one
 	station        string
 	country        string
@@ -47,7 +50,11 @@ type nowPlaying struct {
 }
 
 func newNowPlaying() *nowPlaying {
-	return &nowPlaying{state: mygo.PlaybackStopped, artC: map[string][]byte{}, httpClient: npHTTPClient}
+	return newNowPlayingContext(context.Background())
+}
+
+func newNowPlayingContext(ctx context.Context) *nowPlaying {
+	return &nowPlaying{ctx: ctx, state: mygo.PlaybackStopped, artC: map[string][]byte{}, httpClient: npHTTPClient}
 }
 
 // setStation is called when playback selects a station.
@@ -139,19 +146,21 @@ func (n *nowPlaying) buildInfoLocked(art []byte) mygo.NowPlayingInfo {
 // fetching the artwork bytes if they are not cached.
 func (n *nowPlaying) announce() {
 	n.mu.Lock()
-	if n.publishing || n.announced == n.revision || n.station == "" {
+	if n.closed || n.ctx.Err() != nil || n.publishing || n.announced == n.revision || n.station == "" {
 		n.mu.Unlock()
 		return
 	}
 	n.publishing = true
+	n.workers.Add(1)
 	n.mu.Unlock()
 	go n.publish()
 }
 
 func (n *nowPlaying) publish() {
+	defer n.workers.Done()
 	for {
 		n.mu.Lock()
-		if n.announced == n.revision || n.station == "" {
+		if n.closed || n.ctx.Err() != nil || n.announced == n.revision || n.station == "" {
 			n.publishing = false
 			n.mu.Unlock()
 			return
@@ -159,7 +168,7 @@ func (n *nowPlaying) publish() {
 		revision, artURL := n.revision, n.artURL
 		info := n.buildInfoLocked(nil)
 		art, cached := n.artC[artURL]
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(n.ctx)
 		n.artCancel = cancel
 		if !cached && artURL != "" {
 			// Publish controls and text before a slow artwork server can
@@ -178,6 +187,11 @@ func (n *nowPlaying) publish() {
 		cancel()
 		n.mu.Lock()
 		n.artCancel = nil
+		if n.closed || n.ctx.Err() != nil {
+			n.publishing = false
+			n.mu.Unlock()
+			return
+		}
 		if revision != n.revision {
 			n.mu.Unlock()
 			continue
@@ -189,6 +203,17 @@ func (n *nowPlaying) publish() {
 		n.mu.Unlock()
 		return
 	}
+}
+
+func (n *nowPlaying) close() {
+	n.mu.Lock()
+	n.closed = true
+	n.changedLocked()
+	n.station, n.title, n.artURL, n.fallbackArtURL = "", "", "", ""
+	n.state = mygo.PlaybackStopped
+	mygo.NowPlaying.Clear()
+	n.mu.Unlock()
+	n.workers.Wait()
 }
 
 func (n *nowPlaying) rememberArt(url string, art []byte) {

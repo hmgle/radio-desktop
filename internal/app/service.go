@@ -78,6 +78,13 @@ type Status struct {
 // Service is bound to the frontend with mygo.Bind. All methods are safe
 // to call from the UI.
 type Service struct {
+	ctx       context.Context
+	cancel    context.CancelFunc
+	workers   sync.WaitGroup
+	closing   bool // guarded by mu; also gates WaitGroup.Add
+	closeOnce sync.Once
+	mediaOff  func()
+
 	store   *store.Store
 	dir     *directory.Client
 	np      *nowPlaying
@@ -150,10 +157,12 @@ func (s *Service) CurrentFavorite() bool {
 
 // New creates the service.
 func New(st *store.Store, dir *directory.Client) *Service {
-	np := newNowPlaying()
+	ctx, cancel := context.WithCancel(context.Background())
+	np := newNowPlayingContext(ctx)
+	s := &Service{ctx: ctx, cancel: cancel, store: st, dir: dir, np: np, settings: loadSettings(st)}
 	// The media keys and Control Center drive playback through the
 	// frontend's player, the only thing that can touch the audio element.
-	mygo.NowPlaying.OnCommand(func(cmd mygo.MediaCommand, _ time.Duration) {
+	s.mediaOff = mygo.NowPlaying.OnCommand(func(cmd mygo.MediaCommand, _ time.Duration) {
 		var action string
 		switch cmd {
 		case mygo.MediaPlay:
@@ -169,22 +178,26 @@ func New(st *store.Store, dir *directory.Client) *Service {
 			log.Printf("media command: %v", err)
 		}
 	})
-	return &Service{store: st, dir: dir, np: np, settings: loadSettings(st)}
+	return s
 }
 
 // StartupSync kicks a background sync when the catalog is empty or stale.
 // Call once after the app is ready.
 func (s *Service) StartupSync() {
-	last, _ := s.lastSyncTime()
-	size, err := s.store.CatalogSize()
-	if err != nil {
-		log.Printf("startup sync: %v", err)
-		return
-	}
-	days := s.GetSettings().AutoSyncDays
-	if shouldStartupSync(size, last, days, time.Now()) {
-		go s.SyncNow()
-	}
+	s.runJob(func(ctx context.Context) {
+		last, _ := s.lastSyncTime()
+		size, err := s.store.CatalogSize()
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Printf("startup sync: %v", err)
+			}
+			return
+		}
+		days := s.GetSettings().AutoSyncDays
+		if shouldStartupSync(size, last, days, time.Now()) {
+			s.SyncNow()
+		}
+	})
 }
 
 // ---- station queries ----
@@ -300,7 +313,9 @@ func (s *Service) PlayStation(uuid string) (PlayInfo, error) {
 	if len(info.Candidates) == 0 {
 		return PlayInfo{}, errors.New("radio:noPlayableURL")
 	}
-	s.selectPlayback(&info)
+	if err := s.selectPlayback(&info); err != nil {
+		return PlayInfo{}, err
+	}
 	s.np.announce()
 	s.uiChanged()
 	if err := s.store.SetMeta("pref_last_station", uuid); err != nil {
@@ -319,7 +334,9 @@ func (s *Service) PlayURL(url string) (PlayInfo, error) {
 	}
 	st.TagsList = []string{}
 	info := PlayInfo{Station: st, Candidates: candidates}
-	s.selectPlayback(&info)
+	if err := s.selectPlayback(&info); err != nil {
+		return PlayInfo{}, err
+	}
 	s.np.announce()
 	s.uiChanged()
 	// Ephemeral streams are not persisted as the last station.
@@ -333,11 +350,15 @@ func (s *Service) ReportStarted(uuid string) error {
 	if uuid == "" {
 		return nil
 	}
+	if !s.beginJob() {
+		return context.Canceled
+	}
+	defer s.workers.Done()
 	if err := s.store.AddPlay(uuid); err != nil {
 		return err
 	}
-	if model.ValidUUID(uuid) { // only catalog stations are known upstream
-		go s.dir.ReportClick(uuid)
+	if model.ValidUUID(uuid) && s.dir != nil { // only catalog stations are known upstream
+		s.runJob(func(ctx context.Context) { s.dir.ReportClickContext(ctx, uuid) })
 	}
 	return nil
 }
@@ -364,7 +385,7 @@ func (s *Service) stopPlaybackLocked() {
 // clears them.
 func (s *Service) ReportPlaybackState(state string, sessionID uint64) {
 	s.mu.Lock()
-	if sessionID == 0 || sessionID != s.sessionID {
+	if s.closing || sessionID == 0 || sessionID != s.sessionID {
 		s.mu.Unlock()
 		return
 	}
@@ -445,22 +466,26 @@ func (s *Service) GetStatus() (Status, error) {
 // seconds, then the full sync continues.
 func (s *Service) SyncNow() {
 	s.mu.Lock()
-	if s.syncing {
+	if s.syncing || s.closing {
 		s.mu.Unlock()
 		return
 	}
 	s.syncing = true
+	s.workers.Add(1)
 	s.mu.Unlock()
 
 	go func() {
-		result := s.sync(context.Background())
-		if result.Error != "" {
+		defer s.workers.Done()
+		result := s.sync(s.ctx)
+		if result.Error != "" && s.ctx.Err() == nil {
 			log.Printf("sync: %s", result.Error)
 		}
 		s.mu.Lock()
 		s.syncing = false
 		s.mu.Unlock()
-		EventSyncDone.Broadcast(result)
+		if s.ctx.Err() == nil {
+			EventSyncDone.Broadcast(result)
+		}
 	}()
 }
 
@@ -474,14 +499,18 @@ func (s *Service) sync(ctx context.Context) SyncResult {
 		if err != nil {
 			return SyncResult{Error: "radio:syncFailed: " + err.Error()}
 		}
-		if err := s.store.PublishCatalog(top); err != nil {
+		if err := s.store.PublishCatalogContext(ctx, top); err != nil {
 			return SyncResult{Error: "radio:syncFailed: " + err.Error()}
 		}
-		EventSyncDone.Broadcast(SyncResult{Total: len(top), Phase: "bootstrap"})
+		if ctx.Err() == nil {
+			EventSyncDone.Broadcast(SyncResult{Total: len(top), Phase: "bootstrap"})
+		}
 	}
 
 	stations, err := s.dir.FetchAll(ctx, func(p directory.Progress) {
-		EventSyncProgress.Broadcast(p)
+		if ctx.Err() == nil {
+			EventSyncProgress.Broadcast(p)
+		}
 	})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -489,11 +518,14 @@ func (s *Service) sync(ctx context.Context) SyncResult {
 		}
 		return SyncResult{Error: "radio:syncFailed: " + err.Error()}
 	}
-	if err := s.store.PublishCatalog(stations); err != nil {
+	if err := s.store.PublishCatalogContext(ctx, stations); err != nil {
 		if errors.Is(err, store.ErrShrink) {
 			return SyncResult{Error: "radio:syncShrink: " + err.Error()}
 		}
 		return SyncResult{Error: "radio:syncFailed: " + err.Error()}
+	}
+	if ctx.Err() != nil {
+		return SyncResult{Error: "radio:syncCancelled"}
 	}
 	if err := s.store.SetMeta("last_sync", strconv.FormatInt(time.Now().Unix(), 10)); err != nil {
 		log.Printf("save last_sync: %v", err)
@@ -503,9 +535,12 @@ func (s *Service) sync(ctx context.Context) SyncResult {
 
 // ---- helpers ----
 
-func (s *Service) selectPlayback(info *PlayInfo) {
+func (s *Service) selectPlayback(info *PlayInfo) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closing {
+		return context.Canceled
+	}
 	s.stopSidecarLocked()
 	s.sessionID++
 	info.SessionID = s.sessionID
@@ -515,6 +550,7 @@ func (s *Service) selectPlayback(info *PlayInfo) {
 	s.np.setStation(info.Station.Name, info.Station.Country)
 	s.np.setArtURL(info.Station.Favicon)
 	s.np.setState(mygo.PlaybackPaused)
+	return nil
 }
 
 // ReportPlaybackSource follows the audio element's actual candidate. A new
@@ -522,7 +558,7 @@ func (s *Service) selectPlayback(info *PlayInfo) {
 // disconnects during backoff; callers cannot supply arbitrary sidecar URLs.
 func (s *Service) ReportPlaybackSource(sessionID, sourceID uint64, candidate int) {
 	s.mu.Lock()
-	if sessionID == 0 || sessionID != s.sessionID || sourceID <= s.sourceID ||
+	if s.closing || sessionID == 0 || sessionID != s.sessionID || sourceID <= s.sourceID ||
 		candidate < -1 || candidate >= len(s.selected.Candidates) {
 		s.mu.Unlock()
 		return
@@ -556,7 +592,7 @@ func (s *Service) startSidecarLocked() {
 	if s.network != nil {
 		transport = s.network.Transport
 	}
-	s.sidecar = icy.StartWithTransport(s.selected.Candidates[s.candidate], userAgent, func(m icy.Meta) {
+	s.sidecar = icy.StartWithContext(s.ctx, s.selected.Candidates[s.candidate], userAgent, func(m icy.Meta) {
 		s.applySidecarMeta(epoch, sessionID, sourceID, m)
 	}, transport)
 }
@@ -571,7 +607,7 @@ func (s *Service) resumeSidecarLocked() {
 func (s *Service) applySidecarMeta(epoch, sessionID, sourceID uint64, m icy.Meta) {
 	s.metaMu.Lock()
 	defer s.metaMu.Unlock()
-	if epoch != s.metaEpoch {
+	if epoch != s.metaEpoch || s.ctx.Err() != nil {
 		return
 	}
 	publicMeta := m

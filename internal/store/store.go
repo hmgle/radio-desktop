@@ -5,6 +5,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -524,10 +525,21 @@ func (s *Store) CatalogSize() (int, error) {
 // deactivated, the incoming set is upserted, and language/tag tokens are
 // rebuilt. Favorites and history survive because rows are never deleted.
 func (s *Store) PublishCatalog(stations []model.Station) error {
+	return s.PublishCatalogContext(context.Background(), stations)
+}
+
+// PublishCatalogContext rolls back an interrupted publication.
+func (s *Store) PublishCatalogContext(ctx context.Context, stations []model.Station) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// Dedup by uuid first; the directory occasionally returns duplicates.
 	uniq := make(map[string]model.Station, len(stations))
 	order := make([]string, 0, len(stations))
 	for _, st := range stations {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if _, dup := uniq[st.StationUUID]; !dup {
 			uniq[st.StationUUID] = st
 			order = append(order, st.StationUUID)
@@ -535,43 +547,43 @@ func (s *Store) PublishCatalog(stations []model.Station) error {
 	}
 
 	var prev int
-	if err := s.db.QueryRow("SELECT COUNT(*) FROM stations WHERE active = 1 AND custom = 0").Scan(&prev); err != nil {
+	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM stations WHERE active = 1 AND custom = 0").Scan(&prev); err != nil {
 		return err
 	}
 	if prev > 0 && len(uniq) == 0 || prev > 1000 && len(uniq) < prev*3/4 {
 		return fmt.Errorf("%w: previous %d, incoming %d", ErrShrink, prev, len(uniq))
 	}
 
-	tx, err := s.db.Begin()
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.Exec("UPDATE stations SET active = 0 WHERE custom = 0"); err != nil {
+	if _, err := tx.ExecContext(ctx, "UPDATE stations SET active = 0 WHERE custom = 0"); err != nil {
 		return err
 	}
-	if _, err := tx.Exec("DELETE FROM station_lang WHERE uuid IN (SELECT uuid FROM stations WHERE custom = 0)"); err != nil {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM station_lang WHERE uuid IN (SELECT uuid FROM stations WHERE custom = 0)"); err != nil {
 		return err
 	}
-	if _, err := tx.Exec("DELETE FROM station_tag WHERE uuid IN (SELECT uuid FROM stations WHERE custom = 0)"); err != nil {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM station_tag WHERE uuid IN (SELECT uuid FROM stations WHERE custom = 0)"); err != nil {
 		return err
 	}
 
-	upsert, err := tx.Prepare("INSERT INTO stations(uuid, name, search, country, countryname, bitrate, votes, clickcount, custom, active, json) " +
-		"VALUES(?,?,?,?,?,?,?,?,0,1,?) ON CONFLICT(uuid) DO UPDATE SET name=excluded.name, search=excluded.search, " +
-		"country=excluded.country, countryname=excluded.countryname, bitrate=excluded.bitrate, votes=excluded.votes, " +
+	upsert, err := tx.PrepareContext(ctx, "INSERT INTO stations(uuid, name, search, country, countryname, bitrate, votes, clickcount, custom, active, json) "+
+		"VALUES(?,?,?,?,?,?,?,?,0,1,?) ON CONFLICT(uuid) DO UPDATE SET name=excluded.name, search=excluded.search, "+
+		"country=excluded.country, countryname=excluded.countryname, bitrate=excluded.bitrate, votes=excluded.votes, "+
 		"clickcount=excluded.clickcount, json=excluded.json, active=1")
 	if err != nil {
 		return err
 	}
 	defer upsert.Close()
-	insLang, err := tx.Prepare("INSERT INTO station_lang(uuid, lang) VALUES(?, ?)")
+	insLang, err := tx.PrepareContext(ctx, "INSERT INTO station_lang(uuid, lang) VALUES(?, ?)")
 	if err != nil {
 		return err
 	}
 	defer insLang.Close()
-	insTag, err := tx.Prepare("INSERT INTO station_tag(uuid, tag) VALUES(?, ?)")
+	insTag, err := tx.PrepareContext(ctx, "INSERT INTO station_tag(uuid, tag) VALUES(?, ?)")
 	if err != nil {
 		return err
 	}
@@ -579,17 +591,17 @@ func (s *Store) PublishCatalog(stations []model.Station) error {
 
 	for _, uuid := range order {
 		st := uniq[uuid]
-		if _, err := upsert.Exec(st.StationUUID, st.Name, st.SearchText(), strings.ToUpper(st.CountryCode),
+		if _, err := upsert.ExecContext(ctx, st.StationUUID, st.Name, st.SearchText(), strings.ToUpper(st.CountryCode),
 			strings.ToLower(st.Country), st.Bitrate, st.Votes, st.ClickCount, stationJSON(st)); err != nil {
 			return err
 		}
 		for _, lang := range st.Languages() {
-			if _, err := insLang.Exec(st.StationUUID, lang); err != nil {
+			if _, err := insLang.ExecContext(ctx, st.StationUUID, lang); err != nil {
 				return err
 			}
 		}
 		for _, tag := range st.TagList() {
-			if _, err := insTag.Exec(st.StationUUID, tag); err != nil {
+			if _, err := insTag.ExecContext(ctx, st.StationUUID, tag); err != nil {
 				return err
 			}
 		}

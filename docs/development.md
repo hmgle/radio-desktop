@@ -47,6 +47,23 @@ This uses a private GSettings keyfile and fresh subprocesses; it does not change
 
 The network package also tests explicit HTTP proxies, HTTPS CONNECT, SOCKS5 remote DNS, direct mode, continuous stream cancellation, byte ranges, and proxy failure without direct fallback. Native HLS relay tests traverse redirected master playlists, alternate audio, media playlists, segments, initialization maps, and encryption keys. Relay access requires a signed URL and the exact loopback Host; unsupported external references fail instead of escaping the configured policy. Network preferences take effect at the next launch so active streams keep a consistent policy.
 
+### Application shutdown
+
+The service owns an application context. OnBeforeQuit cancels it and disables
+new background work; this does not wait for I/O on the native UI thread.
+After the event loop returns, app.Close waits for startup/catalog sync,
+click reports, the ICY sidecar and its watchdog, artwork publication, and
+admitted sleep callbacks. It also removes the media-command subscription.
+Only then are the network session and SQLite store closed. Close is idempotent
+and is kept outside the generated frontend service API.
+
+Catalog publication uses a context-aware transaction: cancellation rolls back
+an incomplete replacement, preserving the previous catalog. Regression tests
+cancel live local HTTP requests and a publication holding SQLite's writer lock,
+and race job registration against shutdown. SQLite already provides transaction
+recovery on crashes; graceful shutdown prevents avoidable late work at exit.
+Force-killing the process still bypasses application cleanup.
+
 ### Catalog query benchmark
 
 Provide a public Radio Browser JSON snapshot containing 30,000–50,000 stations:

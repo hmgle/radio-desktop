@@ -258,7 +258,12 @@ func (c *Client) FetchAll(ctx context.Context, onProgress func(Progress)) ([]mod
 // ReportClick tells Radio Browser the station was played. Best effort:
 // errors are ignored and the call never blocks for long.
 func (c *Client) ReportClick(uuid string) {
-	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+	c.ReportClickContext(context.Background(), uuid)
+}
+
+// ReportClickContext reports a play within the application lifetime.
+func (c *Client) ReportClickContext(parent context.Context, uuid string) {
+	ctx, cancel := context.WithTimeout(parent, requestTimeout)
 	defer cancel()
 	servers, err := c.serverList(ctx)
 	if err != nil {

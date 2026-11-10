@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"time"
 
@@ -31,6 +32,9 @@ func (s *Service) SetSleepTimer(minutes int) (SleepTimer, error) {
 	}
 	s.sleepMu.Lock()
 	defer s.sleepMu.Unlock()
+	if s.ctx.Err() != nil {
+		return SleepTimer{}, context.Canceled
+	}
 	if s.sleepTimer != nil {
 		s.sleepTimer.Stop()
 		s.sleepTimer = nil
@@ -51,7 +55,9 @@ func sleepCheckDelay(deadline int64, now time.Time) time.Duration {
 
 func (s *Service) scheduleSleepCheck(generation uint64, now time.Time) {
 	delay := sleepCheckDelay(s.sleepState.Deadline, now)
-	s.sleepTimer = time.AfterFunc(delay, func() { s.checkSleepTimer(generation, time.Now()) })
+	s.sleepTimer = time.AfterFunc(delay, func() {
+		s.runJob(func(ctx context.Context) { s.checkSleepTimer(generation, time.Now()) })
+	})
 }
 
 // Recheck wall time at most every 30 seconds to limit wakeups. The final
@@ -61,7 +67,7 @@ func (s *Service) scheduleSleepCheck(generation uint64, now time.Time) {
 func (s *Service) checkSleepTimer(generation uint64, now time.Time) {
 	s.sleepMu.Lock()
 	defer s.sleepMu.Unlock()
-	if generation != s.sleepState.Generation || s.sleepState.Deadline == 0 {
+	if s.ctx.Err() != nil || generation != s.sleepState.Generation || s.sleepState.Deadline == 0 {
 		return
 	}
 	if now.UnixMilli() < s.sleepState.Deadline {

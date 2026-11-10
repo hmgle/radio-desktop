@@ -51,7 +51,12 @@ func Start(url, userAgent string, onMeta func(Meta)) *Sidecar {
 
 // StartWithTransport watches a stream using the application's network policy.
 func StartWithTransport(url, userAgent string, onMeta func(Meta), transport *http.Transport) *Sidecar {
-	ctx, cancel := context.WithCancel(context.Background())
+	return StartWithContext(context.Background(), url, userAgent, onMeta, transport)
+}
+
+// StartWithContext stops when the application or this sidecar is cancelled.
+func StartWithContext(parent context.Context, url, userAgent string, onMeta func(Meta), transport *http.Transport) *Sidecar {
+	ctx, cancel := context.WithCancel(parent)
 	s := &Sidecar{url: url, userAgent: userAgent, onMeta: onMeta, transport: transport, cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(s.done)
@@ -162,7 +167,10 @@ func (s *Sidecar) connect(ctx context.Context) error {
 	s.mu.Unlock()
 
 	// Idle watchdog: streams can hang mid-frame; force a reconnect.
+	watchdogDone := make(chan struct{})
+	defer func() { connCancel(); <-watchdogDone }()
 	go func() {
+		defer close(watchdogDone)
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
 		for {

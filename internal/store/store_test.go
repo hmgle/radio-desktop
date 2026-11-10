@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -681,5 +682,63 @@ func TestCatalogOrderUsesMatchingIndex(t *testing.T) {
 				t.Fatal("catalog order does not use its matching index")
 			}
 		})
+	}
+}
+
+func TestCancelledPublicationRollsBackActiveTransaction(t *testing.T) {
+	s := testStore(t)
+	old := model.Station{StationUUID: "old", Name: "Old catalog", URL: "https://test/old"}
+	if err := s.PublishCatalog([]model.Station{old}); err != nil {
+		t.Fatal(err)
+	}
+	stations := make([]model.Station, 5000)
+	for i := range stations {
+		stations[i] = model.Station{StationUUID: fmt.Sprintf("new-%d", i), Name: "New", URL: "https://test/new", Language: "english", Tags: "jazz,rock"}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	probe, err := s.db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Close()
+	if _, err := probe.ExecContext(t.Context(), "PRAGMA busy_timeout = 0"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.PublishCatalogContext(ctx, stations) }()
+	// Observe the writer lock from another SQLite connection, then cancel
+	// during publication rather than relying on a machine-specific sleep.
+	deadline := time.After(3 * time.Second)
+	for {
+		if _, err := probe.ExecContext(t.Context(), "BEGIN IMMEDIATE"); err != nil {
+			if !strings.Contains(err.Error(), "SQLITE_BUSY") {
+				t.Fatal(err)
+			}
+			break
+		}
+		if _, err := probe.ExecContext(t.Context(), "ROLLBACK"); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("publication finished before cancellation: %v", err)
+		case <-deadline:
+			t.Fatal("publication never acquired the writer lock")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("cancelled publication committed")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("publication ignored cancellation")
+	}
+	result, err := s.Search(SearchRequest{})
+	if err != nil || result.Total != 1 || result.Items[0].StationUUID != "old" {
+		t.Fatalf("cancelled publication damaged the previous catalog: %+v, %v", result, err)
 	}
 }
