@@ -153,6 +153,26 @@ describe("radio store", () => {
     expect(useRadio.getState().playbackError).toBe("");
   });
 
+  it("preserves refreshed station details across player snapshots", async () => {
+    const { Service } = await import("./mygo");
+    const { player } = await import("./player");
+    const { useRadio } = await import("./store");
+    vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "", lastSyncAt: 0, catalogSize: 0, syncing: false });
+    vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
+    vi.mocked(Service.reportPlaybackState).mockResolvedValue(undefined);
+    await useRadio.getState().init();
+    const original = { stationuuid: "a", name: "Test", favorite: false } as Station;
+    useRadio.setState({ station: { ...original, favorite: true } });
+    player.onSnapshot!({ state: "paused", station: original, error: "" });
+    expect(useRadio.getState().station?.favorite).toBe(true);
+    const stream = { stationuuid: "", url: "https://test/live", name: "test" } as Station;
+    useRadio.setState({ station: { ...stream, name: "ICY station name" } });
+    player.onSnapshot!({ state: "playing", station: stream, error: "" });
+    expect(useRadio.getState().station?.name).toBe("ICY station name");
+    player.onSnapshot!({ state: "connecting", station: { ...stream, url: "https://test/other", name: "Other" }, error: "" });
+    expect(useRadio.getState().station?.name).toBe("Other");
+  });
+
   it("applies metadata received before the play response", async () => {
     const { Service, events } = await import("./mygo");
     const { useRadio } = await import("./store");

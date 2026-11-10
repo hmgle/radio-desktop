@@ -392,7 +392,11 @@ export const useRadio = create<RadioState>((set, get) => ({
     // Player snapshots flow into the store, and their state into the
     // system's media controls (Now Playing, media keys).
     player.onSnapshot = (snap) => {
-      set({ playState: snap.state, playbackError: snap.error, station: snap.station ?? get().station });
+      const current = get().station;
+      const identity = snap.station?.stationuuid || snap.station?.url;
+      const sameStation = identity && identity === (current?.stationuuid || current?.url);
+      set({ playState: snap.state, playbackError: snap.error,
+        station: sameStation ? current : snap.station ?? current });
       Service.reportPlaybackState(snap.state, get().sessionId).catch(() => {});
     };
 
