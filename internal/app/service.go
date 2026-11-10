@@ -61,6 +61,7 @@ type PlayInfo struct {
 // PlaybackMeta identifies the playback session that produced the metadata.
 type PlaybackMeta struct {
 	SessionID uint64   `json:"sessionId"`
+	SourceID  uint64   `json:"sourceId"`
 	Meta      icy.Meta `json:"meta"`
 }
 
@@ -101,6 +102,13 @@ type Service struct {
 	sidecar     *icy.Sidecar
 	sessionID   uint64
 	syncing     bool
+	selected    PlayInfo
+	sourceID    uint64
+	candidate   int
+
+	// Sidecar callbacks never take mu: Stop waits for them while holding mu.
+	metaMu    sync.Mutex
+	metaEpoch uint64
 }
 
 // uiChanged fires the state hook, if any.
@@ -281,8 +289,8 @@ func (s *Service) playInfo(uuid string) (PlayInfo, error) {
 	return PlayInfo{Station: st, Candidates: st.StreamCandidates(nil)}, nil
 }
 
-// PlayStation selects a station for playback: the ICY sidecar starts and
-// the last-station preference is saved; the frontend <audio> plays
+// PlayStation selects a session and saves the last-station preference.
+// The frontend reports its chosen candidate before ICY starts, then plays
 // Candidates in order.
 func (s *Service) PlayStation(uuid string) (PlayInfo, error) {
 	info, err := s.playInfo(uuid)
@@ -292,7 +300,7 @@ func (s *Service) PlayStation(uuid string) (PlayInfo, error) {
 	if len(info.Candidates) == 0 {
 		return PlayInfo{}, errors.New("radio:noPlayableURL")
 	}
-	s.startSidecar(&info)
+	s.selectPlayback(&info)
 	s.np.announce()
 	s.uiChanged()
 	if err := s.store.SetMeta("pref_last_station", uuid); err != nil {
@@ -311,7 +319,7 @@ func (s *Service) PlayURL(url string) (PlayInfo, error) {
 	}
 	st.TagsList = []string{}
 	info := PlayInfo{Station: st, Candidates: candidates}
-	s.startSidecar(&info)
+	s.selectPlayback(&info)
 	s.np.announce()
 	s.uiChanged()
 	// Ephemeral streams are not persisted as the last station.
@@ -344,10 +352,9 @@ func (s *Service) StopPlayback() {
 
 func (s *Service) stopPlaybackLocked() {
 	s.sessionID++ // invalidate reports still queued for the stopped session
-	if s.sidecar != nil {
-		s.sidecar.Stop()
-		s.sidecar = nil
-	}
+	s.stopSidecarLocked()
+	s.selected = PlayInfo{}
+	s.sourceID = 0
 	s.currentUUID = ""
 	s.np.clear()
 }
@@ -491,30 +498,75 @@ func (s *Service) sync(ctx context.Context) SyncResult {
 
 // ---- helpers ----
 
-func (s *Service) startSidecar(info *PlayInfo) {
+func (s *Service) selectPlayback(info *PlayInfo) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.sidecar != nil {
-		s.sidecar.Stop()
-	}
+	s.stopSidecarLocked()
 	s.sessionID++
 	info.SessionID = s.sessionID
-	sessionID := s.sessionID
+	s.selected = *info
+	s.sourceID, s.candidate = 0, -1
 	s.currentUUID = info.Station.StationUUID
 	s.np.setStation(info.Station.Name, info.Station.Country)
 	s.np.setArtURL(info.Station.Favicon)
 	s.np.setState(mygo.PlaybackPaused)
+}
+
+// ReportPlaybackSource follows the audio element's actual candidate. A new
+// source ID invalidates metadata from retries of the same URL too. Index -1
+// disconnects during backoff; callers cannot supply arbitrary sidecar URLs.
+func (s *Service) ReportPlaybackSource(sessionID, sourceID uint64, candidate int) {
+	s.mu.Lock()
+	if sessionID == 0 || sessionID != s.sessionID || sourceID <= s.sourceID ||
+		candidate < -1 || candidate >= len(s.selected.Candidates) {
+		s.mu.Unlock()
+		return
+	}
+	s.stopSidecarLocked()
+	s.sourceID, s.candidate = sourceID, candidate
+	s.np.setMeta("", "")
+	if candidate >= 0 {
+		s.startSidecarLocked()
+	}
+	s.mu.Unlock()
+	s.np.announce()
+}
+
+func (s *Service) stopSidecarLocked() {
+	s.metaMu.Lock()
+	s.metaEpoch++
+	s.metaMu.Unlock()
+	if s.sidecar != nil {
+		s.sidecar.Stop()
+		s.sidecar = nil
+	}
+}
+
+func (s *Service) startSidecarLocked() {
+	s.metaMu.Lock()
+	epoch := s.metaEpoch
+	s.metaMu.Unlock()
+	sessionID, sourceID := s.sessionID, s.sourceID
 	transport := netproxy.Transport()
 	if s.network != nil {
 		transport = s.network.Transport
 	}
-	s.sidecar = icy.StartWithTransport(info.Candidates[0], userAgent, func(m icy.Meta) {
-		publicMeta := m
-		publicMeta.ArtworkURL = s.mediaURL(m.ArtworkURL)
-		EventICYMeta.Broadcast(PlaybackMeta{SessionID: sessionID, Meta: publicMeta})
-		s.np.setMeta(m.Title, m.ArtworkURL)
-		s.np.announce()
+	s.sidecar = icy.StartWithTransport(s.selected.Candidates[s.candidate], userAgent, func(m icy.Meta) {
+		s.applySidecarMeta(epoch, sessionID, sourceID, m)
 	}, transport)
+}
+
+func (s *Service) applySidecarMeta(epoch, sessionID, sourceID uint64, m icy.Meta) {
+	s.metaMu.Lock()
+	defer s.metaMu.Unlock()
+	if epoch != s.metaEpoch {
+		return
+	}
+	publicMeta := m
+	publicMeta.ArtworkURL = s.mediaURL(m.ArtworkURL)
+	EventICYMeta.Broadcast(PlaybackMeta{SessionID: sessionID, SourceID: sourceID, Meta: publicMeta})
+	s.np.setMeta(m.Title, m.ArtworkURL)
+	s.np.announce()
 }
 
 func (s *Service) lastSyncTime() (time.Time, error) {

@@ -43,6 +43,7 @@ interface RadioState {
   playState: PlayState;
   playbackError: string;
   sessionId: number;
+  sourceId: number;
   station: Station | null;
   title: string;
   icyName: string;
@@ -81,7 +82,10 @@ let restoreSeq = 0;
 let sourceSave = Promise.resolve();
 let pendingPlayback = false;
 let playbackQueue: Promise<PlayInfo | null> | null = null;
-const pendingMetadata = new Map<number, PlaybackMeta>();
+let playbackReports = Promise.resolve();
+function reportPlayback(send: () => Promise<void>) {
+  playbackReports = playbackReports.then(send).catch((e) => console.warn("playback report failed", e));
+}
 const favoriteSaves = new Map<string, { queue: Promise<void>; confirmed: boolean; revision: number }>();
 
 function applySleepTimer(timer: SleepTimer) {
@@ -94,7 +98,7 @@ function applySleepTimer(timer: SleepTimer) {
 
 function applyMetadata(event: PlaybackMeta) {
   const s = useRadio.getState();
-  if (pendingPlayback || event.sessionId !== s.sessionId || !s.sessionId || s.playState === "idle" || s.playState === "failed") return;
+  if (pendingPlayback || event.sessionId !== s.sessionId || !s.sessionId || event.sourceId !== s.sourceId || !s.sourceId || s.playState === "idle" || s.playState === "failed") return;
   const m = event.meta;
   useRadio.setState({ title: m.title, icyName: m.name, artworkUrl: m.artworkUrl,
     station: s.station && !s.station.stationuuid && m.name ? { ...s.station, name: m.name } : s.station });
@@ -120,15 +124,11 @@ async function startPlayback(load: () => Promise<PlayInfo>, failedStation?: Stat
       return;
     }
     pendingPlayback = false;
-    useRadio.setState({ station: info.station, sessionId: info.sessionId, title: "", icyName: "", artworkUrl: "", playbackError: "" });
+    useRadio.setState({ station: info.station, sessionId: info.sessionId, sourceId: 0, title: "", icyName: "", artworkUrl: "", playbackError: "" });
     player.play(info);
-    const meta = pendingMetadata.get(info.sessionId);
-    if (meta) applyMetadata(meta);
-    pendingMetadata.clear();
   } catch (e) {
     if (seq !== playSeq) return;
     pendingPlayback = false;
-    pendingMetadata.clear();
     if (failedStation) {
       player.stop();
       useRadio.setState({ station: failedStation, playState: "failed", playbackError: String(e), sessionId: 0, title: "", icyName: "", artworkUrl: "" });
@@ -170,6 +170,7 @@ export const useRadio = create<RadioState>((set, get) => ({
   playState: "idle",
   playbackError: "",
   sessionId: 0,
+  sourceId: 0,
   station: null,
   title: "",
   icyName: "",
@@ -228,7 +229,6 @@ export const useRadio = create<RadioState>((set, get) => ({
         restoreSeq++;
         playSeq++;
         pendingPlayback = false;
-        pendingMetadata.clear();
         player.stop();
         set({ sessionId: 0 });
         break;
@@ -449,13 +449,21 @@ export const useRadio = create<RadioState>((set, get) => ({
     const restore = restoreSeq;
     // Player snapshots flow into the store, and their state into the
     // system's media controls (Now Playing, media keys).
+    player.onSource = (sessionId, sourceId, candidate, station) => {
+      if (sessionId !== get().sessionId) return;
+      const current = get().station;
+      set({ sourceId, title: "", icyName: "", artworkUrl: "",
+        station: current && !station.stationuuid ? { ...current, name: station.name } : current });
+      reportPlayback(() => Service.reportPlaybackSource(sessionId, sourceId, candidate));
+    };
     player.onSnapshot = (snap) => {
       const current = get().station;
       const identity = snap.station?.stationuuid || snap.station?.url;
       const sameStation = identity && identity === (current?.stationuuid || current?.url);
       set({ playState: snap.state, playbackError: snap.error,
         station: sameStation ? current : snap.station ?? current });
-      Service.reportPlaybackState(snap.state, get().sessionId).catch(() => {});
+      const sessionId = get().sessionId;
+      reportPlayback(() => Service.reportPlaybackState(snap.state, sessionId));
     };
 
     // Preserve explicit media commands, including repeated Play/Pause.
@@ -469,12 +477,7 @@ export const useRadio = create<RadioState>((set, get) => ({
     events.sleepTimerChanged.on(applySleepTimer);
     void Service.getSleepTimer().then(applySleepTimer).catch(() => {});
 
-    events.icyMeta.on((event: PlaybackMeta) => {
-      if (pendingPlayback) {
-        pendingMetadata.set(event.sessionId, event);
-        if (pendingMetadata.size > 8) pendingMetadata.delete(pendingMetadata.keys().next().value!);
-      } else applyMetadata(event);
-    });
+    events.icyMeta.on(applyMetadata);
     events.syncProgress.on((p: Progress) => set({ syncProgress: p }));
     events.syncDone.on((r: SyncResult) => {
       if (r.error) notifyError(r.error, () => get().syncNow());

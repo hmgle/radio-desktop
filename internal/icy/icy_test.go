@@ -144,7 +144,7 @@ func TestSidecarParsesTitles(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		mu.Lock()
-		done := len(metas) >= 2 && metas[1].Title == "Song Two"
+		done := len(metas) >= 3 && metas[2].Title == "Song Two"
 		mu.Unlock()
 		if done {
 			break
@@ -155,15 +155,18 @@ func TestSidecarParsesTitles(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(metas) < 2 {
+	if len(metas) < 3 {
 		t.Fatalf("metas = %+v", metas)
 	}
-	first := metas[0]
+	if metas[0].Title != "" || metas[0].Name != "Test FM" {
+		t.Fatalf("header snapshot = %+v", metas[0])
+	}
+	first := metas[1]
 	if first.Name != "Test FM" || first.Genre != "jazz" || first.Title != "Song One" {
 		t.Fatalf("first meta = %+v", first)
 	}
-	if metas[1].Title != "Song Two" {
-		t.Fatalf("second meta = %+v", metas[1])
+	if metas[2].Title != "Song Two" {
+		t.Fatalf("second meta = %+v", metas[2])
 	}
 }
 
@@ -286,7 +289,7 @@ func TestSidecarPushesArtworkChanges(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		mu.Lock()
-		done := len(metas) >= 3
+		done := len(metas) >= 4
 		mu.Unlock()
 		if done {
 			break
@@ -296,9 +299,10 @@ func TestSidecarPushesArtworkChanges(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(metas) < 3 {
+	if len(metas) < 4 {
 		t.Fatalf("metas = %+v", metas)
 	}
+	metas = metas[1:]
 	if metas[0].Title != "Song A" || metas[0].ArtworkURL != "https://cdn/a.jpg" {
 		t.Fatalf("first = %+v", metas[0])
 	}
@@ -342,7 +346,7 @@ func TestSidecarReconnectsAfterServerCloses(t *testing.T) {
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		gotMu.Lock()
-		done := len(got) >= 2
+		done := strings.Contains(strings.Join(got, "|"), "Second")
 		gotMu.Unlock()
 		if done {
 			break
@@ -353,5 +357,27 @@ func TestSidecarReconnectsAfterServerCloses(t *testing.T) {
 	defer gotMu.Unlock()
 	if len(got) < 2 || !strings.Contains(strings.Join(got, "|"), "Second") {
 		t.Fatalf("titles after reconnect = %v", got)
+	}
+}
+
+func TestHeaderSnapshotDoesNotWaitForAudio(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("icy-metaint", "1024")
+		w.Header().Set("icy-name", "Header FM")
+		w.Header().Set("icy-cover", "https://test/cover.jpg")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	metas := make(chan Meta, 1)
+	s := Start(srv.URL, "test", func(m Meta) { metas <- m })
+	defer s.Stop()
+	select {
+	case m := <-metas:
+		if m.Name != "Header FM" || m.Title != "" || m.ArtworkURL != "https://test/cover.jpg" {
+			t.Fatalf("header snapshot = %+v", m)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("header snapshot waited for the first audio interval")
 	}
 }

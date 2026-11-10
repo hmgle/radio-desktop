@@ -27,7 +27,7 @@ function CoverArt(props: { artwork?: string; favicon?: string; playing: boolean 
           src={src}
           alt=""
           onError={() => setFailed((f) => ({ ...f, [src]: true }))}
-          className="h-11 w-11 object-cover"
+          className="metadata-in h-11 w-11 object-cover"
         />
       ) : (
         <RadioIcon className="h-5 w-5" />
@@ -88,7 +88,8 @@ export function PlayerBar() {
           {/* ICY title */}
           <div className="mt-0.5 overflow-hidden">
             <p
-              className={`truncate text-xs text-neutral-500 dark:text-neutral-400 ${
+              key={subtitle}
+              className={`${title ? "metadata-in" : ""} truncate text-xs text-neutral-500 dark:text-neutral-400 ${
                 playState === "failed" ? "text-red-500" : ""
               }`}
               title={subtitle}

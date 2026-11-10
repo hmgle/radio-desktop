@@ -151,10 +151,10 @@ func (s *Sidecar) connect(ctx context.Context) error {
 	if metaint > 16<<20 {
 		return errors.New("icy: metadata interval exceeds 16 MiB")
 	}
+	// Send headers immediately, before waiting for the first audio interval.
+	// An empty snapshot also clears a previous connection's track metadata.
+	s.onMeta(meta)
 	if metaint <= 0 {
-		if meta.Name != "" || meta.Genre != "" || meta.ArtworkURL != "" {
-			s.onMeta(meta)
-		}
 		return errNoMetaInt
 	}
 	s.mu.Lock()

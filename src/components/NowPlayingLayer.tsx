@@ -62,7 +62,7 @@ function StationDetails() {
             <p role="status" className={`flex items-center justify-center gap-2 text-xs font-medium ${playState === "failed" ? "text-red-600 dark:text-red-400" : "text-neutral-500 dark:text-neutral-400"}`}>
               {playing && <EqBars />}{status}
             </p>
-            <p className="mt-2 break-words text-base font-medium leading-relaxed">
+            <p key={title} className="metadata-in mt-2 break-words text-base font-medium leading-relaxed">
               {playState === "failed" ? errorText(playbackError) || m.failed() : active ? title || m.noTrackInfo() : m.notPlaying()}
             </p>
             {icyName && icyName !== station.name && <p className="mt-1 break-words text-xs text-neutral-500 dark:text-neutral-400">{icyName}</p>}
@@ -169,7 +169,7 @@ function CoverBig({ artwork, favicon }: { artwork?: string; favicon?: string }) 
 
   return (
     <div className="flex aspect-square w-full max-w-64 items-center justify-center overflow-hidden rounded-3xl border border-neutral-200 bg-white shadow-lg dark:border-neutral-800 dark:bg-neutral-900">
-      {src ? <img key={src} src={src} alt="" onError={() => setFailed((urls) => [...urls, src])} className="h-full w-full object-contain p-5" /> : <RadioIcon className="h-24 w-24 text-[var(--accent)]" />}
+      {src ? <img key={src} src={src} alt="" onError={() => setFailed((urls) => [...urls, src])} className="metadata-in h-full w-full object-contain p-5" /> : <RadioIcon className="h-24 w-24 text-[var(--accent)]" />}
     </div>
   );
 }

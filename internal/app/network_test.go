@@ -97,7 +97,9 @@ func TestNetworkPreferencesPersistenceAndMediaCoverage(t *testing.T) {
 	if art, err := fetchArtworkWithClient(t.Context(), station.Favicon, s.np.httpClient); err != nil || len(art) == 0 {
 		t.Fatalf("system artwork bypassed proxy: %v", err)
 	}
-	s.startSidecar(&PlayInfo{Station: station, Candidates: []string{station.URL}})
+	selected := PlayInfo{Station: station, Candidates: []string{station.URL}}
+	s.selectPlayback(&selected)
+	s.ReportPlaybackSource(selected.SessionID, 1, 0)
 	select {
 	case <-icyRequests:
 	case <-time.After(3 * time.Second):

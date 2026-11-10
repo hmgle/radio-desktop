@@ -94,8 +94,14 @@ body {
   animation: np-in 320ms ease-out;
 }
 
+@keyframes metadata-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.metadata-in { animation: metadata-in 180ms ease-out; }
+
 @media (prefers-reduced-motion: reduce) {
-  .np-layer, .np-layer-body {
+  .np-layer, .np-layer-body, .metadata-in {
     animation: none;
   }
 }

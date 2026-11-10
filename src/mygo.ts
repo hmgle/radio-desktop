@@ -32,6 +32,7 @@ export interface PlayInfo {
 /** PlaybackMeta identifies the playback session that produced the metadata. */
 export interface PlaybackMeta {
   sessionId: number;
+  sourceId: number;
   meta: Meta;
 }
 
@@ -218,8 +219,8 @@ export const Service = {
     return call("Service.OpenHomepage", rawURL);
   },
   /**
-   * PlayStation selects a station for playback: the ICY sidecar starts and
-   * the last-station preference is saved; the frontend <audio> plays
+   * PlayStation selects a session and saves the last-station preference.
+   * The frontend reports its chosen candidate before ICY starts, then plays
    * Candidates in order.
    */
   playStation(uuid: string): Promise<PlayInfo> {
@@ -244,6 +245,14 @@ export const Service = {
   /** RemoveHistory removes one station's listening records without changing playback. */
   removeHistory(uuid: string): Promise<void> {
     return call("Service.RemoveHistory", uuid);
+  },
+  /**
+   * ReportPlaybackSource follows the audio element's actual candidate. A new
+   * source ID invalidates metadata from retries of the same URL too. Index -1
+   * disconnects during backoff; callers cannot supply arbitrary sidecar URLs.
+   */
+  reportPlaybackSource(sessionID: number, sourceID: number, candidate: number): Promise<void> {
+    return call("Service.ReportPlaybackSource", sessionID, sourceID, candidate);
   },
   /**
    * ReportPlaybackState mirrors the frontend audio element's state into

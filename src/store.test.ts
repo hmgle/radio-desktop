@@ -3,7 +3,7 @@ import type { SearchResult, Station } from "./mygo";
 
 vi.mock("./player", () => ({ player: { setVolume: vi.fn(), arm: vi.fn(), stop: vi.fn(), toggle: vi.fn(), play: vi.fn(), recover: vi.fn() } }));
 vi.mock("./mygo", () => ({
-  Service: { search: vi.fn(), getStatus: vi.fn(), getSleepTimer: vi.fn().mockResolvedValue({ deadline: 0, generation: 0, expired: false }), setSleepTimer: vi.fn(), getPlayInfo: vi.fn(), setLastSource: vi.fn().mockResolvedValue(undefined), getSettings: vi.fn().mockResolvedValue({ language: "system", appearance: "system", resume: "selection", autoSyncDays: 7, closeBehavior: "hide", playbackAnimations: false }), reportPlaybackState: vi.fn(), playStation: vi.fn(), playURL: vi.fn(), setVolume: vi.fn().mockResolvedValue(undefined), addFavorite: vi.fn(), removeFavorite: vi.fn() },
+  Service: { search: vi.fn(), getStatus: vi.fn(), getSleepTimer: vi.fn().mockResolvedValue({ deadline: 0, generation: 0, expired: false }), setSleepTimer: vi.fn(), getPlayInfo: vi.fn(), setLastSource: vi.fn().mockResolvedValue(undefined), getSettings: vi.fn().mockResolvedValue({ language: "system", appearance: "system", resume: "selection", autoSyncDays: 7, closeBehavior: "hide", playbackAnimations: false }), reportPlaybackSource: vi.fn().mockResolvedValue(undefined), reportPlaybackState: vi.fn(), playStation: vi.fn(), playURL: vi.fn(), setVolume: vi.fn().mockResolvedValue(undefined), addFavorite: vi.fn(), removeFavorite: vi.fn() },
   events: Object.fromEntries(["mediaCommand", "uiCommand", "playbackRecovery", "icyMeta", "syncProgress", "syncDone", "settingsChanged", "sleepTimerChanged"].map((name) => [name, { on: vi.fn() }])),
 }));
 
@@ -171,12 +171,33 @@ describe("radio store", () => {
     vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
     await useRadio.getState().init();
     const listener = vi.mocked(events.icyMeta.on).mock.calls.at(-1)![0];
-    useRadio.setState({ station: { stationuuid: "" } as Station, playState: "playing", sessionId: 2, title: "current" });
-    listener({ sessionId: 1, meta: { title: "old", name: "wrong station", genre: "", artworkUrl: "old.jpg" } });
+    useRadio.setState({ station: { stationuuid: "" } as Station, playState: "playing", sessionId: 2, sourceId: 10, title: "current" });
+    listener({ sessionId: 1, sourceId: 10, meta: { title: "old", name: "wrong station", genre: "", artworkUrl: "old.jpg" } });
     expect(useRadio.getState().title).toBe("current");
-    listener({ sessionId: 2, meta: { title: "", name: "", genre: "", artworkUrl: "" } });
+    listener({ sessionId: 2, sourceId: 10, meta: { title: "", name: "", genre: "", artworkUrl: "" } });
     expect(useRadio.getState().title).toBe("");
     expect(useRadio.getState().artworkUrl).toBe("");
+  });
+
+  it("clears metadata on every source change and rejects the old candidate", async () => {
+    const { Service, events } = await import("./mygo");
+    const { player } = await import("./player");
+    const { useRadio } = await import("./store");
+    vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "", lastSyncAt: 0, catalogSize: 0, syncing: false });
+    vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
+    await useRadio.getState().init();
+    const stream = { stationuuid: "", name: "default", url: "https://test/live" } as Station;
+    useRadio.setState({ station: { ...stream, name: "old ICY" }, sessionId: 8, sourceId: 1,
+      title: "old song", artworkUrl: "old.jpg", playState: "connecting" });
+    player.onSource!(8, 2, 1, stream);
+    expect(useRadio.getState()).toMatchObject({ title: "", artworkUrl: "", icyName: "", station: { name: "default" } });
+    const onMeta = vi.mocked(events.icyMeta.on).mock.calls.at(-1)![0];
+    const meta = { title: "wrong", name: "wrong", genre: "", artworkUrl: "wrong.jpg" };
+    onMeta({ sessionId: 8, sourceId: 1, meta });
+    expect(useRadio.getState().title).toBe("");
+    onMeta({ sessionId: 8, sourceId: 2, meta: { ...meta, title: "new" } });
+    expect(useRadio.getState().title).toBe("new");
+    await vi.waitFor(() => expect(Service.reportPlaybackSource).toHaveBeenCalledWith(8, 2, 1));
   });
 
   it("shows player failure reasons and clears them when playback resumes", async () => {
@@ -213,7 +234,7 @@ describe("radio store", () => {
     expect(useRadio.getState().station?.name).toBe("Other");
   });
 
-  it("applies metadata received before the play response", async () => {
+  it("ignores metadata received before a candidate has been selected", async () => {
     const { Service, events } = await import("./mygo");
     const { useRadio } = await import("./store");
     vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "", lastSyncAt: 0, catalogSize: 0, syncing: false });
@@ -223,10 +244,10 @@ describe("radio store", () => {
     vi.mocked(Service.playURL).mockReturnValue(pending.promise);
     const play = useRadio.getState().playURL("https://example.com/live");
     useRadio.setState({ playState: "connecting" });
-    vi.mocked(events.icyMeta.on).mock.calls.at(-1)![0]({ sessionId: 3, meta: { title: "early title", name: "", genre: "", artworkUrl: "" } });
+    vi.mocked(events.icyMeta.on).mock.calls.at(-1)![0]({ sessionId: 3, sourceId: 1, meta: { title: "early title", name: "", genre: "", artworkUrl: "" } });
     pending.resolve({ sessionId: 3, station: { stationuuid: "" } as Station, candidates: ["https://example.com/live"] });
     await play;
-    expect(useRadio.getState().title).toBe("early title");
+    expect(useRadio.getState().title).toBe("");
   });
 
   it("cleans up a play response arriving after stop without restarting audio", async () => {

@@ -90,6 +90,7 @@ afterEach(() => {
 });
 
 const info = (candidates: string[]) => ({
+  sessionId: 1,
   station: { stationuuid: "uuid-1", name: "Test FM" },
   candidates,
 });
@@ -554,4 +555,20 @@ describe("player state machine", () => {
     expect(audio.src).toBe("https://b/1");
     expect(states().slice(-2)).toEqual(["playing", "connecting"]);
   });
+});
+
+it("reports actual candidate loads and disconnects with increasing source IDs", async () => {
+  const { player } = await import("./player");
+  const onSource = vi.fn();
+  player.onSource = onSource;
+  playerApi.play(info(["https://test/one", "https://test/two"]));
+  expect(onSource.mock.calls.at(-1)?.slice(0, 3)).toEqual([1, expect.any(Number), 0]);
+  for (let i = 0; i < 3; i++) {
+    audio.dispatch("ended");
+    expect(onSource.mock.calls.at(-1)?.[2]).toBe(-1);
+    await vi.advanceTimersByTimeAsync(7000);
+  }
+  expect(onSource.mock.calls.some((call) => call[2] === 1)).toBe(true);
+  const ids = onSource.mock.calls.map((call) => call[1]);
+  expect(ids.every((id, i) => i === 0 || id > ids[i - 1])).toBe(true);
 });

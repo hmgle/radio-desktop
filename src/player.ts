@@ -59,6 +59,9 @@ class RadioPlayer {
   private hlsProbe: AbortController | null = null;
   private loadID = 0;
   private error = "";
+  private sourceID = 0;
+
+  onSource: ((sessionId: number, sourceId: number, candidate: number, station: Station) => void) | null = null;
 
   onSnapshot: ((s: PlayerSnapshot) => void) | null = null;
 
@@ -121,6 +124,7 @@ class RadioPlayer {
     this.candidateFails = 0;
     this.reconnects = [];
     this.reported = false;
+    this.reportSource(-1);
     if (this.lastState === "playing" || this.lastState === "connecting") {
       this.fade(0, FADE_OUT_MS, () => {
         if (this.info === info) this.loadCurrent("connecting");
@@ -248,6 +252,7 @@ class RadioPlayer {
     }
     this.releaseSource();
     const loadID = this.loadID;
+    this.reportSource(this.candIdx);
     this.emit(next);
     this.fadeGen++;
     this.buffering = true;
@@ -342,7 +347,12 @@ class RadioPlayer {
     }
   }
 
+  private reportSource(candidate: number) {
+    if (this.info?.sessionId) this.onSource?.(this.info.sessionId, ++this.sourceID, candidate, this.info.station);
+  }
+
   private releaseSource() {
+    this.reportSource(-1);
     this.loadID++;
     this.clearWatchdog();
     this.clearSourceTimer();

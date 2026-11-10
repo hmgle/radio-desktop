@@ -99,7 +99,7 @@ func TestSidecarDecodesMetadata(t *testing.T) {
 		"ºÓÍ¼ - ×Ï´¨Â¼",
 		"李克\xe5\x8b?- 飞\xe8?",
 	}
-	want := []string{"正常中文 - Café", "黄凯芹 - 蝶恋花", "张国荣 - 中文电台", "河图 - 紫川录", "李克�?- 飞�?"}
+	want := []string{"", "正常中文 - Café", "黄凯芹 - 蝶恋花", "张国荣 - 中文电台", "河图 - 紫川录", "李克�?- 飞�?"}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("icy-metaint", "8")
 		w.Header().Set("icy-name", "AsiaFM亚洲经典台")
