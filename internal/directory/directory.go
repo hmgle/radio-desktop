@@ -236,11 +236,9 @@ func (c *Client) FetchAll(ctx context.Context, onProgress func(Progress)) ([]mod
 		if len(page) > PageSize {
 			return nil, fmt.Errorf("directory: page at offset %d returned %d rows (pagination error)", offset, len(page))
 		}
-		accepted := 0
 		for _, st := range page {
 			if valid(st) {
 				all = append(all, st)
-				accepted++
 			}
 		}
 		seen += len(page)

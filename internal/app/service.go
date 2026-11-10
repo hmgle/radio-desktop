@@ -99,10 +99,8 @@ type Service struct {
 	mu          sync.Mutex
 	currentUUID string
 	sidecar     *icy.Sidecar
-	playingURL  string
 	sessionID   uint64
 	syncing     bool
-	syncCancel  context.CancelFunc
 }
 
 // uiChanged fires the state hook, if any.
@@ -350,7 +348,6 @@ func (s *Service) stopPlaybackLocked() {
 		s.sidecar.Stop()
 		s.sidecar = nil
 	}
-	s.playingURL = ""
 	s.currentUUID = ""
 	s.np.clear()
 }
@@ -440,19 +437,16 @@ func (s *Service) SyncNow() {
 		s.mu.Unlock()
 		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
 	s.syncing = true
-	s.syncCancel = cancel
 	s.mu.Unlock()
 
 	go func() {
-		result := s.sync(ctx)
+		result := s.sync(context.Background())
 		if result.Error != "" {
 			log.Printf("sync: %s", result.Error)
 		}
 		s.mu.Lock()
 		s.syncing = false
-		s.syncCancel = nil
 		s.mu.Unlock()
 		EventSyncDone.Broadcast(result)
 	}()
@@ -510,12 +504,11 @@ func (s *Service) startSidecar(info *PlayInfo) {
 	s.np.setStation(info.Station.Name, info.Station.Country)
 	s.np.setArtURL(info.Station.Favicon)
 	s.np.setState(mygo.PlaybackPaused)
-	s.playingURL = info.Candidates[0]
 	transport := netproxy.Transport()
 	if s.network != nil {
 		transport = s.network.Transport
 	}
-	s.sidecar = icy.StartWithTransport(s.playingURL, userAgent, func(m icy.Meta) {
+	s.sidecar = icy.StartWithTransport(info.Candidates[0], userAgent, func(m icy.Meta) {
 		publicMeta := m
 		publicMeta.ArtworkURL = s.mediaURL(m.ArtworkURL)
 		EventICYMeta.Broadcast(PlaybackMeta{SessionID: sessionID, Meta: publicMeta})
