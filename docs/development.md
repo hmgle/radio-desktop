@@ -139,6 +139,12 @@ Publish the reviewed draft from GitHub or with `gh release edit v0.3.0 --draft=f
 
 ## Source map
 
+Station rows use memoization and subscribe only to their own playback state.
+The 500-row Profiler regression verifies that playback changes update the
+active row, and a station switch updates the old and new rows. The list is
+not virtualized; measure scrolling on target WebViews before adding that
+complexity. This render-count check does not measure scrolling frame rate.
+
 | Path | Responsibility |
 | --- | --- |
 | `main.go` | App lifecycle, native menus, tray, system media integration |

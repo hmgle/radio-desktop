@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { Profiler } from "react";
 import { useRadio } from "../store";
 import type { Station } from "../mygo";
-import { StationList } from "./StationList";
+import { StationList, StationRow } from "./StationList";
 
 vi.mock("../player", () => ({ player: {} }));
 vi.mock("../mygo", () => ({ Service: {}, events: {} }));
@@ -36,6 +37,21 @@ it("shows a random sample without observing infinite scroll", () => {
   render(<StationList />);
   expect(observers).toHaveLength(0);
   expect(screen.getByText("Random sample: 1 of 500")).toBeTruthy();
+});
+
+it("only renders the affected playback rows in a 500-row list", () => {
+  const rows = Array.from({ length: 500 }, (_, i) => station(String(i)));
+  useRadio.setState({ station: rows[0], playState: "paused", source: "all" });
+  const committed = vi.fn();
+  render(<>{rows.map((s) => <Profiler key={s.stationuuid} id={s.stationuuid} onRender={committed}>
+    <StationRow station={s} selected={false} />
+  </Profiler>)}</>);
+  committed.mockClear();
+  act(() => useRadio.setState({ playState: "playing" }));
+  expect(committed.mock.calls.map(([id]) => id)).toEqual(["0"]);
+  committed.mockClear();
+  act(() => useRadio.setState({ station: rows[1], playState: "connecting" }));
+  expect(committed.mock.calls.map(([id]) => id)).toEqual(["0", "1"]);
 });
 
 it("keeps delisted history playable and allows removing its records", () => {

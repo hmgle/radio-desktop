@@ -1,5 +1,5 @@
 import { messages as m } from "../locales";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useRadio } from "../store";
 import type { Station } from "../mygo";
@@ -7,13 +7,12 @@ import { Service } from "../mygo";
 import { EqBars, HeartIcon, RadioIcon, CountryFlag } from "./ui";
 import { ErrorDetails } from "./ErrorDetails";
 
-function StationRow(props: { station: Station; selected: boolean }) {
+export const StationRow = memo(function StationRow(props: { station: Station; selected: boolean }) {
   const { station, selected } = props;
   const playStation = useRadio((s) => s.playStation);
   const toggleFavorite = useRadio((s) => s.toggleFavorite);
-  const playState = useRadio((s) => s.playState);
-  const currentUUID = useRadio((s) => s.station?.stationuuid);
-  const active = currentUUID === station.stationuuid;
+  const playState = useRadio((s) => s.station?.stationuuid === station.stationuuid ? s.playState : null);
+  const active = playState !== null;
   const playing = active && playState === "playing";
   const history = useRadio((s) => s.source === "history");
   const removeHistory = useRadio((s) => s.removeHistory);
@@ -121,7 +120,7 @@ function StationRow(props: { station: Station; selected: boolean }) {
       )}
     </div>
   );
-}
+});
 
 export function StationList() {
   const { items, total, loading, loadingMore, loadMore, source, refresh, playStation } =
