@@ -138,12 +138,12 @@ The real WebView regression requires a graphical session (or `xvfb-run`), Go, Bu
 Linux desktop smoke test:
 
 ```sh
-uv run --no-project tools/test-desktop.py
+dbus-run-session -- uv run --no-project tools/test-desktop.py
 # On a headless Linux machine with Xvfb and D-Bus installed:
 dbus-run-session -- xvfb-run -a uv run --no-project tools/test-desktop.py
 ```
 
-This builds the app with the `radio_e2e` tag and the inspector enabled, then uses MyGo Automation to change the theme, language, and proxy through settings and verify them after restart. A local proxy serves synthetic audio and artwork for an unresolvable destination, rejects other requests, and verifies a real native media request. The second launch has conflicting proxy environment variables to verify the saved manual policy takes precedence. Playback is muted. It needs the ordinary Linux runtime libraries, Go, Bun, uv, a graphical session, and working media components; no public streams are used. Private temporary XDG directories and an automation socket isolate app state. Failures print app logs and page text. Set `RADIO_DESKTOP_CAPTURE` to a PNG path to capture the settings page. The test currently supports Linux; normal builds exclude the automation import.
+This builds the app with the `radio_e2e` tag and the inspector enabled, then uses MyGo Automation to change the theme, language, and proxy through settings and verify them after restart. A local proxy serves synthetic audio and artwork for an unresolvable destination, rejects other requests, and verifies a real native media request. The second launch has conflicting proxy environment variables to verify the saved manual policy takes precedence. A stalled stream verifies that the real MPRIS PlayPause command cancels connecting playback. Playback is muted. It needs `gdbus`, a session bus, the ordinary Linux runtime libraries, Go, Bun, uv, a graphical session, and working media components; no public streams are used. Private temporary XDG directories and an automation socket isolate app state. Failures print app logs and page text. Set `RADIO_DESKTOP_CAPTURE` to a PNG path to capture the settings page. The test currently supports Linux; normal builds exclude the automation import.
 
 ## Packages
 

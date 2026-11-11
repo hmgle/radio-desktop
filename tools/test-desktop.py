@@ -2,7 +2,7 @@
 """Test native menus, WebView settings and persistence on Linux.
 
 Run: uv run --no-project tools/test-desktop.py
-Requires Go, Bun, WebKitGTK 4.1, GTK 3, libpulse and a display (or xvfb-run).
+Requires Go, Bun, WebKitGTK 4.1, GTK 3, libpulse, gdbus, a session bus and a display.
 The debug build uses radio_e2e; all app data and sockets are temporary.
 """
 
@@ -27,8 +27,14 @@ REPO = Path(__file__).resolve().parents[1]
 
 class OfflineProxy(http.server.BaseHTTPRequestHandler):
     native_requests = 0
+    release_stalled = threading.Event()
 
     def do_GET(self):
+        if self.path == "http://media.invalid/stalled.wav":
+            # No headers or audio until PlayPause has cancelled this load.
+            type(self).release_stalled.wait(timeout=15)
+            self.close_connection = True
+            return
         if self.path == "http://media.invalid/native.wav":
             if self.headers.get("Icy-MetaData") != "1":
                 type(self).native_requests += 1
@@ -240,11 +246,36 @@ def exercise(root, proxy_port):
                 # and synthetic content. The destination cannot resolve
                 # without this local proxy serving it.
                 app.eval("const original = HTMLMediaElement.prototype.play; HTMLMediaElement.prototype.play = function() { "
-                         "this.muted = true; window.__testNativeMediaURL = this.src; return original.call(this); }; "
-                         "document.body.dispatchEvent(new KeyboardEvent('keydown', {key: 'l', ctrlKey: true, bubbles: true})); true")
-                app.wait(lambda: app.eval("!!document.querySelector('input[aria-label=\"流地址\"]')"), "URL dialog")
-                app.fill("流地址", "http://media.invalid/native.wav")
-                app.eval("document.querySelector('input[aria-label=\"流地址\"]').form.requestSubmit(); true")
+                         "this.muted = true; window.__testNativeMediaURL = this.src; return original.call(this); }; true")
+
+                def play_url(url):
+                    app.eval("document.body.dispatchEvent(new KeyboardEvent('keydown', {key: 'l', ctrlKey: true, bubbles: true})); true")
+                    app.wait(lambda: app.eval("!!document.querySelector('input[aria-label=\"流地址\"]')"), "URL dialog")
+                    app.fill("流地址", url)
+                    app.eval("document.querySelector('input[aria-label=\"流地址\"]').form.requestSubmit(); true")
+
+                dest = f"org.mpris.MediaPlayer2.radio-desktop.instance{app.process.pid}"
+                mpris = ["gdbus", "call", "--session", "--timeout", "2",
+                         "--dest", dest, "--object-path", "/org/mpris/MediaPlayer2", "--method"]
+                play_url("http://media.invalid/stalled.wav")
+                try:
+                    app.wait(lambda: app.eval("document.querySelector('footer button[title=\"暂停\"]') !== null"),
+                             "connecting player")
+                    def native_playback_active():
+                        result = subprocess.run(mpris + ["org.freedesktop.DBus.Properties.Get",
+                                                         "org.mpris.MediaPlayer2.Player", "PlaybackStatus"],
+                                                capture_output=True, text=True)
+                        return result.returncode == 0 and "'Playing'" in result.stdout
+
+                    app.wait(native_playback_active, "MPRIS active during connection")
+                    subprocess.run(mpris + ["org.mpris.MediaPlayer2.Player.PlayPause"],
+                                   check=True, capture_output=True)
+                    app.wait(lambda: app.eval("document.querySelector('footer button[aria-label=\"停止播放\"]')?.disabled === true"),
+                             "MPRIS PlayPause cancelled connection")
+                finally:
+                    OfflineProxy.release_stalled.set()
+
+                play_url("http://media.invalid/native.wav")
                 app.wait(lambda: app.eval("window.__testNativeMediaURL?.startsWith('http://127.0.0.1:')"), "native audio uses relay")
                 app.wait(lambda: OfflineProxy.native_requests > 0, "native request reached the selected proxy")
                 app.wait(lambda: app.eval("!!document.querySelector('footer img')?.naturalWidth"), "cover loaded through proxy")
@@ -260,7 +291,7 @@ def exercise(root, proxy_port):
             raise
         finally:
             app.close()
-    print("PASS: native menus, settings persistence, manual proxy, native audio routing and cover image")
+    print("PASS: native menus, settings persistence, manual proxy, native audio routing, cover image and MPRIS cancellation")
 
 
 def main():

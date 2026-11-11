@@ -230,7 +230,7 @@ export const Service = {
   playURL(url: string): Promise<PlayInfo> {
     return call("Service.PlayURL", url);
   },
-  /** PlayingNow reports whether the frontend reported audio playing. */
+  /** PlayingNow reports active playback intent, including connecting. */
   playingNow(): Promise<boolean> {
     return call("Service.PlayingNow");
   },
@@ -256,8 +256,8 @@ export const Service = {
   },
   /**
    * ReportPlaybackState mirrors the frontend audio element's state into
-   * the system's media controls: "playing", "paused" or anything else
-   * clears them.
+   * the system's media controls. Connecting exposes Pause so the media toggle
+   * can cancel initial loads and reconnects.
    */
   reportPlaybackState(state: string, sessionID: number): Promise<void> {
     return call("Service.ReportPlaybackState", state, sessionID);

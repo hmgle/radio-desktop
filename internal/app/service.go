@@ -125,7 +125,7 @@ func (s *Service) uiChanged() {
 	}
 }
 
-// PlayingNow reports whether the frontend reported audio playing.
+// PlayingNow reports active playback intent, including connecting.
 func (s *Service) PlayingNow() bool {
 	s.np.mu.Lock()
 	defer s.np.mu.Unlock()
@@ -381,8 +381,8 @@ func (s *Service) stopPlaybackLocked() {
 }
 
 // ReportPlaybackState mirrors the frontend audio element's state into
-// the system's media controls: "playing", "paused" or anything else
-// clears them.
+// the system's media controls. Connecting exposes Pause so the media toggle
+// can cancel initial loads and reconnects.
 func (s *Service) ReportPlaybackState(state string, sessionID uint64) {
 	s.mu.Lock()
 	if s.closing || sessionID == 0 || sessionID != s.sessionID {
@@ -390,14 +390,11 @@ func (s *Service) ReportPlaybackState(state string, sessionID uint64) {
 		return
 	}
 	switch state {
-	case "playing":
+	case "playing", "connecting":
 		s.resumeSidecarLocked()
 		s.np.setState(mygo.PlaybackPlaying)
 	case "paused", "ready":
 		s.stopSidecarLocked()
-		s.np.setState(mygo.PlaybackPaused)
-	case "connecting":
-		s.resumeSidecarLocked()
 		s.np.setState(mygo.PlaybackPaused)
 	default: // idle, failed
 		s.stopPlaybackLocked()
@@ -549,7 +546,7 @@ func (s *Service) selectPlayback(info *PlayInfo) error {
 	s.currentUUID = info.Station.StationUUID
 	s.np.setStation(info.Station.Name, info.Station.Country)
 	s.np.setArtURL(info.Station.Favicon)
-	s.np.setState(mygo.PlaybackPaused)
+	s.np.setState(mygo.PlaybackPlaying)
 	return nil
 }
 
