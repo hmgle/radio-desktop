@@ -80,7 +80,7 @@ it("queries a Chinese country prefix and selects its original code", async () =>
   expect(search.getAttribute("placeholder")).toBe(m.searchCountryPrefix());
   fireEvent.change(search, { target: { value: "中" } });
   const china = await screen.findByRole("button", { name: /china/ });
-  expect(Service.countries).toHaveBeenLastCalledWith("中");
+  expect(Service.countries).toHaveBeenLastCalledWith("中", "all");
   expect(screen.queryByRole("button", { name: /central african republic/ })).not.toBeNull();
   fireEvent.keyDown(search, { key: "ArrowDown" });
   expect(document.activeElement).toBe(china);
@@ -383,4 +383,12 @@ it("keeps rows and keyboard focus when a prefix query fails", async () => {
   fireEvent.keyDown(germany, { key: "ArrowDown" });
   expect(document.activeElement).toBe(screen.getByRole("button", { name: /France/ }));
   errorLog.mockRestore();
+});
+
+it("loads facet suggestions for the current station source", async () => {
+  vi.mocked(Service.countries).mockResolvedValue([{ value: "FR", label: "France", count: 1 }]);
+  render(<FacetSelect kind="country" source="favorites" label="Country" value="" onChange={() => {}} />);
+  fireEvent.click(screen.getByRole("button", { name: /Country/ }));
+  expect(await screen.findByRole("button", { name: /France/ })).toBeTruthy();
+  expect(Service.countries).toHaveBeenLastCalledWith("", "favorites");
 });

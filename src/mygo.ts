@@ -173,8 +173,8 @@ export const Service = {
     return call("Service.CopyText", text);
   },
   /** Countries lists country facets for the filter dropdown. */
-  countries(prefix: string): Promise<Facet[]> {
-    return call("Service.Countries", prefix);
+  countries(prefix: string, source: string): Promise<Facet[]> {
+    return call("Service.Countries", prefix, source);
   },
   /**
    * CurrentFavorite reports whether the current station is favorited;
@@ -211,8 +211,8 @@ export const Service = {
     return call("Service.GetStatus");
   },
   /** Languages lists language facets for the filter dropdown. */
-  languages(prefix: string): Promise<Facet[]> {
-    return call("Service.Languages", prefix);
+  languages(prefix: string, source: string): Promise<Facet[]> {
+    return call("Service.Languages", prefix, source);
   },
   /** OpenHomepage opens station links in the default browser. */
   openHomepage(rawURL: string): Promise<void> {
@@ -307,8 +307,8 @@ export const Service = {
     return call("Service.SyncNow");
   },
   /** Tags lists tag facets for the filter dropdown. */
-  tags(prefix: string): Promise<Facet[]> {
-    return call("Service.Tags", prefix);
+  tags(prefix: string, source: string): Promise<Facet[]> {
+    return call("Service.Tags", prefix, source);
   },
   /**
    * UpdateSettings persists a validated patch before publishing it. Failed

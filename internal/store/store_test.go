@@ -123,9 +123,9 @@ func TestFacetCountsDistinctStations(t *testing.T) {
 	}
 	for _, query := range []struct {
 		name string
-		load func(string, int) ([]Facet, error)
+		load func(string, string, int) ([]Facet, error)
 	}{{"language", s.Languages}, {"tag", s.Tags}} {
-		rows, err := query.load("", 300)
+		rows, err := query.load("", "all", 300)
 		if err != nil || len(rows) == 0 {
 			t.Fatalf("%s facets: %v, %v", query.name, rows, err)
 		}
@@ -415,11 +415,11 @@ func TestCustomTokensSurviveUpdateAndPublish(t *testing.T) {
 			t.Fatalf("search %+v: %+v, %v", req, res, err)
 		}
 	}
-	tags, err := s.Tags("unique-tag", 10)
+	tags, err := s.Tags("unique-tag", "all", 10)
 	if err != nil || len(tags) != 1 || tags[0].Count != 1 {
 		t.Fatalf("tags: %+v, %v", tags, err)
 	}
-	countries, err := s.Countries("_", 10)
+	countries, err := s.Countries("_", "all", 10)
 	if err != nil || len(countries) != 0 {
 		t.Fatalf("countries: %+v, %v", countries, err)
 	}
@@ -489,22 +489,22 @@ func TestFacets(t *testing.T) {
 	de.Country, de.CountryCode, de.Language, de.LanguageCodes, de.Tags = "Germany", "DE", "german", "de", "rock"
 	mustPublish(t, s, de, station("bbbbbbbb-1111-2222-3333-444444444444", "Fr"))
 
-	cs, err := s.Countries("", 10)
+	cs, err := s.Countries("", "all", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(cs) != 2 || cs[0].Value == "" {
 		t.Fatalf("countries: %+v", cs)
 	}
-	cs, _ = s.Countries("d", 10)
+	cs, _ = s.Countries("d", "all", 10)
 	if len(cs) != 1 || cs[0].Value != "DE" {
 		t.Fatalf("country prefix d: %+v", cs)
 	}
-	ls, _ := s.Languages("ger", 10)
+	ls, _ := s.Languages("ger", "all", 10)
 	if len(ls) != 1 || ls[0].Value != "german" {
 		t.Fatalf("languages: %+v", ls)
 	}
-	ts, _ := s.Tags("", 10)
+	ts, _ := s.Tags("", "all", 10)
 	if len(ts) != 3 { // rock, jazz, news
 		t.Fatalf("tags: %+v", ts)
 	}
@@ -572,7 +572,7 @@ func TestCountryFacetsChinesePrefixes(t *testing.T) {
 		{"澳门", 1, []string{"MO"}},
 	} {
 		t.Run(fmt.Sprintf("%s/%d", tc.prefix, tc.limit), func(t *testing.T) {
-			facets, err := s.Countries(tc.prefix, tc.limit)
+			facets, err := s.Countries(tc.prefix, "all", tc.limit)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -740,5 +740,84 @@ func TestCancelledPublicationRollsBackActiveTransaction(t *testing.T) {
 	result, err := s.Search(SearchRequest{})
 	if err != nil || result.Total != 1 || result.Items[0].StationUUID != "old" {
 		t.Fatalf("cancelled publication damaged the previous catalog: %+v, %v", result, err)
+	}
+}
+
+func TestDelistedStationsKeepSearchTokensAndSourceFacets(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "catalog.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	old := station("old", "Archived")
+	old.Language, old.LanguageCodes, old.Tags = "Français", "fr", " Jazz, Jazz "
+	old.Country, old.CountryCode = "France", "FR"
+	live := station("live", "Live")
+	live.Language, live.LanguageCodes, live.Tags, live.Country, live.CountryCode = "English", "en", "rock", "Canada", "CA"
+	if err := s.PublishCatalog([]model.Station{old, live}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddFavorite(old.StationUUID); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := s.AddPlay(old.StationUUID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.PublishCatalog([]model.Station{live}); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		for _, source := range []string{"favorites", "history", "all", "custom"} {
+			want := 0
+			if source == "favorites" || source == "history" {
+				want = 1
+			}
+			for _, req := range []SearchRequest{{Language: "FRANÇAIS"}, {Language: "fr"}, {Tag: "Jazz"}, {Language: "fr", Tag: "jazz"}} {
+				req.Source = source
+				res, err := s.Search(req)
+				if err != nil || res.Total != want || len(res.Items) != want || want == 1 && !res.Items[0].Inactive {
+					t.Errorf("search %+v: %+v, %v", req, res, err)
+				}
+			}
+			for _, facet := range []struct {
+				load          func(string, string, int) ([]Facet, error)
+				prefix, value string
+			}{{s.Countries, "法", "FR"}, {s.Languages, "fran", "français"}, {s.Tags, "jaz", "jazz"}} {
+				values, err := facet.load(facet.prefix, source, 10)
+				if err != nil || len(values) != want || want == 1 && (values[0].Value != facet.value || values[0].Count != 1) {
+					t.Errorf("facet %q in %s: %+v, %v", facet.value, source, values, err)
+				}
+			}
+		}
+	}
+	check()
+
+	// Recreate a v1 database after a catalog update removed the archived tokens.
+	if _, err := s.db.Exec("DELETE FROM station_lang WHERE uuid = 'old'; DELETE FROM station_tag WHERE uuid = 'old'; PRAGMA user_version = 1"); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check()
+
+	// When the station returns, replace its old tokens with the new ones.
+	old.Tags, old.Language, old.LanguageCodes = "blues", "English", "en"
+	if err := s.PublishCatalog([]model.Station{old, live}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.Search(SearchRequest{Source: "favorites", Tag: "jazz"})
+	if err != nil || res.Total != 0 {
+		t.Fatalf("relisted station retained old tags: %+v, %v", res, err)
+	}
+	res, err = s.Search(SearchRequest{Source: "favorites", Tag: "blues", Language: "en"})
+	if err != nil || res.Total != 1 || len(res.Items) != 1 || res.Items[0].Inactive {
+		t.Fatalf("relisted station did not get new tokens: %+v, %v", res, err)
 	}
 }

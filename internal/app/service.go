@@ -225,18 +225,18 @@ func (s *Service) GetStation(uuid string) (model.Station, error) {
 }
 
 // Countries lists country facets for the filter dropdown.
-func (s *Service) Countries(prefix string) ([]store.Facet, error) {
-	return s.store.Countries(prefix, 300)
+func (s *Service) Countries(prefix, source string) ([]store.Facet, error) {
+	return s.store.Countries(prefix, source, 300)
 }
 
 // Languages lists language facets for the filter dropdown.
-func (s *Service) Languages(prefix string) ([]store.Facet, error) {
-	return s.store.Languages(prefix, 300)
+func (s *Service) Languages(prefix, source string) ([]store.Facet, error) {
+	return s.store.Languages(prefix, source, 300)
 }
 
 // Tags lists tag facets for the filter dropdown.
-func (s *Service) Tags(prefix string) ([]store.Facet, error) {
-	return s.store.Tags(prefix, 300)
+func (s *Service) Tags(prefix, source string) ([]store.Facet, error) {
+	return s.store.Tags(prefix, source, 300)
 }
 
 // ---- favorites ----

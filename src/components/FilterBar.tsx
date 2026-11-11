@@ -54,6 +54,8 @@ export function FilterBar() {
 
       <div className="flex flex-wrap items-center gap-1.5">
         <FacetSelect
+          key={source + "-country"}
+          source={source}
           label={m.country()}
           kind="country"
           value={country}
@@ -64,6 +66,8 @@ export function FilterBar() {
           }}
         />
         <FacetSelect
+          key={source + "-language"}
+          source={source}
           label={m.language()}
           kind="language"
           value={language}
@@ -74,6 +78,8 @@ export function FilterBar() {
           }}
         />
         <FacetSelect
+          key={source + "-tag"}
+          source={source}
           label={m.tag()}
           kind="tag"
           value={tag}

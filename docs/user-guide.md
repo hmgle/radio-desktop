@@ -38,6 +38,8 @@ Stations removed from the latest directory remain visible in Favorites and
 Recently played with a **Delisted** badge. You can still try playing them,
 remove their favorite mark, or remove all of a station's listening records
 using the × control in Recently played. Removing history does not stop playback.
+Language and tag filters still match delisted stations in those lists. Country,
+language, and tag counts reflect the selected station list.
 
 Use the heart beside a station or in the player bar to toggle favorites. **Recently played** keeps up to 1,000 listening records. In Settings, **Clear listening history** removes these records after confirmation; favorites, custom stations, and current playback remain.
 

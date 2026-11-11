@@ -1,3 +1,4 @@
+import type { Source } from "../store";
 import { messages as m } from "../locales";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Service } from "../mygo";
@@ -79,11 +80,12 @@ function countryFacetLabel(facet: Facet, locale: string): string {
 export function FacetSelect(props: {
   label: string;
   kind: "country" | "language" | "tag";
+  source?: Source;
   value: string;
   display?: string;
   onChange: (value: string, label: string) => void;
 }) {
-  const { label, kind, value, display, onChange } = props;
+  const { label, kind, source = "all", value, display, onChange } = props;
   const [open, setOpen] = useState(false);
   const [facets, setFacets] = useState<Facet[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -143,10 +145,10 @@ export function FacetSelect(props: {
       try {
         const list =
           kind === "country"
-            ? await Service.countries(prefix)
+            ? await Service.countries(prefix, source)
             : kind === "language"
-              ? await Service.languages(prefix)
-              : await Service.tags(prefix);
+              ? await Service.languages(prefix, source)
+              : await Service.tags(prefix, source);
         if (active) deliver({ rows: list });
       } catch (e) {
         console.error("facets failed", e);
@@ -155,7 +157,7 @@ export function FacetSelect(props: {
     };
     const timer = setTimeout(() => void load(), prefix ? 200 : 0);
     return () => { active = false; clearTimeout(timer); };
-  }, [open, kind, prefix, deliver]);
+  }, [open, kind, source, prefix, deliver]);
 
   // Deliver held results only after the press has become a click, so the click
   // still lands on the row it started on.

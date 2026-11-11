@@ -140,18 +140,82 @@ func migrate(db *sql.DB) error {
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 1 {
+	if version > 2 {
 		return fmt.Errorf("store: database schema v%d is newer than this app", version)
 	}
 	if _, err := db.Exec(schemaV1); err != nil {
 		return err
 	}
-	if version < 1 {
-		if _, err := db.Exec("PRAGMA user_version = 1"); err != nil {
+	if version < 2 {
+		return backfillArchivedFacets(db)
+	}
+	return nil
+}
+
+// Restore tokens that older catalog publications dropped for inactive stations.
+func backfillArchivedFacets(db *sql.DB) error {
+	ctx := context.Background()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	langs, tags, err := prepareFacetInserts(ctx, tx)
+	if err != nil {
+		return err
+	}
+	defer langs.Close()
+	defer tags.Close()
+	for _, table := range []string{"station_lang", "station_tag"} {
+		if _, err := tx.Exec("DELETE FROM " + table + " WHERE uuid IN (SELECT uuid FROM stations WHERE active = 0)"); err != nil {
 			return err
 		}
 	}
-	return nil
+
+	const batchSize = 512
+	var last string
+	for {
+		batch, err := readArchivedBatch(tx, last, batchSize)
+		if err != nil {
+			return err
+		}
+		for _, st := range batch {
+			if err := insertFacets(ctx, langs, tags, st); err != nil {
+				return err
+			}
+		}
+		if len(batch) < batchSize {
+			break
+		}
+		last = batch[len(batch)-1].StationUUID
+	}
+	if _, err := tx.Exec("PRAGMA user_version = 2"); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func readArchivedBatch(tx *sql.Tx, after string, limit int) ([]model.Station, error) {
+	rows, err := tx.Query("SELECT uuid, json FROM stations WHERE active = 0 AND uuid > ? ORDER BY uuid LIMIT ?", after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var batch []model.Station
+	for rows.Next() {
+		var uuid, raw string
+		if err := rows.Scan(&uuid, &raw); err != nil {
+			return nil, err
+		}
+		var st model.Station
+		if err := json.Unmarshal([]byte(raw), &st); err != nil {
+			// Search also skips corrupt JSON. Keep the paging cursor.
+			st = model.Station{}
+		}
+		st.StationUUID = uuid
+		batch = append(batch, st)
+	}
+	return batch, rows.Err()
 }
 
 // ---- search ----
@@ -208,10 +272,7 @@ func (s *Store) Search(req SearchRequest) (SearchResult, error) {
 }
 
 func searchWhere(req SearchRequest) (string, []any) {
-	conds := []string{"1 = 1"}
-	if req.Source != "favorites" && req.Source != "history" {
-		conds = append(conds, "active = 1")
-	}
+	conds := []string{sourceCondition(req.Source)}
 	var args []any
 
 	if req.Query != "" {
@@ -234,15 +295,21 @@ func searchWhere(req SearchRequest) (string, []any) {
 		conds = append(conds, "bitrate >= ?")
 		args = append(args, req.MinBitrate)
 	}
-	switch req.Source {
-	case "favorites":
-		conds = append(conds, "uuid IN (SELECT uuid FROM favorites)")
-	case "custom":
-		conds = append(conds, "custom = 1")
-	case "history":
-		conds = append(conds, "uuid IN (SELECT uuid FROM history)")
-	}
 	return "WHERE " + strings.Join(conds, " AND "), args
+}
+
+// Results and facet counts use the same source boundary.
+func sourceCondition(source string) string {
+	switch source {
+	case "favorites":
+		return "uuid IN (SELECT uuid FROM favorites)"
+	case "history":
+		return "uuid IN (SELECT uuid FROM history)"
+	case "custom":
+		return "active = 1 AND custom = 1"
+	default:
+		return "active = 1"
+	}
 }
 
 func searchOrder(req SearchRequest) string {
@@ -409,8 +476,8 @@ func (s *Store) RemoveCustomStation(uuid string) error {
 
 // Countries lists country facets (value = ISO code) with station counts.
 // Prefixes match codes, catalog names, or Simplified Chinese names and aliases.
-func (s *Store) Countries(prefix string, limit int) ([]Facet, error) {
-	q := "SELECT country, MAX(countryname), COUNT(*) n FROM stations WHERE active = 1 AND country <> ''"
+func (s *Store) Countries(prefix, source string, limit int) ([]Facet, error) {
+	q := "SELECT country, MAX(countryname), COUNT(*) n FROM stations WHERE " + sourceCondition(source) + " AND country <> ''"
 	args := []any{}
 	if p := strings.TrimSpace(prefix); p != "" {
 		q += " AND (country LIKE ? ESCAPE '\\' OR countryname LIKE ? ESCAPE '\\'"
@@ -452,25 +519,31 @@ func chineseCountryPrefixCodes(prefix string) []string {
 }
 
 // Languages lists language facets from the lang junction table.
-func (s *Store) Languages(prefix string, limit int) ([]Facet, error) {
-	q := "SELECT lang, lang, COUNT(DISTINCT uuid) n FROM station_lang WHERE lang <> ''"
-	args := []any{}
-	if p := strings.TrimSpace(prefix); p != "" {
-		q += " AND lang LIKE ? ESCAPE '\\'"
-		args = append(args, escapeLike(strings.ToLower(p))+"%")
-	}
-	return s.queryFacets(q+" GROUP BY lang ORDER BY n DESC, lang", limit, args)
+func (s *Store) Languages(prefix, source string, limit int) ([]Facet, error) {
+	return s.tokenFacets("station_lang", "lang", prefix, source, limit)
 }
 
 // Tags lists tag facets from the tag junction table.
-func (s *Store) Tags(prefix string, limit int) ([]Facet, error) {
-	q := "SELECT tag, tag, COUNT(DISTINCT uuid) n FROM station_tag WHERE tag <> ''"
+func (s *Store) Tags(prefix, source string, limit int) ([]Facet, error) {
+	return s.tokenFacets("station_tag", "tag", prefix, source, limit)
+}
+
+func (s *Store) tokenFacets(table, column, prefix, source string, limit int) ([]Facet, error) {
+	q := "SELECT " + column + ", " + column + ", COUNT(DISTINCT uuid) n FROM " + table + " WHERE " + column + " <> ''"
+	switch source {
+	case "favorites", "history", "custom":
+		q += " AND uuid IN (SELECT uuid FROM stations WHERE " + sourceCondition(source) + ")"
+	default:
+		// Token rows are written and deleted with their station. Exclude
+		// archived IDs without materializing the entire active catalog.
+		q += " AND uuid NOT IN (SELECT uuid FROM stations WHERE active = 0)"
+	}
 	args := []any{}
 	if p := strings.TrimSpace(prefix); p != "" {
-		q += " AND tag LIKE ? ESCAPE '\\'"
+		q += " AND " + column + " LIKE ? ESCAPE '\\'"
 		args = append(args, escapeLike(strings.ToLower(p))+"%")
 	}
-	return s.queryFacets(q+" GROUP BY tag ORDER BY n DESC, tag", limit, args)
+	return s.queryFacets(q+" GROUP BY "+column+" ORDER BY n DESC, "+column, limit, args)
 }
 
 func (s *Store) queryFacets(query string, limit int, args []any) ([]Facet, error) {
@@ -563,13 +636,6 @@ func (s *Store) PublishCatalogContext(ctx context.Context, stations []model.Stat
 	if _, err := tx.ExecContext(ctx, "UPDATE stations SET active = 0 WHERE custom = 0"); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM station_lang WHERE uuid IN (SELECT uuid FROM stations WHERE custom = 0)"); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM station_tag WHERE uuid IN (SELECT uuid FROM stations WHERE custom = 0)"); err != nil {
-		return err
-	}
-
 	upsert, err := tx.PrepareContext(ctx, "INSERT INTO stations(uuid, name, search, country, countryname, bitrate, votes, clickcount, custom, active, json) "+
 		"VALUES(?,?,?,?,?,?,?,?,0,1,?) ON CONFLICT(uuid) DO UPDATE SET name=excluded.name, search=excluded.search, "+
 		"country=excluded.country, countryname=excluded.countryname, bitrate=excluded.bitrate, votes=excluded.votes, "+
@@ -578,35 +644,60 @@ func (s *Store) PublishCatalogContext(ctx context.Context, stations []model.Stat
 		return err
 	}
 	defer upsert.Close()
-	insLang, err := tx.PrepareContext(ctx, "INSERT INTO station_lang(uuid, lang) VALUES(?, ?)")
-	if err != nil {
-		return err
-	}
-	defer insLang.Close()
-	insTag, err := tx.PrepareContext(ctx, "INSERT INTO station_tag(uuid, tag) VALUES(?, ?)")
-	if err != nil {
-		return err
-	}
-	defer insTag.Close()
-
 	for _, uuid := range order {
 		st := uniq[uuid]
 		if _, err := upsert.ExecContext(ctx, st.StationUUID, st.Name, st.SearchText(), strings.ToUpper(st.CountryCode),
 			strings.ToLower(st.Country), st.Bitrate, st.Votes, st.ClickCount, stationJSON(st)); err != nil {
 			return err
 		}
-		for _, lang := range st.Languages() {
-			if _, err := insLang.ExecContext(ctx, st.StationUUID, lang); err != nil {
-				return err
-			}
+	}
+
+	// Rebuild tokens for incoming stations. Delisted stations retain their
+	// last known tokens, including when referenced by a later play or save.
+	for _, table := range []string{"station_lang", "station_tag"} {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE uuid IN (SELECT uuid FROM stations WHERE custom = 0 AND active = 1)"); err != nil {
+			return err
 		}
-		for _, tag := range st.TagList() {
-			if _, err := insTag.ExecContext(ctx, st.StationUUID, tag); err != nil {
-				return err
-			}
+	}
+	langs, tags, err := prepareFacetInserts(ctx, tx)
+	if err != nil {
+		return err
+	}
+	defer langs.Close()
+	defer tags.Close()
+	for _, uuid := range order {
+		if err := insertFacets(ctx, langs, tags, uniq[uuid]); err != nil {
+			return err
 		}
 	}
 	return tx.Commit()
+}
+
+func prepareFacetInserts(ctx context.Context, tx *sql.Tx) (*sql.Stmt, *sql.Stmt, error) {
+	langs, err := tx.PrepareContext(ctx, "INSERT INTO station_lang(uuid, lang) VALUES(?, ?)")
+	if err != nil {
+		return nil, nil, err
+	}
+	tags, err := tx.PrepareContext(ctx, "INSERT INTO station_tag(uuid, tag) VALUES(?, ?)")
+	if err != nil {
+		langs.Close()
+		return nil, nil, err
+	}
+	return langs, tags, nil
+}
+
+func insertFacets(ctx context.Context, langs, tags *sql.Stmt, st model.Station) error {
+	for _, lang := range st.Languages() {
+		if _, err := langs.ExecContext(ctx, st.StationUUID, lang); err != nil {
+			return err
+		}
+	}
+	for _, tag := range st.TagList() {
+		if _, err := tags.ExecContext(ctx, st.StationUUID, tag); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func stationJSON(st model.Station) string {
