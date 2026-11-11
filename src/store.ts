@@ -77,6 +77,7 @@ let volumeTimer: ReturnType<typeof setTimeout> | null = null;
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let searchSeq = 0;
 let initialized = false;
+let syncRequested = false;
 let playSeq = 0;
 let restoreSeq = 0;
 let sourceSave = Promise.resolve();
@@ -435,8 +436,10 @@ export const useRadio = create<RadioState>((set, get) => ({
   },
 
   syncNow: () => {
+    syncRequested = true;
     set((s) => ({ syncProgress: null, status: s.status ? { ...s.status, syncing: true } : s.status }));
     Service.syncNow().catch((e) => {
+      syncRequested = false;
       set((s) => ({ status: s.status ? { ...s.status, syncing: false } : s.status }));
       console.error("sync failed", e);
       notifyError(e, () => get().syncNow());
@@ -480,7 +483,8 @@ export const useRadio = create<RadioState>((set, get) => ({
     events.icyMeta.on(applyMetadata);
     events.syncProgress.on((p: Progress) => set({ syncProgress: p }));
     events.syncDone.on((r: SyncResult) => {
-      if (r.error) notifyError(r.error, () => get().syncNow());
+      if (r.error) notifyError(r.error, () => get().syncNow(), syncRequested ? "action" : "background");
+      if (r.phase !== "bootstrap") syncRequested = false;
       set((s) => ({ syncProgress: null, lastSyncResult: r, status: s.status ? { ...s.status, syncing: r.phase === "bootstrap" } : s.status }));
       if (!r.error) {
         void get().refresh();

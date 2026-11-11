@@ -4,17 +4,27 @@ export interface Notice {
   id: number;
   error: string;
   retry?: () => unknown;
+  background: boolean;
 }
 
-export const useNotifications = create<{ notice: Notice | null; modalCount: number }>(() => ({ notice: null, modalCount: 0 }));
+export const useNotifications = create<{
+  notice: Notice | null;
+  pendingBackground: Notice | null;
+  modalCount: number;
+}>(() => ({ notice: null, pendingBackground: null, modalCount: 0 }));
 let sequence = 0;
 
-export function notifyError(error: unknown, retry?: () => unknown) {
-  useNotifications.setState({ notice: { id: ++sequence, error: String(error), retry } });
+export function notifyError(error: unknown, retry?: () => unknown, priority: "action" | "background" = "action") {
+  const notice = { id: ++sequence, error: String(error), retry, background: priority === "background" };
+  useNotifications.setState((s) => notice.background && s.notice && !s.notice.background
+    ? { pendingBackground: notice }
+    : { notice });
 }
 
 export function dismissNotice(id: number) {
-  if (useNotifications.getState().notice?.id === id) useNotifications.setState({ notice: null });
+  useNotifications.setState((s) => s.notice?.id === id
+    ? { notice: s.pendingBackground, pendingBackground: null }
+    : s);
 }
 
 // Keep the single visible notice within the active modal's focus scope.

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Toast } from "./Toast";
 import { notifyError, useNotifications } from "../notifications";
 
-beforeEach(() => { vi.useFakeTimers(); useNotifications.setState({ notice: null }); });
+beforeEach(() => { vi.useFakeTimers(); useNotifications.setState({ notice: null, pendingBackground: null }); });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 it("dismisses after four seconds without stealing focus", () => {
@@ -57,4 +57,18 @@ it.each(["dismiss", "retry", "replace"] as const)("restores focus when a focused
   else await act(async () => fireEvent.click(control));
   expect(document.activeElement).toBe(trigger);
   if (action === "retry") expect(retry).toHaveBeenCalledOnce();
+});
+
+it("preserves a retryable action while background failures arrive", async () => {
+  const retry = vi.fn().mockResolvedValue(undefined);
+  render(<Toast />);
+  act(() => notifyError("Could not save", retry));
+  act(() => notifyError("First sync failure", undefined, "background"));
+  act(() => notifyError("Latest sync failure", undefined, "background"));
+  expect(screen.getByRole("status").textContent).toContain("Could not save");
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry" })));
+  expect(retry).toHaveBeenCalledOnce();
+  expect(screen.getByRole("status").textContent).toContain("Latest sync failure");
+  act(() => vi.advanceTimersByTime(4000));
+  expect(screen.getByRole("status").textContent).toBe("");
 });

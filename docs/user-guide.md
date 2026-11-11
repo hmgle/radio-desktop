@@ -46,6 +46,7 @@ Use the heart beside a station or in the player bar to toggle favorites. **Recen
 Failed actions show a message for four seconds, with error details and a retry
 when available. Hovering, focusing, or expanding the details keeps it visible.
 You can dismiss it without interrupting playback or closing the current dialog.
+An automatic catalog sync failure waits until the current action message closes.
 
 Settings persist locally. Network proxy changes require fully quitting and reopening the app; other settings apply immediately:
 
