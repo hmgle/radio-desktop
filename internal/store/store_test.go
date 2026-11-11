@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -819,5 +820,88 @@ func TestDelistedStationsKeepSearchTokensAndSourceFacets(t *testing.T) {
 	res, err = s.Search(SearchRequest{Source: "favorites", Tag: "blues", Language: "en"})
 	if err != nil || res.Total != 1 || len(res.Items) != 1 || res.Items[0].Inactive {
 		t.Fatalf("relisted station did not get new tokens: %+v, %v", res, err)
+	}
+}
+
+func TestArchivedFacetMigrationRollsBackOnInsertFailure(t *testing.T) {
+	for _, failedTable := range []string{"station_lang", "station_tag"} {
+		t.Run(failedTable, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "radio.db")
+			s, err := Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			archived, live := station("archived", "Archived"), station("live", "Live")
+			archived.Language, archived.LanguageCodes, archived.Tags = "English", "en", "jazz"
+			if err := s.PublishCatalog([]model.Station{archived, live}); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.PublishCatalog([]model.Station{live}); err != nil {
+				t.Fatal(err)
+			}
+			// Old tokens deliberately differ from the JSON being backfilled.
+			// A failed tag insert must roll back language inserts as well.
+			if _, err := s.db.Exec(`
+DELETE FROM station_lang WHERE uuid = 'archived';
+DELETE FROM station_tag WHERE uuid = 'archived';
+INSERT INTO station_lang(uuid, lang) VALUES('archived', 'legacy-language');
+INSERT INTO station_tag(uuid, tag) VALUES('archived', 'legacy-tag');
+PRAGMA user_version = 1;
+CREATE TRIGGER fail_archived_facet BEFORE INSERT ON ` + failedTable + `
+WHEN NEW.uuid = 'archived' BEGIN SELECT RAISE(ABORT, 'injected facet insert failure'); END;`); err != nil {
+				t.Fatal(err)
+			}
+			s.Close()
+			if failed, err := Open(path); err == nil || !strings.Contains(err.Error(), "injected facet insert failure") {
+				if failed != nil {
+					failed.Close()
+				}
+				t.Fatalf("Open did not return the migration failure: %v", err)
+			}
+
+			// Inspect without running migrations, just as a subsequent launch
+			// would find the database after the failed Open closed it.
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			var version int
+			if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 1 {
+				t.Fatalf("failed migration changed user_version to %d: %v", version, err)
+			}
+			for _, token := range []struct{ table, column, value string }{
+				{"station_lang", "lang", "legacy-language"},
+				{"station_tag", "tag", "legacy-tag"},
+			} {
+				var count int
+				var value string
+				if err := db.QueryRow("SELECT COUNT(*), MIN("+token.column+") FROM "+token.table+" WHERE uuid = 'archived'").Scan(&count, &value); err != nil || count != 1 || value != token.value {
+					t.Fatalf("%s did not roll back: count=%d value=%q err=%v", token.table, count, value, err)
+				}
+			}
+			if _, err := db.Exec("DROP TRIGGER fail_archived_facet"); err != nil {
+				t.Fatal(err)
+			}
+			db.Close()
+			retried, err := Open(path)
+			if err != nil {
+				t.Fatalf("migration could not be retried: %v", err)
+			}
+			defer retried.Close()
+			if err := retried.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 2 {
+				t.Fatalf("retried migration did not advance user_version: %d, %v", version, err)
+			}
+			if result, err := retried.Search(SearchRequest{Source: "favorites", Language: "english", Tag: "jazz"}); err != nil || result.Total != 0 {
+				t.Fatalf("migration changed source membership: %+v, %v", result, err)
+			}
+			if err := retried.AddFavorite("archived"); err != nil {
+				t.Fatal(err)
+			}
+			if result, err := retried.Search(SearchRequest{Source: "favorites", Language: "english", Tag: "jazz"}); err != nil || result.Total != 1 {
+				t.Fatalf("retried migration did not restore tokens: %+v, %v", result, err)
+			}
+		})
 	}
 }
