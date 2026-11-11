@@ -44,6 +44,9 @@ var (
 type SyncResult struct {
 	Error string `json:"error"`
 	Total int    `json:"total"`
+	// UserRequested is fixed when a sync starts, including both phases.
+	// A coalesced manual request cannot promote an existing automatic sync.
+	UserRequested bool `json:"userRequested"`
 	// Phase is "bootstrap" for the quick first-run top list, "full" for
 	// the complete catalog.
 	Phase string `json:"phase"`
@@ -195,7 +198,7 @@ func (s *Service) StartupSync() {
 		}
 		days := s.GetSettings().AutoSyncDays
 		if shouldStartupSync(size, last, days, time.Now()) {
-			s.SyncNow()
+			s.startSync(false, broadcastSyncDone)
 		}
 	})
 }
@@ -460,8 +463,17 @@ func (s *Service) GetStatus() (Status, error) {
 // SyncNow starts a background catalog sync. It returns immediately; the
 // UI follows progress via the syncProgress/syncDone events. On an empty
 // catalog the quick bootstrap lands first so stations are playable within
-// seconds, then the full sync continues.
+// seconds, then the full sync continues. Requests coalesced into an existing
+// sync preserve its original source.
 func (s *Service) SyncNow() {
+	s.startSync(true, broadcastSyncDone)
+}
+
+func broadcastSyncDone(result SyncResult) {
+	EventSyncDone.Broadcast(result)
+}
+
+func (s *Service) startSync(userRequested bool, done func(SyncResult)) {
 	s.mu.Lock()
 	if s.syncing || s.closing {
 		s.mu.Unlock()
@@ -471,22 +483,26 @@ func (s *Service) SyncNow() {
 	s.workers.Add(1)
 	s.mu.Unlock()
 
+	publish := func(result SyncResult) {
+		result.UserRequested = userRequested
+		if s.ctx.Err() == nil {
+			done(result)
+		}
+	}
 	go func() {
 		defer s.workers.Done()
-		result := s.sync(s.ctx)
+		result := s.sync(s.ctx, publish)
 		if result.Error != "" && s.ctx.Err() == nil {
 			log.Printf("sync: %s", result.Error)
 		}
 		s.mu.Lock()
 		s.syncing = false
 		s.mu.Unlock()
-		if s.ctx.Err() == nil {
-			EventSyncDone.Broadcast(result)
-		}
+		publish(result)
 	}()
 }
 
-func (s *Service) sync(ctx context.Context) SyncResult {
+func (s *Service) sync(ctx context.Context, publish func(SyncResult)) SyncResult {
 	size, err := s.store.CatalogSize()
 	if err != nil {
 		return SyncResult{Error: err.Error()}
@@ -499,9 +515,7 @@ func (s *Service) sync(ctx context.Context) SyncResult {
 		if err := s.store.PublishCatalogContext(ctx, top); err != nil {
 			return SyncResult{Error: "radio:syncFailed: " + err.Error()}
 		}
-		if ctx.Err() == nil {
-			EventSyncDone.Broadcast(SyncResult{Total: len(top), Phase: "bootstrap"})
-		}
+		publish(SyncResult{Total: len(top), Phase: "bootstrap"})
 	}
 
 	stations, err := s.dir.FetchAll(ctx, func(p directory.Progress) {

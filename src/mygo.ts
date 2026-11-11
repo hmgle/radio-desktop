@@ -140,6 +140,11 @@ export interface SyncResult {
   error: string;
   total: number;
   /**
+   * UserRequested is fixed when a sync starts, including both phases.
+   * A coalesced manual request cannot promote an existing automatic sync.
+   */
+  userRequested: boolean;
+  /**
    * Phase is "bootstrap" for the quick first-run top list, "full" for
    * the complete catalog.
    */
@@ -301,7 +306,8 @@ export const Service = {
    * SyncNow starts a background catalog sync. It returns immediately; the
    * UI follows progress via the syncProgress/syncDone events. On an empty
    * catalog the quick bootstrap lands first so stations are playable within
-   * seconds, then the full sync continues.
+   * seconds, then the full sync continues. Requests coalesced into an existing
+   * sync preserve its original source.
    */
   syncNow(): Promise<void> {
     return call("Service.SyncNow");

@@ -47,6 +47,22 @@ This uses a private GSettings keyfile and fresh subprocesses; it does not change
 
 The network package also tests explicit HTTP proxies, HTTPS CONNECT, SOCKS5 remote DNS, direct mode, continuous stream cancellation, byte ranges, and proxy failure without direct fallback. Native HLS relay tests traverse redirected master playlists, alternate audio, media playlists, segments, initialization maps, and encryption keys. Relay access requires a signed URL and the exact loopback Host; unsupported external references fail instead of escaping the configured policy. Network preferences take effect at the next launch so active streams keep a consistent policy.
 
+### Catalog sync notifications
+
+The backend fixes a sync's origin when accepting the job. Both the bootstrap
+snapshot and the final result carry `SyncResult.userRequested`; automatic
+startup checks set it to false, and a new manual sync sets it to true.
+Coalesced requests keep the running job's origin. The frontend uses this event
+field for message priority, including when the event arrives before the IPC
+response. A frontend flag recording clicks cannot identify the accepted job.
+Bootstrap failure terminates the sync; only a successful bootstrap continues
+to the full catalog download.
+
+Store/event regression tests exercise coalesced clicks and delayed IPC replies
+with the real notification store. Backend tests stall a local HTTP request,
+coalesce a request from the opposite source, and verify the origin on partial
+and final events, including bootstrap failures.
+
 ### Application shutdown
 
 The service owns an application context. OnBeforeQuit cancels it and disables

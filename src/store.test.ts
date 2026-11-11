@@ -3,7 +3,7 @@ import type { SearchResult, Station } from "./mygo";
 
 vi.mock("./player", () => ({ player: { setVolume: vi.fn(), arm: vi.fn(), stop: vi.fn(), toggle: vi.fn(), play: vi.fn(), recover: vi.fn() } }));
 vi.mock("./mygo", () => ({
-  Service: { search: vi.fn(), getStatus: vi.fn(), getSleepTimer: vi.fn().mockResolvedValue({ deadline: 0, generation: 0, expired: false }), setSleepTimer: vi.fn(), getPlayInfo: vi.fn(), setLastSource: vi.fn().mockResolvedValue(undefined), getSettings: vi.fn().mockResolvedValue({ language: "system", appearance: "system", resume: "selection", autoSyncDays: 7, closeBehavior: "hide", playbackAnimations: false }), reportPlaybackSource: vi.fn().mockResolvedValue(undefined), reportPlaybackState: vi.fn(), playStation: vi.fn(), playURL: vi.fn(), setVolume: vi.fn().mockResolvedValue(undefined), addFavorite: vi.fn(), removeFavorite: vi.fn() },
+  Service: { search: vi.fn(), getStatus: vi.fn(), syncNow: vi.fn(), getSleepTimer: vi.fn().mockResolvedValue({ deadline: 0, generation: 0, expired: false }), setSleepTimer: vi.fn(), getPlayInfo: vi.fn(), setLastSource: vi.fn().mockResolvedValue(undefined), getSettings: vi.fn().mockResolvedValue({ language: "system", appearance: "system", resume: "selection", autoSyncDays: 7, closeBehavior: "hide", playbackAnimations: false }), reportPlaybackSource: vi.fn().mockResolvedValue(undefined), reportPlaybackState: vi.fn(), playStation: vi.fn(), playURL: vi.fn(), setVolume: vi.fn().mockResolvedValue(undefined), addFavorite: vi.fn(), removeFavorite: vi.fn() },
   events: Object.fromEntries(["mediaCommand", "uiCommand", "playbackRecovery", "icyMeta", "syncProgress", "syncDone", "settingsChanged", "sleepTimerChanged"].map((name) => [name, { on: vi.fn() }])),
 }));
 
@@ -77,6 +77,53 @@ describe("radio store", () => {
     const { player } = await import("./player");
     vi.mocked(events.playbackRecovery.on).mock.calls[0]![0]("resume");
     expect(player.recover).toHaveBeenCalledOnce();
+  });
+
+  it("keeps automatic sync failures behind action notices after a coalesced manual request", async () => {
+    const { Service, events } = await import("./mygo");
+    const { useRadio } = await import("./store");
+    const { notifyError, useNotifications } = await import("./notifications");
+    const status = { volume: 80, lastSource: "all", lastStationUUID: "", lastSyncAt: 0, catalogSize: 0, syncing: false };
+    vi.mocked(Service.getStatus).mockResolvedValue(status);
+    vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
+    vi.mocked(Service.syncNow).mockResolvedValue(undefined);
+    await useRadio.getState().init();
+    const onDone = vi.mocked(events.syncDone.on).mock.calls.at(-1)![0];
+    // Bootstrap succeeded; a stale status snapshot still enables another
+    // request while the backend is fetching the full automatic catalog.
+    onDone({ error: "", total: 50, phase: "bootstrap", userRequested: false });
+    await vi.waitFor(() => expect(useRadio.getState().status?.syncing).toBe(false));
+    notifyError("Could not save", () => {});
+    notifyError("Previous automatic failure", undefined, "background");
+    useRadio.getState().syncNow(); // the backend coalesces this request
+    await Promise.resolve();
+    onDone({ error: "Automatic full sync failed", total: 0, phase: "", userRequested: false });
+    expect(Service.syncNow).toHaveBeenCalledOnce();
+    expect(useNotifications.getState().notice).toMatchObject({ error: "Could not save", background: false });
+    expect(useNotifications.getState().pendingBackground).toMatchObject({ error: "Automatic full sync failed", background: true });
+    expect(useRadio.getState().status?.syncing).toBe(false);
+  });
+
+  it("recognizes a manual sync completion before its IPC response arrives", async () => {
+    const { Service, events } = await import("./mygo");
+    const { useRadio } = await import("./store");
+    const { notifyError, useNotifications } = await import("./notifications");
+    vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "", lastSyncAt: 0, catalogSize: 0, syncing: false });
+    vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
+    const response = deferred<void>();
+    vi.mocked(Service.syncNow).mockReturnValue(response.promise);
+    await useRadio.getState().init();
+    const onDone = vi.mocked(events.syncDone.on).mock.calls.at(-1)![0];
+    notifyError("Earlier action");
+    useRadio.getState().syncNow();
+    onDone({ error: "Manual sync failed", total: 0, phase: "", userRequested: true });
+    expect(useNotifications.getState().notice).toMatchObject({ error: "Manual sync failed", background: false });
+    response.resolve();
+    await Promise.resolve();
+    expect(useRadio.getState().status?.syncing).toBe(false);
+    onDone({ error: "Later automatic sync failed", total: 0, phase: "", userRequested: false });
+    expect(useNotifications.getState().notice?.error).toBe("Manual sync failed");
+    expect(useNotifications.getState().pendingBackground?.error).toBe("Later automatic sync failed");
   });
 
   it("treats native play and pause commands as idempotent actions", async () => {
