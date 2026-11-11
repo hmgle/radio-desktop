@@ -68,7 +68,7 @@ it("keeps global message actions inside the modal keyboard scope", () => {
   const first = screen.getByRole("button", { name: "First" });
   expect(document.activeElement).toBe(first);
   act(() => notifyError("Database busy", () => {}));
-  const status = screen.getByRole("status");
+  const status = screen.getAllByRole("status").find((node) => node.textContent?.includes("Database busy"))!;
   expect(screen.getByRole("dialog").contains(status)).toBe(true);
   expect(document.activeElement).toBe(first);
   fireEvent.keyDown(first, { key: "Tab", shiftKey: true });

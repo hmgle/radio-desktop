@@ -102,7 +102,7 @@ export default function App() {
       <TitleBar />
       <div className="flex min-h-0 flex-1">
         <Sidebar onAddStation={() => openDialog("add")} onPlayURL={() => openDialog("url")} />
-        <main className="flex min-w-0 flex-1 flex-col">
+        <main tabIndex={-1} className="flex min-w-0 flex-1 flex-col">
           <div className="flex min-h-0 flex-1 flex-col" hidden={settingsOpen}>
             <FilterBar />
             <StationList />

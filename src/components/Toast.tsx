@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { errorText } from "../i18n";
 import { messages as m } from "../locales";
 import { dismissNotice, notifyError, useNotifications, type Notice } from "../notifications";
@@ -6,22 +6,54 @@ import { dismissNotice, notifyError, useNotifications, type Notice } from "../no
 export function Toast({ modal = false }: { modal?: boolean }) {
   const notice = useNotifications((s) => s.notice);
   const modalCount = useNotifications((s) => s.modalCount);
-  return notice && (modal || !modalCount) ? <Message key={notice.id} notice={notice} modal={modal} /> : null;
+  const visible = modal || !modalCount ? notice : null;
+  // Keep the live region mounted; announce the reason even when the visual
+  // details are collapsed. Polite delivery avoids interrupting other speech.
+  return <>
+    <span role="status" aria-atomic="true" className="sr-only">
+      {visible ? `${m.actionFailed()} ${errorText(visible.error)}` : ""}
+    </span>
+    {visible && <Message key={visible.id} notice={visible} modal={modal} />}
+  </>;
 }
 
 function Message({ notice, modal }: { notice: Notice; modal: boolean }) {
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const message = root.current;
+    if (document.activeElement instanceof HTMLElement) returnFocus.current = document.activeElement;
+    return () => {
+      // Layout cleanup runs before the focused control is removed. This also
+      // handles replacement by a new notice and leaves focus elsewhere alone.
+      if (!message?.contains(document.activeElement)) return;
+      const dialog = message.closest<HTMLElement>('[role="dialog"][aria-modal="true"]');
+      const previous = returnFocus.current;
+      if (previous?.isConnected && !message.contains(previous) && (!dialog || dialog.contains(previous))) {
+        previous.focus({ preventScroll: true });
+      }
+      if (message.contains(document.activeElement)) {
+        (dialog ?? document.querySelector("main"))?.focus({ preventScroll: true });
+      }
+    };
+  }, []);
   useEffect(() => {
     if (hovered || focused || expanded) return;
     const timer = setTimeout(() => dismissNotice(notice.id), 4000);
     return () => clearTimeout(timer);
   }, [notice.id, hovered, focused, expanded]);
 
-  return <div role="status" className={`${modal ? "my-3 w-full shrink-0" : "fixed bottom-20 right-4 z-[60] w-96 max-w-[calc(100vw-2rem)]"} max-h-[35vh] overflow-y-auto rounded-xl border border-red-300 bg-white p-3 text-sm shadow-lg dark:border-red-900 dark:bg-neutral-900`}
+  return <div ref={root} className={`${modal ? "my-3 w-full shrink-0" : "fixed bottom-20 right-4 z-[60] w-96 max-w-[calc(100vw-2rem)]"} max-h-[35vh] overflow-y-auto rounded-xl border border-red-300 bg-white p-3 text-sm shadow-lg dark:border-red-900 dark:bg-neutral-900`}
     onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
-    onFocus={() => setFocused(true)} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setFocused(false); }}>
+    onFocus={(e) => {
+      if (e.relatedTarget instanceof HTMLElement && !e.currentTarget.contains(e.relatedTarget)) {
+        returnFocus.current = e.relatedTarget;
+      }
+      setFocused(true);
+    }} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setFocused(false); }}>
     <div className="flex items-center gap-3">
       <p className="flex-1 text-red-700 dark:text-red-400">{m.actionFailed()}</p>
       {notice.retry && <button type="button" className="text-[var(--accent)] hover:underline" onClick={() => {

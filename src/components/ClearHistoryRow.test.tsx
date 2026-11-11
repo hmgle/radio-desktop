@@ -28,7 +28,7 @@ it("requires confirmation and keeps the confirmation open on failure", async () 
   const summary = within(alert).getByText("Error details");
   // Error details appear dynamically in this modal and must stay in its
   // keyboard cycle alongside the cancel and retry buttons.
-  const toastSummary = within(screen.getByRole("status")).getByText("Error details");
+  const toastSummary = within(dialog).getAllByText("Error details").find((node) => node !== summary)!;
   summary.focus();
   fireEvent.keyDown(summary, { key: "Tab", shiftKey: true });
   expect(document.activeElement).toBe(toastSummary);
