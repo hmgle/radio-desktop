@@ -53,7 +53,7 @@ const inputClass =
 
 function useMounted() {
   const mounted = useRef(true);
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
@@ -75,9 +75,10 @@ export function AddStationDialog(props: { onClose: () => void }) {
     try {
       await Service.addCustomStation(name.trim(), url.trim(), homepage.trim());
       const st = useRadio.getState();
-      if (st.source !== "custom") st.setSource("custom");
-      else void st.refresh();
-      if (mounted.current) props.onClose();
+      const active = mounted.current && st.dialog === "add";
+      if (active && st.source !== "custom") st.setSource("custom");
+      else if (st.source === "custom") void st.refresh();
+      if (active) props.onClose();
     } catch (err) {
       if (mounted.current) { setError(String(err)); notifyError(err); }
     } finally {
