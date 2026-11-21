@@ -130,7 +130,7 @@ func (n *nowPlaying) buildInfoLocked(art []byte) mygo.NowPlayingInfo {
 		Artist:   n.station,
 		Album:    n.country,
 		State:    n.state,
-		Commands: mygo.MediaPlay | mygo.MediaPause,
+		Commands: mygo.MediaPlay | mygo.MediaPause | mygo.MediaStop,
 		Artwork:  art,
 	}
 	if info.Title == "" {

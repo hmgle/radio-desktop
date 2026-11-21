@@ -123,7 +123,7 @@ func TestBuildInfoTitleFallback(t *testing.T) {
 	if len(info.Artwork) == 0 {
 		t.Fatal("artwork bytes not passed through")
 	}
-	if info.Commands != mygo.MediaPlay|mygo.MediaPause {
+	if info.Commands != mygo.MediaPlay|mygo.MediaPause|mygo.MediaStop {
 		t.Fatalf("commands = %v", info.Commands)
 	}
 

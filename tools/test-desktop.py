@@ -31,7 +31,7 @@ class OfflineProxy(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "http://media.invalid/stalled.wav":
-            # No headers or audio until PlayPause has cancelled this load.
+            # No headers or audio until the media command cancels this load.
             type(self).release_stalled.wait(timeout=15)
             self.close_connection = True
             return
@@ -257,23 +257,27 @@ def exercise(root, proxy_port):
                 dest = f"org.mpris.MediaPlayer2.radio-desktop.instance{app.process.pid}"
                 mpris = ["gdbus", "call", "--session", "--timeout", "2",
                          "--dest", dest, "--object-path", "/org/mpris/MediaPlayer2", "--method"]
-                play_url("http://media.invalid/stalled.wav")
-                try:
-                    app.wait(lambda: app.eval("document.querySelector('footer button[title=\"暂停\"]') !== null"),
-                             "connecting player")
-                    def native_playback_active():
-                        result = subprocess.run(mpris + ["org.freedesktop.DBus.Properties.Get",
-                                                         "org.mpris.MediaPlayer2.Player", "PlaybackStatus"],
-                                                capture_output=True, text=True)
-                        return result.returncode == 0 and "'Playing'" in result.stdout
 
-                    app.wait(native_playback_active, "MPRIS active during connection")
-                    subprocess.run(mpris + ["org.mpris.MediaPlayer2.Player.PlayPause"],
-                                   check=True, capture_output=True)
-                    app.wait(lambda: app.eval("document.querySelector('footer button[aria-label=\"停止播放\"]')?.disabled === true"),
-                             "MPRIS PlayPause cancelled connection")
-                finally:
-                    OfflineProxy.release_stalled.set()
+                def native_playback_active():
+                    result = subprocess.run(mpris + ["org.freedesktop.DBus.Properties.Get",
+                                                     "org.mpris.MediaPlayer2.Player", "PlaybackStatus"],
+                                            capture_output=True, text=True)
+                    return result.returncode == 0 and "'Playing'" in result.stdout
+
+                for command in ("PlayPause", "Stop"):
+                    OfflineProxy.release_stalled.clear()
+                    try:
+                        play_url("http://media.invalid/stalled.wav")
+                        app.wait(lambda: app.eval("document.querySelector('footer button[title=\"暂停\"]') !== null"),
+                                 "connecting player")
+                        app.wait(native_playback_active, "MPRIS active during connection")
+                        subprocess.run(mpris + [f"org.mpris.MediaPlayer2.Player.{command}"],
+                                       check=True, capture_output=True)
+                        app.wait(lambda: app.eval("document.querySelector('footer button[aria-label=\"停止播放\"]')?.disabled === true"),
+                                 f"MPRIS {command} cancelled connection")
+                        app.wait(lambda: not native_playback_active(), f"MPRIS {command} cleared playback")
+                    finally:
+                        OfflineProxy.release_stalled.set()
 
                 play_url("http://media.invalid/native.wav")
                 app.wait(lambda: app.eval("window.__testNativeMediaURL?.startsWith('http://127.0.0.1:')"), "native audio uses relay")
