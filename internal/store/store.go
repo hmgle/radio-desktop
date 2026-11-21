@@ -7,6 +7,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 
 	"radio-desktop/internal/model"
 )
@@ -146,76 +147,34 @@ func migrate(db *sql.DB) error {
 	if _, err := db.Exec(schemaV1); err != nil {
 		return err
 	}
-	if version < 2 {
-		return backfillArchivedFacets(db)
+	switch version {
+	case 0:
+		_, err := db.Exec("PRAGMA user_version = 1")
+		return err
+	case 2:
+		return restoreLegacyFacetIndexes(db)
+	default:
+		return nil
 	}
-	return nil
 }
 
-// Restore tokens that older catalog publications dropped for inactive stations.
-func backfillArchivedFacets(db *sql.DB) error {
-	ctx := context.Background()
-	tx, err := db.BeginTx(ctx, nil)
+// Preview builds wrote archived tokens into tables that older releases scan
+// for active catalog facets. They can read v1 once those tokens are removed.
+func restoreLegacyFacetIndexes(db *sql.DB) error {
+	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	langs, tags, err := prepareFacetInserts(ctx, tx)
-	if err != nil {
-		return err
-	}
-	defer langs.Close()
-	defer tags.Close()
 	for _, table := range []string{"station_lang", "station_tag"} {
 		if _, err := tx.Exec("DELETE FROM " + table + " WHERE uuid IN (SELECT uuid FROM stations WHERE active = 0)"); err != nil {
 			return err
 		}
 	}
-
-	const batchSize = 512
-	var last string
-	for {
-		batch, err := readArchivedBatch(tx, last, batchSize)
-		if err != nil {
-			return err
-		}
-		for _, st := range batch {
-			if err := insertFacets(ctx, langs, tags, st); err != nil {
-				return err
-			}
-		}
-		if len(batch) < batchSize {
-			break
-		}
-		last = batch[len(batch)-1].StationUUID
-	}
-	if _, err := tx.Exec("PRAGMA user_version = 2"); err != nil {
+	if _, err := tx.Exec("PRAGMA user_version = 1"); err != nil {
 		return err
 	}
 	return tx.Commit()
-}
-
-func readArchivedBatch(tx *sql.Tx, after string, limit int) ([]model.Station, error) {
-	rows, err := tx.Query("SELECT uuid, json FROM stations WHERE active = 0 AND uuid > ? ORDER BY uuid LIMIT ?", after, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var batch []model.Station
-	for rows.Next() {
-		var uuid, raw string
-		if err := rows.Scan(&uuid, &raw); err != nil {
-			return nil, err
-		}
-		var st model.Station
-		if err := json.Unmarshal([]byte(raw), &st); err != nil {
-			// Search also skips corrupt JSON. Keep the paging cursor.
-			st = model.Station{}
-		}
-		st.StationUUID = uuid
-		batch = append(batch, st)
-	}
-	return batch, rows.Err()
 }
 
 // ---- search ----
@@ -284,11 +243,11 @@ func searchWhere(req SearchRequest) (string, []any) {
 		args = append(args, strings.ToUpper(req.Country))
 	}
 	if req.Language != "" {
-		conds = append(conds, "uuid IN (SELECT uuid FROM station_lang WHERE lang = ?)")
+		conds = append(conds, "uuid IN (SELECT uuid FROM ("+facetRows("station_lang", "lang", req.Source)+") WHERE lang = ?)")
 		args = append(args, strings.ToLower(req.Language))
 	}
 	if req.Tag != "" {
-		conds = append(conds, "uuid IN (SELECT uuid FROM station_tag WHERE tag = ?)")
+		conds = append(conds, "uuid IN (SELECT uuid FROM ("+facetRows("station_tag", "tag", req.Source)+") WHERE tag = ?)")
 		args = append(args, strings.ToLower(req.Tag))
 	}
 	if req.MinBitrate > 0 {
@@ -529,14 +488,11 @@ func (s *Store) Tags(prefix, source string, limit int) ([]Facet, error) {
 }
 
 func (s *Store) tokenFacets(table, column, prefix, source string, limit int) ([]Facet, error) {
-	q := "SELECT " + column + ", " + column + ", COUNT(DISTINCT uuid) n FROM " + table + " WHERE " + column + " <> ''"
+	q := "SELECT " + column + ", " + column + ", COUNT(DISTINCT uuid) n FROM (" +
+		facetRows(table, column, source) + ") WHERE " + column + " <> ''"
 	switch source {
 	case "favorites", "history", "custom":
 		q += " AND uuid IN (SELECT uuid FROM stations WHERE " + sourceCondition(source) + ")"
-	default:
-		// Token rows are written and deleted with their station. Exclude
-		// archived IDs without materializing the entire active catalog.
-		q += " AND uuid NOT IN (SELECT uuid FROM stations WHERE active = 0)"
 	}
 	args := []any{}
 	if p := strings.TrimSpace(prefix); p != "" {
@@ -544,6 +500,39 @@ func (s *Store) tokenFacets(table, column, prefix, source string, limit int) ([]
 		args = append(args, escapeLike(strings.ToLower(p))+"%")
 	}
 	return s.queryFacets(q+" GROUP BY "+column+" ORDER BY n DESC, "+column, limit, args)
+}
+
+// Saved lists derive archived facets from their station records. The shared
+// index tables hold active facets so older releases can use them directly.
+func facetRows(table, column, source string) string {
+	q := "SELECT uuid, " + column + " FROM " + table
+	if source == "favorites" || source == "history" {
+		q += " UNION ALL SELECT stations.uuid, tokens.value FROM stations" +
+			" CROSS JOIN json_each(station_facet_tokens(stations.json, '" + column + "')) AS tokens" +
+			" WHERE stations.active = 0 AND " + sourceCondition(source)
+	}
+	return q
+}
+
+func init() {
+	sqlite.MustRegisterDeterministicScalarFunction("station_facet_tokens", 2, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		var st model.Station
+		raw, ok := args[0].(string)
+		if !ok || json.Unmarshal([]byte(raw), &st) != nil {
+			return nil, nil
+		}
+		var tokens []string
+		if args[1] == "lang" {
+			tokens = st.Languages()
+		} else {
+			tokens = st.TagList()
+		}
+		if len(tokens) == 0 {
+			return nil, nil
+		}
+		encoded, err := json.Marshal(tokens)
+		return string(encoded), err
+	})
 }
 
 func (s *Store) queryFacets(query string, limit int, args []any) ([]Facet, error) {
@@ -652,10 +641,10 @@ func (s *Store) PublishCatalogContext(ctx context.Context, stations []model.Stat
 		}
 	}
 
-	// Rebuild tokens for incoming stations. Delisted stations retain their
-	// last known tokens, including when referenced by a later play or save.
+	// Token indexes describe the current catalog. Saved lists read delisted
+	// stations' tokens from their retained station records.
 	for _, table := range []string{"station_lang", "station_tag"} {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE uuid IN (SELECT uuid FROM stations WHERE custom = 0 AND active = 1)"); err != nil {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE uuid IN (SELECT uuid FROM stations WHERE custom = 0)"); err != nil {
 			return err
 		}
 	}

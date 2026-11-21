@@ -797,9 +797,15 @@ func TestDelistedStationsKeepSearchTokensAndSourceFacets(t *testing.T) {
 	}
 	check()
 
-	// Recreate a v1 database after a catalog update removed the archived tokens.
-	if _, err := s.db.Exec("DELETE FROM station_lang WHERE uuid = 'old'; DELETE FROM station_tag WHERE uuid = 'old'; PRAGMA user_version = 1"); err != nil {
-		t.Fatal(err)
+	var version int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 1 {
+		t.Fatalf("legacy app cannot open schema v%d: %v", version, err)
+	}
+	for _, table := range []string{"station_lang", "station_tag"} {
+		var count int
+		if err := s.db.QueryRow("SELECT COUNT(*) FROM " + table + " WHERE uuid = 'old'").Scan(&count); err != nil || count != 0 {
+			t.Fatalf("legacy app would include archived tokens from %s: count=%d err=%v", table, count, err)
+		}
 	}
 	s.Close()
 	s, err = Open(path)
@@ -823,7 +829,7 @@ func TestDelistedStationsKeepSearchTokensAndSourceFacets(t *testing.T) {
 	}
 }
 
-func TestArchivedFacetMigrationRollsBackOnInsertFailure(t *testing.T) {
+func TestPreviewFacetCleanupRollsBackOnDeleteFailure(t *testing.T) {
 	for _, failedTable := range []string{"station_lang", "station_tag"} {
 		t.Run(failedTable, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "radio.db")
@@ -834,26 +840,25 @@ func TestArchivedFacetMigrationRollsBackOnInsertFailure(t *testing.T) {
 			defer s.Close()
 			archived, live := station("archived", "Archived"), station("live", "Live")
 			archived.Language, archived.LanguageCodes, archived.Tags = "English", "en", "jazz"
+			live.Language, live.LanguageCodes, live.Tags = "Spanish", "", "rock"
 			if err := s.PublishCatalog([]model.Station{archived, live}); err != nil {
 				t.Fatal(err)
 			}
 			if err := s.PublishCatalog([]model.Station{live}); err != nil {
 				t.Fatal(err)
 			}
-			// Old tokens deliberately differ from the JSON being backfilled.
-			// A failed tag insert must roll back language inserts as well.
+			// Older previews kept these tokens after delisting a station.
+			// A failed tag deletion must roll back the language deletion.
 			if _, err := s.db.Exec(`
-DELETE FROM station_lang WHERE uuid = 'archived';
-DELETE FROM station_tag WHERE uuid = 'archived';
-INSERT INTO station_lang(uuid, lang) VALUES('archived', 'legacy-language');
-INSERT INTO station_tag(uuid, tag) VALUES('archived', 'legacy-tag');
-PRAGMA user_version = 1;
-CREATE TRIGGER fail_archived_facet BEFORE INSERT ON ` + failedTable + `
-WHEN NEW.uuid = 'archived' BEGIN SELECT RAISE(ABORT, 'injected facet insert failure'); END;`); err != nil {
+INSERT INTO station_lang(uuid, lang) VALUES('archived', 'english');
+INSERT INTO station_tag(uuid, tag) VALUES('archived', 'jazz');
+PRAGMA user_version = 2;
+CREATE TRIGGER fail_archived_facet BEFORE DELETE ON ` + failedTable + `
+WHEN OLD.uuid = 'archived' BEGIN SELECT RAISE(ABORT, 'injected facet delete failure'); END;`); err != nil {
 				t.Fatal(err)
 			}
 			s.Close()
-			if failed, err := Open(path); err == nil || !strings.Contains(err.Error(), "injected facet insert failure") {
+			if failed, err := Open(path); err == nil || !strings.Contains(err.Error(), "injected facet delete failure") {
 				if failed != nil {
 					failed.Close()
 				}
@@ -868,17 +873,13 @@ WHEN NEW.uuid = 'archived' BEGIN SELECT RAISE(ABORT, 'injected facet insert fail
 			}
 			defer db.Close()
 			var version int
-			if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 1 {
+			if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 2 {
 				t.Fatalf("failed migration changed user_version to %d: %v", version, err)
 			}
-			for _, token := range []struct{ table, column, value string }{
-				{"station_lang", "lang", "legacy-language"},
-				{"station_tag", "tag", "legacy-tag"},
-			} {
+			for _, table := range []string{"station_lang", "station_tag"} {
 				var count int
-				var value string
-				if err := db.QueryRow("SELECT COUNT(*), MIN("+token.column+") FROM "+token.table+" WHERE uuid = 'archived'").Scan(&count, &value); err != nil || count != 1 || value != token.value {
-					t.Fatalf("%s did not roll back: count=%d value=%q err=%v", token.table, count, value, err)
+				if err := db.QueryRow("SELECT COUNT(*) FROM " + table + " WHERE uuid = 'archived'").Scan(&count); err != nil || count != 1 {
+					t.Fatalf("%s did not roll back: count=%d err=%v", table, count, err)
 				}
 			}
 			if _, err := db.Exec("DROP TRIGGER fail_archived_facet"); err != nil {
@@ -890,8 +891,15 @@ WHEN NEW.uuid = 'archived' BEGIN SELECT RAISE(ABORT, 'injected facet insert fail
 				t.Fatalf("migration could not be retried: %v", err)
 			}
 			defer retried.Close()
-			if err := retried.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 2 {
-				t.Fatalf("retried migration did not advance user_version: %d, %v", version, err)
+			if err := retried.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 1 {
+				t.Fatalf("retried migration did not restore user_version: %d, %v", version, err)
+			}
+			for _, table := range []string{"station_lang", "station_tag"} {
+				var count int
+				var uuid string
+				if err := retried.db.QueryRow("SELECT COUNT(*), MIN(uuid) FROM "+table).Scan(&count, &uuid); err != nil || count != 1 || uuid != "live" {
+					t.Fatalf("%s did not retain just the active token: count=%d uuid=%q err=%v", table, count, uuid, err)
+				}
 			}
 			if result, err := retried.Search(SearchRequest{Source: "favorites", Language: "english", Tag: "jazz"}); err != nil || result.Total != 0 {
 				t.Fatalf("migration changed source membership: %+v, %v", result, err)
@@ -900,7 +908,7 @@ WHEN NEW.uuid = 'archived' BEGIN SELECT RAISE(ABORT, 'injected facet insert fail
 				t.Fatal(err)
 			}
 			if result, err := retried.Search(SearchRequest{Source: "favorites", Language: "english", Tag: "jazz"}); err != nil || result.Total != 1 {
-				t.Fatalf("retried migration did not restore tokens: %+v, %v", result, err)
+				t.Fatalf("archived station no longer matches its tokens: %+v, %v", result, err)
 			}
 		})
 	}
