@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SearchResult, Station } from "./mygo";
+import type { PlayInfo, SearchResult, Station } from "./mygo";
 
 vi.mock("./player", () => ({ player: { setVolume: vi.fn(), arm: vi.fn(), stop: vi.fn(), toggle: vi.fn(), play: vi.fn(), recover: vi.fn() } }));
 vi.mock("./mygo", () => ({
@@ -406,6 +406,56 @@ describe("radio store", () => {
     page.resolve({ items: [station], total: 2 });
     await more;
     expect(useRadio.getState().items[1]?.favorite).toBe(true);
+  });
+
+  it.each([false, true])("keeps a favorite toggle made during playback loading (initial favorite: %s)", async (favorite) => {
+    const { Service } = await import("./mygo");
+    const { player } = await import("./player");
+    const { useRadio } = await import("./store");
+    const station = { stationuuid: "a", favorite } as Station;
+    const pending = deferred<PlayInfo>();
+    vi.mocked(Service.playStation).mockReturnValueOnce(pending.promise);
+    vi.mocked(Service.addFavorite).mockReset().mockResolvedValue(undefined);
+    vi.mocked(Service.removeFavorite).mockReset().mockResolvedValue(undefined);
+    useRadio.setState({ items: [station], total: 1 });
+
+    const play = useRadio.getState().playStation(station);
+    expect(Service.playStation).toHaveBeenCalledWith("a");
+    await useRadio.getState().toggleFavorite(station);
+    pending.resolve({ station, sessionId: 1, candidates: ["https://test/live"] });
+    await play;
+
+    const { items, station: playing } = useRadio.getState();
+    await useRadio.getState().toggleFavorite(items[0]!);
+    expect(Service.addFavorite).toHaveBeenCalledExactlyOnceWith("a");
+    expect(Service.removeFavorite).toHaveBeenCalledExactlyOnceWith("a");
+    expect(items[0]?.favorite).toBe(!favorite);
+    expect(playing?.favorite).toBe(!favorite);
+    expect(player.play).toHaveBeenCalledWith(expect.objectContaining({ station: playing }));
+    expect(useRadio.getState().station?.favorite).toBe(favorite);
+  });
+
+  it("keeps a favorite toggle made while restoring the startup selection", async () => {
+    const { Service } = await import("./mygo");
+    const { player } = await import("./player");
+    const { useRadio } = await import("./store");
+    const station = { stationuuid: "last", favorite: false } as Station;
+    const pending = deferred<PlayInfo>();
+    vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "last", lastSyncAt: 0, catalogSize: 1, syncing: false });
+    vi.mocked(Service.getPlayInfo).mockReturnValueOnce(pending.promise);
+    vi.mocked(Service.addFavorite).mockReset().mockResolvedValue(undefined);
+    vi.mocked(Service.search).mockResolvedValue({ items: [{ ...station, favorite: true }], total: 1 });
+    useRadio.setState({ items: [station], total: 1 });
+
+    const init = useRadio.getState().init();
+    await vi.waitFor(() => expect(Service.getPlayInfo).toHaveBeenCalledWith("last"));
+    await useRadio.getState().toggleFavorite(station);
+    pending.resolve({ station, sessionId: 0, candidates: ["https://test/live"] });
+    await init;
+
+    const { station: selected } = useRadio.getState();
+    expect(selected?.favorite).toBe(true);
+    expect(player.arm).toHaveBeenCalledWith(selected, ["https://test/live"]);
   });
 
   it("flushes pending volume and recovers a value newer than the backend", async () => {

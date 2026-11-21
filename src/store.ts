@@ -87,21 +87,24 @@ function reportPlayback(send: () => Promise<void>) {
   playbackReports = playbackReports.then(send).catch((e) => console.warn("playback report failed", e));
 }
 const favoriteSaves = new Map<string, { queue: Promise<void>; confirmed: boolean; desired: boolean; revision: number }>();
-let searchFavorites: Map<string, boolean> | null = null;
+type FavoriteRead = "search" | "playback";
+const favoriteReads = new Map<FavoriteRead, Map<string, boolean>>();
 
-function trackSearchFavorites() {
+function trackFavoriteRead(read: FavoriteRead) {
   const favorites = new Map<string, boolean>();
   for (const [uuid, save] of favoriteSaves) favorites.set(uuid, save.desired);
-  // Keep changes through the search response, even when the write settles first.
-  searchFavorites = favorites;
+  // Keep changes through the response, even when the write settles first.
+  favoriteReads.set(read, favorites);
   return favorites;
 }
 
-function mergeSearchFavorites(items: Station[], favorites: ReadonlyMap<string, boolean>) {
-  return items.map((item) => {
-    const favorite = favorites.get(item.stationuuid) ?? item.favorite;
-    return item.favorite === favorite ? item : { ...item, favorite };
-  });
+function finishFavoriteRead(read: FavoriteRead, favorites: ReadonlyMap<string, boolean>) {
+  if (favoriteReads.get(read) === favorites) favoriteReads.delete(read);
+}
+
+function mergeFavorite(station: Station, favorites: ReadonlyMap<string, boolean>) {
+  const favorite = favorites.get(station.stationuuid) ?? station.favorite;
+  return station.favorite === favorite ? station : { ...station, favorite };
 }
 
 function applySleepTimer(timer: SleepTimer) {
@@ -124,6 +127,7 @@ async function startPlayback(load: () => Promise<PlayInfo>, failedStation?: Stat
   restoreSeq++;
   const seq = ++playSeq;
   pendingPlayback = true;
+  const favorites = trackFavoriteRead("playback");
   try {
     // The backend selects a session while handling each call. Send choices
     // in order so an older call cannot select its station after a newer one.
@@ -140,16 +144,20 @@ async function startPlayback(load: () => Promise<PlayInfo>, failedStation?: Stat
       return;
     }
     pendingPlayback = false;
-    useRadio.setState({ station: info.station, sessionId: info.sessionId, sourceId: 0, title: "", icyName: "", artworkUrl: "", playbackError: "" });
-    player.play(info);
+    const station = mergeFavorite(info.station, favorites);
+    useRadio.setState({ station, sessionId: info.sessionId, sourceId: 0, title: "", icyName: "", artworkUrl: "", playbackError: "" });
+    player.play({ ...info, station });
   } catch (e) {
     if (seq !== playSeq) return;
     pendingPlayback = false;
     if (failedStation) {
       player.stop();
-      useRadio.setState({ station: failedStation, playState: "failed", playbackError: String(e), sessionId: 0, title: "", icyName: "", artworkUrl: "" });
+      const station = mergeFavorite(failedStation, favorites);
+      useRadio.setState({ station, playState: "failed", playbackError: String(e), sessionId: 0, title: "", icyName: "", artworkUrl: "" });
     }
     throw e;
+  } finally {
+    finishFavoriteRead("playback", favorites);
   }
 }
 
@@ -291,7 +299,7 @@ export const useRadio = create<RadioState>((set, get) => ({
     searchTimer = null;
     const seq = ++searchSeq;
     const s = get();
-    const favorites = trackSearchFavorites();
+    const favorites = trackFavoriteRead("search");
     set({ loading: true, loadingMore: false, searchError: "", items: [], total: 0 });
     try {
       const res = await Service.search({
@@ -305,13 +313,13 @@ export const useRadio = create<RadioState>((set, get) => ({
         limit: PAGE_SIZE,
         offset: 0,
       });
-      if (seq === searchSeq) set({ items: mergeSearchFavorites(res.items, favorites), total: res.total, loading: false });
+      if (seq === searchSeq) set({ items: res.items.map((item) => mergeFavorite(item, favorites)), total: res.total, loading: false });
     } catch (e) {
       if (seq === searchSeq) set({ loading: false, searchError: String(e) });
       if (seq === searchSeq) notifyError(e, () => get().refresh());
       console.error("search failed", e);
     } finally {
-      if (searchFavorites === favorites) searchFavorites = null;
+      finishFavoriteRead("search", favorites);
     }
   },
 
@@ -319,7 +327,7 @@ export const useRadio = create<RadioState>((set, get) => ({
     const s = get();
     if (s.loading || s.loadingMore || s.items.length >= s.total || (s.sort === "random" && s.source !== "history")) return;
     const seq = searchSeq;
-    const favorites = trackSearchFavorites();
+    const favorites = trackFavoriteRead("search");
     set({ loadingMore: true, searchError: "" });
     try {
       const res = await Service.search({
@@ -333,13 +341,13 @@ export const useRadio = create<RadioState>((set, get) => ({
         limit: PAGE_SIZE,
         offset: s.items.length,
       });
-      if (seq === searchSeq) set((st) => ({ items: [...st.items, ...mergeSearchFavorites(res.items, favorites)], loadingMore: false }));
+      if (seq === searchSeq) set((st) => ({ items: [...st.items, ...res.items.map((item) => mergeFavorite(item, favorites))], loadingMore: false }));
     } catch (e) {
       if (seq === searchSeq) set({ loadingMore: false, searchError: String(e) });
       if (seq === searchSeq) notifyError(e, () => get().loadMore());
       console.error("loadMore failed", e);
     } finally {
-      if (searchFavorites === favorites) searchFavorites = null;
+      finishFavoriteRead("search", favorites);
     }
   },
 
@@ -414,7 +422,7 @@ export const useRadio = create<RadioState>((set, get) => ({
     const revision = ++save.revision;
     const apply = (favorite: boolean) => {
       save.desired = favorite;
-      searchFavorites?.set(uuid, favorite);
+      for (const favorites of favoriteReads.values()) favorites.set(uuid, favorite);
       set((st) => ({
         items: st.items.map((it) =>
           it.stationuuid === uuid ? { ...it, favorite } : it,
@@ -533,17 +541,21 @@ export const useRadio = create<RadioState>((set, get) => ({
         if (["all", "favorites", "history", "custom"].includes(source)) set({ source: source as Source });
       }
       if (resume !== "off" && restore === restoreSeq && status.lastStationUUID) {
+        const favorites = trackFavoriteRead("playback");
         try {
           const info = await Service.getPlayInfo(status.lastStationUUID);
           if (info.candidates.length > 0 && restore === restoreSeq) {
-            if (resume === "play") await get().playStation(info.station);
+            const station = mergeFavorite(info.station, favorites);
+            if (resume === "play") await get().playStation(station);
             else {
-              player.arm(info.station, info.candidates);
-              set({ station: info.station });
+              player.arm(station, info.candidates);
+              set({ station });
             }
           }
         } catch {
           // Last station vanished from the catalog; start idle.
+        } finally {
+          finishFavoriteRead("playback", favorites);
         }
       }
     } catch (e) {
