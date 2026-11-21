@@ -435,6 +435,35 @@ describe("radio store", () => {
     expect(useRadio.getState().station?.favorite).toBe(favorite);
   });
 
+  it.each([
+    { favorite: false, hidden: false },
+    { favorite: true, hidden: false },
+    { favorite: false, hidden: true },
+  ])("keeps a saved favorite when playback retry fails ($favorite, hidden: $hidden)", async ({ favorite, hidden }) => {
+    const { Service } = await import("./mygo");
+    const { useNotifications } = await import("./notifications");
+    const { useRadio } = await import("./store");
+    const station = { stationuuid: "a", favorite } as Station;
+    vi.mocked(Service.playStation)
+      .mockRejectedValueOnce(new Error("Playback failed"))
+      .mockRejectedValueOnce(new Error("Retry failed"));
+    vi.mocked(Service.addFavorite).mockReset().mockResolvedValue(undefined);
+    vi.mocked(Service.removeFavorite).mockReset().mockResolvedValue(undefined);
+    useRadio.setState({ items: [station], total: 1 });
+
+    await useRadio.getState().playStation(station);
+    const retry = useNotifications.getState().notice?.retry;
+    expect(retry).toBeDefined();
+    await useRadio.getState().toggleFavorite(station);
+    if (hidden) useRadio.setState({ items: [], station: { stationuuid: "b" } as Station });
+    await retry?.();
+
+    expect(Service.playStation).toHaveBeenCalledTimes(2);
+    expect(Service.playStation).toHaveBeenLastCalledWith("a");
+    expect(useRadio.getState()).toMatchObject({ playState: "failed", station: { stationuuid: "a", favorite: !favorite } });
+    expect(useNotifications.getState().notice?.error).toContain("Retry failed");
+  });
+
   it("keeps a favorite toggle made while restoring the startup selection", async () => {
     const { Service } = await import("./mygo");
     const { player } = await import("./player");

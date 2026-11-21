@@ -83,6 +83,7 @@ let sourceSave = Promise.resolve();
 let pendingPlayback = false;
 let playbackQueue: Promise<PlayInfo | null> | null = null;
 let playbackReports = Promise.resolve();
+let playbackRetry: { station: Station } | null = null;
 function reportPlayback(send: () => Promise<void>) {
   playbackReports = playbackReports.then(send).catch((e) => console.warn("playback report failed", e));
 }
@@ -105,6 +106,10 @@ function finishFavoriteRead(read: FavoriteRead, favorites: ReadonlyMap<string, b
 function mergeFavorite(station: Station, favorites: ReadonlyMap<string, boolean>) {
   const favorite = favorites.get(station.stationuuid) ?? station.favorite;
   return station.favorite === favorite ? station : { ...station, favorite };
+}
+
+function findStation(state: RadioState, uuid: string) {
+  return state.station?.stationuuid === uuid ? state.station : state.items.find((item) => item.stationuuid === uuid);
 }
 
 function applySleepTimer(timer: SleepTimer) {
@@ -152,7 +157,8 @@ async function startPlayback(load: () => Promise<PlayInfo>, failedStation?: Stat
     pendingPlayback = false;
     if (failedStation) {
       player.stop();
-      const station = mergeFavorite(failedStation, favorites);
+      const current = findStation(useRadio.getState(), failedStation.stationuuid) ?? failedStation;
+      const station = mergeFavorite(current, favorites);
       useRadio.setState({ station, playState: "failed", playbackError: String(e), sessionId: 0, title: "", icyName: "", artworkUrl: "" });
     }
     throw e;
@@ -352,11 +358,19 @@ export const useRadio = create<RadioState>((set, get) => ({
   },
 
   playStation: async (station) => {
+    const uuid = station.stationuuid;
+    const current = findStation(get(), uuid) ?? station;
     try {
-      await startPlayback(() => Service.playStation(station.stationuuid), station);
+      await startPlayback(() => Service.playStation(uuid), current);
     } catch (e) {
       console.error("playStation failed", e);
-      notifyError(e, () => get().playStation(station));
+      // Keep the failed station available if the user changes the list or player.
+      const retry = { station: findStation(get(), uuid) ?? current };
+      playbackRetry = retry;
+      notifyError(e, () => {
+        if (playbackRetry === retry) playbackRetry = null;
+        return get().playStation(retry.station);
+      });
     }
   },
 
@@ -412,8 +426,7 @@ export const useRadio = create<RadioState>((set, get) => ({
   toggleFavorite: async (station) => {
     if (!station.stationuuid) return;
     const uuid = station.stationuuid;
-    const state = get();
-    const current = (state.station?.stationuuid === uuid ? state.station : state.items.find((it) => it.stationuuid === uuid)) ?? station;
+    const current = findStation(get(), uuid) ?? station;
     const save = favoriteSaves.get(uuid) ?? {
       queue: Promise.resolve(), confirmed: current.favorite, desired: current.favorite, revision: 0,
     };
@@ -423,6 +436,9 @@ export const useRadio = create<RadioState>((set, get) => ({
     const apply = (favorite: boolean) => {
       save.desired = favorite;
       for (const favorites of favoriteReads.values()) favorites.set(uuid, favorite);
+      if (playbackRetry?.station.stationuuid === uuid) {
+        playbackRetry.station = { ...playbackRetry.station, favorite };
+      }
       set((st) => ({
         items: st.items.map((it) =>
           it.stationuuid === uuid ? { ...it, favorite } : it,
@@ -442,7 +458,7 @@ export const useRadio = create<RadioState>((set, get) => ({
           apply(save.confirmed);
           notifyError(e, () => {
             const s = get();
-            const current = (s.station?.stationuuid === uuid ? s.station : s.items.find((it) => it.stationuuid === uuid)) ?? { ...station, favorite: save.confirmed };
+            const current = findStation(s, uuid) ?? { ...station, favorite: save.confirmed };
             if (current.favorite !== optimistic) return s.toggleFavorite(current);
           });
         }
