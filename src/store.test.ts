@@ -369,6 +369,45 @@ describe("radio store", () => {
     }
   });
 
+  it("keeps a pending favorite through refresh and lets the next click undo it", async () => {
+    const { Service } = await import("./mygo");
+    const { useRadio } = await import("./store");
+    const station = { stationuuid: "a", favorite: false } as Station;
+    const add = deferred<void>();
+    vi.mocked(Service.addFavorite).mockReset().mockReturnValue(add.promise);
+    vi.mocked(Service.removeFavorite).mockReset().mockResolvedValue(undefined);
+    vi.mocked(Service.search).mockResolvedValue({ items: [station], total: 1 });
+    useRadio.setState({ items: [station], total: 1 });
+
+    const first = useRadio.getState().toggleFavorite(station);
+    await useRadio.getState().refresh();
+    expect(useRadio.getState().items[0]?.favorite).toBe(true);
+    const undo = useRadio.getState().toggleFavorite(useRadio.getState().items[0]!);
+    expect(useRadio.getState().items[0]?.favorite).toBe(false);
+    expect(Service.removeFavorite).not.toHaveBeenCalled();
+    add.resolve();
+    await Promise.all([first, undo]);
+    expect(Service.addFavorite).toHaveBeenCalledExactlyOnceWith("a");
+    expect(Service.removeFavorite).toHaveBeenCalledExactlyOnceWith("a");
+    expect(useRadio.getState().items[0]?.favorite).toBe(false);
+  });
+
+  it("keeps a saved favorite when an older page arrives afterward", async () => {
+    const { Service } = await import("./mygo");
+    const { useRadio } = await import("./store");
+    const station = { stationuuid: "a", favorite: false } as Station;
+    const page = deferred<SearchResult>();
+    vi.mocked(Service.search).mockReturnValueOnce(page.promise);
+    vi.mocked(Service.addFavorite).mockReset().mockResolvedValue(undefined);
+    useRadio.setState({ items: [{ stationuuid: "b" } as Station], total: 2, station });
+
+    const more = useRadio.getState().loadMore();
+    await useRadio.getState().toggleFavorite(station);
+    page.resolve({ items: [station], total: 2 });
+    await more;
+    expect(useRadio.getState().items[1]?.favorite).toBe(true);
+  });
+
   it("flushes pending volume and recovers a value newer than the backend", async () => {
     vi.useFakeTimers();
     const values = new Map<string, string>();

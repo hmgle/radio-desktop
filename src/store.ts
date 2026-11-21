@@ -86,7 +86,23 @@ let playbackReports = Promise.resolve();
 function reportPlayback(send: () => Promise<void>) {
   playbackReports = playbackReports.then(send).catch((e) => console.warn("playback report failed", e));
 }
-const favoriteSaves = new Map<string, { queue: Promise<void>; confirmed: boolean; revision: number }>();
+const favoriteSaves = new Map<string, { queue: Promise<void>; confirmed: boolean; desired: boolean; revision: number }>();
+let searchFavorites: Map<string, boolean> | null = null;
+
+function trackSearchFavorites() {
+  const favorites = new Map<string, boolean>();
+  for (const [uuid, save] of favoriteSaves) favorites.set(uuid, save.desired);
+  // Keep changes through the search response, even when the write settles first.
+  searchFavorites = favorites;
+  return favorites;
+}
+
+function mergeSearchFavorites(items: Station[], favorites: ReadonlyMap<string, boolean>) {
+  return items.map((item) => {
+    const favorite = favorites.get(item.stationuuid) ?? item.favorite;
+    return item.favorite === favorite ? item : { ...item, favorite };
+  });
+}
 
 function applySleepTimer(timer: SleepTimer) {
   const s = useRadio.getState();
@@ -275,6 +291,7 @@ export const useRadio = create<RadioState>((set, get) => ({
     searchTimer = null;
     const seq = ++searchSeq;
     const s = get();
+    const favorites = trackSearchFavorites();
     set({ loading: true, loadingMore: false, searchError: "", items: [], total: 0 });
     try {
       const res = await Service.search({
@@ -288,11 +305,13 @@ export const useRadio = create<RadioState>((set, get) => ({
         limit: PAGE_SIZE,
         offset: 0,
       });
-      if (seq === searchSeq) set({ items: res.items, total: res.total, loading: false });
+      if (seq === searchSeq) set({ items: mergeSearchFavorites(res.items, favorites), total: res.total, loading: false });
     } catch (e) {
       if (seq === searchSeq) set({ loading: false, searchError: String(e) });
       if (seq === searchSeq) notifyError(e, () => get().refresh());
       console.error("search failed", e);
+    } finally {
+      if (searchFavorites === favorites) searchFavorites = null;
     }
   },
 
@@ -300,6 +319,7 @@ export const useRadio = create<RadioState>((set, get) => ({
     const s = get();
     if (s.loading || s.loadingMore || s.items.length >= s.total || (s.sort === "random" && s.source !== "history")) return;
     const seq = searchSeq;
+    const favorites = trackSearchFavorites();
     set({ loadingMore: true, searchError: "" });
     try {
       const res = await Service.search({
@@ -313,11 +333,13 @@ export const useRadio = create<RadioState>((set, get) => ({
         limit: PAGE_SIZE,
         offset: s.items.length,
       });
-      if (seq === searchSeq) set((st) => ({ items: [...st.items, ...res.items], loadingMore: false }));
+      if (seq === searchSeq) set((st) => ({ items: [...st.items, ...mergeSearchFavorites(res.items, favorites)], loadingMore: false }));
     } catch (e) {
       if (seq === searchSeq) set({ loadingMore: false, searchError: String(e) });
       if (seq === searchSeq) notifyError(e, () => get().loadMore());
       console.error("loadMore failed", e);
+    } finally {
+      if (searchFavorites === favorites) searchFavorites = null;
     }
   },
 
@@ -384,16 +406,22 @@ export const useRadio = create<RadioState>((set, get) => ({
     const uuid = station.stationuuid;
     const state = get();
     const current = (state.station?.stationuuid === uuid ? state.station : state.items.find((it) => it.stationuuid === uuid)) ?? station;
-    const optimistic = !current.favorite;
-    const save = favoriteSaves.get(uuid) ?? { queue: Promise.resolve(), confirmed: current.favorite, revision: 0 };
+    const save = favoriteSaves.get(uuid) ?? {
+      queue: Promise.resolve(), confirmed: current.favorite, desired: current.favorite, revision: 0,
+    };
+    const optimistic = !save.desired;
     favoriteSaves.set(uuid, save);
     const revision = ++save.revision;
-    const apply = (favorite: boolean) => set((st) => ({
-      items: st.items.map((it) =>
-        it.stationuuid === uuid ? { ...it, favorite } : it,
-      ),
-      station: st.station?.stationuuid === uuid ? { ...st.station, favorite } : st.station,
-    }));
+    const apply = (favorite: boolean) => {
+      save.desired = favorite;
+      searchFavorites?.set(uuid, favorite);
+      set((st) => ({
+        items: st.items.map((it) =>
+          it.stationuuid === uuid ? { ...it, favorite } : it,
+        ),
+        station: st.station?.stationuuid === uuid ? { ...st.station, favorite } : st.station,
+      }));
+    };
     apply(optimistic);
     save.queue = save.queue.then(async () => {
       try {
