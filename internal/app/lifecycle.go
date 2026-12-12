@@ -44,6 +44,7 @@ func BeginShutdown(s *Service) {
 	}
 	s.sleepState = SleepTimer{Generation: s.sleepState.Generation + 1}
 	s.sleepMu.Unlock()
+	s.powerChanged()
 }
 
 // Close waits for background work before the caller closes network and store.
@@ -59,5 +60,6 @@ func Close(s *Service) {
 		if s.mediaOff != nil {
 			s.mediaOff()
 		}
+		s.closeUpdater()
 	})
 }

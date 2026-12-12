@@ -5,6 +5,7 @@ import { Service } from "../mygo";
 import type { Facet } from "../mygo";
 import { countryFlagUrl } from "../flags";
 import { currentLocale } from "mygo-runtime/i18n";
+import { callWithSignal, isAbortError } from "../cancellable";
 
 /** Country flag from bundled SVG artwork, sized to the surrounding text.
  *
@@ -138,6 +139,7 @@ export function FacetSelect(props: {
   useEffect(() => {
     if (!open) return;
     let active = true;
+    const controller = new AbortController();
     queued.current = null;
     setFailed(false);
     setPending(true);
@@ -145,18 +147,23 @@ export function FacetSelect(props: {
       try {
         const list =
           kind === "country"
-            ? await Service.countries(prefix, source)
+            ? await callWithSignal(Service.countries, controller.signal, prefix, source)
             : kind === "language"
-              ? await Service.languages(prefix, source)
-              : await Service.tags(prefix, source);
+              ? await callWithSignal(Service.languages, controller.signal, prefix, source)
+              : await callWithSignal(Service.tags, controller.signal, prefix, source);
         if (active) deliver({ rows: list });
       } catch (e) {
+        if (!active || controller.signal.aborted || isAbortError(e)) return;
         console.error("facets failed", e);
-        if (active) deliver({ error: true });
+        deliver({ error: true });
       }
     };
     const timer = setTimeout(() => void load(), prefix ? 200 : 0);
-    return () => { active = false; clearTimeout(timer); };
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [open, kind, source, prefix, deliver]);
 
   // Deliver held results only after the press has become a click, so the click

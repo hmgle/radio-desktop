@@ -151,6 +151,21 @@ export interface SyncResult {
   phase: string;
 }
 
+/**
+ * UpdateState describes the app's self-update capability, preferences, and
+ * latest check outcome for the settings page.
+ */
+export interface UpdateState {
+  version: string;
+  enabled: boolean;
+  automaticChecks: boolean;
+  automaticDownloads: boolean;
+  /** LastCheckAt is Unix seconds of the last successful check; zero means never. */
+  lastCheckAt: number;
+  availableVersion?: string;
+  installed: boolean;
+}
+
 // ---- Services ----
 
 /**
@@ -162,6 +177,8 @@ export const Service = {
   addCustomStation: bind<[string, string, string], Station>("Service.AddCustomStation", (name: string, url: string, homepage: string) => [name, url, homepage]),
   /** AddFavorite marks a station favorite. */
   addFavorite: bind<[string], void>("Service.AddFavorite", (uuid: string) => [uuid]),
+  /** CheckForUpdates opens the native update window and checks for a newer release. */
+  checkForUpdates: bind<[], void>("Service.CheckForUpdates", () => []),
   /** ClearHistory deletes listening records and preserves the current selection. */
   clearHistory: bind<[], void>("Service.ClearHistory", () => []),
   /**
@@ -191,6 +208,11 @@ export const Service = {
   getStation: bind<[string], Station>("Service.GetStation", (uuid: string) => [uuid]),
   /** GetStatus returns the startup snapshot: volume, last station, sync state. */
   getStatus: bind<[], Status>("Service.GetStatus", () => []),
+  /**
+   * GetUpdateState returns the current app version, update availability, and
+   * persisted updater preferences.
+   */
+  getUpdateState: bind<[], UpdateState>("Service.GetUpdateState", () => []),
   /** Languages lists language facets for the filter dropdown. */
   languages: bind<[string, string], Facet[]>("Service.Languages", (prefix: string, source: string) => [prefix, source]),
   /** OpenHomepage opens station links in the default browser. */
@@ -235,6 +257,10 @@ export const Service = {
   setLastSource: bind<[string], void>("Service.SetLastSource", (source: string) => [source]),
   /** SetSleepTimer replaces the countdown. Zero cancels it. */
   setSleepTimer: bind<[number], SleepTimer>("Service.SetSleepTimer", (minutes: number) => [minutes]),
+  /** SetUpdateAutomaticChecks toggles background update checks. */
+  setUpdateAutomaticChecks: bind<[boolean], UpdateState>("Service.SetUpdateAutomaticChecks", (on: boolean) => [on]),
+  /** SetUpdateAutomaticDownloads toggles automatic background download and install. */
+  setUpdateAutomaticDownloads: bind<[boolean], UpdateState>("Service.SetUpdateAutomaticDownloads", (on: boolean) => [on]),
   /** SetVolume persists the volume preference. */
   setVolume: bind<[number], void>("Service.SetVolume", (volume: number) => [volume]),
   /**
@@ -290,4 +316,9 @@ export const events = {
   syncDone: event<SyncResult>("syncDone"),
   settingsChanged: event<Settings>("settingsChanged"),
   sleepTimerChanged: event<SleepTimer>("sleepTimerChanged"),
+  /**
+   * EventUpdateStateChanged notifies the frontend when update preferences,
+   * check results, or install status change.
+   */
+  updateStateChanged: event<UpdateState>("updateStateChanged"),
 } as const;

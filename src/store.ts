@@ -4,6 +4,7 @@ import { Service, events } from "./mygo";
 import type { PlaybackMeta, PlayInfo, Progress, Station, Status, SyncResult, SleepTimer } from "./mygo";
 import { player, type PlayState } from "./player";
 import { notifyError } from "./notifications";
+import { callWithSignal, isAbortError } from "./cancellable";
 
 export type Source = "all" | "favorites" | "history" | "custom";
 export type SortKey = "popularity" | "votes" | "name" | "bitrate" | "random";
@@ -75,6 +76,7 @@ interface RadioState {
 
 let volumeTimer: ReturnType<typeof setTimeout> | null = null;
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
+let searchAbort: AbortController | null = null;
 let searchSeq = 0;
 let initialized = false;
 let playSeq = 0;
@@ -281,6 +283,8 @@ export const useRadio = create<RadioState>((set, get) => ({
   setQuery: (query) => {
     restoreSeq++;
     searchSeq++;
+    searchAbort?.abort();
+    searchAbort = null;
     set({ query, loading: true, loadingMore: false });
     // 200ms debounce, like radio-cli's TUI search.
     if (searchTimer) clearTimeout(searchTimer);
@@ -303,12 +307,15 @@ export const useRadio = create<RadioState>((set, get) => ({
   refresh: async () => {
     if (searchTimer !== null) clearTimeout(searchTimer);
     searchTimer = null;
+    searchAbort?.abort();
+    const controller = new AbortController();
+    searchAbort = controller;
     const seq = ++searchSeq;
     const s = get();
     const favorites = trackFavoriteRead("search");
     set({ loading: true, loadingMore: false, searchError: "", items: [], total: 0 });
     try {
-      const res = await Service.search({
+      const res = await callWithSignal(Service.search, controller.signal, {
         query: s.query,
         country: s.country,
         language: s.language,
@@ -321,10 +328,12 @@ export const useRadio = create<RadioState>((set, get) => ({
       });
       if (seq === searchSeq) set({ items: res.items.map((item) => mergeFavorite(item, favorites)), total: res.total, loading: false });
     } catch (e) {
+      if (controller.signal.aborted || isAbortError(e)) return;
       if (seq === searchSeq) set({ loading: false, searchError: String(e) });
       if (seq === searchSeq) notifyError(e, () => get().refresh());
       console.error("search failed", e);
     } finally {
+      if (searchAbort === controller) searchAbort = null;
       finishFavoriteRead("search", favorites);
     }
   },
@@ -332,11 +341,13 @@ export const useRadio = create<RadioState>((set, get) => ({
   loadMore: async () => {
     const s = get();
     if (s.loading || s.loadingMore || s.items.length >= s.total || (s.sort === "random" && s.source !== "history")) return;
+    const controller = new AbortController();
+    searchAbort = controller;
     const seq = searchSeq;
     const favorites = trackFavoriteRead("search");
     set({ loadingMore: true, searchError: "" });
     try {
-      const res = await Service.search({
+      const res = await callWithSignal(Service.search, controller.signal, {
         query: s.query,
         country: s.country,
         language: s.language,
@@ -349,10 +360,12 @@ export const useRadio = create<RadioState>((set, get) => ({
       });
       if (seq === searchSeq) set((st) => ({ items: [...st.items, ...res.items.map((item) => mergeFavorite(item, favorites))], loadingMore: false }));
     } catch (e) {
+      if (controller.signal.aborted || isAbortError(e)) return;
       if (seq === searchSeq) set({ loadingMore: false, searchError: String(e) });
       if (seq === searchSeq) notifyError(e, () => get().loadMore());
       console.error("loadMore failed", e);
     } finally {
+      if (searchAbort === controller) searchAbort = null;
       finishFavoriteRead("search", favorites);
     }
   },

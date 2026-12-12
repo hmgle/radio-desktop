@@ -569,3 +569,42 @@ it("stops pending playback at sleep expiry and ignores stale timer events", asyn
   expect(player.play).not.toHaveBeenCalled();
   expect(Service.reportPlaybackState).toHaveBeenLastCalledWith("idle", 11);
 });
+
+it("aborts an in-flight search request when a newer search starts", async () => {
+  vi.resetModules();
+  const { Service } = await import("./mygo");
+  const { useRadio } = await import("./store");
+  const signals: AbortSignal[] = [];
+  let rejectFirst: (reason: unknown) => void = () => {};
+  const firstPromise = new Promise<{ total: number; items: Station[] }>((_resolve, reject) => { rejectFirst = reject; });
+  const second = deferred<{ total: number; items: Station[] }>();
+  const origSearch = Service.search;
+  (Service as { search: unknown }).search = Object.assign(
+    vi.fn(),
+    {
+      with({ signal }: { signal?: AbortSignal }) {
+        if (signal) signals.push(signal);
+        return () => (signals.length === 1 ? firstPromise : second.promise);
+      },
+    },
+  );
+  try {
+    const p1 = useRadio.getState().refresh();
+    expect(signals).toHaveLength(1);
+    expect(signals[0]!.aborted).toBe(false);
+
+    const p2 = useRadio.getState().refresh();
+    expect(signals).toHaveLength(2);
+    expect(signals[0]!.aborted).toBe(true);
+    expect(signals[1]!.aborted).toBe(false);
+
+    rejectFirst(new DOMException("aborted", "AbortError"));
+    second.resolve({ total: 1, items: [{ stationuuid: "s2", name: "Second FM" } as Station] });
+    await Promise.all([p1, p2]);
+
+    expect(useRadio.getState().searchError).toBe("");
+    expect(useRadio.getState().items.map((s) => s.stationuuid)).toEqual(["s2"]);
+  } finally {
+    (Service as { search: unknown }).search = origSearch;
+  }
+});

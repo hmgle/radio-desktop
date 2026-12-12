@@ -192,7 +192,21 @@
   "proxyDirect": "直连",
   "proxyAddress": "代理地址",
   "proxyAddressHint": "填写带端口的 HTTP、HTTPS 或 SOCKS5 地址。暂不支持代理认证。",
-  "proxyScope": "适用于目录、播放、图片和曲目信息。自动模式遵循系统设置及代理环境变量。",
+  "proxyScope": "适用于目录、播放、图片、曲目信息和软件更新。自动模式遵循系统设置及代理环境变量。",
   "proxyRestart": "应用更改后，请完全退出并重新打开应用。",
-  "proxyDirectHint": "忽略应用层代理设置；系统路由仍然有效。"
+  "proxyDirectHint": "忽略应用层代理设置；系统路由仍然有效。",
+  "updatesGroup": "软件更新",
+  "appVersion": "Radio Desktop {version}",
+  "checkForUpdates": "检查更新…",
+  "updateUnavailableHint": "开发构建或系统包管理器安装（如 .deb / .rpm）不支持应用内自动更新。",
+  "updateInstalledHint": "新版本已安装，将在下次启动时生效。",
+  "updateAvailableHint": "发现新版本 {version}。",
+  "updateLastChecked": "上次检查：{date, date, short} {date, time, short}",
+  "updateNotChecked": "尚未检查。检查与下载遵循当前网络代理设置。",
+  "updateAutoCheck": "自动检查更新",
+  "updateAutoCheckHint": "每天在后台自动检查是否有新版本。",
+  "updateAutoDownload": "自动下载并安装更新",
+  "updateAutoDownloadHint": "后台发现新版本后自动静默安装，下次启动时生效。",
+  "enabled": "开启",
+  "disabled": "关闭"
 }

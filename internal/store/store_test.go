@@ -913,3 +913,33 @@ WHEN OLD.uuid = 'archived' BEGIN SELECT RAISE(ABORT, 'injected facet delete fail
 		})
 	}
 }
+
+func TestQueryContextCancellation(t *testing.T) {
+	s := testStore(t)
+	if err := s.PublishCatalog([]model.Station{{
+		StationUUID: "cancel-test-1",
+		Name:        "Cancel FM",
+		CountryCode: "US",
+		Country:     "United States",
+		Language:    "english",
+		Tags:        "jazz",
+		URL:         "https://stream.example/live.mp3",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := s.SearchContext(ctx, SearchRequest{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("SearchContext err = %v, want context.Canceled", err)
+	}
+	if _, err := s.CountriesContext(ctx, "", "all", 10); !errors.Is(err, context.Canceled) {
+		t.Fatalf("CountriesContext err = %v, want context.Canceled", err)
+	}
+	if _, err := s.LanguagesContext(ctx, "", "all", 10); !errors.Is(err, context.Canceled) {
+		t.Fatalf("LanguagesContext err = %v, want context.Canceled", err)
+	}
+	if _, err := s.TagsContext(ctx, "", "all", 10); !errors.Is(err, context.Canceled) {
+		t.Fatalf("TagsContext err = %v, want context.Canceled", err)
+	}
+}

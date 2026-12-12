@@ -31,6 +31,10 @@
     "dir": "locales",
     "source": "en"
   },
+  "updates": {
+    "publicKey": "gAZVi4SU3Sl6wFtnv1+cqcHM3ufpvNaicopoS7Www9I=",
+    "github": "hmgle/radio-desktop"
+  },
   "resources": [
     "LICENSE",
     "THIRD_PARTY_NOTICES.md"

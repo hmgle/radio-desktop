@@ -2,6 +2,7 @@ import { SleepTimerControl } from "./SleepTimerControl";
 import { ClearHistoryRow } from "./ClearHistoryRow";
 import { ErrorDetails } from "./ErrorDetails";
 import { ProxySettings } from "./ProxySettings";
+import { UpdateSettings } from "./UpdateSettings";
 import type { ReactNode } from "react";
 import { messages as m } from "../locales";
 import { useSettings } from "../settings";
@@ -87,6 +88,7 @@ export function SettingsPage() {
           </SettingsRow>
         </SettingsGroup>
       </fieldset>
+      <UpdateSettings />
       <SettingsGroup title={m.shortcuts()}>
         {[
           ["Space", m.shortcutPlay()], ["Cmd/Ctrl+F", m.shortcutSearch()],

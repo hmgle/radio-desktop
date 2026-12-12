@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -86,7 +87,7 @@ func TestNetworkPreferencesPersistenceAndMediaCoverage(t *testing.T) {
 	if info.Station.URL != station.URL || !strings.HasPrefix(info.Station.Favicon, "http://127.0.0.1:") {
 		t.Fatal("public station did not route artwork while preserving its address")
 	}
-	list, err := s.Search(store.SearchRequest{})
+	list, err := s.Search(context.Background(), store.SearchRequest{})
 	if err != nil || len(list.Items) != 1 || list.Items[0].Favicon != info.Station.Favicon {
 		t.Fatalf("list images bypassed policy: %+v, %v", list, err)
 	}

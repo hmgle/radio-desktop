@@ -772,7 +772,7 @@ export interface Messages {
    */
   proxyAddressHint(): string;
   /**
-   * `Applies to the catalog, playback, images and track information. Automatic follows system settings and proxy environment variables.`
+   * `Applies to the catalog, playback, images, track information and updates. Automatic follows system settings and proxy environment variables.`
    */
   proxyScope(): string;
   /**
@@ -783,6 +783,62 @@ export interface Messages {
    * `Ignores application proxy settings; system routing still applies.`
    */
   proxyDirectHint(): string;
+  /**
+   * `Software updates`
+   */
+  updatesGroup(): string;
+  /**
+   * `Radio Desktop {version}`
+   */
+  appVersion(version: string): string;
+  /**
+   * `Check for updates…`
+   */
+  checkForUpdates(): string;
+  /**
+   * `In-app updates are unavailable for development builds or system package installations (such as .deb or .rpm).`
+   */
+  updateUnavailableHint(): string;
+  /**
+   * `An update is ready and will be applied the next time you restart.`
+   */
+  updateInstalledHint(): string;
+  /**
+   * `Version {version} is available.`
+   */
+  updateAvailableHint(version: string): string;
+  /**
+   * `Last checked {date, date, short} {date, time, short}`
+   */
+  updateLastChecked(date: Date): string;
+  /**
+   * `Not checked yet. Checks and downloads follow your network proxy setting.`
+   */
+  updateNotChecked(): string;
+  /**
+   * `Check for updates automatically`
+   */
+  updateAutoCheck(): string;
+  /**
+   * `Checks in the background once a day for new releases.`
+   */
+  updateAutoCheckHint(): string;
+  /**
+   * `Download and install updates automatically`
+   */
+  updateAutoDownload(): string;
+  /**
+   * `Installs updates found in the background without asking; applied on next launch.`
+   */
+  updateAutoDownloadHint(): string;
+  /**
+   * `On`
+   */
+  enabled(): string;
+  /**
+   * `Off`
+   */
+  disabled(): string;
 }
 
 const catalog = createCatalog<Messages>({
@@ -988,6 +1044,20 @@ const catalog = createCatalog<Messages>({
     "proxyScope": [],
     "proxyRestart": [],
     "proxyDirectHint": [],
+    "updatesGroup": [],
+    "appVersion": ["version"],
+    "checkForUpdates": [],
+    "updateUnavailableHint": [],
+    "updateInstalledHint": [],
+    "updateAvailableHint": ["version"],
+    "updateLastChecked": ["date"],
+    "updateNotChecked": [],
+    "updateAutoCheck": [],
+    "updateAutoCheckHint": [],
+    "updateAutoDownload": [],
+    "updateAutoDownloadHint": [],
+    "enabled": [],
+    "disabled": [],
   },
   messages: {
     "en": {
@@ -1183,9 +1253,23 @@ const catalog = createCatalog<Messages>({
       "proxyDirect": "Direct connection",
       "proxyAddress": "Proxy address",
       "proxyAddressHint": "HTTP, HTTPS or SOCKS5 URL with a port. Proxy authentication is not supported.",
-      "proxyScope": "Applies to the catalog, playback, images and track information. Automatic follows system settings and proxy environment variables.",
+      "proxyScope": "Applies to the catalog, playback, images, track information and updates. Automatic follows system settings and proxy environment variables.",
       "proxyRestart": "Fully quit and reopen the app after applying changes.",
       "proxyDirectHint": "Ignores application proxy settings; system routing still applies.",
+      "updatesGroup": "Software updates",
+      "appVersion": "Radio Desktop {version}",
+      "checkForUpdates": "Check for updates…",
+      "updateUnavailableHint": "In-app updates are unavailable for development builds or system package installations (such as .deb or .rpm).",
+      "updateInstalledHint": "An update is ready and will be applied the next time you restart.",
+      "updateAvailableHint": "Version {version} is available.",
+      "updateLastChecked": "Last checked {date, date, short} {date, time, short}",
+      "updateNotChecked": "Not checked yet. Checks and downloads follow your network proxy setting.",
+      "updateAutoCheck": "Check for updates automatically",
+      "updateAutoCheckHint": "Checks in the background once a day for new releases.",
+      "updateAutoDownload": "Download and install updates automatically",
+      "updateAutoDownloadHint": "Installs updates found in the background without asking; applied on next launch.",
+      "enabled": "On",
+      "disabled": "Off",
     },
     "zh-CN": {
       "errorDetails": "错误详情",
@@ -1380,9 +1464,23 @@ const catalog = createCatalog<Messages>({
       "proxyDirect": "直连",
       "proxyAddress": "代理地址",
       "proxyAddressHint": "填写带端口的 HTTP、HTTPS 或 SOCKS5 地址。暂不支持代理认证。",
-      "proxyScope": "适用于目录、播放、图片和曲目信息。自动模式遵循系统设置及代理环境变量。",
+      "proxyScope": "适用于目录、播放、图片、曲目信息和软件更新。自动模式遵循系统设置及代理环境变量。",
       "proxyRestart": "应用更改后，请完全退出并重新打开应用。",
       "proxyDirectHint": "忽略应用层代理设置；系统路由仍然有效。",
+      "updatesGroup": "软件更新",
+      "appVersion": "Radio Desktop {version}",
+      "checkForUpdates": "检查更新…",
+      "updateUnavailableHint": "开发构建或系统包管理器安装（如 .deb / .rpm）不支持应用内自动更新。",
+      "updateInstalledHint": "新版本已安装，将在下次启动时生效。",
+      "updateAvailableHint": "发现新版本 {version}。",
+      "updateLastChecked": "上次检查：{date, date, short} {date, time, short}",
+      "updateNotChecked": "尚未检查。检查与下载遵循当前网络代理设置。",
+      "updateAutoCheck": "自动检查更新",
+      "updateAutoCheckHint": "每天在后台自动检查是否有新版本。",
+      "updateAutoDownload": "自动下载并安装更新",
+      "updateAutoDownloadHint": "后台发现新版本后自动静默安装，下次启动时生效。",
+      "enabled": "开启",
+      "disabled": "关闭",
     },
   },
 });

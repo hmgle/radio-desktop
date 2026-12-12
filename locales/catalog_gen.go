@@ -1957,11 +1957,11 @@ func (msgs Messages) ProxyAddressHint() string {
 	return Catalog.Format(msgs.locale, "proxyAddressHint", nil)
 }
 
-// ProxyScope says "Applies to the catalog, playback, images and track information. Automatic follows system settings and proxy environme…"
+// ProxyScope says "Applies to the catalog, playback, images, track information and updates. Automatic follows system settings and proxy …"
 // in the language the app shows.
 func ProxyScope() string { return In(i18n.Locale()).ProxyScope() }
 
-// ProxyScope says "Applies to the catalog, playback, images and track information. Automatic follows system settings and proxy environme…"
+// ProxyScope says "Applies to the catalog, playback, images, track information and updates. Automatic follows system settings and proxy …"
 // in the language of msgs.
 func (msgs Messages) ProxyScope() string {
 	return Catalog.Format(msgs.locale, "proxyScope", nil)
@@ -1985,4 +1985,146 @@ func ProxyDirectHint() string { return In(i18n.Locale()).ProxyDirectHint() }
 // in the language of msgs.
 func (msgs Messages) ProxyDirectHint() string {
 	return Catalog.Format(msgs.locale, "proxyDirectHint", nil)
+}
+
+// UpdatesGroup says "Software updates"
+// in the language the app shows.
+func UpdatesGroup() string { return In(i18n.Locale()).UpdatesGroup() }
+
+// UpdatesGroup says "Software updates"
+// in the language of msgs.
+func (msgs Messages) UpdatesGroup() string {
+	return Catalog.Format(msgs.locale, "updatesGroup", nil)
+}
+
+// AppVersion says "Radio Desktop {version}"
+// in the language the app shows.
+func AppVersion(version string) string { return In(i18n.Locale()).AppVersion(version) }
+
+// AppVersion says "Radio Desktop {version}"
+// in the language of msgs.
+func (msgs Messages) AppVersion(version string) string {
+	return Catalog.Format(msgs.locale, "appVersion", map[string]any{"version": version})
+}
+
+// CheckForUpdates says "Check for updates…"
+// in the language the app shows.
+func CheckForUpdates() string { return In(i18n.Locale()).CheckForUpdates() }
+
+// CheckForUpdates says "Check for updates…"
+// in the language of msgs.
+func (msgs Messages) CheckForUpdates() string {
+	return Catalog.Format(msgs.locale, "checkForUpdates", nil)
+}
+
+// UpdateUnavailableHint says "In-app updates are unavailable for development builds or system package installations (such as .deb or .rpm)."
+// in the language the app shows.
+func UpdateUnavailableHint() string { return In(i18n.Locale()).UpdateUnavailableHint() }
+
+// UpdateUnavailableHint says "In-app updates are unavailable for development builds or system package installations (such as .deb or .rpm)."
+// in the language of msgs.
+func (msgs Messages) UpdateUnavailableHint() string {
+	return Catalog.Format(msgs.locale, "updateUnavailableHint", nil)
+}
+
+// UpdateInstalledHint says "An update is ready and will be applied the next time you restart."
+// in the language the app shows.
+func UpdateInstalledHint() string { return In(i18n.Locale()).UpdateInstalledHint() }
+
+// UpdateInstalledHint says "An update is ready and will be applied the next time you restart."
+// in the language of msgs.
+func (msgs Messages) UpdateInstalledHint() string {
+	return Catalog.Format(msgs.locale, "updateInstalledHint", nil)
+}
+
+// UpdateAvailableHint says "Version {version} is available."
+// in the language the app shows.
+func UpdateAvailableHint(version string) string {
+	return In(i18n.Locale()).UpdateAvailableHint(version)
+}
+
+// UpdateAvailableHint says "Version {version} is available."
+// in the language of msgs.
+func (msgs Messages) UpdateAvailableHint(version string) string {
+	return Catalog.Format(msgs.locale, "updateAvailableHint", map[string]any{"version": version})
+}
+
+// UpdateLastChecked says "Last checked {date, date, short} {date, time, short}"
+// in the language the app shows.
+func UpdateLastChecked(date time.Time) string { return In(i18n.Locale()).UpdateLastChecked(date) }
+
+// UpdateLastChecked says "Last checked {date, date, short} {date, time, short}"
+// in the language of msgs.
+func (msgs Messages) UpdateLastChecked(date time.Time) string {
+	return Catalog.Format(msgs.locale, "updateLastChecked", map[string]any{"date": date})
+}
+
+// UpdateNotChecked says "Not checked yet. Checks and downloads follow your network proxy setting."
+// in the language the app shows.
+func UpdateNotChecked() string { return In(i18n.Locale()).UpdateNotChecked() }
+
+// UpdateNotChecked says "Not checked yet. Checks and downloads follow your network proxy setting."
+// in the language of msgs.
+func (msgs Messages) UpdateNotChecked() string {
+	return Catalog.Format(msgs.locale, "updateNotChecked", nil)
+}
+
+// UpdateAutoCheck says "Check for updates automatically"
+// in the language the app shows.
+func UpdateAutoCheck() string { return In(i18n.Locale()).UpdateAutoCheck() }
+
+// UpdateAutoCheck says "Check for updates automatically"
+// in the language of msgs.
+func (msgs Messages) UpdateAutoCheck() string {
+	return Catalog.Format(msgs.locale, "updateAutoCheck", nil)
+}
+
+// UpdateAutoCheckHint says "Checks in the background once a day for new releases."
+// in the language the app shows.
+func UpdateAutoCheckHint() string { return In(i18n.Locale()).UpdateAutoCheckHint() }
+
+// UpdateAutoCheckHint says "Checks in the background once a day for new releases."
+// in the language of msgs.
+func (msgs Messages) UpdateAutoCheckHint() string {
+	return Catalog.Format(msgs.locale, "updateAutoCheckHint", nil)
+}
+
+// UpdateAutoDownload says "Download and install updates automatically"
+// in the language the app shows.
+func UpdateAutoDownload() string { return In(i18n.Locale()).UpdateAutoDownload() }
+
+// UpdateAutoDownload says "Download and install updates automatically"
+// in the language of msgs.
+func (msgs Messages) UpdateAutoDownload() string {
+	return Catalog.Format(msgs.locale, "updateAutoDownload", nil)
+}
+
+// UpdateAutoDownloadHint says "Installs updates found in the background without asking; applied on next launch."
+// in the language the app shows.
+func UpdateAutoDownloadHint() string { return In(i18n.Locale()).UpdateAutoDownloadHint() }
+
+// UpdateAutoDownloadHint says "Installs updates found in the background without asking; applied on next launch."
+// in the language of msgs.
+func (msgs Messages) UpdateAutoDownloadHint() string {
+	return Catalog.Format(msgs.locale, "updateAutoDownloadHint", nil)
+}
+
+// Enabled says "On"
+// in the language the app shows.
+func Enabled() string { return In(i18n.Locale()).Enabled() }
+
+// Enabled says "On"
+// in the language of msgs.
+func (msgs Messages) Enabled() string {
+	return Catalog.Format(msgs.locale, "enabled", nil)
+}
+
+// Disabled says "Off"
+// in the language the app shows.
+func Disabled() string { return In(i18n.Locale()).Disabled() }
+
+// Disabled says "Off"
+// in the language of msgs.
+func (msgs Messages) Disabled() string {
+	return Catalog.Format(msgs.locale, "disabled", nil)
 }

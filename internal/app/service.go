@@ -27,7 +27,8 @@ import (
 const (
 	// defaultVolume matches radio-cli's default.
 	defaultVolume = 80
-	userAgent     = "radio-desktop/0.3.0"
+	appVersion    = "0.3.0"
+	userAgent     = "radio-desktop/" + appVersion
 )
 
 // Events pushed to the frontend. Subscribe with the generated client.
@@ -98,6 +99,10 @@ type Service struct {
 	// its favorite mark.
 	OnUIStateChange func()
 
+	// OnPowerStateChange, when set, runs when background playback or catalog
+	// sync starts or stops, so the host can acquire or release Power.KeepRunning.
+	OnPowerStateChange func()
+
 	// OnSettingsChange applies persisted settings outside the settings lock.
 	OnSettingsChange func(Settings)
 	settingsMu       sync.Mutex
@@ -106,6 +111,11 @@ type Service struct {
 	sleepMu    sync.Mutex
 	sleepTimer *time.Timer
 	sleepState SleepTimer
+
+	updaterMu       sync.Mutex
+	updater         UpdateBackend
+	updateInstalled bool
+	updaterOff      func()
 
 	mu          sync.Mutex
 	currentUUID string
@@ -206,8 +216,8 @@ func (s *Service) StartupSync() {
 // ---- station queries ----
 
 // Search runs a station list query.
-func (s *Service) Search(req store.SearchRequest) (store.SearchResult, error) {
-	result, err := s.store.Search(req)
+func (s *Service) Search(ctx context.Context, req store.SearchRequest) (store.SearchResult, error) {
+	result, err := s.store.SearchContext(ctx, req)
 	for i := range result.Items {
 		result.Items[i].Favicon = s.mediaURL(result.Items[i].Favicon)
 	}
@@ -228,18 +238,18 @@ func (s *Service) GetStation(uuid string) (model.Station, error) {
 }
 
 // Countries lists country facets for the filter dropdown.
-func (s *Service) Countries(prefix, source string) ([]store.Facet, error) {
-	return s.store.Countries(prefix, source, 300)
+func (s *Service) Countries(ctx context.Context, prefix, source string) ([]store.Facet, error) {
+	return s.store.CountriesContext(ctx, prefix, source, 300)
 }
 
 // Languages lists language facets for the filter dropdown.
-func (s *Service) Languages(prefix, source string) ([]store.Facet, error) {
-	return s.store.Languages(prefix, source, 300)
+func (s *Service) Languages(ctx context.Context, prefix, source string) ([]store.Facet, error) {
+	return s.store.LanguagesContext(ctx, prefix, source, 300)
 }
 
 // Tags lists tag facets for the filter dropdown.
-func (s *Service) Tags(prefix, source string) ([]store.Facet, error) {
-	return s.store.Tags(prefix, source, 300)
+func (s *Service) Tags(ctx context.Context, prefix, source string) ([]store.Facet, error) {
+	return s.store.TagsContext(ctx, prefix, source, 300)
 }
 
 // ---- favorites ----
@@ -320,6 +330,7 @@ func (s *Service) PlayStation(uuid string) (PlayInfo, error) {
 		return PlayInfo{}, err
 	}
 	s.np.announce()
+	s.powerChanged()
 	s.uiChanged()
 	if err := s.store.SetMeta("pref_last_station", uuid); err != nil {
 		log.Printf("save last station: %v", err)
@@ -341,6 +352,7 @@ func (s *Service) PlayURL(url string) (PlayInfo, error) {
 		return PlayInfo{}, err
 	}
 	s.np.announce()
+	s.powerChanged()
 	s.uiChanged()
 	// Ephemeral streams are not persisted as the last station.
 	return s.preparePlayInfo(info), nil
@@ -371,6 +383,7 @@ func (s *Service) StopPlayback() {
 	s.mu.Lock()
 	s.stopPlaybackLocked()
 	s.mu.Unlock()
+	s.powerChanged()
 	s.uiChanged()
 }
 
@@ -402,11 +415,13 @@ func (s *Service) ReportPlaybackState(state string, sessionID uint64) {
 	default: // idle, failed
 		s.stopPlaybackLocked()
 		s.mu.Unlock()
+		s.powerChanged()
 		s.uiChanged()
 		return
 	}
 	s.mu.Unlock()
 	s.np.announce()
+	s.powerChanged()
 	s.uiChanged()
 }
 
@@ -482,6 +497,7 @@ func (s *Service) startSync(userRequested bool, done func(SyncResult)) {
 	s.syncing = true
 	s.workers.Add(1)
 	s.mu.Unlock()
+	s.powerChanged()
 
 	publish := func(result SyncResult) {
 		result.UserRequested = userRequested
@@ -498,6 +514,7 @@ func (s *Service) startSync(userRequested bool, done func(SyncResult)) {
 		s.mu.Lock()
 		s.syncing = false
 		s.mu.Unlock()
+		s.powerChanged()
 		publish(result)
 	}()
 }

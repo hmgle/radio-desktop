@@ -182,11 +182,16 @@ func restoreLegacyFacetIndexes(db *sql.DB) error {
 // Search runs a station query. The history source is always ordered by
 // recency; other sources honor req.Sort (default popularity).
 func (s *Store) Search(req SearchRequest) (SearchResult, error) {
+	return s.SearchContext(context.Background(), req)
+}
+
+// SearchContext runs a station query and stops when ctx is canceled.
+func (s *Store) SearchContext(ctx context.Context, req SearchRequest) (SearchResult, error) {
 	where, args := searchWhere(req)
 	order := searchOrder(req)
 
 	total := 0
-	if err := s.db.QueryRow("SELECT COUNT(*) FROM stations "+where, args...).Scan(&total); err != nil {
+	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM stations "+where, args...).Scan(&total); err != nil {
 		return SearchResult{}, err
 	}
 	if total == 0 {
@@ -204,7 +209,7 @@ func (s *Store) Search(req SearchRequest) (SearchResult, error) {
 
 	query := "SELECT json, (SELECT COUNT(*) FROM favorites f WHERE f.uuid = stations.uuid), active FROM stations " +
 		where + " " + order + " LIMIT ? OFFSET ?"
-	rows, err := s.db.Query(query, append(args, limit, offset)...)
+	rows, err := s.db.QueryContext(ctx, query, append(args, limit, offset)...)
 	if err != nil {
 		return SearchResult{}, err
 	}
@@ -436,6 +441,11 @@ func (s *Store) RemoveCustomStation(uuid string) error {
 // Countries lists country facets (value = ISO code) with station counts.
 // Prefixes match codes, catalog names, or Simplified Chinese names and aliases.
 func (s *Store) Countries(prefix, source string, limit int) ([]Facet, error) {
+	return s.CountriesContext(context.Background(), prefix, source, limit)
+}
+
+// CountriesContext lists country facets and stops when ctx is canceled.
+func (s *Store) CountriesContext(ctx context.Context, prefix, source string, limit int) ([]Facet, error) {
 	q := "SELECT country, MAX(countryname), COUNT(*) n FROM stations WHERE " + sourceCondition(source) + " AND country <> ''"
 	args := []any{}
 	if p := strings.TrimSpace(prefix); p != "" {
@@ -452,7 +462,7 @@ func (s *Store) Countries(prefix, source string, limit int) ([]Facet, error) {
 		}
 		q += ")"
 	}
-	facets, err := s.queryFacets(q+" GROUP BY country ORDER BY n DESC, country", limit, args)
+	facets, err := s.queryFacets(ctx, q+" GROUP BY country ORDER BY n DESC, country", limit, args)
 	for i := range facets {
 		facets[i].LabelZh = chineseCountryNames[facets[i].Value]
 	}
@@ -479,15 +489,25 @@ func chineseCountryPrefixCodes(prefix string) []string {
 
 // Languages lists language facets from the lang junction table.
 func (s *Store) Languages(prefix, source string, limit int) ([]Facet, error) {
-	return s.tokenFacets("station_lang", "lang", prefix, source, limit)
+	return s.LanguagesContext(context.Background(), prefix, source, limit)
+}
+
+// LanguagesContext lists language facets and stops when ctx is canceled.
+func (s *Store) LanguagesContext(ctx context.Context, prefix, source string, limit int) ([]Facet, error) {
+	return s.tokenFacets(ctx, "station_lang", "lang", prefix, source, limit)
 }
 
 // Tags lists tag facets from the tag junction table.
 func (s *Store) Tags(prefix, source string, limit int) ([]Facet, error) {
-	return s.tokenFacets("station_tag", "tag", prefix, source, limit)
+	return s.TagsContext(context.Background(), prefix, source, limit)
 }
 
-func (s *Store) tokenFacets(table, column, prefix, source string, limit int) ([]Facet, error) {
+// TagsContext lists tag facets and stops when ctx is canceled.
+func (s *Store) TagsContext(ctx context.Context, prefix, source string, limit int) ([]Facet, error) {
+	return s.tokenFacets(ctx, "station_tag", "tag", prefix, source, limit)
+}
+
+func (s *Store) tokenFacets(ctx context.Context, table, column, prefix, source string, limit int) ([]Facet, error) {
 	q := "SELECT " + column + ", " + column + ", COUNT(DISTINCT uuid) n FROM (" +
 		facetRows(table, column, source) + ") WHERE " + column + " <> ''"
 	switch source {
@@ -499,7 +519,7 @@ func (s *Store) tokenFacets(table, column, prefix, source string, limit int) ([]
 		q += " AND " + column + " LIKE ? ESCAPE '\\'"
 		args = append(args, escapeLike(strings.ToLower(p))+"%")
 	}
-	return s.queryFacets(q+" GROUP BY "+column+" ORDER BY n DESC, "+column, limit, args)
+	return s.queryFacets(ctx, q+" GROUP BY "+column+" ORDER BY n DESC, "+column, limit, args)
 }
 
 // Saved lists derive archived facets from their station records. The shared
@@ -535,11 +555,11 @@ func init() {
 	})
 }
 
-func (s *Store) queryFacets(query string, limit int, args []any) ([]Facet, error) {
+func (s *Store) queryFacets(ctx context.Context, query string, limit int, args []any) ([]Facet, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 300
 	}
-	rows, err := s.db.Query(query+" LIMIT ?", append(args, limit)...)
+	rows, err := s.db.QueryContext(ctx, query+" LIMIT ?", append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}

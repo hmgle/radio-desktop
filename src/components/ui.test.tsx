@@ -392,3 +392,30 @@ it("loads facet suggestions for the current station source", async () => {
   expect(await screen.findByRole("button", { name: /France/ })).toBeTruthy();
   expect(Service.countries).toHaveBeenLastCalledWith("", "favorites");
 });
+
+it("aborts an in-flight facet request when the dropdown closes", async () => {
+  const signals: AbortSignal[] = [];
+  let rejectPending: ((reason: unknown) => void) | undefined;
+  const origCountries = Service.countries;
+  (Service as { countries: unknown }).countries = Object.assign(
+    vi.fn(),
+    {
+      with({ signal }: { signal?: AbortSignal }) {
+        if (signal) signals.push(signal);
+        return () => new Promise<Facet[]>((_resolve, reject) => { rejectPending = reject; });
+      },
+    },
+  );
+  try {
+    render(<FacetSelect kind="country" label="Country" value="" onChange={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Country" }));
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    expect(signals[0]!.aborted).toBe(false);
+
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Escape" });
+    expect(signals[0]!.aborted).toBe(true);
+    rejectPending?.(new DOMException("aborted", "AbortError"));
+  } finally {
+    (Service as { countries: unknown }).countries = origCountries;
+  }
+});

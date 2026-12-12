@@ -12,9 +12,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/fetch"
+	"github.com/egoist/mygo/plugins/updater"
 
 	"radio-desktop/internal/app"
 	"radio-desktop/internal/audio"
@@ -68,6 +70,10 @@ func run() error {
 	// HLS manifests, segments and keys use Go's HTTP client, including
 	// streams whose servers do not provide browser CORS headers.
 	mygo.Use(fetch.New(fetch.Options{Client: &http.Client{Transport: network.Transport}}))
+	// Route auto-update manifest and archive requests through the app's proxy policy.
+	mygo.Updater.SetHTTPClient(&http.Client{Transport: network.Transport})
+	mygo.Use(updater.Plugin)
+	app.ConfigureUpdater(svc, pluginUpdater{})
 
 	mygo.App.WhenReady(func() {
 		app.WatchPlaybackRecovery()
@@ -100,14 +106,41 @@ func run() error {
 		})
 
 		// Closing the window keeps the radio playing from the tray — but
-		// a quit (tray 退出, Cmd+Q) must not be vetoed by that handler,
-		// or the app can never exit. OnBeforeQuit fires before windows
-		// are asked to close, so it can arm the escape hatch.
+		// a quit (tray 退出, Cmd+Q, OS logout/shutdown) must not be vetoed
+		// by that handler, or the app can never exit. OnBeforeQuit arms
+		// the escape hatch; OnQuitCanceled disarms it if a quit is
+		// canceled; OnWillQuit begins shutting down once windows have
+		// closed. When the OS ends the session (SessionEnding), cancel
+		// background work immediately and flush shutdown synchronously in
+		// OnQuit before the OS terminates the process.
 		var tray *mygo.Tray
+		keepRunning := app.NewKeepRunningController(mygo.Power.KeepRunning)
+		syncKeepRunning := func() { keepRunning.Sync(app.ShouldKeepRunning(svc)) }
 		quitting := false
-		mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+		sessionEnding := false
+		mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
 			quitting = true
+			if e != nil && e.SessionEnding {
+				sessionEnding = true
+				keepRunning.Sync(false)
+				app.BeginShutdown(svc)
+			}
+		})
+		mygo.App.OnQuitCanceled(func() {
+			quitting = false
+		})
+		mygo.App.OnWillQuit(func(e *mygo.QuitEvent) {
+			if e != nil && e.SessionEnding {
+				sessionEnding = true
+			}
+			keepRunning.Sync(false)
 			app.BeginShutdown(svc)
+		})
+		mygo.App.OnQuit(func() {
+			keepRunning.Sync(false)
+			if sessionEnding {
+				app.Close(svc)
+			}
 		})
 		win.OnClose(func(e *mygo.CloseEvent) {
 			if quitting {
@@ -125,8 +158,10 @@ func run() error {
 		mygo.App.OnSecondInstance(func([]string, string) { showMainWindow() })
 		setMenuBar(svc)
 		tray = newTray(svc)
+		svc.OnPowerStateChange = func() { mygo.RunOnMain(syncKeepRunning) }
 		svc.OnUIStateChange = func() { mygo.RunOnMain(func() { syncTray(tray, svc) }) }
 		mygo.App.OnLocaleChanged(func(string) { setMenuBar(svc); syncTray(tray, svc) })
+		syncKeepRunning()
 		syncTray(tray, svc)
 
 		svc.StartupSync()
@@ -176,6 +211,7 @@ func setMenuBar(svc *app.Service) {
 	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
 		{Label: name, Submenu: []*mygo.MenuItem{
 			{Role: mygo.RoleAbout},
+			updater.MenuItem(),
 			mygo.Separator(),
 			{Label: locales.Settings(), Accelerator: "CmdOrCtrl+,", Click: ui("settings")},
 			mygo.Separator(),
@@ -264,3 +300,19 @@ func syncTray(tray *mygo.Tray, svc *app.Service) {
 	}
 	tray.SetTitle(title)
 }
+
+type pluginUpdater struct{}
+
+func (pluginUpdater) Version() string           { return mygo.App.Version() }
+func (pluginUpdater) Enabled() bool             { return mygo.Updater.Enabled() }
+func (pluginUpdater) AutomaticChecks() bool     { return updater.AutomaticChecks() }
+func (pluginUpdater) SetAutomaticChecks(v bool) { updater.SetAutomaticChecks(v) }
+func (pluginUpdater) AutomaticDownloads() bool  { return updater.AutomaticDownloads() }
+func (pluginUpdater) SetAutomaticDownloads(v bool) {
+	updater.SetAutomaticDownloads(v)
+}
+func (pluginUpdater) LastCheck() time.Time         { return updater.LastCheck() }
+func (pluginUpdater) AvailableVersion() string     { return updater.AvailableVersion() }
+func (pluginUpdater) CheckForUpdates()             { updater.CheckForUpdates() }
+func (pluginUpdater) OnChange(fn func()) func()    { return updater.OnChange(fn) }
+func (pluginUpdater) OnInstalled(fn func()) func() { return updater.OnInstalled(fn) }

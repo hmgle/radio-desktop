@@ -192,7 +192,21 @@
   "proxyDirect": "Direct connection",
   "proxyAddress": "Proxy address",
   "proxyAddressHint": "HTTP, HTTPS or SOCKS5 URL with a port. Proxy authentication is not supported.",
-  "proxyScope": "Applies to the catalog, playback, images and track information. Automatic follows system settings and proxy environment variables.",
+  "proxyScope": "Applies to the catalog, playback, images, track information and updates. Automatic follows system settings and proxy environment variables.",
   "proxyRestart": "Fully quit and reopen the app after applying changes.",
-  "proxyDirectHint": "Ignores application proxy settings; system routing still applies."
+  "proxyDirectHint": "Ignores application proxy settings; system routing still applies.",
+  "updatesGroup": "Software updates",
+  "appVersion": "Radio Desktop {version}",
+  "checkForUpdates": "Check for updates…",
+  "updateUnavailableHint": "In-app updates are unavailable for development builds or system package installations (such as .deb or .rpm).",
+  "updateInstalledHint": "An update is ready and will be applied the next time you restart.",
+  "updateAvailableHint": "Version {version} is available.",
+  "updateLastChecked": "Last checked {date, date, short} {date, time, short}",
+  "updateNotChecked": "Not checked yet. Checks and downloads follow your network proxy setting.",
+  "updateAutoCheck": "Check for updates automatically",
+  "updateAutoCheckHint": "Checks in the background once a day for new releases.",
+  "updateAutoDownload": "Download and install updates automatically",
+  "updateAutoDownloadHint": "Installs updates found in the background without asking; applied on next launch.",
+  "enabled": "On",
+  "disabled": "Off"
 }
