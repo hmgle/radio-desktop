@@ -175,7 +175,7 @@ Output is placed under `build/<platform>-<architecture>/`. Cross builds require 
 | --- | --- |
 | Windows x64 | Executable and unsigned `radio-desktop-setup-<version>-amd64.exe` NSIS installer |
 | macOS | `.app`, `.dmg` |
-| Linux | Executable, `.desktop`, `.deb`, tarball, separate user-level `install.sh`, and `PKGBUILD` |
+| Linux | Executable, `.desktop`, `.deb`, `.rpm`, tarball, separate user-level `install.sh`, and `PKGBUILD` |
 
 To install a locally built Debian/Ubuntu package, use `sudo apt install ./build/linux-amd64/radio-desktop_0.3.0_amd64.deb`. For the tarball, review the separate script and run `sh ./build/linux-amd64/install.sh ./build/linux-amd64/radio-desktop-0.3.0-linux-amd64.tar.gz`. Release downloads provide `install.sh` as its own asset; it is not inside the tarball. Use the matching architecture. macOS users can copy the app from the disk image to Applications. Locally built macOS packages are not automatically signed or notarized.
 

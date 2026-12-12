@@ -289,7 +289,7 @@ Apache License
    limitations under the License.
 ~~~~
 
-## github.com/egoist/mygo v0.7.4
+## github.com/egoist/mygo v0.11.1
 
 ### LICENSE
 
@@ -2718,7 +2718,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~
 
-## @mygo-plugins/fetch 0.7.4
+## @mygo-plugins/fetch 0.11.1
 
 ### LICENSE
 
@@ -2781,7 +2781,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ~~~~
 
-## mygo-runtime 0.7.4
+## mygo-runtime 0.11.1
 
 ### LICENSE
 
