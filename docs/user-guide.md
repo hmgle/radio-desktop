@@ -59,6 +59,7 @@ Settings persist locally. Network proxy changes require fully quitting and reope
 | Update interval | Check catalog age at startup; default 7 days; 0 disables automatic updates, except the initial catalog download |
 | Closing the window | Hide and keep playing (default), or quit |
 | Network proxy | Automatic (default), manual proxy, or direct; restart after applying changes |
+| Software updates | Check for updates manually, toggle daily background checks and automatic download/install (for writable installs) |
 
 The sleep timer stops playback at the deadline, including after switching stations. It resets when you quit the app.
 
@@ -94,11 +95,11 @@ No Radio Desktop account is required. The app stores the catalog, favorites, cus
 
 To back up or restore, **quit the app completely** and copy the entire directory, including any `radio.db-wal` and `radio.db-shm` files that remain. Hiding the window is not quitting. There is currently no built-in import/export or cloud synchronization.
 
-Network connections include Radio Browser server discovery and catalog downloads, a Radio Browser click report when a directory station starts playing, station audio streams, an extra ICY metadata connection where applicable, and station/track artwork requests. HLS resources loaded by hls.js are requested through the Go backend. Those services can see your IP address and their requested resources. Browsing the cached catalog is local. Some streams use unencrypted HTTP.
+Network connections include Radio Browser server discovery and catalog downloads, a Radio Browser click report when a directory station starts playing, station audio streams, an extra ICY metadata connection where applicable, station/track artwork requests, and GitHub Releases update checks/downloads (when automatic updates are enabled or checked manually). HLS resources loaded by hls.js are requested through the Go backend. Those services can see your IP address and their requested resources. Browsing the cached catalog is local. Some streams use unencrypted HTTP.
 
 Station data is maintained by Radio Browser contributors; availability, metadata accuracy, and broadcast rights are controlled by the relevant providers.
 
-To update the app, quit it and install the newer package for the same platform and architecture from [GitHub Releases](https://github.com/hmgle/radio-desktop/releases/latest). Use your package manager for Linux `.deb` installations. Normal upgrades keep the data directory above; back it up first if needed. There is no in-app updater yet.
+Writable installations (macOS `.app` bundles, Windows per-user installs, and Linux `install.sh` user installs under `~/.local/`) can check for and install signed updates directly from the application menu (**Check for Updates…**) or **Settings → Software updates**. Update requests follow your configured network proxy and verify Ed25519 signatures before replacing the app. System package installations (such as Linux `.deb` or `.rpm` in `/opt`) update through your package manager instead, or you can manually quit and install a newer package for the same platform and architecture from [GitHub Releases](https://github.com/hmgle/radio-desktop/releases/latest). Normal upgrades keep the data directory above; back it up first if needed.
 
 ### Network proxies
 

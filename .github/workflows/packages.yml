@@ -8,6 +8,15 @@ on:
         required: false
         type: string
   workflow_call:
+    inputs:
+      require_signed_updates:
+        description: "Fail if update signing key or update manifests are missing"
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      MYGO_UPDATER_PRIVATE_KEY:
+        required: false
 
 permissions:
   contents: read
@@ -44,8 +53,28 @@ jobs:
       - name: Test platform backend
         if: runner.os == 'Windows' || runner.os == 'macOS'
         run: go test ./...
+      - name: Check update signing key
+        if: inputs.require_signed_updates
+        shell: bash
+        env:
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        run: |
+          if [ -z "$MYGO_UPDATER_PRIVATE_KEY" ]; then
+            echo "MYGO_UPDATER_PRIVATE_KEY secret is required for release builds" >&2
+            exit 1
+          fi
       - name: Build desktop packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
         run: bun run build
+      - name: Check update manifest
+        if: inputs.require_signed_updates
+        shell: bash
+        run: |
+          shopt -s nullglob
+          manifests=(build/*/update-*.json)
+          test "${#manifests[@]}" -eq 1
       - name: Check macOS disk image
         if: runner.os == 'macOS'
         shell: bash
@@ -90,9 +119,13 @@ jobs:
           name: radio-desktop-${{ runner.os }}-${{ runner.arch }}-${{ steps.source.outputs.sha }}
           path: |
             build/**/*.deb
+            build/**/*.rpm
             build/**/*.tar.gz
             build/**/install.sh
+            build/**/install.ps1
             build/**/*.dmg
             build/**/*-setup-*.exe
+            build/**/update-*.json
+            build/**/*.delta
           if-no-files-found: error
           retention-days: 14

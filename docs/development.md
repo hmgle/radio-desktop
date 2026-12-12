@@ -65,13 +65,20 @@ and final events, including bootstrap failures.
 
 ### Application shutdown
 
-The service owns an application context. OnBeforeQuit cancels it and disables
-new background work; this does not wait for I/O on the native UI thread.
-After the event loop returns, app.Close waits for startup/catalog sync,
+The service owns an application context. OnBeforeQuit arms the quit escape
+hatch so closing the main window does not hide it to the tray; OnQuitCanceled
+disarms it if another listener cancels the quit, and OnWillQuit begins shutting
+down without blocking the native UI thread. When the OS ends the session
+(`QuitEvent.SessionEnding`), background work is canceled immediately and
+`app.Close` completes synchronously in OnQuit before the OS terminates the
+process. During active playback or catalog sync, `mygo.Power.KeepRunning`
+prevents macOS App Nap and Windows background throttling while allowing normal
+system idle sleep; the lease is released on pause, stop, sync completion, and
+shutdown. After the event loop returns, app.Close waits for startup/catalog sync,
 click reports, the ICY sidecar and its watchdog, artwork publication, and
-admitted sleep callbacks. It also removes the media-command subscription.
-Only then are the network session and SQLite store closed. Close is idempotent
-and is kept outside the generated frontend service API.
+admitted sleep callbacks. It also removes the media-command and updater
+subscriptions. Only then are the network session and SQLite store closed. Close
+is idempotent and is kept outside the generated frontend service API.
 
 Catalog publication uses a context-aware transaction: cancellation rolls back
 an incomplete replacement, preserving the previous catalog. Regression tests
@@ -190,8 +197,8 @@ When distributing binaries, provide the corresponding source for that exact vers
 ## CI
 
 - **Checks** runs formatting, Go vet, MyGo vet, backend tests, generated binding checks, frontend tests, and the web build on pushes and pull requests. Live network/audio playback tests are opt-in locally.
-- **Desktop packages** runs on manual dispatch, with Linux x86_64, macOS Apple Silicon and Intel, and Windows x64 builds and downloadable workflow artifacts. Both macOS architectures and Windows run the backend tests on native runners. macOS jobs verify the disk image, executable architecture, source commit and ad hoc signature; the Windows job requires an NSIS installer before uploading. It uses read-only repository permissions and does not publish releases. The optional manual `source_ref` input builds an existing tag or commit with the current workflow; artifact names include the checked-out source commit.
-- **Release draft** runs on `v*` tags. The tag must equal `v` plus the version in `mygo.json`, and `CHANGELOG.md` must have a nonempty section for that version (plain or bracketed headings, with optional dates). It runs Checks and all four package builds before creating a draft containing the version's changelog notes, installers, the matching source archive, and `SHA256SUMS`. Tags containing a prerelease suffix create prerelease drafts. Reruns can replace draft assets, but refuse to change a published release. Review all packages before publishing the draft; this workflow does not sign packages or configure in-app updates.
+- **Desktop packages** runs on manual dispatch, with Linux x86_64, macOS Apple Silicon and Intel, and Windows x64 builds and downloadable workflow artifacts. Both macOS architectures and Windows run the backend tests on native runners. macOS jobs verify the disk image, executable architecture, source commit and ad hoc signature; the Windows job requires an NSIS installer before uploading. When `MYGO_UPDATER_PRIVATE_KEY` is present, builds also sign update archives, generate deltas from prior signed releases, and emit `update-*.json` manifests and `install.ps1`/`install.sh`. It uses read-only repository permissions and does not publish releases. The optional manual `source_ref` input builds an existing tag or commit with the current workflow; artifact names include the checked-out source commit.
+- **Release draft** runs on `v*` tags. The tag must equal `v` plus the version in `mygo.json`, and `CHANGELOG.md` must have a nonempty section for that version (plain or bracketed headings, with optional dates). It runs Checks and all four package builds (requiring `MYGO_UPDATER_PRIVATE_KEY` and all four `update-*.json` manifests) before creating a draft containing the version's changelog notes, installers (`.dmg`, `.deb`, `.rpm`, `-setup-*.exe`), signed update archives/manifests/deltas, `install.sh`, `install.ps1`, the matching source archive, and `SHA256SUMS`. Tags containing a prerelease suffix create prerelease drafts. Reruns can replace draft assets, but refuse to change a published release. Review all packages before publishing the draft; update signing uses Ed25519 via `MYGO_UPDATER_PRIVATE_KEY`, while OS code signing/notarization for macOS and Windows installers is not yet configured.
 - **Desktop smoke test** is a separate manual Linux workflow using Xvfb and a private D-Bus session. It exercises real native menus and WebView persistence without adding a graphical runtime to ordinary Checks.
 
 ## Release a version
@@ -205,7 +212,7 @@ git tag -a v0.3.0 -m "Radio Desktop v0.3.0"
 
 Push the reviewed commit and tag to the GitHub remote. The release workflow builds Linux x86_64, macOS Apple Silicon (arm64) and Intel (amd64), and Windows x64 from the same commit. Wait for it to finish, run the manual Desktop smoke test for that tag, and download the draft's assets. Check the SHA256 entries, package versions and architectures, bundled licenses, source contents, and platform runtime requirements before publishing. The source archive is generated with `git archive` from the tagged commit and includes tracked build inputs and lockfiles. It is covered by the same checksum file as the installers.
 
-Publish the reviewed draft from GitHub or with `gh release edit v0.3.0 --draft=false --latest`. Record validation limits in the release notes, particularly unsigned macOS/Windows packages and any platform installation or playback checks that were not run. A newer package preserves the normal user-data directory; there is no in-app update mechanism yet.
+Publish the reviewed draft from GitHub or with `gh release edit v0.3.0 --draft=false --latest`. Record validation limits in the release notes, particularly unsigned macOS/Windows installers (Gatekeeper/SmartScreen) and any platform installation, auto-update, or playback checks that were not run. A newer package preserves the normal user-data directory, and writable installations can update in-app from published signed releases.
 
 ## Source map
 

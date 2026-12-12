@@ -29,6 +29,9 @@ jobs:
   build:
     needs: checks
     uses: ./.github/workflows/packages.yml
+    with:
+      require_signed_updates: true
+    secrets: inherit
 
   draft:
     needs: build
@@ -53,14 +56,33 @@ jobs:
         shell: bash
         run: |
           shopt -s globstar nullglob
-          files=(packages/**/*.deb packages/**/*.tar.gz packages/**/*.dmg packages/**/*-setup-*.exe packages/**/install.sh)
+          files=(
+            packages/**/*.deb
+            packages/**/*.rpm
+            packages/**/*.tar.gz
+            packages/**/*.dmg
+            packages/**/*-setup-*.exe
+            packages/**/install.sh
+            packages/**/install.ps1
+            packages/**/update-*.json
+            packages/**/*.delta
+          )
           test "${#files[@]}" -gt 0
           mkdir release-assets
           for file in "${files[@]}"; do
-            target="release-assets/$(basename "$file")"
-            test ! -e "$target"
+            base="$(basename "$file")"
+            target="release-assets/$base"
+            if [ -e "$target" ]; then
+              if [ "$base" = "install.sh" ] && cmp -s "$file" "$target"; then
+                continue
+              fi
+              echo "Duplicate release asset with conflicting contents: $base" >&2
+              exit 1
+            fi
             cp "$file" "$target"
           done
+          manifests=(release-assets/update-*.json)
+          test "${#manifests[@]}" -eq 4
           version="${GITHUB_REF_NAME#v}"
           git archive --format=tar.gz --prefix="radio-desktop-$version/" \
             --output="release-assets/radio-desktop-$version-source.tar.gz" "$GITHUB_SHA"
