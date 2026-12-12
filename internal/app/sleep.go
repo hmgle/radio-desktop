@@ -11,7 +11,8 @@ import (
 // SleepTimer describes a timer for this process only. Generation orders
 // replies and events, including callbacks already queued before cancellation.
 type SleepTimer struct {
-	Deadline   int64  `json:"deadline"` // Unix milliseconds; zero means disabled
+	Deadline   int64  `json:"deadline"` // Unix milliseconds; zero means disabled or mode=="end"
+	Mode       string `json:"mode,omitempty"`
 	Generation uint64 `json:"generation"`
 	Expired    bool   `json:"expired"`
 }
@@ -42,11 +43,44 @@ func (s *Service) SetSleepTimer(minutes int) (SleepTimer, error) {
 	s.sleepState = SleepTimer{Generation: s.sleepState.Generation + 1}
 	if minutes > 0 {
 		now := time.Now()
+		s.sleepState.Mode = "timer"
 		s.sleepState.Deadline = now.Add(time.Duration(minutes) * time.Minute).UnixMilli()
 		s.scheduleSleepCheck(s.sleepState.Generation, now)
 	}
 	_ = EventSleepTimerChanged.Broadcast(s.sleepState)
 	return s.sleepState, nil
+}
+
+// SetSleepTimerEnd arms the sleep timer to stop playback at the end of the
+// current podcast episode (blocking queue auto-next).
+func (s *Service) SetSleepTimerEnd() (SleepTimer, error) {
+	s.sleepMu.Lock()
+	defer s.sleepMu.Unlock()
+	if s.ctx.Err() != nil {
+		return SleepTimer{}, context.Canceled
+	}
+	if s.sleepTimer != nil {
+		s.sleepTimer.Stop()
+		s.sleepTimer = nil
+	}
+	s.sleepState = SleepTimer{
+		Mode:       "end",
+		Generation: s.sleepState.Generation + 1,
+	}
+	_ = EventSleepTimerChanged.Broadcast(s.sleepState)
+	return s.sleepState, nil
+}
+
+func (s *Service) clearSleepEnd() {
+	s.sleepMu.Lock()
+	if s.sleepState.Mode != "end" {
+		s.sleepMu.Unlock()
+		return
+	}
+	s.sleepState = SleepTimer{Generation: s.sleepState.Generation + 1}
+	state := s.sleepState
+	s.sleepMu.Unlock()
+	_ = EventSleepTimerChanged.Broadcast(state)
 }
 
 func sleepCheckDelay(deadline int64, now time.Time) time.Duration {
@@ -76,6 +110,7 @@ func (s *Service) checkSleepTimer(generation uint64, now time.Time) {
 		return
 	}
 	s.sleepState.Deadline = 0
+	s.sleepState.Mode = ""
 	s.sleepState.Expired = true
 	s.sleepTimer = nil
 	state := s.sleepState

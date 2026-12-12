@@ -64,6 +64,7 @@ func run() error {
 		app.Close(svc)
 		return err
 	}
+	app.ConfigurePodcasts(svc, dataDir)
 	defer network.Close()
 	defer app.Close(svc) // wait before closing network and SQLite
 	mygo.Bind(svc)

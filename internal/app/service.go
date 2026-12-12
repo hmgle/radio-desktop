@@ -21,6 +21,7 @@ import (
 	"radio-desktop/internal/icy"
 	"radio-desktop/internal/model"
 	"radio-desktop/internal/network"
+	"radio-desktop/internal/podcast"
 	"radio-desktop/internal/store"
 )
 
@@ -71,12 +72,15 @@ type PlaybackMeta struct {
 
 // Status is the startup snapshot for resuming the previous session.
 type Status struct {
-	Volume          int    `json:"volume"`
-	LastSource      string `json:"lastSource"`
-	LastStationUUID string `json:"lastStationUUID"`
-	LastSyncAt      int64  `json:"lastSyncAt"` // unix seconds, 0 = never
-	CatalogSize     int    `json:"catalogSize"`
-	Syncing         bool   `json:"syncing"`
+	Volume          int     `json:"volume"`
+	LastSource      string  `json:"lastSource"`
+	LastStationUUID string  `json:"lastStationUUID"`
+	LastMediaKind   string  `json:"lastMediaKind"`
+	LastEpisodeID   string  `json:"lastEpisodeId"`
+	PodcastSpeed    float64 `json:"podcastSpeed"`
+	LastSyncAt      int64   `json:"lastSyncAt"` // unix seconds, 0 = never
+	CatalogSize     int     `json:"catalogSize"`
+	Syncing         bool    `json:"syncing"`
 }
 
 // Service is bound to the frontend with mygo.Bind. All methods are safe
@@ -93,6 +97,10 @@ type Service struct {
 	dir     *directory.Client
 	np      *nowPlaying
 	network *network.Session
+
+	dataDir       string
+	podcastClient *podcast.Client
+	podcastMgr    *podcast.Manager
 
 	// OnUIStateChange, when set, runs after anything the tray and the
 	// menu bar show changes: the current station, its playback state or
@@ -117,15 +125,17 @@ type Service struct {
 	updateInstalled bool
 	updaterOff      func()
 
-	mu            sync.Mutex
-	currentUUID   string
-	sidecar       *icy.Sidecar
-	sessionID     uint64
-	syncing       bool
-	selected      PlayInfo
-	sourceID      uint64
-	candidate     int
-	lastStationMu sync.Mutex
+	mu                  sync.Mutex
+	currentUUID         string
+	currentEpisodeID    string
+	currentEpisodeMedia model.PodcastEpisodeMedia
+	sidecar             *icy.Sidecar
+	sessionID           uint64
+	syncing             bool
+	selected            PlayInfo
+	sourceID            uint64
+	candidate           int
+	lastStationMu       sync.Mutex
 
 	// Sidecar callbacks never take mu: Stop waits for them outside mu, and
 	// metaEpoch drops late callbacks before Stop finishes.
@@ -175,7 +185,13 @@ func New(st *store.Store, dir *directory.Client) *Service {
 	s := &Service{ctx: ctx, cancel: cancel, store: st, dir: dir, np: np, settings: loadSettings(st)}
 	// The media keys and Control Center drive playback through the
 	// frontend's player, the only thing that can touch the audio element.
-	s.mediaOff = mygo.NowPlaying.OnCommand(func(cmd mygo.MediaCommand, _ time.Duration) {
+	s.mediaOff = mygo.NowPlaying.OnCommand(func(cmd mygo.MediaCommand, pos time.Duration) {
+		if cmd == mygo.MediaSeek {
+			if err := EventMediaSeek.Broadcast(pos.Milliseconds()); err != nil {
+				log.Printf("media seek: %v", err)
+			}
+			return
+		}
 		var action string
 		switch cmd {
 		case mygo.MediaPlay:
@@ -184,6 +200,10 @@ func New(st *store.Store, dir *directory.Client) *Service {
 			action = "pause"
 		case mygo.MediaStop:
 			action = "stop"
+		case mygo.MediaNext:
+			action = "next"
+		case mygo.MediaPrevious:
+			action = "previous"
 		default:
 			return
 		}
@@ -364,6 +384,7 @@ func (s *Service) saveLastStation(sessionID uint64, uuid string) {
 	if err := s.store.SetMeta("pref_last_station", uuid); err != nil {
 		log.Printf("save last station: %v", err)
 	}
+	_ = s.store.SetMeta("pref_last_media_kind", "radio")
 }
 
 // PlayURL plays an arbitrary stream URL without adding it to the catalog.
@@ -411,6 +432,7 @@ func StopPlayback(s *Service) {
 	s.mu.Lock()
 	sc := s.stopPlaybackLocked()
 	s.mu.Unlock()
+	s.clearSleepEnd()
 	stopSidecar(sc)
 	s.powerChanged()
 	s.uiChanged()
@@ -422,6 +444,8 @@ func (s *Service) stopPlaybackLocked() *icy.Sidecar {
 	s.selected = PlayInfo{}
 	s.sourceID = 0
 	s.currentUUID = ""
+	s.currentEpisodeID = ""
+	s.currentEpisodeMedia = model.PodcastEpisodeMedia{}
 	s.np.clear()
 	return sc
 }
@@ -446,6 +470,7 @@ func (s *Service) ReportPlaybackState(state string, sessionID uint64) {
 	default: // idle, failed
 		sc = s.stopPlaybackLocked()
 		s.mu.Unlock()
+		s.clearSleepEnd()
 		stopSidecar(sc)
 		s.powerChanged()
 		s.uiChanged()
@@ -480,6 +505,11 @@ func (s *Service) GetStatus() (Status, error) {
 		}
 	}
 	lastUUID, _, _ := s.store.GetMeta("pref_last_station")
+	lastEpisodeID, _, _ := s.store.GetMeta("pref_last_episode")
+	lastMediaKind, _, _ := s.store.GetMeta("pref_last_media_kind")
+	if lastMediaKind != "podcast" {
+		lastMediaKind = "radio"
+	}
 	lastSource, _, _ := s.store.GetMeta("pref_last_source")
 	if !validSource(lastSource) {
 		lastSource = "all"
@@ -496,10 +526,14 @@ func (s *Service) GetStatus() (Status, error) {
 	s.mu.Lock()
 	syncing := s.syncing
 	s.mu.Unlock()
+	settings := s.GetSettings()
 	return Status{
 		Volume:          vol,
 		LastSource:      lastSource,
 		LastStationUUID: lastUUID,
+		LastMediaKind:   lastMediaKind,
+		LastEpisodeID:   lastEpisodeID,
+		PodcastSpeed:    settings.PodcastSpeed,
 		LastSyncAt:      lastSyncAt,
 		CatalogSize:     size,
 		Syncing:         syncing,
@@ -611,10 +645,13 @@ func (s *Service) selectPlayback(info *PlayInfo) error {
 	s.selected = *info
 	s.sourceID, s.candidate = 0, -1
 	s.currentUUID = info.Station.StationUUID
+	s.currentEpisodeID = ""
+	s.currentEpisodeMedia = model.PodcastEpisodeMedia{}
 	s.np.setStation(info.Station.Name, info.Station.Country)
 	s.np.setArtURL(info.Station.Favicon)
 	s.np.setState(mygo.PlaybackPlaying)
 	s.mu.Unlock()
+	s.clearSleepEnd()
 	stopSidecar(sc)
 	return nil
 }
@@ -721,7 +758,12 @@ func hostOf(rawURL string) string {
 }
 
 func validSource(source string) bool {
-	return source == "all" || source == "favorites" || source == "history" || source == "custom"
+	switch source {
+	case "all", "favorites", "history", "custom",
+		"podcast-subscriptions", "podcast-discover", "podcast-library", "podcast-queue", "podcast-downloads":
+		return true
+	}
+	return false
 }
 
 // SetLastSource remembers the selected station list for startup restoration.

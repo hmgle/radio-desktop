@@ -52,6 +52,9 @@ func BeginShutdown(s *Service) {
 func Close(s *Service) {
 	s.closeOnce.Do(func() {
 		BeginShutdown(s)
+		if s.podcastMgr != nil {
+			s.podcastMgr.Close()
+		}
 		s.mu.Lock()
 		sc := s.stopPlaybackLocked()
 		s.mu.Unlock()

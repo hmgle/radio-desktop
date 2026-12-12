@@ -16,8 +16,11 @@ import (
 )
 
 // EventMediaCommand carries a media-key or menu action to the frontend:
-// "play", "pause", or "stop".
+// "play", "pause", "stop", "next", or "previous".
 var EventMediaCommand = mygo.NewEvent[string]("mediaCommand")
+
+// EventMediaSeek carries an absolute seek target in milliseconds from OS media controls.
+var EventMediaSeek = mygo.NewEvent[int64]("mediaSeek")
 
 // EventUICommand carries app-menu and tray actions to the frontend:
 // "toggle", "random" (play a random station), "favorite" (toggle the
@@ -34,9 +37,13 @@ type nowPlaying struct {
 	ctx            context.Context
 	closed         bool
 	workers        sync.WaitGroup
-	title          string // ICY StreamTitle, if the stream sends one
-	station        string
-	country        string
+	title          string // ICY StreamTitle or episode title
+	station        string // station name or podcast show title
+	country        string // station country or podcast author
+	isPodcast      bool
+	duration       time.Duration
+	position       time.Duration
+	rate           float64
 	state          mygo.PlaybackState
 	artURL         string // preferred artwork URL (ICY StreamArtwork)
 	fallbackArtURL string
@@ -57,11 +64,52 @@ func newNowPlayingContext(ctx context.Context) *nowPlaying {
 	return &nowPlaying{ctx: ctx, state: mygo.PlaybackStopped, artC: map[string][]byte{}, httpClient: npHTTPClient}
 }
 
-// setStation is called when playback selects a station.
+// setStation is called when playback selects a live radio station.
 func (n *nowPlaying) setStation(name, country string) {
 	n.mu.Lock()
 	n.changedLocked()
+	n.isPodcast = false
+	n.duration, n.position, n.rate = 0, 0, 0
 	n.title, n.station, n.country = "", name, country
+	n.mu.Unlock()
+}
+
+// setEpisode is called when playback selects a seekable podcast episode.
+func (n *nowPlaying) setEpisode(title, show, author, artURL string, durationMs, positionMs int64, rate float64, state mygo.PlaybackState) {
+	n.mu.Lock()
+	n.changedLocked()
+	n.isPodcast = true
+	n.title = title
+	n.station = show
+	n.country = author
+	n.artURL, n.fallbackArtURL = artURL, artURL
+	n.duration = time.Duration(max(int64(0), durationMs)) * time.Millisecond
+	n.position = time.Duration(max(int64(0), positionMs)) * time.Millisecond
+	n.rate = rate
+	n.state = state
+	n.mu.Unlock()
+}
+
+// updateTimeline updates podcast playback position/duration/rate without resetting artwork.
+func (n *nowPlaying) updateTimeline(state mygo.PlaybackState, positionMs, durationMs int64, rate float64) {
+	n.mu.Lock()
+	if !n.isPodcast {
+		n.mu.Unlock()
+		return
+	}
+	dur := time.Duration(max(int64(0), durationMs)) * time.Millisecond
+	pos := time.Duration(max(int64(0), positionMs)) * time.Millisecond
+	if n.state != state || n.duration != dur || n.position != pos || n.rate != rate {
+		n.changedLocked()
+		n.state = state
+		if dur > 0 {
+			n.duration = dur
+		}
+		n.position = pos
+		if rate > 0 {
+			n.rate = rate
+		}
+	}
 	n.mu.Unlock()
 }
 
@@ -102,6 +150,8 @@ func (n *nowPlaying) setState(state mygo.PlaybackState) {
 func (n *nowPlaying) clear() {
 	n.mu.Lock()
 	n.changedLocked()
+	n.isPodcast = false
+	n.duration, n.position, n.rate = 0, 0, 0
 	n.title, n.station, n.country, n.artURL = "", "", "", ""
 	n.fallbackArtURL = ""
 	n.state = mygo.PlaybackStopped
@@ -125,6 +175,23 @@ func (n *nowPlaying) buildInfo(art []byte) mygo.NowPlayingInfo {
 }
 
 func (n *nowPlaying) buildInfoLocked(art []byte) mygo.NowPlayingInfo {
+	if n.isPodcast {
+		rate := n.rate
+		if rate <= 0 {
+			rate = 1
+		}
+		return mygo.NowPlayingInfo{
+			Title:    n.title,
+			Artist:   n.station,
+			Album:    n.country,
+			Duration: n.duration,
+			Position: n.position,
+			Rate:     rate,
+			State:    n.state,
+			Commands: mygo.MediaPlay | mygo.MediaPause | mygo.MediaStop | mygo.MediaNext | mygo.MediaPrevious | mygo.MediaSeek,
+			Artwork:  art,
+		}
+	}
 	info := mygo.NowPlayingInfo{
 		Title:    n.title,
 		Artist:   n.station,

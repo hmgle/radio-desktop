@@ -1,0 +1,757 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/netproxy"
+
+	"radio-desktop/internal/model"
+	"radio-desktop/internal/podcast"
+)
+
+// Events pushed to the frontend for podcast background activity.
+var (
+	// EventPodcastChanged signals that feeds, episodes, queue, downloads, or settings changed.
+	EventPodcastChanged = mygo.NewEvent[string]("podcastChanged")
+	// EventPodcastDownloadProgress streams throttled download byte/state updates.
+	EventPodcastDownloadProgress = mygo.NewEvent[podcast.DownloadProgressEvent]("podcastDownloadProgress")
+)
+
+// PodcastPlayInfo is returned by PodcastPlayEpisode / PodcastGetPlayInfo.
+type PodcastPlayInfo struct {
+	SessionID    uint64                     `json:"sessionId"`
+	Episode      model.PodcastEpisodeDetail `json:"episode"`
+	ShowSettings model.PodcastShowSettings  `json:"showSettings"`
+	PlayURL      string                     `json:"playUrl"`
+	FallbackURL  string                     `json:"fallbackUrl,omitempty"`
+	Offline      bool                       `json:"offline"`
+	StartMs      int64                      `json:"startMs"`
+	Rate         float64                    `json:"rate"`
+	SkipBack     int                        `json:"skipBack"`
+	SkipForward  int                        `json:"skipForward"`
+}
+
+// ConfigurePodcasts initializes the podcast HTTP client and background manager.
+// Call once after StartNetwork and before mygo.App.Run. Kept outside bound IPC.
+func ConfigurePodcasts(s *Service, dataDir string) {
+	s.dataDir = dataDir
+	var transport http.RoundTripper = netproxy.Transport()
+	if s.network != nil && s.network.Transport != nil {
+		transport = s.network.Transport
+	}
+	client := podcast.NewClient(transport)
+	mgr := podcast.NewManager(podcast.ManagerConfig{
+		Store:   s.store,
+		Client:  client,
+		DataDir: dataDir,
+		DownloadDir: func() string {
+			return s.GetSettings().PodcastDownloadDir
+		},
+		RefreshHours: func() int {
+			return s.GetSettings().PodcastRefreshHours
+		},
+		ActiveEpisodeID: func() string {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return s.currentEpisodeID
+		},
+		OnChanged: func(reason string) {
+			if s.ctx.Err() == nil {
+				_ = EventPodcastChanged.Broadcast(reason)
+			}
+		},
+		OnProgress: func(ev podcast.DownloadProgressEvent) {
+			if s.ctx.Err() == nil {
+				_ = EventPodcastDownloadProgress.Broadcast(ev)
+				s.powerChanged()
+			}
+		},
+	})
+	s.podcastClient = client
+	s.podcastMgr = mgr
+	mgr.Start(s.ctx)
+}
+
+func (s *Service) ensurePodcastClient() *podcast.Client {
+	if s.podcastClient != nil {
+		return s.podcastClient
+	}
+	var transport http.RoundTripper = netproxy.Transport()
+	if s.network != nil && s.network.Transport != nil {
+		transport = s.network.Transport
+	}
+	s.podcastClient = podcast.NewClient(transport)
+	return s.podcastClient
+}
+
+func (s *Service) defaultPodcastCountry() string {
+	v := s.GetSettings()
+	if v.PodcastCountry != "" {
+		return v.PodcastCountry
+	}
+	lang := v.Language
+	if lang == "system" || lang == "" {
+		lang = mygo.App.Locale()
+	}
+	if strings.HasPrefix(strings.ToLower(lang), "zh") {
+		return "CN"
+	}
+	return "US"
+}
+
+func (s *Service) podcastDataDir() string {
+	if s.dataDir != "" {
+		return s.dataDir
+	}
+	return filepath.Join(os.TempDir(), "radio-desktop-podcasts")
+}
+
+func (s *Service) rewriteFeedImage(raw string) string {
+	return s.mediaURL(raw)
+}
+
+func (s *Service) rewriteEpisodeDetail(ep model.PodcastEpisodeDetail) model.PodcastEpisodeDetail {
+	ep.FeedImage = s.mediaURL(ep.FeedImage)
+	return ep
+}
+
+// ---- Discovery & Directory ----
+
+// PodcastCategories returns Apple Podcasts' 19 top-level categories.
+func (s *Service) PodcastCategories() []model.PodcastCategory {
+	out := make([]model.PodcastCategory, len(podcast.Categories))
+	copy(out, podcast.Categories)
+	return out
+}
+
+// PodcastSearch searches Apple Podcasts for public shows.
+func (s *Service) PodcastSearch(ctx context.Context, query, country string, limit int) ([]model.PodcastDirectoryItem, error) {
+	if country == "" {
+		country = s.defaultPodcastCountry()
+	}
+	subscribed, err := s.store.SubscribedPodcastURLMap()
+	if err != nil {
+		return nil, err
+	}
+	items, err := s.ensurePodcastClient().Search(ctx, query, country, limit, subscribed)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		items[i].ArtworkURL = s.mediaURL(items[i].ArtworkURL)
+	}
+	return items, nil
+}
+
+// PodcastCharts loads regional Apple Podcasts top charts or random candidates.
+func (s *Service) PodcastCharts(ctx context.Context, country, category string, limit int, random bool) (model.PodcastChartResult, error) {
+	if country == "" {
+		country = s.defaultPodcastCountry()
+	}
+	subscribed, err := s.store.SubscribedPodcastURLMap()
+	if err != nil {
+		return model.PodcastChartResult{}, err
+	}
+	res, err := s.ensurePodcastClient().Charts(ctx, country, category, limit, random, subscribed)
+	if err != nil {
+		return model.PodcastChartResult{}, err
+	}
+	for i := range res.Items {
+		res.Items[i].ArtworkURL = s.mediaURL(res.Items[i].ArtworkURL)
+	}
+	return res, nil
+}
+
+// PodcastDiscover resolves a webpage, RSS/Atom URL, or Apple Podcasts URL into feed URLs.
+func (s *Service) PodcastDiscover(ctx context.Context, rawURL string) ([]string, error) {
+	return s.ensurePodcastClient().Discover(ctx, rawURL)
+}
+
+// PodcastPreview fetches a podcast feed (resolving Apple URLs or webpages) without subscribing.
+func (s *Service) PodcastPreview(ctx context.Context, rawURL string) (model.PodcastPreview, error) {
+	rawURL = strings.TrimSpace(rawURL)
+	client := s.ensurePodcastClient()
+	targetURL := rawURL
+	if podcast.IsApplePodcastURL(rawURL) {
+		urls, err := client.Discover(ctx, rawURL)
+		if err != nil {
+			return model.PodcastPreview{}, err
+		}
+		if len(urls) == 0 {
+			return model.PodcastPreview{}, podcast.ErrNoPublicFeed
+		}
+		targetURL = urls[0]
+	}
+	preview, _, err := client.Fetch(ctx, targetURL, nil)
+	if err != nil {
+		// If direct fetch failed on a non-Apple URL, try HTML feed discovery.
+		if !podcast.IsApplePodcastURL(rawURL) && ctx.Err() == nil {
+			urls, derr := client.Discover(ctx, rawURL)
+			if derr == nil && len(urls) == 1 && urls[0] != targetURL {
+				p2, _, ferr := client.Fetch(ctx, urls[0], nil)
+				if ferr == nil && p2 != nil {
+					p2.SubscriptionURL = rawURL
+					p2.Feed.Image = s.rewriteFeedImage(p2.Feed.Image)
+					return *p2, nil
+				}
+			} else if derr == nil && len(urls) > 1 {
+				return model.PodcastPreview{
+					SubscriptionURL: rawURL,
+					CandidateURLs:   urls,
+				}, nil
+			}
+		}
+		return model.PodcastPreview{}, err
+	}
+	if preview == nil {
+		return model.PodcastPreview{}, podcast.ErrInvalidFeed
+	}
+	preview.SubscriptionURL = rawURL
+	preview.Feed.Image = s.rewriteFeedImage(preview.Feed.Image)
+	return *preview, nil
+}
+
+// PodcastSubscribe fetches and subscribes to a podcast feed URL (or Apple URL).
+func (s *Service) PodcastSubscribe(ctx context.Context, rawURL string) (model.PodcastFeed, error) {
+	rawURL = strings.TrimSpace(rawURL)
+	client := s.ensurePodcastClient()
+	targetURL := rawURL
+	if podcast.IsApplePodcastURL(rawURL) {
+		urls, err := client.Discover(ctx, rawURL)
+		if err != nil {
+			return model.PodcastFeed{}, err
+		}
+		if len(urls) == 0 {
+			return model.PodcastFeed{}, podcast.ErrNoPublicFeed
+		}
+		targetURL = urls[0]
+	}
+	preview, _, err := client.Fetch(ctx, targetURL, nil)
+	if err != nil {
+		return model.PodcastFeed{}, err
+	}
+	if preview == nil {
+		return model.PodcastFeed{}, podcast.ErrInvalidFeed
+	}
+	feed, err := s.store.SubscribePodcast(*preview, rawURL)
+	if err != nil {
+		return model.PodcastFeed{}, err
+	}
+	feed.Image = s.rewriteFeedImage(feed.Image)
+	_ = EventPodcastChanged.Broadcast("feeds")
+	return feed, nil
+}
+
+// PodcastUnsubscribe unsubscribes a show while keeping local listening data and downloads.
+func (s *Service) PodcastUnsubscribe(feedID string) error {
+	if err := s.store.UnsubscribePodcast(feedID); err != nil {
+		return err
+	}
+	_ = EventPodcastChanged.Broadcast("feeds")
+	return nil
+}
+
+// PodcastListFeeds returns all subscribed feeds matching optional title/author filter.
+func (s *Service) PodcastListFeeds(ctx context.Context, query string) ([]model.PodcastFeed, error) {
+	feeds, err := s.store.ListPodcastFeeds(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	for i := range feeds {
+		feeds[i].Image = s.rewriteFeedImage(feeds[i].Image)
+	}
+	return feeds, nil
+}
+
+// PodcastRefresh refreshes one feed (when feedID != "") or all subscribed feeds.
+func (s *Service) PodcastRefresh(ctx context.Context, feedID string) ([]model.PodcastRefreshResult, error) {
+	if s.podcastMgr == nil {
+		return nil, errors.New("podcast manager not configured")
+	}
+	return s.podcastMgr.RefreshFeeds(ctx, feedID)
+}
+
+// ---- Episodes & Library ----
+
+// PodcastLibrary queries podcast episodes across views (all, inbox, continue, history, saved).
+func (s *Service) PodcastLibrary(ctx context.Context, q model.PodcastLibraryQuery) (model.PodcastEpisodePage, error) {
+	page, err := s.store.QueryPodcastLibrary(ctx, q)
+	if err != nil {
+		return model.PodcastEpisodePage{}, err
+	}
+	for i := range page.Items {
+		page.Items[i] = s.rewriteEpisodeDetail(page.Items[i])
+	}
+	return page, nil
+}
+
+// PodcastGetEpisode returns one enriched episode.
+func (s *Service) PodcastGetEpisode(episodeID string) (model.PodcastEpisodeDetail, error) {
+	ep, err := s.store.GetPodcastEpisode(episodeID)
+	if err != nil {
+		return model.PodcastEpisodeDetail{}, err
+	}
+	return s.rewriteEpisodeDetail(ep), nil
+}
+
+// PodcastSaveEpisode toggles Saved / Listen Later state for an episode.
+func (s *Service) PodcastSaveEpisode(episodeID string, saved bool) error {
+	if err := s.store.SavePodcastEpisode(episodeID, saved); err != nil {
+		return err
+	}
+	_ = EventPodcastChanged.Broadcast("episodes")
+	return nil
+}
+
+// PodcastDismissInbox removes an episode from the Inbox without changing progress.
+func (s *Service) PodcastDismissInbox(episodeID string) error {
+	if err := s.store.DismissPodcastInbox(episodeID); err != nil {
+		return err
+	}
+	_ = EventPodcastChanged.Broadcast("episodes")
+	return nil
+}
+
+// PodcastMarkEpisodes marks one or more episodes played or unplayed.
+func (s *Service) PodcastMarkEpisodes(episodeIDs []string, played bool) (int, error) {
+	n, err := s.store.MarkPodcastEpisodesBatch(episodeIDs, played)
+	if err != nil {
+		return 0, err
+	}
+	if n > 0 {
+		_ = EventPodcastChanged.Broadcast("episodes")
+		if s.podcastMgr != nil {
+			s.podcastMgr.Wake()
+		}
+	}
+	return n, nil
+}
+
+// ---- Playback, Progress & Per-Show Settings ----
+
+func (s *Service) buildPodcastPlayInfo(episodeID string, fromStart bool) (PodcastPlayInfo, error) {
+	ep, err := s.store.GetPodcastEpisode(episodeID)
+	if err != nil {
+		return PodcastPlayInfo{}, err
+	}
+	showSettings, err := s.store.PodcastShowSettings(ep.FeedID)
+	if err != nil {
+		return PodcastPlayInfo{}, err
+	}
+	global := s.GetSettings()
+	rate := global.PodcastSpeed
+	if showSettings.Speed > 0 {
+		rate = showSettings.Speed
+	}
+	if !model.ValidPodcastSpeed(rate) {
+		rate = 1.0
+	}
+	skipBack := showSettings.SkipBack
+	if skipBack <= 0 {
+		skipBack = 15
+	}
+	skipForward := showSettings.SkipForward
+	if skipForward <= 0 {
+		skipForward = 15
+	}
+
+	var startMs int64
+	if fromStart {
+		startMs = 0
+	} else if ep.Completed {
+		startMs = int64(showSettings.SkipIntro) * 1000
+	} else if ep.PositionMs > 0 {
+		startMs = ep.PositionMs
+	} else if showSettings.SkipIntro > 0 {
+		startMs = int64(showSettings.SkipIntro) * 1000
+	}
+
+	// Prefer verified local offline audio via loopback Range server when available.
+	remoteURL := ep.URL
+	if s.network != nil {
+		remoteURL = s.network.MediaURL(ep.URL)
+	}
+	playURL := remoteURL
+	fallbackURL := ""
+	offline := false
+
+	if dl, found, derr := s.store.GetPodcastDownload(ep.ID); derr == nil && found {
+		if localPath := dl.OfflinePath(ep.PodcastEpisode); localPath != "" && s.network != nil && s.podcastMgr != nil {
+			if localURL, lerr := s.network.LocalFileURL(s.podcastMgr.DownloadDir(), localPath, ep.Mime); lerr == nil {
+				playURL = localURL
+				fallbackURL = remoteURL
+				offline = true
+			}
+		}
+	}
+
+	return PodcastPlayInfo{
+		Episode:      s.rewriteEpisodeDetail(ep),
+		ShowSettings: showSettings,
+		PlayURL:      playURL,
+		FallbackURL:  fallbackURL,
+		Offline:      offline,
+		StartMs:      startMs,
+		Rate:         rate,
+		SkipBack:     skipBack,
+		SkipForward:  skipForward,
+	}, nil
+}
+
+// PodcastGetPlayInfo returns episode playback info without starting playback
+// (used to arm the last session's episode on startup).
+func (s *Service) PodcastGetPlayInfo(episodeID string) (PodcastPlayInfo, error) {
+	return s.buildPodcastPlayInfo(episodeID, false)
+}
+
+// PodcastPlayEpisode selects an episode session, updates OS Now Playing, records
+// history & last-played episode, and returns playback URLs and preferences.
+func (s *Service) PodcastPlayEpisode(episodeID string, fromStart bool) (PodcastPlayInfo, error) {
+	info, err := s.buildPodcastPlayInfo(episodeID, fromStart)
+	if err != nil {
+		return PodcastPlayInfo{}, err
+	}
+
+	s.mu.Lock()
+	if s.closing {
+		s.mu.Unlock()
+		return PodcastPlayInfo{}, context.Canceled
+	}
+	sc := s.detachSidecarLocked()
+	s.sessionID++
+	info.SessionID = s.sessionID
+	s.selected = PlayInfo{}
+	s.sourceID, s.candidate = 0, -1
+	s.currentUUID = ""
+	s.currentEpisodeID = info.Episode.ID
+	s.currentEpisodeMedia = info.Episode.Media()
+	s.np.setEpisode(
+		info.Episode.Title,
+		info.Episode.FeedTitle,
+		info.Episode.FeedAuthor,
+		info.Episode.FeedImage,
+		info.Episode.EffectiveDurationMs(),
+		info.StartMs,
+		info.Rate,
+		mygo.PlaybackPlaying,
+	)
+	s.mu.Unlock()
+
+	s.clearSleepEnd()
+	stopSidecar(sc)
+	s.np.announce()
+	s.powerChanged()
+	s.uiChanged()
+
+	if err := s.store.AddPodcastPlay(info.Episode.ID); err != nil {
+		log.Printf("podcast history: %v", err)
+	}
+	s.saveLastEpisode(info.SessionID, info.Episode.ID)
+	return info, nil
+}
+
+func (s *Service) saveLastEpisode(sessionID uint64, episodeID string) {
+	s.lastStationMu.Lock()
+	defer s.lastStationMu.Unlock()
+	s.mu.Lock()
+	stale := s.sessionID != sessionID
+	s.mu.Unlock()
+	if stale {
+		return
+	}
+	if err := s.store.SetMeta("pref_last_episode", episodeID); err != nil {
+		log.Printf("save last episode: %v", err)
+	}
+	_ = s.store.SetMeta("pref_last_media_kind", "podcast")
+}
+
+// PodcastReportProgress persists playback position/completion guarded by the
+// session's media snapshot and updates OS Now Playing timeline.
+func (s *Service) PodcastReportProgress(sessionID uint64, episodeID string, positionMs, durationMs int64, completed bool, rate float64) error {
+	s.mu.Lock()
+	activeMatch := sessionID != 0 && sessionID == s.sessionID && s.currentEpisodeID == episodeID
+	expectedMedia := s.currentEpisodeMedia
+	s.mu.Unlock()
+
+	if !activeMatch {
+		expectedMedia = model.PodcastEpisodeMedia{}
+	}
+	if err := s.store.SavePodcastProgress(episodeID, expectedMedia, positionMs, durationMs, completed); err != nil {
+		return err
+	}
+	if activeMatch {
+		state := mygo.PlaybackPlaying
+		s.np.mu.Lock()
+		state = s.np.state
+		s.np.mu.Unlock()
+		s.np.updateTimeline(state, positionMs, durationMs, rate)
+		s.np.announce()
+	}
+	if completed {
+		_ = EventPodcastChanged.Broadcast("episodes")
+		if s.podcastMgr != nil {
+			s.podcastMgr.Wake()
+		}
+	}
+	return nil
+}
+
+// PodcastGetShowSettings returns per-show settings for feedID.
+func (s *Service) PodcastGetShowSettings(feedID string) (model.PodcastShowSettings, error) {
+	return s.store.PodcastShowSettings(feedID)
+}
+
+// PodcastUpdateShowSettings validates and saves per-show settings for feedID.
+func (s *Service) PodcastUpdateShowSettings(feedID string, cfg model.PodcastShowSettings) (model.PodcastShowSettings, error) {
+	saved, err := s.store.SavePodcastShowSettings(feedID, cfg)
+	if err != nil {
+		return model.PodcastShowSettings{}, err
+	}
+	_ = EventPodcastChanged.Broadcast("settings")
+	if s.podcastMgr != nil {
+		s.podcastMgr.Wake()
+	}
+	return saved, nil
+}
+
+// ---- Queue ----
+
+// PodcastListQueue returns queued episodes in playback order.
+func (s *Service) PodcastListQueue() ([]model.PodcastEpisodeDetail, error) {
+	items, err := s.store.ListPodcastQueue()
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		items[i] = s.rewriteEpisodeDetail(items[i])
+	}
+	return items, nil
+}
+
+// PodcastQueueAdd appends an episode to the queue.
+func (s *Service) PodcastQueueAdd(episodeID string) error {
+	if err := s.store.PodcastQueueAdd(episodeID); err != nil {
+		return err
+	}
+	_ = EventPodcastChanged.Broadcast("queue")
+	return nil
+}
+
+// PodcastQueueNext places an episode right after afterEpisodeID (or at the front).
+func (s *Service) PodcastQueueNext(episodeID, afterEpisodeID string) error {
+	if err := s.store.PodcastQueueNext(episodeID, afterEpisodeID); err != nil {
+		return err
+	}
+	_ = EventPodcastChanged.Broadcast("queue")
+	return nil
+}
+
+// PodcastQueueRemove removes an episode from the queue.
+func (s *Service) PodcastQueueRemove(episodeID string) error {
+	if err := s.store.PodcastQueueRemove(episodeID); err != nil {
+		return err
+	}
+	_ = EventPodcastChanged.Broadcast("queue")
+	return nil
+}
+
+// PodcastQueueMove reorders an episode to 0-based index toIndex.
+func (s *Service) PodcastQueueMove(episodeID string, toIndex int) error {
+	if err := s.store.PodcastQueueMove(episodeID, toIndex); err != nil {
+		return err
+	}
+	_ = EventPodcastChanged.Broadcast("queue")
+	return nil
+}
+
+// PodcastQueueClear clears all items from the podcast queue.
+func (s *Service) PodcastQueueClear() error {
+	if err := s.store.PodcastQueueClear(); err != nil {
+		return err
+	}
+	_ = EventPodcastChanged.Broadcast("queue")
+	return nil
+}
+
+// PodcastQueueConsume removes episodeID from the queue and returns the next
+// episode ID following it (or "" if none).
+func (s *Service) PodcastQueueConsume(episodeID string) (string, error) {
+	nextID, err := s.store.PodcastQueueConsume(episodeID)
+	if err != nil {
+		return "", err
+	}
+	_ = EventPodcastChanged.Broadcast("queue")
+	return nextID, nil
+}
+
+// ---- Downloads ----
+
+// PodcastListDownloads returns all non-removed downloads with episode details.
+func (s *Service) PodcastListDownloads() ([]model.PodcastEpisodeDetail, error) {
+	items, err := s.store.ListPodcastDownloads()
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		items[i] = s.rewriteEpisodeDetail(items[i])
+	}
+	return items, nil
+}
+
+// PodcastDownloadStats returns offline download counts and disk space metrics.
+func (s *Service) PodcastDownloadStats() (model.PodcastDownloadStats, error) {
+	if s.podcastMgr == nil {
+		return model.PodcastDownloadStats{}, errors.New("podcast manager not configured")
+	}
+	return s.podcastMgr.DownloadStats()
+}
+
+// PodcastDownloadEnqueue enqueues an episode for offline download.
+func (s *Service) PodcastDownloadEnqueue(episodeID string) (model.PodcastDownload, error) {
+	if s.podcastMgr == nil {
+		return model.PodcastDownload{}, errors.New("podcast manager not configured")
+	}
+	return s.podcastMgr.EnqueueDownload(episodeID)
+}
+
+// PodcastDownloadPause pauses an active or queued download.
+func (s *Service) PodcastDownloadPause(episodeID string) (model.PodcastDownload, error) {
+	if s.podcastMgr == nil {
+		return model.PodcastDownload{}, errors.New("podcast manager not configured")
+	}
+	return s.podcastMgr.PauseDownload(episodeID)
+}
+
+// PodcastDownloadResume resumes a paused, cancelled, or failed download.
+func (s *Service) PodcastDownloadResume(episodeID string) (model.PodcastDownload, error) {
+	if s.podcastMgr == nil {
+		return model.PodcastDownload{}, errors.New("podcast manager not configured")
+	}
+	return s.podcastMgr.EnqueueDownload(episodeID)
+}
+
+// PodcastDownloadCancel cancels a download and removes its partial staging file.
+func (s *Service) PodcastDownloadCancel(episodeID string) (model.PodcastDownload, error) {
+	if s.podcastMgr == nil {
+		return model.PodcastDownload{}, errors.New("podcast manager not configured")
+	}
+	return s.podcastMgr.CancelDownload(episodeID)
+}
+
+// PodcastDownloadRemove deletes a downloaded audio file and clears its download record.
+func (s *Service) PodcastDownloadRemove(episodeID string) error {
+	if s.podcastMgr == nil {
+		return errors.New("podcast manager not configured")
+	}
+	return s.podcastMgr.RemoveDownload(episodeID)
+}
+
+// ---- Chapters, Bookmarks & Transcripts ----
+
+// PodcastChapters returns chapters (Podcasting 2.0 JSON or embedded Podlove) for an episode.
+func (s *Service) PodcastChapters(ctx context.Context, episodeID string) ([]model.PodcastChapter, error) {
+	ep, err := s.store.GetPodcastEpisode(episodeID)
+	if err != nil {
+		return nil, err
+	}
+	return s.ensurePodcastClient().LoadChapters(ctx, ep.PodcastEpisode)
+}
+
+// PodcastListBookmarks returns timestamped bookmarks for an episode.
+func (s *Service) PodcastListBookmarks(episodeID string) ([]model.PodcastBookmark, error) {
+	return s.store.ListPodcastBookmarks(episodeID)
+}
+
+// PodcastAddBookmark creates a timestamped bookmark on an episode.
+func (s *Service) PodcastAddBookmark(episodeID string, positionMs int64, note string) (model.PodcastBookmark, error) {
+	return s.store.AddPodcastBookmark(episodeID, positionMs, note)
+}
+
+// PodcastEditBookmark updates a bookmark's note.
+func (s *Service) PodcastEditBookmark(bookmarkID, note string) error {
+	return s.store.UpdatePodcastBookmark(bookmarkID, note)
+}
+
+// PodcastDeleteBookmark removes a bookmark.
+func (s *Service) PodcastDeleteBookmark(bookmarkID string) error {
+	return s.store.DeletePodcastBookmark(bookmarkID)
+}
+
+// PodcastLoadTranscript returns cached or RSS-linked timed WebVTT/SRT captions.
+func (s *Service) PodcastLoadTranscript(ctx context.Context, episodeID string) ([]model.PodcastTranscriptCue, error) {
+	ep, err := s.store.GetPodcastEpisode(episodeID)
+	if err != nil {
+		return nil, err
+	}
+	return s.ensurePodcastClient().LoadTranscript(ctx, s.podcastDataDir(), ep.PodcastEpisode)
+}
+
+// PodcastImportTranscriptDialog opens a native file picker for a UTF-8 .vtt/.srt
+// file and imports it for episodeID. Returns empty slice with nil error if cancelled.
+func (s *Service) PodcastImportTranscriptDialog(episodeID string) ([]model.PodcastTranscriptCue, error) {
+	ep, err := s.store.GetPodcastEpisode(episodeID)
+	if err != nil {
+		return nil, err
+	}
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Filters: []mygo.FileFilter{
+			{Name: "Subtitles (VTT, SRT)", Extensions: []string{"vtt", "srt"}},
+		},
+	})
+	if err != nil || len(paths) == 0 {
+		return nil, err
+	}
+	return podcast.ImportTranscript(s.podcastDataDir(), ep.PodcastEpisode, paths[0])
+}
+
+// ---- OPML Import & Export ----
+
+// PodcastImportOPMLDialog opens a native file picker for an OPML file and
+// imports all valid feeds concurrently. Returns Total == 0 with nil error if cancelled.
+func (s *Service) PodcastImportOPMLDialog(ctx context.Context) (model.PodcastOPMLImportReport, error) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Filters: []mygo.FileFilter{
+			{Name: "OPML Subscriptions", Extensions: []string{"opml", "xml"}},
+		},
+	})
+	if err != nil || len(paths) == 0 {
+		return model.PodcastOPMLImportReport{}, err
+	}
+	f, err := os.Open(paths[0])
+	if err != nil {
+		return model.PodcastOPMLImportReport{}, err
+	}
+	data, err := io.ReadAll(io.LimitReader(f, (10<<20)+1))
+	f.Close()
+	if err != nil {
+		return model.PodcastOPMLImportReport{}, err
+	}
+	report, err := s.ensurePodcastClient().ImportOPML(ctx, s.store, data)
+	if report.Imported > 0 {
+		_ = EventPodcastChanged.Broadcast("feeds")
+	}
+	return report, err
+}
+
+// PodcastExportOPMLDialog opens a native Save dialog and atomically exports all
+// subscribed podcast feeds as OPML 2.0. Returns 0 with nil error if cancelled.
+func (s *Service) PodcastExportOPMLDialog() (int, error) {
+	target, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+		DefaultPath: "podcasts.opml",
+		Filters: []mygo.FileFilter{
+			{Name: "OPML Subscriptions", Extensions: []string{"opml"}},
+		},
+	})
+	if err != nil || target == "" {
+		return 0, err
+	}
+	return podcast.ExportOPML(s.store, target)
+}

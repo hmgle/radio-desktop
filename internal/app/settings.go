@@ -7,34 +7,46 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	"radio-desktop/internal/model"
 	"radio-desktop/internal/network"
+	"radio-desktop/internal/podcast"
 	"radio-desktop/internal/store"
 )
 
 // Settings contains the listener's persistent preferences. Volume stays in
 // its existing preference so upgrades retain the last listening level.
 type Settings struct {
-	Language           string `json:"language"`
-	Appearance         string `json:"appearance"`
-	Resume             string `json:"resume"`
-	AutoSyncDays       int    `json:"autoSyncDays"`
-	CloseBehavior      string `json:"closeBehavior"`
-	PlaybackAnimations bool   `json:"playbackAnimations"`
-	ProxyMode          string `json:"proxyMode"`
-	ProxyURL           string `json:"proxyURL"`
+	Language            string  `json:"language"`
+	Appearance          string  `json:"appearance"`
+	Resume              string  `json:"resume"`
+	AutoSyncDays        int     `json:"autoSyncDays"`
+	CloseBehavior       string  `json:"closeBehavior"`
+	PlaybackAnimations  bool    `json:"playbackAnimations"`
+	ProxyMode           string  `json:"proxyMode"`
+	ProxyURL            string  `json:"proxyURL"`
+	PodcastCountry      string  `json:"podcastCountry"`
+	PodcastRefreshHours int     `json:"podcastRefreshHours"`
+	PodcastSpeed        float64 `json:"podcastSpeed"`
+	PodcastAutoNext     bool    `json:"podcastAutoNext"`
+	PodcastDownloadDir  string  `json:"podcastDownloadDir"`
 }
 
 // SettingsPatch changes only supplied fields, avoiding lost updates when
 // different controls save in quick succession.
 type SettingsPatch struct {
-	Language           *string `json:"language,omitempty"`
-	Appearance         *string `json:"appearance,omitempty"`
-	Resume             *string `json:"resume,omitempty"`
-	AutoSyncDays       *int    `json:"autoSyncDays,omitempty"`
-	CloseBehavior      *string `json:"closeBehavior,omitempty"`
-	PlaybackAnimations *bool   `json:"playbackAnimations,omitempty"`
-	ProxyMode          *string `json:"proxyMode,omitempty"`
-	ProxyURL           *string `json:"proxyURL,omitempty"`
+	Language            *string  `json:"language,omitempty"`
+	Appearance          *string  `json:"appearance,omitempty"`
+	Resume              *string  `json:"resume,omitempty"`
+	AutoSyncDays        *int     `json:"autoSyncDays,omitempty"`
+	CloseBehavior       *string  `json:"closeBehavior,omitempty"`
+	PlaybackAnimations  *bool    `json:"playbackAnimations,omitempty"`
+	ProxyMode           *string  `json:"proxyMode,omitempty"`
+	ProxyURL            *string  `json:"proxyURL,omitempty"`
+	PodcastCountry      *string  `json:"podcastCountry,omitempty"`
+	PodcastRefreshHours *int     `json:"podcastRefreshHours,omitempty"`
+	PodcastSpeed        *float64 `json:"podcastSpeed,omitempty"`
+	PodcastAutoNext     *bool    `json:"podcastAutoNext,omitempty"`
+	PodcastDownloadDir  *string  `json:"podcastDownloadDir,omitempty"`
 }
 
 type savedSettings struct {
@@ -45,7 +57,17 @@ type savedSettings struct {
 var EventSettingsChanged = mygo.NewEvent[Settings]("settingsChanged")
 
 func defaultSettings() Settings {
-	return Settings{Language: "system", Appearance: "system", Resume: "selection", AutoSyncDays: 7, CloseBehavior: "hide", PlaybackAnimations: true, ProxyMode: "auto"}
+	return Settings{
+		Language:            "system",
+		Appearance:          "system",
+		Resume:              "selection",
+		AutoSyncDays:        7,
+		CloseBehavior:       "hide",
+		PlaybackAnimations:  true,
+		ProxyMode:           "auto",
+		PodcastRefreshHours: 6,
+		PodcastSpeed:        1.0,
+	}
 }
 
 func loadSettings(st *store.Store) Settings {
@@ -83,6 +105,17 @@ func (v Settings) validate() error {
 		return errors.New("radio:invalidSettings")
 	}
 	if v.AutoSyncDays < 0 || v.AutoSyncDays > 365 {
+		return errors.New("radio:invalidSettings")
+	}
+	if v.PodcastCountry != "" {
+		if _, err := podcast.NormalizeCountry(v.PodcastCountry, ""); err != nil {
+			return errors.New("radio:invalidSettings")
+		}
+	}
+	if v.PodcastRefreshHours < 0 || v.PodcastRefreshHours > 168 {
+		return errors.New("radio:invalidSettings")
+	}
+	if !model.ValidPodcastSpeed(v.PodcastSpeed) {
 		return errors.New("radio:invalidSettings")
 	}
 	return (network.Config{Mode: v.ProxyMode, URL: v.ProxyURL}).Validate()
@@ -129,6 +162,21 @@ func (s *Service) UpdateSettings(p SettingsPatch) (Settings, error) {
 	}
 	if p.ProxyURL != nil {
 		next.ProxyURL = strings.TrimSpace(*p.ProxyURL)
+	}
+	if p.PodcastCountry != nil {
+		next.PodcastCountry = strings.ToUpper(strings.TrimSpace(*p.PodcastCountry))
+	}
+	if p.PodcastRefreshHours != nil {
+		next.PodcastRefreshHours = *p.PodcastRefreshHours
+	}
+	if p.PodcastSpeed != nil {
+		next.PodcastSpeed = *p.PodcastSpeed
+	}
+	if p.PodcastAutoNext != nil {
+		next.PodcastAutoNext = *p.PodcastAutoNext
+	}
+	if p.PodcastDownloadDir != nil {
+		next.PodcastDownloadDir = strings.TrimSpace(*p.PodcastDownloadDir)
 	}
 	if err := next.validate(); err != nil {
 		return s.settings, err
