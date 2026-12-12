@@ -108,6 +108,85 @@ CREATE TABLE IF NOT EXISTS meta (
 );
 `
 
+const schemaV3 = `
+CREATE INDEX IF NOT EXISTS idx_stations_votes ON stations(active, votes DESC, name COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_stations_bitrate ON stations(active, bitrate DESC, clickcount DESC);
+
+CREATE TABLE IF NOT EXISTS podcast_feeds (
+	id         TEXT PRIMARY KEY,
+	url        TEXT NOT NULL UNIQUE,
+	subscribed INTEGER NOT NULL DEFAULT 1,
+	json       TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS podcast_aliases (
+	url     TEXT PRIMARY KEY,
+	feed_id TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_podcast_aliases_feed ON podcast_aliases(feed_id);
+
+CREATE TABLE IF NOT EXISTS podcast_episodes (
+	id           TEXT PRIMARY KEY,
+	feed_id      TEXT NOT NULL,
+	identity     TEXT NOT NULL,
+	title_lower  TEXT NOT NULL DEFAULT '',
+	published    TEXT NOT NULL DEFAULT '',
+	source_order INTEGER NOT NULL DEFAULT 0,
+	json         TEXT NOT NULL,
+	UNIQUE(feed_id, identity)
+);
+CREATE INDEX IF NOT EXISTS idx_podcast_episodes_feed_order ON podcast_episodes(feed_id, published DESC, source_order ASC, id ASC);
+
+CREATE TABLE IF NOT EXISTS podcast_progress (
+	episode_id  TEXT PRIMARY KEY,
+	position_ms INTEGER NOT NULL DEFAULT 0,
+	duration_ms INTEGER NOT NULL DEFAULT 0,
+	completed   INTEGER NOT NULL DEFAULT 0,
+	updated_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_podcast_progress_continue ON podcast_progress(completed, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS podcast_history (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	episode_id TEXT NOT NULL,
+	played_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_podcast_history_episode ON podcast_history(episode_id, played_at DESC);
+
+CREATE TABLE IF NOT EXISTS podcast_downloads (
+	episode_id  TEXT PRIMARY KEY,
+	state       TEXT NOT NULL,
+	enqueued_at TEXT NOT NULL DEFAULT '',
+	json        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_podcast_downloads_state ON podcast_downloads(state, enqueued_at);
+
+CREATE TABLE IF NOT EXISTS podcast_queue (
+	episode_id TEXT PRIMARY KEY,
+	position   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_podcast_queue_pos ON podcast_queue(position);
+
+CREATE TABLE IF NOT EXISTS podcast_saved (
+	episode_id TEXT PRIMARY KEY,
+	saved_at   TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS podcast_inbox (
+	episode_id TEXT PRIMARY KEY
+);
+
+CREATE TABLE IF NOT EXISTS podcast_bookmarks (
+	id          TEXT PRIMARY KEY,
+	episode_id  TEXT NOT NULL,
+	position_ms INTEGER NOT NULL,
+	note        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_podcast_bookmarks_ep ON podcast_bookmarks(episode_id, position_ms, id);
+`
+
+const currentSchemaVersion = 3
+
 // Store wraps the SQLite database. WAL allows readers to continue while
 // a catalog publication holds the write transaction.
 type Store struct {
@@ -141,21 +220,33 @@ func migrate(db *sql.DB) error {
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 2 {
+	if version > currentSchemaVersion {
 		return fmt.Errorf("store: database schema v%d is newer than this app", version)
 	}
 	if _, err := db.Exec(schemaV1); err != nil {
 		return err
 	}
-	switch version {
-	case 0:
-		_, err := db.Exec("PRAGMA user_version = 1")
-		return err
-	case 2:
-		return restoreLegacyFacetIndexes(db)
-	default:
-		return nil
+	if version == 2 {
+		if err := restoreLegacyFacetIndexes(db); err != nil {
+			return err
+		}
+		version = 1
 	}
+	if version < currentSchemaVersion {
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec(schemaV3); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", currentSchemaVersion)); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	return nil
 }
 
 // Preview builds wrote archived tokens into tables that older releases scan

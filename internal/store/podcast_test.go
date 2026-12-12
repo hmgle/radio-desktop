@@ -1,0 +1,253 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"radio-desktop/internal/model"
+)
+
+func TestSchemaV3MigrationAndRejection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "radio.db")
+	// Simulate a v1 database created by an earlier release.
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(schemaV1 + "PRAGMA user_version = 1;"); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("migrate v1 -> v3: %v", err)
+	}
+	var ver int
+	if err := st.db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil || ver != currentSchemaVersion {
+		t.Fatalf("user_version = %d (want %d), err = %v", ver, currentSchemaVersion, err)
+	}
+	if _, err := st.db.Exec("PRAGMA user_version = 99"); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+
+	if newer, err := Open(path); err == nil {
+		newer.Close()
+		t.Fatal("expected error opening schema v99")
+	}
+}
+
+func TestPodcastSubscribeRefreshInboxAndProgress(t *testing.T) {
+	st := testStore(t)
+	ctx := context.Background()
+
+	preview := model.PodcastPreview{
+		Feed: model.PodcastFeed{
+			URL:    "https://example.test/feed.xml",
+			Title:  "Tech Talk",
+			Author: "Alice",
+			Image:  "https://example.test/cover.jpg",
+		},
+		Episodes: []model.PodcastEpisode{
+			{GUID: "ep-1", Title: "Episode 1", Published: "2026-01-01T00:00:00Z", URL: "https://example.test/1.mp3", Bytes: 1000, DurationMs: 60000, SourceOrder: 1},
+			{GUID: "ep-2", Title: "Episode 2", Published: "2026-01-02T00:00:00Z", URL: "https://example.test/2.mp3", Bytes: 2000, DurationMs: 120000, SourceOrder: 0},
+		},
+	}
+
+	feed, err := st.SubscribePodcast(preview, "https://podcasts.apple.com/us/podcast/id123")
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	if !feed.Subscribed || feed.Revision != 1 {
+		t.Fatalf("unexpected feed state: %+v", feed)
+	}
+
+	// Alias lookup should resolve to the same feed.
+	urls, err := st.SubscribedPodcastURLMap()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if urls["https://podcasts.apple.com/us/podcast/id123"] != feed.ID || urls[feed.URL] != feed.ID {
+		t.Fatalf("missing subscribed URL mappings: %+v", urls)
+	}
+
+	// Initial subscription must NOT flood the inbox.
+	inbox, err := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "inbox"})
+	if err != nil || inbox.Total != 0 {
+		t.Fatalf("expected empty inbox after initial subscribe, got %+v, %v", inbox, err)
+	}
+
+	// Enable auto-download before refreshing with a new episode.
+	if _, err := st.SavePodcastShowSettings(feed.ID, model.PodcastShowSettings{
+		Speed:        1.25,
+		AutoDownload: true,
+		AutoCleanup:  true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mark ep-2 completed; refresh will change ep-2's bytes so completed resets while position stays.
+	allEps, err := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "all", FeedID: feed.ID})
+	if err != nil || len(allEps.Items) != 2 {
+		t.Fatalf("list episodes: %+v, %v", allEps, err)
+	}
+	ep2 := allEps.Items[0] // newest first -> ep-2
+	if ep2.GUID != "ep-2" {
+		t.Fatalf("expected ep-2 first, got %+v", ep2)
+	}
+	if err := st.SavePodcastProgress(ep2.ID, ep2.Media(), 90000, 120000, true); err != nil {
+		t.Fatal(err)
+	}
+
+	refreshed := model.PodcastPreview{
+		Feed: feed,
+		Episodes: []model.PodcastEpisode{
+			{GUID: "ep-3", Title: "Episode 3 New", Published: "2026-01-03T00:00:00Z", URL: "https://example.test/3.mp3", Bytes: 3000, DurationMs: 180000, SourceOrder: 0},
+			{GUID: "ep-2", Title: "Episode 2", Published: "2026-01-02T00:00:00Z", URL: "https://example.test/2.mp3", Bytes: 2500, DurationMs: 120000, SourceOrder: 1},
+		},
+	}
+	newCount, err := st.RefreshMergePodcast(feed, &refreshed)
+	if err != nil || newCount != 1 {
+		t.Fatalf("refresh merge: newCount=%d err=%v", newCount, err)
+	}
+
+	// Refresh does not delete temporarily absent ep-1, adds ep-3 to inbox & download queue,
+	// and resets ep-2 completed while keeping position.
+	allAfter, err := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "all", FeedID: feed.ID})
+	if err != nil || allAfter.Total != 3 {
+		t.Fatalf("expected 3 retained episodes, got %+v, %v", allAfter, err)
+	}
+	inboxAfter, err := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "inbox"})
+	if err != nil || inboxAfter.Total != 1 || inboxAfter.Items[0].GUID != "ep-3" {
+		t.Fatalf("expected ep-3 in inbox, got %+v, %v", inboxAfter, err)
+	}
+	ep3 := inboxAfter.Items[0]
+	if ep3.DownloadState != model.DownloadQueued {
+		t.Fatalf("expected auto-download queued for ep-3, got %q", ep3.DownloadState)
+	}
+
+	gotEp2, err := st.GetPodcastEpisode(ep2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotEp2.Completed || gotEp2.PositionMs != 90000 {
+		t.Fatalf("expected ep-2 completed reset & position kept, got completed=%v pos=%d", gotEp2.Completed, gotEp2.PositionMs)
+	}
+
+	// Stale progress save with old media fingerprint must be ignored.
+	if err := st.SavePodcastProgress(ep2.ID, ep2.Media(), 110000, 120000, true); err != nil {
+		t.Fatal(err)
+	}
+	gotEp2, _ = st.GetPodcastEpisode(ep2.ID)
+	if gotEp2.Completed || gotEp2.PositionMs != 90000 {
+		t.Fatalf("stale media save overwrote refreshed episode: %+v", gotEp2)
+	}
+
+	// Dismiss inbox, save, history, continue listening, bookmarks, queue.
+	if err := st.DismissPodcastInbox(ep3.ID); err != nil {
+		t.Fatal(err)
+	}
+	inboxDismissed, _ := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "inbox"})
+	if inboxDismissed.Total != 0 {
+		t.Fatalf("inbox not dismissed: %+v", inboxDismissed)
+	}
+
+	if err := st.SavePodcastEpisode(ep3.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	savedPage, _ := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "saved"})
+	if savedPage.Total != 1 || savedPage.Items[0].ID != ep3.ID {
+		t.Fatalf("saved page mismatch: %+v", savedPage)
+	}
+
+	contPage, _ := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "continue"})
+	if contPage.Total != 1 || contPage.Items[0].ID != ep2.ID {
+		t.Fatalf("continue page mismatch: %+v", contPage)
+	}
+
+	if err := st.AddPodcastPlay(ep2.ID); err != nil {
+		t.Fatal(err)
+	}
+	histPage, _ := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "history"})
+	if histPage.Total != 1 || histPage.Items[0].ID != ep2.ID {
+		t.Fatalf("history page mismatch: %+v", histPage)
+	}
+
+	// Bookmarks CRUD.
+	bm, err := st.AddPodcastBookmark(ep2.ID, 42000, "Key quote")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdatePodcastBookmark(bm.ID, "Updated quote"); err != nil {
+		t.Fatal(err)
+	}
+	bms, err := st.ListPodcastBookmarks(ep2.ID)
+	if err != nil || len(bms) != 1 || bms[0].Note != "Updated quote" {
+		t.Fatalf("bookmarks mismatch: %+v, %v", bms, err)
+	}
+
+	// Queue operations.
+	ep1 := allAfter.Items[2]
+	if err := st.PodcastQueueAdd(ep1.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PodcastQueueAdd(ep2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PodcastQueueNext(ep3.ID, ep1.ID); err != nil {
+		t.Fatal(err)
+	}
+	q, err := st.ListPodcastQueue()
+	if err != nil || len(q) != 3 || q[0].ID != ep1.ID || q[1].ID != ep3.ID || q[2].ID != ep2.ID {
+		t.Fatalf("unexpected queue order: %+v, %v", q, err)
+	}
+	nextID, err := st.PodcastQueueConsume(ep1.ID)
+	if err != nil || nextID != ep3.ID {
+		t.Fatalf("queue consume: next=%q err=%v", nextID, err)
+	}
+	if err := st.PodcastQueueMove(ep2.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	q, _ = st.ListPodcastQueue()
+	if len(q) != 2 || q[0].ID != ep2.ID {
+		t.Fatalf("queue move failed: %+v", q)
+	}
+
+	// DownloadedOnly checks real file on disk.
+	audioFile := filepath.Join(t.TempDir(), "ep3.audio")
+	if err := os.WriteFile(audioFile, []byte("ID3audio"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SavePodcastDownload(model.PodcastDownload{
+		EpisodeID: ep3.ID,
+		State:     model.DownloadComplete,
+		URL:       ep3.URL,
+		Media:     ep3.Media(),
+		Bytes:     8,
+		Path:      audioFile,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dlPage, err := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "all", DownloadedOnly: true})
+	if err != nil || dlPage.Total != 1 || !dlPage.Items[0].OfflineAvailable {
+		t.Fatalf("downloaded only mismatch: %+v, %v", dlPage, err)
+	}
+
+	// Unsubscribe retains local progress and bookmarks.
+	if err := st.UnsubscribePodcast(feed.ID); err != nil {
+		t.Fatal(err)
+	}
+	feeds, _ := st.ListPodcastFeeds(ctx, "")
+	if len(feeds) != 0 {
+		t.Fatalf("expected 0 subscribed feeds, got %d", len(feeds))
+	}
+	bmsAfter, _ := st.ListPodcastBookmarks(ep2.ID)
+	if len(bmsAfter) != 1 {
+		t.Fatalf("unsubscribe lost bookmarks: %+v", bmsAfter)
+	}
+}

@@ -1,0 +1,307 @@
+package model
+
+import (
+	"errors"
+	"math"
+	"os"
+)
+
+// PodcastTranscriptRef references a timed transcript linked from an RSS/Atom feed.
+type PodcastTranscriptRef struct {
+	URL      string `json:"url"`
+	Mime     string `json:"mime"`
+	Language string `json:"language,omitempty"`
+}
+
+// PodcastTranscriptCue is one timed caption segment in media time.
+type PodcastTranscriptCue struct {
+	StartMs int64  `json:"startMs"`
+	EndMs   int64  `json:"endMs"`
+	Text    string `json:"text"`
+}
+
+// PodcastChapter is a chapter marker in media time.
+type PodcastChapter struct {
+	Title      string `json:"title"`
+	PositionMs int64  `json:"positionMs"`
+}
+
+// PodcastEpisodeMedia fingerprints an episode's audio enclosure so progress,
+// offline downloads, and transcript caches invalidate when media changes.
+type PodcastEpisodeMedia struct {
+	URL        string `json:"url"`
+	Bytes      int64  `json:"bytes,omitempty"`
+	DurationMs int64  `json:"durationMs,omitempty"`
+}
+
+// PodcastShowSettings holds per-show playback, sorting, and download preferences.
+// Zero values for Speed, Sort, SkipBack, and SkipForward inherit global defaults.
+type PodcastShowSettings struct {
+	Speed             float64 `json:"speed"`
+	Sort              string  `json:"sort"`
+	SkipBack          int     `json:"skipBack"`
+	SkipForward       int     `json:"skipForward"`
+	SkipIntro         int     `json:"skipIntro"`
+	SkipOutro         int     `json:"skipOutro"`
+	CompletionSeconds int     `json:"completionSeconds"`
+	AutoDownload      bool    `json:"autoDownload"`
+	AutoCleanup       bool    `json:"autoCleanup"`
+}
+
+// ValidPodcastSpeed reports whether rate is within [0.5, 3.0].
+func ValidPodcastSpeed(rate float64) bool {
+	return !math.IsNaN(rate) && !math.IsInf(rate, 0) && rate >= 0.5 && rate <= 3.0
+}
+
+// Validate checks per-show preference bounds.
+func (s PodcastShowSettings) Validate() error {
+	if s.Speed != 0 && !ValidPodcastSpeed(s.Speed) {
+		return errors.New("radio:podcastInvalidSetting")
+	}
+	switch s.Sort {
+	case "", "newest", "oldest", "title":
+	default:
+		return errors.New("radio:podcastInvalidSetting")
+	}
+	for _, secs := range []int{s.SkipBack, s.SkipForward, s.SkipIntro, s.SkipOutro, s.CompletionSeconds} {
+		if secs < 0 || secs > 86400 {
+			return errors.New("radio:podcastInvalidSetting")
+		}
+	}
+	return nil
+}
+
+// PodcastFeed represents a public RSS/Atom podcast subscription.
+type PodcastFeed struct {
+	ID            string `json:"id"`
+	URL           string `json:"url"`
+	Title         string `json:"title"`
+	Author        string `json:"author"`
+	Description   string `json:"description"`
+	Image         string `json:"image"`
+	Website       string `json:"website"`
+	Subscribed    bool   `json:"subscribed"`
+	ETag          string `json:"etag,omitempty"`
+	Modified      string `json:"modified,omitempty"`
+	RefreshedAt   string `json:"refreshedAt,omitempty"`
+	Error         string `json:"error,omitempty"`
+	Failures      int    `json:"failures"`
+	Revision      uint64 `json:"revision"`
+	NewFeedURL    string `json:"newFeedUrl,omitempty"`
+	UnplayedCount int    `json:"unplayedCount"`
+	EpisodeCount  int    `json:"episodeCount"`
+	Sort          string `json:"sort,omitempty"`
+}
+
+// PodcastEpisode represents a single podcast episode with audio enclosure.
+type PodcastEpisode struct {
+	ID                 string                 `json:"id"`
+	FeedID             string                 `json:"feedId"`
+	GUID               string                 `json:"guid,omitempty"`
+	Title              string                 `json:"title"`
+	Published          string                 `json:"published,omitempty"`
+	Description        string                 `json:"description"`
+	Website            string                 `json:"website,omitempty"`
+	URL                string                 `json:"url"`
+	Mime               string                 `json:"mime,omitempty"`
+	Bytes              int64                  `json:"bytes,omitempty"`
+	DurationMs         int64                  `json:"durationMs,omitempty"`
+	PositionMs         int64                  `json:"positionMs"`
+	ObservedDurationMs int64                  `json:"observedDurationMs,omitempty"`
+	Completed          bool                   `json:"completed"`
+	SourceOrder        int64                  `json:"sourceOrder"`
+	Chapters           []PodcastChapter       `json:"chapters,omitempty"`
+	ChaptersURL        string                 `json:"chaptersUrl,omitempty"`
+	Transcripts        []PodcastTranscriptRef `json:"transcripts,omitempty"`
+}
+
+// Media returns the episode's enclosure fingerprint.
+func (e PodcastEpisode) Media() PodcastEpisodeMedia {
+	return PodcastEpisodeMedia{
+		URL:        e.URL,
+		Bytes:      e.Bytes,
+		DurationMs: e.DurationMs,
+	}
+}
+
+// EffectiveDurationMs returns observed player duration if known, else feed duration.
+func (e PodcastEpisode) EffectiveDurationMs() int64 {
+	if e.ObservedDurationMs > 0 {
+		return e.ObservedDurationMs
+	}
+	return e.DurationMs
+}
+
+// Mark updates completion state and adjusts position matching radio-cli rules.
+func (e *PodcastEpisode) Mark(played bool) {
+	e.Completed = played
+	if played {
+		if d := e.EffectiveDurationMs(); d > 0 {
+			e.PositionMs = d
+		}
+	} else {
+		e.PositionMs = 0
+	}
+}
+
+// PodcastEpisodeDetail enriches an episode with feed metadata and local library flags.
+type PodcastEpisodeDetail struct {
+	PodcastEpisode
+	FeedTitle          string `json:"feedTitle"`
+	FeedAuthor         string `json:"feedAuthor"`
+	FeedImage          string `json:"feedImage"`
+	Saved              bool   `json:"saved"`
+	Queued             bool   `json:"queued"`
+	InInbox            bool   `json:"inInbox"`
+	DownloadState      string `json:"downloadState,omitempty"`
+	DownloadBytes      int64  `json:"downloadBytes,omitempty"`
+	DownloadTotalBytes int64  `json:"downloadTotalBytes,omitempty"`
+	DownloadSpeed      int64  `json:"downloadSpeed,omitempty"`
+	DownloadError      string `json:"downloadError,omitempty"`
+	OfflineAvailable   bool   `json:"offlineAvailable"`
+}
+
+// Download state constants matching radio-cli.
+const (
+	DownloadQueued      = "queued"
+	DownloadDownloading = "downloading"
+	DownloadPaused      = "paused"
+	DownloadCancelled   = "cancelled"
+	DownloadFailed      = "failed"
+	DownloadComplete    = "complete"
+	DownloadRemoved     = "removed"
+	DownloadStale       = "stale"
+)
+
+// PodcastDownload tracks an episode's offline download state and validators.
+type PodcastDownload struct {
+	EpisodeID      string              `json:"episodeId"`
+	State          string              `json:"state"`
+	URL            string              `json:"url,omitempty"`
+	Media          PodcastEpisodeMedia `json:"media"`
+	Bytes          int64               `json:"bytes"`
+	TotalBytes     int64               `json:"totalBytes,omitempty"`
+	BytesPerSecond int64               `json:"bytesPerSecond,omitempty"`
+	ETag           string              `json:"etag,omitempty"`
+	Modified       string              `json:"modified,omitempty"`
+	Path           string              `json:"path,omitempty"`
+	Retries        int                 `json:"retries"`
+	RetryAt        string              `json:"retryAt,omitempty"`
+	EnqueuedAt     string              `json:"enqueuedAt,omitempty"`
+	Generation     int64               `json:"generation"`
+	Error          string              `json:"error,omitempty"`
+	Cleanup        bool                `json:"-"`
+}
+
+// MatchesMedia reports whether the download matches the episode's current enclosure.
+func (d PodcastDownload) MatchesMedia(ep PodcastEpisode) bool {
+	return d.URL != "" && d.URL == ep.URL && d.Media == ep.Media()
+}
+
+// OfflinePath returns the local file path if the download is complete, matches
+// the episode media, and exists on disk.
+func (d PodcastDownload) OfflinePath(ep PodcastEpisode) string {
+	if d.State != DownloadComplete || d.Path == "" || !d.MatchesMedia(ep) {
+		return ""
+	}
+	info, err := os.Stat(d.Path)
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		return ""
+	}
+	return d.Path
+}
+
+// PodcastBookmark is a user-created timestamped note on an episode.
+type PodcastBookmark struct {
+	ID         string `json:"id"`
+	EpisodeID  string `json:"episodeId"`
+	PositionMs int64  `json:"positionMs"`
+	Note       string `json:"note"`
+}
+
+// PodcastPreview holds an unsaved feed fetch result before subscription.
+type PodcastPreview struct {
+	Feed            PodcastFeed      `json:"feed"`
+	Episodes        []PodcastEpisode `json:"episodes"`
+	SubscriptionURL string           `json:"subscriptionUrl"`
+	CandidateURLs   []string         `json:"candidateUrls,omitempty"`
+}
+
+// PodcastCategory describes one Apple Podcasts top-level category.
+type PodcastCategory struct {
+	ID      string `json:"id"`
+	Slug    string `json:"slug"`
+	LabelEn string `json:"labelEn"`
+	LabelZh string `json:"labelZh"`
+}
+
+// PodcastDirectoryItem is one show returned by Apple Podcasts search or charts.
+type PodcastDirectoryItem struct {
+	CollectionID      string `json:"collectionId"`
+	CollectionName    string `json:"collectionName"`
+	ArtistName        string `json:"artistName"`
+	FeedURL           string `json:"feedUrl,omitempty"`
+	CollectionViewURL string `json:"collectionViewUrl,omitempty"`
+	ArtworkURL        string `json:"artworkUrl,omitempty"`
+	Description       string `json:"description,omitempty"`
+	PrimaryGenreName  string `json:"primaryGenreName,omitempty"`
+	ChartRank         int    `json:"chartRank,omitempty"`
+	LocalFeedID       string `json:"localFeedId,omitempty"`
+}
+
+// PodcastChartResult wraps regional chart or random discovery items.
+type PodcastChartResult struct {
+	Items    []PodcastDirectoryItem `json:"items"`
+	Country  string                 `json:"country"`
+	Category string                 `json:"category,omitempty"`
+	Random   bool                   `json:"random"`
+}
+
+// PodcastLibraryQuery describes filtered/sorted pagination across podcast collections.
+type PodcastLibraryQuery struct {
+	View           string `json:"view"`   // all | inbox | continue | history | saved
+	FeedID         string `json:"feedId"` // optional show filter
+	Query          string `json:"query"`
+	Status         string `json:"status"` // all | unplayed | progress | played
+	Sort           string `json:"sort"`   // newest | oldest | title
+	DownloadedOnly bool   `json:"downloadedOnly"`
+	Limit          int    `json:"limit"`
+	Offset         int    `json:"offset"`
+}
+
+// PodcastEpisodePage is a paginated list of enriched podcast episodes.
+type PodcastEpisodePage struct {
+	Items     []PodcastEpisodeDetail `json:"items"`
+	Total     int                    `json:"total"`
+	Offset    int                    `json:"offset"`
+	HasMore   bool                   `json:"hasMore"`
+	FeedTitle string                 `json:"feedTitle,omitempty"`
+}
+
+// PodcastDownloadStats summarizes offline podcast storage usage.
+type PodcastDownloadStats struct {
+	Downloads      int    `json:"downloads"`
+	Completed      int    `json:"completed"`
+	Bytes          int64  `json:"bytes"`
+	AvailableBytes int64  `json:"availableBytes"`
+	Directory      string `json:"directory"`
+}
+
+// PodcastRefreshResult records one feed's refresh or OPML import outcome.
+type PodcastRefreshResult struct {
+	FeedID      string `json:"feedId,omitempty"`
+	Title       string `json:"title,omitempty"`
+	URL         string `json:"url,omitempty"`
+	OK          bool   `json:"ok"`
+	NewEpisodes int    `json:"newEpisodes,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
+// PodcastOPMLImportReport summarizes a batch OPML subscription import.
+type PodcastOPMLImportReport struct {
+	Total     int                    `json:"total"`
+	Imported  int                    `json:"imported"`
+	Failed    int                    `json:"failed"`
+	Cancelled bool                   `json:"cancelled"`
+	Results   []PodcastRefreshResult `json:"results"`
+}

@@ -798,8 +798,8 @@ func TestDelistedStationsKeepSearchTokensAndSourceFacets(t *testing.T) {
 	check()
 
 	var version int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 1 {
-		t.Fatalf("legacy app cannot open schema v%d: %v", version, err)
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != currentSchemaVersion {
+		t.Fatalf("unexpected schema v%d (want %d): %v", version, currentSchemaVersion, err)
 	}
 	for _, table := range []string{"station_lang", "station_tag"} {
 		var count int
@@ -891,8 +891,8 @@ WHEN OLD.uuid = 'archived' BEGIN SELECT RAISE(ABORT, 'injected facet delete fail
 				t.Fatalf("migration could not be retried: %v", err)
 			}
 			defer retried.Close()
-			if err := retried.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 1 {
-				t.Fatalf("retried migration did not restore user_version: %d, %v", version, err)
+			if err := retried.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != currentSchemaVersion {
+				t.Fatalf("retried migration did not reach user_version %d: %d, %v", currentSchemaVersion, version, err)
 			}
 			for _, table := range []string{"station_lang", "station_tag"} {
 				var count int
