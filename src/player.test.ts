@@ -22,6 +22,9 @@ class FakeAudio {
   preload = "";
   currentSrc = "";
   currentTime = 0;
+  duration = Number.NaN;
+  playbackRate = 1;
+  preservesPitch = true;
   readyState = 0;
   error: { code: number; message: string } | null = null;
   playCalls = 0;
@@ -199,7 +202,7 @@ describe("player state machine", () => {
 
   it("keeps candidate order and stops recovery when the retry budget is exhausted", async () => {
     playerApi.play(info(["https://a/1", "https://a/2"]));
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 6; i++) {
       playerApi.recover();
       await vi.advanceTimersByTimeAsync(7000);
       if (i === 2) expect(audio.src).toBe("https://a/2");
@@ -554,6 +557,87 @@ describe("player state machine", () => {
     playerApi.play(info(["https://b/1"]));
     expect(audio.src).toBe("https://b/1");
     expect(states().slice(-2)).toEqual(["playing", "connecting"]);
+  });
+
+  it("ignores late events from an outgoing station during switch fade-out", async () => {
+    const { player } = await import("./player");
+    playerApi.play({ ...info(["https://old/1"]), station: { ...info([]).station, stationuuid: "old", name: "Old" } });
+    audio.dispatch("playing");
+
+    // Hold rAF so the switch fade-out stays in flight.
+    (globalThis as Record<string, unknown>).requestAnimationFrame = () => 0;
+    playerApi.play({ ...info(["https://new/1"]), station: { ...info([]).station, stationuuid: "new", name: "New" } });
+    // Old stream emits error while fade-out is still running; must not touch new station.
+    audio.error = { code: 2, message: "old drop" };
+    audio.dispatch("error");
+    audio.error = null;
+    vi.advanceTimersByTime(250);
+    expect(audio.src).toBe("https://new/1");
+    expect(player.state).toBe("connecting");
+  });
+
+  it("supports VOD pause/resume in-place, seek, skip, rate, natural completion, and skip-outro", async () => {
+    const { player } = await import("./player");
+    const ended = vi.fn();
+    const threshold = vi.fn();
+    player.onVodEnded = ended;
+    player.onVodCompletionThreshold = threshold;
+    const ep = {
+      id: "ep-1", feedId: "f1", title: "Episode 1", description: "", url: "https://pod/1.mp3",
+      positionMs: 30_000, durationMs: 600_000, completed: false, sourceOrder: 0,
+      feedTitle: "Show", feedAuthor: "Host", feedImage: "", saved: false, queued: false, inInbox: false, offlineAvailable: false,
+    };
+    player.playVod({
+      sessionId: 7,
+      episode: ep,
+      candidates: ["https://pod/1.mp3"],
+      startMs: 30_000,
+      rate: 1.5,
+      skipIntroSec: 0,
+      skipOutroSec: 15,
+      completionSec: 30,
+    });
+    expect(audio.src).toBe("https://pod/1.mp3");
+    audio.readyState = 4;
+    audio.duration = 600;
+    audio.dispatch("loadedmetadata");
+    expect(audio.currentTime).toBe(30);
+    expect(audio.playbackRate).toBe(1.5);
+    audio.dispatch("playing");
+    expect(player.state).toBe("playing");
+
+    // Pause and resume in place without reloading src.
+    audio.currentTime = 120;
+    audio.dispatch("timeupdate");
+    const loadsBefore = audio.playCalls;
+    player.toggle();
+    vi.advanceTimersByTime(200);
+    expect(player.state).toBe("paused");
+    expect(audio.src).toBe("https://pod/1.mp3");
+    player.toggle();
+    expect(player.state).toBe("playing");
+    expect(audio.playCalls).toBe(loadsBefore + 1);
+    expect(audio.currentTime).toBe(120);
+
+    // Seek & skipBy accumulate cleanly.
+    player.skipBy(30);
+    expect(audio.currentTime).toBe(150);
+    player.setPlaybackRate(2.0);
+    expect(audio.playbackRate).toBe(2.0);
+
+    // Pure scrub into tail does not prematurely fire completionSec.
+    player.seek(575);
+    audio.dispatch("timeupdate");
+    expect(threshold).not.toHaveBeenCalled();
+
+    // Actual playback progression into tail fires completionSec, then skipOutroSec ends episode.
+    audio.currentTime = 576;
+    audio.dispatch("timeupdate");
+    expect(threshold).toHaveBeenCalledOnce();
+    audio.currentTime = 586;
+    audio.dispatch("timeupdate");
+    expect(ended).toHaveBeenCalledExactlyOnceWith(ep, 7);
+    expect(player.state).toBe("idle");
   });
 });
 

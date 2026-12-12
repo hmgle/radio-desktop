@@ -1,19 +1,45 @@
 import { useSettings } from "./settings";
 import { create } from "zustand";
 import { Service, events } from "./mygo";
-import type { PlaybackMeta, PlayInfo, Progress, Station, Status, SyncResult, SleepTimer } from "./mygo";
+import type {
+  PlaybackMeta,
+  PlayInfo,
+  PodcastEpisodeDetail,
+  PodcastPlayInfo,
+  PodcastShowSettings,
+  Progress,
+  Station,
+  Status,
+  SyncResult,
+  SleepTimer,
+} from "./mygo";
 import { player, type PlayState } from "./player";
 import { notifyError } from "./notifications";
 import { callWithSignal, isAbortError } from "./cancellable";
+import { usePlaybackTime } from "./stores/playbackTime";
+import { usePodcast } from "./stores/podcast";
 
-export type Source = "all" | "favorites" | "history" | "custom";
+export type RadioSource = "all" | "favorites" | "history" | "custom";
+export type PodcastNavSource =
+  | "podcast-subscriptions"
+  | "podcast-discover"
+  | "podcast-library"
+  | "podcast-queue"
+  | "podcast-downloads";
+export type Source = RadioSource | PodcastNavSource;
 export type SortKey = "popularity" | "votes" | "name" | "bitrate" | "random";
+export type MediaKind = "radio" | "podcast";
+
+export function isPodcastSource(s: Source): s is PodcastNavSource {
+  return s.startsWith("podcast-");
+}
 
 const PAGE_SIZE = 50;
 const VOLUME_KEY = "radio.volume";
+const PROGRESS_COMMIT_MS = 5000;
 
 interface RadioState {
-  // station list
+  // navigation & station list
   source: Source;
   query: string;
   country: string;
@@ -31,7 +57,7 @@ interface RadioState {
   status: Status | null;
   syncProgress: Progress | null;
   lastSyncResult: SyncResult | null;
-  dialog: "add" | "url" | null;
+  dialog: "add" | "url" | "add-podcast" | null;
   nowPlayingOpen: boolean;
   settingsOpen: boolean;
   openSettings: (open: boolean) => void;
@@ -39,33 +65,48 @@ interface RadioState {
   sleepTimer: SleepTimer;
   sleepError: string;
   setSleepTimer: (minutes: number) => Promise<void>;
+  setSleepTimerEnd: () => Promise<void>;
 
-  // playback
+  // unified playback (live radio + seekable podcast)
+  mediaKind: MediaKind;
   playState: PlayState;
   playbackError: string;
   sessionId: number;
   sourceId: number;
   station: Station | null;
+  episode: PodcastEpisodeDetail | null;
+  podcastShowSettings: PodcastShowSettings | null;
+  podcastOffline: boolean;
+  podcastQueueMode: boolean;
+  skipBack: number;
+  skipForward: number;
   title: string;
   icyName: string;
   artworkUrl: string;
   volume: number;
+  muted: boolean;
 
   // actions
-  openDialog: (d: "add" | "url" | null) => void;
+  openDialog: (d: "add" | "url" | "add-podcast" | null) => void;
   openNowPlaying: (v: boolean) => void;
   handleUICommand: (action: string) => void;
   setSource: (s: Source) => void;
   setQuery: (q: string) => void;
   clearSearch: () => void;
   setFilter: (patch: Partial<Pick<RadioState, "country" | "language" | "tag" | "minBitrate" | "sort">>) => void;
-  refresh: () => Promise<void>;
+  refresh: (silent?: boolean) => Promise<void>;
   loadMore: () => Promise<void>;
   playStation: (station: Station) => Promise<void>;
   playLastStation: () => Promise<void>;
   playURL: (url: string) => Promise<void>;
+  playPodcastEpisode: (episodeId: string, opts?: { fromStart?: boolean; queueMode?: boolean }) => Promise<void>;
+  seekPodcast: (seconds: number) => void;
+  skipPodcast: (deltaSeconds: number) => void;
+  setPodcastRate: (rate: number) => void;
+  flushPodcastProgress: (completed?: boolean) => Promise<void>;
   togglePlay: () => void;
   setVolume: (v: number) => void;
+  toggleMute: () => void;
   flushVolume: () => Promise<void>;
   toggleFavorite: (station: Station) => Promise<void>;
   removeHistory: (station: Station) => Promise<void>;
@@ -76,6 +117,7 @@ interface RadioState {
 
 let volumeTimer: ReturnType<typeof setTimeout> | null = null;
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
+let progressTimer: ReturnType<typeof setInterval> | null = null;
 let searchAbort: AbortController | null = null;
 let searchSeq = 0;
 let initialized = false;
@@ -83,12 +125,31 @@ let playSeq = 0;
 let restoreSeq = 0;
 let sourceSave = Promise.resolve();
 let pendingPlayback = false;
-let playbackQueue: Promise<PlayInfo | null> | null = null;
+let playbackQueue: Promise<unknown> | null = null;
 let playbackReports = Promise.resolve();
 let playbackRetry: { station: Station } | null = null;
+
 function reportPlayback(send: () => Promise<void>) {
   playbackReports = playbackReports.then(send).catch((e) => console.warn("playback report failed", e));
 }
+
+function startProgressTimer() {
+  stopProgressTimer();
+  progressTimer = setInterval(() => {
+    const s = useRadio.getState();
+    if (s.mediaKind === "podcast" && s.episode && s.playState === "playing") {
+      void s.flushPodcastProgress(false);
+    }
+  }, PROGRESS_COMMIT_MS);
+}
+
+function stopProgressTimer() {
+  if (progressTimer !== null) {
+    clearInterval(progressTimer);
+    progressTimer = null;
+  }
+}
+
 const favoriteSaves = new Map<string, { queue: Promise<void>; confirmed: boolean; desired: boolean; revision: number }>();
 type FavoriteRead = "search" | "playback";
 const favoriteReads = new Map<FavoriteRead, Map<string, boolean>>();
@@ -96,7 +157,6 @@ const favoriteReads = new Map<FavoriteRead, Map<string, boolean>>();
 function trackFavoriteRead(read: FavoriteRead) {
   const favorites = new Map<string, boolean>();
   for (const [uuid, save] of favoriteSaves) favorites.set(uuid, save.desired);
-  // Keep changes through the response, even when the write settles first.
   favoriteReads.set(read, favorites);
   return favorites;
 }
@@ -124,27 +184,47 @@ function applySleepTimer(timer: SleepTimer) {
 
 function applyMetadata(event: PlaybackMeta) {
   const s = useRadio.getState();
-  if (pendingPlayback || event.sessionId !== s.sessionId || !s.sessionId || event.sourceId !== s.sourceId || !s.sourceId || s.playState === "idle" || s.playState === "failed" || s.playState === "paused" || s.playState === "ready") return;
+  if (
+    s.mediaKind !== "radio" ||
+    pendingPlayback ||
+    event.sessionId !== s.sessionId ||
+    !s.sessionId ||
+    event.sourceId !== s.sourceId ||
+    !s.sourceId ||
+    s.playState === "idle" ||
+    s.playState === "failed" ||
+    s.playState === "paused" ||
+    s.playState === "ready"
+  ) {
+    return;
+  }
   const m = event.meta;
-  useRadio.setState({ title: m.title, icyName: m.name, artworkUrl: m.artworkUrl,
-    station: s.station && !s.station.stationuuid && m.name ? { ...s.station, name: m.name } : s.station });
+  useRadio.setState({
+    title: m.title,
+    icyName: m.name,
+    artworkUrl: m.artworkUrl,
+    station: s.station && !s.station.stationuuid && m.name ? { ...s.station, name: m.name } : s.station,
+  });
 }
 
 async function startPlayback(load: () => Promise<PlayInfo>, failedStation?: Station) {
+  // Commit current podcast progress before switching to live radio.
+  if (useRadio.getState().mediaKind === "podcast" && useRadio.getState().episode) {
+    await useRadio.getState().flushPodcastProgress(false);
+  }
+  stopProgressTimer();
   restoreSeq++;
   const seq = ++playSeq;
   pendingPlayback = true;
   const favorites = trackFavoriteRead("playback");
   try {
-    // The backend selects a session while handling each call. Send choices
-    // in order so an older call cannot select its station after a newer one.
     const loading = playbackQueue
-      ? playbackQueue.catch(() => null).then(() => seq === playSeq ? load() : null)
+      ? playbackQueue.catch(() => null).then(() => (seq === playSeq ? load() : null))
       : load();
     playbackQueue = loading;
     const clear = () => { if (playbackQueue === loading) playbackQueue = null; };
     void loading.then(clear, clear);
-    const info = await loading;
+    const info = (await loading) as PlayInfo | null;
     if (!info) return;
     if (seq !== playSeq) {
       void Service.reportPlaybackState("idle", info.sessionId).catch(() => {});
@@ -152,7 +232,21 @@ async function startPlayback(load: () => Promise<PlayInfo>, failedStation?: Stat
     }
     pendingPlayback = false;
     const station = mergeFavorite(info.station, favorites);
-    useRadio.setState({ station, sessionId: info.sessionId, sourceId: 0, title: "", icyName: "", artworkUrl: "", playbackError: "" });
+    usePlaybackTime.getState().reset();
+    useRadio.setState({
+      mediaKind: "radio",
+      station,
+      episode: null,
+      podcastShowSettings: null,
+      podcastOffline: false,
+      podcastQueueMode: false,
+      sessionId: info.sessionId,
+      sourceId: 0,
+      title: "",
+      icyName: "",
+      artworkUrl: "",
+      playbackError: "",
+    });
     player.play({ ...info, station });
   } catch (e) {
     if (seq !== playSeq) return;
@@ -161,11 +255,82 @@ async function startPlayback(load: () => Promise<PlayInfo>, failedStation?: Stat
       player.stop();
       const current = findStation(useRadio.getState(), failedStation.stationuuid) ?? failedStation;
       const station = mergeFavorite(current, favorites);
-      useRadio.setState({ station, playState: "failed", playbackError: String(e), sessionId: 0, title: "", icyName: "", artworkUrl: "" });
+      useRadio.setState({
+        mediaKind: "radio",
+        station,
+        episode: null,
+        playState: "failed",
+        playbackError: String(e),
+        sessionId: 0,
+        sourceId: 0,
+        title: "",
+        icyName: "",
+        artworkUrl: "",
+      });
     }
     throw e;
   } finally {
     finishFavoriteRead("playback", favorites);
+  }
+}
+
+async function startPodcastPlayback(
+  load: () => Promise<PodcastPlayInfo>,
+  queueMode: boolean,
+) {
+  if (useRadio.getState().mediaKind === "podcast" && useRadio.getState().episode) {
+    await useRadio.getState().flushPodcastProgress(false);
+  }
+  stopProgressTimer();
+  restoreSeq++;
+  const seq = ++playSeq;
+  pendingPlayback = true;
+  try {
+    const loading = playbackQueue
+      ? playbackQueue.catch(() => null).then(() => (seq === playSeq ? load() : null))
+      : load();
+    playbackQueue = loading;
+    const clear = () => { if (playbackQueue === loading) playbackQueue = null; };
+    void loading.then(clear, clear);
+    const info = (await loading) as PodcastPlayInfo | null;
+    if (!info) return;
+    if (seq !== playSeq) {
+      void Service.reportPlaybackState("idle", info.sessionId).catch(() => {});
+      return;
+    }
+    pendingPlayback = false;
+    const candidates = info.fallbackUrl ? [info.playUrl, info.fallbackUrl] : [info.playUrl];
+    useRadio.setState({
+      mediaKind: "podcast",
+      station: null,
+      episode: info.episode,
+      podcastShowSettings: info.showSettings,
+      podcastOffline: info.offline,
+      podcastQueueMode: queueMode,
+      skipBack: info.skipBack || 15,
+      skipForward: info.skipForward || 15,
+      sessionId: info.sessionId,
+      sourceId: 0,
+      title: info.episode.title,
+      icyName: info.episode.feedTitle,
+      artworkUrl: info.episode.feedImage,
+      playbackError: "",
+    });
+    player.playVod({
+      sessionId: info.sessionId,
+      episode: info.episode,
+      candidates,
+      startMs: info.startMs,
+      rate: info.rate,
+      skipIntroSec: info.showSettings.skipIntro || 0,
+      skipOutroSec: info.showSettings.skipOutro || 0,
+      completionSec: info.showSettings.completionSeconds || 0,
+    });
+    startProgressTimer();
+  } catch (e) {
+    if (seq !== playSeq) return;
+    pendingPlayback = false;
+    throw e;
   }
 }
 
@@ -191,23 +356,36 @@ export const useRadio = create<RadioState>((set, get) => ({
   settingsOpen: false,
   openSettings: (settingsOpen) => set({ settingsOpen, nowPlayingOpen: false, dialog: null }),
 
-  sleepTimer: { deadline: 0, generation: 0, expired: false },
+  sleepTimer: { deadline: 0, mode: "", generation: 0, expired: false },
   sleepError: "",
   setSleepTimer: async (minutes) => {
     set({ sleepError: "" });
     try { applySleepTimer(await Service.setSleepTimer(minutes)); }
     catch (e) { set({ sleepError: String(e) }); notifyError(e, () => get().setSleepTimer(minutes)); }
   },
+  setSleepTimerEnd: async () => {
+    set({ sleepError: "" });
+    try { applySleepTimer(await Service.setSleepTimerEnd()); }
+    catch (e) { set({ sleepError: String(e) }); notifyError(e, () => get().setSleepTimerEnd()); }
+  },
 
+  mediaKind: "radio",
   playState: "idle",
   playbackError: "",
   sessionId: 0,
   sourceId: 0,
   station: null,
+  episode: null,
+  podcastShowSettings: null,
+  podcastOffline: false,
+  podcastQueueMode: false,
+  skipBack: 15,
+  skipForward: 15,
   title: "",
   icyName: "",
   artworkUrl: "",
   volume: 80,
+  muted: false,
 
   openDialog: (dialog) => set((s) => ({ dialog, nowPlayingOpen: dialog ? false : s.nowPlayingOpen })),
 
@@ -215,9 +393,12 @@ export const useRadio = create<RadioState>((set, get) => ({
 
   handleUICommand: (action) => {
     const s = get();
-    // Native menu accelerators can arrive without a DOM keydown event.
-    if (["settings", "add", "playURL"].includes(action) &&
-        (s.dialog || (typeof document !== "undefined" && document.querySelector('[role="dialog"][aria-modal="true"]')))) return;
+    if (
+      ["settings", "add", "playURL"].includes(action) &&
+      (s.dialog || (typeof document !== "undefined" && document.querySelector('[role="dialog"][aria-modal="true"]')))
+    ) {
+      return;
+    }
     switch (action) {
       case "settings":
         get().openSettings(true);
@@ -232,9 +413,18 @@ export const useRadio = create<RadioState>((set, get) => ({
         if (pendingPlayback) s.handleUICommand("stop");
         else if (s.playState === "playing" || s.playState === "connecting") s.togglePlay();
         break;
+      case "next":
+        if (s.mediaKind === "podcast" && s.episode) {
+          s.skipPodcast(s.skipForward);
+        }
+        break;
+      case "previous":
+        if (s.mediaKind === "podcast" && s.episode) {
+          s.skipPodcast(-s.skipBack);
+        }
+        break;
       case "random": {
         const request = ++restoreSeq;
-        // A random station over the whole catalog, ignoring filters.
         void Service.search({
           query: "",
           country: "",
@@ -255,14 +445,28 @@ export const useRadio = create<RadioState>((set, get) => ({
         break;
       }
       case "favorite":
-        if (s.station) void s.toggleFavorite(s.station);
+        if (s.mediaKind === "radio" && s.station) void s.toggleFavorite(s.station);
+        else if (s.mediaKind === "podcast" && s.episode) void usePodcast.getState().toggleSaveEpisode(s.episode);
         break;
       case "stop":
+        if (s.mediaKind === "podcast" && s.episode) {
+          void s.flushPodcastProgress(false);
+        }
+        stopProgressTimer();
         restoreSeq++;
         playSeq++;
         pendingPlayback = false;
         player.stop();
-        set({ sessionId: 0 });
+        usePlaybackTime.getState().reset();
+        set({
+          sessionId: 0,
+          sourceId: 0,
+          title: "",
+          icyName: "",
+          artworkUrl: "",
+          playbackError: "",
+          podcastQueueMode: false,
+        });
         break;
       case "add":
         s.openDialog("add");
@@ -275,8 +479,21 @@ export const useRadio = create<RadioState>((set, get) => ({
 
   setSource: (source) => {
     restoreSeq++;
-    sourceSave = sourceSave.then(() => Service.setLastSource(source)).catch((e) => notifyError(e, () => get().setSource(get().source)));
+    sourceSave = sourceSave
+      .then(() => Service.setLastSource(source))
+      .catch((e) => notifyError(e, () => get().setSource(get().source)));
     set({ source, settingsOpen: false });
+    if (isPodcastSource(source)) {
+      const pod = usePodcast.getState();
+      if (source === "podcast-subscriptions") void pod.loadFeeds();
+      else if (source === "podcast-discover") {
+        void pod.loadCategories();
+        if (pod.discoverItems.length === 0) void pod.loadCharts();
+      } else if (source === "podcast-library") void pod.loadLibrary(true);
+      else if (source === "podcast-queue") void pod.loadQueue();
+      else if (source === "podcast-downloads") void pod.loadDownloads();
+      return;
+    }
     void get().refresh();
   },
 
@@ -286,7 +503,6 @@ export const useRadio = create<RadioState>((set, get) => ({
     searchAbort?.abort();
     searchAbort = null;
     set({ query, loading: true, loadingMore: false });
-    // 200ms debounce, like radio-cli's TUI search.
     if (searchTimer) clearTimeout(searchTimer);
     searchTimer = setTimeout(() => void get().refresh(), 200);
   },
@@ -304,16 +520,19 @@ export const useRadio = create<RadioState>((set, get) => ({
     void get().refresh();
   },
 
-  refresh: async () => {
+  refresh: async (silent = false) => {
+    const s = get();
+    if (isPodcastSource(s.source)) return;
     if (searchTimer !== null) clearTimeout(searchTimer);
     searchTimer = null;
     searchAbort?.abort();
     const controller = new AbortController();
     searchAbort = controller;
     const seq = ++searchSeq;
-    const s = get();
     const favorites = trackFavoriteRead("search");
-    set({ loading: true, loadingMore: false, searchError: "", items: [], total: 0 });
+    if (!silent) {
+      set({ loading: true, loadingMore: false, searchError: "", items: [], total: 0 });
+    }
     try {
       const res = await callWithSignal(Service.search, controller.signal, {
         query: s.query,
@@ -326,11 +545,13 @@ export const useRadio = create<RadioState>((set, get) => ({
         limit: PAGE_SIZE,
         offset: 0,
       });
-      if (seq === searchSeq) set({ items: res.items.map((item) => mergeFavorite(item, favorites)), total: res.total, loading: false });
+      if (seq === searchSeq) {
+        set({ items: res.items.map((item) => mergeFavorite(item, favorites)), total: res.total, loading: false, searchError: "" });
+      }
     } catch (e) {
       if (controller.signal.aborted || isAbortError(e)) return;
-      if (seq === searchSeq) set({ loading: false, searchError: String(e) });
-      if (seq === searchSeq) notifyError(e, () => get().refresh());
+      if (seq === searchSeq && !silent) set({ loading: false, searchError: String(e) });
+      if (seq === searchSeq && !silent) notifyError(e, () => get().refresh());
       console.error("search failed", e);
     } finally {
       if (searchAbort === controller) searchAbort = null;
@@ -340,7 +561,7 @@ export const useRadio = create<RadioState>((set, get) => ({
 
   loadMore: async () => {
     const s = get();
-    if (s.loading || s.loadingMore || s.items.length >= s.total || (s.sort === "random" && s.source !== "history")) return;
+    if (isPodcastSource(s.source) || s.loading || s.loadingMore || s.items.length >= s.total || (s.sort === "random" && s.source !== "history")) return;
     const controller = new AbortController();
     searchAbort = controller;
     const seq = searchSeq;
@@ -358,7 +579,12 @@ export const useRadio = create<RadioState>((set, get) => ({
         limit: PAGE_SIZE,
         offset: s.items.length,
       });
-      if (seq === searchSeq) set((st) => ({ items: [...st.items, ...res.items.map((item) => mergeFavorite(item, favorites))], loadingMore: false }));
+      if (seq === searchSeq) {
+        set((st) => ({
+          items: [...st.items, ...res.items.map((item) => mergeFavorite(item, favorites))],
+          loadingMore: false,
+        }));
+      }
     } catch (e) {
       if (controller.signal.aborted || isAbortError(e)) return;
       if (seq === searchSeq) set({ loadingMore: false, searchError: String(e) });
@@ -377,7 +603,6 @@ export const useRadio = create<RadioState>((set, get) => ({
       await startPlayback(() => Service.playStation(uuid), current);
     } catch (e) {
       console.error("playStation failed", e);
-      // Keep the failed station available if the user changes the list or player.
       const retry = { station: findStation(get(), uuid) ?? current };
       playbackRetry = retry;
       notifyError(e, () => {
@@ -388,7 +613,12 @@ export const useRadio = create<RadioState>((set, get) => ({
   },
 
   playLastStation: async () => {
-    const uuid = get().status?.lastStationUUID;
+    const status = get().status;
+    if (status?.lastMediaKind === "podcast" && status.lastEpisodeId) {
+      await get().playPodcastEpisode(status.lastEpisodeId);
+      return;
+    }
+    const uuid = status?.lastStationUUID;
     if (!uuid) return;
     try {
       await startPlayback(() => Service.playStation(uuid));
@@ -408,25 +638,91 @@ export const useRadio = create<RadioState>((set, get) => ({
     }
   },
 
+  playPodcastEpisode: async (episodeId, opts) => {
+    const fromStart = Boolean(opts?.fromStart);
+    const queueMode = Boolean(opts?.queueMode);
+    try {
+      await startPodcastPlayback(() => Service.podcastPlayEpisode(episodeId, fromStart), queueMode);
+    } catch (e) {
+      console.error("playPodcastEpisode failed", e);
+      notifyError(e, () => get().playPodcastEpisode(episodeId, opts));
+    }
+  },
+
+  seekPodcast: (seconds) => {
+    const s = get();
+    if (s.mediaKind !== "podcast" || !s.episode) return;
+    player.seek(seconds);
+    void s.flushPodcastProgress(false);
+  },
+
+  skipPodcast: (deltaSeconds) => {
+    const s = get();
+    if (s.mediaKind !== "podcast" || !s.episode) return;
+    player.skipBy(deltaSeconds);
+    void s.flushPodcastProgress(false);
+  },
+
+  setPodcastRate: (rate) => {
+    const clamped = Math.min(3.0, Math.max(0.5, Math.round(rate * 100) / 100));
+    player.setPlaybackRate(clamped);
+    void useSettings.getState().update({ podcastSpeed: clamped });
+    const s = get();
+    if (s.mediaKind === "podcast" && s.episode) {
+      void s.flushPodcastProgress(false);
+    }
+  },
+
+  flushPodcastProgress: async (completed = false) => {
+    const s = get();
+    if (s.mediaKind !== "podcast" || !s.episode) return;
+    const posMs = Math.max(0, Math.round(player.currentTimeSec() * 1000));
+    const durMs = Math.max(0, Math.round(player.durationSec() * 1000));
+    const rate = player.getPlaybackRate();
+    try {
+      await Service.podcastReportProgress(s.sessionId, s.episode.id, posMs, durMs, completed, rate);
+    } catch {
+      // Best-effort periodic persistence.
+    }
+  },
+
   togglePlay: () => {
     restoreSeq++;
     const s = get();
+    if (s.playState === "connecting") {
+      s.handleUICommand("stop");
+      return;
+    }
     if (s.playState === "idle" || s.playState === "failed" || s.playState === "ready") {
+      if (s.mediaKind === "podcast" && s.episode) {
+        void s.playPodcastEpisode(s.episode.id, { queueMode: s.podcastQueueMode });
+        return;
+      }
       if (s.station?.stationuuid) void s.playStation(s.station);
       else if (s.station?.url) void s.playURL(s.station.url).catch(() => {});
       else void s.playLastStation();
       return;
+    }
+    if (s.mediaKind === "podcast" && s.playState === "playing") {
+      void s.flushPodcastProgress(false);
     }
     player.toggle();
   },
 
   setVolume: (volume) => {
     volume = Math.min(100, Math.max(0, Math.round(volume)));
-    set({ volume });
+    set({ volume, muted: volume === 0 ? true : false });
+    player.setMuted(volume === 0);
     player.setVolume(volume);
     try { localStorage.setItem(VOLUME_KEY, String(volume)); } catch { /* storage may be unavailable */ }
     if (volumeTimer) clearTimeout(volumeTimer);
     volumeTimer = setTimeout(() => void get().flushVolume(), 500);
+  },
+
+  toggleMute: () => {
+    const next = !get().muted;
+    set({ muted: next });
+    player.setMuted(next);
   },
 
   flushVolume: async () => {
@@ -453,9 +749,7 @@ export const useRadio = create<RadioState>((set, get) => ({
         playbackRetry.station = { ...playbackRetry.station, favorite };
       }
       set((st) => ({
-        items: st.items.map((it) =>
-          it.stationuuid === uuid ? { ...it, favorite } : it,
-        ),
+        items: st.items.map((it) => (it.stationuuid === uuid ? { ...it, favorite } : it)),
         station: st.station?.stationuuid === uuid ? { ...st.station, favorite } : st.station,
       }));
     };
@@ -471,8 +765,8 @@ export const useRadio = create<RadioState>((set, get) => ({
           apply(save.confirmed);
           notifyError(e, () => {
             const s = get();
-            const current = findStation(s, uuid) ?? { ...station, favorite: save.confirmed };
-            if (current.favorite !== optimistic) return s.toggleFavorite(current);
+            const cur = findStation(s, uuid) ?? { ...station, favorite: save.confirmed };
+            if (cur.favorite !== optimistic) return s.toggleFavorite(cur);
           });
         }
       } finally {
@@ -512,33 +806,90 @@ export const useRadio = create<RadioState>((set, get) => ({
     if (initialized) return;
     initialized = true;
     const restore = restoreSeq;
-    // Player snapshots flow into the store, and their state into the
-    // system's media controls (Now Playing, media keys).
+    usePodcast.getState().initListeners();
+
     player.onSource = (sessionId, sourceId, candidate, station) => {
       if (sessionId !== get().sessionId) return;
       const current = get().station;
-      set({ sourceId, title: "", icyName: "", artworkUrl: "",
-        station: current && !station.stationuuid ? { ...current, name: station.name } : current });
+      set({
+        sourceId,
+        title: "",
+        icyName: "",
+        artworkUrl: "",
+        station: current && !station.stationuuid ? { ...current, name: station.name } : current,
+      });
       reportPlayback(() => Service.reportPlaybackSource(sessionId, sourceId, candidate));
     };
+
     player.onSnapshot = (snap) => {
-      const current = get().station;
-      const identity = snap.station?.stationuuid || snap.station?.url;
-      const sameStation = identity && identity === (current?.stationuuid || current?.url);
-      set({ playState: snap.state, playbackError: snap.error,
-        station: sameStation ? current : snap.station ?? current });
+      const s = get();
+      if (snap.mode === "vod") {
+        set({
+          playState: snap.state,
+          playbackError: snap.error,
+          episode: snap.episode ?? s.episode,
+        });
+      } else {
+        const current = s.station;
+        const identity = snap.station?.stationuuid || snap.station?.url;
+        const sameStation = identity && identity === (current?.stationuuid || current?.url);
+        set({
+          playState: snap.state,
+          playbackError: snap.error,
+          station: sameStation ? current : snap.station ?? current,
+        });
+      }
+      if (snap.state === "idle" || snap.state === "failed") {
+        stopProgressTimer();
+      }
       const sessionId = get().sessionId;
       reportPlayback(() => Service.reportPlaybackState(snap.state, sessionId));
     };
 
-    // Preserve explicit media commands, including repeated Play/Pause.
+    player.onTime = (timeSnap) => {
+      usePlaybackTime.getState().setSnapshot(timeSnap);
+    };
+
+    player.onVodCompletionThreshold = (ep, sessionId) => {
+      const durMs = Math.round(player.durationSec() * 1000);
+      const posMs = Math.round(player.currentTimeSec() * 1000);
+      void Service.podcastReportProgress(sessionId, ep.id, posMs, durMs, true, player.getPlaybackRate()).catch(() => {});
+    };
+
+    player.onVodEnded = (ep, sessionId) => {
+      stopProgressTimer();
+      const s = get();
+      const durMs = Math.round(player.durationSec() * 1000) || ep.observedDurationMs || ep.durationMs || 0;
+      void Service.podcastReportProgress(sessionId, ep.id, durMs, durMs, true, player.getPlaybackRate()).catch(() => {});
+
+      const sleepAtEnd = s.sleepTimer.mode === "end";
+      if (sleepAtEnd) {
+        void Service.setSleepTimer(0).then(applySleepTimer).catch(() => {});
+      }
+
+      const consumeAndAdvance = async () => {
+        let nextId = "";
+        if (s.podcastQueueMode) {
+          try {
+            nextId = await Service.podcastQueueConsume(ep.id);
+          } catch {
+            nextId = "";
+          }
+        }
+        const autoNext = useSettings.getState().value.podcastAutoNext;
+        if (!sleepAtEnd && s.podcastQueueMode && autoNext && nextId) {
+          await get().playPodcastEpisode(nextId, { queueMode: true });
+        }
+      };
+      void consumeAndAdvance();
+    };
+
     events.mediaCommand.on((action: string) => get().handleUICommand(action));
-
-    // Menu-bar and tray actions arrive here too.
+    events.mediaSeek.on((posMs: number) => {
+      if (get().mediaKind === "podcast") get().seekPodcast(posMs / 1000);
+    });
     events.uiCommand.on((action: string) => get().handleUICommand(action));
-
     events.playbackRecovery.on(() => player.recover());
-
     events.sleepTimerChanged.on(applySleepTimer);
     void Service.getSleepTimer().then(applySleepTimer).catch(() => {});
 
@@ -546,9 +897,14 @@ export const useRadio = create<RadioState>((set, get) => ({
     events.syncProgress.on((p: Progress) => set({ syncProgress: p }));
     events.syncDone.on((r: SyncResult) => {
       if (r.error) notifyError(r.error, () => get().syncNow(), r.userRequested ? "action" : "background");
-      set((s) => ({ syncProgress: null, lastSyncResult: r, status: s.status ? { ...s.status, syncing: r.phase === "bootstrap" } : s.status }));
+      set((s) => ({
+        syncProgress: null,
+        lastSyncResult: r,
+        status: s.status ? { ...s.status, syncing: r.phase === "bootstrap" } : s.status,
+      }));
       if (!r.error) {
-        void get().refresh();
+        // Silent background refresh avoids wiping the current list mid-scroll.
+        void get().refresh(true);
         void Service.getStatus().then((status) => set({ status })).catch(() => {});
       }
     });
@@ -565,32 +921,86 @@ export const useRadio = create<RadioState>((set, get) => ({
       set({ volume, status });
       player.setVolume(volume);
       if (volume !== status.volume) void Service.setVolume(volume).catch(() => {});
+
+      const validSources: Source[] = [
+        "all", "favorites", "history", "custom",
+        "podcast-subscriptions", "podcast-discover", "podcast-library", "podcast-queue", "podcast-downloads",
+      ];
       if (resume !== "off" && restore === restoreSeq) {
-        const source = status.lastSource;
-        if (["all", "favorites", "history", "custom"].includes(source)) set({ source: source as Source });
+        const source = status.lastSource as Source;
+        if (validSources.includes(source)) set({ source });
       }
-      if (resume !== "off" && restore === restoreSeq && status.lastStationUUID) {
-        const favorites = trackFavoriteRead("playback");
-        try {
-          const info = await Service.getPlayInfo(status.lastStationUUID);
-          if (info.candidates.length > 0 && restore === restoreSeq) {
-            const station = mergeFavorite(info.station, favorites);
-            if (resume === "play") await get().playStation(station);
-            else {
-              player.arm(station, info.candidates);
-              set({ station });
+      if (resume !== "off" && restore === restoreSeq) {
+        if (status.lastMediaKind === "podcast" && status.lastEpisodeId) {
+          try {
+            const info = await Service.podcastGetPlayInfo(status.lastEpisodeId);
+            if (restore === restoreSeq) {
+              if (resume === "play") {
+                await get().playPodcastEpisode(info.episode.id);
+              } else {
+                const candidates = info.fallbackUrl ? [info.playUrl, info.fallbackUrl] : [info.playUrl];
+                player.armVod({
+                  sessionId: 0,
+                  episode: info.episode,
+                  candidates,
+                  startMs: info.startMs,
+                  rate: info.rate,
+                  skipIntroSec: info.showSettings.skipIntro || 0,
+                  skipOutroSec: info.showSettings.skipOutro || 0,
+                  completionSec: info.showSettings.completionSeconds || 0,
+                });
+                set({
+                  mediaKind: "podcast",
+                  episode: info.episode,
+                  podcastShowSettings: info.showSettings,
+                  podcastOffline: info.offline,
+                  skipBack: info.skipBack || 15,
+                  skipForward: info.skipForward || 15,
+                  title: info.episode.title,
+                  icyName: info.episode.feedTitle,
+                  artworkUrl: info.episode.feedImage,
+                });
+              }
             }
+          } catch {
+            // Last episode vanished; start idle.
           }
-        } catch {
-          // Last station vanished from the catalog; start idle.
-        } finally {
-          finishFavoriteRead("playback", favorites);
+        } else if (status.lastStationUUID) {
+          const favorites = trackFavoriteRead("playback");
+          try {
+            const info = await Service.getPlayInfo(status.lastStationUUID);
+            if (info.candidates.length > 0 && restore === restoreSeq) {
+              const station = mergeFavorite(info.station, favorites);
+              if (resume === "play") await get().playStation(station);
+              else {
+                player.arm(station, info.candidates);
+                set({ station });
+              }
+            }
+          } catch {
+            // Last station vanished from the catalog; start idle.
+          } finally {
+            finishFavoriteRead("playback", favorites);
+          }
         }
       }
     } catch (e) {
       console.error("getStatus failed", e);
       notifyError(e);
     }
-    void get().refresh();
+
+    const activeSource = get().source;
+    if (isPodcastSource(activeSource)) {
+      const pod = usePodcast.getState();
+      if (activeSource === "podcast-subscriptions") void pod.loadFeeds();
+      else if (activeSource === "podcast-discover") {
+        void pod.loadCategories();
+        void pod.loadCharts();
+      } else if (activeSource === "podcast-library") void pod.loadLibrary(true);
+      else if (activeSource === "podcast-queue") void pod.loadQueue();
+      else if (activeSource === "podcast-downloads") void pod.loadDownloads();
+    } else {
+      void get().refresh();
+    }
   },
 }));

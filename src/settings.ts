@@ -6,6 +6,7 @@ export const defaultSettings: Settings = {
   language: "system", appearance: "system", resume: "selection", autoSyncDays: 7, closeBehavior: "hide",
   playbackAnimations: true,
   proxyMode: "auto", proxyURL: "",
+  podcastCountry: "", podcastRefreshHours: 6, podcastSpeed: 1.0, podcastAutoNext: false, podcastDownloadDir: "",
 };
 
 interface SettingsState {

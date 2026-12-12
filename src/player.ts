@@ -1,19 +1,42 @@
-import type { PlayInfo, Station } from "./mygo";
+import type { PlayInfo, PodcastEpisodeDetail, Station } from "./mygo";
 import { Service } from "./mygo";
 import { isHlsURL, probeHls } from "./stream-format";
 
 export type PlayState =
   | "idle" // nothing selected
-  | "ready" // station selected (e.g. restored last session), not playing
+  | "ready" // station or episode selected (e.g. restored last session), not playing
   | "connecting"
   | "playing"
   | "paused"
   | "failed";
 
+export type PlaybackMode = "live" | "vod";
+
+export interface VodPlayInfo {
+  sessionId: number;
+  episode: PodcastEpisodeDetail;
+  candidates: string[];
+  startMs: number;
+  rate: number;
+  skipIntroSec: number;
+  skipOutroSec: number;
+  completionSec: number;
+}
+
 export interface PlayerSnapshot {
   state: PlayState;
+  mode?: PlaybackMode;
   station: Station | null;
+  episode?: PodcastEpisodeDetail | null;
   error: string;
+}
+
+export interface PlaybackTimeSnapshot {
+  currentTime: number;
+  duration: number;
+  bufferedEnd: number;
+  playbackRate: number;
+  seeking: boolean;
 }
 
 // Reconnect policy mirrors radio-cli's PlaybackController: backoff
@@ -23,10 +46,10 @@ const BACKOFF_MS = [1000, 3000, 7000];
 const WINDOW_MS = 60_000;
 const MAX_RECONNECTS = 6;
 const ATTEMPTS_PER_CANDIDATE = 3;
-// Pause fades the music out, resume and station switches fade it in, as
-// mygo-cloudmusic's fader does, with the same cosine ease.
+// Pause fades audio out, resume and switches fade it in with cosine ease.
 const FADE_OUT_MS = 180;
 const FADE_IN_MS = 260;
+const VOD_FADE_OUT_MS = 100;
 const STALL_MS = 20_000;
 const HLS_PROBE_MS = 5000;
 const MEDIA_ERROR_LABELS: Record<number, string> = {
@@ -36,16 +59,59 @@ const MEDIA_ERROR_LABELS: Record<number, string> = {
   4: "radio:errorUnsupported",
 };
 
+function setPreservesPitch(audio: HTMLAudioElement) {
+  const el = audio as HTMLAudioElement & {
+    preservesPitch?: boolean;
+    webkitPreservesPitch?: boolean;
+    mozPreservesPitch?: boolean;
+  };
+  if ("preservesPitch" in el) el.preservesPitch = true;
+  if ("webkitPreservesPitch" in el) el.webkitPreservesPitch = true;
+  if ("mozPreservesPitch" in el) el.mozPreservesPitch = true;
+}
+
+function finiteDuration(audio: HTMLAudioElement, fallbackSec = 0): number {
+  const d = audio.duration;
+  if (Number.isFinite(d) && d > 0) return d;
+  return fallbackSec > 0 ? fallbackSec : 0;
+}
+
+function bufferedEndFor(audio: HTMLAudioElement): number {
+  try {
+    const b = audio.buffered;
+    if (!b || b.length === 0) return 0;
+    return b.end(b.length - 1);
+  } catch {
+    return 0;
+  }
+}
+
 class RadioPlayer {
   readonly audio: HTMLAudioElement;
   private gen = 0;
+  // attachedGen tracks which playback generation currently owns audio events so
+  // late events from an outgoing stream during fade-out can never hijack a new play.
+  private attachedGen = 0;
+  private mode: PlaybackMode = "live";
   private info: PlayInfo | null = null;
+  private vodInfo: VodPlayInfo | null = null;
+
+  // VOD timeline state
+  private vodResumeSec = 0;
+  private pendingSeekSec: number | null = null;
+  private playbackRate = 1.0;
+  private seeking = false;
+  private vodCompletedNearEnd = false;
+  private lastPlaybackTimeSec = 0;
+  private userJustSeeked = false;
+
   // Fade level between 0 and 1: the audio element's volume is the
   // listener's volume times this level. fadeGen counts fades so one
   // overtaken by a newer play/pause stops applying.
   private level = 1;
   private fadeGen = 0;
   private userVolume = 80;
+  private muted = false;
   private candIdx = 0;
   private candidateFails = 0;
   private reconnects: number[] = [];
@@ -54,7 +120,7 @@ class RadioPlayer {
   private watchdog: ReturnType<typeof setTimeout> | null = null;
   private sourceTimer: ReturnType<typeof setTimeout> | null = null;
   private buffering = false;
-  private hls: { destroy(): void } | null = null;
+  private hls: { destroy(): void; stopLoad?: () => void } | null = null;
   private hlsFallback = new Map<string, boolean>();
   private hlsProbe: AbortController | null = null;
   private loadID = 0;
@@ -62,42 +128,117 @@ class RadioPlayer {
   private sourceID = 0;
 
   onSource: ((sessionId: number, sourceId: number, candidate: number, station: Station) => void) | null = null;
-
   onSnapshot: ((s: PlayerSnapshot) => void) | null = null;
+  onTime: ((t: PlaybackTimeSnapshot) => void) | null = null;
+  onVodEnded: ((episode: PodcastEpisodeDetail, sessionId: number) => void) | null = null;
+  onVodCompletionThreshold: ((episode: PodcastEpisodeDetail, sessionId: number) => void) | null = null;
 
   constructor() {
     const a = new Audio();
     a.preload = "none";
-    // Long timeouts for flaky streams are handled by our own reconnect
-    // logic; the element's own events drive it.
     this.audio = a;
 
     a.addEventListener("playing", () => {
-      if (!this.info || (this.lastState !== "connecting" && this.lastState !== "playing")) return;
+      if (this.attachedGen !== this.gen) return;
+      if (!this.hasTarget() || (this.lastState !== "connecting" && this.lastState !== "playing")) return;
       this.buffering = false;
+      this.seeking = false;
+      if (this.mode === "vod") {
+        this.applyPlaybackRate();
+        this.applyPendingSeek();
+      }
       if (this.lastState === "playing") return;
-      // A successful connection ends consecutive failures, including
-      // ordinary wake recoveries hours apart. Keep the sliding-window
-      // budget so briefly playing streams cannot retry without a limit.
       this.candidateFails = 0;
       this.emit("playing");
       if (this.level < 1) this.fade(1, FADE_IN_MS);
+      if (this.mode === "vod") {
+        this.emitTime();
+        return;
+      }
       if (this.reported) return;
       this.reported = true;
       const uuid = this.info?.station.stationuuid ?? "";
       if (uuid) Service.reportStarted(uuid).catch(() => {});
     });
-    // Stream died: network error or the server closed the connection.
-    // Both surface as 'error'/'ended' on the element.
+
+    a.addEventListener("loadedmetadata", () => {
+      if (this.attachedGen !== this.gen || this.mode !== "vod") return;
+      this.applyPlaybackRate();
+      this.applyPendingSeek();
+      this.emitTime();
+    });
+
+    a.addEventListener("durationchange", () => {
+      if (this.attachedGen !== this.gen || this.mode !== "vod") return;
+      this.emitTime();
+    });
+
+    a.addEventListener("progress", () => {
+      if (this.attachedGen !== this.gen || this.mode !== "vod") return;
+      this.emitTime();
+    });
+
+    a.addEventListener("seeking", () => {
+      if (this.attachedGen !== this.gen || this.mode !== "vod") return;
+      this.seeking = true;
+      this.emitTime();
+    });
+
+    a.addEventListener("seeked", () => {
+      if (this.attachedGen !== this.gen || this.mode !== "vod") return;
+      this.seeking = false;
+      this.vodResumeSec = Math.max(0, a.currentTime || 0);
+      this.lastPlaybackTimeSec = this.vodResumeSec;
+      this.emitTime();
+    });
+
+    a.addEventListener("timeupdate", () => {
+      if (this.attachedGen !== this.gen || this.mode !== "vod") return;
+      const now = Math.max(0, a.currentTime || 0);
+      if (this.pendingSeekSec === null) {
+        this.vodResumeSec = now;
+      }
+      this.emitTime();
+
+      const vod = this.vodInfo;
+      if (!vod || this.lastState !== "playing" || this.seeking || this.pendingSeekSec !== null) return;
+      // Require actual forward playback progression before firing tail thresholds
+      // so a manual scrub into the end segment never prematurely completes the episode.
+      const advanced = !this.userJustSeeked && now > this.lastPlaybackTimeSec;
+      this.userJustSeeked = false;
+      this.lastPlaybackTimeSec = now;
+      if (!advanced) return;
+
+      const dur = finiteDuration(a);
+      if (dur <= 0) return;
+
+      if (vod.skipOutroSec > 0 && dur > vod.skipOutroSec && now >= dur - vod.skipOutroSec) {
+        this.finishVod(this.gen);
+        return;
+      }
+      if (
+        vod.completionSec > 0 &&
+        !this.vodCompletedNearEnd &&
+        dur > vod.completionSec &&
+        now >= dur - vod.completionSec
+      ) {
+        this.vodCompletedNearEnd = true;
+        this.onVodCompletionThreshold?.(vod.episode, vod.sessionId);
+      }
+    });
+
     a.addEventListener("error", () => {
+      if (this.attachedGen !== this.gen) return;
       const err = a.error;
       console.warn(`audio error code=${err?.code ?? "?"} on ${a.currentSrc}`, err?.message);
       if (!err || this.timer !== null || (this.lastState !== "playing" && this.lastState !== "connecting")) return;
+      if (this.mode === "vod" && Number.isFinite(a.currentTime) && a.currentTime > 0) {
+        this.vodResumeSec = a.currentTime;
+      }
       this.error = MEDIA_ERROR_LABELS[err.code] || "radio:errorLoad";
-      // Try hls.js only for identified HLS. Unknown URLs get one bounded
-      // header probe per candidate, including extensionless redirects.
-      const url = this.info?.candidates[this.candIdx];
-      const relayed = url && this.info?.nativeCandidates?.[this.candIdx] && this.info.nativeCandidates[this.candIdx] !== url;
+      const candidates = this.currentCandidates();
+      const url = candidates[this.candIdx];
+      const relayed = this.mode === "live" && url && this.info?.nativeCandidates?.[this.candIdx] && this.info.nativeCandidates[this.candIdx] !== url;
       if ((err.code === 4 || (err.code === 2 && relayed)) && url && !this.hls && !this.hlsFallback.has(url)) {
         this.hlsFallback.set(url, false);
         if (this.hasHlsHint(url) || isHlsURL(a.currentSrc)) {
@@ -108,16 +249,34 @@ class RadioPlayer {
       }
       this.onStreamEnded(this.gen);
     });
-    a.addEventListener("ended", () => this.onStreamEnded(this.gen));
-    a.addEventListener("waiting", () => { this.buffering = true; });
+
+    a.addEventListener("ended", () => {
+      if (this.attachedGen !== this.gen) return;
+      if (this.mode === "vod") {
+        this.finishVod(this.gen);
+        return;
+      }
+      this.onStreamEnded(this.gen);
+    });
+
+    a.addEventListener("waiting", () => {
+      if (this.attachedGen !== this.gen) return;
+      this.buffering = true;
+    });
   }
 
-  /** Starts playing a station from its candidate list, fading out
-   *  whatever played first. */
+  /** Starts playing a live radio station from its candidate list. */
   play(info: PlayInfo) {
+    const prevState = this.lastState;
+    const prevLevel = this.level;
     this.gen++;
     this.clearTimer();
+    this.mode = "live";
     this.info = info;
+    this.vodInfo = null;
+    this.vodResumeSec = 0;
+    this.pendingSeekSec = null;
+    this.playbackRate = 1.0;
     this.hlsFallback.clear();
     this.error = "";
     this.candIdx = 0;
@@ -125,47 +284,128 @@ class RadioPlayer {
     this.reconnects = [];
     this.reported = false;
     this.reportSource(-1);
-    if (this.lastState === "playing" || this.lastState === "connecting") {
+    if ((prevState === "playing" || prevState === "connecting") && prevLevel > 0) {
       this.fade(0, FADE_OUT_MS, () => {
-        if (this.info === info) this.loadCurrent("connecting");
+        if (this.mode === "live" && this.info === info) this.loadCurrent("connecting");
       });
     } else {
       this.loadCurrent("connecting");
     }
   }
 
-  /** Marks a station as selected without starting audio (session resume). */
+  /** Marks a radio station as selected without starting audio (session resume). */
   arm(station: Station, candidates: string[]) {
     this.gen++;
     this.clearTimer();
+    this.releaseSource();
+    this.mode = "live";
     this.info = { station, candidates, sessionId: 0 };
+    this.vodInfo = null;
     this.candIdx = 0;
     this.candidateFails = 0;
     this.reconnects = [];
     this.reported = false;
     this.error = "";
-    this.releaseSource();
     this.fadeGen++;
     this.level = 1;
     this.applyVolume();
     this.emit("ready");
   }
 
+  /** Starts playing a seekable podcast episode (VOD). */
+  playVod(info: VodPlayInfo) {
+    const prevState = this.lastState;
+    const prevLevel = this.level;
+    this.gen++;
+    this.clearTimer();
+    if (this.info) this.reportSource(-1);
+    this.mode = "vod";
+    this.info = null;
+    this.vodInfo = info;
+    this.vodResumeSec = Math.max(0, info.startMs / 1000);
+    this.pendingSeekSec = this.vodResumeSec > 0 ? this.vodResumeSec : null;
+    this.playbackRate = clampRate(info.rate);
+    this.seeking = false;
+    this.vodCompletedNearEnd = false;
+    this.lastPlaybackTimeSec = this.vodResumeSec;
+    this.userJustSeeked = false;
+    this.hlsFallback.clear();
+    this.error = "";
+    this.candIdx = 0;
+    this.candidateFails = 0;
+    this.reconnects = [];
+    this.reported = false;
+    this.emitTime();
+    if ((prevState === "playing" || prevState === "connecting") && prevLevel > 0) {
+      this.fade(0, VOD_FADE_OUT_MS, () => {
+        if (this.mode === "vod" && this.vodInfo === info) this.loadCurrent("connecting");
+      });
+    } else {
+      this.loadCurrent("connecting");
+    }
+  }
+
+  /** Arms a podcast episode without starting playback (session resume). */
+  armVod(info: VodPlayInfo) {
+    this.gen++;
+    this.clearTimer();
+    this.releaseSource();
+    this.mode = "vod";
+    this.info = null;
+    this.vodInfo = info;
+    this.vodResumeSec = Math.max(0, info.startMs / 1000);
+    this.pendingSeekSec = this.vodResumeSec > 0 ? this.vodResumeSec : null;
+    this.playbackRate = clampRate(info.rate);
+    this.seeking = false;
+    this.vodCompletedNearEnd = false;
+    this.candIdx = 0;
+    this.candidateFails = 0;
+    this.reconnects = [];
+    this.error = "";
+    this.fadeGen++;
+    this.level = 1;
+    this.applyVolume();
+    this.emitTime();
+    this.emit("ready");
+  }
+
   toggle() {
     switch (this.state) {
       case "playing":
-        // Record the user's intent before the fade, so a wake/network
-        // event during these 180ms cannot reconnect a paused station.
         this.emit("paused");
-        this.fade(0, FADE_OUT_MS, () => {
+        this.fade(0, this.mode === "vod" ? VOD_FADE_OUT_MS : FADE_OUT_MS, () => {
           this.audio.pause();
           this.clearWatchdog();
+          // Live HLS streams reload from the live edge on resume, so stop
+          // downloading segments immediately while paused.
+          if (this.mode === "live" && this.hls) {
+            this.hls.stopLoad?.();
+          }
         });
         break;
       case "connecting":
         this.stop();
         break;
       default:
+        if (this.mode === "vod" && this.vodInfo) {
+          this.reconnects = [];
+          this.candidateFails = 0;
+          if (this.lastState === "paused" && this.attachedGen === this.gen && this.audio.src) {
+            this.applyPlaybackRate();
+            this.level = 0;
+            this.applyVolume();
+            this.emit("playing");
+            this.fade(1, FADE_IN_MS);
+            this.startAudio(this.gen, this.loadID);
+            return;
+          }
+          if (this.lastState === "failed") {
+            this.candIdx = 0;
+          }
+          this.pendingSeekSec = this.vodResumeSec > 0 ? this.vodResumeSec : null;
+          this.loadCurrent("connecting");
+          return;
+        }
         if (this.info) {
           this.reconnects = [];
           this.candidateFails = 0;
@@ -178,33 +418,100 @@ class RadioPlayer {
     }
   }
 
+  seek(seconds: number) {
+    if (this.mode !== "vod" || !this.vodInfo) return;
+    const dur = this.durationSec();
+    let target = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
+    if (dur > 0) target = Math.min(dur, target);
+    this.vodResumeSec = target;
+    this.lastPlaybackTimeSec = target;
+    this.userJustSeeked = true;
+    if (this.attachedGen === this.gen && this.audio.readyState >= 1) {
+      this.pendingSeekSec = null;
+      try {
+        this.audio.currentTime = target;
+      } catch {
+        this.pendingSeekSec = target;
+      }
+    } else {
+      this.pendingSeekSec = target;
+    }
+    this.emitTime();
+  }
+
+  skipBy(deltaSeconds: number) {
+    if (this.mode !== "vod" || !this.vodInfo) return;
+    this.seek(this.currentTimeSec() + deltaSeconds);
+  }
+
+  setPlaybackRate(rate: number) {
+    this.playbackRate = clampRate(rate);
+    if (this.mode === "vod") {
+      this.applyPlaybackRate();
+      this.emitTime();
+    }
+  }
+
+  currentTimeSec(): number {
+    if (this.mode !== "vod") return 0;
+    if (this.pendingSeekSec !== null) return this.pendingSeekSec;
+    if (this.attachedGen === this.gen && Number.isFinite(this.audio.currentTime) && this.audio.readyState >= 1) {
+      return Math.max(0, this.audio.currentTime);
+    }
+    return this.vodResumeSec;
+  }
+
+  durationSec(): number {
+    if (this.mode !== "vod") return 0;
+    const fallback = (this.vodInfo?.episode.observedDurationMs || this.vodInfo?.episode.durationMs || 0) / 1000;
+    if (this.attachedGen === this.gen) {
+      return finiteDuration(this.audio, fallback);
+    }
+    return fallback;
+  }
+
+  getPlaybackRate(): number {
+    return this.playbackRate;
+  }
+
   stop() {
     this.gen++;
     this.clearTimer();
-    this.info = null;
-    this.error = "";
     this.releaseSource();
-    this.fadeGen++; // cancel any running fade
+    this.info = null;
+    this.vodInfo = null;
+    this.mode = "live";
+    this.vodResumeSec = 0;
+    this.pendingSeekSec = null;
+    this.seeking = false;
+    this.error = "";
+    this.fadeGen++;
     this.level = 1;
     this.applyVolume();
+    this.emitTime();
     this.emit("idle");
   }
 
-  /** Native wake/connectivity signals share the stream failure budget,
-   *  candidate order and backoff. A pending retry coalesces nearby signals. */
+  /** Native wake/connectivity signals share the stream failure budget. */
   recover() {
     this.onStreamEnded(this.gen);
   }
 
   get state(): PlayState {
-    // The snapshot state is tracked via emit(); the player bar reflects
-    // the store. For internal decisions we only need playing/paused.
     return this.lastState;
   }
   private lastState: PlayState = "idle";
 
+  get currentMode(): PlaybackMode {
+    return this.mode;
+  }
+
   get station(): Station | null {
     return this.info?.station ?? null;
+  }
+
+  get episode(): PodcastEpisodeDetail | null {
+    return this.vodInfo?.episode ?? null;
   }
 
   setVolume(v100: number) {
@@ -212,12 +519,62 @@ class RadioPlayer {
     this.applyVolume();
   }
 
-  private applyVolume() {
-    this.audio.volume = Math.min(1, Math.max(0, (this.userVolume / 100) * this.level));
+  setMuted(muted: boolean) {
+    this.muted = muted;
+    this.applyVolume();
   }
 
-  /** Ramps the fade level to `to` over `ms` with a cosine ease, calling
-   *  `done` at the end unless a newer fade overtook this one. */
+  isMuted(): boolean {
+    return this.muted;
+  }
+
+  private applyVolume() {
+    const vol = this.muted ? 0 : (this.userVolume / 100) * this.level;
+    this.audio.volume = Math.min(1, Math.max(0, vol));
+  }
+
+  private applyPlaybackRate() {
+    setPreservesPitch(this.audio);
+    this.audio.playbackRate = this.mode === "vod" ? this.playbackRate : 1.0;
+  }
+
+  private applyPendingSeek() {
+    if (this.pendingSeekSec === null || this.audio.readyState < 1) return;
+    const target = this.pendingSeekSec;
+    const dur = finiteDuration(this.audio);
+    const clamped = dur > 0 ? Math.min(dur, Math.max(0, target)) : Math.max(0, target);
+    this.pendingSeekSec = null;
+    try {
+      this.audio.currentTime = clamped;
+      this.vodResumeSec = clamped;
+      this.lastPlaybackTimeSec = clamped;
+    } catch {
+      // Unseekable stream: leave at 0.
+    }
+  }
+
+  private finishVod(myGen: number) {
+    if (myGen !== this.gen || this.mode !== "vod" || !this.vodInfo) return;
+    const finished = this.vodInfo;
+    this.gen++;
+    this.clearTimer();
+    this.audio.pause();
+    this.attachedGen = 0;
+    const dur = finiteDuration(this.audio, (finished.episode.observedDurationMs || finished.episode.durationMs || 0) / 1000);
+    if (dur > 0) this.vodResumeSec = dur;
+    this.emitTime();
+    this.emit("idle");
+    this.onVodEnded?.(finished.episode, finished.sessionId);
+  }
+
+  private hasTarget(): boolean {
+    return this.mode === "vod" ? this.vodInfo !== null : this.info !== null;
+  }
+
+  private currentCandidates(): string[] {
+    return this.mode === "vod" ? (this.vodInfo?.candidates ?? []) : (this.info?.candidates ?? []);
+  }
+
   private fade(to: number, ms: number, done?: () => void) {
     const gen = ++this.fadeGen;
     const from = this.level;
@@ -238,12 +595,9 @@ class RadioPlayer {
     setTimeout(() => step(performance.now()), ms + 20);
   }
 
-  /** Loads candidates[candIdx]; failures advance through the fallback
-   * chain with backoff. Guarded by generation so a stale timer or error
-   * from a previous station can never hijack the new one. */
   private loadCurrent(next: PlayState) {
     const myGen = this.gen;
-    const candidates = this.info?.candidates ?? [];
+    const candidates = this.currentCandidates();
     const url = candidates[this.candIdx];
     if (!url) {
       this.error = "radio:errorNoURL";
@@ -251,21 +605,24 @@ class RadioPlayer {
       return;
     }
     this.releaseSource();
+    this.attachedGen = myGen;
     const loadID = this.loadID;
-    this.reportSource(this.candIdx);
+    if (this.mode === "live") {
+      this.reportSource(this.candIdx);
+    }
     this.emit(next);
     this.fadeGen++;
     this.buffering = true;
-    this.level = 0; // fades in as playback actually starts
+    this.level = 0;
     this.applyVolume();
-    const nativeURL = this.info?.nativeCandidates?.[this.candIdx] ?? url;
-    // An explicit network policy already provides a Go loader for HLS.
-    // Prefer it when supported to avoid rewriting playlists for native
-    // playback. Keep native HLS available on platforms without MSE.
+    this.applyPlaybackRate();
+    if (this.mode === "vod" && this.vodResumeSec > 0) {
+      this.pendingSeekSec = this.vodResumeSec;
+    }
+
+    const nativeURL = this.mode === "live" ? (this.info?.nativeCandidates?.[this.candIdx] ?? url) : url;
     const preferHlsLoader = this.hasHlsHint(url) && nativeURL !== url;
     if (this.hlsFallback.get(url) || (this.hasHlsHint(url) && (preferHlsLoader || !this.audio.canPlayType("application/vnd.apple.mpegurl")))) {
-      // Module setup has its own deadline; playback progress only starts
-      // counting once a source is attached to the element.
       this.sourceTimer = setTimeout(() => {
         this.sourceTimer = null;
         if (loadID !== this.loadID || myGen !== this.gen) return;
@@ -280,11 +637,14 @@ class RadioPlayer {
           this.startAudio(myGen, loadID);
           return;
         }
-        const hls = attachHls(this.audio, url, (reason) => {
+        const onHlsError = (reason: string) => {
           if (loadID !== this.loadID || myGen !== this.gen) return;
           this.error = reason;
           this.onStreamEnded(myGen);
-        });
+        };
+        const hls = this.mode === "vod"
+          ? attachHls(this.audio, url, onHlsError, { vod: true })
+          : attachHls(this.audio, url, onHlsError);
         if (loadID !== this.loadID || myGen !== this.gen) { hls.destroy(); return; }
         this.hls = hls;
         this.clearSourceTimer();
@@ -301,12 +661,12 @@ class RadioPlayer {
   }
 
   private hasHlsHint(url: string) {
-    return this.info?.station.hls === 1 || isHlsURL(url);
+    return (this.mode === "live" && this.info?.station.hls === 1) || isHlsURL(url);
   }
 
   private async probeHlsFallback(url: string) {
     const myGen = this.gen;
-    const loadID = ++this.loadID; // ignore the rejected native play promise
+    const loadID = ++this.loadID;
     this.clearWatchdog();
     const controller = this.hlsProbe = new AbortController();
     const timeout = setTimeout(() => controller.abort(), HLS_PROBE_MS);
@@ -352,6 +712,7 @@ class RadioPlayer {
   }
 
   private releaseSource() {
+    this.attachedGen = 0;
     this.reportSource(-1);
     this.loadID++;
     this.clearWatchdog();
@@ -364,7 +725,6 @@ class RadioPlayer {
     this.audio.load();
   }
 
-  /** Called on audio error/ended. */
   private onStreamEnded(myGen: number) {
     if (myGen !== this.gen) return;
     if (this.lastState === "paused" || this.lastState === "idle" || this.lastState === "ready" || this.lastState === "failed" || this.timer !== null) {
@@ -375,22 +735,20 @@ class RadioPlayer {
 
   private handleFailure(myGen: number) {
     if (myGen !== this.gen) return;
-    this.fadeGen++; // cancel a station-switch fade before scheduling its retry
+    this.fadeGen++;
     this.clearWatchdog();
     this.releaseSource();
     const now = Date.now();
     this.reconnects = this.reconnects.filter((t) => now - t < WINDOW_MS);
     if (this.reconnects.length >= MAX_RECONNECTS) {
-      // Budget spent on this candidate: try the next one with a fresh
-      // budget, like radio-cli rotating stream candidates.
       this.candidateFails = ATTEMPTS_PER_CANDIDATE;
       this.reconnects = [];
     }
     this.candidateFails++;
     if (this.candidateFails >= ATTEMPTS_PER_CANDIDATE) {
       this.candIdx++;
-      this.candidateFails = 1;
-      const candidates = this.info?.candidates ?? [];
+      this.candidateFails = 0;
+      const candidates = this.currentCandidates();
       if (this.candIdx >= candidates.length) {
         if (!this.error) this.error = "radio:errorDisconnected";
         this.emit("failed");
@@ -431,10 +789,11 @@ class RadioPlayer {
     let lastTime = this.audio.currentTime;
     const check = () => {
       if (myGen !== this.gen || (this.lastState !== "connecting" && this.lastState !== "playing")) return;
+      if (this.seeking) {
+        this.watchdog = setTimeout(check, STALL_MS);
+        return;
+      }
       const currentTime = this.audio.currentTime;
-      // Some live/HLS media timelines stay fixed even while audio plays.
-      // Only treat a fixed clock as a failure when playback is waiting
-      // or the element has also run out of buffered future data.
       const hasFutureData = this.audio.readyState >= 3;
       if (currentTime <= lastTime && (this.lastState === "connecting" || this.buffering || !hasFutureData)) {
         this.handleFailure(myGen);
@@ -446,16 +805,32 @@ class RadioPlayer {
     this.watchdog = setTimeout(check, STALL_MS);
   }
 
+  private emitTime() {
+    this.onTime?.({
+      currentTime: this.currentTimeSec(),
+      duration: this.durationSec(),
+      bufferedEnd: this.mode === "vod" && this.attachedGen === this.gen ? bufferedEndFor(this.audio) : 0,
+      playbackRate: this.playbackRate,
+      seeking: this.seeking,
+    });
+  }
+
   private emit(state: PlayState) {
     if (state === "playing") this.error = "";
     this.lastState = state;
     this.onSnapshot?.({
       state,
+      mode: this.mode,
       station: this.info?.station ?? null,
+      episode: this.vodInfo?.episode ?? null,
       error: state === "failed" ? this.error : "",
     });
   }
+}
 
+function clampRate(rate: number): number {
+  if (!Number.isFinite(rate) || rate <= 0) return 1.0;
+  return Math.min(3.0, Math.max(0.5, Math.round(rate * 100) / 100));
 }
 
 export const player = new RadioPlayer();

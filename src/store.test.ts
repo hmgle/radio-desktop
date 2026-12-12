@@ -1,10 +1,77 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PlayInfo, SearchResult, Station } from "./mygo";
 
-vi.mock("./player", () => ({ player: { setVolume: vi.fn(), arm: vi.fn(), stop: vi.fn(), toggle: vi.fn(), play: vi.fn(), recover: vi.fn() } }));
+vi.mock("./player", () => ({
+  player: {
+    setVolume: vi.fn(),
+    setMuted: vi.fn(),
+    arm: vi.fn(),
+    armVod: vi.fn(),
+    stop: vi.fn(),
+    toggle: vi.fn(),
+    play: vi.fn(),
+    playVod: vi.fn(),
+    seek: vi.fn(),
+    skipBy: vi.fn(),
+    setPlaybackRate: vi.fn(),
+    currentTimeSec: vi.fn(() => 0),
+    durationSec: vi.fn(() => 0),
+    getPlaybackRate: vi.fn(() => 1),
+    recover: vi.fn(),
+  },
+}));
 vi.mock("./mygo", () => ({
-  Service: { search: vi.fn(), getStatus: vi.fn(), syncNow: vi.fn(), getSleepTimer: vi.fn().mockResolvedValue({ deadline: 0, generation: 0, expired: false }), setSleepTimer: vi.fn(), getPlayInfo: vi.fn(), setLastSource: vi.fn().mockResolvedValue(undefined), getSettings: vi.fn().mockResolvedValue({ language: "system", appearance: "system", resume: "selection", autoSyncDays: 7, closeBehavior: "hide", playbackAnimations: false }), reportPlaybackSource: vi.fn().mockResolvedValue(undefined), reportPlaybackState: vi.fn(), playStation: vi.fn(), playURL: vi.fn(), setVolume: vi.fn().mockResolvedValue(undefined), addFavorite: vi.fn(), removeFavorite: vi.fn() },
-  events: Object.fromEntries(["mediaCommand", "uiCommand", "playbackRecovery", "icyMeta", "syncProgress", "syncDone", "settingsChanged", "sleepTimerChanged"].map((name) => [name, { on: vi.fn() }])),
+  Service: {
+    search: vi.fn(),
+    getStatus: vi.fn(),
+    syncNow: vi.fn(),
+    getSleepTimer: vi.fn().mockResolvedValue({ deadline: 0, generation: 0, expired: false }),
+    setSleepTimer: vi.fn(),
+    setSleepTimerEnd: vi.fn(),
+    getPlayInfo: vi.fn(),
+    setLastSource: vi.fn().mockResolvedValue(undefined),
+    getSettings: vi.fn().mockResolvedValue({
+      language: "system",
+      appearance: "system",
+      resume: "selection",
+      autoSyncDays: 7,
+      closeBehavior: "hide",
+      playbackAnimations: false,
+      proxyMode: "auto",
+      proxyURL: "",
+      podcastCountry: "",
+      podcastRefreshHours: 6,
+      podcastSpeed: 1,
+      podcastAutoNext: false,
+      podcastDownloadDir: "",
+    }),
+    reportPlaybackSource: vi.fn().mockResolvedValue(undefined),
+    reportPlaybackState: vi.fn(),
+    playStation: vi.fn(),
+    playURL: vi.fn(),
+    podcastPlayEpisode: vi.fn(),
+    podcastGetPlayInfo: vi.fn(),
+    podcastReportProgress: vi.fn().mockResolvedValue(undefined),
+    podcastQueueConsume: vi.fn().mockResolvedValue(""),
+    setVolume: vi.fn().mockResolvedValue(undefined),
+    addFavorite: vi.fn(),
+    removeFavorite: vi.fn(),
+  },
+  events: Object.fromEntries(
+    [
+      "mediaCommand",
+      "mediaSeek",
+      "uiCommand",
+      "playbackRecovery",
+      "icyMeta",
+      "syncProgress",
+      "syncDone",
+      "settingsChanged",
+      "sleepTimerChanged",
+      "podcastChanged",
+      "podcastDownloadProgress",
+    ].map((name) => [name, { on: vi.fn() }]),
+  ),
 }));
 
 function deferred<T>() {
@@ -68,7 +135,7 @@ describe("radio store", () => {
   it("registers event handlers once across repeated initialization", async () => {
     const { Service, events } = await import("./mygo");
     const { useRadio } = await import("./store");
-    vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "", lastSyncAt: 0, catalogSize: 0, syncing: false });
+    vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "", lastMediaKind: "radio", lastEpisodeId: "", podcastSpeed: 1, lastSyncAt: 0, catalogSize: 0, syncing: false });
     vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
     await Promise.all([useRadio.getState().init(), useRadio.getState().init()]);
     expect(events.mediaCommand.on).toHaveBeenCalledTimes(1);
@@ -83,7 +150,7 @@ describe("radio store", () => {
     const { Service, events } = await import("./mygo");
     const { useRadio } = await import("./store");
     const { notifyError, useNotifications } = await import("./notifications");
-    const status = { volume: 80, lastSource: "all", lastStationUUID: "", lastSyncAt: 0, catalogSize: 0, syncing: false };
+    const status = { volume: 80, lastSource: "all", lastStationUUID: "", lastMediaKind: "radio", lastEpisodeId: "", podcastSpeed: 1, lastSyncAt: 0, catalogSize: 0, syncing: false };
     vi.mocked(Service.getStatus).mockResolvedValue(status);
     vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
     vi.mocked(Service.syncNow).mockResolvedValue(undefined);
@@ -108,7 +175,7 @@ describe("radio store", () => {
     const { Service, events } = await import("./mygo");
     const { useRadio } = await import("./store");
     const { notifyError, useNotifications } = await import("./notifications");
-    vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "", lastSyncAt: 0, catalogSize: 0, syncing: false });
+    vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "", lastMediaKind: "radio", lastEpisodeId: "", podcastSpeed: 1, lastSyncAt: 0, catalogSize: 0, syncing: false });
     vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
     const response = deferred<void>();
     vi.mocked(Service.syncNow).mockReturnValue(response.promise);
@@ -129,7 +196,7 @@ describe("radio store", () => {
   it("treats native play and pause commands as idempotent actions", async () => {
     const { Service, events } = await import("./mygo");
     const { useRadio } = await import("./store");
-    vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "", lastSyncAt: 0, catalogSize: 0, syncing: false });
+    vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "", lastMediaKind: "radio", lastEpisodeId: "", podcastSpeed: 1, lastSyncAt: 0, catalogSize: 0, syncing: false });
     vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
     await useRadio.getState().init();
     const listener = vi.mocked(events.mediaCommand.on).mock.calls.at(-1)![0];
@@ -214,7 +281,7 @@ describe("radio store", () => {
   it("rejects stale metadata and clears an empty track title", async () => {
     const { Service, events } = await import("./mygo");
     const { useRadio } = await import("./store");
-    vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "", lastSyncAt: 0, catalogSize: 0, syncing: false });
+    vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "", lastMediaKind: "radio", lastEpisodeId: "", podcastSpeed: 1, lastSyncAt: 0, catalogSize: 0, syncing: false });
     vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
     await useRadio.getState().init();
     const listener = vi.mocked(events.icyMeta.on).mock.calls.at(-1)![0];
@@ -230,7 +297,7 @@ describe("radio store", () => {
     const { Service, events } = await import("./mygo");
     const { player } = await import("./player");
     const { useRadio } = await import("./store");
-    vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "", lastSyncAt: 0, catalogSize: 0, syncing: false });
+    vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "", lastMediaKind: "radio", lastEpisodeId: "", podcastSpeed: 1, lastSyncAt: 0, catalogSize: 0, syncing: false });
     vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
     await useRadio.getState().init();
     const stream = { stationuuid: "", name: "default", url: "https://test/live" } as Station;
@@ -254,7 +321,7 @@ describe("radio store", () => {
     const { Service } = await import("./mygo");
     const { player } = await import("./player");
     const { useRadio } = await import("./store");
-    vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "", lastSyncAt: 0, catalogSize: 0, syncing: false });
+    vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "", lastMediaKind: "radio", lastEpisodeId: "", podcastSpeed: 1, lastSyncAt: 0, catalogSize: 0, syncing: false });
     vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
     vi.mocked(Service.reportPlaybackState).mockResolvedValue(undefined);
     await useRadio.getState().init();
@@ -268,7 +335,7 @@ describe("radio store", () => {
     const { Service } = await import("./mygo");
     const { player } = await import("./player");
     const { useRadio } = await import("./store");
-    vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "", lastSyncAt: 0, catalogSize: 0, syncing: false });
+    vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "", lastMediaKind: "radio", lastEpisodeId: "", podcastSpeed: 1, lastSyncAt: 0, catalogSize: 0, syncing: false });
     vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
     vi.mocked(Service.reportPlaybackState).mockResolvedValue(undefined);
     await useRadio.getState().init();
@@ -287,7 +354,7 @@ describe("radio store", () => {
   it("ignores metadata received before a candidate has been selected", async () => {
     const { Service, events } = await import("./mygo");
     const { useRadio } = await import("./store");
-    vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "", lastSyncAt: 0, catalogSize: 0, syncing: false });
+    vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "", lastMediaKind: "radio", lastEpisodeId: "", podcastSpeed: 1, lastSyncAt: 0, catalogSize: 0, syncing: false });
     vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
     await useRadio.getState().init();
     const pending = deferred<Awaited<ReturnType<typeof Service.playURL>>>();
@@ -470,7 +537,7 @@ describe("radio store", () => {
     const { useRadio } = await import("./store");
     const station = { stationuuid: "last", favorite: false } as Station;
     const pending = deferred<PlayInfo>();
-    vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "last", lastSyncAt: 0, catalogSize: 1, syncing: false });
+    vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "last", lastMediaKind: "radio", lastEpisodeId: "", podcastSpeed: 1, lastSyncAt: 0, catalogSize: 1, syncing: false });
     vi.mocked(Service.getPlayInfo).mockReturnValueOnce(pending.promise);
     vi.mocked(Service.addFavorite).mockReset().mockResolvedValue(undefined);
     vi.mocked(Service.search).mockResolvedValue({ items: [{ ...station, favorite: true }], total: 1 });
@@ -503,7 +570,7 @@ describe("radio store", () => {
     vi.clearAllTimers(); // simulate closing before the debounce fires
     vi.resetModules();
     ({ useRadio } = await import("./store"));
-    vi.mocked(Service.getStatus).mockResolvedValue({ volume: 37, lastSource: "all", lastStationUUID: "", lastSyncAt: 0, catalogSize: 0, syncing: false });
+    vi.mocked(Service.getStatus).mockResolvedValue({ volume: 37, lastSource: "all", lastStationUUID: "", lastMediaKind: "radio", lastEpisodeId: "", podcastSpeed: 1, lastSyncAt: 0, catalogSize: 0, syncing: false });
     await useRadio.getState().init();
     expect(useRadio.getState().volume).toBe(42);
     expect(Service.setVolume).toHaveBeenLastCalledWith(42);
@@ -515,8 +582,8 @@ it.each(["off", "selection", "play"])("restores startup mode %s", async (resume)
   const { Service } = await import("./mygo");
   const { player } = await import("./player");
   const { useRadio } = await import("./store");
-  vi.mocked(Service.getSettings).mockResolvedValue({ language: "system", appearance: "system", resume, autoSyncDays: 7, closeBehavior: "hide", playbackAnimations: false, proxyMode: "auto", proxyURL: "" });
-  vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "favorites", lastStationUUID: "last", lastSyncAt: 0, catalogSize: 1, syncing: false });
+  vi.mocked(Service.getSettings).mockResolvedValue({ language: "system", appearance: "system", resume, autoSyncDays: 7, closeBehavior: "hide", playbackAnimations: false, proxyMode: "auto", proxyURL: "", podcastCountry: "", podcastRefreshHours: 6, podcastSpeed: 1, podcastAutoNext: false, podcastDownloadDir: "" });
+  vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "favorites", lastStationUUID: "last", lastMediaKind: "radio", lastEpisodeId: "", podcastSpeed: 1, lastSyncAt: 0, catalogSize: 1, syncing: false });
   const station = { stationuuid: "last", name: "Last" } as Station;
   vi.mocked(Service.getPlayInfo).mockResolvedValue({ station, candidates: ["https://test/stream"], sessionId: 0 });
   const play = vi.fn().mockResolvedValue(undefined);
@@ -533,8 +600,8 @@ it("does not arm an old startup selection after the listener stops", async () =>
   const { Service } = await import("./mygo");
   const { player } = await import("./player");
   const { useRadio } = await import("./store");
-  vi.mocked(Service.getSettings).mockResolvedValue({ language: "system", appearance: "system", resume: "selection", autoSyncDays: 7, closeBehavior: "hide", playbackAnimations: false, proxyMode: "auto", proxyURL: "" });
-  vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "last", lastSyncAt: 0, catalogSize: 1, syncing: false });
+  vi.mocked(Service.getSettings).mockResolvedValue({ language: "system", appearance: "system", resume: "selection", autoSyncDays: 7, closeBehavior: "hide", playbackAnimations: false, proxyMode: "auto", proxyURL: "", podcastCountry: "", podcastRefreshHours: 6, podcastSpeed: 1, podcastAutoNext: false, podcastDownloadDir: "" });
+  vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "last", lastMediaKind: "radio", lastEpisodeId: "", podcastSpeed: 1, lastSyncAt: 0, catalogSize: 1, syncing: false });
   const info = deferred<Awaited<ReturnType<typeof Service.getPlayInfo>>>();
   vi.mocked(Service.getPlayInfo).mockReturnValue(info.promise);
   vi.mocked(player.arm).mockClear();
@@ -551,7 +618,7 @@ it("stops pending playback at sleep expiry and ignores stale timer events", asyn
   const { Service, events } = await import("./mygo");
   const { player } = await import("./player");
   const { useRadio } = await import("./store");
-  vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "", lastSyncAt: 0, catalogSize: 1, syncing: false });
+  vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "", lastMediaKind: "radio", lastEpisodeId: "", podcastSpeed: 1, lastSyncAt: 0, catalogSize: 1, syncing: false });
   await useRadio.getState().init();
   const timer = vi.mocked(events.sleepTimerChanged.on).mock.calls.at(-1)![0];
   timer({ generation: 3, deadline: Date.now()+60000, expired: false });

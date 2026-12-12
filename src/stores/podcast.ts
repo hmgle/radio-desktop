@@ -1,0 +1,834 @@
+import { create } from "zustand";
+import {
+  Service,
+  events,
+  type DownloadProgressEvent,
+  type PodcastBookmark,
+  type PodcastCategory,
+  type PodcastChapter,
+  type PodcastDirectoryItem,
+  type PodcastDownloadStats,
+  type PodcastEpisodeDetail,
+  type PodcastFeed,
+  type PodcastOPMLImportReport,
+  type PodcastPreview,
+  type PodcastRefreshResult,
+  type PodcastShowSettings,
+  type PodcastTranscriptCue,
+} from "../mygo";
+import { notifyError } from "../notifications";
+import { callWithSignal, isAbortError } from "../cancellable";
+
+export type PodcastLibraryView = "inbox" | "continue" | "saved" | "history" | "all";
+export type PodcastStatusFilter = "all" | "unplayed" | "progress" | "played";
+export type PodcastSortKey = "newest" | "oldest" | "title";
+
+const PAGE_SIZE = 100;
+
+interface PodcastState {
+  // Subscriptions & show detail
+  feeds: PodcastFeed[];
+  feedsQuery: string;
+  feedsLoading: boolean;
+  refreshingFeeds: boolean;
+  selectedFeedId: string | null;
+  showEpisodes: PodcastEpisodeDetail[];
+  showTotal: number;
+  showLoading: boolean;
+  showLoadingMore: boolean;
+  showQuery: string;
+  showStatus: PodcastStatusFilter;
+  showSort: PodcastSortKey;
+  showDownloadedOnly: boolean;
+  showSettings: PodcastShowSettings | null;
+  showSettingsFeedId: string | null;
+
+  // Library views
+  libraryView: PodcastLibraryView;
+  libraryFeedId: string;
+  libraryQuery: string;
+  libraryStatus: PodcastStatusFilter;
+  librarySort: PodcastSortKey;
+  libraryDownloadedOnly: boolean;
+  libraryItems: PodcastEpisodeDetail[];
+  libraryTotal: number;
+  libraryLoading: boolean;
+  libraryLoadingMore: boolean;
+
+  // Multi-select batch marking
+  selectedEpisodeIds: string[];
+
+  // Discover / Charts / Search (preserved in-session)
+  categories: PodcastCategory[];
+  discoverCountry: string;
+  discoverCategory: string;
+  discoverQuery: string;
+  discoverMode: "charts" | "random" | "search";
+  discoverItems: PodcastDirectoryItem[];
+  discoverLoading: boolean;
+  discoverError: string;
+
+  // Preview modal
+  previewOpen: boolean;
+  previewLoading: boolean;
+  previewError: string;
+  previewData: PodcastPreview | null;
+  previewSubscribing: boolean;
+
+  // Queue & Downloads
+  queue: PodcastEpisodeDetail[];
+  queueLoading: boolean;
+  downloads: PodcastEpisodeDetail[];
+  downloadStats: PodcastDownloadStats | null;
+  downloadsLoading: boolean;
+
+  // Active episode detail extras (NowPlayingLayer)
+  chaptersEpisodeId: string;
+  chapters: PodcastChapter[];
+  chaptersLoading: boolean;
+  bookmarksEpisodeId: string;
+  bookmarks: PodcastBookmark[];
+  bookmarksLoading: boolean;
+  transcriptEpisodeId: string;
+  transcript: PodcastTranscriptCue[];
+  transcriptLoading: boolean;
+  transcriptError: string;
+
+  // OPML import summary
+  opmlImporting: boolean;
+  lastOpmlReport: PodcastOPMLImportReport | null;
+
+  // Actions
+  initListeners: () => void;
+  loadFeeds: (query?: string) => Promise<void>;
+  setFeedsQuery: (q: string) => void;
+  openShow: (feedId: string | null) => Promise<void>;
+  loadShowEpisodes: (reset?: boolean) => Promise<void>;
+  setShowFilter: (patch: Partial<Pick<PodcastState, "showQuery" | "showStatus" | "showSort" | "showDownloadedOnly">>) => void;
+  refreshFeeds: (feedId?: string) => Promise<PodcastRefreshResult[]>;
+  unsubscribeFeed: (feedId: string) => Promise<void>;
+
+  openShowSettings: (feedId: string | null) => Promise<void>;
+  saveShowSettings: (feedId: string, cfg: PodcastShowSettings) => Promise<void>;
+
+  setLibraryView: (view: PodcastLibraryView) => void;
+  setLibraryFilter: (patch: Partial<Pick<PodcastState, "libraryFeedId" | "libraryQuery" | "libraryStatus" | "librarySort" | "libraryDownloadedOnly">>) => void;
+  loadLibrary: (reset?: boolean) => Promise<void>;
+
+  toggleEpisodeSelected: (id: string) => void;
+  clearSelectedEpisodes: () => void;
+  markEpisodes: (ids: string[], played: boolean) => Promise<void>;
+  toggleSaveEpisode: (ep: PodcastEpisodeDetail) => Promise<void>;
+  dismissInbox: (episodeId: string) => Promise<void>;
+
+  loadCategories: () => Promise<void>;
+  loadCharts: (opts?: { country?: string; category?: string; random?: boolean }) => Promise<void>;
+  searchDirectory: (query: string, country?: string) => Promise<void>;
+  setDiscoverCountry: (country: string) => void;
+  setDiscoverQuery: (query: string) => void;
+
+  openPreview: (rawURL: string) => Promise<void>;
+  closePreview: () => void;
+  confirmSubscribe: (rawURL: string) => Promise<PodcastFeed | null>;
+
+  loadQueue: () => Promise<void>;
+  queueAdd: (episodeId: string) => Promise<void>;
+  queueNext: (episodeId: string, afterEpisodeId?: string) => Promise<void>;
+  queueRemove: (episodeId: string) => Promise<void>;
+  queueMove: (episodeId: string, toIndex: number) => Promise<void>;
+  queueClear: () => Promise<void>;
+
+  loadDownloads: () => Promise<void>;
+  downloadEnqueue: (episodeId: string) => Promise<void>;
+  downloadPause: (episodeId: string) => Promise<void>;
+  downloadResume: (episodeId: string) => Promise<void>;
+  downloadCancel: (episodeId: string) => Promise<void>;
+  downloadRemove: (episodeId: string) => Promise<void>;
+
+  loadChapters: (episodeId: string) => Promise<void>;
+  loadBookmarks: (episodeId: string) => Promise<void>;
+  addBookmark: (episodeId: string, positionMs: number, note: string) => Promise<void>;
+  editBookmark: (bookmarkId: string, note: string) => Promise<void>;
+  deleteBookmark: (bookmarkId: string) => Promise<void>;
+  loadTranscript: (episodeId: string) => Promise<void>;
+  importTranscriptDialog: (episodeId: string) => Promise<void>;
+
+  importOPML: () => Promise<PodcastOPMLImportReport | null>;
+  exportOPML: () => Promise<number>;
+}
+
+let listenersWired = false;
+let discoverAbort: AbortController | null = null;
+let libraryAbort: AbortController | null = null;
+let showAbort: AbortController | null = null;
+
+function patchEpisodeDownload(items: PodcastEpisodeDetail[], ev: DownloadProgressEvent): PodcastEpisodeDetail[] {
+  let changed = false;
+  const next = items.map((ep) => {
+    if (ep.id !== ev.episodeId) return ep;
+    changed = true;
+    const removed = ev.state === "removed";
+    return {
+      ...ep,
+      downloadState: removed ? undefined : ev.state,
+      downloadBytes: removed ? 0 : ev.bytes,
+      downloadTotalBytes: removed ? 0 : ev.totalBytes,
+      downloadSpeed: removed ? 0 : ev.bytesPerSecond,
+      downloadError: removed ? "" : (ev.error ?? ""),
+      offlineAvailable: ev.state === "complete",
+    };
+  });
+  return changed ? next : items;
+}
+
+export const usePodcast = create<PodcastState>((set, get) => ({
+  feeds: [],
+  feedsQuery: "",
+  feedsLoading: false,
+  refreshingFeeds: false,
+  selectedFeedId: null,
+  showEpisodes: [],
+  showTotal: 0,
+  showLoading: false,
+  showLoadingMore: false,
+  showQuery: "",
+  showStatus: "all",
+  showSort: "newest",
+  showDownloadedOnly: false,
+  showSettings: null,
+  showSettingsFeedId: null,
+
+  libraryView: "inbox",
+  libraryFeedId: "",
+  libraryQuery: "",
+  libraryStatus: "all",
+  librarySort: "newest",
+  libraryDownloadedOnly: false,
+  libraryItems: [],
+  libraryTotal: 0,
+  libraryLoading: false,
+  libraryLoadingMore: false,
+
+  selectedEpisodeIds: [],
+
+  categories: [],
+  discoverCountry: "",
+  discoverCategory: "",
+  discoverQuery: "",
+  discoverMode: "charts",
+  discoverItems: [],
+  discoverLoading: false,
+  discoverError: "",
+
+  previewOpen: false,
+  previewLoading: false,
+  previewError: "",
+  previewData: null,
+  previewSubscribing: false,
+
+  queue: [],
+  queueLoading: false,
+  downloads: [],
+  downloadStats: null,
+  downloadsLoading: false,
+
+  chaptersEpisodeId: "",
+  chapters: [],
+  chaptersLoading: false,
+  bookmarksEpisodeId: "",
+  bookmarks: [],
+  bookmarksLoading: false,
+  transcriptEpisodeId: "",
+  transcript: [],
+  transcriptLoading: false,
+  transcriptError: "",
+
+  opmlImporting: false,
+  lastOpmlReport: null,
+
+  initListeners: () => {
+    if (listenersWired) return;
+    listenersWired = true;
+    events.podcastDownloadProgress.on((ev: DownloadProgressEvent) => {
+      set((s) => ({
+        downloads: patchEpisodeDownload(s.downloads, ev),
+        showEpisodes: patchEpisodeDownload(s.showEpisodes, ev),
+        libraryItems: patchEpisodeDownload(s.libraryItems, ev),
+        queue: patchEpisodeDownload(s.queue, ev),
+      }));
+    });
+    events.podcastChanged.on((reason: string) => {
+      const s = get();
+      if (reason === "feeds" || reason === "settings") {
+        void s.loadFeeds();
+        if (s.selectedFeedId) void s.loadShowEpisodes(true);
+      }
+      if (reason === "episodes" || reason === "feeds") {
+        void s.loadLibrary(true);
+        if (s.selectedFeedId) void s.loadShowEpisodes(true);
+        void s.loadFeeds();
+      }
+      if (reason === "queue") {
+        void s.loadQueue();
+        if (s.selectedFeedId) void s.loadShowEpisodes(true);
+        void s.loadLibrary(true);
+      }
+      if (reason === "downloads") {
+        void s.loadDownloads();
+        if (s.selectedFeedId) void s.loadShowEpisodes(true);
+        void s.loadLibrary(true);
+      }
+    });
+  },
+
+  loadFeeds: async (query) => {
+    const q = query ?? get().feedsQuery;
+    set({ feedsLoading: true });
+    try {
+      const feeds = await Service.podcastListFeeds(q);
+      set({ feeds, feedsLoading: false });
+    } catch (e) {
+      set({ feedsLoading: false });
+      notifyError(e, () => get().loadFeeds(q));
+    }
+  },
+
+  setFeedsQuery: (feedsQuery) => {
+    set({ feedsQuery });
+    void get().loadFeeds(feedsQuery);
+  },
+
+  openShow: async (feedId) => {
+    if (!feedId) {
+      set({ selectedFeedId: null, showEpisodes: [], showTotal: 0, selectedEpisodeIds: [] });
+      return;
+    }
+    const feed = get().feeds.find((f) => f.id === feedId);
+    const sort = (feed?.sort === "oldest" || feed?.sort === "title" ? feed.sort : "newest") as PodcastSortKey;
+    set({
+      selectedFeedId: feedId,
+      showQuery: "",
+      showStatus: "all",
+      showSort: sort,
+      showDownloadedOnly: false,
+      selectedEpisodeIds: [],
+    });
+    await get().loadShowEpisodes(true);
+  },
+
+  loadShowEpisodes: async (reset = true) => {
+    const s = get();
+    if (!s.selectedFeedId) return;
+    if (!reset && (s.showLoading || s.showLoadingMore || s.showEpisodes.length >= s.showTotal)) return;
+    showAbort?.abort();
+    const ctrl = new AbortController();
+    showAbort = ctrl;
+    const offset = reset ? 0 : s.showEpisodes.length;
+    set(reset ? { showLoading: true, showLoadingMore: false } : { showLoadingMore: true });
+    try {
+      const page = await callWithSignal(Service.podcastLibrary, ctrl.signal, {
+        view: "all",
+        feedId: s.selectedFeedId,
+        query: s.showQuery,
+        status: s.showStatus,
+        sort: s.showSort,
+        downloadedOnly: s.showDownloadedOnly,
+        limit: PAGE_SIZE,
+        offset,
+      });
+      if (ctrl.signal.aborted) return;
+      set((st) => ({
+        showEpisodes: reset ? page.items : [...st.showEpisodes, ...page.items],
+        showTotal: page.total,
+        showLoading: false,
+        showLoadingMore: false,
+      }));
+    } catch (e) {
+      if (ctrl.signal.aborted || isAbortError(e)) return;
+      set({ showLoading: false, showLoadingMore: false });
+      notifyError(e, () => get().loadShowEpisodes(reset));
+    }
+  },
+
+  setShowFilter: (patch) => {
+    set(patch);
+    void get().loadShowEpisodes(true);
+  },
+
+  refreshFeeds: async (feedId = "") => {
+    set({ refreshingFeeds: true });
+    try {
+      const results = await Service.podcastRefresh(feedId);
+      set({ refreshingFeeds: false });
+      await get().loadFeeds();
+      if (get().selectedFeedId) void get().loadShowEpisodes(true);
+      void get().loadLibrary(true);
+      return results;
+    } catch (e) {
+      set({ refreshingFeeds: false });
+      notifyError(e, () => get().refreshFeeds(feedId));
+      return [];
+    }
+  },
+
+  unsubscribeFeed: async (feedId) => {
+    try {
+      await Service.podcastUnsubscribe(feedId);
+      if (get().selectedFeedId === feedId) {
+        set({ selectedFeedId: null, showEpisodes: [], showTotal: 0 });
+      }
+      await get().loadFeeds();
+      void get().loadLibrary(true);
+    } catch (e) {
+      notifyError(e, () => get().unsubscribeFeed(feedId));
+    }
+  },
+
+  openShowSettings: async (feedId) => {
+    if (!feedId) {
+      set({ showSettingsFeedId: null, showSettings: null });
+      return;
+    }
+    set({ showSettingsFeedId: feedId });
+    try {
+      const cfg = await Service.podcastGetShowSettings(feedId);
+      set({ showSettings: cfg });
+    } catch (e) {
+      set({ showSettingsFeedId: null, showSettings: null });
+      notifyError(e);
+    }
+  },
+
+  saveShowSettings: async (feedId, cfg) => {
+    try {
+      const saved = await Service.podcastUpdateShowSettings(feedId, cfg);
+      set({ showSettings: saved, showSettingsFeedId: null });
+      await get().loadFeeds();
+      if (get().selectedFeedId === feedId) {
+        const sort = (saved.sort === "oldest" || saved.sort === "title" ? saved.sort : "newest") as PodcastSortKey;
+        set({ showSort: sort });
+        void get().loadShowEpisodes(true);
+      }
+    } catch (e) {
+      notifyError(e);
+      throw e;
+    }
+  },
+
+  setLibraryView: (libraryView) => {
+    set({ libraryView, selectedEpisodeIds: [] });
+    void get().loadLibrary(true);
+  },
+
+  setLibraryFilter: (patch) => {
+    set(patch);
+    void get().loadLibrary(true);
+  },
+
+  loadLibrary: async (reset = true) => {
+    const s = get();
+    if (!reset && (s.libraryLoading || s.libraryLoadingMore || s.libraryItems.length >= s.libraryTotal)) return;
+    libraryAbort?.abort();
+    const ctrl = new AbortController();
+    libraryAbort = ctrl;
+    const offset = reset ? 0 : s.libraryItems.length;
+    set(reset ? { libraryLoading: true, libraryLoadingMore: false } : { libraryLoadingMore: true });
+    try {
+      const page = await callWithSignal(Service.podcastLibrary, ctrl.signal, {
+        view: s.libraryView,
+        feedId: s.libraryFeedId,
+        query: s.libraryQuery,
+        status: s.libraryStatus,
+        sort: s.librarySort,
+        downloadedOnly: s.libraryDownloadedOnly,
+        limit: PAGE_SIZE,
+        offset,
+      });
+      if (ctrl.signal.aborted) return;
+      set((st) => ({
+        libraryItems: reset ? page.items : [...st.libraryItems, ...page.items],
+        libraryTotal: page.total,
+        libraryLoading: false,
+        libraryLoadingMore: false,
+      }));
+    } catch (e) {
+      if (ctrl.signal.aborted || isAbortError(e)) return;
+      set({ libraryLoading: false, libraryLoadingMore: false });
+      notifyError(e, () => get().loadLibrary(reset));
+    }
+  },
+
+  toggleEpisodeSelected: (id) => {
+    set((s) => ({
+      selectedEpisodeIds: s.selectedEpisodeIds.includes(id)
+        ? s.selectedEpisodeIds.filter((x) => x !== id)
+        : [...s.selectedEpisodeIds, id],
+    }));
+  },
+
+  clearSelectedEpisodes: () => set({ selectedEpisodeIds: [] }),
+
+  markEpisodes: async (ids, played) => {
+    if (ids.length === 0) return;
+    try {
+      await Service.podcastMarkEpisodes(ids, played);
+      set({ selectedEpisodeIds: [] });
+      if (get().selectedFeedId) void get().loadShowEpisodes(true);
+      void get().loadLibrary(true);
+      void get().loadFeeds();
+    } catch (e) {
+      notifyError(e, () => get().markEpisodes(ids, played));
+    }
+  },
+
+  toggleSaveEpisode: async (ep) => {
+    try {
+      await Service.podcastSaveEpisode(ep.id, !ep.saved);
+      if (get().selectedFeedId) void get().loadShowEpisodes(true);
+      void get().loadLibrary(true);
+      void get().loadQueue();
+    } catch (e) {
+      notifyError(e, () => get().toggleSaveEpisode(ep));
+    }
+  },
+
+  dismissInbox: async (episodeId) => {
+    try {
+      await Service.podcastDismissInbox(episodeId);
+      set((s) => ({
+        libraryItems: s.libraryView === "inbox" ? s.libraryItems.filter((ep) => ep.id !== episodeId) : s.libraryItems,
+        libraryTotal: s.libraryView === "inbox" ? Math.max(0, s.libraryTotal - 1) : s.libraryTotal,
+      }));
+    } catch (e) {
+      notifyError(e, () => get().dismissInbox(episodeId));
+    }
+  },
+
+  loadCategories: async () => {
+    if (get().categories.length > 0) return;
+    try {
+      const categories = await Service.podcastCategories();
+      set({ categories });
+    } catch {
+      // Categories are static in backend.
+    }
+  },
+
+  loadCharts: async (opts) => {
+    discoverAbort?.abort();
+    const ctrl = new AbortController();
+    discoverAbort = ctrl;
+    const s = get();
+    const country = opts?.country !== undefined ? opts.country : s.discoverCountry;
+    const category = opts?.category !== undefined ? opts.category : s.discoverCategory;
+    const random = opts?.random ?? false;
+    set({
+      discoverCountry: country,
+      discoverCategory: category,
+      discoverMode: random ? "random" : "charts",
+      discoverLoading: true,
+      discoverError: "",
+    });
+    try {
+      const res = await callWithSignal(Service.podcastCharts, ctrl.signal, country, category, random ? 12 : 50, random);
+      if (ctrl.signal.aborted) return;
+      set({
+        discoverCountry: res.country,
+        discoverItems: res.items,
+        discoverLoading: false,
+      });
+    } catch (e) {
+      if (ctrl.signal.aborted || isAbortError(e)) return;
+      set({ discoverLoading: false, discoverError: String(e) });
+      notifyError(e, () => get().loadCharts(opts));
+    }
+  },
+
+  searchDirectory: async (query, country) => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      await get().loadCharts({ country, random: false });
+      return;
+    }
+    discoverAbort?.abort();
+    const ctrl = new AbortController();
+    discoverAbort = ctrl;
+    const cc = country ?? get().discoverCountry;
+    set({ discoverQuery: trimmed, discoverMode: "search", discoverLoading: true, discoverError: "" });
+    try {
+      const items = await callWithSignal(Service.podcastSearch, ctrl.signal, trimmed, cc, 30);
+      if (ctrl.signal.aborted) return;
+      set({ discoverItems: items, discoverLoading: false });
+    } catch (e) {
+      if (ctrl.signal.aborted || isAbortError(e)) return;
+      set({ discoverLoading: false, discoverError: String(e) });
+      notifyError(e, () => get().searchDirectory(trimmed, cc));
+    }
+  },
+
+  setDiscoverCountry: (discoverCountry) => {
+    set({ discoverCountry });
+    const s = get();
+    if (s.discoverMode === "search" && s.discoverQuery.trim()) {
+      void s.searchDirectory(s.discoverQuery, discoverCountry);
+    } else {
+      void s.loadCharts({ country: discoverCountry, random: s.discoverMode === "random" });
+    }
+  },
+
+  setDiscoverQuery: (discoverQuery) => set({ discoverQuery }),
+
+  openPreview: async (rawURL) => {
+    set({ previewOpen: true, previewLoading: true, previewError: "", previewData: null });
+    try {
+      const data = await Service.podcastPreview(rawURL);
+      set({ previewData: data, previewLoading: false });
+    } catch (e) {
+      set({ previewLoading: false, previewError: String(e) });
+    }
+  },
+
+  closePreview: () => set({ previewOpen: false, previewLoading: false, previewError: "", previewData: null }),
+
+  confirmSubscribe: async (rawURL) => {
+    set({ previewSubscribing: true, previewError: "" });
+    try {
+      const feed = await Service.podcastSubscribe(rawURL);
+      set({ previewSubscribing: false, previewOpen: false, previewData: null });
+      await get().loadFeeds();
+      // Annotate any matching item in discoverItems so the UI flips to Subscribed immediately.
+      set((s) => ({
+        discoverItems: s.discoverItems.map((it) =>
+          it.feedUrl === rawURL || it.collectionViewUrl === rawURL || it.feedUrl === feed.url
+            ? { ...it, localFeedId: feed.id }
+            : it,
+        ),
+      }));
+      return feed;
+    } catch (e) {
+      set({ previewSubscribing: false, previewError: String(e) });
+      return null;
+    }
+  },
+
+  loadQueue: async () => {
+    set({ queueLoading: true });
+    try {
+      const queue = await Service.podcastListQueue();
+      set({ queue, queueLoading: false });
+    } catch (e) {
+      set({ queueLoading: false });
+      notifyError(e, () => get().loadQueue());
+    }
+  },
+
+  queueAdd: async (episodeId) => {
+    try {
+      await Service.podcastQueueAdd(episodeId);
+      await get().loadQueue();
+    } catch (e) {
+      notifyError(e);
+    }
+  },
+
+  queueNext: async (episodeId, afterEpisodeId = "") => {
+    try {
+      await Service.podcastQueueNext(episodeId, afterEpisodeId);
+      await get().loadQueue();
+    } catch (e) {
+      notifyError(e);
+    }
+  },
+
+  queueRemove: async (episodeId) => {
+    try {
+      await Service.podcastQueueRemove(episodeId);
+      await get().loadQueue();
+    } catch (e) {
+      notifyError(e);
+    }
+  },
+
+  queueMove: async (episodeId, toIndex) => {
+    try {
+      await Service.podcastQueueMove(episodeId, toIndex);
+      await get().loadQueue();
+    } catch (e) {
+      notifyError(e);
+    }
+  },
+
+  queueClear: async () => {
+    try {
+      await Service.podcastQueueClear();
+      set({ queue: [] });
+    } catch (e) {
+      notifyError(e);
+    }
+  },
+
+  loadDownloads: async () => {
+    set({ downloadsLoading: true });
+    try {
+      const [downloads, downloadStats] = await Promise.all([
+        Service.podcastListDownloads(),
+        Service.podcastDownloadStats().catch(() => null),
+      ]);
+      set({ downloads, downloadStats, downloadsLoading: false });
+    } catch (e) {
+      set({ downloadsLoading: false });
+      notifyError(e, () => get().loadDownloads());
+    }
+  },
+
+  downloadEnqueue: async (episodeId) => {
+    try {
+      await Service.podcastDownloadEnqueue(episodeId);
+      void get().loadDownloads();
+    } catch (e) {
+      notifyError(e);
+    }
+  },
+
+  downloadPause: async (episodeId) => {
+    try {
+      await Service.podcastDownloadPause(episodeId);
+      void get().loadDownloads();
+    } catch (e) {
+      notifyError(e);
+    }
+  },
+
+  downloadResume: async (episodeId) => {
+    try {
+      await Service.podcastDownloadResume(episodeId);
+      void get().loadDownloads();
+    } catch (e) {
+      notifyError(e);
+    }
+  },
+
+  downloadCancel: async (episodeId) => {
+    try {
+      await Service.podcastDownloadCancel(episodeId);
+      void get().loadDownloads();
+    } catch (e) {
+      notifyError(e);
+    }
+  },
+
+  downloadRemove: async (episodeId) => {
+    try {
+      await Service.podcastDownloadRemove(episodeId);
+      void get().loadDownloads();
+    } catch (e) {
+      notifyError(e);
+    }
+  },
+
+  loadChapters: async (episodeId) => {
+    set({ chaptersEpisodeId: episodeId, chaptersLoading: true, chapters: [] });
+    try {
+      const chapters = await Service.podcastChapters(episodeId);
+      if (get().chaptersEpisodeId === episodeId) {
+        set({ chapters, chaptersLoading: false });
+      }
+    } catch {
+      if (get().chaptersEpisodeId === episodeId) {
+        set({ chapters: [], chaptersLoading: false });
+      }
+    }
+  },
+
+  loadBookmarks: async (episodeId) => {
+    set({ bookmarksEpisodeId: episodeId, bookmarksLoading: true });
+    try {
+      const bookmarks = await Service.podcastListBookmarks(episodeId);
+      if (get().bookmarksEpisodeId === episodeId) {
+        set({ bookmarks, bookmarksLoading: false });
+      }
+    } catch {
+      if (get().bookmarksEpisodeId === episodeId) {
+        set({ bookmarks: [], bookmarksLoading: false });
+      }
+    }
+  },
+
+  addBookmark: async (episodeId, positionMs, note) => {
+    try {
+      await Service.podcastAddBookmark(episodeId, Math.round(positionMs), note);
+      await get().loadBookmarks(episodeId);
+    } catch (e) {
+      notifyError(e);
+    }
+  },
+
+  editBookmark: async (bookmarkId, note) => {
+    try {
+      await Service.podcastEditBookmark(bookmarkId, note);
+      const epId = get().bookmarksEpisodeId;
+      if (epId) await get().loadBookmarks(epId);
+    } catch (e) {
+      notifyError(e);
+    }
+  },
+
+  deleteBookmark: async (bookmarkId) => {
+    try {
+      await Service.podcastDeleteBookmark(bookmarkId);
+      set((s) => ({ bookmarks: s.bookmarks.filter((b) => b.id !== bookmarkId) }));
+    } catch (e) {
+      notifyError(e);
+    }
+  },
+
+  loadTranscript: async (episodeId) => {
+    set({ transcriptEpisodeId: episodeId, transcriptLoading: true, transcriptError: "", transcript: [] });
+    try {
+      const transcript = await Service.podcastLoadTranscript(episodeId);
+      if (get().transcriptEpisodeId === episodeId) {
+        set({ transcript, transcriptLoading: false });
+      }
+    } catch (e) {
+      if (get().transcriptEpisodeId === episodeId) {
+        set({ transcript: [], transcriptLoading: false, transcriptError: String(e) });
+      }
+    }
+  },
+
+  importTranscriptDialog: async (episodeId) => {
+    try {
+      const cues = await Service.podcastImportTranscriptDialog(episodeId);
+      if (cues && cues.length > 0 && get().transcriptEpisodeId === episodeId) {
+        set({ transcript: cues, transcriptError: "" });
+      }
+    } catch (e) {
+      notifyError(e);
+    }
+  },
+
+  importOPML: async () => {
+    set({ opmlImporting: true, lastOpmlReport: null });
+    try {
+      const report = await Service.podcastImportOPMLDialog();
+      set({ opmlImporting: false, lastOpmlReport: report.total > 0 ? report : null });
+      if (report.imported > 0) {
+        await get().loadFeeds();
+      }
+      return report;
+    } catch (e) {
+      set({ opmlImporting: false });
+      notifyError(e);
+      return null;
+    }
+  },
+
+  exportOPML: async () => {
+    try {
+      return await Service.podcastExportOPMLDialog();
+    } catch (e) {
+      notifyError(e);
+      return 0;
+    }
+  },
+}));

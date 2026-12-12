@@ -1,0 +1,134 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { PodcastEpisodeDetail, PodcastFeed } from "../mygo";
+
+vi.mock("../mygo", () => ({
+  Service: {
+    podcastListFeeds: vi.fn(),
+    podcastLibrary: vi.fn(),
+    podcastRefresh: vi.fn(),
+    podcastUnsubscribe: vi.fn(),
+    podcastGetShowSettings: vi.fn(),
+    podcastUpdateShowSettings: vi.fn(),
+    podcastMarkEpisodes: vi.fn(),
+    podcastSaveEpisode: vi.fn(),
+    podcastDismissInbox: vi.fn(),
+    podcastCategories: vi.fn(),
+    podcastCharts: vi.fn(),
+    podcastSearch: vi.fn(),
+    podcastPreview: vi.fn(),
+    podcastSubscribe: vi.fn(),
+    podcastListQueue: vi.fn(),
+    podcastQueueAdd: vi.fn(),
+    podcastQueueNext: vi.fn(),
+    podcastQueueRemove: vi.fn(),
+    podcastQueueMove: vi.fn(),
+    podcastQueueClear: vi.fn(),
+    podcastListDownloads: vi.fn(),
+    podcastDownloadStats: vi.fn(),
+    podcastDownloadEnqueue: vi.fn(),
+    podcastDownloadPause: vi.fn(),
+    podcastDownloadResume: vi.fn(),
+    podcastDownloadCancel: vi.fn(),
+    podcastDownloadRemove: vi.fn(),
+    podcastChapters: vi.fn(),
+    podcastListBookmarks: vi.fn(),
+    podcastAddBookmark: vi.fn(),
+    podcastEditBookmark: vi.fn(),
+    podcastDeleteBookmark: vi.fn(),
+    podcastLoadTranscript: vi.fn(),
+    podcastImportTranscriptDialog: vi.fn(),
+    podcastImportOPMLDialog: vi.fn(),
+    podcastExportOPMLDialog: vi.fn(),
+  },
+  events: {
+    podcastChanged: { on: vi.fn() },
+    podcastDownloadProgress: { on: vi.fn() },
+  },
+}));
+
+const sampleFeed: PodcastFeed = {
+  id: "f1",
+  url: "https://example.test/feed.xml",
+  title: "Sample Show",
+  author: "Host",
+  description: "Desc",
+  image: "",
+  website: "",
+  subscribed: true,
+  failures: 0,
+  revision: 1,
+  unplayedCount: 2,
+  episodeCount: 2,
+};
+
+const sampleEp: PodcastEpisodeDetail = {
+  id: "ep1",
+  feedId: "f1",
+  title: "Episode 1",
+  description: "",
+  url: "https://example.test/ep1.mp3",
+  positionMs: 0,
+  durationMs: 300_000,
+  completed: false,
+  sourceOrder: 0,
+  feedTitle: "Sample Show",
+  feedAuthor: "Host",
+  feedImage: "",
+  saved: false,
+  queued: false,
+  inInbox: true,
+  offlineAvailable: false,
+};
+
+describe("podcast store", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    vi.clearAllMocks();
+  });
+
+  it("loads feeds, patches download progress live, and dismisses inbox items", async () => {
+    const { Service, events } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+
+    vi.mocked(Service.podcastListFeeds).mockResolvedValue([sampleFeed]);
+    vi.mocked(Service.podcastLibrary).mockResolvedValue({ items: [sampleEp], total: 1, offset: 0, hasMore: false });
+    vi.mocked(Service.podcastDismissInbox).mockResolvedValue(undefined);
+
+    usePodcast.getState().initListeners();
+    await usePodcast.getState().loadFeeds();
+    await usePodcast.getState().loadLibrary(true);
+    expect(usePodcast.getState().feeds).toHaveLength(1);
+    expect(usePodcast.getState().libraryItems).toHaveLength(1);
+
+    const onProgress = vi.mocked(events.podcastDownloadProgress.on).mock.calls[0]![0];
+    onProgress({ episodeId: "ep1", state: "downloading", bytes: 500, totalBytes: 1000, bytesPerSecond: 250 });
+    expect(usePodcast.getState().libraryItems[0]?.downloadState).toBe("downloading");
+    expect(usePodcast.getState().libraryItems[0]?.downloadBytes).toBe(500);
+
+    await usePodcast.getState().dismissInbox("ep1");
+    expect(usePodcast.getState().libraryItems).toHaveLength(0);
+    expect(usePodcast.getState().libraryTotal).toBe(0);
+  });
+
+  it("annotates discover results when subscribing from preview", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+
+    vi.mocked(Service.podcastListFeeds).mockResolvedValue([sampleFeed]);
+    vi.mocked(Service.podcastSubscribe).mockResolvedValue(sampleFeed);
+
+    usePodcast.setState({
+      discoverItems: [
+        {
+          collectionId: "1",
+          collectionName: "Sample Show",
+          artistName: "Host",
+          feedUrl: "https://example.test/feed.xml",
+        },
+      ],
+    });
+    const sub = await usePodcast.getState().confirmSubscribe("https://example.test/feed.xml");
+    expect(sub?.id).toBe("f1");
+    expect(usePodcast.getState().discoverItems[0]?.localFeedId).toBe("f1");
+  });
+});

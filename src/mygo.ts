@@ -4,6 +4,15 @@ import { bind, event } from "mygo-runtime";
 
 // ---- Types ----
 
+export interface DownloadProgressEvent {
+  episodeId: string;
+  state: string;
+  bytes: number;
+  totalBytes: number;
+  bytesPerSecond: number;
+  error?: string;
+}
+
 export interface Facet {
   value: string;
   label: string;
@@ -34,6 +43,233 @@ export interface PlaybackMeta {
   sessionId: number;
   sourceId: number;
   meta: Meta;
+}
+
+export interface PodcastBookmark {
+  id: string;
+  episodeId: string;
+  positionMs: number;
+  note: string;
+}
+
+export interface PodcastCategory {
+  id: string;
+  slug: string;
+  labelEn: string;
+  labelZh: string;
+}
+
+export interface PodcastChapter {
+  title: string;
+  positionMs: number;
+}
+
+export interface PodcastChartResult {
+  items: PodcastDirectoryItem[];
+  country: string;
+  category?: string;
+  random: boolean;
+}
+
+export interface PodcastDirectoryItem {
+  collectionId: string;
+  collectionName: string;
+  artistName: string;
+  feedUrl?: string;
+  collectionViewUrl?: string;
+  artworkUrl?: string;
+  description?: string;
+  primaryGenreName?: string;
+  chartRank?: number;
+  localFeedId?: string;
+}
+
+export interface PodcastDownload {
+  episodeId: string;
+  state: string;
+  url?: string;
+  media: PodcastEpisodeMedia;
+  bytes: number;
+  totalBytes?: number;
+  bytesPerSecond?: number;
+  etag?: string;
+  modified?: string;
+  path?: string;
+  retries: number;
+  retryAt?: string;
+  enqueuedAt?: string;
+  generation: number;
+  error?: string;
+}
+
+export interface PodcastDownloadStats {
+  downloads: number;
+  completed: number;
+  bytes: number;
+  availableBytes: number;
+  directory: string;
+}
+
+export interface PodcastEpisode {
+  id: string;
+  feedId: string;
+  guid?: string;
+  title: string;
+  published?: string;
+  description: string;
+  website?: string;
+  url: string;
+  mime?: string;
+  bytes?: number;
+  durationMs?: number;
+  positionMs: number;
+  observedDurationMs?: number;
+  completed: boolean;
+  sourceOrder: number;
+  chapters?: PodcastChapter[];
+  chaptersUrl?: string;
+  transcripts?: PodcastTranscriptRef[];
+}
+
+export interface PodcastEpisodeDetail {
+  id: string;
+  feedId: string;
+  guid?: string;
+  title: string;
+  published?: string;
+  description: string;
+  website?: string;
+  url: string;
+  mime?: string;
+  bytes?: number;
+  durationMs?: number;
+  positionMs: number;
+  observedDurationMs?: number;
+  completed: boolean;
+  sourceOrder: number;
+  chapters?: PodcastChapter[];
+  chaptersUrl?: string;
+  transcripts?: PodcastTranscriptRef[];
+  feedTitle: string;
+  feedAuthor: string;
+  feedImage: string;
+  saved: boolean;
+  queued: boolean;
+  inInbox: boolean;
+  downloadState?: string;
+  downloadBytes?: number;
+  downloadTotalBytes?: number;
+  downloadSpeed?: number;
+  downloadError?: string;
+  offlineAvailable: boolean;
+}
+
+export interface PodcastEpisodeMedia {
+  url: string;
+  bytes?: number;
+  durationMs?: number;
+}
+
+export interface PodcastEpisodePage {
+  items: PodcastEpisodeDetail[];
+  total: number;
+  offset: number;
+  hasMore: boolean;
+  feedTitle?: string;
+}
+
+export interface PodcastFeed {
+  id: string;
+  url: string;
+  title: string;
+  author: string;
+  description: string;
+  image: string;
+  website: string;
+  subscribed: boolean;
+  etag?: string;
+  modified?: string;
+  refreshedAt?: string;
+  error?: string;
+  failures: number;
+  revision: number;
+  newFeedUrl?: string;
+  unplayedCount: number;
+  episodeCount: number;
+  sort?: string;
+}
+
+export interface PodcastLibraryQuery {
+  view: string;
+  feedId: string;
+  query: string;
+  status: string;
+  sort: string;
+  downloadedOnly: boolean;
+  limit: number;
+  offset: number;
+}
+
+export interface PodcastOPMLImportReport {
+  total: number;
+  imported: number;
+  failed: number;
+  cancelled: boolean;
+  results: PodcastRefreshResult[];
+}
+
+/** PodcastPlayInfo is returned by PodcastPlayEpisode / PodcastGetPlayInfo. */
+export interface PodcastPlayInfo {
+  sessionId: number;
+  episode: PodcastEpisodeDetail;
+  showSettings: PodcastShowSettings;
+  playUrl: string;
+  fallbackUrl?: string;
+  offline: boolean;
+  startMs: number;
+  rate: number;
+  skipBack: number;
+  skipForward: number;
+}
+
+export interface PodcastPreview {
+  feed: PodcastFeed;
+  episodes: PodcastEpisode[];
+  subscriptionUrl: string;
+  candidateUrls?: string[];
+}
+
+export interface PodcastRefreshResult {
+  feedId?: string;
+  title?: string;
+  url?: string;
+  ok: boolean;
+  newEpisodes?: number;
+  error?: string;
+}
+
+export interface PodcastShowSettings {
+  speed: number;
+  sort: string;
+  skipBack: number;
+  skipForward: number;
+  skipIntro: number;
+  skipOutro: number;
+  completionSeconds: number;
+  autoDownload: boolean;
+  autoCleanup: boolean;
+}
+
+export interface PodcastTranscriptCue {
+  startMs: number;
+  endMs: number;
+  text: string;
+}
+
+export interface PodcastTranscriptRef {
+  url: string;
+  mime: string;
+  language?: string;
 }
 
 export interface Progress {
@@ -72,6 +308,11 @@ export interface Settings {
   playbackAnimations: boolean;
   proxyMode: string;
   proxyURL: string;
+  podcastCountry: string;
+  podcastRefreshHours: number;
+  podcastSpeed: number;
+  podcastAutoNext: boolean;
+  podcastDownloadDir: string;
 }
 
 /**
@@ -87,6 +328,11 @@ export interface SettingsPatch {
   playbackAnimations?: boolean;
   proxyMode?: string;
   proxyURL?: string;
+  podcastCountry?: string;
+  podcastRefreshHours?: number;
+  podcastSpeed?: number;
+  podcastAutoNext?: boolean;
+  podcastDownloadDir?: string;
 }
 
 /**
@@ -94,8 +340,9 @@ export interface SettingsPatch {
  * replies and events, including callbacks already queued before cancellation.
  */
 export interface SleepTimer {
-  /** Unix milliseconds; zero means disabled */
+  /** Unix milliseconds; zero means disabled or mode=="end" */
   deadline: number;
+  mode?: string;
   generation: number;
   expired: boolean;
 }
@@ -129,6 +376,9 @@ export interface Status {
   volume: number;
   lastSource: string;
   lastStationUUID: string;
+  lastMediaKind: string;
+  lastEpisodeId: string;
+  podcastSpeed: number;
   /** unix seconds, 0 = never */
   lastSyncAt: number;
   catalogSize: number;
@@ -189,13 +439,6 @@ export const Service = {
   /** Countries lists country facets for the filter dropdown. */
   countries: bind<[string, string], Facet[]>("Service.Countries", (prefix: string, source: string) => [prefix, source]),
   /**
-   * CurrentFavorite reports whether the current station is favorited;
-   * false without a current station.
-   */
-  currentFavorite: bind<[], boolean>("Service.CurrentFavorite", () => []),
-  /** CurrentStationName is the selected station's name, "" without one. */
-  currentStationName: bind<[], string>("Service.CurrentStationName", () => []),
-  /**
    * GetPlayInfo returns a station with its candidate URLs without starting
    * playback — used to arm the last session's station on startup.
    */
@@ -225,8 +468,111 @@ export const Service = {
   playStation: bind<[string], PlayInfo>("Service.PlayStation", (uuid: string) => [uuid]),
   /** PlayURL plays an arbitrary stream URL without adding it to the catalog. */
   playURL: bind<[string], PlayInfo>("Service.PlayURL", (url: string) => [url]),
-  /** PlayingNow reports active playback intent, including connecting. */
-  playingNow: bind<[], boolean>("Service.PlayingNow", () => []),
+  /** PodcastAddBookmark creates a timestamped bookmark on an episode. */
+  podcastAddBookmark: bind<[string, number, string], PodcastBookmark>("Service.PodcastAddBookmark", (episodeID: string, positionMs: number, note: string) => [episodeID, positionMs, note]),
+  /** PodcastCategories returns Apple Podcasts' 19 top-level categories. */
+  podcastCategories: bind<[], PodcastCategory[]>("Service.PodcastCategories", () => []),
+  /** PodcastChapters returns chapters (Podcasting 2.0 JSON or embedded Podlove) for an episode. */
+  podcastChapters: bind<[string], PodcastChapter[]>("Service.PodcastChapters", (episodeID: string) => [episodeID]),
+  /** PodcastCharts loads regional Apple Podcasts top charts or random candidates. */
+  podcastCharts: bind<[string, string, number, boolean], PodcastChartResult>("Service.PodcastCharts", (country: string, category: string, limit: number, random: boolean) => [country, category, limit, random]),
+  /** PodcastDeleteBookmark removes a bookmark. */
+  podcastDeleteBookmark: bind<[string], void>("Service.PodcastDeleteBookmark", (bookmarkID: string) => [bookmarkID]),
+  /** PodcastDiscover resolves a webpage, RSS/Atom URL, or Apple Podcasts URL into feed URLs. */
+  podcastDiscover: bind<[string], string[]>("Service.PodcastDiscover", (rawURL: string) => [rawURL]),
+  /** PodcastDismissInbox removes an episode from the Inbox without changing progress. */
+  podcastDismissInbox: bind<[string], void>("Service.PodcastDismissInbox", (episodeID: string) => [episodeID]),
+  /** PodcastDownloadCancel cancels a download and removes its partial staging file. */
+  podcastDownloadCancel: bind<[string], PodcastDownload>("Service.PodcastDownloadCancel", (episodeID: string) => [episodeID]),
+  /** PodcastDownloadEnqueue enqueues an episode for offline download. */
+  podcastDownloadEnqueue: bind<[string], PodcastDownload>("Service.PodcastDownloadEnqueue", (episodeID: string) => [episodeID]),
+  /** PodcastDownloadPause pauses an active or queued download. */
+  podcastDownloadPause: bind<[string], PodcastDownload>("Service.PodcastDownloadPause", (episodeID: string) => [episodeID]),
+  /** PodcastDownloadRemove deletes a downloaded audio file and clears its download record. */
+  podcastDownloadRemove: bind<[string], void>("Service.PodcastDownloadRemove", (episodeID: string) => [episodeID]),
+  /** PodcastDownloadResume resumes a paused, cancelled, or failed download. */
+  podcastDownloadResume: bind<[string], PodcastDownload>("Service.PodcastDownloadResume", (episodeID: string) => [episodeID]),
+  /** PodcastDownloadStats returns offline download counts and disk space metrics. */
+  podcastDownloadStats: bind<[], PodcastDownloadStats>("Service.PodcastDownloadStats", () => []),
+  /** PodcastEditBookmark updates a bookmark's note. */
+  podcastEditBookmark: bind<[string, string], void>("Service.PodcastEditBookmark", (bookmarkID: string, note: string) => [bookmarkID, note]),
+  /**
+   * PodcastExportOPMLDialog opens a native Save dialog and atomically exports all
+   * subscribed podcast feeds as OPML 2.0. Returns 0 with nil error if cancelled.
+   */
+  podcastExportOPMLDialog: bind<[], number>("Service.PodcastExportOPMLDialog", () => []),
+  /** PodcastGetEpisode returns one enriched episode. */
+  podcastGetEpisode: bind<[string], PodcastEpisodeDetail>("Service.PodcastGetEpisode", (episodeID: string) => [episodeID]),
+  /**
+   * PodcastGetPlayInfo returns episode playback info without starting playback
+   * (used to arm the last session's episode on startup).
+   */
+  podcastGetPlayInfo: bind<[string], PodcastPlayInfo>("Service.PodcastGetPlayInfo", (episodeID: string) => [episodeID]),
+  /** PodcastGetShowSettings returns per-show settings for feedID. */
+  podcastGetShowSettings: bind<[string], PodcastShowSettings>("Service.PodcastGetShowSettings", (feedID: string) => [feedID]),
+  /**
+   * PodcastImportOPMLDialog opens a native file picker for an OPML file and
+   * imports all valid feeds concurrently. Returns Total == 0 with nil error if cancelled.
+   */
+  podcastImportOPMLDialog: bind<[], PodcastOPMLImportReport>("Service.PodcastImportOPMLDialog", () => []),
+  /**
+   * PodcastImportTranscriptDialog opens a native file picker for a UTF-8 .vtt/.srt
+   * file and imports it for episodeID. Returns empty slice with nil error if cancelled.
+   */
+  podcastImportTranscriptDialog: bind<[string], PodcastTranscriptCue[]>("Service.PodcastImportTranscriptDialog", (episodeID: string) => [episodeID]),
+  /** PodcastLibrary queries podcast episodes across views (all, inbox, continue, history, saved). */
+  podcastLibrary: bind<[PodcastLibraryQuery], PodcastEpisodePage>("Service.PodcastLibrary", (q: PodcastLibraryQuery) => [q]),
+  /** PodcastListBookmarks returns timestamped bookmarks for an episode. */
+  podcastListBookmarks: bind<[string], PodcastBookmark[]>("Service.PodcastListBookmarks", (episodeID: string) => [episodeID]),
+  /** PodcastListDownloads returns all non-removed downloads with episode details. */
+  podcastListDownloads: bind<[], PodcastEpisodeDetail[]>("Service.PodcastListDownloads", () => []),
+  /** PodcastListFeeds returns all subscribed feeds matching optional title/author filter. */
+  podcastListFeeds: bind<[string], PodcastFeed[]>("Service.PodcastListFeeds", (query: string) => [query]),
+  /** PodcastListQueue returns queued episodes in playback order. */
+  podcastListQueue: bind<[], PodcastEpisodeDetail[]>("Service.PodcastListQueue", () => []),
+  /** PodcastLoadTranscript returns cached or RSS-linked timed WebVTT/SRT captions. */
+  podcastLoadTranscript: bind<[string], PodcastTranscriptCue[]>("Service.PodcastLoadTranscript", (episodeID: string) => [episodeID]),
+  /** PodcastMarkEpisodes marks one or more episodes played or unplayed. */
+  podcastMarkEpisodes: bind<[string[], boolean], number>("Service.PodcastMarkEpisodes", (episodeIDs: string[], played: boolean) => [episodeIDs, played]),
+  /**
+   * PodcastPlayEpisode selects an episode session, updates OS Now Playing, records
+   * history & last-played episode, and returns playback URLs and preferences.
+   */
+  podcastPlayEpisode: bind<[string, boolean], PodcastPlayInfo>("Service.PodcastPlayEpisode", (episodeID: string, fromStart: boolean) => [episodeID, fromStart]),
+  /** PodcastPreview fetches a podcast feed (resolving Apple URLs or webpages) without subscribing. */
+  podcastPreview: bind<[string], PodcastPreview>("Service.PodcastPreview", (rawURL: string) => [rawURL]),
+  /** PodcastQueueAdd appends an episode to the queue. */
+  podcastQueueAdd: bind<[string], void>("Service.PodcastQueueAdd", (episodeID: string) => [episodeID]),
+  /** PodcastQueueClear clears all items from the podcast queue. */
+  podcastQueueClear: bind<[], void>("Service.PodcastQueueClear", () => []),
+  /**
+   * PodcastQueueConsume removes episodeID from the queue and returns the next
+   * episode ID following it (or "" if none).
+   */
+  podcastQueueConsume: bind<[string], string>("Service.PodcastQueueConsume", (episodeID: string) => [episodeID]),
+  /** PodcastQueueMove reorders an episode to 0-based index toIndex. */
+  podcastQueueMove: bind<[string, number], void>("Service.PodcastQueueMove", (episodeID: string, toIndex: number) => [episodeID, toIndex]),
+  /** PodcastQueueNext places an episode right after afterEpisodeID (or at the front). */
+  podcastQueueNext: bind<[string, string], void>("Service.PodcastQueueNext", (episodeID: string, afterEpisodeID: string) => [episodeID, afterEpisodeID]),
+  /** PodcastQueueRemove removes an episode from the queue. */
+  podcastQueueRemove: bind<[string], void>("Service.PodcastQueueRemove", (episodeID: string) => [episodeID]),
+  /** PodcastRefresh refreshes one feed (when feedID != "") or all subscribed feeds. */
+  podcastRefresh: bind<[string], PodcastRefreshResult[]>("Service.PodcastRefresh", (feedID: string) => [feedID]),
+  /**
+   * PodcastReportProgress persists playback position/completion guarded by the
+   * session's media snapshot and updates OS Now Playing timeline.
+   */
+  podcastReportProgress: bind<[number, string, number, number, boolean, number], void>("Service.PodcastReportProgress", (sessionID: number, episodeID: string, positionMs: number, durationMs: number, completed: boolean, rate: number) => [sessionID, episodeID, positionMs, durationMs, completed, rate]),
+  /** PodcastSaveEpisode toggles Saved / Listen Later state for an episode. */
+  podcastSaveEpisode: bind<[string, boolean], void>("Service.PodcastSaveEpisode", (episodeID: string, saved: boolean) => [episodeID, saved]),
+  /** PodcastSearch searches Apple Podcasts for public shows. */
+  podcastSearch: bind<[string, string, number], PodcastDirectoryItem[]>("Service.PodcastSearch", (query: string, country: string, limit: number) => [query, country, limit]),
+  /** PodcastSubscribe fetches and subscribes to a podcast feed URL (or Apple URL). */
+  podcastSubscribe: bind<[string], PodcastFeed>("Service.PodcastSubscribe", (rawURL: string) => [rawURL]),
+  /** PodcastUnsubscribe unsubscribes a show while keeping local listening data and downloads. */
+  podcastUnsubscribe: bind<[string], void>("Service.PodcastUnsubscribe", (feedID: string) => [feedID]),
+  /** PodcastUpdateShowSettings validates and saves per-show settings for feedID. */
+  podcastUpdateShowSettings: bind<[string, PodcastShowSettings], PodcastShowSettings>("Service.PodcastUpdateShowSettings", (feedID: string, cfg: PodcastShowSettings) => [feedID, cfg]),
   /** RemoveCustomStation deletes a user-defined station. */
   removeCustomStation: bind<[string], void>("Service.RemoveCustomStation", (uuid: string) => [uuid]),
   /** RemoveFavorite unmarks a station. */
@@ -257,19 +603,17 @@ export const Service = {
   setLastSource: bind<[string], void>("Service.SetLastSource", (source: string) => [source]),
   /** SetSleepTimer replaces the countdown. Zero cancels it. */
   setSleepTimer: bind<[number], SleepTimer>("Service.SetSleepTimer", (minutes: number) => [minutes]),
+  /**
+   * SetSleepTimerEnd arms the sleep timer to stop playback at the end of the
+   * current podcast episode (blocking queue auto-next).
+   */
+  setSleepTimerEnd: bind<[], SleepTimer>("Service.SetSleepTimerEnd", () => []),
   /** SetUpdateAutomaticChecks toggles background update checks. */
   setUpdateAutomaticChecks: bind<[boolean], UpdateState>("Service.SetUpdateAutomaticChecks", (on: boolean) => [on]),
   /** SetUpdateAutomaticDownloads toggles automatic background download and install. */
   setUpdateAutomaticDownloads: bind<[boolean], UpdateState>("Service.SetUpdateAutomaticDownloads", (on: boolean) => [on]),
   /** SetVolume persists the volume preference. */
   setVolume: bind<[number], void>("Service.SetVolume", (volume: number) => [volume]),
-  /**
-   * StartupSync kicks a background sync when the catalog is empty or stale.
-   * Call once after the app is ready.
-   */
-  startupSync: bind<[], void>("Service.StartupSync", () => []),
-  /** StopPlayback stops the ICY sidecar and the system's Now Playing entry. */
-  stopPlayback: bind<[], void>("Service.StopPlayback", () => []),
   /**
    * SyncNow starts a background catalog sync. It returns immediately; the
    * UI follows progress via the syncProgress/syncDone events. On an empty
@@ -293,9 +637,11 @@ export const Service = {
 export const events = {
   /**
    * EventMediaCommand carries a media-key or menu action to the frontend:
-   * "play", "pause", or "stop".
+   * "play", "pause", "stop", "next", or "previous".
    */
   mediaCommand: event<string>("mediaCommand"),
+  /** EventMediaSeek carries an absolute seek target in milliseconds from OS media controls. */
+  mediaSeek: event<number>("mediaSeek"),
   /**
    * EventUICommand carries app-menu and tray actions to the frontend:
    * "toggle", "random" (play a random station), "favorite" (toggle the
@@ -303,6 +649,10 @@ export const events = {
    * their dialogs).
    */
   uiCommand: event<string>("uiCommand"),
+  /** EventPodcastChanged signals that feeds, episodes, queue, downloads, or settings changed. */
+  podcastChanged: event<string>("podcastChanged"),
+  /** EventPodcastDownloadProgress streams throttled download byte/state updates. */
+  podcastDownloadProgress: event<DownloadProgressEvent>("podcastDownloadProgress"),
   /**
    * EventPlaybackRecovery asks the active player to use its normal bounded
    * reconnect path. It never starts a paused or exhausted playback session.
