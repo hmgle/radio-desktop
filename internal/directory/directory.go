@@ -92,13 +92,12 @@ func (c *Client) serverList(ctx context.Context) ([]string, error) {
 		return []string{strings.TrimRight(c.opts.APIURL, "/")}, nil
 	}
 	c.mu.Lock()
-	known := c.serverKnown
-	c.mu.Unlock()
-	if known {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		return c.servers, nil
+	if c.serverKnown {
+		servers := c.servers
+		c.mu.Unlock()
+		return servers, nil
 	}
+	c.mu.Unlock()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.opts.ServersURL, nil)
 	if err != nil {
@@ -154,6 +153,9 @@ func (c *Client) getJSON(ctx context.Context, path string, out any) error {
 
 	var lastErr error
 	for try := 0; try < maxServerTries && try < len(servers); try++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		idx := (start + try) % len(servers)
 		base := servers[idx]
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
@@ -167,6 +169,7 @@ func (c *Client) getJSON(ctx context.Context, path string, out any) error {
 			continue
 		}
 		if resp.StatusCode != http.StatusOK {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			resp.Body.Close()
 			lastErr = fmt.Errorf("directory: %s: %s", base, resp.Status)
 			continue
@@ -181,6 +184,11 @@ func (c *Client) getJSON(ctx context.Context, path string, out any) error {
 		c.current = idx
 		c.mu.Unlock()
 		return nil
+	}
+	if ctx.Err() == nil && c.opts.APIURL == "" {
+		c.mu.Lock()
+		c.serverKnown = false
+		c.mu.Unlock()
 	}
 	return lastErr
 }
@@ -283,5 +291,6 @@ func (c *Client) ReportClickContext(parent context.Context, uuid string) {
 	if err != nil {
 		return
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	resp.Body.Close()
 }

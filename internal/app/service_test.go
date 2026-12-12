@@ -50,8 +50,8 @@ func TestStopPlaybackCallbackCanReadService(t *testing.T) {
 	s := New(nil, nil)
 	s.currentUUID = ""
 	called := false
-	s.OnUIStateChange = func() { s.CurrentFavorite(); called = true }
-	s.StopPlayback()
+	s.OnUIStateChange = func() { CurrentFavorite(s); called = true }
+	StopPlayback(s)
 	if !called {
 		t.Fatal("UI callback not called")
 	}
@@ -63,11 +63,11 @@ func TestOldPlaybackReportCannotStopNewSession(t *testing.T) {
 	s.currentUUID = "new"
 	s.np.setStation("New station", "")
 	s.ReportPlaybackState("failed", 1)
-	if s.CurrentStationName() != "New station" || s.currentUUID != "new" {
+	if CurrentStationName(s) != "New station" || s.currentUUID != "new" {
 		t.Fatal("stale report stopped the current session")
 	}
 	s.ReportPlaybackState("idle", 2)
-	if s.CurrentStationName() != "" || s.currentUUID != "" {
+	if CurrentStationName(s) != "" || s.currentUUID != "" {
 		t.Fatal("current idle report did not stop playback")
 	}
 }

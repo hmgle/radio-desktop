@@ -35,6 +35,7 @@ func TestParseBlock(t *testing.T) {
 	}{
 		{"plain", []byte("StreamTitle='Song One';"), map[string]string{"StreamTitle": "Song One"}},
 		{"escaped quote", []byte("StreamTitle='Don''t Stop';"), map[string]string{"StreamTitle": "Don't Stop"}},
+		{"unescaped apostrophe", []byte("StreamTitle='Artist - Don't Stop';StreamUrl='';"), map[string]string{"StreamTitle": "Artist - Don't Stop", "StreamUrl": ""}},
 		{"double quoted", []byte(`StreamTitle="Song Two";`), map[string]string{"StreamTitle": "Song Two"}},
 		{"multiple keys", []byte("StreamUrl='x';StreamTitle='Later';StreamArtwork='https://a/c.jpg';"),
 			map[string]string{"StreamUrl": "x", "StreamTitle": "Later", "StreamArtwork": "https://a/c.jpg"}},

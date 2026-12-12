@@ -198,6 +198,7 @@ var playlistURI = regexp.MustCompile(`\b(?:[A-Z-]*URI)="([^"]*)"`)
 var playlistURIAttribute = regexp.MustCompile(`\b(?:[A-Z-]*URI)=`)
 
 func validPlaylistText(data []byte) bool {
+	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
 	header, _, _ := bytes.Cut(data, []byte{'\n'})
 	if !utf8.Valid(data) || !bytes.Equal(bytes.TrimSuffix(header, []byte{'\r'}), []byte("#EXTM3U")) {
 		return false
@@ -207,7 +208,7 @@ func validPlaylistText(data []byte) bool {
 			if i+1 == len(data) || data[i+1] != '\n' {
 				return false
 			}
-		} else if c < 0x20 && c != '\n' || c >= 0x7f && c <= 0x9f {
+		} else if c < 0x20 && c != '\n' && c != '\t' || c >= 0x7f && c <= 0x9f {
 			return false
 		}
 	}

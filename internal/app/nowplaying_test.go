@@ -111,7 +111,7 @@ func TestBuildInfoTitleFallback(t *testing.T) {
 	np.setStation("華語 HITS", "China")
 
 	info := np.buildInfo(nil)
-	if info.Title != "華語 HITS" || info.Artist != "China" {
+	if info.Title != "華語 HITS" || info.Artist != "China" || info.Album != "" {
 		t.Fatalf("station headline: %+v", info)
 	}
 

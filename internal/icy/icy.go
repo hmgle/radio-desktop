@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/netproxy"
@@ -38,7 +39,7 @@ type Sidecar struct {
 
 	mu       sync.Mutex
 	stopped  bool
-	lastRead time.Time
+	lastRead atomic.Int64
 	cancel   context.CancelFunc
 	done     chan struct{}
 }
@@ -94,12 +95,16 @@ func (s *Sidecar) run(ctx context.Context) {
 		if ctx.Err() != nil || s.isStopped() {
 			return
 		}
+		started := time.Now()
 		err := s.connect(ctx)
 		if ctx.Err() != nil || s.isStopped() {
 			return
 		}
 		if errors.Is(err, errNoMetaInt) {
 			return
+		}
+		if time.Since(started) >= 5*time.Second {
+			backoff = 1 * time.Second
 		}
 		timer := time.NewTimer(backoff)
 		select {
@@ -162,9 +167,7 @@ func (s *Sidecar) connect(ctx context.Context) error {
 	if metaint <= 0 {
 		return errNoMetaInt
 	}
-	s.mu.Lock()
-	s.lastRead = time.Now()
-	s.mu.Unlock()
+	s.lastRead.Store(time.Now().UnixNano())
 
 	// Idle watchdog: streams can hang mid-frame; force a reconnect.
 	watchdogDone := make(chan struct{})
@@ -178,10 +181,8 @@ func (s *Sidecar) connect(ctx context.Context) error {
 			case <-connCtx.Done():
 				return
 			case t := <-ticker.C:
-				s.mu.Lock()
-				lastRead := s.lastRead
-				s.mu.Unlock()
-				if !lastRead.IsZero() && t.Sub(lastRead) > 30*time.Second {
+				last := s.lastRead.Load()
+				if last > 0 && t.Sub(time.Unix(0, last)) > 30*time.Second {
 					connCancel()
 					return
 				}
@@ -192,21 +193,22 @@ func (s *Sidecar) connect(ctx context.Context) error {
 	title := ""
 	artwork := meta.ArtworkURL
 	reader := activityReader{Reader: resp.Body, onRead: func() {
-		s.mu.Lock()
-		s.lastRead = time.Now()
-		s.mu.Unlock()
+		s.lastRead.Store(time.Now().UnixNano())
 	}}
-	buf := make([]byte, metaint)
 	metaLen := make([]byte, 1)
+	var blockBuf []byte
 	for {
-		if _, err := io.ReadFull(reader, buf); err != nil {
+		if _, err := io.CopyN(io.Discard, reader, int64(metaint)); err != nil {
 			return err
 		}
 		if _, err := io.ReadFull(reader, metaLen); err != nil {
 			return err
 		}
 		if n := int(metaLen[0]) * 16; n > 0 {
-			block := make([]byte, n)
+			if cap(blockBuf) < n {
+				blockBuf = make([]byte, n)
+			}
+			block := blockBuf[:n]
 			if _, err := io.ReadFull(reader, block); err != nil {
 				return err
 			}
@@ -284,7 +286,17 @@ func ParseBlock(block []byte) map[string]string {
 						k += 2
 						continue
 					}
-					break
+					// Many real-world SHOUTcast/Icecast servers emit unescaped
+					// apostrophes inside StreamTitle='Artist - Don't Stop';.
+					// Only treat q as the closing delimiter when followed by
+					// ';', NUL, end-of-block, or trailing spaces before ';'/NUL/end.
+					rest := k + 1
+					for rest < len(block) && block[rest] == ' ' {
+						rest++
+					}
+					if rest >= len(block) || block[rest] == ';' || block[rest] == '\x00' {
+						break
+					}
 				}
 				val = append(val, c)
 				k++

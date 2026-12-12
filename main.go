@@ -44,7 +44,7 @@ func run() error {
 	// on build machines that have no native audio libraries installed.
 	if os.Getenv("MYGO_GENERATE") == "" {
 		if err := audio.Prepare(); err != nil {
-			return err
+			log.Printf("audio isolation disabled: %v", err)
 		}
 	}
 
@@ -86,6 +86,17 @@ func run() error {
 			mygo.Theme.SetSource(mygo.ThemeSource(v.Appearance))
 		}
 		bindSettings(svc, applySettings, mygo.RunOnMain)
+		var tray *mygo.Tray
+		keepRunning := app.NewKeepRunningController(mygo.Power.KeepRunning)
+		syncKeepRunning := func() { keepRunning.Sync(app.ShouldKeepRunning(svc)) }
+		// Wire host callbacks and tray before creating the window so bound
+		// service goroutines never race on callback fields.
+		setMenuBar(svc)
+		tray = newTray(svc)
+		svc.OnPowerStateChange = func() { mygo.RunOnMain(syncKeepRunning) }
+		svc.OnUIStateChange = func() { mygo.RunOnMain(func() { syncTray(tray, svc) }) }
+		mygo.App.OnLocaleChanged(func(string) { setMenuBar(svc); syncTray(tray, svc) })
+
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:     "Radio Desktop",
 			Width:     1000,
@@ -112,9 +123,6 @@ func run() error {
 		// closed. When the OS ends the session (SessionEnding), cancel
 		// background work immediately and flush shutdown synchronously in
 		// OnQuit before the OS terminates the process.
-		var tray *mygo.Tray
-		keepRunning := app.NewKeepRunningController(mygo.Power.KeepRunning)
-		syncKeepRunning := func() { keepRunning.Sync(app.ShouldKeepRunning(svc)) }
 		quitting := false
 		sessionEnding := false
 		mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
@@ -155,15 +163,10 @@ func run() error {
 		})
 
 		mygo.App.OnSecondInstance(func([]string, string) { showMainWindow() })
-		setMenuBar(svc)
-		tray = newTray(svc)
-		svc.OnPowerStateChange = func() { mygo.RunOnMain(syncKeepRunning) }
-		svc.OnUIStateChange = func() { mygo.RunOnMain(func() { syncTray(tray, svc) }) }
-		mygo.App.OnLocaleChanged(func(string) { setMenuBar(svc); syncTray(tray, svc) })
 		syncKeepRunning()
 		syncTray(tray, svc)
 
-		svc.StartupSync()
+		app.StartupSync(svc)
 	})
 
 	return mygo.App.Run()
@@ -269,13 +272,13 @@ func syncTray(tray *mygo.Tray, svc *app.Service) {
 		{Label: locales.ShowWindow(), Click: func(*mygo.MenuItem, *mygo.Window) { showMainWindow() }},
 		mygo.Separator(),
 	}
-	if station := svc.CurrentStationName(); station != "" {
+	if station := app.CurrentStationName(svc); station != "" {
 		playPause := locales.Play()
-		if svc.PlayingNow() {
+		if app.PlayingNow(svc) {
 			playPause = locales.Pause()
 		}
 		fav := locales.FavoriteCurrent()
-		if svc.CurrentFavorite() {
+		if app.CurrentFavorite(svc) {
 			fav = locales.UnfavoriteCurrent()
 		}
 		items = append(items,
@@ -294,8 +297,8 @@ func syncTray(tray *mygo.Tray, svc *app.Service) {
 
 	// The station's name rides next to the icon on macOS.
 	title := ""
-	if svc.PlayingNow() {
-		title = svc.CurrentStationName()
+	if app.PlayingNow(svc) {
+		title = app.CurrentStationName(svc)
 	}
 	tray.SetTitle(title)
 }

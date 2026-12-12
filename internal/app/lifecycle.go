@@ -53,8 +53,9 @@ func Close(s *Service) {
 	s.closeOnce.Do(func() {
 		BeginShutdown(s)
 		s.mu.Lock()
-		s.stopPlaybackLocked()
+		sc := s.stopPlaybackLocked()
 		s.mu.Unlock()
+		stopSidecar(sc)
 		s.np.close()
 		s.workers.Wait()
 		if s.mediaOff != nil {

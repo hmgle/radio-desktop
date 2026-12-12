@@ -21,7 +21,7 @@ func TestSidecarFollowsSelectedCandidate(t *testing.T) {
 	}))
 	defer srv.Close()
 	s := New(nil, nil)
-	defer s.StopPlayback()
+	defer StopPlayback(s)
 	info := PlayInfo{Station: model.Station{Name: "Default FM"}, Candidates: []string{srv.URL + "/one", srv.URL + "/two"}}
 	s.selectPlayback(&info)
 	if s.sidecar != nil {
@@ -65,7 +65,7 @@ func TestPauseDisconnectsSidecarAndResumeReconnects(t *testing.T) {
 	}))
 	defer srv.Close()
 	s := New(nil, nil)
-	defer s.StopPlayback()
+	defer StopPlayback(s)
 	info, err := s.PlayURL(srv.URL)
 	if err != nil {
 		t.Fatal(err)
@@ -90,7 +90,7 @@ func TestPauseDisconnectsSidecarAndResumeReconnects(t *testing.T) {
 	await(requests, "resume did not reconnect ICY")
 	resumed := s.sidecar
 	s.ReportPlaybackState("playing", info.SessionID)
-	if s.sidecar != resumed || !s.PlayingNow() {
+	if s.sidecar != resumed || !PlayingNow(s) {
 		t.Fatal("playing report duplicated the resumed sidecar")
 	}
 }

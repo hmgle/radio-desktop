@@ -117,16 +117,18 @@ type Service struct {
 	updateInstalled bool
 	updaterOff      func()
 
-	mu          sync.Mutex
-	currentUUID string
-	sidecar     *icy.Sidecar
-	sessionID   uint64
-	syncing     bool
-	selected    PlayInfo
-	sourceID    uint64
-	candidate   int
+	mu            sync.Mutex
+	currentUUID   string
+	sidecar       *icy.Sidecar
+	sessionID     uint64
+	syncing       bool
+	selected      PlayInfo
+	sourceID      uint64
+	candidate     int
+	lastStationMu sync.Mutex
 
-	// Sidecar callbacks never take mu: Stop waits for them while holding mu.
+	// Sidecar callbacks never take mu: Stop waits for them outside mu, and
+	// metaEpoch drops late callbacks before Stop finishes.
 	metaMu    sync.Mutex
 	metaEpoch uint64
 }
@@ -139,14 +141,15 @@ func (s *Service) uiChanged() {
 }
 
 // PlayingNow reports active playback intent, including connecting.
-func (s *Service) PlayingNow() bool {
+// Kept as a package-level helper so it stays out of the frontend IPC surface.
+func PlayingNow(s *Service) bool {
 	s.np.mu.Lock()
 	defer s.np.mu.Unlock()
 	return s.np.state == mygo.PlaybackPlaying
 }
 
-// CurrentStationName is the selected station's name, "" without one.
-func (s *Service) CurrentStationName() string {
+// CurrentStationName is the selected station or episode title, "" without one.
+func CurrentStationName(s *Service) string {
 	s.np.mu.Lock()
 	defer s.np.mu.Unlock()
 	return s.np.station
@@ -154,18 +157,15 @@ func (s *Service) CurrentStationName() string {
 
 // CurrentFavorite reports whether the current station is favorited;
 // false without a current station.
-func (s *Service) CurrentFavorite() bool {
+func CurrentFavorite(s *Service) bool {
 	s.mu.Lock()
 	uuid := s.currentUUID
 	s.mu.Unlock()
-	if uuid == "" {
+	if uuid == "" || s.store == nil {
 		return false
 	}
-	st, ok, err := s.store.GetStation(uuid)
-	if err != nil || !ok {
-		return false
-	}
-	return st.Favorite
+	fav, err := s.store.IsFavorite(uuid)
+	return err == nil && fav
 }
 
 // New creates the service.
@@ -195,8 +195,8 @@ func New(st *store.Store, dir *directory.Client) *Service {
 }
 
 // StartupSync kicks a background sync when the catalog is empty or stale.
-// Call once after the app is ready.
-func (s *Service) StartupSync() {
+// Call once after the app is ready. Kept outside the bound service API.
+func StartupSync(s *Service) {
 	s.runJob(func(ctx context.Context) {
 		last, _ := s.lastSyncTime()
 		size, err := s.store.CatalogSize()
@@ -257,15 +257,25 @@ func (s *Service) Tags(ctx context.Context, prefix, source string) ([]store.Face
 // AddFavorite marks a station favorite.
 func (s *Service) AddFavorite(uuid string) error {
 	err := s.store.AddFavorite(uuid)
-	s.uiChanged()
+	if err == nil && s.isCurrentStation(uuid) {
+		s.uiChanged()
+	}
 	return err
 }
 
 // RemoveFavorite unmarks a station.
 func (s *Service) RemoveFavorite(uuid string) error {
 	err := s.store.RemoveFavorite(uuid)
-	s.uiChanged()
+	if err == nil && s.isCurrentStation(uuid) {
+		s.uiChanged()
+	}
 	return err
+}
+
+func (s *Service) isCurrentStation(uuid string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return uuid != "" && s.currentUUID == uuid
 }
 
 // ---- custom stations ----
@@ -293,7 +303,13 @@ func (s *Service) AddCustomStation(name, url, homepage string) (model.Station, e
 }
 
 // RemoveCustomStation deletes a user-defined station.
-func (s *Service) RemoveCustomStation(uuid string) error { return s.store.RemoveCustomStation(uuid) }
+func (s *Service) RemoveCustomStation(uuid string) error {
+	err := s.store.RemoveCustomStation(uuid)
+	if err == nil && s.isCurrentStation(uuid) {
+		s.uiChanged()
+	}
+	return err
+}
 
 // ---- playback ----
 
@@ -332,10 +348,22 @@ func (s *Service) PlayStation(uuid string) (PlayInfo, error) {
 	s.np.announce()
 	s.powerChanged()
 	s.uiChanged()
+	s.saveLastStation(info.SessionID, uuid)
+	return s.preparePlayInfo(info), nil
+}
+
+func (s *Service) saveLastStation(sessionID uint64, uuid string) {
+	s.lastStationMu.Lock()
+	defer s.lastStationMu.Unlock()
+	s.mu.Lock()
+	stale := s.sessionID != sessionID
+	s.mu.Unlock()
+	if stale {
+		return
+	}
 	if err := s.store.SetMeta("pref_last_station", uuid); err != nil {
 		log.Printf("save last station: %v", err)
 	}
-	return s.preparePlayInfo(info), nil
 }
 
 // PlayURL plays an arbitrary stream URL without adding it to the catalog.
@@ -379,27 +407,30 @@ func (s *Service) ReportStarted(uuid string) error {
 }
 
 // StopPlayback stops the ICY sidecar and the system's Now Playing entry.
-func (s *Service) StopPlayback() {
+func StopPlayback(s *Service) {
 	s.mu.Lock()
-	s.stopPlaybackLocked()
+	sc := s.stopPlaybackLocked()
 	s.mu.Unlock()
+	stopSidecar(sc)
 	s.powerChanged()
 	s.uiChanged()
 }
 
-func (s *Service) stopPlaybackLocked() {
+func (s *Service) stopPlaybackLocked() *icy.Sidecar {
 	s.sessionID++ // invalidate reports still queued for the stopped session
-	s.stopSidecarLocked()
+	sc := s.detachSidecarLocked()
 	s.selected = PlayInfo{}
 	s.sourceID = 0
 	s.currentUUID = ""
 	s.np.clear()
+	return sc
 }
 
 // ReportPlaybackState mirrors the frontend audio element's state into
 // the system's media controls. Connecting exposes Pause so the media toggle
 // can cancel initial loads and reconnects.
 func (s *Service) ReportPlaybackState(state string, sessionID uint64) {
+	var sc *icy.Sidecar
 	s.mu.Lock()
 	if s.closing || sessionID == 0 || sessionID != s.sessionID {
 		s.mu.Unlock()
@@ -410,16 +441,18 @@ func (s *Service) ReportPlaybackState(state string, sessionID uint64) {
 		s.resumeSidecarLocked()
 		s.np.setState(mygo.PlaybackPlaying)
 	case "paused", "ready":
-		s.stopSidecarLocked()
+		sc = s.detachSidecarLocked()
 		s.np.setState(mygo.PlaybackPaused)
 	default: // idle, failed
-		s.stopPlaybackLocked()
+		sc = s.stopPlaybackLocked()
 		s.mu.Unlock()
+		stopSidecar(sc)
 		s.powerChanged()
 		s.uiChanged()
 		return
 	}
 	s.mu.Unlock()
+	stopSidecar(sc)
 	s.np.announce()
 	s.powerChanged()
 	s.uiChanged()
@@ -520,6 +553,9 @@ func (s *Service) startSync(userRequested bool, done func(SyncResult)) {
 }
 
 func (s *Service) sync(ctx context.Context, publish func(SyncResult)) SyncResult {
+	if s.dir == nil {
+		return SyncResult{Error: "radio:syncFailed: directory client unavailable"}
+	}
 	size, err := s.store.CatalogSize()
 	if err != nil {
 		return SyncResult{Error: err.Error()}
@@ -565,11 +601,11 @@ func (s *Service) sync(ctx context.Context, publish func(SyncResult)) SyncResult
 
 func (s *Service) selectPlayback(info *PlayInfo) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closing {
+		s.mu.Unlock()
 		return context.Canceled
 	}
-	s.stopSidecarLocked()
+	sc := s.detachSidecarLocked()
 	s.sessionID++
 	info.SessionID = s.sessionID
 	s.selected = *info
@@ -578,6 +614,8 @@ func (s *Service) selectPlayback(info *PlayInfo) error {
 	s.np.setStation(info.Station.Name, info.Station.Country)
 	s.np.setArtURL(info.Station.Favicon)
 	s.np.setState(mygo.PlaybackPlaying)
+	s.mu.Unlock()
+	stopSidecar(sc)
 	return nil
 }
 
@@ -591,27 +629,45 @@ func (s *Service) ReportPlaybackSource(sessionID, sourceID uint64, candidate int
 		s.mu.Unlock()
 		return
 	}
-	s.stopSidecarLocked()
+	sc := s.detachSidecarLocked()
 	s.sourceID, s.candidate = sourceID, candidate
 	s.np.setMeta("", "")
 	if candidate >= 0 {
 		s.startSidecarLocked()
 	}
 	s.mu.Unlock()
+	stopSidecar(sc)
 	s.np.announce()
 }
 
-func (s *Service) stopSidecarLocked() {
+func (s *Service) detachSidecarLocked() *icy.Sidecar {
 	s.metaMu.Lock()
 	s.metaEpoch++
 	s.metaMu.Unlock()
-	if s.sidecar != nil {
-		s.sidecar.Stop()
-		s.sidecar = nil
+	sc := s.sidecar
+	s.sidecar = nil
+	return sc
+}
+
+func stopSidecar(sc *icy.Sidecar) {
+	if sc != nil {
+		sc.Stop()
 	}
 }
 
+func isHLSStreamURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	p := strings.ToLower(u.Path)
+	return strings.HasSuffix(p, ".m3u8")
+}
+
 func (s *Service) startSidecarLocked() {
+	if s.selected.Station.HLS == 1 || isHLSStreamURL(s.selected.Candidates[s.candidate]) {
+		return
+	}
 	s.metaMu.Lock()
 	epoch := s.metaEpoch
 	s.metaMu.Unlock()

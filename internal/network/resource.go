@@ -19,7 +19,7 @@ const (
 	resourceUnknown     resourceKind = "media"
 	resourcePlaylist    resourceKind = "playlist.m3u8"
 	resourceBinary      resourceKind = "resource"
-	defaultProbeTimeout              = 2 * time.Second
+	defaultProbeTimeout              = 5 * time.Second
 )
 
 type resourceType struct {
@@ -80,13 +80,26 @@ func (o *typeObservation) acceptBinary(resp *http.Response) {
 
 var errProbeTimeout = errors.New("media type probe timed out")
 
-const classificationWarningThreshold = 1024
+const (
+	classificationWarningThreshold = 1024
+	classificationMaxEntries       = 2048
+)
 
 func (r *relay) resourceTypeFor(identity string) *resourceType {
+	if value, ok := r.types.Load(identity); ok {
+		return value.(*resourceType)
+	}
+	if r.typeCount.Load() >= classificationMaxEntries {
+		r.types.Range(func(k, _ any) bool {
+			r.types.Delete(k)
+			return true
+		})
+		r.typeCount.Store(0)
+	}
 	value, loaded := r.types.LoadOrStore(identity, &resourceType{probe: make(chan struct{}, 1), kind: resourceUnknown})
 	if !loaded && r.typeCount.Add(1) > classificationWarningThreshold {
 		r.typeWarning.Do(func() {
-			log.Printf("media classification cache exceeded %d URLs; entries are retained until exit", classificationWarningThreshold)
+			log.Printf("media classification cache exceeded %d URLs; cache resets at %d entries", classificationWarningThreshold, classificationMaxEntries)
 		})
 	}
 	return value.(*resourceType)
@@ -230,7 +243,13 @@ func (r *relay) probe(req *http.Request, target *url.URL, timeout time.Duration)
 				resp.Body.Close()
 				return probeError(peekErr)
 			}
-			if string(prefix) != "#EXTM3U" {
+			trimmed := prefix
+			if len(prefix) >= 3 && prefix[0] == 0xef && prefix[1] == 0xbb && prefix[2] == 0xbf {
+				if bomPrefix, bomErr := body.Peek(10); bomErr == nil || bomErr == io.EOF {
+					trimmed = bomPrefix[3:]
+				}
+			}
+			if !strings.HasPrefix(string(trimmed), "#EXTM3U") {
 				kind = resourceBinary
 			}
 		}

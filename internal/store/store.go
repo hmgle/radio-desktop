@@ -120,7 +120,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	fileURL := &url.URL{Path: filepath.ToSlash(path)}
-	dsn := "file:" + fileURL.EscapedPath() + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+	dsn := "file:" + fileURL.EscapedPath() + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -167,7 +167,7 @@ func restoreLegacyFacetIndexes(db *sql.DB) error {
 	}
 	defer tx.Rollback()
 	for _, table := range []string{"station_lang", "station_tag"} {
-		if _, err := tx.Exec("DELETE FROM " + table + " WHERE uuid IN (SELECT uuid FROM stations WHERE active = 0)"); err != nil {
+		if _, err := tx.Exec("DELETE FROM " + table + " WHERE uuid NOT IN (SELECT uuid FROM stations WHERE active = 1)"); err != nil {
 			return err
 		}
 	}
@@ -190,8 +190,14 @@ func (s *Store) SearchContext(ctx context.Context, req SearchRequest) (SearchRes
 	where, args := searchWhere(req)
 	order := searchOrder(req)
 
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return SearchResult{}, err
+	}
+	defer tx.Rollback()
+
 	total := 0
-	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM stations "+where, args...).Scan(&total); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM stations "+where, args...).Scan(&total); err != nil {
 		return SearchResult{}, err
 	}
 	if total == 0 {
@@ -209,7 +215,7 @@ func (s *Store) SearchContext(ctx context.Context, req SearchRequest) (SearchRes
 
 	query := "SELECT json, (SELECT COUNT(*) FROM favorites f WHERE f.uuid = stations.uuid), active FROM stations " +
 		where + " " + order + " LIMIT ? OFFSET ?"
-	rows, err := s.db.QueryContext(ctx, query, append(args, limit, offset)...)
+	rows, err := tx.QueryContext(ctx, query, append(args, limit, offset)...)
 	if err != nil {
 		return SearchResult{}, err
 	}
@@ -326,6 +332,16 @@ func (s *Store) GetStation(uuid string) (model.Station, bool, error) {
 
 // ---- favorites ----
 
+// IsFavorite reports whether uuid is in favorites without loading station JSON.
+func (s *Store) IsFavorite(uuid string) (bool, error) {
+	if strings.TrimSpace(uuid) == "" {
+		return false, nil
+	}
+	var exists int
+	err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM favorites WHERE uuid = ?)", uuid).Scan(&exists)
+	return exists != 0, err
+}
+
 // AddFavorite marks a station as favorite.
 func (s *Store) AddFavorite(uuid string) error {
 	if strings.TrimSpace(uuid) == "" {
@@ -350,7 +366,7 @@ func (s *Store) AddPlay(uuid string) error {
 		return err
 	}
 	_, err := s.db.Exec(
-		"DELETE FROM history WHERE id < (SELECT MIN(id) FROM (SELECT id FROM history ORDER BY played_at DESC, id DESC LIMIT 1000))")
+		"DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY played_at DESC, id DESC LIMIT 1000)")
 	return err
 }
 

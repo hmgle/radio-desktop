@@ -89,6 +89,13 @@ func (s *Service) publishUpdateState() {
 	_ = EventUpdateStateChanged.Broadcast(s.GetUpdateState())
 }
 
+func (s *Service) publishUpdateStateValue(state UpdateState) {
+	if s.ctx.Err() != nil {
+		return
+	}
+	_ = EventUpdateStateChanged.Broadcast(state)
+}
+
 // GetUpdateState returns the current app version, update availability, and
 // persisted updater preferences.
 func (s *Service) GetUpdateState() UpdateState {
@@ -127,7 +134,7 @@ func (s *Service) SetUpdateAutomaticChecks(on bool) UpdateState {
 		u.SetAutomaticChecks(on)
 	}
 	state := s.GetUpdateState()
-	s.publishUpdateState()
+	s.publishUpdateStateValue(state)
 	return state
 }
 
@@ -140,7 +147,7 @@ func (s *Service) SetUpdateAutomaticDownloads(on bool) UpdateState {
 		u.SetAutomaticDownloads(on)
 	}
 	state := s.GetUpdateState()
-	s.publishUpdateState()
+	s.publishUpdateStateValue(state)
 	return state
 }
 

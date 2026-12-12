@@ -89,7 +89,7 @@ func TestCloseCancelsOwnedRequestsBeforeStoreCloses(t *testing.T) {
 		t.Fatalf("playback restarted after shutdown: %v", err)
 	}
 	s.SyncNow()
-	s.StartupSync()
+	StartupSync(s)
 	if s.syncing || s.runJob(func(context.Context) { t.Error("job admitted after Close") }) {
 		t.Fatal("shutdown accepted new work")
 	}

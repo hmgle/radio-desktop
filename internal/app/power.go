@@ -42,7 +42,7 @@ func ShouldKeepRunning(s *Service) bool {
 	if s.closing {
 		return false
 	}
-	return s.syncing || s.PlayingNow()
+	return s.syncing || PlayingNow(s)
 }
 
 func (s *Service) powerChanged() {

@@ -135,9 +135,10 @@ func (n *nowPlaying) buildInfoLocked(art []byte) mygo.NowPlayingInfo {
 	}
 	if info.Title == "" {
 		// No ICY title yet (or the stream sends none): the station is
-		// the headline.
+		// the headline and country is only shown once as Artist.
 		info.Title = n.station
 		info.Artist = n.country
+		info.Album = ""
 	}
 	return info
 }
@@ -182,6 +183,9 @@ func (n *nowPlaying) publish() {
 				art = fetched
 			} else if ctx.Err() == nil {
 				log.Printf("now playing artwork %s: %v", artURL, err)
+				// Negative-cache failed/unsupported favicons (e.g. .ico/.svg/404)
+				// so subsequent track updates do not re-fetch them repeatedly.
+				n.rememberArt(artURL, nil)
 			}
 		}
 		cancel()

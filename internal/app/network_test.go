@@ -104,10 +104,10 @@ func TestNetworkPreferencesPersistenceAndMediaCoverage(t *testing.T) {
 	select {
 	case <-icyRequests:
 	case <-time.After(3 * time.Second):
-		s.StopPlayback()
+		StopPlayback(s)
 		t.Fatal("ICY request bypassed the selected proxy")
 	}
-	s.StopPlayback()
+	StopPlayback(s)
 	stored, _, _ := st.GetStation(station.StationUUID)
 	if stored.Favicon != station.Favicon {
 		t.Fatal("temporary relay URL was persisted")

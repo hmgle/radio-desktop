@@ -66,16 +66,22 @@ func (s *Service) scheduleSleepCheck(generation uint64, now time.Time) {
 // to notice an elapsed deadline.
 func (s *Service) checkSleepTimer(generation uint64, now time.Time) {
 	s.sleepMu.Lock()
-	defer s.sleepMu.Unlock()
 	if s.ctx.Err() != nil || generation != s.sleepState.Generation || s.sleepState.Deadline == 0 {
+		s.sleepMu.Unlock()
 		return
 	}
 	if now.UnixMilli() < s.sleepState.Deadline {
 		s.scheduleSleepCheck(generation, now)
+		s.sleepMu.Unlock()
 		return
 	}
 	s.sleepState.Deadline = 0
 	s.sleepState.Expired = true
 	s.sleepTimer = nil
-	_ = EventSleepTimerChanged.Broadcast(s.sleepState)
+	state := s.sleepState
+	s.sleepMu.Unlock()
+	_ = EventSleepTimerChanged.Broadcast(state)
+	// Enforce backend stop immediately rather than waiting for frontend round-trip.
+	StopPlayback(s)
+	return
 }
