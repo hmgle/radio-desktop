@@ -85,8 +85,7 @@ func run() error {
 			mygo.App.SetLocale(language)
 			mygo.Theme.SetSource(mygo.ThemeSource(v.Appearance))
 		}
-		applySettings(svc.GetSettings())
-		svc.OnSettingsChange = func(v app.Settings) { mygo.RunOnMain(func() { applySettings(svc.GetSettings()) }) }
+		bindSettings(svc, applySettings, mygo.RunOnMain)
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:     "Radio Desktop",
 			Width:     1000,
@@ -299,6 +298,13 @@ func syncTray(tray *mygo.Tray, svc *app.Service) {
 		title = svc.CurrentStationName()
 	}
 	tray.SetTitle(title)
+}
+
+func bindSettings(svc *app.Service, apply func(app.Settings), runOnMain func(func())) {
+	apply(svc.GetSettings())
+	svc.OnSettingsChange = func(app.Settings) {
+		runOnMain(func() { apply(svc.GetSettings()) })
+	}
 }
 
 type pluginUpdater struct{}

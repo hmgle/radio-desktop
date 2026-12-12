@@ -80,6 +80,30 @@ it("loads update state, saves preferences, triggers manual checks, and reacts to
   expect(screen.getByText("An update is ready and will be applied the next time you restart.")).toBeTruthy();
 });
 
+it("keeps controls disabled before update state finishes loading", async () => {
+  let resolveState: (s: UpdateState) => void = () => {};
+  vi.mocked(Service.getUpdateState).mockReturnValue(new Promise<UpdateState>((resolve) => { resolveState = resolve; }));
+
+  render(<SettingsPage />);
+
+  expect((screen.getByRole("button", { name: "Check for updates…" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole("combobox", { name: "Check for updates automatically" }) as HTMLSelectElement).disabled).toBe(true);
+  expect((screen.getByRole("combobox", { name: "Download and install updates automatically" }) as HTMLSelectElement).disabled).toBe(true);
+
+  act(() => {
+    resolveState({
+      version: "0.3.0",
+      enabled: true,
+      automaticChecks: true,
+      automaticDownloads: false,
+      lastCheckAt: 0,
+      installed: false,
+    });
+  });
+
+  await waitFor(() => expect((screen.getByRole("button", { name: "Check for updates…" }) as HTMLButtonElement).disabled).toBe(false));
+});
+
 it("disables automatic update toggles when self-updates are unavailable", async () => {
   vi.mocked(Service.getUpdateState).mockResolvedValue({
     version: "0.3.0",
