@@ -47,10 +47,22 @@ jobs:
         run: |
           go generate ./internal/store
           git diff --exit-code -- internal/store/country_names_gen.go
+      - name: Check no ignored files tracked
+        run: |
+          tracked=$(git ls-files -c -i --exclude-standard)
+          if [ -n "$tracked" ]; then
+            printf 'Ignored files must not be tracked:\n%s\n' "$tracked" >&2
+            exit 1
+          fi
       - name: Check generated bindings
         run: |
           go tool mygo generate
           git diff --exit-code -- src/mygo.ts src/locales.ts locales/catalog_gen.go
+      - name: Check third-party notices
+        run: |
+          go mod download
+          python3 tools/update-notices.py
+          git diff --exit-code -- THIRD_PARTY_NOTICES.md
       - run: bun run typecheck
       - run: bun run test
       - run: bun run build:web
