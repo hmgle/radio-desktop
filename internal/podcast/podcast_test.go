@@ -1,0 +1,417 @@
+package podcast
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"radio-desktop/internal/model"
+	"radio-desktop/internal/store"
+)
+
+func mustURL(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+func TestParseFeedRSSAndAtomSecurityAndFeatures(t *testing.T) {
+	// RSS 2.0 with namespaces, chapters, transcript, HTML show notes, and episode image isolation.
+	rss := `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"
+     xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
+     xmlns:podcast="https://podcastindex.org/namespace/1.0"
+     xmlns:psc="http://podlove.org/simple-chapters">
+  <channel>
+    <title>Test Show</title>
+    <itunes:author>Host Name</itunes:author>
+    <description><![CDATA[<p>Hello <b>world</b></p><script>alert(1)</script><p><a href="https://example.test/link">Site</a></p>]]></description>
+    <link>https://example.test/</link>
+    <itunes:image href="show.jpg"/>
+    <item>
+      <guid>ep-1</guid>
+      <title>Episode One</title>
+      <pubDate>Mon, 02 Jan 2026 15:04:05 UTC</pubDate>
+      <itunes:duration>1:02:03</itunes:duration>
+      <itunes:image href="episode.jpg"/>
+      <enclosure url="audio/ep1.mp3" type="audio/mpeg" length="4096"/>
+      <podcast:chapters url="chapters.json" type="application/json+chapters"/>
+      <podcast:transcript url="captions.vtt" type="text/vtt" language="zh"/>
+      <psc:chapters>
+        <psc:chapter start="00:00:00" title="Intro"/>
+        <psc:chapter start="00:10:00" title="Deep Dive"/>
+      </psc:chapters>
+      <description><![CDATA[<ul><li>Point A</li><li>Point B</li></ul>]]></description>
+    </item>
+  </channel>
+</rss>`
+	preview, err := ParseFeed([]byte(rss), mustURL(t, "https://example.test/feeds/rss.xml"))
+	if err != nil {
+		t.Fatalf("ParseFeed RSS: %v", err)
+	}
+	if preview.Feed.Title != "Test Show" || preview.Feed.Author != "Host Name" {
+		t.Fatalf("feed metadata: %+v", preview.Feed)
+	}
+	if preview.Feed.Image != "https://example.test/feeds/show.jpg" {
+		t.Fatalf("show image overwritten or wrong: %q", preview.Feed.Image)
+	}
+	if strings.Contains(preview.Feed.Description, "alert(1)") || !strings.Contains(preview.Feed.Description, "https://example.test/link") {
+		t.Fatalf("unexpected sanitized description: %q", preview.Feed.Description)
+	}
+	if len(preview.Episodes) != 1 {
+		t.Fatalf("episodes len = %d", len(preview.Episodes))
+	}
+	ep := preview.Episodes[0]
+	if ep.URL != "https://example.test/feeds/audio/ep1.mp3" || ep.DurationMs != (3600+120+3)*1000 || ep.Bytes != 4096 {
+		t.Fatalf("unexpected episode: %+v", ep)
+	}
+	if ep.ChaptersURL != "https://example.test/feeds/chapters.json" || len(ep.Chapters) != 2 {
+		t.Fatalf("unexpected chapters: url=%q list=%+v", ep.ChaptersURL, ep.Chapters)
+	}
+	if len(ep.Transcripts) != 1 || ep.Transcripts[0].URL != "https://example.test/feeds/captions.vtt" || ep.Transcripts[0].Language != "zh" {
+		t.Fatalf("unexpected transcripts: %+v", ep.Transcripts)
+	}
+	if !strings.Contains(ep.Description, "• Point A") {
+		t.Fatalf("expected bullet list in show notes: %q", ep.Description)
+	}
+
+	// Atom with <source> metadata must not leak into entry fields.
+	atom := `<feed xmlns="http://www.w3.org/2005/Atom" xml:base="https://atom.test/base/">
+	  <title>Atom Show</title>
+	  <author><name>Atom Host</name></author>
+	  <logo>cover.png</logo>
+	  <entry>
+	    <source><id>src-id</id><title>Src Title</title><link rel="enclosure" href="src.mp3" type="audio/mpeg"/></source>
+	    <id>entry-1</id>
+	    <title>Entry One</title>
+	    <published>2026-01-01T00:00:00Z</published>
+	    <link rel="enclosure" href="ep1.mp3" type="audio/mpeg"/>
+	  </entry>
+	</feed>`
+	atomPreview, err := ParseFeed([]byte(atom), mustURL(t, "https://atom.test/feed.xml"))
+	if err != nil {
+		t.Fatalf("ParseFeed Atom: %v", err)
+	}
+	if atomPreview.Feed.Author != "Atom Host" || atomPreview.Episodes[0].GUID != "entry-1" || atomPreview.Episodes[0].URL != "https://atom.test/base/ep1.mp3" {
+		t.Fatalf("atom isolation failed: %+v", atomPreview)
+	}
+
+	// Reject DTD declarations.
+	dtd := `<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY xxe "bad">]><rss><channel><title>X</title><item><enclosure url="https://a/b.mp3"/></item></channel></rss>`
+	if _, err := ParseFeed([]byte(dtd), mustURL(t, "https://a/f")); err == nil {
+		t.Fatal("expected DTD feed to be rejected")
+	}
+}
+
+func TestFetchConditionalRedirectsAndDiscover(t *testing.T) {
+	var hits atomic.Int32
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/old.xml":
+			w.Header().Set("Location", "/new.xml")
+			w.WriteHeader(http.StatusMovedPermanently)
+		case "/new.xml":
+			hits.Add(1)
+			if r.Header.Get("If-None-Match") == `"v1"` {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", `"v1"`)
+			fmt.Fprint(w, `<rss><channel><title>Moved Show</title><item><guid>1</guid><title>Ep 1</title><enclosure url="/a.mp3" type="audio/mpeg"/></item></channel></rss>`)
+		case "/page":
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, `<html><head><link rel="alternate" type="application/rss+xml" href="/new.xml"></head><body>Hi</body></html>`)
+		case "/chapters.json":
+			fmt.Fprint(w, `{"chapters":[{"startTime":0,"title":"Start"},{"startTime":65.5,"title":"Middle"}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.Client().Transport)
+	ctx := context.Background()
+
+	preview, notMod, err := c.Fetch(ctx, srv.URL+"/old.xml", nil)
+	if err != nil || notMod || preview == nil {
+		t.Fatalf("Fetch permanent redirect: preview=%v notMod=%v err=%v", preview, notMod, err)
+	}
+	if preview.Feed.URL != srv.URL+"/new.xml" || preview.Feed.ETag != `"v1"` {
+		t.Fatalf("expected canonical URL & ETag, got %+v", preview.Feed)
+	}
+
+	// Second fetch with ETag returns 304.
+	_, notMod, err = c.Fetch(ctx, preview.Feed.URL, &preview.Feed)
+	if err != nil || !notMod {
+		t.Fatalf("expected 304 notModified, got notMod=%v err=%v", notMod, err)
+	}
+
+	// HTML feed discovery.
+	found, err := c.Discover(ctx, srv.URL+"/page")
+	if err != nil || len(found) != 1 || found[0] != srv.URL+"/new.xml" {
+		t.Fatalf("Discover HTML: %+v, %v", found, err)
+	}
+
+	// Podcasting 2.0 JSON chapters.
+	chs, err := c.LoadChapters(ctx, model.PodcastEpisode{ChaptersURL: srv.URL + "/chapters.json"})
+	if err != nil || len(chs) != 2 || chs[1].PositionMs != 65500 || chs[1].Title != "Middle" {
+		t.Fatalf("LoadChapters: %+v, %v", chs, err)
+	}
+}
+
+func TestDirectoryChartsSearchCacheAndCooldown(t *testing.T) {
+	var chartCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/rss/toppodcasts/"):
+			chartCalls.Add(1)
+			if strings.Contains(r.URL.Path, "/zz/") {
+				w.Header().Set("Retry-After", "60")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			fmt.Fprint(w, `{"feed":{"entry":[
+				{"id":{"attributes":{"im:id":"101"}},"im:name":{"label":"Show One"},"im:artist":{"label":"Host 1"},"category":{"attributes":{"label":"Tech"}}},
+				{"id":{"attributes":{"im:id":"102"}},"im:name":{"label":"Show Two"},"im:artist":{"label":"Host 2"},"category":{"attributes":{"label":"Tech"}}}
+			]}}`)
+		case r.URL.Path == "/search":
+			fmt.Fprint(w, `{"results":[{"collectionId":101,"collectionName":"Show One","artistName":"Host 1","feedUrl":"https://example.test/101.xml"}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.Client().Transport)
+	c.appleBase = srv.URL
+	ctx := context.Background()
+
+	sub := map[string]string{
+		"https://podcasts.apple.com/cn/podcast/id101": "feed-local-101",
+		"https://example.test/101.xml":                "feed-local-101",
+	}
+	res, err := c.Charts(ctx, "cn", "technology", 10, false, sub)
+	if err != nil || len(res.Items) != 2 || res.Items[0].ChartRank != 1 || res.Items[0].LocalFeedID != "feed-local-101" {
+		t.Fatalf("Charts: %+v, %v", res, err)
+	}
+	// Cached hit should not hit network again.
+	_, err = c.Charts(ctx, "cn", "technology", 10, true, sub)
+	if err != nil || chartCalls.Load() != 1 {
+		t.Fatalf("expected cached chart hit, calls=%d err=%v", chartCalls.Load(), err)
+	}
+
+	// Search annotates local subscriptions.
+	found, err := c.Search(ctx, "Show", "CN", 10, sub)
+	if err != nil || len(found) != 1 || found[0].LocalFeedID != "feed-local-101" {
+		t.Fatalf("Search: %+v, %v", found, err)
+	}
+
+	// 429 triggers rate-limit cooldown.
+	if _, err := c.Charts(ctx, "zz", "", 10, false, nil); err == nil {
+		t.Fatal("expected rate limit error on 429")
+	}
+}
+
+func TestTranscriptParseCacheAndImport(t *testing.T) {
+	vtt := "WEBVTT\n\nNOTE ignore this\n\n00:00.500 --> 00:02.000\n<b>Hello</b> world\n\n00:02.500 --> 00:05.000\nSecond line\n"
+	cues, err := ParseTranscript([]byte(vtt))
+	if err != nil || len(cues) != 2 || cues[0].StartMs != 500 || cues[0].Text != "Hello world" {
+		t.Fatalf("ParseTranscript VTT: %+v, %v", cues, err)
+	}
+	srt := "1\r\n00:00:01,250 --> 00:00:03,750\r\nLine 1\r\nLine 2\r\n"
+	srtCues, err := ParseTranscript([]byte(srt))
+	if err != nil || len(srtCues) != 1 || srtCues[0].StartMs != 1250 || srtCues[0].Text != "Line 1 Line 2" {
+		t.Fatalf("ParseTranscript SRT: %+v, %v", srtCues, err)
+	}
+
+	dir := t.TempDir()
+	srcFile := filepath.Join(dir, "ep.vtt")
+	_ = os.WriteFile(srcFile, []byte(vtt), 0o644)
+
+	ep := model.PodcastEpisode{ID: "../unsafe-ep", URL: "https://example.test/a.mp3", Bytes: 1234}
+	imported, err := ImportTranscript(dir, ep, srcFile)
+	if err != nil || len(imported) != 2 {
+		t.Fatalf("ImportTranscript: %+v, %v", imported, err)
+	}
+	// Remove original file; cached import remains usable offline.
+	_ = os.Remove(srcFile)
+	c := NewClient(nil)
+	loaded, err := c.LoadTranscript(context.Background(), dir, ep)
+	if err != nil || len(loaded) != 2 {
+		t.Fatalf("LoadTranscript cached: %+v, %v", loaded, err)
+	}
+	// Changing episode media invalidates cache.
+	ep.Bytes = 9999
+	if _, err := c.LoadTranscript(context.Background(), dir, ep); err == nil {
+		t.Fatal("expected cache miss after media change")
+	}
+}
+
+func TestOPMLImportAndExport(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `<rss><channel><title>OPML Show</title><item><guid>1</guid><title>Ep</title><enclosure url="https://example.test/1.mp3" type="audio/mpeg"/></item></channel></rss>`)
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	opml := fmt.Sprintf(`<?xml version="1.0"?><opml version="2.0"><body><outline type="rss" text="S1" xmlUrl="%s/feed.xml"/><outline type="rss" text="Dup" xmlUrl="%s/feed.xml"/></body></opml>`, srv.URL, srv.URL)
+	c := NewClient(srv.Client().Transport)
+	report, err := c.ImportOPML(context.Background(), st, []byte(opml))
+	if err != nil || report.Total != 1 || report.Imported != 1 || report.Failed != 0 {
+		t.Fatalf("ImportOPML: %+v, %v", report, err)
+	}
+
+	outPath := filepath.Join(t.TempDir(), "exported.opml")
+	n, err := ExportOPML(st, outPath)
+	if err != nil || n != 1 {
+		t.Fatalf("ExportOPML: n=%d err=%v", n, err)
+	}
+	exportedBytes, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	urls, err := ParseOPML(exportedBytes)
+	if err != nil || len(urls) != 1 || urls[0] != srv.URL+"/feed.xml" {
+		t.Fatalf("re-parsed exported OPML: %+v, %v", urls, err)
+	}
+}
+
+func TestDownloadManagerRangeResumeValidationAndCleanup(t *testing.T) {
+	audioPayload := append([]byte("ID3\x03\x00\x00\x00\x00\x00\x00"), make([]byte, 4096)...)
+	for i := 10; i < len(audioPayload); i++ {
+		audioPayload[i] = byte(i % 251)
+	}
+	var rangeSeen atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ok.mp3":
+			w.Header().Set("Content-Type", "audio/mpeg")
+			w.Header().Set("ETag", `"etag-1"`)
+			if r.Header.Get("Range") != "" {
+				rangeSeen.Store(true)
+			}
+			http.ServeContent(w, r, "ok.mp3", time.Unix(1700000000, 0), strings.NewReader(string(audioPayload)))
+		case "/html.mp3":
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, "<html><body>403 Forbidden</body></html>")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	feed, err := st.SubscribePodcast(model.PodcastPreview{
+		Feed: model.PodcastFeed{URL: srv.URL + "/rss.xml", Title: "DL Show"},
+		Episodes: []model.PodcastEpisode{
+			{GUID: "ok", Title: "OK Ep", URL: srv.URL + "/ok.mp3", Mime: "audio/mpeg", Bytes: int64(len(audioPayload))},
+			{GUID: "bad", Title: "Bad Ep", URL: srv.URL + "/html.mp3", Mime: "audio/mpeg"},
+		},
+	}, srv.URL+"/rss.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eps, err := st.QueryPodcastLibrary(context.Background(), model.PodcastLibraryQuery{View: "all", FeedID: feed.ID})
+	if err != nil || len(eps.Items) != 2 {
+		t.Fatalf("list episodes: %+v, %v", eps, err)
+	}
+	var okEp, badEp model.PodcastEpisodeDetail
+	for _, ep := range eps.Items {
+		if ep.GUID == "ok" {
+			okEp = ep
+		} else {
+			badEp = ep
+		}
+	}
+
+	c := NewClient(srv.Client().Transport)
+	mgr := NewManager(ManagerConfig{
+		Store:   st,
+		Client:  c,
+		DataDir: dir,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr.Start(ctx)
+	defer mgr.Close()
+
+	// Seed a partial .part file + matching strong ETag to verify HTTP Range resume!
+	dlDir := mgr.DownloadDir()
+	_ = os.MkdirAll(filepath.Join(dlDir, ".staging"), 0o755)
+	_ = os.WriteFile(stagingPath(dlDir, okEp.ID), audioPayload[:1024], 0o644)
+	_ = st.SavePodcastDownload(model.PodcastDownload{
+		EpisodeID:  okEp.ID,
+		State:      model.DownloadPaused,
+		URL:        okEp.URL,
+		Media:      okEp.Media(),
+		Bytes:      1024,
+		TotalBytes: int64(len(audioPayload)),
+		ETag:       `"etag-1"`,
+		Generation: 1,
+	})
+
+	if _, err := mgr.EnqueueDownload(okEp.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.EnqueueDownload(badEp.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		d1, _, _ := st.GetPodcastDownload(okEp.ID)
+		d2, _, _ := st.GetPodcastDownload(badEp.ID)
+		if d1.State == model.DownloadComplete && d2.State == model.DownloadFailed {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	d1, _, _ := st.GetPodcastDownload(okEp.ID)
+	if d1.State != model.DownloadComplete || d1.OfflinePath(okEp.PodcastEpisode) == "" {
+		t.Fatalf("expected okEp complete download, got %+v", d1)
+	}
+	if !rangeSeen.Load() {
+		t.Fatal("expected HTTP Range resume request for partial download")
+	}
+	d2, _, _ := st.GetPodcastDownload(badEp.ID)
+	if d2.State != model.DownloadFailed || d2.Error != ErrInvalidAudio.Error() {
+		t.Fatalf("expected HTML error page rejected as invalid audio, got %+v", d2)
+	}
+
+	// Verify download stats & removal.
+	stats, err := mgr.DownloadStats()
+	if err != nil || stats.Completed != 1 || stats.Bytes < int64(len(audioPayload)) {
+		t.Fatalf("DownloadStats: %+v, %v", stats, err)
+	}
+	if err := mgr.RemoveDownload(okEp.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(d1.Path); !os.IsNotExist(err) {
+		t.Fatalf("expected downloaded file removed, stat err=%v", err)
+	}
+}

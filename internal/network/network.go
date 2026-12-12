@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/egoist/mygo/netproxy"
 )
@@ -46,6 +47,10 @@ func (c Config) Validate() error {
 type Session struct {
 	Transport *http.Transport
 	relay     *relay
+
+	localMu     sync.Mutex
+	localClosed bool
+	local       *localFileServer
 }
 
 func New(c Config) (*Session, error) {
@@ -97,7 +102,39 @@ func (s *Session) ResourceURL(raw string) string {
 	return s.relay.typedURL(raw, resourceBinary)
 }
 
+// LocalFileURL returns a loopback HTTP URL with Range support for a verified
+// local audio file inside rootDir, available in all proxy modes.
+func (s *Session) LocalFileURL(rootDir, filePath, contentType string) (string, error) {
+	if s == nil {
+		return "", errors.New("network session unavailable")
+	}
+	s.localMu.Lock()
+	if s.localClosed {
+		s.localMu.Unlock()
+		return "", errors.New("network session closed")
+	}
+	if s.local == nil {
+		srv, err := newLocalFileServer()
+		if err != nil {
+			s.localMu.Unlock()
+			return "", err
+		}
+		s.local = srv
+	}
+	srv := s.local
+	s.localMu.Unlock()
+	return srv.fileURL(rootDir, filePath, contentType)
+}
+
 func (s *Session) Close() {
+	s.localMu.Lock()
+	s.localClosed = true
+	local := s.local
+	s.local = nil
+	s.localMu.Unlock()
+	if local != nil {
+		local.Close()
+	}
 	if s.relay != nil {
 		s.relay.server.Close()
 		s.relay.client.CloseIdleConnections()
