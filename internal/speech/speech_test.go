@@ -398,3 +398,230 @@ func TestFfmpegSubprocessEnvAndDirectLoopback(t *testing.T) {
 	}
 	chunk.Close()
 }
+
+func TestResolveToolPathAcrossPlatforms(t *testing.T) {
+	noPath := func(string) (string, error) { return "", exec.ErrNotFound }
+
+	// macOS restricted PATH: finds uv in $HOME/.cargo/bin and ffmpeg in /usr/local/bin.
+	macExecs := map[string]bool{
+		"/Users/alice/.cargo/bin/uv": true,
+		"/usr/local/bin/ffmpeg":      true,
+	}
+	macEnv := map[string]string{}
+	gotUv := resolveToolPathWith("uv", "darwin", "/Users/alice", func(k string) string { return macEnv[k] }, noPath, func(p string) bool { return macExecs[p] })
+	if gotUv != "/Users/alice/.cargo/bin/uv" {
+		t.Fatalf("darwin uv fallback = %q, want /Users/alice/.cargo/bin/uv", gotUv)
+	}
+	gotFF := resolveToolPathWith("ffmpeg", "darwin", "/Users/alice", func(k string) string { return macEnv[k] }, noPath, func(p string) bool { return macExecs[p] })
+	if gotFF != "/usr/local/bin/ffmpeg" {
+		t.Fatalf("darwin ffmpeg fallback = %q, want /usr/local/bin/ffmpeg", gotFF)
+	}
+
+	// macOS priority: $HOME/.local/bin beats $HOME/.cargo/bin, /opt/homebrew/bin beats /usr/local/bin.
+	macBoth := map[string]bool{
+		"/Users/alice/.local/bin/uv": true,
+		"/Users/alice/.cargo/bin/uv": true,
+		"/opt/homebrew/bin/ffmpeg":   true,
+		"/usr/local/bin/ffmpeg":      true,
+	}
+	if got := resolveToolPathWith("uv", "darwin", "/Users/alice", func(string) string { return "" }, noPath, func(p string) bool { return macBoth[p] }); got != "/Users/alice/.local/bin/uv" {
+		t.Fatalf("expected .local/bin priority over .cargo/bin, got %q", got)
+	}
+	if got := resolveToolPathWith("ffmpeg", "darwin", "/Users/alice", func(string) string { return "" }, noPath, func(p string) bool { return macBoth[p] }); got != "/opt/homebrew/bin/ffmpeg" {
+		t.Fatalf("expected /opt/homebrew/bin priority over /usr/local/bin, got %q", got)
+	}
+
+	// PATH hit takes precedence over fallback dirs.
+	pathHit := func(name string) (string, error) { return "/custom/path/" + name, nil }
+	if got := resolveToolPathWith("uv", "darwin", "/Users/alice", func(string) string { return "" }, pathHit, func(p string) bool { return macBoth[p] }); got != "/custom/path/uv" {
+		t.Fatalf("expected PATH hit to win over fallback, got %q", got)
+	}
+
+	// Absolute XDG_BIN_HOME / CARGO_HOME are honored; relative values are ignored.
+	envWithDirs := map[string]string{
+		"XDG_BIN_HOME": "relative/bin",
+		"CARGO_HOME":   "/opt/cargo",
+	}
+	if got := resolveToolPathWith("uv", "darwin", "/Users/alice", func(k string) string { return envWithDirs[k] }, noPath, func(p string) bool {
+		return p == "relative/bin/uv" || p == "/opt/cargo/bin/uv"
+	}); got != "/opt/cargo/bin/uv" {
+		t.Fatalf("expected relative XDG_BIN_HOME ignored and absolute CARGO_HOME honored, got %q", got)
+	}
+
+	// Explicit paths and ~/ paths do not fall back to common directories.
+	if got := resolveToolPathWith("/nonexistent/uv", "darwin", "/Users/alice", func(string) string { return "" }, noPath, func(p string) bool { return macBoth[p] }); got != "/nonexistent/uv" {
+		t.Fatalf("explicit path should not fall back, got %q", got)
+	}
+	if got := resolveToolPathWith("~/.cargo/bin/uv", "darwin", "/Users/alice", func(string) string { return "" }, noPath, func(string) bool { return false }); got != "/Users/alice/.cargo/bin/uv" {
+		t.Fatalf("expected ~/ expansion, got %q", got)
+	}
+
+	// Unknown tool returns original bare name when not found anywhere.
+	if got := resolveToolPathWith("uv", "darwin", "/Users/alice", func(string) string { return "" }, noPath, func(string) bool { return false }); got != "uv" {
+		t.Fatalf("missing tool should return original bare name, got %q", got)
+	}
+
+	// Linux fallback directories.
+	if got := resolveToolPathWith("ffmpeg", "linux", "/home/bob", func(string) string { return "" }, noPath, func(p string) bool {
+		return p == "/snap/bin/ffmpeg"
+	}); got != "/snap/bin/ffmpeg" {
+		t.Fatalf("linux snap fallback = %q, want /snap/bin/ffmpeg", got)
+	}
+
+	// Windows fallback adds .exe and expands ~\.
+	if got := resolveToolPathWith("uv", "windows", `C:\Users\bob`, func(string) string { return "" }, noPath, func(p string) bool {
+		return p == `C:\Users\bob\.cargo\bin\uv.exe`
+	}); got != `C:\Users\bob\.cargo\bin\uv.exe` {
+		t.Fatalf("windows uv fallback = %q, want C:\\Users\\bob\\.cargo\\bin\\uv.exe", got)
+	}
+	if got := resolveToolPathWith(`~\.cargo\bin\uv.exe`, "windows", `C:\Users\bob`, func(string) string { return "" }, noPath, func(string) bool { return false }); got != `C:\Users\bob\.cargo\bin\uv.exe` {
+		t.Fatalf("windows ~\\ expansion = %q", got)
+	}
+}
+
+func TestDoctorAndSetupRuntimeFindToolsOnRestrictedPath(t *testing.T) {
+	if err := ensurePlatform(); err != nil {
+		t.Skipf("platform unsupported: %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell script fixture test")
+	}
+
+	tmpHome := t.TempDir()
+	emptyPathDir := t.TempDir()
+	dataDir := t.TempDir()
+
+	// Seed a non-executable dummy uv in ~/.local/bin so fallback must skip it and find ~/.cargo/bin/uv.
+	localBin := filepath.Join(tmpHome, ".local", "bin")
+	cargoBin := filepath.Join(tmpHome, ".cargo", "bin")
+	if err := os.MkdirAll(localBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(cargoBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localBin, "uv"), []byte("#!/bin/sh\necho bad\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fake uv in ~/.cargo/bin/uv that creates a fake runtime python on "venv" and succeeds on "pip sync".
+	uvScript := `#!/bin/sh
+PATH="/usr/bin:/bin"
+case "$1" in
+  --version)
+    echo "uv 0.11.6"
+    exit 0
+    ;;
+  --no-config)
+    shift
+    if [ "$1" = "venv" ]; then
+      # Last arg is runtime dir
+      for last; do :; done
+      mkdir -p "$last/bin"
+      cat > "$last/bin/python" <<'PY'
+#!/bin/sh
+exit 0
+PY
+      chmod 0755 "$last/bin/python"
+      exit 0
+    fi
+    if [ "$1" = "pip" ] && [ "$2" = "sync" ]; then
+      exit 0
+    fi
+    ;;
+esac
+echo "unexpected uv args: $*" >&2
+exit 1
+`
+	uvPath := filepath.Join(cargoBin, "uv")
+	if err := os.WriteFile(uvPath, []byte(uvScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Real target + symlink for ffmpeg (mirrors Homebrew symlink layout).
+	ffReal := filepath.Join(tmpHome, "cellar-ffmpeg")
+	if err := os.WriteFile(ffReal, []byte("#!/bin/sh\necho 'ffmpeg version 7.0'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ffPath := filepath.Join(localBin, "ffmpeg")
+	if err := os.Symlink(ffReal, ffPath); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("PATH", emptyPathDir)
+	t.Setenv("XDG_BIN_HOME", "")
+	t.Setenv("CARGO_HOME", "")
+
+	mgr := NewManager()
+	cfg := Config{DataDir: dataDir} // Default UvPath="uv", FfmpegPath="ffmpeg"
+
+	doc := mgr.Doctor(context.Background(), cfg)
+	if !doc.UvOK || !strings.Contains(doc.UvDetail, "uv 0.11.6") || !strings.Contains(doc.UvDetail, uvPath) {
+		t.Fatalf("expected uv auto-detected from ~/.cargo/bin/uv, got ok=%v detail=%q", doc.UvOK, doc.UvDetail)
+	}
+	if !doc.FfmpegOK || !strings.Contains(doc.FfmpegDetail, "ffmpeg version 7.0") || !strings.Contains(doc.FfmpegDetail, ffPath) {
+		t.Fatalf("expected ffmpeg auto-detected from symlinked ~/.local/bin/ffmpeg, got ok=%v detail=%q", doc.FfmpegOK, doc.FfmpegDetail)
+	}
+	if doc.RuntimeOK {
+		t.Fatalf("expected runtime not yet installed, got %+v", doc)
+	}
+
+	// SetupRuntime must also use the resolved uv path on the restricted PATH.
+	if err := mgr.SetupRuntime(context.Background(), cfg, nil); err != nil {
+		t.Fatalf("SetupRuntime on restricted PATH: %v", err)
+	}
+	docAfter := mgr.Doctor(context.Background(), cfg)
+	if !docAfter.RuntimeOK {
+		t.Fatalf("expected RuntimeOK after SetupRuntime, got %+v", docAfter)
+	}
+
+	// ~/ path expansion works when explicitly configured.
+	docTilde := mgr.Doctor(context.Background(), Config{DataDir: dataDir, UvPath: "~/.cargo/bin/uv", FfmpegPath: "~/.local/bin/ffmpeg"})
+	if !docTilde.UvOK || !docTilde.FfmpegOK {
+		t.Fatalf("expected ~/ paths accepted, got %+v", docTilde)
+	}
+
+	// Explicit missing path must NOT fall back to common locations.
+	docMissing := mgr.Doctor(context.Background(), Config{DataDir: dataDir, UvPath: filepath.Join(tmpHome, "nope", "uv")})
+	if docMissing.UvOK {
+		t.Fatalf("explicit missing uv path must fail, got %+v", docMissing)
+	}
+}
+
+func TestDecodeChunkFindsFfmpegOnRestrictedPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlink test")
+	}
+	realFfmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not available")
+	}
+
+	dataDir := t.TempDir()
+	wavPath := filepath.Join(dataDir, "tone.wav")
+	gen := exec.Command(realFfmpeg, "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=16000", "-t", "1", "-ac", "1", "-c:a", "pcm_s16le", wavPath)
+	if out, err := gen.CombinedOutput(); err != nil {
+		t.Fatalf("generate wav fixture: %v (%s)", err, string(out))
+	}
+
+	tmpHome := t.TempDir()
+	localBin := filepath.Join(tmpHome, ".local", "bin")
+	if err := os.MkdirAll(localBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realFfmpeg, filepath.Join(localBin, "ffmpeg")); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("XDG_BIN_HOME", "")
+
+	// Default FfmpegPath ("") normalizes to "ffmpeg" and must resolve via fallback.
+	chunk, err := DecodeChunk(context.Background(), Config{DataDir: dataDir}, wavPath, 100, 400)
+	if err != nil {
+		t.Fatalf("DecodeChunk on restricted PATH: %v", err)
+	}
+	chunk.Close()
+}

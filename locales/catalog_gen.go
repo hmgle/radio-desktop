@@ -4535,6 +4535,58 @@ func (msgs Messages) SubtitleFfmpegPath() string {
 	return Catalog.Format(msgs.locale, "subtitleFfmpegPath", nil)
 }
 
+// SubtitleToolPathsHint says "Enter a command name (uv, ffmpeg) or an absolute path (for example /opt/homebrew/bin/uv, ~/.cargo/bin/uv, or /usr/loc…"
+// in the language the app shows.
+func SubtitleToolPathsHint() string { return In(i18n.Locale()).SubtitleToolPathsHint() }
+
+// SubtitleToolPathsHint says "Enter a command name (uv, ffmpeg) or an absolute path (for example /opt/homebrew/bin/uv, ~/.cargo/bin/uv, or /usr/loc…"
+// in the language of msgs.
+func (msgs Messages) SubtitleToolPathsHint() string {
+	return Catalog.Format(msgs.locale, "subtitleToolPathsHint", nil)
+}
+
+// SubtitleMissingToolsHint says "Could not find required tools on PATH or in common install locations. Install them or set full executable paths under…"
+// in the language the app shows.
+func SubtitleMissingToolsHint() string { return In(i18n.Locale()).SubtitleMissingToolsHint() }
+
+// SubtitleMissingToolsHint says "Could not find required tools on PATH or in common install locations. Install them or set full executable paths under…"
+// in the language of msgs.
+func (msgs Messages) SubtitleMissingToolsHint() string {
+	return Catalog.Format(msgs.locale, "subtitleMissingToolsHint", nil)
+}
+
+// SubtitleConfigurePaths says "Configure executable paths"
+// in the language the app shows.
+func SubtitleConfigurePaths() string { return In(i18n.Locale()).SubtitleConfigurePaths() }
+
+// SubtitleConfigurePaths says "Configure executable paths"
+// in the language of msgs.
+func (msgs Messages) SubtitleConfigurePaths() string {
+	return Catalog.Format(msgs.locale, "subtitleConfigurePaths", nil)
+}
+
+// SubtitleRuntimeSeparateHint says "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Click \"Setup runtime\" abo…"
+// in the language the app shows.
+func SubtitleRuntimeSeparateHint() string { return In(i18n.Locale()).SubtitleRuntimeSeparateHint() }
+
+// SubtitleRuntimeSeparateHint says "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Click \"Setup runtime\" abo…"
+// in the language of msgs.
+func (msgs Messages) SubtitleRuntimeSeparateHint() string {
+	return Catalog.Format(msgs.locale, "subtitleRuntimeSeparateHint", nil)
+}
+
+// SubtitleRuntimeSeparateNeedsUvHint says "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Configure uv first, then …"
+// in the language the app shows.
+func SubtitleRuntimeSeparateNeedsUvHint() string {
+	return In(i18n.Locale()).SubtitleRuntimeSeparateNeedsUvHint()
+}
+
+// SubtitleRuntimeSeparateNeedsUvHint says "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Configure uv first, then …"
+// in the language of msgs.
+func (msgs Messages) SubtitleRuntimeSeparateNeedsUvHint() string {
+	return Catalog.Format(msgs.locale, "subtitleRuntimeSeparateNeedsUvHint", nil)
+}
+
 // SubtitleDownloadingFile says "Downloading {file}"
 // in the language the app shows.
 func SubtitleDownloadingFile(file string) string {

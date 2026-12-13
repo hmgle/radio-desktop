@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { errorText } from "../i18n";
 import { messages as m } from "../locales";
@@ -21,10 +21,19 @@ function modelDescription(id: string): string {
   }
 }
 
-function StatusBadge({ ok, label }: { ok: boolean; label: string }) {
+function diagnosticDetail(raw?: string): string {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) return "";
+  const match = /^radio:\w+:\s*([\s\S]+)$/.exec(trimmed);
+  if (match?.[1]) return match[1].trim();
+  return errorText(trimmed);
+}
+
+function StatusBadge({ ok, label, title }: { ok: boolean; label: string; title?: string }) {
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+      title={title || undefined}
+      className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
         ok
           ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
           : "bg-amber-500/15 text-amber-700 dark:text-amber-400"
@@ -54,6 +63,9 @@ export function SubtitleSettings() {
   const [pathsReset, setPathsReset] = useState(0);
   const [verifiedId, setVerifiedId] = useState("");
   const [verifyingId, setVerifyingId] = useState("");
+  const advancedRef = useRef<HTMLDetailsElement>(null);
+  const uvInputRef = useRef<HTMLInputElement>(null);
+  const ffmpegInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     void usePodcast.getState().refreshSpeechStatus();
@@ -65,6 +77,26 @@ export function SubtitleSettings() {
   const platformSupported = doctor ? doctor.platformSupported : true;
   const isQwen3 = value.subtitleModel === "qwen3-asr-0.6b-int8";
   const isYueOnly = value.subtitleModel === "sensevoice-small-yue-int8";
+  const hasInstalledModel = Boolean(doctor?.modelOk || models.some((item) => item.present));
+  const missingTools = Boolean(doctor && doctor.platformSupported && (!doctor.uvOk || !doctor.ffmpegOk));
+  const uvErrorDetail = doctor && !doctor.uvOk ? diagnosticDetail(doctor.uvDetail) : "";
+  const ffmpegErrorDetail = doctor && !doctor.ffmpegOk ? diagnosticDetail(doctor.ffmpegDetail) : "";
+  const runtimeBusyDetail =
+    doctor && !doctor.runtimeOk && doctor.runtimeDetail === "radio:subtitleBusy"
+      ? errorText(doctor.runtimeDetail)
+      : "";
+  const showSeparateRuntimeNotice = Boolean(
+    doctor && doctor.platformSupported && !doctor.runtimeOk && !taskRunning && hasInstalledModel,
+  );
+
+  const focusExecutablePaths = () => {
+    if (advancedRef.current) {
+      advancedRef.current.open = true;
+      advancedRef.current.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+    }
+    const target = doctor && !doctor.uvOk ? uvInputRef.current : ffmpegInputRef.current;
+    target?.focus();
+  };
 
   const progressPct =
     taskRunning && task?.totalBytes && task.totalBytes > 0
@@ -138,21 +170,71 @@ export function SubtitleSettings() {
                   label={doctor.platformSupported ? doctor.platform : `${doctor.platform}`}
                 />
               </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-neutral-500 dark:text-neutral-400">uv</span>
-                <StatusBadge ok={doctor.uvOk} label={doctor.uvOk ? m.subtitleReady() : m.subtitleMissingTool()} />
+              <div className="min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-neutral-500 dark:text-neutral-400">uv</span>
+                  <StatusBadge
+                    ok={doctor.uvOk}
+                    label={doctor.uvOk ? m.subtitleReady() : m.subtitleMissingTool()}
+                    title={doctor.uvOk ? doctor.uvDetail : uvErrorDetail}
+                  />
+                </div>
+                {uvErrorDetail && (
+                  <p className="mt-1 break-all font-mono text-[11px] leading-snug text-amber-800 dark:text-amber-300">
+                    {uvErrorDetail}
+                  </p>
+                )}
               </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-neutral-500 dark:text-neutral-400">FFmpeg</span>
-                <StatusBadge ok={doctor.ffmpegOk} label={doctor.ffmpegOk ? m.subtitleReady() : m.subtitleMissingTool()} />
+              <div className="min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-neutral-500 dark:text-neutral-400">FFmpeg</span>
+                  <StatusBadge
+                    ok={doctor.ffmpegOk}
+                    label={doctor.ffmpegOk ? m.subtitleReady() : m.subtitleMissingTool()}
+                    title={doctor.ffmpegOk ? doctor.ffmpegDetail : ffmpegErrorDetail}
+                  />
+                </div>
+                {ffmpegErrorDetail && (
+                  <p className="mt-1 break-all font-mono text-[11px] leading-snug text-amber-800 dark:text-amber-300">
+                    {ffmpegErrorDetail}
+                  </p>
+                )}
               </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-neutral-500 dark:text-neutral-400">Python 3.12 · sherpa-onnx</span>
-                <StatusBadge ok={doctor.runtimeOk} label={doctor.runtimeOk ? m.subtitleReady() : m.subtitleNotReady()} />
+              <div className="min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-neutral-500 dark:text-neutral-400">Python 3.12 · sherpa-onnx</span>
+                  <StatusBadge
+                    ok={doctor.runtimeOk}
+                    label={doctor.runtimeOk ? m.subtitleReady() : m.subtitleNotReady()}
+                    title={doctor.runtimeOk ? doctor.runtimeDetail : diagnosticDetail(doctor.runtimeDetail)}
+                  />
+                </div>
+                {runtimeBusyDetail && (
+                  <p className="mt-1 text-[11px] leading-snug text-neutral-600 dark:text-neutral-300">
+                    {runtimeBusyDetail}
+                  </p>
+                )}
               </div>
               {!doctor.platformSupported && (
                 <p className="col-span-full text-amber-700 dark:text-amber-400">
                   {m.subtitlePlatformUnsupported()}
+                </p>
+              )}
+              {missingTools && (
+                <div className="col-span-full flex flex-wrap items-center justify-between gap-2 border-t border-neutral-200/80 pt-2 text-amber-800 dark:border-neutral-700/80 dark:text-amber-300">
+                  <p className="min-w-44 flex-1 leading-relaxed">{m.subtitleMissingToolsHint()}</p>
+                  <button
+                    type="button"
+                    onClick={focusExecutablePaths}
+                    className="shrink-0 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-500/20 dark:text-amber-200"
+                  >
+                    {m.subtitleConfigurePaths()}
+                  </button>
+                </div>
+              )}
+              {showSeparateRuntimeNotice && (
+                <p className="col-span-full border-t border-neutral-200/80 pt-2 leading-relaxed text-neutral-700 dark:border-neutral-700/80 dark:text-neutral-300">
+                  {doctor.uvOk ? m.subtitleRuntimeSeparateHint() : m.subtitleRuntimeSeparateNeedsUvHint()}
                 </p>
               )}
             </div>
@@ -387,7 +469,7 @@ export function SubtitleSettings() {
         </SettingsRow>
 
         {/* Collapsible Advanced Paths & Mirror */}
-        <details className="px-4 py-3 text-sm">
+        <details ref={advancedRef} className="px-4 py-3 text-sm">
           <summary className="cursor-pointer select-none font-medium text-neutral-600 dark:text-neutral-300">
             {m.subtitleAdvanced()}
           </summary>
@@ -432,9 +514,13 @@ export function SubtitleSettings() {
                 if (useSettings.getState().error) setPathsReset((n) => n + 1);
               }}
             >
+              <p className="text-xs leading-relaxed text-neutral-500 dark:text-neutral-400 sm:col-span-2">
+                {m.subtitleToolPathsHint()}
+              </p>
               <label className="block">
                 <span className="text-xs font-medium">{m.subtitleUvPath()}</span>
                 <input
+                  ref={uvInputRef}
                   key={`uv-${value.subtitleUvPath}-${pathsReset}`}
                   name="subtitleUvPath"
                   type="text"
@@ -445,6 +531,7 @@ export function SubtitleSettings() {
               <label className="block">
                 <span className="text-xs font-medium">{m.subtitleFfmpegPath()}</span>
                 <input
+                  ref={ffmpegInputRef}
                   key={`ff-${value.subtitleFfmpegPath}-${pathsReset}`}
                   name="subtitleFfmpegPath"
                   type="text"

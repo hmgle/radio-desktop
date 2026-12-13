@@ -1796,6 +1796,26 @@ export interface Messages {
    */
   subtitleFfmpegPath(): string;
   /**
+   * `Enter a command name (uv, ffmpeg) or an absolute path (for example /opt/homebrew/bin/uv, ~/.cargo/bin/uv, or /usr/local/bin/ffmpeg). Leave blank to reset.`
+   */
+  subtitleToolPathsHint(): string;
+  /**
+   * `Could not find required tools on PATH or in common install locations. Install them or set full executable paths under Advanced paths & mirror.`
+   */
+  subtitleMissingToolsHint(): string;
+  /**
+   * `Configure executable paths`
+   */
+  subtitleConfigurePaths(): string;
+  /**
+   * `Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Click "Setup runtime" above to enable local subtitles.`
+   */
+  subtitleRuntimeSeparateHint(): string;
+  /**
+   * `Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Configure uv first, then click "Setup runtime" above.`
+   */
+  subtitleRuntimeSeparateNeedsUvHint(): string;
+  /**
    * `Downloading {file}`
    */
   subtitleDownloadingFile(file: string): string;
@@ -2269,6 +2289,11 @@ const catalog = createCatalog<Messages>({
     "subtitleModelMirrorHint": [],
     "subtitleUvPath": [],
     "subtitleFfmpegPath": [],
+    "subtitleToolPathsHint": [],
+    "subtitleMissingToolsHint": [],
+    "subtitleConfigurePaths": [],
+    "subtitleRuntimeSeparateHint": [],
+    "subtitleRuntimeSeparateNeedsUvHint": [],
     "subtitleDownloadingFile": ["file"],
     "subtitleVerifying": [],
     "subtitleSetupVenv": [],
@@ -2724,6 +2749,11 @@ const catalog = createCatalog<Messages>({
       "subtitleModelMirrorHint": "Optional HTTP(S) base URL (<base>/<model-id>/<file>). Falls back to canonical source on error; SHA-256 is always verified.",
       "subtitleUvPath": "uv executable",
       "subtitleFfmpegPath": "ffmpeg executable",
+      "subtitleToolPathsHint": "Enter a command name (uv, ffmpeg) or an absolute path (for example /opt/homebrew/bin/uv, ~/.cargo/bin/uv, or /usr/local/bin/ffmpeg). Leave blank to reset.",
+      "subtitleMissingToolsHint": "Could not find required tools on PATH or in common install locations. Install them or set full executable paths under Advanced paths & mirror.",
+      "subtitleConfigurePaths": "Configure executable paths",
+      "subtitleRuntimeSeparateHint": "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Click \"Setup runtime\" above to enable local subtitles.",
+      "subtitleRuntimeSeparateNeedsUvHint": "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Configure uv first, then click \"Setup runtime\" above.",
       "subtitleDownloadingFile": "Downloading {file}",
       "subtitleVerifying": "Verifying SHA-256…",
       "subtitleSetupVenv": "Creating Python 3.12 environment…",
@@ -3178,6 +3208,11 @@ const catalog = createCatalog<Messages>({
       "subtitleModelMirrorHint": "可选 HTTP(S) 基础地址（布局 <base>/<model-id>/<file>），失败时自动回退官方源，仍强制校验 SHA-256。",
       "subtitleUvPath": "uv 可执行文件",
       "subtitleFfmpegPath": "ffmpeg 可执行文件",
+      "subtitleToolPathsHint": "可填写命令名（如 uv、ffmpeg）或绝对路径（如 /opt/homebrew/bin/uv、~/.cargo/bin/uv、/usr/local/bin/ffmpeg）；留空将恢复默认。",
+      "subtitleMissingToolsHint": "未在应用 PATH 或常见安装目录中检测到所需工具。请先安装，或在「高级路径与下载镜像」中填写可执行文件的绝对路径。",
+      "subtitleConfigurePaths": "配置可执行路径",
+      "subtitleRuntimeSeparateHint": "语音模型与独立的 Python 3.12 · sherpa-onnx 运行时需分别安装。模型已就绪，请点击上方「安装运行时」以启用本地字幕。",
+      "subtitleRuntimeSeparateNeedsUvHint": "语音模型与独立的 Python 3.12 · sherpa-onnx 运行时需分别安装。请先配置 uv，再点击上方「安装运行时」。",
       "subtitleDownloadingFile": "正在下载 {file}",
       "subtitleVerifying": "正在校验 SHA-256…",
       "subtitleSetupVenv": "正在创建 Python 3.12 独立环境…",

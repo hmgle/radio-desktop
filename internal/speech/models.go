@@ -315,20 +315,21 @@ func checkRuntime(ctx context.Context, cfg Config) error {
 	return nil
 }
 
-func checkTool(ctx context.Context, bin string, flag string, sentinel error) (string, error) {
-	cmd := exec.Command(bin, flag)
+func checkTool(ctx context.Context, bin string, flag string, sentinel error) (string, string, error) {
+	resolved := resolveToolPath(bin)
+	cmd := exec.Command(resolved, flag)
 	out, err := runCommandBounded(ctx, cmd, toolProbeTimeout, 4096)
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", ctx.Err()
+			return "", "", ctx.Err()
 		}
-		return "", fmt.Errorf("%w: %v", sentinel, err)
+		return "", "", fmt.Errorf("%w: %v", sentinel, err)
 	}
 	line := strings.TrimSpace(string(out))
 	if nl := strings.IndexByte(line, '\n'); nl >= 0 {
 		line = strings.TrimSpace(line[:nl])
 	}
-	return line, nil
+	return resolved, line, nil
 }
 
 // Doctor checks platform, uv, ffmpeg, isolated Python runtime, and selected model integrity.
@@ -341,16 +342,16 @@ func (m *Manager) Doctor(ctx context.Context, cfg Config) DoctorReport {
 		ModelID:           cfg.Model,
 	}
 
-	if ver, err := checkTool(ctx, cfg.UvPath, "--version", ErrUv); err == nil {
+	if resolved, ver, err := checkTool(ctx, cfg.UvPath, "--version", ErrUv); err == nil {
 		rep.UvOK = true
-		rep.UvDetail = ver
+		rep.UvDetail = formatToolDetail(ver, resolved)
 	} else {
 		rep.UvDetail = CleanText(err.Error())
 	}
 
-	if ver, err := checkTool(ctx, cfg.FfmpegPath, "-version", ErrFfmpeg); err == nil {
+	if resolved, ver, err := checkTool(ctx, cfg.FfmpegPath, "-version", ErrFfmpeg); err == nil {
 		rep.FfmpegOK = true
-		rep.FfmpegDetail = ver
+		rep.FfmpegDetail = formatToolDetail(ver, resolved)
 	} else {
 		rep.FfmpegDetail = CleanText(err.Error())
 	}
@@ -433,7 +434,8 @@ func (m *Manager) SetupRuntime(ctx context.Context, cfg Config, onProgress func(
 	if err := ensurePlatform(); err != nil {
 		return err
 	}
-	if _, err := checkTool(ctx, cfg.UvPath, "--version", ErrUv); err != nil {
+	uvBin, _, err := checkTool(ctx, cfg.UvPath, "--version", ErrUv)
+	if err != nil {
 		return err
 	}
 	lock, err := acquireLock(RootDir(cfg.DataDir), true)
@@ -465,7 +467,7 @@ func (m *Manager) SetupRuntime(ctx context.Context, cfg Config, onProgress func(
 	rtDir := RuntimeDir(cfg.DataDir)
 
 	emit("venv")
-	venvCmd := exec.Command(cfg.UvPath, "--no-config", "venv", "--python", "3.12", "--managed-python", "--clear", rtDir)
+	venvCmd := exec.Command(uvBin, "--no-config", "venv", "--python", "3.12", "--managed-python", "--clear", rtDir)
 	venvCmd.Env = env
 	if _, err := runCommandBounded(ctx, venvCmd, runtimeSetupTimeout, 16384); err != nil {
 		if ctx.Err() != nil {
@@ -476,7 +478,7 @@ func (m *Manager) SetupRuntime(ctx context.Context, cfg Config, onProgress func(
 
 	emit("packages")
 	pipCmd := exec.Command(
-		cfg.UvPath,
+		uvBin,
 		"--no-config", "pip", "sync",
 		"--require-hashes",
 		"--only-binary", ":all:",
@@ -643,7 +645,7 @@ func (m *Manager) RemoveModel(cfg Config, modelID string) error {
 // CheckAvailable performs a fast pre-flight check (ffmpeg + shared lock + runtime + file presence).
 func (m *Manager) CheckAvailable(ctx context.Context, cfg Config) error {
 	cfg = cfg.normalized()
-	if _, err := checkTool(ctx, cfg.FfmpegPath, "-version", ErrFfmpeg); err != nil {
+	if _, _, err := checkTool(ctx, cfg.FfmpegPath, "-version", ErrFfmpeg); err != nil {
 		return err
 	}
 	lock, err := acquireLock(RootDir(cfg.DataDir), false)

@@ -118,4 +118,71 @@ describe("SubtitleSettings", () => {
     expect(segInput.min).toBe("2");
     expect(segInput.max).toBe("8");
   });
+
+  it("shows failed executable check details, focuses path fields, and explains separate runtime setup", async () => {
+    const { Service } = await import("../mygo");
+    vi.mocked(Service.speechDoctor).mockResolvedValueOnce({
+      platform: "darwin-amd64",
+      platformSupported: true,
+      uvOk: false,
+      uvDetail: 'radio:subtitleUv: exec: "uv": executable file not found in $PATH',
+      ffmpegOk: false,
+      ffmpegDetail: 'radio:subtitleFfmpeg: exec: "ffmpeg": executable file not found in $PATH',
+      runtimeOk: false,
+      runtimeDetail: "radio:subtitleRuntime: fork/exec /app/speech/runtime-2.0.1-v1/bin/python: no such file or directory",
+      modelId: "sensevoice-small-int8",
+      modelOk: true,
+      ready: false,
+    });
+
+    const { container } = render(<SubtitleSettings />);
+    await waitFor(() =>
+      expect(screen.getByText('exec: "uv": executable file not found in $PATH')).toBeTruthy(),
+    );
+    expect(screen.getByText('exec: "ffmpeg": executable file not found in $PATH')).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Configure uv first, then click \"Setup runtime\" above.",
+      ),
+    ).toBeTruthy();
+
+    const setupBtn = screen.getByText("Setup runtime") as HTMLButtonElement;
+    expect(setupBtn.disabled).toBe(true);
+
+    const details = container.querySelector("details") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+
+    fireEvent.click(screen.getByText("Configure executable paths"));
+    expect(details.open).toBe(true);
+    expect(document.activeElement).toBe(screen.getByLabelText("uv executable"));
+  });
+
+  it("prompts to run Setup runtime when a model is installed and uv is ready", async () => {
+    const { Service } = await import("../mygo");
+    vi.mocked(Service.speechDoctor).mockResolvedValueOnce({
+      platform: "darwin-amd64",
+      platformSupported: true,
+      uvOk: true,
+      uvDetail: "uv 0.11.6 (/Users/alice/.cargo/bin/uv)",
+      ffmpegOk: true,
+      ffmpegDetail: "ffmpeg version 7.0 (/usr/local/bin/ffmpeg)",
+      runtimeOk: false,
+      runtimeDetail: "not installed",
+      modelId: "sensevoice-small-int8",
+      modelOk: true,
+      ready: false,
+    });
+
+    render(<SubtitleSettings />);
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Click \"Setup runtime\" above to enable local subtitles.",
+        ),
+      ).toBeTruthy(),
+    );
+    expect(screen.queryByText("Configure executable paths")).toBeNull();
+    const setupBtn = screen.getByText("Setup runtime") as HTMLButtonElement;
+    expect(setupBtn.disabled).toBe(false);
+  });
 });

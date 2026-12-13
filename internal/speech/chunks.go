@@ -120,7 +120,7 @@ func DecodeChunk(ctx context.Context, cfg Config, input string, startMs, duratio
 		pcmPath,
 	)
 
-	cmd := exec.Command(cfg.FfmpegPath, args...)
+	cmd := exec.Command(resolveToolPath(cfg.FfmpegPath), args...)
 	cmd.Stdin = nil
 	if env := ffmpegSubprocessEnv(cfg, input); env != nil {
 		cmd.Env = env

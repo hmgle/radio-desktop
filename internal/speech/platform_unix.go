@@ -40,6 +40,17 @@ func pythonExecutable(runtimeDir string) string {
 	return filepath.Join(runtimeDir, "bin", "python")
 }
 
+func isExecutableFile(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	if info.Mode()&0o111 == 0 {
+		return false
+	}
+	return unix.Access(path, unix.X_OK) == nil
+}
+
 // ResourceLock holds an OS advisory flock on <dataDir>/speech/resources.lock.
 type ResourceLock struct {
 	f *os.File
