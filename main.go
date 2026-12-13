@@ -20,6 +20,7 @@ import (
 
 	"radio-desktop/internal/app"
 	"radio-desktop/internal/audio"
+	"radio-desktop/internal/speech"
 	"radio-desktop/internal/store"
 	"radio-desktop/locales"
 )
@@ -31,6 +32,9 @@ var trayIconPNG []byte
 var trayTemplatePNG []byte
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == speech.WorkerFlag {
+		os.Exit(speech.RunWorkerMain(os.Args[2:]))
+	}
 	if err := run(); err != nil {
 		log.Fatal(err)
 	}

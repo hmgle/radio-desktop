@@ -12,6 +12,13 @@ import (
 	"radio-desktop/internal/speech"
 )
 
+func TestMain(m *testing.M) {
+	if len(os.Args) >= 2 && os.Args[1] == speech.WorkerFlag {
+		os.Exit(speech.RunWorkerMain(os.Args[2:]))
+	}
+	os.Exit(m.Run())
+}
+
 func TestPartialNextWindowScheduling(t *testing.T) {
 	p := &partialTranscript{windowSet: map[int64]struct{}{}}
 	idx, ok := p.nextWindow(3_601_000)

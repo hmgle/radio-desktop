@@ -155,6 +155,14 @@ jobs:
           version=$(jq -r .version "$config")
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$mountpoint/radio-desktop.app/Contents/Info.plist")" = "$version"
           codesign --verify --deep --strict "$mountpoint/radio-desktop.app"
+          helper="$mountpoint/radio-desktop.app/Contents/Resources/bin/radio-speech-worker"
+          test -x "$helper"
+          test "$(lipo -archs "$helper")" = "$expected"
+          codesign --verify --strict "$helper"
+          helper_ent=$(codesign --display --entitlements - --xml "$helper" 2>&1 || true)
+          [[ "$helper_ent" == *"com.apple.security.cs.disable-library-validation"* ]]
+          main_ent=$(codesign --display --entitlements - --xml "$mountpoint/$binary" 2>&1 || true)
+          [[ "$main_ent" != *"com.apple.security.cs.disable-library-validation"* ]]
           if [[ "$SIGN_MACOS" == true ]]; then
             spctl --assess --type execute --verbose=2 "$mountpoint/radio-desktop.app"
             xcrun stapler validate "$mountpoint/radio-desktop.app"

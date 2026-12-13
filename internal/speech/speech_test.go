@@ -513,7 +513,7 @@ func TestResolveToolPathAcrossPlatforms(t *testing.T) {
 	}
 }
 
-func TestDoctorAndSetupRuntimeFindToolsOnRestrictedPath(t *testing.T) {
+func TestDoctorFindsFfmpegOnRestrictedPath(t *testing.T) {
 	if err := ensurePlatform(); err != nil {
 		t.Skipf("platform unsupported: %v", err)
 	}
@@ -525,50 +525,16 @@ func TestDoctorAndSetupRuntimeFindToolsOnRestrictedPath(t *testing.T) {
 	emptyPathDir := t.TempDir()
 	dataDir := t.TempDir()
 
-	// Seed a non-executable dummy uv in ~/.local/bin so fallback must skip it and find ~/.cargo/bin/uv.
 	localBin := filepath.Join(tmpHome, ".local", "bin")
-	cargoBin := filepath.Join(tmpHome, ".cargo", "bin")
 	if err := os.MkdirAll(localBin, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// Seed a non-executable dummy ffmpeg in ~/.cargo/bin so fallback skips it.
+	cargoBin := filepath.Join(tmpHome, ".cargo", "bin")
 	if err := os.MkdirAll(cargoBin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(localBin, "uv"), []byte("#!/bin/sh\necho bad\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	// Fake uv in ~/.cargo/bin/uv that creates a fake runtime python on "venv" and succeeds on "pip sync".
-	uvScript := `#!/bin/sh
-PATH="/usr/bin:/bin"
-case "$1" in
-  --version)
-    echo "uv 0.11.6"
-    exit 0
-    ;;
-  --no-config)
-    shift
-    if [ "$1" = "venv" ]; then
-      # Last arg is runtime dir
-      for last; do :; done
-      mkdir -p "$last/bin"
-      cat > "$last/bin/python" <<'PY'
-#!/bin/sh
-exit 0
-PY
-      chmod 0755 "$last/bin/python"
-      exit 0
-    fi
-    if [ "$1" = "pip" ] && [ "$2" = "sync" ]; then
-      exit 0
-    fi
-    ;;
-esac
-echo "unexpected uv args: $*" >&2
-exit 1
-`
-	uvPath := filepath.Join(cargoBin, "uv")
-	if err := os.WriteFile(uvPath, []byte(uvScript), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(cargoBin, "ffmpeg"), []byte("#!/bin/sh\necho bad\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -588,60 +554,51 @@ exit 1
 	t.Setenv("CARGO_HOME", "")
 
 	mgr := NewManager()
-	cfg := Config{DataDir: dataDir} // Default UvPath="uv", FfmpegPath="ffmpeg"
+	cfg := Config{DataDir: dataDir} // Default FfmpegPath="ffmpeg"
 
 	doc := mgr.Doctor(context.Background(), cfg)
-	if !doc.UvOK || !strings.Contains(doc.UvDetail, "uv 0.11.6") || !strings.Contains(doc.UvDetail, uvPath) {
-		t.Fatalf("expected uv auto-detected from ~/.cargo/bin/uv, got ok=%v detail=%q", doc.UvOK, doc.UvDetail)
-	}
 	if !doc.FfmpegOK || !strings.Contains(doc.FfmpegDetail, "ffmpeg version 7.0") || !strings.Contains(doc.FfmpegDetail, ffPath) {
 		t.Fatalf("expected ffmpeg auto-detected from symlinked ~/.local/bin/ffmpeg, got ok=%v detail=%q", doc.FfmpegOK, doc.FfmpegDetail)
 	}
 	if doc.RuntimeOK {
 		t.Fatalf("expected runtime not yet installed, got %+v", doc)
 	}
-
-	// SetupRuntime must also use the resolved uv path on the restricted PATH.
-	if err := mgr.SetupRuntime(context.Background(), cfg, nil); err != nil {
-		t.Fatalf("SetupRuntime on restricted PATH: %v", err)
-	}
-	docAfter := mgr.Doctor(context.Background(), cfg)
-	if !docAfter.RuntimeOK {
-		t.Fatalf("expected RuntimeOK after SetupRuntime, got %+v", docAfter)
+	if doc.RuntimeBytes <= 0 {
+		t.Fatalf("expected positive RuntimeBytes, got %d", doc.RuntimeBytes)
 	}
 
 	// ~/ path expansion works when explicitly configured.
-	docTilde := mgr.Doctor(context.Background(), Config{DataDir: dataDir, UvPath: "~/.cargo/bin/uv", FfmpegPath: "~/.local/bin/ffmpeg"})
-	if !docTilde.UvOK || !docTilde.FfmpegOK {
-		t.Fatalf("expected ~/ paths accepted, got %+v", docTilde)
+	docTilde := mgr.Doctor(context.Background(), Config{DataDir: dataDir, FfmpegPath: "~/.local/bin/ffmpeg"})
+	if !docTilde.FfmpegOK {
+		t.Fatalf("expected ~/ path accepted, got %+v", docTilde)
 	}
 
 	// Explicit missing path must NOT fall back and must not duplicate its path in the error.
-	missingUv := filepath.Join(tmpHome, "nope", "uv")
-	docMissing := mgr.Doctor(context.Background(), Config{DataDir: dataDir, UvPath: missingUv})
-	if docMissing.UvOK {
-		t.Fatalf("explicit missing uv path must fail, got %+v", docMissing)
+	missingFf := filepath.Join(tmpHome, "nope", "ffmpeg")
+	docMissing := mgr.Doctor(context.Background(), Config{DataDir: dataDir, FfmpegPath: missingFf})
+	if docMissing.FfmpegOK {
+		t.Fatalf("explicit missing ffmpeg path must fail, got %+v", docMissing)
 	}
-	if strings.Count(docMissing.UvDetail, missingUv) != 1 {
-		t.Fatalf("expected missing uv path once in detail, got %q", docMissing.UvDetail)
+	if strings.Count(docMissing.FfmpegDetail, missingFf) != 1 {
+		t.Fatalf("expected missing ffmpeg path once in detail, got %q", docMissing.FfmpegDetail)
 	}
 
 	// Bare name missing everywhere keeps the original LookPath error without extra prefix.
-	docBareMiss := mgr.Doctor(context.Background(), Config{DataDir: dataDir, UvPath: "definitely-missing-uv-bin"})
-	if docBareMiss.UvOK || !strings.Contains(docBareMiss.UvDetail, "definitely-missing-uv-bin") || strings.Contains(docBareMiss.UvDetail, "definitely-missing-uv-bin: exec:") {
-		t.Fatalf("unexpected bare-name miss detail: %q", docBareMiss.UvDetail)
+	docBareMiss := mgr.Doctor(context.Background(), Config{DataDir: dataDir, FfmpegPath: "definitely-missing-ffmpeg-bin"})
+	if docBareMiss.FfmpegOK || !strings.Contains(docBareMiss.FfmpegDetail, "definitely-missing-ffmpeg-bin") || strings.Contains(docBareMiss.FfmpegDetail, "definitely-missing-ffmpeg-bin: exec:") {
+		t.Fatalf("unexpected bare-name miss detail: %q", docBareMiss.FfmpegDetail)
 	}
 
 	// Broken resolved binary (exits non-zero) includes the resolved path in diagnostic detail.
-	if err := os.WriteFile(uvPath, []byte("#!/bin/sh\necho 'broken tool'\nexit 42\n"), 0o755); err != nil {
+	if err := os.WriteFile(ffReal, []byte("#!/bin/sh\necho 'broken tool'\nexit 42\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	docBroken := mgr.Doctor(context.Background(), cfg)
-	if docBroken.UvOK {
-		t.Fatalf("expected broken uv to fail Doctor, got %+v", docBroken)
+	if docBroken.FfmpegOK {
+		t.Fatalf("expected broken ffmpeg to fail Doctor, got %+v", docBroken)
 	}
-	if !strings.Contains(docBroken.UvDetail, uvPath) || !strings.Contains(docBroken.UvDetail, "exit status 42") || !strings.Contains(docBroken.UvDetail, "broken tool") {
-		t.Fatalf("expected resolved path and exit detail for broken uv, got %q", docBroken.UvDetail)
+	if !strings.Contains(docBroken.FfmpegDetail, ffPath) || !strings.Contains(docBroken.FfmpegDetail, "exit status 42") || !strings.Contains(docBroken.FfmpegDetail, "broken tool") {
+		t.Fatalf("expected resolved path and exit detail for broken ffmpeg, got %q", docBroken.FfmpegDetail)
 	}
 
 	// Exclusive lock held -> Doctor returns early with RuntimeUnchecked=true and radio:subtitleBusy.

@@ -50,10 +50,6 @@ func platformInfo() (supported bool, label string) {
 	return false, label
 }
 
-func pythonExecutable(runtimeDir string) string {
-	return filepath.Join(runtimeDir, "bin", "python")
-}
-
 // ResourceLock holds an OS advisory flock on <dataDir>/speech/resources.lock.
 type ResourceLock struct {
 	f *os.File

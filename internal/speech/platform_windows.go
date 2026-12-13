@@ -23,10 +23,6 @@ func platformInfo() (supported bool, label string) {
 	return ok, label
 }
 
-func pythonExecutable(runtimeDir string) string {
-	return filepath.Join(runtimeDir, "Scripts", "python.exe")
-}
-
 // ResourceLock holds a Windows file lock on <dataDir>/speech/resources.lock.
 type ResourceLock struct {
 	f *os.File

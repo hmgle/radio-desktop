@@ -2,6 +2,7 @@ node_modules/
 /dist/
 /build/
 /.mygo/
+/resources/darwin-*/
 mygo_windows_*.syso
 .DS_Store
 .zcode/

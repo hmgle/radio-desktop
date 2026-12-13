@@ -159,8 +159,9 @@ type eventResult struct {
 	err   error
 }
 
-// ChunkRecognizer keeps a warm sherpa-onnx Python worker alive across bounded
-// seekable audio windows, streaming segments as soon as each utterance decodes.
+// ChunkRecognizer keeps a warm native sherpa-onnx worker subprocess alive
+// across bounded seekable audio windows, streaming segments as soon as each
+// utterance decodes.
 type ChunkRecognizer struct {
 	cmd       *exec.Cmd
 	stdin     io.WriteCloser
@@ -215,23 +216,21 @@ func ffmpegSubprocessEnv(cfg Config, input string) []string {
 }
 
 func workerCommand(cfg Config) (*exec.Cmd, error) {
-	payload := map[string]any{
-		"epoch":            0,
-		"offline":          true,
-		"chunks":           true,
-		"model":            cfg.Model,
-		"model_dir":        ModelDir(cfg.DataDir, cfg.Model),
-		"vad":              modelFilePath(cfg.DataDir, VADModelID, "silero_vad.onnx"),
-		"language":         cfg.Language,
-		"threads":          EffectiveThreads(cfg.Threads),
-		"max_segment_secs": cfg.MaxSegmentSecs,
+	payload := nativeWorkerConfig{
+		Epoch:          0,
+		RuntimeDir:     RuntimeDir(cfg.DataDir),
+		Model:          cfg.Model,
+		ModelDir:       ModelDir(cfg.DataDir, cfg.Model),
+		VAD:            modelFilePath(cfg.DataDir, VADModelID, "silero_vad.onnx"),
+		Language:       cfg.Language,
+		Threads:        EffectiveThreads(cfg.Threads),
+		MaxSegmentSecs: cfg.MaxSegmentSecs,
 	}
 	rawArgs, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
-	py := pythonExecutable(RuntimeDir(cfg.DataDir))
-	return exec.Command(py, "-I", "-u", "-c", embeddedWorkerPy, string(rawArgs)), nil
+	return workerCommandFactory("--chunks", string(rawArgs))
 }
 
 func spawnChunkRecognizer(ctx context.Context, cmd *exec.Cmd, lock *ResourceLock) (*ChunkRecognizer, error) {

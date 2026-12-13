@@ -1,0 +1,307 @@
+package speech
+
+import (
+	"bufio"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"unsafe"
+)
+
+const (
+	// WorkerFlag selects the isolated native speech worker mode when self-executing.
+	WorkerFlag = "--speech-worker"
+
+	nativeSampleRate     = 16000
+	nativeVADWindow      = 512
+	nativeMaxSliceSecs   = 20
+	maxChunkRequestBytes = 16384
+	maxPCMChunkBytes     = 32*nativeSampleRate*4 + 2048
+)
+
+// workerCommandFactory allows tests to substitute worker invocation cleanly.
+var workerCommandFactory = defaultWorkerCommand
+
+func defaultWorkerCommand(args ...string) (*exec.Cmd, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	return buildWorkerCommandFor(runtime.GOOS, exe, args...)
+}
+
+// buildWorkerCommandFor resolves the isolated worker executable.
+// On macOS packaged bundles (.app/Contents/MacOS/radio-desktop), it prefers
+// the dedicated signed helper at Contents/Resources/bin/radio-speech-worker so
+// the main GUI executable keeps strict Hardened Runtime library validation.
+// On Linux, Windows, and macOS development runs without the helper, it falls
+// back to self-executing with WorkerFlag.
+func buildWorkerCommandFor(goos, exePath string, args ...string) (*exec.Cmd, error) {
+	if goos == "darwin" {
+		if helper := bundledMacOSHelperPath(exePath); helper != "" {
+			return exec.Command(helper, args...), nil
+		}
+	}
+	fullArgs := make([]string, 0, len(args)+1)
+	fullArgs = append(fullArgs, WorkerFlag)
+	fullArgs = append(fullArgs, args...)
+	return exec.Command(exePath, fullArgs...), nil
+}
+
+func bundledMacOSHelperPath(exePath string) string {
+	if exePath == "" {
+		return ""
+	}
+	resolved := exePath
+	if real, err := filepath.EvalSymlinks(exePath); err == nil {
+		resolved = real
+	}
+	macOSDir := filepath.Dir(resolved)
+	if filepath.Base(macOSDir) != "MacOS" {
+		return ""
+	}
+	contentsDir := filepath.Dir(macOSDir)
+	if filepath.Base(contentsDir) != "Contents" {
+		return ""
+	}
+	candidate := filepath.Join(contentsDir, "Resources", "bin", "radio-speech-worker")
+	info, err := os.Lstat(candidate)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		return ""
+	}
+	return candidate
+}
+
+// RunWorkerMain executes the isolated native sherpa-onnx worker CLI.
+// Supported invocations:
+//
+//	--check-runtime <runtimeDir>
+//	--chunks <jsonConfig>
+func RunWorkerMain(args []string) int {
+	if err := runWorkerCLI(args, os.Stdin, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 1
+	}
+	return 0
+}
+
+func runWorkerCLI(args []string, stdin io.Reader, stdout io.Writer) error {
+	if len(args) != 2 {
+		return errors.New("invalid speech worker arguments")
+	}
+	switch args[0] {
+	case "--check-runtime":
+		api, err := loadVerifiedSherpaAPI(context.Background(), args[1])
+		if err != nil {
+			return err
+		}
+		ver := strings.TrimSpace(copyCString(api.getVersionStr()))
+		_, err = fmt.Fprintln(stdout, ver)
+		return err
+	case "--chunks":
+		var cfg nativeWorkerConfig
+		if err := json.Unmarshal([]byte(args[1]), &cfg); err != nil {
+			return fmt.Errorf("invalid speech worker config: %w", err)
+		}
+		return runNativeChunks(context.Background(), cfg, stdin, stdout)
+	default:
+		return fmt.Errorf("unknown speech worker mode: %q", args[0])
+	}
+}
+
+type chunkRequest struct {
+	Path        string `json:"path"`
+	ClipStartMs *int64 `json:"clip_start_ms,omitempty"`
+	ClipEndMs   *int64 `json:"clip_end_ms,omitempty"`
+}
+
+func runNativeChunks(ctx context.Context, cfg nativeWorkerConfig, stdin io.Reader, stdout io.Writer) error {
+	eng, err := newNativeEngine(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer eng.close()
+
+	emit := func(ev workerEvent) error {
+		ev.V = 1
+		ev.Epoch = cfg.Epoch
+		raw, err := json.Marshal(ev)
+		if err != nil {
+			return err
+		}
+		raw = append(raw, '\n')
+		_, err = stdout.Write(raw)
+		return err
+	}
+
+	if err := emit(workerEvent{Type: "ready"}); err != nil {
+		return err
+	}
+
+	br := bufio.NewReaderSize(stdin, 8192)
+	for {
+		line, err := readBoundedLine(br, maxChunkRequestBytes)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+		trimmed := strings.TrimSpace(string(line))
+		if trimmed == "" {
+			continue
+		}
+		var req chunkRequest
+		if err := json.Unmarshal([]byte(trimmed), &req); err != nil {
+			return fmt.Errorf("invalid chunk request: %w", err)
+		}
+		if req.Path == "" {
+			return errors.New("missing chunk path")
+		}
+		info, err := os.Stat(req.Path)
+		if err != nil {
+			return err
+		}
+		if info.Size() > maxPCMChunkBytes {
+			return errors.New("oversized PCM chunk")
+		}
+		if info.Size()%4 != 0 {
+			return errors.New("truncated PCM sample")
+		}
+		eng.api.vadReset(eng.vad)
+		if err := processPCMFile(eng, req.Path, req.ClipStartMs, req.ClipEndMs, emit); err != nil {
+			return err
+		}
+	}
+}
+
+func processPCMFile(
+	eng *nativeEngine,
+	pcmPath string,
+	clipStartMs, clipEndMs *int64,
+	emit func(workerEvent) error,
+) error {
+	f, err := os.Open(pcmPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	var (
+		hasClip bool
+		clipLo  int64
+		clipHi  int64
+	)
+	if clipStartMs != nil && clipEndMs != nil {
+		hasClip = true
+		clipLo = (*clipStartMs * nativeSampleRate) / 1000
+		clipHi = (*clipEndMs * nativeSampleRate) / 1000
+	}
+
+	drain := func() error {
+		for eng.api.vadEmpty(eng.vad) == 0 {
+			seg := eng.api.vadFront(eng.vad)
+			if seg == nil {
+				eng.api.vadPop(eng.vad)
+				continue
+			}
+			start := seg.start
+			n := int(seg.n)
+			var samples []float32
+			if n > 0 && seg.samples != nil {
+				samples = make([]float32, n)
+				copy(samples, unsafe.Slice(seg.samples, n))
+			}
+			eng.api.destroySpeechSegment(seg)
+			eng.api.vadPop(eng.vad)
+
+			if len(samples) == 0 || start < 0 {
+				continue
+			}
+			if hasClip {
+				segEnd := start + int64(len(samples))
+				effStart := max(start, clipLo)
+				effEnd := min(segEnd, clipHi)
+				if effEnd <= effStart {
+					continue
+				}
+				samples = samples[effStart-start : effEnd-start]
+				start = effStart
+			}
+
+			const maxSliceSamples = nativeMaxSliceSecs * nativeSampleRate
+			for cut := 0; cut < len(samples); cut += maxSliceSamples {
+				endIdx := min(cut+maxSliceSamples, len(samples))
+				slice := samples[cut:endIdx]
+				if err := emit(workerEvent{Type: "decoding"}); err != nil {
+					return err
+				}
+				text := eng.decodeSamples(slice)
+				if text != "" {
+					startMs := (start + int64(cut)) * 1000 / nativeSampleRate
+					endMs := max(startMs+1, (start+int64(endIdx))*1000/nativeSampleRate)
+					if err := emit(workerEvent{
+						Type:    "segment",
+						StartMs: startMs,
+						EndMs:   endMs,
+						Text:    text,
+						LagMs:   0,
+					}); err != nil {
+						return err
+					}
+				}
+				if err := emit(workerEvent{Type: "listening"}); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+
+	rawBuf := make([]byte, nativeVADWindow*4)
+	frame := make([]float32, nativeVADWindow)
+	for {
+		nBytes, rerr := io.ReadFull(f, rawBuf)
+		if nBytes > 0 {
+			if nBytes%4 != 0 {
+				return errors.New("truncated PCM sample")
+			}
+			nSamples := nBytes / 4
+			for i := range nSamples {
+				v := math.Float32frombits(binary.LittleEndian.Uint32(rawBuf[i*4 : i*4+4]))
+				if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+					return errors.New("invalid PCM sample")
+				}
+				frame[i] = v
+			}
+			for i := nSamples; i < nativeVADWindow; i++ {
+				frame[i] = 0
+			}
+			eng.api.vadAcceptWaveform(eng.vad, &frame[0], nativeVADWindow)
+			if err := drain(); err != nil {
+				return err
+			}
+		}
+		if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
+			break
+		}
+		if rerr != nil {
+			return rerr
+		}
+	}
+
+	eng.api.vadFlush(eng.vad)
+	if err := drain(); err != nil {
+		return err
+	}
+	return emit(workerEvent{Type: "done"})
+}

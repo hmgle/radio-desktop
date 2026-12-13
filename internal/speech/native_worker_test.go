@@ -1,0 +1,262 @@
+package speech
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"unsafe"
+)
+
+func TestMain(m *testing.M) {
+	if len(os.Args) >= 2 && os.Args[1] == WorkerFlag {
+		os.Exit(RunWorkerMain(os.Args[2:]))
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "--test-fake-worker" {
+		switch os.Args[2] {
+		case "ok-version":
+			_, _ = os.Stdout.WriteString(NativeRuntimeVersion + "\n")
+			os.Exit(0)
+		case "bad-version":
+			_, _ = os.Stdout.WriteString("1.9.9\n")
+			os.Exit(0)
+		case "crash":
+			_, _ = os.Stderr.WriteString("simulated native SIGABRT in onnxruntime\n")
+			os.Exit(134)
+		}
+	}
+	os.Exit(m.Run())
+}
+
+func TestSherpaCABIStructLayout(t *testing.T) {
+	if unsafe.Sizeof(uintptr(0)) != 8 {
+		t.Skip("64-bit ABI layout assertions")
+	}
+	if got := unsafe.Sizeof(cSherpaFeatureConfig{}); got != 8 {
+		t.Fatalf("cSherpaFeatureConfig size = %d, want 8", got)
+	}
+	if got := unsafe.Sizeof(cSherpaOfflineSenseVoiceConfig{}); got != 24 {
+		t.Fatalf("cSherpaOfflineSenseVoiceConfig size = %d, want 24", got)
+	}
+	if got := unsafe.Sizeof(cSherpaOfflineQwen3ASRConfig{}); got != 64 {
+		t.Fatalf("cSherpaOfflineQwen3ASRConfig size = %d, want 64", got)
+	}
+	if got := unsafe.Sizeof(cSherpaSileroVadConfig{}); got != 32 {
+		t.Fatalf("cSherpaSileroVadConfig size = %d, want 32", got)
+	}
+	if got := unsafe.Sizeof(cSherpaSpeechSegment{}); got != 24 {
+		t.Fatalf("cSherpaSpeechSegment size = %d, want 24", got)
+	}
+	// Verify field ordering within cSherpaOfflineModelConfig.
+	var mc cSherpaOfflineModelConfig
+	if unsafe.Offsetof(mc.senseVoice) >= unsafe.Offsetof(mc.qwen3ASR) {
+		t.Fatalf("expected senseVoice before qwen3ASR")
+	}
+	if unsafe.Offsetof(mc.qwen3ASR) >= unsafe.Offsetof(mc.cohereTranscribe) {
+		t.Fatalf("expected qwen3ASR before cohereTranscribe")
+	}
+	if unsafe.Offsetof(mc.tokens) >= unsafe.Offsetof(mc.senseVoice) {
+		t.Fatalf("expected tokens before senseVoice")
+	}
+}
+
+func TestBuildWorkerCommandForMacOSBundleAndFallback(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permissions test")
+	}
+	tmp := t.TempDir()
+	appDir := filepath.Join(tmp, "radio-desktop.app")
+	macOSDir := filepath.Join(appDir, "Contents", "MacOS")
+	helperDir := filepath.Join(appDir, "Contents", "Resources", "bin")
+	if err := os.MkdirAll(macOSDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(helperDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mainExe := filepath.Join(macOSDir, "radio-desktop")
+	if err := os.WriteFile(mainExe, []byte("exe"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Without helper binary, macOS falls back to self-exec with WorkerFlag.
+	cmd, err := buildWorkerCommandFor("darwin", mainExe, "--check-runtime", "/rt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd.Path != mainExe || len(cmd.Args) != 4 || cmd.Args[1] != WorkerFlag || cmd.Args[2] != "--check-runtime" {
+		t.Fatalf("unexpected fallback cmd: path=%q args=%q", cmd.Path, cmd.Args)
+	}
+
+	// Non-executable helper must NOT be used.
+	helperPath := filepath.Join(helperDir, "radio-speech-worker")
+	if err := os.WriteFile(helperPath, []byte("helper"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd, err = buildWorkerCommandFor("darwin", mainExe, "--check-runtime", "/rt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd.Path != mainExe {
+		t.Fatalf("non-executable helper must not be selected, got %q", cmd.Path)
+	}
+
+	// Executable regular helper inside Contents/Resources/bin MUST be selected on darwin.
+	if err := os.Chmod(helperPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd, err = buildWorkerCommandFor("darwin", mainExe, "--check-runtime", "/rt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd.Path != helperPath || len(cmd.Args) != 3 || cmd.Args[1] != "--check-runtime" {
+		t.Fatalf("expected macOS helper selected, got path=%q args=%q", cmd.Path, cmd.Args)
+	}
+
+	// Symlink helper must be rejected (must be regular file sealed inside bundle).
+	if err := os.Remove(helperPath); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(tmp, "outside-helper")
+	if err := os.WriteFile(outside, []byte("evil"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, helperPath); err != nil {
+		t.Fatal(err)
+	}
+	cmd, err = buildWorkerCommandFor("darwin", mainExe, "--check-runtime", "/rt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd.Path != mainExe {
+		t.Fatalf("symlink helper must be rejected, got %q", cmd.Path)
+	}
+
+	// Linux/Windows always use self-exec even if a sibling Resources/bin helper exists.
+	cmd, err = buildWorkerCommandFor("linux", mainExe, "--check-runtime", "/rt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd.Path != mainExe || cmd.Args[1] != WorkerFlag {
+		t.Fatalf("expected linux self-exec, got path=%q args=%q", cmd.Path, cmd.Args)
+	}
+}
+
+func TestSetupRuntimeAndPrepareAllAndCrashIsolation(t *testing.T) {
+	if err := ensurePlatform(); err != nil {
+		t.Skipf("platform unsupported: %v", err)
+	}
+
+	modelPayload := []byte("fake-sensevoice-model-bytes")
+	vadPayload := []byte("fake-silero-vad-bytes")
+	var rawArchive []byte
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sherpa-test.tar.bz2":
+			_, _ = w.Write(rawArchive)
+		case "/model.onnx":
+			_, _ = w.Write(modelPayload)
+		case "/vad.onnx":
+			_, _ = w.Write(vadPayload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	rawArchive, rtSpec := testRuntimeFixture(t, srv.URL+"/sherpa-test.tar.bz2")
+
+	// Override worker probe subprocess to return NativeRuntimeVersion without loading fake .so bytes.
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevFactory := workerCommandFactory
+	t.Cleanup(func() { workerCommandFactory = prevFactory })
+
+	probeMode := "ok-version"
+	workerCommandFactory = func(args ...string) (*exec.Cmd, error) {
+		return exec.Command(exe, "--test-fake-worker", probeMode), nil
+	}
+
+	mgr := NewManager()
+	mgr.runtimeManifest = map[string]RuntimeSpec{
+		CurrentPlatformLabel(): rtSpec,
+	}
+	mgr.manifest = []ModelSpec{
+		{
+			ID:      DefaultModelID,
+			License: "MIT",
+			Files: []ModelFile{
+				{Path: "model.int8.onnx", URL: srv.URL + "/model.onnx", Size: int64(len(modelPayload)), SHA256: sha256Hex(modelPayload)},
+			},
+		},
+		{
+			ID:      VADModelID,
+			License: "MIT",
+			Files: []ModelFile{
+				{Path: "silero_vad.onnx", URL: srv.URL + "/vad.onnx", Size: int64(len(vadPayload)), SHA256: sha256Hex(vadPayload)},
+			},
+		},
+	}
+
+	dataDir := t.TempDir()
+	// Leave a pre-existing legacy Python venv directory untouched to prove L1 preserves it.
+	legacyDir := filepath.Join(RootDir(dataDir), "runtime-2.0.1-v1")
+	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacyMarker := filepath.Join(legacyDir, "keep-me")
+	if err := os.WriteFile(legacyMarker, []byte("legacy"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := Config{DataDir: dataDir, Model: DefaultModelID}
+	var progressEvents []TaskProgress
+	if err := mgr.PrepareAll(context.Background(), cfg, DefaultModelID, func(p TaskProgress) {
+		progressEvents = append(progressEvents, p)
+	}); err != nil {
+		t.Fatalf("PrepareAll: %v", err)
+	}
+	if len(progressEvents) == 0 {
+		t.Fatalf("expected progress events from PrepareAll")
+	}
+	for _, p := range progressEvents {
+		if p.Kind != "prepare" {
+			t.Fatalf("expected Kind=prepare, got %q", p.Kind)
+		}
+	}
+	// Legacy venv must still exist untouched.
+	if _, err := os.Stat(legacyMarker); err != nil {
+		t.Fatalf("expected legacy runtime-2.0.1-v1 preserved, got %v", err)
+	}
+
+	// Verify Doctor sees both RuntimeOK and ModelOK.
+	doc := mgr.Doctor(context.Background(), cfg)
+	if !doc.RuntimeOK || !doc.ModelOK {
+		t.Fatalf("expected RuntimeOK and ModelOK after PrepareAll, got %+v", doc)
+	}
+
+	// Simulated native crash during probe must NOT crash parent and must report ErrRuntime with stderr.
+	probeMode = "crash"
+	docCrash := mgr.Doctor(context.Background(), cfg)
+	if docCrash.RuntimeOK || !strings.Contains(docCrash.RuntimeDetail, "simulated native SIGABRT") {
+		t.Fatalf("expected isolated crash diagnostic, got %+v", docCrash)
+	}
+	if err := mgr.checkRuntime(context.Background(), cfg, false); !errors.Is(err, ErrRuntime) {
+		t.Fatalf("expected ErrRuntime on worker crash, got %v", err)
+	}
+
+	// Simulated unexpected version from worker must fail with ErrRuntime.
+	probeMode = "bad-version"
+	if err := mgr.checkRuntime(context.Background(), cfg, false); !errors.Is(err, ErrRuntime) {
+		t.Fatalf("expected ErrRuntime on version mismatch, got %v", err)
+	}
+}
