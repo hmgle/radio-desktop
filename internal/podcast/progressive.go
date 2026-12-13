@@ -410,9 +410,9 @@ func GenerateProgressiveTranscript(ctx context.Context, params ProgressiveParams
 			windowSet: make(map[int64]struct{}),
 		}
 	}
-	if len(partial.Segments) > 0 && params.OnCues != nil {
-		baseline := make([]model.PodcastTranscriptCue, len(partial.Segments))
-		copy(baseline, partial.Segments)
+	baseline := make([]model.PodcastTranscriptCue, len(partial.Segments))
+	copy(baseline, partial.Segments)
+	if params.OnCues != nil {
 		params.OnCues(true, baseline)
 	}
 

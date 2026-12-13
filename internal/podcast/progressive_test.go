@@ -154,6 +154,8 @@ func TestGenerateProgressiveTranscriptEndToEndAndPromotion(t *testing.T) {
 	follower := NewProgressiveFollower(ep, 16_000) // Start at window 1 first!
 
 	var order []int64
+	var resetCalls int
+	var firstResetLen = -1
 	var streamed []model.PodcastTranscriptCue
 
 	cues, err := GenerateProgressiveTranscript(context.Background(), ProgressiveParams{
@@ -191,12 +193,22 @@ func TestGenerateProgressiveTranscriptEndToEndAndPromotion(t *testing.T) {
 				},
 			}, nil
 		},
-		OnCues: func(_ bool, batch []model.PodcastTranscriptCue) {
+		OnCues: func(reset bool, batch []model.PodcastTranscriptCue) {
+			if reset {
+				resetCalls++
+				if firstResetLen < 0 {
+					firstResetLen = len(batch)
+				}
+				return
+			}
 			streamed = append(streamed, batch...)
 		},
 	})
 	if err != nil {
 		t.Fatalf("GenerateProgressiveTranscript: %v", err)
+	}
+	if resetCalls != 1 || firstResetLen != 0 {
+		t.Fatalf("expected explicit initial empty reset before incremental cues, got resetCalls=%d firstResetLen=%d", resetCalls, firstResetLen)
 	}
 	// Window 1 should run BEFORE window 0 because follower started at 16_000ms.
 	if len(order) != 2 || order[0] != 14_000 || order[1] != 0 {

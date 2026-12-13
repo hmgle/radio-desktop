@@ -49,6 +49,7 @@ func ConfigurePodcasts(s *Service, dataDir string) {
 	speech.CleanupTempChunks(dataDir)
 	s.ensureSpeechManager()
 	s.ensureSubtitles()
+	coord := s.ensureEpisodeCoordinator()
 	var transport http.RoundTripper = netproxy.Transport()
 	if s.network != nil && s.network.Transport != nil {
 		transport = s.network.Transport
@@ -72,6 +73,7 @@ func ConfigurePodcasts(s *Service, dataDir string) {
 		IsSubtitleActive: func(episodeID string) bool {
 			return s.isSubtitleActive(episodeID)
 		},
+		Coordinator: coord,
 		OnChanged: func(reason string) {
 			if s.ctx.Err() == nil {
 				_ = EventPodcastChanged.Broadcast(reason)
@@ -849,8 +851,10 @@ func (s *Service) PodcastLoadTranscript(ctx context.Context, episodeID string) (
 // PodcastImportTranscriptDialog opens a native file picker for a UTF-8 .vtt/.srt
 // file and imports it for episodeID. Returns empty slice with nil error if cancelled.
 func (s *Service) PodcastImportTranscriptDialog(episodeID string) ([]model.PodcastTranscriptCue, error) {
-	ep, err := s.store.GetPodcastEpisode(episodeID)
-	if err != nil {
+	if s.ensureEpisodeCoordinator().IsTranscriptionActive(episodeID) {
+		return nil, podcast.ErrSubtitleBusy
+	}
+	if _, err := s.store.GetPodcastEpisode(episodeID); err != nil {
 		return nil, err
 	}
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
@@ -861,7 +865,26 @@ func (s *Service) PodcastImportTranscriptDialog(episodeID string) ([]model.Podca
 	if err != nil || len(paths) == 0 {
 		return nil, err
 	}
-	cues, err := podcast.ImportTranscript(s.podcastDataDir(), ep.PodcastEpisode, paths[0])
+	return s.importTranscriptFile(episodeID, paths[0])
+}
+
+func (s *Service) importTranscriptFile(episodeID, filePath string) ([]model.PodcastTranscriptCue, error) {
+	if !s.beginJob() {
+		return nil, context.Canceled
+	}
+	defer s.workers.Done()
+
+	coord := s.ensureEpisodeCoordinator()
+	if err := coord.TryAcquire(episodeID, podcast.OpImport); err != nil {
+		return nil, err
+	}
+	defer coord.Release(episodeID, podcast.OpImport)
+
+	ep, err := s.store.GetPodcastEpisode(episodeID)
+	if err != nil {
+		return nil, err
+	}
+	cues, err := podcast.ImportTranscript(s.podcastDataDir(), ep.PodcastEpisode, filePath)
 	if err == nil && len(cues) > 0 {
 		s.emitSubtitleCues(PodcastSubtitleCuesEvent{
 			EpisodeID: ep.ID,

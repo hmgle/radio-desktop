@@ -60,9 +60,6 @@ func Close(s *Service) {
 		if s.podcastMgr != nil {
 			s.podcastMgr.Close()
 		}
-		if s.subtitles != nil {
-			s.subtitles.close()
-		}
 		s.mu.Lock()
 		sc := s.stopPlaybackLocked()
 		s.mu.Unlock()

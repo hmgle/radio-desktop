@@ -28,6 +28,7 @@ type Manager struct {
 	refreshHoursFn         func() int
 	activeEpisodeIDFn      func() string
 	isSubtitleActiveFn     func(episodeID string) bool
+	coord                  *EpisodeCoordinator
 	onChanged              func(reason string)
 	onProgress             func(ev DownloadProgressEvent)
 	onActiveDownloadsDelta func()
@@ -50,6 +51,7 @@ type ManagerConfig struct {
 	RefreshHours             func() int
 	ActiveEpisodeID          func() string
 	IsSubtitleActive         func(episodeID string) bool
+	Coordinator              *EpisodeCoordinator
 	OnChanged                func(reason string)
 	OnProgress               func(ev DownloadProgressEvent)
 	OnActiveDownloadsChanged func()
@@ -65,6 +67,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 		refreshHoursFn:         cfg.RefreshHours,
 		activeEpisodeIDFn:      cfg.ActiveEpisodeID,
 		isSubtitleActiveFn:     cfg.IsSubtitleActive,
+		coord:                  cfg.Coordinator,
 		onChanged:              cfg.OnChanged,
 		onProgress:             cfg.OnProgress,
 		onActiveDownloadsDelta: cfg.OnActiveDownloadsChanged,
@@ -129,7 +132,26 @@ func (m *Manager) IsDownloadActive(episodeID string) bool {
 }
 
 func (m *Manager) isSubtitleBusy(episodeID string) bool {
+	if m.coord != nil && m.coord.IsTranscriptionActive(episodeID) {
+		return true
+	}
 	return m.isSubtitleActiveFn != nil && m.isSubtitleActiveFn(episodeID)
+}
+
+func (m *Manager) acquireDownloadOp(episodeID string) error {
+	if m.coord != nil {
+		return m.coord.TryAcquire(episodeID, OpDownload)
+	}
+	if m.isSubtitleActiveFn != nil && m.isSubtitleActiveFn(episodeID) {
+		return ErrSubtitleBusy
+	}
+	return nil
+}
+
+func (m *Manager) releaseDownloadOp(episodeID string) {
+	if m.coord != nil {
+		m.coord.Release(episodeID, OpDownload)
+	}
 }
 
 func (m *Manager) downloadDir() string {
@@ -169,9 +191,10 @@ func (m *Manager) emitProgress(dl model.PodcastDownload) {
 
 // EnqueueDownload queues an episode for offline download (or resumes a paused/failed one).
 func (m *Manager) EnqueueDownload(episodeID string) (model.PodcastDownload, error) {
-	if m.isSubtitleBusy(episodeID) {
-		return model.PodcastDownload{}, ErrSubtitleBusy
+	if err := m.acquireDownloadOp(episodeID); err != nil {
+		return model.PodcastDownload{}, err
 	}
+	defer m.releaseDownloadOp(episodeID)
 	ep, err := m.store.GetPodcastEpisode(episodeID)
 	if err != nil {
 		return model.PodcastDownload{}, err
@@ -215,9 +238,10 @@ func (m *Manager) CancelDownload(episodeID string) (model.PodcastDownload, error
 
 // RemoveDownload removes both the downloaded audio file and any staging file.
 func (m *Manager) RemoveDownload(episodeID string) error {
-	if m.isSubtitleBusy(episodeID) {
-		return ErrSubtitleBusy
+	if err := m.acquireDownloadOp(episodeID); err != nil {
+		return err
 	}
+	defer m.releaseDownloadOp(episodeID)
 	m.cancelActive(episodeID)
 	dl, found, err := m.store.GetPodcastDownload(episodeID)
 	if err != nil {
@@ -248,9 +272,10 @@ func (m *Manager) RemoveDownload(episodeID string) error {
 }
 
 func (m *Manager) transitionDownload(episodeID, targetState string, removeStaging bool) (model.PodcastDownload, error) {
-	if m.isSubtitleBusy(episodeID) {
-		return model.PodcastDownload{}, ErrSubtitleBusy
+	if err := m.acquireDownloadOp(episodeID); err != nil {
+		return model.PodcastDownload{}, err
 	}
+	defer m.releaseDownloadOp(episodeID)
 	m.cancelActive(episodeID)
 	dl, found, err := m.store.GetPodcastDownload(episodeID)
 	if err != nil {
@@ -367,9 +392,13 @@ func (m *Manager) scheduleTick() {
 		if busy || running || m.isSubtitleBusy(item.EpisodeID) {
 			continue
 		}
+		if err := m.acquireDownloadOp(item.EpisodeID); err != nil {
+			continue
+		}
 
 		claimed, ok, err := m.store.ClaimPodcastDownload(item)
 		if err != nil || !ok {
+			m.releaseDownloadOp(item.EpisodeID)
 			continue
 		}
 		dlCtx, dlCancel := context.WithCancel(m.ctx)
@@ -387,6 +416,7 @@ func (m *Manager) scheduleTick() {
 				m.mu.Lock()
 				delete(m.active, dl.EpisodeID)
 				m.mu.Unlock()
+				m.releaseDownloadOp(dl.EpisodeID)
 				if m.onActiveDownloadsDelta != nil {
 					m.onActiveDownloadsDelta()
 				}
