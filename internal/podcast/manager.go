@@ -362,7 +362,9 @@ func (m *Manager) scheduleTick() {
 				delete(m.active, dl.EpisodeID)
 				m.mu.Unlock()
 				m.wg.Done()
-				m.Wake()
+				if m.ctx.Err() == nil {
+					m.Wake()
+				}
 			}()
 			_ = m.downloadOne(dlCtx, dl)
 		}(claimed)

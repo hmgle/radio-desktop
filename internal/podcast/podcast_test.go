@@ -415,3 +415,179 @@ func TestDownloadManagerRangeResumeValidationAndCleanup(t *testing.T) {
 		t.Fatalf("expected downloaded file removed, stat err=%v", err)
 	}
 }
+
+func TestDownloadEarlyMkdirFailureDoesNotSpinHotLoop(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Point download directory at a regular file so os.MkdirAll fails immediately.
+	blockingFile := filepath.Join(dir, "not-a-dir")
+	if err := os.WriteFile(blockingFile, []byte("file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	feed, err := st.SubscribePodcast(model.PodcastPreview{
+		Feed: model.PodcastFeed{URL: "https://example.test/rss.xml", Title: "Broken Dir Show"},
+		Episodes: []model.PodcastEpisode{
+			{GUID: "ep1", Title: "Ep 1", URL: "https://example.test/ep1.mp3", Mime: "audio/mpeg"},
+		},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eps, err := st.QueryPodcastLibrary(context.Background(), model.PodcastLibraryQuery{View: "all", FeedID: feed.ID})
+	if err != nil || len(eps.Items) != 1 {
+		t.Fatalf("list: %+v, %v", eps, err)
+	}
+	ep := eps.Items[0]
+
+	var failedEvents atomic.Int32
+	mgr := NewManager(ManagerConfig{
+		Store:       st,
+		Client:      NewClient(nil),
+		DataDir:     dir,
+		DownloadDir: func() string { return blockingFile },
+		OnProgress: func(ev DownloadProgressEvent) {
+			if ev.State == model.DownloadFailed {
+				failedEvents.Add(1)
+			}
+		},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr.Start(ctx)
+	defer mgr.Close()
+
+	if _, err := mgr.EnqueueDownload(ep.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		dl, found, _ := st.GetPodcastDownload(ep.ID)
+		if found && dl.State == model.DownloadFailed {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	// Let the loop settle briefly and confirm it did NOT keep re-claiming in a hot loop.
+	time.Sleep(150 * time.Millisecond)
+
+	dl, found, err := st.GetPodcastDownload(ep.ID)
+	if err != nil || !found || dl.State != model.DownloadFailed || dl.Error == "" {
+		t.Fatalf("expected single transition to DownloadFailed, got %+v (found=%v err=%v)", dl, found, err)
+	}
+	if dl.Generation != 2 {
+		t.Fatalf("expected generation=2 (enqueue + single claim), got %d (possible hot loop)", dl.Generation)
+	}
+	if n := failedEvents.Load(); n != 1 {
+		t.Fatalf("expected exactly 1 failed event, got %d", n)
+	}
+}
+
+func TestDownload206ContentRangeValidationRejectsTruncatedAndMismatched(t *testing.T) {
+	audioPayload := append([]byte("ID3\x03\x00\x00\x00\x00\x00\x00"), make([]byte, 990)...) // 1000 bytes total
+	for i := 10; i < len(audioPayload); i++ {
+		audioPayload[i] = byte(i % 251)
+	}
+
+	cases := []struct {
+		name         string
+		contentRange string
+		body         []byte
+	}{
+		{
+			name:         "partial sub-range not reaching EOF",
+			contentRange: "bytes 100-199/1000",
+			body:         audioPayload[100:200],
+		},
+		{
+			name:         "mismatched start offset",
+			contentRange: "bytes 0-999/1000",
+			body:         audioPayload,
+		},
+		{
+			name:         "unknown total length",
+			contentRange: "bytes 100-999/*",
+			body:         audioPayload[100:],
+		},
+		{
+			name:         "missing content-range header",
+			contentRange: "",
+			body:         audioPayload[100:],
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "audio/mpeg")
+				w.Header().Set("ETag", `"etag-range"`)
+				if tc.contentRange != "" {
+					w.Header().Set("Content-Range", tc.contentRange)
+				}
+				w.Header().Set("Content-Length", fmt.Sprintf("%d", len(tc.body)))
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write(tc.body)
+			}))
+			defer srv.Close()
+
+			dir := t.TempDir()
+			st, err := store.Open(filepath.Join(dir, "radio.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+
+			feed, err := st.SubscribePodcast(model.PodcastPreview{
+				Feed: model.PodcastFeed{URL: srv.URL + "/rss.xml", Title: "Range Pod"},
+				Episodes: []model.PodcastEpisode{
+					{GUID: "ep1", Title: "Ep 1", URL: srv.URL + "/ep1.mp3", Mime: "audio/mpeg", Bytes: 1000},
+				},
+			}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			eps, _ := st.QueryPodcastLibrary(context.Background(), model.PodcastLibraryQuery{View: "all", FeedID: feed.ID})
+			ep := eps.Items[0]
+
+			mgr := NewManager(ManagerConfig{
+				Store:   st,
+				Client:  NewClient(srv.Client().Transport),
+				DataDir: dir,
+			})
+			dlDir := mgr.DownloadDir()
+			_ = os.MkdirAll(filepath.Join(dlDir, ".staging"), 0o755)
+			_ = os.WriteFile(stagingPath(dlDir, ep.ID), audioPayload[:100], 0o644)
+
+			claimed := model.PodcastDownload{
+				EpisodeID:  ep.ID,
+				State:      model.DownloadDownloading,
+				URL:        ep.URL,
+				Media:      ep.Media(),
+				Bytes:      100,
+				TotalBytes: 1000,
+				ETag:       `"etag-range"`,
+				Generation: 1,
+			}
+			if err := st.SavePodcastDownload(claimed); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := mgr.downloadOne(context.Background(), claimed); err == nil {
+				t.Fatalf("expected downloadOne to reject invalid 206 (%s)", tc.name)
+			}
+			dl, _, _ := st.GetPodcastDownload(ep.ID)
+			if dl.State != model.DownloadFailed {
+				t.Fatalf("expected DownloadFailed, got %+v", dl)
+			}
+			if _, statErr := os.Stat(DownloadPath(dlDir, ep.ID)); !os.IsNotExist(statErr) {
+				t.Fatalf("truncated/mismatched audio must not be published to final path")
+			}
+		})
+	}
+}

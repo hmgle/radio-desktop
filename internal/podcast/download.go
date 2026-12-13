@@ -69,17 +69,44 @@ func isStrongETag(etag string) bool {
 	return etag != "" && !strings.HasPrefix(etag, "W/")
 }
 
-func parseContentRangeTotal(header string) int64 {
-	// Format: bytes 0-99/1234
-	_, totalStr, ok := strings.Cut(header, "/")
-	if !ok || totalStr == "*" {
-		return 0
+type contentRange struct {
+	start int64
+	end   int64
+	total int64 // -1 when "*"
+}
+
+func parseContentRange(header string) (contentRange, bool) {
+	// RFC 9110 format: "bytes <start>-<end>/<total|*>"
+	header = strings.TrimSpace(header)
+	if len(header) < 6 || !strings.EqualFold(header[:6], "bytes ") {
+		return contentRange{}, false
 	}
-	n, err := strconv.ParseInt(strings.TrimSpace(totalStr), 10, 64)
-	if err != nil || n <= 0 {
-		return 0
+	rest := strings.TrimSpace(header[6:])
+	rangePart, totalPart, ok := strings.Cut(rest, "/")
+	if !ok {
+		return contentRange{}, false
 	}
-	return n
+	startStr, endStr, ok := strings.Cut(strings.TrimSpace(rangePart), "-")
+	if !ok {
+		return contentRange{}, false
+	}
+	start, err1 := strconv.ParseInt(strings.TrimSpace(startStr), 10, 64)
+	end, err2 := strconv.ParseInt(strings.TrimSpace(endStr), 10, 64)
+	if err1 != nil || err2 != nil || start < 0 || end < start {
+		return contentRange{}, false
+	}
+	totalPart = strings.TrimSpace(totalPart)
+	var total int64
+	if totalPart == "*" {
+		total = -1
+	} else {
+		t, err := strconv.ParseInt(totalPart, 10, 64)
+		if err != nil || t <= 0 || end >= t {
+			return contentRange{}, false
+		}
+		total = t
+	}
+	return contentRange{start: start, end: end, total: total}, true
 }
 
 // validateDownloadedAudio performs pure-Go verification (no external ffprobe):
@@ -157,17 +184,17 @@ func looksLikeAudioHeader(b []byte) bool {
 func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload) error {
 	epDetail, err := m.store.GetPodcastEpisode(claimed.EpisodeID)
 	if err != nil {
-		return err
+		return m.failDownload(claimed, err.Error(), false, 0)
 	}
 	ep := epDetail.PodcastEpisode
 	u, err := ValidateURL(ep.URL, nil)
 	if err != nil {
-		return err
+		return m.failDownload(claimed, ErrInvalidURL.Error(), false, 0)
 	}
 
 	dlDir := m.downloadDir()
 	if err := os.MkdirAll(filepath.Join(dlDir, ".staging"), 0o755); err != nil {
-		return err
+		return m.failDownload(claimed, err.Error(), false, 0)
 	}
 	finalPath := DownloadPath(dlDir, ep.ID)
 	partPath := stagingPath(dlDir, ep.ID)
@@ -244,13 +271,18 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 		return m.failDownload(dl, fmt.Sprintf("radio:podcastHTTP: %d", resp.StatusCode), false, 0)
 	}
 
-	resuming := resp.StatusCode == http.StatusPartialContent && offset > 0
+	resuming := resp.StatusCode == http.StatusPartialContent
 	var totalBytes int64
 	if resuming {
-		totalBytes = parseContentRangeTotal(resp.Header.Get("Content-Range"))
-		if totalBytes == 0 && resp.ContentLength > 0 {
-			totalBytes = offset + resp.ContentLength
+		cr, ok := parseContentRange(resp.Header.Get("Content-Range"))
+		if !ok || cr.start != offset || cr.total <= 0 || cr.end != cr.total-1 {
+			return m.failDownload(dl, ErrInvalidAudio.Error(), false, 0)
 		}
+		expectedRangeLen := cr.end - cr.start + 1
+		if resp.ContentLength >= 0 && resp.ContentLength != expectedRangeLen {
+			return m.failDownload(dl, ErrInvalidAudio.Error(), false, 0)
+		}
+		totalBytes = cr.total
 	} else {
 		offset = 0
 		if resp.ContentLength > 0 {
@@ -268,7 +300,7 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 	}
 
 	flags := os.O_CREATE | os.O_WRONLY
-	if resuming {
+	if resuming && offset > 0 {
 		flags |= os.O_APPEND
 	} else {
 		flags |= os.O_TRUNC
@@ -349,8 +381,10 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 	}
 
 	expectedSize := int64(0)
-	if resp.ContentLength > 0 {
-		expectedSize = offset + resp.ContentLength
+	if resuming {
+		expectedSize = totalBytes
+	} else if resp.ContentLength > 0 {
+		expectedSize = resp.ContentLength
 	}
 	if err := validateDownloadedAudio(partPath, expectedSize, resp.Header.Get("Content-Type")); err != nil {
 		_ = os.Remove(partPath)
