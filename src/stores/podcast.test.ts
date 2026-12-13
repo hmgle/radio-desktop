@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { PodcastEpisodeDetail, PodcastFeed } from "../mygo";
+import type { PodcastDirectoryItem, PodcastEpisodeDetail, PodcastFeed } from "../mygo";
 
 vi.mock("../mygo", () => ({
   Service: {
@@ -400,5 +400,206 @@ describe("podcast store", () => {
     expect(afterUnsub.discoverSearch?.shows[0]?.localFeedId).toBeUndefined();
     expect(afterUnsub.discoverSearch?.episodes[0]?.localFeedId).toBeUndefined();
     expect(afterUnsub.activeChannelShows[0]?.localFeedId).toBeUndefined();
+  });
+
+  it("merges matched channel shows with lookup results without dropping unmatched IDs and exposes lookup errors", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+
+    const matchedOnly = {
+      collectionId: "6812430636",
+      collectionName: "NPR Special Merged By Name",
+      artistName: "NPR",
+      feedUrl: "https://feeds.npr.org/special.xml",
+    };
+    const sharedInitial = {
+      collectionId: "121493675",
+      collectionName: "NPR News Now",
+      artistId: "125443881",
+      artistName: "NPR",
+      feedUrl: "https://feeds.npr.org/500005/podcast.xml",
+    };
+    const lookupOnly = {
+      collectionId: "1222114325",
+      collectionName: "Up First from NPR",
+      artistId: "125443881",
+      artistName: "NPR",
+      feedUrl: "https://feeds.npr.org/510318/podcast.xml",
+    };
+    const channel = {
+      id: "id:125443881",
+      artistId: "125443881",
+      name: "NPR",
+      showCount: 2,
+      shows: [matchedOnly, sharedInitial],
+    };
+
+    // Lookup returns shared + lookupOnly, omitting matchedOnly.
+    vi.mocked(Service.podcastChannelShows).mockResolvedValueOnce([
+      { ...sharedInitial, primaryGenreName: "Daily News" },
+      lookupOnly,
+    ]);
+    await usePodcast.getState().openChannel(channel);
+    const merged = usePodcast.getState().activeChannelShows;
+    expect(merged.map((s) => s.collectionId)).toEqual(["6812430636", "121493675", "1222114325"]);
+    expect(merged[1]?.primaryGenreName).toBe("Daily News");
+    expect(usePodcast.getState().activeChannelError).toBe("");
+
+    // When lookup fails with initial matched shows present, keep matched shows AND surface the error.
+    vi.mocked(Service.podcastChannelShows).mockRejectedValueOnce(new Error("radio:podcastRateLimited"));
+    await usePodcast.getState().openChannel({ ...channel, id: "id:125443881-retry" });
+    expect(usePodcast.getState().activeChannelShows.map((s) => s.collectionId)).toEqual(["6812430636", "121493675"]);
+    expect(usePodcast.getState().activeChannelError).toContain("podcastRateLimited");
+  });
+
+  it("preserves subscription mutations made while channel lookup, search, or charts responses are in flight", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+
+    const showInit = {
+      collectionId: "1",
+      collectionName: "Initial Show",
+      artistId: "55",
+      artistName: "Net",
+      feedUrl: "https://example.test/init.xml",
+    };
+    const showUnsub = {
+      collectionId: "2",
+      collectionName: "Unsub Show",
+      artistId: "55",
+      artistName: "Net",
+      feedUrl: "https://example.test/unsub.xml",
+      localFeedId: "feed-unsub",
+    };
+    const showLookupOnly = {
+      collectionId: "3",
+      collectionName: "Lookup Only Show",
+      artistId: "55",
+      artistName: "Net",
+      feedUrl: "https://example.test/lookup-only.xml",
+    };
+
+    let resolveLookup!: (v: PodcastDirectoryItem[]) => void;
+    vi.mocked(Service.podcastChannelShows).mockImplementationOnce(
+      () => new Promise((r) => { resolveLookup = r; }),
+    );
+    vi.mocked(Service.podcastSubscribe).mockImplementation(async (rawURL) => ({
+      ...sampleFeed,
+      id: rawURL.includes("lookup-only") ? "feed-lookup-only" : "feed-init",
+      url: rawURL,
+    }));
+    vi.mocked(Service.podcastUnsubscribe).mockResolvedValue(undefined);
+    vi.mocked(Service.podcastListFeeds).mockResolvedValue([]);
+    vi.mocked(Service.podcastLibrary).mockResolvedValue({ items: [], total: 0, offset: 0, hasMore: false });
+
+    const lookupTask = usePodcast.getState().openChannel({
+      id: "id:55",
+      artistId: "55",
+      name: "Net",
+      showCount: 2,
+      shows: [showInit, showUnsub],
+    });
+
+    // While lookup is still pending: subscribe to showInit, subscribe to showLookupOnly, and unsubscribe showUnsub.
+    await usePodcast.getState().confirmSubscribe("https://example.test/init.xml");
+    await usePodcast.getState().confirmSubscribe("https://example.test/lookup-only.xml");
+    await usePodcast.getState().unsubscribeFeed("feed-unsub");
+
+    // Delayed lookup resolves with stale pre-mutation localFeedId values.
+    resolveLookup([
+      { ...showInit, localFeedId: undefined },
+      { ...showUnsub, localFeedId: "feed-unsub" },
+      { ...showLookupOnly, localFeedId: undefined },
+    ]);
+    await lookupTask;
+
+    const afterLookup = usePodcast.getState().activeChannelShows;
+    expect(afterLookup.find((s) => s.collectionId === "1")?.localFeedId).toBe("feed-init");
+    expect(afterLookup.find((s) => s.collectionId === "2")?.localFeedId).toBeUndefined();
+    expect(afterLookup.find((s) => s.collectionId === "3")?.localFeedId).toBe("feed-lookup-only");
+
+    // Same in-flight protection for delayed searchDirectory and loadCharts responses.
+    let resolveSearch!: (v: Awaited<ReturnType<typeof Service.podcastSearchGrouped>>) => void;
+    vi.mocked(Service.podcastSearchGrouped).mockImplementationOnce(
+      () => new Promise((r) => { resolveSearch = r; }),
+    );
+    const searchTask = usePodcast.getState().searchDirectory("Net", "US");
+    await usePodcast.getState().confirmSubscribe("https://example.test/search-sub.xml");
+    resolveSearch({
+      query: "Net",
+      country: "US",
+      topResults: [{ kind: "show", show: { collectionId: "9", collectionName: "Search Sub", artistName: "Net", feedUrl: "https://example.test/search-sub.xml" } }],
+      shows: [{ collectionId: "9", collectionName: "Search Sub", artistName: "Net", feedUrl: "https://example.test/search-sub.xml" }],
+      channels: [],
+      episodes: [],
+    });
+    await searchTask;
+    expect(usePodcast.getState().discoverSearch?.shows[0]?.localFeedId).toBe("feed-init");
+    expect(usePodcast.getState().discoverSearch?.topResults[0]?.show?.localFeedId).toBe("feed-init");
+
+    let resolveCharts!: (v: Awaited<ReturnType<typeof Service.podcastCharts>>) => void;
+    vi.mocked(Service.podcastCharts).mockImplementationOnce(
+      () => new Promise((r) => { resolveCharts = r; }),
+    );
+    const chartsTask = usePodcast.getState().loadCharts({ country: "US", random: false });
+    await usePodcast.getState().unsubscribeFeed("feed-chart-old");
+    resolveCharts({
+      country: "US",
+      random: false,
+      items: [{ collectionId: "10", collectionName: "Chart Show", artistName: "Host", feedUrl: "https://example.test/c.xml", localFeedId: "feed-chart-old" }],
+    });
+    await chartsTask;
+    expect(usePodcast.getState().discoverItems[0]?.localFeedId).toBeUndefined();
+  });
+
+  it("clears stale discover results when a subsequent search, region switch, or charts load fails", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+
+    const showA = {
+      collectionId: "1",
+      collectionName: "Alpha Show",
+      artistName: "Alpha",
+      feedUrl: "https://example.test/a.xml",
+    };
+    vi.mocked(Service.podcastSearchGrouped)
+      .mockResolvedValueOnce({
+        query: "Alpha",
+        country: "US",
+        topResults: [{ kind: "show", show: showA }],
+        shows: [showA],
+        channels: [],
+        episodes: [],
+      })
+      .mockRejectedValueOnce(new Error("radio:podcastRateLimited"));
+
+    await usePodcast.getState().searchDirectory("Alpha", "US");
+    expect(usePodcast.getState().discoverSearch?.shows).toHaveLength(1);
+
+    // Search B fails -> A's results must be cleared rather than shown under query B.
+    await usePodcast.getState().searchDirectory("Beta", "US");
+    expect(usePodcast.getState().discoverQuery).toBe("Beta");
+    expect(usePodcast.getState().discoverSearch).toBeNull();
+    expect(usePodcast.getState().discoverItems).toEqual([]);
+    expect(usePodcast.getState().discoverError).toContain("podcastRateLimited");
+
+    // Search A succeeds again, then switching back to Top Charts fails -> must not show A's shows as charts.
+    vi.mocked(Service.podcastSearchGrouped).mockResolvedValueOnce({
+      query: "Alpha",
+      country: "US",
+      topResults: [{ kind: "show", show: showA }],
+      shows: [showA],
+      channels: [],
+      episodes: [],
+    });
+    await usePodcast.getState().searchDirectory("Alpha", "US");
+    expect(usePodcast.getState().discoverItems).toHaveLength(1);
+
+    vi.mocked(Service.podcastCharts).mockRejectedValueOnce(new Error("network down"));
+    await usePodcast.getState().loadCharts({ random: false });
+    expect(usePodcast.getState().discoverMode).toBe("charts");
+    expect(usePodcast.getState().discoverItems).toEqual([]);
+    expect(usePodcast.getState().discoverSearch).toBeNull();
+    expect(usePodcast.getState().discoverError).toContain("network down");
   });
 });

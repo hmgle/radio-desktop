@@ -104,6 +104,7 @@ interface PodcastState {
   discoverMode: "charts" | "random" | "search";
   discoverItems: PodcastDirectoryItem[];
   discoverSearch: PodcastSearchResult | null;
+  discoverViewSeq: number;
   discoverLoading: boolean;
   discoverError: string;
   activeChannel: PodcastDirectoryChannel | null;
@@ -213,6 +214,49 @@ let chaptersSeq = 0;
 let bookmarksSeq = 0;
 let transcriptSeq = 0;
 
+interface SubscriptionMutation {
+  seq: number;
+  kind: "subscribe" | "unsubscribe";
+  feedId: string;
+  urls: string[];
+}
+let subMutationSeq = 0;
+const subMutations: SubscriptionMutation[] = [];
+
+function recordSubMutation(kind: "subscribe" | "unsubscribe", feedId: string, urls: Iterable<string>) {
+  const unique = Array.from(new Set(Array.from(urls).filter(Boolean)));
+  subMutations.push({ seq: ++subMutationSeq, kind, feedId, urls: unique });
+  if (subMutations.length > 200) {
+    subMutations.splice(0, subMutations.length - 200);
+  }
+}
+
+function collectMatchingURLs(
+  state: PodcastState,
+  predicate: (item: { feedUrl?: string; collectionViewUrl?: string; localFeedId?: string }) => boolean,
+): string[] {
+  const urls: string[] = [];
+  const collect = (item?: { feedUrl?: string; collectionViewUrl?: string; localFeedId?: string }) => {
+    if (!item || !predicate(item)) return;
+    if (item.feedUrl) urls.push(item.feedUrl);
+    if (item.collectionViewUrl) urls.push(item.collectionViewUrl);
+  };
+  state.discoverItems.forEach(collect);
+  state.activeChannelShows.forEach(collect);
+  state.activeChannel?.shows?.forEach(collect);
+  if (state.discoverSearch) {
+    state.discoverSearch.shows.forEach(collect);
+    state.discoverSearch.episodes.forEach(collect);
+    state.discoverSearch.channels.forEach((ch) => ch.shows?.forEach(collect));
+    state.discoverSearch.topResults.forEach((tr) => {
+      collect(tr.show);
+      collect(tr.episode);
+      tr.channel?.shows?.forEach(collect);
+    });
+  }
+  return urls;
+}
+
 interface PodcastStoreHooks {
   onQueueNext?: (episodeId: string, afterEpisodeId: string) => void;
   onQueueRemoved?: (episodeId: string) => void;
@@ -224,6 +268,156 @@ let storeHooks: PodcastStoreHooks = {};
 /** Registers playback-store sync hooks without introducing a circular import. */
 export function setPodcastStoreHooks(hooks: PodcastStoreHooks) {
   storeHooks = hooks;
+}
+
+function matchesAnyURL(
+  item: { feedUrl?: string; collectionViewUrl?: string },
+  urls: string[],
+): boolean {
+  if (urls.length === 0) return false;
+  return (
+    (Boolean(item.feedUrl) && urls.includes(item.feedUrl!)) ||
+    (Boolean(item.collectionViewUrl) && urls.includes(item.collectionViewUrl!))
+  );
+}
+
+function applySubMutationsToItem<T extends { feedUrl?: string; collectionViewUrl?: string; localFeedId?: string }>(
+  item: T,
+  startSeq: number,
+  feedsByURL: Map<string, string>,
+): T {
+  let localFeedId = item.localFeedId;
+  if (!localFeedId && item.feedUrl) {
+    const known = feedsByURL.get(item.feedUrl);
+    if (known) localFeedId = known;
+  }
+  for (const m of subMutations) {
+    if (m.seq <= startSeq) continue;
+    if (m.kind === "subscribe") {
+      if (matchesAnyURL(item, m.urls)) {
+        localFeedId = m.feedId;
+      }
+    } else if (localFeedId === m.feedId || matchesAnyURL(item, m.urls)) {
+      localFeedId = undefined;
+    }
+  }
+  return localFeedId === item.localFeedId ? item : { ...item, localFeedId };
+}
+
+function buildFeedsByURL(feeds: PodcastFeed[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const f of feeds) {
+    if (f.subscribed && f.url) map.set(f.url, f.id);
+  }
+  return map;
+}
+
+function replaySubMutationsOnShows(
+  items: PodcastDirectoryItem[],
+  startSeq: number,
+  feeds: PodcastFeed[],
+): PodcastDirectoryItem[] {
+  const feedsByURL = buildFeedsByURL(feeds);
+  return items.map((it) => applySubMutationsToItem(it, startSeq, feedsByURL));
+}
+
+function replaySubMutationsOnChannel(
+  ch: PodcastDirectoryChannel,
+  startSeq: number,
+  feedsByURL: Map<string, string>,
+): PodcastDirectoryChannel {
+  if (!ch.shows || ch.shows.length === 0) return ch;
+  return { ...ch, shows: ch.shows.map((it) => applySubMutationsToItem(it, startSeq, feedsByURL)) };
+}
+
+function replaySubMutationsOnSearch(
+  search: PodcastSearchResult,
+  startSeq: number,
+  feeds: PodcastFeed[],
+): PodcastSearchResult {
+  const feedsByURL = buildFeedsByURL(feeds);
+  return {
+    ...search,
+    shows: search.shows.map((it) => applySubMutationsToItem(it, startSeq, feedsByURL)),
+    channels: search.channels.map((ch) => replaySubMutationsOnChannel(ch, startSeq, feedsByURL)),
+    episodes: search.episodes.map((ep) => applySubMutationsToItem(ep, startSeq, feedsByURL)),
+    topResults: search.topResults.map((tr) => ({
+      ...tr,
+      show: tr.show ? applySubMutationsToItem(tr.show, startSeq, feedsByURL) : tr.show,
+      channel: tr.channel ? replaySubMutationsOnChannel(tr.channel, startSeq, feedsByURL) : tr.channel,
+      episode: tr.episode ? applySubMutationsToItem(tr.episode, startSeq, feedsByURL) : tr.episode,
+    })),
+  };
+}
+
+function showIdentityKeys(item: PodcastDirectoryItem): string[] {
+  const keys: string[] = [];
+  if (item.collectionId) keys.push(`cid:${item.collectionId}`);
+  if (item.feedUrl) keys.push(`feed:${item.feedUrl}`);
+  if (item.collectionViewUrl) keys.push(`view:${item.collectionViewUrl}`);
+  if (keys.length === 0 && item.collectionName.trim()) {
+    keys.push(`name:${item.collectionName.trim().toLowerCase()}`);
+  }
+  return keys;
+}
+
+function mergeChannelShows(
+  existing: PodcastDirectoryItem[],
+  fetched: PodcastDirectoryItem[],
+): PodcastDirectoryItem[] {
+  const merged: PodcastDirectoryItem[] = [];
+  const indexByKey = new Map<string, number>();
+
+  const registerKeys = (item: PodcastDirectoryItem, idx: number) => {
+    for (const k of showIdentityKeys(item)) {
+      if (!indexByKey.has(k)) indexByKey.set(k, idx);
+    }
+  };
+
+  for (const item of existing) {
+    const keys = showIdentityKeys(item);
+    if (keys.some((k) => indexByKey.has(k))) continue;
+    const idx = merged.length;
+    merged.push(item);
+    registerKeys(item, idx);
+  }
+
+  for (const item of fetched) {
+    const keys = showIdentityKeys(item);
+    let existingIdx: number | undefined;
+    for (const k of keys) {
+      const idx = indexByKey.get(k);
+      if (idx !== undefined) {
+        existingIdx = idx;
+        break;
+      }
+    }
+    if (existingIdx !== undefined) {
+      const prev = merged[existingIdx]!;
+      const combined: PodcastDirectoryItem = {
+        ...item,
+        ...prev,
+        collectionId: prev.collectionId || item.collectionId,
+        collectionName: prev.collectionName || item.collectionName,
+        artistId: prev.artistId || item.artistId,
+        artistName: prev.artistName || item.artistName,
+        artistViewUrl: prev.artistViewUrl || item.artistViewUrl,
+        feedUrl: prev.feedUrl || item.feedUrl,
+        collectionViewUrl: prev.collectionViewUrl || item.collectionViewUrl,
+        artworkUrl: prev.artworkUrl || item.artworkUrl,
+        description: prev.description || item.description,
+        primaryGenreName: prev.primaryGenreName || item.primaryGenreName,
+        localFeedId: prev.localFeedId ?? item.localFeedId,
+      };
+      merged[existingIdx] = combined;
+      registerKeys(combined, existingIdx);
+    } else {
+      const idx = merged.length;
+      merged.push(item);
+      registerKeys(item, idx);
+    }
+  }
+  return merged;
 }
 
 function matchesSubscribedTarget(
@@ -369,6 +563,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   discoverMode: "charts",
   discoverItems: [],
   discoverSearch: null,
+  discoverViewSeq: 0,
   discoverLoading: false,
   discoverError: "",
   activeChannel: null,
@@ -556,6 +751,11 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   unsubscribeFeed: async (feedId) => {
     try {
       await Service.podcastUnsubscribe(feedId);
+      const before = get();
+      const removedFeed = before.feeds.find((f) => f.id === feedId);
+      const removedURLs = collectMatchingURLs(before, (it) => it.localFeedId === feedId);
+      if (removedFeed?.url) removedURLs.push(removedFeed.url);
+      recordSubMutation("unsubscribe", feedId, removedURLs);
       set((s) => ({
         selectedFeedId: s.selectedFeedId === feedId ? null : s.selectedFeedId,
         showEpisodes: s.selectedFeedId === feedId ? [] : s.showEpisodes,
@@ -756,32 +956,36 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     channelAbort = null;
     const ctrl = new AbortController();
     discoverAbort = ctrl;
+    const startSeq = subMutationSeq;
     const s = get();
     const country = opts?.country !== undefined ? opts.country : s.discoverCountry;
     const category = opts?.category !== undefined ? opts.category : s.discoverCategory;
     const random = opts?.random ?? false;
-    set({
+    set((cur) => ({
       discoverCountry: country,
       discoverCategory: category,
       discoverMode: random ? "random" : "charts",
+      discoverItems: [],
+      discoverSearch: null,
+      discoverViewSeq: cur.discoverViewSeq + 1,
       discoverLoading: true,
       discoverError: "",
       activeChannel: null,
       activeChannelShows: [],
       activeChannelLoading: false,
       activeChannelError: "",
-    });
+    }));
     try {
       const res = await callWithSignal(Service.podcastCharts, ctrl.signal, country, category, random ? 12 : 50, random);
       if (ctrl.signal.aborted) return;
-      set({
+      set((cur) => ({
         discoverCountry: res.country,
-        discoverItems: res.items,
+        discoverItems: replaySubMutationsOnShows(res.items, startSeq, cur.feeds),
         discoverLoading: false,
-      });
+      }));
     } catch (e) {
       if (ctrl.signal.aborted || isAbortError(e)) return;
-      set({ discoverLoading: false, discoverError: String(e) });
+      set({ discoverItems: [], discoverSearch: null, discoverLoading: false, discoverError: String(e) });
       notifyError(e, () => get().loadCharts(opts));
     }
   },
@@ -798,29 +1002,36 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     channelAbort = null;
     const ctrl = new AbortController();
     discoverAbort = ctrl;
+    const startSeq = subMutationSeq;
     const cc = country ?? get().discoverCountry;
-    set({
+    set((cur) => ({
       discoverQuery: trimmed,
       discoverMode: "search",
+      discoverItems: [],
+      discoverSearch: null,
+      discoverViewSeq: cur.discoverViewSeq + 1,
       discoverLoading: true,
       discoverError: "",
       activeChannel: null,
       activeChannelShows: [],
       activeChannelLoading: false,
       activeChannelError: "",
-    });
+    }));
     try {
       const res = await callWithSignal(Service.podcastSearchGrouped, ctrl.signal, trimmed, cc, 25);
       if (ctrl.signal.aborted) return;
-      set({
-        discoverCountry: res.country,
-        discoverSearch: res,
-        discoverItems: res.shows,
-        discoverLoading: false,
+      set((cur) => {
+        const synced = replaySubMutationsOnSearch(res, startSeq, cur.feeds);
+        return {
+          discoverCountry: synced.country,
+          discoverSearch: synced,
+          discoverItems: synced.shows,
+          discoverLoading: false,
+        };
       });
     } catch (e) {
       if (ctrl.signal.aborted || isAbortError(e)) return;
-      set({ discoverLoading: false, discoverError: String(e) });
+      set({ discoverSearch: null, discoverItems: [], discoverLoading: false, discoverError: String(e) });
       notifyError(e, () => get().searchDirectory(trimmed, cc));
     }
   },
@@ -837,7 +1048,12 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       });
       return;
     }
-    const initialShows = channel.shows ?? [];
+    const startSeq = subMutationSeq;
+    const cur = get();
+    const initialShows =
+      cur.activeChannel?.id === channel.id && cur.activeChannelShows.length > 0
+        ? cur.activeChannelShows
+        : (channel.shows ?? []);
     set({
       activeChannel: channel,
       activeChannelShows: initialShows,
@@ -851,19 +1067,20 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       const cc = get().discoverCountry;
       const shows = await callWithSignal(Service.podcastChannelShows, ctrl.signal, channel.artistId, cc, 50);
       if (ctrl.signal.aborted) return;
-      set({
-        activeChannelShows: shows.length > 0 ? shows : initialShows,
-        activeChannelLoading: false,
+      set((cur) => {
+        const merged = mergeChannelShows(cur.activeChannelShows, shows);
+        return {
+          activeChannelShows: replaySubMutationsOnShows(merged, startSeq, cur.feeds),
+          activeChannelLoading: false,
+        };
       });
     } catch (e) {
       if (ctrl.signal.aborted || isAbortError(e)) return;
       set({
         activeChannelLoading: false,
-        activeChannelError: initialShows.length === 0 ? String(e) : "",
+        activeChannelError: String(e),
       });
-      if (initialShows.length === 0) {
-        notifyError(e, () => get().openChannel(channel));
-      }
+      notifyError(e, () => get().openChannel(get().activeChannel ?? channel));
     }
   },
 
@@ -916,6 +1133,9 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       }
       // Annotate any matching item in discover state and refresh subscriptions even
       // if the user already closed this preview or opened another show's preview.
+      const before = get();
+      const matchedURLs = collectMatchingURLs(before, (it) => matchesSubscribedTarget(it, rawURL, feed.url));
+      recordSubMutation("subscribe", feed.id, [rawURL, feed.url, ...matchedURLs]);
       set((s) => ({
         discoverItems: annotateShowList(s.discoverItems, rawURL, feed),
         discoverSearch: annotateDiscoverSearch(s.discoverSearch, rawURL, feed),

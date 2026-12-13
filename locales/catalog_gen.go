@@ -2563,6 +2563,16 @@ func (msgs Messages) PodcastBackToSearch() string {
 	return Catalog.Format(msgs.locale, "podcastBackToSearch", nil)
 }
 
+// PodcastChannelPartialError says "Could not load the full channel catalog; showing matched shows only."
+// in the language the app shows.
+func PodcastChannelPartialError() string { return In(i18n.Locale()).PodcastChannelPartialError() }
+
+// PodcastChannelPartialError says "Could not load the full channel catalog; showing matched shows only."
+// in the language of msgs.
+func (msgs Messages) PodcastChannelPartialError() string {
+	return Catalog.Format(msgs.locale, "podcastChannelPartialError", nil)
+}
+
 // PodcastScrollLeft says "Scroll left"
 // in the language the app shows.
 func PodcastScrollLeft() string { return In(i18n.Locale()).PodcastScrollLeft() }

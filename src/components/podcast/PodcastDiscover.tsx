@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { messages as m } from "../../locales";
 import { errorText, useLocale } from "../../i18n";
 import type {
@@ -23,6 +23,7 @@ export function PodcastDiscover() {
   const mode = usePodcast((s) => s.discoverMode);
   const items = usePodcast((s) => s.discoverItems);
   const searchResult = usePodcast((s) => s.discoverSearch);
+  const discoverViewSeq = usePodcast((s) => s.discoverViewSeq);
   const loading = usePodcast((s) => s.discoverLoading);
   const error = usePodcast((s) => s.discoverError);
   const activeChannel = usePodcast((s) => s.activeChannel);
@@ -30,6 +31,7 @@ export function PodcastDiscover() {
   const activeChannelLoading = usePodcast((s) => s.activeChannelLoading);
   const activeChannelError = usePodcast((s) => s.activeChannelError);
 
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [expandedShows, setExpandedShows] = useState(false);
   const [expandedChannels, setExpandedChannels] = useState(false);
 
@@ -44,7 +46,14 @@ export function PodcastDiscover() {
   useEffect(() => {
     setExpandedShows(false);
     setExpandedChannels(false);
-  }, [searchResult]);
+  }, [discoverViewSeq]);
+
+  const activeChannelId = activeChannel?.id ?? null;
+  useEffect(() => {
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0;
+    }
+  }, [discoverViewSeq, activeChannelId]);
 
   const openSubscribedShow = async (feedId: string) => {
     useRadio.getState().setSource("podcast-subscriptions");
@@ -182,7 +191,7 @@ export function PodcastDiscover() {
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+      <div ref={scrollContainerRef} data-discover-scroller="true" className="min-h-0 flex-1 overflow-y-auto p-4">
         {error && (
           <div
             role="alert"
@@ -219,9 +228,21 @@ export function PodcastDiscover() {
               {activeChannelError && (
                 <div
                   role="alert"
-                  className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/30 dark:text-amber-300"
                 >
-                  {errorText(activeChannelError)}
+                  <div className="space-y-0.5">
+                    {activeChannelShows.length > 0 && (
+                      <p className="font-medium">{m.podcastChannelPartialError()}</p>
+                    )}
+                    <p>{errorText(activeChannelError)}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void usePodcast.getState().openChannel(activeChannel)}
+                    className="shrink-0 rounded-lg border border-amber-300 px-2.5 py-1 text-xs font-medium hover:bg-amber-100 dark:border-amber-800 dark:hover:bg-amber-900/50"
+                  >
+                    {m.retry()}
+                  </button>
                 </div>
               )}
 
@@ -236,10 +257,12 @@ export function PodcastDiscover() {
                 ))}
               </div>
             </div>
-          ) : !hasAnySearchResults ? (
-            <div className="py-12 text-center text-sm text-neutral-500 dark:text-neutral-400">
-              {m.podcastNoSearchResults()}
-            </div>
+          ) : error && !hasAnySearchResults ? null : !hasAnySearchResults ? (
+            searchResult ? (
+              <div className="py-12 text-center text-sm text-neutral-500 dark:text-neutral-400">
+                {m.podcastNoSearchResults()}
+              </div>
+            ) : null
           ) : (
             <div className="space-y-6">
               {searchResult!.topResults.length > 0 && (

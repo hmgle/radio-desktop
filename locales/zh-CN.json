@@ -252,6 +252,7 @@
   "podcastChannelPublisher": "出品方",
   "podcastViewChannel": "查看频道",
   "podcastBackToSearch": "返回搜索结果",
+  "podcastChannelPartialError": "无法加载该频道的完整节目列表，当前仅显示已匹配的节目。",
   "podcastScrollLeft": "向左滚动",
   "podcastScrollRight": "向右滚动",
   "podcastSeeAll": "查看全部",

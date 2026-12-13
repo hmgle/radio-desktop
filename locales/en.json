@@ -252,6 +252,7 @@
   "podcastChannelPublisher": "Publisher",
   "podcastViewChannel": "View channel",
   "podcastBackToSearch": "Back to results",
+  "podcastChannelPartialError": "Could not load the full channel catalog; showing matched shows only.",
   "podcastScrollLeft": "Scroll left",
   "podcastScrollRight": "Scroll right",
   "podcastSeeAll": "See all",

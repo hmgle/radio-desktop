@@ -171,6 +171,7 @@ beforeEach(() => {
     categories: [{ id: "1318", slug: "technology", labelEn: "Technology", labelZh: "科技" }],
     discoverItems: [],
     discoverSearch: null,
+    discoverViewSeq: 0,
     discoverMode: "charts",
     discoverLoading: false,
     discoverError: "",
@@ -532,5 +533,80 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "Top Results" })).toBeTruthy();
     });
+  });
+
+  it("resets Discover scroll position on view/channel transitions, surfaces partial channel lookup errors, and avoids error + empty-state collision", async () => {
+    const showA = {
+      collectionId: "101",
+      collectionName: "NPR News Now",
+      artistId: "125443881",
+      artistName: "NPR",
+      feedUrl: "https://feeds.npr.org/500005/podcast.xml",
+    };
+    const channel = {
+      id: "id:125443881",
+      artistId: "125443881",
+      name: "NPR",
+      showCount: 1,
+      shows: [showA],
+    };
+    serviceMock.podcastSearchGrouped
+      .mockResolvedValueOnce({
+        query: "NPR",
+        country: "US",
+        topResults: [{ kind: "show", show: showA }],
+        shows: [showA],
+        channels: [channel],
+        episodes: [],
+      })
+      .mockRejectedValueOnce(new Error("radio:podcastRateLimited"));
+    serviceMock.podcastChannelShows.mockRejectedValueOnce(new Error("radio:podcastRateLimited"));
+
+    useRadio.setState({ source: "podcast-discover" });
+    render(<PodcastView />);
+
+    const searchInput = screen.getByPlaceholderText("Search Apple Podcasts…");
+    fireEvent.change(searchInput, { target: { value: "NPR" } });
+    fireEvent.submit(searchInput.closest("form")!);
+
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Channels" })).toBeTruthy());
+
+    // Deep-scroll the shared Discover container, then enter channel -> scroll resets to 0 and partial error is visible.
+    const scroller = document.querySelector('[data-discover-scroller="true"]') as HTMLDivElement;
+    expect(scroller).toBeTruthy();
+    scroller.scrollTop = 520;
+    fireEvent.click(screen.getByRole("button", { name: /View channel/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Could not load the full channel catalog/i)).toBeTruthy();
+      expect(screen.getByText("NPR News Now")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    });
+    expect(scroller.scrollTop).toBe(0);
+
+    // Scroll again inside channel, then go back -> scroll resets to 0.
+    scroller.scrollTop = 340;
+    fireEvent.click(screen.getByRole("button", { name: /Back to results/i }));
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Top Results" })).toBeTruthy());
+    expect(scroller.scrollTop).toBe(0);
+
+    // Subscribe while scrolled down -> must NOT reset scrollTop.
+    scroller.scrollTop = 260;
+    serviceMock.podcastSubscribe.mockResolvedValueOnce({ ...sampleFeed, id: "feed-npr", url: showA.feedUrl });
+    serviceMock.podcastListFeeds.mockResolvedValueOnce([{ ...sampleFeed, id: "feed-npr", url: showA.feedUrl }]);
+    await act(async () => {
+      await usePodcast.getState().confirmSubscribe(showA.feedUrl);
+    });
+    expect(scroller.scrollTop).toBe(260);
+
+    // New search fails -> resets scroll, clears stale NPR results, shows error alert ONLY (no "No matching..." text).
+    fireEvent.change(searchInput, { target: { value: "Broken Query" } });
+    fireEvent.submit(searchInput.closest("form")!);
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toBeTruthy();
+    });
+    expect(scroller.scrollTop).toBe(0);
+    expect(screen.queryByText("NPR News Now")).toBeNull();
+    expect(screen.queryByText(/No matching shows, channels, or episodes found/i)).toBeNull();
   });
 });

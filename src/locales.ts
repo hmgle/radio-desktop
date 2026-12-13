@@ -1012,6 +1012,10 @@ export interface Messages {
    */
   podcastBackToSearch(): string;
   /**
+   * `Could not load the full channel catalog; showing matched shows only.`
+   */
+  podcastChannelPartialError(): string;
+  /**
    * `Scroll left`
    */
   podcastScrollLeft(): string;
@@ -1729,6 +1733,7 @@ const catalog = createCatalog<Messages>({
     "podcastChannelPublisher": [],
     "podcastViewChannel": [],
     "podcastBackToSearch": [],
+    "podcastChannelPartialError": [],
     "podcastScrollLeft": [],
     "podcastScrollRight": [],
     "podcastSeeAll": [],
@@ -2098,6 +2103,7 @@ const catalog = createCatalog<Messages>({
       "podcastChannelPublisher": "Publisher",
       "podcastViewChannel": "View channel",
       "podcastBackToSearch": "Back to results",
+      "podcastChannelPartialError": "Could not load the full channel catalog; showing matched shows only.",
       "podcastScrollLeft": "Scroll left",
       "podcastScrollRight": "Scroll right",
       "podcastSeeAll": "See all",
@@ -2466,6 +2472,7 @@ const catalog = createCatalog<Messages>({
       "podcastChannelPublisher": "出品方",
       "podcastViewChannel": "查看频道",
       "podcastBackToSearch": "返回搜索结果",
+      "podcastChannelPartialError": "无法加载该频道的完整节目列表，当前仅显示已匹配的节目。",
       "podcastScrollLeft": "向左滚动",
       "podcastScrollRight": "向右滚动",
       "podcastSeeAll": "查看全部",
