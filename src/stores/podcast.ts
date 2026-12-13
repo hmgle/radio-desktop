@@ -474,15 +474,18 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   },
 
   saveShowSettings: async (feedId, cfg) => {
+    const seq = showSettingsSeq;
     try {
       const saved = await Service.podcastUpdateShowSettings(feedId, cfg);
-      showSettingsSeq++;
-      set({ showSettings: null, showSettingsFeedId: null });
+      if (seq === showSettingsSeq) {
+        showSettingsSeq++;
+        set({ showSettings: null, showSettingsFeedId: null });
+      }
       await get().loadFeeds();
       if (get().selectedFeedId === feedId) {
         const sort = (saved.sort === "oldest" || saved.sort === "title" ? saved.sort : "newest") as PodcastSortKey;
         set({ showSort: sort });
-        void get().loadShowEpisodes(true);
+        void get().loadShowEpisodes("preserve");
       }
     } catch (e) {
       notifyError(e);
@@ -673,7 +676,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     const ctrl = new AbortController();
     previewAbort = ctrl;
     const seq = ++previewSeq;
-    set({ previewOpen: true, previewLoading: true, previewError: "", previewData: null });
+    set({ previewOpen: true, previewLoading: true, previewSubscribing: false, previewError: "", previewData: null });
     try {
       const data = await callWithSignal(Service.podcastPreview, ctrl.signal, rawURL);
       if (seq !== previewSeq || ctrl.signal.aborted) return;
@@ -688,19 +691,23 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     previewSeq++;
     previewAbort?.abort();
     previewAbort = null;
-    set({ previewOpen: false, previewLoading: false, previewError: "", previewData: null });
+    set({ previewOpen: false, previewLoading: false, previewSubscribing: false, previewError: "", previewData: null });
   },
 
   confirmSubscribe: async (rawURL) => {
+    const seq = previewSeq;
     set({ previewSubscribing: true, previewError: "" });
     try {
       const feed = await Service.podcastSubscribe(rawURL);
-      previewSeq++;
-      previewAbort?.abort();
-      previewAbort = null;
-      set({ previewSubscribing: false, previewOpen: false, previewData: null });
-      await get().loadFeeds();
-      // Annotate any matching item in discoverItems so the UI flips to Subscribed immediately.
+      let navSeq: number | null = null;
+      if (seq === previewSeq) {
+        navSeq = ++previewSeq;
+        previewAbort?.abort();
+        previewAbort = null;
+        set({ previewSubscribing: false, previewOpen: false, previewData: null });
+      }
+      // Annotate any matching item in discoverItems and refresh subscriptions even
+      // if the user already closed this preview or opened another show's preview.
       set((s) => ({
         discoverItems: s.discoverItems.map((it) =>
           it.feedUrl === rawURL || it.collectionViewUrl === rawURL || it.feedUrl === feed.url
@@ -708,9 +715,14 @@ export const usePodcast = create<PodcastState>((set, get) => ({
             : it,
         ),
       }));
-      return feed;
+      await get().loadFeeds();
+      return navSeq !== null && previewSeq === navSeq ? feed : null;
     } catch (e) {
-      set({ previewSubscribing: false, previewError: String(e) });
+      if (seq === previewSeq) {
+        set({ previewSubscribing: false, previewError: String(e) });
+      } else {
+        notifyError(e);
+      }
       return null;
     }
   },

@@ -255,4 +255,47 @@ describe("podcast store", () => {
     await task;
     expect(usePodcast.getState().bookmarksEpisodeId).toBe("ep-b");
   });
+
+  it("prevents stale confirmSubscribe and saveShowSettings from closing or navigating away from a newer dialog", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+
+    vi.mocked(Service.podcastListFeeds).mockResolvedValue([sampleFeed]);
+    vi.mocked(Service.podcastPreview).mockImplementation(async (url) => ({
+      feed: { ...sampleFeed, url, title: `Show ${url}` },
+      episodes: [],
+      subscriptionUrl: url,
+    }));
+
+    let resolveSubA!: (feed: PodcastFeed) => void;
+    vi.mocked(Service.podcastSubscribe).mockImplementationOnce(() => new Promise((r) => { resolveSubA = r; }));
+
+    await usePodcast.getState().openPreview("https://example.test/a.xml");
+    const subTask = usePodcast.getState().confirmSubscribe("https://example.test/a.xml");
+    usePodcast.getState().closePreview();
+    await usePodcast.getState().openPreview("https://example.test/b.xml");
+
+    resolveSubA(sampleFeed);
+    const navTarget = await subTask;
+    expect(navTarget).toBeNull();
+    expect(usePodcast.getState().previewOpen).toBe(true);
+    expect(usePodcast.getState().previewData?.subscriptionUrl).toBe("https://example.test/b.xml");
+    expect(Service.podcastListFeeds).toHaveBeenCalled();
+
+    // Same protection for saveShowSettings A racing against newly opened settings for B.
+    const cfgA = { speed: 1.5, sort: "", skipBack: 15, skipForward: 30, skipIntro: 0, skipOutro: 0, completionSeconds: 30, autoDownload: false, autoCleanup: false };
+    const cfgB = { ...cfgA, speed: 2.0 };
+    let resolveSaveA!: (cfg: typeof cfgA) => void;
+    vi.mocked(Service.podcastGetShowSettings).mockResolvedValueOnce(cfgA).mockResolvedValueOnce(cfgB);
+    vi.mocked(Service.podcastUpdateShowSettings).mockImplementationOnce(() => new Promise((r) => { resolveSaveA = r; }));
+
+    await usePodcast.getState().openShowSettings("feed-a");
+    const saveTask = usePodcast.getState().saveShowSettings("feed-a", cfgA);
+    await usePodcast.getState().openShowSettings("feed-b");
+    resolveSaveA(cfgA);
+    await saveTask;
+
+    expect(usePodcast.getState().showSettingsFeedId).toBe("feed-b");
+    expect(usePodcast.getState().showSettings?.speed).toBe(2.0);
+  });
 });
