@@ -167,6 +167,7 @@ func run() error {
 		syncKeepRunning()
 		syncTray(tray, svc)
 
+		app.StartPodcasts(svc)
 		app.StartupSync(svc)
 	})
 

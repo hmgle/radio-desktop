@@ -39,8 +39,10 @@ type PodcastPlayInfo struct {
 	SkipForward  int                        `json:"skipForward"`
 }
 
-// ConfigurePodcasts initializes the podcast HTTP client and background manager.
-// Call once after StartNetwork and before mygo.App.Run. Kept outside bound IPC.
+// ConfigurePodcasts initializes the podcast HTTP client and background manager
+// without starting its background loops. Call StartPodcasts once host callbacks
+// (such as OnPowerStateChange) are wired in WhenReady so binding generation
+// never starts downloads and callbacks never race.
 func ConfigurePodcasts(s *Service, dataDir string) {
 	s.dataDir = dataDir
 	var transport http.RoundTripper = netproxy.Transport()
@@ -71,13 +73,24 @@ func ConfigurePodcasts(s *Service, dataDir string) {
 		OnProgress: func(ev podcast.DownloadProgressEvent) {
 			if s.ctx.Err() == nil {
 				_ = EventPodcastDownloadProgress.Broadcast(ev)
+			}
+		},
+		OnActiveDownloadsChanged: func() {
+			if s.ctx.Err() == nil {
 				s.powerChanged()
 			}
 		},
 	})
 	s.podcastClient = client
 	s.podcastMgr = mgr
-	mgr.Start(s.ctx)
+}
+
+// StartPodcasts starts the podcast background download and auto-refresh loops.
+// Call after host callbacks are wired inside mygo.App.WhenReady.
+func StartPodcasts(s *Service) {
+	if s.podcastMgr != nil {
+		s.podcastMgr.Start(s.ctx)
+	}
 }
 
 func (s *Service) ensurePodcastClient() *podcast.Client {

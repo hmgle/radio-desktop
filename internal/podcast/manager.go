@@ -27,8 +27,9 @@ type Manager struct {
 	downloadDirFn     func() string
 	refreshHoursFn    func() int
 	activeEpisodeIDFn func() string
-	onChanged         func(reason string)
-	onProgress        func(ev DownloadProgressEvent)
+	onChanged              func(reason string)
+	onProgress             func(ev DownloadProgressEvent)
+	onActiveDownloadsDelta func()
 
 	mu      sync.Mutex
 	ctx     context.Context
@@ -47,23 +48,25 @@ type ManagerConfig struct {
 	DownloadDir     func() string
 	RefreshHours    func() int
 	ActiveEpisodeID func() string
-	OnChanged       func(reason string)
-	OnProgress      func(ev DownloadProgressEvent)
+	OnChanged                func(reason string)
+	OnProgress               func(ev DownloadProgressEvent)
+	OnActiveDownloadsChanged func()
 }
 
 // NewManager creates a podcast background manager (call Start to run loops).
 func NewManager(cfg ManagerConfig) *Manager {
 	return &Manager{
-		store:             cfg.Store,
-		client:            cfg.Client,
-		dataDir:           cfg.DataDir,
-		downloadDirFn:     cfg.DownloadDir,
-		refreshHoursFn:    cfg.RefreshHours,
-		activeEpisodeIDFn: cfg.ActiveEpisodeID,
-		onChanged:         cfg.OnChanged,
-		onProgress:        cfg.OnProgress,
-		active:            make(map[string]context.CancelFunc),
-		wakeCh:            make(chan struct{}, 1),
+		store:                  cfg.Store,
+		client:                 cfg.Client,
+		dataDir:                cfg.DataDir,
+		downloadDirFn:          cfg.DownloadDir,
+		refreshHoursFn:         cfg.RefreshHours,
+		activeEpisodeIDFn:      cfg.ActiveEpisodeID,
+		onChanged:              cfg.OnChanged,
+		onProgress:             cfg.OnProgress,
+		onActiveDownloadsDelta: cfg.OnActiveDownloadsChanged,
+		active:                 make(map[string]context.CancelFunc),
+		wakeCh:                 make(chan struct{}, 1),
 	}
 }
 
@@ -353,6 +356,9 @@ func (m *Manager) scheduleTick() {
 		m.active[item.EpisodeID] = dlCancel
 		m.wg.Add(1)
 		m.mu.Unlock()
+		if m.onActiveDownloadsDelta != nil {
+			m.onActiveDownloadsDelta()
+		}
 
 		go func(dl model.PodcastDownload) {
 			defer func() {
@@ -360,6 +366,9 @@ func (m *Manager) scheduleTick() {
 				m.mu.Lock()
 				delete(m.active, dl.EpisodeID)
 				m.mu.Unlock()
+				if m.onActiveDownloadsDelta != nil {
+					m.onActiveDownloadsDelta()
+				}
 				m.wg.Done()
 				if m.ctx.Err() == nil {
 					m.Wake()

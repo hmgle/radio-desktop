@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -66,6 +67,7 @@ func TestPodcastServiceEndToEnd(t *testing.T) {
 	}
 	defer netSess.Close()
 	ConfigurePodcasts(svc, dir)
+	StartPodcasts(svc)
 	defer Close(svc)
 
 	ctx := context.Background()
@@ -296,5 +298,82 @@ func TestPodcastReportProgressSessionGuardAndStopGrace(t *testing.T) {
 	got, _ = svc.PodcastGetEpisode(ep1.ID)
 	if got.Completed || got.PositionMs != 25_000 {
 		t.Fatalf("replay did not reset stored progress: completed=%v pos=%d", got.Completed, got.PositionMs)
+	}
+}
+
+func TestPodcastDownloadPowerLeaseAndStartupOrdering(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "audio/mpeg")
+		fmt.Fprint(w, "ID3sample-audio-payload")
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	if _, err := st.SubscribePodcast(model.PodcastPreview{
+		Feed:     model.PodcastFeed{URL: srv.URL + "/rss.xml", Title: "Power Pod"},
+		Episodes: []model.PodcastEpisode{{GUID: "ep1", Title: "Ep 1", URL: srv.URL + "/audio.mp3", Mime: "audio/mpeg"}},
+	}, ""); err != nil {
+		t.Fatal(err)
+	}
+	page, err := st.QueryPodcastLibrary(context.Background(), model.PodcastLibraryQuery{View: "all"})
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("list: %+v, %v", page, err)
+	}
+	ep := page.Items[0]
+
+	// Pre-seed a queued download BEFORE startup to verify ConfigurePodcasts does not
+	// launch workers before OnPowerStateChange is wired (race-free under -race).
+	if err := st.SavePodcastDownload(model.PodcastDownload{
+		EpisodeID: ep.ID,
+		State:     model.DownloadQueued,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := New(st, nil)
+	defer Close(svc)
+	ConfigurePodcasts(svc, dir)
+
+	// ConfigurePodcasts alone must not start downloading queued jobs.
+	time.Sleep(50 * time.Millisecond)
+	if dl, _, _ := st.GetPodcastDownload(ep.ID); dl.State != model.DownloadQueued {
+		t.Fatalf("expected queued download idle before StartPodcasts, got %+v", dl)
+	}
+
+	var lastKeepRunning atomic.Bool
+	var sawHeld atomic.Bool
+	svc.OnPowerStateChange = func() {
+		keep := ShouldKeepRunning(svc)
+		if keep {
+			sawHeld.Store(true)
+		}
+		lastKeepRunning.Store(keep)
+	}
+	StartPodcasts(svc)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, _ := svc.PodcastGetEpisode(ep.ID)
+		if got.OfflineAvailable && !ShouldKeepRunning(svc) && !lastKeepRunning.Load() {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	got, _ := svc.PodcastGetEpisode(ep.ID)
+	if !got.OfflineAvailable {
+		t.Fatalf("expected download completed after StartPodcasts")
+	}
+	if !sawHeld.Load() {
+		t.Fatalf("expected power lease to be requested while download was active")
+	}
+	if ShouldKeepRunning(svc) || lastKeepRunning.Load() {
+		t.Fatalf("expected power lease released after download exited active map")
 	}
 }
