@@ -245,11 +245,31 @@ describe("PodcastView and podcast dialogs", () => {
     expect(onClose).toHaveBeenCalledOnce();
     await waitFor(() => {
       expect(screen.getByText("Weekly Go podcast")).toBeTruthy();
-      expect(screen.getByText("1 episodes")).toBeTruthy();
+      expect(screen.getByText("1 episode")).toBeTruthy();
     });
   });
 
-  it("shows truncated episode count label when preview stops early", async () => {
+  it("shows plural and truncated episode count labels in preview dialog", async () => {
+    const multipleEpisodes = Array.from({ length: 3 }, (_, idx) => ({
+      ...sampleEpisode,
+      id: `ep-m-${idx + 1}`,
+      guid: `guid-m-${idx + 1}`,
+      title: `Multi Episode ${idx + 1}`,
+    }));
+    usePodcast.setState({
+      previewOpen: true,
+      previewLoading: false,
+      previewError: "",
+      previewData: {
+        feed: sampleFeed,
+        episodes: multipleEpisodes,
+        episodesTruncated: false,
+        subscriptionUrl: sampleFeed.url,
+      },
+    });
+    const { rerender } = render(<PodcastPreviewDialog />);
+    expect(screen.getByText("3 episodes")).toBeTruthy();
+
     const eightEpisodes = Array.from({ length: 8 }, (_, idx) => ({
       ...sampleEpisode,
       id: `ep-${idx + 1}`,
@@ -267,7 +287,7 @@ describe("PodcastView and podcast dialogs", () => {
         subscriptionUrl: sampleFeed.url,
       },
     });
-    render(<PodcastPreviewDialog />);
+    rerender(<PodcastPreviewDialog />);
     expect(screen.getByText("8+ episodes")).toBeTruthy();
     expect(screen.getByText("Episode 1")).toBeTruthy();
     expect(screen.getByText("Episode 8")).toBeTruthy();

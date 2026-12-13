@@ -1060,7 +1060,7 @@ export interface Messages {
    */
   podcastUnplayedCount(count: number): string;
   /**
-   * `{count, number} episodes`
+   * `{count, plural, one {# episode} other {# episodes}}`
    */
   podcastEpisodesCount(count: number): string;
   /**
@@ -2120,7 +2120,7 @@ const catalog = createCatalog<Messages>({
       "podcastEmptyQueue": "Your playback queue is empty.",
       "podcastEmptyDownloads": "No offline downloads yet.",
       "podcastUnplayedCount": "{count, number} unplayed",
-      "podcastEpisodesCount": "{count, number} episodes",
+      "podcastEpisodesCount": "{count, plural, one {# episode} other {# episodes}}",
       "podcastEpisodesCountMore": "{count, number}+ episodes",
       "podcastBackToShows": "All shows",
       "podcastTopCharts": "Top charts",
