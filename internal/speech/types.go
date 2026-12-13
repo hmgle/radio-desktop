@@ -260,12 +260,14 @@ func RedactURLs(s string) string {
 	fields := strings.Fields(s)
 	changed := false
 	for i, f := range fields {
-		lower := strings.ToLower(f)
+		leftTrim := strings.TrimLeft(f, `"'(<[`)
+		prefix := f[:len(f)-len(leftTrim)]
+		lower := strings.ToLower(leftTrim)
 		if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
-			trimmed := strings.TrimRight(f, ",.;:)")
-			suffix := f[len(trimmed):]
+			trimmed := strings.TrimRight(leftTrim, `,.;:)'">]`)
+			suffix := leftTrim[len(trimmed):]
 			if u, err := url.Parse(trimmed); err == nil && u.Host != "" {
-				fields[i] = u.Scheme + "://" + u.Host + "/…" + suffix
+				fields[i] = prefix + u.Scheme + "://" + u.Host + "/…" + suffix
 				changed = true
 			}
 		}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"strings"
@@ -74,7 +75,11 @@ func shouldFallbackToFFmpeg(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
-	if errors.Is(err, errHTTPStatus) {
+	if errors.Is(err, errHTTPStatus) || errors.Is(err, errMediaNetwork) || errors.Is(err, ErrTimeout) {
+		return false
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
 		return false
 	}
 	var pe *os.PathError
@@ -89,7 +94,7 @@ func openFFmpegFallbackDecoder(ctx context.Context, cfg Config, input, reason st
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("%w: format unsupported by built-in decoder (%s)", ErrFfmpeg, CleanText(reason))
+		return nil, fmt.Errorf("%w: format unsupported by built-in decoder (%s)", ErrFfmpeg, CleanText(RedactURLs(reason)))
 	}
 	return &ffmpegWindowDecoder{cfg: cfg, input: input}, nil
 }
@@ -162,15 +167,29 @@ func openNativeWindowDecoder(ctx context.Context, cfg Config, input string) (Win
 			if mp3Err == nil {
 				return mp3Dec, nil
 			}
+			if hrErr := hr.lastErr(); hrErr != nil {
+				_ = hr.Close()
+				return nil, hrErr
+			}
+			if !shouldFallbackToFFmpeg(mp3Err) {
+				_ = hr.Close()
+				return nil, mp3Err
+			}
 			// If MP3 probe failed (e.g. ID3-prefixed FLAC/AAC), rewind and fall through to mygo/audio.
+			hr.clearLastErr()
 			if _, serr := hr.Seek(0, io.SeekStart); serr != nil {
 				_ = hr.Close()
 				return nil, mp3Err
 			}
 		}
+		hr.clearLastErr()
 		dec, err := safeOpenMyGoDecoder(hr)
 		if err != nil {
+			hrErr := hr.lastErr()
 			_ = hr.Close()
+			if hrErr != nil {
+				return nil, hrErr
+			}
 			return nil, err
 		}
 		return newMyGoWindowDecoder(cfg.DataDir, dec, hr, hr)
@@ -213,7 +232,7 @@ func newMyGoWindowDecoder(dataDir string, dec audio.Decoder, hr *httpRangeReader
 		hr:        hr,
 		closer:    closer,
 		rs:        rs,
-		ring:      newOverlapRing(targetSampleRate * 2),
+		ring:      newOverlapRing(targetSampleRate * 6),
 		inScratch: make([]float32, 4096*max(dec.Channels(), 1)),
 	}, nil
 }
@@ -236,12 +255,17 @@ func (d *mygoWindowDecoder) DecodeWindow(ctx context.Context, startMs, durationM
 	}
 	if d.hr != nil {
 		d.hr.setContext(ctx)
+		d.hr.clearLastErr()
 	}
 
 	wantStart := startMs * targetSampleRate / 1000
 	wantCount := int(durationMs * targetSampleRate / 1000)
 
-	// Reuse contiguous stream cursor + 2s overlap ring whenever possible.
+	if d.cursorValid && d.cursorEOF && wantStart >= d.cursorSamp {
+		return writePCMChunk(d.dataDir, startMs, nil, true)
+	}
+
+	// Reuse contiguous stream cursor + overlap ring whenever possible.
 	const maxForwardSkip = 2 * targetSampleRate
 	needSeek := !d.cursorValid || wantStart < d.ring.startSamp || wantStart > d.cursorSamp+maxForwardSkip
 	if needSeek {
@@ -256,6 +280,9 @@ func (d *mygoWindowDecoder) DecodeWindow(ctx context.Context, startMs, durationM
 		if err := safeSetPositionMyGo(d.dec, targetFrame); err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
+			}
+			if hrErr := d.hr.lastErr(); hrErr != nil {
+				return nil, hrErr
 			}
 			if errors.Is(err, io.EOF) {
 				d.cursorValid = true
@@ -311,6 +338,13 @@ func (d *mygoWindowDecoder) advance(ctx context.Context, count int64, dst *[]flo
 			outBuf = d.rs.push(outBuf[:0], d.inScratch[:n])
 		} else {
 			outBuf = outBuf[:0]
+		}
+		if hrErr := d.hr.lastErr(); hrErr != nil {
+			d.cursorValid = false
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return hrErr
 		}
 		if rerr == io.EOF {
 			outBuf = d.rs.flush(outBuf)
