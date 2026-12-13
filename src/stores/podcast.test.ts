@@ -238,4 +238,21 @@ describe("podcast store", () => {
     usePodcast.getState().setLibraryFilter({ libraryQuery: "narrow" });
     expect(usePodcast.getState().selectedEpisodeIds).toEqual([]);
   });
+
+  it("does not revert bookmarksEpisodeId when a pending addBookmark resolves after switching episodes", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+
+    vi.mocked(Service.podcastListBookmarks).mockResolvedValue([]);
+    await usePodcast.getState().loadBookmarks("ep-a");
+
+    let resolveAdd!: (bm: Awaited<ReturnType<typeof Service.podcastAddBookmark>>) => void;
+    vi.mocked(Service.podcastAddBookmark).mockImplementationOnce(() => new Promise((r) => { resolveAdd = r; }));
+    const task = usePodcast.getState().addBookmark("ep-a", 2000, "note");
+    await usePodcast.getState().loadBookmarks("ep-b");
+
+    resolveAdd({ id: "bm-1", episodeId: "ep-a", positionMs: 2000, note: "note" });
+    await task;
+    expect(usePodcast.getState().bookmarksEpisodeId).toBe("ep-b");
+  });
 });

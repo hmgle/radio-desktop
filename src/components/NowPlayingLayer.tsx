@@ -2,7 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { errorText } from "../i18n";
 import { messages as m } from "../locales";
-import { Service } from "../mygo";
+import { Service, type PodcastBookmark, type PodcastChapter, type PodcastTranscriptCue } from "../mygo";
+
+const EMPTY_CHAPTERS: PodcastChapter[] = [];
+const EMPTY_BOOKMARKS: PodcastBookmark[] = [];
+const EMPTY_CUES: PodcastTranscriptCue[] = [];
 import { useRadio } from "../store";
 import { usePlaybackTime } from "../stores/playbackTime";
 import { usePodcast } from "../stores/podcast";
@@ -466,8 +470,8 @@ function EpisodeDetails() {
 }
 
 function ChaptersPanel({ episodeId }: { episodeId: string }) {
-  const chapters = usePodcast((s) => (s.chaptersEpisodeId === episodeId ? s.chapters : []));
-  const loading = usePodcast((s) => s.chaptersLoading);
+  const chapters = usePodcast((s) => (s.chaptersEpisodeId === episodeId ? s.chapters : EMPTY_CHAPTERS));
+  const loading = usePodcast((s) => s.chaptersEpisodeId === episodeId && s.chaptersLoading);
   const currentTime = usePlaybackTime((s) => s.currentTime);
   const seekPodcast = useRadio((s) => s.seekPodcast);
 
@@ -504,7 +508,7 @@ function ChaptersPanel({ episodeId }: { episodeId: string }) {
 }
 
 function BookmarksPanel({ episodeId }: { episodeId: string }) {
-  const bookmarks = usePodcast((s) => (s.bookmarksEpisodeId === episodeId ? s.bookmarks : []));
+  const bookmarks = usePodcast((s) => (s.bookmarksEpisodeId === episodeId ? s.bookmarks : EMPTY_BOOKMARKS));
   const currentTime = usePlaybackTime((s) => s.currentTime);
   const seekPodcast = useRadio((s) => s.seekPodcast);
   const [note, setNote] = useState("");
@@ -565,8 +569,8 @@ function BookmarksPanel({ episodeId }: { episodeId: string }) {
 }
 
 function SubtitlesPanel({ episodeId }: { episodeId: string }) {
-  const cues = usePodcast((s) => (s.transcriptEpisodeId === episodeId ? s.transcript : []));
-  const loading = usePodcast((s) => s.transcriptLoading);
+  const cues = usePodcast((s) => (s.transcriptEpisodeId === episodeId ? s.transcript : EMPTY_CUES));
+  const loading = usePodcast((s) => s.transcriptEpisodeId === episodeId && s.transcriptLoading);
   const error = usePodcast((s) => (s.transcriptEpisodeId === episodeId ? s.transcriptError : ""));
   const currentTime = usePlaybackTime((s) => s.currentTime);
   const seekPodcast = useRadio((s) => s.seekPodcast);

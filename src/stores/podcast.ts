@@ -199,6 +199,9 @@ let showAbort: AbortController | null = null;
 let previewAbort: AbortController | null = null;
 let previewSeq = 0;
 let showSettingsSeq = 0;
+let chaptersSeq = 0;
+let bookmarksSeq = 0;
+let transcriptSeq = 0;
 
 interface PodcastStoreHooks {
   onQueueNext?: (episodeId: string, afterEpisodeId: string) => void;
@@ -829,28 +832,38 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   },
 
   loadChapters: async (episodeId) => {
-    set({ chaptersEpisodeId: episodeId, chaptersLoading: true, chapters: [] });
+    const seq = ++chaptersSeq;
+    set((s) => ({
+      chaptersEpisodeId: episodeId,
+      chaptersLoading: true,
+      chapters: s.chaptersEpisodeId === episodeId ? s.chapters : [],
+    }));
     try {
       const chapters = await Service.podcastChapters(episodeId);
-      if (get().chaptersEpisodeId === episodeId) {
+      if (seq === chaptersSeq && get().chaptersEpisodeId === episodeId) {
         set({ chapters, chaptersLoading: false });
       }
     } catch {
-      if (get().chaptersEpisodeId === episodeId) {
+      if (seq === chaptersSeq && get().chaptersEpisodeId === episodeId) {
         set({ chapters: [], chaptersLoading: false });
       }
     }
   },
 
   loadBookmarks: async (episodeId) => {
-    set({ bookmarksEpisodeId: episodeId, bookmarksLoading: true });
+    const seq = ++bookmarksSeq;
+    set((s) => ({
+      bookmarksEpisodeId: episodeId,
+      bookmarksLoading: true,
+      bookmarks: s.bookmarksEpisodeId === episodeId ? s.bookmarks : [],
+    }));
     try {
       const bookmarks = await Service.podcastListBookmarks(episodeId);
-      if (get().bookmarksEpisodeId === episodeId) {
+      if (seq === bookmarksSeq && get().bookmarksEpisodeId === episodeId) {
         set({ bookmarks, bookmarksLoading: false });
       }
     } catch {
-      if (get().bookmarksEpisodeId === episodeId) {
+      if (seq === bookmarksSeq && get().bookmarksEpisodeId === episodeId) {
         set({ bookmarks: [], bookmarksLoading: false });
       }
     }
@@ -859,17 +872,21 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   addBookmark: async (episodeId, positionMs, note) => {
     try {
       await Service.podcastAddBookmark(episodeId, Math.round(positionMs), note);
-      await get().loadBookmarks(episodeId);
+      if (get().bookmarksEpisodeId === episodeId) {
+        await get().loadBookmarks(episodeId);
+      }
     } catch (e) {
       notifyError(e);
     }
   },
 
   editBookmark: async (bookmarkId, note) => {
+    const epId = get().bookmarksEpisodeId;
     try {
       await Service.podcastEditBookmark(bookmarkId, note);
-      const epId = get().bookmarksEpisodeId;
-      if (epId) await get().loadBookmarks(epId);
+      if (epId && get().bookmarksEpisodeId === epId) {
+        await get().loadBookmarks(epId);
+      }
     } catch (e) {
       notifyError(e);
     }
@@ -885,14 +902,20 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   },
 
   loadTranscript: async (episodeId) => {
-    set({ transcriptEpisodeId: episodeId, transcriptLoading: true, transcriptError: "", transcript: [] });
+    const seq = ++transcriptSeq;
+    set((s) => ({
+      transcriptEpisodeId: episodeId,
+      transcriptLoading: true,
+      transcriptError: "",
+      transcript: s.transcriptEpisodeId === episodeId ? s.transcript : [],
+    }));
     try {
       const transcript = await Service.podcastLoadTranscript(episodeId);
-      if (get().transcriptEpisodeId === episodeId) {
+      if (seq === transcriptSeq && get().transcriptEpisodeId === episodeId) {
         set({ transcript, transcriptLoading: false });
       }
     } catch (e) {
-      if (get().transcriptEpisodeId === episodeId) {
+      if (seq === transcriptSeq && get().transcriptEpisodeId === episodeId) {
         set({ transcript: [], transcriptLoading: false, transcriptError: String(e) });
       }
     }
@@ -902,6 +925,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     try {
       const cues = await Service.podcastImportTranscriptDialog(episodeId);
       if (cues && cues.length > 0 && get().transcriptEpisodeId === episodeId) {
+        transcriptSeq++;
         set({ transcript: cues, transcriptError: "" });
       }
     } catch (e) {

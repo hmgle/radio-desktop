@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   PodcastBookmark,
@@ -372,5 +372,25 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
     await waitFor(() => {
       expect(document.activeElement).toBe(screen.getByPlaceholderText("Filter subscriptions…"));
     });
+  });
+
+  it("handles stale bookmark writes during episode switch without infinite re-render or reverting episode", async () => {
+    useRadio.setState({ mediaKind: "podcast", episode: sampleEpisode, playState: "playing", nowPlayingOpen: true });
+    render(<NowPlayingLayer />);
+    await act(async () => {});
+
+    let resolveAdd!: (bm: PodcastBookmark) => void;
+    serviceMock.podcastAddBookmark.mockImplementationOnce(() => new Promise((r) => { resolveAdd = r; }));
+    const task = usePodcast.getState().addBookmark(sampleEpisode.id, 123_000, "old ep note");
+
+    await act(async () => {
+      useRadio.setState({ episode: { ...sampleEpisode, id: "ep-2", title: "Episode 2" } });
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Bookmarks/i }));
+    await act(async () => {
+      resolveAdd({ id: "bm-old", episodeId: sampleEpisode.id, positionMs: 123_000, note: "old ep note" });
+      await task;
+    });
+    expect(usePodcast.getState().bookmarksEpisodeId).toBe("ep-2");
   });
 });
