@@ -46,15 +46,38 @@ func defaultWorkerCommand(args ...string) (*exec.Cmd, error) {
 // On Linux, Windows, and macOS development runs without the helper, it falls
 // back to self-executing with WorkerFlag.
 func buildWorkerCommandFor(goos, exePath string, args ...string) (*exec.Cmd, error) {
+	var cmd *exec.Cmd
 	if goos == "darwin" {
 		if helper := bundledMacOSHelperPath(exePath); helper != "" {
-			return exec.Command(helper, args...), nil
+			cmd = exec.Command(helper, args...)
 		}
 	}
-	fullArgs := make([]string, 0, len(args)+1)
-	fullArgs = append(fullArgs, WorkerFlag)
-	fullArgs = append(fullArgs, args...)
-	return exec.Command(exePath, fullArgs...), nil
+	if cmd == nil {
+		fullArgs := make([]string, 0, len(args)+1)
+		fullArgs = append(fullArgs, WorkerFlag)
+		fullArgs = append(fullArgs, args...)
+		cmd = exec.Command(exePath, fullArgs...)
+	}
+	cmd.Env = sanitizeWorkerEnv(os.Environ())
+	return cmd, nil
+}
+
+// sanitizeWorkerEnv strips parent-only automation hooks (such as MYGO_AUTOMATION)
+// so self-executed speech workers never try to bind the GUI's automation socket
+// or emit spurious init diagnostics on stderr.
+func sanitizeWorkerEnv(environ []string) []string {
+	out := make([]string, 0, len(environ))
+	for _, entry := range environ {
+		key := entry
+		if eq := strings.IndexByte(entry, '='); eq >= 0 {
+			key = entry[:eq]
+		}
+		if strings.EqualFold(key, "MYGO_AUTOMATION") {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
 }
 
 func bundledMacOSHelperPath(exePath string) string {

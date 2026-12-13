@@ -23,7 +23,12 @@ func TestMain(m *testing.M) {
 		case "ok-version":
 			_, _ = os.Stdout.WriteString(NativeRuntimeVersion + "\n")
 			os.Exit(0)
+		case "noisy-ok-version":
+			_, _ = os.Stderr.WriteString("mygo: automation: another app listens on /tmp/fake/automation.sock\nwarning: benign stderr\n")
+			_, _ = os.Stdout.WriteString(NativeRuntimeVersion + "\n")
+			os.Exit(0)
 		case "bad-version":
+			_, _ = os.Stderr.WriteString("stderr diagnostic detail\n")
 			_, _ = os.Stdout.WriteString("1.9.9\n")
 			os.Exit(0)
 		case "crash":
@@ -254,10 +259,54 @@ func TestSetupRuntimeAndPrepareAllAndCrashIsolation(t *testing.T) {
 		t.Fatalf("expected ErrRuntime on worker crash, got %v", err)
 	}
 
-	// Simulated unexpected version from worker must fail with ErrRuntime.
+	// Simulated unexpected version from worker must fail with ErrRuntime and preserve stderr detail.
 	probeMode = "bad-version"
-	if err := mgr.checkRuntime(context.Background(), cfg, false); !errors.Is(err, ErrRuntime) {
-		t.Fatalf("expected ErrRuntime on version mismatch, got %v", err)
+	if err := mgr.checkRuntime(context.Background(), cfg, false); !errors.Is(err, ErrRuntime) || !strings.Contains(err.Error(), "stderr diagnostic detail") {
+		t.Fatalf("expected ErrRuntime with stderr detail on version mismatch, got %v", err)
+	}
+
+	// Benign third-party warnings on stderr must NOT break version check when stdout is valid.
+	probeMode = "noisy-ok-version"
+	if err := mgr.checkRuntime(context.Background(), cfg, false); err != nil {
+		t.Fatalf("expected stderr warnings to be ignored when stdout version matches, got %v", err)
+	}
+}
+
+func TestBuildWorkerCommandFiltersMygoAutomationEnv(t *testing.T) {
+	t.Setenv("MYGO_AUTOMATION", "/tmp/radio-e2e/automation.sock")
+	t.Setenv("RADIO_WORKER_ENV_KEEP", "preserved")
+
+	cmd, err := buildWorkerCommandFor("linux", "/usr/bin/radio-desktop", "--check-runtime", "/rt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawKeep bool
+	for _, kv := range cmd.Env {
+		if strings.HasPrefix(strings.ToUpper(kv), "MYGO_AUTOMATION=") {
+			t.Fatalf("expected MYGO_AUTOMATION filtered from worker env, found %q", kv)
+		}
+		if kv == "RADIO_WORKER_ENV_KEEP=preserved" {
+			sawKeep = true
+		}
+	}
+	if !sawKeep {
+		t.Fatalf("expected unrelated env vars preserved in worker env")
+	}
+
+	// Also verify chunks command inherits sanitized env.
+	prevFactory := workerCommandFactory
+	t.Cleanup(func() { workerCommandFactory = prevFactory })
+	workerCommandFactory = func(args ...string) (*exec.Cmd, error) {
+		return buildWorkerCommandFor("linux", "/usr/bin/radio-desktop", args...)
+	}
+	chunksCmd, err := workerCommand(Config{DataDir: t.TempDir(), Model: DefaultModelID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kv := range chunksCmd.Env {
+		if strings.HasPrefix(strings.ToUpper(kv), "MYGO_AUTOMATION=") {
+			t.Fatalf("expected MYGO_AUTOMATION filtered from chunks worker env, found %q", kv)
+		}
 	}
 }
 

@@ -175,6 +175,50 @@ func runCommandBounded(ctx context.Context, cmd *exec.Cmd, timeout time.Duration
 	}
 }
 
+func runCommandBoundedSplit(ctx context.Context, cmd *exec.Cmd, timeout time.Duration, maxOut int) ([]byte, []byte, error) {
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	configureProcessGroup(cmd)
+	outBuf := &boundedBuffer{max: maxOut}
+	errBuf := &boundedBuffer{max: maxOut}
+	cmd.Stdout = outBuf
+	cmd.Stderr = errBuf
+	if err := cmd.Start(); err != nil {
+		return nil, nil, err
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- cmd.Wait()
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			if ctx.Err() != nil {
+				return outBuf.buf.Bytes(), errBuf.buf.Bytes(), ctx.Err()
+			}
+			msg := CleanText(RedactURLs(errBuf.buf.String()))
+			if msg == "" {
+				msg = CleanText(RedactURLs(outBuf.buf.String()))
+			}
+			if msg != "" {
+				return outBuf.buf.Bytes(), errBuf.buf.Bytes(), fmt.Errorf("%w: %s", err, msg)
+			}
+			return outBuf.buf.Bytes(), errBuf.buf.Bytes(), err
+		}
+		return outBuf.buf.Bytes(), errBuf.buf.Bytes(), nil
+	case <-ctx.Done():
+		killProcessGroup(cmd)
+		<-done
+		return outBuf.buf.Bytes(), errBuf.buf.Bytes(), ctx.Err()
+	}
+}
+
 func drainBounded(r io.Reader, limit int) <-chan []byte {
 	ch := make(chan []byte, 1)
 	go func() {

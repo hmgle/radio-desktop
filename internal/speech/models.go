@@ -334,14 +334,17 @@ func (m *Manager) checkRuntime(ctx context.Context, cfg Config, useCache bool) e
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrRuntime, err)
 	}
-	out, err := runCommandBounded(ctx, cmd, runtimeCheckTimeout, 8192)
+	stdout, stderr, err := runCommandBoundedSplit(ctx, cmd, runtimeCheckTimeout, 8192)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return fmt.Errorf("%w: %v", ErrRuntime, err)
 	}
-	if got := strings.TrimSpace(string(out)); got != NativeRuntimeVersion {
+	if got := strings.TrimSpace(string(stdout)); got != NativeRuntimeVersion {
+		if diag := CleanText(RedactURLs(string(stderr))); diag != "" {
+			return fmt.Errorf("%w: unexpected native runtime version %q (%s)", ErrRuntime, got, diag)
+		}
 		return fmt.Errorf("%w: unexpected native runtime version %q", ErrRuntime, got)
 	}
 	return nil
