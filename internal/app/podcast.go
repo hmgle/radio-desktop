@@ -211,7 +211,7 @@ func (s *Service) PodcastPreview(ctx context.Context, rawURL string) (model.Podc
 			if derr == nil && len(urls) == 1 && urls[0] != targetURL {
 				p2, _, ferr := client.Fetch(ctx, urls[0], nil)
 				if ferr == nil && p2 != nil {
-					p2.SubscriptionURL = rawURL
+					p2.SubscriptionURL = urls[0]
 					p2.Feed.Image = s.rewriteFeedImage(p2.Feed.Image)
 					return *p2, nil
 				}
@@ -249,7 +249,19 @@ func (s *Service) PodcastSubscribe(ctx context.Context, rawURL string) (model.Po
 	}
 	preview, _, err := client.Fetch(ctx, targetURL, nil)
 	if err != nil {
-		return model.PodcastFeed{}, err
+		if !podcast.IsApplePodcastURL(rawURL) && ctx.Err() == nil {
+			urls, derr := client.Discover(ctx, rawURL)
+			if derr == nil && len(urls) == 1 && urls[0] != targetURL {
+				p2, _, ferr := client.Fetch(ctx, urls[0], nil)
+				if ferr == nil && p2 != nil {
+					preview = p2
+					err = nil
+				}
+			}
+		}
+		if err != nil {
+			return model.PodcastFeed{}, err
+		}
 	}
 	if preview == nil {
 		return model.PodcastFeed{}, podcast.ErrInvalidFeed

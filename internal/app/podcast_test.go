@@ -377,3 +377,40 @@ func TestPodcastDownloadPowerLeaseAndStartupOrdering(t *testing.T) {
 		t.Fatalf("expected power lease released after download exited active map")
 	}
 }
+
+func TestPodcastWebpageAutoDiscoveryPreviewAndSubscribe(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/feed.xml" {
+			fmt.Fprint(w, `<rss version="2.0"><channel><title>Discovered Show</title><item><guid>1</guid><title>Ep 1</title><enclosure url="https://example.com/audio.mp3" type="audio/mpeg"/></item></channel></rss>`)
+			return
+		}
+		fmt.Fprint(w, `<html><head><link rel="alternate" type="application/rss+xml" href="/feed.xml"></head><body>Hello</body></html>`)
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := New(st, nil)
+	defer Close(svc)
+
+	ctx := context.Background()
+	preview, err := svc.PodcastPreview(ctx, srv.URL)
+	if err != nil {
+		t.Fatalf("PodcastPreview(webpage): %v", err)
+	}
+	if preview.SubscriptionURL != srv.URL+"/feed.xml" {
+		t.Fatalf("expected discovered SubscriptionURL=%q, got %q", srv.URL+"/feed.xml", preview.SubscriptionURL)
+	}
+	feed, err := svc.PodcastSubscribe(ctx, preview.SubscriptionURL)
+	if err != nil || feed.Title != "Discovered Show" {
+		t.Fatalf("PodcastSubscribe(preview.SubscriptionURL): %+v, %v", feed, err)
+	}
+	// Direct webpage subscribe also succeeds via HTML discovery fallback.
+	feed2, err := svc.PodcastSubscribe(ctx, srv.URL)
+	if err != nil || feed2.ID != feed.ID {
+		t.Fatalf("PodcastSubscribe(webpage): %+v, %v", feed2, err)
+	}
+}

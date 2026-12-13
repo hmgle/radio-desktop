@@ -122,10 +122,9 @@ func (c *Client) ImportOPML(ctx context.Context, st *store.Store, data []byte) (
 			}
 			res := fetched[i]
 			if res.err != nil {
-				if errors.Is(res.err, context.Canceled) || errors.Is(res.err, context.DeadlineExceeded) {
-					report.Cancelled = true
-					return report, res.err
-				}
+				// Parent context cancellation is handled above via ctx.Err();
+				// a single feed's per-request client timeout must record a failed
+				// entry and continue importing the remaining OPML outlines.
 				report.Failed++
 				report.Results = append(report.Results, model.PodcastRefreshResult{
 					URL:   u,

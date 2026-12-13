@@ -682,3 +682,32 @@ func TestRefreshListSingleFeedTimeoutContinuesBatchAndParentCancelAborts(t *test
 		t.Fatalf("expected context.Canceled for canceled parent ctx, got %v", err)
 	}
 }
+
+func TestOPMLImportContinuesAfterSingleFeedTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/slow" {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(350 * time.Millisecond):
+			}
+			return
+		}
+		fmt.Fprint(w, `<rss><channel><title>Healthy OPML Show</title><item><guid>1</guid><title>Ep 1</title><enclosure url="https://example.com/audio.mp3" type="audio/mpeg"/></item></channel></rss>`)
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	c := NewClient(srv.Client().Transport)
+	c.http.Timeout = 80 * time.Millisecond
+	c.noRedir.Timeout = 80 * time.Millisecond
+	opml := fmt.Sprintf(`<opml version="2.0"><body><outline xmlUrl="%s/slow"/><outline xmlUrl="%s/ok"/></body></opml>`, srv.URL, srv.URL)
+	report, err := c.ImportOPML(context.Background(), st, []byte(opml))
+	if err != nil || report.Cancelled || report.Imported != 1 || report.Failed != 1 {
+		t.Fatalf("unexpected OPML timeout report=%+v err=%v", report, err)
+	}
+}
