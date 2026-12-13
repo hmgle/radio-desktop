@@ -608,7 +608,8 @@ export const Service = {
   setSleepTimer: bind<[number], SleepTimer>("Service.SetSleepTimer", (minutes: number) => [minutes]),
   /**
    * SetSleepTimerEnd arms the sleep timer to stop playback at the end of the
-   * current podcast episode (blocking queue auto-next).
+   * current podcast episode (blocking queue auto-next). Requires an active
+   * podcast session so armed/ready states are never silently cleared on start.
    */
   setSleepTimerEnd: bind<[], SleepTimer>("Service.SetSleepTimerEnd", () => []),
   /** SetUpdateAutomaticChecks toggles background update checks. */

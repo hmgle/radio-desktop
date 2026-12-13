@@ -23,10 +23,10 @@ type Manager struct {
 	store  *store.Store
 	client *Client
 
-	dataDir           string
-	downloadDirFn     func() string
-	refreshHoursFn    func() int
-	activeEpisodeIDFn func() string
+	dataDir                string
+	downloadDirFn          func() string
+	refreshHoursFn         func() int
+	activeEpisodeIDFn      func() string
 	onChanged              func(reason string)
 	onProgress             func(ev DownloadProgressEvent)
 	onActiveDownloadsDelta func()
@@ -42,12 +42,12 @@ type Manager struct {
 
 // ManagerConfig configures a podcast Manager.
 type ManagerConfig struct {
-	Store           *store.Store
-	Client          *Client
-	DataDir         string
-	DownloadDir     func() string
-	RefreshHours    func() int
-	ActiveEpisodeID func() string
+	Store                    *store.Store
+	Client                   *Client
+	DataDir                  string
+	DownloadDir              func() string
+	RefreshHours             func() int
+	ActiveEpisodeID          func() string
 	OnChanged                func(reason string)
 	OnProgress               func(ev DownloadProgressEvent)
 	OnActiveDownloadsChanged func()
