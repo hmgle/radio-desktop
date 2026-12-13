@@ -3837,11 +3837,11 @@ func (msgs Messages) SubtitleSettings() string {
 	return Catalog.Format(msgs.locale, "subtitleSettings", nil)
 }
 
-// SubtitleFfmpeg says "FFmpeg check failed. Check your FFmpeg installation or configure its path in Settings."
+// SubtitleFfmpeg says "Optional FFmpeg fallback is unavailable or failed. Common MP3/M4A podcasts decode natively; configure FFmpeg in Setti…"
 // in the language the app shows.
 func SubtitleFfmpeg() string { return In(i18n.Locale()).SubtitleFfmpeg() }
 
-// SubtitleFfmpeg says "FFmpeg check failed. Check your FFmpeg installation or configure its path in Settings."
+// SubtitleFfmpeg says "Optional FFmpeg fallback is unavailable or failed. Common MP3/M4A podcasts decode natively; configure FFmpeg in Setti…"
 // in the language of msgs.
 func (msgs Messages) SubtitleFfmpeg() string {
 	return Catalog.Format(msgs.locale, "subtitleFfmpeg", nil)
@@ -4133,6 +4133,46 @@ func SubtitleEnvHint() string { return In(i18n.Locale()).SubtitleEnvHint() }
 // in the language of msgs.
 func (msgs Messages) SubtitleEnvHint() string {
 	return Catalog.Format(msgs.locale, "subtitleEnvHint", nil)
+}
+
+// SubtitleAudioDecoder says "Audio decoder"
+// in the language the app shows.
+func SubtitleAudioDecoder() string { return In(i18n.Locale()).SubtitleAudioDecoder() }
+
+// SubtitleAudioDecoder says "Audio decoder"
+// in the language of msgs.
+func (msgs Messages) SubtitleAudioDecoder() string {
+	return Catalog.Format(msgs.locale, "subtitleAudioDecoder", nil)
+}
+
+// SubtitleBuiltinDecoderReady says "Built-in (MP3 / M4A / WAV / OGG / FLAC)"
+// in the language the app shows.
+func SubtitleBuiltinDecoderReady() string { return In(i18n.Locale()).SubtitleBuiltinDecoderReady() }
+
+// SubtitleBuiltinDecoderReady says "Built-in (MP3 / M4A / WAV / OGG / FLAC)"
+// in the language of msgs.
+func (msgs Messages) SubtitleBuiltinDecoderReady() string {
+	return Catalog.Format(msgs.locale, "subtitleBuiltinDecoderReady", nil)
+}
+
+// SubtitleFfmpegOptionalReady says "Optional · Ready"
+// in the language the app shows.
+func SubtitleFfmpegOptionalReady() string { return In(i18n.Locale()).SubtitleFfmpegOptionalReady() }
+
+// SubtitleFfmpegOptionalReady says "Optional · Ready"
+// in the language of msgs.
+func (msgs Messages) SubtitleFfmpegOptionalReady() string {
+	return Catalog.Format(msgs.locale, "subtitleFfmpegOptionalReady", nil)
+}
+
+// SubtitleFfmpegOptionalMissing says "Optional · Not found"
+// in the language the app shows.
+func SubtitleFfmpegOptionalMissing() string { return In(i18n.Locale()).SubtitleFfmpegOptionalMissing() }
+
+// SubtitleFfmpegOptionalMissing says "Optional · Not found"
+// in the language of msgs.
+func (msgs Messages) SubtitleFfmpegOptionalMissing() string {
+	return Catalog.Format(msgs.locale, "subtitleFfmpegOptionalMissing", nil)
 }
 
 // SubtitlePlatformStatus says "Platform"
@@ -4567,11 +4607,11 @@ func (msgs Messages) SubtitleToolPathsHint() string {
 	return Catalog.Format(msgs.locale, "subtitleToolPathsHint", nil)
 }
 
-// SubtitleMissingToolsHint says "FFmpeg check failed (see details above). Make sure FFmpeg is installed and runnable, or set its full path under Advan…"
+// SubtitleMissingToolsHint says "Built-in audio decoding already supports common podcasts (MP3, M4A/AAC-LC, WAV, OGG, FLAC). FFmpeg is optional and on…"
 // in the language the app shows.
 func SubtitleMissingToolsHint() string { return In(i18n.Locale()).SubtitleMissingToolsHint() }
 
-// SubtitleMissingToolsHint says "FFmpeg check failed (see details above). Make sure FFmpeg is installed and runnable, or set its full path under Advan…"
+// SubtitleMissingToolsHint says "Built-in audio decoding already supports common podcasts (MP3, M4A/AAC-LC, WAV, OGG, FLAC). FFmpeg is optional and on…"
 // in the language of msgs.
 func (msgs Messages) SubtitleMissingToolsHint() string {
 	return Catalog.Format(msgs.locale, "subtitleMissingToolsHint", nil)

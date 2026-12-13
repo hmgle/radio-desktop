@@ -1520,7 +1520,7 @@ export interface Messages {
    */
   subtitleSettings(): string;
   /**
-   * `FFmpeg check failed. Check your FFmpeg installation or configure its path in Settings.`
+   * `Optional FFmpeg fallback is unavailable or failed. Common MP3/M4A podcasts decode natively; configure FFmpeg in Settings for formats such as HE-AAC, Opus, or HLS.`
    */
   subtitleFfmpeg(): string;
   /**
@@ -1632,9 +1632,25 @@ export interface Messages {
    */
   subtitleEnvTitle(): string;
   /**
-   * `Downloads the native sherpa-onnx 2.0.1 runtime (~7–13 MB, no Python or uv required) into an isolated worker process for local, offline-capable podcast captions.`
+   * `Downloads the native sherpa-onnx 2.0.1 runtime (~7–13 MB, no Python or uv required) into an isolated worker process. Common podcasts (MP3, M4A, WAV, OGG, FLAC) decode built-in with optional FFmpeg fallback.`
    */
   subtitleEnvHint(): string;
+  /**
+   * `Audio decoder`
+   */
+  subtitleAudioDecoder(): string;
+  /**
+   * `Built-in (MP3 / M4A / WAV / OGG / FLAC)`
+   */
+  subtitleBuiltinDecoderReady(): string;
+  /**
+   * `Optional · Ready`
+   */
+  subtitleFfmpegOptionalReady(): string;
+  /**
+   * `Optional · Not found`
+   */
+  subtitleFfmpegOptionalMissing(): string;
   /**
    * `Platform`
    */
@@ -1808,7 +1824,7 @@ export interface Messages {
    */
   subtitleToolPathsHint(): string;
   /**
-   * `FFmpeg check failed (see details above). Make sure FFmpeg is installed and runnable, or set its full path under Advanced paths & mirror.`
+   * `Built-in audio decoding already supports common podcasts (MP3, M4A/AAC-LC, WAV, OGG, FLAC). FFmpeg is optional and only needed for formats like HE-AAC, Opus, or HLS.`
    */
   subtitleMissingToolsHint(): string;
   /**
@@ -2257,6 +2273,10 @@ const catalog = createCatalog<Messages>({
     "subtitleGroup": [],
     "subtitleEnvTitle": [],
     "subtitleEnvHint": [],
+    "subtitleAudioDecoder": [],
+    "subtitleBuiltinDecoderReady": [],
+    "subtitleFfmpegOptionalReady": [],
+    "subtitleFfmpegOptionalMissing": [],
     "subtitlePlatformStatus": [],
     "subtitlePlatformUnsupported": [],
     "subtitleReady": [],
@@ -2690,7 +2710,7 @@ const catalog = createCatalog<Messages>({
       "subtitleSpace": "Not enough free disk space to download this speech model.",
       "subtitleBusy": "Another speech runtime or model task is already running.",
       "subtitleSettings": "Invalid subtitle or speech recognition setting.",
-      "subtitleFfmpeg": "FFmpeg check failed. Check your FFmpeg installation or configure its path in Settings.",
+      "subtitleFfmpeg": "Optional FFmpeg fallback is unavailable or failed. Common MP3/M4A podcasts decode natively; configure FFmpeg in Settings for formats such as HE-AAC, Opus, or HLS.",
       "subtitleTimeout": "Speech recognition worker timed out.",
       "podcastGenerateSubtitles": "Generate live subtitles",
       "podcastResumeSubtitles": "Resume generating",
@@ -2718,7 +2738,11 @@ const catalog = createCatalog<Messages>({
       "shortcutPodcastSubtitles": "Toggle live subtitle bar (podcast)",
       "subtitleGroup": "Subtitles & Speech Recognition",
       "subtitleEnvTitle": "Local speech runtime",
-      "subtitleEnvHint": "Downloads the native sherpa-onnx 2.0.1 runtime (~7–13 MB, no Python or uv required) into an isolated worker process for local, offline-capable podcast captions.",
+      "subtitleEnvHint": "Downloads the native sherpa-onnx 2.0.1 runtime (~7–13 MB, no Python or uv required) into an isolated worker process. Common podcasts (MP3, M4A, WAV, OGG, FLAC) decode built-in with optional FFmpeg fallback.",
+      "subtitleAudioDecoder": "Audio decoder",
+      "subtitleBuiltinDecoderReady": "Built-in (MP3 / M4A / WAV / OGG / FLAC)",
+      "subtitleFfmpegOptionalReady": "Optional · Ready",
+      "subtitleFfmpegOptionalMissing": "Optional · Not found",
       "subtitlePlatformStatus": "Platform",
       "subtitlePlatformUnsupported": "Local ASR runtime is not supported on this platform (RSS subtitles and VTT/SRT import/export remain available).",
       "subtitleReady": "Ready",
@@ -2762,7 +2786,7 @@ const catalog = createCatalog<Messages>({
       "subtitleFfmpegPath": "ffmpeg executable",
       "subtitleDetectedTool": "Detected: {detail}",
       "subtitleToolPathsHint": "Enter a command name (ffmpeg) or an absolute path (for example /opt/homebrew/bin/ffmpeg or /usr/local/bin/ffmpeg). Leave blank to reset.",
-      "subtitleMissingToolsHint": "FFmpeg check failed (see details above). Make sure FFmpeg is installed and runnable, or set its full path under Advanced paths & mirror.",
+      "subtitleMissingToolsHint": "Built-in audio decoding already supports common podcasts (MP3, M4A/AAC-LC, WAV, OGG, FLAC). FFmpeg is optional and only needed for formats like HE-AAC, Opus, or HLS.",
       "subtitleConfigurePaths": "Configure executable paths",
       "subtitleRuntimeBusy": "Busy",
       "subtitleRuntimeUnchecked": "Not checked",
@@ -3151,7 +3175,7 @@ const catalog = createCatalog<Messages>({
       "subtitleSpace": "磁盘剩余空间不足，无法下载该语音模型。",
       "subtitleBusy": "已有语音运行时或模型管理任务正在进行。",
       "subtitleSettings": "字幕或语音识别配置无效。",
-      "subtitleFfmpeg": "FFmpeg 检测失败，请检查安装或在设置中配置其路径。",
+      "subtitleFfmpeg": "可选的 FFmpeg 兼容解码不可用或检测失败。常见 MP3/M4A 播客可直接内置解码；如需转写 HE-AAC、Opus 或 HLS 等格式，请在设置中配置 FFmpeg。",
       "subtitleTimeout": "语音识别工作进程响应超时。",
       "podcastGenerateSubtitles": "生成实时字幕",
       "podcastResumeSubtitles": "继续生成字幕",
@@ -3179,7 +3203,11 @@ const catalog = createCatalog<Messages>({
       "shortcutPodcastSubtitles": "切换播客实时字幕条",
       "subtitleGroup": "字幕与语音识别",
       "subtitleEnvTitle": "本地语音识别运行时",
-      "subtitleEnvHint": "按需下载独立的原生 sherpa-onnx 2.0.1 语音引擎（约 7–13 MB，无需安装 Python 或 uv），并在独立子进程中本地离线生成播客字幕。",
+      "subtitleEnvHint": "按需下载独立的原生 sherpa-onnx 2.0.1 语音引擎（约 7–13 MB，无需安装 Python 或 uv），并在独立子进程中本地离线转写。常见播客（MP3、M4A、WAV、OGG、FLAC）内置解码，FFmpeg 仅作可选兼容回退。",
+      "subtitleAudioDecoder": "音频解码",
+      "subtitleBuiltinDecoderReady": "内置（MP3 / M4A / WAV / OGG / FLAC）",
+      "subtitleFfmpegOptionalReady": "可选 · 已就绪",
+      "subtitleFfmpegOptionalMissing": "可选 · 未检测到",
       "subtitlePlatformStatus": "运行平台",
       "subtitlePlatformUnsupported": "当前平台暂不支持本地语音转写（仍可使用 RSS 字幕与导入/导出）。",
       "subtitleReady": "已就绪",
@@ -3223,7 +3251,7 @@ const catalog = createCatalog<Messages>({
       "subtitleFfmpegPath": "ffmpeg 可执行文件",
       "subtitleDetectedTool": "当前检测：{detail}",
       "subtitleToolPathsHint": "可填写命令名（如 ffmpeg）或绝对路径（如 /opt/homebrew/bin/ffmpeg、/usr/local/bin/ffmpeg）；留空将恢复默认。",
-      "subtitleMissingToolsHint": "FFmpeg 检测失败（详见上方信息）。请确认 FFmpeg 已正确安装且可执行，或在「高级路径与下载镜像」中填写其绝对路径。",
+      "subtitleMissingToolsHint": "内置音频解码已覆盖常见播客（MP3、M4A/AAC-LC、WAV、OGG、FLAC）。FFmpeg 为可选项，仅在遇到 HE-AAC、Opus 或 HLS 等格式时作为兼容回退。",
       "subtitleConfigurePaths": "配置可执行路径",
       "subtitleRuntimeBusy": "忙碌中",
       "subtitleRuntimeUnchecked": "未检测",

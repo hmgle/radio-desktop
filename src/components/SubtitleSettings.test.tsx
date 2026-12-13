@@ -144,7 +144,8 @@ describe("SubtitleSettings", () => {
     await waitFor(() =>
       expect(screen.getByText('exec: "ffmpeg": executable file not found in $PATH')).toBeTruthy(),
     );
-    expect(screen.getByText("Check failed")).toBeTruthy();
+    expect(screen.getByText("Built-in (MP3 / M4A / WAV / OGG / FLAC)")).toBeTruthy();
+    expect(screen.getByText("Optional · Not found")).toBeTruthy();
     expect(screen.getByText("Not ready")).toBeTruthy();
     expect(screen.getByText(/Your speech models are already present/)).toBeTruthy();
 

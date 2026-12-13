@@ -28,17 +28,17 @@ it("translates an existing error after the runtime changes language", () => {
   vi.unstubAllGlobals();
 });
 
-it("formats non-zero FFmpeg tool failures with check-failed guidance and details", () => {
+it("formats optional FFmpeg fallback failures with details in both locales", () => {
   const runtime = { locale: "en" };
   vi.stubGlobal("mygo", runtime);
   try {
     const ffEn = errorText("radio:subtitleFfmpeg: /usr/local/bin/ffmpeg: exit status 42: broken tool");
-    expect(ffEn).toContain("FFmpeg check failed");
+    expect(ffEn).toContain("Optional FFmpeg fallback is unavailable or failed");
     expect(ffEn).toContain("/usr/local/bin/ffmpeg: exit status 42: broken tool");
 
     runtime.locale = "zh-CN";
     const ffZh = errorText("radio:subtitleFfmpeg: /usr/local/bin/ffmpeg: exit status 42: broken tool");
-    expect(ffZh).toContain("FFmpeg 检测失败");
+    expect(ffZh).toContain("可选的 FFmpeg 兼容解码不可用或检测失败");
     expect(ffZh).toContain("/usr/local/bin/ffmpeg: exit status 42: broken tool");
   } finally {
     vi.unstubAllGlobals();

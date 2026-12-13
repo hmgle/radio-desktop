@@ -325,7 +325,7 @@ func TestListModelsDoesNotBlockOnExclusiveLock(t *testing.T) {
 	}
 }
 
-func TestCheckAvailableDetectsMissingFfmpeg(t *testing.T) {
+func TestCheckAvailableDoesNotBlockOnMissingFfmpeg(t *testing.T) {
 	if err := ensurePlatform(); err != nil {
 		t.Skipf("platform unsupported: %v", err)
 	}
@@ -337,8 +337,9 @@ func TestCheckAvailableDetectsMissingFfmpeg(t *testing.T) {
 		Language:   "auto",
 		FfmpegPath: filepath.Join(dataDir, "definitely-missing-ffmpeg"),
 	}
-	if err := mgr.CheckAvailable(context.Background(), cfg); !errors.Is(err, ErrFfmpeg) {
-		t.Fatalf("expected ErrFfmpeg for missing ffmpeg binary, got %v", err)
+	// Missing FFmpeg must NOT block preflight; CheckAvailable proceeds directly to runtime check.
+	if err := mgr.CheckAvailable(context.Background(), cfg); !errors.Is(err, ErrRuntime) {
+		t.Fatalf("expected ErrRuntime (not ErrFfmpeg) when only ffmpeg is missing, got %v", err)
 	}
 }
 

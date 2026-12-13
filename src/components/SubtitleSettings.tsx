@@ -29,17 +29,29 @@ function diagnosticDetail(raw?: string): string {
   return errorText(trimmed);
 }
 
-function StatusBadge({ ok, label, title }: { ok: boolean; label: string; title?: string }) {
+function StatusBadge({
+  ok,
+  neutral,
+  label,
+  title,
+}: {
+  ok: boolean;
+  neutral?: boolean;
+  label: string;
+  title?: string;
+}) {
   return (
     <span
       title={title || undefined}
       className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
         ok
           ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
-          : "bg-amber-500/15 text-amber-700 dark:text-amber-400"
+          : neutral
+            ? "bg-neutral-200/80 text-neutral-600 dark:bg-neutral-700/80 dark:text-neutral-300"
+            : "bg-amber-500/15 text-amber-700 dark:text-amber-400"
       }`}
     >
-      <span aria-hidden="true">{ok ? "✓" : "!"}</span>
+      <span aria-hidden="true">{ok ? "✓" : neutral ? "·" : "!"}</span>
       {label}
     </span>
   );
@@ -224,17 +236,22 @@ export function SubtitleSettings() {
                   </p>
                 )}
               </div>
-              <div className="min-w-0 sm:col-span-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-neutral-500 dark:text-neutral-400">{m.subtitleAudioDecoder()}</span>
+                <StatusBadge ok label={m.subtitleBuiltinDecoderReady()} />
+              </div>
+              <div className="min-w-0">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-neutral-500 dark:text-neutral-400">FFmpeg</span>
                   <StatusBadge
                     ok={doctor.ffmpegOk}
-                    label={doctor.ffmpegOk ? m.subtitleReady() : m.subtitleMissingTool()}
+                    neutral={!doctor.ffmpegOk}
+                    label={doctor.ffmpegOk ? m.subtitleFfmpegOptionalReady() : m.subtitleFfmpegOptionalMissing()}
                     title={doctor.ffmpegOk ? doctor.ffmpegDetail : ffmpegErrorDetail}
                   />
                 </div>
                 {ffmpegErrorDetail && (
-                  <p className="mt-1 break-all font-mono text-[11px] leading-snug text-amber-800 dark:text-amber-300">
+                  <p className="mt-1 break-all font-mono text-[11px] leading-snug text-neutral-600 dark:text-neutral-400">
                     {ffmpegErrorDetail}
                   </p>
                 )}
@@ -245,12 +262,12 @@ export function SubtitleSettings() {
                 </p>
               )}
               {ffmpegCheckFailed && (
-                <div className="col-span-full flex flex-wrap items-center justify-between gap-2 border-t border-neutral-200/80 pt-2 text-amber-800 dark:border-neutral-700/80 dark:text-amber-300">
+                <div className="col-span-full flex flex-wrap items-center justify-between gap-2 border-t border-neutral-200/80 pt-2 text-neutral-700 dark:border-neutral-700/80 dark:text-neutral-300">
                   <p className="min-w-44 flex-1 leading-relaxed">{m.subtitleMissingToolsHint()}</p>
                   <button
                     type="button"
                     onClick={focusExecutablePaths}
-                    className="shrink-0 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-500/20 dark:text-amber-200"
+                    className="shrink-0 rounded-md border border-neutral-300 px-2.5 py-1 text-xs font-medium text-neutral-700 hover:bg-neutral-200/70 dark:border-neutral-600 dark:text-neutral-200 dark:hover:bg-neutral-700"
                   >
                     {m.subtitleConfigurePaths()}
                   </button>

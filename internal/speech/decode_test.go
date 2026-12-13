@@ -97,11 +97,11 @@ func TestMonoResamplerDownsamplesAndAttenuatesAliasing(t *testing.T) {
 
 type panickingAudioDecoder struct{}
 
-func (panickingAudioDecoder) SampleRate() int                 { return 44100 }
-func (panickingAudioDecoder) Channels() int                   { return 2 }
-func (panickingAudioDecoder) Read([]float32) (int, error)     { panic("boom-read") }
-func (panickingAudioDecoder) SetPosition(int64) error         { panic("boom-seek") }
-func (panickingAudioDecoder) Len() int64                      { return 44100 * 10 }
+func (panickingAudioDecoder) SampleRate() int             { return 44100 }
+func (panickingAudioDecoder) Channels() int               { return 2 }
+func (panickingAudioDecoder) Read([]float32) (int, error) { panic("boom-read") }
+func (panickingAudioDecoder) SetPosition(int64) error     { panic("boom-seek") }
+func (panickingAudioDecoder) Len() int64                  { return 44100 * 10 }
 
 func TestDecoderPanicIsolation(t *testing.T) {
 	dec := panickingAudioDecoder{}

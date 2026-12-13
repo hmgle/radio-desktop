@@ -414,7 +414,7 @@ func (m *Manager) Doctor(ctx context.Context, cfg Config) DoctorReport {
 		rep.ModelDetail = CleanText(err.Error())
 	}
 
-	rep.Ready = rep.PlatformSupported && rep.FfmpegOK && rep.RuntimeOK && rep.ModelOK
+	rep.Ready = rep.PlatformSupported && rep.RuntimeOK && rep.ModelOK
 	return rep
 }
 
@@ -734,12 +734,11 @@ func (m *Manager) RemoveModel(cfg Config, modelID string) error {
 	return nil
 }
 
-// CheckAvailable performs a fast pre-flight check (ffmpeg + shared lock + runtime + file presence).
+// CheckAvailable performs a fast pre-flight check (shared lock + native runtime + model presence).
+// Built-in pure-Go decoding handles common podcast formats without external FFmpeg;
+// FFmpeg is only probed on demand if a specific stream requires fallback decoding.
 func (m *Manager) CheckAvailable(ctx context.Context, cfg Config) error {
 	cfg = cfg.normalized()
-	if _, _, err := checkTool(ctx, cfg.FfmpegPath, "-version", ErrFfmpeg); err != nil {
-		return err
-	}
 	lock, err := acquireLock(RootDir(cfg.DataDir), false)
 	if err != nil {
 		return err
