@@ -4175,21 +4175,21 @@ func (msgs Messages) SubtitleReady() string {
 	return Catalog.Format(msgs.locale, "subtitleReady", nil)
 }
 
-// SubtitleNotReady says "Not installed"
+// SubtitleNotReady says "Not ready"
 // in the language the app shows.
 func SubtitleNotReady() string { return In(i18n.Locale()).SubtitleNotReady() }
 
-// SubtitleNotReady says "Not installed"
+// SubtitleNotReady says "Not ready"
 // in the language of msgs.
 func (msgs Messages) SubtitleNotReady() string {
 	return Catalog.Format(msgs.locale, "subtitleNotReady", nil)
 }
 
-// SubtitleMissingTool says "Not found"
+// SubtitleMissingTool says "Check failed"
 // in the language the app shows.
 func SubtitleMissingTool() string { return In(i18n.Locale()).SubtitleMissingTool() }
 
-// SubtitleMissingTool says "Not found"
+// SubtitleMissingTool says "Check failed"
 // in the language of msgs.
 func (msgs Messages) SubtitleMissingTool() string {
 	return Catalog.Format(msgs.locale, "subtitleMissingTool", nil)
@@ -4533,6 +4533,18 @@ func SubtitleFfmpegPath() string { return In(i18n.Locale()).SubtitleFfmpegPath()
 // in the language of msgs.
 func (msgs Messages) SubtitleFfmpegPath() string {
 	return Catalog.Format(msgs.locale, "subtitleFfmpegPath", nil)
+}
+
+// SubtitleDetectedTool says "Detected: {detail}"
+// in the language the app shows.
+func SubtitleDetectedTool(detail string) string {
+	return In(i18n.Locale()).SubtitleDetectedTool(detail)
+}
+
+// SubtitleDetectedTool says "Detected: {detail}"
+// in the language of msgs.
+func (msgs Messages) SubtitleDetectedTool(detail string) string {
+	return Catalog.Format(msgs.locale, "subtitleDetectedTool", map[string]any{"detail": detail})
 }
 
 // SubtitleToolPathsHint says "Enter a command name (uv, ffmpeg) or an absolute path (for example /opt/homebrew/bin/uv, ~/.cargo/bin/uv, or /usr/loc…"

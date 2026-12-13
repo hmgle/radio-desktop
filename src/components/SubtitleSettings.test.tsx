@@ -140,6 +140,8 @@ describe("SubtitleSettings", () => {
       expect(screen.getByText('exec: "uv": executable file not found in $PATH')).toBeTruthy(),
     );
     expect(screen.getByText('exec: "ffmpeg": executable file not found in $PATH')).toBeTruthy();
+    expect(screen.getAllByText("Check failed")).toHaveLength(2);
+    expect(screen.getByText("Not ready")).toBeTruthy();
     expect(
       screen.getByText(
         "Tool check failed (see details above). Make sure the failing executable is installed and runnable, or set its full path under Advanced paths & mirror.",
@@ -180,6 +182,35 @@ describe("SubtitleSettings", () => {
 
     const { container } = render(<SubtitleSettings />);
     await waitFor(() => expect(screen.getByText("exit status 1: broken binary")).toBeTruthy());
+
+    const details = container.querySelector("details") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+
+    fireEvent.click(screen.getByText("Configure executable paths"));
+    expect(details.open).toBe(true);
+    expect(document.activeElement).toBe(screen.getByLabelText("ffmpeg executable"));
+  });
+
+  it("prioritizes focusing ffmpeg executable when both tools fail while runtime is already ready", async () => {
+    const { Service } = await import("../mygo");
+    vi.mocked(Service.speechDoctor).mockResolvedValueOnce({
+      platform: "darwin-amd64",
+      platformSupported: true,
+      uvOk: false,
+      uvDetail: "radio:subtitleUv: /Users/alice/.cargo/bin/uv: exit status 42: broken tool",
+      ffmpegOk: false,
+      ffmpegDetail: 'radio:subtitleFfmpeg: exec: "ffmpeg": executable file not found in $PATH',
+      runtimeOk: true,
+      runtimeDetail: "/app/speech/runtime-2.0.1-v1",
+      modelId: "sensevoice-small-int8",
+      modelOk: true,
+      ready: false,
+    });
+
+    const { container } = render(<SubtitleSettings />);
+    await waitFor(() =>
+      expect(screen.getByText("/Users/alice/.cargo/bin/uv: exit status 42: broken tool")).toBeTruthy(),
+    );
 
     const details = container.querySelector("details") as HTMLDetailsElement;
     expect(details.open).toBe(false);
@@ -244,6 +275,11 @@ describe("SubtitleSettings", () => {
       ).toBeTruthy(),
     );
     expect(screen.queryByText("Configure executable paths")).toBeNull();
+    expect(screen.getByText("Detected: uv 0.11.6 (/Users/alice/.cargo/bin/uv)")).toBeTruthy();
+    expect(screen.getByText("Detected: ffmpeg version 7.0 (/usr/local/bin/ffmpeg)")).toBeTruthy();
+    expect((screen.getByLabelText("uv executable") as HTMLInputElement).value).toBe("uv");
+    expect((screen.getByLabelText("ffmpeg executable") as HTMLInputElement).value).toBe("ffmpeg");
+    expect(Service.updateSettings).not.toHaveBeenCalled();
     const setupBtn = screen.getByText("Setup runtime") as HTMLButtonElement;
     expect(setupBtn.disabled).toBe(false);
   });
@@ -271,6 +307,8 @@ describe("SubtitleSettings", () => {
       expect(screen.getByText("Another speech runtime or model task is already running.")).toBeTruthy(),
     );
     expect(screen.getByText("Busy")).toBeTruthy();
+    expect((screen.getByText("Setup runtime") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByText("Re-check") as HTMLButtonElement).disabled).toBe(false);
     expect(
       screen.queryByText(/Speech models and the isolated Python 3\.12 · sherpa-onnx runtime are installed separately/),
     ).toBeNull();

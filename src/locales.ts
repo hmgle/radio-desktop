@@ -1652,11 +1652,11 @@ export interface Messages {
    */
   subtitleReady(): string;
   /**
-   * `Not installed`
+   * `Not ready`
    */
   subtitleNotReady(): string;
   /**
-   * `Not found`
+   * `Check failed`
    */
   subtitleMissingTool(): string;
   /**
@@ -1795,6 +1795,10 @@ export interface Messages {
    * `ffmpeg executable`
    */
   subtitleFfmpegPath(): string;
+  /**
+   * `Detected: {detail}`
+   */
+  subtitleDetectedTool(detail: string): string;
   /**
    * `Enter a command name (uv, ffmpeg) or an absolute path (for example /opt/homebrew/bin/uv, ~/.cargo/bin/uv, or /usr/local/bin/ffmpeg). Leave blank to reset.`
    */
@@ -2301,6 +2305,7 @@ const catalog = createCatalog<Messages>({
     "subtitleModelMirrorHint": [],
     "subtitleUvPath": [],
     "subtitleFfmpegPath": [],
+    "subtitleDetectedTool": ["detail"],
     "subtitleToolPathsHint": [],
     "subtitleMissingToolsHint": [],
     "subtitleUvCheckOptionalHint": [],
@@ -2728,8 +2733,8 @@ const catalog = createCatalog<Messages>({
       "subtitlePlatformStatus": "Platform",
       "subtitlePlatformUnsupported": "Local ASR runtime is not supported on this platform (RSS subtitles and VTT/SRT import/export remain available).",
       "subtitleReady": "Ready",
-      "subtitleNotReady": "Not installed",
-      "subtitleMissingTool": "Not found",
+      "subtitleNotReady": "Not ready",
+      "subtitleMissingTool": "Check failed",
       "subtitleSetupRuntime": "Setup runtime",
       "subtitleSettingUp": "Setting up runtime…",
       "subtitleRecheck": "Re-check",
@@ -2764,6 +2769,7 @@ const catalog = createCatalog<Messages>({
       "subtitleModelMirrorHint": "Optional HTTP(S) base URL (<base>/<model-id>/<file>). Falls back to canonical source on error; SHA-256 is always verified.",
       "subtitleUvPath": "uv executable",
       "subtitleFfmpegPath": "ffmpeg executable",
+      "subtitleDetectedTool": "Detected: {detail}",
       "subtitleToolPathsHint": "Enter a command name (uv, ffmpeg) or an absolute path (for example /opt/homebrew/bin/uv, ~/.cargo/bin/uv, or /usr/local/bin/ffmpeg). Leave blank to reset.",
       "subtitleMissingToolsHint": "Tool check failed (see details above). Make sure the failing executable is installed and runnable, or set its full path under Advanced paths & mirror.",
       "subtitleUvCheckOptionalHint": "uv check failed, but the speech runtime is already installed. Update the uv path under Advanced paths & mirror only if you need to reinstall the runtime.",
@@ -3190,8 +3196,8 @@ const catalog = createCatalog<Messages>({
       "subtitlePlatformStatus": "运行平台",
       "subtitlePlatformUnsupported": "当前平台暂不支持本地语音转写（仍可使用 RSS 字幕与导入/导出）。",
       "subtitleReady": "已就绪",
-      "subtitleNotReady": "未安装",
-      "subtitleMissingTool": "未检测到",
+      "subtitleNotReady": "未就绪",
+      "subtitleMissingTool": "检测失败",
       "subtitleSetupRuntime": "安装运行时",
       "subtitleSettingUp": "正在安装运行时…",
       "subtitleRecheck": "重新检测",
@@ -3226,6 +3232,7 @@ const catalog = createCatalog<Messages>({
       "subtitleModelMirrorHint": "可选 HTTP(S) 基础地址（布局 <base>/<model-id>/<file>），失败时自动回退官方源，仍强制校验 SHA-256。",
       "subtitleUvPath": "uv 可执行文件",
       "subtitleFfmpegPath": "ffmpeg 可执行文件",
+      "subtitleDetectedTool": "当前检测：{detail}",
       "subtitleToolPathsHint": "可填写命令名（如 uv、ffmpeg）或绝对路径（如 /opt/homebrew/bin/uv、~/.cargo/bin/uv、/usr/local/bin/ffmpeg）；留空将恢复默认。",
       "subtitleMissingToolsHint": "工具检测失败（详见上方信息）。请确认对应工具已正确安装且可执行，或在「高级路径与下载镜像」中填写其绝对路径。",
       "subtitleUvCheckOptionalHint": "uv 检测失败，但语音运行时已安装，不影响本地字幕使用；仅在需要重新安装运行时时再检查或配置「高级路径与下载镜像」中的 uv 路径。",

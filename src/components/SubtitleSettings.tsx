@@ -105,7 +105,8 @@ export function SubtitleSettings() {
       advancedRef.current.open = true;
       advancedRef.current.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
     }
-    const target = doctor && !doctor.uvOk ? uvInputRef.current : ffmpegInputRef.current;
+    const focusFfmpeg = Boolean(doctor && !doctor.ffmpegOk && (doctor.uvOk || doctor.runtimeOk));
+    const target = focusFfmpeg ? ffmpegInputRef.current : uvInputRef.current;
     target?.focus();
   };
 
@@ -154,7 +155,7 @@ export function SubtitleSettings() {
               ) : (
                 <button
                   type="button"
-                  disabled={busy || !platformSupported || (doctor !== null && !doctor.uvOk)}
+                  disabled={busy || runtimeBusy || !platformSupported || (doctor !== null && !doctor.uvOk)}
                   onClick={() => void usePodcast.getState().setupSpeechRuntime()}
                   className="rounded-lg bg-[var(--accent)] px-3 py-2 text-sm font-medium text-white disabled:opacity-40"
                 >
@@ -548,28 +549,42 @@ export function SubtitleSettings() {
               <p className="text-xs leading-relaxed text-neutral-500 dark:text-neutral-400 sm:col-span-2">
                 {m.subtitleToolPathsHint()}
               </p>
-              <label className="block">
-                <span className="text-xs font-medium">{m.subtitleUvPath()}</span>
-                <input
-                  ref={uvInputRef}
-                  key={`uv-${value.subtitleUvPath}-${pathsReset}`}
-                  name="subtitleUvPath"
-                  type="text"
-                  defaultValue={value.subtitleUvPath}
-                  className={`${settingsControl} mt-1 w-full`}
-                />
-              </label>
-              <label className="block">
-                <span className="text-xs font-medium">{m.subtitleFfmpegPath()}</span>
-                <input
-                  ref={ffmpegInputRef}
-                  key={`ff-${value.subtitleFfmpegPath}-${pathsReset}`}
-                  name="subtitleFfmpegPath"
-                  type="text"
-                  defaultValue={value.subtitleFfmpegPath}
-                  className={`${settingsControl} mt-1 w-full`}
-                />
-              </label>
+              <div className="min-w-0">
+                <label className="block">
+                  <span className="text-xs font-medium">{m.subtitleUvPath()}</span>
+                  <input
+                    ref={uvInputRef}
+                    key={`uv-${value.subtitleUvPath}-${pathsReset}`}
+                    name="subtitleUvPath"
+                    type="text"
+                    defaultValue={value.subtitleUvPath}
+                    className={`${settingsControl} mt-1 w-full`}
+                  />
+                </label>
+                {doctor?.uvOk && doctor.uvDetail && (
+                  <p className="mt-1 break-all font-mono text-[11px] text-neutral-500 dark:text-neutral-400">
+                    {m.subtitleDetectedTool(doctor.uvDetail)}
+                  </p>
+                )}
+              </div>
+              <div className="min-w-0">
+                <label className="block">
+                  <span className="text-xs font-medium">{m.subtitleFfmpegPath()}</span>
+                  <input
+                    ref={ffmpegInputRef}
+                    key={`ff-${value.subtitleFfmpegPath}-${pathsReset}`}
+                    name="subtitleFfmpegPath"
+                    type="text"
+                    defaultValue={value.subtitleFfmpegPath}
+                    className={`${settingsControl} mt-1 w-full`}
+                  />
+                </label>
+                {doctor?.ffmpegOk && doctor.ffmpegDetail && (
+                  <p className="mt-1 break-all font-mono text-[11px] text-neutral-500 dark:text-neutral-400">
+                    {m.subtitleDetectedTool(doctor.ffmpegDetail)}
+                  </p>
+                )}
+              </div>
               <div className="sm:col-span-2">
                 <button type="submit" className={settingsControl}>
                   {m.apply()}
