@@ -1060,9 +1060,13 @@ export interface Messages {
    */
   podcastUnplayedCount(count: number): string;
   /**
-   * `{count, number} episodes`
+   * `{count, plural, one {# episode} other {# episodes}}`
    */
   podcastEpisodesCount(count: number): string;
+  /**
+   * `{count, number}+ episodes`
+   */
+  podcastEpisodesCountMore(count: number): string;
   /**
    * `All shows`
    */
@@ -1746,6 +1750,7 @@ const catalog = createCatalog<Messages>({
     "podcastEmptyDownloads": [],
     "podcastUnplayedCount": ["count"],
     "podcastEpisodesCount": ["count"],
+    "podcastEpisodesCountMore": ["count"],
     "podcastBackToShows": [],
     "podcastTopCharts": [],
     "podcastSurpriseMe": [],
@@ -2115,7 +2120,8 @@ const catalog = createCatalog<Messages>({
       "podcastEmptyQueue": "Your playback queue is empty.",
       "podcastEmptyDownloads": "No offline downloads yet.",
       "podcastUnplayedCount": "{count, number} unplayed",
-      "podcastEpisodesCount": "{count, number} episodes",
+      "podcastEpisodesCount": "{count, plural, one {# episode} other {# episodes}}",
+      "podcastEpisodesCountMore": "{count, number}+ episodes",
       "podcastBackToShows": "All shows",
       "podcastTopCharts": "Top charts",
       "podcastSurpriseMe": "Surprise me",
@@ -2485,6 +2491,7 @@ const catalog = createCatalog<Messages>({
       "podcastEmptyDownloads": "暂无离线下载。",
       "podcastUnplayedCount": "{count, number} 集未听",
       "podcastEpisodesCount": "共 {count, number} 集",
+      "podcastEpisodesCountMore": "超过 {count, number} 集",
       "podcastBackToShows": "全部节目",
       "podcastTopCharts": "热门榜单",
       "podcastSurpriseMe": "随便看看",

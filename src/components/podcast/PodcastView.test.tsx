@@ -245,7 +245,52 @@ describe("PodcastView and podcast dialogs", () => {
     expect(onClose).toHaveBeenCalledOnce();
     await waitFor(() => {
       expect(screen.getByText("Weekly Go podcast")).toBeTruthy();
+      expect(screen.getByText("1 episode")).toBeTruthy();
     });
+  });
+
+  it("shows plural and truncated episode count labels in preview dialog", async () => {
+    const multipleEpisodes = Array.from({ length: 3 }, (_, idx) => ({
+      ...sampleEpisode,
+      id: `ep-m-${idx + 1}`,
+      guid: `guid-m-${idx + 1}`,
+      title: `Multi Episode ${idx + 1}`,
+    }));
+    usePodcast.setState({
+      previewOpen: true,
+      previewLoading: false,
+      previewError: "",
+      previewData: {
+        feed: sampleFeed,
+        episodes: multipleEpisodes,
+        episodesTruncated: false,
+        subscriptionUrl: sampleFeed.url,
+      },
+    });
+    const { rerender } = render(<PodcastPreviewDialog />);
+    expect(screen.getByText("3 episodes")).toBeTruthy();
+
+    const eightEpisodes = Array.from({ length: 8 }, (_, idx) => ({
+      ...sampleEpisode,
+      id: `ep-${idx + 1}`,
+      guid: `guid-${idx + 1}`,
+      title: `Episode ${idx + 1}`,
+    }));
+    usePodcast.setState({
+      previewOpen: true,
+      previewLoading: false,
+      previewError: "",
+      previewData: {
+        feed: sampleFeed,
+        episodes: eightEpisodes,
+        episodesTruncated: true,
+        subscriptionUrl: sampleFeed.url,
+      },
+    });
+    rerender(<PodcastPreviewDialog />);
+    expect(screen.getByText("8+ episodes")).toBeTruthy();
+    expect(screen.getByText("Episode 1")).toBeTruthy();
+    expect(screen.getByText("Episode 8")).toBeTruthy();
   });
 
   it("renders queue items and supports clearing the queue", async () => {

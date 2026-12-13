@@ -2,10 +2,13 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -580,5 +583,239 @@ func TestPodcastDirectoryAnnotatesSubscriptionsAfterNetworkFetch(t *testing.T) {
 	}
 	if res.items[1].LocalFeedID != "" {
 		t.Fatalf("expected Show B unannotated after in-flight unsubscribe, got %q", res.items[1].LocalFeedID)
+	}
+}
+
+func TestPodcastPreviewAndSubscribeDoNotRefetchOnLimitOrHTTPError(t *testing.T) {
+	var limitHits atomic.Int32
+	var err500Hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/huge.xml":
+			limitHits.Add(1)
+			w.Header().Set("Content-Length", strconv.FormatInt(60<<20, 10))
+			w.WriteHeader(http.StatusOK)
+		case "/broken.xml":
+			err500Hits.Add(1)
+			http.Error(w, "upstream down", http.StatusInternalServerError)
+		case "/page-to-huge":
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, `<html><head><link rel="alternate" type="application/rss+xml" href="/huge.xml"></head><body>Hi</body></html>`)
+		case "/many.xml":
+			var b strings.Builder
+			b.WriteString(`<rss version="2.0"><channel><title>Many Episodes</title>`)
+			for i := 1; i <= 15; i++ {
+				fmt.Fprintf(&b, `<item><guid>e-%d</guid><title>Ep %d</title><enclosure url="https://example.com/%d.mp3" type="audio/mpeg"/></item>`, i, i, i)
+			}
+			b.WriteString(`</channel></rss>`)
+			fmt.Fprint(w, b.String())
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := New(st, nil)
+	defer Close(svc)
+	ctx := context.Background()
+
+	// Preview on oversized feed must NOT trigger fallback Discover re-fetch.
+	if _, err := svc.PodcastPreview(ctx, srv.URL+"/huge.xml"); !errors.Is(err, podcast.ErrLimit) {
+		t.Fatalf("expected ErrLimit from PodcastPreview, got %v", err)
+	}
+	if got := limitHits.Load(); got != 1 {
+		t.Fatalf("expected 1 HTTP request for oversized preview, got %d", got)
+	}
+
+	// Subscribe on oversized feed must NOT trigger fallback Discover re-fetch.
+	if _, err := svc.PodcastSubscribe(ctx, srv.URL+"/huge.xml"); !errors.Is(err, podcast.ErrLimit) {
+		t.Fatalf("expected ErrLimit from PodcastSubscribe, got %v", err)
+	}
+	if got := limitHits.Load(); got != 2 {
+		t.Fatalf("expected 2 total HTTP requests (1 preview + 1 subscribe), got %d", got)
+	}
+
+	// HTTP 500 must NOT trigger fallback Discover re-fetch.
+	if _, err := svc.PodcastPreview(ctx, srv.URL+"/broken.xml"); err == nil || !strings.Contains(err.Error(), "radio:podcastHTTP: 500") {
+		t.Fatalf("expected HTTP 500 error, got %v", err)
+	}
+	if got := err500Hits.Load(); got != 1 {
+		t.Fatalf("expected 1 HTTP request for 500 preview, got %d", got)
+	}
+
+	// HTML discovery pointing to an oversized feed should propagate ErrLimit rather than ErrInvalidFeed.
+	if _, err := svc.PodcastPreview(ctx, srv.URL+"/page-to-huge"); !errors.Is(err, podcast.ErrLimit) {
+		t.Fatalf("expected ErrLimit from discovered oversized feed preview, got %v", err)
+	}
+	if _, err := svc.PodcastSubscribe(ctx, srv.URL+"/page-to-huge"); !errors.Is(err, podcast.ErrLimit) {
+		t.Fatalf("expected ErrLimit from discovered oversized feed subscribe, got %v", err)
+	}
+
+	// Preview truncates at DefaultPreviewEpisodes while Subscribe saves all episodes.
+	preview, err := svc.PodcastPreview(ctx, srv.URL+"/many.xml")
+	if err != nil {
+		t.Fatalf("PodcastPreview(many.xml): %v", err)
+	}
+	if len(preview.Episodes) != podcast.DefaultPreviewEpisodes || !preview.EpisodesTruncated {
+		t.Fatalf("expected %d truncated preview episodes, got len=%d truncated=%v", podcast.DefaultPreviewEpisodes, len(preview.Episodes), preview.EpisodesTruncated)
+	}
+	feed, err := svc.PodcastSubscribe(ctx, srv.URL+"/many.xml")
+	if err != nil {
+		t.Fatalf("PodcastSubscribe(many.xml): %v", err)
+	}
+	page, err := svc.PodcastLibrary(ctx, model.PodcastLibraryQuery{View: "all", FeedID: feed.ID, Limit: 50})
+	if err != nil || page.Total != 15 {
+		t.Fatalf("expected all 15 episodes subscribed, got total=%d err=%v", page.Total, err)
+	}
+}
+
+type errAfterPrefixReader struct {
+	prefix []byte
+	offset int
+	err    error
+}
+
+func (r *errAfterPrefixReader) Read(p []byte) (int, error) {
+	if r.offset < len(r.prefix) {
+		n := copy(p, r.prefix[r.offset:])
+		r.offset += n
+		return n, nil
+	}
+	return 0, r.err
+}
+
+func TestPodcastInvalidFeedNoRefetchAndSinglePassHTMLDiscovery(t *testing.T) {
+	var noEnclRSS strings.Builder
+	noEnclRSS.WriteString(`<rss version="2.0"><channel><title>Show</title>`)
+	pad := strings.Repeat("z", 11*1024)
+	for i := 0; i < 1000; i++ {
+		fmt.Fprintf(&noEnclRSS, `<item><guid>x-%d</guid><title>Item %d</title><description>%s</description></item>`, i, i, pad)
+	}
+	noEnclRSS.WriteString(`</channel></rss>`)
+	noEnclPayload := noEnclRSS.String()
+
+	var noEnclHits, tailBrokenHits, htmlPageHits, multiPageHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/no-enclosure.xml":
+			noEnclHits.Add(1)
+			w.Header().Set("Content-Type", "application/rss+xml")
+			_, _ = io.WriteString(w, noEnclPayload)
+		case "/tail-broken.xml":
+			tailBrokenHits.Add(1)
+			w.Header().Set("Content-Type", "application/rss+xml")
+			_, _ = io.WriteString(w, `<rss version="2.0"><channel><title>Show</title><item><guid>1</guid><title>Ep 1</title><enclosure url="https://example.com/1.mp3" type="audio/mpeg"/></item><broken`)
+		case "/single-html":
+			htmlPageHits.Add(1)
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = io.WriteString(w, `<!DOCTYPE html><html><head><link rel="alternate" type="application/rss+xml" href="/ok.xml"></head><body>Page</body></html>`)
+		case "/single-html-503":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = io.WriteString(w, `<!DOCTYPE html><html><head><link rel="alternate" type="application/rss+xml" href="/feed-503.xml"></head><body>Page</body></html>`)
+		case "/feed-503.xml":
+			http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+		case "/multi-html":
+			multiPageHits.Add(1)
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = io.WriteString(w, `<html><head><link rel="alternate" type="application/rss+xml" href="/ok.xml"><link rel="alternate" type="application/atom+xml" href="/ok2.xml"></head><body>Multi</body></html>`)
+		case "/ok.xml":
+			w.Header().Set("Content-Type", "application/rss+xml")
+			_, _ = io.WriteString(w, `<rss version="2.0"><channel><title>Discovered OK</title><item><guid>1</guid><title>Ep 1</title><enclosure url="https://example.com/1.mp3" type="audio/mpeg"/></item></channel></rss>`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := New(st, nil)
+	defer Close(svc)
+	ctx := context.Background()
+
+	// 1. ~11 MiB RSS with recognized <rss> root and 0 enclosures must NOT be fetched twice.
+	if _, err := svc.PodcastPreview(ctx, srv.URL+"/no-enclosure.xml"); !errors.Is(err, podcast.ErrInvalidFeed) || err.Error() != podcast.ErrInvalidFeed.Error() {
+		t.Fatalf("PodcastPreview(no-enclosure.xml): got %v", err)
+	}
+	if _, err := svc.PodcastSubscribe(ctx, srv.URL+"/no-enclosure.xml"); !errors.Is(err, podcast.ErrInvalidFeed) || err.Error() != podcast.ErrInvalidFeed.Error() {
+		t.Fatalf("PodcastSubscribe(no-enclosure.xml): got %v", err)
+	}
+	if got := noEnclHits.Load(); got != 2 {
+		t.Fatalf("expected 2 total hits (1 preview + 1 subscribe) for no-enclosure RSS, got %d", got)
+	}
+
+	// 2. Tail-corrupted RSS must NOT be fetched twice.
+	if _, err := svc.PodcastPreview(ctx, srv.URL+"/tail-broken.xml"); !errors.Is(err, podcast.ErrInvalidFeed) || err.Error() != podcast.ErrInvalidFeed.Error() {
+		t.Fatalf("PodcastPreview(tail-broken.xml): got %v", err)
+	}
+	if _, err := svc.PodcastSubscribe(ctx, srv.URL+"/tail-broken.xml"); !errors.Is(err, podcast.ErrInvalidFeed) || err.Error() != podcast.ErrInvalidFeed.Error() {
+		t.Fatalf("PodcastSubscribe(tail-broken.xml): got %v", err)
+	}
+	if got := tailBrokenHits.Load(); got != 2 {
+		t.Fatalf("expected 2 total hits (1 preview + 1 subscribe) for tail-broken RSS, got %d", got)
+	}
+
+	// 3. HTML webpage discovery reuses the first HTTP response (only 1 GET to HTML page per call).
+	prev, err := svc.PodcastPreview(ctx, srv.URL+"/single-html")
+	if err != nil || prev.Feed.Title != "Discovered OK" || prev.SubscriptionURL != srv.URL+"/ok.xml" {
+		t.Fatalf("PodcastPreview(single-html): prev=%+v err=%v", prev, err)
+	}
+	if got := htmlPageHits.Load(); got != 1 {
+		t.Fatalf("expected 1 GET to single-html on preview, got %d", got)
+	}
+	feed, err := svc.PodcastSubscribe(ctx, srv.URL+"/single-html")
+	if err != nil || feed.Title != "Discovered OK" {
+		t.Fatalf("PodcastSubscribe(single-html): feed=%+v err=%v", feed, err)
+	}
+	if got := htmlPageHits.Load(); got != 2 {
+		t.Fatalf("expected 2 total GETs to single-html (1 preview + 1 subscribe), got %d", got)
+	}
+
+	// 4. Multi-candidate HTML returns candidates on preview and ErrInvalidFeed on subscribe, 1 GET each.
+	multiPrev, err := svc.PodcastPreview(ctx, srv.URL+"/multi-html")
+	if err != nil || len(multiPrev.CandidateURLs) != 2 {
+		t.Fatalf("PodcastPreview(multi-html): prev=%+v err=%v", multiPrev, err)
+	}
+	if _, err := svc.PodcastSubscribe(ctx, srv.URL+"/multi-html"); !errors.Is(err, podcast.ErrInvalidFeed) {
+		t.Fatalf("PodcastSubscribe(multi-html): expected ErrInvalidFeed, got %v", err)
+	}
+	if got := multiPageHits.Load(); got != 2 {
+		t.Fatalf("expected 2 total GETs to multi-html (1 preview + 1 subscribe), got %d", got)
+	}
+
+	// 5. Follow-up HTTP 503 on discovered feed is propagated (not masked as ErrInvalidFeed).
+	if _, err := svc.PodcastPreview(ctx, srv.URL+"/single-html-503"); err == nil || !strings.Contains(err.Error(), "radio:podcastHTTP: 503") {
+		t.Fatalf("PodcastPreview(single-html-503): expected 503 error, got %v", err)
+	}
+	if _, err := svc.PodcastSubscribe(ctx, srv.URL+"/single-html-503"); err == nil || !strings.Contains(err.Error(), "radio:podcastHTTP: 503") {
+		t.Fatalf("PodcastSubscribe(single-html-503): expected 503 error, got %v", err)
+	}
+
+	// 6. Read failure during HTML discovery body drain is propagated (not masked as ErrInvalidFeed).
+	readBoom := errors.New("html-body-read-failed")
+	svc.podcastClient = podcast.NewClient(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/html"}},
+			Body: io.NopCloser(&errAfterPrefixReader{
+				prefix: []byte(`<!DOCTYPE html><html><head><link rel="alternate" type="application/rss+xml" href="/ok.xml"></head>`),
+				err:    readBoom,
+			}),
+			Request: req,
+		}, nil
+	}))
+	if _, err := svc.PodcastPreview(ctx, "https://broken-html.test/"); !errors.Is(err, readBoom) {
+		t.Fatalf("PodcastPreview(broken-html): expected %v, got %v", readBoom, err)
+	}
+	if _, err := svc.PodcastSubscribe(ctx, "https://broken-html.test/"); !errors.Is(err, readBoom) {
+		t.Fatalf("PodcastSubscribe(broken-html): expected %v, got %v", readBoom, err)
 	}
 }

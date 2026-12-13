@@ -221,10 +221,11 @@ type PodcastBookmark struct {
 
 // PodcastPreview holds an unsaved feed fetch result before subscription.
 type PodcastPreview struct {
-	Feed            PodcastFeed      `json:"feed"`
-	Episodes        []PodcastEpisode `json:"episodes"`
-	SubscriptionURL string           `json:"subscriptionUrl"`
-	CandidateURLs   []string         `json:"candidateUrls,omitempty"`
+	Feed              PodcastFeed      `json:"feed"`
+	Episodes          []PodcastEpisode `json:"episodes"`
+	EpisodesTruncated bool             `json:"episodesTruncated,omitempty"`
+	SubscriptionURL   string           `json:"subscriptionUrl"`
+	CandidateURLs     []string         `json:"candidateUrls,omitempty"`
 }
 
 // PodcastCategory describes one Apple Podcasts top-level category.

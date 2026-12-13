@@ -2683,14 +2683,26 @@ func (msgs Messages) PodcastUnplayedCount(count int) string {
 	return Catalog.Format(msgs.locale, "podcastUnplayedCount", map[string]any{"count": count})
 }
 
-// PodcastEpisodesCount says "{count, number} episodes"
+// PodcastEpisodesCount says "{count, plural, one {# episode} other {# episodes}}"
 // in the language the app shows.
 func PodcastEpisodesCount(count int) string { return In(i18n.Locale()).PodcastEpisodesCount(count) }
 
-// PodcastEpisodesCount says "{count, number} episodes"
+// PodcastEpisodesCount says "{count, plural, one {# episode} other {# episodes}}"
 // in the language of msgs.
 func (msgs Messages) PodcastEpisodesCount(count int) string {
 	return Catalog.Format(msgs.locale, "podcastEpisodesCount", map[string]any{"count": count})
+}
+
+// PodcastEpisodesCountMore says "{count, number}+ episodes"
+// in the language the app shows.
+func PodcastEpisodesCountMore(count int) string {
+	return In(i18n.Locale()).PodcastEpisodesCountMore(count)
+}
+
+// PodcastEpisodesCountMore says "{count, number}+ episodes"
+// in the language of msgs.
+func (msgs Messages) PodcastEpisodesCountMore(count int) string {
+	return Catalog.Format(msgs.locale, "podcastEpisodesCountMore", map[string]any{"count": count})
 }
 
 // PodcastBackToShows says "All shows"

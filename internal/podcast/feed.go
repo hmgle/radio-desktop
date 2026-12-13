@@ -4,6 +4,7 @@
 package podcast
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -27,14 +28,18 @@ import (
 )
 
 const (
-	userAgent        = "radio-desktop/0.4.1"
-	maxFeedBytes     = 10 << 20 // 10 MiB
-	maxXMLDepth      = 64
-	maxEpisodes      = 10_000
-	maxRedirects     = 5
-	requestTimeout   = 25 * time.Second
-	podcastNS        = "https://podcastindex.org/namespace/1.0"
-	podloveChapterNS = "http://podlove.org/simple-chapters"
+	userAgent              = "radio-desktop/0.4.1"
+	maxFeedBytes           = 10 << 20 // 10 MiB for metadata, directory JSON, chapters, and OPML
+	maxRSSFeedBytes        = 50 << 20 // 50 MiB decompressed RSS/Atom safety cap (stream-parsed)
+	maxDiscoverHTMLBytes   = 4 << 20  // 4 MiB for HTML <head> feed auto-discovery
+	maxXMLDepth            = 64
+	maxEpisodes            = 10_000
+	maxRedirects           = 5
+	requestTimeout         = 25 * time.Second
+	feedRequestTimeout     = 60 * time.Second
+	DefaultPreviewEpisodes = 8
+	podcastNS              = "https://podcastindex.org/namespace/1.0"
+	podloveChapterNS       = "http://podlove.org/simple-chapters"
 )
 
 var (
@@ -44,6 +49,20 @@ var (
 	ErrRateLimited  = errors.New("radio:podcastRateLimited")
 	ErrNoPublicFeed = errors.New("radio:podcastNoPublicFeed")
 )
+
+type parsedFeedError struct {
+	err error
+}
+
+func (e parsedFeedError) Error() string { return e.err.Error() }
+func (e parsedFeedError) Unwrap() error { return e.err }
+
+// IsInvalidFeedDocument reports whether err came from a document already
+// recognized as an RSS/Atom feed root (so HTML auto-discovery should not run).
+func IsInvalidFeedDocument(err error) bool {
+	var pe parsedFeedError
+	return errors.As(err, &pe)
+}
 
 // Client wraps outbound HTTP transport and directory caches for podcast calls.
 type Client struct {
@@ -68,7 +87,7 @@ func NewClient(transport http.RoundTripper) *Client {
 		},
 		noRedir: &http.Client{
 			Transport: transport,
-			Timeout:   requestTimeout,
+			Timeout:   feedRequestTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -127,6 +146,9 @@ func readBoundedBody(resp *http.Response, limit int64) ([]byte, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("radio:podcastHTTP: %d", resp.StatusCode)
 	}
+	if resp.ContentLength > limit {
+		return nil, ErrLimit
+	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return nil, err
@@ -137,10 +159,147 @@ func readBoundedBody(resp *http.Response, limit int64) ([]byte, error) {
 	return data, nil
 }
 
-// Fetch retrieves and parses a feed URL with conditional GET and safe canonical
-// redirect handling (301/308 & <itunes:new-feed-url>). Returns (nil, true, nil)
-// on HTTP 304 Not Modified.
+type boundedReader struct {
+	r         io.Reader
+	remaining int64
+	exceeded  bool
+	readErr   error
+}
+
+func (b *boundedReader) Read(p []byte) (int, error) {
+	if b.exceeded {
+		return 0, ErrLimit
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if int64(len(p)) > b.remaining+1 {
+		p = p[:b.remaining+1]
+	}
+	n, err := b.r.Read(p)
+	if int64(n) > b.remaining {
+		b.remaining = 0
+		b.exceeded = true
+		return 0, ErrLimit
+	}
+	b.remaining -= int64(n)
+	if err != nil && !errors.Is(err, io.EOF) {
+		b.readErr = err
+	}
+	return n, err
+}
+
+type captureReader struct {
+	r         io.Reader
+	buf       bytes.Buffer
+	limit     int64
+	truncated bool
+	disabled  bool
+	readErr   error
+	eof       bool
+}
+
+func (c *captureReader) disable() {
+	c.disabled = true
+	c.buf = bytes.Buffer{}
+}
+
+func (c *captureReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if n > 0 && !c.disabled && !c.truncated {
+		remain := c.limit - int64(c.buf.Len())
+		if remain <= 0 {
+			c.truncated = true
+		} else if int64(n) > remain {
+			c.buf.Write(p[:remain])
+			c.truncated = true
+		} else {
+			c.buf.Write(p[:n])
+		}
+	}
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			c.eof = true
+		} else if c.readErr == nil {
+			c.readErr = err
+		}
+	}
+	return n, err
+}
+
+func drainAndDiscoverHTML(capR *captureReader, body io.Reader, base *url.URL) ([]string, error) {
+	if capR.readErr != nil {
+		return nil, capR.readErr
+	}
+	if !capR.truncated && !capR.eof {
+		remain := capR.limit - int64(capR.buf.Len())
+		if remain > 0 {
+			if _, err := io.CopyN(&capR.buf, body, remain); err != nil && !errors.Is(err, io.EOF) {
+				return nil, err
+			}
+		}
+	}
+	return discoverHTMLFeeds(capR.buf.Bytes(), base), nil
+}
+
+type parseOptions struct {
+	maxBytes            int64
+	previewEpisodeLimit int
+	skipEpisodeDetails  bool
+	allowHTMLDiscovery  bool
+	onFeedRoot          func()
+}
+
+// Fetch retrieves and stream-parses a full feed URL with conditional GET and
+// safe canonical redirect handling (301/308 & <itunes:new-feed-url>). Returns
+// (nil, true, nil) on HTTP 304 Not Modified.
 func (c *Client) Fetch(ctx context.Context, rawURL string, old *model.PodcastFeed) (*model.PodcastPreview, bool, error) {
+	return c.fetch(ctx, rawURL, old, parseOptions{
+		maxBytes: maxRSSFeedBytes,
+	})
+}
+
+// FetchWithDiscovery retrieves and stream-parses a full feed URL, falling back
+// to HTML <link rel="alternate|feed"> discovery on the same response when the
+// document is not an RSS/Atom feed. When HTML discovery succeeds, the returned
+// PodcastPreview carries CandidateURLs.
+func (c *Client) FetchWithDiscovery(ctx context.Context, rawURL string) (*model.PodcastPreview, bool, error) {
+	return c.fetch(ctx, rawURL, nil, parseOptions{
+		maxBytes:           maxRSSFeedBytes,
+		allowHTMLDiscovery: true,
+	})
+}
+
+// FetchPreview retrieves and stream-parses a lightweight preview of a feed URL,
+// stopping early once show metadata and up to maxPreviewEpisodes episodes have
+// been read (and skipping episode show notes / chapters / transcripts).
+func (c *Client) FetchPreview(ctx context.Context, rawURL string, maxPreviewEpisodes int) (*model.PodcastPreview, bool, error) {
+	if maxPreviewEpisodes <= 0 {
+		maxPreviewEpisodes = DefaultPreviewEpisodes
+	}
+	return c.fetch(ctx, rawURL, nil, parseOptions{
+		maxBytes:            maxRSSFeedBytes,
+		previewEpisodeLimit: maxPreviewEpisodes,
+		skipEpisodeDetails:  true,
+	})
+}
+
+// FetchPreviewWithDiscovery retrieves a lightweight preview of a feed URL,
+// falling back to HTML <link rel="alternate|feed"> discovery on the same
+// response when the document is not an RSS/Atom feed.
+func (c *Client) FetchPreviewWithDiscovery(ctx context.Context, rawURL string, maxPreviewEpisodes int) (*model.PodcastPreview, bool, error) {
+	if maxPreviewEpisodes <= 0 {
+		maxPreviewEpisodes = DefaultPreviewEpisodes
+	}
+	return c.fetch(ctx, rawURL, nil, parseOptions{
+		maxBytes:            maxRSSFeedBytes,
+		previewEpisodeLimit: maxPreviewEpisodes,
+		skipEpisodeDetails:  true,
+		allowHTMLDiscovery:  true,
+	})
+}
+
+func (c *Client) fetch(ctx context.Context, rawURL string, old *model.PodcastFeed, opts parseOptions) (*model.PodcastPreview, bool, error) {
 	current, err := ValidateURL(rawURL, nil)
 	if err != nil {
 		return nil, false, err
@@ -199,17 +358,49 @@ func (c *Client) Fetch(ctx context.Context, rawURL string, old *model.PodcastFee
 			current = next
 			continue
 		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			resp.Body.Close()
+			return nil, false, fmt.Errorf("radio:podcastHTTP: %d", resp.StatusCode)
+		}
+		if opts.maxBytes > 0 && resp.ContentLength > opts.maxBytes {
+			resp.Body.Close()
+			return nil, false, ErrLimit
+		}
 
 		etag := strings.TrimSpace(resp.Header.Get("ETag"))
 		modified := strings.TrimSpace(resp.Header.Get("Last-Modified"))
-		data, err := readBoundedBody(resp, maxFeedBytes)
+
+		var bodyReader io.Reader = resp.Body
+		var capR *captureReader
+		stepOpts := opts
+		if opts.allowHTMLDiscovery {
+			capR = &captureReader{r: resp.Body, limit: maxDiscoverHTMLBytes}
+			bodyReader = capR
+			stepOpts.onFeedRoot = capR.disable
+		}
+		preview, err := parseFeedReader(bodyReader, current, stepOpts)
 		if err != nil {
+			if capR != nil && errors.Is(err, ErrInvalidFeed) && !IsInvalidFeedDocument(err) {
+				urls, derr := drainAndDiscoverHTML(capR, resp.Body, current)
+				resp.Body.Close()
+				if derr != nil {
+					return nil, false, derr
+				}
+				if len(urls) == 1 && (urls[0] == curStr || urls[0] == rawURL) {
+					return nil, false, err
+				}
+				if len(urls) > 0 {
+					return &model.PodcastPreview{
+						SubscriptionURL: rawURL,
+						CandidateURLs:   urls,
+					}, false, nil
+				}
+				return nil, false, err
+			}
+			resp.Body.Close()
 			return nil, false, err
 		}
-		preview, err := ParseFeed(data, current)
-		if err != nil {
-			return nil, false, err
-		}
+		resp.Body.Close()
 		if preview.Feed.NewFeedURL != "" {
 			if next, err := ValidateURL(preview.Feed.NewFeedURL, current); err == nil && next.String() != curStr {
 				canonical = next
@@ -248,18 +439,28 @@ func (c *Client) Discover(ctx context.Context, rawURL string) ([]string, error) 
 	if err != nil {
 		return nil, err
 	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("radio:podcastHTTP: %d", resp.StatusCode)
+	}
 	finalURL := resp.Request.URL
 	if finalURL == nil {
 		finalURL = u
 	}
-	data, err := readBoundedBody(resp, maxFeedBytes)
-	if err != nil {
+	capR := &captureReader{r: resp.Body, limit: maxDiscoverHTMLBytes}
+	if _, err := parseFeedReader(capR, finalURL, parseOptions{
+		maxBytes:            maxRSSFeedBytes,
+		previewEpisodeLimit: 1,
+		skipEpisodeDetails:  true,
+		onFeedRoot:          capR.disable,
+	}); err == nil {
+		return []string{u.String()}, nil
+	} else if IsInvalidFeedDocument(err) {
+		return nil, nil
+	} else if !errors.Is(err, ErrInvalidFeed) {
 		return nil, err
 	}
-	if _, err := ParseFeed(data, finalURL); err == nil {
-		return []string{u.String()}, nil
-	}
-	return discoverHTMLFeeds(data, finalURL), nil
+	return drainAndDiscoverHTML(capR, resp.Body, finalURL)
 }
 
 func (c *Client) discoverApple(ctx context.Context, u *url.URL) ([]string, error) {
@@ -373,6 +574,7 @@ type xmlNode struct {
 	text           strings.Builder
 	base           *url.URL
 	isHTML         bool
+	skipText       bool
 	updated        string
 	rawDescription string
 	rawDescHTML    bool
@@ -410,16 +612,38 @@ func computeScope(stack []*xmlNode) feedScope {
 
 // ParseFeed parses RSS 2.0 or Atom XML bytes into a PodcastPreview.
 func ParseFeed(data []byte, base *url.URL) (model.PodcastPreview, error) {
-	if int64(len(data)) > maxFeedBytes {
-		return model.PodcastPreview{}, ErrLimit
+	return parseFeedReader(bytes.NewReader(data), base, parseOptions{
+		maxBytes: maxRSSFeedBytes,
+	})
+}
+
+func parseFeedReader(r io.Reader, base *url.URL, opts parseOptions) (model.PodcastPreview, error) {
+	limit := opts.maxBytes
+	if limit <= 0 {
+		limit = maxRSSFeedBytes
 	}
+	bounded := &boundedReader{r: r, remaining: limit}
+	br := bufio.NewReaderSize(bounded, 32*1024)
+
 	// Reject UTF-16 BOMs like radio-cli; strip UTF-8 BOM.
-	if bytes.HasPrefix(data, []byte{0xff, 0xfe}) || bytes.HasPrefix(data, []byte{0xfe, 0xff}) {
+	peek, err := br.Peek(3)
+	if err != nil && !errors.Is(err, io.EOF) {
+		if bounded.exceeded {
+			return model.PodcastPreview{}, ErrLimit
+		}
+		if bounded.readErr != nil {
+			return model.PodcastPreview{}, bounded.readErr
+		}
 		return model.PodcastPreview{}, ErrInvalidFeed
 	}
-	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
+	if len(peek) >= 2 && ((peek[0] == 0xff && peek[1] == 0xfe) || (peek[0] == 0xfe && peek[1] == 0xff)) {
+		return model.PodcastPreview{}, ErrInvalidFeed
+	}
+	if len(peek) >= 3 && peek[0] == 0xef && peek[1] == 0xbb && peek[2] == 0xbf {
+		_, _ = br.Discard(3)
+	}
 
-	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec := xml.NewDecoder(br)
 	dec.Strict = true
 	dec.Entity = xml.HTMLEntity
 
@@ -429,6 +653,15 @@ func ParseFeed(data []byte, base *url.URL) (model.PodcastPreview, error) {
 	var current *model.PodcastEpisode
 	root := ""
 	itemCount := 0
+	truncated := false
+	earlyStopped := false
+
+	invalidFeedErr := func() error {
+		if root != "" {
+			return parsedFeedError{err: ErrInvalidFeed}
+		}
+		return ErrInvalidFeed
+	}
 
 	for {
 		tok, err := dec.Token()
@@ -436,45 +669,59 @@ func ParseFeed(data []byte, base *url.URL) (model.PodcastPreview, error) {
 			break
 		}
 		if err != nil {
-			return model.PodcastPreview{}, ErrInvalidFeed
+			if bounded.exceeded {
+				return model.PodcastPreview{}, ErrLimit
+			}
+			if bounded.readErr != nil {
+				return model.PodcastPreview{}, bounded.readErr
+			}
+			return model.PodcastPreview{}, invalidFeedErr()
 		}
 		switch t := tok.(type) {
 		case xml.Directive:
 			// Reject <!DOCTYPE ...> to prevent XXE / billion-laughs style inputs.
 			if bytes.Contains(bytes.ToUpper(t), []byte("DOCTYPE")) || bytes.Contains(bytes.ToUpper(t), []byte("ENTITY")) {
-				return model.PodcastPreview{}, ErrInvalidFeed
+				return model.PodcastPreview{}, invalidFeedErr()
 			}
 		case xml.StartElement:
 			name := t.Name.Local
 			space := t.Name.Space
 			if len(stack) == 0 {
 				if root != "" || (name != "rss" && name != "feed") {
-					return model.PodcastPreview{}, ErrInvalidFeed
+					return model.PodcastPreview{}, invalidFeedErr()
 				}
 				root = name
+				if opts.onFeedRoot != nil {
+					opts.onFeedRoot()
+				}
 			}
 			if len(stack) >= maxXMLDepth {
 				return model.PodcastPreview{}, ErrLimit
 			}
 			parentBase := base
+			parentSkipText := false
 			if len(stack) > 0 {
 				parentBase = stack[len(stack)-1].base
+				parentSkipText = stack[len(stack)-1].skipText
 			}
-			attrs := make(map[string]string, len(t.Attr))
+			var attrs map[string]string
 			nodeBase := parentBase
-			for _, a := range t.Attr {
-				key := a.Name.Local
-				if a.Name.Space == "xml" || a.Name.Space == "http://www.w3.org/XML/1998/namespace" {
-					if key == "base" {
-						nb, err := ValidateURL(a.Value, parentBase)
-						if err != nil {
-							return model.PodcastPreview{}, err
+			if len(t.Attr) > 0 {
+				attrs = make(map[string]string, len(t.Attr))
+				for _, a := range t.Attr {
+					key := a.Name.Local
+					if a.Name.Space == "xml" || a.Name.Space == "http://www.w3.org/XML/1998/namespace" {
+						if key == "base" {
+							nb, err := ValidateURL(a.Value, parentBase)
+							if err != nil {
+								return model.PodcastPreview{}, err
+							}
+							nodeBase = nb
 						}
-						nodeBase = nb
 					}
-				}
-				if _, exists := attrs[key]; !exists {
-					attrs[key] = a.Value
+					if _, exists := attrs[key]; !exists {
+						attrs[key] = a.Value
+					}
 				}
 			}
 			attrURL := func(key string) string {
@@ -495,7 +742,7 @@ func ParseFeed(data []byte, base *url.URL) (model.PodcastPreview, error) {
 				current = &model.PodcastEpisode{}
 			}
 
-			if current != nil {
+			if current != nil && !opts.skipEpisodeDetails {
 				if name == "chapters" && parentScope == scopeEpisode && space == podcastNS {
 					if u := attrURL("url"); u != "" {
 						current.ChaptersURL = u
@@ -554,38 +801,66 @@ func ParseFeed(data []byte, base *url.URL) (model.PodcastPreview, error) {
 
 			typ := strings.ToLower(strings.TrimSpace(attrs["type"]))
 			isHTML := root != "feed" || typ == "html" || typ == "text/html"
+			skipText := parentSkipText ||
+				(opts.skipEpisodeDetails && current != nil && parentScope == scopeEpisode &&
+					(name == "description" || name == "summary" || name == "content" || name == "encoded"))
 			stack = append(stack, &xmlNode{
-				name:   name,
-				space:  space,
-				base:   nodeBase,
-				isHTML: isHTML,
+				name:     name,
+				space:    space,
+				base:     nodeBase,
+				isHTML:   isHTML,
+				skipText: skipText,
 			})
 
 		case xml.CharData:
 			if len(stack) > 0 {
 				n := stack[len(stack)-1]
-				if n.text.Len()+len(t) <= 1<<20 {
-					n.text.Write(t)
+				if !n.skipText {
+					switch n.name {
+					case "rss", "channel", "feed", "item", "entry":
+					default:
+						if n.text.Len()+len(t) <= 1<<20 {
+							n.text.Write(t)
+						}
+					}
 				}
 			}
 
 		case xml.EndElement:
 			if len(stack) == 0 {
-				return model.PodcastPreview{}, ErrInvalidFeed
+				return model.PodcastPreview{}, invalidFeedErr()
 			}
 			n := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
-			finishXMLNode(n, stack, &feed, &current, &episodes)
+			finishXMLNode(n, stack, &feed, &current, &episodes, opts, &truncated)
+			if opts.previewEpisodeLimit > 0 && truncated && current == nil && strings.TrimSpace(feed.Title) != "" {
+				earlyStopped = true
+			}
+		}
+		if earlyStopped {
+			break
 		}
 	}
 
-	if len(stack) != 0 || root == "" || strings.TrimSpace(feed.Title) == "" || len(episodes) == 0 {
-		return model.PodcastPreview{}, ErrInvalidFeed
+	if (!earlyStopped && len(stack) != 0) || root == "" || strings.TrimSpace(feed.Title) == "" || len(episodes) == 0 {
+		return model.PodcastPreview{}, invalidFeedErr()
 	}
-	return model.PodcastPreview{Feed: feed, Episodes: episodes}, nil
+	return model.PodcastPreview{
+		Feed:              feed,
+		Episodes:          episodes,
+		EpisodesTruncated: truncated,
+	}, nil
 }
 
-func finishXMLNode(n *xmlNode, stack []*xmlNode, feed *model.PodcastFeed, current **model.PodcastEpisode, episodes *[]model.PodcastEpisode) {
+func finishXMLNode(
+	n *xmlNode,
+	stack []*xmlNode,
+	feed *model.PodcastFeed,
+	current **model.PodcastEpisode,
+	episodes *[]model.PodcastEpisode,
+	opts parseOptions,
+	truncated *bool,
+) {
 	text := strings.TrimSpace(n.text.String())
 	displayText := func() string {
 		if n.isHTML {
@@ -616,7 +891,7 @@ func finishXMLNode(n *xmlNode, stack []*xmlNode, feed *model.PodcastFeed, curren
 					ep.GUID = text
 				}
 			case "description", "summary", "content", "encoded":
-				if len(stack) > 0 {
+				if !opts.skipEpisodeDetails && len(stack) > 0 {
 					// Prefer content:encoded / richer body over brief summary when present.
 					if !stack[len(stack)-1].hasRawDesc || n.name == "encoded" || n.name == "content" {
 						stack[len(stack)-1].rawDescription = text
@@ -652,7 +927,11 @@ func finishXMLNode(n *xmlNode, stack []*xmlNode, feed *model.PodcastFeed, curren
 				ep.Published = n.updated
 			}
 			if ep.URL != "" {
-				if n.hasRawDesc {
+				if opts.previewEpisodeLimit > 0 && len(*episodes) >= opts.previewEpisodeLimit {
+					*truncated = true
+					return
+				}
+				if !opts.skipEpisodeDetails && n.hasRawDesc {
 					if n.rawDescHTML {
 						ep.Description = htmlToShowNotes(n.rawDescription)
 					} else {
@@ -718,11 +997,13 @@ func finishXMLNode(n *xmlNode, stack []*xmlNode, feed *model.PodcastFeed, curren
 
 	if len(stack) > 0 {
 		parent := stack[len(stack)-1]
-		switch parent.name {
-		case "rss", "channel", "feed", "item", "entry":
-		default:
-			if parent.text.Len()+n.text.Len() <= 1<<20 {
-				parent.text.WriteString(n.text.String())
+		if !parent.skipText {
+			switch parent.name {
+			case "rss", "channel", "feed", "item", "entry":
+			default:
+				if parent.text.Len()+n.text.Len() <= 1<<20 {
+					parent.text.WriteString(n.text.String())
+				}
 			}
 		}
 	}

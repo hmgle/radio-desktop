@@ -118,7 +118,11 @@ export function PodcastPreviewDialog() {
               {data.feed.author && (
                 <p className="text-xs text-neutral-500 dark:text-neutral-400">{data.feed.author}</p>
               )}
-              <p className="mt-1 text-xs text-neutral-400">{m.podcastEpisodesCount(data.episodes.length)}</p>
+              <p className="mt-1 text-xs text-neutral-400">
+                {data.episodesTruncated
+                  ? m.podcastEpisodesCountMore(data.episodes.length)
+                  : m.podcastEpisodesCount(data.episodes.length)}
+              </p>
             </div>
           </div>
 

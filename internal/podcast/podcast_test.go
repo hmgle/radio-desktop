@@ -2,12 +2,15 @@ package podcast
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -975,4 +978,365 @@ func TestOPMLImportContinuesAfterSingleFeedTimeout(t *testing.T) {
 	if err != nil || report.Cancelled || report.Imported != 1 || report.Failed != 1 {
 		t.Fatalf("unexpected OPML timeout report=%+v err=%v", report, err)
 	}
+}
+
+func buildLargeRSS(t *testing.T, title, newFeedURL string, episodes, descBytes int) string {
+	t.Helper()
+	var b strings.Builder
+	b.Grow(episodes*(descBytes+256) + 512)
+	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>`)
+	fmt.Fprintf(&b, `<title>%s</title><description><p>Show summary</p></description>`, title)
+	if newFeedURL != "" {
+		fmt.Fprintf(&b, `<itunes:new-feed-url>%s</itunes:new-feed-url>`, newFeedURL)
+	}
+	pad := strings.Repeat("x", descBytes)
+	for i := 1; i <= episodes; i++ {
+		fmt.Fprintf(&b, `<item><guid>ep-%d</guid><title>Episode %d</title><pubDate>Mon, 02 Jan 2026 15:04:05 UTC</pubDate><itunes:duration>10:00</itunes:duration><enclosure url="https://example.test/ep-%d.mp3" type="audio/mpeg" length="1024"/><description><![CDATA[<p>Notes %d %s</p>]]></description></item>`, i, i, i, i, pad)
+	}
+	b.WriteString(`</channel></rss>`)
+	return b.String()
+}
+
+type failingReader struct {
+	prefix []byte
+	offset int
+	err    error
+}
+
+func (f *failingReader) Read(p []byte) (int, error) {
+	if f.offset < len(f.prefix) {
+		n := copy(p, f.prefix[f.offset:])
+		f.offset += n
+		return n, nil
+	}
+	return 0, f.err
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+type countingReadCloser struct {
+	r      io.Reader
+	read   atomic.Int64
+	closed atomic.Bool
+}
+
+func (c *countingReadCloser) Read(p []byte) (int, error) {
+	if c.closed.Load() {
+		return 0, io.ErrClosedPipe
+	}
+	n, err := c.r.Read(p)
+	c.read.Add(int64(n))
+	return n, err
+}
+
+func (c *countingReadCloser) Close() error {
+	c.closed.Store(true)
+	return nil
+}
+
+func TestLargeRSSStreamingFetchPreviewAndLimits(t *testing.T) {
+	// ~11 MiB feed (exceeds legacy 10 MiB limit, well below 50 MiB maxRSSFeedBytes).
+	largeFeed := buildLargeRSS(t, "Large Daily Show", "", 1150, 9600)
+	if len(largeFeed) <= maxFeedBytes {
+		t.Fatalf("expected test feed > 10 MiB, got %d bytes", len(largeFeed))
+	}
+
+	// Exact 8 valid episodes + 1 text-only item without enclosure -> must NOT be marked truncated.
+	exactEight := buildLargeRSS(t, "Exact Eight", "", 8, 64)
+	exactEight = strings.Replace(exactEight, `</channel>`, `<item><guid>notice</guid><title>Text Notice</title></item></channel>`, 1)
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/large.xml":
+			w.Header().Set("Content-Type", "application/rss+xml")
+			_, _ = io.WriteString(w, largeFeed)
+		case "/exact8.xml":
+			_, _ = io.WriteString(w, exactEight)
+		case "/moved.xml":
+			_, _ = io.WriteString(w, buildLargeRSS(t, "Old Show", srv.URL+"/target.xml", 12, 128))
+		case "/target.xml":
+			_, _ = io.WriteString(w, buildLargeRSS(t, "Moved Target Show", "", 12, 128))
+		case "/oversized-header.xml":
+			w.Header().Set("Content-Length", strconv.FormatInt(maxRSSFeedBytes+1, 10))
+			w.WriteHeader(http.StatusOK)
+		case "/big-html":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = fmt.Fprintf(w, `<html><head><link rel="alternate" type="application/rss+xml" href="/large.xml"></head><body>%s</body></html>`, strings.Repeat("b", maxDiscoverHTMLBytes+64*1024))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.Client().Transport)
+	ctx := context.Background()
+
+	// 1. Full Fetch succeeds on >10 MiB feed.
+	full, notMod, err := c.Fetch(ctx, srv.URL+"/large.xml", nil)
+	if err != nil || notMod || full == nil {
+		t.Fatalf("Fetch(large.xml): preview=%v notMod=%v err=%v", full, notMod, err)
+	}
+	if full.Feed.Title != "Large Daily Show" || len(full.Episodes) != 1150 || full.EpisodesTruncated {
+		t.Fatalf("unexpected full fetch result: title=%q episodes=%d truncated=%v", full.Feed.Title, len(full.Episodes), full.EpisodesTruncated)
+	}
+	if full.Episodes[0].Description == "" {
+		t.Fatal("expected full Fetch to preserve episode description")
+	}
+
+	// 2. FetchPreview stops early on huge streamed feed, skips episode descriptions,
+	// preserves feed description, and closes the body after reading only the leading prefix.
+	streamedFeed := buildLargeRSS(t, "Streamed Big Show", "", 400, 16*1024)
+	streamBody := &countingReadCloser{r: strings.NewReader(streamedFeed)}
+	streamClient := NewClient(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/rss+xml"}},
+			Body:       streamBody,
+			Request:    req,
+		}, nil
+	}))
+	prev, _, err := streamClient.FetchPreview(ctx, "https://stream.test/feed.xml", DefaultPreviewEpisodes)
+	if err != nil || prev == nil {
+		t.Fatalf("FetchPreview(stream.test): %v", err)
+	}
+	if prev.Feed.Title != "Streamed Big Show" || prev.Feed.Description != "Show summary" {
+		t.Fatalf("unexpected preview feed metadata: %+v", prev.Feed)
+	}
+	if len(prev.Episodes) != DefaultPreviewEpisodes || !prev.EpisodesTruncated {
+		t.Fatalf("expected %d truncated episodes, got len=%d truncated=%v", DefaultPreviewEpisodes, len(prev.Episodes), prev.EpisodesTruncated)
+	}
+	if prev.Episodes[0].Description != "" {
+		t.Fatalf("expected preview to skip episode description, got %q", prev.Episodes[0].Description)
+	}
+	if !streamBody.closed.Load() {
+		t.Fatal("expected FetchPreview to close response body immediately on early-stop")
+	}
+	// Header + 9 episodes (~150 KiB) + one 32 KiB bufio buffer must stay well under 256 KiB of the ~6.5 MiB body.
+	if got := streamBody.read.Load(); got == 0 || got >= 256<<10 {
+		t.Fatalf("expected FetchPreview to read < 256 KiB of %d-byte stream, actually read %d bytes", len(streamedFeed), got)
+	}
+
+	// 3. Exact 8 valid episodes + non-audio item is NOT truncated.
+	exactPrev, _, err := c.FetchPreview(ctx, srv.URL+"/exact8.xml", DefaultPreviewEpisodes)
+	if err != nil || exactPrev == nil {
+		t.Fatalf("FetchPreview(exact8.xml): %v", err)
+	}
+	if len(exactPrev.Episodes) != 8 || exactPrev.EpisodesTruncated {
+		t.Fatalf("expected 8 non-truncated episodes, got len=%d truncated=%v", len(exactPrev.Episodes), exactPrev.EpisodesTruncated)
+	}
+
+	// 4. FetchPreview still follows <itunes:new-feed-url>.
+	movedPrev, _, err := c.FetchPreview(ctx, srv.URL+"/moved.xml", DefaultPreviewEpisodes)
+	if err != nil || movedPrev == nil {
+		t.Fatalf("FetchPreview(moved.xml): %v", err)
+	}
+	if movedPrev.Feed.Title != "Moved Target Show" || movedPrev.Feed.URL != srv.URL+"/target.xml" || !movedPrev.EpisodesTruncated {
+		t.Fatalf("unexpected moved preview: %+v", movedPrev)
+	}
+
+	// 5. Oversized Content-Length fails fast with ErrLimit on both Fetch and FetchPreview.
+	if _, _, err := c.Fetch(ctx, srv.URL+"/oversized-header.xml", nil); !errors.Is(err, ErrLimit) {
+		t.Fatalf("expected ErrLimit for oversized Fetch, got %v", err)
+	}
+	if _, _, err := c.FetchPreview(ctx, srv.URL+"/oversized-header.xml", DefaultPreviewEpisodes); !errors.Is(err, ErrLimit) {
+		t.Fatalf("expected ErrLimit for oversized FetchPreview, got %v", err)
+	}
+
+	// 6. Streamed byte limit enforcement in parseFeedReader returns ErrLimit.
+	if _, err := parseFeedReader(strings.NewReader(exactEight), mustURL(t, "https://example.test/small.xml"), parseOptions{maxBytes: 256}); !errors.Is(err, ErrLimit) {
+		t.Fatalf("expected ErrLimit when stream exceeds maxBytes, got %v", err)
+	}
+
+	// 7. Underlying stream read error is preserved (not masked as ErrInvalidFeed).
+	sentinel := errors.New("boom-read-error")
+	fr := &failingReader{prefix: []byte(`<rss><channel><title>Broken</title>`), err: sentinel}
+	if _, err := parseFeedReader(fr, mustURL(t, "https://example.test/fail.xml"), parseOptions{maxBytes: maxRSSFeedBytes}); !errors.Is(err, sentinel) {
+		t.Fatalf("expected underlying read error %v, got %v", sentinel, err)
+	}
+
+	// 8. Discover handles >10 MiB direct RSS and >4 MiB HTML page cleanly.
+	directFound, err := c.Discover(ctx, srv.URL+"/large.xml")
+	if err != nil || len(directFound) != 1 || directFound[0] != srv.URL+"/large.xml" {
+		t.Fatalf("Discover(large.xml): %+v, %v", directFound, err)
+	}
+	htmlFound, err := c.Discover(ctx, srv.URL+"/big-html")
+	if err != nil || len(htmlFound) != 1 || htmlFound[0] != srv.URL+"/large.xml" {
+		t.Fatalf("Discover(big-html): %+v, %v", htmlFound, err)
+	}
+}
+
+func TestFeedRootErrorAndSinglePassHTMLDiscovery(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Recognizing <rss> immediately disables and releases captureReader buffer.
+	largeFeed := buildLargeRSS(t, "Normal Large", "", 20, 4096)
+	capR := &captureReader{r: strings.NewReader(largeFeed), limit: maxDiscoverHTMLBytes}
+	if _, err := parseFeedReader(capR, mustURL(t, "https://example.test/normal.xml"), parseOptions{
+		maxBytes:   maxRSSFeedBytes,
+		onFeedRoot: capR.disable,
+	}); err != nil {
+		t.Fatalf("parseFeedReader(normal): %v", err)
+	}
+	if !capR.disabled || capR.buf.Len() != 0 {
+		t.Fatalf("expected captureReader disabled and cleared after <rss> root, disabled=%v len=%d", capR.disabled, capR.buf.Len())
+	}
+
+	// 2. RSS with recognized <rss> root but 0 enclosures or corrupted tail returns
+	// ErrInvalidFeed marked as IsInvalidFeedDocument, with exact legacy error string.
+	var noEnclBuilder strings.Builder
+	noEnclBuilder.WriteString(`<rss version="2.0"><channel><title>No Audio</title>`)
+	pad := strings.Repeat("d", 11*1024)
+	for i := 0; i < 1000; i++ {
+		fmt.Fprintf(&noEnclBuilder, `<item><guid>n-%d</guid><title>Text %d</title><description>%s</description></item>`, i, i, pad)
+	}
+	noEnclBuilder.WriteString(`</channel></rss>`)
+	noEnclRSS := noEnclBuilder.String()
+
+	tailBrokenRSS := buildLargeRSS(t, "Tail Broken", "", 30, 1024)
+	tailBrokenRSS = strings.TrimSuffix(tailBrokenRSS, `</channel></rss>`) + `<item><broken`
+
+	var noEnclHits, tailHits, redirPageHits, multiPageHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/no-enclosure.xml":
+			noEnclHits.Add(1)
+			w.Header().Set("Content-Type", "application/rss+xml")
+			_, _ = io.WriteString(w, noEnclRSS)
+		case "/tail-broken.xml":
+			tailHits.Add(1)
+			w.Header().Set("Content-Type", "application/rss+xml")
+			_, _ = io.WriteString(w, tailBrokenRSS)
+		case "/old-page":
+			w.Header().Set("Location", "/blog/page")
+			w.WriteHeader(http.StatusMovedPermanently)
+		case "/blog/page":
+			redirPageHits.Add(1)
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = io.WriteString(w, `<!DOCTYPE html><html><head><link rel="alternate" type="application/rss+xml" href="../feed.xml"></head><body>Blog</body></html>`)
+		case "/multi-page":
+			multiPageHits.Add(1)
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = io.WriteString(w, `<html><head><link rel="alternate" type="application/rss+xml" href="/a.xml"><link rel="alternate" type="application/atom+xml" href="/b.xml"></head></html>`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.Client().Transport)
+
+	for _, tc := range []struct {
+		name string
+		fn   func() error
+	}{
+		{"preview no-enclosure", func() error {
+			_, _, err := c.FetchPreviewWithDiscovery(ctx, srv.URL+"/no-enclosure.xml", DefaultPreviewEpisodes)
+			return err
+		}},
+		{"subscribe no-enclosure", func() error { _, _, err := c.FetchWithDiscovery(ctx, srv.URL+"/no-enclosure.xml"); return err }},
+	} {
+		err := tc.fn()
+		if !errors.Is(err, ErrInvalidFeed) || !IsInvalidFeedDocument(err) || err.Error() != ErrInvalidFeed.Error() {
+			t.Fatalf("%s: expected wrapped ErrInvalidFeed document error, got %v (isDoc=%v)", tc.name, err, IsInvalidFeedDocument(err))
+		}
+	}
+	if got := noEnclHits.Load(); got != 2 {
+		t.Fatalf("expected 1 hit per call (2 total) for no-enclosure RSS, got %d", got)
+	}
+
+	if _, _, err := c.FetchWithDiscovery(ctx, srv.URL+"/tail-broken.xml"); !errors.Is(err, ErrInvalidFeed) || !IsInvalidFeedDocument(err) || err.Error() != ErrInvalidFeed.Error() {
+		t.Fatalf("tail-broken: expected wrapped ErrInvalidFeed document error, got %v", err)
+	}
+	if got := tailHits.Load(); got != 1 {
+		t.Fatalf("expected 1 hit for tail-broken RSS, got %d", got)
+	}
+
+	// Discover on invalid <rss> skips HTML drain and returns empty without error.
+	if found, err := c.Discover(ctx, srv.URL+"/no-enclosure.xml"); err != nil || len(found) != 0 {
+		t.Fatalf("Discover(no-enclosure.xml): found=%+v err=%v", found, err)
+	}
+
+	// 3. Single-pass HTML discovery follows redirects and resolves relative links in 1 GET.
+	discPrev, _, err := c.FetchPreviewWithDiscovery(ctx, srv.URL+"/old-page", DefaultPreviewEpisodes)
+	if err != nil || discPrev == nil || len(discPrev.CandidateURLs) != 1 || discPrev.CandidateURLs[0] != srv.URL+"/feed.xml" {
+		t.Fatalf("FetchPreviewWithDiscovery(old-page): preview=%+v err=%v", discPrev, err)
+	}
+	if got := redirPageHits.Load(); got != 1 {
+		t.Fatalf("expected 1 hit to redirected HTML page, got %d", got)
+	}
+
+	// Multi-candidate webpage returns all candidates in 1 GET.
+	multiPrev, _, err := c.FetchPreviewWithDiscovery(ctx, srv.URL+"/multi-page", DefaultPreviewEpisodes)
+	if err != nil || multiPrev == nil || len(multiPrev.CandidateURLs) != 2 || multiPrev.CandidateURLs[0] != srv.URL+"/a.xml" || multiPrev.CandidateURLs[1] != srv.URL+"/b.xml" {
+		t.Fatalf("FetchPreviewWithDiscovery(multi-page): preview=%+v err=%v", multiPrev, err)
+	}
+	if got := multiPageHits.Load(); got != 1 {
+		t.Fatalf("expected 1 hit to multi-candidate HTML page, got %d", got)
+	}
+
+	// 4. Mid-read error during HTML discovery drain is propagated (never masked as ErrInvalidFeed).
+	htmlReadErr := errors.New("html-stream-reset")
+	htmlErrClient := NewClient(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		// Prefix larger than bufio.Reader's 32 KiB initial read isn't needed; failingReader returns
+		// <html>... on first read and htmlReadErr on the drain read.
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/html"}},
+			Body: io.NopCloser(&failingReader{
+				prefix: []byte(`<!DOCTYPE html><html><head><link rel="alternate" type="application/rss+xml" href="/f.xml"></head>`),
+				err:    htmlReadErr,
+			}),
+			Request: req,
+		}, nil
+	}))
+	if _, _, err := htmlErrClient.FetchPreviewWithDiscovery(ctx, "https://broken-html.test/", DefaultPreviewEpisodes); !errors.Is(err, htmlReadErr) {
+		t.Fatalf("expected HTML read error %v, got %v", htmlReadErr, err)
+	}
+	if _, _, err := htmlErrClient.FetchWithDiscovery(ctx, "https://broken-html.test/"); !errors.Is(err, htmlReadErr) {
+		t.Fatalf("expected HTML read error %v on FetchWithDiscovery, got %v", htmlReadErr, err)
+	}
+
+	// 5. A legal io.Reader returning (n > 0, non-EOF err) on the first Read followed
+	// by EOF must propagate that error in Discover, FetchPreviewWithDiscovery, and FetchWithDiscovery.
+	dataAndErr := errors.New("html-data-and-error")
+	dataAndErrClient := NewClient(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/html"}},
+			Body: io.NopCloser(&dataAndErrorReader{
+				data: []byte(`<!DOCTYPE html><html><head><link rel="alternate" type="application/rss+xml" href="/url.xml"></head></html>`),
+				err:  dataAndErr,
+			}),
+			Request: req,
+		}, nil
+	}))
+	if urls, err := dataAndErrClient.Discover(ctx, "https://data-and-err.test/"); !errors.Is(err, dataAndErr) {
+		t.Fatalf("Discover(data-and-err): expected %v, got urls=%+v err=%v", dataAndErr, urls, err)
+	}
+	if prev, _, err := dataAndErrClient.FetchPreviewWithDiscovery(ctx, "https://data-and-err.test/", DefaultPreviewEpisodes); !errors.Is(err, dataAndErr) {
+		t.Fatalf("FetchPreviewWithDiscovery(data-and-err): expected %v, got prev=%+v err=%v", dataAndErr, prev, err)
+	}
+	if prev, _, err := dataAndErrClient.FetchWithDiscovery(ctx, "https://data-and-err.test/"); !errors.Is(err, dataAndErr) {
+		t.Fatalf("FetchWithDiscovery(data-and-err): expected %v, got prev=%+v err=%v", dataAndErr, prev, err)
+	}
+}
+
+type dataAndErrorReader struct {
+	data []byte
+	err  error
+	done bool
+}
+
+func (r *dataAndErrorReader) Read(p []byte) (int, error) {
+	if r.done {
+		return 0, io.EOF
+	}
+	r.done = true
+	n := copy(p, r.data)
+	return n, r.err
 }
