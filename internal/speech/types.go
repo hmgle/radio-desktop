@@ -163,6 +163,7 @@ type DoctorReport struct {
 	FfmpegOK          bool   `json:"ffmpegOk"`
 	FfmpegDetail      string `json:"ffmpegDetail,omitempty"`
 	RuntimeOK         bool   `json:"runtimeOk"`
+	RuntimeUnchecked  bool   `json:"runtimeUnchecked,omitempty"`
 	RuntimeDetail     string `json:"runtimeDetail,omitempty"`
 	ModelID           string `json:"modelId"`
 	ModelOK           bool   `json:"modelOk"`

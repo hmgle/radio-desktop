@@ -78,15 +78,26 @@ export function SubtitleSettings() {
   const isQwen3 = value.subtitleModel === "qwen3-asr-0.6b-int8";
   const isYueOnly = value.subtitleModel === "sensevoice-small-yue-int8";
   const hasInstalledModel = Boolean(doctor?.modelOk || models.some((item) => item.present));
-  const missingTools = Boolean(doctor && doctor.platformSupported && (!doctor.uvOk || !doctor.ffmpegOk));
+  const toolCheckFailed = Boolean(doctor && doctor.platformSupported && (!doctor.uvOk || !doctor.ffmpegOk));
+  const uvOnlyOptional = Boolean(
+    doctor && doctor.platformSupported && doctor.runtimeOk && !doctor.uvOk && doctor.ffmpegOk,
+  );
   const uvErrorDetail = doctor && !doctor.uvOk ? diagnosticDetail(doctor.uvDetail) : "";
   const ffmpegErrorDetail = doctor && !doctor.ffmpegOk ? diagnosticDetail(doctor.ffmpegDetail) : "";
-  const runtimeBusyDetail =
-    doctor && !doctor.runtimeOk && doctor.runtimeDetail === "radio:subtitleBusy"
-      ? errorText(doctor.runtimeDetail)
-      : "";
+  const runtimeBusy = Boolean(
+    doctor && !doctor.runtimeOk && /^radio:subtitleBusy\b/.test(doctor.runtimeDetail ?? ""),
+  );
+  const runtimeUnchecked = Boolean(
+    doctor && !doctor.runtimeOk && (doctor.runtimeUnchecked || runtimeBusy),
+  );
+  const runtimeInlineDetail = runtimeUnchecked ? diagnosticDetail(doctor?.runtimeDetail) : "";
   const showSeparateRuntimeNotice = Boolean(
-    doctor && doctor.platformSupported && !doctor.runtimeOk && !taskRunning && hasInstalledModel,
+    doctor &&
+      doctor.platformSupported &&
+      !doctor.runtimeOk &&
+      !runtimeUnchecked &&
+      !taskRunning &&
+      hasInstalledModel,
   );
 
   const focusExecutablePaths = () => {
@@ -205,13 +216,21 @@ export function SubtitleSettings() {
                   <span className="text-neutral-500 dark:text-neutral-400">Python 3.12 · sherpa-onnx</span>
                   <StatusBadge
                     ok={doctor.runtimeOk}
-                    label={doctor.runtimeOk ? m.subtitleReady() : m.subtitleNotReady()}
+                    label={
+                      doctor.runtimeOk
+                        ? m.subtitleReady()
+                        : runtimeBusy
+                          ? m.subtitleRuntimeBusy()
+                          : runtimeUnchecked
+                            ? m.subtitleRuntimeUnchecked()
+                            : m.subtitleNotReady()
+                    }
                     title={doctor.runtimeOk ? doctor.runtimeDetail : diagnosticDetail(doctor.runtimeDetail)}
                   />
                 </div>
-                {runtimeBusyDetail && (
-                  <p className="mt-1 text-[11px] leading-snug text-neutral-600 dark:text-neutral-300">
-                    {runtimeBusyDetail}
+                {runtimeInlineDetail && (
+                  <p className="mt-1 break-all text-[11px] leading-snug text-neutral-600 dark:text-neutral-300">
+                    {runtimeInlineDetail}
                   </p>
                 )}
               </div>
@@ -220,13 +239,25 @@ export function SubtitleSettings() {
                   {m.subtitlePlatformUnsupported()}
                 </p>
               )}
-              {missingTools && (
-                <div className="col-span-full flex flex-wrap items-center justify-between gap-2 border-t border-neutral-200/80 pt-2 text-amber-800 dark:border-neutral-700/80 dark:text-amber-300">
-                  <p className="min-w-44 flex-1 leading-relaxed">{m.subtitleMissingToolsHint()}</p>
+              {toolCheckFailed && (
+                <div
+                  className={`col-span-full flex flex-wrap items-center justify-between gap-2 border-t border-neutral-200/80 pt-2 dark:border-neutral-700/80 ${
+                    uvOnlyOptional
+                      ? "text-neutral-700 dark:text-neutral-300"
+                      : "text-amber-800 dark:text-amber-300"
+                  }`}
+                >
+                  <p className="min-w-44 flex-1 leading-relaxed">
+                    {uvOnlyOptional ? m.subtitleUvCheckOptionalHint() : m.subtitleMissingToolsHint()}
+                  </p>
                   <button
                     type="button"
                     onClick={focusExecutablePaths}
-                    className="shrink-0 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-500/20 dark:text-amber-200"
+                    className={
+                      uvOnlyOptional
+                        ? "shrink-0 rounded-md border border-neutral-300 px-2.5 py-1 text-xs font-medium text-neutral-700 hover:bg-neutral-200/70 dark:border-neutral-600 dark:text-neutral-200 dark:hover:bg-neutral-700"
+                        : "shrink-0 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-500/20 dark:text-amber-200"
+                    }
                   >
                     {m.subtitleConfigurePaths()}
                   </button>

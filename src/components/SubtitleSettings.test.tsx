@@ -142,7 +142,12 @@ describe("SubtitleSettings", () => {
     expect(screen.getByText('exec: "ffmpeg": executable file not found in $PATH')).toBeTruthy();
     expect(
       screen.getByText(
-        "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Configure uv first, then click \"Setup runtime\" above.",
+        "Tool check failed (see details above). Make sure the failing executable is installed and runnable, or set its full path under Advanced paths & mirror.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Fix the uv check first, then click \"Setup runtime\" above to install the runtime.",
       ),
     ).toBeTruthy();
 
@@ -155,6 +160,63 @@ describe("SubtitleSettings", () => {
     fireEvent.click(screen.getByText("Configure executable paths"));
     expect(details.open).toBe(true);
     expect(document.activeElement).toBe(screen.getByLabelText("uv executable"));
+  });
+
+  it("focuses ffmpeg executable when only FFmpeg check fails", async () => {
+    const { Service } = await import("../mygo");
+    vi.mocked(Service.speechDoctor).mockResolvedValueOnce({
+      platform: "darwin-amd64",
+      platformSupported: true,
+      uvOk: true,
+      uvDetail: "uv 0.11.6 (/Users/alice/.cargo/bin/uv)",
+      ffmpegOk: false,
+      ffmpegDetail: "radio:subtitleFfmpeg: exit status 1: broken binary",
+      runtimeOk: true,
+      runtimeDetail: "/app/speech/runtime-2.0.1-v1",
+      modelId: "sensevoice-small-int8",
+      modelOk: true,
+      ready: false,
+    });
+
+    const { container } = render(<SubtitleSettings />);
+    await waitFor(() => expect(screen.getByText("exit status 1: broken binary")).toBeTruthy());
+
+    const details = container.querySelector("details") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+
+    fireEvent.click(screen.getByText("Configure executable paths"));
+    expect(details.open).toBe(true);
+    expect(document.activeElement).toBe(screen.getByLabelText("ffmpeg executable"));
+  });
+
+  it("treats uv check failure as non-blocking when runtime is already ready and FFmpeg is ok", async () => {
+    const { Service } = await import("../mygo");
+    vi.mocked(Service.speechDoctor).mockResolvedValueOnce({
+      platform: "darwin-amd64",
+      platformSupported: true,
+      uvOk: false,
+      uvDetail: 'radio:subtitleUv: exec: "uv": executable file not found in $PATH',
+      ffmpegOk: true,
+      ffmpegDetail: "ffmpeg version 7.0 (/usr/local/bin/ffmpeg)",
+      runtimeOk: true,
+      runtimeDetail: "/app/speech/runtime-2.0.1-v1",
+      modelId: "sensevoice-small-int8",
+      modelOk: true,
+      ready: true,
+    });
+
+    render(<SubtitleSettings />);
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          "uv check failed, but the speech runtime is already installed. Update the uv path under Advanced paths & mirror only if you need to reinstall the runtime.",
+        ),
+      ).toBeTruthy(),
+    );
+    expect(screen.getByText("Configure executable paths")).toBeTruthy();
+    expect(
+      screen.queryByText(/Speech models and the isolated Python 3\.12 · sherpa-onnx runtime are installed separately/),
+    ).toBeNull();
   });
 
   it("prompts to run Setup runtime when a model is installed and uv is ready", async () => {
@@ -177,12 +239,66 @@ describe("SubtitleSettings", () => {
     await waitFor(() =>
       expect(
         screen.getByText(
-          "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Click \"Setup runtime\" above to enable local subtitles.",
+          "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Click \"Setup runtime\" above to install the runtime.",
         ),
       ).toBeTruthy(),
     );
     expect(screen.queryByText("Configure executable paths")).toBeNull();
     const setupBtn = screen.getByText("Setup runtime") as HTMLButtonElement;
     expect(setupBtn.disabled).toBe(false);
+  });
+
+  it("suppresses separate runtime install guidance when lock is busy or runtime check was skipped", async () => {
+    const { Service } = await import("../mygo");
+    // Another process holds resources.lock -> taskRunning is false locally, models still has qwen3 present.
+    vi.mocked(Service.speechDoctor).mockResolvedValueOnce({
+      platform: "darwin-amd64",
+      platformSupported: true,
+      uvOk: true,
+      uvDetail: "uv 0.11.6",
+      ffmpegOk: true,
+      ffmpegDetail: "ffmpeg version 7.0",
+      runtimeOk: false,
+      runtimeUnchecked: true,
+      runtimeDetail: "radio:subtitleBusy",
+      modelId: "sensevoice-small-int8",
+      modelOk: false,
+      ready: false,
+    });
+
+    const { unmount } = render(<SubtitleSettings />);
+    await waitFor(() =>
+      expect(screen.getByText("Another speech runtime or model task is already running.")).toBeTruthy(),
+    );
+    expect(screen.getByText("Busy")).toBeTruthy();
+    expect(
+      screen.queryByText(/Speech models and the isolated Python 3\.12 · sherpa-onnx runtime are installed separately/),
+    ).toBeNull();
+    unmount();
+
+    // Non-busy lock error where Doctor returned early before checking runtime.
+    vi.mocked(Service.speechDoctor).mockResolvedValueOnce({
+      platform: "darwin-amd64",
+      platformSupported: true,
+      uvOk: true,
+      uvDetail: "uv 0.11.6",
+      ffmpegOk: true,
+      ffmpegDetail: "ffmpeg version 7.0",
+      runtimeOk: false,
+      runtimeUnchecked: true,
+      runtimeDetail: "open /data/speech/resources.lock: permission denied",
+      modelId: "sensevoice-small-int8",
+      modelOk: false,
+      ready: false,
+    });
+
+    render(<SubtitleSettings />);
+    await waitFor(() =>
+      expect(screen.getByText("open /data/speech/resources.lock: permission denied")).toBeTruthy(),
+    );
+    expect(screen.getByText("Not checked")).toBeTruthy();
+    expect(
+      screen.queryByText(/Speech models and the isolated Python 3\.12 · sherpa-onnx runtime are installed separately/),
+    ).toBeNull();
   });
 });

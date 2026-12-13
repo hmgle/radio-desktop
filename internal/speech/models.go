@@ -363,6 +363,7 @@ func (m *Manager) Doctor(ctx context.Context, cfg Config) DoctorReport {
 
 	lock, lerr := acquireLock(RootDir(cfg.DataDir), false)
 	if lerr != nil {
+		rep.RuntimeUnchecked = true
 		rep.RuntimeDetail = CleanText(lerr.Error())
 		return rep
 	}
@@ -372,6 +373,9 @@ func (m *Manager) Doctor(ctx context.Context, cfg Config) DoctorReport {
 		rep.RuntimeOK = true
 		rep.RuntimeDetail = RuntimeDir(cfg.DataDir)
 	} else {
+		if ctx.Err() != nil {
+			rep.RuntimeUnchecked = true
+		}
 		rep.RuntimeDetail = CleanText(err.Error())
 	}
 

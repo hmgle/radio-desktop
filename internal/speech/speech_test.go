@@ -629,6 +629,17 @@ exit 1
 	if docMissing.UvOK {
 		t.Fatalf("explicit missing uv path must fail, got %+v", docMissing)
 	}
+
+	// Exclusive lock held -> Doctor returns early with RuntimeUnchecked=true and radio:subtitleBusy.
+	exLock, err := acquireLock(RootDir(dataDir), true)
+	if err != nil {
+		t.Fatalf("acquireLock exclusive: %v", err)
+	}
+	defer exLock.Unlock()
+	docBusy := mgr.Doctor(context.Background(), cfg)
+	if docBusy.RuntimeOK || !docBusy.RuntimeUnchecked || docBusy.RuntimeDetail != ErrBusy.Error() {
+		t.Fatalf("expected RuntimeUnchecked=true and ErrBusy when locked, got %+v", docBusy)
+	}
 }
 
 func TestDecodeChunkFindsFfmpegOnRestrictedPath(t *testing.T) {

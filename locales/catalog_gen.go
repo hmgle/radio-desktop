@@ -4545,14 +4545,24 @@ func (msgs Messages) SubtitleToolPathsHint() string {
 	return Catalog.Format(msgs.locale, "subtitleToolPathsHint", nil)
 }
 
-// SubtitleMissingToolsHint says "Could not find required tools on PATH or in common install locations. Install them or set full executable paths under…"
+// SubtitleMissingToolsHint says "Tool check failed (see details above). Make sure the failing executable is installed and runnable, or set its full pa…"
 // in the language the app shows.
 func SubtitleMissingToolsHint() string { return In(i18n.Locale()).SubtitleMissingToolsHint() }
 
-// SubtitleMissingToolsHint says "Could not find required tools on PATH or in common install locations. Install them or set full executable paths under…"
+// SubtitleMissingToolsHint says "Tool check failed (see details above). Make sure the failing executable is installed and runnable, or set its full pa…"
 // in the language of msgs.
 func (msgs Messages) SubtitleMissingToolsHint() string {
 	return Catalog.Format(msgs.locale, "subtitleMissingToolsHint", nil)
+}
+
+// SubtitleUvCheckOptionalHint says "uv check failed, but the speech runtime is already installed. Update the uv path under Advanced paths & mirror only i…"
+// in the language the app shows.
+func SubtitleUvCheckOptionalHint() string { return In(i18n.Locale()).SubtitleUvCheckOptionalHint() }
+
+// SubtitleUvCheckOptionalHint says "uv check failed, but the speech runtime is already installed. Update the uv path under Advanced paths & mirror only i…"
+// in the language of msgs.
+func (msgs Messages) SubtitleUvCheckOptionalHint() string {
+	return Catalog.Format(msgs.locale, "subtitleUvCheckOptionalHint", nil)
 }
 
 // SubtitleConfigurePaths says "Configure executable paths"
@@ -4565,6 +4575,26 @@ func (msgs Messages) SubtitleConfigurePaths() string {
 	return Catalog.Format(msgs.locale, "subtitleConfigurePaths", nil)
 }
 
+// SubtitleRuntimeBusy says "Busy"
+// in the language the app shows.
+func SubtitleRuntimeBusy() string { return In(i18n.Locale()).SubtitleRuntimeBusy() }
+
+// SubtitleRuntimeBusy says "Busy"
+// in the language of msgs.
+func (msgs Messages) SubtitleRuntimeBusy() string {
+	return Catalog.Format(msgs.locale, "subtitleRuntimeBusy", nil)
+}
+
+// SubtitleRuntimeUnchecked says "Not checked"
+// in the language the app shows.
+func SubtitleRuntimeUnchecked() string { return In(i18n.Locale()).SubtitleRuntimeUnchecked() }
+
+// SubtitleRuntimeUnchecked says "Not checked"
+// in the language of msgs.
+func (msgs Messages) SubtitleRuntimeUnchecked() string {
+	return Catalog.Format(msgs.locale, "subtitleRuntimeUnchecked", nil)
+}
+
 // SubtitleRuntimeSeparateHint says "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Click \"Setup runtime\" abo…"
 // in the language the app shows.
 func SubtitleRuntimeSeparateHint() string { return In(i18n.Locale()).SubtitleRuntimeSeparateHint() }
@@ -4575,13 +4605,13 @@ func (msgs Messages) SubtitleRuntimeSeparateHint() string {
 	return Catalog.Format(msgs.locale, "subtitleRuntimeSeparateHint", nil)
 }
 
-// SubtitleRuntimeSeparateNeedsUvHint says "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Configure uv first, then …"
+// SubtitleRuntimeSeparateNeedsUvHint says "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Fix the uv check first, t…"
 // in the language the app shows.
 func SubtitleRuntimeSeparateNeedsUvHint() string {
 	return In(i18n.Locale()).SubtitleRuntimeSeparateNeedsUvHint()
 }
 
-// SubtitleRuntimeSeparateNeedsUvHint says "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Configure uv first, then …"
+// SubtitleRuntimeSeparateNeedsUvHint says "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Fix the uv check first, t…"
 // in the language of msgs.
 func (msgs Messages) SubtitleRuntimeSeparateNeedsUvHint() string {
 	return Catalog.Format(msgs.locale, "subtitleRuntimeSeparateNeedsUvHint", nil)

@@ -12,6 +12,7 @@ export interface DoctorReport {
   ffmpegOk: boolean;
   ffmpegDetail?: string;
   runtimeOk: boolean;
+  runtimeUnchecked?: boolean;
   runtimeDetail?: string;
   modelId: string;
   modelOk: boolean;

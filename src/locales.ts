@@ -1800,19 +1800,31 @@ export interface Messages {
    */
   subtitleToolPathsHint(): string;
   /**
-   * `Could not find required tools on PATH or in common install locations. Install them or set full executable paths under Advanced paths & mirror.`
+   * `Tool check failed (see details above). Make sure the failing executable is installed and runnable, or set its full path under Advanced paths & mirror.`
    */
   subtitleMissingToolsHint(): string;
+  /**
+   * `uv check failed, but the speech runtime is already installed. Update the uv path under Advanced paths & mirror only if you need to reinstall the runtime.`
+   */
+  subtitleUvCheckOptionalHint(): string;
   /**
    * `Configure executable paths`
    */
   subtitleConfigurePaths(): string;
   /**
-   * `Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Click "Setup runtime" above to enable local subtitles.`
+   * `Busy`
+   */
+  subtitleRuntimeBusy(): string;
+  /**
+   * `Not checked`
+   */
+  subtitleRuntimeUnchecked(): string;
+  /**
+   * `Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Click "Setup runtime" above to install the runtime.`
    */
   subtitleRuntimeSeparateHint(): string;
   /**
-   * `Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Configure uv first, then click "Setup runtime" above.`
+   * `Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Fix the uv check first, then click "Setup runtime" above to install the runtime.`
    */
   subtitleRuntimeSeparateNeedsUvHint(): string;
   /**
@@ -2291,7 +2303,10 @@ const catalog = createCatalog<Messages>({
     "subtitleFfmpegPath": [],
     "subtitleToolPathsHint": [],
     "subtitleMissingToolsHint": [],
+    "subtitleUvCheckOptionalHint": [],
     "subtitleConfigurePaths": [],
+    "subtitleRuntimeBusy": [],
+    "subtitleRuntimeUnchecked": [],
     "subtitleRuntimeSeparateHint": [],
     "subtitleRuntimeSeparateNeedsUvHint": [],
     "subtitleDownloadingFile": ["file"],
@@ -2750,10 +2765,13 @@ const catalog = createCatalog<Messages>({
       "subtitleUvPath": "uv executable",
       "subtitleFfmpegPath": "ffmpeg executable",
       "subtitleToolPathsHint": "Enter a command name (uv, ffmpeg) or an absolute path (for example /opt/homebrew/bin/uv, ~/.cargo/bin/uv, or /usr/local/bin/ffmpeg). Leave blank to reset.",
-      "subtitleMissingToolsHint": "Could not find required tools on PATH or in common install locations. Install them or set full executable paths under Advanced paths & mirror.",
+      "subtitleMissingToolsHint": "Tool check failed (see details above). Make sure the failing executable is installed and runnable, or set its full path under Advanced paths & mirror.",
+      "subtitleUvCheckOptionalHint": "uv check failed, but the speech runtime is already installed. Update the uv path under Advanced paths & mirror only if you need to reinstall the runtime.",
       "subtitleConfigurePaths": "Configure executable paths",
-      "subtitleRuntimeSeparateHint": "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Click \"Setup runtime\" above to enable local subtitles.",
-      "subtitleRuntimeSeparateNeedsUvHint": "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Configure uv first, then click \"Setup runtime\" above.",
+      "subtitleRuntimeBusy": "Busy",
+      "subtitleRuntimeUnchecked": "Not checked",
+      "subtitleRuntimeSeparateHint": "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Click \"Setup runtime\" above to install the runtime.",
+      "subtitleRuntimeSeparateNeedsUvHint": "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Fix the uv check first, then click \"Setup runtime\" above to install the runtime.",
       "subtitleDownloadingFile": "Downloading {file}",
       "subtitleVerifying": "Verifying SHA-256…",
       "subtitleSetupVenv": "Creating Python 3.12 environment…",
@@ -3209,10 +3227,13 @@ const catalog = createCatalog<Messages>({
       "subtitleUvPath": "uv 可执行文件",
       "subtitleFfmpegPath": "ffmpeg 可执行文件",
       "subtitleToolPathsHint": "可填写命令名（如 uv、ffmpeg）或绝对路径（如 /opt/homebrew/bin/uv、~/.cargo/bin/uv、/usr/local/bin/ffmpeg）；留空将恢复默认。",
-      "subtitleMissingToolsHint": "未在应用 PATH 或常见安装目录中检测到所需工具。请先安装，或在「高级路径与下载镜像」中填写可执行文件的绝对路径。",
+      "subtitleMissingToolsHint": "工具检测失败（详见上方信息）。请确认对应工具已正确安装且可执行，或在「高级路径与下载镜像」中填写其绝对路径。",
+      "subtitleUvCheckOptionalHint": "uv 检测失败，但语音运行时已安装，不影响本地字幕使用；仅在需要重新安装运行时时再检查或配置「高级路径与下载镜像」中的 uv 路径。",
       "subtitleConfigurePaths": "配置可执行路径",
-      "subtitleRuntimeSeparateHint": "语音模型与独立的 Python 3.12 · sherpa-onnx 运行时需分别安装。模型已就绪，请点击上方「安装运行时」以启用本地字幕。",
-      "subtitleRuntimeSeparateNeedsUvHint": "语音模型与独立的 Python 3.12 · sherpa-onnx 运行时需分别安装。请先配置 uv，再点击上方「安装运行时」。",
+      "subtitleRuntimeBusy": "忙碌中",
+      "subtitleRuntimeUnchecked": "未检测",
+      "subtitleRuntimeSeparateHint": "语音模型与独立的 Python 3.12 · sherpa-onnx 运行时需分别安装。点击上方「安装运行时」可单独安装运行时。",
+      "subtitleRuntimeSeparateNeedsUvHint": "语音模型与独立的 Python 3.12 · sherpa-onnx 运行时需分别安装。请先解决 uv 检测问题，再点击上方「安装运行时」安装运行时。",
       "subtitleDownloadingFile": "正在下载 {file}",
       "subtitleVerifying": "正在校验 SHA-256…",
       "subtitleSetupVenv": "正在创建 Python 3.12 独立环境…",
