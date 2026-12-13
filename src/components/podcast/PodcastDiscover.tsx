@@ -37,7 +37,7 @@ export function PodcastDiscover() {
             }}
           >
             <input
-              id="search-input"
+              data-search-input="true"
               value={query}
               onChange={(e) => usePodcast.getState().setDiscoverQuery(e.target.value)}
               placeholder={m.podcastSearchDirectory()}

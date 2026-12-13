@@ -6,7 +6,6 @@ import { PodcastDiscover } from "./PodcastDiscover";
 import { PodcastLibrary } from "./PodcastLibrary";
 import { PodcastQueue } from "./PodcastQueue";
 import { PodcastDownloads } from "./PodcastDownloads";
-import { PodcastPreviewDialog, PodcastShowSettingsDialog } from "./PodcastDialogs";
 
 export function PodcastView() {
   const source = useRadio((s) => s.source);
@@ -21,8 +20,6 @@ export function PodcastView() {
       {source === "podcast-library" && <PodcastLibrary />}
       {source === "podcast-queue" && <PodcastQueue />}
       {source === "podcast-downloads" && <PodcastDownloads />}
-      <PodcastPreviewDialog />
-      <PodcastShowSettingsDialog />
     </>
   );
 }

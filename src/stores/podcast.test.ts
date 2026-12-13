@@ -131,4 +131,26 @@ describe("podcast store", () => {
     expect(sub?.id).toBe("f1");
     expect(usePodcast.getState().discoverItems[0]?.localFeedId).toBe("f1");
   });
+
+  it("ignores stale preview responses after closing or opening a newer preview", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+
+    let resolveA!: (v: Awaited<ReturnType<typeof Service.podcastPreview>>) => void;
+    let resolveB!: (v: Awaited<ReturnType<typeof Service.podcastPreview>>) => void;
+    vi.mocked(Service.podcastPreview)
+      .mockReturnValueOnce(new Promise((r) => { resolveA = r; }))
+      .mockReturnValueOnce(new Promise((r) => { resolveB = r; }));
+
+    const pA = usePodcast.getState().openPreview("https://example.test/a.xml");
+    usePodcast.getState().closePreview();
+    const pB = usePodcast.getState().openPreview("https://example.test/b.xml");
+
+    resolveB({ feed: { ...sampleFeed, id: "b", title: "Show B" }, episodes: [], subscriptionUrl: "https://example.test/b.xml" });
+    await pB;
+    resolveA({ feed: { ...sampleFeed, id: "a", title: "Show A" }, episodes: [], subscriptionUrl: "https://example.test/a.xml" });
+    await pA;
+
+    expect(usePodcast.getState().previewData?.feed.title).toBe("Show B");
+  });
 });

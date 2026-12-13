@@ -42,6 +42,7 @@ export function FilterBar() {
           </svg>
           <input
             id="search-input"
+            data-search-input="true"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             aria-label={searchLabel}

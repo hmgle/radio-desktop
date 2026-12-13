@@ -79,7 +79,7 @@ export function PodcastLibrary() {
 
         <div className="flex flex-wrap items-center gap-2">
           <input
-            id="search-input"
+            data-search-input="true"
             value={query}
             onChange={(e) => usePodcast.getState().setLibraryFilter({ libraryQuery: e.target.value })}
             placeholder={m.podcastSearchEpisodes()}

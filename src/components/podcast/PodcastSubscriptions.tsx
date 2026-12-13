@@ -24,7 +24,7 @@ export function PodcastSubscriptions() {
       <div className="flex flex-wrap items-center gap-2 border-b border-neutral-200 bg-white/70 px-4 py-3 dark:border-neutral-800 dark:bg-neutral-900/50">
         <div className="relative min-w-44 flex-1">
           <input
-            id="search-input"
+            data-search-input="true"
             value={feedsQuery}
             onChange={(e) => usePodcast.getState().setFeedsQuery(e.target.value)}
             placeholder={m.podcastSearchShows()}

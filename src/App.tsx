@@ -13,7 +13,11 @@ import { NowPlayingLayer } from "./components/NowPlayingLayer";
 import { TitleBar } from "./components/TitleBar";
 import { Toast } from "./components/Toast";
 import { PodcastView } from "./components/podcast/PodcastView";
-import { AddPodcastDialog } from "./components/podcast/PodcastDialogs";
+import {
+  AddPodcastDialog,
+  PodcastPreviewDialog,
+  PodcastShowSettingsDialog,
+} from "./components/podcast/PodcastDialogs";
 
 export default function App() {
   useLocale();
@@ -101,7 +105,8 @@ export default function App() {
           const current = useRadio.getState();
           const modal = document.querySelector('[role="dialog"][aria-modal="true"]');
           if (current.settingsOpen || current.nowPlayingOpen || current.dialog || modal) return;
-          const input = document.getElementById("search-input") as HTMLInputElement | null;
+          const inputs = [...document.querySelectorAll<HTMLInputElement>('input[data-search-input="true"], #search-input')];
+          const input = inputs.find((el) => !el.closest("[hidden]") && !el.disabled) ?? null;
           input?.focus();
           input?.select();
         });
@@ -164,6 +169,8 @@ export default function App() {
       {dialog === "add" && <AddStationDialog onClose={() => openDialog(null)} />}
       {dialog === "url" && <PlayURLDialog onClose={() => openDialog(null)} />}
       {dialog === "add-podcast" && <AddPodcastDialog onClose={() => openDialog(null)} />}
+      <PodcastPreviewDialog />
+      <PodcastShowSettingsDialog />
     </div>
   );
 }

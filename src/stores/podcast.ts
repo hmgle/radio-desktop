@@ -161,6 +161,8 @@ let listenersWired = false;
 let discoverAbort: AbortController | null = null;
 let libraryAbort: AbortController | null = null;
 let showAbort: AbortController | null = null;
+let previewAbort: AbortController | null = null;
+let previewSeq = 0;
 
 function patchEpisodeDownload(items: PodcastEpisodeDetail[], ev: DownloadProgressEvent): PodcastEpisodeDetail[] {
   let changed = false;
@@ -579,21 +581,35 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   setDiscoverQuery: (discoverQuery) => set({ discoverQuery }),
 
   openPreview: async (rawURL) => {
+    previewAbort?.abort();
+    const ctrl = new AbortController();
+    previewAbort = ctrl;
+    const seq = ++previewSeq;
     set({ previewOpen: true, previewLoading: true, previewError: "", previewData: null });
     try {
-      const data = await Service.podcastPreview(rawURL);
+      const data = await callWithSignal(Service.podcastPreview, ctrl.signal, rawURL);
+      if (seq !== previewSeq || ctrl.signal.aborted) return;
       set({ previewData: data, previewLoading: false });
     } catch (e) {
+      if (seq !== previewSeq || ctrl.signal.aborted || isAbortError(e)) return;
       set({ previewLoading: false, previewError: String(e) });
     }
   },
 
-  closePreview: () => set({ previewOpen: false, previewLoading: false, previewError: "", previewData: null }),
+  closePreview: () => {
+    previewSeq++;
+    previewAbort?.abort();
+    previewAbort = null;
+    set({ previewOpen: false, previewLoading: false, previewError: "", previewData: null });
+  },
 
   confirmSubscribe: async (rawURL) => {
     set({ previewSubscribing: true, previewError: "" });
     try {
       const feed = await Service.podcastSubscribe(rawURL);
+      previewSeq++;
+      previewAbort?.abort();
+      previewAbort = null;
       set({ previewSubscribing: false, previewOpen: false, previewData: null });
       await get().loadFeeds();
       // Annotate any matching item in discoverItems so the UI flips to Subscribed immediately.

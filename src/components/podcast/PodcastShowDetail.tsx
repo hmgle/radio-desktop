@@ -120,7 +120,7 @@ export function PodcastShowDetail() {
         {/* Filter bar */}
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <input
-            id="search-input"
+            data-search-input="true"
             value={showQuery}
             onChange={(e) => usePodcast.getState().setShowFilter({ showQuery: e.target.value })}
             placeholder={m.podcastSearchEpisodes()}

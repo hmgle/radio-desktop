@@ -48,6 +48,12 @@ const serviceMock = vi.hoisted(() => ({
   setSleepTimerEnd: vi.fn().mockResolvedValue({ deadline: 0, mode: "end", generation: 2, expired: false }),
 }));
 
+vi.mock("mygo-runtime", () => ({
+  currentWindow: { setTitle: vi.fn().mockResolvedValue(undefined) },
+  isMyGo: () => false,
+  onLocaleChange: () => () => {},
+}));
+
 vi.mock("../../mygo", () => ({
   Service: serviceMock,
   events: {
@@ -75,10 +81,11 @@ import { useRadio } from "../../store";
 import { usePodcast } from "../../stores/podcast";
 import { usePlaybackTime } from "../../stores/playbackTime";
 import { PodcastView } from "./PodcastView";
-import { AddPodcastDialog } from "./PodcastDialogs";
+import { AddPodcastDialog, PodcastPreviewDialog } from "./PodcastDialogs";
 import { PlayerBar } from "../PlayerBar";
 import { NowPlayingLayer } from "../NowPlayingLayer";
 import { SleepTimerControl } from "../SleepTimerControl";
+import App from "../../App";
 
 const sampleFeed: PodcastFeed = {
   id: "feed-1",
@@ -209,6 +216,7 @@ describe("PodcastView and podcast dialogs", () => {
       <>
         <PodcastView />
         <AddPodcastDialog onClose={onClose} />
+        <PodcastPreviewDialog />
       </>,
     );
     fireEvent.change(screen.getByPlaceholderText("https://example.org/feed.xml"), {
@@ -329,5 +337,40 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
     const select = screen.getByRole("combobox", { name: "Sleep timer" });
     fireEvent.change(select, { target: { value: "end" } });
     expect(useRadio.getState().setSleepTimerEnd).toHaveBeenCalledOnce();
+  });
+
+  it("shows PodcastPreviewDialog when adding a podcast from Radio view and focuses visible search on Ctrl+F", async () => {
+    serviceMock.podcastPreview.mockResolvedValue({
+      feed: sampleFeed,
+      episodes: [sampleEpisode],
+      subscriptionUrl: sampleFeed.url,
+      candidateUrls: [],
+    });
+    serviceMock.podcastListFeeds.mockResolvedValue([sampleFeed]);
+
+    useRadio.setState({
+      source: "all",
+      init: vi.fn().mockResolvedValue(undefined),
+      dialog: "add-podcast",
+      settingsOpen: false,
+      nowPlayingOpen: false,
+    });
+    render(<App />);
+    const input = screen.getByPlaceholderText("https://example.org/feed.xml");
+    fireEvent.change(input, { target: { value: sampleFeed.url } });
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    await waitFor(() => {
+      expect(usePodcast.getState().previewOpen).toBe(true);
+      expect(screen.getByText("Weekly Go podcast")).toBeTruthy();
+    });
+
+    // Close preview, switch to podcast subscriptions, press Ctrl+F -> focuses visible podcast search input (not hidden FilterBar).
+    usePodcast.getState().closePreview();
+    useRadio.setState({ source: "podcast-subscriptions" });
+    await waitFor(() => expect(screen.getByPlaceholderText("Filter subscriptions…")).toBeTruthy());
+    fireEvent.keyDown(document, { key: "f", ctrlKey: true });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByPlaceholderText("Filter subscriptions…"));
+    });
   });
 });
