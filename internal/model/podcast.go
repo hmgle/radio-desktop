@@ -239,7 +239,9 @@ type PodcastCategory struct {
 type PodcastDirectoryItem struct {
 	CollectionID      string `json:"collectionId"`
 	CollectionName    string `json:"collectionName"`
+	ArtistID          string `json:"artistId,omitempty"`
 	ArtistName        string `json:"artistName"`
+	ArtistViewURL     string `json:"artistViewUrl,omitempty"`
 	FeedURL           string `json:"feedUrl,omitempty"`
 	CollectionViewURL string `json:"collectionViewUrl,omitempty"`
 	ArtworkURL        string `json:"artworkUrl,omitempty"`
@@ -247,6 +249,56 @@ type PodcastDirectoryItem struct {
 	PrimaryGenreName  string `json:"primaryGenreName,omitempty"`
 	ChartRank         int    `json:"chartRank,omitempty"`
 	LocalFeedID       string `json:"localFeedId,omitempty"`
+}
+
+// PodcastDirectoryChannel represents a publisher/network aggregated from Apple
+// Podcasts search results, optionally expandable via Apple's artist lookup API.
+type PodcastDirectoryChannel struct {
+	ID         string                 `json:"id"`
+	ArtistID   string                 `json:"artistId,omitempty"`
+	Name       string                 `json:"name"`
+	ViewURL    string                 `json:"viewUrl,omitempty"`
+	ArtworkURL string                 `json:"artworkUrl,omitempty"`
+	Artworks   []string               `json:"artworks,omitempty"`
+	ShowCount  int                    `json:"showCount"`
+	Shows      []PodcastDirectoryItem `json:"shows,omitempty"`
+}
+
+// PodcastDirectoryEpisode is one episode returned by Apple Podcasts search.
+type PodcastDirectoryEpisode struct {
+	TrackID           string `json:"trackId"`
+	TrackName         string `json:"trackName"`
+	CollectionID      string `json:"collectionId,omitempty"`
+	CollectionName    string `json:"collectionName"`
+	FeedURL           string `json:"feedUrl,omitempty"`
+	CollectionViewURL string `json:"collectionViewUrl,omitempty"`
+	TrackViewURL      string `json:"trackViewUrl,omitempty"`
+	EpisodeURL        string `json:"episodeUrl,omitempty"`
+	ArtworkURL        string `json:"artworkUrl,omitempty"`
+	Description       string `json:"description,omitempty"`
+	Published         string `json:"published,omitempty"`
+	DurationMs        int64  `json:"durationMs,omitempty"`
+	LocalFeedID       string `json:"localFeedId,omitempty"`
+}
+
+// PodcastTopResult is a ranked highlight in the Top Results shelf.
+// Kind is one of "show", "channel", or "episode".
+type PodcastTopResult struct {
+	Kind    string                   `json:"kind"`
+	Show    *PodcastDirectoryItem    `json:"show,omitempty"`
+	Channel *PodcastDirectoryChannel `json:"channel,omitempty"`
+	Episode *PodcastDirectoryEpisode `json:"episode,omitempty"`
+}
+
+// PodcastSearchResult groups Apple Podcasts discovery search results into
+// Apple Podcasts-style sections: Top Results, Shows, Channels, and Episodes.
+type PodcastSearchResult struct {
+	Query      string                    `json:"query"`
+	Country    string                    `json:"country"`
+	TopResults []PodcastTopResult        `json:"topResults"`
+	Shows      []PodcastDirectoryItem    `json:"shows"`
+	Channels   []PodcastDirectoryChannel `json:"channels"`
+	Episodes   []PodcastDirectoryEpisode `json:"episodes"`
 }
 
 // PodcastChartResult wraps regional chart or random discovery items.

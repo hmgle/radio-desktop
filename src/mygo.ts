@@ -71,10 +71,39 @@ export interface PodcastChartResult {
   random: boolean;
 }
 
+export interface PodcastDirectoryChannel {
+  id: string;
+  artistId?: string;
+  name: string;
+  viewUrl?: string;
+  artworkUrl?: string;
+  artworks?: string[];
+  showCount: number;
+  shows?: PodcastDirectoryItem[];
+}
+
+export interface PodcastDirectoryEpisode {
+  trackId: string;
+  trackName: string;
+  collectionId?: string;
+  collectionName: string;
+  feedUrl?: string;
+  collectionViewUrl?: string;
+  trackViewUrl?: string;
+  episodeUrl?: string;
+  artworkUrl?: string;
+  description?: string;
+  published?: string;
+  durationMs?: number;
+  localFeedId?: string;
+}
+
 export interface PodcastDirectoryItem {
   collectionId: string;
   collectionName: string;
+  artistId?: string;
   artistName: string;
+  artistViewUrl?: string;
   feedUrl?: string;
   collectionViewUrl?: string;
   artworkUrl?: string;
@@ -248,6 +277,15 @@ export interface PodcastRefreshResult {
   error?: string;
 }
 
+export interface PodcastSearchResult {
+  query: string;
+  country: string;
+  topResults: PodcastTopResult[];
+  shows: PodcastDirectoryItem[];
+  channels: PodcastDirectoryChannel[];
+  episodes: PodcastDirectoryEpisode[];
+}
+
 export interface PodcastShowSettings {
   speed: number;
   sort: string;
@@ -258,6 +296,13 @@ export interface PodcastShowSettings {
   completionSeconds: number;
   autoDownload: boolean;
   autoCleanup: boolean;
+}
+
+export interface PodcastTopResult {
+  kind: string;
+  show?: PodcastDirectoryItem;
+  channel?: PodcastDirectoryChannel;
+  episode?: PodcastDirectoryEpisode;
 }
 
 export interface PodcastTranscriptCue {
@@ -472,6 +517,8 @@ export const Service = {
   podcastAddBookmark: bind<[string, number, string], PodcastBookmark>("Service.PodcastAddBookmark", (episodeID: string, positionMs: number, note: string) => [episodeID, positionMs, note]),
   /** PodcastCategories returns Apple Podcasts' 19 top-level categories. */
   podcastCategories: bind<[], PodcastCategory[]>("Service.PodcastCategories", () => []),
+  /** PodcastChannelShows lists public podcast shows published by an Apple artistId. */
+  podcastChannelShows: bind<[string, string, number], PodcastDirectoryItem[]>("Service.PodcastChannelShows", (artistID: string, country: string, limit: number) => [artistID, country, limit]),
   /** PodcastChapters returns chapters (Podcasting 2.0 JSON or embedded Podlove) for an episode. */
   podcastChapters: bind<[string], PodcastChapter[]>("Service.PodcastChapters", (episodeID: string) => [episodeID]),
   /** PodcastCharts loads regional Apple Podcasts top charts or random candidates. */
@@ -570,6 +617,11 @@ export const Service = {
   podcastSaveEpisode: bind<[string, boolean], void>("Service.PodcastSaveEpisode", (episodeID: string, saved: boolean) => [episodeID, saved]),
   /** PodcastSearch searches Apple Podcasts for public shows. */
   podcastSearch: bind<[string, string, number], PodcastDirectoryItem[]>("Service.PodcastSearch", (query: string, country: string, limit: number) => [query, country, limit]),
+  /**
+   * PodcastSearchGrouped searches Apple Podcasts and groups results into Top
+   * Results, Shows, Channels, and Episodes.
+   */
+  podcastSearchGrouped: bind<[string, string, number], PodcastSearchResult>("Service.PodcastSearchGrouped", (query: string, country: string, limit: number) => [query, country, limit]),
   /** PodcastSubscribe fetches and subscribes to a podcast feed URL (or Apple URL). */
   podcastSubscribe: bind<[string], PodcastFeed>("Service.PodcastSubscribe", (rawURL: string) => [rawURL]),
   /** PodcastUnsubscribe unsubscribes a show while keeping local listening data and downloads. */

@@ -224,6 +224,179 @@ func TestDirectoryChartsSearchCacheAndCooldown(t *testing.T) {
 	}
 }
 
+func TestSearchGroupedChannelsTopResultsAndArtistLookup(t *testing.T) {
+	var failEpisodes atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/search":
+			entity := r.URL.Query().Get("entity")
+			if entity == "podcastEpisode" {
+				if failEpisodes.Load() {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				fmt.Fprint(w, `{"results":[
+					{
+						"wrapperType":"podcastEpisode",
+						"kind":"podcast-episode",
+						"trackId":9001,
+						"trackName":"BBC World Report: Morning",
+						"collectionId":101,
+						"collectionName":"Global News Podcast",
+						"feedUrl":"https://example.test/101.xml",
+						"collectionViewUrl":"https://podcasts.apple.com/us/podcast/id101",
+						"episodeUrl":"https://example.test/ep9001.mp3",
+						"artworkUrl600":"https://img.test/101.jpg",
+						"description":"<p>Breaking <b>news</b><script>bad()</script> today.</p>",
+						"releaseDate":"2026-12-10T08:00:00Z",
+						"trackTimeMillis":1800000
+					},
+					{
+						"wrapperType":"podcastEpisode",
+						"kind":"podcast-episode",
+						"trackId":9002,
+						"trackName":"Science Weekly",
+						"collectionId":102,
+						"collectionName":"BBC Inside Science",
+						"feedUrl":"https://example.test/102.xml",
+						"episodeUrl":"https://example.test/ep9002.mp3",
+						"artworkUrl160":"https://img.test/102.jpg",
+						"shortDescription":"Plain episode summary.",
+						"releaseDate":"2026-12-09T08:00:00Z",
+						"trackTimeMillis":900000
+					}
+				]}`)
+				return
+			}
+			// entity=podcast
+			fmt.Fprint(w, `{"results":[
+				{
+					"collectionId":101,
+					"collectionName":"Global News Podcast",
+					"artistId":121676617,
+					"artistName":"BBC World Service",
+					"artistViewUrl":"https://podcasts.apple.com/us/artist/bbc/121676617",
+					"feedUrl":"https://example.test/101.xml",
+					"artworkUrl600":"https://img.test/101.jpg",
+					"primaryGenreName":"Daily News"
+				},
+				{
+					"collectionId":102,
+					"collectionName":"BBC Inside Science",
+					"artistName":"BBC World Service",
+					"feedUrl":"https://example.test/102.xml",
+					"artworkUrl600":"https://img.test/102.jpg",
+					"primaryGenreName":"Science"
+				},
+				{
+					"collectionId":103,
+					"collectionName":"Solo Self Named",
+					"artistName":"Solo Self Named",
+					"feedUrl":"https://example.test/103.xml",
+					"artworkUrl600":"https://img.test/103.jpg",
+					"primaryGenreName":"Society"
+				}
+			]}`)
+		case "/lookup":
+			if r.URL.Query().Get("id") != "121676617" {
+				http.NotFound(w, r)
+				return
+			}
+			fmt.Fprint(w, `{"results":[
+				{"wrapperType":"artist","artistId":121676617,"artistName":"BBC World Service"},
+				{"wrapperType":"track","kind":"podcast","collectionId":101,"collectionName":"Global News Podcast","artistId":121676617,"artistName":"BBC World Service","feedUrl":"https://example.test/101.xml","artworkUrl600":"https://img.test/101.jpg"},
+				{"wrapperType":"track","kind":"podcast","collectionId":104,"collectionName":"6 Minute English","artistId":121676617,"artistName":"BBC World Service","feedUrl":"https://example.test/104.xml","artworkUrl600":"https://img.test/104.jpg"}
+			]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.Client().Transport)
+	c.appleBase = srv.URL
+	ctx := context.Background()
+	sub := map[string]string{
+		"https://example.test/101.xml": "feed-local-101",
+	}
+
+	start := time.Now()
+	res, err := c.SearchGrouped(ctx, "BBC", "us", 25, sub)
+	if err != nil {
+		t.Fatalf("SearchGrouped: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
+		t.Fatalf("expected parallel grouped search without 2s throttle stall, took %v", elapsed)
+	}
+	if res.Country != "US" || len(res.Shows) != 3 || len(res.Episodes) != 2 {
+		t.Fatalf("unexpected grouped counts: country=%q shows=%d episodes=%d", res.Country, len(res.Shows), len(res.Episodes))
+	}
+	// BBC World Service (with and without artistId) must merge into 1 channel with 2 shows;
+	// Solo Self Named (no artistId, 1 show, doesn't match query) must be excluded.
+	if len(res.Channels) != 1 {
+		t.Fatalf("expected 1 merged channel, got %+v", res.Channels)
+	}
+	ch := res.Channels[0]
+	if ch.ArtistID != "121676617" || ch.Name != "BBC World Service" || ch.ShowCount != 2 || len(ch.Artworks) != 2 {
+		t.Fatalf("unexpected merged channel: %+v", ch)
+	}
+	// Episode HTML sanitization & localFeedId annotation.
+	ep0 := res.Episodes[0]
+	if ep0.LocalFeedID != "feed-local-101" || ep0.DurationMs != 1800000 {
+		t.Fatalf("unexpected ep0 metadata: %+v", ep0)
+	}
+	if strings.Contains(ep0.Description, "<") || strings.Contains(ep0.Description, "bad()") || !strings.Contains(ep0.Description, "Breaking news") {
+		t.Fatalf("episode description not sanitized: %q", ep0.Description)
+	}
+	// TopResults blends show, channel, and episode without aliasing channel slices.
+	var seenShow, seenChannel, seenEpisode bool
+	for _, tr := range res.TopResults {
+		switch tr.Kind {
+		case "show":
+			seenShow = true
+		case "channel":
+			seenChannel = true
+			if tr.Channel != nil && len(tr.Channel.Artworks) > 0 {
+				tr.Channel.Artworks[0] = "mutated"
+			}
+		case "episode":
+			seenEpisode = true
+		}
+	}
+	if !seenShow || !seenChannel || !seenEpisode {
+		t.Fatalf("expected blended TopResults (show=%v channel=%v episode=%v): %+v", seenShow, seenChannel, seenEpisode, res.TopResults)
+	}
+	if res.Channels[0].Artworks[0] == "mutated" {
+		t.Fatal("TopResults channel shares Artworks slice backing array with Channels")
+	}
+
+	// Partial failure: episodes endpoint fails while shows endpoint succeeds.
+	failEpisodes.Store(true)
+	c2 := NewClient(srv.Client().Transport)
+	c2.appleBase = srv.URL
+	resPartial, err := c2.SearchGrouped(ctx, "BBC partial", "us", 10, sub)
+	if err != nil {
+		t.Fatalf("expected partial fallback when episodes fail, got err: %v", err)
+	}
+	if len(resPartial.Shows) != 3 || len(resPartial.Episodes) != 0 {
+		t.Fatalf("unexpected partial result: shows=%d episodes=%d", len(resPartial.Shows), len(resPartial.Episodes))
+	}
+
+	// Artist lookup skips wrapperType=artist row and annotates subscribed shows.
+	c3 := NewClient(srv.Client().Transport)
+	c3.appleBase = srv.URL
+	artistShows, err := c3.LookupArtistShows(ctx, "121676617", "US", 25, sub)
+	if err != nil {
+		t.Fatalf("LookupArtistShows: %v", err)
+	}
+	if len(artistShows) != 2 || artistShows[0].LocalFeedID != "feed-local-101" || artistShows[1].CollectionName != "6 Minute English" {
+		t.Fatalf("unexpected artist shows: %+v", artistShows)
+	}
+	if _, err := c.LookupArtistShows(ctx, "bad-id", "US", 25, nil); err == nil {
+		t.Fatal("expected invalid artistID to fail")
+	}
+}
+
 func TestTranscriptParseCacheAndImport(t *testing.T) {
 	vtt := "WEBVTT\n\nNOTE ignore this\n\n00:00.500 --> 00:02.000\n<b>Hello</b> world\n\n00:02.500 --> 00:05.000\nSecond line\n"
 	cues, err := ParseTranscript([]byte(vtt))

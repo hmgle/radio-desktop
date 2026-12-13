@@ -164,6 +164,72 @@ func (s *Service) PodcastSearch(ctx context.Context, query, country string, limi
 	return items, nil
 }
 
+// PodcastSearchGrouped searches Apple Podcasts and groups results into Top
+// Results, Shows, Channels, and Episodes.
+func (s *Service) PodcastSearchGrouped(ctx context.Context, query, country string, limit int) (model.PodcastSearchResult, error) {
+	if country == "" {
+		country = s.defaultPodcastCountry()
+	}
+	subscribed, err := s.store.SubscribedPodcastURLMap()
+	if err != nil {
+		return model.PodcastSearchResult{}, err
+	}
+	res, err := s.ensurePodcastClient().SearchGrouped(ctx, query, country, limit, subscribed)
+	if err != nil {
+		return model.PodcastSearchResult{}, err
+	}
+	for i := range res.Shows {
+		res.Shows[i].ArtworkURL = s.mediaURL(res.Shows[i].ArtworkURL)
+	}
+	for i := range res.Channels {
+		s.rewriteDirectoryChannel(&res.Channels[i])
+	}
+	for i := range res.Episodes {
+		res.Episodes[i].ArtworkURL = s.mediaURL(res.Episodes[i].ArtworkURL)
+	}
+	for i := range res.TopResults {
+		if res.TopResults[i].Show != nil {
+			res.TopResults[i].Show.ArtworkURL = s.mediaURL(res.TopResults[i].Show.ArtworkURL)
+		}
+		if res.TopResults[i].Channel != nil {
+			s.rewriteDirectoryChannel(res.TopResults[i].Channel)
+		}
+		if res.TopResults[i].Episode != nil {
+			res.TopResults[i].Episode.ArtworkURL = s.mediaURL(res.TopResults[i].Episode.ArtworkURL)
+		}
+	}
+	return res, nil
+}
+
+// PodcastChannelShows lists public podcast shows published by an Apple artistId.
+func (s *Service) PodcastChannelShows(ctx context.Context, artistID, country string, limit int) ([]model.PodcastDirectoryItem, error) {
+	if country == "" {
+		country = s.defaultPodcastCountry()
+	}
+	subscribed, err := s.store.SubscribedPodcastURLMap()
+	if err != nil {
+		return nil, err
+	}
+	items, err := s.ensurePodcastClient().LookupArtistShows(ctx, artistID, country, limit, subscribed)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		items[i].ArtworkURL = s.mediaURL(items[i].ArtworkURL)
+	}
+	return items, nil
+}
+
+func (s *Service) rewriteDirectoryChannel(ch *model.PodcastDirectoryChannel) {
+	ch.ArtworkURL = s.mediaURL(ch.ArtworkURL)
+	for i := range ch.Artworks {
+		ch.Artworks[i] = s.mediaURL(ch.Artworks[i])
+	}
+	for i := range ch.Shows {
+		ch.Shows[i].ArtworkURL = s.mediaURL(ch.Shows[i].ArtworkURL)
+	}
+}
+
 // PodcastCharts loads regional Apple Podcasts top charts or random candidates.
 func (s *Service) PodcastCharts(ctx context.Context, country, category string, limit int, random bool) (model.PodcastChartResult, error) {
 	if country == "" {

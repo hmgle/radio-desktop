@@ -2,10 +2,12 @@ package podcast
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -72,22 +74,28 @@ type cacheEntry[T any] struct {
 }
 
 type directoryCache struct {
-	mu           sync.Mutex
-	charts       map[string]cacheEntry[[]model.PodcastDirectoryItem]
-	chartRetryAt time.Time
-	apple        map[string]cacheEntry[[]map[string]any]
-	appleLast    time.Time
-	appleRetryAt time.Time
+	mu            sync.Mutex
+	charts        map[string]cacheEntry[[]model.PodcastDirectoryItem]
+	chartRetryAt  time.Time
+	apple         map[string]cacheEntry[[]map[string]any]
+	appleTokens   float64
+	appleRefillAt time.Time
+	appleRetryAt  time.Time
 }
+
+const (
+	directoryCacheTTL = 10 * time.Minute
+	appleBucketBurst  = 2.0 // allow parallel shows + episodes queries for one user search
+	appleRefillRate   = 0.5 // 1 token per 2 seconds sustained (~30/min ceiling)
+)
 
 func newDirectoryCache() *directoryCache {
 	return &directoryCache{
-		charts: make(map[string]cacheEntry[[]model.PodcastDirectoryItem]),
-		apple:  make(map[string]cacheEntry[[]map[string]any]),
+		charts:      make(map[string]cacheEntry[[]model.PodcastDirectoryItem]),
+		apple:       make(map[string]cacheEntry[[]map[string]any]),
+		appleTokens: appleBucketBurst,
 	}
 }
-
-const directoryCacheTTL = 10 * time.Minute
 
 func (c *Client) appleJSON(ctx context.Context, endpoint string, params url.Values) ([]map[string]any, error) {
 	key := endpoint + "?" + params.Encode()
@@ -103,20 +111,41 @@ func (c *Client) appleJSON(ctx context.Context, endpoint string, params url.Valu
 		c.dirCache.mu.Unlock()
 		return nil, ErrRateLimited
 	}
-	if !c.dirCache.appleLast.IsZero() && now.Sub(c.dirCache.appleLast) < 2*time.Second {
-		wait := 2*time.Second - now.Sub(c.dirCache.appleLast)
-		c.dirCache.mu.Unlock()
+	if !c.dirCache.appleRefillAt.IsZero() {
+		elapsed := now.Sub(c.dirCache.appleRefillAt).Seconds()
+		if elapsed > 0 {
+			c.dirCache.appleTokens = min(appleBucketBurst, c.dirCache.appleTokens+elapsed*appleRefillRate)
+		}
+	}
+	c.dirCache.appleRefillAt = now
+	var wait time.Duration
+	if c.dirCache.appleTokens >= 1.0 {
+		c.dirCache.appleTokens -= 1.0
+	} else {
+		need := 1.0 - c.dirCache.appleTokens
+		wait = time.Duration((need / appleRefillRate) * float64(time.Second))
+		c.dirCache.appleTokens -= 1.0 // reserve next slot for concurrent callers
+	}
+	c.dirCache.mu.Unlock()
+
+	if wait > 0 {
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
+			c.dirCache.mu.Lock()
+			c.dirCache.appleTokens = min(appleBucketBurst, c.dirCache.appleTokens+1.0)
+			c.dirCache.mu.Unlock()
 			return nil, ctx.Err()
 		case <-timer.C:
 		}
 		c.dirCache.mu.Lock()
+		if time.Now().Before(c.dirCache.appleRetryAt) {
+			c.dirCache.mu.Unlock()
+			return nil, ErrRateLimited
+		}
+		c.dirCache.mu.Unlock()
 	}
-	c.dirCache.appleLast = time.Now()
-	c.dirCache.mu.Unlock()
 
 	reqURL := strings.TrimRight(c.appleBase, "/") + "/" + endpoint + "?" + params.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
@@ -155,7 +184,7 @@ func (c *Client) appleJSON(ctx context.Context, endpoint string, params url.Valu
 	return payload.Results, nil
 }
 
-// Search queries the Apple Podcasts Search API.
+// Search queries the Apple Podcasts Search API for shows.
 func (c *Client) Search(ctx context.Context, query, country string, limit int, subscribed map[string]string) ([]model.PodcastDirectoryItem, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
@@ -179,24 +208,462 @@ func (c *Client) Search(ctx context.Context, query, country string, limit int, s
 	if err != nil {
 		return nil, err
 	}
+	return parsePodcastShowRows(rows, subscribed), nil
+}
+
+// SearchGrouped queries Apple Podcasts for shows and episodes in parallel,
+// aggregates publisher/network channels from show results, and ranks a blended
+// Top Results shelf mirroring Apple Podcasts search sections.
+func (c *Client) SearchGrouped(ctx context.Context, query, country string, limit int, subscribed map[string]string) (model.PodcastSearchResult, error) {
+	query = strings.TrimSpace(query)
+	cc, err := NormalizeCountry(country, "US")
+	if err != nil {
+		return model.PodcastSearchResult{}, err
+	}
+	empty := model.PodcastSearchResult{
+		Query:      query,
+		Country:    cc,
+		TopResults: []model.PodcastTopResult{},
+		Shows:      []model.PodcastDirectoryItem{},
+		Channels:   []model.PodcastDirectoryChannel{},
+		Episodes:   []model.PodcastDirectoryEpisode{},
+	}
+	if query == "" {
+		return empty, nil
+	}
+	if limit <= 0 || limit > 50 {
+		limit = 25
+	}
+
+	showParams := url.Values{
+		"term":    {query},
+		"media":   {"podcast"},
+		"entity":  {"podcast"},
+		"country": {cc},
+		"limit":   {strconv.Itoa(limit)},
+	}
+	epParams := url.Values{
+		"term":    {query},
+		"media":   {"podcast"},
+		"entity":  {"podcastEpisode"},
+		"country": {cc},
+		"limit":   {strconv.Itoa(limit)},
+	}
+
+	var (
+		showRows []map[string]any
+		epRows   []map[string]any
+		showErr  error
+		epErr    error
+		wg       sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		showRows, showErr = c.appleJSON(ctx, "search", showParams)
+	}()
+	go func() {
+		defer wg.Done()
+		epRows, epErr = c.appleJSON(ctx, "search", epParams)
+	}()
+	wg.Wait()
+
+	if ctx.Err() != nil {
+		return model.PodcastSearchResult{}, ctx.Err()
+	}
+	if showErr != nil && epErr != nil {
+		if errors.Is(showErr, ErrRateLimited) || errors.Is(epErr, ErrRateLimited) {
+			return model.PodcastSearchResult{}, ErrRateLimited
+		}
+		return model.PodcastSearchResult{}, showErr
+	}
+
+	shows := []model.PodcastDirectoryItem{}
+	if showErr == nil {
+		shows = parsePodcastShowRows(showRows, subscribed)
+	}
+	episodes := []model.PodcastDirectoryEpisode{}
+	if epErr == nil {
+		episodes = parsePodcastEpisodeRows(epRows, subscribed)
+	}
+	channels := buildChannels(shows, query)
+	topResults := buildTopResults(query, shows, channels, episodes)
+
+	return model.PodcastSearchResult{
+		Query:      query,
+		Country:    cc,
+		TopResults: topResults,
+		Shows:      shows,
+		Channels:   channels,
+		Episodes:   episodes,
+	}, nil
+}
+
+// LookupArtistShows fetches public podcast shows published by an Apple artistId.
+func (c *Client) LookupArtistShows(ctx context.Context, artistID, country string, limit int, subscribed map[string]string) ([]model.PodcastDirectoryItem, error) {
+	artistID = strings.TrimSpace(artistID)
+	if artistID == "" || !isASCIIAllDigits(artistID) {
+		return nil, ErrInvalidURL
+	}
+	cc, err := NormalizeCountry(country, "US")
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	params := url.Values{
+		"id":      {artistID},
+		"entity":  {"podcast"},
+		"country": {cc},
+		"limit":   {strconv.Itoa(limit)},
+	}
+	rows, err := c.appleJSON(ctx, "lookup", params)
+	if err != nil {
+		return nil, err
+	}
+	return parsePodcastShowRows(rows, subscribed), nil
+}
+
+func parsePodcastShowRows(rows []map[string]any, subscribed map[string]string) []model.PodcastDirectoryItem {
 	items := make([]model.PodcastDirectoryItem, 0, len(rows))
+	seen := make(map[string]struct{}, len(rows))
 	for _, row := range rows {
+		if strings.EqualFold(jsonString(row["wrapperType"]), "artist") {
+			continue
+		}
+		name := jsonString(row["collectionName"])
+		if name == "" {
+			continue
+		}
+		cid := jsonStringID(row["collectionId"])
+		feedURL := jsonString(row["feedUrl"])
+		dedupeKey := firstNonEmpty(cid, feedURL, strings.ToLower(name))
+		if _, dup := seen[dedupeKey]; dup {
+			continue
+		}
+		seen[dedupeKey] = struct{}{}
 		item := model.PodcastDirectoryItem{
-			CollectionID:      jsonStringID(row["collectionId"]),
-			CollectionName:    jsonString(row["collectionName"]),
+			CollectionID:      cid,
+			CollectionName:    name,
+			ArtistID:          jsonStringID(row["artistId"]),
 			ArtistName:        jsonString(row["artistName"]),
-			FeedURL:           jsonString(row["feedUrl"]),
+			ArtistViewURL:     jsonString(row["artistViewUrl"]),
+			FeedURL:           feedURL,
 			CollectionViewURL: jsonString(row["collectionViewUrl"]),
 			ArtworkURL:        firstNonEmpty(jsonString(row["artworkUrl600"]), jsonString(row["artworkUrl100"])),
 			PrimaryGenreName:  jsonString(row["primaryGenreName"]),
 		}
-		if item.CollectionName == "" {
-			continue
-		}
 		annotateItem(&item, subscribed)
 		items = append(items, item)
 	}
-	return items, nil
+	return items
+}
+
+func parsePodcastEpisodeRows(rows []map[string]any, subscribed map[string]string) []model.PodcastDirectoryEpisode {
+	items := make([]model.PodcastDirectoryEpisode, 0, len(rows))
+	seen := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		title := jsonString(row["trackName"])
+		if title == "" {
+			continue
+		}
+		tid := jsonStringID(row["trackId"])
+		cid := jsonStringID(row["collectionId"])
+		epURL := jsonString(row["episodeUrl"])
+		dedupeKey := firstNonEmpty(tid, epURL, cid+":"+strings.ToLower(title))
+		if _, dup := seen[dedupeKey]; dup {
+			continue
+		}
+		seen[dedupeKey] = struct{}{}
+		rawDesc := firstNonEmpty(jsonString(row["shortDescription"]), jsonString(row["description"]))
+		desc := truncateRunes(htmlToPlain(rawDesc), 360)
+		ep := model.PodcastDirectoryEpisode{
+			TrackID:           tid,
+			TrackName:         title,
+			CollectionID:      cid,
+			CollectionName:    jsonString(row["collectionName"]),
+			FeedURL:           jsonString(row["feedUrl"]),
+			CollectionViewURL: jsonString(row["collectionViewUrl"]),
+			TrackViewURL:      jsonString(row["trackViewUrl"]),
+			EpisodeURL:        epURL,
+			ArtworkURL:        firstNonEmpty(jsonString(row["artworkUrl600"]), jsonString(row["artworkUrl160"]), jsonString(row["artworkUrl100"])),
+			Description:       desc,
+			Published:         jsonString(row["releaseDate"]),
+			DurationMs:        jsonInt64(row["trackTimeMillis"]),
+		}
+		ep.LocalFeedID = lookupSubscribed(ep.FeedURL, ep.CollectionViewURL, subscribed)
+		items = append(items, ep)
+	}
+	return items
+}
+
+func buildChannels(shows []model.PodcastDirectoryItem, query string) []model.PodcastDirectoryChannel {
+	if len(shows) == 0 {
+		return []model.PodcastDirectoryChannel{}
+	}
+	normQuery := strings.ToLower(strings.TrimSpace(query))
+
+	// First pass: remember any Apple artistId associated with a normalized artistName
+	// so shows missing artistId merge cleanly into the same publisher channel.
+	nameToArtistID := make(map[string]string)
+	for _, s := range shows {
+		normName := strings.ToLower(strings.TrimSpace(s.ArtistName))
+		if normName != "" && s.ArtistID != "" {
+			if _, ok := nameToArtistID[normName]; !ok {
+				nameToArtistID[normName] = s.ArtistID
+			}
+		}
+	}
+
+	type channelAgg struct {
+		channel  model.PodcastDirectoryChannel
+		firstIdx int
+		artSeen  map[string]struct{}
+		showSeen map[string]struct{}
+	}
+	byKey := make(map[string]*channelAgg)
+	order := make([]*channelAgg, 0)
+
+	for idx, s := range shows {
+		artistName := strings.TrimSpace(s.ArtistName)
+		if artistName == "" {
+			continue
+		}
+		normName := strings.ToLower(artistName)
+		artistID := s.ArtistID
+		if artistID == "" {
+			artistID = nameToArtistID[normName]
+		}
+		key := "name:" + normName
+		if artistID != "" {
+			key = "id:" + artistID
+		}
+
+		agg, exists := byKey[key]
+		if !exists {
+			agg = &channelAgg{
+				channel: model.PodcastDirectoryChannel{
+					ID:       key,
+					ArtistID: artistID,
+					Name:     artistName,
+					ViewURL:  s.ArtistViewURL,
+					Artworks: []string{},
+					Shows:    []model.PodcastDirectoryItem{},
+				},
+				firstIdx: idx,
+				artSeen:  make(map[string]struct{}),
+				showSeen: make(map[string]struct{}),
+			}
+			byKey[key] = agg
+			order = append(order, agg)
+		} else if agg.channel.ViewURL == "" && s.ArtistViewURL != "" {
+			agg.channel.ViewURL = s.ArtistViewURL
+		}
+
+		showKey := firstNonEmpty(s.CollectionID, s.FeedURL, strings.ToLower(s.CollectionName))
+		if _, dup := agg.showSeen[showKey]; dup {
+			continue
+		}
+		agg.showSeen[showKey] = struct{}{}
+		agg.channel.Shows = append(agg.channel.Shows, s)
+		agg.channel.ShowCount = len(agg.channel.Shows)
+
+		if s.ArtworkURL != "" && len(agg.channel.Artworks) < 4 {
+			if _, dup := agg.artSeen[s.ArtworkURL]; !dup {
+				agg.artSeen[s.ArtworkURL] = struct{}{}
+				agg.channel.Artworks = append(agg.channel.Artworks, s.ArtworkURL)
+				if agg.channel.ArtworkURL == "" {
+					agg.channel.ArtworkURL = s.ArtworkURL
+				}
+			}
+		}
+	}
+
+	qualified := make([]*channelAgg, 0, len(order))
+	for _, agg := range order {
+		ch := agg.channel
+		// Keep high-signal publishers/channels:
+		// 1) verified Apple artistId (expandable to full publisher catalog via lookup),
+		// 2) multiple distinct matching shows in results, or
+		// 3) publisher name strongly matches the query and differs from its show's title.
+		strongPublisherMatch := normQuery != "" &&
+			matchScore(ch.Name, normQuery) >= 50 &&
+			(len(ch.Shows) == 0 || !strings.EqualFold(strings.TrimSpace(ch.Name), strings.TrimSpace(ch.Shows[0].CollectionName)))
+		if ch.ArtistID != "" || ch.ShowCount >= 2 || strongPublisherMatch {
+			qualified = append(qualified, agg)
+		}
+	}
+
+	sort.SliceStable(qualified, func(i, j int) bool {
+		a, b := qualified[i], qualified[j]
+		sa, sb := matchScore(a.channel.Name, normQuery), matchScore(b.channel.Name, normQuery)
+		if sa != sb {
+			return sa > sb
+		}
+		if a.channel.ShowCount != b.channel.ShowCount {
+			return a.channel.ShowCount > b.channel.ShowCount
+		}
+		hasA, hasB := a.channel.ArtistID != "", b.channel.ArtistID != ""
+		if hasA != hasB {
+			return hasA
+		}
+		return a.firstIdx < b.firstIdx
+	})
+
+	if len(qualified) > 12 {
+		qualified = qualified[:12]
+	}
+	out := make([]model.PodcastDirectoryChannel, len(qualified))
+	for i, agg := range qualified {
+		out[i] = agg.channel
+	}
+	return out
+}
+
+func buildTopResults(
+	query string,
+	shows []model.PodcastDirectoryItem,
+	channels []model.PodcastDirectoryChannel,
+	episodes []model.PodcastDirectoryEpisode,
+) []model.PodcastTopResult {
+	normQuery := strings.ToLower(strings.TrimSpace(query))
+
+	type candidate struct {
+		item     model.PodcastTopResult
+		score    int
+		kindRank int // 0=show, 1=channel, 2=episode
+		origIdx  int
+	}
+	candidates := make([]candidate, 0, 12)
+
+	maxShows := min(len(shows), 4)
+	for i := 0; i < maxShows; i++ {
+		s := shows[i]
+		score := matchScore(s.CollectionName, normQuery) + matchScore(s.ArtistName, normQuery)/3 + max(0, 28-i*6)
+		candidates = append(candidates, candidate{
+			item:     model.PodcastTopResult{Kind: "show", Show: &s},
+			score:    score,
+			kindRank: 0,
+			origIdx:  i,
+		})
+	}
+
+	maxChannels := min(len(channels), 2)
+	for i := 0; i < maxChannels; i++ {
+		ch := cloneChannel(channels[i])
+		nameScore := matchScore(ch.Name, normQuery)
+		if nameScore < 35 && ch.ShowCount < 2 {
+			continue
+		}
+		score := nameScore + min(ch.ShowCount*4, 16) + 12
+		candidates = append(candidates, candidate{
+			item:     model.PodcastTopResult{Kind: "channel", Channel: &ch},
+			score:    score,
+			kindRank: 1,
+			origIdx:  i,
+		})
+	}
+
+	maxEps := min(len(episodes), 4)
+	for i := 0; i < maxEps; i++ {
+		ep := episodes[i]
+		score := matchScore(ep.TrackName, normQuery) + matchScore(ep.CollectionName, normQuery)/4 + max(0, 22-i*5)
+		candidates = append(candidates, candidate{
+			item:     model.PodcastTopResult{Kind: "episode", Episode: &ep},
+			score:    score,
+			kindRank: 2,
+			origIdx:  i,
+		})
+	}
+
+	sort.SliceStable(candidates, func(i, j int) bool {
+		if candidates[i].score != candidates[j].score {
+			return candidates[i].score > candidates[j].score
+		}
+		if candidates[i].kindRank != candidates[j].kindRank {
+			return candidates[i].kindRank < candidates[j].kindRank
+		}
+		return candidates[i].origIdx < candidates[j].origIdx
+	})
+
+	const maxTop = 6
+	caps := map[string]int{"show": 3, "channel": 2, "episode": 2}
+	counts := map[string]int{}
+	picked := make([]bool, len(candidates))
+	out := make([]model.PodcastTopResult, 0, maxTop)
+
+	for i, c := range candidates {
+		if len(out) >= maxTop {
+			break
+		}
+		if counts[c.item.Kind] >= caps[c.item.Kind] {
+			continue
+		}
+		picked[i] = true
+		counts[c.item.Kind]++
+		out = append(out, c.item)
+	}
+	// Backfill if one category had fewer items than its cap.
+	for i, c := range candidates {
+		if len(out) >= maxTop {
+			break
+		}
+		if picked[i] {
+			continue
+		}
+		out = append(out, c.item)
+	}
+	return out
+}
+
+func cloneChannel(ch model.PodcastDirectoryChannel) model.PodcastDirectoryChannel {
+	if len(ch.Artworks) > 0 {
+		art := make([]string, len(ch.Artworks))
+		copy(art, ch.Artworks)
+		ch.Artworks = art
+	}
+	if len(ch.Shows) > 0 {
+		shows := make([]model.PodcastDirectoryItem, len(ch.Shows))
+		copy(shows, ch.Shows)
+		ch.Shows = shows
+	}
+	return ch
+}
+
+func matchScore(text, normQuery string) int {
+	if normQuery == "" {
+		return 0
+	}
+	normText := strings.ToLower(strings.TrimSpace(text))
+	if normText == "" {
+		return 0
+	}
+	if normText == normQuery {
+		return 100
+	}
+	if strings.HasPrefix(normText, normQuery) {
+		return 75
+	}
+	if strings.Contains(normText, normQuery) {
+		return 50
+	}
+	tokens := strings.Fields(normQuery)
+	if len(tokens) > 1 {
+		matched := 0
+		for _, tok := range tokens {
+			if strings.Contains(normText, tok) {
+				matched++
+			}
+		}
+		if matched == len(tokens) {
+			return 35
+		}
+		if matched > 0 {
+			return 15
+		}
+	}
+	return 0
 }
 
 // Charts fetches regional Apple Podcasts top-100 charts, optionally filtered by
@@ -368,20 +835,49 @@ func pickChartArtwork(val any) string {
 }
 
 func annotateItem(item *model.PodcastDirectoryItem, subscribed map[string]string) {
+	item.LocalFeedID = lookupSubscribed(item.FeedURL, item.CollectionViewURL, subscribed)
+}
+
+func lookupSubscribed(feedURL, collectionViewURL string, subscribed map[string]string) string {
 	if len(subscribed) == 0 {
-		return
+		return ""
 	}
-	if item.FeedURL != "" {
-		if id, ok := subscribed[item.FeedURL]; ok {
-			item.LocalFeedID = id
-			return
+	if feedURL != "" {
+		if id, ok := subscribed[feedURL]; ok {
+			return id
 		}
 	}
-	if item.CollectionViewURL != "" {
-		if id, ok := subscribed[item.CollectionViewURL]; ok {
-			item.LocalFeedID = id
+	if collectionViewURL != "" {
+		if id, ok := subscribed[collectionViewURL]; ok {
+			return id
 		}
 	}
+	return ""
+}
+
+func jsonInt64(v any) int64 {
+	switch x := v.(type) {
+	case float64:
+		if x > 0 {
+			return int64(x)
+		}
+	case string:
+		if n, err := strconv.ParseInt(strings.TrimSpace(x), 10, 64); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return strings.TrimSpace(string(runes[:maxRunes])) + "…"
 }
 
 func parseRetryAfterSeconds(header string, fallback int) int {
