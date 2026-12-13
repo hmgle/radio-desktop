@@ -76,6 +76,9 @@ func TestBuildWorkerCommandForMacOSBundleAndFallback(t *testing.T) {
 		t.Skip("POSIX permissions test")
 	}
 	tmp := t.TempDir()
+	if real, err := filepath.EvalSymlinks(tmp); err == nil {
+		tmp = real
+	}
 	appDir := filepath.Join(tmp, "radio-desktop.app")
 	macOSDir := filepath.Join(appDir, "Contents", "MacOS")
 	helperDir := filepath.Join(appDir, "Contents", "Resources", "bin")
