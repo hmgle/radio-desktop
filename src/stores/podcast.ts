@@ -25,7 +25,7 @@ import {
 } from "../mygo";
 import { notifyError } from "../notifications";
 import { callWithSignal, isAbortError } from "../cancellable";
-import { mergeSortedCues } from "../utils/subtitles";
+import { isSpeechSetupError, mergeSortedCues } from "../utils/subtitles";
 
 export type PodcastLibraryView = "inbox" | "continue" | "saved" | "history" | "all";
 export type PodcastStatusFilter = "all" | "unplayed" | "progress" | "played";
@@ -1652,7 +1652,12 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       doctorCall
         ?.then((doctor) => {
           if (dSeq !== speechDoctorSeq) return;
-          set({ speechDoctor: doctor, speechDoctorLoading: false });
+          set((s) => ({
+            speechDoctor: doctor,
+            speechDoctorLoading: false,
+            transcriptError:
+              doctor?.ready && isSpeechSetupError(s.transcriptError) ? "" : s.transcriptError,
+          }));
         })
         .catch((e) => {
           if (dSeq === speechDoctorSeq) {

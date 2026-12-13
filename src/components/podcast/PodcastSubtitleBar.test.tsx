@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PodcastSubtitleBar } from "./PodcastSubtitleBar";
 import { defaultSettings, useSettings } from "../../settings";
@@ -28,6 +28,9 @@ vi.mock("../../mygo", () => ({
     }),
     podcastCancelTranscription: vi.fn().mockResolvedValue(undefined),
     podcastImportTranscriptDialog: vi.fn().mockResolvedValue([]),
+    speechDoctor: vi.fn(),
+    speechListModels: vi.fn().mockResolvedValue([]),
+    speechGetTaskProgress: vi.fn().mockResolvedValue({ running: false }),
     updateSettings: vi.fn().mockImplementation(async (patch) => ({ ...defaultSettings, ...patch })),
   },
   events: {
@@ -114,7 +117,18 @@ describe("PodcastSubtitleBar", () => {
     expect(Service.podcastStartTranscription).toHaveBeenCalledWith("ep-1", 12000);
   });
 
-  it("offers Settings shortcut when local ASR runtime is not ready", () => {
+  it("offers Settings shortcut when local ASR runtime is not ready and allows retry once doctor is ready", async () => {
+    const { Service } = await import("../../mygo");
+    vi.mocked(Service.speechDoctor).mockResolvedValueOnce({
+      platform: "linux-amd64",
+      platformSupported: true,
+      uvOk: true,
+      ffmpegOk: true,
+      runtimeOk: true,
+      modelId: "sensevoice-small-int8",
+      modelOk: true,
+      ready: true,
+    });
     usePodcast.setState({
       transcriptEpisodeId: "ep-1",
       transcript: [],
@@ -123,9 +137,45 @@ describe("PodcastSubtitleBar", () => {
     });
 
     render(<PodcastSubtitleBar />);
-    const btn = screen.getByText("Configure speech recognition…");
-    fireEvent.click(btn);
+    fireEvent.click(screen.getByText("Configure speech recognition…"));
     expect(useRadio.getState().settingsOpen).toBe(true);
+
+    await act(async () => {
+      await usePodcast.getState().refreshSpeechStatus();
+      useRadio.getState().openSettings(false);
+    });
+
+    expect(usePodcast.getState().speechDoctor?.ready).toBe(true);
+    expect(usePodcast.getState().transcriptError).toBe("");
+    const generateBtn = screen.getByText("Generate live subtitles");
+    fireEvent.click(generateBtn);
+    expect(Service.podcastStartTranscription).toHaveBeenCalledWith("ep-1", 12000);
+  });
+
+  it("preserves non-setup transcript errors when doctor reports ready", async () => {
+    const { Service } = await import("../../mygo");
+    vi.mocked(Service.speechDoctor).mockResolvedValueOnce({
+      platform: "linux-amd64",
+      platformSupported: true,
+      uvOk: true,
+      ffmpegOk: true,
+      runtimeOk: true,
+      modelId: "sensevoice-small-int8",
+      modelOk: true,
+      ready: true,
+    });
+    usePodcast.setState({
+      transcriptEpisodeId: "ep-1",
+      transcript: [],
+      transcriptError: "radio:subtitleDecode",
+      subtitleJob: null,
+    });
+
+    await act(async () => {
+      await usePodcast.getState().refreshSpeechStatus();
+    });
+
+    expect(usePodcast.getState().transcriptError).toBe("radio:subtitleDecode");
   });
 
   it("loads new episode transcript on switch even while previous episode is still loading", async () => {
