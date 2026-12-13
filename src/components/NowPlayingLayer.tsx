@@ -279,7 +279,7 @@ function EpisodeDetails() {
   useEffect(() => {
     if (!episode || tab !== "subtitles") return;
     const st = usePodcast.getState();
-    if (st.transcriptEpisodeId !== episode.id && !st.transcriptLoading) {
+    if (st.transcriptEpisodeId !== episode.id) {
       void st.loadTranscript(episode.id);
     }
   }, [episode?.id, tab]);
@@ -726,15 +726,17 @@ function SubtitlesPanel({ episodeId }: { episodeId: string }) {
         )}
         <button
           type="button"
+          disabled={isJobActive}
           onClick={() => void usePodcast.getState().loadTranscript(episodeId)}
-          className="rounded-lg border border-neutral-300 px-2.5 py-1 hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+          className="rounded-lg border border-neutral-300 px-2.5 py-1 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
         >
           {m.podcastLoadSubtitles()}
         </button>
         <button
           type="button"
+          disabled={isJobActive}
           onClick={() => void usePodcast.getState().importTranscriptDialog(episodeId)}
-          className="rounded-lg border border-neutral-300 px-2.5 py-1 hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+          className="rounded-lg border border-neutral-300 px-2.5 py-1 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
         >
           {m.podcastImportSubtitles()}
         </button>

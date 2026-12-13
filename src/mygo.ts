@@ -334,9 +334,11 @@ export interface PodcastSubtitleCuesEvent {
 
 /**
  * PodcastSubtitleState reports the lifecycle & window coverage of the active
- * podcast transcription job.
+ * podcast transcription job. Revision is strictly monotonic across transitions
+ * so late RPC snapshots can never regress newer event states.
  */
 export interface PodcastSubtitleState {
+  revision: number;
   episodeId: string;
   episodeTitle: string;
   /** "idle" | "loading" | "generating" | "done" | "failed" | "cancelled" */

@@ -234,6 +234,7 @@ let channelAbort: AbortController | null = null;
 let libraryAbort: AbortController | null = null;
 let showAbort: AbortController | null = null;
 let previewAbort: AbortController | null = null;
+let transcriptAbort: AbortController | null = null;
 let previewSeq = 0;
 let showSettingsSeq = 0;
 let chaptersSeq = 0;
@@ -486,6 +487,34 @@ function clearDiscoverSearchFeed(
   };
 }
 
+const JOB_STATUS_RANK: Record<string, number> = {
+  idle: 0,
+  loading: 1,
+  generating: 2,
+  done: 3,
+  failed: 3,
+  cancelled: 3,
+};
+
+function mergeSubtitleJob(
+  current: PodcastSubtitleState | null,
+  incoming: PodcastSubtitleState | null,
+): PodcastSubtitleState | null {
+  if (!incoming || incoming.status === "idle") return current;
+  if (!current) return incoming;
+  const curRev = current.revision ?? 0;
+  const incRev = incoming.revision ?? 0;
+  if (curRev > 0 || incRev > 0) {
+    return incRev > curRev ? incoming : current;
+  }
+  if (current.episodeId === incoming.episodeId) {
+    const curRank = JOB_STATUS_RANK[current.status] ?? 0;
+    const incRank = JOB_STATUS_RANK[incoming.status] ?? 0;
+    if (incRank < curRank) return current;
+  }
+  return incoming;
+}
+
 function patchEpisodeDownload(items: PodcastEpisodeDetail[], ev: DownloadProgressEvent): PodcastEpisodeDetail[] {
   let changed = false;
   const next = items.map((ep) => {
@@ -621,30 +650,42 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     events.podcastSubtitleCues?.on((ev: PodcastSubtitleCuesEvent) => {
       set((s) => {
         if (s.transcriptEpisodeId !== ev.episodeId) return s;
+        if (ev.reset) {
+          transcriptAbort?.abort();
+          transcriptAbort = null;
+        }
         transcriptSeq++;
-        const nextCues = ev.reset ? [...ev.cues] : mergeSortedCues(s.transcript, ev.cues);
+        const nextCues = ev.reset ? [...(ev.cues ?? [])] : mergeSortedCues(s.transcript, ev.cues ?? []);
         return {
           transcript: nextCues,
-          transcriptSource: ev.source || s.transcriptSource,
-          transcriptComplete: ev.complete,
+          transcriptSource: ev.reset ? (ev.source ?? "") : (ev.source || s.transcriptSource),
+          transcriptComplete: Boolean(ev.complete),
           transcriptLoading: false,
           transcriptError: "",
         };
       });
     });
     events.podcastSubtitleState?.on((st: PodcastSubtitleState) => {
-      set((s) => ({
-        subtitleJob: st,
-        transcriptError:
-          st.status === "failed" && st.error && s.transcriptEpisodeId === st.episodeId
-            ? st.error
-            : st.status === "generating" || st.status === "loading" || st.status === "done"
-              ? s.transcriptEpisodeId === st.episodeId
-                ? ""
-                : s.transcriptError
-              : s.transcriptError,
-      }));
-      if (st.status === "failed" && st.error) {
+      let accepted = false;
+      set((s) => {
+        const nextJob = mergeSubtitleJob(s.subtitleJob, st);
+        if (nextJob === s.subtitleJob && nextJob !== st) {
+          return s;
+        }
+        accepted = true;
+        return {
+          subtitleJob: nextJob,
+          transcriptError:
+            st.status === "failed" && st.error && s.transcriptEpisodeId === st.episodeId
+              ? st.error
+              : st.status === "generating" || st.status === "loading" || st.status === "done" || st.status === "cancelled"
+                ? s.transcriptEpisodeId === st.episodeId
+                  ? ""
+                  : s.transcriptError
+                : s.transcriptError,
+        };
+      });
+      if (accepted && st.status === "failed" && st.error) {
         notifyError(st.error, undefined, "background");
       }
     });
@@ -654,7 +695,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     void Service.podcastGetSubtitleState?.()
       .then((st) => {
         if (st && st.status && st.status !== "idle") {
-          set({ subtitleJob: st });
+          set((s) => ({ subtitleJob: mergeSubtitleJob(s.subtitleJob, st) }));
         }
       })
       .catch(() => {});
@@ -1378,6 +1419,9 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   },
 
   loadTranscript: async (episodeId) => {
+    transcriptAbort?.abort();
+    const ctrl = new AbortController();
+    transcriptAbort = ctrl;
     const seq = ++transcriptSeq;
     set((s) => ({
       transcriptEpisodeId: episodeId,
@@ -1389,29 +1433,28 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     }));
     try {
       if (typeof Service.podcastLoadTranscriptDetailed === "function") {
-        const snap = await Service.podcastLoadTranscriptDetailed(episodeId);
-        if (seq === transcriptSeq && get().transcriptEpisodeId === episodeId) {
-          set({
-            transcript: snap.cues ?? [],
-            transcriptSource: snap.source ?? "",
-            transcriptComplete: Boolean(snap.complete),
-            transcriptLoading: false,
-            transcriptError: "",
-            subtitleJob: snap.job && snap.job.status !== "idle" ? snap.job : get().subtitleJob,
-          });
-        }
+        const snap = await callWithSignal(Service.podcastLoadTranscriptDetailed, ctrl.signal, episodeId);
+        if (ctrl.signal.aborted || seq !== transcriptSeq || get().transcriptEpisodeId !== episodeId) return;
+        set((s) => ({
+          transcript: snap.cues ?? [],
+          transcriptSource: snap.source ?? "",
+          transcriptComplete: Boolean(snap.complete),
+          transcriptLoading: false,
+          transcriptError: "",
+          subtitleJob: mergeSubtitleJob(s.subtitleJob, snap.job ?? null),
+        }));
       } else {
-        const transcript = await Service.podcastLoadTranscript(episodeId);
-        if (seq === transcriptSeq && get().transcriptEpisodeId === episodeId) {
-          set({
-            transcript,
-            transcriptSource: transcript.length > 0 ? "feed" : "",
-            transcriptComplete: transcript.length > 0,
-            transcriptLoading: false,
-          });
-        }
+        const transcript = await callWithSignal(Service.podcastLoadTranscript, ctrl.signal, episodeId);
+        if (ctrl.signal.aborted || seq !== transcriptSeq || get().transcriptEpisodeId !== episodeId) return;
+        set({
+          transcript,
+          transcriptSource: transcript.length > 0 ? "feed" : "",
+          transcriptComplete: transcript.length > 0,
+          transcriptLoading: false,
+        });
       }
     } catch (e) {
+      if (ctrl.signal.aborted || isAbortError(e)) return;
       if (seq === transcriptSeq && get().transcriptEpisodeId === episodeId) {
         set({
           transcript: [],
@@ -1421,6 +1464,8 @@ export const usePodcast = create<PodcastState>((set, get) => ({
           transcriptError: String(e),
         });
       }
+    } finally {
+      if (transcriptAbort === ctrl) transcriptAbort = null;
     }
   },
 
@@ -1428,11 +1473,14 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     try {
       const cues = await Service.podcastImportTranscriptDialog(episodeId);
       if (cues && cues.length > 0 && get().transcriptEpisodeId === episodeId) {
+        transcriptAbort?.abort();
+        transcriptAbort = null;
         transcriptSeq++;
         set({
           transcript: cues,
           transcriptSource: "import",
           transcriptComplete: true,
+          transcriptLoading: false,
           transcriptError: "",
         });
       }
@@ -1451,16 +1499,26 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   },
 
   startTranscription: async (episodeId, startPositionMs = 0) => {
+    // Preserve existing cues, source, and complete flag until preflight succeeds.
     set((s) => ({
-      transcriptEpisodeId: episodeId,
-      transcriptError: "",
-      transcript: s.transcriptEpisodeId === episodeId ? s.transcript : [],
-      transcriptSource: s.transcriptEpisodeId === episodeId ? s.transcriptSource : "",
-      transcriptComplete: false,
+      transcriptEpisodeId: s.transcriptEpisodeId || episodeId,
+      transcriptError: s.transcriptEpisodeId === episodeId || !s.transcriptEpisodeId ? "" : s.transcriptError,
     }));
     try {
       const st = await Service.podcastStartTranscription(episodeId, Math.max(0, Math.round(startPositionMs)));
-      set({ subtitleJob: st, transcriptError: "" });
+      set((s) => {
+        const viewingTarget = s.transcriptEpisodeId === episodeId;
+        if (viewingTarget && s.transcriptLoading) {
+          transcriptAbort?.abort();
+          transcriptAbort = null;
+          transcriptSeq++;
+        }
+        return {
+          subtitleJob: mergeSubtitleJob(s.subtitleJob, st),
+          transcriptLoading: viewingTarget ? false : s.transcriptLoading,
+          transcriptError: viewingTarget ? "" : s.transcriptError,
+        };
+      });
       return true;
     } catch (e) {
       const errStr = String(e);

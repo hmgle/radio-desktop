@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PodcastSubtitleBar } from "./PodcastSubtitleBar";
 import { defaultSettings, useSettings } from "../../settings";
@@ -126,5 +126,50 @@ describe("PodcastSubtitleBar", () => {
     const btn = screen.getByText("Configure speech recognition…");
     fireEvent.click(btn);
     expect(useRadio.getState().settingsOpen).toBe(true);
+  });
+
+  it("loads new episode transcript on switch even while previous episode is still loading", async () => {
+    let resolveA!: (v: unknown) => void;
+    const pendingA = new Promise((r) => {
+      resolveA = r;
+    });
+    const { Service } = await import("../../mygo");
+    vi.mocked(Service.podcastLoadTranscriptDetailed)
+      .mockReturnValueOnce(pendingA as ReturnType<typeof Service.podcastLoadTranscriptDetailed>)
+      .mockResolvedValueOnce({
+        episodeId: "ep-2",
+        cues: [{ startMs: 10000, endMs: 15000, text: "Episode 2 live caption" }],
+        source: "feed",
+        complete: true,
+        job: { revision: 0, episodeId: "", episodeTitle: "", status: "idle", positionMs: 0, coveredWindows: 0, totalWindows: 0, cueCount: 0 },
+      });
+
+    usePodcast.setState({
+      transcriptEpisodeId: "",
+      transcript: [],
+      transcriptLoading: false,
+      transcriptError: "",
+      subtitleJob: null,
+    });
+
+    render(<PodcastSubtitleBar />);
+    await waitFor(() => expect(Service.podcastLoadTranscriptDetailed).toHaveBeenCalledWith("ep-1"));
+    expect(usePodcast.getState().transcriptLoading).toBe(true);
+
+    // Switch to ep-2 while ep-1 is still loading.
+    useRadio.setState({ episode: { ...sampleEpisode, id: "ep-2", title: "Episode 2" } });
+    await waitFor(() => expect(Service.podcastLoadTranscriptDetailed).toHaveBeenCalledWith("ep-2"));
+    await waitFor(() => expect(screen.getByText("Episode 2 live caption")).toBeTruthy());
+
+    // Resolve stale ep-1 after ep-2 finished; ep-2 must remain visible.
+    resolveA({
+      episodeId: "ep-1",
+      cues: [{ startMs: 10000, endMs: 15000, text: "Stale episode 1 caption" }],
+      source: "feed",
+      complete: true,
+      job: { revision: 0, episodeId: "", episodeTitle: "", status: "idle", positionMs: 0, coveredWindows: 0, totalWindows: 0, cueCount: 0 },
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(screen.getByText("Episode 2 live caption")).toBeTruthy();
   });
 });

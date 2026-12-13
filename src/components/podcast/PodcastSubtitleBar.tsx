@@ -88,7 +88,7 @@ export function PodcastSubtitleBar() {
   useEffect(() => {
     if (!showBar || !episodeId) return;
     const state = usePodcast.getState();
-    if (state.transcriptEpisodeId !== episodeId && !state.transcriptLoading) {
+    if (state.transcriptEpisodeId !== episodeId) {
       void state.loadTranscript(episodeId);
     }
   }, [showBar, episodeId]);
@@ -168,8 +168,9 @@ export function PodcastSubtitleBar() {
             )}
             <button
               type="button"
+              disabled={jobActive}
               onClick={() => void usePodcast.getState().importTranscriptDialog(episodeId)}
-              className="rounded-lg border border-neutral-300 px-2 py-1 text-xs text-neutral-700 hover:bg-neutral-200/70 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+              className="rounded-lg border border-neutral-300 px-2 py-1 text-xs text-neutral-700 hover:bg-neutral-200/70 disabled:opacity-40 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
             >
               {m.podcastImportSubtitles()}
             </button>

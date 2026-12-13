@@ -1,13 +1,23 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { Service, type Station } from "../mygo";
+import { Service, type PodcastEpisodeDetail, type Station } from "../mygo";
 import { useRadio } from "../store";
+import { usePodcast } from "../stores/podcast";
 import { useNotifications } from "../notifications";
 import { NowPlayingLayer } from "./NowPlayingLayer";
 
 vi.mock("../player", () => ({ player: {} }));
-vi.mock("../mygo", () => ({ Service: { copyText: vi.fn(), openHomepage: vi.fn() }, events: {} }));
+vi.mock("../mygo", () => ({
+  Service: {
+    copyText: vi.fn(),
+    openHomepage: vi.fn(),
+    podcastChapters: vi.fn().mockResolvedValue([]),
+    podcastListBookmarks: vi.fn().mockResolvedValue([]),
+    podcastLoadTranscriptDetailed: vi.fn(),
+  },
+  events: {},
+}));
 
 const station: Station = {
   stationuuid: "radio-1", name: "Test Radio", url: "https://radio.example/original",
@@ -23,7 +33,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(Service.copyText).mockResolvedValue(undefined);
   vi.mocked(Service.openHomepage).mockResolvedValue(undefined);
-  useRadio.setState({ nowPlayingOpen: true, station: { ...station }, playState: "playing",
+  useRadio.setState({ mediaKind: "radio", episode: null, nowPlayingOpen: true, nowPlayingTab: "notes", station: { ...station }, playState: "playing",
     title: "Artist — Song", icyName: "", artworkUrl: "", volume: 80, playbackError: "",
     togglePlay: vi.fn(), toggleFavorite: vi.fn(), setVolume: vi.fn(), handleUICommand: vi.fn() });
 });
@@ -113,4 +123,67 @@ it("shows playback failures and keeps the controls usable", () => {
   fireEvent.click(screen.getByRole("button", { name: "Stop playback" }));
   expect(useRadio.getState().handleUICommand).toHaveBeenCalledWith("stop");
   expect(screen.getByRole("dialog")).toBeTruthy();
+});
+
+it("disables subtitle import while active transcription runs and loads new episode even if old episode is loading", async () => {
+  const ep1: PodcastEpisodeDetail = {
+    id: "ep-1", feedId: "f-1", title: "Episode One", description: "", url: "https://example.test/1.mp3",
+    positionMs: 0, completed: false, sourceOrder: 0, feedTitle: "Show", feedAuthor: "Host", feedImage: "",
+    saved: false, queued: false, inInbox: false, offlineAvailable: false,
+  };
+  const ep2: PodcastEpisodeDetail = { ...ep1, id: "ep-2", title: "Episode Two", url: "https://example.test/2.mp3" };
+
+  let resolveEp1!: (v: unknown) => void;
+  const pendingEp1 = new Promise((r) => { resolveEp1 = r; });
+  vi.mocked(Service.podcastLoadTranscriptDetailed)
+    .mockReturnValueOnce(pendingEp1 as ReturnType<typeof Service.podcastLoadTranscriptDetailed>)
+    .mockResolvedValueOnce({
+      episodeId: "ep-2",
+      cues: [{ startMs: 0, endMs: 2000, text: "Episode Two cue" }],
+      source: "feed",
+      complete: true,
+      job: { revision: 0, episodeId: "", episodeTitle: "", status: "idle", positionMs: 0, coveredWindows: 0, totalWindows: 0, cueCount: 0 },
+    });
+
+  usePodcast.setState({
+    transcriptEpisodeId: "",
+    transcript: [],
+    transcriptSource: "",
+    transcriptComplete: false,
+    transcriptLoading: false,
+    transcriptError: "",
+    subtitleJob: {
+      revision: 1,
+      episodeId: "ep-1",
+      episodeTitle: "Episode One",
+      status: "generating",
+      positionMs: 15000,
+      coveredWindows: 1,
+      totalWindows: 4,
+      cueCount: 0,
+    },
+  });
+  useRadio.setState({ mediaKind: "podcast", station: null, episode: ep1, nowPlayingOpen: true, nowPlayingTab: "subtitles" });
+
+  render(<NowPlayingLayer />);
+  await waitFor(() => expect(Service.podcastLoadTranscriptDetailed).toHaveBeenCalledWith("ep-1"));
+  expect((screen.getByRole("button", { name: "Import VTT / SRT…" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(usePodcast.getState().transcriptLoading).toBe(true);
+
+  // Switch to ep-2 while ep-1's transcript request is still pending.
+  act(() => useRadio.setState({ episode: ep2 }));
+  await waitFor(() => expect(Service.podcastLoadTranscriptDetailed).toHaveBeenCalledWith("ep-2"));
+  expect(await screen.findByText("Episode Two cue")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Import VTT / SRT…" }) as HTMLButtonElement).disabled).toBe(false);
+
+  // Resolving stale ep-1 after switching must not overwrite ep-2.
+  resolveEp1({
+    episodeId: "ep-1",
+    cues: [{ startMs: 0, endMs: 2000, text: "Stale Ep 1 cue" }],
+    source: "feed",
+    complete: true,
+    job: { revision: 0, episodeId: "", episodeTitle: "", status: "idle", positionMs: 0, coveredWindows: 0, totalWindows: 0, cueCount: 0 },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  expect(screen.getByText("Episode Two cue")).toBeTruthy();
 });
