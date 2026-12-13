@@ -468,14 +468,56 @@ func TestResolveToolPathAcrossPlatforms(t *testing.T) {
 		t.Fatalf("linux snap fallback = %q, want /snap/bin/ffmpeg", got)
 	}
 
-	// Windows fallback adds .exe and expands ~\.
-	if got := resolveToolPathWith("uv", "windows", `C:\Users\bob`, func(string) string { return "" }, noPath, func(p string) bool {
-		return p == `C:\Users\bob\.cargo\bin\uv.exe`
-	}); got != `C:\Users\bob\.cargo\bin\uv.exe` {
-		t.Fatalf("windows uv fallback = %q, want C:\\Users\\bob\\.cargo\\bin\\uv.exe", got)
+	// Windows fallback respects PATHEXT and does NOT let an extensionless file shadow a later .exe.
+	winShadow := map[string]bool{
+		`C:\Users\bob\.local\bin\uv`:     true,
+		`C:\Users\bob\.cargo\bin\uv.exe`: true,
 	}
+	if got := resolveToolPathWith("uv", "windows", `C:\Users\bob`, func(string) string { return "" }, noPath, func(p string) bool {
+		return winShadow[p]
+	}); got != `C:\Users\bob\.cargo\bin\uv.exe` {
+		t.Fatalf("windows extensionless file must not shadow later uv.exe, got %q", got)
+	}
+
+	// Windows custom PATHEXT order and explicit-extension lookup.
+	winExts := map[string]bool{
+		`C:\Users\bob\.cargo\bin\uv.cmd`:    true,
+		`C:\Users\bob\.cargo\bin\uv.exe`:    true,
+		`C:\Users\bob\.cargo\bin\tool.v1.exe`: true,
+	}
+	if got := resolveToolPathWith("uv", "windows", `C:\Users\bob`, func(k string) string {
+		if k == "PATHEXT" {
+			return ".CMD;.EXE"
+		}
+		return ""
+	}, noPath, func(p string) bool { return winExts[p] }); got != `C:\Users\bob\.cargo\bin\uv.cmd` {
+		t.Fatalf("windows PATHEXT order = %q, want uv.cmd", got)
+	}
+	if got := resolveToolPathWith("uv.exe", "windows", `C:\Users\bob`, func(string) string { return "" }, noPath, func(p string) bool {
+		return winExts[p]
+	}); got != `C:\Users\bob\.cargo\bin\uv.exe` {
+		t.Fatalf("windows explicit .exe = %q", got)
+	}
+	if got := resolveToolPathWith("tool.v1", "windows", `C:\Users\bob`, func(string) string { return "" }, noPath, func(p string) bool {
+		return winExts[p]
+	}); got != `C:\Users\bob\.cargo\bin\tool.v1.exe` {
+		t.Fatalf("windows dotted name fallback = %q, want tool.v1.exe", got)
+	}
+	if got := resolveToolPathWith("uv", "windows", `C:\Users\bob`, func(k string) string {
+		if k == "PATHEXT" {
+			return ";;;"
+		}
+		return ""
+	}, noPath, func(p string) bool { return p == `C:\Users\bob\.local\bin\uv` }); got != `C:\Users\bob\.local\bin\uv` {
+		t.Fatalf("windows empty PATHEXT fallback = %q", got)
+	}
+
+	// Windows ~\\ expansion and explicit drive-path preservation.
 	if got := resolveToolPathWith(`~\.cargo\bin\uv.exe`, "windows", `C:\Users\bob`, func(string) string { return "" }, noPath, func(string) bool { return false }); got != `C:\Users\bob\.cargo\bin\uv.exe` {
 		t.Fatalf("windows ~\\ expansion = %q", got)
+	}
+	if got := resolveToolPathWith(`C:\custom\missing\uv.exe`, "windows", `C:\Users\bob`, func(string) string { return "" }, noPath, func(p string) bool { return winExts[p] }); got != `C:\custom\missing\uv.exe` {
+		t.Fatalf("windows explicit path should not fall back, got %q", got)
 	}
 }
 

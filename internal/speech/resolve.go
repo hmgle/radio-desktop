@@ -3,7 +3,7 @@ package speech
 import (
 	"os"
 	"os/exec"
-	"path/filepath"
+	"path"
 	"runtime"
 	"strings"
 )
@@ -40,7 +40,7 @@ func resolveToolPathWith(
 		return resolved
 	}
 	for _, dir := range commonToolDirs(goos, home, getenv) {
-		for _, candidate := range candidateExecutables(dir, bin, goos) {
+		for _, candidate := range candidateExecutables(dir, bin, goos, getenv) {
 			if isExec(candidate) {
 				return candidate
 			}
@@ -108,18 +108,58 @@ func joinForOS(goos string, parts ...string) string {
 		}
 		return strings.Join(cleaned, `\`)
 	}
-	return filepath.Join(parts...)
+	return path.Join(parts...)
 }
 
-func candidateExecutables(dir, bin, goos string) []string {
+// hasWindowsExt mirrors os/exec's hasExt helper for Windows executables.
+func hasWindowsExt(name string) bool {
+	i := strings.LastIndex(name, ".")
+	if i < 0 {
+		return false
+	}
+	return strings.LastIndexAny(name, `:\/`) < i
+}
+
+// windowsPathExts mirrors os/exec's pathExt helper on Windows.
+func windowsPathExts(getenv func(string) string) []string {
+	var raw string
+	if getenv != nil {
+		raw = getenv("PATHEXT")
+	}
+	if raw == "" {
+		return []string{".com", ".exe", ".bat", ".cmd"}
+	}
+	var exts []string
+	for _, e := range strings.Split(strings.ToLower(raw), ";") {
+		e = strings.TrimSpace(e)
+		if e == "" {
+			continue
+		}
+		if e[0] != '.' {
+			e = "." + e
+		}
+		exts = append(exts, e)
+	}
+	return exts
+}
+
+func candidateExecutables(dir, bin, goos string, getenv func(string) string) []string {
 	primary := joinForOS(goos, dir, bin)
 	if goos != "windows" {
 		return []string{primary}
 	}
-	if ext := filepath.Ext(bin); ext != "" {
+	exts := windowsPathExts(getenv)
+	if len(exts) == 0 {
 		return []string{primary}
 	}
-	return []string{primary, primary + ".exe"}
+	out := make([]string, 0, len(exts)+1)
+	if hasWindowsExt(bin) {
+		out = append(out, primary)
+	}
+	for _, ext := range exts {
+		out = append(out, primary+ext)
+	}
+	return out
 }
 
 func commonToolDirs(goos, home string, getenv func(string) string) []string {
@@ -217,9 +257,10 @@ func commonToolDirs(goos, home string, getenv func(string) string) []string {
 	for _, dir := range raw {
 		key := dir
 		if goos == "windows" {
+			dir = strings.ReplaceAll(dir, "/", `\`)
 			key = strings.ToLower(strings.TrimRight(dir, `\`))
 		} else {
-			dir = filepath.Clean(dir)
+			dir = path.Clean(dir)
 			key = dir
 		}
 		if _, dup := seen[key]; dup {
