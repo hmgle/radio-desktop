@@ -14,6 +14,10 @@ export function PodcastSubscriptions() {
   const lastOpmlReport = usePodcast((s) => s.lastOpmlReport);
   const activeFeedId = useRadio((s) => (s.mediaKind === "podcast" ? s.episode?.feedId ?? "" : ""));
   const [exportMsg, setExportMsg] = useState("");
+  const q = feedsQuery.trim().toLowerCase();
+  const visibleFeeds = q
+    ? feeds.filter((f) => f.title.toLowerCase().includes(q) || f.author.toLowerCase().includes(q))
+    : feeds;
 
   useEffect(() => {
     void usePodcast.getState().loadFeeds();
@@ -86,32 +90,42 @@ export function PodcastSubscriptions() {
               <div key={i} className="h-24 animate-pulse rounded-xl bg-neutral-200/60 dark:bg-neutral-800/60" />
             ))}
           </div>
-        ) : feeds.length === 0 ? (
+        ) : visibleFeeds.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
             <PodcastIcon className="h-10 w-10 text-neutral-300 dark:text-neutral-600" />
             <p className="max-w-72 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
-              {m.podcastEmptySubscriptions()}
+              {q ? m.noMatches() : m.podcastEmptySubscriptions()}
             </p>
-            <div className="flex gap-2">
+            {q ? (
               <button
                 type="button"
-                onClick={() => useRadio.getState().setSource("podcast-discover")}
-                className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white"
-              >
-                {m.podcastDiscover()}
-              </button>
-              <button
-                type="button"
-                onClick={() => useRadio.getState().openDialog("add-podcast")}
+                onClick={() => usePodcast.getState().setFeedsQuery("")}
                 className="rounded-lg border border-neutral-300 px-3 py-1.5 text-xs dark:border-neutral-700"
               >
-                {m.podcastAddFeed()}
+                {m.resetSearch()}
               </button>
-            </div>
+            ) : (
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => useRadio.getState().setSource("podcast-discover")}
+                  className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white"
+                >
+                  {m.podcastDiscover()}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => useRadio.getState().openDialog("add-podcast")}
+                  className="rounded-lg border border-neutral-300 px-3 py-1.5 text-xs dark:border-neutral-700"
+                >
+                  {m.podcastAddFeed()}
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {feeds.map((feed) => (
+            {visibleFeeds.map((feed) => (
               <button
                 key={feed.id}
                 type="button"

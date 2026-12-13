@@ -153,4 +153,51 @@ describe("podcast store", () => {
 
     expect(usePodcast.getState().previewData?.feed.title).toBe("Show B");
   });
+
+  it("clears stale showSettings between shows, guards out-of-order loads, isolates feedsQuery, and clears localFeedId on unsubscribe", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+
+    const cfgA = { speed: 2, sort: "", skipBack: 15, skipForward: 30, skipIntro: 0, skipOutro: 0, completionSeconds: 30, autoDownload: false, autoCleanup: false };
+    const cfgB = { ...cfgA, speed: 1 };
+    const cfgC = { ...cfgA, speed: 1.5 };
+
+    vi.mocked(Service.podcastListFeeds).mockResolvedValue([sampleFeed, { ...sampleFeed, id: "f2", title: "Other Show" }]);
+    vi.mocked(Service.podcastUpdateShowSettings).mockResolvedValue(cfgA);
+    vi.mocked(Service.podcastUnsubscribe).mockResolvedValue(undefined);
+    vi.mocked(Service.podcastLibrary).mockResolvedValue({ items: [], total: 0, offset: 0, hasMore: false });
+
+    await usePodcast.getState().saveShowSettings("a", cfgA);
+    expect(usePodcast.getState().showSettings).toBeNull();
+
+    // Open B, then immediately open C before B resolves -> B must NOT overwrite C.
+    let resolveB!: (v: typeof cfgB) => void;
+    let resolveC!: (v: typeof cfgC) => void;
+    vi.mocked(Service.podcastGetShowSettings)
+      .mockReturnValueOnce(new Promise((r) => { resolveB = r; }))
+      .mockReturnValueOnce(new Promise((r) => { resolveC = r; }));
+
+    const pB = usePodcast.getState().openShowSettings("b");
+    expect(usePodcast.getState().showSettings).toBeNull();
+    const pC = usePodcast.getState().openShowSettings("c");
+    resolveC(cfgC);
+    await pC;
+    resolveB(cfgB);
+    await pB;
+    expect(usePodcast.getState().showSettingsFeedId).toBe("c");
+    expect(usePodcast.getState().showSettings?.speed).toBe(1.5);
+
+    // feedsQuery must NOT overwrite full feeds list in store.
+    await usePodcast.getState().loadFeeds();
+    usePodcast.getState().setFeedsQuery("Sample");
+    expect(usePodcast.getState().feeds).toHaveLength(2);
+    expect(Service.podcastListFeeds).toHaveBeenLastCalledWith("");
+
+    // Unsubscribing clears localFeedId in discoverItems.
+    usePodcast.setState({
+      discoverItems: [{ collectionId: "1", collectionName: "Sample Show", artistName: "Host", localFeedId: "f1" }],
+    });
+    await usePodcast.getState().unsubscribeFeed("f1");
+    expect(usePodcast.getState().discoverItems[0]?.localFeedId).toBeUndefined();
+  });
 });

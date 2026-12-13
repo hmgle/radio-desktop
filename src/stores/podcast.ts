@@ -163,6 +163,7 @@ let libraryAbort: AbortController | null = null;
 let showAbort: AbortController | null = null;
 let previewAbort: AbortController | null = null;
 let previewSeq = 0;
+let showSettingsSeq = 0;
 
 function patchEpisodeDownload(items: PodcastEpisodeDetail[], ev: DownloadProgressEvent): PodcastEpisodeDetail[] {
   let changed = false;
@@ -283,21 +284,19 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     });
   },
 
-  loadFeeds: async (query) => {
-    const q = query ?? get().feedsQuery;
+  loadFeeds: async () => {
     set({ feedsLoading: true });
     try {
-      const feeds = await Service.podcastListFeeds(q);
+      const feeds = await Service.podcastListFeeds("");
       set({ feeds, feedsLoading: false });
     } catch (e) {
       set({ feedsLoading: false });
-      notifyError(e, () => get().loadFeeds(q));
+      notifyError(e, () => get().loadFeeds());
     }
   },
 
   setFeedsQuery: (feedsQuery) => {
     set({ feedsQuery });
-    void get().loadFeeds(feedsQuery);
   },
 
   openShow: async (feedId) => {
@@ -376,9 +375,16 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   unsubscribeFeed: async (feedId) => {
     try {
       await Service.podcastUnsubscribe(feedId);
-      if (get().selectedFeedId === feedId) {
-        set({ selectedFeedId: null, showEpisodes: [], showTotal: 0 });
-      }
+      set((s) => ({
+        selectedFeedId: s.selectedFeedId === feedId ? null : s.selectedFeedId,
+        showEpisodes: s.selectedFeedId === feedId ? [] : s.showEpisodes,
+        showTotal: s.selectedFeedId === feedId ? 0 : s.showTotal,
+        selectedEpisodeIds: s.selectedFeedId === feedId ? [] : s.selectedEpisodeIds,
+        libraryFeedId: s.libraryFeedId === feedId ? "" : s.libraryFeedId,
+        discoverItems: s.discoverItems.map((it) =>
+          it.localFeedId === feedId ? { ...it, localFeedId: undefined } : it,
+        ),
+      }));
       await get().loadFeeds();
       void get().loadLibrary(true);
     } catch (e) {
@@ -387,15 +393,20 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   },
 
   openShowSettings: async (feedId) => {
+    const seq = ++showSettingsSeq;
     if (!feedId) {
       set({ showSettingsFeedId: null, showSettings: null });
       return;
     }
-    set({ showSettingsFeedId: feedId });
+    // Clear previous show's settings immediately so the form never initializes
+    // from another show's cached values while the new show is loading.
+    set({ showSettingsFeedId: feedId, showSettings: null });
     try {
       const cfg = await Service.podcastGetShowSettings(feedId);
+      if (seq !== showSettingsSeq) return;
       set({ showSettings: cfg });
     } catch (e) {
+      if (seq !== showSettingsSeq) return;
       set({ showSettingsFeedId: null, showSettings: null });
       notifyError(e);
     }
@@ -404,7 +415,8 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   saveShowSettings: async (feedId, cfg) => {
     try {
       const saved = await Service.podcastUpdateShowSettings(feedId, cfg);
-      set({ showSettings: saved, showSettingsFeedId: null });
+      showSettingsSeq++;
+      set({ showSettings: null, showSettingsFeedId: null });
       await get().loadFeeds();
       if (get().selectedFeedId === feedId) {
         const sort = (saved.sort === "oldest" || saved.sort === "title" ? saved.sort : "newest") as PodcastSortKey;
