@@ -397,6 +397,65 @@ func TestSearchGroupedChannelsTopResultsAndArtistLookup(t *testing.T) {
 	}
 }
 
+func TestSearchGroupedDoesNotMaskErrorAsEmptySuccess(t *testing.T) {
+	t.Run("shows 429 and empty episodes returns ErrRateLimited", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("entity") == "podcast" {
+				w.Header().Set("Retry-After", "60")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			fmt.Fprint(w, `{"results":[]}`)
+		}))
+		defer srv.Close()
+
+		c := NewClient(srv.Client().Transport)
+		c.appleBase = srv.URL
+		if _, err := c.SearchGrouped(context.Background(), "npr", "US", 25, nil); err != ErrRateLimited {
+			t.Fatalf("got err=%v, want ErrRateLimited", err)
+		}
+	})
+
+	t.Run("empty shows and episodes 500 returns error", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("entity") == "podcastEpisode" {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			fmt.Fprint(w, `{"results":[]}`)
+		}))
+		defer srv.Close()
+
+		c := NewClient(srv.Client().Transport)
+		c.appleBase = srv.URL
+		if _, err := c.SearchGrouped(context.Background(), "empty", "US", 25, nil); err == nil {
+			t.Fatal("expected error when shows are empty and episodes fail")
+		}
+	})
+
+	t.Run("shows 429 and non-empty episodes degrades gracefully", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("entity") == "podcast" {
+				w.Header().Set("Retry-After", "60")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			fmt.Fprint(w, `{"results":[{"trackId":77,"trackName":"Fallback Ep","collectionName":"Some Show","feedUrl":"https://example.test/f.xml"}]}`)
+		}))
+		defer srv.Close()
+
+		c := NewClient(srv.Client().Transport)
+		c.appleBase = srv.URL
+		res, err := c.SearchGrouped(context.Background(), "fallback", "US", 25, nil)
+		if err != nil {
+			t.Fatalf("expected graceful degradation with non-empty episodes, got err=%v", err)
+		}
+		if len(res.Episodes) != 1 || len(res.TopResults) != 1 {
+			t.Fatalf("unexpected degraded result: %+v", res)
+		}
+	})
+}
+
 func TestTranscriptParseCacheAndImport(t *testing.T) {
 	vtt := "WEBVTT\n\nNOTE ignore this\n\n00:00.500 --> 00:02.000\n<b>Hello</b> world\n\n00:02.500 --> 00:05.000\nSecond line\n"
 	cues, err := ParseTranscript([]byte(vtt))

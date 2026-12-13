@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo"
 
 	"radio-desktop/internal/model"
+	"radio-desktop/internal/podcast"
 	"radio-desktop/internal/store"
 )
 
@@ -462,5 +463,96 @@ func TestCurrentFavoriteSyncsForActivePodcastEpisode(t *testing.T) {
 	}
 	if CurrentFavorite(svc) || uiUpdates.Load() == 0 {
 		t.Fatalf("expected CurrentFavorite false and UI update after unsave, fav=%v updates=%d", CurrentFavorite(svc), uiUpdates.Load())
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestPodcastDirectoryAnnotatesSubscriptionsAfterNetworkFetch(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Pre-subscribe show B so we can unsubscribe it while lookup/search is in flight.
+	feedB, err := st.SubscribePodcast(model.PodcastPreview{
+		Feed:     model.PodcastFeed{URL: "https://example.test/b.xml", Title: "Show B"},
+		Episodes: []model.PodcastEpisode{{GUID: "gb", Title: "Ep B", URL: "https://example.test/b.mp3"}},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	inFlight := make(chan struct{})
+	release := make(chan struct{})
+	var signalled atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if signalled.CompareAndSwap(false, true) {
+			close(inFlight)
+		}
+		<-release
+		switch r.URL.Path {
+		case "/lookup":
+			fmt.Fprint(w, `{"results":[
+				{"wrapperType":"artist","artistId":125443881,"artistName":"NPR"},
+				{"wrapperType":"track","kind":"podcast","collectionId":1,"collectionName":"Show A","artistId":125443881,"artistName":"NPR","feedUrl":"https://example.test/a.xml"},
+				{"wrapperType":"track","kind":"podcast","collectionId":2,"collectionName":"Show B","artistId":125443881,"artistName":"NPR","feedUrl":"https://example.test/b.xml"}
+			]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	targetURL, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		clone := req.Clone(req.Context())
+		clone.URL.Scheme = targetURL.URL.Scheme
+		clone.URL.Host = targetURL.URL.Host
+		return srv.Client().Transport.RoundTrip(clone)
+	})
+
+	svc := New(st, nil)
+	defer Close(svc)
+	svc.podcastClient = podcast.NewClient(rt)
+
+	type lookupRes struct {
+		items []model.PodcastDirectoryItem
+		err   error
+	}
+	done := make(chan lookupRes, 1)
+	go func() {
+		items, lerr := svc.PodcastChannelShows(context.Background(), "125443881", "US", 50)
+		done <- lookupRes{items: items, err: lerr}
+	}()
+
+	<-inFlight
+	// Mutate subscriptions while the HTTP lookup is still in flight:
+	// subscribe to Show A and unsubscribe from Show B.
+	feedA, err := st.SubscribePodcast(model.PodcastPreview{
+		Feed:     model.PodcastFeed{URL: "https://example.test/a.xml", Title: "Show A"},
+		Episodes: []model.PodcastEpisode{{GUID: "ga", Title: "Ep A", URL: "https://example.test/a.mp3"}},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UnsubscribePodcast(feedB.ID); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+
+	res := <-done
+	if res.err != nil || len(res.items) != 2 {
+		t.Fatalf("PodcastChannelShows: %+v, %v", res.items, res.err)
+	}
+	if res.items[0].LocalFeedID != feedA.ID {
+		t.Fatalf("expected Show A annotated with %q after in-flight subscribe, got %q", feedA.ID, res.items[0].LocalFeedID)
+	}
+	if res.items[1].LocalFeedID != "" {
+		t.Fatalf("expected Show B unannotated after in-flight unsubscribe, got %q", res.items[1].LocalFeedID)
 	}
 }

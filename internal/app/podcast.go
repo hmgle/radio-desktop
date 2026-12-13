@@ -150,14 +150,15 @@ func (s *Service) PodcastSearch(ctx context.Context, query, country string, limi
 	if country == "" {
 		country = s.defaultPodcastCountry()
 	}
+	items, err := s.ensurePodcastClient().Search(ctx, query, country, limit, nil)
+	if err != nil {
+		return nil, err
+	}
 	subscribed, err := s.store.SubscribedPodcastURLMap()
 	if err != nil {
 		return nil, err
 	}
-	items, err := s.ensurePodcastClient().Search(ctx, query, country, limit, subscribed)
-	if err != nil {
-		return nil, err
-	}
+	podcast.AnnotateDirectoryItems(items, subscribed)
 	for i := range items {
 		items[i].ArtworkURL = s.mediaURL(items[i].ArtworkURL)
 	}
@@ -170,14 +171,15 @@ func (s *Service) PodcastSearchGrouped(ctx context.Context, query, country strin
 	if country == "" {
 		country = s.defaultPodcastCountry()
 	}
+	res, err := s.ensurePodcastClient().SearchGrouped(ctx, query, country, limit, nil)
+	if err != nil {
+		return model.PodcastSearchResult{}, err
+	}
 	subscribed, err := s.store.SubscribedPodcastURLMap()
 	if err != nil {
 		return model.PodcastSearchResult{}, err
 	}
-	res, err := s.ensurePodcastClient().SearchGrouped(ctx, query, country, limit, subscribed)
-	if err != nil {
-		return model.PodcastSearchResult{}, err
-	}
+	podcast.AnnotateSearchResult(&res, subscribed)
 	for i := range res.Shows {
 		res.Shows[i].ArtworkURL = s.mediaURL(res.Shows[i].ArtworkURL)
 	}
@@ -206,14 +208,15 @@ func (s *Service) PodcastChannelShows(ctx context.Context, artistID, country str
 	if country == "" {
 		country = s.defaultPodcastCountry()
 	}
+	items, err := s.ensurePodcastClient().LookupArtistShows(ctx, artistID, country, limit, nil)
+	if err != nil {
+		return nil, err
+	}
 	subscribed, err := s.store.SubscribedPodcastURLMap()
 	if err != nil {
 		return nil, err
 	}
-	items, err := s.ensurePodcastClient().LookupArtistShows(ctx, artistID, country, limit, subscribed)
-	if err != nil {
-		return nil, err
-	}
+	podcast.AnnotateDirectoryItems(items, subscribed)
 	for i := range items {
 		items[i].ArtworkURL = s.mediaURL(items[i].ArtworkURL)
 	}
@@ -235,14 +238,15 @@ func (s *Service) PodcastCharts(ctx context.Context, country, category string, l
 	if country == "" {
 		country = s.defaultPodcastCountry()
 	}
+	res, err := s.ensurePodcastClient().Charts(ctx, country, category, limit, random, nil)
+	if err != nil {
+		return model.PodcastChartResult{}, err
+	}
 	subscribed, err := s.store.SubscribedPodcastURLMap()
 	if err != nil {
 		return model.PodcastChartResult{}, err
 	}
-	res, err := s.ensurePodcastClient().Charts(ctx, country, category, limit, random, subscribed)
-	if err != nil {
-		return model.PodcastChartResult{}, err
-	}
+	podcast.AnnotateDirectoryItems(res.Items, subscribed)
 	for i := range res.Items {
 		res.Items[i].ArtworkURL = s.mediaURL(res.Items[i].ArtworkURL)
 	}

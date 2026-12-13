@@ -271,12 +271,6 @@ func (c *Client) SearchGrouped(ctx context.Context, query, country string, limit
 	if ctx.Err() != nil {
 		return model.PodcastSearchResult{}, ctx.Err()
 	}
-	if showErr != nil && epErr != nil {
-		if errors.Is(showErr, ErrRateLimited) || errors.Is(epErr, ErrRateLimited) {
-			return model.PodcastSearchResult{}, ErrRateLimited
-		}
-		return model.PodcastSearchResult{}, showErr
-	}
 
 	shows := []model.PodcastDirectoryItem{}
 	if showErr == nil {
@@ -285,6 +279,17 @@ func (c *Client) SearchGrouped(ctx context.Context, query, country string, limit
 	episodes := []model.PodcastDirectoryEpisode{}
 	if epErr == nil {
 		episodes = parsePodcastEpisodeRows(epRows, subscribed)
+	}
+	// Only degrade gracefully when at least one displayable result was returned;
+	// if one side failed and the other returned nothing, surface the actual error.
+	if len(shows) == 0 && len(episodes) == 0 && (showErr != nil || epErr != nil) {
+		if errors.Is(showErr, ErrRateLimited) || errors.Is(epErr, ErrRateLimited) {
+			return model.PodcastSearchResult{}, ErrRateLimited
+		}
+		if showErr != nil {
+			return model.PodcastSearchResult{}, showErr
+		}
+		return model.PodcastSearchResult{}, epErr
 	}
 	channels := buildChannels(shows, query)
 	topResults := buildTopResults(query, shows, channels, episodes)
@@ -832,6 +837,40 @@ func pickChartArtwork(val any) string {
 		}
 	}
 	return ""
+}
+
+// AnnotateDirectoryItems refreshes LocalFeedID on each show using subscribed.
+func AnnotateDirectoryItems(items []model.PodcastDirectoryItem, subscribed map[string]string) {
+	for i := range items {
+		annotateItem(&items[i], subscribed)
+	}
+}
+
+// AnnotateSearchResult refreshes LocalFeedID across shows, channels, episodes,
+// and top results using subscribed.
+func AnnotateSearchResult(res *model.PodcastSearchResult, subscribed map[string]string) {
+	if res == nil {
+		return
+	}
+	AnnotateDirectoryItems(res.Shows, subscribed)
+	for i := range res.Channels {
+		AnnotateDirectoryItems(res.Channels[i].Shows, subscribed)
+	}
+	for i := range res.Episodes {
+		res.Episodes[i].LocalFeedID = lookupSubscribed(res.Episodes[i].FeedURL, res.Episodes[i].CollectionViewURL, subscribed)
+	}
+	for i := range res.TopResults {
+		if res.TopResults[i].Show != nil {
+			annotateItem(res.TopResults[i].Show, subscribed)
+		}
+		if res.TopResults[i].Channel != nil {
+			AnnotateDirectoryItems(res.TopResults[i].Channel.Shows, subscribed)
+		}
+		if res.TopResults[i].Episode != nil {
+			ep := res.TopResults[i].Episode
+			ep.LocalFeedID = lookupSubscribed(ep.FeedURL, ep.CollectionViewURL, subscribed)
+		}
+	}
 }
 
 func annotateItem(item *model.PodcastDirectoryItem, subscribed map[string]string) {
