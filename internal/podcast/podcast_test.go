@@ -2,12 +2,15 @@ package podcast
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -974,5 +977,174 @@ func TestOPMLImportContinuesAfterSingleFeedTimeout(t *testing.T) {
 	report, err := c.ImportOPML(context.Background(), st, []byte(opml))
 	if err != nil || report.Cancelled || report.Imported != 1 || report.Failed != 1 {
 		t.Fatalf("unexpected OPML timeout report=%+v err=%v", report, err)
+	}
+}
+
+func buildLargeRSS(t *testing.T, title, newFeedURL string, episodes, descBytes int) string {
+	t.Helper()
+	var b strings.Builder
+	b.Grow(episodes*(descBytes+256) + 512)
+	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>`)
+	fmt.Fprintf(&b, `<title>%s</title><description><p>Show summary</p></description>`, title)
+	if newFeedURL != "" {
+		fmt.Fprintf(&b, `<itunes:new-feed-url>%s</itunes:new-feed-url>`, newFeedURL)
+	}
+	pad := strings.Repeat("x", descBytes)
+	for i := 1; i <= episodes; i++ {
+		fmt.Fprintf(&b, `<item><guid>ep-%d</guid><title>Episode %d</title><pubDate>Mon, 02 Jan 2026 15:04:05 UTC</pubDate><itunes:duration>10:00</itunes:duration><enclosure url="https://example.test/ep-%d.mp3" type="audio/mpeg" length="1024"/><description><![CDATA[<p>Notes %d %s</p>]]></description></item>`, i, i, i, i, pad)
+	}
+	b.WriteString(`</channel></rss>`)
+	return b.String()
+}
+
+type failingReader struct {
+	prefix []byte
+	offset int
+	err    error
+}
+
+func (f *failingReader) Read(p []byte) (int, error) {
+	if f.offset < len(f.prefix) {
+		n := copy(p, f.prefix[f.offset:])
+		f.offset += n
+		return n, nil
+	}
+	return 0, f.err
+}
+
+func TestLargeRSSStreamingFetchPreviewAndLimits(t *testing.T) {
+	// ~11 MiB feed (exceeds legacy 10 MiB limit, well below 50 MiB maxRSSFeedBytes).
+	largeFeed := buildLargeRSS(t, "Large Daily Show", "", 1150, 9600)
+	if len(largeFeed) <= maxFeedBytes {
+		t.Fatalf("expected test feed > 10 MiB, got %d bytes", len(largeFeed))
+	}
+
+	// Exact 8 valid episodes + 1 text-only item without enclosure -> must NOT be marked truncated.
+	exactEight := buildLargeRSS(t, "Exact Eight", "", 8, 64)
+	exactEight = strings.Replace(exactEight, `</channel>`, `<item><guid>notice</guid><title>Text Notice</title></item></channel>`, 1)
+
+	var srv *httptest.Server
+	var previewBytesWritten atomic.Int64
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/large.xml":
+			w.Header().Set("Content-Type", "application/rss+xml")
+			_, _ = io.WriteString(w, largeFeed)
+		case "/stream-preview.xml":
+			w.Header().Set("Content-Type", "application/rss+xml")
+			flusher, _ := w.(http.Flusher)
+			header := `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Streamed Big Show</title><description><p>Channel intro</p></description>`
+			n, _ := io.WriteString(w, header)
+			previewBytesWritten.Add(int64(n))
+			pad := strings.Repeat("a", 16*1024)
+			for i := 1; i <= 400; i++ {
+				chunk := fmt.Sprintf(`<item><guid>s-%d</guid><title>Stream Ep %d</title><enclosure url="https://example.test/s-%d.mp3" type="audio/mpeg"/><description><![CDATA[<p>%s</p>]]></description></item>`, i, i, i, pad)
+				nw, err := io.WriteString(w, chunk)
+				previewBytesWritten.Add(int64(nw))
+				if err != nil {
+					return
+				}
+				if flusher != nil && i%4 == 0 {
+					flusher.Flush()
+				}
+			}
+			_, _ = io.WriteString(w, `</channel></rss>`)
+		case "/exact8.xml":
+			_, _ = io.WriteString(w, exactEight)
+		case "/moved.xml":
+			_, _ = io.WriteString(w, buildLargeRSS(t, "Old Show", srv.URL+"/target.xml", 12, 128))
+		case "/target.xml":
+			_, _ = io.WriteString(w, buildLargeRSS(t, "Moved Target Show", "", 12, 128))
+		case "/oversized-header.xml":
+			w.Header().Set("Content-Length", strconv.FormatInt(maxRSSFeedBytes+1, 10))
+			w.WriteHeader(http.StatusOK)
+		case "/big-html":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = fmt.Fprintf(w, `<html><head><link rel="alternate" type="application/rss+xml" href="/large.xml"></head><body>%s</body></html>`, strings.Repeat("b", maxDiscoverHTMLBytes+64*1024))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.Client().Transport)
+	ctx := context.Background()
+
+	// 1. Full Fetch succeeds on >10 MiB feed.
+	full, notMod, err := c.Fetch(ctx, srv.URL+"/large.xml", nil)
+	if err != nil || notMod || full == nil {
+		t.Fatalf("Fetch(large.xml): preview=%v notMod=%v err=%v", full, notMod, err)
+	}
+	if full.Feed.Title != "Large Daily Show" || len(full.Episodes) != 1150 || full.EpisodesTruncated {
+		t.Fatalf("unexpected full fetch result: title=%q episodes=%d truncated=%v", full.Feed.Title, len(full.Episodes), full.EpisodesTruncated)
+	}
+	if full.Episodes[0].Description == "" {
+		t.Fatal("expected full Fetch to preserve episode description")
+	}
+
+	// 2. FetchPreview stops early on huge streamed feed, skips episode descriptions, preserves feed description.
+	prev, _, err := c.FetchPreview(ctx, srv.URL+"/stream-preview.xml", DefaultPreviewEpisodes)
+	if err != nil || prev == nil {
+		t.Fatalf("FetchPreview(stream-preview.xml): %v", err)
+	}
+	if prev.Feed.Title != "Streamed Big Show" || prev.Feed.Description != "Channel intro" {
+		t.Fatalf("unexpected preview feed metadata: %+v", prev.Feed)
+	}
+	if len(prev.Episodes) != DefaultPreviewEpisodes || !prev.EpisodesTruncated {
+		t.Fatalf("expected %d truncated episodes, got len=%d truncated=%v", DefaultPreviewEpisodes, len(prev.Episodes), prev.EpisodesTruncated)
+	}
+	if prev.Episodes[0].Description != "" {
+		t.Fatalf("expected preview to skip episode description, got %q", prev.Episodes[0].Description)
+	}
+	if got := previewBytesWritten.Load(); got >= 4<<20 {
+		t.Fatalf("expected preview early-stop well below full ~6.5 MiB stream, wrote %d bytes", got)
+	}
+
+	// 3. Exact 8 valid episodes + non-audio item is NOT truncated.
+	exactPrev, _, err := c.FetchPreview(ctx, srv.URL+"/exact8.xml", DefaultPreviewEpisodes)
+	if err != nil || exactPrev == nil {
+		t.Fatalf("FetchPreview(exact8.xml): %v", err)
+	}
+	if len(exactPrev.Episodes) != 8 || exactPrev.EpisodesTruncated {
+		t.Fatalf("expected 8 non-truncated episodes, got len=%d truncated=%v", len(exactPrev.Episodes), exactPrev.EpisodesTruncated)
+	}
+
+	// 4. FetchPreview still follows <itunes:new-feed-url>.
+	movedPrev, _, err := c.FetchPreview(ctx, srv.URL+"/moved.xml", DefaultPreviewEpisodes)
+	if err != nil || movedPrev == nil {
+		t.Fatalf("FetchPreview(moved.xml): %v", err)
+	}
+	if movedPrev.Feed.Title != "Moved Target Show" || movedPrev.Feed.URL != srv.URL+"/target.xml" || !movedPrev.EpisodesTruncated {
+		t.Fatalf("unexpected moved preview: %+v", movedPrev)
+	}
+
+	// 5. Oversized Content-Length fails fast with ErrLimit on both Fetch and FetchPreview.
+	if _, _, err := c.Fetch(ctx, srv.URL+"/oversized-header.xml", nil); !errors.Is(err, ErrLimit) {
+		t.Fatalf("expected ErrLimit for oversized Fetch, got %v", err)
+	}
+	if _, _, err := c.FetchPreview(ctx, srv.URL+"/oversized-header.xml", DefaultPreviewEpisodes); !errors.Is(err, ErrLimit) {
+		t.Fatalf("expected ErrLimit for oversized FetchPreview, got %v", err)
+	}
+
+	// 6. Streamed byte limit enforcement in parseFeedReader returns ErrLimit.
+	if _, err := parseFeedReader(strings.NewReader(exactEight), mustURL(t, "https://example.test/small.xml"), parseOptions{maxBytes: 256}); !errors.Is(err, ErrLimit) {
+		t.Fatalf("expected ErrLimit when stream exceeds maxBytes, got %v", err)
+	}
+
+	// 7. Underlying stream read error is preserved (not masked as ErrInvalidFeed).
+	sentinel := errors.New("boom-read-error")
+	fr := &failingReader{prefix: []byte(`<rss><channel><title>Broken</title>`), err: sentinel}
+	if _, err := parseFeedReader(fr, mustURL(t, "https://example.test/fail.xml"), parseOptions{maxBytes: maxRSSFeedBytes}); !errors.Is(err, sentinel) {
+		t.Fatalf("expected underlying read error %v, got %v", sentinel, err)
+	}
+
+	// 8. Discover handles >10 MiB direct RSS and >4 MiB HTML page cleanly.
+	directFound, err := c.Discover(ctx, srv.URL+"/large.xml")
+	if err != nil || len(directFound) != 1 || directFound[0] != srv.URL+"/large.xml" {
+		t.Fatalf("Discover(large.xml): %+v, %v", directFound, err)
+	}
+	htmlFound, err := c.Discover(ctx, srv.URL+"/big-html")
+	if err != nil || len(htmlFound) != 1 || htmlFound[0] != srv.URL+"/large.xml" {
+		t.Fatalf("Discover(big-html): %+v, %v", htmlFound, err)
 	}
 }

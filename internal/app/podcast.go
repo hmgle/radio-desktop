@@ -273,17 +273,21 @@ func (s *Service) PodcastPreview(ctx context.Context, rawURL string) (model.Podc
 		}
 		targetURL = urls[0]
 	}
-	preview, _, err := client.Fetch(ctx, targetURL, nil)
+	preview, _, err := client.FetchPreview(ctx, targetURL, podcast.DefaultPreviewEpisodes)
 	if err != nil {
-		// If direct fetch failed on a non-Apple URL, try HTML feed discovery.
-		if !podcast.IsApplePodcastURL(rawURL) && ctx.Err() == nil {
+		// If direct fetch failed because the target is not a valid feed (e.g. HTML webpage),
+		// try HTML feed discovery. Avoid re-fetching on limit, HTTP, or network errors.
+		if !podcast.IsApplePodcastURL(rawURL) && errors.Is(err, podcast.ErrInvalidFeed) && ctx.Err() == nil {
 			urls, derr := client.Discover(ctx, rawURL)
 			if derr == nil && len(urls) == 1 && urls[0] != targetURL {
-				p2, _, ferr := client.Fetch(ctx, urls[0], nil)
+				p2, _, ferr := client.FetchPreview(ctx, urls[0], podcast.DefaultPreviewEpisodes)
 				if ferr == nil && p2 != nil {
 					p2.SubscriptionURL = urls[0]
 					p2.Feed.Image = s.rewriteFeedImage(p2.Feed.Image)
 					return *p2, nil
+				}
+				if ferr != nil {
+					return model.PodcastPreview{}, ferr
 				}
 			} else if derr == nil && len(urls) > 1 {
 				return model.PodcastPreview{
@@ -319,13 +323,15 @@ func (s *Service) PodcastSubscribe(ctx context.Context, rawURL string) (model.Po
 	}
 	preview, _, err := client.Fetch(ctx, targetURL, nil)
 	if err != nil {
-		if !podcast.IsApplePodcastURL(rawURL) && ctx.Err() == nil {
+		if !podcast.IsApplePodcastURL(rawURL) && errors.Is(err, podcast.ErrInvalidFeed) && ctx.Err() == nil {
 			urls, derr := client.Discover(ctx, rawURL)
 			if derr == nil && len(urls) == 1 && urls[0] != targetURL {
 				p2, _, ferr := client.Fetch(ctx, urls[0], nil)
 				if ferr == nil && p2 != nil {
 					preview = p2
 					err = nil
+				} else if ferr != nil {
+					err = ferr
 				}
 			}
 		}

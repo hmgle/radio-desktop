@@ -2,10 +2,12 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -580,5 +582,93 @@ func TestPodcastDirectoryAnnotatesSubscriptionsAfterNetworkFetch(t *testing.T) {
 	}
 	if res.items[1].LocalFeedID != "" {
 		t.Fatalf("expected Show B unannotated after in-flight unsubscribe, got %q", res.items[1].LocalFeedID)
+	}
+}
+
+func TestPodcastPreviewAndSubscribeDoNotRefetchOnLimitOrHTTPError(t *testing.T) {
+	var limitHits atomic.Int32
+	var err500Hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/huge.xml":
+			limitHits.Add(1)
+			w.Header().Set("Content-Length", strconv.FormatInt(60<<20, 10))
+			w.WriteHeader(http.StatusOK)
+		case "/broken.xml":
+			err500Hits.Add(1)
+			http.Error(w, "upstream down", http.StatusInternalServerError)
+		case "/page-to-huge":
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, `<html><head><link rel="alternate" type="application/rss+xml" href="/huge.xml"></head><body>Hi</body></html>`)
+		case "/many.xml":
+			var b strings.Builder
+			b.WriteString(`<rss version="2.0"><channel><title>Many Episodes</title>`)
+			for i := 1; i <= 15; i++ {
+				fmt.Fprintf(&b, `<item><guid>e-%d</guid><title>Ep %d</title><enclosure url="https://example.com/%d.mp3" type="audio/mpeg"/></item>`, i, i, i)
+			}
+			b.WriteString(`</channel></rss>`)
+			fmt.Fprint(w, b.String())
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := New(st, nil)
+	defer Close(svc)
+	ctx := context.Background()
+
+	// Preview on oversized feed must NOT trigger fallback Discover re-fetch.
+	if _, err := svc.PodcastPreview(ctx, srv.URL+"/huge.xml"); !errors.Is(err, podcast.ErrLimit) {
+		t.Fatalf("expected ErrLimit from PodcastPreview, got %v", err)
+	}
+	if got := limitHits.Load(); got != 1 {
+		t.Fatalf("expected 1 HTTP request for oversized preview, got %d", got)
+	}
+
+	// Subscribe on oversized feed must NOT trigger fallback Discover re-fetch.
+	if _, err := svc.PodcastSubscribe(ctx, srv.URL+"/huge.xml"); !errors.Is(err, podcast.ErrLimit) {
+		t.Fatalf("expected ErrLimit from PodcastSubscribe, got %v", err)
+	}
+	if got := limitHits.Load(); got != 2 {
+		t.Fatalf("expected 2 total HTTP requests (1 preview + 1 subscribe), got %d", got)
+	}
+
+	// HTTP 500 must NOT trigger fallback Discover re-fetch.
+	if _, err := svc.PodcastPreview(ctx, srv.URL+"/broken.xml"); err == nil || !strings.Contains(err.Error(), "radio:podcastHTTP: 500") {
+		t.Fatalf("expected HTTP 500 error, got %v", err)
+	}
+	if got := err500Hits.Load(); got != 1 {
+		t.Fatalf("expected 1 HTTP request for 500 preview, got %d", got)
+	}
+
+	// HTML discovery pointing to an oversized feed should propagate ErrLimit rather than ErrInvalidFeed.
+	if _, err := svc.PodcastPreview(ctx, srv.URL+"/page-to-huge"); !errors.Is(err, podcast.ErrLimit) {
+		t.Fatalf("expected ErrLimit from discovered oversized feed preview, got %v", err)
+	}
+	if _, err := svc.PodcastSubscribe(ctx, srv.URL+"/page-to-huge"); !errors.Is(err, podcast.ErrLimit) {
+		t.Fatalf("expected ErrLimit from discovered oversized feed subscribe, got %v", err)
+	}
+
+	// Preview truncates at DefaultPreviewEpisodes while Subscribe saves all episodes.
+	preview, err := svc.PodcastPreview(ctx, srv.URL+"/many.xml")
+	if err != nil {
+		t.Fatalf("PodcastPreview(many.xml): %v", err)
+	}
+	if len(preview.Episodes) != podcast.DefaultPreviewEpisodes || !preview.EpisodesTruncated {
+		t.Fatalf("expected %d truncated preview episodes, got len=%d truncated=%v", podcast.DefaultPreviewEpisodes, len(preview.Episodes), preview.EpisodesTruncated)
+	}
+	feed, err := svc.PodcastSubscribe(ctx, srv.URL+"/many.xml")
+	if err != nil {
+		t.Fatalf("PodcastSubscribe(many.xml): %v", err)
+	}
+	page, err := svc.PodcastLibrary(ctx, model.PodcastLibraryQuery{View: "all", FeedID: feed.ID, Limit: 50})
+	if err != nil || page.Total != 15 {
+		t.Fatalf("expected all 15 episodes subscribed, got total=%d err=%v", page.Total, err)
 	}
 }

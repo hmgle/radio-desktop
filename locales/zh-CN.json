@@ -265,6 +265,7 @@
   "podcastEmptyDownloads": "暂无离线下载。",
   "podcastUnplayedCount": "{count, number} 集未听",
   "podcastEpisodesCount": "共 {count, number} 集",
+  "podcastEpisodesCountMore": "超过 {count, number} 集",
   "podcastBackToShows": "全部节目",
   "podcastTopCharts": "热门榜单",
   "podcastSurpriseMe": "随便看看",

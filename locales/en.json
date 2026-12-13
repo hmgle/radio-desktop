@@ -265,6 +265,7 @@
   "podcastEmptyDownloads": "No offline downloads yet.",
   "podcastUnplayedCount": "{count, number} unplayed",
   "podcastEpisodesCount": "{count, number} episodes",
+  "podcastEpisodesCountMore": "{count, number}+ episodes",
   "podcastBackToShows": "All shows",
   "podcastTopCharts": "Top charts",
   "podcastSurpriseMe": "Surprise me",

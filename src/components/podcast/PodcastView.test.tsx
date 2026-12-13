@@ -245,7 +245,32 @@ describe("PodcastView and podcast dialogs", () => {
     expect(onClose).toHaveBeenCalledOnce();
     await waitFor(() => {
       expect(screen.getByText("Weekly Go podcast")).toBeTruthy();
+      expect(screen.getByText("1 episodes")).toBeTruthy();
     });
+  });
+
+  it("shows truncated episode count label when preview stops early", async () => {
+    const eightEpisodes = Array.from({ length: 8 }, (_, idx) => ({
+      ...sampleEpisode,
+      id: `ep-${idx + 1}`,
+      guid: `guid-${idx + 1}`,
+      title: `Episode ${idx + 1}`,
+    }));
+    usePodcast.setState({
+      previewOpen: true,
+      previewLoading: false,
+      previewError: "",
+      previewData: {
+        feed: sampleFeed,
+        episodes: eightEpisodes,
+        episodesTruncated: true,
+        subscriptionUrl: sampleFeed.url,
+      },
+    });
+    render(<PodcastPreviewDialog />);
+    expect(screen.getByText("8+ episodes")).toBeTruthy();
+    expect(screen.getByText("Episode 1")).toBeTruthy();
+    expect(screen.getByText("Episode 8")).toBeTruthy();
   });
 
   it("renders queue items and supports clearing the queue", async () => {

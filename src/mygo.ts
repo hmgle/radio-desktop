@@ -264,6 +264,7 @@ export interface PodcastPlayInfo {
 export interface PodcastPreview {
   feed: PodcastFeed;
   episodes: PodcastEpisode[];
+  episodesTruncated?: boolean;
   subscriptionUrl: string;
   candidateUrls?: string[];
 }

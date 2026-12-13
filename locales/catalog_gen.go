@@ -2693,6 +2693,18 @@ func (msgs Messages) PodcastEpisodesCount(count int) string {
 	return Catalog.Format(msgs.locale, "podcastEpisodesCount", map[string]any{"count": count})
 }
 
+// PodcastEpisodesCountMore says "{count, number}+ episodes"
+// in the language the app shows.
+func PodcastEpisodesCountMore(count int) string {
+	return In(i18n.Locale()).PodcastEpisodesCountMore(count)
+}
+
+// PodcastEpisodesCountMore says "{count, number}+ episodes"
+// in the language of msgs.
+func (msgs Messages) PodcastEpisodesCountMore(count int) string {
+	return Catalog.Format(msgs.locale, "podcastEpisodesCountMore", map[string]any{"count": count})
+}
+
 // PodcastBackToShows says "All shows"
 // in the language the app shows.
 func PodcastBackToShows() string { return In(i18n.Locale()).PodcastBackToShows() }
