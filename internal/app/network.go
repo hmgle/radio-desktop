@@ -12,11 +12,13 @@ import (
 // callbacks start. Saved network settings take effect on the next launch.
 func StartNetwork(s *Service) (*network.Session, error) {
 	v := s.GetSettings()
-	n, err := network.New(network.Config{Mode: v.ProxyMode, URL: v.ProxyURL})
+	cfg := network.Config{Mode: v.ProxyMode, URL: v.ProxyURL}
+	n, err := network.New(cfg)
 	if err != nil {
 		return nil, err
 	}
 	s.network = n
+	s.networkCfg = cfg
 	s.dir = directory.New(directory.Options{UserAgent: userAgent, Transport: n.Transport})
 	s.np.httpClient = &http.Client{Transport: n.Transport, Timeout: 10 * time.Second}
 	return n, nil

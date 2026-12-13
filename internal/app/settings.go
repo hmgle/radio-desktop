@@ -107,7 +107,18 @@ func loadSettings(st *store.Store) Settings {
 		return defaults
 	}
 	saved := savedSettings{Version: 1, Settings: defaults}
-	if err := json.Unmarshal([]byte(raw), &saved); err != nil || saved.Version != 1 || saved.validate() != nil {
+	if err := json.Unmarshal([]byte(raw), &saved); err != nil || saved.Version != 1 {
+		log.Printf("invalid settings; using defaults")
+		return defaults
+	}
+	// Normalize values from earlier schema revisions before validating.
+	if saved.SubtitleMaxSegmentSecs > speech.MaxSegmentSecs && saved.SubtitleMaxSegmentSecs <= 20 {
+		saved.SubtitleMaxSegmentSecs = speech.MaxSegmentSecs
+	}
+	if saved.SubtitleModel == "sensevoice-small-yue-int8" && saved.SubtitleLanguage != "yue" {
+		saved.SubtitleLanguage = "yue"
+	}
+	if saved.validate() != nil {
 		log.Printf("invalid settings; using defaults")
 		return defaults
 	}
@@ -218,8 +229,13 @@ func (s *Service) UpdateSettings(p SettingsPatch) (Settings, error) {
 	}
 	if p.SubtitleModel != nil {
 		next.SubtitleModel = strings.TrimSpace(*p.SubtitleModel)
-		if p.SubtitleLanguage == nil && next.SubtitleModel == "qwen3-asr-0.6b-int8" && next.SubtitleLanguage != "auto" {
-			next.SubtitleLanguage = "auto"
+		if p.SubtitleLanguage == nil {
+			switch next.SubtitleModel {
+			case "qwen3-asr-0.6b-int8":
+				next.SubtitleLanguage = "auto"
+			case "sensevoice-small-yue-int8":
+				next.SubtitleLanguage = "yue"
+			}
 		}
 	}
 	if p.SubtitleLanguage != nil {

@@ -17,7 +17,7 @@ const (
 	DefaultLanguage       = "auto"
 	DefaultMaxSegmentSecs = 8
 	MinSegmentSecs        = 2
-	MaxSegmentSecs        = 20
+	MaxSegmentSecs        = 8
 	MaxThreads            = 32
 	RuntimeDirName        = "runtime-2.0.1-v1"
 	VADModelID            = "silero-vad"
@@ -103,7 +103,7 @@ func EffectiveThreads(threads int) int {
 // SourceKey returns the cache compatibility key for partial transcription checkpoints.
 func (c Config) SourceKey() string {
 	n := c.normalized()
-	return n.Model + ":" + n.Language + ":" + itoa(n.MaxSegmentSecs)
+	return n.Model + ":" + n.Language + ":" + itoa(n.MaxSegmentSecs) + ":clip1"
 }
 
 func itoa(v int) string {
@@ -172,6 +172,7 @@ type DoctorReport struct {
 
 // TaskProgress reports live progress for runtime setup or model installation.
 type TaskProgress struct {
+	Revision   uint64 `json:"revision"`
 	Kind       string `json:"kind"` // "setup" | "model-install" | ""
 	ModelID    string `json:"modelId,omitempty"`
 	Stage      string `json:"stage,omitempty"`
@@ -205,17 +206,24 @@ func ValidateLanguage(modelID, lang string) error {
 	if lang == "" {
 		lang = DefaultLanguage
 	}
-	if modelID == "qwen3-asr-0.6b-int8" {
+	switch modelID {
+	case "qwen3-asr-0.6b-int8":
 		if lang != "auto" {
 			return ErrSettings
 		}
 		return nil
-	}
-	switch lang {
-	case "auto", "zh", "yue", "en", "ja", "ko":
+	case "sensevoice-small-yue-int8":
+		if lang != "yue" {
+			return ErrSettings
+		}
 		return nil
 	default:
-		return ErrSettings
+		switch lang {
+		case "auto", "zh", "yue", "en", "ja", "ko":
+			return nil
+		default:
+			return ErrSettings
+		}
 	}
 }
 

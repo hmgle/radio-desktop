@@ -296,10 +296,12 @@ func readPartialTranscript(dataDir string, ep model.PodcastEpisode) (*partialTra
 	return &partial, true, nil
 }
 
-// LoadPartialTranscript returns any valid in-progress local ASR cues for ep.
+// LoadPartialTranscript returns any valid non-empty in-progress local ASR cues for ep.
+// Empty checkpoints (e.g. failed or silent initial windows) return ok=false so
+// RSS transcripts are not masked.
 func LoadPartialTranscript(dataDir string, ep model.PodcastEpisode) ([]model.PodcastTranscriptCue, bool) {
 	p, ok, err := readPartialTranscript(dataDir, ep)
-	if err != nil || !ok {
+	if err != nil || !ok || len(p.Segments) == 0 {
 		return nil, false
 	}
 	return p.Segments, true
@@ -522,6 +524,8 @@ func GenerateProgressiveTranscript(ctx context.Context, params ProgressiveParams
 			}
 			return nil, fmt.Errorf("%w: %v", ErrSubtitleWindowFailed, err)
 		}
+		chunk.ClipStartMs = origin - start
+		chunk.ClipEndMs = (origin - start) + progressiveWindowMs
 		if chunk.DurationMs+2 < length {
 			end := start + chunk.DurationMs
 			if partial.EndMs == nil || end < *partial.EndMs {

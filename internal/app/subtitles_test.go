@@ -69,17 +69,33 @@ func TestSubtitleSettingsValidationAndDefaults(t *testing.T) {
 	}
 
 	updated, err := svc.UpdateSettings(SettingsPatch{
-		SubtitleLanguage:       strPtr("zh"),
+		SubtitleLanguage:       strPtr("en"),
 		SubtitleThreads:        intPtr(2),
-		SubtitleMaxSegmentSecs: intPtr(12),
+		SubtitleMaxSegmentSecs: intPtr(6),
 		SubtitleModelMirror:    strPtr("https://mirror.example.com/models"),
 		SubtitleShowBar:        boolPtr(true),
 	})
 	if err != nil {
 		t.Fatalf("UpdateSettings valid: %v", err)
 	}
-	if updated.SubtitleLanguage != "zh" || updated.SubtitleThreads != 2 || !updated.SubtitleShowBar {
+	if updated.SubtitleLanguage != "en" || updated.SubtitleThreads != 2 || updated.SubtitleMaxSegmentSecs != 6 || !updated.SubtitleShowBar {
 		t.Fatalf("unexpected updated settings: %+v", updated)
+	}
+
+	// Switching from "en" to Cantonese-only model auto-switches language to "yue".
+	updated, err = svc.UpdateSettings(SettingsPatch{
+		SubtitleModel: strPtr("sensevoice-small-yue-int8"),
+	})
+	if err != nil {
+		t.Fatalf("UpdateSettings switch to sensevoice-yue: %v", err)
+	}
+	if updated.SubtitleLanguage != "yue" {
+		t.Fatalf("expected language auto-switched to yue for sensevoice-yue, got %q", updated.SubtitleLanguage)
+	}
+	if _, err := svc.UpdateSettings(SettingsPatch{
+		SubtitleLanguage: strPtr("en"),
+	}); err == nil {
+		t.Fatal("expected error when setting en on sensevoice-small-yue-int8")
 	}
 
 	// Switching to Qwen3 without specifying language auto-resets language to "auto".
@@ -103,12 +119,25 @@ func TestSubtitleSettingsValidationAndDefaults(t *testing.T) {
 		{SubtitleModel: strPtr("nonexistent-model")},
 		{SubtitleThreads: intPtr(64)},
 		{SubtitleMaxSegmentSecs: intPtr(1)},
+		{SubtitleMaxSegmentSecs: intPtr(9)},
 		{SubtitleMaxSegmentSecs: intPtr(25)},
 		{SubtitleModelMirror: strPtr("https://mirror.example.com/?bad=1")},
 	} {
 		if _, err := svc.UpdateSettings(patch); err == nil {
 			t.Fatalf("expected invalid patch %+v to fail", patch)
 		}
+	}
+
+	// Legacy persisted settings (max segment > 8 and yue-only model with "en") normalize on load.
+	if err := st.SetMeta("pref_settings", `{"version":1,"subtitleModel":"sensevoice-small-yue-int8","subtitleLanguage":"en","subtitleMaxSegmentSecs":12}`); err != nil {
+		t.Fatal(err)
+	}
+	loaded := loadSettings(st)
+	if loaded.SubtitleMaxSegmentSecs != speech.MaxSegmentSecs {
+		t.Fatalf("expected legacy maxSegmentSecs 12 normalized to %d, got %d", speech.MaxSegmentSecs, loaded.SubtitleMaxSegmentSecs)
+	}
+	if loaded.SubtitleLanguage != "yue" {
+		t.Fatalf("expected legacy yue-only model language normalized to yue, got %q", loaded.SubtitleLanguage)
 	}
 }
 
@@ -503,4 +532,243 @@ func TestDownloadAndImportCoordinateWithTranscription(t *testing.T) {
 		t.Fatalf("expected ErrSubtitleBusy while import active, got %v", err)
 	}
 	coord.Release(ep.ID, podcast.OpImport)
+}
+
+func TestStartTranscriptionExplicitZeroPrioritizesBeginning(t *testing.T) {
+	svc, _, eps := setupPodcastTestService(t, []model.PodcastEpisode{
+		{GUID: "ep-pos", Title: "Ep Pos", URL: "https://example.test/pos.mp3", DurationMs: 300_000},
+	})
+	ep := eps[0]
+	if err := svc.store.SavePodcastProgress(ep.ID, ep.Media(), 120_000, 300_000, false); err != nil {
+		t.Fatalf("save progress: %v", err)
+	}
+
+	svc.subtitleCheckFn = func(context.Context, speech.Config) error { return nil }
+
+	runAndCaptureStartPos := func(startArg int64) int64 {
+		t.Helper()
+		var gotPos int64 = -1
+		done := make(chan struct{})
+		svc.subtitleStateHook = func(st PodcastSubtitleState) {
+			if st.Status == "done" {
+				close(done)
+			}
+		}
+		svc.subtitleGenerateFn = func(ctx context.Context, params podcast.ProgressiveParams) ([]model.PodcastTranscriptCue, error) {
+			gotPos = params.Follower.PositionMs()
+			return []model.PodcastTranscriptCue{{StartMs: 0, EndMs: 1000, Text: "ok"}}, nil
+		}
+		if _, err := svc.PodcastStartTranscription(ep.ID, startArg); err != nil {
+			t.Fatalf("PodcastStartTranscription(%d): %v", startArg, err)
+		}
+		<-done
+		return gotPos
+	}
+
+	if got := runAndCaptureStartPos(0); got != 0 {
+		t.Fatalf("explicit startPositionMs=0 must prioritize 0, got %d", got)
+	}
+	if got := runAndCaptureStartPos(-1); got != 120_000 {
+		t.Fatalf("startPositionMs=-1 must fall back to saved position 120000, got %d", got)
+	}
+}
+
+func TestSilentASRRestoresExistingCacheAndMatchesDisk(t *testing.T) {
+	svc, dir, eps := setupPodcastTestService(t, []model.PodcastEpisode{
+		{GUID: "ep-with-cache", Title: "With Cache", URL: "https://example.test/c1.mp3"},
+		{GUID: "ep-no-cache", Title: "No Cache", URL: "https://example.test/c2.mp3"},
+	})
+	var epCached, epEmpty model.PodcastEpisodeDetail
+	for _, ep := range eps {
+		if ep.GUID == "ep-with-cache" {
+			epCached = ep
+		} else {
+			epEmpty = ep
+		}
+	}
+
+	// Seed epCached with an existing complete import transcript.
+	vttFile := filepath.Join(dir, "seed.vtt")
+	if err := os.WriteFile(vttFile, []byte("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nExisting import\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.importTranscriptFile(epCached.ID, vttFile); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var events []PodcastSubtitleCuesEvent
+	done := make(chan struct{}, 2)
+	svc.subtitleCheckFn = func(context.Context, speech.Config) error { return nil }
+	svc.subtitleCuesHook = func(ev PodcastSubtitleCuesEvent) {
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+	}
+	svc.subtitleStateHook = func(st PodcastSubtitleState) {
+		if st.Status == "done" {
+			done <- struct{}{}
+		}
+	}
+	svc.subtitleGenerateFn = func(ctx context.Context, params podcast.ProgressiveParams) ([]model.PodcastTranscriptCue, error) {
+		params.OnCues(true, []model.PodcastTranscriptCue{})
+		return nil, nil // All-silent audio: 0 recognized cues
+	}
+
+	// Case 1: existing complete import cache must be restored in UI and intact on disk.
+	if _, err := svc.PodcastStartTranscription(epCached.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+
+	mu.Lock()
+	last1 := events[len(events)-1]
+	events = nil
+	mu.Unlock()
+	if !last1.Reset || !last1.Complete || last1.Source != "import" || len(last1.Cues) != 1 || last1.Cues[0].Text != "Existing import" {
+		t.Fatalf("silent ASR with existing import must restore import cache, got %+v", last1)
+	}
+	snap1, err := svc.PodcastLoadTranscriptDetailed(context.Background(), epCached.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !snap1.Complete || snap1.Source != "import" || len(snap1.Cues) != 1 {
+		t.Fatalf("disk cache must match restored UI state, got %+v", snap1)
+	}
+
+	// Case 2: no existing cache -> UI receives empty non-complete reset (not local-asr complete).
+	if _, err := svc.PodcastStartTranscription(epEmpty.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+
+	mu.Lock()
+	last2 := events[len(events)-1]
+	mu.Unlock()
+	if !last2.Reset || last2.Complete || last2.Source != "" || len(last2.Cues) != 0 {
+		t.Fatalf("silent ASR with no cache must emit empty non-complete reset, got %+v", last2)
+	}
+}
+
+func TestSpeechConfigUsesStartupProxyPolicy(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	svc := New(st, nil)
+	defer Close(svc)
+	if _, err := svc.UpdateSettings(SettingsPatch{ProxyMode: strPtr("direct")}); err != nil {
+		t.Fatal(err)
+	}
+	StartNetwork(svc)
+
+	// Editing proxy settings after startup must not change speechConfig until restart.
+	if _, err := svc.UpdateSettings(SettingsPatch{
+		ProxyMode: strPtr("manual"),
+		ProxyURL:  strPtr("http://127.0.0.1:8888"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := svc.speechConfig()
+	if cfg.ProxyMode != "direct" || cfg.ProxyURL != "" {
+		t.Fatalf("expected startup proxy policy direct/'', got mode=%q url=%q", cfg.ProxyMode, cfg.ProxyURL)
+	}
+}
+
+func TestPodcastLoadFeedTranscriptBypassesPartialAndProtectsComplete(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/vtt")
+		_, _ = w.Write([]byte("WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nRSS transcript\n"))
+	}))
+	defer srv.Close()
+
+	svc, dir, eps := setupPodcastTestService(t, []model.PodcastEpisode{
+		{
+			GUID:  "ep-partial",
+			Title: "Partial",
+			URL:   "https://example.test/p.mp3",
+			Transcripts: []model.PodcastTranscriptRef{
+				{URL: srv.URL + "/p.vtt", Mime: "text/vtt"},
+			},
+		},
+		{
+			GUID:  "ep-import",
+			Title: "Import",
+			URL:   "https://example.test/i.mp3",
+			Transcripts: []model.PodcastTranscriptRef{
+				{URL: srv.URL + "/i.vtt", Mime: "text/vtt"},
+			},
+		},
+	})
+
+	var epPartial, epImport model.PodcastEpisodeDetail
+	for _, ep := range eps {
+		if ep.GUID == "ep-partial" {
+			epPartial = ep
+		} else {
+			epImport = ep
+		}
+	}
+
+	// Create a non-empty partial transcript for epPartial via a one-window cancelled run.
+	svc.subtitleCheckFn = func(context.Context, speech.Config) error { return nil }
+	win1 := make(chan struct{})
+	done := make(chan struct{})
+	svc.subtitleStateHook = func(st PodcastSubtitleState) {
+		if st.Status == "cancelled" {
+			close(done)
+		}
+	}
+	svc.subtitleGenerateFn = func(ctx context.Context, params podcast.ProgressiveParams) ([]model.PodcastTranscriptCue, error) {
+		params.DecodeChunkFn = func(_ context.Context, _ speech.Config, _ string, startMs, durationMs int64) (*speech.DecodedChunk, error) {
+			return &speech.DecodedChunk{StartMs: startMs, DurationMs: durationMs}, nil
+		}
+		params.StartRecognizerFn = func(context.Context, speech.Config, *speech.Manager) (podcast.ChunkRecognizerIface, error) {
+			return &blockingWindowRecognizer{win1Mid: win1}, nil
+		}
+		return podcast.GenerateProgressiveTranscript(ctx, params)
+	}
+	if _, err := svc.PodcastStartTranscription(epPartial.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	<-win1
+	if err := svc.PodcastCancelTranscription(epPartial.ID); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+
+	// Normal load returns partial; explicit PodcastLoadFeedTranscript fetches RSS.
+	snapPartial, err := svc.PodcastLoadTranscriptDetailed(context.Background(), epPartial.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapPartial.Source != "partial" {
+		t.Fatalf("expected partial before feed reload, got %+v", snapPartial)
+	}
+	snapFeed, err := svc.PodcastLoadFeedTranscript(context.Background(), epPartial.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !snapFeed.Complete || snapFeed.Source != "feed" || len(snapFeed.Cues) != 1 || snapFeed.Cues[0].Text != "RSS transcript" {
+		t.Fatalf("expected RSS transcript from PodcastLoadFeedTranscript, got %+v", snapFeed)
+	}
+
+	// Complete import cache on epImport is protected even on PodcastLoadFeedTranscript.
+	vttFile := filepath.Join(dir, "imp.vtt")
+	if err := os.WriteFile(vttFile, []byte("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nKeep import\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.importTranscriptFile(epImport.ID, vttFile); err != nil {
+		t.Fatal(err)
+	}
+	snapProtected, err := svc.PodcastLoadFeedTranscript(context.Background(), epImport.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !snapProtected.Complete || snapProtected.Source != "import" || len(snapProtected.Cues) != 1 || snapProtected.Cues[0].Text != "Keep import" {
+		t.Fatalf("expected complete import protected, got %+v", snapProtected)
+	}
 }

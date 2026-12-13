@@ -100,10 +100,11 @@ type Service struct {
 	closeOnce sync.Once
 	mediaOff  func()
 
-	store   *store.Store
-	dir     *directory.Client
-	np      *nowPlaying
-	network *network.Session
+	store      *store.Store
+	dir        *directory.Client
+	np         *nowPlaying
+	network    *network.Session
+	networkCfg network.Config
 
 	dataDir       string
 	podcastClient *podcast.Client

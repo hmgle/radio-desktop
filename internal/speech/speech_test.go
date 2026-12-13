@@ -47,6 +47,19 @@ func TestManifestAndValidation(t *testing.T) {
 	if err := ValidateLanguage(DefaultModelID, "yue"); err != nil {
 		t.Fatalf("sensevoice should accept yue, got %v", err)
 	}
+	if err := ValidateLanguage("sensevoice-small-yue-int8", "yue"); err != nil {
+		t.Fatalf("sensevoice-yue should accept yue, got %v", err)
+	}
+	if err := ValidateLanguage("sensevoice-small-yue-int8", "en"); !errors.Is(err, ErrSettings) {
+		t.Fatalf("sensevoice-yue should reject en, got %v", err)
+	}
+	if MaxSegmentSecs != 8 {
+		t.Fatalf("expected MaxSegmentSecs == 8, got %d", MaxSegmentSecs)
+	}
+	cfg := Config{Model: DefaultModelID, Language: "zh", MaxSegmentSecs: 6}
+	if got := cfg.SourceKey(); got != "sensevoice-small-int8:zh:6:clip1" {
+		t.Fatalf("unexpected SourceKey: %q", got)
+	}
 	if err := ValidateMirrorURL("https://mirror.example.com/models/"); err != nil {
 		t.Fatalf("valid mirror rejected: %v", err)
 	}
@@ -221,7 +234,9 @@ func TestChunkRecognizerWarmStreamAndCancel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	script := `printf '%s\n' '{"v":1,"epoch":0,"type":"ready"}'; while read -r req; do printf '%s\n' '{"v":1,"epoch":0,"type":"decoding"}'; printf '%s\n' '{"v":1,"epoch":0,"type":"segment","start_ms":10,"end_ms":100,"text":" hello  world "}'; printf '%s\n' '{"v":1,"epoch":0,"type":"done"}'; done`
+	// Capture JSON request written to worker stdin to verify clip bounds forwarding.
+	reqFile := filepath.Join(dataDir, "req.jsonl")
+	script := fmt.Sprintf(`printf '%%s\n' '{"v":1,"epoch":0,"type":"ready"}'; while read -r req; do printf '%%s\n' "$req" >> %q; printf '%%s\n' '{"v":1,"epoch":0,"type":"decoding"}'; printf '%%s\n' '{"v":1,"epoch":0,"type":"segment","start_ms":10,"end_ms":100,"text":" hello  world "}'; printf '%%s\n' '{"v":1,"epoch":0,"type":"done"}'; done`, reqFile)
 	cmd := exec.Command("sh", "-c", script)
 	rec, err := spawnChunkRecognizer(context.Background(), cmd, lock)
 	if err != nil {
@@ -232,7 +247,7 @@ func TestChunkRecognizerWarmStreamAndCancel(t *testing.T) {
 	var starts []int64
 	var texts []string
 	for _, startMs := range []int64{60_000, 15_000} {
-		chunk := &DecodedChunk{Path: filepath.Join(dataDir, "unused.pcm"), StartMs: startMs, DurationMs: 200}
+		chunk := &DecodedChunk{Path: filepath.Join(dataDir, "unused.pcm"), StartMs: startMs, DurationMs: 200, ClipStartMs: 1000, ClipEndMs: 16_000}
 		err := rec.Recognize(context.Background(), chunk, func(seg Segment) error {
 			starts = append(starts, seg.StartMs)
 			texts = append(texts, seg.Text)
@@ -247,6 +262,13 @@ func TestChunkRecognizerWarmStreamAndCancel(t *testing.T) {
 	}
 	if texts[0] != "hello world" {
 		t.Fatalf("expected cleaned text, got %q", texts[0])
+	}
+	reqBytes, err := os.ReadFile(reqFile)
+	if err != nil {
+		t.Fatalf("read captured requests: %v", err)
+	}
+	if !strings.Contains(string(reqBytes), `"clip_start_ms":1000`) || !strings.Contains(string(reqBytes), `"clip_end_ms":16000`) {
+		t.Fatalf("expected clip bounds forwarded to worker, got: %s", string(reqBytes))
 	}
 	if err := rec.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -283,4 +305,96 @@ func TestDecodeChunkWithLocalWav(t *testing.T) {
 	if _, err := os.Stat(p); !os.IsNotExist(err) {
 		t.Fatalf("expected temporary PCM removed on Close, err=%v", err)
 	}
+}
+
+func TestListModelsDoesNotBlockOnExclusiveLock(t *testing.T) {
+	dataDir := t.TempDir()
+	lock, err := acquireLock(RootDir(dataDir), true)
+	if err != nil {
+		t.Fatalf("acquireLock: %v", err)
+	}
+	defer lock.Unlock()
+
+	mgr := NewManager()
+	models, err := mgr.ListModels(Config{DataDir: dataDir})
+	if err != nil {
+		t.Fatalf("ListModels should not fail while exclusive lock is held: %v", err)
+	}
+	if len(models) == 0 {
+		t.Fatal("expected manifest models")
+	}
+}
+
+func TestCheckAvailableDetectsMissingFfmpeg(t *testing.T) {
+	if err := ensurePlatform(); err != nil {
+		t.Skipf("platform unsupported: %v", err)
+	}
+	dataDir := t.TempDir()
+	mgr := NewManager()
+	cfg := Config{
+		DataDir:    dataDir,
+		Model:      DefaultModelID,
+		Language:   "auto",
+		FfmpegPath: filepath.Join(dataDir, "definitely-missing-ffmpeg"),
+	}
+	if err := mgr.CheckAvailable(context.Background(), cfg); !errors.Is(err, ErrFfmpeg) {
+		t.Fatalf("expected ErrFfmpeg for missing ffmpeg binary, got %v", err)
+	}
+}
+
+func TestFfmpegSubprocessEnvAndDirectLoopback(t *testing.T) {
+	t.Setenv("http_proxy", "http://127.0.0.1:1")
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	t.Setenv("https_proxy", "http://127.0.0.1:1")
+	t.Setenv("ALL_PROXY", "socks5://127.0.0.1:1")
+	t.Setenv("no_proxy", "")
+	t.Setenv("NO_PROXY", "")
+
+	hasProxy := func(env []string) bool {
+		for _, kv := range env {
+			k := strings.ToLower(strings.SplitN(kv, "=", 2)[0])
+			if k == "http_proxy" || k == "https_proxy" || k == "all_proxy" {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Loopback URLs strip proxy env even in manual/system modes.
+	loopbackEnv := ffmpegSubprocessEnv(Config{ProxyMode: "manual", ProxyURL: "http://127.0.0.1:9999"}, "http://127.0.0.1:12345/audio")
+	if hasProxy(loopbackEnv) {
+		t.Fatalf("expected proxy vars stripped for loopback URL, got %v", loopbackEnv)
+	}
+	// Direct mode strips proxy env for remote URLs too.
+	directEnv := ffmpegSubprocessEnv(Config{ProxyMode: "direct"}, "https://example.test/audio.mp3")
+	if hasProxy(directEnv) {
+		t.Fatalf("expected proxy vars stripped for direct mode, got %v", directEnv)
+	}
+	// Manual mode sets configured proxy for non-loopback URLs.
+	manualEnv := ffmpegSubprocessEnv(Config{ProxyMode: "manual", ProxyURL: "http://proxy.example:8080"}, "https://example.test/audio.mp3")
+	if !hasProxy(manualEnv) {
+		t.Fatalf("expected manual proxy preserved for non-loopback URL, got %v", manualEnv)
+	}
+
+	// Real FFmpeg loopback test under hostile http_proxy + empty no_proxy.
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not available")
+	}
+	dataDir := t.TempDir()
+	wavPath := filepath.Join(dataDir, "tone.wav")
+	gen := exec.Command(ffmpeg, "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=16000", "-t", "1", "-ac", "1", "-c:a", "pcm_s16le", wavPath)
+	if out, err := gen.CombinedOutput(); err != nil {
+		t.Fatalf("generate wav fixture: %v (%s)", err, string(out))
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFile(w, r, wavPath)
+	}))
+	defer srv.Close()
+
+	chunk, err := DecodeChunk(context.Background(), Config{DataDir: dataDir, FfmpegPath: ffmpeg, ProxyMode: "direct"}, srv.URL+"/tone.wav", 0, 500)
+	if err != nil {
+		t.Fatalf("DecodeChunk loopback with http_proxy set: %v", err)
+	}
+	chunk.Close()
 }

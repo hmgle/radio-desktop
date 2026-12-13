@@ -385,13 +385,10 @@ func (m *Manager) Doctor(ctx context.Context, cfg Config) DoctorReport {
 }
 
 // ListModels returns selectable speech models and whether their files are present locally.
+// Read-only stat checks do not acquire resources.lock so Settings stays usable while a
+// runtime setup or model download holds the exclusive lock.
 func (m *Manager) ListModels(cfg Config) ([]ModelInfo, error) {
 	cfg = cfg.normalized()
-	lock, err := acquireLock(RootDir(cfg.DataDir), false)
-	if err != nil {
-		return nil, err
-	}
-	defer lock.Unlock()
 
 	all := m.manifestList()
 	var rows []ModelInfo
@@ -643,9 +640,12 @@ func (m *Manager) RemoveModel(cfg Config, modelID string) error {
 	return nil
 }
 
-// CheckAvailable performs a fast pre-flight check (shared lock + runtime + file presence).
+// CheckAvailable performs a fast pre-flight check (ffmpeg + shared lock + runtime + file presence).
 func (m *Manager) CheckAvailable(ctx context.Context, cfg Config) error {
 	cfg = cfg.normalized()
+	if _, err := checkTool(ctx, cfg.FfmpegPath, "-version", ErrFfmpeg); err != nil {
+		return err
+	}
 	lock, err := acquireLock(RootDir(cfg.DataDir), false)
 	if err != nil {
 		return err

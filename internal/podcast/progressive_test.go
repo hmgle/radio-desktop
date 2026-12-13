@@ -91,6 +91,10 @@ func TestExportWebVTTAndSRTRoundTrip(t *testing.T) {
 	cues := []model.PodcastTranscriptCue{
 		{StartMs: 1_234, EndMs: 3_500, Text: "Hello world"},
 		{StartMs: 3_661_005, EndMs: 3_664_500, Text: "中文字幕测试"},
+		{StartMs: 3_665_000, EndMs: 3_666_000, Text: "Tom & Jerry"},
+		{StartMs: 3_666_000, EndMs: 3_667_000, Text: "literal <b> & &lt;"},
+		{StartMs: 3_667_000, EndMs: 3_668_000, Text: "2 < 3 & 4 > 3"},
+		{StartMs: 3_668_000, EndMs: 3_669_000, Text: "a --> b"},
 	}
 
 	vttPath := filepath.Join(dir, "out.vtt")
@@ -105,8 +109,13 @@ func TestExportWebVTTAndSRTRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseTranscript vtt: %v", err)
 	}
-	if len(parsedVTT) != 2 || parsedVTT[0] != cues[0] || parsedVTT[1] != cues[1] {
-		t.Fatalf("VTT round-trip mismatch: %+v", parsedVTT)
+	if len(parsedVTT) != len(cues) {
+		t.Fatalf("VTT round-trip len mismatch: got %d want %d (%+v)", len(parsedVTT), len(cues), parsedVTT)
+	}
+	for i := range cues {
+		if parsedVTT[i] != cues[i] {
+			t.Fatalf("VTT round-trip mismatch at %d: got %+v want %+v", i, parsedVTT[i], cues[i])
+		}
 	}
 
 	srtPath := filepath.Join(dir, "out.srt")
@@ -121,16 +130,109 @@ func TestExportWebVTTAndSRTRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseTranscript srt: %v", err)
 	}
-	if len(parsedSRT) != 2 || parsedSRT[0] != cues[0] || parsedSRT[1] != cues[1] {
-		t.Fatalf("SRT round-trip mismatch: %+v", parsedSRT)
+	if len(parsedSRT) != len(cues) {
+		t.Fatalf("SRT round-trip len mismatch: got %d want %d (%+v)", len(parsedSRT), len(cues), parsedSRT)
+	}
+	for i := range cues {
+		if parsedSRT[i] != cues[i] {
+			t.Fatalf("SRT round-trip mismatch at %d: got %+v want %+v", i, parsedSRT[i], cues[i])
+		}
+	}
+}
+
+func TestEmptyPartialDoesNotMaskFeedAndLoadFeedBypassesPartial(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/vtt")
+		_, _ = w.Write([]byte("WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nFeed caption\n"))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	ep := model.PodcastEpisode{
+		ID:    "ep-empty-partial",
+		Title: "Episode",
+		URL:   "https://example.test/ep.mp3",
+		Transcripts: []model.PodcastTranscriptRef{
+			{URL: srv.URL + "/ep.vtt", Mime: "text/vtt"},
+		},
+	}
+
+	// Empty .partial.json (as left by a first-window failure/cancellation) must NOT mask RSS.
+	p := &partialTranscript{
+		Version:   2,
+		Media:     ep.Media(),
+		Source:    "sensevoice-small-int8:auto:8:clip1",
+		windowSet: map[int64]struct{}{},
+	}
+	if err := savePartialTranscript(dir, ep, p); err != nil {
+		t.Fatal(err)
+	}
+	client := NewClient(srv.Client().Transport)
+	res, err := client.LoadTranscriptDetailed(context.Background(), dir, ep)
+	if err != nil {
+		t.Fatalf("LoadTranscriptDetailed with empty partial: %v", err)
+	}
+	if !res.Complete || res.Source != "feed" || len(res.Cues) != 1 || res.Cues[0].Text != "Feed caption" {
+		t.Fatalf("expected RSS feed caption despite empty partial, got %+v", res)
+	}
+
+	// Now test non-empty .partial.json on a fresh episode: LoadTranscriptDetailed returns partial,
+	// while explicit LoadFeedTranscript bypasses partial and fetches RSS.
+	ep2 := ep
+	ep2.ID = "ep-nonempty-partial"
+	p2 := &partialTranscript{
+		Version:   2,
+		Media:     ep2.Media(),
+		Source:    "sensevoice-small-int8:auto:8:clip1",
+		windowSet: map[int64]struct{}{},
+	}
+	if err := savePartialTranscript(dir, ep2, p2); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendPartialWindow(dir, ep2, p2, 0, []model.PodcastTranscriptCue{{StartMs: 0, EndMs: 1000, Text: "Partial ASR"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	detailed2, err := client.LoadTranscriptDetailed(context.Background(), dir, ep2)
+	if err != nil {
+		t.Fatalf("LoadTranscriptDetailed with non-empty partial: %v", err)
+	}
+	if detailed2.Complete || detailed2.Source != "partial" || len(detailed2.Cues) != 1 || detailed2.Cues[0].Text != "Partial ASR" {
+		t.Fatalf("expected non-empty partial from LoadTranscriptDetailed, got %+v", detailed2)
+	}
+
+	feed2, err := client.LoadFeedTranscript(context.Background(), dir, ep2)
+	if err != nil {
+		t.Fatalf("LoadFeedTranscript: %v", err)
+	}
+	if !feed2.Complete || feed2.Source != "feed" || len(feed2.Cues) != 1 || feed2.Cues[0].Text != "Feed caption" {
+		t.Fatalf("expected explicit LoadFeedTranscript to bypass partial and load RSS, got %+v", feed2)
+	}
+
+	// Existing complete imported cache must still be protected by LoadFeedTranscript.
+	ep3 := ep
+	ep3.ID = "ep-complete-import"
+	if _, err := saveCachedTranscript(dir, ep3, "import", []model.PodcastTranscriptCue{{StartMs: 0, EndMs: 2000, Text: "Imported caption"}}); err != nil {
+		t.Fatal(err)
+	}
+	protected, err := client.LoadFeedTranscript(context.Background(), dir, ep3)
+	if err != nil {
+		t.Fatalf("LoadFeedTranscript with existing complete import: %v", err)
+	}
+	if !protected.Complete || protected.Source != "import" || len(protected.Cues) != 1 || protected.Cues[0].Text != "Imported caption" {
+		t.Fatalf("expected complete import cache protected, got %+v", protected)
 	}
 }
 
 type stubRecognizer struct {
 	segmentsByStart map[int64][]speech.Segment
+	clipsByStart    map[int64][2]int64
 }
 
 func (s *stubRecognizer) Recognize(_ context.Context, chunk *speech.DecodedChunk, onSegment func(speech.Segment) error) error {
+	if s.clipsByStart != nil {
+		s.clipsByStart[chunk.StartMs] = [2]int64{chunk.ClipStartMs, chunk.ClipEndMs}
+	}
 	for _, seg := range s.segmentsByStart[chunk.StartMs] {
 		if err := onSegment(seg); err != nil {
 			return err
@@ -154,6 +256,7 @@ func TestGenerateProgressiveTranscriptEndToEndAndPromotion(t *testing.T) {
 	follower := NewProgressiveFollower(ep, 16_000) // Start at window 1 first!
 
 	var order []int64
+	clipsByStart := map[int64][2]int64{}
 	var resetCalls int
 	var firstResetLen = -1
 	var streamed []model.PodcastTranscriptCue
@@ -176,6 +279,7 @@ func TestGenerateProgressiveTranscriptEndToEndAndPromotion(t *testing.T) {
 		},
 		StartRecognizerFn: func(_ context.Context, _ speech.Config, _ *speech.Manager) (ChunkRecognizerIface, error) {
 			return &stubRecognizer{
+				clipsByStart: clipsByStart,
 				segmentsByStart: map[int64][]speech.Segment{
 					// Window 1: origin=15_000, start=14_000, length=17_000 (avail=11_000 -> end=25_000)
 					14_000: {
@@ -213,6 +317,13 @@ func TestGenerateProgressiveTranscriptEndToEndAndPromotion(t *testing.T) {
 	// Window 1 should run BEFORE window 0 because follower started at 16_000ms.
 	if len(order) != 2 || order[0] != 14_000 || order[1] != 0 {
 		t.Fatalf("expected decode order [14000, 0], got %v", order)
+	}
+	// Verify center clip intervals exclude overlap margins from ASR decoding.
+	if got := clipsByStart[14_000]; got != [2]int64{1_000, 16_000} {
+		t.Fatalf("expected window 1 clip [1000, 16000], got %v", got)
+	}
+	if got := clipsByStart[0]; got != [2]int64{0, 15_000} {
+		t.Fatalf("expected window 0 clip [0, 15000], got %v", got)
 	}
 	if len(streamed) != 2 || streamed[0].Text != "window-one-cue" || streamed[1].Text != "window-zero-cue" {
 		t.Fatalf("unexpected streamed cues: %+v", streamed)

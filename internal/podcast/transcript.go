@@ -312,12 +312,26 @@ func LoadCachedOrPartialTranscript(dataDir string, ep model.PodcastEpisode) (Tra
 	return TranscriptResult{}, false
 }
 
-// LoadTranscriptDetailed returns cached full captions, partial ASR checkpoints,
-// or fetches the first supported WebVTT/SRT transcript from the episode's RSS metadata.
+// LoadTranscriptDetailed returns cached full captions, non-empty partial ASR
+// checkpoints, or fetches the first supported WebVTT/SRT transcript from RSS.
 func (c *Client) LoadTranscriptDetailed(ctx context.Context, dataDir string, ep model.PodcastEpisode) (TranscriptResult, error) {
 	if res, ok := LoadCachedOrPartialTranscript(dataDir, ep); ok {
 		return res, nil
 	}
+	return c.fetchFeedTranscript(ctx, dataDir, ep)
+}
+
+// LoadFeedTranscript returns any existing complete cache (protecting explicit
+// local imports and completed local-asr caches) or fetches RSS captions,
+// bypassing partial ASR checkpoints.
+func (c *Client) LoadFeedTranscript(ctx context.Context, dataDir string, ep model.PodcastEpisode) (TranscriptResult, error) {
+	if cached, src, ok := loadCachedTranscriptWithSource(dataDir, ep); ok {
+		return TranscriptResult{Cues: cached, Source: src, Complete: true}, nil
+	}
+	return c.fetchFeedTranscript(ctx, dataDir, ep)
+}
+
+func (c *Client) fetchFeedTranscript(ctx context.Context, dataDir string, ep model.PodcastEpisode) (TranscriptResult, error) {
 	var lastErr error
 	for _, ref := range ep.Transcripts {
 		mimeType := strings.ToLower(strings.TrimSpace(strings.Split(ref.Mime, ";")[0]))
@@ -389,6 +403,16 @@ func formatTimestampMs(ms int64, sep byte) string {
 	return fmt.Sprintf("%02d:%02d:%02d%c%03d", hrs, mins, secs, sep, rem)
 }
 
+func escapeSubtitleText(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "&", "&amp;")
+	s = strings.ReplaceAll(s, "<", "&lt;")
+	s = strings.ReplaceAll(s, ">", "&gt;")
+	return s
+}
+
 // FormatWebVTT formats sorted cues as a UTF-8 WebVTT document.
 func FormatWebVTT(cues []model.PodcastTranscriptCue) string {
 	var b strings.Builder
@@ -398,7 +422,7 @@ func FormatWebVTT(cues []model.PodcastTranscriptCue) string {
 		b.WriteString(" --> ")
 		b.WriteString(formatTimestampMs(c.EndMs, '.'))
 		b.WriteByte('\n')
-		b.WriteString(strings.ReplaceAll(c.Text, "\n", " "))
+		b.WriteString(escapeSubtitleText(c.Text))
 		b.WriteString("\n\n")
 	}
 	return b.String()
@@ -414,7 +438,7 @@ func FormatSRT(cues []model.PodcastTranscriptCue) string {
 		b.WriteString(" --> ")
 		b.WriteString(formatTimestampMs(c.EndMs, ','))
 		b.WriteByte('\n')
-		b.WriteString(strings.ReplaceAll(c.Text, "\n", " "))
+		b.WriteString(escapeSubtitleText(c.Text))
 		b.WriteString("\n\n")
 	}
 	return b.String()

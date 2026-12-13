@@ -81,14 +81,30 @@ def read_pcm(source, pcm, origin, emit):
         offset += len(samples)
 
 
-def run_file(source, vad, recognizer, emit, np, announce=True):
-    """Backpressure retains every sample, independent of wall clock or speed."""
+def run_file(source, vad, recognizer, emit, np, announce=True, clip_start_ms=None, clip_end_ms=None):
+    """Backpressure retains every sample, independent of wall clock or speed.
+
+    When clip_start_ms/clip_end_ms are provided, VAD still observes the full
+    context window while ASR decodes only PCM samples inside [clip_start_ms,
+    clip_end_ms), eliminating duplicate text across adjacent sliding windows.
+    """
+    clip_lo = clip_start_ms * RATE // 1000 if clip_start_ms is not None else None
+    clip_hi = clip_end_ms * RATE // 1000 if clip_end_ms is not None else None
+
     def drain():
         while not vad.empty():
             item = vad.front
             samples = item.samples.copy()
             start = item.start
             vad.pop()
+            if clip_lo is not None and clip_hi is not None:
+                seg_end = start + len(samples)
+                eff_start = max(start, clip_lo)
+                eff_end = min(seg_end, clip_hi)
+                if eff_end <= eff_start:
+                    continue
+                samples = samples[eff_start - start:eff_end - start]
+                start = eff_start
             # VAD may include a short tail beyond max_speech_duration.
             for cut in range(0, len(samples), 20 * RATE):
                 chunk = samples[cut:cut + 20 * RATE]
@@ -134,11 +150,14 @@ def run_chunks(source, vad, recognizer, emit, np):
             raise ValueError("invalid chunk request")
         request = json.loads(line)
         path = request["path"]
+        clip_start_ms = request.get("clip_start_ms")
+        clip_end_ms = request.get("clip_end_ms")
         if os.path.getsize(path) > 32 * RATE * 4 + 2048:
             raise ValueError("oversized PCM chunk")
         vad.reset()
         with open(path, "rb") as audio:
-            run_file(audio, vad, recognizer, emit, np, announce=False)
+            run_file(audio, vad, recognizer, emit, np, announce=False,
+                     clip_start_ms=clip_start_ms, clip_end_ms=clip_end_ms)
 
 
 def emit_event(epoch, kind, **fields):

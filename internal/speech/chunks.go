@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,10 +29,14 @@ const (
 )
 
 // DecodedChunk holds a temporary 16 kHz mono float32le PCM window decoded by FFmpeg.
+// When ClipEndMs > ClipStartMs, only PCM samples within [ClipStartMs, ClipEndMs)
+// (relative to chunk start 0) are decoded by ASR while VAD still observes the full chunk.
 type DecodedChunk struct {
-	Path       string
-	StartMs    int64
-	DurationMs int64
+	Path        string
+	StartMs     int64
+	DurationMs  int64
+	ClipStartMs int64
+	ClipEndMs   int64
 }
 
 // Close removes the temporary PCM file from disk.
@@ -116,6 +122,9 @@ func DecodeChunk(ctx context.Context, cfg Config, input string, startMs, duratio
 
 	cmd := exec.Command(cfg.FfmpegPath, args...)
 	cmd.Stdin = nil
+	if env := ffmpegSubprocessEnv(cfg, input); env != nil {
+		cmd.Env = env
+	}
 	if _, err := runCommandBounded(ctx, cmd, ffmpegWindowMinTimout, 16384); err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -180,11 +189,32 @@ func StartChunkRecognizer(ctx context.Context, cfg Config, mgr *Manager) (*Chunk
 	return spawnChunkRecognizer(ctx, cmd, lock)
 }
 
-func workerCommand(cfg Config) (*exec.Cmd, error) {
-	maxSeg := cfg.MaxSegmentSecs
-	if maxSeg > 8 {
-		maxSeg = 8
+func isLoopbackHTTPURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
 	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func ffmpegSubprocessEnv(cfg Config, input string) []string {
+	// Loopback relay URLs must never be sent through an environment proxy even
+	// when http_proxy is set and no_proxy is empty.
+	if isLoopbackHTTPURL(input) || cfg.ProxyMode == "direct" {
+		return buildSubprocessEnv(Config{ProxyMode: "direct"})
+	}
+	if cfg.ProxyMode == "manual" && cfg.ProxyURL != "" {
+		return buildSubprocessEnv(cfg)
+	}
+	return nil
+}
+
+func workerCommand(cfg Config) (*exec.Cmd, error) {
 	payload := map[string]any{
 		"epoch":            0,
 		"offline":          true,
@@ -194,7 +224,7 @@ func workerCommand(cfg Config) (*exec.Cmd, error) {
 		"vad":              modelFilePath(cfg.DataDir, VADModelID, "silero_vad.onnx"),
 		"language":         cfg.Language,
 		"threads":          EffectiveThreads(cfg.Threads),
-		"max_segment_secs": maxSeg,
+		"max_segment_secs": cfg.MaxSegmentSecs,
 	}
 	rawArgs, err := json.Marshal(payload)
 	if err != nil {
@@ -338,9 +368,12 @@ func (r *ChunkRecognizer) Recognize(ctx context.Context, chunk *DecodedChunk, on
 	if chunk == nil || chunk.Path == "" {
 		return errors.New("missing decoded audio chunk")
 	}
-	reqLine, err := json.Marshal(struct {
-		Path string `json:"path"`
-	}{Path: chunk.Path})
+	reqPayload := map[string]any{"path": chunk.Path}
+	if chunk.ClipEndMs > chunk.ClipStartMs {
+		reqPayload["clip_start_ms"] = chunk.ClipStartMs
+		reqPayload["clip_end_ms"] = chunk.ClipEndMs
+	}
+	reqLine, err := json.Marshal(reqPayload)
 	if err != nil {
 		return err
 	}

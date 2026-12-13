@@ -524,6 +524,7 @@ export interface SyncResult {
 }
 
 export interface TaskProgress {
+  revision: number;
   kind: string;
   modelId?: string;
   stage?: string;
@@ -677,6 +678,11 @@ export const Service = {
   podcastListFeeds: bind<[string], PodcastFeed[]>("Service.PodcastListFeeds", (query: string) => [query]),
   /** PodcastListQueue returns queued episodes in playback order. */
   podcastListQueue: bind<[], PodcastEpisodeDetail[]>("Service.PodcastListQueue", () => []),
+  /**
+   * PodcastLoadFeedTranscript fetches RSS captions while protecting existing
+   * complete caches (e.g. explicit imports) and bypassing partial ASR checkpoints.
+   */
+  podcastLoadFeedTranscript: bind<[string], PodcastTranscriptSnapshot>("Service.PodcastLoadFeedTranscript", (episodeID: string) => [episodeID]),
   /** PodcastLoadTranscript returns cached or RSS-linked timed WebVTT/SRT captions. */
   podcastLoadTranscript: bind<[string], PodcastTranscriptCue[]>("Service.PodcastLoadTranscript", (episodeID: string) => [episodeID]),
   /** PodcastLoadTranscriptDetailed returns cached, partial, in-flight, or RSS-linked captions. */

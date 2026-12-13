@@ -68,10 +68,11 @@ type subtitleController struct {
 	state        PodcastSubtitleState
 	inFlightCues []model.PodcastTranscriptCue
 
-	taskMu     sync.Mutex
-	taskActive bool
-	taskCancel context.CancelFunc
-	taskState  speech.TaskProgress
+	taskMu       sync.Mutex
+	taskActive   bool
+	taskRevision uint64
+	taskCancel   context.CancelFunc
+	taskState    speech.TaskProgress
 }
 
 func newSubtitleController() *subtitleController {
@@ -200,8 +201,16 @@ func (s *Service) isSubtitleActive(episodeID string) bool {
 func (s *Service) speechConfig() speech.Config {
 	st := s.GetSettings()
 	var transport http.RoundTripper = netproxy.Transport()
-	if s.network != nil && s.network.Transport != nil {
-		transport = s.network.Transport
+	proxyMode := st.ProxyMode
+	proxyURL := st.ProxyURL
+	if s.network != nil {
+		if s.network.Transport != nil {
+			transport = s.network.Transport
+		}
+		// Match StartNetwork's fixed process-lifetime proxy policy so edited-but-unrestarted
+		// proxy settings cannot split uv/FFmpeg from the app's HTTP transport.
+		proxyMode = s.networkCfg.Mode
+		proxyURL = s.networkCfg.URL
 	}
 	return speech.Config{
 		DataDir:        s.podcastDataDir(),
@@ -214,8 +223,8 @@ func (s *Service) speechConfig() speech.Config {
 		FfmpegPath:     st.SubtitleFfmpegPath,
 		UserAgent:      userAgent,
 		Transport:      transport,
-		ProxyMode:      st.ProxyMode,
-		ProxyURL:       st.ProxyURL,
+		ProxyMode:      proxyMode,
+		ProxyURL:       proxyURL,
 	}
 }
 
@@ -276,7 +285,8 @@ func (s *Service) runSpeechTask(kind, modelID string, work func(ctx context.Cont
 		return speech.ErrBusy
 	}
 	taskCtx, taskCancel := context.WithCancel(s.ctx)
-	initial := speech.TaskProgress{Kind: kind, ModelID: modelID, Stage: "starting", Running: true}
+	ctrl.taskRevision++
+	initial := speech.TaskProgress{Revision: ctrl.taskRevision, Kind: kind, ModelID: modelID, Stage: "starting", Running: true}
 	ctrl.taskActive = true
 	ctrl.taskCancel = taskCancel
 	ctrl.taskState = initial
@@ -287,6 +297,8 @@ func (s *Service) runSpeechTask(kind, modelID string, work func(ctx context.Cont
 
 	emit := func(p speech.TaskProgress) {
 		ctrl.taskMu.Lock()
+		ctrl.taskRevision++
+		p.Revision = ctrl.taskRevision
 		ctrl.taskState = p
 		ctrl.taskMu.Unlock()
 		s.emitSpeechTask(p)
@@ -295,7 +307,9 @@ func (s *Service) runSpeechTask(kind, modelID string, work func(ctx context.Cont
 	err := work(taskCtx, emit)
 
 	ctrl.taskMu.Lock()
+	ctrl.taskRevision++
 	final := ctrl.taskState
+	final.Revision = ctrl.taskRevision
 	final.Running = false
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -368,6 +382,16 @@ func (s *Service) PodcastGetSubtitleState() PodcastSubtitleState {
 
 // PodcastLoadTranscriptDetailed returns cached, partial, in-flight, or RSS-linked captions.
 func (s *Service) PodcastLoadTranscriptDetailed(ctx context.Context, episodeID string) (PodcastTranscriptSnapshot, error) {
+	return s.loadTranscriptSnapshot(ctx, episodeID, false)
+}
+
+// PodcastLoadFeedTranscript fetches RSS captions while protecting existing
+// complete caches (e.g. explicit imports) and bypassing partial ASR checkpoints.
+func (s *Service) PodcastLoadFeedTranscript(ctx context.Context, episodeID string) (PodcastTranscriptSnapshot, error) {
+	return s.loadTranscriptSnapshot(ctx, episodeID, true)
+}
+
+func (s *Service) loadTranscriptSnapshot(ctx context.Context, episodeID string, preferFeed bool) (PodcastTranscriptSnapshot, error) {
 	ep, err := s.store.GetPodcastEpisode(episodeID)
 	if err != nil {
 		return PodcastTranscriptSnapshot{}, err
@@ -382,7 +406,12 @@ func (s *Service) PodcastLoadTranscriptDetailed(ctx context.Context, episodeID s
 			Job:       job,
 		}, nil
 	}
-	res, err := s.ensurePodcastClient().LoadTranscriptDetailed(ctx, s.podcastDataDir(), ep.PodcastEpisode)
+	var res podcast.TranscriptResult
+	if preferFeed {
+		res, err = s.ensurePodcastClient().LoadFeedTranscript(ctx, s.podcastDataDir(), ep.PodcastEpisode)
+	} else {
+		res, err = s.ensurePodcastClient().LoadTranscriptDetailed(ctx, s.podcastDataDir(), ep.PodcastEpisode)
+	}
 	if err != nil {
 		return PodcastTranscriptSnapshot{EpisodeID: episodeID, Job: ctrl.getState()}, err
 	}
@@ -477,7 +506,9 @@ func (s *Service) PodcastStartTranscription(episodeID string, startPositionMs in
 		return PodcastSubtitleState{}, err
 	}
 
-	if startPositionMs <= 0 && ep.PositionMs > 0 {
+	// Only fall back to persisted ep.PositionMs when caller omits position (< 0);
+	// explicit 0 must prioritize the start of the episode.
+	if startPositionMs < 0 {
 		startPositionMs = ep.PositionMs
 	}
 	follower := podcast.NewProgressiveFollower(ep.PodcastEpisode, startPositionMs)
@@ -571,8 +602,10 @@ func (s *Service) PodcastStartTranscription(episodeID string, startPositionMs in
 
 		// Prepare the authoritative post-job cues while OpTranscription is still
 		// held so no concurrent import can interleave before restoration.
+		// All-silent ASR (genErr == nil && len(cues) == 0) does not overwrite an
+		// existing complete cache on disk, so restore whatever actually persisted.
 		var finalCuesEv PodcastSubtitleCuesEvent
-		if genErr != nil {
+		if genErr != nil || len(cues) == 0 {
 			latestEp := ep.PodcastEpisode
 			if refreshed, rerr := s.store.GetPodcastEpisode(ep.ID); rerr == nil {
 				latestEp = refreshed.PodcastEpisode
@@ -590,9 +623,6 @@ func (s *Service) PodcastStartTranscription(episodeID string, startPositionMs in
 				Complete:  restored.Complete,
 			}
 		} else {
-			if cues == nil {
-				cues = []model.PodcastTranscriptCue{}
-			}
 			finalCuesEv = PodcastSubtitleCuesEvent{
 				EpisodeID: ep.ID,
 				Reset:     true,
