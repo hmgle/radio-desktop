@@ -656,3 +656,47 @@ it("reports actual candidate loads and disconnects with increasing source IDs", 
   const ids = onSource.mock.calls.map((call) => call[1]);
   expect(ids.every((id, i) => i === 0 || id > ids[i - 1])).toBe(true);
 });
+
+it("resets seeking on live switch and recovers when a VOD seek stalls without seeked", async () => {
+  const ep = {
+    id: "ep-seek", feedId: "f1", title: "Seek Ep", description: "", url: "https://example.test/vod.mp3",
+    positionMs: 0, durationMs: 0, completed: false, sourceOrder: 0,
+    feedTitle: "Show", feedAuthor: "Host", feedImage: "", saved: false, queued: false, inInbox: false, offlineAvailable: false,
+  };
+  playerApi.playVod({ sessionId: 1, episode: ep, candidates: ["https://example.test/vod.mp3"], rate: 1, startMs: 0, skipIntroSec: 0, skipOutroSec: 0, completionSec: 0 });
+  audio.dispatch("playing");
+  audio.dispatch("seeking");
+  const vodCalls = audio.playCalls;
+  await vi.advanceTimersByTimeAsync(90_000);
+  expect(audio.playCalls).toBeGreaterThan(vodCalls);
+
+  // Switching to live while seeking clears seeking so the live stall watchdog fires.
+  playerApi.playVod({ sessionId: 2, episode: ep, candidates: ["https://example.test/vod.mp3"], rate: 1, startMs: 0, skipIntroSec: 0, skipOutroSec: 0, completionSec: 0 });
+  audio.dispatch("playing");
+  audio.dispatch("seeking");
+  playerApi.play(info(["https://example.test/radio"]));
+  const liveCalls = audio.playCalls;
+  await vi.advanceTimersByTimeAsync(90_000);
+  expect(audio.playCalls).toBeGreaterThan(liveCalls);
+});
+
+it("preserves measured audio duration on finishVod even when episode lacks RSS duration", () => {
+  const ep = {
+    id: "ep-nodur", feedId: "f1", title: "No RSS Duration", description: "", url: "https://example.test/vod.mp3",
+    positionMs: 0, durationMs: 0, completed: false, sourceOrder: 0,
+    feedTitle: "Show", feedAuthor: "Host", feedImage: "", saved: false, queued: false, inInbox: false, offlineAvailable: false,
+  };
+  let durInCallback = 0;
+  playerApi.onVodEnded = () => {
+    durInCallback = playerApi.durationSec();
+  };
+  playerApi.playVod({ sessionId: 3, episode: ep, candidates: ["https://example.test/vod.mp3"], rate: 1, startMs: 0, skipIntroSec: 0, skipOutroSec: 0, completionSec: 0 });
+  audio.duration = 100;
+  audio.readyState = 4;
+  audio.dispatch("loadedmetadata");
+  audio.dispatch("playing");
+  audio.currentTime = 100;
+  audio.dispatch("ended");
+  expect(durInCallback).toBe(100);
+  expect(playerApi.durationSec()).toBe(100);
+});

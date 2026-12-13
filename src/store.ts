@@ -929,6 +929,7 @@ export const useRadio = create<RadioState>((set, get) => ({
       if (sessionId <= 0 || sessionId !== s.sessionId) return;
       stopProgressTimer();
       const endPlaySeq = playSeq;
+      const allowAutoNext = !pendingPlayback;
       podcastSessionCompleted = true;
       podcastSessionEnded = true;
       const durMs = Math.round(player.durationSec() * 1000) || ep.observedDurationMs || ep.durationMs || 0;
@@ -953,7 +954,7 @@ export const useRadio = create<RadioState>((set, get) => ({
             nextId = "";
           }
         }
-        if (playSeq !== endPlaySeq) return;
+        if (!allowAutoNext || pendingPlayback || playSeq !== endPlaySeq) return;
         const autoNext = useSettings.getState().value.podcastAutoNext;
         if (!sleepAtEnd && s.podcastQueueMode && autoNext && nextId) {
           await get().playPodcastEpisode(nextId, { queueMode: true });

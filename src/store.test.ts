@@ -881,4 +881,42 @@ describe("podcast progress persistence and playback intent races", () => {
     expect(Service.podcastPlayEpisode).toHaveBeenCalledTimes(2);
     expect(useRadio.getState().episode?.id).toBe("ep1");
   });
+
+  it("lets an already-pending manual station switch win when the old podcast ends mid-load", async () => {
+    const { Service } = await import("./mygo");
+    const { player } = await import("./player");
+    const { useRadio } = await import("./store");
+    const { useSettings } = await import("./settings");
+
+    vi.mocked(Service.getStatus).mockResolvedValue({
+      volume: 80, lastSource: "all", lastStationUUID: "", lastMediaKind: "radio", lastEpisodeId: "", podcastSpeed: 1, lastSyncAt: 0, catalogSize: 0, syncing: false,
+    });
+    vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
+    await useRadio.getState().init();
+    useSettings.setState((st) => ({ ...st, value: { ...st.value, podcastAutoNext: true } }));
+
+    const station = { stationuuid: "manual", name: "Manual FM", tagsList: [] } as unknown as Station;
+    const loading = deferred<PlayInfo>();
+    vi.mocked(Service.playStation).mockReturnValue(loading.promise);
+    vi.mocked(Service.podcastQueueConsume).mockResolvedValue("ep-next");
+    vi.mocked(Service.podcastReportProgress).mockResolvedValue(undefined);
+
+    const ep = makePodcastPlayInfo("ep-A", 1).episode;
+    useRadio.setState({ mediaKind: "podcast", episode: ep, sessionId: 1, playState: "playing", podcastQueueMode: true });
+
+    const manualSwitch = useRadio.getState().playStation(station);
+    await vi.waitFor(() => expect(Service.playStation).toHaveBeenCalledWith("manual"));
+
+    // Old episode finishes while manual station switch is still pending.
+    (player as unknown as { onVodEnded: (e: unknown, sid: number) => void }).onVodEnded(ep, 1);
+    await new Promise((r) => setTimeout(r, 15));
+
+    loading.resolve({ sessionId: 2, station, candidates: ["https://example.test/live.mp3"] });
+    await manualSwitch;
+    await new Promise((r) => setTimeout(r, 15));
+
+    expect(Service.podcastPlayEpisode).not.toHaveBeenCalled();
+    expect(useRadio.getState().mediaKind).toBe("radio");
+    expect(useRadio.getState().station?.stationuuid).toBe("manual");
+  });
 });

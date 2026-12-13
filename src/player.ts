@@ -98,9 +98,11 @@ class RadioPlayer {
 
   // VOD timeline state
   private vodResumeSec = 0;
+  private vodMeasuredDurationSec = 0;
   private pendingSeekSec: number | null = null;
   private playbackRate = 1.0;
   private seeking = false;
+  private seekStartedAt = 0;
   private vodCompletedNearEnd = false;
   private lastPlaybackTimeSec = 0;
   private userJustSeeked = false;
@@ -143,7 +145,10 @@ class RadioPlayer {
       if (!this.hasTarget() || (this.lastState !== "connecting" && this.lastState !== "playing")) return;
       this.buffering = false;
       this.seeking = false;
+      this.seekStartedAt = 0;
       if (this.mode === "vod") {
+        const dur = finiteDuration(a);
+        if (dur > 0) this.vodMeasuredDurationSec = dur;
         this.applyPlaybackRate();
         this.applyPendingSeek();
       }
@@ -163,6 +168,8 @@ class RadioPlayer {
 
     a.addEventListener("loadedmetadata", () => {
       if (this.attachedGen !== this.gen || this.mode !== "vod") return;
+      const dur = finiteDuration(a);
+      if (dur > 0) this.vodMeasuredDurationSec = dur;
       this.applyPlaybackRate();
       this.applyPendingSeek();
       this.emitTime();
@@ -170,6 +177,8 @@ class RadioPlayer {
 
     a.addEventListener("durationchange", () => {
       if (this.attachedGen !== this.gen || this.mode !== "vod") return;
+      const dur = finiteDuration(a);
+      if (dur > 0) this.vodMeasuredDurationSec = dur;
       this.emitTime();
     });
 
@@ -181,12 +190,14 @@ class RadioPlayer {
     a.addEventListener("seeking", () => {
       if (this.attachedGen !== this.gen || this.mode !== "vod") return;
       this.seeking = true;
+      this.seekStartedAt = Date.now();
       this.emitTime();
     });
 
     a.addEventListener("seeked", () => {
       if (this.attachedGen !== this.gen || this.mode !== "vod") return;
       this.seeking = false;
+      this.seekStartedAt = 0;
       this.vodResumeSec = Math.max(0, a.currentTime || 0);
       this.lastPlaybackTimeSec = this.vodResumeSec;
       this.emitTime();
@@ -275,8 +286,11 @@ class RadioPlayer {
     this.info = info;
     this.vodInfo = null;
     this.vodResumeSec = 0;
+    this.vodMeasuredDurationSec = 0;
     this.pendingSeekSec = null;
     this.playbackRate = 1.0;
+    this.seeking = false;
+    this.seekStartedAt = 0;
     this.hlsFallback.clear();
     this.error = "";
     this.candIdx = 0;
@@ -301,6 +315,10 @@ class RadioPlayer {
     this.mode = "live";
     this.info = { station, candidates, sessionId: 0 };
     this.vodInfo = null;
+    this.vodResumeSec = 0;
+    this.vodMeasuredDurationSec = 0;
+    this.seeking = false;
+    this.seekStartedAt = 0;
     this.candIdx = 0;
     this.candidateFails = 0;
     this.reconnects = [];
@@ -323,9 +341,11 @@ class RadioPlayer {
     this.info = null;
     this.vodInfo = info;
     this.vodResumeSec = Math.max(0, info.startMs / 1000);
+    this.vodMeasuredDurationSec = 0;
     this.pendingSeekSec = this.vodResumeSec > 0 ? this.vodResumeSec : null;
     this.playbackRate = clampRate(info.rate);
     this.seeking = false;
+    this.seekStartedAt = 0;
     this.vodCompletedNearEnd = false;
     this.lastPlaybackTimeSec = this.vodResumeSec;
     this.userJustSeeked = false;
@@ -354,9 +374,11 @@ class RadioPlayer {
     this.info = null;
     this.vodInfo = info;
     this.vodResumeSec = Math.max(0, info.startMs / 1000);
+    this.vodMeasuredDurationSec = 0;
     this.pendingSeekSec = this.vodResumeSec > 0 ? this.vodResumeSec : null;
     this.playbackRate = clampRate(info.rate);
     this.seeking = false;
+    this.seekStartedAt = 0;
     this.vodCompletedNearEnd = false;
     this.candIdx = 0;
     this.candidateFails = 0;
@@ -463,9 +485,13 @@ class RadioPlayer {
 
   durationSec(): number {
     if (this.mode !== "vod") return 0;
-    const fallback = (this.vodInfo?.episode.observedDurationMs || this.vodInfo?.episode.durationMs || 0) / 1000;
+    const fallback =
+      this.vodMeasuredDurationSec ||
+      (this.vodInfo?.episode.observedDurationMs || this.vodInfo?.episode.durationMs || 0) / 1000;
     if (this.attachedGen === this.gen) {
-      return finiteDuration(this.audio, fallback);
+      const dur = finiteDuration(this.audio, fallback);
+      if (dur > 0) this.vodMeasuredDurationSec = dur;
+      return dur;
     }
     return fallback;
   }
@@ -482,8 +508,10 @@ class RadioPlayer {
     this.vodInfo = null;
     this.mode = "live";
     this.vodResumeSec = 0;
+    this.vodMeasuredDurationSec = 0;
     this.pendingSeekSec = null;
     this.seeking = false;
+    this.seekStartedAt = 0;
     this.error = "";
     this.fadeGen++;
     this.level = 1;
@@ -556,12 +584,20 @@ class RadioPlayer {
   private finishVod(myGen: number) {
     if (myGen !== this.gen || this.mode !== "vod" || !this.vodInfo) return;
     const finished = this.vodInfo;
+    const dur = finiteDuration(
+      this.audio,
+      this.vodMeasuredDurationSec || (finished.episode.observedDurationMs || finished.episode.durationMs || 0) / 1000,
+    );
+    if (dur > 0) {
+      this.vodMeasuredDurationSec = dur;
+      this.vodResumeSec = dur;
+    }
     this.gen++;
     this.clearTimer();
     this.audio.pause();
     this.attachedGen = 0;
-    const dur = finiteDuration(this.audio, (finished.episode.observedDurationMs || finished.episode.durationMs || 0) / 1000);
-    if (dur > 0) this.vodResumeSec = dur;
+    this.seeking = false;
+    this.seekStartedAt = 0;
     this.emitTime();
     this.emit("idle");
     this.onVodEnded?.(finished.episode, finished.sessionId);
@@ -713,6 +749,8 @@ class RadioPlayer {
 
   private releaseSource() {
     this.attachedGen = 0;
+    this.seeking = false;
+    this.seekStartedAt = 0;
     this.reportSource(-1);
     this.loadID++;
     this.clearWatchdog();
@@ -790,7 +828,14 @@ class RadioPlayer {
     const check = () => {
       if (myGen !== this.gen || (this.lastState !== "connecting" && this.lastState !== "playing")) return;
       if (this.seeking) {
-        this.watchdog = setTimeout(check, STALL_MS);
+        const elapsed = this.seekStartedAt > 0 ? Date.now() - this.seekStartedAt : STALL_MS * 2;
+        if (elapsed < STALL_MS * 2) {
+          this.watchdog = setTimeout(check, STALL_MS);
+          return;
+        }
+        this.seeking = false;
+        this.seekStartedAt = 0;
+        this.handleFailure(myGen);
         return;
       }
       const currentTime = this.audio.currentTime;
