@@ -31,6 +31,7 @@ func TestResolveToolPathWindowsNativeLookPath(t *testing.T) {
 
 	t.Setenv("USERPROFILE", tmpHome)
 	t.Setenv("PATH", t.TempDir())
+	t.Setenv("PATHEXT", ".EXE;.CMD")
 	t.Setenv("CARGO_HOME", "")
 
 	got := resolveToolPath("uv")
