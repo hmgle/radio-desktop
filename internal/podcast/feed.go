@@ -27,7 +27,7 @@ import (
 )
 
 const (
-	userAgent        = "radio-desktop/0.3.0"
+	userAgent        = "radio-desktop/0.4.0"
 	maxFeedBytes     = 10 << 20 // 10 MiB
 	maxXMLDepth      = 64
 	maxEpisodes      = 10_000

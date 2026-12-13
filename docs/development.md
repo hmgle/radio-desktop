@@ -184,7 +184,7 @@ Output is placed under `build/<platform>-<architecture>/`. Cross builds require 
 | macOS | `.app`, `.dmg` |
 | Linux | Executable, `.desktop`, `.deb`, `.rpm`, tarball, separate user-level `install.sh`, and `PKGBUILD` |
 
-To install a locally built Debian/Ubuntu package, use `sudo apt install ./build/linux-amd64/radio-desktop_0.3.0_amd64.deb`. For the tarball, review the separate script and run `sh ./build/linux-amd64/install.sh ./build/linux-amd64/radio-desktop-0.3.0-linux-amd64.tar.gz`. Release downloads provide `install.sh` as its own asset; it is not inside the tarball. Use the matching architecture. macOS users can copy the app from the disk image to Applications. Locally built macOS packages are not automatically signed or notarized.
+To install a locally built Debian/Ubuntu package, use `sudo apt install ./build/linux-amd64/radio-desktop_0.4.0_amd64.deb`. For the tarball, review the separate script and run `sh ./build/linux-amd64/install.sh ./build/linux-amd64/radio-desktop-0.4.0-linux-amd64.tar.gz`. Release downloads provide `install.sh` as its own asset; it is not inside the tarball. Use the matching architecture. macOS users can copy the app from the disk image to Applications. Locally built macOS packages are not automatically signed or notarized.
 
 Windows installers install for the current user under `%LOCALAPPDATA%\Programs`, create a Start menu shortcut, and provide an uninstaller in Settings > Apps. Run `bun run build` on Windows to build the installer; when cross-compiling from Linux, install NSIS (`makensis`) first. Windows installation, tray behavior, media controls, and MP3/AAC/HLS playback still need a real-machine smoke test.
 
@@ -206,36 +206,31 @@ When distributing binaries, provide the corresponding source for that exact vers
 Update `mygo.json`, the application and directory User-Agent strings, and the version section in `CHANGELOG.md`. Keep both READMEs and user guides aligned with download formats and behavior. Run the checks above and validate release metadata before committing and tagging:
 
 ```sh
-go run ./tools/release -tag v0.3.0 -notes /tmp/radio-release-notes.md
-git tag -a v0.3.0 -m "Radio Desktop v0.3.0"
+go run ./tools/release -tag v0.4.0 -notes /tmp/radio-release-notes.md
+git tag -a v0.4.0 -m "Radio Desktop v0.4.0"
 ```
 
 Push the reviewed commit and tag to the GitHub remote. The release workflow builds Linux x86_64, macOS Apple Silicon (arm64) and Intel (amd64), and Windows x64 from the same commit. Wait for it to finish, run the manual Desktop smoke test for that tag, and download the draft's assets. Check the SHA256 entries, package versions and architectures, bundled licenses, source contents, and platform runtime requirements before publishing. The source archive is generated with `git archive` from the tagged commit and includes tracked build inputs and lockfiles. It is covered by the same checksum file as the installers.
 
-Publish the reviewed draft from GitHub or with `gh release edit v0.3.0 --draft=false --latest`. Record validation limits in the release notes, particularly unsigned macOS/Windows installers (Gatekeeper/SmartScreen) and any platform installation, auto-update, or playback checks that were not run. A newer package preserves the normal user-data directory, and writable installations can update in-app from published signed releases.
+Publish the reviewed draft from GitHub or with `gh release edit v0.4.0 --draft=false --latest`. Record validation limits in the release notes, particularly unsigned macOS/Windows installers (Gatekeeper/SmartScreen) and any platform installation, auto-update, or playback checks that were not run. A newer package preserves the normal user-data directory, and writable installations can update in-app from published signed releases.
 
 ## Source map
 
-The relay logs one warning per process after its classification state exceeds
-1024 distinct URLs. This is an observation threshold, not a cache size limit:
-entries remain until exit to preserve concurrent probes and revision checks.
-The warning contains no stream addresses. Typed HLS resources bypass this cache.
+The relay bounds its classification state (warning once past 1024 entries and evicting oldest entries past 2048) while preserving concurrent probes and revision checks. The warning contains no stream addresses. Typed HLS resources bypass this cache.
 
-Station rows use memoization and subscribe only to their own playback state.
-The 500-row Profiler regression verifies that playback changes update the
-active row, and a station switch updates the old and new rows. The list is
-not virtualized; measure scrolling on target WebViews before adding that
-complexity. This render-count check does not measure scrolling frame rate.
+Station rows and podcast episode rows use memoization, uniform fixed heights, and lightweight viewport virtualization (`useVirtualList`). The 500-row Profiler regression verifies that playback changes update only the active row, and a station switch updates only the old and new rows.
 
 | Path | Responsibility |
 | --- | --- |
 | `main.go` | App lifecycle, native menus, tray, system media integration |
-| `internal/app` | Bound application service, preferences, playback session metadata |
+| `internal/app` | Bound application service, preferences, playback session metadata, podcast RPCs |
 | `internal/directory` | Radio Browser discovery, failover, bootstrap, catalog synchronization |
-| `internal/store` | SQLite catalog, queries, favorites, history, preferences |
+| `internal/podcast` | RSS/Atom parser, Apple Podcasts directory, OPML 2.0, chapters/transcripts, offline download manager, refresh scheduler |
+| `internal/network` | Proxy routing, signed HLS relay, authenticated loopback Range file server |
+| `internal/store` | SQLite v3 catalog, podcast tables, queries, favorites, history, preferences |
 | `internal/icy` | ICY track title/artwork parsing and reconnects |
 | `internal/audio` | Linux application volume isolation |
-| `src/` | React UI, state, WebView audio playback, hls.js loading |
+| `src/` | React UI, split Zustand stores, live/VOD WebView audio playback, hls.js loading |
 | `locales/` | English and Simplified Chinese message catalogs |
 | `resources/` | Application and tray artwork |
 

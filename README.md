@@ -2,7 +2,7 @@
   <img src="resources/icon.svg" width="104" alt="Radio Desktop logo">
 </p>
 <h1 align="center">Radio Desktop</h1>
-<p align="center">Internet radio, at home on your desktop.</p>
+<p align="center">Internet radio and podcasts, at home on your desktop.</p>
 <p align="center">
   <a href="LICENSE"><img alt="License: GPL v3" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
   <img alt="Platforms: macOS, Linux and Windows" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey">
@@ -17,6 +17,7 @@ Browse stations around the world, find a favorite, and keep listening from the s
 ## Features
 
 - **A local radio catalog.** Search the [Radio Browser](https://www.radio-browser.info/) directory by station name, country, language, or tag. Filter by bitrate and sort by popularity, votes, name, bitrate, or randomly (one sample of up to 50, replaced with Shuffle). A small initial catalog is followed by a full background sync.
+- **Built-in podcasts.** Discover shows via Apple Podcasts search, 19 regional category charts, or random picks; subscribe via RSS/Atom, Apple URLs, or podcast homepages; organize episodes across Inbox, Continue, Saved, History, and Queue; download episodes for offline Range playback; use chapters, timestamped bookmarks, timed VTT/SRT subtitles, playback speed (0.5x–3.0x), per-show skip/cleanup settings, sleep at end of episode, and OPML 2.0 import/export.
 - **Your own collection.** Favorites, recently played stations, custom stations, and quick playback of a stream URL. Delisted favorites and history remain accessible.
 - **Live track information.** ICY titles and artwork when supplied by the broadcaster, plus an expanded station details view. Metadata follows stream changes and disconnects while paused.
 - **Desktop controls.** System tray, media play/pause keys, and Now Playing integration where supported by the OS and desktop environment.
@@ -42,7 +43,7 @@ Prebuilt packages support **Linux x86_64**, **macOS Apple Silicon (arm64) and In
 
 Each release includes a matching source archive, signed update manifests (`update-*.json`) and deltas, and `SHA256SUMS`. Download the checksum file and the packages you need into one directory, then verify the matching entries before installation (`sha256sum --ignore-missing --check SHA256SUMS` on Linux, or `shasum -a 256 <file>` on macOS). On Windows, compare `Get-FileHash <file> -Algorithm SHA256` with the corresponding checksum. Writable installations (macOS app bundles, Windows per-user installs, and Linux `install.sh` user installs) support signed in-app updates via **Check for Updates…** or **Settings → Software updates**; system package installs (`.deb` / `.rpm`) update via your package manager.
 
-For a Linux user-level installation (supports in-app updates), download both `install.sh` and the matching tarball, review the script, then run `sh ./install.sh ./radio-desktop-0.3.0-linux-amd64.tar.gz`. Debian/Ubuntu users can install the `.deb` with `sudo apt install ./radio-desktop_0.3.0_amd64.deb`, and Fedora/RHEL-based distributions can install the `.rpm` with `sudo dnf install ./radio-desktop-0.3.0-1.x86_64.rpm`.
+For a Linux user-level installation (supports in-app updates), download both `install.sh` and the matching tarball, review the script, then run `sh ./install.sh ./radio-desktop-0.4.0-linux-amd64.tar.gz`. Debian/Ubuntu users can install the `.deb` with `sudo apt install ./radio-desktop_0.4.0_amd64.deb`, and Fedora/RHEL-based distributions can install the `.rpm` with `sudo dnf install ./radio-desktop-0.4.0-1.x86_64.rpm`.
 
 Build from source using **Go 1.27.3 or newer** and **Bun 1.4.2** (the version used in CI):
 
@@ -74,7 +75,7 @@ Output goes into `build/<platform>-<architecture>/`. macOS builds produce an `.a
 
 1. Wait for the initial catalog, or select **Update catalog** in the sidebar.
 2. Search or filter the list, then click a station to play. Use the heart to save a favorite.
-3. Open **Play URL** to try a direct MP3/AAC/HLS stream, or **Add station** to save one.
+3. Open **Play URL** to try a direct MP3/AAC/HLS stream, **Add station** to save one, or switch to **Podcasts** in the sidebar to discover, subscribe, queue, and download shows.
 4. Open **Settings** to choose a language, theme, startup behavior, and close behavior. Closing the window hides it to the tray by default; use **Quit** in the tray or app menu to exit.
 
 See the [user guide](docs/user-guide.md) ([中文](docs/user-guide.zh-CN.md)) for shortcuts, backup instructions, network behavior, and troubleshooting.

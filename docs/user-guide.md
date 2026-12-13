@@ -32,6 +32,15 @@ Pausing disconnects the metadata connection too; resuming opens a fresh one.
 
 **Play URL** previews an HTTP(S) stream without saving it. Use a direct audio or HLS URL, rather than a station's website. **Add station** saves a name, stream URL, and optional homepage to **My stations**. Temporary URL previews cannot be favorited; save them as a custom station first. Deleting a custom station removes its saved entry.
 
+## Podcasts
+
+Use the **Podcasts** section in the sidebar to browse **Subscriptions**, **Discover**, **Library**, **Queue**, and **Downloads**:
+
+- **Discover & subscribe:** Search Apple Podcasts, switch regions, browse 19 category charts, or try **Surprise me**. Use **Add podcast** to preview and subscribe to an RSS 2.0/Atom feed, Apple Podcasts URL, or podcast website (single-feed webpages are auto-discovered). **Import OPML** and **Export OPML** let you migrate subscriptions in OPML 2.0 format.
+- **Library & queue:** Track new releases in **Inbox** (with **Dismiss**), resume in **Continue**, bookmark episodes in **Saved**, browse **History**, or filter **All episodes** with batch played/unplayed actions. Use **Add to queue** or **Play next** to line up episodes; enable **Auto-play next** to advance automatically when an episode finishes.
+- **Playback, chapters, bookmarks & subtitles:** Podcast playback supports scrubbing, skip back/forward, speed control (0.5x–3.0x), and per-show settings (speed, sort order, skip intro/outro, completion threshold, auto-download, and auto-cleanup). Click the player bar to open episode details with **Show notes**, **Chapters** (Podcasting 2.0 JSON / Podlove), timestamped **Bookmarks**, and synced **Subtitles** (RSS `<podcast:transcript>` or imported local `.vtt`/`.srt` files).
+- **Offline downloads:** Download episodes for offline playback with Range resume and automatic audio verification. Completed offline files are played locally through an authenticated loopback server. Unsubscribing keeps local progress, bookmarks, and downloaded files.
+
 ## Favorites, history, and settings
 
 Stations removed from the latest directory remain visible in Favorites and
@@ -59,9 +68,10 @@ Settings persist locally. Network proxy changes require fully quitting and reope
 | Update interval | Check catalog age at startup; default 7 days; 0 disables automatic updates, except the initial catalog download |
 | Closing the window | Hide and keep playing (default), or quit |
 | Network proxy | Automatic (default), manual proxy, or direct; restart after applying changes |
+| Podcasts | Default region, refresh interval, default playback speed, auto-play next in queue, download folder, and OPML import/export |
 | Software updates | Check for updates manually, toggle daily background checks and automatic download/install (for writable installs) |
 
-The sleep timer stops playback at the deadline, including after switching stations. It resets when you quit the app.
+The sleep timer stops playback at the deadline, including after switching stations. During active podcast playback, **End of episode** stops playback when the current episode finishes (taking precedence over queue auto-next). It resets when you quit the app.
 
 Closing a window usually leaves playback running. Use the tray to reopen it, control playback, or quit. If the desktop has no usable tray, the app quits on close. Media key and Now Playing availability varies by platform and desktop environment.
 
@@ -75,7 +85,9 @@ Use **Cmd** on macOS and **Ctrl** on Linux and Windows.
 | --- | --- |
 | Space | Play/pause in the station view, outside interactive controls |
 | ↑ / ↓, Enter | Select a station, then play the selection |
-| Cmd/Ctrl+F | Return to the station view and focus search |
+| Cmd/Ctrl+F | Focus the active search box (dismissing station/episode details or Settings) |
+| Alt+← / Alt+→ | Skip backward or forward during podcast playback |
+| `[` / `]` | Decrease or increase podcast playback speed by 0.25x |
 | Cmd/Ctrl+N | Add a custom station |
 | Cmd/Ctrl+L | Play a URL |
 | Cmd/Ctrl+, | Open Settings |
@@ -93,9 +105,9 @@ No Radio Desktop account is required. The app stores the catalog, favorites, cus
 | Linux | `${XDG_CONFIG_HOME:-~/.config}/radio-desktop/` |
 | Windows | `%APPDATA%\radio-desktop\` |
 
-To back up or restore, **quit the app completely** and copy the entire directory, including any `radio.db-wal` and `radio.db-shm` files that remain. Hiding the window is not quitting. There is currently no built-in import/export or cloud synchronization.
+To back up or restore, **quit the app completely** and copy the entire directory, including any `radio.db-wal` and `radio.db-shm` files that remain (and the `podcasts/` offline audio subfolder if desired). Hiding the window is not quitting. Podcast subscriptions can also be exported and imported via OPML 2.0.
 
-Network connections include Radio Browser server discovery and catalog downloads, a Radio Browser click report when a directory station starts playing, station audio streams, an extra ICY metadata connection where applicable, station/track artwork requests, and GitHub Releases update checks/downloads (when automatic updates are enabled or checked manually). HLS resources loaded by hls.js are requested through the Go backend. Those services can see your IP address and their requested resources. Browsing the cached catalog is local. Some streams use unencrypted HTTP.
+Network connections include Radio Browser server discovery and catalog downloads, a Radio Browser click report when a directory station starts playing, station audio streams, an extra ICY metadata connection where applicable, station/track artwork requests, Apple Podcasts search/charts requests when browsing Discover, podcast RSS/Atom feed refreshes and enclosure/chapter/transcript downloads, and GitHub Releases update checks/downloads (when automatic updates are enabled or checked manually). HLS resources loaded by hls.js are requested through the Go backend. Those services can see your IP address and their requested resources. Browsing cached radio stations and local podcast libraries is offline. Some streams use unencrypted HTTP.
 
 Station data is maintained by Radio Browser contributors; availability, metadata accuracy, and broadcast rights are controlled by the relevant providers.
 
