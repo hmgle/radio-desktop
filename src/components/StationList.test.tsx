@@ -123,3 +123,24 @@ it("retries a failed page without losing rows or automatically fetching again", 
   expect(useRadio.getState().loadMore).toHaveBeenCalledOnce();
   expect(useRadio.getState().refresh).not.toHaveBeenCalled();
 });
+
+it("clamps virtual scroll range when item count shrinks after deep scroll and keeps sentinel outside padded rows", () => {
+  const getter = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(480);
+  try {
+    const rows = Array.from({ length: 500 }, (_, i) => station(String(i)));
+    useRadio.setState({ items: rows, total: 600 });
+    render(<StationList />);
+    const list = screen.getByRole("listbox");
+    fireEvent.scroll(list, { target: { scrollTop: 28_000 } });
+    expect(screen.queryAllByRole("option").length).toBeGreaterThan(0);
+
+    // Shrink list from 500 to 100 items while scrolled far down: must immediately render valid rows.
+    act(() => useRadio.setState({ items: rows.slice(0, 100), total: 100 }));
+    expect(screen.queryAllByRole("option").length).toBeGreaterThan(0);
+    // Sentinel (observed on 600-total render) must sit after the virtualized padded container, not inside it.
+    const observedSentinel = observers[0]?.observe.mock.calls[0]?.[0] as HTMLElement | undefined;
+    expect(observedSentinel?.previousElementSibling?.getAttribute("style")).toContain("padding-top");
+  } finally {
+    getter.mockRestore();
+  }
+});

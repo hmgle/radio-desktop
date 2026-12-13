@@ -4,7 +4,7 @@ import { usePodcast, type PodcastSortKey, type PodcastStatusFilter } from "../..
 import { useVirtualList } from "../../hooks/useVirtualList";
 import { EpisodeRow, PodcastIcon } from "./EpisodeRow";
 
-const ROW_HEIGHT = 72;
+const ROW_HEIGHT = 76; // 72px row + 4px gap-1
 
 export function PodcastShowDetail() {
   const selectedFeedId = usePodcast((s) => s.selectedFeedId);
@@ -24,6 +24,10 @@ export function PodcastShowDetail() {
   const listRef = useRef<HTMLDivElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const virtual = useVirtualList(listRef, episodes.length, ROW_HEIGHT);
+
+  useEffect(() => {
+    return () => usePodcast.getState().clearSelectedEpisodes();
+  }, []);
 
   useEffect(() => {
     const el = sentinelRef.current;
@@ -201,19 +205,21 @@ export function PodcastShowDetail() {
             {m.podcastEmptyEpisodes()}
           </div>
         ) : (
-          <div style={{ paddingTop: virtual.paddingTop, paddingBottom: virtual.paddingBottom }} className="flex flex-col gap-1">
-            {episodes.slice(virtual.start, virtual.end).map((ep) => (
-              <EpisodeRow
-                key={ep.id}
-                episode={ep}
-                selectable
-                checked={selectedIds.includes(ep.id)}
-                onToggleCheck={(id) => usePodcast.getState().toggleEpisodeSelected(id)}
-              />
-            ))}
+          <>
+            <div style={{ paddingTop: virtual.paddingTop, paddingBottom: virtual.paddingBottom }} className="flex flex-col gap-1">
+              {episodes.slice(virtual.start, virtual.end).map((ep) => (
+                <EpisodeRow
+                  key={ep.id}
+                  episode={ep}
+                  selectable
+                  checked={selectedIds.includes(ep.id)}
+                  onToggleCheck={(id) => usePodcast.getState().toggleEpisodeSelected(id)}
+                />
+              ))}
+            </div>
             <div ref={sentinelRef} className="h-4" />
             {loadingMore && <p className="py-2 text-center text-xs text-neutral-400">{m.loading()}</p>}
-          </div>
+          </>
         )}
       </div>
     </div>

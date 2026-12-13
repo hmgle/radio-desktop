@@ -59,6 +59,15 @@ export function useVirtualList(
     [containerRef, itemCount, itemHeight],
   );
 
+  // Keep DOM scrollTop within bounds when the list shrinks (e.g. filter/search narrowed).
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || viewportHeight <= 0) return;
+    const maxScroll = Math.max(0, itemCount * itemHeight - viewportHeight);
+    if (el.scrollTop > maxScroll) el.scrollTop = maxScroll;
+    setScrollTop((prev) => (prev > maxScroll ? maxScroll : prev));
+  }, [containerRef, itemCount, itemHeight, viewportHeight]);
+
   // When unmeasured (e.g. initial SSR/jsdom test render), render items directly
   // so unit tests querying list rows never see an empty viewport.
   if (viewportHeight <= 0 || itemCount <= 60) {
@@ -71,9 +80,12 @@ export function useVirtualList(
     };
   }
 
-  const start = Math.max(0, Math.floor(scrollTop / itemHeight) - overscan);
+  const maxScrollTop = Math.max(0, itemCount * itemHeight - viewportHeight);
+  const clampedScrollTop = Math.min(Math.max(0, scrollTop), maxScrollTop);
   const visibleCount = Math.ceil(viewportHeight / itemHeight) + overscan * 2;
-  const end = Math.min(itemCount, start + visibleCount);
+  const maxStart = Math.max(0, itemCount - 1);
+  const start = Math.min(maxStart, Math.max(0, Math.floor(clampedScrollTop / itemHeight) - overscan));
+  const end = Math.min(itemCount, Math.max(start + 1, start + visibleCount));
   return {
     start,
     end,

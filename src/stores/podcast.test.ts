@@ -200,4 +200,42 @@ describe("podcast store", () => {
     await usePodcast.getState().unsubscribeFeed("f1");
     expect(usePodcast.getState().discoverItems[0]?.localFeedId).toBeUndefined();
   });
+
+  it("preserves loaded multi-page range on podcastChanged events and clears selections on filter/view changes", async () => {
+    const { Service, events } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+
+    const mkEps = (start: number, count: number) =>
+      Array.from({ length: count }, (_, i) => ({ ...sampleEp, id: `ep-${start + i}`, title: `Ep ${start + i}` }));
+
+    vi.mocked(Service.podcastListFeeds).mockResolvedValue([sampleFeed]);
+    vi.mocked(Service.podcastListDownloads).mockResolvedValue([]);
+    vi.mocked(Service.podcastDownloadStats).mockResolvedValue({
+      downloads: 0, completed: 0, bytes: 0, availableBytes: 0, directory: "",
+    });
+    vi.mocked(Service.podcastLibrary)
+      .mockResolvedValueOnce({ items: mkEps(0, 100), total: 250, offset: 0, hasMore: true })
+      .mockResolvedValueOnce({ items: mkEps(100, 100), total: 250, offset: 100, hasMore: true })
+      .mockResolvedValueOnce({ items: mkEps(0, 200), total: 250, offset: 0, hasMore: true })
+      .mockResolvedValueOnce({ items: mkEps(0, 5), total: 5, offset: 0, hasMore: false });
+
+    usePodcast.getState().initListeners();
+    await usePodcast.getState().loadLibrary(true);
+    await usePodcast.getState().loadLibrary(false);
+    expect(usePodcast.getState().libraryItems).toHaveLength(200);
+
+    // Select an episode on page 2, then trigger a downloads event -> must preserve 200 items, NOT reset to 100!
+    usePodcast.getState().toggleEpisodeSelected("ep-150");
+    const onChanged = vi.mocked(events.podcastChanged.on).mock.calls[0]![0];
+    onChanged("downloads");
+    await vi.waitFor(() => {
+      expect(Service.podcastLibrary).toHaveBeenCalledWith(expect.objectContaining({ limit: 200, offset: 0 }));
+    });
+    expect(usePodcast.getState().libraryItems).toHaveLength(200);
+    expect(usePodcast.getState().selectedEpisodeIds).toEqual(["ep-150"]);
+
+    // Changing filter clears selectedEpisodeIds so invisible items are never batch-marked.
+    usePodcast.getState().setLibraryFilter({ libraryQuery: "narrow" });
+    expect(usePodcast.getState().selectedEpisodeIds).toEqual([]);
+  });
 });

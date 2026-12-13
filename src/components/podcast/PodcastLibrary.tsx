@@ -9,7 +9,7 @@ import {
 import { useVirtualList } from "../../hooks/useVirtualList";
 import { EpisodeRow } from "./EpisodeRow";
 
-const ROW_HEIGHT = 76;
+const ROW_HEIGHT = 80; // 76px row + 4px gap-1
 
 export function PodcastLibrary() {
   const view = usePodcast((s) => s.libraryView);
@@ -32,6 +32,7 @@ export function PodcastLibrary() {
   useEffect(() => {
     void usePodcast.getState().loadFeeds();
     void usePodcast.getState().loadLibrary(true);
+    return () => usePodcast.getState().clearSelectedEpisodes();
   }, []);
 
   useEffect(() => {
@@ -175,21 +176,23 @@ export function PodcastLibrary() {
             {m.podcastEmptyEpisodes()}
           </div>
         ) : (
-          <div style={{ paddingTop: virtual.paddingTop, paddingBottom: virtual.paddingBottom }} className="flex flex-col gap-1">
-            {items.slice(virtual.start, virtual.end).map((ep) => (
-              <EpisodeRow
-                key={ep.id}
-                episode={ep}
-                showFeedName
-                selectable
-                inboxMode={view === "inbox"}
-                checked={selectedIds.includes(ep.id)}
-                onToggleCheck={(id) => usePodcast.getState().toggleEpisodeSelected(id)}
-              />
-            ))}
+          <>
+            <div style={{ paddingTop: virtual.paddingTop, paddingBottom: virtual.paddingBottom }} className="flex flex-col gap-1">
+              {items.slice(virtual.start, virtual.end).map((ep) => (
+                <EpisodeRow
+                  key={ep.id}
+                  episode={ep}
+                  showFeedName
+                  selectable
+                  inboxMode={view === "inbox"}
+                  checked={selectedIds.includes(ep.id)}
+                  onToggleCheck={(id) => usePodcast.getState().toggleEpisodeSelected(id)}
+                />
+              ))}
+            </div>
             <div ref={sentinelRef} className="h-4" />
             {loadingMore && <p className="py-2 text-center text-xs text-neutral-400">{m.loading()}</p>}
-          </div>
+          </>
         )}
       </div>
     </div>

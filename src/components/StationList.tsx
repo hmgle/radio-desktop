@@ -8,7 +8,7 @@ import { useVirtualList } from "../hooks/useVirtualList";
 import { EqBars, HeartIcon, RadioIcon, CountryFlag } from "./ui";
 import { ErrorDetails } from "./ErrorDetails";
 
-const STATION_ROW_HEIGHT = 60;
+const STATION_ROW_HEIGHT = 64; // 60px row + 4px gap-1
 
 export const StationRow = memo(function StationRow(props: {
   station: Station;
@@ -270,20 +270,22 @@ export function StationList() {
           )}
         </div>
       ) : (
-        <div style={{ paddingTop: virtual.paddingTop, paddingBottom: virtual.paddingBottom }} className="flex flex-col gap-1">
-          {items.slice(virtual.start, virtual.end).map((st, offset) => {
-            const idx = virtual.start + offset;
-            return (
-              <StationRow
-                key={st.stationuuid}
-                optionId={`station-opt-${st.stationuuid}`}
-                station={st}
-                selected={idx === selectedIdx}
-                index={idx}
-                onSelect={setSelectedIdx}
-              />
-            );
-          })}
+        <>
+          <div style={{ paddingTop: virtual.paddingTop, paddingBottom: virtual.paddingBottom }} className="flex flex-col gap-1">
+            {items.slice(virtual.start, virtual.end).map((st, offset) => {
+              const idx = virtual.start + offset;
+              return (
+                <StationRow
+                  key={st.stationuuid}
+                  optionId={`station-opt-${st.stationuuid}`}
+                  station={st}
+                  selected={idx === selectedIdx}
+                  index={idx}
+                  onSelect={setSelectedIdx}
+                />
+              );
+            })}
+          </div>
           <div ref={sentinelRef} className="h-4" />
           {!searchError && (
             <p className="py-2 text-center text-[11px] text-neutral-400">
@@ -296,7 +298,7 @@ export function StationList() {
                     : m.shown(items.length, total)}
             </p>
           )}
-        </div>
+        </>
       )}
       {searchError && (
         <div role="alert" className="my-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">

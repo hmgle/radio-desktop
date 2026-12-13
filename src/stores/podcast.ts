@@ -24,6 +24,41 @@ export type PodcastStatusFilter = "all" | "unplayed" | "progress" | "played";
 export type PodcastSortKey = "newest" | "oldest" | "title";
 
 const PAGE_SIZE = 100;
+const MAX_BACKEND_PAGE = 500;
+
+async function fetchLibraryRange(
+  signal: AbortSignal,
+  base: {
+    view: string;
+    feedId: string;
+    query: string;
+    status: string;
+    sort: string;
+    downloadedOnly: boolean;
+  },
+  offset: number,
+  targetCount: number,
+) {
+  const items: PodcastEpisodeDetail[] = [];
+  let total = 0;
+  let cursor = offset;
+  let remaining = Math.max(PAGE_SIZE, targetCount);
+  while (remaining > 0) {
+    const chunk = Math.min(remaining, MAX_BACKEND_PAGE);
+    const page = await callWithSignal(Service.podcastLibrary, signal, {
+      ...base,
+      limit: chunk,
+      offset: cursor,
+    });
+    if (signal.aborted) return null;
+    total = page.total;
+    items.push(...page.items);
+    if (page.items.length < chunk || cursor + page.items.length >= page.total) break;
+    cursor += page.items.length;
+    remaining -= page.items.length;
+  }
+  return { items, total };
+}
 
 interface PodcastState {
   // Subscriptions & show detail
@@ -103,7 +138,7 @@ interface PodcastState {
   loadFeeds: (query?: string) => Promise<void>;
   setFeedsQuery: (q: string) => void;
   openShow: (feedId: string | null) => Promise<void>;
-  loadShowEpisodes: (reset?: boolean) => Promise<void>;
+  loadShowEpisodes: (mode?: boolean | "preserve") => Promise<void>;
   setShowFilter: (patch: Partial<Pick<PodcastState, "showQuery" | "showStatus" | "showSort" | "showDownloadedOnly">>) => void;
   refreshFeeds: (feedId?: string) => Promise<PodcastRefreshResult[]>;
   unsubscribeFeed: (feedId: string) => Promise<void>;
@@ -113,7 +148,7 @@ interface PodcastState {
 
   setLibraryView: (view: PodcastLibraryView) => void;
   setLibraryFilter: (patch: Partial<Pick<PodcastState, "libraryFeedId" | "libraryQuery" | "libraryStatus" | "librarySort" | "libraryDownloadedOnly">>) => void;
-  loadLibrary: (reset?: boolean) => Promise<void>;
+  loadLibrary: (mode?: boolean | "preserve") => Promise<void>;
 
   toggleEpisodeSelected: (id: string) => void;
   clearSelectedEpisodes: () => void;
@@ -264,22 +299,22 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       const s = get();
       if (reason === "feeds" || reason === "settings") {
         void s.loadFeeds();
-        if (s.selectedFeedId) void s.loadShowEpisodes(true);
+        if (s.selectedFeedId) void s.loadShowEpisodes("preserve");
       }
       if (reason === "episodes" || reason === "feeds") {
-        void s.loadLibrary(true);
-        if (s.selectedFeedId) void s.loadShowEpisodes(true);
+        void s.loadLibrary("preserve");
+        if (s.selectedFeedId) void s.loadShowEpisodes("preserve");
         void s.loadFeeds();
       }
       if (reason === "queue") {
         void s.loadQueue();
-        if (s.selectedFeedId) void s.loadShowEpisodes(true);
-        void s.loadLibrary(true);
+        if (s.selectedFeedId) void s.loadShowEpisodes("preserve");
+        void s.loadLibrary("preserve");
       }
       if (reason === "downloads") {
         void s.loadDownloads();
-        if (s.selectedFeedId) void s.loadShowEpisodes(true);
-        void s.loadLibrary(true);
+        if (s.selectedFeedId) void s.loadShowEpisodes("preserve");
+        void s.loadLibrary("preserve");
       }
     });
   },
@@ -317,42 +352,54 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     await get().loadShowEpisodes(true);
   },
 
-  loadShowEpisodes: async (reset = true) => {
+  loadShowEpisodes: async (mode: boolean | "preserve" = true) => {
     const s = get();
     if (!s.selectedFeedId) return;
-    if (!reset && (s.showLoading || s.showLoadingMore || s.showEpisodes.length >= s.showTotal)) return;
+    const isNextPage = mode === false;
+    const preserve = mode === "preserve";
+    if (isNextPage && (s.showLoading || s.showLoadingMore || s.showEpisodes.length >= s.showTotal)) return;
     showAbort?.abort();
     const ctrl = new AbortController();
     showAbort = ctrl;
-    const offset = reset ? 0 : s.showEpisodes.length;
-    set(reset ? { showLoading: true, showLoadingMore: false } : { showLoadingMore: true });
+    const offset = isNextPage ? s.showEpisodes.length : 0;
+    const limit = preserve ? Math.max(PAGE_SIZE, s.showEpisodes.length) : PAGE_SIZE;
+    if (isNextPage) set({ showLoadingMore: true });
+    else if (!preserve) set({ showLoading: true, showLoadingMore: false });
     try {
-      const page = await callWithSignal(Service.podcastLibrary, ctrl.signal, {
-        view: "all",
-        feedId: s.selectedFeedId,
-        query: s.showQuery,
-        status: s.showStatus,
-        sort: s.showSort,
-        downloadedOnly: s.showDownloadedOnly,
-        limit: PAGE_SIZE,
+      const result = await fetchLibraryRange(
+        ctrl.signal,
+        {
+          view: "all",
+          feedId: s.selectedFeedId,
+          query: s.showQuery,
+          status: s.showStatus,
+          sort: s.showSort,
+          downloadedOnly: s.showDownloadedOnly,
+        },
         offset,
+        limit,
+      );
+      if (!result || ctrl.signal.aborted) return;
+      set((st) => {
+        const nextItems = isNextPage ? [...st.showEpisodes, ...result.items] : result.items;
+        const visibleIds = new Set(nextItems.map((ep) => ep.id));
+        return {
+          showEpisodes: nextItems,
+          showTotal: result.total,
+          showLoading: false,
+          showLoadingMore: false,
+          selectedEpisodeIds: st.selectedEpisodeIds.filter((id) => visibleIds.has(id)),
+        };
       });
-      if (ctrl.signal.aborted) return;
-      set((st) => ({
-        showEpisodes: reset ? page.items : [...st.showEpisodes, ...page.items],
-        showTotal: page.total,
-        showLoading: false,
-        showLoadingMore: false,
-      }));
     } catch (e) {
       if (ctrl.signal.aborted || isAbortError(e)) return;
       set({ showLoading: false, showLoadingMore: false });
-      notifyError(e, () => get().loadShowEpisodes(reset));
+      notifyError(e, () => get().loadShowEpisodes(mode));
     }
   },
 
   setShowFilter: (patch) => {
-    set(patch);
+    set({ ...patch, selectedEpisodeIds: [] });
     void get().loadShowEpisodes(true);
   },
 
@@ -362,8 +409,8 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       const results = await Service.podcastRefresh(feedId);
       set({ refreshingFeeds: false });
       await get().loadFeeds();
-      if (get().selectedFeedId) void get().loadShowEpisodes(true);
-      void get().loadLibrary(true);
+      if (get().selectedFeedId) void get().loadShowEpisodes("preserve");
+      void get().loadLibrary("preserve");
       return results;
     } catch (e) {
       set({ refreshingFeeds: false });
@@ -435,40 +482,52 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   },
 
   setLibraryFilter: (patch) => {
-    set(patch);
+    set({ ...patch, selectedEpisodeIds: [] });
     void get().loadLibrary(true);
   },
 
-  loadLibrary: async (reset = true) => {
+  loadLibrary: async (mode: boolean | "preserve" = true) => {
     const s = get();
-    if (!reset && (s.libraryLoading || s.libraryLoadingMore || s.libraryItems.length >= s.libraryTotal)) return;
+    const isNextPage = mode === false;
+    const preserve = mode === "preserve";
+    if (isNextPage && (s.libraryLoading || s.libraryLoadingMore || s.libraryItems.length >= s.libraryTotal)) return;
     libraryAbort?.abort();
     const ctrl = new AbortController();
     libraryAbort = ctrl;
-    const offset = reset ? 0 : s.libraryItems.length;
-    set(reset ? { libraryLoading: true, libraryLoadingMore: false } : { libraryLoadingMore: true });
+    const offset = isNextPage ? s.libraryItems.length : 0;
+    const limit = preserve ? Math.max(PAGE_SIZE, s.libraryItems.length) : PAGE_SIZE;
+    if (isNextPage) set({ libraryLoadingMore: true });
+    else if (!preserve) set({ libraryLoading: true, libraryLoadingMore: false });
     try {
-      const page = await callWithSignal(Service.podcastLibrary, ctrl.signal, {
-        view: s.libraryView,
-        feedId: s.libraryFeedId,
-        query: s.libraryQuery,
-        status: s.libraryStatus,
-        sort: s.librarySort,
-        downloadedOnly: s.libraryDownloadedOnly,
-        limit: PAGE_SIZE,
+      const result = await fetchLibraryRange(
+        ctrl.signal,
+        {
+          view: s.libraryView,
+          feedId: s.libraryFeedId,
+          query: s.libraryQuery,
+          status: s.libraryStatus,
+          sort: s.librarySort,
+          downloadedOnly: s.libraryDownloadedOnly,
+        },
         offset,
+        limit,
+      );
+      if (!result || ctrl.signal.aborted) return;
+      set((st) => {
+        const nextItems = isNextPage ? [...st.libraryItems, ...result.items] : result.items;
+        const visibleIds = new Set(nextItems.map((ep) => ep.id));
+        return {
+          libraryItems: nextItems,
+          libraryTotal: result.total,
+          libraryLoading: false,
+          libraryLoadingMore: false,
+          selectedEpisodeIds: st.selectedEpisodeIds.filter((id) => visibleIds.has(id)),
+        };
       });
-      if (ctrl.signal.aborted) return;
-      set((st) => ({
-        libraryItems: reset ? page.items : [...st.libraryItems, ...page.items],
-        libraryTotal: page.total,
-        libraryLoading: false,
-        libraryLoadingMore: false,
-      }));
     } catch (e) {
       if (ctrl.signal.aborted || isAbortError(e)) return;
       set({ libraryLoading: false, libraryLoadingMore: false });
-      notifyError(e, () => get().loadLibrary(reset));
+      notifyError(e, () => get().loadLibrary(mode));
     }
   },
 
@@ -487,8 +546,8 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     try {
       await Service.podcastMarkEpisodes(ids, played);
       set({ selectedEpisodeIds: [] });
-      if (get().selectedFeedId) void get().loadShowEpisodes(true);
-      void get().loadLibrary(true);
+      if (get().selectedFeedId) void get().loadShowEpisodes("preserve");
+      void get().loadLibrary("preserve");
       void get().loadFeeds();
     } catch (e) {
       notifyError(e, () => get().markEpisodes(ids, played));
@@ -498,8 +557,8 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   toggleSaveEpisode: async (ep) => {
     try {
       await Service.podcastSaveEpisode(ep.id, !ep.saved);
-      if (get().selectedFeedId) void get().loadShowEpisodes(true);
-      void get().loadLibrary(true);
+      if (get().selectedFeedId) void get().loadShowEpisodes("preserve");
+      void get().loadLibrary("preserve");
       void get().loadQueue();
     } catch (e) {
       notifyError(e, () => get().toggleSaveEpisode(ep));
@@ -512,6 +571,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       set((s) => ({
         libraryItems: s.libraryView === "inbox" ? s.libraryItems.filter((ep) => ep.id !== episodeId) : s.libraryItems,
         libraryTotal: s.libraryView === "inbox" ? Math.max(0, s.libraryTotal - 1) : s.libraryTotal,
+        selectedEpisodeIds: s.selectedEpisodeIds.filter((id) => id !== episodeId),
       }));
     } catch (e) {
       notifyError(e, () => get().dismissInbox(episodeId));
