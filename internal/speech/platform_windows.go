@@ -27,11 +27,6 @@ func pythonExecutable(runtimeDir string) string {
 	return filepath.Join(runtimeDir, "Scripts", "python.exe")
 }
 
-func isExecutableFile(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && !info.IsDir()
-}
-
 // ResourceLock holds a Windows file lock on <dataDir>/speech/resources.lock.
 type ResourceLock struct {
 	f *os.File

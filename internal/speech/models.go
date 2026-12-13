@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -322,6 +323,9 @@ func checkTool(ctx context.Context, bin string, flag string, sentinel error) (st
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", "", ctx.Err()
+		}
+		if hasPathSeparator(resolved, runtime.GOOS) && !strings.Contains(err.Error(), resolved) {
+			return "", "", fmt.Errorf("%w: %s: %v", sentinel, resolved, err)
 		}
 		return "", "", fmt.Errorf("%w: %v", sentinel, err)
 	}

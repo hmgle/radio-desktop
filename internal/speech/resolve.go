@@ -17,7 +17,7 @@ import (
 // still locate user-installed tools.
 func resolveToolPath(bin string) string {
 	home, _ := os.UserHomeDir()
-	return resolveToolPathWith(bin, runtime.GOOS, home, os.Getenv, exec.LookPath, isExecutableFile)
+	return resolveToolPathWith(bin, runtime.GOOS, home, os.Getenv, exec.LookPath)
 }
 
 func resolveToolPathWith(
@@ -26,31 +26,31 @@ func resolveToolPathWith(
 	home string,
 	getenv func(string) string,
 	lookPath func(string) (string, error),
-	isExec func(string) bool,
 ) string {
 	bin = strings.TrimSpace(bin)
 	if bin == "" {
 		return ""
 	}
+	explicit := hasPathSeparator(bin, goos)
 	bin = expandHomePath(bin, goos, home)
-	if hasPathSeparator(bin, goos) {
+	if explicit || hasPathSeparator(bin, goos) {
 		return bin
 	}
 	if resolved, err := lookPath(bin); err == nil && resolved != "" {
 		return resolved
 	}
 	for _, dir := range commonToolDirs(goos, home, getenv) {
-		for _, candidate := range candidateExecutables(dir, bin, goos, getenv) {
-			if isExec(candidate) {
-				return candidate
-			}
+		candidate := joinForOS(goos, dir, bin)
+		if resolved, err := lookPath(candidate); err == nil && resolved != "" {
+			return resolved
 		}
 	}
 	return bin
 }
 
 func expandHomePath(p, goos, home string) string {
-	if home == "" {
+	home = strings.TrimSpace(home)
+	if !isAbsForOS(home, goos) {
 		return p
 	}
 	if p == "~" {
@@ -111,66 +111,7 @@ func joinForOS(goos string, parts ...string) string {
 	return path.Join(parts...)
 }
 
-// hasWindowsExt mirrors os/exec's hasExt helper for Windows executables.
-func hasWindowsExt(name string) bool {
-	i := strings.LastIndex(name, ".")
-	if i < 0 {
-		return false
-	}
-	return strings.LastIndexAny(name, `:\/`) < i
-}
-
-// windowsPathExts mirrors os/exec's pathExt helper on Windows.
-func windowsPathExts(getenv func(string) string) []string {
-	var raw string
-	if getenv != nil {
-		raw = getenv("PATHEXT")
-	}
-	if raw == "" {
-		return []string{".com", ".exe", ".bat", ".cmd"}
-	}
-	var exts []string
-	for _, e := range strings.Split(strings.ToLower(raw), ";") {
-		e = strings.TrimSpace(e)
-		if e == "" {
-			continue
-		}
-		if e[0] != '.' {
-			e = "." + e
-		}
-		exts = append(exts, e)
-	}
-	return exts
-}
-
-func candidateExecutables(dir, bin, goos string, getenv func(string) string) []string {
-	primary := joinForOS(goos, dir, bin)
-	if goos != "windows" {
-		return []string{primary}
-	}
-	exts := windowsPathExts(getenv)
-	if len(exts) == 0 {
-		return []string{primary}
-	}
-	out := make([]string, 0, len(exts)+1)
-	if hasWindowsExt(bin) {
-		out = append(out, primary)
-	}
-	for _, ext := range exts {
-		out = append(out, primary+ext)
-	}
-	return out
-}
-
 func commonToolDirs(goos, home string, getenv func(string) string) []string {
-	var raw []string
-	add := func(dir string) {
-		dir = strings.TrimSpace(dir)
-		if !isAbsForOS(dir, goos) {
-			return
-		}
-		raw = append(raw, dir)
-	}
 	if getenv == nil {
 		getenv = func(string) string { return "" }
 	}
@@ -179,73 +120,55 @@ func commonToolDirs(goos, home string, getenv func(string) string) []string {
 		home = ""
 	}
 
-	switch goos {
-	case "darwin":
+	var raw []string
+	add := func(dir string) {
+		dir = strings.TrimSpace(dir)
+		if isAbsForOS(dir, goos) {
+			raw = append(raw, dir)
+		}
+	}
+	addHome := func(parts ...string) {
+		if home != "" {
+			add(joinForOS(goos, append([]string{home}, parts...)...))
+		}
+	}
+	addEnvSub := func(envKey string, parts ...string) {
+		if base := strings.TrimSpace(getenv(envKey)); isAbsForOS(base, goos) {
+			add(joinForOS(goos, append([]string{base}, parts...)...))
+		}
+	}
+
+	if goos == "windows" {
+		addHome(".local", "bin")
+		addEnvSub("CARGO_HOME", "bin")
+		addHome(".cargo", "bin")
+		addEnvSub("LOCALAPPDATA", "Microsoft", "WinGet", "Links")
+		addEnvSub("ProgramData", "chocolatey", "bin")
+		addHome("scoop", "shims")
+	} else {
 		add(getenv("XDG_BIN_HOME"))
-		if home != "" {
-			add(joinForOS(goos, home, ".local", "bin"))
+		addHome(".local", "bin")
+		addEnvSub("CARGO_HOME", "bin")
+		addHome(".cargo", "bin")
+		addHome("bin")
+		if goos == "darwin" {
+			add("/opt/homebrew/bin")
+			add("/opt/homebrew/sbin")
+			add("/usr/local/bin")
+			add("/usr/local/sbin")
+			add("/opt/local/bin")
+			add("/opt/local/sbin")
+		} else {
+			add("/usr/local/bin")
+			add("/usr/local/sbin")
+			add("/home/linuxbrew/.linuxbrew/bin")
+			add("/snap/bin")
 		}
-		if cargoHome := strings.TrimSpace(getenv("CARGO_HOME")); isAbsForOS(cargoHome, goos) {
-			add(joinForOS(goos, cargoHome, "bin"))
-		}
-		if home != "" {
-			add(joinForOS(goos, home, ".cargo", "bin"))
-			add(joinForOS(goos, home, "bin"))
-		}
-		add("/opt/homebrew/bin")
-		add("/opt/homebrew/sbin")
-		add("/usr/local/bin")
-		add("/usr/local/sbin")
-		add("/opt/local/bin")
-		add("/opt/local/sbin")
-		if home != "" {
-			add(joinForOS(goos, home, ".nix-profile", "bin"))
-		}
+		addHome(".nix-profile", "bin")
 		add("/nix/var/nix/profiles/default/bin")
-		add("/run/current-system/sw/bin")
-		add("/usr/bin")
-		add("/bin")
-		add("/usr/sbin")
-		add("/sbin")
-	case "windows":
-		if home != "" {
-			add(joinForOS(goos, home, ".local", "bin"))
+		if goos == "darwin" {
+			add("/run/current-system/sw/bin")
 		}
-		if cargoHome := strings.TrimSpace(getenv("CARGO_HOME")); isAbsForOS(cargoHome, goos) {
-			add(joinForOS(goos, cargoHome, "bin"))
-		}
-		if home != "" {
-			add(joinForOS(goos, home, ".cargo", "bin"))
-		}
-		if localAppData := strings.TrimSpace(getenv("LOCALAPPDATA")); isAbsForOS(localAppData, goos) {
-			add(joinForOS(goos, localAppData, "Microsoft", "WinGet", "Links"))
-		}
-		if programData := strings.TrimSpace(getenv("ProgramData")); isAbsForOS(programData, goos) {
-			add(joinForOS(goos, programData, "chocolatey", "bin"))
-		}
-		if home != "" {
-			add(joinForOS(goos, home, "scoop", "shims"))
-		}
-	default:
-		add(getenv("XDG_BIN_HOME"))
-		if home != "" {
-			add(joinForOS(goos, home, ".local", "bin"))
-		}
-		if cargoHome := strings.TrimSpace(getenv("CARGO_HOME")); isAbsForOS(cargoHome, goos) {
-			add(joinForOS(goos, cargoHome, "bin"))
-		}
-		if home != "" {
-			add(joinForOS(goos, home, ".cargo", "bin"))
-			add(joinForOS(goos, home, "bin"))
-		}
-		add("/usr/local/bin")
-		add("/usr/local/sbin")
-		add("/home/linuxbrew/.linuxbrew/bin")
-		add("/snap/bin")
-		if home != "" {
-			add(joinForOS(goos, home, ".nix-profile", "bin"))
-		}
-		add("/nix/var/nix/profiles/default/bin")
 		add("/usr/bin")
 		add("/bin")
 		add("/usr/sbin")

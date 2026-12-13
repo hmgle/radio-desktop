@@ -400,40 +400,47 @@ func TestFfmpegSubprocessEnvAndDirectLoopback(t *testing.T) {
 }
 
 func TestResolveToolPathAcrossPlatforms(t *testing.T) {
-	noPath := func(string) (string, error) { return "", exec.ErrNotFound }
+	lookupFrom := func(hits map[string]string) func(string) (string, error) {
+		return func(name string) (string, error) {
+			if p, ok := hits[name]; ok {
+				return p, nil
+			}
+			return "", exec.ErrNotFound
+		}
+	}
 
 	// macOS restricted PATH: finds uv in $HOME/.cargo/bin and ffmpeg in /usr/local/bin.
-	macExecs := map[string]bool{
-		"/Users/alice/.cargo/bin/uv": true,
-		"/usr/local/bin/ffmpeg":      true,
+	macLookup := lookupFrom(map[string]string{
+		"/Users/alice/.cargo/bin/uv": "/Users/alice/.cargo/bin/uv",
+		"/usr/local/bin/ffmpeg":      "/usr/local/bin/ffmpeg",
+	})
+	if got := resolveToolPathWith("uv", "darwin", "/Users/alice", nil, macLookup); got != "/Users/alice/.cargo/bin/uv" {
+		t.Fatalf("darwin uv fallback = %q, want /Users/alice/.cargo/bin/uv", got)
 	}
-	macEnv := map[string]string{}
-	gotUv := resolveToolPathWith("uv", "darwin", "/Users/alice", func(k string) string { return macEnv[k] }, noPath, func(p string) bool { return macExecs[p] })
-	if gotUv != "/Users/alice/.cargo/bin/uv" {
-		t.Fatalf("darwin uv fallback = %q, want /Users/alice/.cargo/bin/uv", gotUv)
-	}
-	gotFF := resolveToolPathWith("ffmpeg", "darwin", "/Users/alice", func(k string) string { return macEnv[k] }, noPath, func(p string) bool { return macExecs[p] })
-	if gotFF != "/usr/local/bin/ffmpeg" {
-		t.Fatalf("darwin ffmpeg fallback = %q, want /usr/local/bin/ffmpeg", gotFF)
+	if got := resolveToolPathWith("ffmpeg", "darwin", "/Users/alice", nil, macLookup); got != "/usr/local/bin/ffmpeg" {
+		t.Fatalf("darwin ffmpeg fallback = %q, want /usr/local/bin/ffmpeg", got)
 	}
 
 	// macOS priority: $HOME/.local/bin beats $HOME/.cargo/bin, /opt/homebrew/bin beats /usr/local/bin.
-	macBoth := map[string]bool{
-		"/Users/alice/.local/bin/uv": true,
-		"/Users/alice/.cargo/bin/uv": true,
-		"/opt/homebrew/bin/ffmpeg":   true,
-		"/usr/local/bin/ffmpeg":      true,
-	}
-	if got := resolveToolPathWith("uv", "darwin", "/Users/alice", func(string) string { return "" }, noPath, func(p string) bool { return macBoth[p] }); got != "/Users/alice/.local/bin/uv" {
+	macBoth := lookupFrom(map[string]string{
+		"/Users/alice/.local/bin/uv": "/Users/alice/.local/bin/uv",
+		"/Users/alice/.cargo/bin/uv": "/Users/alice/.cargo/bin/uv",
+		"/opt/homebrew/bin/ffmpeg":   "/opt/homebrew/bin/ffmpeg",
+		"/usr/local/bin/ffmpeg":      "/usr/local/bin/ffmpeg",
+	})
+	if got := resolveToolPathWith("uv", "darwin", "/Users/alice", nil, macBoth); got != "/Users/alice/.local/bin/uv" {
 		t.Fatalf("expected .local/bin priority over .cargo/bin, got %q", got)
 	}
-	if got := resolveToolPathWith("ffmpeg", "darwin", "/Users/alice", func(string) string { return "" }, noPath, func(p string) bool { return macBoth[p] }); got != "/opt/homebrew/bin/ffmpeg" {
+	if got := resolveToolPathWith("ffmpeg", "darwin", "/Users/alice", nil, macBoth); got != "/opt/homebrew/bin/ffmpeg" {
 		t.Fatalf("expected /opt/homebrew/bin priority over /usr/local/bin, got %q", got)
 	}
 
 	// PATH hit takes precedence over fallback dirs.
-	pathHit := func(name string) (string, error) { return "/custom/path/" + name, nil }
-	if got := resolveToolPathWith("uv", "darwin", "/Users/alice", func(string) string { return "" }, pathHit, func(p string) bool { return macBoth[p] }); got != "/custom/path/uv" {
+	pathHit := lookupFrom(map[string]string{
+		"uv":                         "/custom/path/uv",
+		"/Users/alice/.local/bin/uv": "/Users/alice/.local/bin/uv",
+	})
+	if got := resolveToolPathWith("uv", "darwin", "/Users/alice", nil, pathHit); got != "/custom/path/uv" {
 		t.Fatalf("expected PATH hit to win over fallback, got %q", got)
 	}
 
@@ -442,81 +449,66 @@ func TestResolveToolPathAcrossPlatforms(t *testing.T) {
 		"XDG_BIN_HOME": "relative/bin",
 		"CARGO_HOME":   "/opt/cargo",
 	}
-	if got := resolveToolPathWith("uv", "darwin", "/Users/alice", func(k string) string { return envWithDirs[k] }, noPath, func(p string) bool {
-		return p == "relative/bin/uv" || p == "/opt/cargo/bin/uv"
-	}); got != "/opt/cargo/bin/uv" {
+	envLookup := lookupFrom(map[string]string{
+		"relative/bin/uv":   "relative/bin/uv",
+		"/opt/cargo/bin/uv": "/opt/cargo/bin/uv",
+	})
+	if got := resolveToolPathWith("uv", "darwin", "/Users/alice", func(k string) string { return envWithDirs[k] }, envLookup); got != "/opt/cargo/bin/uv" {
 		t.Fatalf("expected relative XDG_BIN_HOME ignored and absolute CARGO_HOME honored, got %q", got)
 	}
 
 	// Explicit paths and ~/ paths do not fall back to common directories.
-	if got := resolveToolPathWith("/nonexistent/uv", "darwin", "/Users/alice", func(string) string { return "" }, noPath, func(p string) bool { return macBoth[p] }); got != "/nonexistent/uv" {
+	if got := resolveToolPathWith("/nonexistent/uv", "darwin", "/Users/alice", nil, macBoth); got != "/nonexistent/uv" {
 		t.Fatalf("explicit path should not fall back, got %q", got)
 	}
-	if got := resolveToolPathWith("~/.cargo/bin/uv", "darwin", "/Users/alice", func(string) string { return "" }, noPath, func(string) bool { return false }); got != "/Users/alice/.cargo/bin/uv" {
+	if got := resolveToolPathWith("~/.cargo/bin/uv", "darwin", "/Users/alice", nil, lookupFrom(nil)); got != "/Users/alice/.cargo/bin/uv" {
 		t.Fatalf("expected ~/ expansion, got %q", got)
 	}
 
+	// Relative HOME (e.g. ".") must NOT collapse "~/uv" into bare "uv" or fall back to PATH/common dirs.
+	called := false
+	failIfCalled := func(string) (string, error) {
+		called = true
+		return "/unexpected/uv", nil
+	}
+	if got := resolveToolPathWith("~/uv", "darwin", ".", nil, failIfCalled); got != "~/uv" || called {
+		t.Fatalf("relative HOME must preserve ~/uv without fallback, got=%q called=%v", got, called)
+	}
+
 	// Unknown tool returns original bare name when not found anywhere.
-	if got := resolveToolPathWith("uv", "darwin", "/Users/alice", func(string) string { return "" }, noPath, func(string) bool { return false }); got != "uv" {
+	if got := resolveToolPathWith("uv", "darwin", "/Users/alice", nil, lookupFrom(nil)); got != "uv" {
 		t.Fatalf("missing tool should return original bare name, got %q", got)
 	}
 
 	// Linux fallback directories.
-	if got := resolveToolPathWith("ffmpeg", "linux", "/home/bob", func(string) string { return "" }, noPath, func(p string) bool {
-		return p == "/snap/bin/ffmpeg"
-	}); got != "/snap/bin/ffmpeg" {
+	linuxLookup := lookupFrom(map[string]string{
+		"/snap/bin/ffmpeg": "/snap/bin/ffmpeg",
+	})
+	if got := resolveToolPathWith("ffmpeg", "linux", "/home/bob", nil, linuxLookup); got != "/snap/bin/ffmpeg" {
 		t.Fatalf("linux snap fallback = %q, want /snap/bin/ffmpeg", got)
 	}
 
-	// Windows fallback respects PATHEXT and does NOT let an extensionless file shadow a later .exe.
-	winShadow := map[string]bool{
-		`C:\Users\bob\.local\bin\uv`:     true,
-		`C:\Users\bob\.cargo\bin\uv.exe`: true,
+	// Windows candidate lookup delegates extension resolution to LookPath and uses its returned path.
+	var winOrder []string
+	winLookup := func(candidate string) (string, error) {
+		winOrder = append(winOrder, candidate)
+		if candidate == `C:\Users\bob\.cargo\bin\uv` {
+			return `C:\Users\bob\.cargo\bin\uv.exe`, nil
+		}
+		return "", exec.ErrNotFound
 	}
-	if got := resolveToolPathWith("uv", "windows", `C:\Users\bob`, func(string) string { return "" }, noPath, func(p string) bool {
-		return winShadow[p]
-	}); got != `C:\Users\bob\.cargo\bin\uv.exe` {
-		t.Fatalf("windows extensionless file must not shadow later uv.exe, got %q", got)
+	if got := resolveToolPathWith("uv", "windows", `C:\Users\bob`, nil, winLookup); got != `C:\Users\bob\.cargo\bin\uv.exe` {
+		t.Fatalf("windows uv fallback = %q, want C:\\Users\\bob\\.cargo\\bin\\uv.exe", got)
+	}
+	if len(winOrder) < 3 || winOrder[0] != "uv" || winOrder[1] != `C:\Users\bob\.local\bin\uv` || winOrder[2] != `C:\Users\bob\.cargo\bin\uv` {
+		t.Fatalf("unexpected windows lookup order: %v", winOrder)
 	}
 
-	// Windows custom PATHEXT order and explicit-extension lookup.
-	winExts := map[string]bool{
-		`C:\Users\bob\.cargo\bin\uv.cmd`:    true,
-		`C:\Users\bob\.cargo\bin\uv.exe`:    true,
-		`C:\Users\bob\.cargo\bin\tool.v1.exe`: true,
-	}
-	if got := resolveToolPathWith("uv", "windows", `C:\Users\bob`, func(k string) string {
-		if k == "PATHEXT" {
-			return ".CMD;.EXE"
-		}
-		return ""
-	}, noPath, func(p string) bool { return winExts[p] }); got != `C:\Users\bob\.cargo\bin\uv.cmd` {
-		t.Fatalf("windows PATHEXT order = %q, want uv.cmd", got)
-	}
-	if got := resolveToolPathWith("uv.exe", "windows", `C:\Users\bob`, func(string) string { return "" }, noPath, func(p string) bool {
-		return winExts[p]
-	}); got != `C:\Users\bob\.cargo\bin\uv.exe` {
-		t.Fatalf("windows explicit .exe = %q", got)
-	}
-	if got := resolveToolPathWith("tool.v1", "windows", `C:\Users\bob`, func(string) string { return "" }, noPath, func(p string) bool {
-		return winExts[p]
-	}); got != `C:\Users\bob\.cargo\bin\tool.v1.exe` {
-		t.Fatalf("windows dotted name fallback = %q, want tool.v1.exe", got)
-	}
-	if got := resolveToolPathWith("uv", "windows", `C:\Users\bob`, func(k string) string {
-		if k == "PATHEXT" {
-			return ";;;"
-		}
-		return ""
-	}, noPath, func(p string) bool { return p == `C:\Users\bob\.local\bin\uv` }); got != `C:\Users\bob\.local\bin\uv` {
-		t.Fatalf("windows empty PATHEXT fallback = %q", got)
-	}
-
-	// Windows ~\\ expansion and explicit drive-path preservation.
-	if got := resolveToolPathWith(`~\.cargo\bin\uv.exe`, "windows", `C:\Users\bob`, func(string) string { return "" }, noPath, func(string) bool { return false }); got != `C:\Users\bob\.cargo\bin\uv.exe` {
+	// Windows ~\ expansion and explicit drive-path preservation.
+	if got := resolveToolPathWith(`~\.cargo\bin\uv.exe`, "windows", `C:\Users\bob`, nil, lookupFrom(nil)); got != `C:\Users\bob\.cargo\bin\uv.exe` {
 		t.Fatalf("windows ~\\ expansion = %q", got)
 	}
-	if got := resolveToolPathWith(`C:\custom\missing\uv.exe`, "windows", `C:\Users\bob`, func(string) string { return "" }, noPath, func(p string) bool { return winExts[p] }); got != `C:\custom\missing\uv.exe` {
+	if got := resolveToolPathWith(`C:\custom\missing\uv.exe`, "windows", `C:\Users\bob`, nil, winLookup); got != `C:\custom\missing\uv.exe` {
 		t.Fatalf("windows explicit path should not fall back, got %q", got)
 	}
 }
@@ -624,10 +616,32 @@ exit 1
 		t.Fatalf("expected ~/ paths accepted, got %+v", docTilde)
 	}
 
-	// Explicit missing path must NOT fall back to common locations.
-	docMissing := mgr.Doctor(context.Background(), Config{DataDir: dataDir, UvPath: filepath.Join(tmpHome, "nope", "uv")})
+	// Explicit missing path must NOT fall back and must not duplicate its path in the error.
+	missingUv := filepath.Join(tmpHome, "nope", "uv")
+	docMissing := mgr.Doctor(context.Background(), Config{DataDir: dataDir, UvPath: missingUv})
 	if docMissing.UvOK {
 		t.Fatalf("explicit missing uv path must fail, got %+v", docMissing)
+	}
+	if strings.Count(docMissing.UvDetail, missingUv) != 1 {
+		t.Fatalf("expected missing uv path once in detail, got %q", docMissing.UvDetail)
+	}
+
+	// Bare name missing everywhere keeps the original LookPath error without extra prefix.
+	docBareMiss := mgr.Doctor(context.Background(), Config{DataDir: dataDir, UvPath: "definitely-missing-uv-bin"})
+	if docBareMiss.UvOK || !strings.Contains(docBareMiss.UvDetail, "definitely-missing-uv-bin") || strings.Contains(docBareMiss.UvDetail, "definitely-missing-uv-bin: exec:") {
+		t.Fatalf("unexpected bare-name miss detail: %q", docBareMiss.UvDetail)
+	}
+
+	// Broken resolved binary (exits non-zero) includes the resolved path in diagnostic detail.
+	if err := os.WriteFile(uvPath, []byte("#!/bin/sh\necho 'broken tool'\nexit 42\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	docBroken := mgr.Doctor(context.Background(), cfg)
+	if docBroken.UvOK {
+		t.Fatalf("expected broken uv to fail Doctor, got %+v", docBroken)
+	}
+	if !strings.Contains(docBroken.UvDetail, uvPath) || !strings.Contains(docBroken.UvDetail, "exit status 42") || !strings.Contains(docBroken.UvDetail, "broken tool") {
+		t.Fatalf("expected resolved path and exit detail for broken uv, got %q", docBroken.UvDetail)
 	}
 
 	// Exclusive lock held -> Doctor returns early with RuntimeUnchecked=true and radio:subtitleBusy.
