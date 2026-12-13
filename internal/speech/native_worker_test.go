@@ -279,7 +279,8 @@ func TestLiveNativeModelsEndToEnd(t *testing.T) {
 	if err := os.Symlink(modelsSrc, filepath.Join(speechRoot, "models")); err != nil {
 		t.Fatal(err)
 	}
-	if rtSrc := os.Getenv("RADIO_SPEECH_E2E_RUNTIME_DIR"); rtSrc != "" {
+	rtSrc := os.Getenv("RADIO_SPEECH_E2E_RUNTIME_DIR")
+	if rtSrc != "" {
 		if err := os.Symlink(rtSrc, RuntimeDir(dataDir)); err != nil {
 			t.Fatal(err)
 		}
@@ -287,8 +288,16 @@ func TestLiveNativeModelsEndToEnd(t *testing.T) {
 
 	ctx := context.Background()
 	mgr := NewManager()
-	if err := mgr.SetupRuntime(ctx, Config{DataDir: dataDir}, nil); err != nil {
-		t.Fatalf("SetupRuntime live: %v", err)
+	if rtSrc != "" {
+		// External runtime symlink must be read-only verified; never invoke
+		// SetupRuntime which could write into or mutate the caller's directory.
+		if err := mgr.checkRuntime(ctx, Config{DataDir: dataDir}, false); err != nil {
+			t.Fatalf("verify external runtime %q: %v", rtSrc, err)
+		}
+	} else {
+		if err := mgr.SetupRuntime(ctx, Config{DataDir: dataDir}, nil); err != nil {
+			t.Fatalf("SetupRuntime live: %v", err)
+		}
 	}
 
 	cases := []struct {
@@ -338,5 +347,67 @@ func TestLiveNativeModelsEndToEnd(t *testing.T) {
 				t.Logf("%s [%d..%d ms] %s", tc.model, s.StartMs, s.EndMs, s.Text)
 			}
 		})
+	}
+}
+
+func TestNativeDecodeSamplesReturnsErrorOnNilStreamOrResult(t *testing.T) {
+	samples := []float32{0.1, -0.1, 0.2, -0.2}
+
+	// Zero stream pointer must return an error, never silent empty text.
+	engZeroStream := &nativeEngine{
+		recognizer: 1,
+		api: &sherpaNativeAPI{
+			createOfflineStream: func(uintptr) uintptr { return 0 },
+		},
+	}
+	if _, err := engZeroStream.decodeSamples(samples); err == nil {
+		t.Fatalf("expected error when createOfflineStream returns 0")
+	}
+
+	// Nil recognizer result must return an error and still destroy the stream.
+	destroyedStream := false
+	engNilResult := &nativeEngine{
+		recognizer: 1,
+		api: &sherpaNativeAPI{
+			createOfflineStream:    func(uintptr) uintptr { return 42 },
+			destroyOfflineStream:   func(s uintptr) { destroyedStream = (s == 42) },
+			acceptWaveformOffline:  func(uintptr, int32, *float32, int32) {},
+			decodeOfflineStream:    func(uintptr, uintptr) {},
+			getOfflineStreamResult: func(uintptr) *cSherpaOfflineRecognizerResult { return nil },
+		},
+	}
+	if _, err := engNilResult.decodeSamples(samples); err == nil {
+		t.Fatalf("expected error when getOfflineStreamResult returns nil")
+	}
+	if !destroyedStream {
+		t.Fatalf("expected offline stream destroyed on nil result error")
+	}
+
+	// Valid result returns trimmed text and cleans up both stream and result.
+	rawText := append([]byte("  hello world \n"), 0)
+	destroyedStream = false
+	destroyedResult := false
+	engOK := &nativeEngine{
+		recognizer: 1,
+		api: &sherpaNativeAPI{
+			createOfflineStream:   func(uintptr) uintptr { return 77 },
+			destroyOfflineStream:  func(s uintptr) { destroyedStream = (s == 77) },
+			acceptWaveformOffline: func(uintptr, int32, *float32, int32) {},
+			decodeOfflineStream:   func(uintptr, uintptr) {},
+			getOfflineStreamResult: func(uintptr) *cSherpaOfflineRecognizerResult {
+				return &cSherpaOfflineRecognizerResult{text: &rawText[0]}
+			},
+			destroyOfflineRecognizerResult: func(*cSherpaOfflineRecognizerResult) { destroyedResult = true },
+		},
+	}
+	got, err := engOK.decodeSamples(samples)
+	if err != nil {
+		t.Fatalf("unexpected decodeSamples error: %v", err)
+	}
+	if got != "hello world" {
+		t.Fatalf("decodeSamples text = %q, want %q", got, "hello world")
+	}
+	if !destroyedStream || !destroyedResult {
+		t.Fatalf("expected cleanup: stream=%v result=%v", destroyedStream, destroyedResult)
 	}
 }

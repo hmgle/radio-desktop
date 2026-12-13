@@ -245,7 +245,10 @@ func processPCMFile(
 				if err := emit(workerEvent{Type: "decoding"}); err != nil {
 					return err
 				}
-				text := eng.decodeSamples(slice)
+				text, err := eng.decodeSamples(slice)
+				if err != nil {
+					return err
+				}
 				if text != "" {
 					startMs := (start + int64(cut)) * 1000 / nativeSampleRate
 					endMs := max(startMs+1, (start+int64(endIdx))*1000/nativeSampleRate)

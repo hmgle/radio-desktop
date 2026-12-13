@@ -449,21 +449,24 @@ func (e *nativeEngine) close() {
 	}
 }
 
-func (e *nativeEngine) decodeSamples(samples []float32) string {
-	if e == nil || len(samples) == 0 {
-		return ""
+func (e *nativeEngine) decodeSamples(samples []float32) (string, error) {
+	if e == nil || e.api == nil {
+		return "", errors.New("native speech recognizer is not initialized")
+	}
+	if len(samples) == 0 {
+		return "", nil
 	}
 	stream := e.api.createOfflineStream(e.recognizer)
 	if stream == 0 {
-		return ""
+		return "", errors.New("sherpa-onnx failed to create offline stream")
 	}
 	defer e.api.destroyOfflineStream(stream)
 	e.api.acceptWaveformOffline(stream, nativeSampleRate, &samples[0], int32(len(samples)))
 	e.api.decodeOfflineStream(e.recognizer, stream)
 	res := e.api.getOfflineStreamResult(stream)
 	if res == nil {
-		return ""
+		return "", errors.New("sherpa-onnx returned nil offline recognizer result")
 	}
 	defer e.api.destroyOfflineRecognizerResult(res)
-	return strings.TrimSpace(copyCString(res.text))
+	return strings.TrimSpace(copyCString(res.text)), nil
 }
