@@ -20,24 +20,34 @@ import (
 
 func platformInfo() (supported bool, label string) {
 	label = runtime.GOOS + "-" + runtime.GOARCH
-	if runtime.GOOS == "darwin" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64") {
+	if _, ok := PlatformRuntimeSpec(label); !ok {
+		return false, label
+	}
+	if runtime.GOOS == "darwin" {
 		return true, label
 	}
-	if runtime.GOOS == "linux" && runtime.GOARCH == "amd64" {
-		for _, loader := range []string{
-			"/lib64/ld-linux-x86-64.so.2",
-			"/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
-		} {
+	if runtime.GOOS == "linux" {
+		var loaders []string
+		switch runtime.GOARCH {
+		case "amd64":
+			loaders = []string{
+				"/lib64/ld-linux-x86-64.so.2",
+				"/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+			}
+		case "arm64":
+			loaders = []string{
+				"/lib/ld-linux-aarch64.so.1",
+				"/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+				"/lib64/ld-linux-aarch64.so.1",
+			}
+		}
+		for _, loader := range loaders {
 			if _, err := os.Stat(loader); err == nil {
 				return true, label
 			}
 		}
 	}
 	return false, label
-}
-
-func pythonExecutable(runtimeDir string) string {
-	return filepath.Join(runtimeDir, "bin", "python")
 }
 
 // ResourceLock holds an OS advisory flock on <dataDir>/speech/resources.lock.
@@ -155,6 +165,50 @@ func runCommandBounded(ctx context.Context, cmd *exec.Cmd, timeout time.Duration
 		killProcessGroup(cmd)
 		<-done
 		return out.buf.Bytes(), ctx.Err()
+	}
+}
+
+func runCommandBoundedSplit(ctx context.Context, cmd *exec.Cmd, timeout time.Duration, maxOut int) ([]byte, []byte, error) {
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	configureProcessGroup(cmd)
+	outBuf := &boundedBuffer{max: maxOut}
+	errBuf := &boundedBuffer{max: maxOut}
+	cmd.Stdout = outBuf
+	cmd.Stderr = errBuf
+	if err := cmd.Start(); err != nil {
+		return nil, nil, err
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- cmd.Wait()
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			if ctx.Err() != nil {
+				return outBuf.buf.Bytes(), errBuf.buf.Bytes(), ctx.Err()
+			}
+			msg := CleanText(RedactURLs(errBuf.buf.String()))
+			if msg == "" {
+				msg = CleanText(RedactURLs(outBuf.buf.String()))
+			}
+			if msg != "" {
+				return outBuf.buf.Bytes(), errBuf.buf.Bytes(), fmt.Errorf("%w: %s", err, msg)
+			}
+			return outBuf.buf.Bytes(), errBuf.buf.Bytes(), err
+		}
+		return outBuf.buf.Bytes(), errBuf.buf.Bytes(), nil
+	case <-ctx.Done():
+		killProcessGroup(cmd)
+		<-done
+		return outBuf.buf.Bytes(), errBuf.buf.Bytes(), ctx.Err()
 	}
 }
 

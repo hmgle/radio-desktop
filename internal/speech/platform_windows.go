@@ -18,13 +18,9 @@ import (
 )
 
 func platformInfo() (supported bool, label string) {
-	// Hash-locked sherpa-onnx/numpy wheels currently target Linux glibc x86_64
-	// and macOS x86_64/arm64, matching radio-cli.
-	return false, runtime.GOOS + "-" + runtime.GOARCH
-}
-
-func pythonExecutable(runtimeDir string) string {
-	return filepath.Join(runtimeDir, "Scripts", "python.exe")
+	label = runtime.GOOS + "-" + runtime.GOARCH
+	_, ok := PlatformRuntimeSpec(label)
+	return ok, label
 }
 
 // ResourceLock holds a Windows file lock on <dataDir>/speech/resources.lock.
@@ -176,6 +172,50 @@ func runCommandBounded(ctx context.Context, cmd *exec.Cmd, timeout time.Duration
 		killProcessGroup(cmd)
 		<-done
 		return out.buf.Bytes(), ctx.Err()
+	}
+}
+
+func runCommandBoundedSplit(ctx context.Context, cmd *exec.Cmd, timeout time.Duration, maxOut int) ([]byte, []byte, error) {
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	configureProcessGroup(cmd)
+	outBuf := &boundedBuffer{max: maxOut}
+	errBuf := &boundedBuffer{max: maxOut}
+	cmd.Stdout = outBuf
+	cmd.Stderr = errBuf
+	if err := cmd.Start(); err != nil {
+		return nil, nil, err
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- cmd.Wait()
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			if ctx.Err() != nil {
+				return outBuf.buf.Bytes(), errBuf.buf.Bytes(), ctx.Err()
+			}
+			msg := CleanText(RedactURLs(errBuf.buf.String()))
+			if msg == "" {
+				msg = CleanText(RedactURLs(outBuf.buf.String()))
+			}
+			if msg != "" {
+				return outBuf.buf.Bytes(), errBuf.buf.Bytes(), fmt.Errorf("%w: %s", err, msg)
+			}
+			return outBuf.buf.Bytes(), errBuf.buf.Bytes(), err
+		}
+		return outBuf.buf.Bytes(), errBuf.buf.Bytes(), nil
+	case <-ctx.Done():
+		killProcessGroup(cmd)
+		<-done
+		return outBuf.buf.Bytes(), errBuf.buf.Bytes(), ctx.Err()
 	}
 }
 

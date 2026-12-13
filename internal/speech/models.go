@@ -24,17 +24,10 @@ import (
 //go:embed models.json
 var embeddedManifest []byte
 
-//go:embed requirements.lock
-var embeddedRequirements []byte
-
-//go:embed worker.py
-var embeddedWorkerPy string
-
 const (
 	diskSafetyReserve    = 64 << 20 // 64 MiB matching radio-cli
 	downloadStallTimeout = 20 * time.Second
 	runtimeCheckTimeout  = 15 * time.Second
-	runtimeSetupTimeout  = 10 * time.Minute
 	toolProbeTimeout     = 5 * time.Second
 )
 
@@ -88,9 +81,9 @@ func RootDir(dataDir string) string {
 	return filepath.Join(dataDir, "speech")
 }
 
-// RuntimeDir returns <dataDir>/speech/runtime-2.0.1-v1.
+// RuntimeDir returns <dataDir>/speech/runtime-native-2.0.1-v1.
 func RuntimeDir(dataDir string) string {
-	return filepath.Join(RootDir(dataDir), RuntimeDirName)
+	return NativeRuntimeDir(dataDir)
 }
 
 // ModelDir returns <dataDir>/speech/models/<id>.
@@ -271,8 +264,9 @@ func verifyWith(dataDir, modelID string, check func(filePath string, spec ModelF
 // Manager coordinates runtime setup, model downloads/verification, and
 // in-session digest caching.
 type Manager struct {
-	cache    *VerificationCache
-	manifest []ModelSpec // nil uses embedded Manifest()
+	cache           *VerificationCache
+	manifest        []ModelSpec            // nil uses embedded Manifest()
+	runtimeManifest map[string]RuntimeSpec // nil uses embedded RuntimeManifest()
 }
 
 // NewManager creates a speech runtime and model manager.
@@ -298,20 +292,60 @@ func ensurePlatform() error {
 	return nil
 }
 
-func checkRuntime(ctx context.Context, cfg Config) error {
+func (m *Manager) runtimeSpecForCurrentPlatform() (RuntimeSpec, error) {
+	if err := ensurePlatform(); err != nil {
+		return RuntimeSpec{}, err
+	}
+	plat := CurrentPlatformLabel()
+	if m != nil && len(m.runtimeManifest) > 0 {
+		spec, ok := m.runtimeManifest[plat]
+		if !ok {
+			return RuntimeSpec{}, fmt.Errorf("%w: %s", ErrPlatform, plat)
+		}
+		return spec, nil
+	}
+	spec, ok := PlatformRuntimeSpec(plat)
+	if !ok {
+		return RuntimeSpec{}, fmt.Errorf("%w: %s", ErrPlatform, plat)
+	}
+	return spec, nil
+}
+
+func (m *Manager) checkRuntime(ctx context.Context, cfg Config, useCache bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := ensurePlatform(); err != nil {
+	spec, err := m.runtimeSpecForCurrentPlatform()
+	if err != nil {
 		return err
 	}
-	py := pythonExecutable(RuntimeDir(cfg.DataDir))
-	cmd := exec.Command(py, "-I", "-c", "import sherpa_onnx,numpy; assert sherpa_onnx.__version__ == '2.0.1'; assert numpy.__version__ == '2.2.6'")
-	if _, err := runCommandBounded(ctx, cmd, runtimeCheckTimeout, 8192); err != nil {
+	rtDir := RuntimeDir(cfg.DataDir)
+	var cache *VerificationCache
+	if useCache && m != nil {
+		cache = m.cache
+	}
+	if err := verifyNativeRuntimeFiles(ctx, rtDir, spec, cache); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return fmt.Errorf("%w: %v", ErrRuntime, err)
+	}
+	cmd, err := workerCommandFactory("--check-runtime", rtDir)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrRuntime, err)
+	}
+	stdout, stderr, err := runCommandBoundedSplit(ctx, cmd, runtimeCheckTimeout, 8192)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("%w: %v", ErrRuntime, err)
+	}
+	if got := strings.TrimSpace(string(stdout)); got != NativeRuntimeVersion {
+		if diag := CleanText(RedactURLs(string(stderr))); diag != "" {
+			return fmt.Errorf("%w: unexpected native runtime version %q (%s)", ErrRuntime, got, diag)
+		}
+		return fmt.Errorf("%w: unexpected native runtime version %q", ErrRuntime, got)
 	}
 	return nil
 }
@@ -336,21 +370,15 @@ func checkTool(ctx context.Context, bin string, flag string, sentinel error) (st
 	return resolved, line, nil
 }
 
-// Doctor checks platform, uv, ffmpeg, isolated Python runtime, and selected model integrity.
+// Doctor checks platform, ffmpeg, native sherpa-onnx runtime, and selected model integrity.
 func (m *Manager) Doctor(ctx context.Context, cfg Config) DoctorReport {
 	cfg = cfg.normalized()
 	supported, label := platformInfo()
 	rep := DoctorReport{
 		Platform:          label,
 		PlatformSupported: supported,
+		RuntimeBytes:      NativeRuntimeDownloadBytes(),
 		ModelID:           cfg.Model,
-	}
-
-	if resolved, ver, err := checkTool(ctx, cfg.UvPath, "--version", ErrUv); err == nil {
-		rep.UvOK = true
-		rep.UvDetail = formatToolDetail(ver, resolved)
-	} else {
-		rep.UvDetail = CleanText(err.Error())
 	}
 
 	if resolved, ver, err := checkTool(ctx, cfg.FfmpegPath, "-version", ErrFfmpeg); err == nil {
@@ -373,7 +401,7 @@ func (m *Manager) Doctor(ctx context.Context, cfg Config) DoctorReport {
 	}
 	defer lock.Unlock()
 
-	if err := checkRuntime(ctx, cfg); err == nil {
+	if err := m.checkRuntime(ctx, cfg, false); err == nil {
 		rep.RuntimeOK = true
 		rep.RuntimeDetail = RuntimeDir(cfg.DataDir)
 	} else {
@@ -389,7 +417,7 @@ func (m *Manager) Doctor(ctx context.Context, cfg Config) DoctorReport {
 		rep.ModelDetail = CleanText(err.Error())
 	}
 
-	rep.Ready = rep.PlatformSupported && rep.FfmpegOK && rep.RuntimeOK && rep.ModelOK
+	rep.Ready = rep.PlatformSupported && rep.RuntimeOK && rep.ModelOK
 	return rep
 }
 
@@ -433,16 +461,97 @@ func (m *Manager) ListModels(cfg Config) ([]ModelInfo, error) {
 	return rows, nil
 }
 
-// SetupRuntime installs the isolated Python 3.12 + sherpa-onnx/numpy venv via uv.
+// SetupRuntime downloads, extracts, and verifies the pinned native sherpa-onnx runtime.
 func (m *Manager) SetupRuntime(ctx context.Context, cfg Config, onProgress func(TaskProgress)) error {
 	cfg = cfg.normalized()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := ensurePlatform(); err != nil {
+	spec, err := m.runtimeSpecForCurrentPlatform()
+	if err != nil {
 		return err
 	}
-	uvBin, _, err := checkTool(ctx, cfg.UvPath, "--version", ErrUv)
+	if err := ValidateMirrorURL(cfg.ModelMirror); err != nil {
+		return err
+	}
+	lock, err := acquireLock(RootDir(cfg.DataDir), true)
+	if err != nil {
+		return err
+	}
+	defer lock.Unlock()
+
+	return m.setupRuntimeLocked(ctx, cfg, spec, "setup", "", 0, spec.Size, onProgress)
+}
+
+func (m *Manager) setupRuntimeLocked(
+	ctx context.Context,
+	cfg Config,
+	spec RuntimeSpec,
+	kind string,
+	modelID string,
+	baseDone int64,
+	totalBytes int64,
+	onProgress func(TaskProgress),
+) error {
+	if m.checkRuntime(ctx, cfg, false) == nil {
+		if onProgress != nil {
+			onProgress(TaskProgress{
+				Kind:       kind,
+				ModelID:    modelID,
+				Stage:      "verify",
+				DoneBytes:  baseDone + spec.Size,
+				TotalBytes: totalBytes,
+				Running:    true,
+			})
+		}
+		return nil
+	}
+
+	err := installNativeRuntime(ctx, cfg, spec, func(p TaskProgress) {
+		if onProgress == nil {
+			return
+		}
+		p.Kind = kind
+		p.ModelID = modelID
+		p.DoneBytes = baseDone + p.DoneBytes
+		p.TotalBytes = totalBytes
+		onProgress(p)
+	})
+	if err != nil {
+		return err
+	}
+	if onProgress != nil {
+		onProgress(TaskProgress{
+			Kind:       kind,
+			ModelID:    modelID,
+			Stage:      "verify",
+			File:       spec.Archive,
+			DoneBytes:  baseDone + spec.Size,
+			TotalBytes: totalBytes,
+			Running:    true,
+		})
+	}
+	return m.checkRuntime(ctx, cfg, false)
+}
+
+// PrepareAll installs any missing native runtime and the selected model (+ silero-vad)
+// in one resumable, cancellable step while preserving existing verified files.
+func (m *Manager) PrepareAll(ctx context.Context, cfg Config, modelID string, onProgress func(TaskProgress)) error {
+	cfg = cfg.normalized()
+	if strings.TrimSpace(modelID) == "" {
+		modelID = cfg.Model
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	spec, err := m.runtimeSpecForCurrentPlatform()
+	if err != nil {
+		return err
+	}
+	if err := ValidateMirrorURL(cfg.ModelMirror); err != nil {
+		return err
+	}
+	req, err := m.required(modelID)
 	if err != nil {
 		return err
 	}
@@ -452,58 +561,22 @@ func (m *Manager) SetupRuntime(ctx context.Context, cfg Config, onProgress func(
 	}
 	defer lock.Unlock()
 
-	emit := func(stage string) {
-		if onProgress != nil {
-			onProgress(TaskProgress{Kind: "setup", Stage: stage, Running: true})
-		}
+	runtimeReady := m.checkRuntime(ctx, cfg, false) == nil
+	rtBytes := int64(0)
+	if !runtimeReady {
+		rtBytes = spec.Size
 	}
-
-	if checkRuntime(ctx, cfg) == nil {
-		return nil
-	}
-
-	root := RootDir(cfg.DataDir)
-	if err := os.MkdirAll(root, 0o755); err != nil {
+	pendingModel, totalModel, err := pendingInstallBytes(ctx, cfg.DataDir, req)
+	if err != nil {
 		return err
 	}
-	reqPath := filepath.Join(root, "requirements-2.0.1.lock")
-	if err := os.WriteFile(reqPath, embeddedRequirements, 0o644); err != nil {
-		return err
-	}
-
-	env := buildSubprocessEnv(cfg)
-	rtDir := RuntimeDir(cfg.DataDir)
-
-	emit("venv")
-	venvCmd := exec.Command(uvBin, "--no-config", "venv", "--python", "3.12", "--managed-python", "--clear", rtDir)
-	venvCmd.Env = env
-	if _, err := runCommandBounded(ctx, venvCmd, runtimeSetupTimeout, 16384); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	totalBytes := rtBytes + totalModel
+	if !runtimeReady {
+		if err := m.setupRuntimeLocked(ctx, cfg, spec, "prepare", modelID, 0, totalBytes, onProgress); err != nil {
+			return err
 		}
-		return fmt.Errorf("%w: %v", ErrRuntime, err)
 	}
-
-	emit("packages")
-	pipCmd := exec.Command(
-		uvBin,
-		"--no-config", "pip", "sync",
-		"--require-hashes",
-		"--only-binary", ":all:",
-		"--default-index", "https://pypi.org/simple/",
-		"--python", pythonExecutable(rtDir),
-		reqPath,
-	)
-	pipCmd.Env = env
-	if _, err := runCommandBounded(ctx, pipCmd, runtimeSetupTimeout, 16384); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return fmt.Errorf("%w: %v", ErrRuntime, err)
-	}
-
-	emit("verify")
-	return checkRuntime(ctx, cfg)
+	return m.installModelLocked(ctx, cfg, modelID, req, "prepare", rtBytes, pendingModel, totalBytes, onProgress)
 }
 
 func buildSubprocessEnv(cfg Config) []string {
@@ -560,6 +633,20 @@ func (m *Manager) InstallModel(ctx context.Context, cfg Config, modelID string, 
 	if err != nil {
 		return err
 	}
+	return m.installModelLocked(ctx, cfg, modelID, req, "model-install", 0, pending, totalBytes, onProgress)
+}
+
+func (m *Manager) installModelLocked(
+	ctx context.Context,
+	cfg Config,
+	modelID string,
+	req []ModelSpec,
+	kind string,
+	baseOffset int64,
+	pending int64,
+	totalBytes int64,
+	onProgress func(TaskProgress),
+) error {
 	if err := os.MkdirAll(RootDir(cfg.DataDir), 0o755); err != nil {
 		return err
 	}
@@ -573,7 +660,7 @@ func (m *Manager) InstallModel(ctx context.Context, cfg Config, modelID string, 
 	doneBefore := totalBytes - pending
 	if onProgress != nil {
 		onProgress(TaskProgress{
-			Kind:       "model-install",
+			Kind:       kind,
 			ModelID:    modelID,
 			Stage:      "downloading",
 			DoneBytes:  doneBefore,
@@ -582,14 +669,14 @@ func (m *Manager) InstallModel(ctx context.Context, cfg Config, modelID string, 
 		})
 	}
 
-	completedSoFar := int64(0)
+	completedSoFar := baseOffset
 	for _, spec := range req {
 		for _, f := range spec.Files {
 			baseCompleted := completedSoFar
 			err := installModelFile(ctx, cfg, client, spec.ID, f, func(fileHave int64) {
 				if onProgress != nil {
 					onProgress(TaskProgress{
-						Kind:       "model-install",
+						Kind:       kind,
 						ModelID:    modelID,
 						Stage:      "downloading",
 						File:       f.Path,
@@ -607,7 +694,7 @@ func (m *Manager) InstallModel(ctx context.Context, cfg Config, modelID string, 
 	}
 	if onProgress != nil {
 		onProgress(TaskProgress{
-			Kind:       "model-install",
+			Kind:       kind,
 			ModelID:    modelID,
 			Stage:      "verifying",
 			DoneBytes:  totalBytes,
@@ -650,18 +737,17 @@ func (m *Manager) RemoveModel(cfg Config, modelID string) error {
 	return nil
 }
 
-// CheckAvailable performs a fast pre-flight check (ffmpeg + shared lock + runtime + file presence).
+// CheckAvailable performs a fast pre-flight check (shared lock + native runtime + model presence).
+// Built-in pure-Go decoding handles common podcast formats without external FFmpeg;
+// FFmpeg is only probed on demand if a specific stream requires fallback decoding.
 func (m *Manager) CheckAvailable(ctx context.Context, cfg Config) error {
 	cfg = cfg.normalized()
-	if _, _, err := checkTool(ctx, cfg.FfmpegPath, "-version", ErrFfmpeg); err != nil {
-		return err
-	}
 	lock, err := acquireLock(RootDir(cfg.DataDir), false)
 	if err != nil {
 		return err
 	}
 	defer lock.Unlock()
-	if err := checkRuntime(ctx, cfg); err != nil {
+	if err := m.checkRuntime(ctx, cfg, true); err != nil {
 		return err
 	}
 	return verifyWith(cfg.DataDir, cfg.Model, filePresent)
@@ -676,7 +762,7 @@ func (m *Manager) PrepareRuntime(ctx context.Context, cfg Config) (*ResourceLock
 	if err != nil {
 		return nil, err
 	}
-	if err := checkRuntime(ctx, cfg); err != nil {
+	if err := m.checkRuntime(ctx, cfg, true); err != nil {
 		lock.Unlock()
 		return nil, err
 	}

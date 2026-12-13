@@ -1520,13 +1520,9 @@ export interface Messages {
    */
   subtitleSettings(): string;
   /**
-   * `FFmpeg check failed. Check your FFmpeg installation or configure its path in Settings.`
+   * `Optional FFmpeg fallback is unavailable or failed. Common MP3/M4A podcasts decode natively; configure FFmpeg in Settings for formats such as HE-AAC, Opus, or HLS.`
    */
   subtitleFfmpeg(): string;
-  /**
-   * `uv check failed. Check your uv installation or configure its path in Settings.`
-   */
-  subtitleUv(): string;
   /**
    * `Speech recognition worker timed out.`
    */
@@ -1636,9 +1632,25 @@ export interface Messages {
    */
   subtitleEnvTitle(): string;
   /**
-   * `Uses an isolated Python 3.12 runtime (sherpa-onnx) installed via uv and FFmpeg for local, offline-capable podcast captions.`
+   * `Downloads the native sherpa-onnx 2.0.1 runtime (~7–13 MB, no Python or uv required) into an isolated worker process. Common podcasts (MP3, M4A, WAV, OGG, FLAC) decode built-in with optional FFmpeg fallback.`
    */
   subtitleEnvHint(): string;
+  /**
+   * `Audio decoder`
+   */
+  subtitleAudioDecoder(): string;
+  /**
+   * `Built-in`
+   */
+  subtitleBuiltinDecoderReady(): string;
+  /**
+   * `Optional · Ready`
+   */
+  subtitleFfmpegOptionalReady(): string;
+  /**
+   * `Optional · Unavailable`
+   */
+  subtitleFfmpegOptionalMissing(): string;
   /**
    * `Platform`
    */
@@ -1660,6 +1672,22 @@ export interface Messages {
    */
   subtitleMissingTool(): string;
   /**
+   * `Prepare runtime & model`
+   */
+  subtitlePrepareAll(): string;
+  /**
+   * `Prepare runtime & model ({size})`
+   */
+  subtitlePrepareAllWithSize(size: string): string;
+  /**
+   * `One-step prepare downloads the selected model ({model}) and any missing runtime files (~{size}).`
+   */
+  subtitlePrepareTargetHint(model: string, size: string): string;
+  /**
+   * `Preparing runtime & model…`
+   */
+  subtitlePreparing(): string;
+  /**
    * `Setup runtime`
    */
   subtitleSetupRuntime(): string;
@@ -1671,6 +1699,10 @@ export interface Messages {
    * `Re-check`
    */
   subtitleRecheck(): string;
+  /**
+   * `Retry`
+   */
+  subtitleRetry(): string;
   /**
    * `Speech models`
    */
@@ -1784,13 +1816,9 @@ export interface Messages {
    */
   subtitleModelMirror(): string;
   /**
-   * `Optional HTTP(S) base URL (<base>/<model-id>/<file>). Falls back to canonical source on error; SHA-256 is always verified.`
+   * `Optional HTTP(S) base URL (<base>/<model-id>/<file> and <base>/runtime/<archive>). Falls back to canonical source on error; SHA-256 is always verified.`
    */
   subtitleModelMirrorHint(): string;
-  /**
-   * `uv executable`
-   */
-  subtitleUvPath(): string;
   /**
    * `ffmpeg executable`
    */
@@ -1800,17 +1828,13 @@ export interface Messages {
    */
   subtitleDetectedTool(detail: string): string;
   /**
-   * `Enter a command name (uv, ffmpeg) or an absolute path (for example /opt/homebrew/bin/uv, ~/.cargo/bin/uv, or /usr/local/bin/ffmpeg). Leave blank to reset.`
+   * `Enter a command name (ffmpeg) or an absolute path (for example /opt/homebrew/bin/ffmpeg or /usr/local/bin/ffmpeg). Leave blank to reset.`
    */
   subtitleToolPathsHint(): string;
   /**
-   * `Tool check failed (see details above). Make sure the failing executable is installed and runnable, or set its full path under Advanced paths & mirror.`
+   * `Built-in audio decoding already supports common podcasts (MP3, M4A/AAC-LC, WAV, OGG, FLAC). FFmpeg is optional and only needed for formats like HE-AAC, Opus, or HLS.`
    */
   subtitleMissingToolsHint(): string;
-  /**
-   * `uv check failed, but the speech runtime is already installed. Update the uv path under Advanced paths & mirror only if you need to reinstall the runtime.`
-   */
-  subtitleUvCheckOptionalHint(): string;
   /**
    * `Configure executable paths`
    */
@@ -1824,29 +1848,21 @@ export interface Messages {
    */
   subtitleRuntimeUnchecked(): string;
   /**
-   * `Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Click "Setup runtime" above to install the runtime.`
+   * `Your active speech model is already installed. Download the small native sherpa-onnx runtime ({size}) once to run it offline—no Python or uv needed.`
    */
-  subtitleRuntimeSeparateHint(): string;
-  /**
-   * `Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Fix the uv check first, then click "Setup runtime" above to install the runtime.`
-   */
-  subtitleRuntimeSeparateNeedsUvHint(): string;
+  subtitleRuntimeSeparateHint(size: string): string;
   /**
    * `Downloading {file}`
    */
   subtitleDownloadingFile(file: string): string;
   /**
+   * `Extracting native runtime…`
+   */
+  subtitleExtractingRuntime(): string;
+  /**
    * `Verifying SHA-256…`
    */
   subtitleVerifying(): string;
-  /**
-   * `Creating Python 3.12 environment…`
-   */
-  subtitleSetupVenv(): string;
-  /**
-   * `Installing sherpa-onnx & numpy…`
-   */
-  subtitleSetupPackages(): string;
 }
 
 const catalog = createCatalog<Messages>({
@@ -2237,7 +2253,6 @@ const catalog = createCatalog<Messages>({
     "subtitleBusy": [],
     "subtitleSettings": [],
     "subtitleFfmpeg": [],
-    "subtitleUv": [],
     "subtitleTimeout": [],
     "podcastGenerateSubtitles": [],
     "podcastResumeSubtitles": [],
@@ -2266,14 +2281,23 @@ const catalog = createCatalog<Messages>({
     "subtitleGroup": [],
     "subtitleEnvTitle": [],
     "subtitleEnvHint": [],
+    "subtitleAudioDecoder": [],
+    "subtitleBuiltinDecoderReady": [],
+    "subtitleFfmpegOptionalReady": [],
+    "subtitleFfmpegOptionalMissing": [],
     "subtitlePlatformStatus": [],
     "subtitlePlatformUnsupported": [],
     "subtitleReady": [],
     "subtitleNotReady": [],
     "subtitleMissingTool": [],
+    "subtitlePrepareAll": [],
+    "subtitlePrepareAllWithSize": ["size"],
+    "subtitlePrepareTargetHint": ["model", "size"],
+    "subtitlePreparing": [],
     "subtitleSetupRuntime": [],
     "subtitleSettingUp": [],
     "subtitleRecheck": [],
+    "subtitleRetry": [],
     "subtitleModelsTitle": [],
     "subtitleModelsHint": [],
     "subtitleModelDefault": [],
@@ -2303,21 +2327,17 @@ const catalog = createCatalog<Messages>({
     "subtitleAdvanced": [],
     "subtitleModelMirror": [],
     "subtitleModelMirrorHint": [],
-    "subtitleUvPath": [],
     "subtitleFfmpegPath": [],
     "subtitleDetectedTool": ["detail"],
     "subtitleToolPathsHint": [],
     "subtitleMissingToolsHint": [],
-    "subtitleUvCheckOptionalHint": [],
     "subtitleConfigurePaths": [],
     "subtitleRuntimeBusy": [],
     "subtitleRuntimeUnchecked": [],
-    "subtitleRuntimeSeparateHint": [],
-    "subtitleRuntimeSeparateNeedsUvHint": [],
+    "subtitleRuntimeSeparateHint": ["size"],
     "subtitleDownloadingFile": ["file"],
+    "subtitleExtractingRuntime": [],
     "subtitleVerifying": [],
-    "subtitleSetupVenv": [],
-    "subtitleSetupPackages": [],
   },
   messages: {
     "en": {
@@ -2700,8 +2720,7 @@ const catalog = createCatalog<Messages>({
       "subtitleSpace": "Not enough free disk space to download this speech model.",
       "subtitleBusy": "Another speech runtime or model task is already running.",
       "subtitleSettings": "Invalid subtitle or speech recognition setting.",
-      "subtitleFfmpeg": "FFmpeg check failed. Check your FFmpeg installation or configure its path in Settings.",
-      "subtitleUv": "uv check failed. Check your uv installation or configure its path in Settings.",
+      "subtitleFfmpeg": "Optional FFmpeg fallback is unavailable or failed. Common MP3/M4A podcasts decode natively; configure FFmpeg in Settings for formats such as HE-AAC, Opus, or HLS.",
       "subtitleTimeout": "Speech recognition worker timed out.",
       "podcastGenerateSubtitles": "Generate live subtitles",
       "podcastResumeSubtitles": "Resume generating",
@@ -2729,15 +2748,24 @@ const catalog = createCatalog<Messages>({
       "shortcutPodcastSubtitles": "Toggle live subtitle bar (podcast)",
       "subtitleGroup": "Subtitles & Speech Recognition",
       "subtitleEnvTitle": "Local speech runtime",
-      "subtitleEnvHint": "Uses an isolated Python 3.12 runtime (sherpa-onnx) installed via uv and FFmpeg for local, offline-capable podcast captions.",
+      "subtitleEnvHint": "Downloads the native sherpa-onnx 2.0.1 runtime (~7–13 MB, no Python or uv required) into an isolated worker process. Common podcasts (MP3, M4A, WAV, OGG, FLAC) decode built-in with optional FFmpeg fallback.",
+      "subtitleAudioDecoder": "Audio decoder",
+      "subtitleBuiltinDecoderReady": "Built-in",
+      "subtitleFfmpegOptionalReady": "Optional · Ready",
+      "subtitleFfmpegOptionalMissing": "Optional · Unavailable",
       "subtitlePlatformStatus": "Platform",
       "subtitlePlatformUnsupported": "Local ASR runtime is not supported on this platform (RSS subtitles and VTT/SRT import/export remain available).",
       "subtitleReady": "Ready",
       "subtitleNotReady": "Not ready",
       "subtitleMissingTool": "Check failed",
+      "subtitlePrepareAll": "Prepare runtime & model",
+      "subtitlePrepareAllWithSize": "Prepare runtime & model ({size})",
+      "subtitlePrepareTargetHint": "One-step prepare downloads the selected model ({model}) and any missing runtime files (~{size}).",
+      "subtitlePreparing": "Preparing runtime & model…",
       "subtitleSetupRuntime": "Setup runtime",
       "subtitleSettingUp": "Setting up runtime…",
       "subtitleRecheck": "Re-check",
+      "subtitleRetry": "Retry",
       "subtitleModelsTitle": "Speech models",
       "subtitleModelsHint": "Models are downloaded on demand with SHA-256 verification and stored locally. Silero VAD (~0.6 MB) is installed automatically.",
       "subtitleModelDefault": "Multilingual (zh / yue / en / ja / ko), punctuation & ITN",
@@ -2766,22 +2794,18 @@ const catalog = createCatalog<Messages>({
       "subtitleMaxSegmentSecsHint": "Target speech chunk duration for Silero VAD (2–8 seconds, default 8).",
       "subtitleAdvanced": "Advanced paths & mirror",
       "subtitleModelMirror": "Model download mirror URL",
-      "subtitleModelMirrorHint": "Optional HTTP(S) base URL (<base>/<model-id>/<file>). Falls back to canonical source on error; SHA-256 is always verified.",
-      "subtitleUvPath": "uv executable",
+      "subtitleModelMirrorHint": "Optional HTTP(S) base URL (<base>/<model-id>/<file> and <base>/runtime/<archive>). Falls back to canonical source on error; SHA-256 is always verified.",
       "subtitleFfmpegPath": "ffmpeg executable",
       "subtitleDetectedTool": "Detected: {detail}",
-      "subtitleToolPathsHint": "Enter a command name (uv, ffmpeg) or an absolute path (for example /opt/homebrew/bin/uv, ~/.cargo/bin/uv, or /usr/local/bin/ffmpeg). Leave blank to reset.",
-      "subtitleMissingToolsHint": "Tool check failed (see details above). Make sure the failing executable is installed and runnable, or set its full path under Advanced paths & mirror.",
-      "subtitleUvCheckOptionalHint": "uv check failed, but the speech runtime is already installed. Update the uv path under Advanced paths & mirror only if you need to reinstall the runtime.",
+      "subtitleToolPathsHint": "Enter a command name (ffmpeg) or an absolute path (for example /opt/homebrew/bin/ffmpeg or /usr/local/bin/ffmpeg). Leave blank to reset.",
+      "subtitleMissingToolsHint": "Built-in audio decoding already supports common podcasts (MP3, M4A/AAC-LC, WAV, OGG, FLAC). FFmpeg is optional and only needed for formats like HE-AAC, Opus, or HLS.",
       "subtitleConfigurePaths": "Configure executable paths",
       "subtitleRuntimeBusy": "Busy",
       "subtitleRuntimeUnchecked": "Not checked",
-      "subtitleRuntimeSeparateHint": "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Click \"Setup runtime\" above to install the runtime.",
-      "subtitleRuntimeSeparateNeedsUvHint": "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Fix the uv check first, then click \"Setup runtime\" above to install the runtime.",
+      "subtitleRuntimeSeparateHint": "Your active speech model is already installed. Download the small native sherpa-onnx runtime ({size}) once to run it offline—no Python or uv needed.",
       "subtitleDownloadingFile": "Downloading {file}",
+      "subtitleExtractingRuntime": "Extracting native runtime…",
       "subtitleVerifying": "Verifying SHA-256…",
-      "subtitleSetupVenv": "Creating Python 3.12 environment…",
-      "subtitleSetupPackages": "Installing sherpa-onnx & numpy…",
     },
     "zh-CN": {
       "errorDetails": "错误详情",
@@ -3163,8 +3187,7 @@ const catalog = createCatalog<Messages>({
       "subtitleSpace": "磁盘剩余空间不足，无法下载该语音模型。",
       "subtitleBusy": "已有语音运行时或模型管理任务正在进行。",
       "subtitleSettings": "字幕或语音识别配置无效。",
-      "subtitleFfmpeg": "FFmpeg 检测失败，请检查安装或在设置中配置其路径。",
-      "subtitleUv": "uv 检测失败，请检查安装或在设置中配置其路径。",
+      "subtitleFfmpeg": "可选的 FFmpeg 兼容解码不可用或检测失败。常见 MP3/M4A 播客可直接内置解码；如需转写 HE-AAC、Opus 或 HLS 等格式，请在设置中配置 FFmpeg。",
       "subtitleTimeout": "语音识别工作进程响应超时。",
       "podcastGenerateSubtitles": "生成实时字幕",
       "podcastResumeSubtitles": "继续生成字幕",
@@ -3192,15 +3215,24 @@ const catalog = createCatalog<Messages>({
       "shortcutPodcastSubtitles": "切换播客实时字幕条",
       "subtitleGroup": "字幕与语音识别",
       "subtitleEnvTitle": "本地语音识别运行时",
-      "subtitleEnvHint": "通过 uv 安装独立的 Python 3.12（sherpa-onnx）运行时，并借助 FFmpeg 在本地生成播客实时字幕，无需云端服务。",
+      "subtitleEnvHint": "按需下载独立的原生 sherpa-onnx 2.0.1 语音引擎（约 7–13 MB，无需安装 Python 或 uv），并在独立子进程中本地离线转写。常见播客（MP3、M4A、WAV、OGG、FLAC）内置解码，FFmpeg 仅作可选兼容回退。",
+      "subtitleAudioDecoder": "音频解码",
+      "subtitleBuiltinDecoderReady": "内置",
+      "subtitleFfmpegOptionalReady": "可选 · 已就绪",
+      "subtitleFfmpegOptionalMissing": "可选 · 不可用",
       "subtitlePlatformStatus": "运行平台",
       "subtitlePlatformUnsupported": "当前平台暂不支持本地语音转写（仍可使用 RSS 字幕与导入/导出）。",
       "subtitleReady": "已就绪",
       "subtitleNotReady": "未就绪",
       "subtitleMissingTool": "检测失败",
+      "subtitlePrepareAll": "一键准备运行时与模型",
+      "subtitlePrepareAllWithSize": "一键准备运行时与模型（{size}）",
+      "subtitlePrepareTargetHint": "一键准备将下载当前所选模型（{model}）及缺失的运行时组件（约 {size}）。",
+      "subtitlePreparing": "正在准备运行时与模型…",
       "subtitleSetupRuntime": "安装运行时",
       "subtitleSettingUp": "正在安装运行时…",
       "subtitleRecheck": "重新检测",
+      "subtitleRetry": "重试",
       "subtitleModelsTitle": "语音识别模型",
       "subtitleModelsHint": "模型按需下载并进行 SHA-256 校验后保存在本地，Silero VAD（约 0.6 MB）会自动一并安装。",
       "subtitleModelDefault": "多语言（普通话 / 粤语 / 英语 / 日语 / 韩语），支持标点与数字规范化",
@@ -3229,22 +3261,18 @@ const catalog = createCatalog<Messages>({
       "subtitleMaxSegmentSecsHint": "Silero VAD 单段语音目标时长（2–8 秒，默认 8 秒）。",
       "subtitleAdvanced": "高级路径与下载镜像",
       "subtitleModelMirror": "模型下载镜像地址",
-      "subtitleModelMirrorHint": "可选 HTTP(S) 基础地址（布局 <base>/<model-id>/<file>），失败时自动回退官方源，仍强制校验 SHA-256。",
-      "subtitleUvPath": "uv 可执行文件",
+      "subtitleModelMirrorHint": "可选 HTTP(S) 基础地址（模型布局 <base>/<model-id>/<file>，运行时布局 <base>/runtime/<archive>），失败时自动回退官方源，仍强制校验 SHA-256。",
       "subtitleFfmpegPath": "ffmpeg 可执行文件",
       "subtitleDetectedTool": "当前检测：{detail}",
-      "subtitleToolPathsHint": "可填写命令名（如 uv、ffmpeg）或绝对路径（如 /opt/homebrew/bin/uv、~/.cargo/bin/uv、/usr/local/bin/ffmpeg）；留空将恢复默认。",
-      "subtitleMissingToolsHint": "工具检测失败（详见上方信息）。请确认对应工具已正确安装且可执行，或在「高级路径与下载镜像」中填写其绝对路径。",
-      "subtitleUvCheckOptionalHint": "uv 检测失败，但语音运行时已安装，不影响本地字幕使用；仅在需要重新安装运行时时再检查或配置「高级路径与下载镜像」中的 uv 路径。",
+      "subtitleToolPathsHint": "可填写命令名（如 ffmpeg）或绝对路径（如 /opt/homebrew/bin/ffmpeg、/usr/local/bin/ffmpeg）；留空将恢复默认。",
+      "subtitleMissingToolsHint": "内置音频解码已覆盖常见播客（MP3、M4A/AAC-LC、WAV、OGG、FLAC）。FFmpeg 为可选项，仅在遇到 HE-AAC、Opus 或 HLS 等格式时作为兼容回退。",
       "subtitleConfigurePaths": "配置可执行路径",
       "subtitleRuntimeBusy": "忙碌中",
       "subtitleRuntimeUnchecked": "未检测",
-      "subtitleRuntimeSeparateHint": "语音模型与独立的 Python 3.12 · sherpa-onnx 运行时需分别安装。点击上方「安装运行时」可单独安装运行时。",
-      "subtitleRuntimeSeparateNeedsUvHint": "语音模型与独立的 Python 3.12 · sherpa-onnx 运行时需分别安装。请先解决 uv 检测问题，再点击上方「安装运行时」安装运行时。",
+      "subtitleRuntimeSeparateHint": "当前所选语音模型已就绪，可直接复用无需重下。仅需再下载小型原生 sherpa-onnx 运行时（{size}）即可离线使用，无需 Python 或 uv。",
       "subtitleDownloadingFile": "正在下载 {file}",
+      "subtitleExtractingRuntime": "正在解压原生语音引擎…",
       "subtitleVerifying": "正在校验 SHA-256…",
-      "subtitleSetupVenv": "正在创建 Python 3.12 独立环境…",
-      "subtitleSetupPackages": "正在安装 sherpa-onnx 与 numpy…",
     },
   },
 });

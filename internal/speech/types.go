@@ -1,6 +1,6 @@
 // Package speech implements optional local speech recognition using an
-// isolated uv-managed Python 3.12 runtime (sherpa-onnx + Silero VAD) and
-// SHA-256-verified ONNX models, mirroring radio-cli's speech subsystem.
+// isolated native sherpa-onnx subprocess worker (purego C API + Silero VAD)
+// and SHA-256-verified ONNX models.
 package speech
 
 import (
@@ -19,7 +19,7 @@ const (
 	MinSegmentSecs        = 2
 	MaxSegmentSecs        = 8
 	MaxThreads            = 32
-	RuntimeDirName        = "runtime-2.0.1-v1"
+	RuntimeDirName        = NativeRuntimeDirName
 	VADModelID            = "silero-vad"
 )
 
@@ -33,7 +33,6 @@ var (
 	ErrBusy      = errors.New("radio:subtitleBusy")
 	ErrSettings  = errors.New("radio:subtitleSettings")
 	ErrFfmpeg    = errors.New("radio:subtitleFfmpeg")
-	ErrUv        = errors.New("radio:subtitleUv")
 	ErrTimeout   = errors.New("radio:subtitleTimeout")
 )
 
@@ -45,7 +44,6 @@ type Config struct {
 	Threads        int
 	MaxSegmentSecs int
 	ModelMirror    string
-	UvPath         string
 	FfmpegPath     string
 	UserAgent      string
 	Transport      http.RoundTripper
@@ -63,11 +61,6 @@ func (c Config) normalized() Config {
 	}
 	if out.MaxSegmentSecs < MinSegmentSecs || out.MaxSegmentSecs > MaxSegmentSecs {
 		out.MaxSegmentSecs = DefaultMaxSegmentSecs
-	}
-	if strings.TrimSpace(out.UvPath) == "" {
-		out.UvPath = "uv"
-	} else {
-		out.UvPath = strings.TrimSpace(out.UvPath)
 	}
 	if strings.TrimSpace(out.FfmpegPath) == "" {
 		out.FfmpegPath = "ffmpeg"
@@ -158,23 +151,22 @@ type ModelInfo struct {
 type DoctorReport struct {
 	Platform          string `json:"platform"`
 	PlatformSupported bool   `json:"platformSupported"`
-	UvOK              bool   `json:"uvOk"`
-	UvDetail          string `json:"uvDetail,omitempty"`
 	FfmpegOK          bool   `json:"ffmpegOk"`
 	FfmpegDetail      string `json:"ffmpegDetail,omitempty"`
 	RuntimeOK         bool   `json:"runtimeOk"`
 	RuntimeUnchecked  bool   `json:"runtimeUnchecked,omitempty"`
 	RuntimeDetail     string `json:"runtimeDetail,omitempty"`
+	RuntimeBytes      int64  `json:"runtimeBytes,omitempty"`
 	ModelID           string `json:"modelId"`
 	ModelOK           bool   `json:"modelOk"`
 	ModelDetail       string `json:"modelDetail,omitempty"`
 	Ready             bool   `json:"ready"`
 }
 
-// TaskProgress reports live progress for runtime setup or model installation.
+// TaskProgress reports live progress for runtime setup, model installation, or combined preparation.
 type TaskProgress struct {
 	Revision   uint64 `json:"revision"`
-	Kind       string `json:"kind"` // "setup" | "model-install" | ""
+	Kind       string `json:"kind"` // "setup" | "model-install" | "prepare" | ""
 	ModelID    string `json:"modelId,omitempty"`
 	Stage      string `json:"stage,omitempty"`
 	File       string `json:"file,omitempty"`
@@ -268,12 +260,14 @@ func RedactURLs(s string) string {
 	fields := strings.Fields(s)
 	changed := false
 	for i, f := range fields {
-		lower := strings.ToLower(f)
+		leftTrim := strings.TrimLeft(f, `"'(<[`)
+		prefix := f[:len(f)-len(leftTrim)]
+		lower := strings.ToLower(leftTrim)
 		if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
-			trimmed := strings.TrimRight(f, ",.;:)")
-			suffix := f[len(trimmed):]
+			trimmed := strings.TrimRight(leftTrim, `,.;:)'">]`)
+			suffix := leftTrim[len(trimmed):]
 			if u, err := url.Parse(trimmed); err == nil && u.Host != "" {
-				fields[i] = u.Scheme + "://" + u.Host + "/…" + suffix
+				fields[i] = prefix + u.Scheme + "://" + u.Host + "/…" + suffix
 				changed = true
 			}
 		}

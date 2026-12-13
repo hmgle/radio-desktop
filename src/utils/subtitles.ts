@@ -118,7 +118,7 @@ export function mergeSortedCues(
 }
 
 const RUNTIME_CONFIG_ERROR_RE =
-  /radio:(subtitleRuntime|subtitleIntegrity|subtitleFfmpeg|subtitleUv|subtitlePlatform|subtitleModel)\b/;
+  /radio:(subtitleRuntime|subtitleIntegrity|subtitleFfmpeg|subtitlePlatform|subtitleModel)\b/;
 
 /** Reports whether an error indicates local ASR needs runtime/model setup in Settings. */
 export function isSpeechSetupError(error: string): boolean {

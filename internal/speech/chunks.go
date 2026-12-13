@@ -28,15 +28,17 @@ const (
 	ffmpegWindowMinTimout = 30 * time.Second
 )
 
-// DecodedChunk holds a temporary 16 kHz mono float32le PCM window decoded by FFmpeg.
+// DecodedChunk holds a temporary 16 kHz mono float32le PCM window.
 // When ClipEndMs > ClipStartMs, only PCM samples within [ClipStartMs, ClipEndMs)
 // (relative to chunk start 0) are decoded by ASR while VAD still observes the full chunk.
+// ReachedEOF is true only when the underlying decoder observed genuine end-of-media.
 type DecodedChunk struct {
 	Path        string
 	StartMs     int64
 	DurationMs  int64
 	ClipStartMs int64
 	ClipEndMs   int64
+	ReachedEOF  bool
 }
 
 // Close removes the temporary PCM file from disk.
@@ -48,7 +50,7 @@ func (c *DecodedChunk) Close() {
 	c.Path = ""
 }
 
-// CleanupTempChunks sweeps any leftover captions-*.pcm files from previous runs.
+// CleanupTempChunks sweeps any leftover captions-*.pcm and captions-spool-*.audio files from previous runs.
 func CleanupTempChunks(dataDir string) {
 	dir := TempDir(dataDir)
 	entries, err := os.ReadDir(dir)
@@ -57,15 +59,30 @@ func CleanupTempChunks(dataDir string) {
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if !entry.IsDir() && strings.HasPrefix(name, "captions-") && strings.HasSuffix(name, ".pcm") {
+		if entry.IsDir() {
+			continue
+		}
+		if (strings.HasPrefix(name, "captions-") && strings.HasSuffix(name, ".pcm")) ||
+			(strings.HasPrefix(name, "captions-spool-") && strings.HasSuffix(name, ".audio")) {
 			_ = os.Remove(filepath.Join(dir, name))
 		}
 	}
 }
 
-// DecodeChunk uses FFmpeg to decode only [startMs, startMs+durationMs] of input
-// into a 16 kHz mono float32le PCM file.
+// DecodeChunk decodes [startMs, startMs+durationMs) of input into a 16 kHz mono
+// float32le PCM file using the built-in decoder with automatic FFmpeg fallback.
 func DecodeChunk(ctx context.Context, cfg Config, input string, startMs, durationMs int64) (*DecodedChunk, error) {
+	dec, err := OpenWindowDecoder(ctx, cfg, input)
+	if err != nil {
+		return nil, err
+	}
+	defer dec.Close()
+	return dec.DecodeWindow(ctx, startMs, durationMs)
+}
+
+// decodeChunkFFmpeg uses external FFmpeg to decode only [startMs, startMs+durationMs)
+// of input into a 16 kHz mono float32le PCM file.
+func decodeChunkFFmpeg(ctx context.Context, cfg Config, input string, startMs, durationMs int64) (*DecodedChunk, error) {
 	cfg = cfg.normalized()
 	if durationMs <= 0 || durationMs > maxWindowDecodeMs || startMs < 0 {
 		return nil, errors.New("invalid audio window")
@@ -136,10 +153,15 @@ func DecodeChunk(ctx context.Context, cfg Config, input string, startMs, duratio
 		return nil, err
 	}
 	size := info.Size()
-	if size <= 0 || size%4 != 0 || size > durationMs*64+2048 {
+	if size == 0 {
+		chunk.Close()
+		return &DecodedChunk{StartMs: startMs, DurationMs: 0, ReachedEOF: true}, nil
+	}
+	if size < 0 || size%4 != 0 || size > durationMs*64+2048 {
 		return nil, errors.New("invalid decoded audio window")
 	}
 	chunk.DurationMs = size / 64
+	chunk.ReachedEOF = chunk.DurationMs+2 < durationMs
 	keep = true
 	return chunk, nil
 }
@@ -159,8 +181,9 @@ type eventResult struct {
 	err   error
 }
 
-// ChunkRecognizer keeps a warm sherpa-onnx Python worker alive across bounded
-// seekable audio windows, streaming segments as soon as each utterance decodes.
+// ChunkRecognizer keeps a warm native sherpa-onnx worker subprocess alive
+// across bounded seekable audio windows, streaming segments as soon as each
+// utterance decodes.
 type ChunkRecognizer struct {
 	cmd       *exec.Cmd
 	stdin     io.WriteCloser
@@ -215,23 +238,21 @@ func ffmpegSubprocessEnv(cfg Config, input string) []string {
 }
 
 func workerCommand(cfg Config) (*exec.Cmd, error) {
-	payload := map[string]any{
-		"epoch":            0,
-		"offline":          true,
-		"chunks":           true,
-		"model":            cfg.Model,
-		"model_dir":        ModelDir(cfg.DataDir, cfg.Model),
-		"vad":              modelFilePath(cfg.DataDir, VADModelID, "silero_vad.onnx"),
-		"language":         cfg.Language,
-		"threads":          EffectiveThreads(cfg.Threads),
-		"max_segment_secs": cfg.MaxSegmentSecs,
+	payload := nativeWorkerConfig{
+		Epoch:          0,
+		RuntimeDir:     RuntimeDir(cfg.DataDir),
+		Model:          cfg.Model,
+		ModelDir:       ModelDir(cfg.DataDir, cfg.Model),
+		VAD:            modelFilePath(cfg.DataDir, VADModelID, "silero_vad.onnx"),
+		Language:       cfg.Language,
+		Threads:        EffectiveThreads(cfg.Threads),
+		MaxSegmentSecs: cfg.MaxSegmentSecs,
 	}
 	rawArgs, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
-	py := pythonExecutable(RuntimeDir(cfg.DataDir))
-	return exec.Command(py, "-I", "-u", "-c", embeddedWorkerPy, string(rawArgs)), nil
+	return workerCommandFactory("--chunks", string(rawArgs))
 }
 
 func spawnChunkRecognizer(ctx context.Context, cmd *exec.Cmd, lock *ResourceLock) (*ChunkRecognizer, error) {

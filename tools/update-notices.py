@@ -43,7 +43,7 @@ def append_licenses(sections, label, directory):
     files = sorted(
         p for p in directory.iterdir()
         if p.is_file()
-        and p.name.lower().startswith(("license", "copying", "notice", "copyright"))
+        and p.name.lower().startswith(("license", "copying", "notice", "copyright", "unlicense"))
         and p.suffix != ".go"
     )
     if not files:

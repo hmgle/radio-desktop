@@ -218,6 +218,7 @@ interface PodcastState {
   followSubtitlePosition: (episodeId: string, positionMs: number) => void;
 
   refreshSpeechStatus: () => Promise<void>;
+  prepareSpeech: (modelId?: string) => Promise<boolean>;
   setupSpeechRuntime: () => Promise<boolean>;
   installSpeechModel: (modelId: string) => Promise<boolean>;
   verifySpeechModel: (modelId: string) => Promise<boolean>;
@@ -1670,6 +1671,20 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       });
 
     await Promise.allSettled([taskP, modelsP, doctorP]);
+  },
+
+  prepareSpeech: async (modelId = "") => {
+    try {
+      await Service.speechPrepare(modelId);
+      await get().refreshSpeechStatus();
+      return true;
+    } catch (e) {
+      await get().refreshSpeechStatus();
+      if (!String(e).includes("context canceled")) {
+        notifyError(e);
+      }
+      return false;
+    }
   },
 
   setupSpeechRuntime: async () => {

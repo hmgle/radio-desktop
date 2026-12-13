@@ -3837,24 +3837,14 @@ func (msgs Messages) SubtitleSettings() string {
 	return Catalog.Format(msgs.locale, "subtitleSettings", nil)
 }
 
-// SubtitleFfmpeg says "FFmpeg check failed. Check your FFmpeg installation or configure its path in Settings."
+// SubtitleFfmpeg says "Optional FFmpeg fallback is unavailable or failed. Common MP3/M4A podcasts decode natively; configure FFmpeg in Setti…"
 // in the language the app shows.
 func SubtitleFfmpeg() string { return In(i18n.Locale()).SubtitleFfmpeg() }
 
-// SubtitleFfmpeg says "FFmpeg check failed. Check your FFmpeg installation or configure its path in Settings."
+// SubtitleFfmpeg says "Optional FFmpeg fallback is unavailable or failed. Common MP3/M4A podcasts decode natively; configure FFmpeg in Setti…"
 // in the language of msgs.
 func (msgs Messages) SubtitleFfmpeg() string {
 	return Catalog.Format(msgs.locale, "subtitleFfmpeg", nil)
-}
-
-// SubtitleUv says "uv check failed. Check your uv installation or configure its path in Settings."
-// in the language the app shows.
-func SubtitleUv() string { return In(i18n.Locale()).SubtitleUv() }
-
-// SubtitleUv says "uv check failed. Check your uv installation or configure its path in Settings."
-// in the language of msgs.
-func (msgs Messages) SubtitleUv() string {
-	return Catalog.Format(msgs.locale, "subtitleUv", nil)
 }
 
 // SubtitleTimeout says "Speech recognition worker timed out."
@@ -4135,14 +4125,54 @@ func (msgs Messages) SubtitleEnvTitle() string {
 	return Catalog.Format(msgs.locale, "subtitleEnvTitle", nil)
 }
 
-// SubtitleEnvHint says "Uses an isolated Python 3.12 runtime (sherpa-onnx) installed via uv and FFmpeg for local, offline-capable podcast cap…"
+// SubtitleEnvHint says "Downloads the native sherpa-onnx 2.0.1 runtime (~7–13 MB, no Python or uv required) into an isolated worker process…"
 // in the language the app shows.
 func SubtitleEnvHint() string { return In(i18n.Locale()).SubtitleEnvHint() }
 
-// SubtitleEnvHint says "Uses an isolated Python 3.12 runtime (sherpa-onnx) installed via uv and FFmpeg for local, offline-capable podcast cap…"
+// SubtitleEnvHint says "Downloads the native sherpa-onnx 2.0.1 runtime (~7–13 MB, no Python or uv required) into an isolated worker process…"
 // in the language of msgs.
 func (msgs Messages) SubtitleEnvHint() string {
 	return Catalog.Format(msgs.locale, "subtitleEnvHint", nil)
+}
+
+// SubtitleAudioDecoder says "Audio decoder"
+// in the language the app shows.
+func SubtitleAudioDecoder() string { return In(i18n.Locale()).SubtitleAudioDecoder() }
+
+// SubtitleAudioDecoder says "Audio decoder"
+// in the language of msgs.
+func (msgs Messages) SubtitleAudioDecoder() string {
+	return Catalog.Format(msgs.locale, "subtitleAudioDecoder", nil)
+}
+
+// SubtitleBuiltinDecoderReady says "Built-in"
+// in the language the app shows.
+func SubtitleBuiltinDecoderReady() string { return In(i18n.Locale()).SubtitleBuiltinDecoderReady() }
+
+// SubtitleBuiltinDecoderReady says "Built-in"
+// in the language of msgs.
+func (msgs Messages) SubtitleBuiltinDecoderReady() string {
+	return Catalog.Format(msgs.locale, "subtitleBuiltinDecoderReady", nil)
+}
+
+// SubtitleFfmpegOptionalReady says "Optional · Ready"
+// in the language the app shows.
+func SubtitleFfmpegOptionalReady() string { return In(i18n.Locale()).SubtitleFfmpegOptionalReady() }
+
+// SubtitleFfmpegOptionalReady says "Optional · Ready"
+// in the language of msgs.
+func (msgs Messages) SubtitleFfmpegOptionalReady() string {
+	return Catalog.Format(msgs.locale, "subtitleFfmpegOptionalReady", nil)
+}
+
+// SubtitleFfmpegOptionalMissing says "Optional · Unavailable"
+// in the language the app shows.
+func SubtitleFfmpegOptionalMissing() string { return In(i18n.Locale()).SubtitleFfmpegOptionalMissing() }
+
+// SubtitleFfmpegOptionalMissing says "Optional · Unavailable"
+// in the language of msgs.
+func (msgs Messages) SubtitleFfmpegOptionalMissing() string {
+	return Catalog.Format(msgs.locale, "subtitleFfmpegOptionalMissing", nil)
 }
 
 // SubtitlePlatformStatus says "Platform"
@@ -4195,6 +4225,50 @@ func (msgs Messages) SubtitleMissingTool() string {
 	return Catalog.Format(msgs.locale, "subtitleMissingTool", nil)
 }
 
+// SubtitlePrepareAll says "Prepare runtime & model"
+// in the language the app shows.
+func SubtitlePrepareAll() string { return In(i18n.Locale()).SubtitlePrepareAll() }
+
+// SubtitlePrepareAll says "Prepare runtime & model"
+// in the language of msgs.
+func (msgs Messages) SubtitlePrepareAll() string {
+	return Catalog.Format(msgs.locale, "subtitlePrepareAll", nil)
+}
+
+// SubtitlePrepareAllWithSize says "Prepare runtime & model ({size})"
+// in the language the app shows.
+func SubtitlePrepareAllWithSize(size string) string {
+	return In(i18n.Locale()).SubtitlePrepareAllWithSize(size)
+}
+
+// SubtitlePrepareAllWithSize says "Prepare runtime & model ({size})"
+// in the language of msgs.
+func (msgs Messages) SubtitlePrepareAllWithSize(size string) string {
+	return Catalog.Format(msgs.locale, "subtitlePrepareAllWithSize", map[string]any{"size": size})
+}
+
+// SubtitlePrepareTargetHint says "One-step prepare downloads the selected model ({model}) and any missing runtime files (~{size})."
+// in the language the app shows.
+func SubtitlePrepareTargetHint(model string, size string) string {
+	return In(i18n.Locale()).SubtitlePrepareTargetHint(model, size)
+}
+
+// SubtitlePrepareTargetHint says "One-step prepare downloads the selected model ({model}) and any missing runtime files (~{size})."
+// in the language of msgs.
+func (msgs Messages) SubtitlePrepareTargetHint(model string, size string) string {
+	return Catalog.Format(msgs.locale, "subtitlePrepareTargetHint", map[string]any{"model": model, "size": size})
+}
+
+// SubtitlePreparing says "Preparing runtime & model…"
+// in the language the app shows.
+func SubtitlePreparing() string { return In(i18n.Locale()).SubtitlePreparing() }
+
+// SubtitlePreparing says "Preparing runtime & model…"
+// in the language of msgs.
+func (msgs Messages) SubtitlePreparing() string {
+	return Catalog.Format(msgs.locale, "subtitlePreparing", nil)
+}
+
 // SubtitleSetupRuntime says "Setup runtime"
 // in the language the app shows.
 func SubtitleSetupRuntime() string { return In(i18n.Locale()).SubtitleSetupRuntime() }
@@ -4223,6 +4297,16 @@ func SubtitleRecheck() string { return In(i18n.Locale()).SubtitleRecheck() }
 // in the language of msgs.
 func (msgs Messages) SubtitleRecheck() string {
 	return Catalog.Format(msgs.locale, "subtitleRecheck", nil)
+}
+
+// SubtitleRetry says "Retry"
+// in the language the app shows.
+func SubtitleRetry() string { return In(i18n.Locale()).SubtitleRetry() }
+
+// SubtitleRetry says "Retry"
+// in the language of msgs.
+func (msgs Messages) SubtitleRetry() string {
+	return Catalog.Format(msgs.locale, "subtitleRetry", nil)
 }
 
 // SubtitleModelsTitle says "Speech models"
@@ -4505,24 +4589,14 @@ func (msgs Messages) SubtitleModelMirror() string {
 	return Catalog.Format(msgs.locale, "subtitleModelMirror", nil)
 }
 
-// SubtitleModelMirrorHint says "Optional HTTP(S) base URL (<base>/<model-id>/<file>). Falls back to canonical source on error; SHA-256 is always veri…"
+// SubtitleModelMirrorHint says "Optional HTTP(S) base URL (<base>/<model-id>/<file> and <base>/runtime/<archive>). Falls back to canonical source on …"
 // in the language the app shows.
 func SubtitleModelMirrorHint() string { return In(i18n.Locale()).SubtitleModelMirrorHint() }
 
-// SubtitleModelMirrorHint says "Optional HTTP(S) base URL (<base>/<model-id>/<file>). Falls back to canonical source on error; SHA-256 is always veri…"
+// SubtitleModelMirrorHint says "Optional HTTP(S) base URL (<base>/<model-id>/<file> and <base>/runtime/<archive>). Falls back to canonical source on …"
 // in the language of msgs.
 func (msgs Messages) SubtitleModelMirrorHint() string {
 	return Catalog.Format(msgs.locale, "subtitleModelMirrorHint", nil)
-}
-
-// SubtitleUvPath says "uv executable"
-// in the language the app shows.
-func SubtitleUvPath() string { return In(i18n.Locale()).SubtitleUvPath() }
-
-// SubtitleUvPath says "uv executable"
-// in the language of msgs.
-func (msgs Messages) SubtitleUvPath() string {
-	return Catalog.Format(msgs.locale, "subtitleUvPath", nil)
 }
 
 // SubtitleFfmpegPath says "ffmpeg executable"
@@ -4547,34 +4621,24 @@ func (msgs Messages) SubtitleDetectedTool(detail string) string {
 	return Catalog.Format(msgs.locale, "subtitleDetectedTool", map[string]any{"detail": detail})
 }
 
-// SubtitleToolPathsHint says "Enter a command name (uv, ffmpeg) or an absolute path (for example /opt/homebrew/bin/uv, ~/.cargo/bin/uv, or /usr/loc…"
+// SubtitleToolPathsHint says "Enter a command name (ffmpeg) or an absolute path (for example /opt/homebrew/bin/ffmpeg or /usr/local/bin/ffmpeg). Le…"
 // in the language the app shows.
 func SubtitleToolPathsHint() string { return In(i18n.Locale()).SubtitleToolPathsHint() }
 
-// SubtitleToolPathsHint says "Enter a command name (uv, ffmpeg) or an absolute path (for example /opt/homebrew/bin/uv, ~/.cargo/bin/uv, or /usr/loc…"
+// SubtitleToolPathsHint says "Enter a command name (ffmpeg) or an absolute path (for example /opt/homebrew/bin/ffmpeg or /usr/local/bin/ffmpeg). Le…"
 // in the language of msgs.
 func (msgs Messages) SubtitleToolPathsHint() string {
 	return Catalog.Format(msgs.locale, "subtitleToolPathsHint", nil)
 }
 
-// SubtitleMissingToolsHint says "Tool check failed (see details above). Make sure the failing executable is installed and runnable, or set its full pa…"
+// SubtitleMissingToolsHint says "Built-in audio decoding already supports common podcasts (MP3, M4A/AAC-LC, WAV, OGG, FLAC). FFmpeg is optional and on…"
 // in the language the app shows.
 func SubtitleMissingToolsHint() string { return In(i18n.Locale()).SubtitleMissingToolsHint() }
 
-// SubtitleMissingToolsHint says "Tool check failed (see details above). Make sure the failing executable is installed and runnable, or set its full pa…"
+// SubtitleMissingToolsHint says "Built-in audio decoding already supports common podcasts (MP3, M4A/AAC-LC, WAV, OGG, FLAC). FFmpeg is optional and on…"
 // in the language of msgs.
 func (msgs Messages) SubtitleMissingToolsHint() string {
 	return Catalog.Format(msgs.locale, "subtitleMissingToolsHint", nil)
-}
-
-// SubtitleUvCheckOptionalHint says "uv check failed, but the speech runtime is already installed. Update the uv path under Advanced paths & mirror only i…"
-// in the language the app shows.
-func SubtitleUvCheckOptionalHint() string { return In(i18n.Locale()).SubtitleUvCheckOptionalHint() }
-
-// SubtitleUvCheckOptionalHint says "uv check failed, but the speech runtime is already installed. Update the uv path under Advanced paths & mirror only i…"
-// in the language of msgs.
-func (msgs Messages) SubtitleUvCheckOptionalHint() string {
-	return Catalog.Format(msgs.locale, "subtitleUvCheckOptionalHint", nil)
 }
 
 // SubtitleConfigurePaths says "Configure executable paths"
@@ -4607,26 +4671,16 @@ func (msgs Messages) SubtitleRuntimeUnchecked() string {
 	return Catalog.Format(msgs.locale, "subtitleRuntimeUnchecked", nil)
 }
 
-// SubtitleRuntimeSeparateHint says "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Click \"Setup runtime\" abo…"
+// SubtitleRuntimeSeparateHint says "Your active speech model is already installed. Download the small native sherpa-onnx runtime ({size}) once to run it …"
 // in the language the app shows.
-func SubtitleRuntimeSeparateHint() string { return In(i18n.Locale()).SubtitleRuntimeSeparateHint() }
-
-// SubtitleRuntimeSeparateHint says "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Click \"Setup runtime\" abo…"
-// in the language of msgs.
-func (msgs Messages) SubtitleRuntimeSeparateHint() string {
-	return Catalog.Format(msgs.locale, "subtitleRuntimeSeparateHint", nil)
+func SubtitleRuntimeSeparateHint(size string) string {
+	return In(i18n.Locale()).SubtitleRuntimeSeparateHint(size)
 }
 
-// SubtitleRuntimeSeparateNeedsUvHint says "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Fix the uv check first, t…"
-// in the language the app shows.
-func SubtitleRuntimeSeparateNeedsUvHint() string {
-	return In(i18n.Locale()).SubtitleRuntimeSeparateNeedsUvHint()
-}
-
-// SubtitleRuntimeSeparateNeedsUvHint says "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Fix the uv check first, t…"
+// SubtitleRuntimeSeparateHint says "Your active speech model is already installed. Download the small native sherpa-onnx runtime ({size}) once to run it …"
 // in the language of msgs.
-func (msgs Messages) SubtitleRuntimeSeparateNeedsUvHint() string {
-	return Catalog.Format(msgs.locale, "subtitleRuntimeSeparateNeedsUvHint", nil)
+func (msgs Messages) SubtitleRuntimeSeparateHint(size string) string {
+	return Catalog.Format(msgs.locale, "subtitleRuntimeSeparateHint", map[string]any{"size": size})
 }
 
 // SubtitleDownloadingFile says "Downloading {file}"
@@ -4641,6 +4695,16 @@ func (msgs Messages) SubtitleDownloadingFile(file string) string {
 	return Catalog.Format(msgs.locale, "subtitleDownloadingFile", map[string]any{"file": file})
 }
 
+// SubtitleExtractingRuntime says "Extracting native runtime…"
+// in the language the app shows.
+func SubtitleExtractingRuntime() string { return In(i18n.Locale()).SubtitleExtractingRuntime() }
+
+// SubtitleExtractingRuntime says "Extracting native runtime…"
+// in the language of msgs.
+func (msgs Messages) SubtitleExtractingRuntime() string {
+	return Catalog.Format(msgs.locale, "subtitleExtractingRuntime", nil)
+}
+
 // SubtitleVerifying says "Verifying SHA-256…"
 // in the language the app shows.
 func SubtitleVerifying() string { return In(i18n.Locale()).SubtitleVerifying() }
@@ -4649,24 +4713,4 @@ func SubtitleVerifying() string { return In(i18n.Locale()).SubtitleVerifying() }
 // in the language of msgs.
 func (msgs Messages) SubtitleVerifying() string {
 	return Catalog.Format(msgs.locale, "subtitleVerifying", nil)
-}
-
-// SubtitleSetupVenv says "Creating Python 3.12 environment…"
-// in the language the app shows.
-func SubtitleSetupVenv() string { return In(i18n.Locale()).SubtitleSetupVenv() }
-
-// SubtitleSetupVenv says "Creating Python 3.12 environment…"
-// in the language of msgs.
-func (msgs Messages) SubtitleSetupVenv() string {
-	return Catalog.Format(msgs.locale, "subtitleSetupVenv", nil)
-}
-
-// SubtitleSetupPackages says "Installing sherpa-onnx & numpy…"
-// in the language the app shows.
-func SubtitleSetupPackages() string { return In(i18n.Locale()).SubtitleSetupPackages() }
-
-// SubtitleSetupPackages says "Installing sherpa-onnx & numpy…"
-// in the language of msgs.
-func (msgs Messages) SubtitleSetupPackages() string {
-	return Catalog.Format(msgs.locale, "subtitleSetupPackages", nil)
 }

@@ -208,7 +208,7 @@ func (s *Service) speechConfig() speech.Config {
 			transport = s.network.Transport
 		}
 		// Match StartNetwork's fixed process-lifetime proxy policy so edited-but-unrestarted
-		// proxy settings cannot split uv/FFmpeg from the app's HTTP transport.
+		// proxy settings cannot split downloads/FFmpeg from the app's HTTP transport.
 		proxyMode = s.networkCfg.Mode
 		proxyURL = s.networkCfg.URL
 	}
@@ -219,7 +219,6 @@ func (s *Service) speechConfig() speech.Config {
 		Threads:        st.SubtitleThreads,
 		MaxSegmentSecs: st.SubtitleMaxSegmentSecs,
 		ModelMirror:    st.SubtitleModelMirror,
-		UvPath:         st.SubtitleUvPath,
 		FfmpegPath:     st.SubtitleFfmpegPath,
 		UserAgent:      userAgent,
 		Transport:      transport,
@@ -254,7 +253,7 @@ func (s *Service) emitSpeechTask(p speech.TaskProgress) {
 
 // ---- Speech Runtime & Models IPC ----
 
-// SpeechDoctor inspects platform support, uv, ffmpeg, Python runtime, and selected model.
+// SpeechDoctor inspects platform support, ffmpeg, native sherpa-onnx runtime, and selected model.
 func (s *Service) SpeechDoctor(ctx context.Context) speech.DoctorReport {
 	return s.ensureSpeechManager().Doctor(ctx, s.speechConfig())
 }
@@ -334,12 +333,24 @@ func (s *Service) runSpeechTask(kind, modelID string, work func(ctx context.Cont
 	return err
 }
 
-// SpeechSetupRuntime installs the isolated Python 3.12 + sherpa-onnx runtime via uv.
+// SpeechSetupRuntime downloads and verifies the native sherpa-onnx runtime.
 func (s *Service) SpeechSetupRuntime() error {
 	mgr := s.ensureSpeechManager()
 	cfg := s.speechConfig()
 	return s.runSpeechTask("setup", "", func(ctx context.Context, emit func(speech.TaskProgress)) error {
 		return mgr.SetupRuntime(ctx, cfg, emit)
+	})
+}
+
+// SpeechPrepare downloads and verifies any missing native runtime and the selected model (+ silero-vad).
+func (s *Service) SpeechPrepare(modelID string) error {
+	mgr := s.ensureSpeechManager()
+	cfg := s.speechConfig()
+	if strings.TrimSpace(modelID) == "" {
+		modelID = cfg.Model
+	}
+	return s.runSpeechTask("prepare", modelID, func(ctx context.Context, emit func(speech.TaskProgress)) error {
+		return mgr.PrepareAll(ctx, cfg, modelID, emit)
 	})
 }
 

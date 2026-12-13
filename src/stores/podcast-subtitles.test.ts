@@ -467,7 +467,6 @@ describe("podcast subtitles async races & state transitions", () => {
     doctorDef.resolve({
       platform: "linux-amd64",
       platformSupported: true,
-      uvOk: true,
       ffmpegOk: true,
       runtimeOk: true,
       modelId: "sensevoice-small-int8",

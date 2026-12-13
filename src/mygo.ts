@@ -7,13 +7,12 @@ import { bind, event } from "mygo-runtime";
 export interface DoctorReport {
   platform: string;
   platformSupported: boolean;
-  uvOk: boolean;
-  uvDetail?: string;
   ffmpegOk: boolean;
   ffmpegDetail?: string;
   runtimeOk: boolean;
   runtimeUnchecked?: boolean;
   runtimeDetail?: string;
+  runtimeBytes?: number;
   modelId: string;
   modelOk: boolean;
   modelDetail?: string;
@@ -788,7 +787,7 @@ export const Service = {
   setVolume: bind<[number], void>("Service.SetVolume", (volume: number) => [volume]),
   /** SpeechCancelTask cancels any running runtime setup or model download. */
   speechCancelTask: bind<[], void>("Service.SpeechCancelTask", () => []),
-  /** SpeechDoctor inspects platform support, uv, ffmpeg, Python runtime, and selected model. */
+  /** SpeechDoctor inspects platform support, ffmpeg, native sherpa-onnx runtime, and selected model. */
   speechDoctor: bind<[], DoctorReport>("Service.SpeechDoctor", () => []),
   /** SpeechGetTaskProgress returns the latest runtime setup or model download progress. */
   speechGetTaskProgress: bind<[], TaskProgress>("Service.SpeechGetTaskProgress", () => []),
@@ -796,9 +795,11 @@ export const Service = {
   speechInstallModel: bind<[string], void>("Service.SpeechInstallModel", (modelID: string) => [modelID]),
   /** SpeechListModels lists all selectable local speech models and their local install status. */
   speechListModels: bind<[], ModelInfo[]>("Service.SpeechListModels", () => []),
+  /** SpeechPrepare downloads and verifies any missing native runtime and the selected model (+ silero-vad). */
+  speechPrepare: bind<[string], void>("Service.SpeechPrepare", (modelID: string) => [modelID]),
   /** SpeechRemoveModel deletes local files for modelID (retaining shared silero-vad). */
   speechRemoveModel: bind<[string], void>("Service.SpeechRemoveModel", (modelID: string) => [modelID]),
-  /** SpeechSetupRuntime installs the isolated Python 3.12 + sherpa-onnx runtime via uv. */
+  /** SpeechSetupRuntime downloads and verifies the native sherpa-onnx runtime. */
   speechSetupRuntime: bind<[], void>("Service.SpeechSetupRuntime", () => []),
   /** SpeechVerifyModel runs full SHA-256 verification on modelID and silero-vad. */
   speechVerifyModel: bind<[string], void>("Service.SpeechVerifyModel", (modelID: string) => [modelID]),

@@ -242,7 +242,7 @@ Station rows and podcast episode rows use memoization, uniform fixed heights, an
 | `internal/app` | Bound application service, preferences, playback session metadata, podcast RPCs |
 | `internal/directory` | Radio Browser discovery, failover, bootstrap, catalog synchronization |
 | `internal/podcast` | RSS/Atom stream parser, Apple Podcasts directory, OPML 2.0, chapters/transcripts, progressive transcription, offline download manager, refresh scheduler |
-| `internal/speech` | Isolated local ASR runtime (`uv` + `sherpa-onnx` + Silero VAD), model downloads with SHA-256 verification, FFmpeg chunk decoding, worker protocol |
+| `internal/speech` | Isolated native `sherpa-onnx` + Silero VAD worker runtime, SHA-256-verified runtime and model downloads, built-in pure-Go audio window decoding with optional FFmpeg fallback, worker protocol |
 | `internal/network` | Proxy routing, signed HLS relay, authenticated loopback Range file server |
 | `internal/store` | SQLite v3 catalog, podcast tables, queries, favorites, history, preferences |
 | `internal/icy` | ICY track title/artwork parsing and reconnects |

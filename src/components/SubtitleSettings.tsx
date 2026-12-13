@@ -29,17 +29,29 @@ function diagnosticDetail(raw?: string): string {
   return errorText(trimmed);
 }
 
-function StatusBadge({ ok, label, title }: { ok: boolean; label: string; title?: string }) {
+function StatusBadge({
+  ok,
+  neutral,
+  label,
+  title,
+}: {
+  ok: boolean;
+  neutral?: boolean;
+  label: string;
+  title?: string;
+}) {
   return (
     <span
       title={title || undefined}
       className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
         ok
           ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
-          : "bg-amber-500/15 text-amber-700 dark:text-amber-400"
+          : neutral
+            ? "bg-neutral-200/80 text-neutral-600 dark:bg-neutral-700/80 dark:text-neutral-300"
+            : "bg-amber-500/15 text-amber-700 dark:text-amber-400"
       }`}
     >
-      <span aria-hidden="true">{ok ? "✓" : "!"}</span>
+      <span aria-hidden="true">{ok ? "✓" : neutral ? "·" : "!"}</span>
       {label}
     </span>
   );
@@ -64,12 +76,11 @@ export function SubtitleSettings() {
   const [verifiedId, setVerifiedId] = useState("");
   const [verifyingId, setVerifyingId] = useState("");
   const advancedRef = useRef<HTMLDetailsElement>(null);
-  const uvInputRef = useRef<HTMLInputElement>(null);
   const ffmpegInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     void usePodcast.getState().refreshSpeechStatus();
-  }, [value.subtitleModel, value.subtitleUvPath, value.subtitleFfmpegPath]);
+  }, [value.subtitleModel, value.subtitleFfmpegPath]);
 
   const taskRunning = Boolean(task?.running);
   const transcribing = subtitleJob?.status === "loading" || subtitleJob?.status === "generating";
@@ -77,12 +88,8 @@ export function SubtitleSettings() {
   const platformSupported = doctor ? doctor.platformSupported : true;
   const isQwen3 = value.subtitleModel === "qwen3-asr-0.6b-int8";
   const isYueOnly = value.subtitleModel === "sensevoice-small-yue-int8";
-  const hasInstalledModel = Boolean(doctor?.modelOk || models.some((item) => item.present));
-  const toolCheckFailed = Boolean(doctor && doctor.platformSupported && (!doctor.uvOk || !doctor.ffmpegOk));
-  const uvOnlyOptional = Boolean(
-    doctor && doctor.platformSupported && doctor.runtimeOk && !doctor.uvOk && doctor.ffmpegOk,
-  );
-  const uvErrorDetail = doctor && !doctor.uvOk ? diagnosticDetail(doctor.uvDetail) : "";
+  const selectedModel = models.find((item) => item.id === value.subtitleModel);
+  const ffmpegCheckFailed = Boolean(doctor && doctor.platformSupported && !doctor.ffmpegOk);
   const ffmpegErrorDetail = doctor && !doctor.ffmpegOk ? diagnosticDetail(doctor.ffmpegDetail) : "";
   const runtimeBusy = Boolean(
     doctor && !doctor.runtimeOk && /^radio:subtitleBusy\b/.test(doctor.runtimeDetail ?? ""),
@@ -91,23 +98,37 @@ export function SubtitleSettings() {
     doctor && !doctor.runtimeOk && (doctor.runtimeUnchecked || runtimeBusy),
   );
   const runtimeInlineDetail = runtimeUnchecked ? diagnosticDetail(doctor?.runtimeDetail) : "";
+  const needsPrepare = Boolean(
+    doctor && doctor.platformSupported && !runtimeUnchecked && (!doctor.runtimeOk || !doctor.modelOk),
+  );
+  const showPrepareButton = Boolean(needsPrepare && !doctor?.modelOk);
   const showSeparateRuntimeNotice = Boolean(
     doctor &&
       doctor.platformSupported &&
       !doctor.runtimeOk &&
       !runtimeUnchecked &&
       !taskRunning &&
-      hasInstalledModel,
+      doctor.modelOk,
   );
+  const runtimeSizeLabel = doctor?.runtimeBytes ? formatBytes(doctor.runtimeBytes) : "~10 MB";
+  const missingRuntimeBytes = doctor && !doctor.runtimeOk ? (doctor.runtimeBytes || 0) : 0;
+  // ListModels().bytes already includes Silero VAD; omit size entirely until the
+  // selected model metadata has loaded so runtimeBytes is never shown as the full total.
+  const prepareDownloadBytes =
+    showPrepareButton && selectedModel ? missingRuntimeBytes + selectedModel.bytes : 0;
+  const prepareSizeLabel = prepareDownloadBytes > 0 ? formatBytes(prepareDownloadBytes) : "";
+  const prepareTargetHint =
+    showPrepareButton && prepareSizeLabel
+      ? m.subtitlePrepareTargetHint(value.subtitleModel, prepareSizeLabel)
+      : "";
+  const runtimeReady = Boolean(doctor?.runtimeOk);
 
   const focusExecutablePaths = () => {
     if (advancedRef.current) {
       advancedRef.current.open = true;
       advancedRef.current.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
     }
-    const focusFfmpeg = Boolean(doctor && !doctor.ffmpegOk && (doctor.uvOk || doctor.runtimeOk));
-    const target = focusFfmpeg ? ffmpegInputRef.current : uvInputRef.current;
-    target?.focus();
+    ffmpegInputRef.current?.focus();
   };
 
   const progressPct =
@@ -117,18 +138,24 @@ export function SubtitleSettings() {
 
   const taskStageLabel = () => {
     if (!task) return "";
-    if (task.kind === "setup") {
-      if (task.stage === "venv") return m.subtitleSetupVenv();
-      if (task.stage === "packages") return m.subtitleSetupPackages();
-      if (task.stage === "verify") return m.subtitleVerifying();
-      return m.subtitleSettingUp();
-    }
-    if (task.kind === "model-install") {
-      if (task.stage === "verifying") return m.subtitleVerifying();
-      if (task.file) return m.subtitleDownloadingFile(task.file);
-      return m.loading();
-    }
+    if (task.stage === "extracting") return m.subtitleExtractingRuntime();
+    if (task.stage === "verify" || task.stage === "verifying") return m.subtitleVerifying();
+    if (task.file) return m.subtitleDownloadingFile(task.file);
+    if (task.kind === "prepare") return m.subtitlePreparing();
+    if (task.kind === "setup") return m.subtitleSettingUp();
+    if (task.kind === "model-install") return m.loading();
     return "";
+  };
+
+  const retryFailedTask = () => {
+    if (!task) return;
+    if (task.kind === "prepare") {
+      void usePodcast.getState().prepareSpeech(task.modelId || value.subtitleModel);
+    } else if (task.kind === "setup") {
+      void usePodcast.getState().setupSpeechRuntime();
+    } else if (task.kind === "model-install") {
+      void usePodcast.getState().installSpeechModel(task.modelId || value.subtitleModel);
+    }
   };
 
   return (
@@ -136,15 +163,15 @@ export function SubtitleSettings() {
       <SettingsGroup title={m.subtitleGroup()}>
         {/* Runtime & Environment Diagnostics */}
         <div className="px-4 py-3">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-40 flex-1">
+          <div className="space-y-2.5">
+            <div>
               <div className="text-sm font-medium">{m.subtitleEnvTitle()}</div>
               <p className="mt-1 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
                 {m.subtitleEnvHint()}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {taskRunning && task?.kind === "setup" ? (
+              {taskRunning && (task?.kind === "setup" || task?.kind === "prepare") ? (
                 <button
                   type="button"
                   onClick={() => usePodcast.getState().cancelSpeechTask()}
@@ -153,14 +180,35 @@ export function SubtitleSettings() {
                   {m.cancel()}
                 </button>
               ) : (
-                <button
-                  type="button"
-                  disabled={busy || runtimeBusy || !platformSupported || (doctor !== null && !doctor.uvOk)}
-                  onClick={() => void usePodcast.getState().setupSpeechRuntime()}
-                  className="rounded-lg bg-[var(--accent)] px-3 py-2 text-sm font-medium text-white disabled:opacity-40"
-                >
-                  {doctor?.runtimeOk ? m.subtitleReady() : m.subtitleSetupRuntime()}
-                </button>
+                <>
+                  {showPrepareButton && (
+                    <button
+                      type="button"
+                      disabled={busy || runtimeBusy || !platformSupported}
+                      title={prepareTargetHint || value.subtitleModel}
+                      onClick={() => void usePodcast.getState().prepareSpeech(value.subtitleModel)}
+                      className="rounded-lg bg-[var(--accent)] px-3 py-2 text-sm font-medium text-white disabled:opacity-40"
+                    >
+                      {prepareSizeLabel ? m.subtitlePrepareAllWithSize(prepareSizeLabel) : m.subtitlePrepareAll()}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={busy || runtimeBusy || !platformSupported || runtimeReady}
+                    onClick={() => {
+                      if (!runtimeReady) {
+                        void usePodcast.getState().setupSpeechRuntime();
+                      }
+                    }}
+                    className={
+                      runtimeReady || showPrepareButton
+                        ? settingsControl
+                        : "rounded-lg bg-[var(--accent)] px-3 py-2 text-sm font-medium text-white disabled:opacity-40"
+                    }
+                  >
+                    {runtimeReady ? m.subtitleReady() : m.subtitleSetupRuntime()}
+                  </button>
+                </>
               )}
               <button
                 type="button"
@@ -174,47 +222,17 @@ export function SubtitleSettings() {
           </div>
 
           {doctor && (
-            <div className="mt-3 grid grid-cols-1 gap-2 rounded-lg bg-neutral-100/80 p-3 text-xs sm:grid-cols-2 dark:bg-neutral-800/60">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-neutral-500 dark:text-neutral-400">{m.subtitlePlatformStatus()}</span>
-                <StatusBadge
-                  ok={doctor.platformSupported}
-                  label={doctor.platformSupported ? doctor.platform : `${doctor.platform}`}
-                />
+            <div className="mt-3 grid grid-cols-1 gap-x-4 gap-y-2.5 rounded-lg bg-neutral-100/80 p-3 text-xs sm:grid-cols-2 dark:bg-neutral-800/60">
+              <div className="flex min-w-0 items-center justify-between gap-2">
+                <span className="truncate text-neutral-500 dark:text-neutral-400">{m.subtitlePlatformStatus()}</span>
+                <StatusBadge ok={doctor.platformSupported} label={doctor.platform} />
               </div>
               <div className="min-w-0">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-neutral-500 dark:text-neutral-400">uv</span>
-                  <StatusBadge
-                    ok={doctor.uvOk}
-                    label={doctor.uvOk ? m.subtitleReady() : m.subtitleMissingTool()}
-                    title={doctor.uvOk ? doctor.uvDetail : uvErrorDetail}
-                  />
-                </div>
-                {uvErrorDetail && (
-                  <p className="mt-1 break-all font-mono text-[11px] leading-snug text-amber-800 dark:text-amber-300">
-                    {uvErrorDetail}
-                  </p>
-                )}
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-neutral-500 dark:text-neutral-400">FFmpeg</span>
-                  <StatusBadge
-                    ok={doctor.ffmpegOk}
-                    label={doctor.ffmpegOk ? m.subtitleReady() : m.subtitleMissingTool()}
-                    title={doctor.ffmpegOk ? doctor.ffmpegDetail : ffmpegErrorDetail}
-                  />
-                </div>
-                {ffmpegErrorDetail && (
-                  <p className="mt-1 break-all font-mono text-[11px] leading-snug text-amber-800 dark:text-amber-300">
-                    {ffmpegErrorDetail}
-                  </p>
-                )}
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-neutral-500 dark:text-neutral-400">Python 3.12 · sherpa-onnx</span>
+                <div className="flex min-w-0 items-center justify-between gap-2">
+                  <span className="truncate text-neutral-500 dark:text-neutral-400">
+                    sherpa-onnx 2.0.1
+                    {!doctor.runtimeOk && doctor.runtimeBytes ? ` (${runtimeSizeLabel})` : ""}
+                  </span>
                   <StatusBadge
                     ok={doctor.runtimeOk}
                     label={
@@ -235,30 +253,42 @@ export function SubtitleSettings() {
                   </p>
                 )}
               </div>
+              <div className="flex min-w-0 items-center justify-between gap-2">
+                <span className="truncate text-neutral-500 dark:text-neutral-400">{m.subtitleAudioDecoder()}</span>
+                <StatusBadge
+                  ok
+                  label={m.subtitleBuiltinDecoderReady()}
+                  title="MP3 / M4A / WAV / OGG / FLAC"
+                />
+              </div>
+              <div className="min-w-0">
+                <div className="flex min-w-0 items-center justify-between gap-2">
+                  <span className="truncate text-neutral-500 dark:text-neutral-400">FFmpeg</span>
+                  <StatusBadge
+                    ok={doctor.ffmpegOk}
+                    neutral={!doctor.ffmpegOk}
+                    label={doctor.ffmpegOk ? m.subtitleFfmpegOptionalReady() : m.subtitleFfmpegOptionalMissing()}
+                    title={doctor.ffmpegOk ? doctor.ffmpegDetail : ffmpegErrorDetail}
+                  />
+                </div>
+                {ffmpegErrorDetail && (
+                  <p className="mt-1 break-all font-mono text-[11px] leading-snug text-neutral-600 dark:text-neutral-400">
+                    {ffmpegErrorDetail}
+                  </p>
+                )}
+              </div>
               {!doctor.platformSupported && (
                 <p className="col-span-full text-amber-700 dark:text-amber-400">
                   {m.subtitlePlatformUnsupported()}
                 </p>
               )}
-              {toolCheckFailed && (
-                <div
-                  className={`col-span-full flex flex-wrap items-center justify-between gap-2 border-t border-neutral-200/80 pt-2 dark:border-neutral-700/80 ${
-                    uvOnlyOptional
-                      ? "text-neutral-700 dark:text-neutral-300"
-                      : "text-amber-800 dark:text-amber-300"
-                  }`}
-                >
-                  <p className="min-w-44 flex-1 leading-relaxed">
-                    {uvOnlyOptional ? m.subtitleUvCheckOptionalHint() : m.subtitleMissingToolsHint()}
-                  </p>
+              {ffmpegCheckFailed && (
+                <div className="col-span-full flex flex-wrap items-center justify-between gap-2 border-t border-neutral-200/80 pt-2 text-neutral-700 dark:border-neutral-700/80 dark:text-neutral-300">
+                  <p className="min-w-44 flex-1 leading-relaxed">{m.subtitleMissingToolsHint()}</p>
                   <button
                     type="button"
                     onClick={focusExecutablePaths}
-                    className={
-                      uvOnlyOptional
-                        ? "shrink-0 rounded-md border border-neutral-300 px-2.5 py-1 text-xs font-medium text-neutral-700 hover:bg-neutral-200/70 dark:border-neutral-600 dark:text-neutral-200 dark:hover:bg-neutral-700"
-                        : "shrink-0 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-500/20 dark:text-amber-200"
-                    }
+                    className="shrink-0 rounded-md border border-neutral-300 px-2.5 py-1 text-xs font-medium text-neutral-700 hover:bg-neutral-200/70 dark:border-neutral-600 dark:text-neutral-200 dark:hover:bg-neutral-700"
                   >
                     {m.subtitleConfigurePaths()}
                   </button>
@@ -266,7 +296,12 @@ export function SubtitleSettings() {
               )}
               {showSeparateRuntimeNotice && (
                 <p className="col-span-full border-t border-neutral-200/80 pt-2 leading-relaxed text-neutral-700 dark:border-neutral-700/80 dark:text-neutral-300">
-                  {doctor.uvOk ? m.subtitleRuntimeSeparateHint() : m.subtitleRuntimeSeparateNeedsUvHint()}
+                  {m.subtitleRuntimeSeparateHint(runtimeSizeLabel)}
+                </p>
+              )}
+              {!taskRunning && prepareTargetHint && (
+                <p className="col-span-full border-t border-neutral-200/80 pt-2 leading-relaxed text-neutral-700 dark:border-neutral-700/80 dark:text-neutral-300">
+                  {prepareTargetHint}
                 </p>
               )}
             </div>
@@ -304,9 +339,19 @@ export function SubtitleSettings() {
           )}
 
           {!taskRunning && task?.stage === "failed" && task.error && (
-            <p role="alert" className="mt-2 text-xs text-red-600 dark:text-red-400">
-              {errorText(task.error)}
-            </p>
+            <div role="alert" className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-red-600 dark:text-red-400">
+              <span className="min-w-44 flex-1">{errorText(task.error)}</span>
+              {task.kind && (
+                <button
+                  type="button"
+                  disabled={busy || !platformSupported}
+                  onClick={retryFailedTask}
+                  className="shrink-0 rounded-md border border-red-400/50 px-2.5 py-0.5 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-40 dark:border-red-500/40 dark:text-red-300 dark:hover:bg-red-950/40"
+                >
+                  {m.subtitleRetry()}
+                </button>
+              )}
+            </div>
           )}
         </div>
 
@@ -319,7 +364,10 @@ export function SubtitleSettings() {
           <div className="mt-3 space-y-2">
             {models.map((model) => {
               const active = value.subtitleModel === model.id;
-              const installing = taskRunning && task?.kind === "model-install" && task.modelId === model.id;
+              const installing =
+                taskRunning &&
+                (task?.kind === "model-install" || task?.kind === "prepare") &&
+                task.modelId === model.id;
               return (
                 <div
                   key={model.id}
@@ -534,61 +582,41 @@ export function SubtitleSettings() {
             </div>
 
             <form
-              className="grid grid-cols-1 gap-3 sm:grid-cols-2"
+              className="space-y-3"
               onSubmit={async (e) => {
                 e.preventDefault();
-                const uvIn = e.currentTarget.elements.namedItem("subtitleUvPath") as HTMLInputElement;
                 const ffIn = e.currentTarget.elements.namedItem("subtitleFfmpegPath") as HTMLInputElement;
                 await update({
-                  subtitleUvPath: uvIn.value.trim() || "uv",
                   subtitleFfmpegPath: ffIn.value.trim() || "ffmpeg",
                 });
                 if (useSettings.getState().error) setPathsReset((n) => n + 1);
               }}
             >
-              <p className="text-xs leading-relaxed text-neutral-500 dark:text-neutral-400 sm:col-span-2">
+              <p className="text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
                 {m.subtitleToolPathsHint()}
               </p>
               <div className="min-w-0">
                 <label className="block">
-                  <span className="text-xs font-medium">{m.subtitleUvPath()}</span>
-                  <input
-                    ref={uvInputRef}
-                    key={`uv-${value.subtitleUvPath}-${pathsReset}`}
-                    name="subtitleUvPath"
-                    type="text"
-                    defaultValue={value.subtitleUvPath}
-                    className={`${settingsControl} mt-1 w-full`}
-                  />
-                </label>
-                {doctor?.uvOk && doctor.uvDetail && (
-                  <p className="mt-1 break-all font-mono text-[11px] text-neutral-500 dark:text-neutral-400">
-                    {m.subtitleDetectedTool(doctor.uvDetail)}
-                  </p>
-                )}
-              </div>
-              <div className="min-w-0">
-                <label className="block">
                   <span className="text-xs font-medium">{m.subtitleFfmpegPath()}</span>
-                  <input
-                    ref={ffmpegInputRef}
-                    key={`ff-${value.subtitleFfmpegPath}-${pathsReset}`}
-                    name="subtitleFfmpegPath"
-                    type="text"
-                    defaultValue={value.subtitleFfmpegPath}
-                    className={`${settingsControl} mt-1 w-full`}
-                  />
+                  <div className="mt-1 flex gap-2">
+                    <input
+                      ref={ffmpegInputRef}
+                      key={`ff-${value.subtitleFfmpegPath}-${pathsReset}`}
+                      name="subtitleFfmpegPath"
+                      type="text"
+                      defaultValue={value.subtitleFfmpegPath}
+                      className={`${settingsControl} min-w-0 flex-1`}
+                    />
+                    <button type="submit" className={settingsControl}>
+                      {m.apply()}
+                    </button>
+                  </div>
                 </label>
                 {doctor?.ffmpegOk && doctor.ffmpegDetail && (
                   <p className="mt-1 break-all font-mono text-[11px] text-neutral-500 dark:text-neutral-400">
                     {m.subtitleDetectedTool(doctor.ffmpegDetail)}
                   </p>
                 )}
-              </div>
-              <div className="sm:col-span-2">
-                <button type="submit" className={settingsControl}>
-                  {m.apply()}
-                </button>
               </div>
             </form>
           </div>

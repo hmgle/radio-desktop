@@ -12,6 +12,13 @@ import (
 	"radio-desktop/internal/speech"
 )
 
+func TestMain(m *testing.M) {
+	if len(os.Args) >= 2 && os.Args[1] == speech.WorkerFlag {
+		os.Exit(speech.RunWorkerMain(os.Args[2:]))
+	}
+	os.Exit(m.Run())
+}
+
 func TestPartialNextWindowScheduling(t *testing.T) {
 	p := &partialTranscript{windowSet: map[int64]struct{}{}}
 	idx, ok := p.nextWindow(3_601_000)
@@ -375,9 +382,12 @@ func TestLiveSpeechEndToEnd(t *testing.T) {
 	cfg := speech.Config{
 		DataDir:        dataDir,
 		Model:          speech.DefaultModelID,
-		Language:       "zh",
+		Language:       "auto",
 		Threads:        2,
 		MaxSegmentSecs: 8,
+	}
+	if os.Getenv("RADIO_SPEECH_E2E_NO_FFMPEG") != "" {
+		cfg.FfmpegPath = filepath.Join(dataDir, "no-ffmpeg")
 	}
 	doc := mgr.Doctor(context.Background(), cfg)
 	if !doc.Ready {
@@ -387,7 +397,7 @@ func TestLiveSpeechEndToEnd(t *testing.T) {
 	ep := model.PodcastEpisode{
 		ID:    "live-e2e-ep",
 		Title: "Live E2E Episode",
-		URL:   srv.URL + "/sample.wav",
+		URL:   srv.URL + "/" + filepath.Base(audioPath),
 	}
 	follower := NewProgressiveFollower(ep, 16_000) // Seek into window 1 first, then backfill window 0!
 	var streamed int

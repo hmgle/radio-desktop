@@ -440,8 +440,23 @@ func GenerateProgressiveTranscript(ctx context.Context, params ProgressiveParams
 	}
 
 	decodeFn := params.DecodeChunkFn
+	var sessionDec speech.WindowDecoder
 	if decodeFn == nil {
-		decodeFn = speech.DecodeChunk
+		var derr error
+		sessionDec, derr = speech.OpenWindowDecoder(ctx, params.SpeechConfig, input)
+		if derr != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if errors.Is(derr, speech.ErrFfmpeg) {
+				return nil, derr
+			}
+			return nil, fmt.Errorf("%w: %v", ErrSubtitleWindowFailed, derr)
+		}
+		defer sessionDec.Close()
+		decodeFn = func(dctx context.Context, _ speech.Config, _ string, startMs, durationMs int64) (*speech.DecodedChunk, error) {
+			return sessionDec.DecodeWindow(dctx, startMs, durationMs)
+		}
 	}
 	startRecFn := params.StartRecognizerFn
 	if startRecFn == nil {
@@ -522,51 +537,62 @@ func GenerateProgressiveTranscript(ctx context.Context, params ProgressiveParams
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
+			if errors.Is(err, speech.ErrFfmpeg) {
+				return nil, err
+			}
 			return nil, fmt.Errorf("%w: %v", ErrSubtitleWindowFailed, err)
 		}
 		chunk.ClipStartMs = origin - start
 		chunk.ClipEndMs = (origin - start) + progressiveWindowMs
-		if chunk.DurationMs+2 < length {
+		if chunk.ReachedEOF || (params.DecodeChunkFn != nil && chunk.DurationMs+2 < length) {
 			end := start + chunk.DurationMs
 			if partial.EndMs == nil || end < *partial.EndMs {
 				e := end
 				partial.EndMs = &e
 			}
+			if chunk.DurationMs == 0 && end <= origin {
+				chunk.Close()
+				continue
+			}
 		}
 
 		var received []model.PodcastTranscriptCue
-		recErr := recognizer.Recognize(ctx, chunk, func(seg speech.Segment) error {
-			mid := seg.StartMs + (seg.EndMs-seg.StartMs)/2
-			if mid >= origin && mid < origin+progressiveWindowMs {
-				sMs := max(seg.StartMs, origin)
-				eMs := min(seg.EndMs, origin+progressiveWindowMs)
-				if eMs <= sMs {
-					return nil
+		if chunk.DurationMs > 0 {
+			recErr := recognizer.Recognize(ctx, chunk, func(seg speech.Segment) error {
+				mid := seg.StartMs + (seg.EndMs-seg.StartMs)/2
+				if mid >= origin && mid < origin+progressiveWindowMs {
+					sMs := max(seg.StartMs, origin)
+					eMs := min(seg.EndMs, origin+progressiveWindowMs)
+					if eMs <= sMs {
+						return nil
+					}
+					cue := model.PodcastTranscriptCue{
+						StartMs: sMs,
+						EndMs:   eMs,
+						Text:    collapseWhitespace(seg.Text),
+					}
+					if cue.Text == "" {
+						return nil
+					}
+					if len(partial.Segments)+len(received) >= maxTranscriptCues {
+						return ErrSubtitleInvalid
+					}
+					received = append(received, cue)
+					if params.OnCues != nil {
+						params.OnCues(false, []model.PodcastTranscriptCue{cue})
+					}
 				}
-				cue := model.PodcastTranscriptCue{
-					StartMs: sMs,
-					EndMs:   eMs,
-					Text:    collapseWhitespace(seg.Text),
+				return nil
+			})
+			chunk.Close()
+			if recErr != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
 				}
-				if cue.Text == "" {
-					return nil
-				}
-				if len(partial.Segments)+len(received) >= maxTranscriptCues {
-					return ErrSubtitleInvalid
-				}
-				received = append(received, cue)
-				if params.OnCues != nil {
-					params.OnCues(false, []model.PodcastTranscriptCue{cue})
-				}
+				return nil, recErr
 			}
-			return nil
-		})
-		chunk.Close()
-		if recErr != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			return nil, recErr
+		} else {
+			chunk.Close()
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
