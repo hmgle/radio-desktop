@@ -414,3 +414,48 @@ func TestPodcastWebpageAutoDiscoveryPreviewAndSubscribe(t *testing.T) {
 		t.Fatalf("PodcastSubscribe(webpage): %+v, %v", feed2, err)
 	}
 }
+
+func TestCurrentFavoriteSyncsForActivePodcastEpisode(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.SubscribePodcast(model.PodcastPreview{
+		Feed:     model.PodcastFeed{URL: "https://example.test/rss.xml", Title: "Fav Pod"},
+		Episodes: []model.PodcastEpisode{{GUID: "g1", Title: "Ep 1", URL: "https://example.test/1.mp3"}},
+	}, ""); err != nil {
+		t.Fatal(err)
+	}
+	page, _ := st.QueryPodcastLibrary(context.Background(), model.PodcastLibraryQuery{View: "all"})
+	ep := page.Items[0]
+
+	svc := New(st, nil)
+	defer Close(svc)
+
+	var uiUpdates atomic.Int32
+	svc.OnUIStateChange = func() { uiUpdates.Add(1) }
+
+	if _, err := svc.PodcastPlayEpisode(ep.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if CurrentFavorite(svc) {
+		t.Fatal("expected CurrentFavorite false before saving episode")
+	}
+
+	uiUpdates.Store(0)
+	if err := svc.PodcastSaveEpisode(ep.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if !CurrentFavorite(svc) || uiUpdates.Load() == 0 {
+		t.Fatalf("expected CurrentFavorite true and UI update, fav=%v updates=%d", CurrentFavorite(svc), uiUpdates.Load())
+	}
+
+	uiUpdates.Store(0)
+	if err := svc.PodcastSaveEpisode(ep.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if CurrentFavorite(svc) || uiUpdates.Load() == 0 {
+		t.Fatalf("expected CurrentFavorite false and UI update after unsave, fav=%v updates=%d", CurrentFavorite(svc), uiUpdates.Load())
+	}
+}

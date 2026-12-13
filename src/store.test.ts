@@ -53,6 +53,11 @@ vi.mock("./mygo", () => ({
     podcastGetPlayInfo: vi.fn(),
     podcastReportProgress: vi.fn().mockResolvedValue(undefined),
     podcastQueueConsume: vi.fn().mockResolvedValue(""),
+    podcastQueueNext: vi.fn().mockResolvedValue(undefined),
+    podcastListQueue: vi.fn().mockResolvedValue([]),
+    podcastSaveEpisode: vi.fn().mockResolvedValue(undefined),
+    podcastLibrary: vi.fn().mockResolvedValue({ items: [], total: 0, offset: 0, hasMore: false }),
+    podcastListFeeds: vi.fn().mockResolvedValue([]),
     setVolume: vi.fn().mockResolvedValue(undefined),
     addFavorite: vi.fn(),
     removeFavorite: vi.fn(),
@@ -847,9 +852,9 @@ describe("podcast progress persistence and playback intent races", () => {
     });
     vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
     vi.mocked(Service.podcastPlayEpisode)
+      .mockReset()
       .mockResolvedValueOnce(makePodcastPlayInfo("ep1", 30))
-      .mockRejectedValueOnce(new Error("boom"))
-      .mockResolvedValueOnce(makePodcastPlayInfo("ep3", 31));
+      .mockRejectedValueOnce(new Error("boom"));
     const consumeDeferred = deferred<string>();
     vi.mocked(Service.podcastQueueConsume).mockReturnValueOnce(consumeDeferred.promise);
     vi.mocked(Service.podcastReportProgress).mockResolvedValue(undefined);
@@ -918,5 +923,85 @@ describe("podcast progress persistence and playback intent races", () => {
     expect(Service.podcastPlayEpisode).not.toHaveBeenCalled();
     expect(useRadio.getState().mediaKind).toBe("radio");
     expect(useRadio.getState().station?.stationuuid).toBe("manual");
+  });
+
+  it("advances to explicit Play Next episode from standalone playback while respecting sleep/end", async () => {
+    const { Service } = await import("./mygo");
+    const { player } = await import("./player");
+    const { useRadio } = await import("./store");
+    const { usePodcast } = await import("./stores/podcast");
+    const { useSettings } = await import("./settings");
+
+    vi.mocked(Service.getStatus).mockResolvedValue({
+      volume: 80, lastSource: "all", lastStationUUID: "", lastMediaKind: "radio", lastEpisodeId: "", podcastSpeed: 1, lastSyncAt: 0, catalogSize: 0, syncing: false,
+    });
+    vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
+    await useRadio.getState().init();
+    useSettings.setState((st) => ({ ...st, value: { ...st.value, podcastAutoNext: true } }));
+
+    const epA = makePodcastPlayInfo("epA", 40);
+    const epB = makePodcastPlayInfo("epB", 41);
+    vi.mocked(Service.podcastPlayEpisode)
+      .mockResolvedValueOnce(epA)
+      .mockResolvedValueOnce(epB);
+    // Standalone epA is NOT in podcast_queue, so podcastQueueConsume returns ""
+    // while podcastListQueue has epB at head from explicit Play Next.
+    vi.mocked(Service.podcastQueueConsume).mockResolvedValue("");
+    vi.mocked(Service.podcastListQueue).mockResolvedValue([epB.episode]);
+
+    // Play A standalone (queueMode=false), then click Play Next on B.
+    await useRadio.getState().playPodcastEpisode("epA");
+    useRadio.setState({ playState: "playing" });
+    await usePodcast.getState().queueNext("epB", "epA");
+    expect(useRadio.getState().podcastExplicitPlayNext).toBe(true);
+
+    // End A -> advances to B!
+    useRadio.setState({ playState: "idle" });
+    (player as unknown as { onVodEnded: (e: unknown, sid: number) => void }).onVodEnded(useRadio.getState().episode, 40);
+    await vi.waitFor(() => {
+      expect(Service.podcastPlayEpisode).toHaveBeenCalledWith("epB", false);
+    });
+    expect(useRadio.getState().episode?.id).toBe("epB");
+
+    // Now test sleep/end takes priority over explicit Play Next.
+    const epC = makePodcastPlayInfo("epC", 42);
+    vi.mocked(Service.podcastListQueue).mockResolvedValue([epC.episode]);
+    vi.mocked(Service.setSleepTimer).mockResolvedValue({ deadline: 0, mode: "", generation: 2, expired: false });
+    useRadio.setState({ playState: "playing", sleepTimer: { deadline: 0, mode: "end", generation: 1, expired: false } });
+    await usePodcast.getState().queueNext("epC", "epB");
+    useRadio.setState({ playState: "idle" });
+    (player as unknown as { onVodEnded: (e: unknown, sid: number) => void }).onVodEnded(useRadio.getState().episode, 41);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(Service.podcastPlayEpisode).toHaveBeenCalledTimes(2);
+  });
+
+  it("toggles podcast episode saved state repeatedly via native favorite command and restores volume on unmute from 0", async () => {
+    const { Service } = await import("./mygo");
+    const { player } = await import("./player");
+    const { useRadio } = await import("./store");
+
+    const ep = makePodcastPlayInfo("ep-fav", 50).episode;
+    useRadio.setState({ mediaKind: "podcast", episode: ep, sessionId: 50, playState: "playing" });
+
+    // First favorite command saves episode and updates store episode.saved.
+    useRadio.getState().handleUICommand("favorite");
+    await vi.waitFor(() => expect(useRadio.getState().episode?.saved).toBe(true));
+    expect(Service.podcastSaveEpisode).toHaveBeenLastCalledWith("ep-fav", true);
+
+    // Second favorite command unsaves episode.
+    useRadio.getState().handleUICommand("favorite");
+    await vi.waitFor(() => expect(useRadio.getState().episode?.saved).toBe(false));
+    expect(Service.podcastSaveEpisode).toHaveBeenLastCalledWith("ep-fav", false);
+
+    // Dragging volume from 65 -> 0, then clicking unmute restores 65 (not 0).
+    useRadio.getState().setVolume(65);
+    useRadio.getState().setVolume(0);
+    expect(useRadio.getState().volume).toBe(0);
+    expect(useRadio.getState().muted).toBe(true);
+    useRadio.getState().toggleMute();
+    expect(useRadio.getState().muted).toBe(false);
+    expect(useRadio.getState().volume).toBe(65);
+    expect(player.setVolume).toHaveBeenLastCalledWith(65);
+    expect(player.setMuted).toHaveBeenLastCalledWith(false);
   });
 });

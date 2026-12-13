@@ -200,6 +200,17 @@ let previewAbort: AbortController | null = null;
 let previewSeq = 0;
 let showSettingsSeq = 0;
 
+interface PodcastStoreHooks {
+  onQueueNext?: (episodeId: string, afterEpisodeId: string) => void;
+  onEpisodeSaved?: (episodeId: string, saved: boolean) => void;
+}
+let storeHooks: PodcastStoreHooks = {};
+
+/** Registers playback-store sync hooks without introducing a circular import. */
+export function setPodcastStoreHooks(hooks: PodcastStoreHooks) {
+  storeHooks = hooks;
+}
+
 function patchEpisodeDownload(items: PodcastEpisodeDetail[], ev: DownloadProgressEvent): PodcastEpisodeDetail[] {
   let changed = false;
   const next = items.map((ep) => {
@@ -555,8 +566,10 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   },
 
   toggleSaveEpisode: async (ep) => {
+    const nextSaved = !ep.saved;
     try {
-      await Service.podcastSaveEpisode(ep.id, !ep.saved);
+      await Service.podcastSaveEpisode(ep.id, nextSaved);
+      storeHooks.onEpisodeSaved?.(ep.id, nextSaved);
       if (get().selectedFeedId) void get().loadShowEpisodes("preserve");
       void get().loadLibrary("preserve");
       void get().loadQueue();
@@ -722,6 +735,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   queueNext: async (episodeId, afterEpisodeId = "") => {
     try {
       await Service.podcastQueueNext(episodeId, afterEpisodeId);
+      storeHooks.onQueueNext?.(episodeId, afterEpisodeId);
       await get().loadQueue();
     } catch (e) {
       notifyError(e);

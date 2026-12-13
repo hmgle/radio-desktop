@@ -17,7 +17,7 @@ import { player, type PlayState } from "./player";
 import { notifyError } from "./notifications";
 import { callWithSignal, isAbortError } from "./cancellable";
 import { usePlaybackTime } from "./stores/playbackTime";
-import { usePodcast } from "./stores/podcast";
+import { setPodcastStoreHooks, usePodcast } from "./stores/podcast";
 
 export type RadioSource = "all" | "favorites" | "history" | "custom";
 export type PodcastNavSource =
@@ -78,6 +78,7 @@ interface RadioState {
   podcastShowSettings: PodcastShowSettings | null;
   podcastOffline: boolean;
   podcastQueueMode: boolean;
+  podcastExplicitPlayNext: boolean;
   skipBack: number;
   skipForward: number;
   title: string;
@@ -131,6 +132,7 @@ let podcastProgressQueue: Promise<void> = Promise.resolve();
 let podcastProgressPending = 0;
 let podcastSessionCompleted = false;
 let podcastSessionEnded = false;
+let lastNonZeroVolume = 80;
 let playbackRetry: { station: Station } | null = null;
 
 function reportPlayback(send: () => Promise<void>) {
@@ -288,6 +290,7 @@ async function startPlayback(load: () => Promise<PlayInfo>, failedStation?: Stat
       podcastShowSettings: null,
       podcastOffline: false,
       podcastQueueMode: false,
+      podcastExplicitPlayNext: false,
       sessionId: info.sessionId,
       sourceId: 0,
       title: "",
@@ -363,6 +366,7 @@ async function startPodcastPlayback(
       podcastShowSettings: info.showSettings,
       podcastOffline: info.offline,
       podcastQueueMode: queueMode,
+      podcastExplicitPlayNext: false,
       skipBack: info.skipBack || 15,
       skipForward: info.skipForward || 15,
       sessionId: info.sessionId,
@@ -435,6 +439,7 @@ export const useRadio = create<RadioState>((set, get) => ({
   podcastShowSettings: null,
   podcastOffline: false,
   podcastQueueMode: false,
+  podcastExplicitPlayNext: false,
   skipBack: 15,
   skipForward: 15,
   title: "",
@@ -529,6 +534,7 @@ export const useRadio = create<RadioState>((set, get) => ({
           artworkUrl: "",
           playbackError: "",
           podcastQueueMode: false,
+          podcastExplicitPlayNext: false,
         });
         break;
       case "add":
@@ -773,7 +779,8 @@ export const useRadio = create<RadioState>((set, get) => ({
 
   setVolume: (volume) => {
     volume = Math.min(100, Math.max(0, Math.round(volume)));
-    set({ volume, muted: volume === 0 ? true : false });
+    if (volume > 0) lastNonZeroVolume = volume;
+    set({ volume, muted: volume === 0 });
     player.setMuted(volume === 0);
     player.setVolume(volume);
     try { localStorage.setItem(VOLUME_KEY, String(volume)); } catch { /* storage may be unavailable */ }
@@ -782,9 +789,19 @@ export const useRadio = create<RadioState>((set, get) => ({
   },
 
   toggleMute: () => {
-    const next = !get().muted;
-    set({ muted: next });
-    player.setMuted(next);
+    const s = get();
+    if (s.muted || s.volume === 0) {
+      if (s.volume === 0) {
+        s.setVolume(lastNonZeroVolume > 0 ? lastNonZeroVolume : 80);
+      } else {
+        set({ muted: false });
+        player.setMuted(false);
+      }
+    } else {
+      if (s.volume > 0) lastNonZeroVolume = s.volume;
+      set({ muted: true });
+      player.setMuted(true);
+    }
   },
 
   flushVolume: async () => {
@@ -947,16 +964,24 @@ export const useRadio = create<RadioState>((set, get) => ({
 
       const consumeAndAdvance = async () => {
         let nextId = "";
-        if (s.podcastQueueMode) {
+        if (s.podcastQueueMode || s.podcastExplicitPlayNext) {
           try {
             nextId = await Service.podcastQueueConsume(ep.id);
           } catch {
             nextId = "";
           }
+          if (!nextId && s.podcastExplicitPlayNext) {
+            try {
+              const q = await Service.podcastListQueue();
+              nextId = q.find((item) => item.id !== ep.id)?.id ?? "";
+            } catch {
+              nextId = "";
+            }
+          }
         }
         if (!allowAutoNext || pendingPlayback || playSeq !== endPlaySeq) return;
         const autoNext = useSettings.getState().value.podcastAutoNext;
-        if (!sleepAtEnd && s.podcastQueueMode && autoNext && nextId) {
+        if (!sleepAtEnd && (s.podcastQueueMode || s.podcastExplicitPlayNext) && autoNext && nextId) {
           await get().playPodcastEpisode(nextId, { queueMode: true });
         }
       };
@@ -997,7 +1022,9 @@ export const useRadio = create<RadioState>((set, get) => ({
         const saved = localStorage.getItem(VOLUME_KEY);
         if (saved !== null && /^\d+$/.test(saved) && Number(saved) <= 100) volume = Number(saved);
       } catch { /* storage may be unavailable */ }
-      set({ volume, status });
+      if (volume > 0) lastNonZeroVolume = volume;
+      set({ volume, muted: volume === 0, status });
+      player.setMuted(volume === 0);
       player.setVolume(volume);
       if (volume !== status.volume) void Service.setVolume(volume).catch(() => {});
 
@@ -1083,3 +1110,23 @@ export const useRadio = create<RadioState>((set, get) => ({
     }
   },
 }));
+
+setPodcastStoreHooks({
+  onQueueNext: (episodeId, afterEpisodeId) => {
+    const s = useRadio.getState();
+    if (
+      s.mediaKind === "podcast" &&
+      s.episode &&
+      s.episode.id !== episodeId &&
+      (!afterEpisodeId || afterEpisodeId === s.episode.id)
+    ) {
+      useRadio.setState({ podcastQueueMode: true, podcastExplicitPlayNext: true });
+    }
+  },
+  onEpisodeSaved: (episodeId, saved) => {
+    const s = useRadio.getState();
+    if (s.mediaKind === "podcast" && s.episode?.id === episodeId) {
+      useRadio.setState({ episode: { ...s.episode, saved } });
+    }
+  },
+});

@@ -172,13 +172,21 @@ func CurrentStationName(s *Service) string {
 	return s.np.station
 }
 
-// CurrentFavorite reports whether the current station is favorited;
-// false without a current station.
+// CurrentFavorite reports whether the current station is favorited or the
+// current podcast episode is saved; false without an active item.
 func CurrentFavorite(s *Service) bool {
 	s.mu.Lock()
 	uuid := s.currentUUID
+	epID := s.currentEpisodeID
 	s.mu.Unlock()
-	if uuid == "" || s.store == nil {
+	if s.store == nil {
+		return false
+	}
+	if epID != "" {
+		saved, err := s.store.IsPodcastSaved(epID)
+		return err == nil && saved
+	}
+	if uuid == "" {
 		return false
 	}
 	fav, err := s.store.IsFavorite(uuid)

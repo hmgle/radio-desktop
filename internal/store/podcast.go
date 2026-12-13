@@ -993,6 +993,13 @@ func (s *Store) SavePodcastEpisode(episodeID string, saved bool) error {
 	return err
 }
 
+// IsPodcastSaved reports whether episodeID is marked as Saved / Listen Later.
+func (s *Store) IsPodcastSaved(episodeID string) (bool, error) {
+	var exists int
+	err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM podcast_saved WHERE episode_id = ?)", episodeID).Scan(&exists)
+	return exists != 0, err
+}
+
 // DismissPodcastInbox removes an episode from the inbox without altering progress.
 func (s *Store) DismissPodcastInbox(episodeID string) error {
 	_, err := s.db.Exec("DELETE FROM podcast_inbox WHERE episode_id = ?", episodeID)

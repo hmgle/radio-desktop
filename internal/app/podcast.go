@@ -333,6 +333,12 @@ func (s *Service) PodcastSaveEpisode(episodeID string, saved bool) error {
 		return err
 	}
 	_ = EventPodcastChanged.Broadcast("episodes")
+	s.mu.Lock()
+	active := s.currentEpisodeID != "" && s.currentEpisodeID == episodeID
+	s.mu.Unlock()
+	if active {
+		s.uiChanged()
+	}
 	return nil
 }
 
