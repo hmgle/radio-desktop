@@ -127,17 +127,60 @@ let sourceSave = Promise.resolve();
 let pendingPlayback = false;
 let playbackQueue: Promise<unknown> | null = null;
 let playbackReports = Promise.resolve();
+let podcastProgressQueue: Promise<void> = Promise.resolve();
+let podcastProgressPending = 0;
+let podcastSessionCompleted = false;
+let podcastSessionEnded = false;
 let playbackRetry: { station: Station } | null = null;
 
 function reportPlayback(send: () => Promise<void>) {
   playbackReports = playbackReports.then(send).catch((e) => console.warn("playback report failed", e));
 }
 
+function canFlushPodcast(s: RadioState): boolean {
+  return (
+    s.mediaKind === "podcast" &&
+    s.episode !== null &&
+    s.sessionId > 0 &&
+    !podcastSessionEnded &&
+    (s.playState === "playing" || s.playState === "paused")
+  );
+}
+
+function enqueuePodcastProgress(
+  sessionId: number,
+  episodeId: string,
+  posMs: number,
+  durMs: number,
+  completed: boolean,
+  rate: number,
+): Promise<void> {
+  if (sessionId <= 0 || !episodeId) return podcastProgressQueue;
+  const effectiveCompleted = completed || podcastSessionCompleted;
+  if (effectiveCompleted) podcastSessionCompleted = true;
+  podcastProgressPending++;
+  const next = podcastProgressQueue.then(async () => {
+    try {
+      await Service.podcastReportProgress(sessionId, episodeId, posMs, durMs, effectiveCompleted, rate);
+    } catch {
+      // Best-effort periodic persistence.
+    } finally {
+      podcastProgressPending--;
+    }
+  });
+  podcastProgressQueue = next;
+  return next;
+}
+
+function needsPodcastFlush(s: RadioState): boolean {
+  return canFlushPodcast(s) || podcastProgressPending > 0;
+}
+
 function startProgressTimer() {
   stopProgressTimer();
   progressTimer = setInterval(() => {
     const s = useRadio.getState();
-    if (s.mediaKind === "podcast" && s.episode && s.playState === "playing") {
+    if (s.mediaKind === "podcast" && s.episode && s.sessionId > 0 && !podcastSessionEnded && s.playState === "playing") {
       void s.flushPodcastProgress(false);
     }
   }, PROGRESS_COMMIT_MS);
@@ -208,16 +251,18 @@ function applyMetadata(event: PlaybackMeta) {
 }
 
 async function startPlayback(load: () => Promise<PlayInfo>, failedStation?: Station) {
-  // Commit current podcast progress before switching to live radio.
-  if (useRadio.getState().mediaKind === "podcast" && useRadio.getState().episode) {
-    await useRadio.getState().flushPodcastProgress(false);
-  }
-  stopProgressTimer();
   restoreSeq++;
   const seq = ++playSeq;
   pendingPlayback = true;
   const favorites = trackFavoriteRead("playback");
   try {
+    // Commit current podcast progress (or wait for an in-flight stop/end commit)
+    // before switching to live radio, after claiming playSeq so stop/newer plays win.
+    if (needsPodcastFlush(useRadio.getState())) {
+      await useRadio.getState().flushPodcastProgress(false);
+      if (seq !== playSeq) return;
+    }
+
     const loading = playbackQueue
       ? playbackQueue.catch(() => null).then(() => (seq === playSeq ? load() : null))
       : load();
@@ -231,6 +276,9 @@ async function startPlayback(load: () => Promise<PlayInfo>, failedStation?: Stat
       return;
     }
     pendingPlayback = false;
+    stopProgressTimer();
+    podcastSessionCompleted = false;
+    podcastSessionEnded = false;
     const station = mergeFavorite(info.station, favorites);
     usePlaybackTime.getState().reset();
     useRadio.setState({
@@ -252,6 +300,9 @@ async function startPlayback(load: () => Promise<PlayInfo>, failedStation?: Stat
     if (seq !== playSeq) return;
     pendingPlayback = false;
     if (failedStation) {
+      stopProgressTimer();
+      podcastSessionCompleted = false;
+      podcastSessionEnded = false;
       player.stop();
       const current = findStation(useRadio.getState(), failedStation.stationuuid) ?? failedStation;
       const station = mergeFavorite(current, favorites);
@@ -278,14 +329,17 @@ async function startPodcastPlayback(
   load: () => Promise<PodcastPlayInfo>,
   queueMode: boolean,
 ) {
-  if (useRadio.getState().mediaKind === "podcast" && useRadio.getState().episode) {
-    await useRadio.getState().flushPodcastProgress(false);
-  }
-  stopProgressTimer();
   restoreSeq++;
   const seq = ++playSeq;
   pendingPlayback = true;
   try {
+    // Wait for active podcast flush (or in-flight stop/end commit) after claiming
+    // playSeq so a concurrent stop or newer selection can never be hijacked.
+    if (needsPodcastFlush(useRadio.getState())) {
+      await useRadio.getState().flushPodcastProgress(false);
+      if (seq !== playSeq) return;
+    }
+
     const loading = playbackQueue
       ? playbackQueue.catch(() => null).then(() => (seq === playSeq ? load() : null))
       : load();
@@ -299,6 +353,8 @@ async function startPodcastPlayback(
       return;
     }
     pendingPlayback = false;
+    podcastSessionCompleted = Boolean(info.episode.completed);
+    podcastSessionEnded = false;
     const candidates = info.fallbackUrl ? [info.playUrl, info.fallbackUrl] : [info.playUrl];
     useRadio.setState({
       mediaKind: "podcast",
@@ -449,8 +505,15 @@ export const useRadio = create<RadioState>((set, get) => ({
         else if (s.mediaKind === "podcast" && s.episode) void usePodcast.getState().toggleSaveEpisode(s.episode);
         break;
       case "stop":
-        if (s.mediaKind === "podcast" && s.episode) {
-          void s.flushPodcastProgress(false);
+        if (canFlushPodcast(s) && s.episode) {
+          const posMs = Math.max(0, Math.round(player.currentTimeSec() * 1000));
+          const durMs = Math.max(0, Math.round(player.durationSec() * 1000));
+          const rate = player.getPlaybackRate();
+          const completed = podcastSessionCompleted;
+          podcastSessionEnded = true;
+          void enqueuePodcastProgress(s.sessionId, s.episode.id, posMs, durMs, completed, rate);
+        } else {
+          podcastSessionEnded = true;
         }
         stopProgressTimer();
         restoreSeq++;
@@ -675,15 +738,14 @@ export const useRadio = create<RadioState>((set, get) => ({
 
   flushPodcastProgress: async (completed = false) => {
     const s = get();
-    if (s.mediaKind !== "podcast" || !s.episode) return;
+    if (!canFlushPodcast(s) || !s.episode) {
+      await podcastProgressQueue;
+      return;
+    }
     const posMs = Math.max(0, Math.round(player.currentTimeSec() * 1000));
     const durMs = Math.max(0, Math.round(player.durationSec() * 1000));
     const rate = player.getPlaybackRate();
-    try {
-      await Service.podcastReportProgress(s.sessionId, s.episode.id, posMs, durMs, completed, rate);
-    } catch {
-      // Best-effort periodic persistence.
-    }
+    await enqueuePodcastProgress(s.sessionId, s.episode.id, posMs, durMs, completed, rate);
   },
 
   togglePlay: () => {
@@ -851,16 +913,31 @@ export const useRadio = create<RadioState>((set, get) => ({
     };
 
     player.onVodCompletionThreshold = (ep, sessionId) => {
+      const s = get();
+      if (sessionId <= 0 || sessionId !== s.sessionId) return;
+      podcastSessionCompleted = true;
+      set((st) => ({
+        episode: st.episode?.id === ep.id ? { ...st.episode, completed: true } : st.episode,
+      }));
       const durMs = Math.round(player.durationSec() * 1000);
       const posMs = Math.round(player.currentTimeSec() * 1000);
-      void Service.podcastReportProgress(sessionId, ep.id, posMs, durMs, true, player.getPlaybackRate()).catch(() => {});
+      void enqueuePodcastProgress(sessionId, ep.id, posMs, durMs, true, player.getPlaybackRate());
     };
 
     player.onVodEnded = (ep, sessionId) => {
-      stopProgressTimer();
       const s = get();
+      if (sessionId <= 0 || sessionId !== s.sessionId) return;
+      stopProgressTimer();
+      const endPlaySeq = playSeq;
+      podcastSessionCompleted = true;
+      podcastSessionEnded = true;
       const durMs = Math.round(player.durationSec() * 1000) || ep.observedDurationMs || ep.durationMs || 0;
-      void Service.podcastReportProgress(sessionId, ep.id, durMs, durMs, true, player.getPlaybackRate()).catch(() => {});
+      const rate = player.getPlaybackRate();
+      set((st) => ({
+        episode: st.episode?.id === ep.id ? { ...st.episode, completed: true, positionMs: durMs } : st.episode,
+        sessionId: st.sessionId === sessionId ? 0 : st.sessionId,
+      }));
+      void enqueuePodcastProgress(sessionId, ep.id, durMs, durMs, true, rate);
 
       const sleepAtEnd = s.sleepTimer.mode === "end";
       if (sleepAtEnd) {
@@ -876,6 +953,7 @@ export const useRadio = create<RadioState>((set, get) => ({
             nextId = "";
           }
         }
+        if (playSeq !== endPlaySeq) return;
         const autoNext = useSettings.getState().value.podcastAutoNext;
         if (!sleepAtEnd && s.podcastQueueMode && autoNext && nextId) {
           await get().playPodcastEpisode(nextId, { queueMode: true });

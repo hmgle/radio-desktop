@@ -675,3 +675,210 @@ it("aborts an in-flight search request when a newer search starts", async () => 
     (Service as { search: unknown }).search = origSearch;
   }
 });
+
+describe("podcast progress persistence and playback intent races", () => {
+  beforeEach(() => { vi.resetModules(); vi.clearAllMocks(); });
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+  const makePodcastPlayInfo = (id: string, sessionId: number) => ({
+    sessionId,
+    episode: {
+      id,
+      feedId: "feed-1",
+      title: `Episode ${id}`,
+      description: "",
+      url: `https://example.test/${id}.mp3`,
+      positionMs: 0,
+      durationMs: 600_000,
+      completed: false,
+      sourceOrder: 0,
+      feedTitle: "Test Pod",
+      feedAuthor: "Host",
+      feedImage: "",
+      saved: false,
+      queued: true,
+      inInbox: false,
+      offlineAvailable: false,
+    },
+    showSettings: {
+      speed: 1,
+      sort: "",
+      skipBack: 15,
+      skipForward: 30,
+      skipIntro: 0,
+      skipOutro: 0,
+      completionSeconds: 30,
+      autoDownload: false,
+      autoCleanup: false,
+    },
+    playUrl: `https://example.test/${id}.mp3`,
+    offline: false,
+    startMs: 0,
+    rate: 1,
+    skipBack: 15,
+    skipForward: 30,
+  });
+
+  it("keeps completed=true on 5s ticks after threshold, and never flushes false or 0 after stop/end", async () => {
+    vi.useFakeTimers();
+    const { Service } = await import("./mygo");
+    const { player } = await import("./player");
+    const { useRadio } = await import("./store");
+    const { useSettings } = await import("./settings");
+
+    vi.mocked(Service.getStatus).mockResolvedValue({
+      volume: 80, lastSource: "all", lastStationUUID: "", lastMediaKind: "radio", lastEpisodeId: "", podcastSpeed: 1, lastSyncAt: 0, catalogSize: 0, syncing: false,
+    });
+    vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
+    vi.mocked(Service.podcastPlayEpisode)
+      .mockResolvedValueOnce(makePodcastPlayInfo("ep1", 10))
+      .mockResolvedValueOnce(makePodcastPlayInfo("ep2", 11))
+      .mockResolvedValueOnce(makePodcastPlayInfo("ep2", 12));
+    vi.mocked(Service.podcastQueueConsume).mockResolvedValue("ep2");
+    vi.mocked(Service.podcastReportProgress).mockResolvedValue(undefined);
+
+    await useRadio.getState().init();
+    useSettings.setState((st) => ({ ...st, value: { ...st.value, podcastAutoNext: true } }));
+
+    await useRadio.getState().playPodcastEpisode("ep1", { queueMode: true });
+    useRadio.setState({ playState: "playing" });
+    vi.mocked(player.currentTimeSec).mockReturnValue(575);
+    vi.mocked(player.durationSec).mockReturnValue(600);
+
+    // Threshold triggers completed=true.
+    (player as unknown as { onVodCompletionThreshold: (ep: unknown, sid: number) => void })
+      .onVodCompletionThreshold(useRadio.getState().episode, 10);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(Service.podcastReportProgress).toHaveBeenLastCalledWith(10, "ep1", 575_000, 600_000, true, 1);
+
+    // 5s timer after threshold MUST keep completed=true.
+    vi.mocked(player.currentTimeSec).mockReturnValue(580);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(Service.podcastReportProgress).toHaveBeenLastCalledWith(10, "ep1", 580_000, 600_000, true, 1);
+
+    // Natural end advances to ep2 WITHOUT flushing completed=false on ep1.
+    vi.mocked(player.currentTimeSec).mockReturnValue(600);
+    vi.mocked(Service.podcastReportProgress).mockClear();
+    useRadio.setState({ playState: "idle" });
+    (player as unknown as { onVodEnded: (ep: unknown, sid: number) => void })
+      .onVodEnded(useRadio.getState().episode, 10);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(Service.podcastReportProgress).toHaveBeenCalledTimes(1);
+    expect(Service.podcastReportProgress).toHaveBeenCalledWith(10, "ep1", 600_000, 600_000, true, 1);
+    expect(useRadio.getState().episode?.id).toBe("ep2");
+
+    // Stop ep2 at 123s -> flushes 123s, clears player to 0, keeps episode in idle.
+    // Starting ep2 again MUST NOT flush 0 before PodcastPlayEpisode.
+    useRadio.setState({ playState: "playing" });
+    vi.mocked(player.currentTimeSec).mockReturnValue(123);
+    vi.mocked(Service.podcastReportProgress).mockClear();
+    useRadio.getState().handleUICommand("stop");
+    vi.mocked(player.currentTimeSec).mockReturnValue(0);
+    useRadio.setState({ playState: "idle" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(Service.podcastReportProgress).toHaveBeenCalledTimes(1);
+    expect(Service.podcastReportProgress).toHaveBeenCalledWith(11, "ep2", 123_000, 600_000, false, 1);
+
+    vi.mocked(Service.podcastReportProgress).mockClear();
+    await useRadio.getState().playPodcastEpisode("ep2");
+    expect(Service.podcastReportProgress).not.toHaveBeenCalled();
+    expect(useRadio.getState().sessionId).toBe(12);
+  });
+
+  it("protects playSeq during flush await so stop or a newer choice is never hijacked", async () => {
+    const { Service } = await import("./mygo");
+    const { player } = await import("./player");
+    const { useRadio } = await import("./store");
+
+    const slowFlush = deferred<void>();
+    vi.mocked(Service.podcastReportProgress).mockReturnValueOnce(slowFlush.promise).mockResolvedValue(undefined);
+    vi.mocked(Service.podcastPlayEpisode)
+      .mockResolvedValueOnce(makePodcastPlayInfo("ep1", 20))
+      .mockResolvedValueOnce(makePodcastPlayInfo("ep2", 21));
+    vi.mocked(Service.playStation).mockResolvedValue({
+      sessionId: 22,
+      station: { stationuuid: "st1", name: "Radio One", tagsList: [] } as unknown as Station,
+      candidates: ["https://radio.test/live.mp3"],
+    });
+
+    await useRadio.getState().playPodcastEpisode("ep1");
+    useRadio.setState({ playState: "playing" });
+    vi.mocked(player.currentTimeSec).mockReturnValue(90);
+    vi.mocked(player.durationSec).mockReturnValue(600);
+    vi.mocked(player.playVod).mockClear();
+
+    // Start switching to ep2 (blocked awaiting slowFlush of ep1).
+    const staleSwitch = useRadio.getState().playPodcastEpisode("ep2");
+    // While flush is pending, user clicks Stop!
+    useRadio.getState().handleUICommand("stop");
+    slowFlush.resolve();
+    await staleSwitch;
+
+    expect(Service.podcastPlayEpisode).toHaveBeenCalledTimes(1); // ep2 load never even ran
+    expect(player.playVod).not.toHaveBeenCalled();
+
+    // Now test radio switch racing against a newer station choice during flush.
+    vi.mocked(Service.podcastPlayEpisode).mockResolvedValueOnce(makePodcastPlayInfo("ep1", 23));
+    await useRadio.getState().playPodcastEpisode("ep1");
+    useRadio.setState({ playState: "playing" });
+    const slowFlush2 = deferred<void>();
+    vi.mocked(Service.podcastReportProgress).mockReturnValueOnce(slowFlush2.promise).mockResolvedValue(undefined);
+
+    const oldRadio = useRadio.getState().playStation({ stationuuid: "st-old", name: "Old", tagsList: [] } as unknown as Station);
+    const newRadio = useRadio.getState().playStation({ stationuuid: "st1", name: "Radio One", tagsList: [] } as unknown as Station);
+    slowFlush2.resolve();
+    await Promise.all([oldRadio, newRadio]);
+
+    expect(Service.playStation).toHaveBeenCalledTimes(1);
+    expect(Service.playStation).toHaveBeenCalledWith("st1");
+    expect(useRadio.getState().station?.stationuuid).toBe("st1");
+  });
+
+  it("cancels auto-next when user stops or switches during queueConsume and keeps timer on failed switch", async () => {
+    vi.useFakeTimers();
+    const { Service } = await import("./mygo");
+    const { player } = await import("./player");
+    const { useRadio } = await import("./store");
+    const { useSettings } = await import("./settings");
+
+    vi.mocked(Service.getStatus).mockResolvedValue({
+      volume: 80, lastSource: "all", lastStationUUID: "", lastMediaKind: "radio", lastEpisodeId: "", podcastSpeed: 1, lastSyncAt: 0, catalogSize: 0, syncing: false,
+    });
+    vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
+    vi.mocked(Service.podcastPlayEpisode)
+      .mockResolvedValueOnce(makePodcastPlayInfo("ep1", 30))
+      .mockRejectedValueOnce(new Error("boom"))
+      .mockResolvedValueOnce(makePodcastPlayInfo("ep3", 31));
+    const consumeDeferred = deferred<string>();
+    vi.mocked(Service.podcastQueueConsume).mockReturnValueOnce(consumeDeferred.promise);
+    vi.mocked(Service.podcastReportProgress).mockResolvedValue(undefined);
+
+    await useRadio.getState().init();
+    useSettings.setState((st) => ({ ...st, value: { ...st.value, podcastAutoNext: true } }));
+
+    await useRadio.getState().playPodcastEpisode("ep1", { queueMode: true });
+    useRadio.setState({ playState: "playing" });
+    vi.mocked(player.currentTimeSec).mockReturnValue(100);
+    vi.mocked(player.durationSec).mockReturnValue(600);
+
+    // Attempt switching to ep-bad which fails: original ep1 MUST keep saving periodically.
+    await useRadio.getState().playPodcastEpisode("ep-bad");
+    vi.mocked(Service.podcastReportProgress).mockClear();
+    vi.mocked(player.currentTimeSec).mockReturnValue(105);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(Service.podcastReportProgress).toHaveBeenCalledWith(30, "ep1", 105_000, 600_000, false, 1);
+
+    // Trigger onVodEnded; while podcastQueueConsume is pending, user clicks Stop.
+    useRadio.setState({ playState: "idle" });
+    (player as unknown as { onVodEnded: (ep: unknown, sid: number) => void })
+      .onVodEnded(useRadio.getState().episode, 30);
+    useRadio.getState().handleUICommand("stop");
+    consumeDeferred.resolve("ep3");
+    await vi.advanceTimersByTimeAsync(0);
+
+    // ep3 must NOT have been auto-started.
+    expect(Service.podcastPlayEpisode).toHaveBeenCalledTimes(2);
+    expect(useRadio.getState().episode?.id).toBe("ep1");
+  });
+});
