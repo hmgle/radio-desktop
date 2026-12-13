@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.1 — 2026-12-13
+
+### 播客实时字幕工具探测与诊断修复
+
+- 修复 macOS 等图形界面启动进程 `PATH` 受限时无法检测到已安装 `uv` 与 FFmpeg 导致运行时无法初始化的问题（[#5](https://github.com/hmgle/radio-desktop/issues/5)）：
+  - **常见目录自动探测与路径展开**：当可执行文件设置为默认裸名（`uv` / `ffmpeg`）时，优先查询 `$PATH`，未命中则通过 `exec.LookPath` 依次探测平台常见安装目录（macOS 覆盖 `$XDG_BIN_HOME`、`$HOME/.local/bin`、`$CARGO_HOME/bin`、`$HOME/.cargo/bin`、`$HOME/bin`、`/opt/homebrew/bin`、`/usr/local/bin`、`/opt/local/bin` 与 Nix 等；Linux/Windows 覆盖各自常见目录），并统一应用于 `Doctor`、`SetupRuntime`、`CheckAvailable` 与 `DecodeChunk`；显式路径支持绝对 `HOME` 下的 `~/` 展开且不回退搜索其他目录。
+  - **准确的失败诊断与路径引导**：当已解析的 `uv` / FFmpeg 执行失败（如非零退出码）时在诊断详情中保留实际路径，避免误报“未找到”；设置页内联展示失败原因、将失败徽标统一为「检测失败」与「未就绪」，并在「高级路径与下载镜像」对应输入框下方展示实际检测到的工具版本与路径（不改写用户保存的配置）；点击「配置可执行路径」可一键展开并聚焦对应输入框（运行时已就绪且双工具失败时优先聚焦真正阻塞的 FFmpeg），运行时已就绪且仅 `uv` 失败时明确提示非阻塞。
+  - **清晰的运行时独立安装提示与锁忙保护**：当模型已下载而独立 Python 3.12 · `sherpa-onnx` 运行时未就绪时，明确提示模型与运行时需分别安装；当环境检查因资源锁被占用或上下文取消未完成时，标记为「忙碌中 / 未检测」、禁用安装按钮直到重新检测，并抑制冲突的安装引导。
+
+### 验证与限制
+
+- 后端全包通过 `gofmt`、`go vet`、`mygo vet`、`go test` / `go test -race` 及 macOS（amd64/arm64）与 Windows（amd64）交叉编译测试，包含受限 `PATH`、破坏二进制非零退出、资源锁占用与 Windows `PATHEXT` 回归用例。
+- 前端通过 TypeScript 类型检查、28 组 Vitest 单元测试（280 项用例）与生产构建验证。
+- 发布包覆盖 Linux x86_64（`.deb`、`.rpm`、tarball + `install.sh`）、macOS Apple Silicon（arm64）与 Intel（x86_64）及 Windows x64，随附同提交源码包、签名更新清单（`update-*.json`）/差分包与 `SHA256SUMS`。
+- 应用内更新使用 Ed25519 签名验证；当前发布未配置 macOS Developer ID 与 Windows 代码签名证书，macOS/Windows 实机安装、本地语音字幕运行与原生编解码兼容性仍需实机验证。
+
 ## 0.5.0 — 2026-12-13
 
 ### 播客本地实时语音字幕

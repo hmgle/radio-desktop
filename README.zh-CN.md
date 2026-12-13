@@ -41,9 +41,9 @@ MP3、AAC、HLS 的支持取决于系统 WebView 和编解码器。HLS 优先使
 
 每个版本随附对应源码、签名更新清单（`update-*.json`）/差分包及 `SHA256SUMS`。将校验文件与需要的安装包下载到同一目录：Linux 可运行 `sha256sum --ignore-missing --check SHA256SUMS`；macOS 使用 `shasum -a 256 <文件>`；Windows 使用 `Get-FileHash <文件> -Algorithm SHA256`，后两者需与校验文件中的对应条目比较。可写目录安装（macOS `.app`、Windows 每用户安装、Linux `install.sh` 用户目录安装）支持通过应用菜单「检查更新…」或「设置 → 软件更新」进行签名应用内自动更新；系统包管理器安装（`.deb` / `.rpm`）继续通过包管理器更新。
 
-**macOS 首次启动**　将 `radio-desktop.app` 拖入「应用程序」。未使用 Developer ID 签名、未经 Apple 公证的版本（包括 0.5.0）首次打开时，可能提示「Apple 无法检查其是否包含恶意软件」。仅在信任来源且 DMG 校验值一致时，才按 [Apple 的说明](https://support.apple.com/zh-cn/102445)，在尝试打开后前往「系统设置 → 隐私与安全性 → 仍要打开」。如果校验值不符，或系统明确报告恶意软件或文件损坏，请停止安装。也可按下文从源码构建。
+**macOS 首次启动**　将 `radio-desktop.app` 拖入「应用程序」。未使用 Developer ID 签名、未经 Apple 公证的版本（包括 0.5.1）首次打开时，可能提示「Apple 无法检查其是否包含恶意软件」。仅在信任来源且 DMG 校验值一致时，才按 [Apple 的说明](https://support.apple.com/zh-cn/102445)，在尝试打开后前往「系统设置 → 隐私与安全性 → 仍要打开」。如果校验值不符，或系统明确报告恶意软件或文件损坏，请停止安装。也可按下文从源码构建。
 
-Linux 用户目录安装（支持应用内自动更新）需同时下载 `install.sh` 和对应 tarball，审阅脚本后运行 `sh ./install.sh ./radio-desktop-0.5.0-linux-amd64.tar.gz`。Debian/Ubuntu 用户可运行 `sudo apt install ./radio-desktop_0.5.0_amd64.deb`，Fedora/RHEL 系发行版可运行 `sudo dnf install ./radio-desktop-0.5.0-1.x86_64.rpm`。
+Linux 用户目录安装（支持应用内自动更新）需同时下载 `install.sh` 和对应 tarball，审阅脚本后运行 `sh ./install.sh ./radio-desktop-0.5.1-linux-amd64.tar.gz`。Debian/Ubuntu 用户可运行 `sudo apt install ./radio-desktop_0.5.1_amd64.deb`，Fedora/RHEL 系发行版可运行 `sudo dnf install ./radio-desktop-0.5.1-1.x86_64.rpm`。
 
 安装 **Go 1.27.3 或更新版本**及 **Bun 1.4.2**（与 CI 一致），在项目检出目录执行：
 
