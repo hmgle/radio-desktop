@@ -10,12 +10,11 @@ vi.mock("../mygo", () => ({
     speechDoctor: vi.fn().mockResolvedValue({
       platform: "linux-amd64",
       platformSupported: true,
-      uvOk: true,
-      uvDetail: "uv 0.11.2",
       ffmpegOk: true,
       ffmpegDetail: "ffmpeg 7.1",
       runtimeOk: false,
       runtimeDetail: "not installed",
+      runtimeBytes: 9_374_461,
       modelId: "sensevoice-small-int8",
       modelOk: false,
       ready: false,
@@ -47,6 +46,7 @@ vi.mock("../mygo", () => ({
       },
     ]),
     speechGetTaskProgress: vi.fn().mockResolvedValue({ kind: "", running: false }),
+    speechPrepare: vi.fn().mockResolvedValue(undefined),
     speechSetupRuntime: vi.fn().mockResolvedValue(undefined),
     speechInstallModel: vi.fn().mockResolvedValue(undefined),
     speechVerifyModel: vi.fn().mockResolvedValue(undefined),
@@ -82,12 +82,15 @@ describe("SubtitleSettings", () => {
     cleanup();
   });
 
-  it("renders doctor status, models, and invokes runtime setup and model install", async () => {
+  it("renders native doctor status, one-step prepare, standalone runtime setup, and model download", async () => {
     render(<SubtitleSettings />);
     await waitFor(() => expect(screen.getByText("sensevoice-small-int8")).toBeTruthy());
 
-    fireEvent.click(screen.getByText("Setup runtime"));
+    fireEvent.click(screen.getByText("Prepare runtime & model"));
     const { Service } = await import("../mygo");
+    await waitFor(() => expect(Service.speechPrepare).toHaveBeenCalledWith("sensevoice-small-int8"));
+
+    fireEvent.click(screen.getByText("Setup runtime"));
     await waitFor(() => expect(Service.speechSetupRuntime).toHaveBeenCalledTimes(1));
 
     fireEvent.click(screen.getAllByText("Download")[0]!);
@@ -95,7 +98,10 @@ describe("SubtitleSettings", () => {
   });
 
   it("disables language select when qwen3-asr-0.6b-int8 is active", async () => {
-    useSettings.setState({ value: { ...defaultSettings, subtitleModel: "qwen3-asr-0.6b-int8", subtitleLanguage: "auto" }, ready: true });
+    useSettings.setState({
+      value: { ...defaultSettings, subtitleModel: "qwen3-asr-0.6b-int8", subtitleLanguage: "auto" },
+      ready: true,
+    });
     render(<SubtitleSettings />);
     await waitFor(() => expect(screen.getByText("qwen3-asr-0.6b-int8")).toBeTruthy());
     const langSelect = screen.getByLabelText("Recognition language") as HTMLSelectElement;
@@ -119,17 +125,16 @@ describe("SubtitleSettings", () => {
     expect(segInput.max).toBe("8");
   });
 
-  it("shows failed executable check details, focuses path fields, and explains separate runtime setup", async () => {
+  it("focuses ffmpeg executable when FFmpeg check fails and allows native runtime setup without uv", async () => {
     const { Service } = await import("../mygo");
     vi.mocked(Service.speechDoctor).mockResolvedValueOnce({
-      platform: "darwin-amd64",
+      platform: "darwin-arm64",
       platformSupported: true,
-      uvOk: false,
-      uvDetail: 'radio:subtitleUv: exec: "uv": executable file not found in $PATH',
       ffmpegOk: false,
       ffmpegDetail: 'radio:subtitleFfmpeg: exec: "ffmpeg": executable file not found in $PATH',
       runtimeOk: false,
-      runtimeDetail: "radio:subtitleRuntime: fork/exec /app/speech/runtime-2.0.1-v1/bin/python: no such file or directory",
+      runtimeDetail: "radio:subtitleRuntime: missing",
+      runtimeBytes: 8_455_084,
       modelId: "sensevoice-small-int8",
       modelOk: true,
       ready: false,
@@ -137,166 +142,53 @@ describe("SubtitleSettings", () => {
 
     const { container } = render(<SubtitleSettings />);
     await waitFor(() =>
-      expect(screen.getByText('exec: "uv": executable file not found in $PATH')).toBeTruthy(),
+      expect(screen.getByText('exec: "ffmpeg": executable file not found in $PATH')).toBeTruthy(),
     );
-    expect(screen.getByText('exec: "ffmpeg": executable file not found in $PATH')).toBeTruthy();
-    expect(screen.getAllByText("Check failed")).toHaveLength(2);
+    expect(screen.getByText("Check failed")).toBeTruthy();
     expect(screen.getByText("Not ready")).toBeTruthy();
-    expect(
-      screen.getByText(
-        "Tool check failed (see details above). Make sure the failing executable is installed and runnable, or set its full path under Advanced paths & mirror.",
-      ),
-    ).toBeTruthy();
-    expect(
-      screen.getByText(
-        "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Fix the uv check first, then click \"Setup runtime\" above to install the runtime.",
-      ),
-    ).toBeTruthy();
+    expect(screen.getByText(/Your speech models are already present/)).toBeTruthy();
 
-    const setupBtn = screen.getByText("Setup runtime") as HTMLButtonElement;
-    expect(setupBtn.disabled).toBe(true);
-
-    const details = container.querySelector("details") as HTMLDetailsElement;
-    expect(details.open).toBe(false);
-
-    fireEvent.click(screen.getByText("Configure executable paths"));
-    expect(details.open).toBe(true);
-    expect(document.activeElement).toBe(screen.getByLabelText("uv executable"));
-  });
-
-  it("focuses ffmpeg executable when only FFmpeg check fails", async () => {
-    const { Service } = await import("../mygo");
-    vi.mocked(Service.speechDoctor).mockResolvedValueOnce({
-      platform: "darwin-amd64",
-      platformSupported: true,
-      uvOk: true,
-      uvDetail: "uv 0.11.6 (/Users/alice/.cargo/bin/uv)",
-      ffmpegOk: false,
-      ffmpegDetail: "radio:subtitleFfmpeg: exit status 1: broken binary",
-      runtimeOk: true,
-      runtimeDetail: "/app/speech/runtime-2.0.1-v1",
-      modelId: "sensevoice-small-int8",
-      modelOk: true,
-      ready: false,
-    });
-
-    const { container } = render(<SubtitleSettings />);
-    await waitFor(() => expect(screen.getByText("exit status 1: broken binary")).toBeTruthy());
-
-    const details = container.querySelector("details") as HTMLDetailsElement;
-    expect(details.open).toBe(false);
-
-    fireEvent.click(screen.getByText("Configure executable paths"));
-    expect(details.open).toBe(true);
-    expect(document.activeElement).toBe(screen.getByLabelText("ffmpeg executable"));
-  });
-
-  it("prioritizes focusing ffmpeg executable when both tools fail while runtime is already ready", async () => {
-    const { Service } = await import("../mygo");
-    vi.mocked(Service.speechDoctor).mockResolvedValueOnce({
-      platform: "darwin-amd64",
-      platformSupported: true,
-      uvOk: false,
-      uvDetail: "radio:subtitleUv: /Users/alice/.cargo/bin/uv: exit status 42: broken tool",
-      ffmpegOk: false,
-      ffmpegDetail: 'radio:subtitleFfmpeg: exec: "ffmpeg": executable file not found in $PATH',
-      runtimeOk: true,
-      runtimeDetail: "/app/speech/runtime-2.0.1-v1",
-      modelId: "sensevoice-small-int8",
-      modelOk: true,
-      ready: false,
-    });
-
-    const { container } = render(<SubtitleSettings />);
-    await waitFor(() =>
-      expect(screen.getByText("/Users/alice/.cargo/bin/uv: exit status 42: broken tool")).toBeTruthy(),
-    );
-
-    const details = container.querySelector("details") as HTMLDetailsElement;
-    expect(details.open).toBe(false);
-
-    fireEvent.click(screen.getByText("Configure executable paths"));
-    expect(details.open).toBe(true);
-    expect(document.activeElement).toBe(screen.getByLabelText("ffmpeg executable"));
-  });
-
-  it("treats uv check failure as non-blocking when runtime is already ready and FFmpeg is ok", async () => {
-    const { Service } = await import("../mygo");
-    vi.mocked(Service.speechDoctor).mockResolvedValueOnce({
-      platform: "darwin-amd64",
-      platformSupported: true,
-      uvOk: false,
-      uvDetail: 'radio:subtitleUv: exec: "uv": executable file not found in $PATH',
-      ffmpegOk: true,
-      ffmpegDetail: "ffmpeg version 7.0 (/usr/local/bin/ffmpeg)",
-      runtimeOk: true,
-      runtimeDetail: "/app/speech/runtime-2.0.1-v1",
-      modelId: "sensevoice-small-int8",
-      modelOk: true,
-      ready: true,
-    });
-
-    render(<SubtitleSettings />);
-    await waitFor(() =>
-      expect(
-        screen.getByText(
-          "uv check failed, but the speech runtime is already installed. Update the uv path under Advanced paths & mirror only if you need to reinstall the runtime.",
-        ),
-      ).toBeTruthy(),
-    );
-    expect(screen.getByText("Configure executable paths")).toBeTruthy();
-    expect(
-      screen.queryByText(/Speech models and the isolated Python 3\.12 · sherpa-onnx runtime are installed separately/),
-    ).toBeNull();
-  });
-
-  it("prompts to run Setup runtime when a model is installed and uv is ready", async () => {
-    const { Service } = await import("../mygo");
-    vi.mocked(Service.speechDoctor).mockResolvedValueOnce({
-      platform: "darwin-amd64",
-      platformSupported: true,
-      uvOk: true,
-      uvDetail: "uv 0.11.6 (/Users/alice/.cargo/bin/uv)",
-      ffmpegOk: true,
-      ffmpegDetail: "ffmpeg version 7.0 (/usr/local/bin/ffmpeg)",
-      runtimeOk: false,
-      runtimeDetail: "not installed",
-      modelId: "sensevoice-small-int8",
-      modelOk: true,
-      ready: false,
-    });
-
-    render(<SubtitleSettings />);
-    await waitFor(() =>
-      expect(
-        screen.getByText(
-          "Speech models and the isolated Python 3.12 · sherpa-onnx runtime are installed separately. Click \"Setup runtime\" above to install the runtime.",
-        ),
-      ).toBeTruthy(),
-    );
-    expect(screen.queryByText("Configure executable paths")).toBeNull();
-    expect(screen.getByText("Detected: uv 0.11.6 (/Users/alice/.cargo/bin/uv)")).toBeTruthy();
-    expect(screen.getByText("Detected: ffmpeg version 7.0 (/usr/local/bin/ffmpeg)")).toBeTruthy();
-    expect((screen.getByLabelText("uv executable") as HTMLInputElement).value).toBe("uv");
-    expect((screen.getByLabelText("ffmpeg executable") as HTMLInputElement).value).toBe("ffmpeg");
-    expect(Service.updateSettings).not.toHaveBeenCalled();
+    // Native runtime setup must remain enabled without any external uv tool.
     const setupBtn = screen.getByText("Setup runtime") as HTMLButtonElement;
     expect(setupBtn.disabled).toBe(false);
+
+    const details = container.querySelector("details") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+
+    fireEvent.click(screen.getByText("Configure executable paths"));
+    expect(details.open).toBe(true);
+    expect(document.activeElement).toBe(screen.getByLabelText("ffmpeg executable"));
+  });
+
+  it("shows failure retry action and triggers retry for failed prepare task", async () => {
+    const { Service } = await import("../mygo");
+    vi.mocked(Service.speechGetTaskProgress).mockResolvedValueOnce({
+      revision: 3,
+      kind: "prepare",
+      modelId: "sensevoice-small-int8",
+      stage: "failed",
+      running: false,
+      error: "radio:subtitleRuntime: network reset",
+    });
+
+    render(<SubtitleSettings />);
+    await waitFor(() => expect(screen.getByText("Retry")).toBeTruthy());
+
+    fireEvent.click(screen.getByText("Retry"));
+    await waitFor(() => expect(Service.speechPrepare).toHaveBeenCalledWith("sensevoice-small-int8"));
   });
 
   it("suppresses separate runtime install guidance when lock is busy or runtime check was skipped", async () => {
     const { Service } = await import("../mygo");
-    // Another process holds resources.lock -> taskRunning is false locally, models still has qwen3 present.
     vi.mocked(Service.speechDoctor).mockResolvedValueOnce({
       platform: "darwin-amd64",
       platformSupported: true,
-      uvOk: true,
-      uvDetail: "uv 0.11.6",
       ffmpegOk: true,
       ffmpegDetail: "ffmpeg version 7.0",
       runtimeOk: false,
       runtimeUnchecked: true,
       runtimeDetail: "radio:subtitleBusy",
+      runtimeBytes: 9_632_197,
       modelId: "sensevoice-small-int8",
       modelOk: false,
       ready: false,
@@ -309,22 +201,18 @@ describe("SubtitleSettings", () => {
     expect(screen.getByText("Busy")).toBeTruthy();
     expect((screen.getByText("Setup runtime") as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByText("Re-check") as HTMLButtonElement).disabled).toBe(false);
-    expect(
-      screen.queryByText(/Speech models and the isolated Python 3\.12 · sherpa-onnx runtime are installed separately/),
-    ).toBeNull();
+    expect(screen.queryByText(/Your speech models are already present/)).toBeNull();
     unmount();
 
-    // Non-busy lock error where Doctor returned early before checking runtime.
     vi.mocked(Service.speechDoctor).mockResolvedValueOnce({
       platform: "darwin-amd64",
       platformSupported: true,
-      uvOk: true,
-      uvDetail: "uv 0.11.6",
       ffmpegOk: true,
       ffmpegDetail: "ffmpeg version 7.0",
       runtimeOk: false,
       runtimeUnchecked: true,
       runtimeDetail: "open /data/speech/resources.lock: permission denied",
+      runtimeBytes: 9_632_197,
       modelId: "sensevoice-small-int8",
       modelOk: false,
       ready: false,
@@ -335,8 +223,6 @@ describe("SubtitleSettings", () => {
       expect(screen.getByText("open /data/speech/resources.lock: permission denied")).toBeTruthy(),
     );
     expect(screen.getByText("Not checked")).toBeTruthy();
-    expect(
-      screen.queryByText(/Speech models and the isolated Python 3\.12 · sherpa-onnx runtime are installed separately/),
-    ).toBeNull();
+    expect(screen.queryByText(/Your speech models are already present/)).toBeNull();
   });
 });

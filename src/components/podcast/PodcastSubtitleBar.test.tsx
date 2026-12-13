@@ -122,7 +122,6 @@ describe("PodcastSubtitleBar", () => {
     vi.mocked(Service.speechDoctor).mockResolvedValueOnce({
       platform: "linux-amd64",
       platformSupported: true,
-      uvOk: true,
       ffmpegOk: true,
       runtimeOk: true,
       modelId: "sensevoice-small-int8",
@@ -157,7 +156,6 @@ describe("PodcastSubtitleBar", () => {
     vi.mocked(Service.speechDoctor).mockResolvedValueOnce({
       platform: "linux-amd64",
       platformSupported: true,
-      uvOk: true,
       ffmpegOk: true,
       runtimeOk: true,
       modelId: "sensevoice-small-int8",
