@@ -662,7 +662,11 @@ func TestSpeechConfigUsesStartupProxyPolicy(t *testing.T) {
 	if _, err := svc.UpdateSettings(SettingsPatch{ProxyMode: strPtr("direct")}); err != nil {
 		t.Fatal(err)
 	}
-	StartNetwork(svc)
+	netSess, err := StartNetwork(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer netSess.Close()
 
 	// Editing proxy settings after startup must not change speechConfig until restart.
 	if _, err := svc.UpdateSettings(SettingsPatch{
