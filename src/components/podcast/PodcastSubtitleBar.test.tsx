@@ -1,0 +1,130 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PodcastSubtitleBar } from "./PodcastSubtitleBar";
+import { defaultSettings, useSettings } from "../../settings";
+import { useRadio } from "../../store";
+import { usePlaybackTime } from "../../stores/playbackTime";
+import { usePodcast } from "../../stores/podcast";
+import type { PodcastEpisodeDetail } from "../../mygo";
+
+vi.mock("../../mygo", () => ({
+  Service: {
+    podcastLoadTranscriptDetailed: vi.fn().mockResolvedValue({
+      episodeId: "ep-1",
+      cues: [],
+      source: "",
+      complete: false,
+      job: { episodeId: "", episodeTitle: "", status: "idle", positionMs: 0, coveredWindows: 0, totalWindows: 0, cueCount: 0 },
+    }),
+    podcastStartTranscription: vi.fn().mockResolvedValue({
+      episodeId: "ep-1",
+      episodeTitle: "Episode 1",
+      status: "loading",
+      positionMs: 12000,
+      coveredWindows: 0,
+      totalWindows: 10,
+      cueCount: 0,
+    }),
+    podcastCancelTranscription: vi.fn().mockResolvedValue(undefined),
+    podcastImportTranscriptDialog: vi.fn().mockResolvedValue([]),
+    updateSettings: vi.fn().mockImplementation(async (patch) => ({ ...defaultSettings, ...patch })),
+  },
+  events: {
+    settingsChanged: { on: vi.fn() },
+    podcastChanged: { on: vi.fn() },
+    podcastDownloadProgress: { on: vi.fn() },
+    podcastSubtitleCues: { on: vi.fn() },
+    podcastSubtitleState: { on: vi.fn() },
+    speechTaskProgress: { on: vi.fn() },
+  },
+}));
+
+const sampleEpisode: PodcastEpisodeDetail = {
+  id: "ep-1",
+  feedId: "feed-1",
+  title: "Episode 1",
+  description: "Notes",
+  url: "https://example.test/ep1.mp3",
+  positionMs: 12000,
+  completed: false,
+  sourceOrder: 0,
+  feedTitle: "Show 1",
+  feedAuthor: "Host",
+  feedImage: "",
+  saved: false,
+  queued: false,
+  inInbox: false,
+  offlineAvailable: false,
+};
+
+describe("PodcastSubtitleBar", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useSettings.setState({ value: { ...defaultSettings, subtitleShowBar: true }, ready: true });
+    useRadio.setState({ mediaKind: "podcast", episode: sampleEpisode, nowPlayingOpen: false, nowPlayingTab: "notes" });
+    usePlaybackTime.setState({ currentTime: 12, duration: 120, bufferedEnd: 60, playbackRate: 1, seeking: false });
+    usePodcast.setState({
+      transcriptEpisodeId: "ep-1",
+      transcript: [
+        { startMs: 0, endMs: 5000, text: "Welcome to the show" },
+        { startMs: 10000, endMs: 15000, text: "Live subtitle caption line" },
+      ],
+      transcriptSource: "local-asr",
+      transcriptComplete: true,
+      transcriptLoading: false,
+      transcriptError: "",
+      subtitleJob: null,
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("renders the active caption cue for the current playback time and opens full transcript tab", () => {
+    render(<PodcastSubtitleBar />);
+    expect(screen.getByText("Live subtitle caption line")).toBeTruthy();
+
+    fireEvent.click(screen.getByText("Full transcript"));
+    expect(useRadio.getState().nowPlayingOpen).toBe(true);
+    expect(useRadio.getState().nowPlayingTab).toBe("subtitles");
+  });
+
+  it("stays hidden when subtitleShowBar is disabled", () => {
+    useSettings.setState({ value: { ...defaultSettings, subtitleShowBar: false }, ready: true });
+    const { container } = render(<PodcastSubtitleBar />);
+    expect(container.firstChild).toBeNull();
+  });
+
+  it("shows live generating pill with cancel button and starts transcription when empty", async () => {
+    usePodcast.setState({
+      transcriptEpisodeId: "ep-1",
+      transcript: [],
+      transcriptSource: "",
+      transcriptComplete: false,
+      transcriptLoading: false,
+      transcriptError: "",
+      subtitleJob: null,
+    });
+
+    render(<PodcastSubtitleBar />);
+    fireEvent.click(screen.getByText("Generate live subtitles"));
+    const { Service } = await import("../../mygo");
+    expect(Service.podcastStartTranscription).toHaveBeenCalledWith("ep-1", 12000);
+  });
+
+  it("offers Settings shortcut when local ASR runtime is not ready", () => {
+    usePodcast.setState({
+      transcriptEpisodeId: "ep-1",
+      transcript: [],
+      transcriptError: "radio:subtitleRuntime",
+      subtitleJob: null,
+    });
+
+    render(<PodcastSubtitleBar />);
+    const btn = screen.getByText("Configure speech recognition…");
+    fireEvent.click(btn);
+    expect(useRadio.getState().settingsOpen).toBe(true);
+  });
+});

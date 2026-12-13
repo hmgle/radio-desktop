@@ -2,6 +2,7 @@ import { SleepTimerControl } from "./SleepTimerControl";
 import { ClearHistoryRow } from "./ClearHistoryRow";
 import { ErrorDetails } from "./ErrorDetails";
 import { ProxySettings } from "./ProxySettings";
+import { SubtitleSettings } from "./SubtitleSettings";
 import { UpdateSettings } from "./UpdateSettings";
 import { useState, type ReactNode } from "react";
 import { messages as m } from "../locales";
@@ -227,6 +228,8 @@ export function SettingsPage() {
             </SettingsRow>
           </SettingsGroup>
 
+          <SubtitleSettings />
+
           <ProxySettings />
 
           <SettingsGroup title={m.dataGroup()}>
@@ -276,6 +279,7 @@ export function SettingsPage() {
             ["↑ / ↓ / Home / End / Enter", m.shortcutList()],
             ["Alt+← / Alt+→", m.shortcutPodcastSkip()],
             ["[ / ]", m.shortcutPodcastSpeed()],
+            ["C", m.shortcutPodcastSubtitles()],
             ["Esc", m.shortcutEsc()],
           ].map(([key, label]) => (
             <SettingsRow key={key} label={label!}>

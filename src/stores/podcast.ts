@@ -2,7 +2,9 @@ import { create } from "zustand";
 import {
   Service,
   events,
+  type DoctorReport,
   type DownloadProgressEvent,
+  type ModelInfo,
   type PodcastBookmark,
   type PodcastCategory,
   type PodcastChapter,
@@ -16,10 +18,14 @@ import {
   type PodcastRefreshResult,
   type PodcastSearchResult,
   type PodcastShowSettings,
+  type PodcastSubtitleCuesEvent,
+  type PodcastSubtitleState,
   type PodcastTranscriptCue,
+  type TaskProgress,
 } from "../mygo";
 import { notifyError } from "../notifications";
 import { callWithSignal, isAbortError } from "../cancellable";
+import { mergeSortedCues } from "../utils/subtitles";
 
 export type PodcastLibraryView = "inbox" | "continue" | "saved" | "history" | "all";
 export type PodcastStatusFilter = "all" | "unplayed" | "progress" | "played";
@@ -135,8 +141,17 @@ interface PodcastState {
   bookmarksLoading: boolean;
   transcriptEpisodeId: string;
   transcript: PodcastTranscriptCue[];
+  transcriptSource: string;
+  transcriptComplete: boolean;
   transcriptLoading: boolean;
   transcriptError: string;
+  subtitleJob: PodcastSubtitleState | null;
+
+  // Speech runtime & models management (Settings)
+  speechDoctor: DoctorReport | null;
+  speechDoctorLoading: boolean;
+  speechModels: ModelInfo[];
+  speechTask: TaskProgress | null;
 
   // OPML import summary
   opmlImporting: boolean;
@@ -197,6 +212,17 @@ interface PodcastState {
   deleteBookmark: (bookmarkId: string) => Promise<void>;
   loadTranscript: (episodeId: string) => Promise<void>;
   importTranscriptDialog: (episodeId: string) => Promise<void>;
+  exportTranscriptDialog: (episodeId: string) => Promise<string>;
+  startTranscription: (episodeId: string, startPositionMs?: number) => Promise<boolean>;
+  cancelTranscription: (episodeId?: string) => Promise<void>;
+  followSubtitlePosition: (episodeId: string, positionMs: number) => void;
+
+  refreshSpeechStatus: () => Promise<void>;
+  setupSpeechRuntime: () => Promise<boolean>;
+  installSpeechModel: (modelId: string) => Promise<boolean>;
+  verifySpeechModel: (modelId: string) => Promise<boolean>;
+  removeSpeechModel: (modelId: string) => Promise<boolean>;
+  cancelSpeechTask: () => void;
 
   importOPML: () => Promise<PodcastOPMLImportReport | null>;
   exportOPML: () => Promise<number>;
@@ -545,8 +571,16 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   bookmarksLoading: false,
   transcriptEpisodeId: "",
   transcript: [],
+  transcriptSource: "",
+  transcriptComplete: false,
   transcriptLoading: false,
   transcriptError: "",
+  subtitleJob: null,
+
+  speechDoctor: null,
+  speechDoctorLoading: false,
+  speechModels: [],
+  speechTask: null,
 
   opmlImporting: false,
   lastOpmlReport: null,
@@ -584,6 +618,46 @@ export const usePodcast = create<PodcastState>((set, get) => ({
         void s.loadLibrary("preserve");
       }
     });
+    events.podcastSubtitleCues?.on((ev: PodcastSubtitleCuesEvent) => {
+      set((s) => {
+        if (s.transcriptEpisodeId !== ev.episodeId) return s;
+        transcriptSeq++;
+        const nextCues = ev.reset ? [...ev.cues] : mergeSortedCues(s.transcript, ev.cues);
+        return {
+          transcript: nextCues,
+          transcriptSource: ev.source || s.transcriptSource,
+          transcriptComplete: ev.complete,
+          transcriptLoading: false,
+          transcriptError: "",
+        };
+      });
+    });
+    events.podcastSubtitleState?.on((st: PodcastSubtitleState) => {
+      set((s) => ({
+        subtitleJob: st,
+        transcriptError:
+          st.status === "failed" && st.error && s.transcriptEpisodeId === st.episodeId
+            ? st.error
+            : st.status === "generating" || st.status === "loading" || st.status === "done"
+              ? s.transcriptEpisodeId === st.episodeId
+                ? ""
+                : s.transcriptError
+              : s.transcriptError,
+      }));
+      if (st.status === "failed" && st.error) {
+        notifyError(st.error, undefined, "background");
+      }
+    });
+    events.speechTaskProgress?.on((progress: TaskProgress) => {
+      set({ speechTask: progress });
+    });
+    void Service.podcastGetSubtitleState?.()
+      .then((st) => {
+        if (st && st.status && st.status !== "idle") {
+          set({ subtitleJob: st });
+        }
+      })
+      .catch(() => {});
   },
 
   loadFeeds: async () => {
@@ -1310,15 +1384,42 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       transcriptLoading: true,
       transcriptError: "",
       transcript: s.transcriptEpisodeId === episodeId ? s.transcript : [],
+      transcriptSource: s.transcriptEpisodeId === episodeId ? s.transcriptSource : "",
+      transcriptComplete: s.transcriptEpisodeId === episodeId ? s.transcriptComplete : false,
     }));
     try {
-      const transcript = await Service.podcastLoadTranscript(episodeId);
-      if (seq === transcriptSeq && get().transcriptEpisodeId === episodeId) {
-        set({ transcript, transcriptLoading: false });
+      if (typeof Service.podcastLoadTranscriptDetailed === "function") {
+        const snap = await Service.podcastLoadTranscriptDetailed(episodeId);
+        if (seq === transcriptSeq && get().transcriptEpisodeId === episodeId) {
+          set({
+            transcript: snap.cues ?? [],
+            transcriptSource: snap.source ?? "",
+            transcriptComplete: Boolean(snap.complete),
+            transcriptLoading: false,
+            transcriptError: "",
+            subtitleJob: snap.job && snap.job.status !== "idle" ? snap.job : get().subtitleJob,
+          });
+        }
+      } else {
+        const transcript = await Service.podcastLoadTranscript(episodeId);
+        if (seq === transcriptSeq && get().transcriptEpisodeId === episodeId) {
+          set({
+            transcript,
+            transcriptSource: transcript.length > 0 ? "feed" : "",
+            transcriptComplete: transcript.length > 0,
+            transcriptLoading: false,
+          });
+        }
       }
     } catch (e) {
       if (seq === transcriptSeq && get().transcriptEpisodeId === episodeId) {
-        set({ transcript: [], transcriptLoading: false, transcriptError: String(e) });
+        set({
+          transcript: [],
+          transcriptSource: "",
+          transcriptComplete: false,
+          transcriptLoading: false,
+          transcriptError: String(e),
+        });
       }
     }
   },
@@ -1328,11 +1429,138 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       const cues = await Service.podcastImportTranscriptDialog(episodeId);
       if (cues && cues.length > 0 && get().transcriptEpisodeId === episodeId) {
         transcriptSeq++;
-        set({ transcript: cues, transcriptError: "" });
+        set({
+          transcript: cues,
+          transcriptSource: "import",
+          transcriptComplete: true,
+          transcriptError: "",
+        });
       }
     } catch (e) {
       notifyError(e);
     }
+  },
+
+  exportTranscriptDialog: async (episodeId) => {
+    try {
+      return await Service.podcastExportTranscriptDialog(episodeId);
+    } catch (e) {
+      notifyError(e);
+      return "";
+    }
+  },
+
+  startTranscription: async (episodeId, startPositionMs = 0) => {
+    set((s) => ({
+      transcriptEpisodeId: episodeId,
+      transcriptError: "",
+      transcript: s.transcriptEpisodeId === episodeId ? s.transcript : [],
+      transcriptSource: s.transcriptEpisodeId === episodeId ? s.transcriptSource : "",
+      transcriptComplete: false,
+    }));
+    try {
+      const st = await Service.podcastStartTranscription(episodeId, Math.max(0, Math.round(startPositionMs)));
+      set({ subtitleJob: st, transcriptError: "" });
+      return true;
+    } catch (e) {
+      const errStr = String(e);
+      if (get().transcriptEpisodeId === episodeId) {
+        set({ transcriptError: errStr });
+      }
+      notifyError(e);
+      return false;
+    }
+  },
+
+  cancelTranscription: async (episodeId = "") => {
+    try {
+      await Service.podcastCancelTranscription(episodeId);
+    } catch (e) {
+      notifyError(e);
+    }
+  },
+
+  followSubtitlePosition: (episodeId, positionMs) => {
+    const job = get().subtitleJob;
+    if (!job || job.episodeId !== episodeId || (job.status !== "loading" && job.status !== "generating")) {
+      return;
+    }
+    void Service.podcastSubtitleFollow?.(episodeId, Math.max(0, Math.round(positionMs))).catch(() => {});
+  },
+
+  refreshSpeechStatus: async () => {
+    set({ speechDoctorLoading: true });
+    try {
+      const [doctor, models, task] = await Promise.all([
+        Service.speechDoctor(),
+        Service.speechListModels(),
+        Service.speechGetTaskProgress(),
+      ]);
+      set({
+        speechDoctor: doctor,
+        speechModels: models ?? [],
+        speechTask: task && (task.running || task.stage) ? task : null,
+        speechDoctorLoading: false,
+      });
+    } catch (e) {
+      set({ speechDoctorLoading: false });
+      notifyError(e);
+    }
+  },
+
+  setupSpeechRuntime: async () => {
+    try {
+      await Service.speechSetupRuntime();
+      await get().refreshSpeechStatus();
+      return true;
+    } catch (e) {
+      await get().refreshSpeechStatus();
+      if (!String(e).includes("context canceled")) {
+        notifyError(e);
+      }
+      return false;
+    }
+  },
+
+  installSpeechModel: async (modelId) => {
+    try {
+      await Service.speechInstallModel(modelId);
+      await get().refreshSpeechStatus();
+      return true;
+    } catch (e) {
+      await get().refreshSpeechStatus();
+      if (!String(e).includes("context canceled")) {
+        notifyError(e);
+      }
+      return false;
+    }
+  },
+
+  verifySpeechModel: async (modelId) => {
+    try {
+      await Service.speechVerifyModel(modelId);
+      await get().refreshSpeechStatus();
+      return true;
+    } catch (e) {
+      notifyError(e);
+      await get().refreshSpeechStatus();
+      return false;
+    }
+  },
+
+  removeSpeechModel: async (modelId) => {
+    try {
+      await Service.speechRemoveModel(modelId);
+      await get().refreshSpeechStatus();
+      return true;
+    } catch (e) {
+      notifyError(e);
+      return false;
+    }
+  },
+
+  cancelSpeechTask: () => {
+    void Service.speechCancelTask().catch(() => {});
   },
 
   importOPML: async () => {

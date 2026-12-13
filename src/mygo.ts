@@ -4,6 +4,21 @@ import { bind, event } from "mygo-runtime";
 
 // ---- Types ----
 
+export interface DoctorReport {
+  platform: string;
+  platformSupported: boolean;
+  uvOk: boolean;
+  uvDetail?: string;
+  ffmpegOk: boolean;
+  ffmpegDetail?: string;
+  runtimeOk: boolean;
+  runtimeDetail?: string;
+  modelId: string;
+  modelOk: boolean;
+  modelDetail?: string;
+  ready: boolean;
+}
+
 export interface DownloadProgressEvent {
   episodeId: string;
   state: string;
@@ -25,6 +40,15 @@ export interface Meta {
   genre: string;
   title: string;
   artworkUrl: string;
+}
+
+export interface ModelInfo {
+  id: string;
+  bytes: number;
+  license: string;
+  licenseUrl: string;
+  present: boolean;
+  languages: string[];
 }
 
 /**
@@ -299,6 +323,31 @@ export interface PodcastShowSettings {
   autoCleanup: boolean;
 }
 
+/** PodcastSubtitleCuesEvent streams incremental or full cue updates for an episode. */
+export interface PodcastSubtitleCuesEvent {
+  episodeId: string;
+  reset: boolean;
+  cues: PodcastTranscriptCue[];
+  source: string;
+  complete: boolean;
+}
+
+/**
+ * PodcastSubtitleState reports the lifecycle & window coverage of the active
+ * podcast transcription job.
+ */
+export interface PodcastSubtitleState {
+  episodeId: string;
+  episodeTitle: string;
+  /** "idle" | "loading" | "generating" | "done" | "failed" | "cancelled" */
+  status: string;
+  positionMs: number;
+  coveredWindows: number;
+  totalWindows: number;
+  cueCount: number;
+  error?: string;
+}
+
 export interface PodcastTopResult {
   kind: string;
   show?: PodcastDirectoryItem;
@@ -316,6 +365,15 @@ export interface PodcastTranscriptRef {
   url: string;
   mime: string;
   language?: string;
+}
+
+/** PodcastTranscriptSnapshot combines loaded cues with provenance and active job state. */
+export interface PodcastTranscriptSnapshot {
+  episodeId: string;
+  cues: PodcastTranscriptCue[];
+  source: string;
+  complete: boolean;
+  job: PodcastSubtitleState;
 }
 
 export interface Progress {
@@ -359,6 +417,14 @@ export interface Settings {
   podcastSpeed: number;
   podcastAutoNext: boolean;
   podcastDownloadDir: string;
+  subtitleModel: string;
+  subtitleLanguage: string;
+  subtitleThreads: number;
+  subtitleMaxSegmentSecs: number;
+  subtitleModelMirror: string;
+  subtitleUvPath: string;
+  subtitleFfmpegPath: string;
+  subtitleShowBar: boolean;
 }
 
 /**
@@ -379,6 +445,14 @@ export interface SettingsPatch {
   podcastSpeed?: number;
   podcastAutoNext?: boolean;
   podcastDownloadDir?: string;
+  subtitleModel?: string;
+  subtitleLanguage?: string;
+  subtitleThreads?: number;
+  subtitleMaxSegmentSecs?: number;
+  subtitleModelMirror?: string;
+  subtitleUvPath?: string;
+  subtitleFfmpegPath?: string;
+  subtitleShowBar?: boolean;
 }
 
 /**
@@ -445,6 +519,17 @@ export interface SyncResult {
    * the complete catalog.
    */
   phase: string;
+}
+
+export interface TaskProgress {
+  kind: string;
+  modelId?: string;
+  stage?: string;
+  file?: string;
+  doneBytes?: number;
+  totalBytes?: number;
+  running: boolean;
+  error?: string;
 }
 
 /**
@@ -516,6 +601,11 @@ export const Service = {
   playURL: bind<[string], PlayInfo>("Service.PlayURL", (url: string) => [url]),
   /** PodcastAddBookmark creates a timestamped bookmark on an episode. */
   podcastAddBookmark: bind<[string, number, string], PodcastBookmark>("Service.PodcastAddBookmark", (episodeID: string, positionMs: number, note: string) => [episodeID, positionMs, note]),
+  /**
+   * PodcastCancelTranscription cancels the active podcast transcription job.
+   * If episodeID is non-empty, only cancels when it matches the active job.
+   */
+  podcastCancelTranscription: bind<[string], void>("Service.PodcastCancelTranscription", (episodeID: string) => [episodeID]),
   /** PodcastCategories returns Apple Podcasts' 19 top-level categories. */
   podcastCategories: bind<[], PodcastCategory[]>("Service.PodcastCategories", () => []),
   /** PodcastChannelShows lists public podcast shows published by an Apple artistId. */
@@ -549,6 +639,11 @@ export const Service = {
    * subscribed podcast feeds as OPML 2.0. Returns 0 with nil error if cancelled.
    */
   podcastExportOPMLDialog: bind<[], number>("Service.PodcastExportOPMLDialog", () => []),
+  /**
+   * PodcastExportTranscriptDialog exports an episode's loaded/partial/in-flight
+   * cues to a user-selected UTF-8 .vtt or .srt file. Returns "" if cancelled.
+   */
+  podcastExportTranscriptDialog: bind<[string], string>("Service.PodcastExportTranscriptDialog", (episodeID: string) => [episodeID]),
   /** PodcastGetEpisode returns one enriched episode. */
   podcastGetEpisode: bind<[string], PodcastEpisodeDetail>("Service.PodcastGetEpisode", (episodeID: string) => [episodeID]),
   /**
@@ -558,6 +653,8 @@ export const Service = {
   podcastGetPlayInfo: bind<[string], PodcastPlayInfo>("Service.PodcastGetPlayInfo", (episodeID: string) => [episodeID]),
   /** PodcastGetShowSettings returns per-show settings for feedID. */
   podcastGetShowSettings: bind<[string], PodcastShowSettings>("Service.PodcastGetShowSettings", (feedID: string) => [feedID]),
+  /** PodcastGetSubtitleState returns the current progressive transcription job state. */
+  podcastGetSubtitleState: bind<[], PodcastSubtitleState>("Service.PodcastGetSubtitleState", () => []),
   /**
    * PodcastImportOPMLDialog opens a native file picker for an OPML file and
    * imports all valid feeds concurrently. Returns Total == 0 with nil error if cancelled.
@@ -580,6 +677,8 @@ export const Service = {
   podcastListQueue: bind<[], PodcastEpisodeDetail[]>("Service.PodcastListQueue", () => []),
   /** PodcastLoadTranscript returns cached or RSS-linked timed WebVTT/SRT captions. */
   podcastLoadTranscript: bind<[string], PodcastTranscriptCue[]>("Service.PodcastLoadTranscript", (episodeID: string) => [episodeID]),
+  /** PodcastLoadTranscriptDetailed returns cached, partial, in-flight, or RSS-linked captions. */
+  podcastLoadTranscriptDetailed: bind<[string], PodcastTranscriptSnapshot>("Service.PodcastLoadTranscriptDetailed", (episodeID: string) => [episodeID]),
   /** PodcastMarkEpisodes marks one or more episodes played or unplayed. */
   podcastMarkEpisodes: bind<[string[], boolean], number>("Service.PodcastMarkEpisodes", (episodeIDs: string[], played: boolean) => [episodeIDs, played]),
   /**
@@ -623,8 +722,15 @@ export const Service = {
    * Results, Shows, Channels, and Episodes.
    */
   podcastSearchGrouped: bind<[string, string, number], PodcastSearchResult>("Service.PodcastSearchGrouped", (query: string, country: string, limit: number) => [query, country, limit]),
+  /** PodcastStartTranscription launches progressive seekable ASR for episodeID. */
+  podcastStartTranscription: bind<[string, number], PodcastSubtitleState>("Service.PodcastStartTranscription", (episodeID: string, startPositionMs: number) => [episodeID, startPositionMs]),
   /** PodcastSubscribe fetches and subscribes to a podcast feed URL (or Apple URL). */
   podcastSubscribe: bind<[string], PodcastFeed>("Service.PodcastSubscribe", (rawURL: string) => [rawURL]),
+  /**
+   * PodcastSubtitleFollow updates the prioritized playback timestamp for the
+   * active progressive transcription job so seeks decode immediately.
+   */
+  podcastSubtitleFollow: bind<[string, number], void>("Service.PodcastSubtitleFollow", (episodeID: string, positionMs: number) => [episodeID, positionMs]),
   /** PodcastUnsubscribe unsubscribes a show while keeping local listening data and downloads. */
   podcastUnsubscribe: bind<[string], void>("Service.PodcastUnsubscribe", (feedID: string) => [feedID]),
   /** PodcastUpdateShowSettings validates and saves per-show settings for feedID. */
@@ -671,6 +777,22 @@ export const Service = {
   setUpdateAutomaticDownloads: bind<[boolean], UpdateState>("Service.SetUpdateAutomaticDownloads", (on: boolean) => [on]),
   /** SetVolume persists the volume preference. */
   setVolume: bind<[number], void>("Service.SetVolume", (volume: number) => [volume]),
+  /** SpeechCancelTask cancels any running runtime setup or model download. */
+  speechCancelTask: bind<[], void>("Service.SpeechCancelTask", () => []),
+  /** SpeechDoctor inspects platform support, uv, ffmpeg, Python runtime, and selected model. */
+  speechDoctor: bind<[], DoctorReport>("Service.SpeechDoctor", () => []),
+  /** SpeechGetTaskProgress returns the latest runtime setup or model download progress. */
+  speechGetTaskProgress: bind<[], TaskProgress>("Service.SpeechGetTaskProgress", () => []),
+  /** SpeechInstallModel downloads and verifies modelID plus silero-vad. */
+  speechInstallModel: bind<[string], void>("Service.SpeechInstallModel", (modelID: string) => [modelID]),
+  /** SpeechListModels lists all selectable local speech models and their local install status. */
+  speechListModels: bind<[], ModelInfo[]>("Service.SpeechListModels", () => []),
+  /** SpeechRemoveModel deletes local files for modelID (retaining shared silero-vad). */
+  speechRemoveModel: bind<[string], void>("Service.SpeechRemoveModel", (modelID: string) => [modelID]),
+  /** SpeechSetupRuntime installs the isolated Python 3.12 + sherpa-onnx runtime via uv. */
+  speechSetupRuntime: bind<[], void>("Service.SpeechSetupRuntime", () => []),
+  /** SpeechVerifyModel runs full SHA-256 verification on modelID and silero-vad. */
+  speechVerifyModel: bind<[string], void>("Service.SpeechVerifyModel", (modelID: string) => [modelID]),
   /**
    * SyncNow starts a background catalog sync. It returns immediately; the
    * UI follows progress via the syncProgress/syncDone events. On an empty
@@ -723,6 +845,9 @@ export const events = {
   syncDone: event<SyncResult>("syncDone"),
   settingsChanged: event<Settings>("settingsChanged"),
   sleepTimerChanged: event<SleepTimer>("sleepTimerChanged"),
+  podcastSubtitleCues: event<PodcastSubtitleCuesEvent>("podcastSubtitleCues"),
+  podcastSubtitleState: event<PodcastSubtitleState>("podcastSubtitleState"),
+  speechTaskProgress: event<TaskProgress>("speechTaskProgress"),
   /**
    * EventUpdateStateChanged notifies the frontend when update preferences,
    * check results, or install status change.

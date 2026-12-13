@@ -1475,6 +1475,338 @@ export interface Messages {
    * `Podcast server returned an HTTP error`
    */
   podcastHTTP(): string;
+  /**
+   * `Episode audio changed while generating subtitles.`
+   */
+  podcastSubtitleChanged(): string;
+  /**
+   * `A subtitle task is already running.`
+   */
+  podcastSubtitleBusy(): string;
+  /**
+   * `Wait for the active episode download to finish before generating subtitles.`
+   */
+  podcastDownloadBusy(): string;
+  /**
+   * `Could not read audio window for transcription. Try downloading the episode first.`
+   */
+  podcastSubtitleWindowFailed(): string;
+  /**
+   * `Local speech recognition runtime is not supported on this platform.`
+   */
+  subtitlePlatform(): string;
+  /**
+   * `Local speech recognition runtime is not ready. Set it up in Settings.`
+   */
+  subtitleRuntime(): string;
+  /**
+   * `Unknown or unsupported speech recognition model.`
+   */
+  subtitleModel(): string;
+  /**
+   * `Speech model files are missing or failed SHA-256 verification.`
+   */
+  subtitleIntegrity(): string;
+  /**
+   * `Not enough free disk space to download this speech model.`
+   */
+  subtitleSpace(): string;
+  /**
+   * `Another speech runtime or model task is already running.`
+   */
+  subtitleBusy(): string;
+  /**
+   * `Invalid subtitle or speech recognition setting.`
+   */
+  subtitleSettings(): string;
+  /**
+   * `FFmpeg was not found. Install FFmpeg or configure its path in Settings.`
+   */
+  subtitleFfmpeg(): string;
+  /**
+   * `uv was not found. Install uv or configure its path in Settings.`
+   */
+  subtitleUv(): string;
+  /**
+   * `Speech recognition worker timed out.`
+   */
+  subtitleTimeout(): string;
+  /**
+   * `Generate live subtitles`
+   */
+  podcastGenerateSubtitles(): string;
+  /**
+   * `Resume generating`
+   */
+  podcastResumeSubtitles(): string;
+  /**
+   * `Stop generating`
+   */
+  podcastStopSubtitles(): string;
+  /**
+   * `Export VTT / SRT…`
+   */
+  podcastExportSubtitles(): string;
+  /**
+   * `Subtitles exported.`
+   */
+  podcastExportedSubtitles(): string;
+  /**
+   * `Toggle live subtitles`
+   */
+  podcastSubtitleBarToggle(): string;
+  /**
+   * `Full transcript`
+   */
+  podcastOpenFullSubtitles(): string;
+  /**
+   * `Hide subtitle bar`
+   */
+  podcastCloseSubtitleBar(): string;
+  /**
+   * `Loading speech model…`
+   */
+  podcastSubtitleLoadingModel(): string;
+  /**
+   * `Generating live subtitles`
+   */
+  podcastSubtitleGenerating(): string;
+  /**
+   * `Listening for speech…`
+   */
+  podcastSubtitleWaitingSpeech(): string;
+  /**
+   * `Search subtitles…`
+   */
+  podcastSubtitleSearchPlaceholder(): string;
+  /**
+   * `{count, number} matches`
+   */
+  podcastSubtitleSearchCount(count: number): string;
+  /**
+   * `No matching subtitle lines.`
+   */
+  podcastSubtitleNoMatches(): string;
+  /**
+   * `Partial local subtitles cached — resume to finish the full episode.`
+   */
+  podcastSubtitlePartialNotice(): string;
+  /**
+   * `Generating subtitles for "{title}"`
+   */
+  podcastSubtitleOtherRunning(title: string): string;
+  /**
+   * `Subtitles ready ({count, number} lines)`
+   */
+  podcastSubtitleDone(count: number): string;
+  /**
+   * `Feed`
+   */
+  podcastSubtitleSourceFeed(): string;
+  /**
+   * `Imported`
+   */
+  podcastSubtitleSourceImport(): string;
+  /**
+   * `Local ASR`
+   */
+  podcastSubtitleSourceASR(): string;
+  /**
+   * `Partial ASR`
+   */
+  podcastSubtitleSourcePartial(): string;
+  /**
+   * `Configure speech recognition…`
+   */
+  podcastSubtitleConfigure(): string;
+  /**
+   * `Toggle live subtitle bar (podcast)`
+   */
+  shortcutPodcastSubtitles(): string;
+  /**
+   * `Subtitles & Speech Recognition`
+   */
+  subtitleGroup(): string;
+  /**
+   * `Local speech runtime`
+   */
+  subtitleEnvTitle(): string;
+  /**
+   * `Uses an isolated Python 3.12 runtime (sherpa-onnx) installed via uv and FFmpeg for local, offline-capable podcast captions.`
+   */
+  subtitleEnvHint(): string;
+  /**
+   * `Platform`
+   */
+  subtitlePlatformStatus(): string;
+  /**
+   * `Local ASR runtime is not supported on this platform (RSS subtitles and VTT/SRT import/export remain available).`
+   */
+  subtitlePlatformUnsupported(): string;
+  /**
+   * `Ready`
+   */
+  subtitleReady(): string;
+  /**
+   * `Not installed`
+   */
+  subtitleNotReady(): string;
+  /**
+   * `Not found`
+   */
+  subtitleMissingTool(): string;
+  /**
+   * `Setup runtime`
+   */
+  subtitleSetupRuntime(): string;
+  /**
+   * `Setting up runtime…`
+   */
+  subtitleSettingUp(): string;
+  /**
+   * `Re-check`
+   */
+  subtitleRecheck(): string;
+  /**
+   * `Speech models`
+   */
+  subtitleModelsTitle(): string;
+  /**
+   * `Models are downloaded on demand with SHA-256 verification and stored locally. Silero VAD (~0.6 MB) is installed automatically.`
+   */
+  subtitleModelsHint(): string;
+  /**
+   * `Multilingual (zh / yue / en / ja / ko), punctuation & ITN`
+   */
+  subtitleModelDefault(): string;
+  /**
+   * `Cantonese fine-tune (WenetSpeech-Yue), no punctuation`
+   */
+  subtitleModelYue(): string;
+  /**
+   * `Broad multilingual (Qwen3-ASR 0.6B), higher memory usage`
+   */
+  subtitleModelQwen3(): string;
+  /**
+   * `Installed`
+   */
+  subtitleModelInstalled(): string;
+  /**
+   * `Not installed`
+   */
+  subtitleModelNotInstalled(): string;
+  /**
+   * `Active`
+   */
+  subtitleModelActive(): string;
+  /**
+   * `Use`
+   */
+  subtitleModelUse(): string;
+  /**
+   * `Download`
+   */
+  subtitleModelInstall(): string;
+  /**
+   * `Verify`
+   */
+  subtitleModelVerify(): string;
+  /**
+   * `Model integrity verified.`
+   */
+  subtitleModelVerified(): string;
+  /**
+   * `Remove`
+   */
+  subtitleModelRemove(): string;
+  /**
+   * `License`
+   */
+  subtitleLicense(): string;
+  /**
+   * `Recognition language`
+   */
+  subtitleLanguage(): string;
+  /**
+   * `Used by SenseVoice multilingual model. Qwen3 always uses automatic detection.`
+   */
+  subtitleLanguageHint(): string;
+  /**
+   * `Auto detect`
+   */
+  subtitleLangAuto(): string;
+  /**
+   * `Mandarin Chinese (zh)`
+   */
+  subtitleLangZh(): string;
+  /**
+   * `Cantonese (yue)`
+   */
+  subtitleLangYue(): string;
+  /**
+   * `English (en)`
+   */
+  subtitleLangEn(): string;
+  /**
+   * `Japanese (ja)`
+   */
+  subtitleLangJa(): string;
+  /**
+   * `Korean (ko)`
+   */
+  subtitleLangKo(): string;
+  /**
+   * `CPU threads`
+   */
+  subtitleThreads(): string;
+  /**
+   * `0 uses half of your logical CPU cores (clamped to 1–4). Explicit range: 1–32.`
+   */
+  subtitleThreadsHint(): string;
+  /**
+   * `Max VAD segment (seconds)`
+   */
+  subtitleMaxSegmentSecs(): string;
+  /**
+   * `Target speech chunk duration for Silero VAD (2–20 seconds, default 8).`
+   */
+  subtitleMaxSegmentSecsHint(): string;
+  /**
+   * `Advanced paths & mirror`
+   */
+  subtitleAdvanced(): string;
+  /**
+   * `Model download mirror URL`
+   */
+  subtitleModelMirror(): string;
+  /**
+   * `Optional HTTP(S) base URL (<base>/<model-id>/<file>). Falls back to canonical source on error; SHA-256 is always verified.`
+   */
+  subtitleModelMirrorHint(): string;
+  /**
+   * `uv executable`
+   */
+  subtitleUvPath(): string;
+  /**
+   * `ffmpeg executable`
+   */
+  subtitleFfmpegPath(): string;
+  /**
+   * `Downloading {file}`
+   */
+  subtitleDownloadingFile(file: string): string;
+  /**
+   * `Verifying SHA-256…`
+   */
+  subtitleVerifying(): string;
+  /**
+   * `Creating Python 3.12 environment…`
+   */
+  subtitleSetupVenv(): string;
+  /**
+   * `Installing sherpa-onnx & numpy…`
+   */
+  subtitleSetupPackages(): string;
 }
 
 const catalog = createCatalog<Messages>({
@@ -1853,6 +2185,89 @@ const catalog = createCatalog<Messages>({
     "podcastInsufficientSpace": [],
     "podcastInvalidAudio": [],
     "podcastHTTP": [],
+    "podcastSubtitleChanged": [],
+    "podcastSubtitleBusy": [],
+    "podcastDownloadBusy": [],
+    "podcastSubtitleWindowFailed": [],
+    "subtitlePlatform": [],
+    "subtitleRuntime": [],
+    "subtitleModel": [],
+    "subtitleIntegrity": [],
+    "subtitleSpace": [],
+    "subtitleBusy": [],
+    "subtitleSettings": [],
+    "subtitleFfmpeg": [],
+    "subtitleUv": [],
+    "subtitleTimeout": [],
+    "podcastGenerateSubtitles": [],
+    "podcastResumeSubtitles": [],
+    "podcastStopSubtitles": [],
+    "podcastExportSubtitles": [],
+    "podcastExportedSubtitles": [],
+    "podcastSubtitleBarToggle": [],
+    "podcastOpenFullSubtitles": [],
+    "podcastCloseSubtitleBar": [],
+    "podcastSubtitleLoadingModel": [],
+    "podcastSubtitleGenerating": [],
+    "podcastSubtitleWaitingSpeech": [],
+    "podcastSubtitleSearchPlaceholder": [],
+    "podcastSubtitleSearchCount": ["count"],
+    "podcastSubtitleNoMatches": [],
+    "podcastSubtitlePartialNotice": [],
+    "podcastSubtitleOtherRunning": ["title"],
+    "podcastSubtitleDone": ["count"],
+    "podcastSubtitleSourceFeed": [],
+    "podcastSubtitleSourceImport": [],
+    "podcastSubtitleSourceASR": [],
+    "podcastSubtitleSourcePartial": [],
+    "podcastSubtitleConfigure": [],
+    "shortcutPodcastSubtitles": [],
+    "subtitleGroup": [],
+    "subtitleEnvTitle": [],
+    "subtitleEnvHint": [],
+    "subtitlePlatformStatus": [],
+    "subtitlePlatformUnsupported": [],
+    "subtitleReady": [],
+    "subtitleNotReady": [],
+    "subtitleMissingTool": [],
+    "subtitleSetupRuntime": [],
+    "subtitleSettingUp": [],
+    "subtitleRecheck": [],
+    "subtitleModelsTitle": [],
+    "subtitleModelsHint": [],
+    "subtitleModelDefault": [],
+    "subtitleModelYue": [],
+    "subtitleModelQwen3": [],
+    "subtitleModelInstalled": [],
+    "subtitleModelNotInstalled": [],
+    "subtitleModelActive": [],
+    "subtitleModelUse": [],
+    "subtitleModelInstall": [],
+    "subtitleModelVerify": [],
+    "subtitleModelVerified": [],
+    "subtitleModelRemove": [],
+    "subtitleLicense": [],
+    "subtitleLanguage": [],
+    "subtitleLanguageHint": [],
+    "subtitleLangAuto": [],
+    "subtitleLangZh": [],
+    "subtitleLangYue": [],
+    "subtitleLangEn": [],
+    "subtitleLangJa": [],
+    "subtitleLangKo": [],
+    "subtitleThreads": [],
+    "subtitleThreadsHint": [],
+    "subtitleMaxSegmentSecs": [],
+    "subtitleMaxSegmentSecsHint": [],
+    "subtitleAdvanced": [],
+    "subtitleModelMirror": [],
+    "subtitleModelMirrorHint": [],
+    "subtitleUvPath": [],
+    "subtitleFfmpegPath": [],
+    "subtitleDownloadingFile": ["file"],
+    "subtitleVerifying": [],
+    "subtitleSetupVenv": [],
+    "subtitleSetupPackages": [],
   },
   messages: {
     "en": {
@@ -2224,6 +2639,89 @@ const catalog = createCatalog<Messages>({
       "podcastInsufficientSpace": "Not enough free disk space (at least 200 MiB must remain).",
       "podcastInvalidAudio": "Downloaded file is not valid audio.",
       "podcastHTTP": "Podcast server returned an HTTP error",
+      "podcastSubtitleChanged": "Episode audio changed while generating subtitles.",
+      "podcastSubtitleBusy": "A subtitle task is already running.",
+      "podcastDownloadBusy": "Wait for the active episode download to finish before generating subtitles.",
+      "podcastSubtitleWindowFailed": "Could not read audio window for transcription. Try downloading the episode first.",
+      "subtitlePlatform": "Local speech recognition runtime is not supported on this platform.",
+      "subtitleRuntime": "Local speech recognition runtime is not ready. Set it up in Settings.",
+      "subtitleModel": "Unknown or unsupported speech recognition model.",
+      "subtitleIntegrity": "Speech model files are missing or failed SHA-256 verification.",
+      "subtitleSpace": "Not enough free disk space to download this speech model.",
+      "subtitleBusy": "Another speech runtime or model task is already running.",
+      "subtitleSettings": "Invalid subtitle or speech recognition setting.",
+      "subtitleFfmpeg": "FFmpeg was not found. Install FFmpeg or configure its path in Settings.",
+      "subtitleUv": "uv was not found. Install uv or configure its path in Settings.",
+      "subtitleTimeout": "Speech recognition worker timed out.",
+      "podcastGenerateSubtitles": "Generate live subtitles",
+      "podcastResumeSubtitles": "Resume generating",
+      "podcastStopSubtitles": "Stop generating",
+      "podcastExportSubtitles": "Export VTT / SRT…",
+      "podcastExportedSubtitles": "Subtitles exported.",
+      "podcastSubtitleBarToggle": "Toggle live subtitles",
+      "podcastOpenFullSubtitles": "Full transcript",
+      "podcastCloseSubtitleBar": "Hide subtitle bar",
+      "podcastSubtitleLoadingModel": "Loading speech model…",
+      "podcastSubtitleGenerating": "Generating live subtitles",
+      "podcastSubtitleWaitingSpeech": "Listening for speech…",
+      "podcastSubtitleSearchPlaceholder": "Search subtitles…",
+      "podcastSubtitleSearchCount": "{count, number} matches",
+      "podcastSubtitleNoMatches": "No matching subtitle lines.",
+      "podcastSubtitlePartialNotice": "Partial local subtitles cached — resume to finish the full episode.",
+      "podcastSubtitleOtherRunning": "Generating subtitles for \"{title}\"",
+      "podcastSubtitleDone": "Subtitles ready ({count, number} lines)",
+      "podcastSubtitleSourceFeed": "Feed",
+      "podcastSubtitleSourceImport": "Imported",
+      "podcastSubtitleSourceASR": "Local ASR",
+      "podcastSubtitleSourcePartial": "Partial ASR",
+      "podcastSubtitleConfigure": "Configure speech recognition…",
+      "shortcutPodcastSubtitles": "Toggle live subtitle bar (podcast)",
+      "subtitleGroup": "Subtitles & Speech Recognition",
+      "subtitleEnvTitle": "Local speech runtime",
+      "subtitleEnvHint": "Uses an isolated Python 3.12 runtime (sherpa-onnx) installed via uv and FFmpeg for local, offline-capable podcast captions.",
+      "subtitlePlatformStatus": "Platform",
+      "subtitlePlatformUnsupported": "Local ASR runtime is not supported on this platform (RSS subtitles and VTT/SRT import/export remain available).",
+      "subtitleReady": "Ready",
+      "subtitleNotReady": "Not installed",
+      "subtitleMissingTool": "Not found",
+      "subtitleSetupRuntime": "Setup runtime",
+      "subtitleSettingUp": "Setting up runtime…",
+      "subtitleRecheck": "Re-check",
+      "subtitleModelsTitle": "Speech models",
+      "subtitleModelsHint": "Models are downloaded on demand with SHA-256 verification and stored locally. Silero VAD (~0.6 MB) is installed automatically.",
+      "subtitleModelDefault": "Multilingual (zh / yue / en / ja / ko), punctuation & ITN",
+      "subtitleModelYue": "Cantonese fine-tune (WenetSpeech-Yue), no punctuation",
+      "subtitleModelQwen3": "Broad multilingual (Qwen3-ASR 0.6B), higher memory usage",
+      "subtitleModelInstalled": "Installed",
+      "subtitleModelNotInstalled": "Not installed",
+      "subtitleModelActive": "Active",
+      "subtitleModelUse": "Use",
+      "subtitleModelInstall": "Download",
+      "subtitleModelVerify": "Verify",
+      "subtitleModelVerified": "Model integrity verified.",
+      "subtitleModelRemove": "Remove",
+      "subtitleLicense": "License",
+      "subtitleLanguage": "Recognition language",
+      "subtitleLanguageHint": "Used by SenseVoice multilingual model. Qwen3 always uses automatic detection.",
+      "subtitleLangAuto": "Auto detect",
+      "subtitleLangZh": "Mandarin Chinese (zh)",
+      "subtitleLangYue": "Cantonese (yue)",
+      "subtitleLangEn": "English (en)",
+      "subtitleLangJa": "Japanese (ja)",
+      "subtitleLangKo": "Korean (ko)",
+      "subtitleThreads": "CPU threads",
+      "subtitleThreadsHint": "0 uses half of your logical CPU cores (clamped to 1–4). Explicit range: 1–32.",
+      "subtitleMaxSegmentSecs": "Max VAD segment (seconds)",
+      "subtitleMaxSegmentSecsHint": "Target speech chunk duration for Silero VAD (2–20 seconds, default 8).",
+      "subtitleAdvanced": "Advanced paths & mirror",
+      "subtitleModelMirror": "Model download mirror URL",
+      "subtitleModelMirrorHint": "Optional HTTP(S) base URL (<base>/<model-id>/<file>). Falls back to canonical source on error; SHA-256 is always verified.",
+      "subtitleUvPath": "uv executable",
+      "subtitleFfmpegPath": "ffmpeg executable",
+      "subtitleDownloadingFile": "Downloading {file}",
+      "subtitleVerifying": "Verifying SHA-256…",
+      "subtitleSetupVenv": "Creating Python 3.12 environment…",
+      "subtitleSetupPackages": "Installing sherpa-onnx & numpy…",
     },
     "zh-CN": {
       "errorDetails": "错误详情",
@@ -2594,6 +3092,89 @@ const catalog = createCatalog<Messages>({
       "podcastInsufficientSpace": "磁盘可用空间不足（需至少预留 200 MiB）。",
       "podcastInvalidAudio": "下载的文件不是有效的音频内容。",
       "podcastHTTP": "播客服务器返回 HTTP 错误",
+      "podcastSubtitleChanged": "生成字幕期间该单集音频已变更。",
+      "podcastSubtitleBusy": "当前已有字幕任务正在运行。",
+      "podcastDownloadBusy": "该单集正在下载，请等待下载完成后再生成字幕。",
+      "podcastSubtitleWindowFailed": "读取音频片段失败，请取消后先下载该单集音频再重试。",
+      "subtitlePlatform": "当前平台暂不支持本地语音识别运行时。",
+      "subtitleRuntime": "本地语音识别运行时未就绪，请先在设置中安装。",
+      "subtitleModel": "未知或不支持的语音识别模型。",
+      "subtitleIntegrity": "语音模型文件缺失或 SHA-256 校验失败。",
+      "subtitleSpace": "磁盘剩余空间不足，无法下载该语音模型。",
+      "subtitleBusy": "已有语音运行时或模型管理任务正在进行。",
+      "subtitleSettings": "字幕或语音识别配置无效。",
+      "subtitleFfmpeg": "未找到 FFmpeg，请先安装或在设置中配置其路径。",
+      "subtitleUv": "未找到 uv，请先安装或在设置中配置其路径。",
+      "subtitleTimeout": "语音识别工作进程响应超时。",
+      "podcastGenerateSubtitles": "生成实时字幕",
+      "podcastResumeSubtitles": "继续生成字幕",
+      "podcastStopSubtitles": "停止生成",
+      "podcastExportSubtitles": "导出 VTT / SRT…",
+      "podcastExportedSubtitles": "字幕已导出。",
+      "podcastSubtitleBarToggle": "显示/隐藏实时字幕",
+      "podcastOpenFullSubtitles": "完整字幕",
+      "podcastCloseSubtitleBar": "收起字幕条",
+      "podcastSubtitleLoadingModel": "正在加载语音模型…",
+      "podcastSubtitleGenerating": "正在实时生成字幕",
+      "podcastSubtitleWaitingSpeech": "等待语音内容…",
+      "podcastSubtitleSearchPlaceholder": "搜索字幕内容…",
+      "podcastSubtitleSearchCount": "{count, number} 条匹配",
+      "podcastSubtitleNoMatches": "没有匹配的字幕句段。",
+      "podcastSubtitlePartialNotice": "已缓存部分本地转写字幕，可继续生成补齐整集。",
+      "podcastSubtitleOtherRunning": "正在为《{title}》生成字幕",
+      "podcastSubtitleDone": "字幕生成完成（共 {count, number} 句）",
+      "podcastSubtitleSourceFeed": "RSS 源",
+      "podcastSubtitleSourceImport": "本地导入",
+      "podcastSubtitleSourceASR": "本地转写",
+      "podcastSubtitleSourcePartial": "分段转写",
+      "podcastSubtitleConfigure": "前往配置语音识别…",
+      "shortcutPodcastSubtitles": "切换播客实时字幕条",
+      "subtitleGroup": "字幕与语音识别",
+      "subtitleEnvTitle": "本地语音识别运行时",
+      "subtitleEnvHint": "通过 uv 安装独立的 Python 3.12（sherpa-onnx）运行时，并借助 FFmpeg 在本地生成播客实时字幕，无需云端服务。",
+      "subtitlePlatformStatus": "运行平台",
+      "subtitlePlatformUnsupported": "当前平台暂不支持本地语音转写（仍可使用 RSS 字幕与导入/导出）。",
+      "subtitleReady": "已就绪",
+      "subtitleNotReady": "未安装",
+      "subtitleMissingTool": "未检测到",
+      "subtitleSetupRuntime": "安装运行时",
+      "subtitleSettingUp": "正在安装运行时…",
+      "subtitleRecheck": "重新检测",
+      "subtitleModelsTitle": "语音识别模型",
+      "subtitleModelsHint": "模型按需下载并进行 SHA-256 校验后保存在本地，Silero VAD（约 0.6 MB）会自动一并安装。",
+      "subtitleModelDefault": "多语言（普通话 / 粤语 / 英语 / 日语 / 韩语），支持标点与数字规范化",
+      "subtitleModelYue": "粤语微调版（WenetSpeech-Yue），仅粤语、无标点",
+      "subtitleModelQwen3": "广泛多语言（Qwen3-ASR 0.6B），体积和内存占用较大",
+      "subtitleModelInstalled": "已安装",
+      "subtitleModelNotInstalled": "未安装",
+      "subtitleModelActive": "当前使用",
+      "subtitleModelUse": "设为默认",
+      "subtitleModelInstall": "下载",
+      "subtitleModelVerify": "校验",
+      "subtitleModelVerified": "模型完整性校验通过。",
+      "subtitleModelRemove": "删除",
+      "subtitleLicense": "许可协议",
+      "subtitleLanguage": "识别语言",
+      "subtitleLanguageHint": "适用于 SenseVoice 多语言模型；Qwen3 固定使用自动检测。",
+      "subtitleLangAuto": "自动检测",
+      "subtitleLangZh": "普通话 (zh)",
+      "subtitleLangYue": "粤语 (yue)",
+      "subtitleLangEn": "英语 (en)",
+      "subtitleLangJa": "日语 (ja)",
+      "subtitleLangKo": "韩语 (ko)",
+      "subtitleThreads": "CPU 线程数",
+      "subtitleThreadsHint": "设为 0 时自动使用半数逻辑核心（限制在 1–4）；手动范围 1–32。",
+      "subtitleMaxSegmentSecs": "最大语音分段（秒）",
+      "subtitleMaxSegmentSecsHint": "Silero VAD 单段语音目标时长（2–20 秒，默认 8 秒）。",
+      "subtitleAdvanced": "高级路径与下载镜像",
+      "subtitleModelMirror": "模型下载镜像地址",
+      "subtitleModelMirrorHint": "可选 HTTP(S) 基础地址（布局 <base>/<model-id>/<file>），失败时自动回退官方源，仍强制校验 SHA-256。",
+      "subtitleUvPath": "uv 可执行文件",
+      "subtitleFfmpegPath": "ffmpeg 可执行文件",
+      "subtitleDownloadingFile": "正在下载 {file}",
+      "subtitleVerifying": "正在校验 SHA-256…",
+      "subtitleSetupVenv": "正在创建 Python 3.12 独立环境…",
+      "subtitleSetupPackages": "正在安装 sherpa-onnx 与 numpy…",
     },
   },
 });

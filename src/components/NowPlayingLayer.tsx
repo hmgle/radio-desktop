@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { errorText } from "../i18n";
 import { messages as m } from "../locales";
 import { Service, type PodcastBookmark, type PodcastChapter, type PodcastTranscriptCue } from "../mygo";
+import { isSpeechSetupError, SubtitleIndex } from "../utils/subtitles";
 
 const EMPTY_CHAPTERS: PodcastChapter[] = [];
 const EMPTY_BOOKMARKS: PodcastBookmark[] = [];
@@ -234,6 +235,8 @@ function EpisodeDetails() {
     volume,
     skipBack,
     skipForward,
+    nowPlayingTab,
+    setNowPlayingTab,
     togglePlay,
     setVolume,
     seekPodcast,
@@ -249,6 +252,8 @@ function EpisodeDetails() {
       volume: s.volume,
       skipBack: s.skipBack,
       skipForward: s.skipForward,
+      nowPlayingTab: s.nowPlayingTab,
+      setNowPlayingTab: s.setNowPlayingTab,
       togglePlay: s.togglePlay,
       setVolume: s.setVolume,
       seekPodcast: s.seekPodcast,
@@ -261,7 +266,8 @@ function EpisodeDetails() {
     useShallow((s) => ({ currentTime: s.currentTime, duration: s.duration, playbackRate: s.playbackRate })),
   );
 
-  const [tab, setTab] = useState<EpisodeTab>("notes");
+  const tab = nowPlayingTab;
+  const setTab = setNowPlayingTab;
   const [scrub, setScrub] = useState<number | null>(null);
 
   useEffect(() => {
@@ -269,6 +275,14 @@ function EpisodeDetails() {
     void usePodcast.getState().loadChapters(episode.id);
     void usePodcast.getState().loadBookmarks(episode.id);
   }, [episode?.id]);
+
+  useEffect(() => {
+    if (!episode || tab !== "subtitles") return;
+    const st = usePodcast.getState();
+    if (st.transcriptEpisodeId !== episode.id && !st.transcriptLoading) {
+      void st.loadTranscript(episode.id);
+    }
+  }, [episode?.id, tab]);
 
   if (!episode) return null;
 
@@ -568,35 +582,148 @@ function BookmarksPanel({ episodeId }: { episodeId: string }) {
   );
 }
 
+function subtitleSourceLabel(source: string): string {
+  switch (source) {
+    case "feed":
+      return m.podcastSubtitleSourceFeed();
+    case "import":
+      return m.podcastSubtitleSourceImport();
+    case "local-asr":
+      return m.podcastSubtitleSourceASR();
+    case "partial":
+      return m.podcastSubtitleSourcePartial();
+    default:
+      return "";
+  }
+}
+
 function SubtitlesPanel({ episodeId }: { episodeId: string }) {
-  const cues = usePodcast((s) => (s.transcriptEpisodeId === episodeId ? s.transcript : EMPTY_CUES));
-  const loading = usePodcast((s) => s.transcriptEpisodeId === episodeId && s.transcriptLoading);
-  const error = usePodcast((s) => (s.transcriptEpisodeId === episodeId ? s.transcriptError : ""));
+  const { cues, source, complete, loading, error, job } = usePodcast(
+    useShallow((s) => ({
+      cues: s.transcriptEpisodeId === episodeId ? s.transcript : EMPTY_CUES,
+      source: s.transcriptEpisodeId === episodeId ? s.transcriptSource : "",
+      complete: s.transcriptEpisodeId === episodeId && s.transcriptComplete,
+      loading: s.transcriptEpisodeId === episodeId && s.transcriptLoading,
+      error: s.transcriptEpisodeId === episodeId ? s.transcriptError : "",
+      job: s.subtitleJob,
+    })),
+  );
   const currentTime = usePlaybackTime((s) => s.currentTime);
   const seekPodcast = useRadio((s) => s.seekPodcast);
   const [follow, setFollow] = useState(true);
-  const activeRef = useRef<HTMLButtonElement | null>(null);
+  const [search, setSearch] = useState("");
+  const [exportedNote, setExportedNote] = useState(false);
 
-  const curMs = currentTime * 1000;
-  let activeIdx = -1;
-  for (let i = 0; i < cues.length; i++) {
-    const c = cues[i]!;
-    if (curMs >= c.startMs && curMs <= c.endMs) {
-      activeIdx = i;
-      break;
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const activeRef = useRef<HTMLButtonElement | null>(null);
+  const anchorStateRef = useRef<{ key: string; offset: number } | null>(null);
+
+  const index = useMemo(() => new SubtitleIndex(cues), [cues]);
+  const { activeIndices, anchorIndex } = index.query(currentTime * 1000);
+  const activeSet = useMemo(() => new Set(activeIndices), [activeIndices]);
+  const primaryIdx = activeIndices[0] ?? anchorIndex;
+
+  const trimmedSearch = search.trim().toLowerCase();
+  const visibleItems = useMemo(() => {
+    if (!trimmedSearch) {
+      return cues.map((cue, idx) => ({ cue, idx }));
     }
-    if (curMs >= c.startMs) activeIdx = i;
-  }
+    const out: { cue: PodcastTranscriptCue; idx: number }[] = [];
+    for (let i = 0; i < cues.length; i++) {
+      const cue = cues[i]!;
+      if (cue.text.toLowerCase().includes(trimmedSearch)) {
+        out.push({ cue, idx: i });
+      }
+    }
+    return out;
+  }, [cues, trimmedSearch]);
+
+  // Capture top visible cue anchor while reading manually so backfilling earlier
+  // windows never jumps the scroll viewport under the listener's eyes.
+  const captureReadingAnchor = () => {
+    const container = listRef.current;
+    if (!container) return;
+    const scrollTop = container.scrollTop;
+    const buttons = container.querySelectorAll<HTMLButtonElement>("[data-cue-key]");
+    for (const btn of buttons) {
+      if (btn.offsetTop + btn.offsetHeight > scrollTop) {
+        anchorStateRef.current = {
+          key: btn.dataset.cueKey || "",
+          offset: scrollTop - btn.offsetTop,
+        };
+        return;
+      }
+    }
+  };
+
+  useLayoutEffect(() => {
+    if (follow || trimmedSearch) return;
+    const anchor = anchorStateRef.current;
+    const container = listRef.current;
+    if (!anchor || !anchor.key || !container) return;
+    const target = container.querySelector<HTMLButtonElement>(`[data-cue-key="${CSS.escape(anchor.key)}"]`);
+    if (target) {
+      container.scrollTop = Math.max(0, target.offsetTop + anchor.offset);
+    }
+  }, [cues, follow, trimmedSearch]);
 
   useEffect(() => {
-    if (follow && activeRef.current) {
+    if (follow && !trimmedSearch && activeRef.current) {
       activeRef.current.scrollIntoView?.({ block: "center", behavior: "smooth" });
     }
-  }, [activeIdx, follow]);
+  }, [primaryIdx, follow, trimmedSearch]);
+
+  useEffect(() => {
+    if (!exportedNote) return;
+    const timer = setTimeout(() => setExportedNote(false), 2500);
+    return () => clearTimeout(timer);
+  }, [exportedNote]);
+
+  const jobForThis = job?.episodeId === episodeId ? job : null;
+  const isJobActive = jobForThis?.status === "loading" || jobForThis?.status === "generating";
+  const otherJobActive =
+    job !== null &&
+    job.episodeId !== "" &&
+    job.episodeId !== episodeId &&
+    (job.status === "loading" || job.status === "generating");
+  const pct =
+    jobForThis && jobForThis.totalWindows > 0
+      ? Math.min(100, Math.round((jobForThis.coveredWindows / jobForThis.totalWindows) * 100))
+      : null;
+  const sourceLabel = subtitleSourceLabel(source);
+  const canResume = source === "partial" && !complete && !isJobActive;
+
+  const openSpeechSettings = () => {
+    useRadio.getState().openSettings(true);
+    requestAnimationFrame(() => {
+      document.getElementById("subtitle-settings")?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    });
+  };
 
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2 text-xs">
+        {isJobActive ? (
+          <button
+            type="button"
+            onClick={() => void usePodcast.getState().cancelTranscription(episodeId)}
+            className="rounded-lg bg-red-500/12 px-2.5 py-1 font-medium text-red-600 hover:bg-red-500/20 dark:text-red-400"
+          >
+            {m.podcastStopSubtitles()}
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={otherJobActive}
+            onClick={() => {
+              const posMs = Math.round(usePlaybackTime.getState().currentTime * 1000);
+              void usePodcast.getState().startTranscription(episodeId, posMs);
+            }}
+            className="rounded-lg bg-[var(--accent)] px-2.5 py-1 font-medium text-white hover:opacity-90 disabled:opacity-40"
+          >
+            {canResume ? m.podcastResumeSubtitles() : m.podcastGenerateSubtitles()}
+          </button>
+        )}
         <button
           type="button"
           onClick={() => void usePodcast.getState().loadTranscript(episodeId)}
@@ -614,44 +741,154 @@ function SubtitlesPanel({ episodeId }: { episodeId: string }) {
         {cues.length > 0 && (
           <button
             type="button"
-            onClick={() => setFollow((f) => !f)}
-            className="ml-auto rounded-lg bg-neutral-200/70 px-2.5 py-1 text-[11px] dark:bg-neutral-800"
+            onClick={async () => {
+              const saved = await usePodcast.getState().exportTranscriptDialog(episodeId);
+              if (saved) setExportedNote(true);
+            }}
+            className="rounded-lg border border-neutral-300 px-2.5 py-1 hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
           >
-            {follow ? m.podcastAutoFollow() : m.podcastResumeFollow()}
+            {exportedNote ? m.podcastExportedSubtitles() : m.podcastExportSubtitles()}
+          </button>
+        )}
+        {sourceLabel && cues.length > 0 && (
+          <span className="rounded-md bg-neutral-200/70 px-2 py-0.5 text-[11px] text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
+            {sourceLabel}
+          </span>
+        )}
+        {cues.length > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              anchorStateRef.current = null;
+              setFollow((f) => !f);
+            }}
+            className={`ml-auto rounded-lg px-2.5 py-1 text-[11px] ${
+              follow
+                ? "bg-neutral-200/70 dark:bg-neutral-800"
+                : "bg-amber-500/15 font-medium text-amber-700 dark:text-amber-300"
+            }`}
+          >
+            {follow ? m.podcastAutoFollow() : `${m.podcastManualScroll()} · ${m.podcastResumeFollow()}`}
           </button>
         )}
       </div>
 
-      {loading ? (
+      {/* Live progressive transcription status banner */}
+      {isJobActive && (
+        <div className="rounded-xl border border-[var(--accent)]/30 bg-[var(--accent)]/8 px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-2 font-medium text-[var(--accent)]">
+              <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--accent)]" aria-hidden="true" />
+              {jobForThis?.status === "loading"
+                ? m.podcastSubtitleLoadingModel()
+                : `${m.podcastSubtitleGenerating()} · ${formatTimeSec((jobForThis?.positionMs ?? 0) / 1000)}`}
+            </span>
+            <span className="tabular-nums text-neutral-500 dark:text-neutral-400">
+              {pct !== null ? `${pct}% · ` : ""}
+              {cues.length > 0 ? m.podcastSubtitleDone(cues.length) : m.podcastSubtitleWaitingSpeech()}
+            </span>
+          </div>
+          {pct !== null && (
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-neutral-200 dark:bg-neutral-700">
+              <div
+                className="h-full rounded-full bg-[var(--accent)] transition-all"
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {otherJobActive && job && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-neutral-200 bg-neutral-100/70 px-3 py-2 text-xs text-neutral-600 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-300">
+          <span>{m.podcastSubtitleOtherRunning(job.episodeTitle || job.episodeId)}</span>
+          <button
+            type="button"
+            onClick={() => void usePodcast.getState().cancelTranscription(job.episodeId)}
+            className="text-red-600 hover:underline dark:text-red-400"
+          >
+            {m.cancel()}
+          </button>
+        </div>
+      )}
+
+      {canResume && cues.length > 0 && (
+        <p className="text-xs text-neutral-500 dark:text-neutral-400">{m.podcastSubtitlePartialNotice()}</p>
+      )}
+
+      {cues.length > 0 && (
+        <div className="flex items-center gap-2">
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={m.podcastSubtitleSearchPlaceholder()}
+            aria-label={m.podcastSubtitleSearchPlaceholder()}
+            className="h-8 min-w-0 flex-1 rounded-lg border border-neutral-300 bg-white px-2.5 text-xs outline-none focus:border-[var(--accent)] dark:border-neutral-700 dark:bg-neutral-800"
+          />
+          {trimmedSearch && (
+            <span className="shrink-0 text-[11px] tabular-nums text-neutral-500">
+              {m.podcastSubtitleSearchCount(visibleItems.length)}
+            </span>
+          )}
+        </div>
+      )}
+
+      {error && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+          <span className="min-w-0 flex-1">{errorText(error)}</span>
+          {isSpeechSetupError(error) && (
+            <button
+              type="button"
+              onClick={openSpeechSettings}
+              className="shrink-0 rounded-md bg-[var(--accent)] px-2 py-1 text-[11px] font-medium text-white"
+            >
+              {m.podcastSubtitleConfigure()}
+            </button>
+          )}
+        </div>
+      )}
+
+      {loading && cues.length === 0 ? (
         <p className="text-xs text-neutral-500">{m.loading()}</p>
       ) : cues.length === 0 ? (
-        <div className="space-y-1">
-          <p className="text-xs text-neutral-500">{m.podcastNoSubtitles()}</p>
-          {error && <p className="text-xs text-amber-600 dark:text-amber-400">{errorText(error)}</p>}
-        </div>
+        !isJobActive && <p className="text-xs text-neutral-500">{m.podcastNoSubtitles()}</p>
+      ) : visibleItems.length === 0 ? (
+        <p className="text-xs text-neutral-500">{m.podcastSubtitleNoMatches()}</p>
       ) : (
         <div
-          onWheel={() => { if (follow) setFollow(false); }}
+          ref={listRef}
+          onWheel={() => {
+            if (follow) setFollow(false);
+          }}
+          onScroll={() => {
+            if (!follow) captureReadingAnchor();
+          }}
           className="max-h-96 space-y-1 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-2 dark:border-neutral-800 dark:bg-neutral-900"
         >
-          {cues.map((cue, idx) => (
-            <button
-              key={`${cue.startMs}-${idx}`}
-              ref={idx === activeIdx ? activeRef : null}
-              type="button"
-              onClick={() => seekPodcast(cue.startMs / 1000)}
-              className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs leading-relaxed transition-colors ${
-                idx === activeIdx
-                  ? "bg-[var(--accent)]/12 font-semibold text-[var(--accent)]"
-                  : "text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
-              }`}
-            >
-              <span className="mt-0.5 w-12 shrink-0 font-mono text-[10px] tabular-nums text-neutral-400">
-                {formatTimeSec(cue.startMs / 1000)}
-              </span>
-              <span className="min-w-0 flex-1 break-words">{cue.text}</span>
-            </button>
-          ))}
+          {visibleItems.map(({ cue, idx }) => {
+            const isActive = activeSet.has(idx) || (activeSet.size === 0 && idx === anchorIndex);
+            const cueKey = `${cue.startMs}-${cue.endMs}-${idx}`;
+            return (
+              <button
+                key={cueKey}
+                data-cue-key={cueKey}
+                ref={idx === primaryIdx ? activeRef : null}
+                type="button"
+                onClick={() => seekPodcast(cue.startMs / 1000)}
+                className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs leading-relaxed transition-colors ${
+                  isActive
+                    ? "bg-[var(--accent)]/12 font-semibold text-[var(--accent)]"
+                    : "text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                }`}
+              >
+                <span className="mt-0.5 w-12 shrink-0 font-mono text-[10px] tabular-nums text-neutral-400">
+                  {formatTimeSec(cue.startMs / 1000)}
+                </span>
+                <span className="min-w-0 flex-1 select-text break-words">{cue.text}</span>
+              </button>
+            );
+          })}
         </div>
       )}
     </div>
