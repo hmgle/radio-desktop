@@ -623,10 +623,11 @@ func TestDecodeChunkFindsFfmpegOnRestrictedPath(t *testing.T) {
 	}
 
 	dataDir := t.TempDir()
-	wavPath := filepath.Join(dataDir, "tone.wav")
-	gen := exec.Command(realFfmpeg, "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=16000", "-t", "1", "-ac", "1", "-c:a", "pcm_s16le", wavPath)
+	// Use Ogg Opus so DecodeChunk exercises the optional FFmpeg fallback path on restricted PATH.
+	opusPath := filepath.Join(dataDir, "tone.opus")
+	gen := exec.Command(realFfmpeg, "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "1", "-ac", "1", "-c:a", "libopus", opusPath)
 	if out, err := gen.CombinedOutput(); err != nil {
-		t.Fatalf("generate wav fixture: %v (%s)", err, string(out))
+		t.Fatalf("generate opus fixture: %v (%s)", err, string(out))
 	}
 
 	tmpHome := t.TempDir()
@@ -643,7 +644,7 @@ func TestDecodeChunkFindsFfmpegOnRestrictedPath(t *testing.T) {
 	t.Setenv("XDG_BIN_HOME", "")
 
 	// Default FfmpegPath ("") normalizes to "ffmpeg" and must resolve via fallback.
-	chunk, err := DecodeChunk(context.Background(), Config{DataDir: dataDir}, wavPath, 100, 400)
+	chunk, err := DecodeChunk(context.Background(), Config{DataDir: dataDir}, opusPath, 100, 400)
 	if err != nil {
 		t.Fatalf("DecodeChunk on restricted PATH: %v", err)
 	}
