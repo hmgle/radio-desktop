@@ -991,6 +991,26 @@ describe("podcast progress persistence and playback intent races", () => {
     (player as unknown as { onVodEnded: (e: unknown, sid: number) => void }).onVodEnded(useRadio.getState().episode, 43);
     await new Promise((r) => setTimeout(r, 15));
     expect(Service.podcastPlayEpisode).toHaveBeenCalledTimes(3); // only epA, epB, epD — NOT epX!
+
+    // When standalone epE is ALREADY in the queue ([epX, epE, epF]), Play Next inserts epF
+    // right after epE; finishing epE must pick q[idx(epE)+1] (epF) without consuming epX/epE.
+    const epE = makePodcastPlayInfo("epE", 45);
+    const epF = makePodcastPlayInfo("epF", 46);
+    vi.mocked(Service.podcastPlayEpisode)
+      .mockResolvedValueOnce(epE)
+      .mockResolvedValueOnce(epF);
+    vi.mocked(Service.podcastQueueConsume).mockClear();
+    await useRadio.getState().playPodcastEpisode("epE");
+    useRadio.setState({ playState: "playing" });
+    await usePodcast.getState().queueNext("epF", "epE");
+    vi.mocked(Service.podcastListQueue).mockResolvedValue([epX.episode, epE.episode, epF.episode]);
+    useRadio.setState({ playState: "idle" });
+    (player as unknown as { onVodEnded: (e: unknown, sid: number) => void }).onVodEnded(useRadio.getState().episode, 45);
+    await vi.waitFor(() => {
+      expect(Service.podcastPlayEpisode).toHaveBeenCalledWith("epF", false);
+    });
+    expect(Service.podcastQueueConsume).not.toHaveBeenCalled();
+    expect(useRadio.getState().episode?.id).toBe("epF");
   });
 
   it("preserves updated saved and completed fields across player.onSnapshot updates", async () => {

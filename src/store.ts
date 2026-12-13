@@ -1006,9 +1006,10 @@ export const useRadio = create<RadioState>((set, get) => ({
         } else if (s.podcastExplicitNextIds.length > 0) {
           try {
             const q = await Service.podcastListQueue();
-            const head = q[0];
-            if (head && head.id !== ep.id && s.podcastExplicitNextIds.includes(head.id)) {
-              nextId = head.id;
+            const curIdx = q.findIndex((item) => item.id === ep.id);
+            const candidate = curIdx >= 0 ? q[curIdx + 1] : q[0];
+            if (candidate && candidate.id !== ep.id && s.podcastExplicitNextIds.includes(candidate.id)) {
+              nextId = candidate.id;
             }
           } catch {
             nextId = "";
