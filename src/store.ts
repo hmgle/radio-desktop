@@ -567,7 +567,7 @@ export const useRadio = create<RadioState>((set, get) => ({
       if (source === "podcast-subscriptions") void pod.loadFeeds();
       else if (source === "podcast-discover") {
         void pod.loadCategories();
-        if (pod.discoverItems.length === 0) void pod.loadCharts();
+        if (pod.discoverMode !== "search" && pod.discoverItems.length === 0) void pod.loadCharts();
       } else if (source === "podcast-library") void pod.loadLibrary(true);
       else if (source === "podcast-queue") void pod.loadQueue();
       else if (source === "podcast-downloads") void pod.loadDownloads();

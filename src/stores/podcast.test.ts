@@ -15,6 +15,8 @@ vi.mock("../mygo", () => ({
     podcastCategories: vi.fn(),
     podcastCharts: vi.fn(),
     podcastSearch: vi.fn(),
+    podcastSearchGrouped: vi.fn(),
+    podcastChannelShows: vi.fn(),
     podcastPreview: vi.fn(),
     podcastSubscribe: vi.fn(),
     podcastListQueue: vi.fn(),
@@ -326,5 +328,77 @@ describe("podcast store", () => {
     await usePodcast.getState().loadShowEpisodes("preserve");
     expect(usePodcast.getState().selectionScope).toBe("library");
     expect(usePodcast.getState().selectedEpisodeIds).toEqual(["ep-inbox-only"]);
+  });
+
+  it("loads grouped directory search, syncs subscribe/unsubscribe across all sections, and opens channels", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+
+    const showItem = {
+      collectionId: "101",
+      collectionName: "Sample Show",
+      artistId: "999",
+      artistName: "Sample Network",
+      feedUrl: "https://example.test/feed.xml",
+    };
+    const channelItem = {
+      id: "id:999",
+      artistId: "999",
+      name: "Sample Network",
+      showCount: 1,
+      shows: [showItem],
+    };
+    const episodeItem = {
+      trackId: "501",
+      trackName: "Episode Alpha",
+      collectionId: "101",
+      collectionName: "Sample Show",
+      feedUrl: "https://example.test/feed.xml",
+      durationMs: 600_000,
+    };
+
+    vi.mocked(Service.podcastSearchGrouped).mockResolvedValue({
+      query: "Sample",
+      country: "US",
+      topResults: [
+        { kind: "show", show: showItem },
+        { kind: "channel", channel: channelItem },
+        { kind: "episode", episode: episodeItem },
+      ],
+      shows: [showItem],
+      channels: [channelItem],
+      episodes: [episodeItem],
+    });
+    vi.mocked(Service.podcastChannelShows).mockResolvedValue([
+      showItem,
+      { collectionId: "102", collectionName: "Second Show", artistId: "999", artistName: "Sample Network", feedUrl: "https://example.test/feed2.xml" },
+    ]);
+    vi.mocked(Service.podcastSubscribe).mockResolvedValue(sampleFeed);
+    vi.mocked(Service.podcastUnsubscribe).mockResolvedValue(undefined);
+    vi.mocked(Service.podcastListFeeds).mockResolvedValue([sampleFeed]);
+    vi.mocked(Service.podcastLibrary).mockResolvedValue({ items: [], total: 0, offset: 0, hasMore: false });
+
+    await usePodcast.getState().searchDirectory("Sample", "US");
+    expect(Service.podcastSearchGrouped).toHaveBeenCalledWith("Sample", "US", 25);
+    expect(usePodcast.getState().discoverSearch?.episodes).toHaveLength(1);
+    expect(usePodcast.getState().discoverSearch?.channels).toHaveLength(1);
+
+    await usePodcast.getState().openChannel(channelItem);
+    expect(Service.podcastChannelShows).toHaveBeenCalledWith("999", "US", 50);
+    expect(usePodcast.getState().activeChannelShows).toHaveLength(2);
+
+    await usePodcast.getState().confirmSubscribe("https://example.test/feed.xml");
+    const afterSub = usePodcast.getState();
+    expect(afterSub.discoverSearch?.shows[0]?.localFeedId).toBe("f1");
+    expect(afterSub.discoverSearch?.episodes[0]?.localFeedId).toBe("f1");
+    expect(afterSub.discoverSearch?.topResults[0]?.show?.localFeedId).toBe("f1");
+    expect(afterSub.discoverSearch?.topResults[2]?.episode?.localFeedId).toBe("f1");
+    expect(afterSub.activeChannelShows[0]?.localFeedId).toBe("f1");
+
+    await usePodcast.getState().unsubscribeFeed("f1");
+    const afterUnsub = usePodcast.getState();
+    expect(afterUnsub.discoverSearch?.shows[0]?.localFeedId).toBeUndefined();
+    expect(afterUnsub.discoverSearch?.episodes[0]?.localFeedId).toBeUndefined();
+    expect(afterUnsub.activeChannelShows[0]?.localFeedId).toBeUndefined();
   });
 });

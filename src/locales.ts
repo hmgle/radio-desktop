@@ -968,6 +968,74 @@ export interface Messages {
    */
   podcastSearchDirectory(): string;
   /**
+   * `Top Results`
+   */
+  podcastSearchTopResults(): string;
+  /**
+   * `Shows`
+   */
+  podcastSearchSectionShows(): string;
+  /**
+   * `Channels`
+   */
+  podcastSearchSectionChannels(): string;
+  /**
+   * `Episodes`
+   */
+  podcastSearchSectionEpisodes(): string;
+  /**
+   * `Show`
+   */
+  podcastTypeShow(): string;
+  /**
+   * `Channel`
+   */
+  podcastTypeChannel(): string;
+  /**
+   * `Episode`
+   */
+  podcastTypeEpisode(): string;
+  /**
+   * `{count, number} shows`
+   */
+  podcastChannelShowsCount(count: number): string;
+  /**
+   * `Publisher`
+   */
+  podcastChannelPublisher(): string;
+  /**
+   * `View channel`
+   */
+  podcastViewChannel(): string;
+  /**
+   * `Back to results`
+   */
+  podcastBackToSearch(): string;
+  /**
+   * `Scroll left`
+   */
+  podcastScrollLeft(): string;
+  /**
+   * `Scroll right`
+   */
+  podcastScrollRight(): string;
+  /**
+   * `See all`
+   */
+  podcastSeeAll(): string;
+  /**
+   * `Collapse`
+   */
+  podcastCollapse(): string;
+  /**
+   * `No matching shows, channels, or episodes found.`
+   */
+  podcastNoSearchResults(): string;
+  /**
+   * `Preview show`
+   */
+  podcastPreviewShow(): string;
+  /**
    * `No podcast subscriptions yet. Discover shows or add an RSS link.`
    */
   podcastEmptySubscriptions(): string;
@@ -1650,6 +1718,23 @@ const catalog = createCatalog<Messages>({
     "podcastSearchShows": [],
     "podcastSearchEpisodes": [],
     "podcastSearchDirectory": [],
+    "podcastSearchTopResults": [],
+    "podcastSearchSectionShows": [],
+    "podcastSearchSectionChannels": [],
+    "podcastSearchSectionEpisodes": [],
+    "podcastTypeShow": [],
+    "podcastTypeChannel": [],
+    "podcastTypeEpisode": [],
+    "podcastChannelShowsCount": ["count"],
+    "podcastChannelPublisher": [],
+    "podcastViewChannel": [],
+    "podcastBackToSearch": [],
+    "podcastScrollLeft": [],
+    "podcastScrollRight": [],
+    "podcastSeeAll": [],
+    "podcastCollapse": [],
+    "podcastNoSearchResults": [],
+    "podcastPreviewShow": [],
     "podcastEmptySubscriptions": [],
     "podcastEmptyEpisodes": [],
     "podcastEmptyQueue": [],
@@ -2002,6 +2087,23 @@ const catalog = createCatalog<Messages>({
       "podcastSearchShows": "Filter subscriptions…",
       "podcastSearchEpisodes": "Filter episodes…",
       "podcastSearchDirectory": "Search Apple Podcasts…",
+      "podcastSearchTopResults": "Top Results",
+      "podcastSearchSectionShows": "Shows",
+      "podcastSearchSectionChannels": "Channels",
+      "podcastSearchSectionEpisodes": "Episodes",
+      "podcastTypeShow": "Show",
+      "podcastTypeChannel": "Channel",
+      "podcastTypeEpisode": "Episode",
+      "podcastChannelShowsCount": "{count, number} shows",
+      "podcastChannelPublisher": "Publisher",
+      "podcastViewChannel": "View channel",
+      "podcastBackToSearch": "Back to results",
+      "podcastScrollLeft": "Scroll left",
+      "podcastScrollRight": "Scroll right",
+      "podcastSeeAll": "See all",
+      "podcastCollapse": "Collapse",
+      "podcastNoSearchResults": "No matching shows, channels, or episodes found.",
+      "podcastPreviewShow": "Preview show",
       "podcastEmptySubscriptions": "No podcast subscriptions yet. Discover shows or add an RSS link.",
       "podcastEmptyEpisodes": "No episodes match the current filter.",
       "podcastEmptyQueue": "Your playback queue is empty.",
@@ -2353,6 +2455,23 @@ const catalog = createCatalog<Messages>({
       "podcastSearchShows": "筛选已订阅节目…",
       "podcastSearchEpisodes": "筛选单集标题…",
       "podcastSearchDirectory": "搜索 Apple Podcasts…",
+      "podcastSearchTopResults": "最佳结果",
+      "podcastSearchSectionShows": "节目",
+      "podcastSearchSectionChannels": "频道",
+      "podcastSearchSectionEpisodes": "单集",
+      "podcastTypeShow": "节目",
+      "podcastTypeChannel": "频道",
+      "podcastTypeEpisode": "单集",
+      "podcastChannelShowsCount": "{count, number} 档节目",
+      "podcastChannelPublisher": "出品方",
+      "podcastViewChannel": "查看频道",
+      "podcastBackToSearch": "返回搜索结果",
+      "podcastScrollLeft": "向左滚动",
+      "podcastScrollRight": "向右滚动",
+      "podcastSeeAll": "查看全部",
+      "podcastCollapse": "收起",
+      "podcastNoSearchResults": "未找到匹配的节目、频道或单集。",
+      "podcastPreviewShow": "预览节目",
       "podcastEmptySubscriptions": "还没有订阅播客。去“发现”逛逛或添加 RSS 链接吧。",
       "podcastEmptyEpisodes": "没有符合当前筛选条件的单集。",
       "podcastEmptyQueue": "播放队列为空。",

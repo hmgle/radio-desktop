@@ -32,6 +32,15 @@ const serviceMock = vi.hoisted(() => ({
   ]),
   podcastCharts: vi.fn().mockResolvedValue({ items: [], country: "us", random: false }),
   podcastSearch: vi.fn().mockResolvedValue([]),
+  podcastSearchGrouped: vi.fn().mockResolvedValue({
+    query: "",
+    country: "US",
+    topResults: [],
+    shows: [],
+    channels: [],
+    episodes: [],
+  }),
+  podcastChannelShows: vi.fn().mockResolvedValue([]),
   podcastPreview: vi.fn(),
   podcastSubscribe: vi.fn(),
   podcastMarkEpisodes: vi.fn().mockResolvedValue(1),
@@ -161,9 +170,16 @@ beforeEach(() => {
     downloadStats: null,
     categories: [{ id: "1318", slug: "technology", labelEn: "Technology", labelZh: "科技" }],
     discoverItems: [],
+    discoverSearch: null,
+    discoverMode: "charts",
     discoverLoading: false,
+    discoverError: "",
     discoverQuery: "",
     discoverCategory: "",
+    activeChannel: null,
+    activeChannelShows: [],
+    activeChannelLoading: false,
+    activeChannelError: "",
     previewOpen: false,
     previewLoading: false,
     previewError: "",
@@ -396,5 +412,125 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
       await task;
     });
     expect(usePodcast.getState().bookmarksEpisodeId).toBe("ep-2");
+  });
+
+  it("renders categorized Discover search sections with wheel/arrow horizontal scrolling and channel drilldown", async () => {
+    const shows = Array.from({ length: 5 }, (_, i) => ({
+      collectionId: String(100 + i),
+      collectionName: `Tech Show ${i + 1}`,
+      artistId: "777",
+      artistName: "Tech Network",
+      feedUrl: `https://example.test/show-${i + 1}.xml`,
+      primaryGenreName: "Technology",
+    }));
+    const channel = {
+      id: "id:777",
+      artistId: "777",
+      name: "Tech Network",
+      showCount: 5,
+      shows,
+    };
+    const episodes = [
+      {
+        trackId: "ep-901",
+        trackName: "Deep Dive into Distributed Audio",
+        collectionId: "100",
+        collectionName: "Tech Show 1",
+        feedUrl: "https://example.test/show-1.xml",
+        description: "Exploring modern podcast streaming pipelines.",
+        published: "2026-12-10T10:00:00Z",
+        durationMs: 1_800_000,
+      },
+    ];
+    serviceMock.podcastSearchGrouped.mockResolvedValue({
+      query: "Tech",
+      country: "US",
+      topResults: [
+        { kind: "show", show: shows[0] },
+        { kind: "channel", channel },
+        { kind: "episode", episode: episodes[0] },
+      ],
+      shows,
+      channels: [channel],
+      episodes,
+    });
+    serviceMock.podcastChannelShows.mockResolvedValue([
+      ...shows,
+      {
+        collectionId: "200",
+        collectionName: "Extra Network Show",
+        artistId: "777",
+        artistName: "Tech Network",
+        feedUrl: "https://example.test/extra.xml",
+      },
+    ]);
+
+    useRadio.setState({ source: "podcast-discover" });
+    render(<PodcastView />);
+
+    const searchInput = screen.getByPlaceholderText("Search Apple Podcasts…");
+    fireEvent.change(searchInput, { target: { value: "Tech" } });
+    fireEvent.submit(searchInput.closest("form")!);
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Top Results" })).toBeTruthy();
+      expect(screen.getByRole("heading", { name: "Shows" })).toBeTruthy();
+      expect(screen.getByRole("heading", { name: "Channels" })).toBeTruthy();
+      expect(screen.getByRole("heading", { name: "Episodes" })).toBeTruthy();
+    });
+
+    // Verify section ordering: Top Results -> Shows -> Channels -> Episodes.
+    const headings = screen.getAllByRole("heading", { level: 2 }).map((el) => el.textContent);
+    expect(headings).toEqual(["Top Results", "Shows", "Channels", "Episodes"]);
+    expect(screen.getByText("Exploring modern podcast streaming pipelines.")).toBeTruthy();
+
+    // Simulate horizontal overflow on the Shows shelf to verify wheel scrolling & indicator arrows.
+    const showsSection = screen.getByRole("region", { name: "Shows" });
+    const scroller = showsSection.querySelector('[data-shelf-scroller="true"]') as HTMLDivElement;
+    expect(scroller).toBeTruthy();
+    Object.defineProperty(scroller, "clientWidth", { value: 400, configurable: true });
+    Object.defineProperty(scroller, "scrollWidth", { value: 1200, configurable: true });
+    scroller.scrollLeft = 0;
+    fireEvent(window, new Event("resize"));
+
+    // Right indicator arrow appears; left does not at scrollLeft = 0.
+    const rightBtn = await screen.findByRole("button", { name: "Shows: Scroll right" });
+    expect(screen.queryByRole("button", { name: "Shows: Scroll left" })).toBeNull();
+
+    // Clicking right arrow advances scrollLeft and reveals left arrow.
+    fireEvent.click(rightBtn);
+    expect(scroller.scrollLeft).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: "Shows: Scroll left" })).toBeTruthy();
+
+    // Vertical mouse wheel scrolls horizontally while inside bounds and cancels vertical default.
+    const beforeWheel = scroller.scrollLeft;
+    const wheelDown = new WheelEvent("wheel", { deltaY: 120, cancelable: true });
+    scroller.dispatchEvent(wheelDown);
+    expect(wheelDown.defaultPrevented).toBe(true);
+    expect(scroller.scrollLeft).toBe(beforeWheel + 120);
+
+    // At the left boundary, upward wheel is NOT prevented so vertical page scrolling continues.
+    scroller.scrollLeft = 0;
+    const wheelUpAtStart = new WheelEvent("wheel", { deltaY: -120, cancelable: true });
+    scroller.dispatchEvent(wheelUpAtStart);
+    expect(wheelUpAtStart.defaultPrevented).toBe(false);
+
+    // Clicking "See all" expands Shows into a full grid, then "Collapse" restores the shelf.
+    fireEvent.click(screen.getByRole("button", { name: "See all" }));
+    expect(showsSection.querySelector('[data-shelf-scroller="true"]')).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Collapse" }));
+    expect(showsSection.querySelector('[data-shelf-scroller="true"]')).toBeTruthy();
+
+    // Clicking "View channel" drills down into the publisher's full show list and supports going back.
+    const viewButtons = screen.getAllByRole("button", { name: /View channel/i });
+    fireEvent.click(viewButtons[0]!);
+    await waitFor(() => {
+      expect(serviceMock.podcastChannelShows).toHaveBeenCalledWith("777", "US", 50);
+      expect(screen.getByText("Extra Network Show")).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Back to results/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Top Results" })).toBeTruthy();
+    });
   });
 });

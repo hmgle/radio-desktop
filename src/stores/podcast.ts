@@ -6,6 +6,7 @@ import {
   type PodcastBookmark,
   type PodcastCategory,
   type PodcastChapter,
+  type PodcastDirectoryChannel,
   type PodcastDirectoryItem,
   type PodcastDownloadStats,
   type PodcastEpisodeDetail,
@@ -13,6 +14,7 @@ import {
   type PodcastOPMLImportReport,
   type PodcastPreview,
   type PodcastRefreshResult,
+  type PodcastSearchResult,
   type PodcastShowSettings,
   type PodcastTranscriptCue,
 } from "../mygo";
@@ -101,8 +103,13 @@ interface PodcastState {
   discoverQuery: string;
   discoverMode: "charts" | "random" | "search";
   discoverItems: PodcastDirectoryItem[];
+  discoverSearch: PodcastSearchResult | null;
   discoverLoading: boolean;
   discoverError: string;
+  activeChannel: PodcastDirectoryChannel | null;
+  activeChannelShows: PodcastDirectoryItem[];
+  activeChannelLoading: boolean;
+  activeChannelError: string;
 
   // Preview modal
   previewOpen: boolean;
@@ -160,6 +167,7 @@ interface PodcastState {
   loadCategories: () => Promise<void>;
   loadCharts: (opts?: { country?: string; category?: string; random?: boolean }) => Promise<void>;
   searchDirectory: (query: string, country?: string) => Promise<void>;
+  openChannel: (channel: PodcastDirectoryChannel | null) => Promise<void>;
   setDiscoverCountry: (country: string) => void;
   setDiscoverQuery: (query: string) => void;
 
@@ -195,6 +203,7 @@ interface PodcastState {
 
 let listenersWired = false;
 let discoverAbort: AbortController | null = null;
+let channelAbort: AbortController | null = null;
 let libraryAbort: AbortController | null = null;
 let showAbort: AbortController | null = null;
 let previewAbort: AbortController | null = null;
@@ -215,6 +224,92 @@ let storeHooks: PodcastStoreHooks = {};
 /** Registers playback-store sync hooks without introducing a circular import. */
 export function setPodcastStoreHooks(hooks: PodcastStoreHooks) {
   storeHooks = hooks;
+}
+
+function matchesSubscribedTarget(
+  item: { feedUrl?: string; collectionViewUrl?: string },
+  rawURL: string,
+  feedURL: string,
+): boolean {
+  return (
+    (Boolean(item.feedUrl) && (item.feedUrl === rawURL || item.feedUrl === feedURL)) ||
+    (Boolean(item.collectionViewUrl) && item.collectionViewUrl === rawURL)
+  );
+}
+
+function annotateShowList(
+  items: PodcastDirectoryItem[],
+  rawURL: string,
+  feed: PodcastFeed,
+): PodcastDirectoryItem[] {
+  return items.map((it) =>
+    matchesSubscribedTarget(it, rawURL, feed.url) ? { ...it, localFeedId: feed.id } : it,
+  );
+}
+
+function clearShowListFeed(items: PodcastDirectoryItem[], feedId: string): PodcastDirectoryItem[] {
+  return items.map((it) => (it.localFeedId === feedId ? { ...it, localFeedId: undefined } : it));
+}
+
+function annotateChannel(
+  ch: PodcastDirectoryChannel,
+  rawURL: string,
+  feed: PodcastFeed,
+): PodcastDirectoryChannel {
+  if (!ch.shows || ch.shows.length === 0) return ch;
+  return { ...ch, shows: annotateShowList(ch.shows, rawURL, feed) };
+}
+
+function clearChannelFeed(ch: PodcastDirectoryChannel, feedId: string): PodcastDirectoryChannel {
+  if (!ch.shows || ch.shows.length === 0) return ch;
+  return { ...ch, shows: clearShowListFeed(ch.shows, feedId) };
+}
+
+function annotateDiscoverSearch(
+  search: PodcastSearchResult | null,
+  rawURL: string,
+  feed: PodcastFeed,
+): PodcastSearchResult | null {
+  if (!search) return null;
+  return {
+    ...search,
+    shows: annotateShowList(search.shows, rawURL, feed),
+    channels: search.channels.map((ch) => annotateChannel(ch, rawURL, feed)),
+    episodes: search.episodes.map((ep) =>
+      matchesSubscribedTarget(ep, rawURL, feed.url) ? { ...ep, localFeedId: feed.id } : ep,
+    ),
+    topResults: search.topResults.map((tr) => ({
+      ...tr,
+      show: tr.show && matchesSubscribedTarget(tr.show, rawURL, feed.url)
+        ? { ...tr.show, localFeedId: feed.id }
+        : tr.show,
+      channel: tr.channel ? annotateChannel(tr.channel, rawURL, feed) : tr.channel,
+      episode: tr.episode && matchesSubscribedTarget(tr.episode, rawURL, feed.url)
+        ? { ...tr.episode, localFeedId: feed.id }
+        : tr.episode,
+    })),
+  };
+}
+
+function clearDiscoverSearchFeed(
+  search: PodcastSearchResult | null,
+  feedId: string,
+): PodcastSearchResult | null {
+  if (!search) return null;
+  return {
+    ...search,
+    shows: clearShowListFeed(search.shows, feedId),
+    channels: search.channels.map((ch) => clearChannelFeed(ch, feedId)),
+    episodes: search.episodes.map((ep) =>
+      ep.localFeedId === feedId ? { ...ep, localFeedId: undefined } : ep,
+    ),
+    topResults: search.topResults.map((tr) => ({
+      ...tr,
+      show: tr.show?.localFeedId === feedId ? { ...tr.show, localFeedId: undefined } : tr.show,
+      channel: tr.channel ? clearChannelFeed(tr.channel, feedId) : tr.channel,
+      episode: tr.episode?.localFeedId === feedId ? { ...tr.episode, localFeedId: undefined } : tr.episode,
+    })),
+  };
 }
 
 function patchEpisodeDownload(items: PodcastEpisodeDetail[], ev: DownloadProgressEvent): PodcastEpisodeDetail[] {
@@ -273,8 +368,13 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   discoverQuery: "",
   discoverMode: "charts",
   discoverItems: [],
+  discoverSearch: null,
   discoverLoading: false,
   discoverError: "",
+  activeChannel: null,
+  activeChannelShows: [],
+  activeChannelLoading: false,
+  activeChannelError: "",
 
   previewOpen: false,
   previewLoading: false,
@@ -463,9 +563,10 @@ export const usePodcast = create<PodcastState>((set, get) => ({
         selectedEpisodeIds: s.selectedFeedId === feedId && s.selectionScope === "show" ? [] : s.selectedEpisodeIds,
         selectionScope: s.selectedFeedId === feedId && s.selectionScope === "show" ? null : s.selectionScope,
         libraryFeedId: s.libraryFeedId === feedId ? "" : s.libraryFeedId,
-        discoverItems: s.discoverItems.map((it) =>
-          it.localFeedId === feedId ? { ...it, localFeedId: undefined } : it,
-        ),
+        discoverItems: clearShowListFeed(s.discoverItems, feedId),
+        discoverSearch: clearDiscoverSearchFeed(s.discoverSearch, feedId),
+        activeChannel: s.activeChannel ? clearChannelFeed(s.activeChannel, feedId) : null,
+        activeChannelShows: clearShowListFeed(s.activeChannelShows, feedId),
       }));
       await get().loadFeeds();
       void get().loadLibrary(true);
@@ -651,6 +752,8 @@ export const usePodcast = create<PodcastState>((set, get) => ({
 
   loadCharts: async (opts) => {
     discoverAbort?.abort();
+    channelAbort?.abort();
+    channelAbort = null;
     const ctrl = new AbortController();
     discoverAbort = ctrl;
     const s = get();
@@ -663,6 +766,10 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       discoverMode: random ? "random" : "charts",
       discoverLoading: true,
       discoverError: "",
+      activeChannel: null,
+      activeChannelShows: [],
+      activeChannelLoading: false,
+      activeChannelError: "",
     });
     try {
       const res = await callWithSignal(Service.podcastCharts, ctrl.signal, country, category, random ? 12 : 50, random);
@@ -682,22 +789,81 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   searchDirectory: async (query, country) => {
     const trimmed = query.trim();
     if (!trimmed) {
+      set({ discoverQuery: "", discoverSearch: null });
       await get().loadCharts({ country, random: false });
       return;
     }
     discoverAbort?.abort();
+    channelAbort?.abort();
+    channelAbort = null;
     const ctrl = new AbortController();
     discoverAbort = ctrl;
     const cc = country ?? get().discoverCountry;
-    set({ discoverQuery: trimmed, discoverMode: "search", discoverLoading: true, discoverError: "" });
+    set({
+      discoverQuery: trimmed,
+      discoverMode: "search",
+      discoverLoading: true,
+      discoverError: "",
+      activeChannel: null,
+      activeChannelShows: [],
+      activeChannelLoading: false,
+      activeChannelError: "",
+    });
     try {
-      const items = await callWithSignal(Service.podcastSearch, ctrl.signal, trimmed, cc, 30);
+      const res = await callWithSignal(Service.podcastSearchGrouped, ctrl.signal, trimmed, cc, 25);
       if (ctrl.signal.aborted) return;
-      set({ discoverItems: items, discoverLoading: false });
+      set({
+        discoverCountry: res.country,
+        discoverSearch: res,
+        discoverItems: res.shows,
+        discoverLoading: false,
+      });
     } catch (e) {
       if (ctrl.signal.aborted || isAbortError(e)) return;
       set({ discoverLoading: false, discoverError: String(e) });
       notifyError(e, () => get().searchDirectory(trimmed, cc));
+    }
+  },
+
+  openChannel: async (channel) => {
+    channelAbort?.abort();
+    channelAbort = null;
+    if (!channel) {
+      set({
+        activeChannel: null,
+        activeChannelShows: [],
+        activeChannelLoading: false,
+        activeChannelError: "",
+      });
+      return;
+    }
+    const initialShows = channel.shows ?? [];
+    set({
+      activeChannel: channel,
+      activeChannelShows: initialShows,
+      activeChannelLoading: Boolean(channel.artistId),
+      activeChannelError: "",
+    });
+    if (!channel.artistId) return;
+    const ctrl = new AbortController();
+    channelAbort = ctrl;
+    try {
+      const cc = get().discoverCountry;
+      const shows = await callWithSignal(Service.podcastChannelShows, ctrl.signal, channel.artistId, cc, 50);
+      if (ctrl.signal.aborted) return;
+      set({
+        activeChannelShows: shows.length > 0 ? shows : initialShows,
+        activeChannelLoading: false,
+      });
+    } catch (e) {
+      if (ctrl.signal.aborted || isAbortError(e)) return;
+      set({
+        activeChannelLoading: false,
+        activeChannelError: initialShows.length === 0 ? String(e) : "",
+      });
+      if (initialShows.length === 0) {
+        notifyError(e, () => get().openChannel(channel));
+      }
     }
   },
 
@@ -748,14 +914,13 @@ export const usePodcast = create<PodcastState>((set, get) => ({
         previewAbort = null;
         set({ previewSubscribing: false, previewOpen: false, previewData: null });
       }
-      // Annotate any matching item in discoverItems and refresh subscriptions even
+      // Annotate any matching item in discover state and refresh subscriptions even
       // if the user already closed this preview or opened another show's preview.
       set((s) => ({
-        discoverItems: s.discoverItems.map((it) =>
-          it.feedUrl === rawURL || it.collectionViewUrl === rawURL || it.feedUrl === feed.url
-            ? { ...it, localFeedId: feed.id }
-            : it,
-        ),
+        discoverItems: annotateShowList(s.discoverItems, rawURL, feed),
+        discoverSearch: annotateDiscoverSearch(s.discoverSearch, rawURL, feed),
+        activeChannel: s.activeChannel ? annotateChannel(s.activeChannel, rawURL, feed) : null,
+        activeChannelShows: annotateShowList(s.activeChannelShows, rawURL, feed),
       }));
       await get().loadFeeds();
       return navSeq !== null && previewSeq === navSeq ? feed : null;

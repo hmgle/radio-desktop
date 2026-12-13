@@ -1,10 +1,17 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { messages as m } from "../../locales";
 import { errorText, useLocale } from "../../i18n";
+import type {
+  PodcastDirectoryChannel,
+  PodcastDirectoryEpisode,
+  PodcastDirectoryItem,
+  PodcastTopResult,
+} from "../../mygo";
 import { useRadio } from "../../store";
 import { usePodcast } from "../../stores/podcast";
 import { PodcastIcon } from "./EpisodeRow";
-import { REGION_PRESETS } from "./format";
+import { HorizontalShelf } from "./HorizontalShelf";
+import { formatDurationMs, formatPublished, REGION_PRESETS } from "./format";
 
 export function PodcastDiscover() {
   const locale = useLocale();
@@ -15,15 +22,47 @@ export function PodcastDiscover() {
   const query = usePodcast((s) => s.discoverQuery);
   const mode = usePodcast((s) => s.discoverMode);
   const items = usePodcast((s) => s.discoverItems);
+  const searchResult = usePodcast((s) => s.discoverSearch);
   const loading = usePodcast((s) => s.discoverLoading);
   const error = usePodcast((s) => s.discoverError);
+  const activeChannel = usePodcast((s) => s.activeChannel);
+  const activeChannelShows = usePodcast((s) => s.activeChannelShows);
+  const activeChannelLoading = usePodcast((s) => s.activeChannelLoading);
+  const activeChannelError = usePodcast((s) => s.activeChannelError);
+
+  const [expandedShows, setExpandedShows] = useState(false);
+  const [expandedChannels, setExpandedChannels] = useState(false);
 
   useEffect(() => {
     void usePodcast.getState().loadCategories();
-    if (usePodcast.getState().discoverItems.length === 0) {
-      void usePodcast.getState().loadCharts();
+    const st = usePodcast.getState();
+    if (st.discoverMode !== "search" && st.discoverItems.length === 0) {
+      void st.loadCharts();
     }
   }, []);
+
+  useEffect(() => {
+    setExpandedShows(false);
+    setExpandedChannels(false);
+  }, [searchResult]);
+
+  const openSubscribedShow = async (feedId: string) => {
+    useRadio.getState().setSource("podcast-subscriptions");
+    await usePodcast.getState().openShow(feedId);
+  };
+
+  const openShowPreview = (targetUrl: string) => {
+    if (!targetUrl) return;
+    void usePodcast.getState().openPreview(targetUrl);
+  };
+
+  const hasAnySearchResults = Boolean(
+    searchResult &&
+      (searchResult.topResults.length > 0 ||
+        searchResult.shows.length > 0 ||
+        searchResult.channels.length > 0 ||
+        searchResult.episodes.length > 0),
+  );
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -36,14 +75,26 @@ export function PodcastDiscover() {
               void usePodcast.getState().searchDirectory(query);
             }}
           >
-            <input
-              data-search-input="true"
-              value={query}
-              onChange={(e) => usePodcast.getState().setDiscoverQuery(e.target.value)}
-              placeholder={m.podcastSearchDirectory()}
-              aria-label={m.podcastSearchDirectory()}
-              className="h-9 min-w-0 flex-1 rounded-xl border border-neutral-300 bg-white px-3 text-sm outline-none focus:border-[var(--accent)] dark:border-neutral-700 dark:bg-neutral-900"
-            />
+            <div className="relative flex min-w-0 flex-1 items-center">
+              <input
+                data-search-input="true"
+                value={query}
+                onChange={(e) => usePodcast.getState().setDiscoverQuery(e.target.value)}
+                placeholder={m.podcastSearchDirectory()}
+                aria-label={m.podcastSearchDirectory()}
+                className="h-9 min-w-0 flex-1 rounded-xl border border-neutral-300 bg-white pl-3 pr-8 text-sm outline-none focus:border-[var(--accent)] dark:border-neutral-700 dark:bg-neutral-900"
+              />
+              {query && (
+                <button
+                  type="button"
+                  aria-label={m.clear()}
+                  onClick={() => void usePodcast.getState().searchDirectory("")}
+                  className="absolute right-2 flex h-5 w-5 items-center justify-center rounded-full text-xs text-neutral-400 hover:bg-neutral-200/80 hover:text-neutral-700 dark:hover:bg-neutral-700 dark:hover:text-neutral-200"
+                >
+                  ×
+                </button>
+              )}
+            </div>
             <button
               type="submit"
               disabled={loading}
@@ -133,11 +184,149 @@ export function PodcastDiscover() {
 
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
         {error && (
-          <div role="alert" className="mb-3 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
+          <div
+            role="alert"
+            className="mb-3 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300"
+          >
             {errorText(error)}
           </div>
         )}
-        {loading ? (
+
+        {mode === "search" ? (
+          loading ? (
+            <SearchSkeleton />
+          ) : activeChannel ? (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-3 rounded-xl border border-neutral-200 bg-white p-3.5 dark:border-neutral-800 dark:bg-neutral-900">
+                <button
+                  type="button"
+                  onClick={() => void usePodcast.getState().openChannel(null)}
+                  className="rounded-lg border border-neutral-300 px-2.5 py-1.5 text-xs font-medium hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                >
+                  ← {m.podcastBackToSearch()}
+                </button>
+                <ChannelArtwork channel={activeChannel} size="md" />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-semibold">{activeChannel.name}</p>
+                  <p className="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
+                    {activeChannelLoading
+                      ? m.loading()
+                      : m.podcastChannelShowsCount(activeChannelShows.length)}
+                  </p>
+                </div>
+              </div>
+
+              {activeChannelError && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300"
+                >
+                  {errorText(activeChannelError)}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {activeChannelShows.map((item, idx) => (
+                  <ShowGridCard
+                    key={`${item.collectionId || item.feedUrl || item.collectionName}-${idx}`}
+                    item={item}
+                    onOpenSubscribed={openSubscribedShow}
+                    onPreview={openShowPreview}
+                  />
+                ))}
+              </div>
+            </div>
+          ) : !hasAnySearchResults ? (
+            <div className="py-12 text-center text-sm text-neutral-500 dark:text-neutral-400">
+              {m.podcastNoSearchResults()}
+            </div>
+          ) : (
+            <div className="space-y-6">
+              {searchResult!.topResults.length > 0 && (
+                <HorizontalShelf
+                  title={m.podcastSearchTopResults()}
+                  itemCount={searchResult!.topResults.length}
+                >
+                  {searchResult!.topResults.map((tr, idx) => (
+                    <TopResultCard
+                      key={`${tr.kind}-${tr.show?.collectionId ?? tr.channel?.id ?? tr.episode?.trackId ?? idx}`}
+                      result={tr}
+                      onOpenSubscribed={openSubscribedShow}
+                      onPreview={openShowPreview}
+                      onOpenChannel={(ch) => void usePodcast.getState().openChannel(ch)}
+                    />
+                  ))}
+                </HorizontalShelf>
+              )}
+
+              {searchResult!.shows.length > 0 && (
+                <HorizontalShelf
+                  title={m.podcastSearchSectionShows()}
+                  count={searchResult!.shows.length}
+                  itemCount={searchResult!.shows.length}
+                  expandable={searchResult!.shows.length > 4}
+                  expanded={expandedShows}
+                  onToggleExpand={() => setExpandedShows((v) => !v)}
+                  gridClassName="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5"
+                >
+                  {searchResult!.shows.map((item, idx) => (
+                    <ShowShelfCard
+                      key={`${item.collectionId || item.feedUrl || item.collectionName}-${idx}`}
+                      item={item}
+                      expanded={expandedShows}
+                      onOpenSubscribed={openSubscribedShow}
+                      onPreview={openShowPreview}
+                    />
+                  ))}
+                </HorizontalShelf>
+              )}
+
+              {searchResult!.channels.length > 0 && (
+                <HorizontalShelf
+                  title={m.podcastSearchSectionChannels()}
+                  count={searchResult!.channels.length}
+                  itemCount={searchResult!.channels.length}
+                  expandable={searchResult!.channels.length > 3}
+                  expanded={expandedChannels}
+                  onToggleExpand={() => setExpandedChannels((v) => !v)}
+                  gridClassName="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3"
+                >
+                  {searchResult!.channels.map((ch) => (
+                    <ChannelCard
+                      key={ch.id}
+                      channel={ch}
+                      expanded={expandedChannels}
+                      onOpen={(c) => void usePodcast.getState().openChannel(c)}
+                    />
+                  ))}
+                </HorizontalShelf>
+              )}
+
+              {searchResult!.episodes.length > 0 && (
+                <section aria-label={m.podcastSearchSectionEpisodes()} className="space-y-2.5">
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-sm font-semibold tracking-tight text-neutral-900 dark:text-neutral-100">
+                      {m.podcastSearchSectionEpisodes()}
+                    </h2>
+                    <span className="rounded-full bg-neutral-200/80 px-2 py-0.5 text-[11px] font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400">
+                      {searchResult!.episodes.length}
+                    </span>
+                  </div>
+                  <div className="space-y-2">
+                    {searchResult!.episodes.map((ep, idx) => (
+                      <DirectoryEpisodeRow
+                        key={`${ep.trackId || ep.episodeUrl || ep.trackName}-${idx}`}
+                        episode={ep}
+                        onOpenSubscribed={openSubscribedShow}
+                        onPreview={openShowPreview}
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
+            </div>
+          )
+        ) : loading ? (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {Array.from({ length: 9 }, (_, i) => (
               <div key={i} className="h-24 animate-pulse rounded-xl bg-neutral-200/60 dark:bg-neutral-800/60" />
@@ -145,64 +334,450 @@ export function PodcastDiscover() {
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {items.map((item) => {
-              const targetUrl = item.feedUrl || item.collectionViewUrl || "";
-              const subscribed = Boolean(item.localFeedId);
-              return (
-                <div
-                  key={`${item.collectionId}-${item.chartRank ?? 0}`}
-                  className="flex items-start gap-3 rounded-xl border border-neutral-200 bg-white p-3 dark:border-neutral-800 dark:bg-neutral-900"
-                >
-                  <div className="relative flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-neutral-200 dark:bg-neutral-800">
-                    {item.artworkUrl ? (
-                      <img src={item.artworkUrl} alt="" className="h-14 w-14 object-cover" />
-                    ) : (
-                      <PodcastIcon className="h-6 w-6 text-neutral-500" />
-                    )}
-                    {item.chartRank && (
-                      <span className="absolute left-1 top-1 rounded bg-black/70 px-1 text-[10px] font-semibold text-white">
-                        #{item.chartRank}
-                      </span>
-                    )}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p title={item.collectionName} className="truncate text-sm font-medium">
-                      {item.collectionName}
-                    </p>
-                    <p className="mt-0.5 truncate text-xs text-neutral-500 dark:text-neutral-400">
-                      {item.artistName}
-                    </p>
-                    {item.primaryGenreName && (
-                      <p className="mt-0.5 truncate text-[11px] text-neutral-400">{item.primaryGenreName}</p>
-                    )}
-                    <div className="mt-2">
-                      {subscribed ? (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            useRadio.getState().setSource("podcast-subscriptions");
-                            await usePodcast.getState().openShow(item.localFeedId!);
-                          }}
-                          className="rounded-lg bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-400"
-                        >
-                          {m.podcastSubscribed()} →
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={!targetUrl}
-                          onClick={() => void usePodcast.getState().openPreview(targetUrl)}
-                          className="rounded-lg border border-neutral-300 px-2.5 py-1 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
-                        >
-                          {m.podcastPreview()}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
+            {items.map((item) => (
+              <ShowGridCard
+                key={`${item.collectionId}-${item.chartRank ?? 0}`}
+                item={item}
+                onOpenSubscribed={openSubscribedShow}
+                onPreview={openShowPreview}
+              />
+            ))}
           </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function SearchSkeleton() {
+  return (
+    <div className="space-y-6">
+      <div className="space-y-2.5">
+        <div className="h-4 w-28 animate-pulse rounded bg-neutral-200/80 dark:bg-neutral-800" />
+        <div className="flex gap-3 overflow-hidden">
+          {Array.from({ length: 4 }, (_, i) => (
+            <div key={i} className="h-24 w-72 shrink-0 animate-pulse rounded-xl bg-neutral-200/60 dark:bg-neutral-800/60" />
+          ))}
+        </div>
+      </div>
+      <div className="space-y-2.5">
+        <div className="h-4 w-24 animate-pulse rounded bg-neutral-200/80 dark:bg-neutral-800" />
+        <div className="flex gap-3 overflow-hidden">
+          {Array.from({ length: 6 }, (_, i) => (
+            <div key={i} className="h-56 w-40 shrink-0 animate-pulse rounded-xl bg-neutral-200/60 dark:bg-neutral-800/60" />
+          ))}
+        </div>
+      </div>
+      <div className="space-y-2.5">
+        <div className="h-4 w-24 animate-pulse rounded bg-neutral-200/80 dark:bg-neutral-800" />
+        {Array.from({ length: 4 }, (_, i) => (
+          <div key={i} className="h-20 animate-pulse rounded-xl bg-neutral-200/60 dark:bg-neutral-800/60" />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function CoverImage({
+  src,
+  className,
+  iconClassName = "h-6 w-6 text-neutral-500",
+}: {
+  src?: string;
+  className: string;
+  iconClassName?: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [src]);
+  if (!src || failed) {
+    return <PodcastIcon className={iconClassName} />;
+  }
+  return <img src={src} alt="" onError={() => setFailed(true)} className={className} />;
+}
+
+function ShowGridCard({
+  item,
+  onOpenSubscribed,
+  onPreview,
+}: {
+  item: PodcastDirectoryItem;
+  onOpenSubscribed: (feedId: string) => Promise<void>;
+  onPreview: (url: string) => void;
+}) {
+  const targetUrl = item.feedUrl || item.collectionViewUrl || "";
+  const subscribed = Boolean(item.localFeedId);
+  return (
+    <div className="flex items-start gap-3 rounded-xl border border-neutral-200 bg-white p-3 dark:border-neutral-800 dark:bg-neutral-900">
+      <div className="relative flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-neutral-200 dark:bg-neutral-800">
+        <CoverImage src={item.artworkUrl} className="h-14 w-14 object-cover" />
+        {item.chartRank && (
+          <span className="absolute left-1 top-1 rounded bg-black/70 px-1 text-[10px] font-semibold text-white">
+            #{item.chartRank}
+          </span>
+        )}
+      </div>
+      <div className="min-w-0 flex-1">
+        <p title={item.collectionName} className="truncate text-sm font-medium">
+          {item.collectionName}
+        </p>
+        <p className="mt-0.5 truncate text-xs text-neutral-500 dark:text-neutral-400">
+          {item.artistName}
+        </p>
+        {item.primaryGenreName && (
+          <p className="mt-0.5 truncate text-[11px] text-neutral-400">{item.primaryGenreName}</p>
+        )}
+        <div className="mt-2">
+          {subscribed ? (
+            <button
+              type="button"
+              onClick={() => void onOpenSubscribed(item.localFeedId!)}
+              className="rounded-lg bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-400"
+            >
+              {m.podcastSubscribed()} →
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={!targetUrl}
+              onClick={() => onPreview(targetUrl)}
+              className="rounded-lg border border-neutral-300 px-2.5 py-1 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
+            >
+              {m.podcastPreview()}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ShowShelfCard({
+  item,
+  expanded,
+  onOpenSubscribed,
+  onPreview,
+}: {
+  item: PodcastDirectoryItem;
+  expanded: boolean;
+  onOpenSubscribed: (feedId: string) => Promise<void>;
+  onPreview: (url: string) => void;
+}) {
+  const targetUrl = item.feedUrl || item.collectionViewUrl || "";
+  const subscribed = Boolean(item.localFeedId);
+  return (
+    <div
+      className={`flex flex-col rounded-xl border border-neutral-200 bg-white p-2.5 transition-colors hover:border-neutral-300 dark:border-neutral-800 dark:bg-neutral-900 dark:hover:border-neutral-700 ${
+        expanded ? "w-full" : "w-40 shrink-0 sm:w-44"
+      }`}
+    >
+      <div className="relative flex aspect-square w-full items-center justify-center overflow-hidden rounded-lg bg-neutral-200 dark:bg-neutral-800">
+        <CoverImage src={item.artworkUrl} className="h-full w-full object-cover" iconClassName="h-8 w-8 text-neutral-500" />
+      </div>
+      <div className="mt-2.5 flex min-w-0 flex-1 flex-col">
+        <p title={item.collectionName} className="line-clamp-2 text-xs font-semibold leading-snug">
+          {item.collectionName}
+        </p>
+        <p title={item.artistName} className="mt-0.5 truncate text-[11px] text-neutral-500 dark:text-neutral-400">
+          {item.artistName}
+        </p>
+        {item.primaryGenreName && (
+          <p className="mt-0.5 truncate text-[10px] text-neutral-400">{item.primaryGenreName}</p>
+        )}
+        <div className="mt-auto pt-2.5">
+          {subscribed ? (
+            <button
+              type="button"
+              onClick={() => void onOpenSubscribed(item.localFeedId!)}
+              className="w-full rounded-lg bg-emerald-500/15 px-2 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-400"
+            >
+              {m.podcastSubscribed()} →
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={!targetUrl}
+              onClick={() => onPreview(targetUrl)}
+              className="w-full rounded-lg border border-neutral-300 px-2 py-1 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
+            >
+              {m.podcastPreview()}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ChannelArtwork({ channel, size = "md" }: { channel: PodcastDirectoryChannel; size?: "sm" | "md" }) {
+  const arts = (channel.artworks && channel.artworks.length > 0
+    ? channel.artworks
+    : channel.artworkUrl
+      ? [channel.artworkUrl]
+      : []
+  ).slice(0, 4);
+  const dim = size === "sm" ? "h-14 w-14" : "h-14 w-14";
+
+  if (arts.length >= 2) {
+    return (
+      <div className={`grid ${dim} shrink-0 grid-cols-2 grid-rows-2 gap-0.5 overflow-hidden rounded-xl bg-neutral-200 dark:bg-neutral-800`}>
+        {arts.map((src, i) => (
+          <img key={i} src={src} alt="" className="h-full w-full object-cover" />
+        ))}
+        {arts.length < 4 &&
+          Array.from({ length: 4 - arts.length }, (_, i) => (
+            <div key={`pad-${i}`} className="bg-neutral-300/60 dark:bg-neutral-700/60" />
+          ))}
+      </div>
+    );
+  }
+  return (
+    <div className={`flex ${dim} shrink-0 items-center justify-center overflow-hidden rounded-xl bg-neutral-200 dark:bg-neutral-800`}>
+      {arts[0] ? (
+        <img src={arts[0]} alt="" className="h-full w-full object-cover" />
+      ) : (
+        <PodcastIcon className="h-6 w-6 text-neutral-500" />
+      )}
+    </div>
+  );
+}
+
+function ChannelCard({
+  channel,
+  expanded,
+  onOpen,
+}: {
+  channel: PodcastDirectoryChannel;
+  expanded: boolean;
+  onOpen: (ch: PodcastDirectoryChannel) => void;
+}) {
+  const sampleTitles = (channel.shows ?? [])
+    .slice(0, 2)
+    .map((s) => s.collectionName)
+    .join(" · ");
+  const metaLabel =
+    channel.showCount > 1
+      ? m.podcastChannelShowsCount(channel.showCount)
+      : m.podcastChannelPublisher();
+
+  return (
+    <div
+      className={`flex items-start gap-3 rounded-xl border border-neutral-200 bg-white p-3 transition-colors hover:border-neutral-300 dark:border-neutral-800 dark:bg-neutral-900 dark:hover:border-neutral-700 ${
+        expanded ? "w-full" : "w-64 shrink-0"
+      }`}
+    >
+      <ChannelArtwork channel={channel} size="md" />
+      <div className="min-w-0 flex-1">
+        <p title={channel.name} className="truncate text-sm font-semibold">
+          {channel.name}
+        </p>
+        <p className="mt-0.5 truncate text-xs text-neutral-500 dark:text-neutral-400">
+          {metaLabel}
+        </p>
+        {sampleTitles && (
+          <p title={sampleTitles} className="mt-0.5 truncate text-[11px] text-neutral-400">
+            {sampleTitles}
+          </p>
+        )}
+        <div className="mt-2">
+          <button
+            type="button"
+            onClick={() => onOpen(channel)}
+            className="rounded-lg border border-neutral-300 px-2.5 py-1 text-xs hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+          >
+            {m.podcastViewChannel()} →
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TopResultCard({
+  result,
+  onOpenSubscribed,
+  onPreview,
+  onOpenChannel,
+}: {
+  result: PodcastTopResult;
+  onOpenSubscribed: (feedId: string) => Promise<void>;
+  onPreview: (url: string) => void;
+  onOpenChannel: (ch: PodcastDirectoryChannel) => void;
+}) {
+  if (result.kind === "channel" && result.channel) {
+    const ch = result.channel;
+    const sub =
+      ch.showCount > 1 ? m.podcastChannelShowsCount(ch.showCount) : m.podcastChannelPublisher();
+    return (
+      <div className="flex w-72 shrink-0 items-start gap-3 rounded-xl border border-neutral-200 bg-white p-3 sm:w-80 dark:border-neutral-800 dark:bg-neutral-900">
+        <ChannelArtwork channel={ch} size="sm" />
+        <div className="min-w-0 flex-1">
+          <span className="inline-block rounded bg-indigo-500/12 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:text-indigo-300">
+            {m.podcastTypeChannel()}
+          </span>
+          <p title={ch.name} className="mt-1 truncate text-sm font-semibold">
+            {ch.name}
+          </p>
+          <p className="mt-0.5 truncate text-xs text-neutral-500 dark:text-neutral-400">{sub}</p>
+          <div className="mt-2">
+            <button
+              type="button"
+              onClick={() => onOpenChannel(ch)}
+              className="rounded-lg border border-neutral-300 px-2.5 py-1 text-xs hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+            >
+              {m.podcastViewChannel()} →
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (result.kind === "episode" && result.episode) {
+    const ep = result.episode;
+    const targetUrl = ep.feedUrl || ep.collectionViewUrl || "";
+    const meta = [ep.collectionName, formatDurationMs(ep.durationMs)].filter(Boolean).join(" · ");
+    return (
+      <div className="flex w-72 shrink-0 items-start gap-3 rounded-xl border border-neutral-200 bg-white p-3 sm:w-80 dark:border-neutral-800 dark:bg-neutral-900">
+        <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-neutral-200 dark:bg-neutral-800">
+          <CoverImage src={ep.artworkUrl} className="h-14 w-14 object-cover" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <span className="inline-block rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+            {m.podcastTypeEpisode()}
+          </span>
+          <p title={ep.trackName} className="mt-1 truncate text-sm font-semibold">
+            {ep.trackName}
+          </p>
+          <p title={meta} className="mt-0.5 truncate text-xs text-neutral-500 dark:text-neutral-400">
+            {meta}
+          </p>
+          <div className="mt-2">
+            {ep.localFeedId ? (
+              <button
+                type="button"
+                onClick={() => void onOpenSubscribed(ep.localFeedId!)}
+                className="rounded-lg bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-400"
+              >
+                {m.podcastSubscribed()} →
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={!targetUrl}
+                onClick={() => onPreview(targetUrl)}
+                className="rounded-lg border border-neutral-300 px-2.5 py-1 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
+              >
+                {m.podcastPreviewShow()}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (result.show) {
+    const show = result.show;
+    const targetUrl = show.feedUrl || show.collectionViewUrl || "";
+    return (
+      <div className="flex w-72 shrink-0 items-start gap-3 rounded-xl border border-neutral-200 bg-white p-3 sm:w-80 dark:border-neutral-800 dark:bg-neutral-900">
+        <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-neutral-200 dark:bg-neutral-800">
+          <CoverImage src={show.artworkUrl} className="h-14 w-14 object-cover" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <span className="inline-block rounded bg-[var(--accent)]/12 px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)]">
+            {m.podcastTypeShow()}
+          </span>
+          <p title={show.collectionName} className="mt-1 truncate text-sm font-semibold">
+            {show.collectionName}
+          </p>
+          <p title={show.artistName} className="mt-0.5 truncate text-xs text-neutral-500 dark:text-neutral-400">
+            {show.artistName}
+          </p>
+          <div className="mt-2">
+            {show.localFeedId ? (
+              <button
+                type="button"
+                onClick={() => void onOpenSubscribed(show.localFeedId!)}
+                className="rounded-lg bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-400"
+              >
+                {m.podcastSubscribed()} →
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={!targetUrl}
+                onClick={() => onPreview(targetUrl)}
+                className="rounded-lg border border-neutral-300 px-2.5 py-1 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
+              >
+                {m.podcastPreview()}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return null;
+}
+
+function DirectoryEpisodeRow({
+  episode,
+  onOpenSubscribed,
+  onPreview,
+}: {
+  episode: PodcastDirectoryEpisode;
+  onOpenSubscribed: (feedId: string) => Promise<void>;
+  onPreview: (url: string) => void;
+}) {
+  const targetUrl = episode.feedUrl || episode.collectionViewUrl || "";
+  const meta = [
+    episode.collectionName,
+    formatPublished(episode.published),
+    formatDurationMs(episode.durationMs),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  return (
+    <div className="flex items-start gap-3 rounded-xl border border-neutral-200 bg-white p-3 transition-colors hover:border-neutral-300 dark:border-neutral-800 dark:bg-neutral-900 dark:hover:border-neutral-700">
+      <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-neutral-200 dark:bg-neutral-800">
+        <CoverImage src={episode.artworkUrl} className="h-14 w-14 object-cover" />
+      </div>
+      <div className="min-w-0 flex-1">
+        <p title={episode.trackName} className="line-clamp-1 text-sm font-medium">
+          {episode.trackName}
+        </p>
+        {meta && (
+          <p title={meta} className="mt-0.5 truncate text-xs text-neutral-500 dark:text-neutral-400">
+            {meta}
+          </p>
+        )}
+        {episode.description && (
+          <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-neutral-600 dark:text-neutral-300">
+            {episode.description}
+          </p>
+        )}
+      </div>
+      <div className="shrink-0 self-center">
+        {episode.localFeedId ? (
+          <button
+            type="button"
+            onClick={() => void onOpenSubscribed(episode.localFeedId!)}
+            className="rounded-lg bg-emerald-500/15 px-2.5 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-400"
+          >
+            {m.podcastSubscribed()} →
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={!targetUrl}
+            onClick={() => onPreview(targetUrl)}
+            className="rounded-lg border border-neutral-300 px-2.5 py-1.5 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
+          >
+            {m.podcastPreviewShow()}
+          </button>
         )}
       </div>
     </div>
