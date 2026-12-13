@@ -184,26 +184,42 @@ Output is placed under `build/<platform>-<architecture>/`. Cross builds require 
 | macOS | `.app`, `.dmg` |
 | Linux | Executable, `.desktop`, `.deb`, `.rpm`, tarball, separate user-level `install.sh`, and `PKGBUILD` |
 
-To install a locally built Debian/Ubuntu package, use `sudo apt install ./build/linux-amd64/radio-desktop_0.4.0_amd64.deb`. For the tarball, review the separate script and run `sh ./build/linux-amd64/install.sh ./build/linux-amd64/radio-desktop-0.4.0-linux-amd64.tar.gz`. Release downloads provide `install.sh` as its own asset; it is not inside the tarball. Use the matching architecture. macOS users can copy the app from the disk image to Applications. Locally built macOS packages are not automatically signed or notarized.
+To install a locally built Debian/Ubuntu package, use `sudo apt install ./build/linux-amd64/radio-desktop_0.4.0_amd64.deb`. For the tarball, review the separate script and run `sh ./build/linux-amd64/install.sh ./build/linux-amd64/radio-desktop-0.4.0-linux-amd64.tar.gz`. Release downloads provide `install.sh` as its own asset; it is not inside the tarball. Use the matching architecture. macOS users can copy the app from the disk image to Applications. Local macOS builds use an ad hoc app signature by default. Gatekeeper can block downloaded copies.
 
 Windows installers install for the current user under `%LOCALAPPDATA%\Programs`, create a Start menu shortcut, and provide an uninstaller in Settings > Apps. Run `bun run build` on Windows to build the installer; when cross-compiling from Linux, install NSIS (`makensis`) first. Windows installation, tray behavior, media controls, and MP3/AAC/HLS playback still need a real-machine smoke test.
 
-`mygo.json` controls the app version, identifier, packaging, extra resources, and Linux dependencies. `package.json` declares the SPDX license. Packages include `LICENSE` and `THIRD_PARTY_NOTICES.md`; the frontend also embeds the Twemoji attribution in `third-party-notices.txt`.
+`mygo.base.json` controls the app version, identifier, packaging, extra resources, and Linux dependencies. `package.json` declares the SPDX license. Packages include `LICENSE` and `THIRD_PARTY_NOTICES.md`; the frontend also embeds the Twemoji attribution in `third-party-notices.txt`.
 
 After updating dependencies, run `bun install --frozen-lockfile`, `go mod download`, and `uv run --no-project tools/update-notices.py` to refresh bundled license texts. Review the result for newly added components.
 
-When distributing binaries, provide the corresponding source for that exact version under GPL-3.0, including the lockfile and build instructions, and preserve third-party license notices. Keep version metadata and release notes aligned. Packages are currently unsigned; the release workflow prepares a draft for manual review and publication.
+When distributing binaries, provide the corresponding source for that exact version under GPL-3.0, including the lockfile and build instructions, and preserve third-party license notices. Keep version metadata and release notes aligned. The release workflow prepares a draft for manual review and publication.
 
 ## CI
 
 - **Checks** runs formatting, Go vet, MyGo vet, backend tests, generated binding checks, frontend tests, and the web build on pushes and pull requests. Live network/audio playback tests are opt-in locally.
-- **Desktop packages** runs on manual dispatch, with Linux x86_64, macOS Apple Silicon and Intel, and Windows x64 builds and downloadable workflow artifacts. Both macOS architectures and Windows run the backend tests on native runners. macOS jobs verify the disk image, executable architecture, source commit and ad hoc signature; the Windows job requires an NSIS installer before uploading. When `MYGO_UPDATER_PRIVATE_KEY` is present, builds also sign update archives, generate deltas from prior signed releases, and emit `update-*.json` manifests and `install.ps1`/`install.sh`. It uses read-only repository permissions and does not publish releases. The optional manual `source_ref` input builds an existing tag or commit with the current workflow; artifact names include the checked-out source commit.
-- **Release draft** runs on `v*` tags. The tag must equal `v` plus the version in `mygo.json`, and `CHANGELOG.md` must have a nonempty section for that version (plain or bracketed headings, with optional dates). It runs Checks and all four package builds (requiring `MYGO_UPDATER_PRIVATE_KEY` and all four `update-*.json` manifests) before creating a draft containing the version's changelog notes, installers (`.dmg`, `.deb`, `.rpm`, `-setup-*.exe`), signed update archives/manifests/deltas, `install.sh`, `install.ps1`, the matching source archive, and `SHA256SUMS`. Tags containing a prerelease suffix create prerelease drafts. Reruns can replace draft assets, but refuse to change a published release. Review all packages before publishing the draft; update signing uses Ed25519 via `MYGO_UPDATER_PRIVATE_KEY`, while OS code signing/notarization for macOS and Windows installers is not yet configured.
+- **Desktop packages** runs on manual dispatch, with Linux x86_64, macOS Apple Silicon and Intel, and Windows x64 builds and downloadable workflow artifacts. Both macOS architectures and Windows run the backend tests on native runners. macOS jobs verify the disk image, executable architecture, source commit and app signature. The Windows job requires an NSIS installer before uploading. When `MYGO_UPDATER_PRIVATE_KEY` is present, builds also sign update archives, generate deltas from prior signed releases, and emit `update-*.json` manifests and `install.ps1`/`install.sh`. It uses read-only repository permissions and does not publish releases. The optional manual `source_ref` input builds an existing tag or commit with the current workflow; artifact names include the checked-out source commit.
+- **Release draft** runs on `v*` tags. The tag must equal `v` plus the version in `mygo.base.json`, and `CHANGELOG.md` must have a nonempty section for that version (plain or bracketed headings, with optional dates). It runs Checks and all four package builds (requiring `MYGO_UPDATER_PRIVATE_KEY` and all four `update-*.json` manifests) before creating a draft containing the version's changelog notes, installers (`.dmg`, `.deb`, `.rpm`, `-setup-*.exe`), signed update archives/manifests/deltas, `install.sh`, `install.ps1`, the matching source archive, and `SHA256SUMS`. Tags containing a prerelease suffix create prerelease drafts. Reruns can replace draft assets, but refuse to change a published release. Update manifests use Ed25519 independently of macOS code signing. Windows installers remain unsigned.
 - **Desktop smoke test** is a separate manual Linux workflow using Xvfb and a private D-Bus session. It exercises real native menus and WebView persistence without adding a graphical runtime to ordinary Checks.
+
+### macOS signing and notarization
+
+Set all five GitHub Actions secrets for tag releases. Keep the certificate and passwords out of the repository.
+
+| Secret | Value |
+| --- | --- |
+| `MACOS_CERTIFICATE_P12` | Base64 of a password-protected PKCS#12 export containing one Developer ID Application certificate and its private key |
+| `MACOS_CERTIFICATE_PASSWORD` | Password for the export |
+| `APPLE_ID` | Apple Account email for notarization |
+| `APPLE_TEAM_ID` | Developer team ID for that certificate |
+| `APPLE_APP_PASSWORD` | App-specific password for the Apple Account |
+
+With all five secrets, each macOS runner imports the identity into a temporary keychain. MyGo signs the app with the hardened runtime and a timestamp before creating the signed DMG and update archive. The signing settings in `mygo.config.ts` tell MyGo to submit the app and then the DMG to Apple and staple both tickets. The app already carries its ticket when MyGo packs it for installation and updates. The runner validates both tickets and checks the image and the mounted app with Gatekeeper before upload. Signing or notarization failures stop the release.
+
+With none of these secrets, the draft includes a first-launch warning. Partial configuration fails validation. Manual **Desktop packages** builds always use ad hoc signing. To test a downloaded release, use a browser on a different Mac, verify the DMG checksum, drag the app to Applications and open it from Finder.
 
 ## Release a version
 
-Update `mygo.json`, the application and directory User-Agent strings, and the version section in `CHANGELOG.md`. Keep both READMEs and user guides aligned with download formats and behavior. Run the checks above and validate release metadata before committing and tagging:
+Update `mygo.base.json`, the application and directory User-Agent strings, and the version section in `CHANGELOG.md`. Keep both READMEs and user guides aligned with download formats and behavior. Run the checks above and validate release metadata before committing and tagging:
 
 ```sh
 go run ./tools/release -tag v0.4.0 -notes /tmp/radio-release-notes.md

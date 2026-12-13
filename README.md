@@ -37,11 +37,13 @@ Screenshots show the Linux desktop application; native controls vary by platform
 
 ## Get started
 
-Download a package for your platform from [GitHub Releases](https://github.com/hmgle/radio-desktop/releases/latest). macOS packages are unsigned disk images; Linux offers `.deb`, `.rpm`, or a tarball plus a separate `install.sh`; Windows x64 offers unsigned `.exe` installers and `install.ps1`. To build from source, follow the steps below.
+Download a package for your platform from [GitHub Releases](https://github.com/hmgle/radio-desktop/releases/latest). macOS packages are disk images. Linux offers `.deb`, `.rpm`, or a tarball plus a separate `install.sh`; Windows x64 offers unsigned `.exe` installers and `install.ps1`. To build from source, follow the steps below.
 
 Prebuilt packages support **Linux x86_64**, **macOS Apple Silicon (arm64) and Intel (x86_64)**, and **Windows x64**. On macOS, choose `radio-desktop-<version>-arm64.dmg` for Apple Silicon or `radio-desktop-<version>-amd64.dmg` for Intel. Other architectures can build from source. On Windows, run `radio-desktop-setup-<version>-amd64.exe`. Windows GUI playback and installation still need validation on a real machine.
 
 Each release includes a matching source archive, signed update manifests (`update-*.json`) and deltas, and `SHA256SUMS`. Download the checksum file and the packages you need into one directory, then verify the matching entries before installation (`sha256sum --ignore-missing --check SHA256SUMS` on Linux, or `shasum -a 256 <file>` on macOS). On Windows, compare `Get-FileHash <file> -Algorithm SHA256` with the corresponding checksum. Writable installations (macOS app bundles, Windows per-user installs, and Linux `install.sh` user installs) support signed in-app updates via **Check for Updates…** or **Settings → Software updates**; system package installs (`.deb` / `.rpm`) update via your package manager.
+
+**First launch on macOS.** Drag `radio-desktop.app` to Applications. For releases without Developer ID signing and Apple notarization (including 0.4.0), Gatekeeper may say “Apple cannot check it for malicious software.” Only if you trust the source and the DMG checksum matches, follow [Apple’s instructions](https://support.apple.com/en-us/102445) under **System Settings → Privacy & Security → Open Anyway** after the first launch attempt. If the checksum differs or macOS reports malware or damage, stop. You can also build from source below.
 
 For a Linux user-level installation (supports in-app updates), download both `install.sh` and the matching tarball, review the script, then run `sh ./install.sh ./radio-desktop-0.4.0-linux-amd64.tar.gz`. Debian/Ubuntu users can install the `.deb` with `sudo apt install ./radio-desktop_0.4.0_amd64.deb`, and Fedora/RHEL-based distributions can install the `.rpm` with `sudo dnf install ./radio-desktop-0.4.0-1.x86_64.rpm`.
 

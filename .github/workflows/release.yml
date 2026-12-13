@@ -14,6 +14,8 @@ concurrency:
 jobs:
   validate:
     runs-on: ubuntu-latest
+    outputs:
+      sign_macos: ${{ steps.macos.outputs.sign }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -21,20 +23,37 @@ jobs:
           go-version-file: go.mod
       - name: Validate tag and release notes
         run: go run ./tools/release -tag "$GITHUB_REF_NAME" -notes "$RUNNER_TEMP/notes.md"
+      - name: Check macOS signing configuration
+        id: macos
+        env:
+          CERT: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+          PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD != '' }}
+          ACCOUNT: ${{ secrets.APPLE_ID != '' }}
+          TEAM: ${{ secrets.APPLE_TEAM_ID != '' }}
+          APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD != '' }}
+        run: |
+          case "$CERT $PASSWORD $ACCOUNT $TEAM $APP_PASSWORD" in
+            "true true true true true") echo "sign=true" >> "$GITHUB_OUTPUT" ;;
+            "false false false false false")
+              echo "::warning::No Developer ID configured. Gatekeeper may block first launch."
+              echo "sign=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Incomplete macOS signing configuration. See docs/development.md"; exit 1 ;;
+          esac
 
   checks:
     needs: validate
     uses: ./.github/workflows/checks.yml
 
   build:
-    needs: checks
+    needs: [validate, checks]
     uses: ./.github/workflows/packages.yml
     with:
       require_signed_updates: true
+      sign_macos: ${{ fromJSON(needs.validate.outputs.sign_macos) }}
     secrets: inherit
 
   draft:
-    needs: build
+    needs: [validate, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -46,7 +65,19 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Read release notes
-        run: go run ./tools/release -tag "$GITHUB_REF_NAME" -notes "$RUNNER_TEMP/notes.md"
+        env:
+          SIGN_MACOS: ${{ needs.validate.outputs.sign_macos }}
+        run: |
+          notes="$RUNNER_TEMP/notes.md"
+          go run ./tools/release -tag "$GITHUB_REF_NAME" -notes "$notes"
+          if [[ "$SIGN_MACOS" == false ]]; then
+            cat >> "$notes" <<'EOF'
+
+          > **macOS** 此版本没有 Developer ID 签名和 Apple 公证，首次打开时可能被系统拦截。请先核对 `SHA256SUMS`，再参阅[安装说明](https://github.com/hmgle/radio-desktop/blob/main/README.zh-CN.md#安装与启动)。
+          >
+          > **macOS** This release lacks Developer ID signing and Apple notarization. Gatekeeper may block first launch. Verify `SHA256SUMS` and see the [installation instructions](https://github.com/hmgle/radio-desktop#get-started).
+          EOF
+          fi
       - uses: actions/download-artifact@v7
         with:
           pattern: radio-desktop-*-${{ github.sha }}

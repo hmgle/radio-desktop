@@ -11,10 +11,10 @@ import (
 )
 
 func main() {
-	tag := flag.String("tag", "", "release tag, v followed by mygo.json version")
+	tag := flag.String("tag", "", "release tag, v followed by mygo.base.json version")
 	notesPath := flag.String("notes", "", "output Markdown file")
 	flag.Parse()
-	config, err := os.ReadFile("mygo.json")
+	config, err := os.ReadFile("mygo.base.json")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func main() {
 
 func releaseNotes(version, tag, changelog string) (string, error) {
 	if version == "" || tag != "v"+version {
-		return "", fmt.Errorf("tag %q must match mygo.json version %q with a v prefix", tag, version)
+		return "", fmt.Errorf("tag %q must match mygo.base.json version %q with a v prefix", tag, version)
 	}
 	// Match MyGo v0.7.4's changelog headings, including Keep a Changelog
 	// links and optional dates. Do not include the unreleased section.

@@ -13,7 +13,7 @@ func TestAppVersionAndMyGoConsistency(t *testing.T) {
 	var cfg struct {
 		Version string `json:"version"`
 	}
-	rawCfg, err := os.ReadFile("mygo.json")
+	rawCfg, err := os.ReadFile("mygo.base.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -21,10 +21,10 @@ func TestAppVersionAndMyGoConsistency(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.Version == "" {
-		t.Fatal("mygo.json version is empty")
+		t.Fatal("mygo.base.json version is empty")
 	}
 
-	// Keep hardcoded appVersion and User-Agent strings aligned with mygo.json.
+	// Keep hardcoded appVersion and User-Agent strings aligned with mygo.base.json.
 	versionChecks := []struct {
 		path string
 		re   *regexp.Regexp
@@ -42,7 +42,7 @@ func TestAppVersionAndMyGoConsistency(t *testing.T) {
 			t.Fatalf("read %s: %v", tc.path, err)
 		}
 		if !tc.re.Match(data) {
-			t.Errorf("%s does not match version %s from mygo.json", tc.path, cfg.Version)
+			t.Errorf("%s does not match version %s from mygo.base.json", tc.path, cfg.Version)
 		}
 	}
 
