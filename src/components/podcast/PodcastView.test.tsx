@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -55,6 +56,7 @@ const serviceMock = vi.hoisted(() => ({
   podcastExportOPMLDialog: vi.fn().mockResolvedValue(0),
   setSleepTimer: vi.fn().mockResolvedValue({ deadline: Date.now() + 900_000, mode: "timer", generation: 1, expired: false }),
   setSleepTimerEnd: vi.fn().mockResolvedValue({ deadline: 0, mode: "end", generation: 2, expired: false }),
+  setLastSource: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("mygo-runtime", () => ({
@@ -579,6 +581,7 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
 
     await waitFor(() => {
       expect(screen.getByText(/Could not load the full channel catalog/i)).toBeTruthy();
+      expect(screen.getByText("1 show")).toBeTruthy();
       expect(screen.getByText("NPR News Now")).toBeTruthy();
       expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     });
@@ -608,5 +611,51 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
     expect(scroller.scrollTop).toBe(0);
     expect(screen.queryByText("NPR News Now")).toBeNull();
     expect(screen.queryByText(/No matching shows, channels, or episodes found/i)).toBeNull();
+  });
+
+  it("does not cancel or duplicate an in-flight Surprise Me request when switching tabs under StrictMode", async () => {
+    let resolveRandom!: (v: { items: { collectionId: string; collectionName: string; artistName: string }[]; country: string; random: boolean }) => void;
+    serviceMock.podcastCharts.mockImplementationOnce(
+      () => new Promise((r) => { resolveRandom = r; }),
+    );
+
+    useRadio.setState({ source: "podcast-discover" });
+    usePodcast.setState({
+      discoverMode: "charts",
+      discoverItems: [{ collectionId: "1", collectionName: "Existing Chart", artistName: "Host" }],
+      discoverLoading: false,
+    });
+
+    render(
+      <StrictMode>
+        <PodcastView />
+      </StrictMode>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Surprise me" }));
+    expect(serviceMock.podcastCharts).toHaveBeenCalledTimes(1);
+    expect(serviceMock.podcastCharts).toHaveBeenLastCalledWith("", "", 12, true);
+
+    // Switch away to Subscriptions and back to Discover while Surprise Me is still loading.
+    act(() => {
+      useRadio.getState().setSource("podcast-subscriptions");
+    });
+    act(() => {
+      useRadio.getState().setSource("podcast-discover");
+    });
+
+    expect(serviceMock.podcastCharts).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveRandom({
+        country: "US",
+        random: true,
+        items: [{ collectionId: "42", collectionName: "Surprise Pick", artistName: "Lucky Host" }],
+      });
+    });
+
+    await waitFor(() => expect(screen.getByText("Surprise Pick")).toBeTruthy());
+    expect(serviceMock.podcastCharts).toHaveBeenCalledTimes(1);
+    expect(usePodcast.getState().discoverMode).toBe("random");
   });
 });

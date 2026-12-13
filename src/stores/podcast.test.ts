@@ -756,4 +756,85 @@ describe("podcast store", () => {
     expect(Service.podcastCharts).toHaveBeenCalledWith("", "", 50, false);
     expect(usePodcast.getState().discoverCountry).toBe("");
   });
+
+  it("ignores stale search/charts retry callbacks after switching region or view, while preserving normal retry and country sync", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+    const { useNotifications } = await import("../notifications");
+
+    useNotifications.setState({ notice: null, pendingBackground: null });
+    usePodcast.setState({ discoverCountry: "US" });
+
+    const cnShow = {
+      collectionId: "200",
+      collectionName: "CN Result",
+      artistName: "CN Host",
+      feedUrl: "https://example.cn/feed.xml",
+    };
+
+    // 1) US search fails -> toast retry captured -> switch to CN & succeed -> old US retry must be a no-op.
+    vi.mocked(Service.podcastSearchGrouped)
+      .mockRejectedValueOnce(new Error("us timeout"))
+      .mockResolvedValueOnce({
+        query: "abc",
+        country: "CN",
+        topResults: [{ kind: "show", show: cnShow }],
+        shows: [cnShow],
+        channels: [],
+        episodes: [],
+      });
+
+    await usePodcast.getState().searchDirectory("abc", "US");
+    expect(usePodcast.getState().discoverCountry).toBe("US");
+    const staleUsRetry = useNotifications.getState().notice?.retry;
+    expect(staleUsRetry).toBeTypeOf("function");
+
+    usePodcast.getState().setDiscoverCountry("CN");
+    await vi.waitFor(() => expect(usePodcast.getState().discoverSearch?.country).toBe("CN"));
+    expect(Service.podcastSearchGrouped).toHaveBeenCalledTimes(2);
+
+    await staleUsRetry?.();
+    expect(Service.podcastSearchGrouped).toHaveBeenCalledTimes(2);
+    expect(usePodcast.getState().discoverCountry).toBe("CN");
+    expect(usePodcast.getState().discoverSearch?.shows[0]?.collectionName).toBe("CN Result");
+
+    // 2) Normal retry while still on the failed search works cleanly.
+    vi.mocked(Service.podcastSearchGrouped)
+      .mockRejectedValueOnce(new Error("transient"))
+      .mockResolvedValueOnce({
+        query: "xyz",
+        country: "CN",
+        topResults: [{ kind: "show", show: cnShow }],
+        shows: [cnShow],
+        channels: [],
+        episodes: [],
+      });
+    await usePodcast.getState().searchDirectory("xyz", "CN");
+    const activeRetry = useNotifications.getState().notice?.retry;
+    expect(activeRetry).toBeTypeOf("function");
+    await activeRetry?.();
+    expect(Service.podcastSearchGrouped).toHaveBeenLastCalledWith("xyz", "CN", 25);
+    expect(usePodcast.getState().discoverSearch?.shows[0]?.collectionName).toBe("CN Result");
+
+    // 3) Stale charts retry is also ignored after moving to a new search.
+    vi.mocked(Service.podcastCharts).mockRejectedValueOnce(new Error("charts down"));
+    await usePodcast.getState().loadCharts({ country: "US", random: false });
+    const staleChartsRetry = useNotifications.getState().notice?.retry;
+    expect(staleChartsRetry).toBeTypeOf("function");
+
+    vi.mocked(Service.podcastSearchGrouped).mockResolvedValueOnce({
+      query: "auto",
+      country: "US",
+      topResults: [],
+      shows: [],
+      channels: [],
+      episodes: [],
+    });
+    await usePodcast.getState().searchDirectory("auto", "");
+    expect(usePodcast.getState().discoverCountry).toBe("");
+
+    await staleChartsRetry?.();
+    expect(Service.podcastCharts).toHaveBeenCalledTimes(1);
+    expect(usePodcast.getState().discoverMode).toBe("search");
+  });
 });

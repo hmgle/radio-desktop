@@ -38,8 +38,8 @@ export function PodcastDiscover() {
   useEffect(() => {
     void usePodcast.getState().loadCategories();
     const st = usePodcast.getState();
-    if (st.discoverMode !== "search" && st.discoverItems.length === 0) {
-      void st.loadCharts();
+    if (st.discoverMode !== "search" && !st.discoverLoading && st.discoverItems.length === 0) {
+      void st.loadCharts({ random: st.discoverMode === "random" });
     }
   }, []);
 

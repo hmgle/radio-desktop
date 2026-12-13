@@ -248,7 +248,7 @@
   "podcastTypeShow": "Show",
   "podcastTypeChannel": "Channel",
   "podcastTypeEpisode": "Episode",
-  "podcastChannelShowsCount": "{count, number} shows",
+  "podcastChannelShowsCount": "{count, plural, one {# show} other {# shows}}",
   "podcastChannelPublisher": "Publisher",
   "podcastViewChannel": "View channel",
   "podcastBackToSearch": "Back to results",

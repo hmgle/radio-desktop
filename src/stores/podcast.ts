@@ -915,20 +915,21 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     const country = opts?.country !== undefined ? opts.country : s.discoverCountry;
     const category = opts?.category !== undefined ? opts.category : s.discoverCategory;
     const random = opts?.random ?? false;
-    set((cur) => ({
+    const viewSeq = s.discoverViewSeq + 1;
+    set({
       discoverCountry: country,
       discoverCategory: category,
       discoverMode: random ? "random" : "charts",
       discoverItems: [],
       discoverSearch: null,
-      discoverViewSeq: cur.discoverViewSeq + 1,
+      discoverViewSeq: viewSeq,
       discoverLoading: true,
       discoverError: "",
       activeChannel: null,
       activeChannelShows: [],
       activeChannelLoading: false,
       activeChannelError: "",
-    }));
+    });
     try {
       const res = await callWithSignal(Service.podcastCharts, ctrl.signal, country, category, random ? 12 : 50, random);
       if (ctrl.signal.aborted) return;
@@ -939,7 +940,10 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     } catch (e) {
       if (ctrl.signal.aborted || isAbortError(e)) return;
       set({ discoverItems: [], discoverSearch: null, discoverLoading: false, discoverError: String(e) });
-      notifyError(e, () => get().loadCharts(opts));
+      notifyError(e, () => {
+        if (discoverAbort !== ctrl || get().discoverViewSeq !== viewSeq) return;
+        return get().loadCharts({ country, category, random });
+      });
     }
   },
 
@@ -956,20 +960,23 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     const ctrl = new AbortController();
     discoverAbort = ctrl;
     const startSeq = subMutationSeq;
-    const cc = country ?? get().discoverCountry;
-    set((cur) => ({
+    const s = get();
+    const cc = country !== undefined ? country : s.discoverCountry;
+    const viewSeq = s.discoverViewSeq + 1;
+    set({
+      discoverCountry: cc,
       discoverQuery: trimmed,
       discoverMode: "search",
       discoverItems: [],
       discoverSearch: null,
-      discoverViewSeq: cur.discoverViewSeq + 1,
+      discoverViewSeq: viewSeq,
       discoverLoading: true,
       discoverError: "",
       activeChannel: null,
       activeChannelShows: [],
       activeChannelLoading: false,
       activeChannelError: "",
-    }));
+    });
     try {
       const res = await callWithSignal(Service.podcastSearchGrouped, ctrl.signal, trimmed, cc, 25);
       if (ctrl.signal.aborted) return;
@@ -982,7 +989,10 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     } catch (e) {
       if (ctrl.signal.aborted || isAbortError(e)) return;
       set({ discoverSearch: null, discoverItems: [], discoverLoading: false, discoverError: String(e) });
-      notifyError(e, () => get().searchDirectory(trimmed, cc));
+      notifyError(e, () => {
+        if (discoverAbort !== ctrl || get().discoverViewSeq !== viewSeq) return;
+        return get().searchDirectory(trimmed, cc);
+      });
     }
   },
 

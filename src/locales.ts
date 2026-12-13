@@ -996,7 +996,7 @@ export interface Messages {
    */
   podcastTypeEpisode(): string;
   /**
-   * `{count, number} shows`
+   * `{count, plural, one {# show} other {# shows}}`
    */
   podcastChannelShowsCount(count: number): string;
   /**
@@ -2099,7 +2099,7 @@ const catalog = createCatalog<Messages>({
       "podcastTypeShow": "Show",
       "podcastTypeChannel": "Channel",
       "podcastTypeEpisode": "Episode",
-      "podcastChannelShowsCount": "{count, number} shows",
+      "podcastChannelShowsCount": "{count, plural, one {# show} other {# shows}}",
       "podcastChannelPublisher": "Publisher",
       "podcastViewChannel": "View channel",
       "podcastBackToSearch": "Back to results",
