@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.6.0 — 2026-12-13
+
+### 原生语音字幕引擎与内置播客音频解码（免外部 `uv` / Python，FFmpeg 改为可选）
+
+- **原生 `sherpa-onnx` v2.0.1 隔离工作进程（移除 `uv` / Python 安装依赖）**：
+  - 应用内按需直接下载固定版本（`v2.0.1`）的 `sherpa-onnx` 原生动态库压缩包，并对归档与全部解压库文件执行固定大小与 SHA-256 校验（支持断点续传、代理与自定义镜像回退）；完全移除 `uv`、Python 虚拟环境及 `worker.py` / `requirements.lock` 依赖。
+  - 通过 `purego` 在独立隔离子进程中加载并调用 `sherpa-onnx` C API 与 Silero VAD（Linux / Windows 与开发模式自执行 `--speech-worker`，macOS 打包构建随附独立签名的 `Contents/Resources/bin/radio-speech-worker` helper 并将 `com.apple.security.cs.disable-library-validation` 仅限于 helper，主 GUI 进程保持严格 Hardened Runtime 校验），原生库故障不会带崩界面；工作进程剥离父进程自动化环境变量且版本探测严格分离 `stdout` / `stderr`，解码底层空流或空结果返回错误以便窗口重试。
+  - 完整保留既有用户数据、已下载模型（`sensevoice-small-int8`、`sensevoice-small-yue-int8`、`qwen3-asr-0.6b-int8`、`silero-vad`）与字幕缓存，且不清理旧版虚拟环境目录。
+- **内置纯 Go 渐进音频窗口解码（常见播客免外部 FFmpeg）**：
+  - 新增纯 Go 窗口解码与抗混叠 16 kHz 单声道 Hann-sinc 重采样，开箱支持本地及远端 HTTP(S) 的 **MP3（CBR / VBR / 无 Xing TOC）、M4A/MP4（AAC-LC / ALAC）、WAV、Ogg Vorbis 与 FLAC**；HE-AAC/SBR、Opus、HLS 等格式在检测到系统 FFmpeg 时自动透明回退。
+  - 渐进会话复用单一解码器与 6 秒重叠环形缓存，相邻 2 秒重叠窗口直接延续当前流零重复拉流；远端 MP3 采用按需精确 MPEG Layer III 帧索引（跳过 Xing/Info/VBRI 元数据帧，支持精确前后跳转、2 帧比特池预热与回填，无 Range 服务器使用有界临时 spool 避免 O(n²) 重解）。
+  - 严格校验 HTTP 206 `Content-Range` 与 `Content-Length`：合法分段限长响应自动续读，断流/截断、元数据不一致或读 body 停滞超时均返回脱敏网络错误，绝不误判为真 EOF 写入不完整字幕缓存，也不会误导为不支持格式或要求安装 FFmpeg。
+- **「设置 → 播客字幕」一键准备与诊断优化**：
+  - 新增「一键准备运行时与模型」操作并准确展示当前所选模型与预估下载量（含进度条、取消与失败重试），避免模型列表未返回或 VAD 体积重复计算；已就绪运行时按钮禁用展示状态，仅当所选模型校验通过时才展示「仅需安装运行时」提示；优化窄窗（840px / 1000px）中英文徽标与顶部排版，将可选 FFmpeg 检测失败统一标示为「可选 · 不可用」。
+
+### 验证与限制
+
+- 后端全包通过 `gofmt`、`go vet`、`mygo vet`、`RADIO_AUDIO_TEST=1 go test ./...` 及 Linux/macOS（arm64/amd64 含 helper）/Windows（amd64）`CGO_ENABLED=0` 交叉编译检查，覆盖原生库/模型校验、崩溃隔离、多频段 VBR/无 TOC/CBR 渐进窗口与跳播回填、206 限长/断流/停滞超时/URL 脱敏及 macOS helper 构建安全回归。
+- 本机实测 Linux WebView 自动化与真实模型（SenseVoice、SenseVoice-Yue、Qwen3-ASR、Silero VAD）离线推理与渐进解码通过。
+- 前端通过 TypeScript 类型检查、28 组 Vitest 单元测试（279 项用例）与生产构建验证。
+- 发布包覆盖 Linux x86_64（`.deb`、`.rpm`、tarball + `install.sh`）、macOS Apple Silicon（arm64）与 Intel（x86_64）及 Windows x64，随附同提交源码包、签名更新清单（`update-*.json`）/差分包与 `SHA256SUMS`。
+- 应用内更新使用 Ed25519 签名验证；当前发布未配置 macOS Developer ID 与 Windows 代码签名证书，macOS/Windows 实机安装、原生语音引擎加载及离线转写仍需实机验证。
+
 ## 0.5.1 — 2026-12-13
 
 ### 播客实时字幕工具探测与诊断修复
