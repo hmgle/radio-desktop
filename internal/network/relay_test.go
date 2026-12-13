@@ -202,3 +202,36 @@ func TestRelayRejectsIncompletePlaylistProbe(t *testing.T) {
 		})
 	}
 }
+
+func TestRelayStripsBOMBeforeRewritingPlaylist(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "\ufeff#EXTM3U\n#EXTINF:1,\nclip.aac\n")
+	}))
+	defer srv.Close()
+
+	s, err := New(Config{Mode: "direct"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	resp, err := http.Get(s.MediaURL(srv.URL + "/stream"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(body)), "\n")
+	if len(lines) != 3 || lines[0] != "#EXTM3U" {
+		t.Fatalf("unexpected rewritten BOM playlist header: %q", lines)
+	}
+	if !strings.HasPrefix(lines[2], "http://127.0.0.1:") {
+		t.Fatalf("expected rewritten segment URL, got %q", lines[2])
+	}
+}

@@ -150,7 +150,12 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		const maxPlaylist = 2 << 20
 		data, err := io.ReadAll(io.LimitReader(resp.Body, maxPlaylist+1))
-		if err != nil || req.Context().Err() != nil || len(data) > maxPlaylist || !validPlaylistText(data) {
+		if err != nil || req.Context().Err() != nil || len(data) > maxPlaylist {
+			fail("invalid media playlist", http.StatusBadGateway)
+			return
+		}
+		data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
+		if !validPlaylistText(data) {
 			fail("invalid media playlist", http.StatusBadGateway)
 			return
 		}
@@ -216,6 +221,7 @@ func validPlaylistText(data []byte) bool {
 }
 
 func (r *relay) rewritePlaylist(data []byte, base *url.URL) ([]byte, error) {
+	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
 	var rewriteErr error
 	rewrite := func(ref string, kind resourceKind) string {
 		if strings.HasPrefix(ref, "data:") {
