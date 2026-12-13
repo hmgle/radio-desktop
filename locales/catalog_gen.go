@@ -3837,21 +3837,21 @@ func (msgs Messages) SubtitleSettings() string {
 	return Catalog.Format(msgs.locale, "subtitleSettings", nil)
 }
 
-// SubtitleFfmpeg says "FFmpeg was not found. Install FFmpeg or configure its path in Settings."
+// SubtitleFfmpeg says "FFmpeg check failed. Check your FFmpeg installation or configure its path in Settings."
 // in the language the app shows.
 func SubtitleFfmpeg() string { return In(i18n.Locale()).SubtitleFfmpeg() }
 
-// SubtitleFfmpeg says "FFmpeg was not found. Install FFmpeg or configure its path in Settings."
+// SubtitleFfmpeg says "FFmpeg check failed. Check your FFmpeg installation or configure its path in Settings."
 // in the language of msgs.
 func (msgs Messages) SubtitleFfmpeg() string {
 	return Catalog.Format(msgs.locale, "subtitleFfmpeg", nil)
 }
 
-// SubtitleUv says "uv was not found. Install uv or configure its path in Settings."
+// SubtitleUv says "uv check failed. Check your uv installation or configure its path in Settings."
 // in the language the app shows.
 func SubtitleUv() string { return In(i18n.Locale()).SubtitleUv() }
 
-// SubtitleUv says "uv was not found. Install uv or configure its path in Settings."
+// SubtitleUv says "uv check failed. Check your uv installation or configure its path in Settings."
 // in the language of msgs.
 func (msgs Messages) SubtitleUv() string {
 	return Catalog.Format(msgs.locale, "subtitleUv", nil)

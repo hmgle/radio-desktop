@@ -1520,11 +1520,11 @@ export interface Messages {
    */
   subtitleSettings(): string;
   /**
-   * `FFmpeg was not found. Install FFmpeg or configure its path in Settings.`
+   * `FFmpeg check failed. Check your FFmpeg installation or configure its path in Settings.`
    */
   subtitleFfmpeg(): string;
   /**
-   * `uv was not found. Install uv or configure its path in Settings.`
+   * `uv check failed. Check your uv installation or configure its path in Settings.`
    */
   subtitleUv(): string;
   /**
@@ -2700,8 +2700,8 @@ const catalog = createCatalog<Messages>({
       "subtitleSpace": "Not enough free disk space to download this speech model.",
       "subtitleBusy": "Another speech runtime or model task is already running.",
       "subtitleSettings": "Invalid subtitle or speech recognition setting.",
-      "subtitleFfmpeg": "FFmpeg was not found. Install FFmpeg or configure its path in Settings.",
-      "subtitleUv": "uv was not found. Install uv or configure its path in Settings.",
+      "subtitleFfmpeg": "FFmpeg check failed. Check your FFmpeg installation or configure its path in Settings.",
+      "subtitleUv": "uv check failed. Check your uv installation or configure its path in Settings.",
       "subtitleTimeout": "Speech recognition worker timed out.",
       "podcastGenerateSubtitles": "Generate live subtitles",
       "podcastResumeSubtitles": "Resume generating",
@@ -3163,8 +3163,8 @@ const catalog = createCatalog<Messages>({
       "subtitleSpace": "磁盘剩余空间不足，无法下载该语音模型。",
       "subtitleBusy": "已有语音运行时或模型管理任务正在进行。",
       "subtitleSettings": "字幕或语音识别配置无效。",
-      "subtitleFfmpeg": "未找到 FFmpeg，请先安装或在设置中配置其路径。",
-      "subtitleUv": "未找到 uv，请先安装或在设置中配置其路径。",
+      "subtitleFfmpeg": "FFmpeg 检测失败，请检查安装或在设置中配置其路径。",
+      "subtitleUv": "uv 检测失败，请检查安装或在设置中配置其路径。",
       "subtitleTimeout": "语音识别工作进程响应超时。",
       "podcastGenerateSubtitles": "生成实时字幕",
       "podcastResumeSubtitles": "继续生成字幕",

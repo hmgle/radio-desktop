@@ -27,3 +27,28 @@ it("translates an existing error after the runtime changes language", () => {
   expect(errorText("Error: radio:syncShrink: diagnostic")).toContain("diagnostic");
   vi.unstubAllGlobals();
 });
+
+it("formats non-zero uv and FFmpeg tool failures with check-failed guidance and details", () => {
+  const runtime = { locale: "en" };
+  vi.stubGlobal("mygo", runtime);
+  try {
+    const ffEn = errorText("radio:subtitleFfmpeg: /usr/local/bin/ffmpeg: exit status 42: broken tool");
+    expect(ffEn).toContain("FFmpeg check failed");
+    expect(ffEn).toContain("/usr/local/bin/ffmpeg: exit status 42: broken tool");
+
+    const uvEn = errorText("radio:subtitleUv: /Users/alice/.cargo/bin/uv: exit status 42: broken tool");
+    expect(uvEn).toContain("uv check failed");
+    expect(uvEn).toContain("/Users/alice/.cargo/bin/uv: exit status 42: broken tool");
+
+    runtime.locale = "zh-CN";
+    const ffZh = errorText("radio:subtitleFfmpeg: /usr/local/bin/ffmpeg: exit status 42: broken tool");
+    expect(ffZh).toContain("FFmpeg 检测失败");
+    expect(ffZh).toContain("/usr/local/bin/ffmpeg: exit status 42: broken tool");
+
+    const uvZh = errorText("radio:subtitleUv: /Users/alice/.cargo/bin/uv: exit status 42: broken tool");
+    expect(uvZh).toContain("uv 检测失败");
+    expect(uvZh).toContain("/Users/alice/.cargo/bin/uv: exit status 42: broken tool");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
