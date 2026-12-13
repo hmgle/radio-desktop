@@ -35,7 +35,12 @@ func BeginShutdown(s *Service) {
 	}
 	s.closing = true
 	s.cancel()
+	sub := s.subtitles
 	s.mu.Unlock()
+
+	if sub != nil {
+		sub.cancelAll()
+	}
 
 	s.sleepMu.Lock()
 	if s.sleepTimer != nil {
@@ -54,6 +59,9 @@ func Close(s *Service) {
 		BeginShutdown(s)
 		if s.podcastMgr != nil {
 			s.podcastMgr.Close()
+		}
+		if s.subtitles != nil {
+			s.subtitles.close()
 		}
 		s.mu.Lock()
 		sc := s.stopPlaybackLocked()

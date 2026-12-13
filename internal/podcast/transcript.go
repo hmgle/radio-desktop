@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"radio-desktop/internal/model"
@@ -24,9 +26,22 @@ const (
 )
 
 var (
-	ErrSubtitleInvalid = errors.New("radio:podcastSubtitleInvalid")
-	ErrSubtitleMissing = errors.New("radio:podcastSubtitleMissing")
+	ErrSubtitleInvalid      = errors.New("radio:podcastSubtitleInvalid")
+	ErrSubtitleMissing      = errors.New("radio:podcastSubtitleMissing")
+	ErrSubtitleChanged      = errors.New("radio:podcastSubtitleChanged")
+	ErrSubtitleBusy         = errors.New("radio:podcastSubtitleBusy")
+	ErrSubtitleDownloadBusy = errors.New("radio:podcastDownloadBusy")
+	ErrSubtitleWindowFailed = errors.New("radio:podcastSubtitleWindowFailed")
 )
+
+var transcriptWriteMu sync.Mutex
+
+// TranscriptResult bundles timed cues with their provenance and completeness.
+type TranscriptResult struct {
+	Cues     []model.PodcastTranscriptCue `json:"cues"`
+	Source   string                       `json:"source"` // "feed" | "import" | "local-asr" | "partial" | ""
+	Complete bool                         `json:"complete"`
+}
 
 type transcriptCache struct {
 	Version  int                          `json:"version"`
@@ -38,6 +53,41 @@ type transcriptCache struct {
 func transcriptCachePath(dataDir, episodeID string) string {
 	sum := sha256.Sum256([]byte(episodeID))
 	return filepath.Join(dataDir, "podcasts", "transcripts", hex.EncodeToString(sum[:])+".json")
+}
+
+func normalizeTranscriptSource(raw string) string {
+	switch {
+	case raw == "import":
+		return "import"
+	case raw == "local-asr":
+		return "local-asr"
+	case strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://"):
+		return "feed"
+	default:
+		return raw
+	}
+}
+
+func validateCues(cues []model.PodcastTranscriptCue) error {
+	if len(cues) > maxTranscriptCues {
+		return ErrSubtitleInvalid
+	}
+	for i := range cues {
+		if cues[i].EndMs <= cues[i].StartMs {
+			return ErrSubtitleInvalid
+		}
+		cues[i].Text = collapseWhitespace(cues[i].Text)
+		if cues[i].Text == "" {
+			return ErrSubtitleInvalid
+		}
+	}
+	sort.Slice(cues, func(i, j int) bool {
+		if cues[i].StartMs != cues[j].StartMs {
+			return cues[i].StartMs < cues[j].StartMs
+		}
+		return cues[i].EndMs < cues[j].EndMs
+	})
+	return nil
 }
 
 // ParseTranscript parses UTF-8 WebVTT or SRT subtitle files into sorted media-time cues.
@@ -110,12 +160,9 @@ func ParseTranscript(data []byte) ([]model.PodcastTranscriptCue, error) {
 	if len(cues) == 0 {
 		return nil, ErrSubtitleInvalid
 	}
-	sort.Slice(cues, func(i, j int) bool {
-		if cues[i].StartMs != cues[j].StartMs {
-			return cues[i].StartMs < cues[j].StartMs
-		}
-		return cues[i].EndMs < cues[j].EndMs
-	})
+	if err := validateCues(cues); err != nil {
+		return nil, err
+	}
 	return cues, nil
 }
 
@@ -155,23 +202,23 @@ func parseSubtitleTimestamp(raw string) (int64, error) {
 	return totalMs, nil
 }
 
-func loadCachedTranscript(dataDir string, ep model.PodcastEpisode) ([]model.PodcastTranscriptCue, bool) {
+func loadCachedTranscriptWithSource(dataDir string, ep model.PodcastEpisode) ([]model.PodcastTranscriptCue, string, bool) {
 	p := transcriptCachePath(dataDir, ep.ID)
 	f, err := os.Open(p)
 	if err != nil {
-		return nil, false
+		return nil, "", false
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, maxTranscriptBytes+1))
 	if err != nil || int64(len(data)) > maxTranscriptBytes {
-		return nil, false
+		return nil, "", false
 	}
 	var c transcriptCache
 	if err := json.Unmarshal(data, &c); err != nil || c.Version != 1 || c.Media != ep.Media() {
-		return nil, false
+		return nil, "", false
 	}
 	// Feed-fetched captions invalidate if their feed link disappears; explicit
-	// local imports remain usable offline as long as EpisodeMedia matches.
+	// local imports and local-asr caches remain usable offline as long as EpisodeMedia matches.
 	if strings.HasPrefix(c.Source, "http://") || strings.HasPrefix(c.Source, "https://") {
 		found := false
 		for _, ref := range ep.Transcripts {
@@ -181,29 +228,56 @@ func loadCachedTranscript(dataDir string, ep model.PodcastEpisode) ([]model.Podc
 			}
 		}
 		if !found {
-			return nil, false
+			return nil, "", false
 		}
 	}
 	if len(c.Segments) == 0 || len(c.Segments) > maxTranscriptCues {
-		return nil, false
+		return nil, "", false
 	}
-	return c.Segments, true
+	if err := validateCues(c.Segments); err != nil {
+		return nil, "", false
+	}
+	return c.Segments, normalizeTranscriptSource(c.Source), true
 }
 
-func saveCachedTranscript(dataDir string, ep model.PodcastEpisode, source string, cues []model.PodcastTranscriptCue) error {
+func loadCachedTranscript(dataDir string, ep model.PodcastEpisode) ([]model.PodcastTranscriptCue, bool) {
+	cues, _, ok := loadCachedTranscriptWithSource(dataDir, ep)
+	return cues, ok
+}
+
+func saveCachedTranscript(dataDir string, ep model.PodcastEpisode, source string, cues []model.PodcastTranscriptCue) ([]model.PodcastTranscriptCue, error) {
+	cp := make([]model.PodcastTranscriptCue, len(cues))
+	copy(cp, cues)
+	if err := validateCues(cp); err != nil {
+		return nil, err
+	}
+
+	transcriptWriteMu.Lock()
+	defer transcriptWriteMu.Unlock()
+
+	// A slow feed fetch must never overwrite an explicit import or local-asr result.
+	if strings.HasPrefix(source, "http://") || strings.HasPrefix(source, "https://") {
+		if existing, _, ok := loadCachedTranscriptWithSource(dataDir, ep); ok {
+			return existing, nil
+		}
+	}
+
 	payload, err := json.Marshal(transcriptCache{
 		Version:  1,
 		Media:    ep.Media(),
 		Source:   source,
-		Segments: cues,
+		Segments: cp,
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if int64(len(payload)) > maxTranscriptBytes {
-		return ErrSubtitleInvalid
+		return nil, ErrSubtitleInvalid
 	}
-	return writeFileAtomic(transcriptCachePath(dataDir, ep.ID), payload, 0o644)
+	if err := writeFileAtomic(transcriptCachePath(dataDir, ep.ID), payload, 0o644); err != nil {
+		return nil, err
+	}
+	return cp, nil
 }
 
 // ImportTranscript parses a local UTF-8 WebVTT/SRT file and caches it bound to ep.Media().
@@ -224,17 +298,25 @@ func ImportTranscript(dataDir string, ep model.PodcastEpisode, filePath string) 
 	if err != nil {
 		return nil, err
 	}
-	if err := saveCachedTranscript(dataDir, ep, "import", cues); err != nil {
-		return nil, err
-	}
-	return cues, nil
+	return saveCachedTranscript(dataDir, ep, "import", cues)
 }
 
-// LoadTranscript returns cached captions if valid, or fetches the first
-// supported WebVTT/SRT transcript declared in the episode's RSS metadata.
-func (c *Client) LoadTranscript(ctx context.Context, dataDir string, ep model.PodcastEpisode) ([]model.PodcastTranscriptCue, error) {
-	if cached, ok := loadCachedTranscript(dataDir, ep); ok {
-		return cached, nil
+// LoadCachedOrPartialTranscript returns cached full or partial local-asr cues without network I/O.
+func LoadCachedOrPartialTranscript(dataDir string, ep model.PodcastEpisode) (TranscriptResult, bool) {
+	if cached, src, ok := loadCachedTranscriptWithSource(dataDir, ep); ok {
+		return TranscriptResult{Cues: cached, Source: src, Complete: true}, true
+	}
+	if partial, ok := LoadPartialTranscript(dataDir, ep); ok {
+		return TranscriptResult{Cues: partial, Source: "partial", Complete: false}, true
+	}
+	return TranscriptResult{}, false
+}
+
+// LoadTranscriptDetailed returns cached full captions, partial ASR checkpoints,
+// or fetches the first supported WebVTT/SRT transcript from the episode's RSS metadata.
+func (c *Client) LoadTranscriptDetailed(ctx context.Context, dataDir string, ep model.PodcastEpisode) (TranscriptResult, error) {
+	if res, ok := LoadCachedOrPartialTranscript(dataDir, ep); ok {
+		return res, nil
 	}
 	var lastErr error
 	for _, ref := range ep.Transcripts {
@@ -258,7 +340,7 @@ func (c *Client) LoadTranscript(ctx context.Context, dataDir string, ep model.Po
 		resp, err := c.http.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, ctx.Err()
+				return TranscriptResult{}, ctx.Err()
 			}
 			lastErr = err
 			continue
@@ -273,13 +355,86 @@ func (c *Client) LoadTranscript(ctx context.Context, dataDir string, ep model.Po
 			lastErr = err
 			continue
 		}
-		if err := saveCachedTranscript(dataDir, ep, ref.URL, cues); err != nil {
-			return nil, err
+		saved, err := saveCachedTranscript(dataDir, ep, ref.URL, cues)
+		if err != nil {
+			return TranscriptResult{}, err
 		}
-		return cues, nil
+		return TranscriptResult{Cues: saved, Source: "feed", Complete: true}, nil
 	}
 	if lastErr != nil {
-		return nil, lastErr
+		return TranscriptResult{}, lastErr
 	}
-	return nil, ErrSubtitleMissing
+	return TranscriptResult{}, ErrSubtitleMissing
+}
+
+// LoadTranscript returns cached/partial captions or fetches RSS-linked WebVTT/SRT captions.
+func (c *Client) LoadTranscript(ctx context.Context, dataDir string, ep model.PodcastEpisode) ([]model.PodcastTranscriptCue, error) {
+	res, err := c.LoadTranscriptDetailed(ctx, dataDir, ep)
+	if err != nil {
+		return nil, err
+	}
+	return res.Cues, nil
+}
+
+func formatTimestampMs(ms int64, sep byte) string {
+	if ms < 0 {
+		ms = 0
+	}
+	hrs := ms / 3_600_000
+	ms %= 3_600_000
+	mins := ms / 60_000
+	ms %= 60_000
+	secs := ms / 1_000
+	rem := ms % 1_000
+	return fmt.Sprintf("%02d:%02d:%02d%c%03d", hrs, mins, secs, sep, rem)
+}
+
+// FormatWebVTT formats sorted cues as a UTF-8 WebVTT document.
+func FormatWebVTT(cues []model.PodcastTranscriptCue) string {
+	var b strings.Builder
+	b.WriteString("WEBVTT\n\n")
+	for _, c := range cues {
+		b.WriteString(formatTimestampMs(c.StartMs, '.'))
+		b.WriteString(" --> ")
+		b.WriteString(formatTimestampMs(c.EndMs, '.'))
+		b.WriteByte('\n')
+		b.WriteString(strings.ReplaceAll(c.Text, "\n", " "))
+		b.WriteString("\n\n")
+	}
+	return b.String()
+}
+
+// FormatSRT formats sorted cues as a UTF-8 SubRip (.srt) document.
+func FormatSRT(cues []model.PodcastTranscriptCue) string {
+	var b strings.Builder
+	for i, c := range cues {
+		b.WriteString(strconv.Itoa(i + 1))
+		b.WriteByte('\n')
+		b.WriteString(formatTimestampMs(c.StartMs, ','))
+		b.WriteString(" --> ")
+		b.WriteString(formatTimestampMs(c.EndMs, ','))
+		b.WriteByte('\n')
+		b.WriteString(strings.ReplaceAll(c.Text, "\n", " "))
+		b.WriteString("\n\n")
+	}
+	return b.String()
+}
+
+// ExportTranscript atomically writes cues as SRT (if target ends in .srt) or WebVTT.
+func ExportTranscript(cues []model.PodcastTranscriptCue, targetPath string) error {
+	if len(cues) == 0 {
+		return ErrSubtitleMissing
+	}
+	cp := make([]model.PodcastTranscriptCue, len(cues))
+	copy(cp, cues)
+	if err := validateCues(cp); err != nil {
+		return err
+	}
+	var content string
+	if strings.EqualFold(filepath.Ext(targetPath), ".srt") {
+		content = FormatSRT(cp)
+	} else {
+		content = FormatWebVTT(cp)
+	}
+	return writeFileAtomic(targetPath, []byte(content), 0o644)
 }

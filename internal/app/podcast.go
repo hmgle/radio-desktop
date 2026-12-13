@@ -15,6 +15,7 @@ import (
 
 	"radio-desktop/internal/model"
 	"radio-desktop/internal/podcast"
+	"radio-desktop/internal/speech"
 )
 
 // Events pushed to the frontend for podcast background activity.
@@ -45,6 +46,9 @@ type PodcastPlayInfo struct {
 // never starts downloads and callbacks never race.
 func ConfigurePodcasts(s *Service, dataDir string) {
 	s.dataDir = dataDir
+	speech.CleanupTempChunks(dataDir)
+	s.ensureSpeechManager()
+	s.ensureSubtitles()
 	var transport http.RoundTripper = netproxy.Transport()
 	if s.network != nil && s.network.Transport != nil {
 		transport = s.network.Transport
@@ -64,6 +68,9 @@ func ConfigurePodcasts(s *Service, dataDir string) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			return s.currentEpisodeID
+		},
+		IsSubtitleActive: func(episodeID string) bool {
+			return s.isSubtitleActive(episodeID)
 		},
 		OnChanged: func(reason string) {
 			if s.ctx.Err() == nil {
@@ -632,6 +639,7 @@ func (s *Service) PodcastReportProgress(sessionID uint64, episodeID string, posi
 		return err
 	}
 	if activeMatch {
+		s.ensureSubtitles().follow(episodeID, expectedMedia, positionMs)
 		state := mygo.PlaybackPlaying
 		s.np.mu.Lock()
 		state = s.np.state
@@ -853,7 +861,17 @@ func (s *Service) PodcastImportTranscriptDialog(episodeID string) ([]model.Podca
 	if err != nil || len(paths) == 0 {
 		return nil, err
 	}
-	return podcast.ImportTranscript(s.podcastDataDir(), ep.PodcastEpisode, paths[0])
+	cues, err := podcast.ImportTranscript(s.podcastDataDir(), ep.PodcastEpisode, paths[0])
+	if err == nil && len(cues) > 0 {
+		s.emitSubtitleCues(PodcastSubtitleCuesEvent{
+			EpisodeID: ep.ID,
+			Reset:     true,
+			Cues:      cues,
+			Source:    "import",
+			Complete:  true,
+		})
+	}
+	return cues, err
 }
 
 // ---- OPML Import & Export ----

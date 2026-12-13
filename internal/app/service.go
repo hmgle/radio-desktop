@@ -22,6 +22,7 @@ import (
 	"radio-desktop/internal/model"
 	"radio-desktop/internal/network"
 	"radio-desktop/internal/podcast"
+	"radio-desktop/internal/speech"
 	"radio-desktop/internal/store"
 )
 
@@ -107,6 +108,8 @@ type Service struct {
 	dataDir       string
 	podcastClient *podcast.Client
 	podcastMgr    *podcast.Manager
+	speechMgr     *speech.Manager
+	subtitles     *subtitleController
 
 	// OnUIStateChange, when set, runs after anything the tray and the
 	// menu bar show changes: the current station, its playback state or

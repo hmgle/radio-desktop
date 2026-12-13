@@ -27,6 +27,7 @@ type Manager struct {
 	downloadDirFn          func() string
 	refreshHoursFn         func() int
 	activeEpisodeIDFn      func() string
+	isSubtitleActiveFn     func(episodeID string) bool
 	onChanged              func(reason string)
 	onProgress             func(ev DownloadProgressEvent)
 	onActiveDownloadsDelta func()
@@ -48,6 +49,7 @@ type ManagerConfig struct {
 	DownloadDir              func() string
 	RefreshHours             func() int
 	ActiveEpisodeID          func() string
+	IsSubtitleActive         func(episodeID string) bool
 	OnChanged                func(reason string)
 	OnProgress               func(ev DownloadProgressEvent)
 	OnActiveDownloadsChanged func()
@@ -62,6 +64,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 		downloadDirFn:          cfg.DownloadDir,
 		refreshHoursFn:         cfg.RefreshHours,
 		activeEpisodeIDFn:      cfg.ActiveEpisodeID,
+		isSubtitleActiveFn:     cfg.IsSubtitleActive,
 		onChanged:              cfg.OnChanged,
 		onProgress:             cfg.OnProgress,
 		onActiveDownloadsDelta: cfg.OnActiveDownloadsChanged,
@@ -120,6 +123,15 @@ func (m *Manager) ActiveDownloadCount() int {
 	return len(m.active)
 }
 
+// IsDownloadActive reports whether episodeID currently has an active download worker.
+func (m *Manager) IsDownloadActive(episodeID string) bool {
+	return m.isActive(episodeID)
+}
+
+func (m *Manager) isSubtitleBusy(episodeID string) bool {
+	return m.isSubtitleActiveFn != nil && m.isSubtitleActiveFn(episodeID)
+}
+
 func (m *Manager) downloadDir() string {
 	if m.downloadDirFn != nil {
 		if custom := m.downloadDirFn(); custom != "" {
@@ -157,6 +169,9 @@ func (m *Manager) emitProgress(dl model.PodcastDownload) {
 
 // EnqueueDownload queues an episode for offline download (or resumes a paused/failed one).
 func (m *Manager) EnqueueDownload(episodeID string) (model.PodcastDownload, error) {
+	if m.isSubtitleBusy(episodeID) {
+		return model.PodcastDownload{}, ErrSubtitleBusy
+	}
 	ep, err := m.store.GetPodcastEpisode(episodeID)
 	if err != nil {
 		return model.PodcastDownload{}, err
@@ -200,6 +215,9 @@ func (m *Manager) CancelDownload(episodeID string) (model.PodcastDownload, error
 
 // RemoveDownload removes both the downloaded audio file and any staging file.
 func (m *Manager) RemoveDownload(episodeID string) error {
+	if m.isSubtitleBusy(episodeID) {
+		return ErrSubtitleBusy
+	}
 	m.cancelActive(episodeID)
 	dl, found, err := m.store.GetPodcastDownload(episodeID)
 	if err != nil {
@@ -230,6 +248,9 @@ func (m *Manager) RemoveDownload(episodeID string) error {
 }
 
 func (m *Manager) transitionDownload(episodeID, targetState string, removeStaging bool) (model.PodcastDownload, error) {
+	if m.isSubtitleBusy(episodeID) {
+		return model.PodcastDownload{}, ErrSubtitleBusy
+	}
 	m.cancelActive(episodeID)
 	dl, found, err := m.store.GetPodcastDownload(episodeID)
 	if err != nil {
@@ -326,7 +347,7 @@ func (m *Manager) scheduleTick() {
 			return
 		}
 		if item.Cleanup {
-			if item.EpisodeID == activeEp || m.isActive(item.EpisodeID) {
+			if item.EpisodeID == activeEp || m.isActive(item.EpisodeID) || m.isSubtitleBusy(item.EpisodeID) {
 				continue
 			}
 			if err := m.RemoveDownload(item.EpisodeID); err != nil {
@@ -343,7 +364,7 @@ func (m *Manager) scheduleTick() {
 		busy := len(m.active) >= maxConcurrentDownloads
 		_, running := m.active[item.EpisodeID]
 		m.mu.Unlock()
-		if busy || running {
+		if busy || running || m.isSubtitleBusy(item.EpisodeID) {
 			continue
 		}
 

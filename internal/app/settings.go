@@ -10,43 +10,60 @@ import (
 	"radio-desktop/internal/model"
 	"radio-desktop/internal/network"
 	"radio-desktop/internal/podcast"
+	"radio-desktop/internal/speech"
 	"radio-desktop/internal/store"
 )
 
 // Settings contains the listener's persistent preferences. Volume stays in
 // its existing preference so upgrades retain the last listening level.
 type Settings struct {
-	Language            string  `json:"language"`
-	Appearance          string  `json:"appearance"`
-	Resume              string  `json:"resume"`
-	AutoSyncDays        int     `json:"autoSyncDays"`
-	CloseBehavior       string  `json:"closeBehavior"`
-	PlaybackAnimations  bool    `json:"playbackAnimations"`
-	ProxyMode           string  `json:"proxyMode"`
-	ProxyURL            string  `json:"proxyURL"`
-	PodcastCountry      string  `json:"podcastCountry"`
-	PodcastRefreshHours int     `json:"podcastRefreshHours"`
-	PodcastSpeed        float64 `json:"podcastSpeed"`
-	PodcastAutoNext     bool    `json:"podcastAutoNext"`
-	PodcastDownloadDir  string  `json:"podcastDownloadDir"`
+	Language               string  `json:"language"`
+	Appearance             string  `json:"appearance"`
+	Resume                 string  `json:"resume"`
+	AutoSyncDays           int     `json:"autoSyncDays"`
+	CloseBehavior          string  `json:"closeBehavior"`
+	PlaybackAnimations     bool    `json:"playbackAnimations"`
+	ProxyMode              string  `json:"proxyMode"`
+	ProxyURL               string  `json:"proxyURL"`
+	PodcastCountry         string  `json:"podcastCountry"`
+	PodcastRefreshHours    int     `json:"podcastRefreshHours"`
+	PodcastSpeed           float64 `json:"podcastSpeed"`
+	PodcastAutoNext        bool    `json:"podcastAutoNext"`
+	PodcastDownloadDir     string  `json:"podcastDownloadDir"`
+	SubtitleModel          string  `json:"subtitleModel"`
+	SubtitleLanguage       string  `json:"subtitleLanguage"`
+	SubtitleThreads        int     `json:"subtitleThreads"`
+	SubtitleMaxSegmentSecs int     `json:"subtitleMaxSegmentSecs"`
+	SubtitleModelMirror    string  `json:"subtitleModelMirror"`
+	SubtitleUvPath         string  `json:"subtitleUvPath"`
+	SubtitleFfmpegPath     string  `json:"subtitleFfmpegPath"`
+	SubtitleShowBar        bool    `json:"subtitleShowBar"`
 }
 
 // SettingsPatch changes only supplied fields, avoiding lost updates when
 // different controls save in quick succession.
 type SettingsPatch struct {
-	Language            *string  `json:"language,omitempty"`
-	Appearance          *string  `json:"appearance,omitempty"`
-	Resume              *string  `json:"resume,omitempty"`
-	AutoSyncDays        *int     `json:"autoSyncDays,omitempty"`
-	CloseBehavior       *string  `json:"closeBehavior,omitempty"`
-	PlaybackAnimations  *bool    `json:"playbackAnimations,omitempty"`
-	ProxyMode           *string  `json:"proxyMode,omitempty"`
-	ProxyURL            *string  `json:"proxyURL,omitempty"`
-	PodcastCountry      *string  `json:"podcastCountry,omitempty"`
-	PodcastRefreshHours *int     `json:"podcastRefreshHours,omitempty"`
-	PodcastSpeed        *float64 `json:"podcastSpeed,omitempty"`
-	PodcastAutoNext     *bool    `json:"podcastAutoNext,omitempty"`
-	PodcastDownloadDir  *string  `json:"podcastDownloadDir,omitempty"`
+	Language               *string  `json:"language,omitempty"`
+	Appearance             *string  `json:"appearance,omitempty"`
+	Resume                 *string  `json:"resume,omitempty"`
+	AutoSyncDays           *int     `json:"autoSyncDays,omitempty"`
+	CloseBehavior          *string  `json:"closeBehavior,omitempty"`
+	PlaybackAnimations     *bool    `json:"playbackAnimations,omitempty"`
+	ProxyMode              *string  `json:"proxyMode,omitempty"`
+	ProxyURL               *string  `json:"proxyURL,omitempty"`
+	PodcastCountry         *string  `json:"podcastCountry,omitempty"`
+	PodcastRefreshHours    *int     `json:"podcastRefreshHours,omitempty"`
+	PodcastSpeed           *float64 `json:"podcastSpeed,omitempty"`
+	PodcastAutoNext        *bool    `json:"podcastAutoNext,omitempty"`
+	PodcastDownloadDir     *string  `json:"podcastDownloadDir,omitempty"`
+	SubtitleModel          *string  `json:"subtitleModel,omitempty"`
+	SubtitleLanguage       *string  `json:"subtitleLanguage,omitempty"`
+	SubtitleThreads        *int     `json:"subtitleThreads,omitempty"`
+	SubtitleMaxSegmentSecs *int     `json:"subtitleMaxSegmentSecs,omitempty"`
+	SubtitleModelMirror    *string  `json:"subtitleModelMirror,omitempty"`
+	SubtitleUvPath         *string  `json:"subtitleUvPath,omitempty"`
+	SubtitleFfmpegPath     *string  `json:"subtitleFfmpegPath,omitempty"`
+	SubtitleShowBar        *bool    `json:"subtitleShowBar,omitempty"`
 }
 
 type savedSettings struct {
@@ -58,15 +75,21 @@ var EventSettingsChanged = mygo.NewEvent[Settings]("settingsChanged")
 
 func defaultSettings() Settings {
 	return Settings{
-		Language:            "system",
-		Appearance:          "system",
-		Resume:              "selection",
-		AutoSyncDays:        7,
-		CloseBehavior:       "hide",
-		PlaybackAnimations:  true,
-		ProxyMode:           "auto",
-		PodcastRefreshHours: 6,
-		PodcastSpeed:        1.0,
+		Language:               "system",
+		Appearance:             "system",
+		Resume:                 "selection",
+		AutoSyncDays:           7,
+		CloseBehavior:          "hide",
+		PlaybackAnimations:     true,
+		ProxyMode:              "auto",
+		PodcastRefreshHours:    6,
+		PodcastSpeed:           1.0,
+		SubtitleModel:          speech.DefaultModelID,
+		SubtitleLanguage:       speech.DefaultLanguage,
+		SubtitleThreads:        0,
+		SubtitleMaxSegmentSecs: speech.DefaultMaxSegmentSecs,
+		SubtitleUvPath:         "uv",
+		SubtitleFfmpegPath:     "ffmpeg",
 	}
 }
 
@@ -116,6 +139,21 @@ func (v Settings) validate() error {
 		return errors.New("radio:invalidSettings")
 	}
 	if !model.ValidPodcastSpeed(v.PodcastSpeed) {
+		return errors.New("radio:invalidSettings")
+	}
+	if err := speech.ValidateModel(v.SubtitleModel); err != nil {
+		return errors.New("radio:invalidSettings")
+	}
+	if err := speech.ValidateLanguage(v.SubtitleModel, v.SubtitleLanguage); err != nil {
+		return errors.New("radio:invalidSettings")
+	}
+	if v.SubtitleThreads < 0 || v.SubtitleThreads > speech.MaxThreads {
+		return errors.New("radio:invalidSettings")
+	}
+	if v.SubtitleMaxSegmentSecs < speech.MinSegmentSecs || v.SubtitleMaxSegmentSecs > speech.MaxSegmentSecs {
+		return errors.New("radio:invalidSettings")
+	}
+	if err := speech.ValidateMirrorURL(v.SubtitleModelMirror); err != nil {
 		return errors.New("radio:invalidSettings")
 	}
 	return (network.Config{Mode: v.ProxyMode, URL: v.ProxyURL}).Validate()
@@ -177,6 +215,41 @@ func (s *Service) UpdateSettings(p SettingsPatch) (Settings, error) {
 	}
 	if p.PodcastDownloadDir != nil {
 		next.PodcastDownloadDir = strings.TrimSpace(*p.PodcastDownloadDir)
+	}
+	if p.SubtitleModel != nil {
+		next.SubtitleModel = strings.TrimSpace(*p.SubtitleModel)
+		if p.SubtitleLanguage == nil && next.SubtitleModel == "qwen3-asr-0.6b-int8" && next.SubtitleLanguage != "auto" {
+			next.SubtitleLanguage = "auto"
+		}
+	}
+	if p.SubtitleLanguage != nil {
+		next.SubtitleLanguage = strings.TrimSpace(*p.SubtitleLanguage)
+	}
+	if p.SubtitleThreads != nil {
+		next.SubtitleThreads = *p.SubtitleThreads
+	}
+	if p.SubtitleMaxSegmentSecs != nil {
+		next.SubtitleMaxSegmentSecs = *p.SubtitleMaxSegmentSecs
+	}
+	if p.SubtitleModelMirror != nil {
+		next.SubtitleModelMirror = strings.TrimSpace(*p.SubtitleModelMirror)
+	}
+	if p.SubtitleUvPath != nil {
+		v := strings.TrimSpace(*p.SubtitleUvPath)
+		if v == "" {
+			v = "uv"
+		}
+		next.SubtitleUvPath = v
+	}
+	if p.SubtitleFfmpegPath != nil {
+		v := strings.TrimSpace(*p.SubtitleFfmpegPath)
+		if v == "" {
+			v = "ffmpeg"
+		}
+		next.SubtitleFfmpegPath = v
+	}
+	if p.SubtitleShowBar != nil {
+		next.SubtitleShowBar = *p.SubtitleShowBar
 	}
 	if err := next.validate(); err != nil {
 		return s.settings, err

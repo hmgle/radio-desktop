@@ -43,7 +43,8 @@ func ShouldKeepRunning(s *Service) bool {
 		return false
 	}
 	activeDownloads := s.podcastMgr != nil && s.podcastMgr.ActiveDownloadCount() > 0
-	return s.syncing || activeDownloads || PlayingNow(s)
+	activeSubtitles := s.subtitles != nil && s.subtitles.hasActiveWork()
+	return s.syncing || activeDownloads || activeSubtitles || PlayingNow(s)
 }
 
 func (s *Service) powerChanged() {
