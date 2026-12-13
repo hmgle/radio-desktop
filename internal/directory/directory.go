@@ -62,7 +62,7 @@ func New(opts Options) *Client {
 		opts.ServersURL = defaultServersURL
 	}
 	if opts.UserAgent == "" {
-		opts.UserAgent = "radio-desktop/0.4.1"
+		opts.UserAgent = "radio-desktop/0.5.0"
 	}
 	if opts.Transport == nil {
 		opts.Transport = netproxy.Transport()
