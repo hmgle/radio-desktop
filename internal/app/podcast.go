@@ -433,6 +433,7 @@ func (s *Service) PodcastPlayEpisode(episodeID string, fromStart bool) (PodcastP
 	s.currentUUID = ""
 	s.currentEpisodeID = info.Episode.ID
 	s.currentEpisodeMedia = info.Episode.Media()
+	s.stoppedPodcast = podcastSessionSnapshot{}
 	s.np.setEpisode(
 		info.Episode.Title,
 		info.Episode.FeedTitle,
@@ -451,6 +452,18 @@ func (s *Service) PodcastPlayEpisode(episodeID string, fromStart bool) (PodcastP
 	s.powerChanged()
 	s.uiChanged()
 
+	if fromStart || info.Episode.Completed {
+		wasCompleted := info.Episode.Completed
+		if err := s.store.ResetPodcastProgress(info.Episode.ID, info.Episode.Media(), info.StartMs); err != nil {
+			log.Printf("podcast reset progress: %v", err)
+		} else {
+			info.Episode.PositionMs = info.StartMs
+			info.Episode.Completed = false
+			if wasCompleted {
+				_ = EventPodcastChanged.Broadcast("episodes")
+			}
+		}
+	}
 	if err := s.store.AddPodcastPlay(info.Episode.ID); err != nil {
 		log.Printf("podcast history: %v", err)
 	}
@@ -475,14 +488,26 @@ func (s *Service) saveLastEpisode(sessionID uint64, episodeID string) {
 
 // PodcastReportProgress persists playback position/completion guarded by the
 // session's media snapshot and updates OS Now Playing timeline.
+// Reports from superseded or zero sessions are dropped rather than bypassing
+// the media snapshot guard; a single final report for the immediately stopped
+// podcast session is still accepted using its captured media snapshot.
 func (s *Service) PodcastReportProgress(sessionID uint64, episodeID string, positionMs, durationMs int64, completed bool, rate float64) error {
 	s.mu.Lock()
 	activeMatch := sessionID != 0 && sessionID == s.sessionID && s.currentEpisodeID == episodeID
-	expectedMedia := s.currentEpisodeMedia
+	stoppedMatch := !activeMatch &&
+		sessionID != 0 &&
+		sessionID == s.stoppedPodcast.sessionID &&
+		s.stoppedPodcast.episodeID == episodeID
+	var expectedMedia model.PodcastEpisodeMedia
+	if activeMatch {
+		expectedMedia = s.currentEpisodeMedia
+	} else if stoppedMatch {
+		expectedMedia = s.stoppedPodcast.media
+	}
 	s.mu.Unlock()
 
-	if !activeMatch {
-		expectedMedia = model.PodcastEpisodeMedia{}
+	if !activeMatch && !stoppedMatch {
+		return nil
 	}
 	if err := s.store.SavePodcastProgress(episodeID, expectedMedia, positionMs, durationMs, completed); err != nil {
 		return err

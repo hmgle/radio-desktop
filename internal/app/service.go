@@ -83,6 +83,12 @@ type Status struct {
 	Syncing         bool    `json:"syncing"`
 }
 
+type podcastSessionSnapshot struct {
+	sessionID uint64
+	episodeID string
+	media     model.PodcastEpisodeMedia
+}
+
 // Service is bound to the frontend with mygo.Bind. All methods are safe
 // to call from the UI.
 type Service struct {
@@ -129,6 +135,7 @@ type Service struct {
 	currentUUID         string
 	currentEpisodeID    string
 	currentEpisodeMedia model.PodcastEpisodeMedia
+	stoppedPodcast      podcastSessionSnapshot
 	sidecar             *icy.Sidecar
 	sessionID           uint64
 	syncing             bool
@@ -439,6 +446,15 @@ func StopPlayback(s *Service) {
 }
 
 func (s *Service) stopPlaybackLocked() *icy.Sidecar {
+	if s.currentEpisodeID != "" {
+		s.stoppedPodcast = podcastSessionSnapshot{
+			sessionID: s.sessionID,
+			episodeID: s.currentEpisodeID,
+			media:     s.currentEpisodeMedia,
+		}
+	} else if s.currentUUID != "" {
+		s.stoppedPodcast = podcastSessionSnapshot{}
+	}
 	s.sessionID++ // invalidate reports still queued for the stopped session
 	sc := s.detachSidecarLocked()
 	s.selected = PlayInfo{}
@@ -647,6 +663,7 @@ func (s *Service) selectPlayback(info *PlayInfo) error {
 	s.currentUUID = info.Station.StationUUID
 	s.currentEpisodeID = ""
 	s.currentEpisodeMedia = model.PodcastEpisodeMedia{}
+	s.stoppedPodcast = podcastSessionSnapshot{}
 	s.np.setStation(info.Station.Name, info.Station.Country)
 	s.np.setArtURL(info.Station.Favicon)
 	s.np.setState(mygo.PlaybackPlaying)

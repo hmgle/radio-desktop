@@ -863,9 +863,50 @@ func (s *Store) SavePodcastProgress(episodeID string, expectedMedia model.Podcas
 		ON CONFLICT(episode_id) DO UPDATE SET
 			position_ms = excluded.position_ms,
 			duration_ms = CASE WHEN excluded.duration_ms > 0 THEN excluded.duration_ms ELSE podcast_progress.duration_ms END,
-			completed = excluded.completed,
+			completed = CASE WHEN excluded.completed != 0 THEN 1 ELSE podcast_progress.completed END,
 			updated_at = excluded.updated_at
 	`, episodeID, positionMs, durationMs, boolToInt(completed), nowRFC3339())
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ResetPodcastProgress starts a fresh playthrough at positionMs (clearing completed)
+// when replaying from start or replaying a completed episode, guarded by expectedMedia.
+func (s *Store) ResetPodcastProgress(episodeID string, expectedMedia model.PodcastEpisodeMedia, positionMs int64) error {
+	if positionMs < 0 {
+		positionMs = 0
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var epRaw string
+	err = tx.QueryRow("SELECT json FROM podcast_episodes WHERE id = ?", episodeID).Scan(&epRaw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var ep model.PodcastEpisode
+	if err := json.Unmarshal([]byte(epRaw), &ep); err != nil {
+		return err
+	}
+	if expectedMedia.URL != "" && ep.Media() != expectedMedia {
+		return nil
+	}
+	_, err = tx.Exec(`
+		INSERT INTO podcast_progress(episode_id, position_ms, duration_ms, completed, updated_at)
+		VALUES(?, ?, 0, 0, ?)
+		ON CONFLICT(episode_id) DO UPDATE SET
+			position_ms = excluded.position_ms,
+			completed = 0,
+			updated_at = excluded.updated_at
+	`, episodeID, positionMs, nowRFC3339())
 	if err != nil {
 		return err
 	}

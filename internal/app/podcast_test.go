@@ -182,3 +182,119 @@ func TestPodcastServiceEndToEnd(t *testing.T) {
 		t.Fatalf("offline PlayURL Range status = %d, want 206", resp.StatusCode)
 	}
 }
+
+func TestPodcastReportProgressSessionGuardAndStopGrace(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	feed, err := st.SubscribePodcast(model.PodcastPreview{
+		Feed: model.PodcastFeed{URL: "https://example.test/feed.xml", Title: "Guard Pod"},
+		Episodes: []model.PodcastEpisode{
+			{GUID: "g1", Title: "Ep 1", URL: "https://example.test/ep1.mp3", Bytes: 1000, DurationMs: 600_000},
+			{GUID: "g2", Title: "Ep 2", URL: "https://example.test/ep2.mp3", Bytes: 2000, DurationMs: 600_000},
+		},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SavePodcastShowSettings(feed.ID, model.PodcastShowSettings{SkipIntro: 25}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := st.QueryPodcastLibrary(context.Background(), model.PodcastLibraryQuery{View: "all", FeedID: feed.ID})
+	if err != nil || len(page.Items) != 2 {
+		t.Fatalf("list: %+v, %v", page, err)
+	}
+	ep1 := page.Items[0]
+	ep2 := page.Items[1]
+
+	svc := New(st, nil)
+	defer Close(svc)
+
+	// Start session 1 on ep1.
+	play1, err := svc.PodcastPlayEpisode(ep1.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.PodcastReportProgress(play1.SessionID, ep1.ID, 120_000, 600_000, false, 1.0); err != nil {
+		t.Fatal(err)
+	}
+
+	// Zero session ID must be ignored (cannot overwrite breakpoint with 0).
+	if err := svc.PodcastReportProgress(0, ep1.ID, 0, 600_000, false, 1.0); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := svc.PodcastGetEpisode(ep1.ID)
+	if got.PositionMs != 120_000 {
+		t.Fatalf("sessionID=0 overwrote progress: pos=%d", got.PositionMs)
+	}
+
+	// Transition to idle (as player.finishVod / stop does) BEFORE final report arrives:
+	// the immediately stopped session's final report must still be accepted.
+	svc.ReportPlaybackState("idle", play1.SessionID)
+	if err := svc.PodcastReportProgress(play1.SessionID, ep1.ID, 600_000, 600_000, true, 1.0); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = svc.PodcastGetEpisode(ep1.ID)
+	if !got.Completed || got.PositionMs != 600_000 {
+		t.Fatalf("expected stopped-session final report persisted, got completed=%v pos=%d", got.Completed, got.PositionMs)
+	}
+
+	// Even after idle, a late report with completed=false cannot un-complete ep1.
+	if err := svc.PodcastReportProgress(play1.SessionID, ep1.ID, 595_000, 600_000, false, 1.0); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = svc.PodcastGetEpisode(ep1.ID)
+	if !got.Completed {
+		t.Fatalf("late completed=false cleared completed flag")
+	}
+
+	// Starting a new session on ep2 invalidates session 1's stopped grace slot.
+	play2, err := svc.PodcastPlayEpisode(ep2.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.PodcastReportProgress(play1.SessionID, ep1.ID, 10_000, 600_000, false, 1.0); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = svc.PodcastGetEpisode(ep1.ID)
+	if got.PositionMs == 10_000 {
+		t.Fatalf("superseded session 1 overwrote ep1 progress after session 2 started")
+	}
+
+	// Stopped-session grace slot still enforces media snapshot: if feed refresh
+	// changes ep2's media before session 2's post-stop report lands, it is ignored.
+	svc.ReportPlaybackState("idle", play2.SessionID)
+	if _, err := st.RefreshMergePodcast(feed, &model.PodcastPreview{
+		Feed: feed,
+		Episodes: []model.PodcastEpisode{
+			{GUID: ep1.GUID, Title: ep1.Title, URL: ep1.URL, Bytes: ep1.Bytes, DurationMs: ep1.DurationMs},
+			{GUID: ep2.GUID, Title: ep2.Title, URL: ep2.URL, Bytes: ep2.Bytes + 500, DurationMs: ep2.DurationMs},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.PodcastReportProgress(play2.SessionID, ep2.ID, 333_000, 600_000, true, 1.0); err != nil {
+		t.Fatal(err)
+	}
+	got2, _ := svc.PodcastGetEpisode(ep2.ID)
+	if got2.Completed || got2.PositionMs == 333_000 {
+		t.Fatalf("stopped session bypassed media snapshot guard: %+v", got2)
+	}
+
+	// Replaying completed ep1 starts at SkipIntro (25s) and resets completed=false.
+	replay1, err := svc.PodcastPlayEpisode(ep1.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replay1.StartMs != 25_000 || replay1.Episode.Completed || replay1.Episode.PositionMs != 25_000 {
+		t.Fatalf("unexpected replay info: startMs=%d completed=%v pos=%d", replay1.StartMs, replay1.Episode.Completed, replay1.Episode.PositionMs)
+	}
+	got, _ = svc.PodcastGetEpisode(ep1.ID)
+	if got.Completed || got.PositionMs != 25_000 {
+		t.Fatalf("replay did not reset stored progress: completed=%v pos=%d", got.Completed, got.PositionMs)
+	}
+}

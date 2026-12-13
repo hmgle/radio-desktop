@@ -251,3 +251,57 @@ func TestPodcastSubscribeRefreshInboxAndProgress(t *testing.T) {
 		t.Fatalf("unsubscribe lost bookmarks: %+v", bmsAfter)
 	}
 }
+
+func TestSavePodcastProgressPreservesCompletedAndResetClearsIt(t *testing.T) {
+	st := testStore(t)
+	ctx := context.Background()
+
+	feed, err := st.SubscribePodcast(model.PodcastPreview{
+		Feed: model.PodcastFeed{URL: "https://example.test/p.xml", Title: "Progress Pod"},
+		Episodes: []model.PodcastEpisode{
+			{GUID: "g1", Title: "Ep 1", URL: "https://example.test/1.mp3", Bytes: 1000, DurationMs: 600_000},
+		},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "all", FeedID: feed.ID})
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("list: %+v, %v", page, err)
+	}
+	ep := page.Items[0]
+
+	// Cross completion threshold.
+	if err := st.SavePodcastProgress(ep.ID, ep.Media(), 575_000, 600_000, true); err != nil {
+		t.Fatal(err)
+	}
+	// A subsequent periodic progress tick with completed=false must NOT clear completed.
+	if err := st.SavePodcastProgress(ep.ID, ep.Media(), 585_000, 600_000, false); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetPodcastEpisode(ep.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Completed || got.PositionMs != 585_000 {
+		t.Fatalf("expected completed preserved at 585000ms, got completed=%v pos=%d", got.Completed, got.PositionMs)
+	}
+
+	// ResetPodcastProgress with mismatched media is ignored.
+	if err := st.ResetPodcastProgress(ep.ID, model.PodcastEpisodeMedia{URL: "https://example.test/other.mp3"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.GetPodcastEpisode(ep.ID)
+	if !got.Completed {
+		t.Fatalf("mismatched media reset completed unexpectedly: %+v", got)
+	}
+
+	// ResetPodcastProgress with matching media clears completed and sets replay position.
+	if err := st.ResetPodcastProgress(ep.ID, ep.Media(), 15_000); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.GetPodcastEpisode(ep.ID)
+	if got.Completed || got.PositionMs != 15_000 || got.ObservedDurationMs != 600_000 {
+		t.Fatalf("unexpected state after ResetPodcastProgress: completed=%v pos=%d dur=%d", got.Completed, got.PositionMs, got.ObservedDurationMs)
+	}
+}
