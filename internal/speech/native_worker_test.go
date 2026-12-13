@@ -260,3 +260,83 @@ func TestSetupRuntimeAndPrepareAllAndCrashIsolation(t *testing.T) {
 		t.Fatalf("expected ErrRuntime on version mismatch, got %v", err)
 	}
 }
+
+// TestLiveNativeModelsEndToEnd verifies real sherpa-onnx v2.0.1 C API loading
+// and inference across SenseVoice, SenseVoice-Yue, Qwen3-ASR, and Silero VAD
+// when RADIO_SPEECH_E2E_AUDIO and RADIO_SPEECH_E2E_MODELS_DIR are set.
+func TestLiveNativeModelsEndToEnd(t *testing.T) {
+	audioPath := os.Getenv("RADIO_SPEECH_E2E_AUDIO")
+	modelsSrc := os.Getenv("RADIO_SPEECH_E2E_MODELS_DIR")
+	if audioPath == "" || modelsSrc == "" {
+		t.Skip("set RADIO_SPEECH_E2E_AUDIO and RADIO_SPEECH_E2E_MODELS_DIR to run live native model test")
+	}
+
+	dataDir := t.TempDir()
+	speechRoot := RootDir(dataDir)
+	if err := os.MkdirAll(speechRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(modelsSrc, filepath.Join(speechRoot, "models")); err != nil {
+		t.Fatal(err)
+	}
+	if rtSrc := os.Getenv("RADIO_SPEECH_E2E_RUNTIME_DIR"); rtSrc != "" {
+		if err := os.Symlink(rtSrc, RuntimeDir(dataDir)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ctx := context.Background()
+	mgr := NewManager()
+	if err := mgr.SetupRuntime(ctx, Config{DataDir: dataDir}, nil); err != nil {
+		t.Fatalf("SetupRuntime live: %v", err)
+	}
+
+	cases := []struct {
+		model string
+		lang  string
+	}{
+		{"sensevoice-small-int8", "en"},
+		{"sensevoice-small-yue-int8", "yue"},
+		{"qwen3-asr-0.6b-int8", "auto"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.model, func(t *testing.T) {
+			cfg := Config{
+				DataDir:        dataDir,
+				Model:          tc.model,
+				Language:       tc.lang,
+				Threads:        4,
+				MaxSegmentSecs: 8,
+			}
+			doc := mgr.Doctor(ctx, cfg)
+			if !doc.Ready {
+				t.Fatalf("Doctor not ready for %s: %+v", tc.model, doc)
+			}
+			chunk, err := DecodeChunk(ctx, cfg, audioPath, 0, 8000)
+			if err != nil {
+				t.Fatalf("DecodeChunk: %v", err)
+			}
+			defer chunk.Close()
+
+			rec, err := StartChunkRecognizer(ctx, cfg, mgr)
+			if err != nil {
+				t.Fatalf("StartChunkRecognizer: %v", err)
+			}
+			defer rec.Close()
+
+			var segs []Segment
+			if err := rec.Recognize(ctx, chunk, func(s Segment) error {
+				segs = append(segs, s)
+				return nil
+			}); err != nil {
+				t.Fatalf("Recognize: %v", err)
+			}
+			if len(segs) == 0 {
+				t.Fatalf("expected at least 1 recognized segment for %s", tc.model)
+			}
+			for _, s := range segs {
+				t.Logf("%s [%d..%d ms] %s", tc.model, s.StartMs, s.EndMs, s.Text)
+			}
+		})
+	}
+}
