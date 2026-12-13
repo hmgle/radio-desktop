@@ -602,4 +602,158 @@ describe("podcast store", () => {
     expect(usePodcast.getState().discoverSearch).toBeNull();
     expect(usePodcast.getState().discoverError).toContain("network down");
   });
+
+  it("does not resurrect unsubscribed localFeedId from delayed listFeeds and syncs discover sections on OPML import", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+
+    // 1) Unsubscribe succeeds while follow-up listFeeds is delayed; a new search runs before listFeeds finishes.
+    let resolveListFeeds!: (feeds: PodcastFeed[]) => void;
+    vi.mocked(Service.podcastUnsubscribe).mockResolvedValueOnce(undefined);
+    vi.mocked(Service.podcastListFeeds).mockImplementationOnce(
+      () => new Promise((r) => { resolveListFeeds = r; }),
+    );
+    vi.mocked(Service.podcastLibrary).mockResolvedValue({ items: [], total: 0, offset: 0, hasMore: false });
+    vi.mocked(Service.podcastSearchGrouped).mockResolvedValueOnce({
+      query: "Sample",
+      country: "US",
+      topResults: [{ kind: "show", show: { collectionId: "1", collectionName: "Sample Show", artistName: "Host", feedUrl: sampleFeed.url } }],
+      shows: [{ collectionId: "1", collectionName: "Sample Show", artistName: "Host", feedUrl: sampleFeed.url }],
+      channels: [],
+      episodes: [],
+    });
+
+    usePodcast.setState({ feeds: [sampleFeed] });
+    const unsubTask = usePodcast.getState().unsubscribeFeed(sampleFeed.id);
+    // Let podcastUnsubscribe finish and block on listFeeds.
+    await vi.waitFor(() => expect(Service.podcastListFeeds).toHaveBeenCalledTimes(1));
+
+    await usePodcast.getState().searchDirectory("Sample", "US");
+    expect(usePodcast.getState().discoverSearch?.shows[0]?.localFeedId).toBeUndefined();
+    expect(usePodcast.getState().discoverSearch?.topResults[0]?.show?.localFeedId).toBeUndefined();
+
+    resolveListFeeds([]);
+    await unsubTask;
+    expect(usePodcast.getState().discoverSearch?.shows[0]?.localFeedId).toBeUndefined();
+
+    // 2) Existing search & channel results update immediately after OPML import without re-searching.
+    const opmlShow = {
+      collectionId: "77",
+      collectionName: "OPML Show",
+      artistId: "700",
+      artistName: "OPML Net",
+      feedUrl: "https://example.test/opml.xml",
+    };
+    const opmlChannel = {
+      id: "id:700",
+      artistId: "700",
+      name: "OPML Net",
+      showCount: 1,
+      shows: [opmlShow],
+    };
+    const opmlEp = {
+      trackId: "7701",
+      trackName: "OPML Ep 1",
+      collectionId: "77",
+      collectionName: "OPML Show",
+      feedUrl: "https://example.test/opml.xml",
+    };
+    usePodcast.setState({
+      feeds: [],
+      discoverItems: [opmlShow],
+      discoverSearch: {
+        query: "OPML",
+        country: "US",
+        topResults: [
+          { kind: "show", show: opmlShow },
+          { kind: "channel", channel: opmlChannel },
+          { kind: "episode", episode: opmlEp },
+        ],
+        shows: [opmlShow],
+        channels: [opmlChannel],
+        episodes: [opmlEp],
+      },
+      activeChannel: opmlChannel,
+      activeChannelShows: [opmlShow],
+    });
+    vi.mocked(Service.podcastImportOPMLDialog).mockResolvedValueOnce({
+      total: 1,
+      imported: 1,
+      failed: 0,
+      cancelled: false,
+      results: [{ ok: true, feedId: "feed-opml", url: "https://example.test/opml.xml", title: "OPML Show" }],
+    });
+    vi.mocked(Service.podcastListFeeds).mockResolvedValueOnce([
+      { ...sampleFeed, id: "feed-opml", url: "https://example.test/opml.xml", title: "OPML Show" },
+    ]);
+
+    await usePodcast.getState().importOPML();
+    const afterOpml = usePodcast.getState();
+    expect(afterOpml.discoverItems[0]?.localFeedId).toBe("feed-opml");
+    expect(afterOpml.discoverSearch?.shows[0]?.localFeedId).toBe("feed-opml");
+    expect(afterOpml.discoverSearch?.episodes[0]?.localFeedId).toBe("feed-opml");
+    expect(afterOpml.discoverSearch?.channels[0]?.shows?.[0]?.localFeedId).toBe("feed-opml");
+    expect(afterOpml.discoverSearch?.topResults[0]?.show?.localFeedId).toBe("feed-opml");
+    expect(afterOpml.discoverSearch?.topResults[2]?.episode?.localFeedId).toBe("feed-opml");
+    expect(afterOpml.activeChannelShows[0]?.localFeedId).toBe("feed-opml");
+  });
+
+  it("preserves Auto discoverCountry, uses resolved search country for channel lookup, and does not push stale global toast on channel error", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+    const { useNotifications } = await import("../notifications");
+
+    useNotifications.setState({ notice: null, pendingBackground: null });
+    usePodcast.setState({ discoverCountry: "" });
+
+    const ch = {
+      id: "id:125443881",
+      artistId: "125443881",
+      name: "NPR",
+      showCount: 1,
+      shows: [{ collectionId: "1", collectionName: "NPR News", artistName: "NPR", feedUrl: "https://npr.org/1.xml" }],
+    };
+    vi.mocked(Service.podcastSearchGrouped)
+      .mockResolvedValueOnce({
+        query: "NPR",
+        country: "US",
+        topResults: [],
+        shows: ch.shows,
+        channels: [ch],
+        episodes: [],
+      })
+      .mockResolvedValueOnce({
+        query: "BBC",
+        country: "GB",
+        topResults: [],
+        shows: [],
+        channels: [],
+        episodes: [],
+      });
+    vi.mocked(Service.podcastCharts).mockResolvedValueOnce({
+      country: "CN",
+      random: false,
+      items: [],
+    });
+    vi.mocked(Service.podcastChannelShows).mockRejectedValueOnce(new Error("radio:podcastRateLimited"));
+
+    await usePodcast.getState().searchDirectory("NPR");
+    expect(Service.podcastSearchGrouped).toHaveBeenNthCalledWith(1, "NPR", "", 25);
+    expect(usePodcast.getState().discoverCountry).toBe("");
+
+    // Channel lookup uses the search's resolved country ("US"), and failure stays inline without adding a global toast.
+    await usePodcast.getState().openChannel(ch);
+    expect(Service.podcastChannelShows).toHaveBeenCalledWith("125443881", "US", 50);
+    expect(usePodcast.getState().activeChannelError).toContain("podcastRateLimited");
+    expect(useNotifications.getState().notice).toBeNull();
+
+    // Subsequent search and charts still pass "" (Auto) instead of getting pinned to "US".
+    await usePodcast.getState().searchDirectory("BBC");
+    expect(Service.podcastSearchGrouped).toHaveBeenNthCalledWith(2, "BBC", "", 25);
+    expect(usePodcast.getState().discoverCountry).toBe("");
+
+    await usePodcast.getState().loadCharts({ random: false });
+    expect(Service.podcastCharts).toHaveBeenCalledWith("", "", 50, false);
+    expect(usePodcast.getState().discoverCountry).toBe("");
+  });
 });
