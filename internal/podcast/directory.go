@@ -160,8 +160,11 @@ func (c *Client) appleJSON(ctx context.Context, endpoint string, params url.Valu
 	if resp.StatusCode == http.StatusTooManyRequests {
 		secs := parseRetryAfterSeconds(resp.Header.Get("Retry-After"), 60)
 		resp.Body.Close()
+		retryAt := time.Now().Add(time.Duration(secs) * time.Second)
 		c.dirCache.mu.Lock()
-		c.dirCache.appleRetryAt = time.Now().Add(time.Duration(secs) * time.Second)
+		if retryAt.After(c.dirCache.appleRetryAt) {
+			c.dirCache.appleRetryAt = retryAt
+		}
 		c.dirCache.mu.Unlock()
 		return nil, ErrRateLimited
 	}
@@ -744,8 +747,11 @@ func (c *Client) fetchChart(ctx context.Context, chartURL, country string) ([]mo
 	if resp.StatusCode == http.StatusTooManyRequests {
 		secs := parseRetryAfterSeconds(resp.Header.Get("Retry-After"), 60)
 		resp.Body.Close()
+		retryAt := time.Now().Add(time.Duration(secs) * time.Second)
 		c.dirCache.mu.Lock()
-		c.dirCache.chartRetryAt = time.Now().Add(time.Duration(secs) * time.Second)
+		if retryAt.After(c.dirCache.chartRetryAt) {
+			c.dirCache.chartRetryAt = retryAt
+		}
 		c.dirCache.mu.Unlock()
 		return nil, ErrRateLimited
 	}

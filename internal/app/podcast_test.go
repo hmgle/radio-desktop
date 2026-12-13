@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -486,15 +487,24 @@ func TestPodcastDirectoryAnnotatesSubscriptionsAfterNetworkFetch(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
 	inFlight := make(chan struct{})
 	release := make(chan struct{})
 	var signalled atomic.Bool
+	var releaseOnce sync.Once
+	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if signalled.CompareAndSwap(false, true) {
 			close(inFlight)
 		}
-		<-release
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
 		switch r.URL.Path {
 		case "/lookup":
 			fmt.Fprint(w, `{"results":[
@@ -506,7 +516,11 @@ func TestPodcastDirectoryAnnotatesSubscriptionsAfterNetworkFetch(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
+	defer func() {
+		closeRelease()
+		cancel()
+		srv.Close()
+	}()
 
 	targetURL, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
 	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -526,11 +540,18 @@ func TestPodcastDirectoryAnnotatesSubscriptionsAfterNetworkFetch(t *testing.T) {
 	}
 	done := make(chan lookupRes, 1)
 	go func() {
-		items, lerr := svc.PodcastChannelShows(context.Background(), "125443881", "US", 50)
+		items, lerr := svc.PodcastChannelShows(ctx, "125443881", "US", 50)
 		done <- lookupRes{items: items, err: lerr}
 	}()
 
-	<-inFlight
+	select {
+	case <-inFlight:
+	case res := <-done:
+		t.Fatalf("PodcastChannelShows exited before reaching server: items=%+v err=%v", res.items, res.err)
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for PodcastChannelShows to reach server: %v", ctx.Err())
+	}
+
 	// Mutate subscriptions while the HTTP lookup is still in flight:
 	// subscribe to Show A and unsubscribe from Show B.
 	feedA, err := st.SubscribePodcast(model.PodcastPreview{
@@ -543,9 +564,14 @@ func TestPodcastDirectoryAnnotatesSubscriptionsAfterNetworkFetch(t *testing.T) {
 	if err := st.UnsubscribePodcast(feedB.ID); err != nil {
 		t.Fatal(err)
 	}
-	close(release)
+	closeRelease()
 
-	res := <-done
+	var res lookupRes
+	select {
+	case res = <-done:
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for PodcastChannelShows result: %v", ctx.Err())
+	}
 	if res.err != nil || len(res.items) != 2 {
 		t.Fatalf("PodcastChannelShows: %+v, %v", res.items, res.err)
 	}

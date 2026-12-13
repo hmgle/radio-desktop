@@ -454,6 +454,39 @@ func TestSearchGroupedDoesNotMaskErrorAsEmptySuccess(t *testing.T) {
 			t.Fatalf("unexpected degraded result: %+v", res)
 		}
 	})
+
+	t.Run("parallel 429 keeps later Retry-After deadline", func(t *testing.T) {
+		firstDone := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("entity") == "podcast" {
+				w.Header().Set("Retry-After", "60")
+				w.WriteHeader(http.StatusTooManyRequests)
+				close(firstDone)
+				return
+			}
+			select {
+			case <-firstDone:
+			case <-r.Context().Done():
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+		}))
+		defer srv.Close()
+
+		c := NewClient(srv.Client().Transport)
+		c.appleBase = srv.URL
+		if _, err := c.SearchGrouped(context.Background(), "parallel429", "US", 25, nil); err != ErrRateLimited {
+			t.Fatalf("got err=%v, want ErrRateLimited", err)
+		}
+		c.dirCache.mu.Lock()
+		retryAt := c.dirCache.appleRetryAt
+		c.dirCache.mu.Unlock()
+		if remaining := time.Until(retryAt); remaining < 30*time.Second {
+			t.Fatalf("appleRetryAt shortened by later Retry-After:1, remaining=%v", remaining)
+		}
+	})
 }
 
 func TestTranscriptParseCacheAndImport(t *testing.T) {
