@@ -18,9 +18,9 @@ import (
 )
 
 func platformInfo() (supported bool, label string) {
-	// Hash-locked sherpa-onnx/numpy wheels currently target Linux glibc x86_64
-	// and macOS x86_64/arm64, matching radio-cli.
-	return false, runtime.GOOS + "-" + runtime.GOARCH
+	label = runtime.GOOS + "-" + runtime.GOARCH
+	_, ok := PlatformRuntimeSpec(label)
+	return ok, label
 }
 
 func pythonExecutable(runtimeDir string) string {

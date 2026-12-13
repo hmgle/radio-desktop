@@ -20,14 +20,28 @@ import (
 
 func platformInfo() (supported bool, label string) {
 	label = runtime.GOOS + "-" + runtime.GOARCH
-	if runtime.GOOS == "darwin" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "arm64") {
+	if _, ok := PlatformRuntimeSpec(label); !ok {
+		return false, label
+	}
+	if runtime.GOOS == "darwin" {
 		return true, label
 	}
-	if runtime.GOOS == "linux" && runtime.GOARCH == "amd64" {
-		for _, loader := range []string{
-			"/lib64/ld-linux-x86-64.so.2",
-			"/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
-		} {
+	if runtime.GOOS == "linux" {
+		var loaders []string
+		switch runtime.GOARCH {
+		case "amd64":
+			loaders = []string{
+				"/lib64/ld-linux-x86-64.so.2",
+				"/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+			}
+		case "arm64":
+			loaders = []string{
+				"/lib/ld-linux-aarch64.so.1",
+				"/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
+				"/lib64/ld-linux-aarch64.so.1",
+			}
+		}
+		for _, loader := range loaders {
 			if _, err := os.Stat(loader); err == nil {
 				return true, label
 			}
