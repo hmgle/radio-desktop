@@ -2,7 +2,8 @@ node_modules/
 /dist/
 /build/
 /.mygo/
-/resources/darwin-*/
+/resources/darwin-*/bin/radio-speech-worker
+/resources/darwin-*/bin/radio-speech-worker.tmp
 mygo_windows_*.syso
 .DS_Store
 .zcode/
