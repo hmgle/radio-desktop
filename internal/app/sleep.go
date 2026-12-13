@@ -52,8 +52,15 @@ func (s *Service) SetSleepTimer(minutes int) (SleepTimer, error) {
 }
 
 // SetSleepTimerEnd arms the sleep timer to stop playback at the end of the
-// current podcast episode (blocking queue auto-next).
+// current podcast episode (blocking queue auto-next). Requires an active
+// podcast session so armed/ready states are never silently cleared on start.
 func (s *Service) SetSleepTimerEnd() (SleepTimer, error) {
+	s.mu.Lock()
+	activePodcast := s.currentEpisodeID != ""
+	s.mu.Unlock()
+	if !activePodcast {
+		return s.GetSleepTimer(), errors.New("no active podcast playback")
+	}
 	s.sleepMu.Lock()
 	defer s.sleepMu.Unlock()
 	if s.ctx.Err() != nil {

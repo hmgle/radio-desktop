@@ -331,9 +331,13 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
     expect(useRadio.getState().seekPodcast).toHaveBeenCalledWith(0);
   });
 
-  it("shows End of episode sleep timer option when playing a podcast", () => {
-    useRadio.setState({ mediaKind: "podcast", episode: sampleEpisode, playState: "playing" });
-    render(<SleepTimerControl />);
+  it("shows End of episode sleep timer option only for active podcast playback, not armed/ready", () => {
+    useRadio.setState({ mediaKind: "podcast", episode: sampleEpisode, playState: "ready", sessionId: 0 });
+    const { rerender } = render(<SleepTimerControl />);
+    expect(screen.queryByRole("option", { name: "End of episode" })).toBeNull();
+
+    useRadio.setState({ mediaKind: "podcast", episode: sampleEpisode, playState: "playing", sessionId: 1 });
+    rerender(<SleepTimerControl />);
     const select = screen.getByRole("combobox", { name: "Sleep timer" });
     fireEvent.change(select, { target: { value: "end" } });
     expect(useRadio.getState().setSleepTimerEnd).toHaveBeenCalledOnce();

@@ -436,6 +436,11 @@ func TestCurrentFavoriteSyncsForActivePodcastEpisode(t *testing.T) {
 	var uiUpdates atomic.Int32
 	svc.OnUIStateChange = func() { uiUpdates.Add(1) }
 
+	// SetSleepTimerEnd requires an active podcast session (rejected when idle/ready).
+	if _, err := svc.SetSleepTimerEnd(); err == nil {
+		t.Fatal("expected SetSleepTimerEnd error when no podcast session is active")
+	}
+
 	if _, err := svc.PodcastPlayEpisode(ep.ID, false); err != nil {
 		t.Fatal(err)
 	}

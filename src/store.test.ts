@@ -1004,4 +1004,43 @@ describe("podcast progress persistence and playback intent races", () => {
     expect(player.setVolume).toHaveBeenLastCalledWith(65);
     expect(player.setMuted).toHaveBeenLastCalledWith(false);
   });
+
+  it("preserves explicit seek while armed/ready for same-episode play without reporting session 0, and ignores it for fromStart or another episode", async () => {
+    const { Service } = await import("./mygo");
+    const { player } = await import("./player");
+    const { useRadio } = await import("./store");
+
+    const ep1 = makePodcastPlayInfo("ep-ready", 60);
+    const ep2 = makePodcastPlayInfo("ep-other", 61);
+    vi.mocked(Service.podcastPlayEpisode)
+      .mockReset()
+      .mockResolvedValueOnce(ep1)
+      .mockResolvedValueOnce(ep1)
+      .mockResolvedValueOnce(ep2);
+    vi.mocked(Service.podcastReportProgress).mockClear();
+
+    // Armed/ready state (e.g. startup resume="selection").
+    useRadio.setState({ mediaKind: "podcast", episode: ep1.episode, sessionId: 0, playState: "ready" });
+    vi.mocked(player.currentTimeSec).mockReturnValue(1.2);
+    useRadio.getState().seekPodcast(1.2);
+    expect(Service.podcastReportProgress).not.toHaveBeenCalled();
+
+    // Pressing play on the same armed episode starts at 1200ms, not 0.
+    await useRadio.getState().playPodcastEpisode("ep-ready");
+    expect(player.playVod).toHaveBeenLastCalledWith(expect.objectContaining({ startMs: 1200 }));
+
+    // Re-arm and seek, then explicitly play from start -> ignores ready seek.
+    useRadio.setState({ mediaKind: "podcast", episode: ep1.episode, sessionId: 0, playState: "ready" });
+    vi.mocked(player.currentTimeSec).mockReturnValue(55);
+    useRadio.getState().seekPodcast(55);
+    await useRadio.getState().playPodcastEpisode("ep-ready", { fromStart: true });
+    expect(player.playVod).toHaveBeenLastCalledWith(expect.objectContaining({ startMs: 0 }));
+
+    // Re-arm and seek on ep1, then play ep2 -> ignores ep1's ready seek.
+    useRadio.setState({ mediaKind: "podcast", episode: ep1.episode, sessionId: 0, playState: "ready" });
+    vi.mocked(player.currentTimeSec).mockReturnValue(88);
+    useRadio.getState().seekPodcast(88);
+    await useRadio.getState().playPodcastEpisode("ep-other");
+    expect(player.playVod).toHaveBeenLastCalledWith(expect.objectContaining({ startMs: 0 }));
+  });
 });

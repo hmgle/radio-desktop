@@ -132,6 +132,7 @@ let podcastProgressQueue: Promise<void> = Promise.resolve();
 let podcastProgressPending = 0;
 let podcastSessionCompleted = false;
 let podcastSessionEnded = false;
+let pendingReadySeek: { episodeId: string; positionMs: number } | null = null;
 let lastNonZeroVolume = 80;
 let playbackRetry: { station: Station } | null = null;
 
@@ -281,6 +282,7 @@ async function startPlayback(load: () => Promise<PlayInfo>, failedStation?: Stat
     stopProgressTimer();
     podcastSessionCompleted = false;
     podcastSessionEnded = false;
+    pendingReadySeek = null;
     const station = mergeFavorite(info.station, favorites);
     usePlaybackTime.getState().reset();
     useRadio.setState({
@@ -331,10 +333,13 @@ async function startPlayback(load: () => Promise<PlayInfo>, failedStation?: Stat
 async function startPodcastPlayback(
   load: () => Promise<PodcastPlayInfo>,
   queueMode: boolean,
+  fromStart = false,
 ) {
   restoreSeq++;
   const seq = ++playSeq;
   pendingPlayback = true;
+  const readySeek = pendingReadySeek;
+  pendingReadySeek = null;
   try {
     // Wait for active podcast flush (or in-flight stop/end commit) after claiming
     // playSeq so a concurrent stop or newer selection can never be hijacked.
@@ -358,6 +363,10 @@ async function startPodcastPlayback(
     pendingPlayback = false;
     podcastSessionCompleted = Boolean(info.episode.completed);
     podcastSessionEnded = false;
+    const startMs =
+      !fromStart && readySeek && readySeek.episodeId === info.episode.id
+        ? readySeek.positionMs
+        : info.startMs;
     const candidates = info.fallbackUrl ? [info.playUrl, info.fallbackUrl] : [info.playUrl];
     useRadio.setState({
       mediaKind: "podcast",
@@ -380,7 +389,7 @@ async function startPodcastPlayback(
       sessionId: info.sessionId,
       episode: info.episode,
       candidates,
-      startMs: info.startMs,
+      startMs,
       rate: info.rate,
       skipIntroSec: info.showSettings.skipIntro || 0,
       skipOutroSec: info.showSettings.skipOutro || 0,
@@ -521,6 +530,7 @@ export const useRadio = create<RadioState>((set, get) => ({
           podcastSessionEnded = true;
         }
         stopProgressTimer();
+        pendingReadySeek = null;
         restoreSeq++;
         playSeq++;
         pendingPlayback = false;
@@ -711,7 +721,7 @@ export const useRadio = create<RadioState>((set, get) => ({
     const fromStart = Boolean(opts?.fromStart);
     const queueMode = Boolean(opts?.queueMode);
     try {
-      await startPodcastPlayback(() => Service.podcastPlayEpisode(episodeId, fromStart), queueMode);
+      await startPodcastPlayback(() => Service.podcastPlayEpisode(episodeId, fromStart), queueMode, fromStart);
     } catch (e) {
       console.error("playPodcastEpisode failed", e);
       notifyError(e, () => get().playPodcastEpisode(episodeId, opts));
@@ -722,6 +732,13 @@ export const useRadio = create<RadioState>((set, get) => ({
     const s = get();
     if (s.mediaKind !== "podcast" || !s.episode) return;
     player.seek(seconds);
+    if (s.playState === "ready") {
+      pendingReadySeek = {
+        episodeId: s.episode.id,
+        positionMs: Math.max(0, Math.round(player.currentTimeSec() * 1000)),
+      };
+      return;
+    }
     void s.flushPodcastProgress(false);
   },
 
@@ -729,6 +746,13 @@ export const useRadio = create<RadioState>((set, get) => ({
     const s = get();
     if (s.mediaKind !== "podcast" || !s.episode) return;
     player.skipBy(deltaSeconds);
+    if (s.playState === "ready") {
+      pendingReadySeek = {
+        episodeId: s.episode.id,
+        positionMs: Math.max(0, Math.round(player.currentTimeSec() * 1000)),
+      };
+      return;
+    }
     void s.flushPodcastProgress(false);
   },
 

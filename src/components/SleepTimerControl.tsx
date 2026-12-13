@@ -38,7 +38,12 @@ function useSleepRemaining() {
 
 export function SleepTimerControl() {
   const { deadline, mode, minutes } = useSleepRemaining();
-  const isPodcast = useRadio((s) => s.mediaKind === "podcast" && s.episode !== null);
+  const canSleepEnd = useRadio(
+    (s) =>
+      s.mediaKind === "podcast" &&
+      s.episode !== null &&
+      (s.playState === "playing" || s.playState === "paused" || s.playState === "connecting"),
+  );
   const error = useRadio((s) => s.sleepError);
   const [busy, setBusy] = useState(false);
 
@@ -72,7 +77,7 @@ export function SleepTimerControl() {
             {m.minutes(v)}
           </option>
         ))}
-        {(isPodcast || mode === "end") && <option value="end">{m.sleepEndOfEpisode()}</option>}
+        {(canSleepEnd || mode === "end") && <option value="end">{m.sleepEndOfEpisode()}</option>}
       </select>
       {error && (
         <div role="alert" className="max-w-full text-xs text-red-500">
