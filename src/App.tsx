@@ -3,11 +3,13 @@ import { useLocale } from "./i18n";
 import { useEffect } from "react";
 import { currentWindow } from "mygo-runtime";
 import { isPodcastSource, useRadio } from "./store";
+import { useSettings } from "./settings";
 import { player } from "./player";
 import { Sidebar } from "./components/Sidebar";
 import { FilterBar } from "./components/FilterBar";
 import { StationList } from "./components/StationList";
 import { PlayerBar } from "./components/PlayerBar";
+import { PodcastSubtitleBar } from "./components/podcast/PodcastSubtitleBar";
 import { AddStationDialog, PlayURLDialog } from "./components/Dialogs";
 import { NowPlayingLayer } from "./components/NowPlayingLayer";
 import { TitleBar } from "./components/TitleBar";
@@ -60,8 +62,18 @@ export default function App() {
         !e.ctrlKey &&
         !e.altKey &&
         (e.key === "[" || e.key === "]");
+      const podcastSubtitles =
+        state.mediaKind === "podcast" &&
+        state.episode &&
+        !interactive &&
+        !state.settingsOpen &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        key === "c";
 
-      if (!navigation && !closeSettings && !togglePlayback && !podcastSkip && !podcastSpeed) return;
+      if (!navigation && !closeSettings && !togglePlayback && !podcastSkip && !podcastSpeed && !podcastSubtitles) return;
 
       // Allow Cmd/Ctrl+F (and other top-level navigation commands) to dismiss NowPlayingLayer,
       // while blocking when a real form/confirmation modal dialog is open.
@@ -77,6 +89,12 @@ export default function App() {
         e.preventDefault();
         const cur = player.getPlaybackRate();
         state.setPodcastRate(e.key === "[" ? cur - 0.25 : cur + 0.25);
+        return;
+      }
+      if (podcastSubtitles) {
+        e.preventDefault();
+        const cur = useSettings.getState().value.subtitleShowBar;
+        void useSettings.getState().update({ subtitleShowBar: !cur });
         return;
       }
       if (command && key === ",") {
@@ -163,6 +181,7 @@ export default function App() {
           {settingsOpen && <SettingsPage />}
         </main>
       </div>
+      <PodcastSubtitleBar />
       <PlayerBar />
       <NowPlayingLayer />
       <Toast />

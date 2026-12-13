@@ -3726,3 +3726,853 @@ func PodcastHTTP() string { return In(i18n.Locale()).PodcastHTTP() }
 func (msgs Messages) PodcastHTTP() string {
 	return Catalog.Format(msgs.locale, "podcastHTTP", nil)
 }
+
+// PodcastSubtitleChanged says "Episode audio changed while generating subtitles."
+// in the language the app shows.
+func PodcastSubtitleChanged() string { return In(i18n.Locale()).PodcastSubtitleChanged() }
+
+// PodcastSubtitleChanged says "Episode audio changed while generating subtitles."
+// in the language of msgs.
+func (msgs Messages) PodcastSubtitleChanged() string {
+	return Catalog.Format(msgs.locale, "podcastSubtitleChanged", nil)
+}
+
+// PodcastSubtitleBusy says "A subtitle task is already running."
+// in the language the app shows.
+func PodcastSubtitleBusy() string { return In(i18n.Locale()).PodcastSubtitleBusy() }
+
+// PodcastSubtitleBusy says "A subtitle task is already running."
+// in the language of msgs.
+func (msgs Messages) PodcastSubtitleBusy() string {
+	return Catalog.Format(msgs.locale, "podcastSubtitleBusy", nil)
+}
+
+// PodcastDownloadBusy says "Wait for the active episode download to finish before generating subtitles."
+// in the language the app shows.
+func PodcastDownloadBusy() string { return In(i18n.Locale()).PodcastDownloadBusy() }
+
+// PodcastDownloadBusy says "Wait for the active episode download to finish before generating subtitles."
+// in the language of msgs.
+func (msgs Messages) PodcastDownloadBusy() string {
+	return Catalog.Format(msgs.locale, "podcastDownloadBusy", nil)
+}
+
+// PodcastSubtitleWindowFailed says "Could not read audio window for transcription. Try downloading the episode first."
+// in the language the app shows.
+func PodcastSubtitleWindowFailed() string { return In(i18n.Locale()).PodcastSubtitleWindowFailed() }
+
+// PodcastSubtitleWindowFailed says "Could not read audio window for transcription. Try downloading the episode first."
+// in the language of msgs.
+func (msgs Messages) PodcastSubtitleWindowFailed() string {
+	return Catalog.Format(msgs.locale, "podcastSubtitleWindowFailed", nil)
+}
+
+// SubtitlePlatform says "Local speech recognition runtime is not supported on this platform."
+// in the language the app shows.
+func SubtitlePlatform() string { return In(i18n.Locale()).SubtitlePlatform() }
+
+// SubtitlePlatform says "Local speech recognition runtime is not supported on this platform."
+// in the language of msgs.
+func (msgs Messages) SubtitlePlatform() string {
+	return Catalog.Format(msgs.locale, "subtitlePlatform", nil)
+}
+
+// SubtitleRuntime says "Local speech recognition runtime is not ready. Set it up in Settings."
+// in the language the app shows.
+func SubtitleRuntime() string { return In(i18n.Locale()).SubtitleRuntime() }
+
+// SubtitleRuntime says "Local speech recognition runtime is not ready. Set it up in Settings."
+// in the language of msgs.
+func (msgs Messages) SubtitleRuntime() string {
+	return Catalog.Format(msgs.locale, "subtitleRuntime", nil)
+}
+
+// SubtitleModel says "Unknown or unsupported speech recognition model."
+// in the language the app shows.
+func SubtitleModel() string { return In(i18n.Locale()).SubtitleModel() }
+
+// SubtitleModel says "Unknown or unsupported speech recognition model."
+// in the language of msgs.
+func (msgs Messages) SubtitleModel() string {
+	return Catalog.Format(msgs.locale, "subtitleModel", nil)
+}
+
+// SubtitleIntegrity says "Speech model files are missing or failed SHA-256 verification."
+// in the language the app shows.
+func SubtitleIntegrity() string { return In(i18n.Locale()).SubtitleIntegrity() }
+
+// SubtitleIntegrity says "Speech model files are missing or failed SHA-256 verification."
+// in the language of msgs.
+func (msgs Messages) SubtitleIntegrity() string {
+	return Catalog.Format(msgs.locale, "subtitleIntegrity", nil)
+}
+
+// SubtitleSpace says "Not enough free disk space to download this speech model."
+// in the language the app shows.
+func SubtitleSpace() string { return In(i18n.Locale()).SubtitleSpace() }
+
+// SubtitleSpace says "Not enough free disk space to download this speech model."
+// in the language of msgs.
+func (msgs Messages) SubtitleSpace() string {
+	return Catalog.Format(msgs.locale, "subtitleSpace", nil)
+}
+
+// SubtitleBusy says "Another speech runtime or model task is already running."
+// in the language the app shows.
+func SubtitleBusy() string { return In(i18n.Locale()).SubtitleBusy() }
+
+// SubtitleBusy says "Another speech runtime or model task is already running."
+// in the language of msgs.
+func (msgs Messages) SubtitleBusy() string {
+	return Catalog.Format(msgs.locale, "subtitleBusy", nil)
+}
+
+// SubtitleSettings says "Invalid subtitle or speech recognition setting."
+// in the language the app shows.
+func SubtitleSettings() string { return In(i18n.Locale()).SubtitleSettings() }
+
+// SubtitleSettings says "Invalid subtitle or speech recognition setting."
+// in the language of msgs.
+func (msgs Messages) SubtitleSettings() string {
+	return Catalog.Format(msgs.locale, "subtitleSettings", nil)
+}
+
+// SubtitleFfmpeg says "FFmpeg was not found. Install FFmpeg or configure its path in Settings."
+// in the language the app shows.
+func SubtitleFfmpeg() string { return In(i18n.Locale()).SubtitleFfmpeg() }
+
+// SubtitleFfmpeg says "FFmpeg was not found. Install FFmpeg or configure its path in Settings."
+// in the language of msgs.
+func (msgs Messages) SubtitleFfmpeg() string {
+	return Catalog.Format(msgs.locale, "subtitleFfmpeg", nil)
+}
+
+// SubtitleUv says "uv was not found. Install uv or configure its path in Settings."
+// in the language the app shows.
+func SubtitleUv() string { return In(i18n.Locale()).SubtitleUv() }
+
+// SubtitleUv says "uv was not found. Install uv or configure its path in Settings."
+// in the language of msgs.
+func (msgs Messages) SubtitleUv() string {
+	return Catalog.Format(msgs.locale, "subtitleUv", nil)
+}
+
+// SubtitleTimeout says "Speech recognition worker timed out."
+// in the language the app shows.
+func SubtitleTimeout() string { return In(i18n.Locale()).SubtitleTimeout() }
+
+// SubtitleTimeout says "Speech recognition worker timed out."
+// in the language of msgs.
+func (msgs Messages) SubtitleTimeout() string {
+	return Catalog.Format(msgs.locale, "subtitleTimeout", nil)
+}
+
+// PodcastGenerateSubtitles says "Generate live subtitles"
+// in the language the app shows.
+func PodcastGenerateSubtitles() string { return In(i18n.Locale()).PodcastGenerateSubtitles() }
+
+// PodcastGenerateSubtitles says "Generate live subtitles"
+// in the language of msgs.
+func (msgs Messages) PodcastGenerateSubtitles() string {
+	return Catalog.Format(msgs.locale, "podcastGenerateSubtitles", nil)
+}
+
+// PodcastResumeSubtitles says "Resume generating"
+// in the language the app shows.
+func PodcastResumeSubtitles() string { return In(i18n.Locale()).PodcastResumeSubtitles() }
+
+// PodcastResumeSubtitles says "Resume generating"
+// in the language of msgs.
+func (msgs Messages) PodcastResumeSubtitles() string {
+	return Catalog.Format(msgs.locale, "podcastResumeSubtitles", nil)
+}
+
+// PodcastStopSubtitles says "Stop generating"
+// in the language the app shows.
+func PodcastStopSubtitles() string { return In(i18n.Locale()).PodcastStopSubtitles() }
+
+// PodcastStopSubtitles says "Stop generating"
+// in the language of msgs.
+func (msgs Messages) PodcastStopSubtitles() string {
+	return Catalog.Format(msgs.locale, "podcastStopSubtitles", nil)
+}
+
+// PodcastExportSubtitles says "Export VTT / SRT…"
+// in the language the app shows.
+func PodcastExportSubtitles() string { return In(i18n.Locale()).PodcastExportSubtitles() }
+
+// PodcastExportSubtitles says "Export VTT / SRT…"
+// in the language of msgs.
+func (msgs Messages) PodcastExportSubtitles() string {
+	return Catalog.Format(msgs.locale, "podcastExportSubtitles", nil)
+}
+
+// PodcastExportedSubtitles says "Subtitles exported."
+// in the language the app shows.
+func PodcastExportedSubtitles() string { return In(i18n.Locale()).PodcastExportedSubtitles() }
+
+// PodcastExportedSubtitles says "Subtitles exported."
+// in the language of msgs.
+func (msgs Messages) PodcastExportedSubtitles() string {
+	return Catalog.Format(msgs.locale, "podcastExportedSubtitles", nil)
+}
+
+// PodcastSubtitleBarToggle says "Toggle live subtitles"
+// in the language the app shows.
+func PodcastSubtitleBarToggle() string { return In(i18n.Locale()).PodcastSubtitleBarToggle() }
+
+// PodcastSubtitleBarToggle says "Toggle live subtitles"
+// in the language of msgs.
+func (msgs Messages) PodcastSubtitleBarToggle() string {
+	return Catalog.Format(msgs.locale, "podcastSubtitleBarToggle", nil)
+}
+
+// PodcastOpenFullSubtitles says "Full transcript"
+// in the language the app shows.
+func PodcastOpenFullSubtitles() string { return In(i18n.Locale()).PodcastOpenFullSubtitles() }
+
+// PodcastOpenFullSubtitles says "Full transcript"
+// in the language of msgs.
+func (msgs Messages) PodcastOpenFullSubtitles() string {
+	return Catalog.Format(msgs.locale, "podcastOpenFullSubtitles", nil)
+}
+
+// PodcastCloseSubtitleBar says "Hide subtitle bar"
+// in the language the app shows.
+func PodcastCloseSubtitleBar() string { return In(i18n.Locale()).PodcastCloseSubtitleBar() }
+
+// PodcastCloseSubtitleBar says "Hide subtitle bar"
+// in the language of msgs.
+func (msgs Messages) PodcastCloseSubtitleBar() string {
+	return Catalog.Format(msgs.locale, "podcastCloseSubtitleBar", nil)
+}
+
+// PodcastSubtitleLoadingModel says "Loading speech model…"
+// in the language the app shows.
+func PodcastSubtitleLoadingModel() string { return In(i18n.Locale()).PodcastSubtitleLoadingModel() }
+
+// PodcastSubtitleLoadingModel says "Loading speech model…"
+// in the language of msgs.
+func (msgs Messages) PodcastSubtitleLoadingModel() string {
+	return Catalog.Format(msgs.locale, "podcastSubtitleLoadingModel", nil)
+}
+
+// PodcastSubtitleGenerating says "Generating live subtitles"
+// in the language the app shows.
+func PodcastSubtitleGenerating() string { return In(i18n.Locale()).PodcastSubtitleGenerating() }
+
+// PodcastSubtitleGenerating says "Generating live subtitles"
+// in the language of msgs.
+func (msgs Messages) PodcastSubtitleGenerating() string {
+	return Catalog.Format(msgs.locale, "podcastSubtitleGenerating", nil)
+}
+
+// PodcastSubtitleWaitingSpeech says "Listening for speech…"
+// in the language the app shows.
+func PodcastSubtitleWaitingSpeech() string { return In(i18n.Locale()).PodcastSubtitleWaitingSpeech() }
+
+// PodcastSubtitleWaitingSpeech says "Listening for speech…"
+// in the language of msgs.
+func (msgs Messages) PodcastSubtitleWaitingSpeech() string {
+	return Catalog.Format(msgs.locale, "podcastSubtitleWaitingSpeech", nil)
+}
+
+// PodcastSubtitleSearchPlaceholder says "Search subtitles…"
+// in the language the app shows.
+func PodcastSubtitleSearchPlaceholder() string {
+	return In(i18n.Locale()).PodcastSubtitleSearchPlaceholder()
+}
+
+// PodcastSubtitleSearchPlaceholder says "Search subtitles…"
+// in the language of msgs.
+func (msgs Messages) PodcastSubtitleSearchPlaceholder() string {
+	return Catalog.Format(msgs.locale, "podcastSubtitleSearchPlaceholder", nil)
+}
+
+// PodcastSubtitleSearchCount says "{count, number} matches"
+// in the language the app shows.
+func PodcastSubtitleSearchCount(count int) string {
+	return In(i18n.Locale()).PodcastSubtitleSearchCount(count)
+}
+
+// PodcastSubtitleSearchCount says "{count, number} matches"
+// in the language of msgs.
+func (msgs Messages) PodcastSubtitleSearchCount(count int) string {
+	return Catalog.Format(msgs.locale, "podcastSubtitleSearchCount", map[string]any{"count": count})
+}
+
+// PodcastSubtitleNoMatches says "No matching subtitle lines."
+// in the language the app shows.
+func PodcastSubtitleNoMatches() string { return In(i18n.Locale()).PodcastSubtitleNoMatches() }
+
+// PodcastSubtitleNoMatches says "No matching subtitle lines."
+// in the language of msgs.
+func (msgs Messages) PodcastSubtitleNoMatches() string {
+	return Catalog.Format(msgs.locale, "podcastSubtitleNoMatches", nil)
+}
+
+// PodcastSubtitlePartialNotice says "Partial local subtitles cached — resume to finish the full episode."
+// in the language the app shows.
+func PodcastSubtitlePartialNotice() string { return In(i18n.Locale()).PodcastSubtitlePartialNotice() }
+
+// PodcastSubtitlePartialNotice says "Partial local subtitles cached — resume to finish the full episode."
+// in the language of msgs.
+func (msgs Messages) PodcastSubtitlePartialNotice() string {
+	return Catalog.Format(msgs.locale, "podcastSubtitlePartialNotice", nil)
+}
+
+// PodcastSubtitleOtherRunning says "Generating subtitles for \"{title}\""
+// in the language the app shows.
+func PodcastSubtitleOtherRunning(title string) string {
+	return In(i18n.Locale()).PodcastSubtitleOtherRunning(title)
+}
+
+// PodcastSubtitleOtherRunning says "Generating subtitles for \"{title}\""
+// in the language of msgs.
+func (msgs Messages) PodcastSubtitleOtherRunning(title string) string {
+	return Catalog.Format(msgs.locale, "podcastSubtitleOtherRunning", map[string]any{"title": title})
+}
+
+// PodcastSubtitleDone says "Subtitles ready ({count, number} lines)"
+// in the language the app shows.
+func PodcastSubtitleDone(count int) string { return In(i18n.Locale()).PodcastSubtitleDone(count) }
+
+// PodcastSubtitleDone says "Subtitles ready ({count, number} lines)"
+// in the language of msgs.
+func (msgs Messages) PodcastSubtitleDone(count int) string {
+	return Catalog.Format(msgs.locale, "podcastSubtitleDone", map[string]any{"count": count})
+}
+
+// PodcastSubtitleLinesCount says "{count, number} lines"
+// in the language the app shows.
+func PodcastSubtitleLinesCount(count int) string {
+	return In(i18n.Locale()).PodcastSubtitleLinesCount(count)
+}
+
+// PodcastSubtitleLinesCount says "{count, number} lines"
+// in the language of msgs.
+func (msgs Messages) PodcastSubtitleLinesCount(count int) string {
+	return Catalog.Format(msgs.locale, "podcastSubtitleLinesCount", map[string]any{"count": count})
+}
+
+// PodcastSubtitleSourceFeed says "Feed"
+// in the language the app shows.
+func PodcastSubtitleSourceFeed() string { return In(i18n.Locale()).PodcastSubtitleSourceFeed() }
+
+// PodcastSubtitleSourceFeed says "Feed"
+// in the language of msgs.
+func (msgs Messages) PodcastSubtitleSourceFeed() string {
+	return Catalog.Format(msgs.locale, "podcastSubtitleSourceFeed", nil)
+}
+
+// PodcastSubtitleSourceImport says "Imported"
+// in the language the app shows.
+func PodcastSubtitleSourceImport() string { return In(i18n.Locale()).PodcastSubtitleSourceImport() }
+
+// PodcastSubtitleSourceImport says "Imported"
+// in the language of msgs.
+func (msgs Messages) PodcastSubtitleSourceImport() string {
+	return Catalog.Format(msgs.locale, "podcastSubtitleSourceImport", nil)
+}
+
+// PodcastSubtitleSourceASR says "Local ASR"
+// in the language the app shows.
+func PodcastSubtitleSourceASR() string { return In(i18n.Locale()).PodcastSubtitleSourceASR() }
+
+// PodcastSubtitleSourceASR says "Local ASR"
+// in the language of msgs.
+func (msgs Messages) PodcastSubtitleSourceASR() string {
+	return Catalog.Format(msgs.locale, "podcastSubtitleSourceASR", nil)
+}
+
+// PodcastSubtitleSourcePartial says "Partial ASR"
+// in the language the app shows.
+func PodcastSubtitleSourcePartial() string { return In(i18n.Locale()).PodcastSubtitleSourcePartial() }
+
+// PodcastSubtitleSourcePartial says "Partial ASR"
+// in the language of msgs.
+func (msgs Messages) PodcastSubtitleSourcePartial() string {
+	return Catalog.Format(msgs.locale, "podcastSubtitleSourcePartial", nil)
+}
+
+// PodcastSubtitleConfigure says "Configure speech recognition…"
+// in the language the app shows.
+func PodcastSubtitleConfigure() string { return In(i18n.Locale()).PodcastSubtitleConfigure() }
+
+// PodcastSubtitleConfigure says "Configure speech recognition…"
+// in the language of msgs.
+func (msgs Messages) PodcastSubtitleConfigure() string {
+	return Catalog.Format(msgs.locale, "podcastSubtitleConfigure", nil)
+}
+
+// ShortcutPodcastSubtitles says "Toggle live subtitle bar (podcast)"
+// in the language the app shows.
+func ShortcutPodcastSubtitles() string { return In(i18n.Locale()).ShortcutPodcastSubtitles() }
+
+// ShortcutPodcastSubtitles says "Toggle live subtitle bar (podcast)"
+// in the language of msgs.
+func (msgs Messages) ShortcutPodcastSubtitles() string {
+	return Catalog.Format(msgs.locale, "shortcutPodcastSubtitles", nil)
+}
+
+// SubtitleGroup says "Subtitles & Speech Recognition"
+// in the language the app shows.
+func SubtitleGroup() string { return In(i18n.Locale()).SubtitleGroup() }
+
+// SubtitleGroup says "Subtitles & Speech Recognition"
+// in the language of msgs.
+func (msgs Messages) SubtitleGroup() string {
+	return Catalog.Format(msgs.locale, "subtitleGroup", nil)
+}
+
+// SubtitleEnvTitle says "Local speech runtime"
+// in the language the app shows.
+func SubtitleEnvTitle() string { return In(i18n.Locale()).SubtitleEnvTitle() }
+
+// SubtitleEnvTitle says "Local speech runtime"
+// in the language of msgs.
+func (msgs Messages) SubtitleEnvTitle() string {
+	return Catalog.Format(msgs.locale, "subtitleEnvTitle", nil)
+}
+
+// SubtitleEnvHint says "Uses an isolated Python 3.12 runtime (sherpa-onnx) installed via uv and FFmpeg for local, offline-capable podcast cap…"
+// in the language the app shows.
+func SubtitleEnvHint() string { return In(i18n.Locale()).SubtitleEnvHint() }
+
+// SubtitleEnvHint says "Uses an isolated Python 3.12 runtime (sherpa-onnx) installed via uv and FFmpeg for local, offline-capable podcast cap…"
+// in the language of msgs.
+func (msgs Messages) SubtitleEnvHint() string {
+	return Catalog.Format(msgs.locale, "subtitleEnvHint", nil)
+}
+
+// SubtitlePlatformStatus says "Platform"
+// in the language the app shows.
+func SubtitlePlatformStatus() string { return In(i18n.Locale()).SubtitlePlatformStatus() }
+
+// SubtitlePlatformStatus says "Platform"
+// in the language of msgs.
+func (msgs Messages) SubtitlePlatformStatus() string {
+	return Catalog.Format(msgs.locale, "subtitlePlatformStatus", nil)
+}
+
+// SubtitlePlatformUnsupported says "Local ASR runtime is not supported on this platform (RSS subtitles and VTT/SRT import/export remain available)."
+// in the language the app shows.
+func SubtitlePlatformUnsupported() string { return In(i18n.Locale()).SubtitlePlatformUnsupported() }
+
+// SubtitlePlatformUnsupported says "Local ASR runtime is not supported on this platform (RSS subtitles and VTT/SRT import/export remain available)."
+// in the language of msgs.
+func (msgs Messages) SubtitlePlatformUnsupported() string {
+	return Catalog.Format(msgs.locale, "subtitlePlatformUnsupported", nil)
+}
+
+// SubtitleReady says "Ready"
+// in the language the app shows.
+func SubtitleReady() string { return In(i18n.Locale()).SubtitleReady() }
+
+// SubtitleReady says "Ready"
+// in the language of msgs.
+func (msgs Messages) SubtitleReady() string {
+	return Catalog.Format(msgs.locale, "subtitleReady", nil)
+}
+
+// SubtitleNotReady says "Not installed"
+// in the language the app shows.
+func SubtitleNotReady() string { return In(i18n.Locale()).SubtitleNotReady() }
+
+// SubtitleNotReady says "Not installed"
+// in the language of msgs.
+func (msgs Messages) SubtitleNotReady() string {
+	return Catalog.Format(msgs.locale, "subtitleNotReady", nil)
+}
+
+// SubtitleMissingTool says "Not found"
+// in the language the app shows.
+func SubtitleMissingTool() string { return In(i18n.Locale()).SubtitleMissingTool() }
+
+// SubtitleMissingTool says "Not found"
+// in the language of msgs.
+func (msgs Messages) SubtitleMissingTool() string {
+	return Catalog.Format(msgs.locale, "subtitleMissingTool", nil)
+}
+
+// SubtitleSetupRuntime says "Setup runtime"
+// in the language the app shows.
+func SubtitleSetupRuntime() string { return In(i18n.Locale()).SubtitleSetupRuntime() }
+
+// SubtitleSetupRuntime says "Setup runtime"
+// in the language of msgs.
+func (msgs Messages) SubtitleSetupRuntime() string {
+	return Catalog.Format(msgs.locale, "subtitleSetupRuntime", nil)
+}
+
+// SubtitleSettingUp says "Setting up runtime…"
+// in the language the app shows.
+func SubtitleSettingUp() string { return In(i18n.Locale()).SubtitleSettingUp() }
+
+// SubtitleSettingUp says "Setting up runtime…"
+// in the language of msgs.
+func (msgs Messages) SubtitleSettingUp() string {
+	return Catalog.Format(msgs.locale, "subtitleSettingUp", nil)
+}
+
+// SubtitleRecheck says "Re-check"
+// in the language the app shows.
+func SubtitleRecheck() string { return In(i18n.Locale()).SubtitleRecheck() }
+
+// SubtitleRecheck says "Re-check"
+// in the language of msgs.
+func (msgs Messages) SubtitleRecheck() string {
+	return Catalog.Format(msgs.locale, "subtitleRecheck", nil)
+}
+
+// SubtitleModelsTitle says "Speech models"
+// in the language the app shows.
+func SubtitleModelsTitle() string { return In(i18n.Locale()).SubtitleModelsTitle() }
+
+// SubtitleModelsTitle says "Speech models"
+// in the language of msgs.
+func (msgs Messages) SubtitleModelsTitle() string {
+	return Catalog.Format(msgs.locale, "subtitleModelsTitle", nil)
+}
+
+// SubtitleModelsHint says "Models are downloaded on demand with SHA-256 verification and stored locally. Silero VAD (~0.6 MB) is installed autom…"
+// in the language the app shows.
+func SubtitleModelsHint() string { return In(i18n.Locale()).SubtitleModelsHint() }
+
+// SubtitleModelsHint says "Models are downloaded on demand with SHA-256 verification and stored locally. Silero VAD (~0.6 MB) is installed autom…"
+// in the language of msgs.
+func (msgs Messages) SubtitleModelsHint() string {
+	return Catalog.Format(msgs.locale, "subtitleModelsHint", nil)
+}
+
+// SubtitleModelDefault says "Multilingual (zh / yue / en / ja / ko), punctuation & ITN"
+// in the language the app shows.
+func SubtitleModelDefault() string { return In(i18n.Locale()).SubtitleModelDefault() }
+
+// SubtitleModelDefault says "Multilingual (zh / yue / en / ja / ko), punctuation & ITN"
+// in the language of msgs.
+func (msgs Messages) SubtitleModelDefault() string {
+	return Catalog.Format(msgs.locale, "subtitleModelDefault", nil)
+}
+
+// SubtitleModelYue says "Cantonese fine-tune (WenetSpeech-Yue), no punctuation"
+// in the language the app shows.
+func SubtitleModelYue() string { return In(i18n.Locale()).SubtitleModelYue() }
+
+// SubtitleModelYue says "Cantonese fine-tune (WenetSpeech-Yue), no punctuation"
+// in the language of msgs.
+func (msgs Messages) SubtitleModelYue() string {
+	return Catalog.Format(msgs.locale, "subtitleModelYue", nil)
+}
+
+// SubtitleModelQwen3 says "Broad multilingual (Qwen3-ASR 0.6B), higher memory usage"
+// in the language the app shows.
+func SubtitleModelQwen3() string { return In(i18n.Locale()).SubtitleModelQwen3() }
+
+// SubtitleModelQwen3 says "Broad multilingual (Qwen3-ASR 0.6B), higher memory usage"
+// in the language of msgs.
+func (msgs Messages) SubtitleModelQwen3() string {
+	return Catalog.Format(msgs.locale, "subtitleModelQwen3", nil)
+}
+
+// SubtitleModelInstalled says "Installed"
+// in the language the app shows.
+func SubtitleModelInstalled() string { return In(i18n.Locale()).SubtitleModelInstalled() }
+
+// SubtitleModelInstalled says "Installed"
+// in the language of msgs.
+func (msgs Messages) SubtitleModelInstalled() string {
+	return Catalog.Format(msgs.locale, "subtitleModelInstalled", nil)
+}
+
+// SubtitleModelNotInstalled says "Not installed"
+// in the language the app shows.
+func SubtitleModelNotInstalled() string { return In(i18n.Locale()).SubtitleModelNotInstalled() }
+
+// SubtitleModelNotInstalled says "Not installed"
+// in the language of msgs.
+func (msgs Messages) SubtitleModelNotInstalled() string {
+	return Catalog.Format(msgs.locale, "subtitleModelNotInstalled", nil)
+}
+
+// SubtitleModelActive says "Active"
+// in the language the app shows.
+func SubtitleModelActive() string { return In(i18n.Locale()).SubtitleModelActive() }
+
+// SubtitleModelActive says "Active"
+// in the language of msgs.
+func (msgs Messages) SubtitleModelActive() string {
+	return Catalog.Format(msgs.locale, "subtitleModelActive", nil)
+}
+
+// SubtitleModelUse says "Use"
+// in the language the app shows.
+func SubtitleModelUse() string { return In(i18n.Locale()).SubtitleModelUse() }
+
+// SubtitleModelUse says "Use"
+// in the language of msgs.
+func (msgs Messages) SubtitleModelUse() string {
+	return Catalog.Format(msgs.locale, "subtitleModelUse", nil)
+}
+
+// SubtitleModelInstall says "Download"
+// in the language the app shows.
+func SubtitleModelInstall() string { return In(i18n.Locale()).SubtitleModelInstall() }
+
+// SubtitleModelInstall says "Download"
+// in the language of msgs.
+func (msgs Messages) SubtitleModelInstall() string {
+	return Catalog.Format(msgs.locale, "subtitleModelInstall", nil)
+}
+
+// SubtitleModelVerify says "Verify"
+// in the language the app shows.
+func SubtitleModelVerify() string { return In(i18n.Locale()).SubtitleModelVerify() }
+
+// SubtitleModelVerify says "Verify"
+// in the language of msgs.
+func (msgs Messages) SubtitleModelVerify() string {
+	return Catalog.Format(msgs.locale, "subtitleModelVerify", nil)
+}
+
+// SubtitleModelVerified says "Model integrity verified."
+// in the language the app shows.
+func SubtitleModelVerified() string { return In(i18n.Locale()).SubtitleModelVerified() }
+
+// SubtitleModelVerified says "Model integrity verified."
+// in the language of msgs.
+func (msgs Messages) SubtitleModelVerified() string {
+	return Catalog.Format(msgs.locale, "subtitleModelVerified", nil)
+}
+
+// SubtitleModelRemove says "Remove"
+// in the language the app shows.
+func SubtitleModelRemove() string { return In(i18n.Locale()).SubtitleModelRemove() }
+
+// SubtitleModelRemove says "Remove"
+// in the language of msgs.
+func (msgs Messages) SubtitleModelRemove() string {
+	return Catalog.Format(msgs.locale, "subtitleModelRemove", nil)
+}
+
+// SubtitleLicense says "License"
+// in the language the app shows.
+func SubtitleLicense() string { return In(i18n.Locale()).SubtitleLicense() }
+
+// SubtitleLicense says "License"
+// in the language of msgs.
+func (msgs Messages) SubtitleLicense() string {
+	return Catalog.Format(msgs.locale, "subtitleLicense", nil)
+}
+
+// SubtitleLanguage says "Recognition language"
+// in the language the app shows.
+func SubtitleLanguage() string { return In(i18n.Locale()).SubtitleLanguage() }
+
+// SubtitleLanguage says "Recognition language"
+// in the language of msgs.
+func (msgs Messages) SubtitleLanguage() string {
+	return Catalog.Format(msgs.locale, "subtitleLanguage", nil)
+}
+
+// SubtitleLanguageHint says "Used by SenseVoice multilingual model. Qwen3 uses auto detection; SenseVoice-Yue uses Cantonese (yue)."
+// in the language the app shows.
+func SubtitleLanguageHint() string { return In(i18n.Locale()).SubtitleLanguageHint() }
+
+// SubtitleLanguageHint says "Used by SenseVoice multilingual model. Qwen3 uses auto detection; SenseVoice-Yue uses Cantonese (yue)."
+// in the language of msgs.
+func (msgs Messages) SubtitleLanguageHint() string {
+	return Catalog.Format(msgs.locale, "subtitleLanguageHint", nil)
+}
+
+// SubtitleLangAuto says "Auto detect"
+// in the language the app shows.
+func SubtitleLangAuto() string { return In(i18n.Locale()).SubtitleLangAuto() }
+
+// SubtitleLangAuto says "Auto detect"
+// in the language of msgs.
+func (msgs Messages) SubtitleLangAuto() string {
+	return Catalog.Format(msgs.locale, "subtitleLangAuto", nil)
+}
+
+// SubtitleLangZh says "Mandarin Chinese (zh)"
+// in the language the app shows.
+func SubtitleLangZh() string { return In(i18n.Locale()).SubtitleLangZh() }
+
+// SubtitleLangZh says "Mandarin Chinese (zh)"
+// in the language of msgs.
+func (msgs Messages) SubtitleLangZh() string {
+	return Catalog.Format(msgs.locale, "subtitleLangZh", nil)
+}
+
+// SubtitleLangYue says "Cantonese (yue)"
+// in the language the app shows.
+func SubtitleLangYue() string { return In(i18n.Locale()).SubtitleLangYue() }
+
+// SubtitleLangYue says "Cantonese (yue)"
+// in the language of msgs.
+func (msgs Messages) SubtitleLangYue() string {
+	return Catalog.Format(msgs.locale, "subtitleLangYue", nil)
+}
+
+// SubtitleLangEn says "English (en)"
+// in the language the app shows.
+func SubtitleLangEn() string { return In(i18n.Locale()).SubtitleLangEn() }
+
+// SubtitleLangEn says "English (en)"
+// in the language of msgs.
+func (msgs Messages) SubtitleLangEn() string {
+	return Catalog.Format(msgs.locale, "subtitleLangEn", nil)
+}
+
+// SubtitleLangJa says "Japanese (ja)"
+// in the language the app shows.
+func SubtitleLangJa() string { return In(i18n.Locale()).SubtitleLangJa() }
+
+// SubtitleLangJa says "Japanese (ja)"
+// in the language of msgs.
+func (msgs Messages) SubtitleLangJa() string {
+	return Catalog.Format(msgs.locale, "subtitleLangJa", nil)
+}
+
+// SubtitleLangKo says "Korean (ko)"
+// in the language the app shows.
+func SubtitleLangKo() string { return In(i18n.Locale()).SubtitleLangKo() }
+
+// SubtitleLangKo says "Korean (ko)"
+// in the language of msgs.
+func (msgs Messages) SubtitleLangKo() string {
+	return Catalog.Format(msgs.locale, "subtitleLangKo", nil)
+}
+
+// SubtitleThreads says "CPU threads"
+// in the language the app shows.
+func SubtitleThreads() string { return In(i18n.Locale()).SubtitleThreads() }
+
+// SubtitleThreads says "CPU threads"
+// in the language of msgs.
+func (msgs Messages) SubtitleThreads() string {
+	return Catalog.Format(msgs.locale, "subtitleThreads", nil)
+}
+
+// SubtitleThreadsHint says "0 uses half of your logical CPU cores (clamped to 1–4). Explicit range: 1–32."
+// in the language the app shows.
+func SubtitleThreadsHint() string { return In(i18n.Locale()).SubtitleThreadsHint() }
+
+// SubtitleThreadsHint says "0 uses half of your logical CPU cores (clamped to 1–4). Explicit range: 1–32."
+// in the language of msgs.
+func (msgs Messages) SubtitleThreadsHint() string {
+	return Catalog.Format(msgs.locale, "subtitleThreadsHint", nil)
+}
+
+// SubtitleMaxSegmentSecs says "Max VAD segment (seconds)"
+// in the language the app shows.
+func SubtitleMaxSegmentSecs() string { return In(i18n.Locale()).SubtitleMaxSegmentSecs() }
+
+// SubtitleMaxSegmentSecs says "Max VAD segment (seconds)"
+// in the language of msgs.
+func (msgs Messages) SubtitleMaxSegmentSecs() string {
+	return Catalog.Format(msgs.locale, "subtitleMaxSegmentSecs", nil)
+}
+
+// SubtitleMaxSegmentSecsHint says "Target speech chunk duration for Silero VAD (2–8 seconds, default 8)."
+// in the language the app shows.
+func SubtitleMaxSegmentSecsHint() string { return In(i18n.Locale()).SubtitleMaxSegmentSecsHint() }
+
+// SubtitleMaxSegmentSecsHint says "Target speech chunk duration for Silero VAD (2–8 seconds, default 8)."
+// in the language of msgs.
+func (msgs Messages) SubtitleMaxSegmentSecsHint() string {
+	return Catalog.Format(msgs.locale, "subtitleMaxSegmentSecsHint", nil)
+}
+
+// SubtitleAdvanced says "Advanced paths & mirror"
+// in the language the app shows.
+func SubtitleAdvanced() string { return In(i18n.Locale()).SubtitleAdvanced() }
+
+// SubtitleAdvanced says "Advanced paths & mirror"
+// in the language of msgs.
+func (msgs Messages) SubtitleAdvanced() string {
+	return Catalog.Format(msgs.locale, "subtitleAdvanced", nil)
+}
+
+// SubtitleModelMirror says "Model download mirror URL"
+// in the language the app shows.
+func SubtitleModelMirror() string { return In(i18n.Locale()).SubtitleModelMirror() }
+
+// SubtitleModelMirror says "Model download mirror URL"
+// in the language of msgs.
+func (msgs Messages) SubtitleModelMirror() string {
+	return Catalog.Format(msgs.locale, "subtitleModelMirror", nil)
+}
+
+// SubtitleModelMirrorHint says "Optional HTTP(S) base URL (<base>/<model-id>/<file>). Falls back to canonical source on error; SHA-256 is always veri…"
+// in the language the app shows.
+func SubtitleModelMirrorHint() string { return In(i18n.Locale()).SubtitleModelMirrorHint() }
+
+// SubtitleModelMirrorHint says "Optional HTTP(S) base URL (<base>/<model-id>/<file>). Falls back to canonical source on error; SHA-256 is always veri…"
+// in the language of msgs.
+func (msgs Messages) SubtitleModelMirrorHint() string {
+	return Catalog.Format(msgs.locale, "subtitleModelMirrorHint", nil)
+}
+
+// SubtitleUvPath says "uv executable"
+// in the language the app shows.
+func SubtitleUvPath() string { return In(i18n.Locale()).SubtitleUvPath() }
+
+// SubtitleUvPath says "uv executable"
+// in the language of msgs.
+func (msgs Messages) SubtitleUvPath() string {
+	return Catalog.Format(msgs.locale, "subtitleUvPath", nil)
+}
+
+// SubtitleFfmpegPath says "ffmpeg executable"
+// in the language the app shows.
+func SubtitleFfmpegPath() string { return In(i18n.Locale()).SubtitleFfmpegPath() }
+
+// SubtitleFfmpegPath says "ffmpeg executable"
+// in the language of msgs.
+func (msgs Messages) SubtitleFfmpegPath() string {
+	return Catalog.Format(msgs.locale, "subtitleFfmpegPath", nil)
+}
+
+// SubtitleDownloadingFile says "Downloading {file}"
+// in the language the app shows.
+func SubtitleDownloadingFile(file string) string {
+	return In(i18n.Locale()).SubtitleDownloadingFile(file)
+}
+
+// SubtitleDownloadingFile says "Downloading {file}"
+// in the language of msgs.
+func (msgs Messages) SubtitleDownloadingFile(file string) string {
+	return Catalog.Format(msgs.locale, "subtitleDownloadingFile", map[string]any{"file": file})
+}
+
+// SubtitleVerifying says "Verifying SHA-256…"
+// in the language the app shows.
+func SubtitleVerifying() string { return In(i18n.Locale()).SubtitleVerifying() }
+
+// SubtitleVerifying says "Verifying SHA-256…"
+// in the language of msgs.
+func (msgs Messages) SubtitleVerifying() string {
+	return Catalog.Format(msgs.locale, "subtitleVerifying", nil)
+}
+
+// SubtitleSetupVenv says "Creating Python 3.12 environment…"
+// in the language the app shows.
+func SubtitleSetupVenv() string { return In(i18n.Locale()).SubtitleSetupVenv() }
+
+// SubtitleSetupVenv says "Creating Python 3.12 environment…"
+// in the language of msgs.
+func (msgs Messages) SubtitleSetupVenv() string {
+	return Catalog.Format(msgs.locale, "subtitleSetupVenv", nil)
+}
+
+// SubtitleSetupPackages says "Installing sherpa-onnx & numpy…"
+// in the language the app shows.
+func SubtitleSetupPackages() string { return In(i18n.Locale()).SubtitleSetupPackages() }
+
+// SubtitleSetupPackages says "Installing sherpa-onnx & numpy…"
+// in the language of msgs.
+func (msgs Messages) SubtitleSetupPackages() string {
+	return Catalog.Format(msgs.locale, "subtitleSetupPackages", nil)
+}

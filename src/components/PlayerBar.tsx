@@ -4,7 +4,9 @@ import { messages as m } from "../locales";
 import { useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useRadio } from "../store";
+import { useSettings } from "../settings";
 import { usePlaybackTime } from "../stores/playbackTime";
+import { usePodcast } from "../stores/podcast";
 import { EqBars, HeartIcon, RadioIcon, CountryFlag } from "./ui";
 import { PodcastIcon } from "./podcast/EpisodeRow";
 import { formatTimeSec, SPEED_PRESETS } from "./podcast/format";
@@ -111,6 +113,35 @@ function PodcastSpeedButton() {
       className="rounded-lg border border-neutral-300 px-2 py-1 text-xs font-medium tabular-nums text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
     >
       {rate}x
+    </button>
+  );
+}
+
+function PodcastSubtitleButton({ episodeId }: { episodeId: string }) {
+  const showBar = useSettings((s) => s.value.subtitleShowBar);
+  const generating = usePodcast(
+    (s) => s.subtitleJob?.episodeId === episodeId && (s.subtitleJob.status === "loading" || s.subtitleJob.status === "generating"),
+  );
+  return (
+    <button
+      type="button"
+      onClick={() => void useSettings.getState().update({ subtitleShowBar: !showBar })}
+      aria-label={m.podcastSubtitleBarToggle()}
+      aria-pressed={showBar}
+      title={m.podcastSubtitleBarToggle()}
+      className={`relative rounded-lg border px-2 py-1 text-xs font-semibold transition-colors ${
+        showBar
+          ? "border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent)]"
+          : "border-neutral-300 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+      }`}
+    >
+      CC
+      {generating && (
+        <span
+          aria-hidden="true"
+          className="absolute -right-0.5 -top-0.5 h-2 w-2 animate-pulse rounded-full bg-[var(--accent)]"
+        />
+      )}
     </button>
   );
 }
@@ -294,6 +325,7 @@ export function PlayerBar() {
                 +{skipForward}s
               </button>
               <PodcastSpeedButton />
+              <PodcastSubtitleButton episodeId={episode.id} />
             </>
           )}
 

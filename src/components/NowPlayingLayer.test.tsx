@@ -1,13 +1,25 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { Service, type Station } from "../mygo";
+import { Service, type PodcastEpisodeDetail, type Station } from "../mygo";
 import { useRadio } from "../store";
+import { usePodcast } from "../stores/podcast";
+import { usePlaybackTime } from "../stores/playbackTime";
 import { useNotifications } from "../notifications";
 import { NowPlayingLayer } from "./NowPlayingLayer";
 
 vi.mock("../player", () => ({ player: {} }));
-vi.mock("../mygo", () => ({ Service: { copyText: vi.fn(), openHomepage: vi.fn() }, events: {} }));
+vi.mock("../mygo", () => ({
+  Service: {
+    copyText: vi.fn(),
+    openHomepage: vi.fn(),
+    podcastChapters: vi.fn().mockResolvedValue([]),
+    podcastListBookmarks: vi.fn().mockResolvedValue([]),
+    podcastLoadTranscriptDetailed: vi.fn(),
+    podcastLoadFeedTranscript: vi.fn(),
+  },
+  events: {},
+}));
 
 const station: Station = {
   stationuuid: "radio-1", name: "Test Radio", url: "https://radio.example/original",
@@ -23,7 +35,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(Service.copyText).mockResolvedValue(undefined);
   vi.mocked(Service.openHomepage).mockResolvedValue(undefined);
-  useRadio.setState({ nowPlayingOpen: true, station: { ...station }, playState: "playing",
+  useRadio.setState({ mediaKind: "radio", episode: null, nowPlayingOpen: true, nowPlayingTab: "notes", station: { ...station }, playState: "playing",
     title: "Artist — Song", icyName: "", artworkUrl: "", volume: 80, playbackError: "",
     togglePlay: vi.fn(), toggleFavorite: vi.fn(), setVolume: vi.fn(), handleUICommand: vi.fn() });
 });
@@ -113,4 +125,189 @@ it("shows playback failures and keeps the controls usable", () => {
   fireEvent.click(screen.getByRole("button", { name: "Stop playback" }));
   expect(useRadio.getState().handleUICommand).toHaveBeenCalledWith("stop");
   expect(screen.getByRole("dialog")).toBeTruthy();
+});
+
+it("disables subtitle import while active transcription runs and loads new episode even if old episode is loading", async () => {
+  const ep1: PodcastEpisodeDetail = {
+    id: "ep-1", feedId: "f-1", title: "Episode One", description: "", url: "https://example.test/1.mp3",
+    positionMs: 0, completed: false, sourceOrder: 0, feedTitle: "Show", feedAuthor: "Host", feedImage: "",
+    saved: false, queued: false, inInbox: false, offlineAvailable: false,
+  };
+  const ep2: PodcastEpisodeDetail = { ...ep1, id: "ep-2", title: "Episode Two", url: "https://example.test/2.mp3" };
+
+  let resolveEp1!: (v: unknown) => void;
+  const pendingEp1 = new Promise((r) => { resolveEp1 = r; });
+  vi.mocked(Service.podcastLoadTranscriptDetailed)
+    .mockReturnValueOnce(pendingEp1 as ReturnType<typeof Service.podcastLoadTranscriptDetailed>)
+    .mockResolvedValueOnce({
+      episodeId: "ep-2",
+      cues: [{ startMs: 0, endMs: 2000, text: "Episode Two cue" }],
+      source: "feed",
+      complete: true,
+      job: { revision: 0, episodeId: "", episodeTitle: "", status: "idle", positionMs: 0, coveredWindows: 0, totalWindows: 0, cueCount: 0 },
+    });
+
+  usePodcast.setState({
+    transcriptEpisodeId: "",
+    transcript: [],
+    transcriptSource: "",
+    transcriptComplete: false,
+    transcriptLoading: false,
+    transcriptError: "",
+    subtitleJob: {
+      revision: 1,
+      episodeId: "ep-1",
+      episodeTitle: "Episode One",
+      status: "generating",
+      positionMs: 15000,
+      coveredWindows: 1,
+      totalWindows: 4,
+      cueCount: 0,
+    },
+  });
+  useRadio.setState({ mediaKind: "podcast", station: null, episode: ep1, nowPlayingOpen: true, nowPlayingTab: "subtitles" });
+
+  render(<NowPlayingLayer />);
+  await waitFor(() => expect(Service.podcastLoadTranscriptDetailed).toHaveBeenCalledWith("ep-1"));
+  expect((screen.getByRole("button", { name: "Import VTT / SRT…" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(usePodcast.getState().transcriptLoading).toBe(true);
+
+  // Switch to ep-2 while ep-1's transcript request is still pending.
+  act(() => useRadio.setState({ episode: ep2 }));
+  await waitFor(() => expect(Service.podcastLoadTranscriptDetailed).toHaveBeenCalledWith("ep-2"));
+  expect(await screen.findByText("Episode Two cue")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Import VTT / SRT…" }) as HTMLButtonElement).disabled).toBe(false);
+
+  // Resolving stale ep-1 after switching must not overwrite ep-2.
+  resolveEp1({
+    episodeId: "ep-1",
+    cues: [{ startMs: 0, endMs: 2000, text: "Stale Ep 1 cue" }],
+    source: "feed",
+    complete: true,
+    job: { revision: 0, episodeId: "", episodeTitle: "", status: "idle", positionMs: 0, coveredWindows: 0, totalWindows: 0, cueCount: 0 },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  expect(screen.getByText("Episode Two cue")).toBeTruthy();
+});
+
+it("preserves manual reading anchor when backfilling earlier cues and shows in-progress count", () => {
+  const cues = Array.from({ length: 100 }, (_, i) => ({
+    startMs: (i + 1) * 1000,
+    endMs: (i + 2) * 1000,
+    text: `line ${i}`,
+  }));
+  const ep: PodcastEpisodeDetail = {
+    id: "ep-anchor", feedId: "f-1", title: "Anchor Ep", description: "", url: "https://example.test/a.mp3",
+    positionMs: 0, completed: false, sourceOrder: 0, feedTitle: "Show", feedAuthor: "Host", feedImage: "",
+    saved: false, queued: false, inInbox: false, offlineAvailable: false,
+  };
+  usePodcast.setState({
+    transcriptEpisodeId: ep.id,
+    transcript: cues,
+    transcriptSource: "partial",
+    transcriptComplete: false,
+    transcriptLoading: false,
+    transcriptError: "",
+    subtitleJob: {
+      revision: 1,
+      episodeId: ep.id,
+      episodeTitle: ep.title,
+      status: "generating",
+      positionMs: 15000,
+      coveredWindows: 1,
+      totalWindows: 4,
+      cueCount: cues.length,
+    },
+    loadChapters: vi.fn(),
+    loadBookmarks: vi.fn(),
+  });
+  useRadio.setState({ mediaKind: "podcast", station: null, episode: ep, nowPlayingOpen: true, nowPlayingTab: "subtitles" });
+
+  render(<NowPlayingLayer />);
+
+  // Generating banner must show line count, not "Subtitles ready".
+  expect(screen.queryByText(/Subtitles ready/)).toBeNull();
+  expect(screen.getByText(/100 lines/)).toBeTruthy();
+
+  const button = screen.getByText("line 20").closest("button")!;
+  const box = button.parentElement!;
+  const top = (el: Element) => Array.from(box.children).indexOf(el) * 30;
+  const origOffsetTop = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetTop");
+  const origOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+  const origGetBCR = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "getBoundingClientRect");
+
+  Object.defineProperty(HTMLElement.prototype, "offsetTop", { configurable: true, get() { return top(this); } });
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, get() { return 30; } });
+  Object.defineProperty(HTMLElement.prototype, "getBoundingClientRect", {
+    configurable: true,
+    value() {
+      const t = this === box ? 0 : top(this) - box.scrollTop;
+      return { top: t, bottom: t + 30, height: 30, left: 0, right: 300, width: 300, x: 0, y: t, toJSON() {} };
+    },
+  });
+
+  try {
+    fireEvent.wheel(box);
+    box.scrollTop = 605;
+    fireEvent.scroll(box);
+
+    act(() => {
+      usePodcast.setState({
+        transcript: [{ startMs: 0, endMs: 1000, text: "line before" }, ...cues],
+      });
+    });
+
+    expect(box.scrollTop).toBe(635);
+  } finally {
+    if (origOffsetTop) Object.defineProperty(HTMLElement.prototype, "offsetTop", origOffsetTop);
+    else delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetTop;
+    if (origOffsetHeight) Object.defineProperty(HTMLElement.prototype, "offsetHeight", origOffsetHeight);
+    else delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetHeight;
+    if (origGetBCR) Object.defineProperty(HTMLElement.prototype, "getBoundingClientRect", origGetBCR);
+    else delete (HTMLElement.prototype as unknown as Record<string, unknown>).getBoundingClientRect;
+  }
+});
+
+it("avoids re-rendering 2000 subtitle rows on playback ticks within the same cue", () => {
+  const cues = Array.from({ length: 2000 }, (_, i) => ({
+    startMs: (i + 1) * 1000,
+    endMs: (i + 2) * 1000,
+    text: `line ${i}`,
+  }));
+  const ep: PodcastEpisodeDetail = {
+    id: "ep-perf", feedId: "f-1", title: "Long Ep", description: "", url: "https://example.test/long.mp3",
+    positionMs: 0, completed: false, sourceOrder: 0, feedTitle: "Show", feedAuthor: "Host", feedImage: "",
+    saved: false, queued: false, inInbox: false, offlineAvailable: false,
+  };
+  usePlaybackTime.setState({ currentTime: 1, duration: 2500 });
+  usePodcast.setState({
+    transcriptEpisodeId: ep.id,
+    transcript: cues,
+    transcriptSource: "local-asr",
+    transcriptComplete: true,
+    transcriptLoading: false,
+    transcriptError: "",
+    subtitleJob: null,
+    loadChapters: vi.fn(),
+    loadBookmarks: vi.fn(),
+  });
+  useRadio.setState({ mediaKind: "podcast", station: null, episode: ep, nowPlayingOpen: true, nowPlayingTab: "subtitles" });
+
+  render(<NowPlayingLayer />);
+  const line0 = screen.getByText("line 0").closest("button")!;
+  expect(line0.className).toContain("font-semibold");
+
+  const start = performance.now();
+  for (const currentTime of [1.1, 1.25, 1.5, 1.75, 1.9]) {
+    act(() => { usePlaybackTime.setState({ currentTime }); });
+  }
+  const elapsedMs = performance.now() - start;
+
+  // Same-cue ticks should not rebuild the 2000-row list (previously ~250ms+ in jsdom).
+  expect(elapsedMs).toBeLessThan(80);
+  expect(screen.getByText("line 0").closest("button")!.className).toContain("font-semibold");
+
+  // Advancing into cue 1 updates the active row.
+  act(() => { usePlaybackTime.setState({ currentTime: 2.1 }); });
+  expect(screen.getByText("line 1").closest("button")!.className).toContain("font-semibold");
 });

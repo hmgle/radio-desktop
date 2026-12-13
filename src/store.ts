@@ -29,6 +29,7 @@ export type PodcastNavSource =
 export type Source = RadioSource | PodcastNavSource;
 export type SortKey = "popularity" | "votes" | "name" | "bitrate" | "random";
 export type MediaKind = "radio" | "podcast";
+export type NowPlayingTab = "notes" | "chapters" | "bookmarks" | "subtitles";
 
 export function isPodcastSource(s: Source): s is PodcastNavSource {
   return s.startsWith("podcast-");
@@ -59,6 +60,7 @@ interface RadioState {
   lastSyncResult: SyncResult | null;
   dialog: "add" | "url" | "add-podcast" | null;
   nowPlayingOpen: boolean;
+  nowPlayingTab: NowPlayingTab;
   settingsOpen: boolean;
   openSettings: (open: boolean) => void;
 
@@ -89,7 +91,8 @@ interface RadioState {
 
   // actions
   openDialog: (d: "add" | "url" | "add-podcast" | null) => void;
-  openNowPlaying: (v: boolean) => void;
+  openNowPlaying: (v: boolean, tab?: NowPlayingTab) => void;
+  setNowPlayingTab: (tab: NowPlayingTab) => void;
   handleUICommand: (action: string) => void;
   setSource: (s: Source) => void;
   setQuery: (q: string) => void;
@@ -396,6 +399,9 @@ async function startPodcastPlayback(
       completionSec: info.showSettings.completionSeconds || 0,
     });
     startProgressTimer();
+    if (useSettings.getState().value.subtitleShowBar) {
+      void usePodcast.getState().loadTranscript(info.episode.id);
+    }
   } catch (e) {
     if (seq !== playSeq) return;
     pendingPlayback = false;
@@ -422,6 +428,7 @@ export const useRadio = create<RadioState>((set, get) => ({
   lastSyncResult: null,
   dialog: null,
   nowPlayingOpen: false,
+  nowPlayingTab: "notes",
   settingsOpen: false,
   openSettings: (settingsOpen) => set({ settingsOpen, nowPlayingOpen: false, dialog: null }),
 
@@ -459,7 +466,13 @@ export const useRadio = create<RadioState>((set, get) => ({
 
   openDialog: (dialog) => set((s) => ({ dialog, nowPlayingOpen: dialog ? false : s.nowPlayingOpen })),
 
-  openNowPlaying: (nowPlayingOpen) => set({ nowPlayingOpen }),
+  openNowPlaying: (nowPlayingOpen, tab) =>
+    set((s) => ({
+      nowPlayingOpen,
+      nowPlayingTab: tab ?? s.nowPlayingTab,
+    })),
+
+  setNowPlayingTab: (nowPlayingTab) => set({ nowPlayingTab }),
 
   handleUICommand: (action) => {
     const s = get();
@@ -734,10 +747,12 @@ export const useRadio = create<RadioState>((set, get) => ({
     const s = get();
     if (s.mediaKind !== "podcast" || !s.episode) return;
     player.seek(seconds);
+    const targetMs = Math.max(0, Math.round(player.currentTimeSec() * 1000));
+    usePodcast.getState().followSubtitlePosition(s.episode.id, targetMs);
     if (s.playState === "ready") {
       pendingReadySeek = {
         episodeId: s.episode.id,
-        positionMs: Math.max(0, Math.round(player.currentTimeSec() * 1000)),
+        positionMs: targetMs,
       };
       return;
     }
@@ -748,10 +763,12 @@ export const useRadio = create<RadioState>((set, get) => ({
     const s = get();
     if (s.mediaKind !== "podcast" || !s.episode) return;
     player.skipBy(deltaSeconds);
+    const targetMs = Math.max(0, Math.round(player.currentTimeSec() * 1000));
+    usePodcast.getState().followSubtitlePosition(s.episode.id, targetMs);
     if (s.playState === "ready") {
       pendingReadySeek = {
         episodeId: s.episode.id,
-        positionMs: Math.max(0, Math.round(player.currentTimeSec() * 1000)),
+        positionMs: targetMs,
       };
       return;
     }

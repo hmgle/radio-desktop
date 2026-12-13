@@ -22,6 +22,7 @@ import (
 	"radio-desktop/internal/model"
 	"radio-desktop/internal/network"
 	"radio-desktop/internal/podcast"
+	"radio-desktop/internal/speech"
 	"radio-desktop/internal/store"
 )
 
@@ -99,14 +100,24 @@ type Service struct {
 	closeOnce sync.Once
 	mediaOff  func()
 
-	store   *store.Store
-	dir     *directory.Client
-	np      *nowPlaying
-	network *network.Session
+	store      *store.Store
+	dir        *directory.Client
+	np         *nowPlaying
+	network    *network.Session
+	networkCfg network.Config
 
 	dataDir       string
 	podcastClient *podcast.Client
 	podcastMgr    *podcast.Manager
+	podcastCoord  *podcast.EpisodeCoordinator
+	speechMgr     *speech.Manager
+	subtitles     *subtitleController
+
+	// Optional test hooks for deterministic concurrency & lifecycle tests.
+	subtitleCheckFn    func(ctx context.Context, cfg speech.Config) error
+	subtitleGenerateFn func(ctx context.Context, params podcast.ProgressiveParams) ([]model.PodcastTranscriptCue, error)
+	subtitleCuesHook   func(ev PodcastSubtitleCuesEvent)
+	subtitleStateHook  func(st PodcastSubtitleState)
 
 	// OnUIStateChange, when set, runs after anything the tray and the
 	// menu bar show changes: the current station, its playback state or

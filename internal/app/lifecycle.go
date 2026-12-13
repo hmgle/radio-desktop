@@ -35,7 +35,12 @@ func BeginShutdown(s *Service) {
 	}
 	s.closing = true
 	s.cancel()
+	sub := s.subtitles
 	s.mu.Unlock()
+
+	if sub != nil {
+		sub.cancelAll()
+	}
 
 	s.sleepMu.Lock()
 	if s.sleepTimer != nil {

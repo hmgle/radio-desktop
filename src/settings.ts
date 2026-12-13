@@ -7,6 +7,9 @@ export const defaultSettings: Settings = {
   playbackAnimations: true,
   proxyMode: "auto", proxyURL: "",
   podcastCountry: "", podcastRefreshHours: 6, podcastSpeed: 1.0, podcastAutoNext: false, podcastDownloadDir: "",
+  subtitleModel: "sensevoice-small-int8", subtitleLanguage: "auto", subtitleThreads: 0,
+  subtitleMaxSegmentSecs: 8, subtitleModelMirror: "", subtitleUvPath: "uv", subtitleFfmpegPath: "ffmpeg",
+  subtitleShowBar: false,
 };
 
 interface SettingsState {

@@ -38,12 +38,17 @@ func (c *KeepRunningController) Sync(active bool) {
 // full background execution while the window is hidden.
 func ShouldKeepRunning(s *Service) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closing {
+	closing := s.closing
+	syncing := s.syncing
+	mgr := s.podcastMgr
+	sub := s.subtitles
+	s.mu.Unlock()
+	if closing {
 		return false
 	}
-	activeDownloads := s.podcastMgr != nil && s.podcastMgr.ActiveDownloadCount() > 0
-	return s.syncing || activeDownloads || PlayingNow(s)
+	activeDownloads := mgr != nil && mgr.ActiveDownloadCount() > 0
+	activeSubtitles := sub != nil && sub.hasActiveWork()
+	return syncing || activeDownloads || activeSubtitles || PlayingNow(s)
 }
 
 func (s *Service) powerChanged() {
