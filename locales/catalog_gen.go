@@ -4145,11 +4145,11 @@ func (msgs Messages) SubtitleAudioDecoder() string {
 	return Catalog.Format(msgs.locale, "subtitleAudioDecoder", nil)
 }
 
-// SubtitleBuiltinDecoderReady says "Built-in (MP3 / M4A / WAV / OGG / FLAC)"
+// SubtitleBuiltinDecoderReady says "Built-in"
 // in the language the app shows.
 func SubtitleBuiltinDecoderReady() string { return In(i18n.Locale()).SubtitleBuiltinDecoderReady() }
 
-// SubtitleBuiltinDecoderReady says "Built-in (MP3 / M4A / WAV / OGG / FLAC)"
+// SubtitleBuiltinDecoderReady says "Built-in"
 // in the language of msgs.
 func (msgs Messages) SubtitleBuiltinDecoderReady() string {
 	return Catalog.Format(msgs.locale, "subtitleBuiltinDecoderReady", nil)
@@ -4165,11 +4165,11 @@ func (msgs Messages) SubtitleFfmpegOptionalReady() string {
 	return Catalog.Format(msgs.locale, "subtitleFfmpegOptionalReady", nil)
 }
 
-// SubtitleFfmpegOptionalMissing says "Optional · Not found"
+// SubtitleFfmpegOptionalMissing says "Optional · Unavailable"
 // in the language the app shows.
 func SubtitleFfmpegOptionalMissing() string { return In(i18n.Locale()).SubtitleFfmpegOptionalMissing() }
 
-// SubtitleFfmpegOptionalMissing says "Optional · Not found"
+// SubtitleFfmpegOptionalMissing says "Optional · Unavailable"
 // in the language of msgs.
 func (msgs Messages) SubtitleFfmpegOptionalMissing() string {
 	return Catalog.Format(msgs.locale, "subtitleFfmpegOptionalMissing", nil)

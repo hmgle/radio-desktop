@@ -124,10 +124,11 @@ describe("SubtitleSettings", () => {
       ready: true,
     });
 
+    // Qwen3 bytes (988,000,000 = 942 MB) already include Silero VAD — must NOT add +644 KB again!
     render(<SubtitleSettings />);
     await waitFor(() =>
       expect(
-        screen.getByText(/One-step prepare downloads the selected model \(qwen3-asr-0\.6b-int8\).*943 MB/),
+        screen.getByText(/One-step prepare downloads the selected model \(qwen3-asr-0\.6b-int8\).*942 MB/),
       ).toBeTruthy(),
     );
 
@@ -137,6 +138,17 @@ describe("SubtitleSettings", () => {
     expect(readyButtons[0]!.disabled).toBe(true);
     fireEvent.click(readyButtons[0]!);
     expect(Service.speechSetupRuntime).not.toHaveBeenCalled();
+  });
+
+  it("omits download size on one-step prepare when models list has not loaded yet", async () => {
+    const { Service } = await import("../mygo");
+    vi.mocked(Service.speechListModels).mockResolvedValueOnce([]);
+
+    render(<SubtitleSettings />);
+    await waitFor(() => expect(screen.getByText("Prepare runtime & model")).toBeTruthy());
+    // Must never display only runtimeBytes (~8.9 MB) as the total runtime + model download size.
+    expect(screen.queryByText(/Prepare runtime & model \(8\.9 MB\)/)).toBeNull();
+    expect(screen.queryByText(/One-step prepare downloads/)).toBeNull();
   });
 
   it("disables language select when qwen3-asr-0.6b-int8 is active", async () => {
@@ -186,8 +198,8 @@ describe("SubtitleSettings", () => {
     await waitFor(() =>
       expect(screen.getByText('exec: "ffmpeg": executable file not found in $PATH')).toBeTruthy(),
     );
-    expect(screen.getByText("Built-in (MP3 / M4A / WAV / OGG / FLAC)")).toBeTruthy();
-    expect(screen.getByText("Optional · Not found")).toBeTruthy();
+    expect(screen.getByText("Built-in")).toBeTruthy();
+    expect(screen.getByText("Optional · Unavailable")).toBeTruthy();
     expect(screen.getByText("Not ready")).toBeTruthy();
     expect(screen.getByText(/Your active speech model is already installed/)).toBeTruthy();
 

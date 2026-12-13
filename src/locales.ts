@@ -1640,7 +1640,7 @@ export interface Messages {
    */
   subtitleAudioDecoder(): string;
   /**
-   * `Built-in (MP3 / M4A / WAV / OGG / FLAC)`
+   * `Built-in`
    */
   subtitleBuiltinDecoderReady(): string;
   /**
@@ -1648,7 +1648,7 @@ export interface Messages {
    */
   subtitleFfmpegOptionalReady(): string;
   /**
-   * `Optional · Not found`
+   * `Optional · Unavailable`
    */
   subtitleFfmpegOptionalMissing(): string;
   /**
@@ -2750,9 +2750,9 @@ const catalog = createCatalog<Messages>({
       "subtitleEnvTitle": "Local speech runtime",
       "subtitleEnvHint": "Downloads the native sherpa-onnx 2.0.1 runtime (~7–13 MB, no Python or uv required) into an isolated worker process. Common podcasts (MP3, M4A, WAV, OGG, FLAC) decode built-in with optional FFmpeg fallback.",
       "subtitleAudioDecoder": "Audio decoder",
-      "subtitleBuiltinDecoderReady": "Built-in (MP3 / M4A / WAV / OGG / FLAC)",
+      "subtitleBuiltinDecoderReady": "Built-in",
       "subtitleFfmpegOptionalReady": "Optional · Ready",
-      "subtitleFfmpegOptionalMissing": "Optional · Not found",
+      "subtitleFfmpegOptionalMissing": "Optional · Unavailable",
       "subtitlePlatformStatus": "Platform",
       "subtitlePlatformUnsupported": "Local ASR runtime is not supported on this platform (RSS subtitles and VTT/SRT import/export remain available).",
       "subtitleReady": "Ready",
@@ -3217,9 +3217,9 @@ const catalog = createCatalog<Messages>({
       "subtitleEnvTitle": "本地语音识别运行时",
       "subtitleEnvHint": "按需下载独立的原生 sherpa-onnx 2.0.1 语音引擎（约 7–13 MB，无需安装 Python 或 uv），并在独立子进程中本地离线转写。常见播客（MP3、M4A、WAV、OGG、FLAC）内置解码，FFmpeg 仅作可选兼容回退。",
       "subtitleAudioDecoder": "音频解码",
-      "subtitleBuiltinDecoderReady": "内置（MP3 / M4A / WAV / OGG / FLAC）",
+      "subtitleBuiltinDecoderReady": "内置",
       "subtitleFfmpegOptionalReady": "可选 · 已就绪",
-      "subtitleFfmpegOptionalMissing": "可选 · 未检测到",
+      "subtitleFfmpegOptionalMissing": "可选 · 不可用",
       "subtitlePlatformStatus": "运行平台",
       "subtitlePlatformUnsupported": "当前平台暂不支持本地语音转写（仍可使用 RSS 字幕与导入/导出）。",
       "subtitleReady": "已就绪",

@@ -111,9 +111,11 @@ export function SubtitleSettings() {
       doctor.modelOk,
   );
   const runtimeSizeLabel = doctor?.runtimeBytes ? formatBytes(doctor.runtimeBytes) : "~10 MB";
-  const missingRuntimeBytes = doctor && !doctor.runtimeOk ? (doctor.runtimeBytes || 10_000_000) : 0;
-  const missingModelBytes = showPrepareButton && selectedModel ? selectedModel.bytes + 644_000 : 0;
-  const prepareDownloadBytes = missingRuntimeBytes + missingModelBytes;
+  const missingRuntimeBytes = doctor && !doctor.runtimeOk ? (doctor.runtimeBytes || 0) : 0;
+  // ListModels().bytes already includes Silero VAD; omit size entirely until the
+  // selected model metadata has loaded so runtimeBytes is never shown as the full total.
+  const prepareDownloadBytes =
+    showPrepareButton && selectedModel ? missingRuntimeBytes + selectedModel.bytes : 0;
   const prepareSizeLabel = prepareDownloadBytes > 0 ? formatBytes(prepareDownloadBytes) : "";
   const prepareTargetHint =
     showPrepareButton && prepareSizeLabel
@@ -161,8 +163,8 @@ export function SubtitleSettings() {
       <SettingsGroup title={m.subtitleGroup()}>
         {/* Runtime & Environment Diagnostics */}
         <div className="px-4 py-3">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-40 flex-1">
+          <div className="space-y-2.5">
+            <div>
               <div className="text-sm font-medium">{m.subtitleEnvTitle()}</div>
               <p className="mt-1 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
                 {m.subtitleEnvHint()}
@@ -220,14 +222,14 @@ export function SubtitleSettings() {
           </div>
 
           {doctor && (
-            <div className="mt-3 grid grid-cols-1 gap-2 rounded-lg bg-neutral-100/80 p-3 text-xs sm:grid-cols-2 dark:bg-neutral-800/60">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-neutral-500 dark:text-neutral-400">{m.subtitlePlatformStatus()}</span>
+            <div className="mt-3 grid grid-cols-1 gap-x-4 gap-y-2.5 rounded-lg bg-neutral-100/80 p-3 text-xs sm:grid-cols-2 dark:bg-neutral-800/60">
+              <div className="flex min-w-0 items-center justify-between gap-2">
+                <span className="truncate text-neutral-500 dark:text-neutral-400">{m.subtitlePlatformStatus()}</span>
                 <StatusBadge ok={doctor.platformSupported} label={doctor.platform} />
               </div>
               <div className="min-w-0">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-neutral-500 dark:text-neutral-400">
+                <div className="flex min-w-0 items-center justify-between gap-2">
+                  <span className="truncate text-neutral-500 dark:text-neutral-400">
                     sherpa-onnx 2.0.1
                     {!doctor.runtimeOk && doctor.runtimeBytes ? ` (${runtimeSizeLabel})` : ""}
                   </span>
@@ -251,13 +253,17 @@ export function SubtitleSettings() {
                   </p>
                 )}
               </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-neutral-500 dark:text-neutral-400">{m.subtitleAudioDecoder()}</span>
-                <StatusBadge ok label={m.subtitleBuiltinDecoderReady()} />
+              <div className="flex min-w-0 items-center justify-between gap-2">
+                <span className="truncate text-neutral-500 dark:text-neutral-400">{m.subtitleAudioDecoder()}</span>
+                <StatusBadge
+                  ok
+                  label={m.subtitleBuiltinDecoderReady()}
+                  title="MP3 / M4A / WAV / OGG / FLAC"
+                />
               </div>
               <div className="min-w-0">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-neutral-500 dark:text-neutral-400">FFmpeg</span>
+                <div className="flex min-w-0 items-center justify-between gap-2">
+                  <span className="truncate text-neutral-500 dark:text-neutral-400">FFmpeg</span>
                   <StatusBadge
                     ok={doctor.ffmpegOk}
                     neutral={!doctor.ffmpegOk}
