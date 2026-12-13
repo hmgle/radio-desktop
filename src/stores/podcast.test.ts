@@ -298,4 +298,33 @@ describe("podcast store", () => {
     expect(usePodcast.getState().showSettingsFeedId).toBe("feed-b");
     expect(usePodcast.getState().showSettings?.speed).toBe(2.0);
   });
+
+  it("isolates show vs library batch selection during background preserve refreshes", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+
+    const showEp = { ...sampleEp, id: "ep-show-only", title: "Show Episode" };
+    const inboxEp = { ...sampleEp, id: "ep-inbox-only", title: "Inbox Episode" };
+
+    vi.mocked(Service.podcastLibrary).mockImplementation(async (q) =>
+      q.feedId === "f1"
+        ? { items: [showEp], total: 1, offset: 0, hasMore: false }
+        : { items: [inboxEp], total: 1, offset: 0, hasMore: false },
+    );
+
+    usePodcast.setState({ feeds: [sampleFeed], libraryView: "inbox" });
+    await usePodcast.getState().openShow("f1");
+    usePodcast.getState().toggleEpisodeSelected("ep-show-only", "show");
+
+    // Background library preserve refresh with hidden inbox items MUST NOT clear show selection.
+    await usePodcast.getState().loadLibrary("preserve");
+    expect(usePodcast.getState().selectionScope).toBe("show");
+    expect(usePodcast.getState().selectedEpisodeIds).toEqual(["ep-show-only"]);
+
+    // Conversely, selecting in library is unaffected by background show preserve refresh.
+    usePodcast.getState().toggleEpisodeSelected("ep-inbox-only", "library");
+    await usePodcast.getState().loadShowEpisodes("preserve");
+    expect(usePodcast.getState().selectionScope).toBe("library");
+    expect(usePodcast.getState().selectedEpisodeIds).toEqual(["ep-inbox-only"]);
+  });
 });

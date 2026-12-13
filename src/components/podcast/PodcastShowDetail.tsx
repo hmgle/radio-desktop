@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { messages as m } from "../../locales";
 import { usePodcast, type PodcastSortKey, type PodcastStatusFilter } from "../../stores/podcast";
 import { useVirtualList } from "../../hooks/useVirtualList";
-import { EpisodeRow, PodcastIcon } from "./EpisodeRow";
+import { EPISODE_ROW_STRIDE, EpisodeRow, PodcastIcon } from "./EpisodeRow";
 
-const ROW_HEIGHT = 76; // 72px row + 4px gap-1
+const EMPTY_IDS: string[] = [];
 
 export function PodcastShowDetail() {
   const selectedFeedId = usePodcast((s) => s.selectedFeedId);
@@ -18,15 +18,15 @@ export function PodcastShowDetail() {
   const showSort = usePodcast((s) => s.showSort);
   const showDownloadedOnly = usePodcast((s) => s.showDownloadedOnly);
   const refreshing = usePodcast((s) => s.refreshingFeeds);
-  const selectedIds = usePodcast((s) => s.selectedEpisodeIds);
+  const selectedIds = usePodcast((s) => (s.selectionScope === "show" ? s.selectedEpisodeIds : EMPTY_IDS));
 
   const [confirmUnsub, setConfirmUnsub] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
-  const virtual = useVirtualList(listRef, episodes.length, ROW_HEIGHT);
+  const virtual = useVirtualList(listRef, episodes.length, EPISODE_ROW_STRIDE);
 
   useEffect(() => {
-    return () => usePodcast.getState().clearSelectedEpisodes();
+    return () => usePodcast.getState().clearSelectedEpisodes("show");
   }, []);
 
   useEffect(() => {
@@ -183,7 +183,7 @@ export function PodcastShowDetail() {
             </button>
             <button
               type="button"
-              onClick={() => usePodcast.getState().clearSelectedEpisodes()}
+              onClick={() => usePodcast.getState().clearSelectedEpisodes("show")}
               className="ml-auto text-neutral-500 hover:underline"
             >
               {m.cancel()}
@@ -213,7 +213,7 @@ export function PodcastShowDetail() {
                   episode={ep}
                   selectable
                   checked={selectedIds.includes(ep.id)}
-                  onToggleCheck={(id) => usePodcast.getState().toggleEpisodeSelected(id)}
+                  onToggleCheck={(id) => usePodcast.getState().toggleEpisodeSelected(id, "show")}
                 />
               ))}
             </div>

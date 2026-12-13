@@ -92,6 +92,7 @@ interface PodcastState {
 
   // Multi-select batch marking
   selectedEpisodeIds: string[];
+  selectionScope: "show" | "library" | null;
 
   // Discover / Charts / Search (preserved in-session)
   categories: PodcastCategory[];
@@ -150,8 +151,8 @@ interface PodcastState {
   setLibraryFilter: (patch: Partial<Pick<PodcastState, "libraryFeedId" | "libraryQuery" | "libraryStatus" | "librarySort" | "libraryDownloadedOnly">>) => void;
   loadLibrary: (mode?: boolean | "preserve") => Promise<void>;
 
-  toggleEpisodeSelected: (id: string) => void;
-  clearSelectedEpisodes: () => void;
+  toggleEpisodeSelected: (id: string, scope?: "show" | "library") => void;
+  clearSelectedEpisodes: (scope?: "show" | "library") => void;
   markEpisodes: (ids: string[], played: boolean) => Promise<void>;
   toggleSaveEpisode: (ep: PodcastEpisodeDetail) => Promise<void>;
   dismissInbox: (episodeId: string) => Promise<void>;
@@ -262,6 +263,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   libraryLoadingMore: false,
 
   selectedEpisodeIds: [],
+  selectionScope: null,
 
   categories: [],
   discoverCountry: "",
@@ -350,7 +352,13 @@ export const usePodcast = create<PodcastState>((set, get) => ({
 
   openShow: async (feedId) => {
     if (!feedId) {
-      set({ selectedFeedId: null, showEpisodes: [], showTotal: 0, selectedEpisodeIds: [] });
+      set((s) => ({
+        selectedFeedId: null,
+        showEpisodes: [],
+        showTotal: 0,
+        selectedEpisodeIds: s.selectionScope === "show" ? [] : s.selectedEpisodeIds,
+        selectionScope: s.selectionScope === "show" ? null : s.selectionScope,
+      }));
       return;
     }
     const feed = get().feeds.find((f) => f.id === feedId);
@@ -362,6 +370,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       showSort: sort,
       showDownloadedOnly: false,
       selectedEpisodeIds: [],
+      selectionScope: null,
     });
     await get().loadShowEpisodes(true);
   },
@@ -397,12 +406,17 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       set((st) => {
         const nextItems = isNextPage ? [...st.showEpisodes, ...result.items] : result.items;
         const visibleIds = new Set(nextItems.map((ep) => ep.id));
+        const nextSelected =
+          st.selectionScope === "show"
+            ? st.selectedEpisodeIds.filter((id) => visibleIds.has(id))
+            : st.selectedEpisodeIds;
         return {
           showEpisodes: nextItems,
           showTotal: result.total,
           showLoading: false,
           showLoadingMore: false,
-          selectedEpisodeIds: st.selectedEpisodeIds.filter((id) => visibleIds.has(id)),
+          selectedEpisodeIds: nextSelected,
+          selectionScope: nextSelected.length > 0 ? st.selectionScope : null,
         };
       });
     } catch (e) {
@@ -413,7 +427,11 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   },
 
   setShowFilter: (patch) => {
-    set({ ...patch, selectedEpisodeIds: [] });
+    set((s) => ({
+      ...patch,
+      selectedEpisodeIds: s.selectionScope === "show" ? [] : s.selectedEpisodeIds,
+      selectionScope: s.selectionScope === "show" ? null : s.selectionScope,
+    }));
     void get().loadShowEpisodes(true);
   },
 
@@ -440,7 +458,8 @@ export const usePodcast = create<PodcastState>((set, get) => ({
         selectedFeedId: s.selectedFeedId === feedId ? null : s.selectedFeedId,
         showEpisodes: s.selectedFeedId === feedId ? [] : s.showEpisodes,
         showTotal: s.selectedFeedId === feedId ? 0 : s.showTotal,
-        selectedEpisodeIds: s.selectedFeedId === feedId ? [] : s.selectedEpisodeIds,
+        selectedEpisodeIds: s.selectedFeedId === feedId && s.selectionScope === "show" ? [] : s.selectedEpisodeIds,
+        selectionScope: s.selectedFeedId === feedId && s.selectionScope === "show" ? null : s.selectionScope,
         libraryFeedId: s.libraryFeedId === feedId ? "" : s.libraryFeedId,
         discoverItems: s.discoverItems.map((it) =>
           it.localFeedId === feedId ? { ...it, localFeedId: undefined } : it,
@@ -494,12 +513,20 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   },
 
   setLibraryView: (libraryView) => {
-    set({ libraryView, selectedEpisodeIds: [] });
+    set((s) => ({
+      libraryView,
+      selectedEpisodeIds: s.selectionScope === "library" ? [] : s.selectedEpisodeIds,
+      selectionScope: s.selectionScope === "library" ? null : s.selectionScope,
+    }));
     void get().loadLibrary(true);
   },
 
   setLibraryFilter: (patch) => {
-    set({ ...patch, selectedEpisodeIds: [] });
+    set((s) => ({
+      ...patch,
+      selectedEpisodeIds: s.selectionScope === "library" ? [] : s.selectedEpisodeIds,
+      selectionScope: s.selectionScope === "library" ? null : s.selectionScope,
+    }));
     void get().loadLibrary(true);
   },
 
@@ -533,12 +560,17 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       set((st) => {
         const nextItems = isNextPage ? [...st.libraryItems, ...result.items] : result.items;
         const visibleIds = new Set(nextItems.map((ep) => ep.id));
+        const nextSelected =
+          st.selectionScope === "library"
+            ? st.selectedEpisodeIds.filter((id) => visibleIds.has(id))
+            : st.selectedEpisodeIds;
         return {
           libraryItems: nextItems,
           libraryTotal: result.total,
           libraryLoading: false,
           libraryLoadingMore: false,
-          selectedEpisodeIds: st.selectedEpisodeIds.filter((id) => visibleIds.has(id)),
+          selectedEpisodeIds: nextSelected,
+          selectionScope: nextSelected.length > 0 ? st.selectionScope : null,
         };
       });
     } catch (e) {
@@ -548,21 +580,29 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     }
   },
 
-  toggleEpisodeSelected: (id) => {
-    set((s) => ({
-      selectedEpisodeIds: s.selectedEpisodeIds.includes(id)
-        ? s.selectedEpisodeIds.filter((x) => x !== id)
-        : [...s.selectedEpisodeIds, id],
-    }));
+  toggleEpisodeSelected: (id, scope) => {
+    set((s) => {
+      const targetScope = scope ?? s.selectionScope ?? "library";
+      const base = s.selectionScope === targetScope ? s.selectedEpisodeIds : [];
+      const next = base.includes(id) ? base.filter((x) => x !== id) : [...base, id];
+      return {
+        selectedEpisodeIds: next,
+        selectionScope: next.length > 0 ? targetScope : null,
+      };
+    });
   },
 
-  clearSelectedEpisodes: () => set({ selectedEpisodeIds: [] }),
+  clearSelectedEpisodes: (scope) =>
+    set((s) => {
+      if (scope && s.selectionScope !== scope) return s;
+      return { selectedEpisodeIds: [], selectionScope: null };
+    }),
 
   markEpisodes: async (ids, played) => {
     if (ids.length === 0) return;
     try {
       await Service.podcastMarkEpisodes(ids, played);
-      set({ selectedEpisodeIds: [] });
+      set({ selectedEpisodeIds: [], selectionScope: null });
       if (get().selectedFeedId) void get().loadShowEpisodes("preserve");
       void get().loadLibrary("preserve");
       void get().loadFeeds();

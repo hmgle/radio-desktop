@@ -47,7 +47,7 @@ export const StationRow = memo(function StationRow(props: {
         if (index !== undefined) onSelect?.(index);
         void playStation(station);
       }}
-      className={`group flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 transition-colors ${
+      className={`group flex h-[60px] shrink-0 cursor-pointer items-center gap-3 rounded-xl px-3 transition-colors ${
         active
           ? "bg-[var(--accent)]/8 dark:bg-[var(--accent)]/15"
           : selected
