@@ -591,3 +591,94 @@ func TestDownload206ContentRangeValidationRejectsTruncatedAndMismatched(t *testi
 		})
 	}
 }
+
+func TestRefreshListSingleFeedTimeoutContinuesBatchAndParentCancelAborts(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/slow.xml" {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(400 * time.Millisecond):
+			}
+			return
+		}
+		fmt.Fprintf(w, `<rss><channel><title>Show %s</title>
+			<item><guid>g-initial</guid><title>Ep 1</title><enclosure url="https://example.test/1.mp3" type="audio/mpeg"/></item>
+			<item><guid>g-new</guid><title>Ep 2</title><enclosure url="https://example.test/2.mp3" type="audio/mpeg"/></item>
+		</channel></rss>`, r.URL.Path)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Subscribe 6 feeds (spans 2 batches since maxConcurrentRefreshes == 4);
+	// feed 0 hits per-request HTTP client timeout while feeds 1..5 succeed.
+	var slowFeedID string
+	for i := 0; i < 6; i++ {
+		feedURL := fmt.Sprintf("%s/ok-%d.xml", srv.URL, i)
+		if i == 0 {
+			feedURL = srv.URL + "/slow.xml"
+		}
+		f, err := st.SubscribePodcast(model.PodcastPreview{
+			Feed: model.PodcastFeed{URL: feedURL, Title: fmt.Sprintf("Show %d", i)},
+			Episodes: []model.PodcastEpisode{
+				{GUID: "g-initial", Title: "Ep 1", URL: "https://example.test/1.mp3"},
+			},
+		}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			slowFeedID = f.ID
+		}
+	}
+
+	client := NewClient(srv.Client().Transport)
+	client.http.Timeout = 80 * time.Millisecond
+	mgr := NewManager(ManagerConfig{
+		Store:   st,
+		Client:  client,
+		DataDir: dir,
+	})
+
+	results, err := mgr.RefreshFeeds(context.Background(), "")
+	if err != nil {
+		t.Fatalf("expected batch refresh to continue past single feed timeout, got err=%v", err)
+	}
+	if len(results) != 6 {
+		t.Fatalf("expected 6 results, got %d: %+v", len(results), results)
+	}
+	okCount := 0
+	failCount := 0
+	for _, r := range results {
+		if r.FeedID == slowFeedID {
+			if r.OK || r.Error == "" {
+				t.Fatalf("expected slow feed failure result, got %+v", r)
+			}
+			failCount++
+		} else {
+			if !r.OK || r.NewEpisodes != 1 {
+				t.Fatalf("expected healthy feed to refresh with 1 new episode, got %+v", r)
+			}
+			okCount++
+		}
+	}
+	if failCount != 1 || okCount != 5 {
+		t.Fatalf("unexpected counts: fail=%d ok=%d", failCount, okCount)
+	}
+	slowFeed, err := st.GetPodcastFeed(slowFeedID)
+	if err != nil || slowFeed.Failures != 1 || slowFeed.Error == "" {
+		t.Fatalf("expected slow feed error/backoff recorded, got %+v (err=%v)", slowFeed, err)
+	}
+
+	// Parent context cancellation MUST still abort the batch.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := mgr.RefreshFeeds(canceledCtx, ""); err != context.Canceled {
+		t.Fatalf("expected context.Canceled for canceled parent ctx, got %v", err)
+	}
+}

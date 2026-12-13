@@ -2,7 +2,6 @@ package podcast
 
 import (
 	"context"
-	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -435,9 +434,9 @@ func (m *Manager) refreshList(ctx context.Context, feeds []model.PodcastFeed) ([
 			}
 			out := outcomes[i]
 			if out.err != nil {
-				if errors.Is(out.err, context.Canceled) || errors.Is(out.err, context.DeadlineExceeded) {
-					return results, out.err
-				}
+				// Parent context cancellation is already handled above via ctx.Err();
+				// a single feed's per-request timeout must record its failure and
+				// let the remaining subscriptions continue refreshing.
 				_ = m.store.RecordPodcastRefreshError(f, out.err.Error())
 				results = append(results, model.PodcastRefreshResult{
 					FeedID: f.ID,
