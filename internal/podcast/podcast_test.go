@@ -1300,4 +1300,43 @@ func TestFeedRootErrorAndSinglePassHTMLDiscovery(t *testing.T) {
 	if _, _, err := htmlErrClient.FetchWithDiscovery(ctx, "https://broken-html.test/"); !errors.Is(err, htmlReadErr) {
 		t.Fatalf("expected HTML read error %v on FetchWithDiscovery, got %v", htmlReadErr, err)
 	}
+
+	// 5. A legal io.Reader returning (n > 0, non-EOF err) on the first Read followed
+	// by EOF must propagate that error in Discover, FetchPreviewWithDiscovery, and FetchWithDiscovery.
+	dataAndErr := errors.New("html-data-and-error")
+	dataAndErrClient := NewClient(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/html"}},
+			Body: io.NopCloser(&dataAndErrorReader{
+				data: []byte(`<!DOCTYPE html><html><head><link rel="alternate" type="application/rss+xml" href="/url.xml"></head></html>`),
+				err:  dataAndErr,
+			}),
+			Request: req,
+		}, nil
+	}))
+	if urls, err := dataAndErrClient.Discover(ctx, "https://data-and-err.test/"); !errors.Is(err, dataAndErr) {
+		t.Fatalf("Discover(data-and-err): expected %v, got urls=%+v err=%v", dataAndErr, urls, err)
+	}
+	if prev, _, err := dataAndErrClient.FetchPreviewWithDiscovery(ctx, "https://data-and-err.test/", DefaultPreviewEpisodes); !errors.Is(err, dataAndErr) {
+		t.Fatalf("FetchPreviewWithDiscovery(data-and-err): expected %v, got prev=%+v err=%v", dataAndErr, prev, err)
+	}
+	if prev, _, err := dataAndErrClient.FetchWithDiscovery(ctx, "https://data-and-err.test/"); !errors.Is(err, dataAndErr) {
+		t.Fatalf("FetchWithDiscovery(data-and-err): expected %v, got prev=%+v err=%v", dataAndErr, prev, err)
+	}
+}
+
+type dataAndErrorReader struct {
+	data []byte
+	err  error
+	done bool
+}
+
+func (r *dataAndErrorReader) Read(p []byte) (int, error) {
+	if r.done {
+		return 0, io.EOF
+	}
+	r.done = true
+	n := copy(p, r.data)
+	return n, r.err
 }

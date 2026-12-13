@@ -195,6 +195,8 @@ type captureReader struct {
 	limit     int64
 	truncated bool
 	disabled  bool
+	readErr   error
+	eof       bool
 }
 
 func (c *captureReader) disable() {
@@ -215,7 +217,29 @@ func (c *captureReader) Read(p []byte) (int, error) {
 			c.buf.Write(p[:n])
 		}
 	}
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			c.eof = true
+		} else if c.readErr == nil {
+			c.readErr = err
+		}
+	}
 	return n, err
+}
+
+func drainAndDiscoverHTML(capR *captureReader, body io.Reader, base *url.URL) ([]string, error) {
+	if capR.readErr != nil {
+		return nil, capR.readErr
+	}
+	if !capR.truncated && !capR.eof {
+		remain := capR.limit - int64(capR.buf.Len())
+		if remain > 0 {
+			if _, err := io.CopyN(&capR.buf, body, remain); err != nil && !errors.Is(err, io.EOF) {
+				return nil, err
+			}
+		}
+	}
+	return discoverHTMLFeeds(capR.buf.Bytes(), base), nil
 }
 
 type parseOptions struct {
@@ -357,17 +381,11 @@ func (c *Client) fetch(ctx context.Context, rawURL string, old *model.PodcastFee
 		preview, err := parseFeedReader(bodyReader, current, stepOpts)
 		if err != nil {
 			if capR != nil && errors.Is(err, ErrInvalidFeed) && !IsInvalidFeedDocument(err) {
-				if !capR.truncated {
-					remain := maxDiscoverHTMLBytes - int64(capR.buf.Len())
-					if remain > 0 {
-						if _, derr := io.CopyN(&capR.buf, resp.Body, remain); derr != nil && !errors.Is(derr, io.EOF) {
-							resp.Body.Close()
-							return nil, false, derr
-						}
-					}
-				}
+				urls, derr := drainAndDiscoverHTML(capR, resp.Body, current)
 				resp.Body.Close()
-				urls := discoverHTMLFeeds(capR.buf.Bytes(), current)
+				if derr != nil {
+					return nil, false, derr
+				}
 				if len(urls) == 1 && (urls[0] == curStr || urls[0] == rawURL) {
 					return nil, false, err
 				}
@@ -442,15 +460,7 @@ func (c *Client) Discover(ctx context.Context, rawURL string) ([]string, error) 
 	} else if !errors.Is(err, ErrInvalidFeed) {
 		return nil, err
 	}
-	if !capR.truncated {
-		remain := maxDiscoverHTMLBytes - int64(capR.buf.Len())
-		if remain > 0 {
-			if _, derr := io.CopyN(&capR.buf, resp.Body, remain); derr != nil && !errors.Is(derr, io.EOF) {
-				return nil, derr
-			}
-		}
-	}
-	return discoverHTMLFeeds(capR.buf.Bytes(), finalURL), nil
+	return drainAndDiscoverHTML(capR, resp.Body, finalURL)
 }
 
 func (c *Client) discoverApple(ctx context.Context, u *url.URL) ([]string, error) {
