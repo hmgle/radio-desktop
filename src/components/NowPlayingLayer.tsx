@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { errorText } from "../i18n";
 import { messages as m } from "../locales";
@@ -226,6 +226,76 @@ function StationDetails() {
 
 type EpisodeTab = "notes" | "chapters" | "bookmarks" | "subtitles";
 
+function EpisodeScrubber({
+  episodeDurationMs,
+  seekPodcast,
+}: {
+  episodeDurationMs?: number;
+  seekPodcast: (seconds: number) => void;
+}) {
+  const { currentTime, duration } = usePlaybackTime(
+    useShallow((s) => ({ currentTime: s.currentTime, duration: s.duration })),
+  );
+  const [scrub, setScrub] = useState<number | null>(null);
+  const displayTime = scrub ?? currentTime;
+  const maxDur = duration > 0 ? duration : Math.max(displayTime, (episodeDurationMs || 0) / 1000, 1);
+
+  return (
+    <div className="w-full space-y-1">
+      <input
+        type="range"
+        aria-label={m.podcastEpisodeDetails()}
+        min={0}
+        max={maxDur}
+        step={1}
+        value={Math.min(maxDur, displayTime)}
+        onChange={(e) => setScrub(Number(e.target.value))}
+        onMouseUp={() => {
+          if (scrub !== null) {
+            seekPodcast(scrub);
+            setScrub(null);
+          }
+        }}
+        onKeyUp={() => {
+          if (scrub !== null) {
+            seekPodcast(scrub);
+            setScrub(null);
+          }
+        }}
+        onTouchEnd={() => {
+          if (scrub !== null) {
+            seekPodcast(scrub);
+            setScrub(null);
+          }
+        }}
+        className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-neutral-300 accent-[var(--accent)] dark:bg-neutral-700"
+      />
+      <div className="flex justify-between text-[11px] tabular-nums text-neutral-500 dark:text-neutral-400">
+        <span>{formatTimeSec(displayTime)}</span>
+        <span>{duration > 0 ? formatTimeSec(duration) : formatDurationMs(episodeDurationMs) || "--:--"}</span>
+      </div>
+    </div>
+  );
+}
+
+function EpisodeSpeedSelect({ setPodcastRate }: { setPodcastRate: (rate: number) => void }) {
+  const playbackRate = usePlaybackTime((s) => s.playbackRate);
+  return (
+    <select
+      aria-label={m.podcastSpeed()}
+      value={playbackRate}
+      onChange={(e) => setPodcastRate(Number(e.target.value))}
+      className="h-8 rounded-lg border border-neutral-300 bg-white px-2 text-xs tabular-nums dark:border-neutral-700 dark:bg-neutral-800"
+    >
+      {SPEED_PRESETS.map((r) => (
+        <option key={r} value={r}>
+          {r}x
+        </option>
+      ))}
+    </select>
+  );
+}
+
 function EpisodeDetails() {
   const {
     episode,
@@ -262,13 +332,9 @@ function EpisodeDetails() {
       playPodcastEpisode: s.playPodcastEpisode,
     })),
   );
-  const { currentTime, duration, playbackRate } = usePlaybackTime(
-    useShallow((s) => ({ currentTime: s.currentTime, duration: s.duration, playbackRate: s.playbackRate })),
-  );
 
   const tab = nowPlayingTab;
   const setTab = setNowPlayingTab;
-  const [scrub, setScrub] = useState<number | null>(null);
 
   useEffect(() => {
     if (!episode) return;
@@ -288,8 +354,6 @@ function EpisodeDetails() {
 
   const playing = playState === "playing";
   const active = playing || playState === "connecting";
-  const displayTime = scrub ?? currentTime;
-  const maxDur = duration > 0 ? duration : Math.max(displayTime, (episode.durationMs || 0) / 1000, 1);
 
   return (
     <div className="np-layer-body min-h-0 flex-1 overflow-y-auto overscroll-contain pb-8 pt-3">
@@ -309,41 +373,8 @@ function EpisodeDetails() {
             )}
           </div>
 
-          {/* Scrubber */}
-          <div className="w-full space-y-1">
-            <input
-              type="range"
-              aria-label={m.podcastEpisodeDetails()}
-              min={0}
-              max={maxDur}
-              step={1}
-              value={Math.min(maxDur, displayTime)}
-              onChange={(e) => setScrub(Number(e.target.value))}
-              onMouseUp={() => {
-                if (scrub !== null) {
-                  seekPodcast(scrub);
-                  setScrub(null);
-                }
-              }}
-              onKeyUp={() => {
-                if (scrub !== null) {
-                  seekPodcast(scrub);
-                  setScrub(null);
-                }
-              }}
-              onTouchEnd={() => {
-                if (scrub !== null) {
-                  seekPodcast(scrub);
-                  setScrub(null);
-                }
-              }}
-              className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-neutral-300 accent-[var(--accent)] dark:bg-neutral-700"
-            />
-            <div className="flex justify-between text-[11px] tabular-nums text-neutral-500 dark:text-neutral-400">
-              <span>{formatTimeSec(displayTime)}</span>
-              <span>{duration > 0 ? formatTimeSec(duration) : formatDurationMs(episode.durationMs) || "--:--"}</span>
-            </div>
-          </div>
+          {/* Scrubber (isolated so playback ticks do not re-render transcript panels) */}
+          <EpisodeScrubber episodeDurationMs={episode.durationMs} seekPodcast={seekPodcast} />
 
           {/* Transport */}
           <div className="flex items-center justify-center gap-3">
@@ -384,18 +415,7 @@ function EpisodeDetails() {
 
           {/* Speed & Quick Actions */}
           <div className="flex w-full flex-wrap items-center justify-center gap-1.5 text-xs">
-            <select
-              aria-label={m.podcastSpeed()}
-              value={playbackRate}
-              onChange={(e) => setPodcastRate(Number(e.target.value))}
-              className="h-8 rounded-lg border border-neutral-300 bg-white px-2 text-xs tabular-nums dark:border-neutral-700 dark:bg-neutral-800"
-            >
-              {SPEED_PRESETS.map((r) => (
-                <option key={r} value={r}>
-                  {r}x
-                </option>
-              ))}
-            </select>
+            <EpisodeSpeedSelect setPodcastRate={setPodcastRate} />
             <button
               type="button"
               onClick={() => void playPodcastEpisode(episode.id, { fromStart: true })}
@@ -597,7 +617,52 @@ function subtitleSourceLabel(source: string): string {
   }
 }
 
-function SubtitlesPanel({ episodeId }: { episodeId: string }) {
+function buildStableCueKeys(cues: PodcastTranscriptCue[]): string[] {
+  const seen = new Map<string, number>();
+  return cues.map((cue) => {
+    const base = `${cue.startMs}:${cue.endMs}:${cue.text}`;
+    const occ = seen.get(base) ?? 0;
+    seen.set(base, occ + 1);
+    return `${occ}:${base}`;
+  });
+}
+
+const SubtitleCueRow = memo(function SubtitleCueRow({
+  cue,
+  cueKey,
+  isActive,
+  isPrimary,
+  onSeek,
+  onPrimaryRef,
+}: {
+  cue: PodcastTranscriptCue;
+  cueKey: string;
+  isActive: boolean;
+  isPrimary: boolean;
+  onSeek: (sec: number) => void;
+  onPrimaryRef: (el: HTMLButtonElement | null) => void;
+}) {
+  return (
+    <button
+      data-cue-key={cueKey}
+      ref={isPrimary ? onPrimaryRef : undefined}
+      type="button"
+      onClick={() => onSeek(cue.startMs / 1000)}
+      className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs leading-relaxed transition-colors ${
+        isActive
+          ? "bg-[var(--accent)]/12 font-semibold text-[var(--accent)]"
+          : "text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+      }`}
+    >
+      <span className="mt-0.5 w-12 shrink-0 font-mono text-[10px] tabular-nums text-neutral-400">
+        {formatTimeSec(cue.startMs / 1000)}
+      </span>
+      <span className="min-w-0 flex-1 select-text break-words">{cue.text}</span>
+    </button>
+  );
+});
+
+const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: string }) {
   const { cues, source, complete, loading, error, job } = usePodcast(
     useShallow((s) => ({
       cues: s.transcriptEpisodeId === episodeId ? s.transcript : EMPTY_CUES,
@@ -608,7 +673,6 @@ function SubtitlesPanel({ episodeId }: { episodeId: string }) {
       job: s.subtitleJob,
     })),
   );
-  const currentTime = usePlaybackTime((s) => s.currentTime);
   const seekPodcast = useRadio((s) => s.seekPodcast);
   const [follow, setFollow] = useState(true);
   const [search, setSearch] = useState("");
@@ -616,54 +680,85 @@ function SubtitlesPanel({ episodeId }: { episodeId: string }) {
 
   const listRef = useRef<HTMLDivElement | null>(null);
   const activeRef = useRef<HTMLButtonElement | null>(null);
-  const anchorStateRef = useRef<{ key: string; offset: number } | null>(null);
+  const anchorStateRef = useRef<{ key: string; viewportTop: number } | null>(null);
+  const setPrimaryRef = useCallback((el: HTMLButtonElement | null) => {
+    activeRef.current = el;
+  }, []);
 
   const index = useMemo(() => new SubtitleIndex(cues), [cues]);
-  const { activeIndices, anchorIndex } = index.query(currentTime * 1000);
-  const activeSet = useMemo(() => new Set(activeIndices), [activeIndices]);
-  const primaryIdx = activeIndices[0] ?? anchorIndex;
+  const stableKeys = useMemo(() => buildStableCueKeys(cues), [cues]);
+
+  // Subscribe to a derived active-cue signature rather than raw currentTime so
+  // playback ticks within the same cue cause zero React re-renders.
+  const activeSig = usePlaybackTime((s) => {
+    const res = index.query(s.currentTime * 1000);
+    return `${res.activeIndices.join(",")}|${res.anchorIndex}`;
+  });
+  const { activeSet, anchorIndex, primaryIdx } = useMemo(() => {
+    const [activePart, anchorPart] = activeSig.split("|");
+    const activeList = activePart ? activePart.split(",").map(Number) : [];
+    const anchor = Number(anchorPart ?? -1);
+    return {
+      activeSet: new Set(activeList),
+      anchorIndex: anchor,
+      primaryIdx: activeList[0] ?? anchor,
+    };
+  }, [activeSig]);
 
   const trimmedSearch = search.trim().toLowerCase();
   const visibleItems = useMemo(() => {
     if (!trimmedSearch) {
-      return cues.map((cue, idx) => ({ cue, idx }));
+      return cues.map((cue, idx) => ({ cue, idx, key: stableKeys[idx]! }));
     }
-    const out: { cue: PodcastTranscriptCue; idx: number }[] = [];
+    const out: { cue: PodcastTranscriptCue; idx: number; key: string }[] = [];
     for (let i = 0; i < cues.length; i++) {
       const cue = cues[i]!;
       if (cue.text.toLowerCase().includes(trimmedSearch)) {
-        out.push({ cue, idx: i });
+        out.push({ cue, idx: i, key: stableKeys[i]! });
       }
     }
     return out;
-  }, [cues, trimmedSearch]);
+  }, [cues, stableKeys, trimmedSearch]);
 
-  // Capture top visible cue anchor while reading manually so backfilling earlier
-  // windows never jumps the scroll viewport under the listener's eyes.
-  const captureReadingAnchor = () => {
+  // Capture top visible cue anchor relative to the scroll container's viewport
+  // so backfilling earlier windows never shifts the manual reading position.
+  const captureReadingAnchor = useCallback(() => {
     const container = listRef.current;
     if (!container) return;
-    const scrollTop = container.scrollTop;
+    const boxTop = container.getBoundingClientRect().top;
     const buttons = container.querySelectorAll<HTMLButtonElement>("[data-cue-key]");
     for (const btn of buttons) {
-      if (btn.offsetTop + btn.offsetHeight > scrollTop) {
+      const rect = btn.getBoundingClientRect();
+      if (rect.bottom > boxTop) {
         anchorStateRef.current = {
           key: btn.dataset.cueKey || "",
-          offset: scrollTop - btn.offsetTop,
+          viewportTop: rect.top - boxTop,
         };
         return;
       }
     }
-  };
+  }, []);
 
   useLayoutEffect(() => {
     if (follow || trimmedSearch) return;
     const anchor = anchorStateRef.current;
     const container = listRef.current;
     if (!anchor || !anchor.key || !container) return;
-    const target = container.querySelector<HTMLButtonElement>(`[data-cue-key="${CSS.escape(anchor.key)}"]`);
+    const buttons = container.querySelectorAll<HTMLButtonElement>("[data-cue-key]");
+    let target: HTMLButtonElement | null = null;
+    for (const btn of buttons) {
+      if (btn.dataset.cueKey === anchor.key) {
+        target = btn;
+        break;
+      }
+    }
     if (target) {
-      container.scrollTop = Math.max(0, target.offsetTop + anchor.offset);
+      const boxTop = container.getBoundingClientRect().top;
+      const currentViewportTop = target.getBoundingClientRect().top - boxTop;
+      const shift = currentViewportTop - anchor.viewportTop;
+      if (shift !== 0) {
+        container.scrollTop = Math.max(0, container.scrollTop + shift);
+      }
     }
   }, [cues, follow, trimmedSearch]);
 
@@ -727,7 +822,7 @@ function SubtitlesPanel({ episodeId }: { episodeId: string }) {
         <button
           type="button"
           disabled={isJobActive}
-          onClick={() => void usePodcast.getState().loadTranscript(episodeId)}
+          onClick={() => void usePodcast.getState().loadTranscript(episodeId, { preferFeed: true })}
           className="rounded-lg border border-neutral-300 px-2.5 py-1 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
         >
           {m.podcastLoadSubtitles()}
@@ -787,7 +882,7 @@ function SubtitlesPanel({ episodeId }: { episodeId: string }) {
             </span>
             <span className="tabular-nums text-neutral-500 dark:text-neutral-400">
               {pct !== null ? `${pct}% · ` : ""}
-              {cues.length > 0 ? m.podcastSubtitleDone(cues.length) : m.podcastSubtitleWaitingSpeech()}
+              {cues.length > 0 ? m.podcastSubtitleLinesCount(cues.length) : m.podcastSubtitleWaitingSpeech()}
             </span>
           </div>
           {pct !== null && (
@@ -861,41 +956,32 @@ function SubtitlesPanel({ episodeId }: { episodeId: string }) {
         <div
           ref={listRef}
           onWheel={() => {
-            if (follow) setFollow(false);
+            if (follow) {
+              captureReadingAnchor();
+              setFollow(false);
+            }
           }}
           onScroll={() => {
             if (!follow) captureReadingAnchor();
           }}
           className="max-h-96 space-y-1 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-2 dark:border-neutral-800 dark:bg-neutral-900"
         >
-          {visibleItems.map(({ cue, idx }) => {
-            const isActive = activeSet.has(idx) || (activeSet.size === 0 && idx === anchorIndex);
-            const cueKey = `${cue.startMs}-${cue.endMs}-${idx}`;
-            return (
-              <button
-                key={cueKey}
-                data-cue-key={cueKey}
-                ref={idx === primaryIdx ? activeRef : null}
-                type="button"
-                onClick={() => seekPodcast(cue.startMs / 1000)}
-                className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs leading-relaxed transition-colors ${
-                  isActive
-                    ? "bg-[var(--accent)]/12 font-semibold text-[var(--accent)]"
-                    : "text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
-                }`}
-              >
-                <span className="mt-0.5 w-12 shrink-0 font-mono text-[10px] tabular-nums text-neutral-400">
-                  {formatTimeSec(cue.startMs / 1000)}
-                </span>
-                <span className="min-w-0 flex-1 select-text break-words">{cue.text}</span>
-              </button>
-            );
-          })}
+          {visibleItems.map(({ cue, idx, key }) => (
+            <SubtitleCueRow
+              key={key}
+              cue={cue}
+              cueKey={key}
+              isActive={activeSet.has(idx) || (activeSet.size === 0 && idx === anchorIndex)}
+              isPrimary={idx === primaryIdx}
+              onSeek={seekPodcast}
+              onPrimaryRef={setPrimaryRef}
+            />
+          ))}
         </div>
       )}
     </div>
   );
-}
+});
 
 function InfoItem({ label, children }: { label: string; children: React.ReactNode }) {
   return (

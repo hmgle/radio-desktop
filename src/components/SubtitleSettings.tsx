@@ -316,7 +316,7 @@ export function SubtitleSettings() {
             aria-label={m.subtitleLanguage()}
             className={settingsControl}
             disabled={isQwen3 || isYueOnly}
-            value={isQwen3 ? "auto" : value.subtitleLanguage}
+            value={isQwen3 ? "auto" : isYueOnly ? "yue" : value.subtitleLanguage}
             onChange={(e) => void update({ subtitleLanguage: e.target.value })}
           >
             <option value="auto">{m.subtitleLangAuto()}</option>
@@ -374,7 +374,7 @@ export function SubtitleSettings() {
               type="number"
               required
               min={2}
-              max={20}
+              max={8}
               step={1}
               aria-label={m.subtitleMaxSegmentSecs()}
               defaultValue={value.subtitleMaxSegmentSecs}

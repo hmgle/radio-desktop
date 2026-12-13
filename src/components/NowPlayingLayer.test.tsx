@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Service, type PodcastEpisodeDetail, type Station } from "../mygo";
 import { useRadio } from "../store";
 import { usePodcast } from "../stores/podcast";
+import { usePlaybackTime } from "../stores/playbackTime";
 import { useNotifications } from "../notifications";
 import { NowPlayingLayer } from "./NowPlayingLayer";
 
@@ -15,6 +16,7 @@ vi.mock("../mygo", () => ({
     podcastChapters: vi.fn().mockResolvedValue([]),
     podcastListBookmarks: vi.fn().mockResolvedValue([]),
     podcastLoadTranscriptDetailed: vi.fn(),
+    podcastLoadFeedTranscript: vi.fn(),
   },
   events: {},
 }));
@@ -186,4 +188,126 @@ it("disables subtitle import while active transcription runs and loads new episo
   });
   await new Promise((r) => setTimeout(r, 10));
   expect(screen.getByText("Episode Two cue")).toBeTruthy();
+});
+
+it("preserves manual reading anchor when backfilling earlier cues and shows in-progress count", () => {
+  const cues = Array.from({ length: 100 }, (_, i) => ({
+    startMs: (i + 1) * 1000,
+    endMs: (i + 2) * 1000,
+    text: `line ${i}`,
+  }));
+  const ep: PodcastEpisodeDetail = {
+    id: "ep-anchor", feedId: "f-1", title: "Anchor Ep", description: "", url: "https://example.test/a.mp3",
+    positionMs: 0, completed: false, sourceOrder: 0, feedTitle: "Show", feedAuthor: "Host", feedImage: "",
+    saved: false, queued: false, inInbox: false, offlineAvailable: false,
+  };
+  usePodcast.setState({
+    transcriptEpisodeId: ep.id,
+    transcript: cues,
+    transcriptSource: "partial",
+    transcriptComplete: false,
+    transcriptLoading: false,
+    transcriptError: "",
+    subtitleJob: {
+      revision: 1,
+      episodeId: ep.id,
+      episodeTitle: ep.title,
+      status: "generating",
+      positionMs: 15000,
+      coveredWindows: 1,
+      totalWindows: 4,
+      cueCount: cues.length,
+    },
+    loadChapters: vi.fn(),
+    loadBookmarks: vi.fn(),
+  });
+  useRadio.setState({ mediaKind: "podcast", station: null, episode: ep, nowPlayingOpen: true, nowPlayingTab: "subtitles" });
+
+  render(<NowPlayingLayer />);
+
+  // Generating banner must show line count, not "Subtitles ready".
+  expect(screen.queryByText(/Subtitles ready/)).toBeNull();
+  expect(screen.getByText(/100 lines/)).toBeTruthy();
+
+  const button = screen.getByText("line 20").closest("button")!;
+  const box = button.parentElement!;
+  const top = (el: Element) => Array.from(box.children).indexOf(el) * 30;
+  const origOffsetTop = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetTop");
+  const origOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+  const origGetBCR = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "getBoundingClientRect");
+
+  Object.defineProperty(HTMLElement.prototype, "offsetTop", { configurable: true, get() { return top(this); } });
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, get() { return 30; } });
+  Object.defineProperty(HTMLElement.prototype, "getBoundingClientRect", {
+    configurable: true,
+    value() {
+      const t = this === box ? 0 : top(this) - box.scrollTop;
+      return { top: t, bottom: t + 30, height: 30, left: 0, right: 300, width: 300, x: 0, y: t, toJSON() {} };
+    },
+  });
+
+  try {
+    fireEvent.wheel(box);
+    box.scrollTop = 605;
+    fireEvent.scroll(box);
+
+    act(() => {
+      usePodcast.setState({
+        transcript: [{ startMs: 0, endMs: 1000, text: "line before" }, ...cues],
+      });
+    });
+
+    expect(box.scrollTop).toBe(635);
+  } finally {
+    if (origOffsetTop) Object.defineProperty(HTMLElement.prototype, "offsetTop", origOffsetTop);
+    else delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetTop;
+    if (origOffsetHeight) Object.defineProperty(HTMLElement.prototype, "offsetHeight", origOffsetHeight);
+    else delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetHeight;
+    if (origGetBCR) Object.defineProperty(HTMLElement.prototype, "getBoundingClientRect", origGetBCR);
+    else delete (HTMLElement.prototype as unknown as Record<string, unknown>).getBoundingClientRect;
+  }
+});
+
+it("avoids re-rendering 2000 subtitle rows on playback ticks within the same cue", () => {
+  const cues = Array.from({ length: 2000 }, (_, i) => ({
+    startMs: (i + 1) * 1000,
+    endMs: (i + 2) * 1000,
+    text: `line ${i}`,
+  }));
+  const ep: PodcastEpisodeDetail = {
+    id: "ep-perf", feedId: "f-1", title: "Long Ep", description: "", url: "https://example.test/long.mp3",
+    positionMs: 0, completed: false, sourceOrder: 0, feedTitle: "Show", feedAuthor: "Host", feedImage: "",
+    saved: false, queued: false, inInbox: false, offlineAvailable: false,
+  };
+  usePlaybackTime.setState({ currentTime: 1, duration: 2500 });
+  usePodcast.setState({
+    transcriptEpisodeId: ep.id,
+    transcript: cues,
+    transcriptSource: "local-asr",
+    transcriptComplete: true,
+    transcriptLoading: false,
+    transcriptError: "",
+    subtitleJob: null,
+    loadChapters: vi.fn(),
+    loadBookmarks: vi.fn(),
+  });
+  useRadio.setState({ mediaKind: "podcast", station: null, episode: ep, nowPlayingOpen: true, nowPlayingTab: "subtitles" });
+
+  render(<NowPlayingLayer />);
+  const line0 = screen.getByText("line 0").closest("button")!;
+  expect(line0.className).toContain("font-semibold");
+
+  const start = performance.now();
+  for (const currentTime of [1.1, 1.25, 1.5, 1.75, 1.9]) {
+    act(() => { usePlaybackTime.setState({ currentTime }); });
+  }
+  const elapsedMs = performance.now() - start;
+
+  // Same-cue ticks should not rebuild the 2000-row list (previously ~250ms+ in jsdom).
+  expect(elapsedMs).toBeLessThan(80);
+  expect(screen.getByText("line 0").closest("button")!.className).toContain("font-semibold");
+
+  // Advancing into cue 1 updates the active row.
+  act(() => { usePlaybackTime.setState({ currentTime: 2.1 }); });
+  expect(screen.getByText("line 1").closest("button")!.className).toContain("font-semibold");
 });

@@ -1600,6 +1600,10 @@ export interface Messages {
    */
   podcastSubtitleDone(count: number): string;
   /**
+   * `{count, number} lines`
+   */
+  podcastSubtitleLinesCount(count: number): string;
+  /**
    * `Feed`
    */
   podcastSubtitleSourceFeed(): string;
@@ -1728,7 +1732,7 @@ export interface Messages {
    */
   subtitleLanguage(): string;
   /**
-   * `Used by SenseVoice multilingual model. Qwen3 always uses automatic detection.`
+   * `Used by SenseVoice multilingual model. Qwen3 uses auto detection; SenseVoice-Yue uses Cantonese (yue).`
    */
   subtitleLanguageHint(): string;
   /**
@@ -1768,7 +1772,7 @@ export interface Messages {
    */
   subtitleMaxSegmentSecs(): string;
   /**
-   * `Target speech chunk duration for Silero VAD (2–20 seconds, default 8).`
+   * `Target speech chunk duration for Silero VAD (2–8 seconds, default 8).`
    */
   subtitleMaxSegmentSecsHint(): string;
   /**
@@ -2216,6 +2220,7 @@ const catalog = createCatalog<Messages>({
     "podcastSubtitlePartialNotice": [],
     "podcastSubtitleOtherRunning": ["title"],
     "podcastSubtitleDone": ["count"],
+    "podcastSubtitleLinesCount": ["count"],
     "podcastSubtitleSourceFeed": [],
     "podcastSubtitleSourceImport": [],
     "podcastSubtitleSourceASR": [],
@@ -2670,6 +2675,7 @@ const catalog = createCatalog<Messages>({
       "podcastSubtitlePartialNotice": "Partial local subtitles cached — resume to finish the full episode.",
       "podcastSubtitleOtherRunning": "Generating subtitles for \"{title}\"",
       "podcastSubtitleDone": "Subtitles ready ({count, number} lines)",
+      "podcastSubtitleLinesCount": "{count, number} lines",
       "podcastSubtitleSourceFeed": "Feed",
       "podcastSubtitleSourceImport": "Imported",
       "podcastSubtitleSourceASR": "Local ASR",
@@ -2702,7 +2708,7 @@ const catalog = createCatalog<Messages>({
       "subtitleModelRemove": "Remove",
       "subtitleLicense": "License",
       "subtitleLanguage": "Recognition language",
-      "subtitleLanguageHint": "Used by SenseVoice multilingual model. Qwen3 always uses automatic detection.",
+      "subtitleLanguageHint": "Used by SenseVoice multilingual model. Qwen3 uses auto detection; SenseVoice-Yue uses Cantonese (yue).",
       "subtitleLangAuto": "Auto detect",
       "subtitleLangZh": "Mandarin Chinese (zh)",
       "subtitleLangYue": "Cantonese (yue)",
@@ -2712,7 +2718,7 @@ const catalog = createCatalog<Messages>({
       "subtitleThreads": "CPU threads",
       "subtitleThreadsHint": "0 uses half of your logical CPU cores (clamped to 1–4). Explicit range: 1–32.",
       "subtitleMaxSegmentSecs": "Max VAD segment (seconds)",
-      "subtitleMaxSegmentSecsHint": "Target speech chunk duration for Silero VAD (2–20 seconds, default 8).",
+      "subtitleMaxSegmentSecsHint": "Target speech chunk duration for Silero VAD (2–8 seconds, default 8).",
       "subtitleAdvanced": "Advanced paths & mirror",
       "subtitleModelMirror": "Model download mirror URL",
       "subtitleModelMirrorHint": "Optional HTTP(S) base URL (<base>/<model-id>/<file>). Falls back to canonical source on error; SHA-256 is always verified.",
@@ -3123,6 +3129,7 @@ const catalog = createCatalog<Messages>({
       "podcastSubtitlePartialNotice": "已缓存部分本地转写字幕，可继续生成补齐整集。",
       "podcastSubtitleOtherRunning": "正在为《{title}》生成字幕",
       "podcastSubtitleDone": "字幕生成完成（共 {count, number} 句）",
+      "podcastSubtitleLinesCount": "已识别 {count, number} 句",
       "podcastSubtitleSourceFeed": "RSS 源",
       "podcastSubtitleSourceImport": "本地导入",
       "podcastSubtitleSourceASR": "本地转写",
@@ -3155,7 +3162,7 @@ const catalog = createCatalog<Messages>({
       "subtitleModelRemove": "删除",
       "subtitleLicense": "许可协议",
       "subtitleLanguage": "识别语言",
-      "subtitleLanguageHint": "适用于 SenseVoice 多语言模型；Qwen3 固定使用自动检测。",
+      "subtitleLanguageHint": "适用于 SenseVoice 多语言模型；Qwen3 固定为自动检测，粤语微调版固定为粤语（yue）。",
       "subtitleLangAuto": "自动检测",
       "subtitleLangZh": "普通话 (zh)",
       "subtitleLangYue": "粤语 (yue)",
@@ -3165,7 +3172,7 @@ const catalog = createCatalog<Messages>({
       "subtitleThreads": "CPU 线程数",
       "subtitleThreadsHint": "设为 0 时自动使用半数逻辑核心（限制在 1–4）；手动范围 1–32。",
       "subtitleMaxSegmentSecs": "最大语音分段（秒）",
-      "subtitleMaxSegmentSecsHint": "Silero VAD 单段语音目标时长（2–20 秒，默认 8 秒）。",
+      "subtitleMaxSegmentSecsHint": "Silero VAD 单段语音目标时长（2–8 秒，默认 8 秒）。",
       "subtitleAdvanced": "高级路径与下载镜像",
       "subtitleModelMirror": "模型下载镜像地址",
       "subtitleModelMirrorHint": "可选 HTTP(S) 基础地址（布局 <base>/<model-id>/<file>），失败时自动回退官方源，仍强制校验 SHA-256。",

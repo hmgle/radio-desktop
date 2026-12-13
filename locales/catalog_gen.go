@@ -4043,6 +4043,18 @@ func (msgs Messages) PodcastSubtitleDone(count int) string {
 	return Catalog.Format(msgs.locale, "podcastSubtitleDone", map[string]any{"count": count})
 }
 
+// PodcastSubtitleLinesCount says "{count, number} lines"
+// in the language the app shows.
+func PodcastSubtitleLinesCount(count int) string {
+	return In(i18n.Locale()).PodcastSubtitleLinesCount(count)
+}
+
+// PodcastSubtitleLinesCount says "{count, number} lines"
+// in the language of msgs.
+func (msgs Messages) PodcastSubtitleLinesCount(count int) string {
+	return Catalog.Format(msgs.locale, "podcastSubtitleLinesCount", map[string]any{"count": count})
+}
+
 // PodcastSubtitleSourceFeed says "Feed"
 // in the language the app shows.
 func PodcastSubtitleSourceFeed() string { return In(i18n.Locale()).PodcastSubtitleSourceFeed() }
@@ -4363,11 +4375,11 @@ func (msgs Messages) SubtitleLanguage() string {
 	return Catalog.Format(msgs.locale, "subtitleLanguage", nil)
 }
 
-// SubtitleLanguageHint says "Used by SenseVoice multilingual model. Qwen3 always uses automatic detection."
+// SubtitleLanguageHint says "Used by SenseVoice multilingual model. Qwen3 uses auto detection; SenseVoice-Yue uses Cantonese (yue)."
 // in the language the app shows.
 func SubtitleLanguageHint() string { return In(i18n.Locale()).SubtitleLanguageHint() }
 
-// SubtitleLanguageHint says "Used by SenseVoice multilingual model. Qwen3 always uses automatic detection."
+// SubtitleLanguageHint says "Used by SenseVoice multilingual model. Qwen3 uses auto detection; SenseVoice-Yue uses Cantonese (yue)."
 // in the language of msgs.
 func (msgs Messages) SubtitleLanguageHint() string {
 	return Catalog.Format(msgs.locale, "subtitleLanguageHint", nil)
@@ -4463,11 +4475,11 @@ func (msgs Messages) SubtitleMaxSegmentSecs() string {
 	return Catalog.Format(msgs.locale, "subtitleMaxSegmentSecs", nil)
 }
 
-// SubtitleMaxSegmentSecsHint says "Target speech chunk duration for Silero VAD (2–20 seconds, default 8)."
+// SubtitleMaxSegmentSecsHint says "Target speech chunk duration for Silero VAD (2–8 seconds, default 8)."
 // in the language the app shows.
 func SubtitleMaxSegmentSecsHint() string { return In(i18n.Locale()).SubtitleMaxSegmentSecsHint() }
 
-// SubtitleMaxSegmentSecsHint says "Target speech chunk duration for Silero VAD (2–20 seconds, default 8)."
+// SubtitleMaxSegmentSecsHint says "Target speech chunk duration for Silero VAD (2–8 seconds, default 8)."
 // in the language of msgs.
 func (msgs Messages) SubtitleMaxSegmentSecsHint() string {
 	return Catalog.Format(msgs.locale, "subtitleMaxSegmentSecsHint", nil)

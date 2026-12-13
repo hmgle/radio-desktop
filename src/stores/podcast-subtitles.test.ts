@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  DoctorReport,
+  ModelInfo,
   PodcastSubtitleCuesEvent,
   PodcastSubtitleState,
   PodcastTranscriptSnapshot,
+  TaskProgress,
 } from "../mygo";
 
 function deferred<T>() {
@@ -17,10 +20,12 @@ function deferred<T>() {
 
 let cuesHandler: ((ev: PodcastSubtitleCuesEvent) => void) | null = null;
 let stateHandler: ((st: PodcastSubtitleState) => void) | null = null;
+let taskHandler: ((t: TaskProgress) => void) | null = null;
 
 vi.mock("../mygo", () => ({
   Service: {
     podcastLoadTranscriptDetailed: vi.fn(),
+    podcastLoadFeedTranscript: vi.fn(),
     podcastStartTranscription: vi.fn(),
     podcastCancelTranscription: vi.fn().mockResolvedValue(undefined),
     podcastGetSubtitleState: vi.fn().mockResolvedValue({
@@ -34,6 +39,9 @@ vi.mock("../mygo", () => ({
       cueCount: 0,
     }),
     podcastImportTranscriptDialog: vi.fn(),
+    speechDoctor: vi.fn(),
+    speechListModels: vi.fn(),
+    speechGetTaskProgress: vi.fn(),
   },
   events: {
     podcastChanged: { on: vi.fn() },
@@ -48,7 +56,11 @@ vi.mock("../mygo", () => ({
         stateHandler = cb;
       }),
     },
-    speechTaskProgress: { on: vi.fn() },
+    speechTaskProgress: {
+      on: vi.fn((cb: (t: TaskProgress) => void) => {
+        taskHandler = cb;
+      }),
+    },
   },
 }));
 
@@ -57,6 +69,7 @@ describe("podcast subtitles async races & state transitions", () => {
     vi.clearAllMocks();
     cuesHandler = null;
     stateHandler = null;
+    taskHandler = null;
   });
 
   it("preserves existing complete transcript on preflight failure", async () => {
@@ -296,5 +309,197 @@ describe("podcast subtitles async races & state transitions", () => {
 
     expect(usePodcast.getState().transcriptEpisodeId).toBe("ep-b");
     expect(usePodcast.getState().transcript).toEqual([{ startMs: 0, endMs: 1000, text: "B cue" }]);
+  });
+
+  it("merges snapshot with incremental cues arriving while switching back to generating episode", async () => {
+    vi.resetModules();
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+    usePodcast.getState().initListeners();
+
+    const snapDef = deferred<PodcastTranscriptSnapshot>();
+    vi.mocked(Service.podcastLoadTranscriptDetailed).mockReturnValueOnce(snapDef.promise);
+
+    const job: PodcastSubtitleState = {
+      revision: 8,
+      episodeId: "A",
+      episodeTitle: "Episode A",
+      status: "generating",
+      positionMs: 15000,
+      coveredWindows: 1,
+      totalWindows: 4,
+      cueCount: 1,
+    };
+    usePodcast.setState({ transcriptEpisodeId: "B", subtitleJob: job });
+
+    const load = usePodcast.getState().loadTranscript("A");
+    const earlier = { startMs: 1000, endMs: 2000, text: "earlier" };
+    const later = { startMs: 2000, endMs: 3000, text: "later" };
+
+    // Incremental cue arrives before snapshot RPC resolves.
+    cuesHandler?.({ episodeId: "A", source: "partial", cues: [later], reset: false, complete: false });
+
+    snapDef.resolve({ episodeId: "A", source: "partial", cues: [earlier], complete: false, job });
+    await load;
+
+    expect(usePodcast.getState().transcript).toEqual([earlier, later]);
+  });
+
+  it("preserves failure error and newer load when delayed startTranscription RPC resolves", async () => {
+    vi.resetModules();
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+    usePodcast.getState().initListeners();
+
+    const startDef = deferred<PodcastSubtitleState>();
+    const loadDef = deferred<PodcastTranscriptSnapshot>();
+    vi.mocked(Service.podcastStartTranscription).mockReturnValueOnce(startDef.promise);
+    vi.mocked(Service.podcastLoadTranscriptDetailed).mockReturnValueOnce(loadDef.promise);
+
+    const start = usePodcast.getState().startTranscription("A", 0);
+
+    // Newer failure event supersedes the starting job.
+    stateHandler?.({
+      revision: 12,
+      episodeId: "A",
+      episodeTitle: "Episode A",
+      status: "failed",
+      positionMs: 0,
+      coveredWindows: 0,
+      totalWindows: 0,
+      cueCount: 0,
+      error: "radio:subtitleRuntime",
+    });
+
+    // Delayed start RPC resolves with older revision 10.
+    startDef.resolve({
+      revision: 10,
+      episodeId: "A",
+      episodeTitle: "Episode A",
+      status: "loading",
+      positionMs: 0,
+      coveredWindows: 0,
+      totalWindows: 0,
+      cueCount: 0,
+    });
+    await start;
+
+    expect(usePodcast.getState().transcriptError).toBe("radio:subtitleRuntime");
+    expect(usePodcast.getState().subtitleJob?.status).toBe("failed");
+
+    // Also verify a newer load started after failure is not aborted by a delayed start RPC.
+    const startDef2 = deferred<PodcastSubtitleState>();
+    vi.mocked(Service.podcastStartTranscription).mockReturnValueOnce(startDef2.promise);
+    const start2 = usePodcast.getState().startTranscription("A", 0);
+    stateHandler?.({
+      revision: 14,
+      episodeId: "A",
+      episodeTitle: "Episode A",
+      status: "failed",
+      positionMs: 0,
+      coveredWindows: 0,
+      totalWindows: 0,
+      cueCount: 0,
+      error: "radio:subtitleModel",
+    });
+    const reload = usePodcast.getState().loadTranscript("A");
+    startDef2.resolve({
+      revision: 13,
+      episodeId: "A",
+      episodeTitle: "Episode A",
+      status: "loading",
+      positionMs: 0,
+      coveredWindows: 0,
+      totalWindows: 0,
+      cueCount: 0,
+    });
+    await start2;
+    expect(usePodcast.getState().transcriptLoading).toBe(true);
+    loadDef.resolve({
+      episodeId: "A",
+      source: "feed",
+      cues: [{ startMs: 0, endMs: 1000, text: "Fresh load" }],
+      complete: true,
+      job: {
+        revision: 14,
+        episodeId: "A",
+        episodeTitle: "Episode A",
+        status: "failed",
+        positionMs: 0,
+        coveredWindows: 0,
+        totalWindows: 0,
+        cueCount: 0,
+        error: "radio:subtitleModel",
+      },
+    });
+    await reload;
+    expect(usePodcast.getState().transcript).toEqual([{ startMs: 0, endMs: 1000, text: "Fresh load" }]);
+  });
+
+  it("keeps live speechTask progress when slow doctor or failing listModels finishes", async () => {
+    vi.resetModules();
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+    usePodcast.getState().initListeners();
+
+    const doctorDef = deferred<DoctorReport>();
+    const modelsDef = deferred<ModelInfo[]>();
+    vi.mocked(Service.speechDoctor).mockReturnValueOnce(doctorDef.promise);
+    vi.mocked(Service.speechGetTaskProgress).mockResolvedValueOnce({
+      revision: 0,
+      kind: "",
+      running: false,
+    });
+    vi.mocked(Service.speechListModels).mockReturnValueOnce(modelsDef.promise);
+
+    const p = usePodcast.getState().refreshSpeechStatus();
+
+    // Live task progress arrives while doctor is still running.
+    taskHandler?.({
+      revision: 5,
+      kind: "model-install",
+      running: true,
+      stage: "downloading",
+      modelId: "sensevoice-small-int8",
+    });
+
+    modelsDef.reject(new Error("temporary models error"));
+    doctorDef.resolve({
+      platform: "linux-amd64",
+      platformSupported: true,
+      uvOk: true,
+      ffmpegOk: true,
+      runtimeOk: true,
+      modelId: "sensevoice-small-int8",
+      modelOk: false,
+      ready: false,
+    });
+    await p;
+
+    expect(usePodcast.getState().speechTask?.running).toBe(true);
+    expect(usePodcast.getState().speechTask?.revision).toBe(5);
+    expect(usePodcast.getState().speechDoctorLoading).toBe(false);
+  });
+
+  it("preferFeed calls podcastLoadFeedTranscript and keeps partial cues if feed fetch fails", async () => {
+    vi.resetModules();
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+    usePodcast.getState().initListeners();
+
+    usePodcast.setState({
+      transcriptEpisodeId: "ep-a",
+      transcript: [{ startMs: 0, endMs: 1000, text: "Partial cue" }],
+      transcriptSource: "partial",
+      transcriptComplete: false,
+    });
+
+    vi.mocked(Service.podcastLoadFeedTranscript).mockRejectedValueOnce(new Error("radio:podcastNoTranscript"));
+    await usePodcast.getState().loadTranscript("ep-a", { preferFeed: true });
+
+    expect(Service.podcastLoadFeedTranscript).toHaveBeenCalledWith("ep-a");
+    expect(usePodcast.getState().transcript).toEqual([{ startMs: 0, endMs: 1000, text: "Partial cue" }]);
+    expect(usePodcast.getState().transcriptSource).toBe("partial");
+    expect(usePodcast.getState().transcriptError).toContain("radio:podcastNoTranscript");
   });
 });
