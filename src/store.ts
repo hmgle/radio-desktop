@@ -78,7 +78,7 @@ interface RadioState {
   podcastShowSettings: PodcastShowSettings | null;
   podcastOffline: boolean;
   podcastQueueMode: boolean;
-  podcastExplicitPlayNext: boolean;
+  podcastExplicitNextIds: string[];
   skipBack: number;
   skipForward: number;
   title: string;
@@ -292,7 +292,7 @@ async function startPlayback(load: () => Promise<PlayInfo>, failedStation?: Stat
       podcastShowSettings: null,
       podcastOffline: false,
       podcastQueueMode: false,
-      podcastExplicitPlayNext: false,
+      podcastExplicitNextIds: [],
       sessionId: info.sessionId,
       sourceId: 0,
       title: "",
@@ -375,7 +375,7 @@ async function startPodcastPlayback(
       podcastShowSettings: info.showSettings,
       podcastOffline: info.offline,
       podcastQueueMode: queueMode,
-      podcastExplicitPlayNext: false,
+      podcastExplicitNextIds: [],
       skipBack: info.skipBack || 15,
       skipForward: info.skipForward || 15,
       sessionId: info.sessionId,
@@ -448,7 +448,7 @@ export const useRadio = create<RadioState>((set, get) => ({
   podcastShowSettings: null,
   podcastOffline: false,
   podcastQueueMode: false,
-  podcastExplicitPlayNext: false,
+  podcastExplicitNextIds: [],
   skipBack: 15,
   skipForward: 15,
   title: "",
@@ -544,7 +544,7 @@ export const useRadio = create<RadioState>((set, get) => ({
           artworkUrl: "",
           playbackError: "",
           podcastQueueMode: false,
-          podcastExplicitPlayNext: false,
+          podcastExplicitNextIds: [],
         });
         break;
       case "add":
@@ -927,10 +927,19 @@ export const useRadio = create<RadioState>((set, get) => ({
     player.onSnapshot = (snap) => {
       const s = get();
       if (snap.mode === "vod") {
+        const nextEpisode =
+          snap.episode && s.episode && snap.episode.id === s.episode.id
+            ? {
+                ...snap.episode,
+                saved: s.episode.saved,
+                completed: s.episode.completed || snap.episode.completed,
+                positionMs: s.episode.positionMs,
+              }
+            : (snap.episode ?? s.episode);
         set({
           playState: snap.state,
           playbackError: snap.error,
-          episode: snap.episode ?? s.episode,
+          episode: nextEpisode,
         });
       } else {
         const current = s.station;
@@ -988,24 +997,26 @@ export const useRadio = create<RadioState>((set, get) => ({
 
       const consumeAndAdvance = async () => {
         let nextId = "";
-        if (s.podcastQueueMode || s.podcastExplicitPlayNext) {
+        if (s.podcastQueueMode) {
           try {
             nextId = await Service.podcastQueueConsume(ep.id);
           } catch {
             nextId = "";
           }
-          if (!nextId && s.podcastExplicitPlayNext) {
-            try {
-              const q = await Service.podcastListQueue();
-              nextId = q.find((item) => item.id !== ep.id)?.id ?? "";
-            } catch {
-              nextId = "";
+        } else if (s.podcastExplicitNextIds.length > 0) {
+          try {
+            const q = await Service.podcastListQueue();
+            const head = q[0];
+            if (head && head.id !== ep.id && s.podcastExplicitNextIds.includes(head.id)) {
+              nextId = head.id;
             }
+          } catch {
+            nextId = "";
           }
         }
         if (!allowAutoNext || pendingPlayback || playSeq !== endPlaySeq) return;
         const autoNext = useSettings.getState().value.podcastAutoNext;
-        if (!sleepAtEnd && (s.podcastQueueMode || s.podcastExplicitPlayNext) && autoNext && nextId) {
+        if (!sleepAtEnd && autoNext && nextId) {
           await get().playPodcastEpisode(nextId, { queueMode: true });
         }
       };
@@ -1144,7 +1155,24 @@ setPodcastStoreHooks({
       s.episode.id !== episodeId &&
       (!afterEpisodeId || afterEpisodeId === s.episode.id)
     ) {
-      useRadio.setState({ podcastQueueMode: true, podcastExplicitPlayNext: true });
+      if (!s.podcastQueueMode) {
+        useRadio.setState({
+          podcastExplicitNextIds: [episodeId, ...s.podcastExplicitNextIds.filter((id) => id !== episodeId)],
+        });
+      }
+    }
+  },
+  onQueueRemoved: (episodeId) => {
+    const s = useRadio.getState();
+    if (s.podcastExplicitNextIds.includes(episodeId)) {
+      useRadio.setState({
+        podcastExplicitNextIds: s.podcastExplicitNextIds.filter((id) => id !== episodeId),
+      });
+    }
+  },
+  onQueueCleared: () => {
+    if (useRadio.getState().podcastExplicitNextIds.length > 0) {
+      useRadio.setState({ podcastExplicitNextIds: [] });
     }
   },
   onEpisodeSaved: (episodeId, saved) => {

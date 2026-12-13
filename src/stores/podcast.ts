@@ -206,6 +206,8 @@ let transcriptSeq = 0;
 
 interface PodcastStoreHooks {
   onQueueNext?: (episodeId: string, afterEpisodeId: string) => void;
+  onQueueRemoved?: (episodeId: string) => void;
+  onQueueCleared?: () => void;
   onEpisodeSaved?: (episodeId: string, saved: boolean) => void;
 }
 let storeHooks: PodcastStoreHooks = {};
@@ -800,6 +802,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   queueRemove: async (episodeId) => {
     try {
       await Service.podcastQueueRemove(episodeId);
+      storeHooks.onQueueRemoved?.(episodeId);
       await get().loadQueue();
     } catch (e) {
       notifyError(e);
@@ -818,6 +821,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   queueClear: async () => {
     try {
       await Service.podcastQueueClear();
+      storeHooks.onQueueCleared?.();
       set({ queue: [] });
     } catch (e) {
       notifyError(e);
