@@ -1,24 +1,32 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { errorText } from "../i18n";
 import { messages as m } from "../locales";
 import { Service } from "../mygo";
 import { useRadio } from "../store";
+import { usePlaybackTime } from "../stores/playbackTime";
+import { usePodcast } from "../stores/podcast";
 import { notifyError } from "../notifications";
 import { Modal } from "./Dialogs";
 import { EqBars, HeartIcon, RadioIcon, CountryFlag } from "./ui";
+import { PodcastIcon } from "./podcast/EpisodeRow";
+import { formatDurationMs, formatPublished, formatTimeSec, SPEED_PRESETS } from "./podcast/format";
 
 export function NowPlayingLayer() {
   const open = useRadio((s) => s.nowPlayingOpen);
+  const mediaKind = useRadio((s) => s.mediaKind);
   const station = useRadio((s) => s.station);
+  const episode = useRadio((s) => s.episode);
   const openNowPlaying = useRadio((s) => s.openNowPlaying);
 
-  if (!open || !station) return null;
+  const isPodcast = mediaKind === "podcast" && episode !== null;
+  if (!open || (!station && !isPodcast)) return null;
 
   return (
     <Modal
-      title={m.stationDetails()}
+      title={isPodcast ? m.podcastEpisodeDetails() : m.stationDetails()}
       onClose={() => openNowPlaying(false)}
+      data-now-playing="true"
       className="np-layer relative flex h-full w-full flex-col bg-[var(--app-bg)] px-6 pt-5 text-[var(--app-text)] sm:px-8"
     >
       <button
@@ -32,24 +40,51 @@ export function NowPlayingLayer() {
           <path d="M6 6l12 12M18 6L6 18" strokeLinecap="round" />
         </svg>
       </button>
-      <StationDetails key={station.stationuuid || station.url} />
+      {isPodcast ? (
+        <EpisodeDetails key={episode.id} />
+      ) : (
+        <StationDetails key={station!.stationuuid || station!.url} />
+      )}
     </Modal>
   );
 }
 
 function StationDetails() {
   const { station, title, icyName, playState, playbackError, artworkUrl, volume, togglePlay, setVolume, toggleFavorite } =
-    useRadio(useShallow((s) => ({ station: s.station, title: s.title, icyName: s.icyName, playState: s.playState, playbackError: s.playbackError, artworkUrl: s.artworkUrl, volume: s.volume, togglePlay: s.togglePlay, setVolume: s.setVolume, toggleFavorite: s.toggleFavorite })));
+    useRadio(
+      useShallow((s) => ({
+        station: s.station,
+        title: s.title,
+        icyName: s.icyName,
+        playState: s.playState,
+        playbackError: s.playbackError,
+        artworkUrl: s.artworkUrl,
+        volume: s.volume,
+        togglePlay: s.togglePlay,
+        setVolume: s.setVolume,
+        toggleFavorite: s.toggleFavorite,
+      })),
+    );
   if (!station) return null;
 
   const playing = playState === "playing";
   const active = playing || playState === "connecting";
   const status = {
-    playing: m.playing(), connecting: m.connecting(), paused: m.paused(),
-    ready: m.ready(), idle: m.notPlaying(), failed: m.failed(),
+    playing: m.playing(),
+    connecting: m.connecting(),
+    paused: m.paused(),
+    ready: m.ready(),
+    idle: m.notPlaying(),
+    failed: m.failed(),
   }[playState];
   const location = [station.country || station.countrycode, station.state].filter(Boolean).join(" · ");
-  const tags = [...new Set((station.tagsList?.length ? station.tagsList : (station.tags || "").split(",")).map((tag) => tag.trim()).filter(Boolean))];
+  const tags = [
+    ...new Set(
+      (station.tagsList?.length ? station.tagsList : (station.tags || "").split(","))
+        .map((tag) => tag.trim())
+        .filter(Boolean),
+    ),
+  ];
   const streamURL = station.url_resolved || station.url;
   const unknown = m.unknown();
 
@@ -59,55 +94,123 @@ function StationDetails() {
         <section aria-label={m.nowPlaying()} className="flex min-w-0 flex-col items-center gap-5 pt-1">
           <CoverBig artwork={active ? artworkUrl : ""} favicon={station.favicon} />
           <div className="w-full text-center">
-            <p role="status" className={`flex items-center justify-center gap-2 text-xs font-medium ${playState === "failed" ? "text-red-600 dark:text-red-400" : "text-neutral-500 dark:text-neutral-400"}`}>
-              {playing && <EqBars />}{status}
+            <p
+              role="status"
+              className={`flex items-center justify-center gap-2 text-xs font-medium ${
+                playState === "failed" ? "text-red-600 dark:text-red-400" : "text-neutral-500 dark:text-neutral-400"
+              }`}
+            >
+              {playing && <EqBars />}
+              {status}
             </p>
             <p key={title} className="metadata-in mt-2 break-words text-base font-medium leading-relaxed">
               {playState === "failed" ? errorText(playbackError) || m.failed() : active ? title || m.noTrackInfo() : m.notPlaying()}
             </p>
-            {icyName && icyName !== station.name && <p className="mt-1 break-words text-xs text-neutral-500 dark:text-neutral-400">{icyName}</p>}
+            {icyName && icyName !== station.name && (
+              <p className="mt-1 break-words text-xs text-neutral-500 dark:text-neutral-400">{icyName}</p>
+            )}
           </div>
           <div className="flex items-center justify-center gap-5">
             {station.stationuuid && (
-              <button type="button" onClick={() => void toggleFavorite(station)} aria-label={station.favorite ? m.unfavorite() : m.favorite()} title={station.favorite ? m.unfavorite() : m.favorite()} className={`rounded-full p-3 hover:bg-neutral-200 dark:hover:bg-neutral-800 ${station.favorite ? "text-[var(--accent)]" : "text-neutral-500"}`}>
+              <button
+                type="button"
+                onClick={() => void toggleFavorite(station)}
+                aria-label={station.favorite ? m.unfavorite() : m.favorite()}
+                title={station.favorite ? m.unfavorite() : m.favorite()}
+                className={`rounded-full p-3 hover:bg-neutral-200 dark:hover:bg-neutral-800 ${
+                  station.favorite ? "text-[var(--accent)]" : "text-neutral-500"
+                }`}
+              >
                 <HeartIcon filled={station.favorite} />
               </button>
             )}
-            <button type="button" onClick={togglePlay} aria-label={active ? m.pause() : m.play()} title={active ? m.pause() : m.play()} className="flex h-14 w-14 items-center justify-center rounded-full bg-[var(--accent)] text-white shadow-lg transition-transform hover:scale-105 active:scale-95">
+            <button
+              type="button"
+              onClick={togglePlay}
+              aria-label={active ? m.pause() : m.play()}
+              title={active ? m.pause() : m.play()}
+              className="flex h-14 w-14 items-center justify-center rounded-full bg-[var(--accent)] text-white shadow-lg transition-transform hover:scale-105 active:scale-95"
+            >
               <svg viewBox="0 0 24 24" fill="currentColor" className="h-6 w-6" aria-hidden="true">
-                {active ? <><rect x="6" y="5" width="4" height="14" rx="1" /><rect x="14" y="5" width="4" height="14" rx="1" /></> : <path d="M8 5.5v13a.6.6 0 0 0 .92.5l10.2-6.5a.6.6 0 0 0 0-1L8.92 5A.6.6 0 0 0 8 5.5z" />}
+                {active ? (
+                  <>
+                    <rect x="6" y="5" width="4" height="14" rx="1" />
+                    <rect x="14" y="5" width="4" height="14" rx="1" />
+                  </>
+                ) : (
+                  <path d="M8 5.5v13a.6.6 0 0 0 .92.5l10.2-6.5a.6.6 0 0 0 0-1L8.92 5A.6.6 0 0 0 8 5.5z" />
+                )}
               </svg>
             </button>
-            <button type="button" onClick={() => useRadio.getState().handleUICommand("stop")} aria-label={m.stop()} title={m.stop()} className="rounded-full p-3 text-neutral-500 hover:bg-neutral-200 dark:hover:bg-neutral-800">
-              <svg viewBox="0 0 24 24" fill="currentColor" className="h-4 w-4" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2" /></svg>
+            <button
+              type="button"
+              disabled={playState === "idle" || playState === "ready"}
+              onClick={() => useRadio.getState().handleUICommand("stop")}
+              aria-label={m.stop()}
+              title={m.stop()}
+              className="rounded-full p-3 text-neutral-500 hover:bg-neutral-200 disabled:opacity-30 dark:hover:bg-neutral-800"
+            >
+              <svg viewBox="0 0 24 24" fill="currentColor" className="h-4 w-4" aria-hidden="true">
+                <rect x="5" y="5" width="14" height="14" rx="2" />
+              </svg>
             </button>
           </div>
           <label className="flex w-full items-center gap-3 text-xs text-neutral-500 dark:text-neutral-400">
             <span>{m.volume()}</span>
-            <input aria-label={m.volume()} type="range" min={0} max={100} value={volume} onChange={(e) => setVolume(Number(e.target.value))} className="h-1 min-w-0 flex-1 cursor-pointer accent-[var(--accent)]" />
+            <input
+              aria-label={m.volume()}
+              type="range"
+              min={0}
+              max={100}
+              value={volume}
+              onChange={(e) => setVolume(Number(e.target.value))}
+              className="h-1 min-w-0 flex-1 cursor-pointer accent-[var(--accent)]"
+            />
             <span className="w-8 text-right tabular-nums">{volume}%</span>
           </label>
         </section>
 
         <section aria-label={m.stationInfo()} className="min-w-0">
-          <p className="mb-2 text-xs font-medium text-neutral-500 dark:text-neutral-400">{!station.stationuuid ? m.temporaryStation() : station.custom ? m.custom() : m.stationInfo()}</p>
+          <p className="mb-2 text-xs font-medium text-neutral-500 dark:text-neutral-400">
+            {!station.stationuuid ? m.temporaryStation() : station.custom ? m.custom() : m.stationInfo()}
+          </p>
           <h3 className="break-words text-2xl font-semibold tracking-tight">{station.name}</h3>
 
           <dl className="mt-6 grid grid-cols-2 gap-x-5 gap-y-5 rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900">
-            <InfoItem label={m.region()}><CountryFlag code={station.countrycode} className="mr-1.5" />{location || unknown}</InfoItem>
+            <InfoItem label={m.region()}>
+              <CountryFlag code={station.countrycode} className="mr-1.5" />
+              {location || unknown}
+            </InfoItem>
             <InfoItem label={m.language()}>{station.language || unknown}</InfoItem>
-            <InfoItem label={m.audioFormat()}>{[station.codec?.toUpperCase(), station.hls ? "HLS" : ""].filter(Boolean).join(" · ") || unknown}</InfoItem>
+            <InfoItem label={m.audioFormat()}>
+              {[station.codec?.toUpperCase(), station.hls ? "HLS" : ""].filter(Boolean).join(" · ") || unknown}
+            </InfoItem>
             <InfoItem label={m.bitrate()}>{station.bitrate > 0 ? `${station.bitrate} kbps` : unknown}</InfoItem>
           </dl>
 
           <div className="mt-6">
             <h4 className="mb-2.5 text-xs font-medium text-neutral-500 dark:text-neutral-400">{m.tags()}</h4>
-            {tags.length ? <div className="flex flex-wrap gap-1.5">{tags.map((tag) => <span key={tag} className="max-w-full break-words rounded-lg bg-neutral-200/70 px-2.5 py-1 text-xs text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">{tag}</span>)}</div> : <p className="text-sm text-neutral-500 dark:text-neutral-400">{m.noTags()}</p>}
+            {tags.length ? (
+              <div className="flex flex-wrap gap-1.5">
+                {tags.map((tag) => (
+                  <span
+                    key={tag}
+                    className="max-w-full break-words rounded-lg bg-neutral-200/70 px-2.5 py-1 text-xs text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300"
+                  >
+                    {tag}
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <p className="text-sm text-neutral-500 dark:text-neutral-400">{m.noTags()}</p>
+            )}
           </div>
 
           <div className="mt-6 space-y-4 border-t border-neutral-200 pt-5 dark:border-neutral-800">
             <AddressRow key={`stream:${streamURL}`} label={m.streamAddress()} value={streamURL} />
-            {station.url && station.url !== streamURL && <AddressRow key={`original:${station.url}`} label={m.originalStreamAddress()} value={station.url} />}
+            {station.url && station.url !== streamURL && (
+              <AddressRow key={`original:${station.url}`} label={m.originalStreamAddress()} value={station.url} />
+            )}
             {station.homepage && <AddressRow key={`home:${station.homepage}`} label={m.stationHomepage()} value={station.homepage} homepage />}
           </div>
         </section>
@@ -116,8 +219,448 @@ function StationDetails() {
   );
 }
 
+type EpisodeTab = "notes" | "chapters" | "bookmarks" | "subtitles";
+
+function EpisodeDetails() {
+  const {
+    episode,
+    podcastOffline,
+    playState,
+    playbackError,
+    volume,
+    skipBack,
+    skipForward,
+    togglePlay,
+    setVolume,
+    seekPodcast,
+    skipPodcast,
+    setPodcastRate,
+    playPodcastEpisode,
+  } = useRadio(
+    useShallow((s) => ({
+      episode: s.episode,
+      podcastOffline: s.podcastOffline,
+      playState: s.playState,
+      playbackError: s.playbackError,
+      volume: s.volume,
+      skipBack: s.skipBack,
+      skipForward: s.skipForward,
+      togglePlay: s.togglePlay,
+      setVolume: s.setVolume,
+      seekPodcast: s.seekPodcast,
+      skipPodcast: s.skipPodcast,
+      setPodcastRate: s.setPodcastRate,
+      playPodcastEpisode: s.playPodcastEpisode,
+    })),
+  );
+  const { currentTime, duration, playbackRate } = usePlaybackTime(
+    useShallow((s) => ({ currentTime: s.currentTime, duration: s.duration, playbackRate: s.playbackRate })),
+  );
+
+  const [tab, setTab] = useState<EpisodeTab>("notes");
+  const [scrub, setScrub] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!episode) return;
+    void usePodcast.getState().loadChapters(episode.id);
+    void usePodcast.getState().loadBookmarks(episode.id);
+  }, [episode?.id]);
+
+  if (!episode) return null;
+
+  const playing = playState === "playing";
+  const active = playing || playState === "connecting";
+  const displayTime = scrub ?? currentTime;
+  const maxDur = duration > 0 ? duration : Math.max(displayTime, (episode.durationMs || 0) / 1000, 1);
+
+  return (
+    <div className="np-layer-body min-h-0 flex-1 overflow-y-auto overscroll-contain pb-8 pt-3">
+      <div className="mx-auto grid max-w-5xl gap-8 min-[640px]:grid-cols-[260px_minmax(0,1fr)] lg:gap-12">
+        {/* Left column: cover, scrubber, transport */}
+        <section aria-label={m.nowPlaying()} className="flex min-w-0 flex-col items-center gap-4 pt-1">
+          <CoverBig artwork={episode.feedImage} isPodcast />
+          <div className="w-full text-center">
+            <p className="truncate text-xs font-medium text-neutral-500 dark:text-neutral-400">
+              {episode.feedTitle}
+              {podcastOffline ? ` · ${m.podcastOffline()}` : ""}
+            </p>
+            {playState === "failed" && (
+              <p role="alert" className="mt-1 text-xs text-red-500">
+                {errorText(playbackError) || m.failed()}
+              </p>
+            )}
+          </div>
+
+          {/* Scrubber */}
+          <div className="w-full space-y-1">
+            <input
+              type="range"
+              aria-label={m.podcastEpisodeDetails()}
+              min={0}
+              max={maxDur}
+              step={1}
+              value={Math.min(maxDur, displayTime)}
+              onChange={(e) => setScrub(Number(e.target.value))}
+              onMouseUp={() => {
+                if (scrub !== null) {
+                  seekPodcast(scrub);
+                  setScrub(null);
+                }
+              }}
+              onKeyUp={() => {
+                if (scrub !== null) {
+                  seekPodcast(scrub);
+                  setScrub(null);
+                }
+              }}
+              onTouchEnd={() => {
+                if (scrub !== null) {
+                  seekPodcast(scrub);
+                  setScrub(null);
+                }
+              }}
+              className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-neutral-300 accent-[var(--accent)] dark:bg-neutral-700"
+            />
+            <div className="flex justify-between text-[11px] tabular-nums text-neutral-500 dark:text-neutral-400">
+              <span>{formatTimeSec(displayTime)}</span>
+              <span>{duration > 0 ? formatTimeSec(duration) : formatDurationMs(episode.durationMs) || "--:--"}</span>
+            </div>
+          </div>
+
+          {/* Transport */}
+          <div className="flex items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => skipPodcast(-skipBack)}
+              aria-label={m.podcastSkipBack(skipBack)}
+              className="rounded-lg border border-neutral-300 px-2.5 py-1.5 text-xs font-medium tabular-nums hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+            >
+              -{skipBack}s
+            </button>
+            <button
+              type="button"
+              onClick={togglePlay}
+              aria-label={active ? m.pause() : m.play()}
+              className="flex h-14 w-14 items-center justify-center rounded-full bg-[var(--accent)] text-white shadow-lg transition-transform hover:scale-105 active:scale-95"
+            >
+              <svg viewBox="0 0 24 24" fill="currentColor" className="h-6 w-6" aria-hidden="true">
+                {active ? (
+                  <>
+                    <rect x="6" y="5" width="4" height="14" rx="1" />
+                    <rect x="14" y="5" width="4" height="14" rx="1" />
+                  </>
+                ) : (
+                  <path d="M8 5.5v13a.6.6 0 0 0 .92.5l10.2-6.5a.6.6 0 0 0 0-1L8.92 5A.6.6 0 0 0 8 5.5z" />
+                )}
+              </svg>
+            </button>
+            <button
+              type="button"
+              onClick={() => skipPodcast(skipForward)}
+              aria-label={m.podcastSkipForward(skipForward)}
+              className="rounded-lg border border-neutral-300 px-2.5 py-1.5 text-xs font-medium tabular-nums hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+            >
+              +{skipForward}s
+            </button>
+          </div>
+
+          {/* Speed & Quick Actions */}
+          <div className="flex w-full flex-wrap items-center justify-center gap-1.5 text-xs">
+            <select
+              aria-label={m.podcastSpeed()}
+              value={playbackRate}
+              onChange={(e) => setPodcastRate(Number(e.target.value))}
+              className="h-8 rounded-lg border border-neutral-300 bg-white px-2 text-xs tabular-nums dark:border-neutral-700 dark:bg-neutral-800"
+            >
+              {SPEED_PRESETS.map((r) => (
+                <option key={r} value={r}>
+                  {r}x
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => void playPodcastEpisode(episode.id, { fromStart: true })}
+              className="h-8 rounded-lg border border-neutral-300 px-2.5 text-xs hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+            >
+              {m.podcastPlayFromStart()}
+            </button>
+            {!episode.offlineAvailable && (
+              <button
+                type="button"
+                onClick={() => void usePodcast.getState().downloadEnqueue(episode.id)}
+                className="h-8 rounded-lg border border-neutral-300 px-2.5 text-xs hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+              >
+                {m.podcastDownload()}
+              </button>
+            )}
+          </div>
+
+          <label className="flex w-full items-center gap-3 text-xs text-neutral-500 dark:text-neutral-400">
+            <span>{m.volume()}</span>
+            <input
+              aria-label={m.volume()}
+              type="range"
+              min={0}
+              max={100}
+              value={volume}
+              onChange={(e) => setVolume(Number(e.target.value))}
+              className="h-1 min-w-0 flex-1 cursor-pointer accent-[var(--accent)]"
+            />
+            <span className="w-8 text-right tabular-nums">{volume}%</span>
+          </label>
+        </section>
+
+        {/* Right column: tabs (Show Notes / Chapters / Bookmarks / Subtitles) */}
+        <section className="flex min-w-0 flex-col">
+          <h3 className="break-words text-xl font-semibold tracking-tight">{episode.title}</h3>
+          <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+            {[episode.feedTitle, episode.feedAuthor, formatPublished(episode.published)].filter(Boolean).join(" · ")}
+          </p>
+
+          <div className="mt-4 flex gap-1 border-b border-neutral-200 pb-2 dark:border-neutral-800">
+            {(
+              [
+                ["notes", m.podcastShowNotes()],
+                ["chapters", m.podcastChapters()],
+                ["bookmarks", m.podcastBookmarks()],
+                ["subtitles", m.podcastSubtitles()],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => {
+                  setTab(key);
+                  if (key === "subtitles") void usePodcast.getState().loadTranscript(episode.id);
+                }}
+                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                  tab === key
+                    ? "bg-[var(--accent)] text-white"
+                    : "text-neutral-600 hover:bg-neutral-200/70 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="mt-4 min-h-0 flex-1">
+            {tab === "notes" && (
+              <div className="space-y-4">
+                <p className="whitespace-pre-line text-sm leading-relaxed text-neutral-700 dark:text-neutral-300">
+                  {episode.description || m.unknown()}
+                </p>
+                {episode.website && <AddressRow label={m.stationHomepage()} value={episode.website} homepage />}
+              </div>
+            )}
+
+            {tab === "chapters" && <ChaptersPanel episodeId={episode.id} />}
+            {tab === "bookmarks" && <BookmarksPanel episodeId={episode.id} />}
+            {tab === "subtitles" && <SubtitlesPanel episodeId={episode.id} />}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+function ChaptersPanel({ episodeId }: { episodeId: string }) {
+  const chapters = usePodcast((s) => (s.chaptersEpisodeId === episodeId ? s.chapters : []));
+  const loading = usePodcast((s) => s.chaptersLoading);
+  const currentTime = usePlaybackTime((s) => s.currentTime);
+  const seekPodcast = useRadio((s) => s.seekPodcast);
+
+  if (loading) return <p className="text-xs text-neutral-500">{m.loading()}</p>;
+  if (chapters.length === 0) return <p className="text-xs text-neutral-500">{m.podcastNoChapters()}</p>;
+
+  const curMs = currentTime * 1000;
+  let activeIdx = -1;
+  for (let i = 0; i < chapters.length; i++) {
+    if (chapters[i]!.positionMs <= curMs) activeIdx = i;
+  }
+
+  return (
+    <div className="space-y-1">
+      {chapters.map((ch, idx) => (
+        <button
+          key={`${ch.positionMs}-${idx}`}
+          type="button"
+          onClick={() => seekPodcast(ch.positionMs / 1000)}
+          className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
+            idx === activeIdx
+              ? "bg-[var(--accent)]/12 font-medium text-[var(--accent)]"
+              : "hover:bg-neutral-200/60 dark:hover:bg-neutral-800"
+          }`}
+        >
+          <span className="w-14 shrink-0 font-mono tabular-nums text-neutral-400">
+            {formatTimeSec(ch.positionMs / 1000)}
+          </span>
+          <span className="min-w-0 flex-1 truncate">{ch.title || `Chapter ${idx + 1}`}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function BookmarksPanel({ episodeId }: { episodeId: string }) {
+  const bookmarks = usePodcast((s) => (s.bookmarksEpisodeId === episodeId ? s.bookmarks : []));
+  const currentTime = usePlaybackTime((s) => s.currentTime);
+  const seekPodcast = useRadio((s) => s.seekPodcast);
+  const [note, setNote] = useState("");
+
+  const add = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await usePodcast.getState().addBookmark(episodeId, Math.round(currentTime * 1000), note);
+    setNote("");
+  };
+
+  return (
+    <div className="space-y-3">
+      <form onSubmit={(e) => void add(e)} className="flex gap-2">
+        <input
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          placeholder={m.podcastBookmarkNote()}
+          aria-label={m.podcastBookmarkNote()}
+          className="h-8 min-w-0 flex-1 rounded-lg border border-neutral-300 bg-white px-2.5 text-xs outline-none focus:border-[var(--accent)] dark:border-neutral-700 dark:bg-neutral-800"
+        />
+        <button type="submit" className="h-8 rounded-lg bg-[var(--accent)] px-3 text-xs font-medium text-white">
+          {m.podcastAddBookmark()} ({formatTimeSec(currentTime)})
+        </button>
+      </form>
+
+      {bookmarks.length === 0 ? (
+        <p className="text-xs text-neutral-500">{m.podcastNoBookmarks()}</p>
+      ) : (
+        <div className="space-y-1.5">
+          {bookmarks.map((bm) => (
+            <div
+              key={bm.id}
+              className="flex items-center gap-2 rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs dark:border-neutral-800 dark:bg-neutral-900"
+            >
+              <button
+                type="button"
+                onClick={() => seekPodcast(bm.positionMs / 1000)}
+                className="font-mono font-medium tabular-nums text-[var(--accent)] hover:underline"
+              >
+                {formatTimeSec(bm.positionMs / 1000)}
+              </button>
+              <span className="min-w-0 flex-1 break-words">{bm.note || "—"}</span>
+              <button
+                type="button"
+                onClick={() => void usePodcast.getState().deleteBookmark(bm.id)}
+                aria-label={m.podcastDeleteBookmark()}
+                title={m.podcastDeleteBookmark()}
+                className="rounded px-1.5 py-0.5 text-neutral-400 hover:text-red-500"
+              >
+                ×
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SubtitlesPanel({ episodeId }: { episodeId: string }) {
+  const cues = usePodcast((s) => (s.transcriptEpisodeId === episodeId ? s.transcript : []));
+  const loading = usePodcast((s) => s.transcriptLoading);
+  const error = usePodcast((s) => (s.transcriptEpisodeId === episodeId ? s.transcriptError : ""));
+  const currentTime = usePlaybackTime((s) => s.currentTime);
+  const seekPodcast = useRadio((s) => s.seekPodcast);
+  const [follow, setFollow] = useState(true);
+  const activeRef = useRef<HTMLButtonElement | null>(null);
+
+  const curMs = currentTime * 1000;
+  let activeIdx = -1;
+  for (let i = 0; i < cues.length; i++) {
+    const c = cues[i]!;
+    if (curMs >= c.startMs && curMs <= c.endMs) {
+      activeIdx = i;
+      break;
+    }
+    if (curMs >= c.startMs) activeIdx = i;
+  }
+
+  useEffect(() => {
+    if (follow && activeRef.current) {
+      activeRef.current.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    }
+  }, [activeIdx, follow]);
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <button
+          type="button"
+          onClick={() => void usePodcast.getState().loadTranscript(episodeId)}
+          className="rounded-lg border border-neutral-300 px-2.5 py-1 hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+        >
+          {m.podcastLoadSubtitles()}
+        </button>
+        <button
+          type="button"
+          onClick={() => void usePodcast.getState().importTranscriptDialog(episodeId)}
+          className="rounded-lg border border-neutral-300 px-2.5 py-1 hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+        >
+          {m.podcastImportSubtitles()}
+        </button>
+        {cues.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setFollow((f) => !f)}
+            className="ml-auto rounded-lg bg-neutral-200/70 px-2.5 py-1 text-[11px] dark:bg-neutral-800"
+          >
+            {follow ? m.podcastAutoFollow() : m.podcastResumeFollow()}
+          </button>
+        )}
+      </div>
+
+      {loading ? (
+        <p className="text-xs text-neutral-500">{m.loading()}</p>
+      ) : cues.length === 0 ? (
+        <div className="space-y-1">
+          <p className="text-xs text-neutral-500">{m.podcastNoSubtitles()}</p>
+          {error && <p className="text-xs text-amber-600 dark:text-amber-400">{errorText(error)}</p>}
+        </div>
+      ) : (
+        <div
+          onWheel={() => { if (follow) setFollow(false); }}
+          className="max-h-96 space-y-1 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-2 dark:border-neutral-800 dark:bg-neutral-900"
+        >
+          {cues.map((cue, idx) => (
+            <button
+              key={`${cue.startMs}-${idx}`}
+              ref={idx === activeIdx ? activeRef : null}
+              type="button"
+              onClick={() => seekPodcast(cue.startMs / 1000)}
+              className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs leading-relaxed transition-colors ${
+                idx === activeIdx
+                  ? "bg-[var(--accent)]/12 font-semibold text-[var(--accent)]"
+                  : "text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+              }`}
+            >
+              <span className="mt-0.5 w-12 shrink-0 font-mono text-[10px] tabular-nums text-neutral-400">
+                {formatTimeSec(cue.startMs / 1000)}
+              </span>
+              <span className="min-w-0 flex-1 break-words">{cue.text}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function InfoItem({ label, children }: { label: string; children: React.ReactNode }) {
-  return <div className="min-w-0"><dt className="mb-1 text-xs text-neutral-500 dark:text-neutral-400">{label}</dt><dd className="break-words text-sm font-medium">{children}</dd></div>;
+  return (
+    <div className="min-w-0">
+      <dt className="mb-1 text-xs text-neutral-500 dark:text-neutral-400">{label}</dt>
+      <dd className="break-words text-sm font-medium">{children}</dd>
+    </div>
+  );
 }
 
 function AddressRow({ label, value, homepage = false }: { label: string; value: string; homepage?: boolean }) {
@@ -142,34 +685,71 @@ function AddressRow({ label, value, homepage = false }: { label: string; value: 
   };
   const open = async () => {
     setError("");
-    try { await Service.openHomepage(value); }
-    catch { setError("radio:openHomepageFailed"); notifyError("radio:openHomepageFailed", open); }
+    try {
+      await Service.openHomepage(value);
+    } catch {
+      setError("radio:openHomepageFailed");
+      notifyError("radio:openHomepageFailed", open);
+    }
   };
 
   return (
     <div>
       <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
         <h4 className="text-xs font-medium text-neutral-500 dark:text-neutral-400">{label}</h4>
-        {value && <div className="flex gap-3 text-xs font-medium">
-          {homepage && /^https?:\/\//i.test(value.trim()) && <button type="button" onClick={() => void open()} className="text-[var(--accent)] hover:underline">{m.openHomepage()} ↗</button>}
-          <button type="button" onClick={() => void copy()} aria-label={`${m.copy()} · ${label}`} className="text-[var(--accent)] hover:underline">{copied ? m.copied() : m.copy()}</button>
-        </div>}
+        {value && (
+          <div className="flex gap-3 text-xs font-medium">
+            {homepage && /^https?:\/\//i.test(value.trim()) && (
+              <button type="button" onClick={() => void open()} className="text-[var(--accent)] hover:underline">
+                {m.openHomepage()} ↗
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void copy()}
+              aria-label={`${m.copy()} · ${label}`}
+              className="text-[var(--accent)] hover:underline"
+            >
+              {copied ? m.copied() : m.copy()}
+            </button>
+          </div>
+        )}
       </div>
-      <p className="select-text break-all rounded-lg bg-neutral-200/50 px-3 py-2.5 font-mono text-xs leading-relaxed text-neutral-600 dark:bg-neutral-800/70 dark:text-neutral-300">{value || m.unknown()}</p>
-      <span role="status" className="sr-only">{copied ? m.copied() : ""}</span>
-      {error && <p role="alert" className="mt-1 text-xs text-red-600 dark:text-red-400">{errorText(error)}</p>}
+      <p className="select-text break-all rounded-lg bg-neutral-200/50 px-3 py-2.5 font-mono text-xs leading-relaxed text-neutral-600 dark:bg-neutral-800/70 dark:text-neutral-300">
+        {value || m.unknown()}
+      </p>
+      <span role="status" className="sr-only">
+        {copied ? m.copied() : ""}
+      </span>
+      {error && (
+        <p role="alert" className="mt-1 text-xs text-red-600 dark:text-red-400">
+          {errorText(error)}
+        </p>
+      )}
     </div>
   );
 }
 
-function CoverBig({ artwork, favicon }: { artwork?: string; favicon?: string }) {
+function CoverBig({ artwork, favicon, isPodcast = false }: { artwork?: string; favicon?: string; isPodcast?: boolean }) {
   const [failed, setFailed] = useState<string[]>([]);
   useEffect(() => setFailed([]), [artwork, favicon]);
   const src = [artwork, favicon].find((url) => url && !failed.includes(url));
 
   return (
     <div className="flex aspect-square w-full max-w-64 items-center justify-center overflow-hidden rounded-3xl border border-neutral-200 bg-white shadow-lg dark:border-neutral-800 dark:bg-neutral-900">
-      {src ? <img key={src} src={src} alt="" onError={() => setFailed((urls) => [...urls, src])} className="metadata-in h-full w-full object-contain p-5" /> : <RadioIcon className="h-24 w-24 text-[var(--accent)]" />}
+      {src ? (
+        <img
+          key={src}
+          src={src}
+          alt=""
+          onError={() => setFailed((urls) => [...urls, src])}
+          className={`metadata-in h-full w-full ${isPodcast ? "object-cover" : "object-contain p-5"}`}
+        />
+      ) : isPodcast ? (
+        <PodcastIcon className="h-24 w-24 text-[var(--accent)]" />
+      ) : (
+        <RadioIcon className="h-24 w-24 text-[var(--accent)]" />
+      )}
     </div>
   );
 }

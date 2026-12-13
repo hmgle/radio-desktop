@@ -1,23 +1,35 @@
 import { messages as m } from "../locales";
+import { useLocaleTag } from "../i18n";
 import { memo, useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useRadio } from "../store";
 import type { Station } from "../mygo";
+import { useVirtualList } from "../hooks/useVirtualList";
 import { EqBars, HeartIcon, RadioIcon, CountryFlag } from "./ui";
 import { ErrorDetails } from "./ErrorDetails";
 
-export const StationRow = memo(function StationRow(props: { station: Station; selected: boolean }) {
-  const { station, selected } = props;
+const STATION_ROW_HEIGHT = 60;
+
+export const StationRow = memo(function StationRow(props: {
+  station: Station;
+  selected: boolean;
+  optionId?: string;
+  index?: number;
+  onSelect?: (index: number) => void;
+}) {
+  useLocaleTag();
+  const { station, selected, optionId, index, onSelect } = props;
   const playStation = useRadio((s) => s.playStation);
   const toggleFavorite = useRadio((s) => s.toggleFavorite);
-  const playState = useRadio((s) => s.station?.stationuuid === station.stationuuid ? s.playState : null);
+  const playState = useRadio((s) => (s.mediaKind === "radio" && s.station?.stationuuid === station.stationuuid ? s.playState : null));
   const active = playState !== null;
   const playing = active && playState === "playing";
   const history = useRadio((s) => s.source === "history");
   const removeHistory = useRadio((s) => s.removeHistory);
   const removeCustomStation = useRadio((s) => s.removeCustomStation);
 
-  const [imgFailed, setImgFailed] = useState(false);
+  const [failedFavicon, setFailedFavicon] = useState("");
+  const imgFailed = failedFavicon !== "" && failedFavicon === station.favicon;
 
   const meta: string[] = [];
   if (station.countrycode) meta.push(station.country || station.countrycode);
@@ -27,8 +39,14 @@ export const StationRow = memo(function StationRow(props: { station: Station; se
 
   return (
     <div
+      id={optionId}
+      role="option"
+      aria-selected={selected}
       data-uuid={station.stationuuid}
-      onClick={() => void playStation(station)}
+      onClick={() => {
+        if (index !== undefined) onSelect?.(index);
+        void playStation(station);
+      }}
       className={`group flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 transition-colors ${
         active
           ? "bg-[var(--accent)]/8 dark:bg-[var(--accent)]/15"
@@ -42,7 +60,7 @@ export const StationRow = memo(function StationRow(props: { station: Station; se
           <img
             src={station.favicon}
             alt=""
-            onError={() => setImgFailed(true)}
+            onError={() => setFailedFavicon(station.favicon)}
             className="h-10 w-10 object-contain"
           />
         ) : (
@@ -58,7 +76,11 @@ export const StationRow = memo(function StationRow(props: { station: Station; se
       <div className="min-w-0 flex-1">
         <p title={station.name} className={`truncate text-sm ${active ? "font-medium text-[var(--accent)]" : ""}`}>
           {station.name}
-          {station.inactive && <span title={m.inactiveHint()} className="ml-2 inline-block rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-normal text-amber-700 dark:text-amber-400">{m.inactiveStation()}</span>}
+          {station.inactive && (
+            <span title={m.inactiveHint()} className="ml-2 inline-block rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-normal text-amber-700 dark:text-amber-400">
+              {m.inactiveStation()}
+            </span>
+          )}
         </p>
         <p className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-neutral-500 dark:text-neutral-400">
           {station.countrycode && <CountryFlag code={station.countrycode} />}
@@ -85,6 +107,8 @@ export const StationRow = memo(function StationRow(props: { station: Station; se
           e.stopPropagation();
           void toggleFavorite(station);
         }}
+        aria-label={station.favorite ? m.unfavorite() : m.favorite()}
+        aria-pressed={station.favorite}
         className={`shrink-0 rounded-lg p-1.5 transition-colors ${
           station.favorite
             ? "text-[var(--accent)]"
@@ -95,8 +119,20 @@ export const StationRow = memo(function StationRow(props: { station: Station; se
         <HeartIcon filled={station.favorite} />
       </button>
 
-      {history && <button type="button" title={m.removeHistory()} onClick={(e) => { e.stopPropagation(); void removeHistory(station); }}
-        className="shrink-0 rounded-lg p-1.5 text-neutral-400 hover:text-red-500">×</button>}
+      {history && (
+        <button
+          type="button"
+          aria-label={m.removeHistory()}
+          title={m.removeHistory()}
+          onClick={(e) => {
+            e.stopPropagation();
+            void removeHistory(station);
+          }}
+          className="shrink-0 rounded-lg p-1.5 text-neutral-400 hover:text-red-500"
+        >
+          ×
+        </button>
+      )}
 
       {station.custom && (
         <button
@@ -105,10 +141,11 @@ export const StationRow = memo(function StationRow(props: { station: Station; se
             e.stopPropagation();
             void removeCustomStation(station);
           }}
+          aria-label={m.removeCustom()}
           className="shrink-0 rounded-lg p-1.5 text-neutral-400 opacity-0 transition-colors hover:text-red-500 group-hover:opacity-100 group-focus-within:opacity-100 dark:text-neutral-500"
           title={m.removeCustom()}
         >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-4 w-4">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-4 w-4">
             <path d="M6 6l12 12M18 6L6 18" strokeLinecap="round" />
           </svg>
         </button>
@@ -118,8 +155,18 @@ export const StationRow = memo(function StationRow(props: { station: Station; se
 });
 
 export function StationList() {
-  const { items, total, loading, loadingMore, loadMore, source, refresh, playStation } =
-    useRadio(useShallow((s) => ({ items: s.items, total: s.total, loading: s.loading, loadingMore: s.loadingMore, loadMore: s.loadMore, source: s.source, refresh: s.refresh, playStation: s.playStation })));
+  const { items, total, loading, loadingMore, loadMore, source, refresh, playStation } = useRadio(
+    useShallow((s) => ({
+      items: s.items,
+      total: s.total,
+      loading: s.loading,
+      loadingMore: s.loadingMore,
+      loadMore: s.loadMore,
+      source: s.source,
+      refresh: s.refresh,
+      playStation: s.playStation,
+    })),
+  );
   const query = useRadio((s) => s.query);
   const country = useRadio((s) => s.country);
   const language = useRadio((s) => s.language);
@@ -133,17 +180,17 @@ export function StationList() {
   const sentinelRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [selectedIdx, setSelectedIdx] = useState(-1);
+  const virtual = useVirtualList(listRef, items.length, STATION_ROW_HEIGHT);
 
-  // A fresh list starts unselected.
   useEffect(() => setSelectedIdx(-1), [source, query, country, language, tag, minBitrate, sort]);
 
-  // The keyboard selection follows the list into view.
   useEffect(() => {
     if (selectedIdx < 0 || !items[selectedIdx]) return;
+    virtual.scrollToIndex(selectedIdx);
     listRef.current
       ?.querySelector(`[data-uuid="${CSS.escape(items[selectedIdx]!.stationuuid)}"]`)
       ?.scrollIntoView({ block: "nearest" });
-  }, [selectedIdx, items]);
+  }, [selectedIdx, items, virtual.scrollToIndex]);
 
   const onKey = (e: React.KeyboardEvent) => {
     if (items.length === 0) return;
@@ -163,7 +210,6 @@ export function StationList() {
     setSelectedIdx(next);
   };
 
-  // Infinite scroll: fetch the next page when the sentinel scrolls in.
   const hasItems = !loading && items.length > 0;
   useEffect(() => {
     const el = sentinelRef.current;
@@ -187,10 +233,15 @@ export function StationList() {
           ? m.emptyHistory()
           : m.emptyCustom();
 
+  const activeDescendant =
+    selectedIdx >= 0 && items[selectedIdx] ? `station-opt-${items[selectedIdx]!.stationuuid}` : undefined;
+
   return (
     <div
       ref={listRef}
       tabIndex={0}
+      role="listbox"
+      aria-activedescendant={activeDescendant}
       onKeyDown={onKey}
       aria-label={m.stationList()}
       aria-busy={loading || loadingMore}
@@ -205,11 +256,13 @@ export function StationList() {
       ) : items.length === 0 && !searchError ? (
         <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
           <RadioIcon className="h-10 w-10 text-neutral-300 dark:text-neutral-600" />
-          <p role="status" className="max-w-64 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">{filtered ? m.noMatches() : emptyHint}</p>
+          <p role="status" className="max-w-64 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
+            {filtered ? m.noMatches() : emptyHint}
+          </p>
           {(filtered || source === "all") && (
             <button
               type="button"
-              onClick={() => filtered ? clearSearch() : void refresh()}
+              onClick={() => (filtered ? clearSearch() : void refresh())}
               className="rounded-lg border border-neutral-300 px-3 py-1 text-xs text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
             >
               {filtered ? m.resetSearch() : m.refresh()}
@@ -217,25 +270,47 @@ export function StationList() {
           )}
         </div>
       ) : (
-        <div className="flex flex-col gap-1">
-          {items.map((st, i) => (
-            <StationRow key={st.stationuuid} station={st} selected={i === selectedIdx} />
-          ))}
+        <div style={{ paddingTop: virtual.paddingTop, paddingBottom: virtual.paddingBottom }} className="flex flex-col gap-1">
+          {items.slice(virtual.start, virtual.end).map((st, offset) => {
+            const idx = virtual.start + offset;
+            return (
+              <StationRow
+                key={st.stationuuid}
+                optionId={`station-opt-${st.stationuuid}`}
+                station={st}
+                selected={idx === selectedIdx}
+                index={idx}
+                onSelect={setSelectedIdx}
+              />
+            );
+          })}
           <div ref={sentinelRef} className="h-4" />
-          {!searchError && <p className="py-2 text-center text-[11px] text-neutral-400">
-            {loadingMore
-              ? m.loading()
-              : random ? m.randomSample(items.length, total) : items.length >= total
-                ? m.stations(total)
-                : m.shown(items.length, total)}
-          </p>}
+          {!searchError && (
+            <p className="py-2 text-center text-[11px] text-neutral-400">
+              {loadingMore
+                ? m.loading()
+                : random
+                  ? m.randomSample(items.length, total)
+                  : items.length >= total
+                    ? m.stations(total)
+                    : m.shown(items.length, total)}
+            </p>
+          )}
         </div>
       )}
-      {searchError && <div role="alert" className="my-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
-        <p>{m.searchFailed()}</p>
-        <ErrorDetails error={searchError} />
-        <button type="button" onClick={() => void (items.length ? loadMore() : refresh())} className="mt-3 rounded-lg border border-current px-3 py-1.5 text-xs hover:bg-red-100 dark:hover:bg-red-900/30">{m.retry()}</button>
-      </div>}
+      {searchError && (
+        <div role="alert" className="my-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
+          <p>{m.searchFailed()}</p>
+          <ErrorDetails error={searchError} />
+          <button
+            type="button"
+            onClick={() => void (items.length ? loadMore() : refresh())}
+            className="mt-3 rounded-lg border border-current px-3 py-1.5 text-xs hover:bg-red-100 dark:hover:bg-red-900/30"
+          >
+            {m.retry()}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

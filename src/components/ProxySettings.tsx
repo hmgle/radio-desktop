@@ -14,7 +14,8 @@ export function ProxySettings() {
 function ProxyForm({ value }: { value: Settings }) {
   const [mode, setMode] = useState(value.proxyMode);
   const [address, setAddress] = useState(value.proxyURL);
-  const { update, saving } = useSettings();
+  const update = useSettings((s) => s.update);
+  const saving = useSettings((s) => s.saving);
   return <form aria-label={m.networkProxy()} onSubmit={(e) => {
     e.preventDefault();
     void update({ proxyMode: mode, proxyURL: mode === "manual" ? address.trim() : "" });

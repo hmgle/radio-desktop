@@ -67,7 +67,7 @@ export function HeartIcon({ filled }: { filled: boolean }) {
 /** Both outcomes of a facet query travel through the same deferred update. */
 type FacetUpdate = { rows: Facet[] } | { error: true };
 
-function countryFacetLabel(facet: Facet, locale: string): string {
+export function countryFacetLabel(facet: Facet, locale: string): string {
   return locale === "zh-CN" && facet.labelZh
     ? `${facet.labelZh} (${facet.value})`
     : facet.label || facet.value;
@@ -85,8 +85,9 @@ export function FacetSelect(props: {
   value: string;
   display?: string;
   onChange: (value: string, label: string) => void;
+  onSelectFacet?: (facet: Facet | null) => void;
 }) {
-  const { label, kind, source = "all", value, display, onChange } = props;
+  const { label, kind, source = "all", value, display, onChange, onSelectFacet } = props;
   const [open, setOpen] = useState(false);
   const [facets, setFacets] = useState<Facet[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -313,6 +314,7 @@ export function FacetSelect(props: {
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => {
                     if (kind === "country") setSelectedCountry(f);
+                    onSelectFacet?.(f);
                     onChange(f.value, f.label);
                     close();
                   }}
@@ -335,6 +337,7 @@ export function FacetSelect(props: {
               type="button"
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
+                onSelectFacet?.(null);
                 onChange("", "");
                 close();
               }}

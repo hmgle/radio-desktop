@@ -839,6 +839,566 @@ export interface Messages {
    * `Off`
    */
   disabled(): string;
+  /**
+   * `Mute`
+   */
+  mute(): string;
+  /**
+   * `Unmute`
+   */
+  unmute(): string;
+  /**
+   * `Radio`
+   */
+  radioSection(): string;
+  /**
+   * `Podcasts`
+   */
+  podcastsSection(): string;
+  /**
+   * `Subscriptions`
+   */
+  podcastSubscriptions(): string;
+  /**
+   * `Discover`
+   */
+  podcastDiscover(): string;
+  /**
+   * `Library`
+   */
+  podcastLibrary(): string;
+  /**
+   * `Queue`
+   */
+  podcastQueue(): string;
+  /**
+   * `Downloads`
+   */
+  podcastDownloads(): string;
+  /**
+   * `Add Podcast`
+   */
+  podcastAddFeed(): string;
+  /**
+   * `Add podcast by URL`
+   */
+  podcastAddTitle(): string;
+  /**
+   * `RSS feed, website, or Apple Podcasts URL`
+   */
+  podcastAddPlaceholder(): string;
+  /**
+   * `Supports public RSS 2.0, Atom feeds, webpage auto-discovery, and Apple Podcasts links.`
+   */
+  podcastAddHint(): string;
+  /**
+   * `Preview`
+   */
+  podcastPreview(): string;
+  /**
+   * `Podcast preview`
+   */
+  podcastPreviewTitle(): string;
+  /**
+   * `Multiple feeds found. Choose one to preview:`
+   */
+  podcastChooseFeed(): string;
+  /**
+   * `Subscribe`
+   */
+  podcastSubscribe(): string;
+  /**
+   * `Subscribing…`
+   */
+  podcastSubscribing(): string;
+  /**
+   * `Subscribed`
+   */
+  podcastSubscribed(): string;
+  /**
+   * `Unsubscribe`
+   */
+  podcastUnsubscribe(): string;
+  /**
+   * `Unsubscribe from this show? Local progress, bookmarks, and downloads will be kept.`
+   */
+  podcastConfirmUnsubscribe(): string;
+  /**
+   * `Refresh all`
+   */
+  podcastRefreshAll(): string;
+  /**
+   * `Refreshing…`
+   */
+  podcastRefreshing(): string;
+  /**
+   * `Refresh`
+   */
+  podcastRefreshShow(): string;
+  /**
+   * `Import OPML`
+   */
+  podcastImportOPML(): string;
+  /**
+   * `Export OPML`
+   */
+  podcastExportOPML(): string;
+  /**
+   * `Importing…`
+   */
+  podcastOpmlImporting(): string;
+  /**
+   * `Imported {imported, number} of {total, number} feeds ({failed, number} failed).`
+   */
+  podcastOpmlSummary(imported: number, total: number, failed: number): string;
+  /**
+   * `Exported {count, number} subscriptions.`
+   */
+  podcastOpmlExported(count: number): string;
+  /**
+   * `Filter subscriptions…`
+   */
+  podcastSearchShows(): string;
+  /**
+   * `Filter episodes…`
+   */
+  podcastSearchEpisodes(): string;
+  /**
+   * `Search Apple Podcasts…`
+   */
+  podcastSearchDirectory(): string;
+  /**
+   * `No podcast subscriptions yet. Discover shows or add an RSS link.`
+   */
+  podcastEmptySubscriptions(): string;
+  /**
+   * `No episodes match the current filter.`
+   */
+  podcastEmptyEpisodes(): string;
+  /**
+   * `Your playback queue is empty.`
+   */
+  podcastEmptyQueue(): string;
+  /**
+   * `No offline downloads yet.`
+   */
+  podcastEmptyDownloads(): string;
+  /**
+   * `{count, number} unplayed`
+   */
+  podcastUnplayedCount(count: number): string;
+  /**
+   * `{count, number} episodes`
+   */
+  podcastEpisodesCount(count: number): string;
+  /**
+   * `All shows`
+   */
+  podcastBackToShows(): string;
+  /**
+   * `Top charts`
+   */
+  podcastTopCharts(): string;
+  /**
+   * `Surprise me`
+   */
+  podcastSurpriseMe(): string;
+  /**
+   * `All categories`
+   */
+  podcastAllCategories(): string;
+  /**
+   * `Region`
+   */
+  podcastRegion(): string;
+  /**
+   * `Auto`
+   */
+  podcastAutoRegion(): string;
+  /**
+   * `Inbox`
+   */
+  podcastInbox(): string;
+  /**
+   * `Continue`
+   */
+  podcastContinue(): string;
+  /**
+   * `Saved`
+   */
+  podcastSaved(): string;
+  /**
+   * `History`
+   */
+  podcastHistory(): string;
+  /**
+   * `All`
+   */
+  podcastAllEpisodes(): string;
+  /**
+   * `All status`
+   */
+  podcastStatusAll(): string;
+  /**
+   * `Unplayed`
+   */
+  podcastStatusUnplayed(): string;
+  /**
+   * `In progress`
+   */
+  podcastStatusInProgress(): string;
+  /**
+   * `Played`
+   */
+  podcastStatusPlayed(): string;
+  /**
+   * `Newest`
+   */
+  podcastSortNewest(): string;
+  /**
+   * `Oldest`
+   */
+  podcastSortOldest(): string;
+  /**
+   * `Title`
+   */
+  podcastSortTitle(): string;
+  /**
+   * `Downloaded only`
+   */
+  podcastDownloadedOnly(): string;
+  /**
+   * `Play from start`
+   */
+  podcastPlayFromStart(): string;
+  /**
+   * `Mark played`
+   */
+  podcastMarkPlayed(): string;
+  /**
+   * `Mark unplayed`
+   */
+  podcastMarkUnplayed(): string;
+  /**
+   * `Save for later`
+   */
+  podcastSaveLater(): string;
+  /**
+   * `Remove from saved`
+   */
+  podcastUnsave(): string;
+  /**
+   * `Dismiss`
+   */
+  podcastDismiss(): string;
+  /**
+   * `Add to queue`
+   */
+  podcastAddToQueue(): string;
+  /**
+   * `Play next`
+   */
+  podcastPlayNext(): string;
+  /**
+   * `Remove from queue`
+   */
+  podcastRemoveFromQueue(): string;
+  /**
+   * `Clear queue`
+   */
+  podcastClearQueue(): string;
+  /**
+   * `Clear all items from the queue?`
+   */
+  podcastConfirmClearQueue(): string;
+  /**
+   * `Auto-play next in queue`
+   */
+  podcastAutoNext(): string;
+  /**
+   * `Automatically start the next queued episode when playback finishes.`
+   */
+  podcastAutoNextHint(): string;
+  /**
+   * `Move up`
+   */
+  podcastMoveUp(): string;
+  /**
+   * `Move down`
+   */
+  podcastMoveDown(): string;
+  /**
+   * `Download`
+   */
+  podcastDownload(): string;
+  /**
+   * `Downloading`
+   */
+  podcastDownloading(): string;
+  /**
+   * `Queued`
+   */
+  podcastDownloadQueued(): string;
+  /**
+   * `Paused`
+   */
+  podcastDownloadPaused(): string;
+  /**
+   * `Downloaded`
+   */
+  podcastDownloadComplete(): string;
+  /**
+   * `Failed`
+   */
+  podcastDownloadFailed(): string;
+  /**
+   * `Outdated`
+   */
+  podcastDownloadStale(): string;
+  /**
+   * `Resume`
+   */
+  podcastDownloadResume(): string;
+  /**
+   * `Cancel`
+   */
+  podcastDownloadCancel(): string;
+  /**
+   * `Remove audio`
+   */
+  podcastDownloadRemove(): string;
+  /**
+   * `Delete the downloaded audio file? Listening progress and bookmarks are kept.`
+   */
+  podcastConfirmRemoveDownload(): string;
+  /**
+   * `Offline`
+   */
+  podcastOffline(): string;
+  /**
+   * `{completed, number} downloaded · {used} used · {available} free`
+   */
+  podcastStorageStats(completed: number, used: string, available: string): string;
+  /**
+   * `Back {seconds, number}s`
+   */
+  podcastSkipBack(seconds: number): string;
+  /**
+   * `Forward {seconds, number}s`
+   */
+  podcastSkipForward(seconds: number): string;
+  /**
+   * `Playback speed`
+   */
+  podcastSpeed(): string;
+  /**
+   * `Episode details`
+   */
+  podcastEpisodeDetails(): string;
+  /**
+   * `Show notes`
+   */
+  podcastShowNotes(): string;
+  /**
+   * `Chapters`
+   */
+  podcastChapters(): string;
+  /**
+   * `No chapters available for this episode.`
+   */
+  podcastNoChapters(): string;
+  /**
+   * `Bookmarks`
+   */
+  podcastBookmarks(): string;
+  /**
+   * `No bookmarks yet.`
+   */
+  podcastNoBookmarks(): string;
+  /**
+   * `Add bookmark`
+   */
+  podcastAddBookmark(): string;
+  /**
+   * `Bookmark note…`
+   */
+  podcastBookmarkNote(): string;
+  /**
+   * `Delete bookmark`
+   */
+  podcastDeleteBookmark(): string;
+  /**
+   * `Subtitles`
+   */
+  podcastSubtitles(): string;
+  /**
+   * `Load feed subtitles`
+   */
+  podcastLoadSubtitles(): string;
+  /**
+   * `Import VTT / SRT…`
+   */
+  podcastImportSubtitles(): string;
+  /**
+   * `No timed subtitles loaded. Load feed captions or import a local UTF-8 VTT/SRT file.`
+   */
+  podcastNoSubtitles(): string;
+  /**
+   * `Follow playback`
+   */
+  podcastAutoFollow(): string;
+  /**
+   * `Manual reading`
+   */
+  podcastManualScroll(): string;
+  /**
+   * `Resume follow`
+   */
+  podcastResumeFollow(): string;
+  /**
+   * `Show settings`
+   */
+  podcastShowSettings(): string;
+  /**
+   * `Inherit default`
+   */
+  podcastInherit(): string;
+  /**
+   * `Skip back (seconds)`
+   */
+  podcastSkipBackSeconds(): string;
+  /**
+   * `Skip forward (seconds)`
+   */
+  podcastSkipForwardSeconds(): string;
+  /**
+   * `Skip intro (seconds)`
+   */
+  podcastSkipIntro(): string;
+  /**
+   * `Skip outro (seconds)`
+   */
+  podcastSkipOutro(): string;
+  /**
+   * `Auto-complete near end (seconds)`
+   */
+  podcastCompletionSeconds(): string;
+  /**
+   * `Auto-download new episodes`
+   */
+  podcastAutoDownload(): string;
+  /**
+   * `Auto-remove played downloads`
+   */
+  podcastAutoCleanup(): string;
+  /**
+   * `Podcasts`
+   */
+  podcastGroup(): string;
+  /**
+   * `Default directory region`
+   */
+  podcastDefaultCountry(): string;
+  /**
+   * `Two-letter country code for Apple Podcasts charts and search. Leave automatic to follow app language.`
+   */
+  podcastDefaultCountryHint(): string;
+  /**
+   * `Auto-refresh interval (hours)`
+   */
+  podcastRefreshHours(): string;
+  /**
+   * `Checks subscribed feeds while the app is open. Set to 0 to disable automatic refresh.`
+   */
+  podcastRefreshHoursHint(): string;
+  /**
+   * `Default playback speed`
+   */
+  podcastDefaultSpeed(): string;
+  /**
+   * `Used unless overridden in a show's individual settings.`
+   */
+  podcastDefaultSpeedHint(): string;
+  /**
+   * `End of episode`
+   */
+  sleepEndOfEpisode(): string;
+  /**
+   * `Ends after episode`
+   */
+  sleepEndOfEpisodeStatus(): string;
+  /**
+   * `Skip back / forward (podcast)`
+   */
+  shortcutPodcastSkip(): string;
+  /**
+   * `Adjust podcast speed`
+   */
+  shortcutPodcastSpeed(): string;
+  /**
+   * `{count, number} selected`
+   */
+  podcastSelectedCount(count: number): string;
+  /**
+   * `Invalid podcast URL. Only HTTP and HTTPS links are supported.`
+   */
+  podcastInvalidURL(): string;
+  /**
+   * `Could not parse this podcast feed.`
+   */
+  podcastInvalidFeed(): string;
+  /**
+   * `This podcast feed exceeds safety size limits.`
+   */
+  podcastLimit(): string;
+  /**
+   * `Directory requests are rate limited. Please try again shortly.`
+   */
+  podcastRateLimited(): string;
+  /**
+   * `No public RSS feed was found for this show.`
+   */
+  podcastNoPublicFeed(): string;
+  /**
+   * `Podcast item not found.`
+   */
+  podcastNotFound(): string;
+  /**
+   * `The redirected feed URL conflicts with another subscription.`
+   */
+  podcastURLConflict(): string;
+  /**
+   * `Invalid podcast setting value.`
+   */
+  podcastInvalidSetting(): string;
+  /**
+   * `Unsupported podcast category.`
+   */
+  podcastInvalidCategory(): string;
+  /**
+   * `Invalid two-letter region code.`
+   */
+  podcastInvalidCountry(): string;
+  /**
+   * `Invalid or unsupported subtitle file (UTF-8 VTT or SRT required).`
+   */
+  podcastSubtitleInvalid(): string;
+  /**
+   * `This episode has no timed feed subtitles.`
+   */
+  podcastSubtitleMissing(): string;
+  /**
+   * `Not enough free disk space (at least 200 MiB must remain).`
+   */
+  podcastInsufficientSpace(): string;
+  /**
+   * `Downloaded file is not valid audio.`
+   */
+  podcastInvalidAudio(): string;
+  /**
+   * `Podcast server returned an HTTP error`
+   */
+  podcastHTTP(): string;
 }
 
 const catalog = createCatalog<Messages>({
@@ -1058,6 +1618,146 @@ const catalog = createCatalog<Messages>({
     "updateAutoDownloadHint": [],
     "enabled": [],
     "disabled": [],
+    "mute": [],
+    "unmute": [],
+    "radioSection": [],
+    "podcastsSection": [],
+    "podcastSubscriptions": [],
+    "podcastDiscover": [],
+    "podcastLibrary": [],
+    "podcastQueue": [],
+    "podcastDownloads": [],
+    "podcastAddFeed": [],
+    "podcastAddTitle": [],
+    "podcastAddPlaceholder": [],
+    "podcastAddHint": [],
+    "podcastPreview": [],
+    "podcastPreviewTitle": [],
+    "podcastChooseFeed": [],
+    "podcastSubscribe": [],
+    "podcastSubscribing": [],
+    "podcastSubscribed": [],
+    "podcastUnsubscribe": [],
+    "podcastConfirmUnsubscribe": [],
+    "podcastRefreshAll": [],
+    "podcastRefreshing": [],
+    "podcastRefreshShow": [],
+    "podcastImportOPML": [],
+    "podcastExportOPML": [],
+    "podcastOpmlImporting": [],
+    "podcastOpmlSummary": ["imported", "total", "failed"],
+    "podcastOpmlExported": ["count"],
+    "podcastSearchShows": [],
+    "podcastSearchEpisodes": [],
+    "podcastSearchDirectory": [],
+    "podcastEmptySubscriptions": [],
+    "podcastEmptyEpisodes": [],
+    "podcastEmptyQueue": [],
+    "podcastEmptyDownloads": [],
+    "podcastUnplayedCount": ["count"],
+    "podcastEpisodesCount": ["count"],
+    "podcastBackToShows": [],
+    "podcastTopCharts": [],
+    "podcastSurpriseMe": [],
+    "podcastAllCategories": [],
+    "podcastRegion": [],
+    "podcastAutoRegion": [],
+    "podcastInbox": [],
+    "podcastContinue": [],
+    "podcastSaved": [],
+    "podcastHistory": [],
+    "podcastAllEpisodes": [],
+    "podcastStatusAll": [],
+    "podcastStatusUnplayed": [],
+    "podcastStatusInProgress": [],
+    "podcastStatusPlayed": [],
+    "podcastSortNewest": [],
+    "podcastSortOldest": [],
+    "podcastSortTitle": [],
+    "podcastDownloadedOnly": [],
+    "podcastPlayFromStart": [],
+    "podcastMarkPlayed": [],
+    "podcastMarkUnplayed": [],
+    "podcastSaveLater": [],
+    "podcastUnsave": [],
+    "podcastDismiss": [],
+    "podcastAddToQueue": [],
+    "podcastPlayNext": [],
+    "podcastRemoveFromQueue": [],
+    "podcastClearQueue": [],
+    "podcastConfirmClearQueue": [],
+    "podcastAutoNext": [],
+    "podcastAutoNextHint": [],
+    "podcastMoveUp": [],
+    "podcastMoveDown": [],
+    "podcastDownload": [],
+    "podcastDownloading": [],
+    "podcastDownloadQueued": [],
+    "podcastDownloadPaused": [],
+    "podcastDownloadComplete": [],
+    "podcastDownloadFailed": [],
+    "podcastDownloadStale": [],
+    "podcastDownloadResume": [],
+    "podcastDownloadCancel": [],
+    "podcastDownloadRemove": [],
+    "podcastConfirmRemoveDownload": [],
+    "podcastOffline": [],
+    "podcastStorageStats": ["completed", "used", "available"],
+    "podcastSkipBack": ["seconds"],
+    "podcastSkipForward": ["seconds"],
+    "podcastSpeed": [],
+    "podcastEpisodeDetails": [],
+    "podcastShowNotes": [],
+    "podcastChapters": [],
+    "podcastNoChapters": [],
+    "podcastBookmarks": [],
+    "podcastNoBookmarks": [],
+    "podcastAddBookmark": [],
+    "podcastBookmarkNote": [],
+    "podcastDeleteBookmark": [],
+    "podcastSubtitles": [],
+    "podcastLoadSubtitles": [],
+    "podcastImportSubtitles": [],
+    "podcastNoSubtitles": [],
+    "podcastAutoFollow": [],
+    "podcastManualScroll": [],
+    "podcastResumeFollow": [],
+    "podcastShowSettings": [],
+    "podcastInherit": [],
+    "podcastSkipBackSeconds": [],
+    "podcastSkipForwardSeconds": [],
+    "podcastSkipIntro": [],
+    "podcastSkipOutro": [],
+    "podcastCompletionSeconds": [],
+    "podcastAutoDownload": [],
+    "podcastAutoCleanup": [],
+    "podcastGroup": [],
+    "podcastDefaultCountry": [],
+    "podcastDefaultCountryHint": [],
+    "podcastRefreshHours": [],
+    "podcastRefreshHoursHint": [],
+    "podcastDefaultSpeed": [],
+    "podcastDefaultSpeedHint": [],
+    "sleepEndOfEpisode": [],
+    "sleepEndOfEpisodeStatus": [],
+    "shortcutPodcastSkip": [],
+    "shortcutPodcastSpeed": [],
+    "podcastSelectedCount": ["count"],
+    "podcastInvalidURL": [],
+    "podcastInvalidFeed": [],
+    "podcastLimit": [],
+    "podcastRateLimited": [],
+    "podcastNoPublicFeed": [],
+    "podcastNotFound": [],
+    "podcastURLConflict": [],
+    "podcastInvalidSetting": [],
+    "podcastInvalidCategory": [],
+    "podcastInvalidCountry": [],
+    "podcastSubtitleInvalid": [],
+    "podcastSubtitleMissing": [],
+    "podcastInsufficientSpace": [],
+    "podcastInvalidAudio": [],
+    "podcastHTTP": [],
   },
   messages: {
     "en": {
@@ -1270,6 +1970,146 @@ const catalog = createCatalog<Messages>({
       "updateAutoDownloadHint": "Installs updates found in the background without asking; applied on next launch.",
       "enabled": "On",
       "disabled": "Off",
+      "mute": "Mute",
+      "unmute": "Unmute",
+      "radioSection": "Radio",
+      "podcastsSection": "Podcasts",
+      "podcastSubscriptions": "Subscriptions",
+      "podcastDiscover": "Discover",
+      "podcastLibrary": "Library",
+      "podcastQueue": "Queue",
+      "podcastDownloads": "Downloads",
+      "podcastAddFeed": "Add Podcast",
+      "podcastAddTitle": "Add podcast by URL",
+      "podcastAddPlaceholder": "RSS feed, website, or Apple Podcasts URL",
+      "podcastAddHint": "Supports public RSS 2.0, Atom feeds, webpage auto-discovery, and Apple Podcasts links.",
+      "podcastPreview": "Preview",
+      "podcastPreviewTitle": "Podcast preview",
+      "podcastChooseFeed": "Multiple feeds found. Choose one to preview:",
+      "podcastSubscribe": "Subscribe",
+      "podcastSubscribing": "Subscribing…",
+      "podcastSubscribed": "Subscribed",
+      "podcastUnsubscribe": "Unsubscribe",
+      "podcastConfirmUnsubscribe": "Unsubscribe from this show? Local progress, bookmarks, and downloads will be kept.",
+      "podcastRefreshAll": "Refresh all",
+      "podcastRefreshing": "Refreshing…",
+      "podcastRefreshShow": "Refresh",
+      "podcastImportOPML": "Import OPML",
+      "podcastExportOPML": "Export OPML",
+      "podcastOpmlImporting": "Importing…",
+      "podcastOpmlSummary": "Imported {imported, number} of {total, number} feeds ({failed, number} failed).",
+      "podcastOpmlExported": "Exported {count, number} subscriptions.",
+      "podcastSearchShows": "Filter subscriptions…",
+      "podcastSearchEpisodes": "Filter episodes…",
+      "podcastSearchDirectory": "Search Apple Podcasts…",
+      "podcastEmptySubscriptions": "No podcast subscriptions yet. Discover shows or add an RSS link.",
+      "podcastEmptyEpisodes": "No episodes match the current filter.",
+      "podcastEmptyQueue": "Your playback queue is empty.",
+      "podcastEmptyDownloads": "No offline downloads yet.",
+      "podcastUnplayedCount": "{count, number} unplayed",
+      "podcastEpisodesCount": "{count, number} episodes",
+      "podcastBackToShows": "All shows",
+      "podcastTopCharts": "Top charts",
+      "podcastSurpriseMe": "Surprise me",
+      "podcastAllCategories": "All categories",
+      "podcastRegion": "Region",
+      "podcastAutoRegion": "Auto",
+      "podcastInbox": "Inbox",
+      "podcastContinue": "Continue",
+      "podcastSaved": "Saved",
+      "podcastHistory": "History",
+      "podcastAllEpisodes": "All",
+      "podcastStatusAll": "All status",
+      "podcastStatusUnplayed": "Unplayed",
+      "podcastStatusInProgress": "In progress",
+      "podcastStatusPlayed": "Played",
+      "podcastSortNewest": "Newest",
+      "podcastSortOldest": "Oldest",
+      "podcastSortTitle": "Title",
+      "podcastDownloadedOnly": "Downloaded only",
+      "podcastPlayFromStart": "Play from start",
+      "podcastMarkPlayed": "Mark played",
+      "podcastMarkUnplayed": "Mark unplayed",
+      "podcastSaveLater": "Save for later",
+      "podcastUnsave": "Remove from saved",
+      "podcastDismiss": "Dismiss",
+      "podcastAddToQueue": "Add to queue",
+      "podcastPlayNext": "Play next",
+      "podcastRemoveFromQueue": "Remove from queue",
+      "podcastClearQueue": "Clear queue",
+      "podcastConfirmClearQueue": "Clear all items from the queue?",
+      "podcastAutoNext": "Auto-play next in queue",
+      "podcastAutoNextHint": "Automatically start the next queued episode when playback finishes.",
+      "podcastMoveUp": "Move up",
+      "podcastMoveDown": "Move down",
+      "podcastDownload": "Download",
+      "podcastDownloading": "Downloading",
+      "podcastDownloadQueued": "Queued",
+      "podcastDownloadPaused": "Paused",
+      "podcastDownloadComplete": "Downloaded",
+      "podcastDownloadFailed": "Failed",
+      "podcastDownloadStale": "Outdated",
+      "podcastDownloadResume": "Resume",
+      "podcastDownloadCancel": "Cancel",
+      "podcastDownloadRemove": "Remove audio",
+      "podcastConfirmRemoveDownload": "Delete the downloaded audio file? Listening progress and bookmarks are kept.",
+      "podcastOffline": "Offline",
+      "podcastStorageStats": "{completed, number} downloaded · {used} used · {available} free",
+      "podcastSkipBack": "Back {seconds, number}s",
+      "podcastSkipForward": "Forward {seconds, number}s",
+      "podcastSpeed": "Playback speed",
+      "podcastEpisodeDetails": "Episode details",
+      "podcastShowNotes": "Show notes",
+      "podcastChapters": "Chapters",
+      "podcastNoChapters": "No chapters available for this episode.",
+      "podcastBookmarks": "Bookmarks",
+      "podcastNoBookmarks": "No bookmarks yet.",
+      "podcastAddBookmark": "Add bookmark",
+      "podcastBookmarkNote": "Bookmark note…",
+      "podcastDeleteBookmark": "Delete bookmark",
+      "podcastSubtitles": "Subtitles",
+      "podcastLoadSubtitles": "Load feed subtitles",
+      "podcastImportSubtitles": "Import VTT / SRT…",
+      "podcastNoSubtitles": "No timed subtitles loaded. Load feed captions or import a local UTF-8 VTT/SRT file.",
+      "podcastAutoFollow": "Follow playback",
+      "podcastManualScroll": "Manual reading",
+      "podcastResumeFollow": "Resume follow",
+      "podcastShowSettings": "Show settings",
+      "podcastInherit": "Inherit default",
+      "podcastSkipBackSeconds": "Skip back (seconds)",
+      "podcastSkipForwardSeconds": "Skip forward (seconds)",
+      "podcastSkipIntro": "Skip intro (seconds)",
+      "podcastSkipOutro": "Skip outro (seconds)",
+      "podcastCompletionSeconds": "Auto-complete near end (seconds)",
+      "podcastAutoDownload": "Auto-download new episodes",
+      "podcastAutoCleanup": "Auto-remove played downloads",
+      "podcastGroup": "Podcasts",
+      "podcastDefaultCountry": "Default directory region",
+      "podcastDefaultCountryHint": "Two-letter country code for Apple Podcasts charts and search. Leave automatic to follow app language.",
+      "podcastRefreshHours": "Auto-refresh interval (hours)",
+      "podcastRefreshHoursHint": "Checks subscribed feeds while the app is open. Set to 0 to disable automatic refresh.",
+      "podcastDefaultSpeed": "Default playback speed",
+      "podcastDefaultSpeedHint": "Used unless overridden in a show's individual settings.",
+      "sleepEndOfEpisode": "End of episode",
+      "sleepEndOfEpisodeStatus": "Ends after episode",
+      "shortcutPodcastSkip": "Skip back / forward (podcast)",
+      "shortcutPodcastSpeed": "Adjust podcast speed",
+      "podcastSelectedCount": "{count, number} selected",
+      "podcastInvalidURL": "Invalid podcast URL. Only HTTP and HTTPS links are supported.",
+      "podcastInvalidFeed": "Could not parse this podcast feed.",
+      "podcastLimit": "This podcast feed exceeds safety size limits.",
+      "podcastRateLimited": "Directory requests are rate limited. Please try again shortly.",
+      "podcastNoPublicFeed": "No public RSS feed was found for this show.",
+      "podcastNotFound": "Podcast item not found.",
+      "podcastURLConflict": "The redirected feed URL conflicts with another subscription.",
+      "podcastInvalidSetting": "Invalid podcast setting value.",
+      "podcastInvalidCategory": "Unsupported podcast category.",
+      "podcastInvalidCountry": "Invalid two-letter region code.",
+      "podcastSubtitleInvalid": "Invalid or unsupported subtitle file (UTF-8 VTT or SRT required).",
+      "podcastSubtitleMissing": "This episode has no timed feed subtitles.",
+      "podcastInsufficientSpace": "Not enough free disk space (at least 200 MiB must remain).",
+      "podcastInvalidAudio": "Downloaded file is not valid audio.",
+      "podcastHTTP": "Podcast server returned an HTTP error",
     },
     "zh-CN": {
       "errorDetails": "错误详情",
@@ -1481,6 +2321,146 @@ const catalog = createCatalog<Messages>({
       "updateAutoDownloadHint": "后台发现新版本后自动静默安装，下次启动时生效。",
       "enabled": "开启",
       "disabled": "关闭",
+      "mute": "静音",
+      "unmute": "取消静音",
+      "radioSection": "电台",
+      "podcastsSection": "播客",
+      "podcastSubscriptions": "订阅",
+      "podcastDiscover": "发现",
+      "podcastLibrary": "收听库",
+      "podcastQueue": "队列",
+      "podcastDownloads": "下载",
+      "podcastAddFeed": "添加播客",
+      "podcastAddTitle": "通过链接添加播客",
+      "podcastAddPlaceholder": "RSS 订阅地址、网站链接或 Apple Podcasts 链接",
+      "podcastAddHint": "支持公开 RSS 2.0、Atom 订阅源、网页自动发现及 Apple Podcasts 节目链接。",
+      "podcastPreview": "预览",
+      "podcastPreviewTitle": "播客预览",
+      "podcastChooseFeed": "发现多个订阅源，请选择一个预览：",
+      "podcastSubscribe": "订阅",
+      "podcastSubscribing": "正在订阅…",
+      "podcastSubscribed": "已订阅",
+      "podcastUnsubscribe": "取消订阅",
+      "podcastConfirmUnsubscribe": "确定取消订阅该节目？本地收听进度、书签和已下载音频将会保留。",
+      "podcastRefreshAll": "全部刷新",
+      "podcastRefreshing": "正在刷新…",
+      "podcastRefreshShow": "刷新",
+      "podcastImportOPML": "导入 OPML",
+      "podcastExportOPML": "导出 OPML",
+      "podcastOpmlImporting": "正在导入…",
+      "podcastOpmlSummary": "共 {total, number} 个源：成功导入 {imported, number} 个，失败 {failed, number} 个。",
+      "podcastOpmlExported": "已导出 {count, number} 个播客订阅。",
+      "podcastSearchShows": "筛选已订阅节目…",
+      "podcastSearchEpisodes": "筛选单集标题…",
+      "podcastSearchDirectory": "搜索 Apple Podcasts…",
+      "podcastEmptySubscriptions": "还没有订阅播客。去“发现”逛逛或添加 RSS 链接吧。",
+      "podcastEmptyEpisodes": "没有符合当前筛选条件的单集。",
+      "podcastEmptyQueue": "播放队列为空。",
+      "podcastEmptyDownloads": "暂无离线下载。",
+      "podcastUnplayedCount": "{count, number} 集未听",
+      "podcastEpisodesCount": "共 {count, number} 集",
+      "podcastBackToShows": "全部节目",
+      "podcastTopCharts": "热门榜单",
+      "podcastSurpriseMe": "随便看看",
+      "podcastAllCategories": "全部分类",
+      "podcastRegion": "地区",
+      "podcastAutoRegion": "跟随语言",
+      "podcastInbox": "收件箱",
+      "podcastContinue": "继续收听",
+      "podcastSaved": "稍后收听",
+      "podcastHistory": "最近收听",
+      "podcastAllEpisodes": "全部",
+      "podcastStatusAll": "全部状态",
+      "podcastStatusUnplayed": "未听",
+      "podcastStatusInProgress": "收听中",
+      "podcastStatusPlayed": "已听",
+      "podcastSortNewest": "最新优先",
+      "podcastSortOldest": "最早优先",
+      "podcastSortTitle": "按标题",
+      "podcastDownloadedOnly": "仅看已下载",
+      "podcastPlayFromStart": "从头播放",
+      "podcastMarkPlayed": "标记已听",
+      "podcastMarkUnplayed": "标记未听",
+      "podcastSaveLater": "稍后收听",
+      "podcastUnsave": "移出稍后收听",
+      "podcastDismiss": "移出收件箱",
+      "podcastAddToQueue": "加入队列",
+      "podcastPlayNext": "下一集播放",
+      "podcastRemoveFromQueue": "移出队列",
+      "podcastClearQueue": "清空队列",
+      "podcastConfirmClearQueue": "确定清空播放队列中的全部单集？",
+      "podcastAutoNext": "队列自动连播",
+      "podcastAutoNextHint": "队列中当前单集自然播放结束后自动播放下一集。",
+      "podcastMoveUp": "上移",
+      "podcastMoveDown": "下移",
+      "podcastDownload": "下载",
+      "podcastDownloading": "下载中",
+      "podcastDownloadQueued": "等待下载",
+      "podcastDownloadPaused": "已暂停",
+      "podcastDownloadComplete": "已下载",
+      "podcastDownloadFailed": "下载失败",
+      "podcastDownloadStale": "文件已过期",
+      "podcastDownloadResume": "继续下载",
+      "podcastDownloadCancel": "取消下载",
+      "podcastDownloadRemove": "删除音频",
+      "podcastConfirmRemoveDownload": "确定删除本地下载的音频文件？收听进度与书签将会保留。",
+      "podcastOffline": "离线",
+      "podcastStorageStats": "已下载 {completed, number} 集 · 已占用 {used} · 剩余空间 {available}",
+      "podcastSkipBack": "后退 {seconds, number} 秒",
+      "podcastSkipForward": "前进 {seconds, number} 秒",
+      "podcastSpeed": "播放倍速",
+      "podcastEpisodeDetails": "单集详情",
+      "podcastShowNotes": "节目简介",
+      "podcastChapters": "章节",
+      "podcastNoChapters": "该单集暂无章节信息。",
+      "podcastBookmarks": "书签",
+      "podcastNoBookmarks": "暂无书签。",
+      "podcastAddBookmark": "添加书签",
+      "podcastBookmarkNote": "输入书签备注…",
+      "podcastDeleteBookmark": "删除书签",
+      "podcastSubtitles": "字幕",
+      "podcastLoadSubtitles": "加载源字幕",
+      "podcastImportSubtitles": "导入 VTT / SRT…",
+      "podcastNoSubtitles": "尚未加载时间轴字幕。可加载 RSS 源自带字幕或导入本地 UTF-8 格式 VTT/SRT 字幕文件。",
+      "podcastAutoFollow": "自动跟随",
+      "podcastManualScroll": "手动阅读",
+      "podcastResumeFollow": "恢复跟随",
+      "podcastShowSettings": "节目设置",
+      "podcastInherit": "继承默认",
+      "podcastSkipBackSeconds": "后退步长（秒）",
+      "podcastSkipForwardSeconds": "前进步长（秒）",
+      "podcastSkipIntro": "跳过片头（秒）",
+      "podcastSkipOutro": "跳过片尾（秒）",
+      "podcastCompletionSeconds": "接近结尾自动标记已听（秒）",
+      "podcastAutoDownload": "自动下载新单集",
+      "podcastAutoCleanup": "自动清理已听下载",
+      "podcastGroup": "播客",
+      "podcastDefaultCountry": "默认目录地区",
+      "podcastDefaultCountryHint": "Apple Podcasts 榜单与搜索所使用的两位地区代码，留空则随界面语言自动选择（CN / US）。",
+      "podcastRefreshHours": "自动刷新间隔（小时）",
+      "podcastRefreshHoursHint": "应用运行期间自动检查到期订阅，设为 0 关闭自动刷新。",
+      "podcastDefaultSpeed": "默认播放倍速",
+      "podcastDefaultSpeedHint": "未单独配置单节目倍速时生效。",
+      "sleepEndOfEpisode": "本集结束时",
+      "sleepEndOfEpisodeStatus": "本集结束停止",
+      "shortcutPodcastSkip": "播客后退 / 前进",
+      "shortcutPodcastSpeed": "调整播客倍速",
+      "podcastSelectedCount": "已选 {count, number} 集",
+      "podcastInvalidURL": "播客链接无效，仅支持 HTTP/HTTPS 地址。",
+      "podcastInvalidFeed": "无法解析该播客订阅源。",
+      "podcastLimit": "该播客订阅源超出安全大小限制。",
+      "podcastRateLimited": "目录请求过于频繁，请稍后再试。",
+      "podcastNoPublicFeed": "未找到该节目的公开 RSS 订阅源。",
+      "podcastNotFound": "未找到对应的播客内容。",
+      "podcastURLConflict": "重定向后的订阅地址与已有订阅冲突。",
+      "podcastInvalidSetting": "播客设置参数无效。",
+      "podcastInvalidCategory": "不支持的播客分类。",
+      "podcastInvalidCountry": "无效的两位地区代码。",
+      "podcastSubtitleInvalid": "字幕文件格式无效（需要 UTF-8 编码的 VTT 或 SRT）。",
+      "podcastSubtitleMissing": "该单集未提供时间轴字幕。",
+      "podcastInsufficientSpace": "磁盘可用空间不足（需至少预留 200 MiB）。",
+      "podcastInvalidAudio": "下载的文件不是有效的音频内容。",
+      "podcastHTTP": "播客服务器返回 HTTP 错误",
     },
   },
 });

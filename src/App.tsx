@@ -2,7 +2,7 @@ import { SettingsPage } from "./components/SettingsPage";
 import { useLocale } from "./i18n";
 import { useEffect } from "react";
 import { currentWindow } from "mygo-runtime";
-import { useRadio } from "./store";
+import { isPodcastSource, useRadio } from "./store";
 import { player } from "./player";
 import { Sidebar } from "./components/Sidebar";
 import { FilterBar } from "./components/FilterBar";
@@ -12,20 +12,24 @@ import { AddStationDialog, PlayURLDialog } from "./components/Dialogs";
 import { NowPlayingLayer } from "./components/NowPlayingLayer";
 import { TitleBar } from "./components/TitleBar";
 import { Toast } from "./components/Toast";
+import { PodcastView } from "./components/podcast/PodcastView";
+import { AddPodcastDialog } from "./components/podcast/PodcastDialogs";
 
 export default function App() {
   useLocale();
   const settingsOpen = useRadio((s) => s.settingsOpen);
+  const source = useRadio((s) => s.source);
   const init = useRadio((s) => s.init);
   const dialog = useRadio((s) => s.dialog);
   const openDialog = useRadio((s) => s.openDialog);
+  const podcastViewActive = isPodcastSource(source);
 
   useEffect(() => {
     void init();
   }, [init]);
 
-  // Space toggles play/pause outside interactive controls; Cmd/Ctrl+F
-  // returns to the station view and focuses search.
+  // Global shortcuts: Space play/pause, Cmd/Ctrl+F search (also dismisses Now Playing),
+  // Cmd/Ctrl+,/N/L navigation, Alt+Left/Right & [/] podcast seek/speed.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement;
@@ -37,8 +41,40 @@ export default function App() {
       const navigation = command && [",", "n", "l", "f"].includes(key);
       const closeSettings = e.key === "Escape" && state.settingsOpen;
       const togglePlayback = e.code === "Space" && !interactive && !state.settingsOpen;
-      if (!navigation && !closeSettings && !togglePlayback) return;
-      if (state.dialog || document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      const podcastSkip =
+        state.mediaKind === "podcast" &&
+        state.episode &&
+        e.altKey &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        (e.key === "ArrowLeft" || e.key === "ArrowRight");
+      const podcastSpeed =
+        state.mediaKind === "podcast" &&
+        state.episode &&
+        !interactive &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        (e.key === "[" || e.key === "]");
+
+      if (!navigation && !closeSettings && !togglePlayback && !podcastSkip && !podcastSpeed) return;
+
+      // Allow Cmd/Ctrl+F (and other top-level navigation commands) to dismiss NowPlayingLayer,
+      // while blocking when a real form/confirmation modal dialog is open.
+      const blockingModal = document.querySelector('[role="dialog"][aria-modal="true"]:not([data-now-playing="true"])');
+      if (state.dialog || blockingModal) return;
+
+      if (podcastSkip) {
+        e.preventDefault();
+        state.skipPodcast(e.key === "ArrowLeft" ? -state.skipBack : state.skipForward);
+        return;
+      }
+      if (podcastSpeed) {
+        e.preventDefault();
+        const cur = player.getPlaybackRate();
+        state.setPodcastRate(e.key === "[" ? cur - 0.25 : cur + 0.25);
+        return;
+      }
       if (command && key === ",") {
         e.preventDefault();
         state.openSettings(true);
@@ -53,17 +89,18 @@ export default function App() {
         state.openSettings(false);
         return;
       }
-      if (togglePlayback) {
+      if (togglePlayback && !state.nowPlayingOpen) {
         e.preventDefault();
         useRadio.getState().togglePlay();
+        return;
       }
       if (command && key === "f") {
         e.preventDefault();
-        // Returning to the station view also dismisses Now Playing.
         state.openSettings(false);
         requestAnimationFrame(() => {
           const current = useRadio.getState();
-          if (current.settingsOpen || current.nowPlayingOpen || current.dialog || document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+          const modal = document.querySelector('[role="dialog"][aria-modal="true"]');
+          if (current.settingsOpen || current.nowPlayingOpen || current.dialog || modal) return;
           const input = document.getElementById("search-input") as HTMLInputElement | null;
           input?.focus();
           input?.select();
@@ -74,23 +111,29 @@ export default function App() {
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
-  // The window says what plays: "ICY 曲名 - 电台名 — Radio Desktop".
+  // Native window title reflects active station or podcast episode.
+  const mediaKind = useRadio((s) => s.mediaKind);
   const titleStation = useRadio((s) => s.station?.name);
+  const titleEpisode = useRadio((s) => s.episode?.title);
+  const titleShow = useRadio((s) => s.episode?.feedTitle);
   const titleTrack = useRadio((s) => s.title);
   const titlePlaying = useRadio((s) => s.playState === "playing");
   useEffect(() => {
     let title = "Radio Desktop";
-    if (titleStation) {
+    if (mediaKind === "podcast" && titleEpisode) {
+      title = titleShow ? `${titleEpisode} - ${titleShow} — Radio Desktop` : `${titleEpisode} — Radio Desktop`;
+    } else if (titleStation) {
       title = titlePlaying && titleTrack ? `${titleTrack} - ${titleStation}` : titleStation;
       title += " — Radio Desktop";
     }
     currentWindow.setTitle(title).catch(() => {});
-  }, [titleStation, titleTrack, titlePlaying]);
+  }, [mediaKind, titleStation, titleEpisode, titleShow, titleTrack, titlePlaying]);
 
-  // Stop the ICY sidecar when the page unloads.
+  // Flush pending preferences & podcast progress when unloading.
   useEffect(() => {
     const onBeforeUnload = () => {
       void useRadio.getState().flushVolume();
+      void useRadio.getState().flushPodcastProgress(false);
       player.stop();
     };
     window.addEventListener("beforeunload", onBeforeUnload);
@@ -101,12 +144,17 @@ export default function App() {
     <div className="flex h-full flex-col">
       <TitleBar />
       <div className="flex min-h-0 flex-1">
-        <Sidebar onAddStation={() => openDialog("add")} onPlayURL={() => openDialog("url")} />
+        <Sidebar
+          onAddStation={() => openDialog("add")}
+          onPlayURL={() => openDialog("url")}
+          onAddPodcast={() => openDialog("add-podcast")}
+        />
         <main tabIndex={-1} className="flex min-w-0 flex-1 flex-col">
-          <div className="flex min-h-0 flex-1 flex-col" hidden={settingsOpen}>
+          <div className="flex min-h-0 flex-1 flex-col" hidden={settingsOpen || podcastViewActive}>
             <FilterBar />
             <StationList />
           </div>
+          {!settingsOpen && podcastViewActive && <PodcastView />}
           {settingsOpen && <SettingsPage />}
         </main>
       </div>
@@ -115,6 +163,7 @@ export default function App() {
       <Toast />
       {dialog === "add" && <AddStationDialog onClose={() => openDialog(null)} />}
       {dialog === "url" && <PlayURLDialog onClose={() => openDialog(null)} />}
+      {dialog === "add-podcast" && <AddPodcastDialog onClose={() => openDialog(null)} />}
     </div>
   );
 }

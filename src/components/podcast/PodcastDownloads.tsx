@@ -1,0 +1,191 @@
+import { useEffect, useState } from "react";
+import { messages as m } from "../../locales";
+import { errorText } from "../../i18n";
+import { useRadio } from "../../store";
+import { usePodcast } from "../../stores/podcast";
+import { formatBytes } from "./format";
+import { PodcastIcon } from "./EpisodeRow";
+
+export function PodcastDownloads() {
+  const downloads = usePodcast((s) => s.downloads);
+  const stats = usePodcast((s) => s.downloadStats);
+  const loading = usePodcast((s) => s.downloadsLoading);
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+
+  useEffect(() => {
+    void usePodcast.getState().loadDownloads();
+  }, []);
+
+  const stateLabel = (state?: string) => {
+    switch (state) {
+      case "downloading": return m.podcastDownloading();
+      case "queued": return m.podcastDownloadQueued();
+      case "paused": return m.podcastDownloadPaused();
+      case "complete": return m.podcastDownloadComplete();
+      case "failed": return m.podcastDownloadFailed();
+      case "stale": return m.podcastDownloadStale();
+      case "cancelled": return m.podcastDownloadCancel();
+      default: return state || "";
+    }
+  };
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 bg-white/70 px-4 py-3 dark:border-neutral-800 dark:bg-neutral-900/50">
+        <h2 className="text-sm font-semibold">{m.podcastDownloads()}</h2>
+        {stats && (
+          <p className="text-xs text-neutral-500 dark:text-neutral-400">
+            {m.podcastStorageStats(stats.completed, formatBytes(stats.bytes), formatBytes(stats.availableBytes))}
+          </p>
+        )}
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+        {loading && downloads.length === 0 ? (
+          <div className="flex flex-col gap-2">
+            {Array.from({ length: 4 }, (_, i) => (
+              <div key={i} className="h-16 animate-pulse rounded-xl bg-neutral-200/60 dark:bg-neutral-800/60" />
+            ))}
+          </div>
+        ) : downloads.length === 0 ? (
+          <div className="flex h-full items-center justify-center text-xs text-neutral-500">
+            {m.podcastEmptyDownloads()}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-2">
+            {downloads.map((ep) => {
+              const st = ep.downloadState ?? "";
+              const bytes = ep.downloadBytes ?? 0;
+              const total = ep.downloadTotalBytes ?? 0;
+              const speed = ep.downloadSpeed ?? 0;
+              const pct = total > 0 ? Math.min(100, Math.round((bytes / total) * 100)) : null;
+
+              return (
+                <div
+                  key={ep.id}
+                  className="flex flex-wrap items-center gap-3 rounded-xl border border-neutral-200 bg-white p-3 dark:border-neutral-800 dark:bg-neutral-900"
+                >
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-neutral-200 dark:bg-neutral-800">
+                    {ep.feedImage ? (
+                      <img src={ep.feedImage} alt="" className="h-11 w-11 object-cover" />
+                    ) : (
+                      <PodcastIcon className="h-5 w-5 text-neutral-500" />
+                    )}
+                  </div>
+
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <p className="truncate text-sm font-medium">{ep.title}</p>
+                      <span
+                        className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                          st === "complete"
+                            ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
+                            : st === "failed" || st === "stale"
+                              ? "bg-red-500/15 text-red-700 dark:text-red-400"
+                              : "bg-sky-500/15 text-sky-700 dark:text-sky-400"
+                        }`}
+                      >
+                        {stateLabel(st)}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 truncate text-xs text-neutral-500 dark:text-neutral-400">
+                      {ep.feedTitle}
+                      {" · "}
+                      {formatBytes(bytes)}
+                      {total > 0 ? ` / ${formatBytes(total)}` : ""}
+                      {pct !== null ? ` (${pct}%)` : ""}
+                      {st === "downloading" && speed > 0 ? ` · ${formatBytes(speed)}/s` : ""}
+                    </p>
+                    {st === "downloading" && pct !== null && (
+                      <div className="mt-1.5 h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-neutral-200 dark:bg-neutral-800">
+                        <div className="h-full rounded-full bg-[var(--accent)] transition-all" style={{ width: `${pct}%` }} />
+                      </div>
+                    )}
+                    {ep.downloadError && (
+                      <p className="mt-1 text-xs text-red-500">{errorText(ep.downloadError)}</p>
+                    )}
+                    {confirmRemoveId === ep.id && (
+                      <p className="mt-1 text-xs text-red-600 dark:text-red-400">{m.podcastConfirmRemoveDownload()}</p>
+                    )}
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1.5 text-xs">
+                    {st === "complete" && (
+                      <button
+                        type="button"
+                        onClick={() => void useRadio.getState().playPodcastEpisode(ep.id)}
+                        className="rounded-lg bg-[var(--accent)] px-2.5 py-1 font-medium text-white"
+                      >
+                        {m.play()}
+                      </button>
+                    )}
+                    {(st === "downloading" || st === "queued") && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void usePodcast.getState().downloadPause(ep.id)}
+                          className="rounded-lg border border-neutral-300 px-2.5 py-1 dark:border-neutral-700"
+                        >
+                          {m.pause()}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void usePodcast.getState().downloadCancel(ep.id)}
+                          className="rounded-lg border border-neutral-300 px-2.5 py-1 dark:border-neutral-700"
+                        >
+                          {m.podcastDownloadCancel()}
+                        </button>
+                      </>
+                    )}
+                    {(st === "paused" || st === "failed" || st === "cancelled" || st === "stale") && (
+                      <button
+                        type="button"
+                        onClick={() => void usePodcast.getState().downloadResume(ep.id)}
+                        className="rounded-lg bg-[var(--accent)] px-2.5 py-1 font-medium text-white"
+                      >
+                        {m.podcastDownloadResume()}
+                      </button>
+                    )}
+                    {confirmRemoveId === ep.id ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmRemoveId(null);
+                            void usePodcast.getState().downloadRemove(ep.id);
+                          }}
+                          className="rounded-lg bg-red-600 px-2.5 py-1 text-white"
+                        >
+                          {m.podcastDownloadRemove()}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRemoveId(null)}
+                          className="rounded-lg border border-neutral-300 px-2 py-1 dark:border-neutral-700"
+                        >
+                          {m.cancel()}
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          st === "complete"
+                            ? setConfirmRemoveId(ep.id)
+                            : void usePodcast.getState().downloadRemove(ep.id)
+                        }
+                        className="rounded-lg border border-neutral-300 px-2.5 py-1 text-neutral-500 hover:text-red-500 dark:border-neutral-700"
+                      >
+                        {m.podcastDownloadRemove()}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

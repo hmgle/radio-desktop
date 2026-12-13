@@ -1,8 +1,10 @@
 import { messages as m } from "../locales";
+import { useLocaleTag } from "../i18n";
 import { useState } from "react";
 import { useShallow } from "zustand/react/shallow";
+import type { Facet } from "../mygo";
 import { useRadio, type SortKey } from "../store";
-import { FacetSelect } from "./ui";
+import { FacetSelect, countryFacetLabel } from "./ui";
 
 
 const BITRATES = [0, 64, 96, 128, 192, 320];
@@ -18,10 +20,14 @@ export function FilterBar() {
   const { query, setQuery, country, language, tag, minBitrate, sort, setFilter, total, source } =
     useRadio(useShallow((s) => ({ query: s.query, setQuery: s.setQuery, country: s.country, language: s.language, tag: s.tag, minBitrate: s.minBitrate, sort: s.sort, setFilter: s.setFilter, total: s.total, source: s.source })));
 
+  const locale = useLocaleTag();
   const [countryLabel, setCountryLabel] = useState("");
+  const [countryFacet, setCountryFacet] = useState<Facet | null>(null);
   const [languageLabel, setLanguageLabel] = useState("");
   const [tagLabel, setTagLabel] = useState("");
   const loading = useRadio((s) => s.loading);
+  const resolvedCountryLabel =
+    country && countryFacet?.value === country ? countryFacetLabel(countryFacet, locale) : countryLabel;
 
   const hasFilter = country || language || tag || minBitrate > 0;
   const searchLabel = source === "all" ? m.searchAll() : source === "favorites" ? m.searchFavorites() : source === "history" ? m.searchHistory() : m.searchCustom();
@@ -59,9 +65,11 @@ export function FilterBar() {
           label={m.country()}
           kind="country"
           value={country}
-          display={countryLabel}
+          display={resolvedCountryLabel}
+          onSelectFacet={(facet) => setCountryFacet(facet)}
           onChange={(v, label) => {
             setCountryLabel(label);
+            if (!v) setCountryFacet(null);
             setFilter({ country: v });
           }}
         />
@@ -134,6 +142,7 @@ export function FilterBar() {
             type="button"
             onClick={() => {
               setCountryLabel("");
+              setCountryFacet(null);
               setLanguageLabel("");
               setTagLabel("");
               setFilter({ country: "", language: "", tag: "", minBitrate: 0 });
