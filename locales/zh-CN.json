@@ -418,6 +418,8 @@
   "subtitleNotReady": "未就绪",
   "subtitleMissingTool": "检测失败",
   "subtitlePrepareAll": "一键准备运行时与模型",
+  "subtitlePrepareAllWithSize": "一键准备运行时与模型（{size}）",
+  "subtitlePrepareTargetHint": "一键准备将下载当前所选模型（{model}）及缺失的运行时组件（约 {size}）。",
   "subtitlePreparing": "正在准备运行时与模型…",
   "subtitleSetupRuntime": "安装运行时",
   "subtitleSettingUp": "正在安装运行时…",
@@ -459,7 +461,7 @@
   "subtitleConfigurePaths": "配置可执行路径",
   "subtitleRuntimeBusy": "忙碌中",
   "subtitleRuntimeUnchecked": "未检测",
-  "subtitleRuntimeSeparateHint": "检测到本地已有语音模型，直接复用无需重下。仅需再下载小型原生 sherpa-onnx 运行时（{size}）即可离线使用，无需 Python 或 uv。",
+  "subtitleRuntimeSeparateHint": "当前所选语音模型已就绪，可直接复用无需重下。仅需再下载小型原生 sherpa-onnx 运行时（{size}）即可离线使用，无需 Python 或 uv。",
   "subtitleDownloadingFile": "正在下载 {file}",
   "subtitleExtractingRuntime": "正在解压原生语音引擎…",
   "subtitleVerifying": "正在校验 SHA-256…"

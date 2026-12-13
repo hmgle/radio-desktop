@@ -88,7 +88,7 @@ export function SubtitleSettings() {
   const platformSupported = doctor ? doctor.platformSupported : true;
   const isQwen3 = value.subtitleModel === "qwen3-asr-0.6b-int8";
   const isYueOnly = value.subtitleModel === "sensevoice-small-yue-int8";
-  const hasInstalledModel = Boolean(doctor?.modelOk || models.some((item) => item.present));
+  const selectedModel = models.find((item) => item.id === value.subtitleModel);
   const ffmpegCheckFailed = Boolean(doctor && doctor.platformSupported && !doctor.ffmpegOk);
   const ffmpegErrorDetail = doctor && !doctor.ffmpegOk ? diagnosticDetail(doctor.ffmpegDetail) : "";
   const runtimeBusy = Boolean(
@@ -101,15 +101,25 @@ export function SubtitleSettings() {
   const needsPrepare = Boolean(
     doctor && doctor.platformSupported && !runtimeUnchecked && (!doctor.runtimeOk || !doctor.modelOk),
   );
+  const showPrepareButton = Boolean(needsPrepare && !doctor?.modelOk);
   const showSeparateRuntimeNotice = Boolean(
     doctor &&
       doctor.platformSupported &&
       !doctor.runtimeOk &&
       !runtimeUnchecked &&
       !taskRunning &&
-      hasInstalledModel,
+      doctor.modelOk,
   );
   const runtimeSizeLabel = doctor?.runtimeBytes ? formatBytes(doctor.runtimeBytes) : "~10 MB";
+  const missingRuntimeBytes = doctor && !doctor.runtimeOk ? (doctor.runtimeBytes || 10_000_000) : 0;
+  const missingModelBytes = showPrepareButton && selectedModel ? selectedModel.bytes + 644_000 : 0;
+  const prepareDownloadBytes = missingRuntimeBytes + missingModelBytes;
+  const prepareSizeLabel = prepareDownloadBytes > 0 ? formatBytes(prepareDownloadBytes) : "";
+  const prepareTargetHint =
+    showPrepareButton && prepareSizeLabel
+      ? m.subtitlePrepareTargetHint(value.subtitleModel, prepareSizeLabel)
+      : "";
+  const runtimeReady = Boolean(doctor?.runtimeOk);
 
   const focusExecutablePaths = () => {
     if (advancedRef.current) {
@@ -169,27 +179,32 @@ export function SubtitleSettings() {
                 </button>
               ) : (
                 <>
-                  {needsPrepare && !doctor?.modelOk && (
+                  {showPrepareButton && (
                     <button
                       type="button"
                       disabled={busy || runtimeBusy || !platformSupported}
+                      title={prepareTargetHint || value.subtitleModel}
                       onClick={() => void usePodcast.getState().prepareSpeech(value.subtitleModel)}
                       className="rounded-lg bg-[var(--accent)] px-3 py-2 text-sm font-medium text-white disabled:opacity-40"
                     >
-                      {m.subtitlePrepareAll()}
+                      {prepareSizeLabel ? m.subtitlePrepareAllWithSize(prepareSizeLabel) : m.subtitlePrepareAll()}
                     </button>
                   )}
                   <button
                     type="button"
-                    disabled={busy || runtimeBusy || !platformSupported}
-                    onClick={() => void usePodcast.getState().setupSpeechRuntime()}
+                    disabled={busy || runtimeBusy || !platformSupported || runtimeReady}
+                    onClick={() => {
+                      if (!runtimeReady) {
+                        void usePodcast.getState().setupSpeechRuntime();
+                      }
+                    }}
                     className={
-                      needsPrepare && !doctor?.modelOk
+                      runtimeReady || showPrepareButton
                         ? settingsControl
                         : "rounded-lg bg-[var(--accent)] px-3 py-2 text-sm font-medium text-white disabled:opacity-40"
                     }
                   >
-                    {doctor?.runtimeOk ? m.subtitleReady() : m.subtitleSetupRuntime()}
+                    {runtimeReady ? m.subtitleReady() : m.subtitleSetupRuntime()}
                   </button>
                 </>
               )}
@@ -276,6 +291,11 @@ export function SubtitleSettings() {
               {showSeparateRuntimeNotice && (
                 <p className="col-span-full border-t border-neutral-200/80 pt-2 leading-relaxed text-neutral-700 dark:border-neutral-700/80 dark:text-neutral-300">
                   {m.subtitleRuntimeSeparateHint(runtimeSizeLabel)}
+                </p>
+              )}
+              {!taskRunning && prepareTargetHint && (
+                <p className="col-span-full border-t border-neutral-200/80 pt-2 leading-relaxed text-neutral-700 dark:border-neutral-700/80 dark:text-neutral-300">
+                  {prepareTargetHint}
                 </p>
               )}
             </div>

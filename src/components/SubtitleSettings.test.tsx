@@ -82,11 +82,19 @@ describe("SubtitleSettings", () => {
     cleanup();
   });
 
-  it("renders native doctor status, one-step prepare, standalone runtime setup, and model download", async () => {
+  it("renders native doctor status, one-step prepare with model/size hint, standalone runtime setup, and model download", async () => {
     render(<SubtitleSettings />);
     await waitFor(() => expect(screen.getByText("sensevoice-small-int8")).toBeTruthy());
 
-    fireEvent.click(screen.getByText("Prepare runtime & model"));
+    // Another model (qwen3) is present while active sensevoice is missing (modelOk=false):
+    // must NOT show the misleading "active speech model is already installed" runtime-only hint!
+    expect(screen.queryByText(/Your active speech model is already installed/)).toBeNull();
+    // One-step prepare button & hint must display the selected model and download size.
+    expect(
+      screen.getByText(/One-step prepare downloads the selected model \(sensevoice-small-int8\)/),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByText(/Prepare runtime & model \(/));
     const { Service } = await import("../mygo");
     await waitFor(() => expect(Service.speechPrepare).toHaveBeenCalledWith("sensevoice-small-int8"));
 
@@ -95,6 +103,40 @@ describe("SubtitleSettings", () => {
 
     fireEvent.click(screen.getAllByText("Download")[0]!);
     await waitFor(() => expect(Service.speechInstallModel).toHaveBeenCalledWith("sensevoice-small-int8"));
+  });
+
+  it("shows Qwen3 ~1 GB size hint on one-step prepare and disables runtime button when runtime is ready", async () => {
+    const { Service } = await import("../mygo");
+    vi.mocked(Service.speechDoctor).mockResolvedValueOnce({
+      platform: "linux-amd64",
+      platformSupported: true,
+      ffmpegOk: true,
+      ffmpegDetail: "ffmpeg 7.1",
+      runtimeOk: true,
+      runtimeDetail: "2.0.1",
+      runtimeBytes: 9_374_461,
+      modelId: "qwen3-asr-0.6b-int8",
+      modelOk: false,
+      ready: false,
+    });
+    useSettings.setState({
+      value: { ...defaultSettings, subtitleModel: "qwen3-asr-0.6b-int8", subtitleLanguage: "auto" },
+      ready: true,
+    });
+
+    render(<SubtitleSettings />);
+    await waitFor(() =>
+      expect(
+        screen.getByText(/One-step prepare downloads the selected model \(qwen3-asr-0\.6b-int8\).*943 MB/),
+      ).toBeTruthy(),
+    );
+
+    // Runtime button displays Ready and MUST be disabled so clicking it never triggers setupSpeechRuntime.
+    const readyButtons = screen.getAllByRole("button", { name: "Ready" }) as HTMLButtonElement[];
+    expect(readyButtons.length).toBe(1);
+    expect(readyButtons[0]!.disabled).toBe(true);
+    fireEvent.click(readyButtons[0]!);
+    expect(Service.speechSetupRuntime).not.toHaveBeenCalled();
   });
 
   it("disables language select when qwen3-asr-0.6b-int8 is active", async () => {
@@ -147,7 +189,7 @@ describe("SubtitleSettings", () => {
     expect(screen.getByText("Built-in (MP3 / M4A / WAV / OGG / FLAC)")).toBeTruthy();
     expect(screen.getByText("Optional · Not found")).toBeTruthy();
     expect(screen.getByText("Not ready")).toBeTruthy();
-    expect(screen.getByText(/Your speech models are already present/)).toBeTruthy();
+    expect(screen.getByText(/Your active speech model is already installed/)).toBeTruthy();
 
     // Native runtime setup must remain enabled without any external uv tool.
     const setupBtn = screen.getByText("Setup runtime") as HTMLButtonElement;
@@ -202,7 +244,7 @@ describe("SubtitleSettings", () => {
     expect(screen.getByText("Busy")).toBeTruthy();
     expect((screen.getByText("Setup runtime") as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByText("Re-check") as HTMLButtonElement).disabled).toBe(false);
-    expect(screen.queryByText(/Your speech models are already present/)).toBeNull();
+    expect(screen.queryByText(/Your active speech model is already installed/)).toBeNull();
     unmount();
 
     vi.mocked(Service.speechDoctor).mockResolvedValueOnce({
@@ -224,6 +266,6 @@ describe("SubtitleSettings", () => {
       expect(screen.getByText("open /data/speech/resources.lock: permission denied")).toBeTruthy(),
     );
     expect(screen.getByText("Not checked")).toBeTruthy();
-    expect(screen.queryByText(/Your speech models are already present/)).toBeNull();
+    expect(screen.queryByText(/Your active speech model is already installed/)).toBeNull();
   });
 });

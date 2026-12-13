@@ -418,6 +418,8 @@
   "subtitleNotReady": "Not ready",
   "subtitleMissingTool": "Check failed",
   "subtitlePrepareAll": "Prepare runtime & model",
+  "subtitlePrepareAllWithSize": "Prepare runtime & model ({size})",
+  "subtitlePrepareTargetHint": "One-step prepare downloads the selected model ({model}) and any missing runtime files (~{size}).",
   "subtitlePreparing": "Preparing runtime & model…",
   "subtitleSetupRuntime": "Setup runtime",
   "subtitleSettingUp": "Setting up runtime…",
@@ -459,7 +461,7 @@
   "subtitleConfigurePaths": "Configure executable paths",
   "subtitleRuntimeBusy": "Busy",
   "subtitleRuntimeUnchecked": "Not checked",
-  "subtitleRuntimeSeparateHint": "Your speech models are already present. Download the small native sherpa-onnx runtime ({size}) once to run them offline—no Python or uv needed.",
+  "subtitleRuntimeSeparateHint": "Your active speech model is already installed. Download the small native sherpa-onnx runtime ({size}) once to run it offline—no Python or uv needed.",
   "subtitleDownloadingFile": "Downloading {file}",
   "subtitleExtractingRuntime": "Extracting native runtime…",
   "subtitleVerifying": "Verifying SHA-256…"

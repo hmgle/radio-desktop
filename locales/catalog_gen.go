@@ -4235,6 +4235,30 @@ func (msgs Messages) SubtitlePrepareAll() string {
 	return Catalog.Format(msgs.locale, "subtitlePrepareAll", nil)
 }
 
+// SubtitlePrepareAllWithSize says "Prepare runtime & model ({size})"
+// in the language the app shows.
+func SubtitlePrepareAllWithSize(size string) string {
+	return In(i18n.Locale()).SubtitlePrepareAllWithSize(size)
+}
+
+// SubtitlePrepareAllWithSize says "Prepare runtime & model ({size})"
+// in the language of msgs.
+func (msgs Messages) SubtitlePrepareAllWithSize(size string) string {
+	return Catalog.Format(msgs.locale, "subtitlePrepareAllWithSize", map[string]any{"size": size})
+}
+
+// SubtitlePrepareTargetHint says "One-step prepare downloads the selected model ({model}) and any missing runtime files (~{size})."
+// in the language the app shows.
+func SubtitlePrepareTargetHint(model string, size string) string {
+	return In(i18n.Locale()).SubtitlePrepareTargetHint(model, size)
+}
+
+// SubtitlePrepareTargetHint says "One-step prepare downloads the selected model ({model}) and any missing runtime files (~{size})."
+// in the language of msgs.
+func (msgs Messages) SubtitlePrepareTargetHint(model string, size string) string {
+	return Catalog.Format(msgs.locale, "subtitlePrepareTargetHint", map[string]any{"model": model, "size": size})
+}
+
 // SubtitlePreparing says "Preparing runtime & model…"
 // in the language the app shows.
 func SubtitlePreparing() string { return In(i18n.Locale()).SubtitlePreparing() }
@@ -4647,13 +4671,13 @@ func (msgs Messages) SubtitleRuntimeUnchecked() string {
 	return Catalog.Format(msgs.locale, "subtitleRuntimeUnchecked", nil)
 }
 
-// SubtitleRuntimeSeparateHint says "Your speech models are already present. Download the small native sherpa-onnx runtime ({size}) once to run them offli…"
+// SubtitleRuntimeSeparateHint says "Your active speech model is already installed. Download the small native sherpa-onnx runtime ({size}) once to run it …"
 // in the language the app shows.
 func SubtitleRuntimeSeparateHint(size string) string {
 	return In(i18n.Locale()).SubtitleRuntimeSeparateHint(size)
 }
 
-// SubtitleRuntimeSeparateHint says "Your speech models are already present. Download the small native sherpa-onnx runtime ({size}) once to run them offli…"
+// SubtitleRuntimeSeparateHint says "Your active speech model is already installed. Download the small native sherpa-onnx runtime ({size}) once to run it …"
 // in the language of msgs.
 func (msgs Messages) SubtitleRuntimeSeparateHint(size string) string {
 	return Catalog.Format(msgs.locale, "subtitleRuntimeSeparateHint", map[string]any{"size": size})

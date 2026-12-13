@@ -1676,6 +1676,14 @@ export interface Messages {
    */
   subtitlePrepareAll(): string;
   /**
+   * `Prepare runtime & model ({size})`
+   */
+  subtitlePrepareAllWithSize(size: string): string;
+  /**
+   * `One-step prepare downloads the selected model ({model}) and any missing runtime files (~{size}).`
+   */
+  subtitlePrepareTargetHint(model: string, size: string): string;
+  /**
    * `Preparing runtime & model…`
    */
   subtitlePreparing(): string;
@@ -1840,7 +1848,7 @@ export interface Messages {
    */
   subtitleRuntimeUnchecked(): string;
   /**
-   * `Your speech models are already present. Download the small native sherpa-onnx runtime ({size}) once to run them offline—no Python or uv needed.`
+   * `Your active speech model is already installed. Download the small native sherpa-onnx runtime ({size}) once to run it offline—no Python or uv needed.`
    */
   subtitleRuntimeSeparateHint(size: string): string;
   /**
@@ -2283,6 +2291,8 @@ const catalog = createCatalog<Messages>({
     "subtitleNotReady": [],
     "subtitleMissingTool": [],
     "subtitlePrepareAll": [],
+    "subtitlePrepareAllWithSize": ["size"],
+    "subtitlePrepareTargetHint": ["model", "size"],
     "subtitlePreparing": [],
     "subtitleSetupRuntime": [],
     "subtitleSettingUp": [],
@@ -2749,6 +2759,8 @@ const catalog = createCatalog<Messages>({
       "subtitleNotReady": "Not ready",
       "subtitleMissingTool": "Check failed",
       "subtitlePrepareAll": "Prepare runtime & model",
+      "subtitlePrepareAllWithSize": "Prepare runtime & model ({size})",
+      "subtitlePrepareTargetHint": "One-step prepare downloads the selected model ({model}) and any missing runtime files (~{size}).",
       "subtitlePreparing": "Preparing runtime & model…",
       "subtitleSetupRuntime": "Setup runtime",
       "subtitleSettingUp": "Setting up runtime…",
@@ -2790,7 +2802,7 @@ const catalog = createCatalog<Messages>({
       "subtitleConfigurePaths": "Configure executable paths",
       "subtitleRuntimeBusy": "Busy",
       "subtitleRuntimeUnchecked": "Not checked",
-      "subtitleRuntimeSeparateHint": "Your speech models are already present. Download the small native sherpa-onnx runtime ({size}) once to run them offline—no Python or uv needed.",
+      "subtitleRuntimeSeparateHint": "Your active speech model is already installed. Download the small native sherpa-onnx runtime ({size}) once to run it offline—no Python or uv needed.",
       "subtitleDownloadingFile": "Downloading {file}",
       "subtitleExtractingRuntime": "Extracting native runtime…",
       "subtitleVerifying": "Verifying SHA-256…",
@@ -3214,6 +3226,8 @@ const catalog = createCatalog<Messages>({
       "subtitleNotReady": "未就绪",
       "subtitleMissingTool": "检测失败",
       "subtitlePrepareAll": "一键准备运行时与模型",
+      "subtitlePrepareAllWithSize": "一键准备运行时与模型（{size}）",
+      "subtitlePrepareTargetHint": "一键准备将下载当前所选模型（{model}）及缺失的运行时组件（约 {size}）。",
       "subtitlePreparing": "正在准备运行时与模型…",
       "subtitleSetupRuntime": "安装运行时",
       "subtitleSettingUp": "正在安装运行时…",
@@ -3255,7 +3269,7 @@ const catalog = createCatalog<Messages>({
       "subtitleConfigurePaths": "配置可执行路径",
       "subtitleRuntimeBusy": "忙碌中",
       "subtitleRuntimeUnchecked": "未检测",
-      "subtitleRuntimeSeparateHint": "检测到本地已有语音模型，直接复用无需重下。仅需再下载小型原生 sherpa-onnx 运行时（{size}）即可离线使用，无需 Python 或 uv。",
+      "subtitleRuntimeSeparateHint": "当前所选语音模型已就绪，可直接复用无需重下。仅需再下载小型原生 sherpa-onnx 运行时（{size}）即可离线使用，无需 Python 或 uv。",
       "subtitleDownloadingFile": "正在下载 {file}",
       "subtitleExtractingRuntime": "正在解压原生语音引擎…",
       "subtitleVerifying": "正在校验 SHA-256…",
