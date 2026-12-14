@@ -21,11 +21,14 @@ import (
 )
 
 const (
-	maxWindowDecodeMs     = 32_000
-	workerReadyTimeout    = 90 * time.Second
-	workerEventTimeout    = 60 * time.Second
-	maxProtocolLineBytes  = 65536
-	ffmpegWindowMinTimout = 30 * time.Second
+	maxWindowDecodeMs         = 32_000
+	workerReadyTimeout        = 90 * time.Second
+	workerEventTimeout        = 60 * time.Second
+	maxProtocolLineBytes      = 65536
+	ffmpegWindowMinTimout     = 30 * time.Second
+	ffmpegShortWindowMarginMs = 2_000
+	ffmpegEOFProbeOffsetMs    = 250
+	ffmpegEOFProbeDurationMs  = 2_000
 )
 
 // DecodedChunk holds a temporary 16 kHz mono float32le PCM window.
@@ -161,9 +164,68 @@ func decodeChunkFFmpeg(ctx context.Context, cfg Config, input string, startMs, d
 		return nil, errors.New("invalid decoded audio window")
 	}
 	chunk.DurationMs = size / 64
-	chunk.ReachedEOF = chunk.DurationMs+2 < durationMs
+	// FFmpeg fast-seeking (-ss before -i) on codecs such as HE-AAC (SBR) can
+	// legitimately decode tens of milliseconds to ~1s less than -t in the middle
+	// of a long file. Never infer EOF from small shortfalls; only confirm EOF
+	// via a follow-up probe when a window is substantially short.
+	shortfall := durationMs - chunk.DurationMs
+	probeThreshold := min(int64(ffmpegShortWindowMarginMs), durationMs/2)
+	if shortfall > probeThreshold {
+		hasMore, perr := probeFFmpegHasAudio(ctx, cfg, input, startMs+chunk.DurationMs+ffmpegEOFProbeOffsetMs)
+		if perr != nil {
+			return nil, perr
+		}
+		chunk.ReachedEOF = !hasMore
+	}
 	keep = true
 	return chunk, nil
+}
+
+func probeFFmpegHasAudio(ctx context.Context, cfg Config, input string, startMs int64) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if startMs < 0 {
+		startMs = 0
+	}
+	args := []string{
+		"-hide_banner",
+		"-nostdin",
+		"-loglevel", "error",
+		"-xerror",
+	}
+	if strings.HasPrefix(input, "http://") || strings.HasPrefix(input, "https://") {
+		args = append(args,
+			"-rw_timeout", strconv.FormatInt(int64(20*time.Second/time.Microsecond), 10),
+			"-user_agent", cfg.UserAgent,
+		)
+	}
+	if startMs > 0 {
+		args = append(args, "-ss", fmt.Sprintf("%.3f", float64(startMs)/1000.0))
+	}
+	args = append(args,
+		"-i", input,
+		"-t", fmt.Sprintf("%.3f", float64(ffmpegEOFProbeDurationMs)/1000.0),
+		"-map", "0:a:0",
+		"-vn",
+		"-ac", "1",
+		"-ar", "16000",
+		"-f", "f32le",
+		"pipe:1",
+	)
+	cmd := exec.Command(resolveToolPath(cfg.FfmpegPath), args...)
+	cmd.Stdin = nil
+	if env := ffmpegSubprocessEnv(cfg, input); env != nil {
+		cmd.Env = env
+	}
+	out, _, err := runCommandBoundedSplit(ctx, cmd, ffmpegWindowMinTimout, 4096)
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		return false, err
+	}
+	return len(out) > 0, nil
 }
 
 type workerEvent struct {

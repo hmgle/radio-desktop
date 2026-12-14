@@ -2,6 +2,7 @@ package podcast
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -282,7 +283,11 @@ func TestGenerateProgressiveTranscriptEndToEndAndPromotion(t *testing.T) {
 			if avail > durationMs {
 				avail = durationMs
 			}
-			return &speech.DecodedChunk{StartMs: startMs, DurationMs: avail}, nil
+			return &speech.DecodedChunk{
+				StartMs:    startMs,
+				DurationMs: avail,
+				ReachedEOF: avail < durationMs,
+			}, nil
 		},
 		StartRecognizerFn: func(_ context.Context, _ speech.Config, _ *speech.Manager) (ChunkRecognizerIface, error) {
 			return &stubRecognizer{
@@ -349,6 +354,410 @@ func TestGenerateProgressiveTranscriptEndToEndAndPromotion(t *testing.T) {
 	loaded, src, ok := loadCachedTranscriptWithSource(dir, ep)
 	if !ok || src != "local-asr" || len(loaded) != 2 {
 		t.Fatalf("expected promoted full cache with source=local-asr, got ok=%v src=%q len=%d", ok, src, len(loaded))
+	}
+	rawCache, err := os.ReadFile(transcriptCachePath(dir, ep.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta struct {
+		Version        int   `json:"version"`
+		EndMs          int64 `json:"endMs"`
+		CoveredWindows int   `json:"coveredWindows"`
+	}
+	if err := json.Unmarshal(rawCache, &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta.Version != transcriptCacheVersionASR || meta.EndMs != totalAudioMs || meta.CoveredWindows != 2 {
+		t.Fatalf("expected v2 ASR cache metadata (endMs=%d coveredWindows=2), got %+v", totalAudioMs, meta)
+	}
+}
+
+func TestProgressiveShortNonEOFWindowsDoNotTruncate(t *testing.T) {
+	dir := t.TempDir()
+	// Unknown feed duration (0) + short FFmpeg HE-AAC middle windows (26ms..1000ms short)
+	// + silent middle window (window 3) + real tail window (window 4 ending at 70s).
+	ep := model.PodcastEpisode{
+		ID:    "ep-short-frames",
+		Title: "HE-AAC Short Windows",
+		URL:   "https://example.test/heaac.m4a",
+	}
+	const totalAudioMs int64 = 70_000
+	shortByStart := map[int64]int64{
+		0:      15_974, // 26ms short
+		14_000: 16_974, // 26ms short (macOS FFmpeg 9.0.2 HE-AAC signature)
+		29_000: 16_000, // 1000ms short
+		44_000: 16_974, // silent window
+	}
+	var decodedStarts []int64
+	cues, err := GenerateProgressiveTranscript(context.Background(), ProgressiveParams{
+		DataDir:      dir,
+		SpeechConfig: speech.Config{DataDir: dir, Model: speech.DefaultModelID, Language: "auto", MaxSegmentSecs: 8},
+		Episode:      ep,
+		DecodeChunkFn: func(_ context.Context, _ speech.Config, _ string, startMs, durationMs int64) (*speech.DecodedChunk, error) {
+			decodedStarts = append(decodedStarts, startMs)
+			if dur, ok := shortByStart[startMs]; ok {
+				return &speech.DecodedChunk{StartMs: startMs, DurationMs: dur, ReachedEOF: false}, nil
+			}
+			avail := totalAudioMs - startMs
+			if avail < 0 {
+				avail = 0
+			}
+			eof := false
+			if avail < durationMs {
+				eof = true
+			} else {
+				avail = durationMs
+			}
+			return &speech.DecodedChunk{StartMs: startMs, DurationMs: avail, ReachedEOF: eof}, nil
+		},
+		StartRecognizerFn: func(_ context.Context, _ speech.Config, _ *speech.Manager) (ChunkRecognizerIface, error) {
+			return &stubRecognizer{
+				segmentsByStart: map[int64][]speech.Segment{
+					0:      {{StartMs: 2_000, EndMs: 5_000, Text: "win0"}},
+					14_000: {{StartMs: 16_000, EndMs: 19_000, Text: "win1"}},
+					29_000: {{StartMs: 31_000, EndMs: 34_000, Text: "win2"}},
+					// Window 3 (44_000): intentionally silent (0 cues)
+					59_000: {{StartMs: 65_000, EndMs: 69_500, Text: "win4-tail"}},
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("GenerateProgressiveTranscript: %v", err)
+	}
+	wantStarts := []int64{0, 14_000, 29_000, 44_000, 59_000}
+	if len(decodedStarts) != len(wantStarts) {
+		t.Fatalf("expected all 5 windows decoded (%v), got %v", wantStarts, decodedStarts)
+	}
+	for i := range wantStarts {
+		if decodedStarts[i] != wantStarts[i] {
+			t.Fatalf("decode start[%d]=%d want %d (all=%v)", i, decodedStarts[i], wantStarts[i], decodedStarts)
+		}
+	}
+	if len(cues) != 4 || cues[3].Text != "win4-tail" || cues[3].EndMs != 69_500 {
+		t.Fatalf("expected all 4 cues including real tail, got %+v", cues)
+	}
+	res, ok := LoadCachedOrPartialTranscript(dir, ep)
+	if !ok || !res.Complete || res.Source != "local-asr" || len(res.Cues) != 4 {
+		t.Fatalf("expected promoted complete local-asr cache, got ok=%v res=%+v", ok, res)
+	}
+}
+
+func TestProgressiveExactBoundaryLookbehindEOFAndSeekBackfill(t *testing.T) {
+	// Subcase 1: Exact 30,000ms episode where window 1 returns 16,000ms non-EOF
+	// and window 2 (origin=30_000, start=29_000) returns 1,000ms lookbehind-only EOF.
+	t.Run("exact-boundary-lookbehind-eof", func(t *testing.T) {
+		dir := t.TempDir()
+		ep := model.PodcastEpisode{ID: "ep-exact-30s", Title: "Exact 30s", URL: "https://example.test/30s.m4a"}
+		var calls int
+		cues, err := GenerateProgressiveTranscript(context.Background(), ProgressiveParams{
+			DataDir:      dir,
+			SpeechConfig: speech.Config{DataDir: dir, Model: speech.DefaultModelID, Language: "auto", MaxSegmentSecs: 8},
+			Episode:      ep,
+			DecodeChunkFn: func(_ context.Context, _ speech.Config, _ string, startMs, durationMs int64) (*speech.DecodedChunk, error) {
+				calls++
+				if calls > 10 {
+					t.Fatalf("possible infinite loop at startMs=%d", startMs)
+				}
+				switch startMs {
+				case 0:
+					return &speech.DecodedChunk{StartMs: 0, DurationMs: 16_000, ReachedEOF: false}, nil
+				case 14_000:
+					return &speech.DecodedChunk{StartMs: 14_000, DurationMs: 16_000, ReachedEOF: false}, nil
+				case 29_000:
+					// Lookbehind-only [29_000..30_000) with genuine EOF -> end == origin (30_000).
+					return &speech.DecodedChunk{StartMs: 29_000, DurationMs: 1_000, ReachedEOF: true}, nil
+				default:
+					return &speech.DecodedChunk{StartMs: startMs, DurationMs: 0, ReachedEOF: true}, nil
+				}
+			},
+			StartRecognizerFn: func(_ context.Context, _ speech.Config, _ *speech.Manager) (ChunkRecognizerIface, error) {
+				return &stubRecognizer{
+					segmentsByStart: map[int64][]speech.Segment{
+						0:      {{StartMs: 1_000, EndMs: 4_000, Text: "part1"}},
+						14_000: {{StartMs: 20_000, EndMs: 29_500, Text: "part2"}},
+						29_000: {{StartMs: 29_100, EndMs: 29_900, Text: "should-not-run"}},
+					},
+				}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("GenerateProgressiveTranscript(exact-30s): %v", err)
+		}
+		if calls != 3 {
+			t.Fatalf("expected exactly 3 decode calls (win0, win1, win2-eof), got %d", calls)
+		}
+		if len(cues) != 2 || cues[0].Text != "part1" || cues[1].Text != "part2" {
+			t.Fatalf("unexpected cues: %+v", cues)
+		}
+	})
+
+	// Subcase 2: Unknown duration + seek past end (90s on a 40s file) -> backfills 0, 1, 2
+	// and tightens EndMs from 89s to 40s cleanly.
+	t.Run("seek-past-end-unknown-duration-backfill", func(t *testing.T) {
+		dir := t.TempDir()
+		ep := model.PodcastEpisode{ID: "ep-seek-past", Title: "Seek Past", URL: "https://example.test/40s.m4a"}
+		follower := NewProgressiveFollower(ep, 90_000)
+		const totalAudioMs int64 = 40_000
+		var starts []int64
+		cues, err := GenerateProgressiveTranscript(context.Background(), ProgressiveParams{
+			DataDir:      dir,
+			SpeechConfig: speech.Config{DataDir: dir, Model: speech.DefaultModelID, Language: "auto", MaxSegmentSecs: 8},
+			Episode:      ep,
+			Follower:     follower,
+			DecodeChunkFn: func(_ context.Context, _ speech.Config, _ string, startMs, durationMs int64) (*speech.DecodedChunk, error) {
+				starts = append(starts, startMs)
+				avail := totalAudioMs - startMs
+				if avail <= 0 {
+					return &speech.DecodedChunk{StartMs: startMs, DurationMs: 0, ReachedEOF: true}, nil
+				}
+				eof := avail < durationMs
+				if avail > durationMs {
+					avail = durationMs
+				}
+				return &speech.DecodedChunk{StartMs: startMs, DurationMs: avail, ReachedEOF: eof}, nil
+			},
+			StartRecognizerFn: func(_ context.Context, _ speech.Config, _ *speech.Manager) (ChunkRecognizerIface, error) {
+				return &stubRecognizer{
+					segmentsByStart: map[int64][]speech.Segment{
+						0:      {{StartMs: 1_000, EndMs: 3_000, Text: "w0"}},
+						14_000: {{StartMs: 16_000, EndMs: 18_000, Text: "w1"}},
+						29_000: {{StartMs: 31_000, EndMs: 39_500, Text: "w2"}},
+					},
+				}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("GenerateProgressiveTranscript(seek-past): %v", err)
+		}
+		want := []int64{89_000, 0, 14_000, 29_000}
+		if len(starts) != len(want) {
+			t.Fatalf("expected decode order %v, got %v", want, starts)
+		}
+		for i := range want {
+			if starts[i] != want[i] {
+				t.Fatalf("start[%d]=%d want %d (all=%v)", i, starts[i], want[i], starts)
+			}
+		}
+		if len(cues) != 3 || cues[2].Text != "w2" {
+			t.Fatalf("unexpected cues: %+v", cues)
+		}
+	})
+}
+
+func TestProgressiveIncompleteCoverageRetainsPartial(t *testing.T) {
+	// Verify isComplete rejects missing EndMs or window gaps.
+	end := int64(45_000)
+	pNoEnd := &partialTranscript{Windows: []int64{0, 1, 2}}
+	if _, _, ok := pNoEnd.isComplete(); ok {
+		t.Fatal("expected partial without EndMs to be incomplete")
+	}
+	pGap := &partialTranscript{Windows: []int64{0, 2}, EndMs: &end}
+	if _, _, ok := pGap.isComplete(); ok {
+		t.Fatal("expected partial with missing window 1 to be incomplete")
+	}
+	pFull := &partialTranscript{Windows: []int64{0, 1, 2}, EndMs: &end}
+	if total, e, ok := pFull.isComplete(); !ok || total != 3 || e != 45_000 {
+		t.Fatalf("expected complete (3, 45000, true), got (%d, %d, %v)", total, e, ok)
+	}
+
+	// Mid-run decode failure retains .partial.json and never writes complete local-asr cache.
+	dir := t.TempDir()
+	ep := model.PodcastEpisode{ID: "ep-mid-fail", Title: "Mid Fail", URL: "https://example.test/fail.m4a", DurationMs: 60_000}
+	_, err := GenerateProgressiveTranscript(context.Background(), ProgressiveParams{
+		DataDir:      dir,
+		SpeechConfig: speech.Config{DataDir: dir, Model: speech.DefaultModelID, Language: "auto", MaxSegmentSecs: 8},
+		Episode:      ep,
+		DecodeChunkFn: func(_ context.Context, _ speech.Config, _ string, startMs, durationMs int64) (*speech.DecodedChunk, error) {
+			if startMs == 0 {
+				return &speech.DecodedChunk{StartMs: 0, DurationMs: 16_000, ReachedEOF: false}, nil
+			}
+			return nil, os.ErrDeadlineExceeded
+		},
+		StartRecognizerFn: func(_ context.Context, _ speech.Config, _ *speech.Manager) (ChunkRecognizerIface, error) {
+			return &stubRecognizer{
+				segmentsByStart: map[int64][]speech.Segment{
+					0: {{StartMs: 1_000, EndMs: 3_000, Text: "kept-partial"}},
+				},
+			}, nil
+		},
+	})
+	if err == nil {
+		t.Fatal("expected mid-run error, got nil")
+	}
+	if _, _, ok := loadCachedTranscriptWithSource(dir, ep); ok {
+		t.Fatal("incomplete run must not promote complete cache")
+	}
+	res, ok := LoadCachedOrPartialTranscript(dir, ep)
+	if !ok || res.Complete || res.Source != "partial" || len(res.Cues) != 1 || res.Cues[0].Text != "kept-partial" {
+		t.Fatalf("expected retained partial checkpoint, got ok=%v res=%+v", ok, res)
+	}
+}
+
+func TestTranscriptCacheCompatibilityAndSelfHealing(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. Legacy v1 truncated local-asr cache (45s out of 55m HE-AAC episode) must NOT stick
+	// as complete: it downgrades to partial, allows LoadFeedTranscript bypass, and self-heals
+	// into v2 on re-transcription.
+	epTrunc := model.PodcastEpisode{
+		ID:         "ep-legacy-trunc",
+		Title:      "Truncated HE-AAC",
+		URL:        "https://example.test/heaac.m4a",
+		DurationMs: 3_288_947,
+	}
+	if _, err := saveCachedTranscript(dir, epTrunc, "local-asr", []model.PodcastTranscriptCue{
+		{StartMs: 1_000, EndMs: 10_000, Text: "cue-1"},
+		{StartMs: 35_000, EndMs: 44_500, Text: "cue-last-at-45s"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resTrunc, ok := LoadCachedOrPartialTranscript(dir, epTrunc)
+	if !ok || resTrunc.Complete || resTrunc.Source != "partial" || len(resTrunc.Cues) != 2 {
+		t.Fatalf("expected legacy truncated v1 local-asr downgraded to partial, got ok=%v res=%+v", ok, resTrunc)
+	}
+	if _, _, complete := loadCachedTranscriptWithSource(dir, epTrunc); complete {
+		t.Fatal("suspect truncated legacy v1 local-asr must not report complete")
+	}
+
+	// Self-heal by writing verified v2 cache (even with a long silent tail!).
+	epSilentTail := epTrunc
+	if _, err := saveCompleteASRTranscript(dir, epSilentTail, []model.PodcastTranscriptCue{
+		{StartMs: 1_000, EndMs: 10_000, Text: "only-intro-speech"},
+		{StartMs: 35_000, EndMs: 44_500, Text: "followed-by-54m-silence"},
+	}, 3_288_947, 220); err != nil {
+		t.Fatal(err)
+	}
+	resV2, ok := LoadCachedOrPartialTranscript(dir, epSilentTail)
+	if !ok || !resV2.Complete || resV2.Source != "local-asr" || len(resV2.Cues) != 2 {
+		t.Fatalf("v2 local-asr with genuine silent tail MUST be trusted as complete, got ok=%v res=%+v", ok, resV2)
+	}
+
+	// 2. Healthy legacy v1 local-asr cache (ending within normal outro margin) stays complete.
+	epHealthyV1 := model.PodcastEpisode{
+		ID:         "ep-legacy-healthy",
+		Title:      "Healthy V1",
+		URL:        "https://example.test/healthy.mp3",
+		DurationMs: 300_000,
+	}
+	if _, err := saveCachedTranscript(dir, epHealthyV1, "local-asr", []model.PodcastTranscriptCue{
+		{StartMs: 1_000, EndMs: 10_000, Text: "intro"},
+		{StartMs: 260_000, EndMs: 275_000, Text: "outro"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resHealthy, ok := LoadCachedOrPartialTranscript(dir, epHealthyV1)
+	if !ok || !resHealthy.Complete || resHealthy.Source != "local-asr" {
+		t.Fatalf("healthy legacy v1 local-asr must stay complete, got ok=%v res=%+v", ok, resHealthy)
+	}
+
+	// 3. v1 import and feed caches remain unconditionally complete regardless of last cue time.
+	epImport := model.PodcastEpisode{
+		ID:         "ep-import-short",
+		Title:      "Imported Short",
+		URL:        "https://example.test/imp.mp3",
+		DurationMs: 3_600_000,
+	}
+	if _, err := saveCachedTranscript(dir, epImport, "import", []model.PodcastTranscriptCue{
+		{StartMs: 1_000, EndMs: 5_000, Text: "imported-only-intro"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resImp, ok := LoadCachedOrPartialTranscript(dir, epImport)
+	if !ok || !resImp.Complete || resImp.Source != "import" {
+		t.Fatalf("v1 import cache must remain complete, got ok=%v res=%+v", ok, resImp)
+	}
+
+	epFeed := model.PodcastEpisode{
+		ID:         "ep-feed-short",
+		Title:      "Feed Short",
+		URL:        "https://example.test/feed.mp3",
+		DurationMs: 3_600_000,
+		Transcripts: []model.PodcastTranscriptRef{
+			{URL: "https://example.test/feed.vtt", Mime: "text/vtt"},
+		},
+	}
+	if _, err := saveCachedTranscript(dir, epFeed, "https://example.test/feed.vtt", []model.PodcastTranscriptCue{
+		{StartMs: 1_000, EndMs: 5_000, Text: "feed-only-intro"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resFeed, ok := LoadCachedOrPartialTranscript(dir, epFeed)
+	if !ok || !resFeed.Complete || resFeed.Source != "feed" {
+		t.Fatalf("v1 feed cache must remain complete, got ok=%v res=%+v", ok, resFeed)
+	}
+
+	// 4. Legacy v2 .partial.json with bogus EndMs=30974 clears EndMs on load while reusing
+	// already-covered windows and resumes cleanly to genuine EOF (60s).
+	epLegacyPartial := model.PodcastEpisode{
+		ID:         "ep-legacy-partial-endms",
+		Title:      "Legacy Partial",
+		URL:        "https://example.test/partial.m4a",
+		DurationMs: 60_000,
+	}
+	cfg := speech.Config{DataDir: dir, Model: speech.DefaultModelID, Language: "auto", MaxSegmentSecs: 8}
+	bogusEnd := int64(30_974)
+	legacyPartial := &partialTranscript{
+		Version: 2,
+		Media:   epLegacyPartial.Media(),
+		Source:  cfg.SourceKey(),
+		Windows: []int64{0, 1},
+		EndMs:   &bogusEnd,
+		Segments: []model.PodcastTranscriptCue{
+			{StartMs: 1_000, EndMs: 5_000, Text: "win0-cached"},
+			{StartMs: 16_000, EndMs: 20_000, Text: "win1-cached"},
+		},
+	}
+	if err := savePartialTranscript(dir, epLegacyPartial, legacyPartial); err != nil {
+		t.Fatal(err)
+	}
+	loadedPartial, ok, err := readPartialTranscript(dir, epLegacyPartial)
+	if err != nil || !ok {
+		t.Fatalf("readPartialTranscript(legacy v2): ok=%v err=%v", ok, err)
+	}
+	if loadedPartial.EndMs != nil {
+		t.Fatalf("expected legacy v2 EndMs cleared to nil, got %d", *loadedPartial.EndMs)
+	}
+	if len(loadedPartial.Windows) != 2 {
+		t.Fatalf("expected legacy v2 covered windows preserved, got %v", loadedPartial.Windows)
+	}
+
+	var resumedStarts []int64
+	const realDurMs int64 = 60_000
+	healedCues, err := GenerateProgressiveTranscript(context.Background(), ProgressiveParams{
+		DataDir:      dir,
+		SpeechConfig: cfg,
+		Episode:      epLegacyPartial,
+		DecodeChunkFn: func(_ context.Context, _ speech.Config, _ string, startMs, durationMs int64) (*speech.DecodedChunk, error) {
+			resumedStarts = append(resumedStarts, startMs)
+			avail := realDurMs - startMs
+			if avail <= 0 {
+				return &speech.DecodedChunk{StartMs: startMs, DurationMs: 0, ReachedEOF: true}, nil
+			}
+			eof := avail < durationMs
+			if avail > durationMs {
+				avail = durationMs
+			}
+			return &speech.DecodedChunk{StartMs: startMs, DurationMs: avail, ReachedEOF: eof}, nil
+		},
+		StartRecognizerFn: func(_ context.Context, _ speech.Config, _ *speech.Manager) (ChunkRecognizerIface, error) {
+			return &stubRecognizer{
+				segmentsByStart: map[int64][]speech.Segment{
+					29_000: {{StartMs: 31_000, EndMs: 35_000, Text: "win2-resumed"}},
+					44_000: {{StartMs: 46_000, EndMs: 59_000, Text: "win3-resumed"}},
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("GenerateProgressiveTranscript(resume legacy v2): %v", err)
+	}
+	// Windows 0 and 1 were reused; only windows 2 and 3 (start=29000, 44000) decoded!
+	if len(resumedStarts) != 2 || resumedStarts[0] != 29_000 || resumedStarts[1] != 44_000 {
+		t.Fatalf("expected only uncovered windows [29000, 44000] decoded, got %v", resumedStarts)
+	}
+	if len(healedCues) != 4 || healedCues[3].Text != "win3-resumed" {
+		t.Fatalf("unexpected healed cues: %+v", healedCues)
 	}
 }
 

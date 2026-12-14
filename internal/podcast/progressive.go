@@ -18,10 +18,11 @@ import (
 )
 
 const (
-	progressiveWindowMs     int64 = 15_000
-	progressiveContextMs    int64 = 1_000
-	maxProgressiveWindows         = 100_000
-	maxProgressiveWindowIdx int64 = 100_000
+	progressiveWindowMs      int64 = 15_000
+	progressiveContextMs     int64 = 1_000
+	maxProgressiveWindows          = 100_000
+	maxProgressiveWindowIdx  int64 = 100_000
+	partialTranscriptVersion       = 3
 )
 
 // ProgressiveProgress summarizes window coverage during incremental ASR generation.
@@ -90,7 +91,9 @@ type ProgressiveParams struct {
 	OnCues           func(reset bool, cues []model.PodcastTranscriptCue)
 	OnProgress       func(p ProgressiveProgress)
 
-	// Optional test hooks overriding FFmpeg decode and Python worker startup.
+	// Optional test hooks overriding audio window decode and worker startup.
+	// DecodeChunkFn must follow the same speech.WindowDecoder contract:
+	// DecodedChunk.ReachedEOF is the sole signal for genuine end-of-media.
 	DecodeChunkFn     func(ctx context.Context, cfg speech.Config, input string, startMs, durationMs int64) (*speech.DecodedChunk, error)
 	StartRecognizerFn func(ctx context.Context, cfg speech.Config, mgr *speech.Manager) (ChunkRecognizerIface, error)
 }
@@ -184,6 +187,27 @@ func (p *partialTranscript) nextWindow(positionMs int64) (int64, bool) {
 	return 0, false
 }
 
+func (p *partialTranscript) isComplete() (totalWindows int, endMs int64, ok bool) {
+	if p == nil || p.EndMs == nil {
+		return 0, 0, false
+	}
+	end := *p.EndMs
+	if end <= 0 {
+		return 0, 0, true
+	}
+	limit := (end + progressiveWindowMs - 1) / progressiveWindowMs
+	if limit > maxProgressiveWindowIdx+1 {
+		return 0, 0, false
+	}
+	p.ensureSet()
+	for i := int64(0); i < limit; i++ {
+		if _, covered := p.windowSet[i]; !covered {
+			return 0, 0, false
+		}
+	}
+	return int(limit), end, true
+}
+
 func (p *partialTranscript) estimatedTotalWindows(ep model.PodcastEpisode) int {
 	var durMs int64
 	if p.EndMs != nil && *p.EndMs > 0 {
@@ -230,9 +254,10 @@ func readPartialTranscript(dataDir string, ep model.PodcastEpisode) (*partialTra
 	if err := dec.Decode(&partial); err != nil {
 		return nil, false, ErrSubtitleInvalid
 	}
-	if (partial.Version != 1 && partial.Version != 2) || partial.Media != ep.Media() {
+	if (partial.Version != 1 && partial.Version != 2 && partial.Version != partialTranscriptVersion) || partial.Media != ep.Media() {
 		return nil, false, nil
 	}
+	legacyEndUntrusted := partial.Version < partialTranscriptVersion
 	partial.ensureSet()
 
 	offset := int(dec.InputOffset())
@@ -291,6 +316,12 @@ func readPartialTranscript(dataDir string, ep model.PodcastEpisode) (*partialTra
 	}
 	if err := validateCues(partial.Segments); err != nil {
 		return nil, false, err
+	}
+	// Legacy v1/v2 partial checkpoints could record a premature EndMs from
+	// short FFmpeg windows; keep already-decoded windows/cues but clear EndMs
+	// so resumed transcription re-verifies genuine EOF.
+	if legacyEndUntrusted {
+		partial.EndMs = nil
 	}
 	partial.Windows = partial.sortedWindows()
 	return &partial, true, nil
@@ -406,7 +437,7 @@ func GenerateProgressiveTranscript(ctx context.Context, params ProgressiveParams
 	}
 	if partial == nil {
 		partial = &partialTranscript{
-			Version:   2,
+			Version:   partialTranscriptVersion,
 			Media:     ep.Media(),
 			Source:    sourceKey,
 			windowSet: make(map[int64]struct{}),
@@ -471,8 +502,8 @@ func GenerateProgressiveTranscript(ctx context.Context, params ProgressiveParams
 	}
 	defer recognizer.Close()
 
-	// Compact/initialize the v2 checkpoint file before entering the loop.
-	partial.Version = 2
+	// Compact/initialize the v3 checkpoint file before entering the loop.
+	partial.Version = partialTranscriptVersion
 	if err := os.MkdirAll(filepath.Dir(partialTranscriptPath(params.DataDir, ep.ID)), 0o755); err != nil {
 		return nil, err
 	}
@@ -544,13 +575,13 @@ func GenerateProgressiveTranscript(ctx context.Context, params ProgressiveParams
 		}
 		chunk.ClipStartMs = origin - start
 		chunk.ClipEndMs = (origin - start) + progressiveWindowMs
-		if chunk.ReachedEOF || (params.DecodeChunkFn != nil && chunk.DurationMs+2 < length) {
+		if chunk.ReachedEOF {
 			end := start + chunk.DurationMs
 			if partial.EndMs == nil || end < *partial.EndMs {
 				e := end
 				partial.EndMs = &e
 			}
-			if chunk.DurationMs == 0 && end <= origin {
+			if end <= origin {
 				chunk.Close()
 				continue
 			}
@@ -613,10 +644,17 @@ func GenerateProgressiveTranscript(ctx context.Context, params ProgressiveParams
 		return nil, err
 	}
 
-	// Only promote to full transcript cache when every window is covered.
+	// Only promote to full v2 local-asr cache when genuine EOF was observed and
+	// every window in [0, totalWindows) is covered. Otherwise keep the partial
+	// checkpoint intact and fail so callers never treat incomplete captions as done.
+	totalWindows, endMs, complete := partial.isComplete()
+	if !complete {
+		_ = savePartialTranscript(params.DataDir, ep, partial)
+		return nil, ErrSubtitleWindowFailed
+	}
 	// If the episode was completely silent (0 segments), remove partial and return empty.
 	if len(partial.Segments) > 0 {
-		saved, err := saveCachedTranscript(params.DataDir, ep, "local-asr", partial.Segments)
+		saved, err := saveCompleteASRTranscript(params.DataDir, ep, partial.Segments, endMs, totalWindows)
 		if err != nil {
 			return nil, err
 		}

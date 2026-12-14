@@ -651,3 +651,139 @@ func TestDecodeChunkFindsFfmpegOnRestrictedPath(t *testing.T) {
 	}
 	chunk.Close()
 }
+
+func TestDecodeChunkFFmpegShortFramesVsGenuineEOF(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX sh fake ffmpeg test")
+	}
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "ffmpeg-calls.log")
+	failProbeFlag := filepath.Join(dir, "fail-probe")
+
+	// Deterministic fake ffmpeg simulating a 60s HE-AAC(SBR) file where:
+	//   -ss 14.000 -t 17.000 -> 16974ms (26ms short, like macOS FFmpeg 9.0.2)
+	//   -ss 29.000 -t 17.000 -> 16000ms (1000ms short)
+	//   -ss 40.000 -t 17.000 -> 14000ms (3000ms short -> triggers EOF probe; probe at 54.250s has audio!)
+	//   -ss 54.000 -t 17.000 -> 6000ms  (real tail ending at 60s -> probe at 60.250s returns 0 bytes!)
+	//   -ss 65.000 -t 17.000 -> 0 bytes (past EOF)
+	fakeFfmpeg := filepath.Join(dir, "fake-ffmpeg")
+	script := fmt.Sprintf(`#!/bin/sh
+ss="0"
+dur="0"
+out=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -ss) ss="$2"; shift 2 ;;
+    -t) dur="$2"; shift 2 ;;
+    *) out="$1"; shift ;;
+  esac
+done
+printf '%%s %%s %%s\n' "$ss" "$dur" "$out" >> %q
+if [ "$out" = "pipe:1" ]; then
+  if [ -f %q ]; then
+    echo "simulated network drop during probe" >&2
+    exit 1
+  fi
+  # Audio exists up to 60.000s; probe past 60s yields 0 bytes.
+  awk -v s="$ss" 'BEGIN { exit (s+0 < 60.0 ? 0 : 1) }' && dd if=/dev/zero bs=64 count=500 2>/dev/null
+  exit 0
+fi
+ms=0
+case "$ss" in
+  14.000) ms=16974 ;;
+  29.000) ms=16000 ;;
+  40.000) ms=14000 ;;
+  54.000) ms=6000 ;;
+  65.000) ms=0 ;;
+  *) ms=17000 ;;
+esac
+if [ "$ms" -gt 0 ]; then
+  dd if=/dev/zero of="$out" bs=64 count="$ms" 2>/dev/null
+else
+  : > "$out"
+fi
+`, logPath, failProbeFlag)
+	if err := os.WriteFile(fakeFfmpeg, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{DataDir: dir, FfmpegPath: fakeFfmpeg}
+	countCalls := func() int {
+		raw, err := os.ReadFile(logPath)
+		if err != nil {
+			return 0
+		}
+		trimmed := strings.TrimSpace(string(raw))
+		if trimmed == "" {
+			return 0
+		}
+		return len(strings.Split(trimmed, "\n"))
+	}
+
+	// 1. 26ms short middle window: NOT EOF and zero extra probe calls.
+	c1, err := decodeChunkFFmpeg(context.Background(), cfg, "dummy.m4a", 14_000, 17_000)
+	if err != nil {
+		t.Fatalf("decode 14s: %v", err)
+	}
+	defer c1.Close()
+	if c1.DurationMs != 16_974 || c1.ReachedEOF {
+		t.Fatalf("expected 16974ms non-EOF, got dur=%d eof=%v", c1.DurationMs, c1.ReachedEOF)
+	}
+	if calls := countCalls(); calls != 1 {
+		t.Fatalf("expected 1 ffmpeg call (no probe) for 26ms shortfall, got %d", calls)
+	}
+
+	// 2. 1000ms short middle window: NOT EOF and zero extra probe calls.
+	c2, err := decodeChunkFFmpeg(context.Background(), cfg, "dummy.m4a", 29_000, 17_000)
+	if err != nil {
+		t.Fatalf("decode 29s: %v", err)
+	}
+	defer c2.Close()
+	if c2.DurationMs != 16_000 || c2.ReachedEOF {
+		t.Fatalf("expected 16000ms non-EOF, got dur=%d eof=%v", c2.DurationMs, c2.ReachedEOF)
+	}
+	if calls := countCalls(); calls != 2 {
+		t.Fatalf("expected 2 total ffmpeg calls (no probe for 1s shortfall), got %d", calls)
+	}
+
+	// 3. 3000ms short middle window (>2s margin): probes ahead at 54.250s, sees audio -> NOT EOF.
+	c3, err := decodeChunkFFmpeg(context.Background(), cfg, "dummy.m4a", 40_000, 17_000)
+	if err != nil {
+		t.Fatalf("decode 40s: %v", err)
+	}
+	defer c3.Close()
+	if c3.DurationMs != 14_000 || c3.ReachedEOF {
+		t.Fatalf("expected 14000ms non-EOF after positive probe, got dur=%d eof=%v", c3.DurationMs, c3.ReachedEOF)
+	}
+	if calls := countCalls(); calls != 4 {
+		t.Fatalf("expected 4 total ffmpeg calls (1 decode + 1 probe), got %d", calls)
+	}
+
+	// 4. Genuine tail window (6000ms ending at 60s): probes at 60.250s, 0 bytes -> ReachedEOF=true.
+	c4, err := decodeChunkFFmpeg(context.Background(), cfg, "dummy.m4a", 54_000, 17_000)
+	if err != nil {
+		t.Fatalf("decode 54s tail: %v", err)
+	}
+	defer c4.Close()
+	if c4.DurationMs != 6_000 || !c4.ReachedEOF {
+		t.Fatalf("expected 6000ms genuine EOF tail, got dur=%d eof=%v", c4.DurationMs, c4.ReachedEOF)
+	}
+
+	// 5. Past-EOF 0-byte window: immediate ReachedEOF=true with no extra probe.
+	callsBeforePast := countCalls()
+	c5, err := decodeChunkFFmpeg(context.Background(), cfg, "dummy.m4a", 65_000, 17_000)
+	if err != nil {
+		t.Fatalf("decode 65s past-eof: %v", err)
+	}
+	defer c5.Close()
+	if c5.DurationMs != 0 || !c5.ReachedEOF || countCalls() != callsBeforePast+1 {
+		t.Fatalf("expected immediate 0ms EOF without probe, got dur=%d eof=%v calls=%d", c5.DurationMs, c5.ReachedEOF, countCalls()-callsBeforePast)
+	}
+
+	// 6. Probe error must propagate (never silently fake EOF).
+	if err := os.WriteFile(failProbeFlag, []byte("1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeChunkFFmpeg(context.Background(), cfg, "dummy.m4a", 54_000, 17_000); err == nil {
+		t.Fatal("expected probe error to propagate, got nil")
+	}
+}
