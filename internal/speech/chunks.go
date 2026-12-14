@@ -26,7 +26,7 @@ const (
 	workerEventTimeout        = 60 * time.Second
 	maxProtocolLineBytes      = 65536
 	ffmpegWindowMinTimout     = 30 * time.Second
-	ffmpegShortWindowMarginMs = 2_000
+	ffmpegShortWindowMarginMs = 1_000
 	ffmpegEOFProbeOffsetMs    = 250
 	ffmpegEOFProbeDurationMs  = 2_000
 )

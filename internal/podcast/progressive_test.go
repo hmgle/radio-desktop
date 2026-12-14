@@ -3,6 +3,7 @@ package podcast
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -758,6 +759,139 @@ func TestTranscriptCacheCompatibilityAndSelfHealing(t *testing.T) {
 	}
 	if len(healedCues) != 4 || healedCues[3].Text != "win3-resumed" {
 		t.Fatalf("unexpected healed cues: %+v", healedCues)
+	}
+}
+
+func TestProgressiveRejectsNonEOFMissingCoreAndEmptyWindows(t *testing.T) {
+	t.Run("missing-core-non-eof", func(t *testing.T) {
+		dir := t.TempDir()
+		ep := model.PodcastEpisode{
+			ID:         "ep-missing-core",
+			Title:      "Missing Core",
+			URL:        "https://example.test/missing-core.m4a",
+			DurationMs: 50_000,
+		}
+		_, err := GenerateProgressiveTranscript(context.Background(), ProgressiveParams{
+			DataDir:      dir,
+			SpeechConfig: speech.Config{DataDir: dir, Model: speech.DefaultModelID, Language: "auto", MaxSegmentSecs: 8},
+			Episode:      ep,
+			DecodeChunkFn: func(_ context.Context, _ speech.Config, _ string, startMs, durationMs int64) (*speech.DecodedChunk, error) {
+				switch startMs {
+				case 0:
+					return &speech.DecodedChunk{StartMs: 0, DurationMs: 16_000, ReachedEOF: false}, nil
+				case 14_000:
+					// Only covers 14000..29500 (missing 29500..30000 inside core [15000, 30000)) yet ReachedEOF=false.
+					return &speech.DecodedChunk{StartMs: 14_000, DurationMs: 15_500, ReachedEOF: false}, nil
+				default:
+					return &speech.DecodedChunk{StartMs: startMs, DurationMs: durationMs, ReachedEOF: false}, nil
+				}
+			},
+			StartRecognizerFn: func(_ context.Context, _ speech.Config, _ *speech.Manager) (ChunkRecognizerIface, error) {
+				return &stubRecognizer{
+					segmentsByStart: map[int64][]speech.Segment{
+						0:      {{StartMs: 1_000, EndMs: 4_000, Text: "win0-ok"}},
+						14_000: {{StartMs: 16_000, EndMs: 20_000, Text: "win1-damaged"}},
+					},
+				}, nil
+			},
+		})
+		if !errors.Is(err, ErrSubtitleWindowFailed) {
+			t.Fatalf("expected ErrSubtitleWindowFailed on non-EOF chunk missing core interval, got %v", err)
+		}
+		if _, _, complete := loadCachedTranscriptWithSource(dir, ep); complete {
+			t.Fatal("missing-core failure must never promote complete cache")
+		}
+		// Partial checkpoint retains window 0 only and leaves window 1 uncovered for retry.
+		p, ok, rerr := readPartialTranscript(dir, ep)
+		if rerr != nil || !ok {
+			t.Fatalf("readPartialTranscript: ok=%v err=%v", ok, rerr)
+		}
+		if len(p.Windows) != 1 || p.Windows[0] != 0 || len(p.Segments) != 1 || p.Segments[0].Text != "win0-ok" {
+			t.Fatalf("expected only healthy window 0 retained in partial, got windows=%v segments=%+v", p.Windows, p.Segments)
+		}
+	})
+
+	t.Run("empty-non-eof", func(t *testing.T) {
+		dir := t.TempDir()
+		ep := model.PodcastEpisode{
+			ID:    "ep-empty-non-eof",
+			Title: "Empty Non EOF",
+			URL:   "https://example.test/empty-noneof.m4a",
+		}
+		_, err := GenerateProgressiveTranscript(context.Background(), ProgressiveParams{
+			DataDir:      dir,
+			SpeechConfig: speech.Config{DataDir: dir, Model: speech.DefaultModelID, Language: "auto", MaxSegmentSecs: 8},
+			Episode:      ep,
+			DecodeChunkFn: func(_ context.Context, _ speech.Config, _ string, startMs, _ int64) (*speech.DecodedChunk, error) {
+				if startMs == 0 {
+					return &speech.DecodedChunk{StartMs: 0, DurationMs: 16_000, ReachedEOF: false}, nil
+				}
+				return &speech.DecodedChunk{StartMs: startMs, DurationMs: 0, ReachedEOF: false}, nil
+			},
+			StartRecognizerFn: func(_ context.Context, _ speech.Config, _ *speech.Manager) (ChunkRecognizerIface, error) {
+				return &stubRecognizer{
+					segmentsByStart: map[int64][]speech.Segment{
+						0: {{StartMs: 1_000, EndMs: 4_000, Text: "win0-ok"}},
+					},
+				}, nil
+			},
+		})
+		if !errors.Is(err, ErrSubtitleWindowFailed) {
+			t.Fatalf("expected ErrSubtitleWindowFailed on empty non-EOF window, got %v", err)
+		}
+		p, ok, rerr := readPartialTranscript(dir, ep)
+		if rerr != nil || !ok || len(p.Windows) != 1 || p.Windows[0] != 0 {
+			t.Fatalf("expected retryable partial with only window 0, got ok=%v err=%v partial=%+v", ok, rerr, p)
+		}
+	})
+}
+
+func TestV2CacheConsistencyValidation(t *testing.T) {
+	dir := t.TempDir()
+	ep := model.PodcastEpisode{
+		ID:         "ep-v2-consistency",
+		Title:      "V2 Consistency",
+		URL:        "https://example.test/v2.m4a",
+		DurationMs: 50_000,
+	}
+	cues := []model.PodcastTranscriptCue{{StartMs: 1_000, EndMs: 5_000, Text: "hello"}}
+
+	// Write boundary rejects mismatched endMs vs coveredWindows (50s requires ceil(50000/15000)=4 windows).
+	if _, err := saveCompleteASRTranscript(dir, ep, cues, 50_000, 1); !errors.Is(err, ErrSubtitleInvalid) {
+		t.Fatalf("expected ErrSubtitleInvalid for 50s / 1 window write, got %v", err)
+	}
+	if _, err := saveCompleteASRTranscript(dir, ep, cues, 50_000, 5); !errors.Is(err, ErrSubtitleInvalid) {
+		t.Fatalf("expected ErrSubtitleInvalid for 50s / 5 windows write, got %v", err)
+	}
+
+	// Read boundary also rejects a tampered/corrupt v2 cache on disk with 50s / 1 window.
+	badPayload, err := json.Marshal(transcriptCache{
+		Version:        transcriptCacheVersionASR,
+		Media:          ep.Media(),
+		Source:         "local-asr",
+		EndMs:          50_000,
+		CoveredWindows: 1,
+		Segments:       cues,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(transcriptCachePath(dir, ep.ID), badPayload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if res, ok := LoadCachedOrPartialTranscript(dir, ep); ok {
+		t.Fatalf("expected inconsistent v2 cache (50s / 1 window) rejected, got %+v", res)
+	}
+	if _, _, ok := loadCachedTranscriptWithSource(dir, ep); ok {
+		t.Fatal("expected inconsistent v2 cache rejected by loadCachedTranscriptWithSource")
+	}
+
+	// Consistent 50s / 4 windows succeeds on both write and read.
+	if _, err := saveCompleteASRTranscript(dir, ep, cues, 50_000, 4); err != nil {
+		t.Fatalf("saveCompleteASRTranscript(50s / 4 windows): %v", err)
+	}
+	if res, ok := LoadCachedOrPartialTranscript(dir, ep); !ok || !res.Complete || res.Source != "local-asr" {
+		t.Fatalf("expected consistent v2 cache accepted, got ok=%v res=%+v", ok, res)
 	}
 }
 

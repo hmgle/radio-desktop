@@ -187,6 +187,17 @@ func (p *partialTranscript) nextWindow(positionMs int64) (int64, bool) {
 	return 0, false
 }
 
+func expectedProgressiveWindows(endMs int64) int {
+	if endMs <= 0 {
+		return 0
+	}
+	limit := (endMs + progressiveWindowMs - 1) / progressiveWindowMs
+	if limit > maxProgressiveWindowIdx+1 {
+		return -1
+	}
+	return int(limit)
+}
+
 func (p *partialTranscript) isComplete() (totalWindows int, endMs int64, ok bool) {
 	if p == nil || p.EndMs == nil {
 		return 0, 0, false
@@ -195,17 +206,17 @@ func (p *partialTranscript) isComplete() (totalWindows int, endMs int64, ok bool
 	if end <= 0 {
 		return 0, 0, true
 	}
-	limit := (end + progressiveWindowMs - 1) / progressiveWindowMs
-	if limit > maxProgressiveWindowIdx+1 {
+	limit := expectedProgressiveWindows(end)
+	if limit <= 0 {
 		return 0, 0, false
 	}
 	p.ensureSet()
-	for i := int64(0); i < limit; i++ {
+	for i := int64(0); i < int64(limit); i++ {
 		if _, covered := p.windowSet[i]; !covered {
 			return 0, 0, false
 		}
 	}
-	return int(limit), end, true
+	return limit, end, true
 }
 
 func (p *partialTranscript) estimatedTotalWindows(ep model.PodcastEpisode) int {
@@ -585,6 +596,12 @@ func GenerateProgressiveTranscript(ctx context.Context, params ProgressiveParams
 				chunk.Close()
 				continue
 			}
+		} else if chunk.DurationMs <= 0 || chunk.DurationMs < chunk.ClipEndMs {
+			// A non-EOF chunk that is empty or failed to cover the window's core
+			// [origin, origin+progressiveWindowMs) interval must never be marked
+			// covered; fail cleanly while preserving the retryable partial checkpoint.
+			chunk.Close()
+			return nil, ErrSubtitleWindowFailed
 		}
 
 		var received []model.PodcastTranscriptCue

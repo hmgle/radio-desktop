@@ -662,7 +662,9 @@ func TestDecodeChunkFFmpegShortFramesVsGenuineEOF(t *testing.T) {
 
 	// Deterministic fake ffmpeg simulating a 60s HE-AAC(SBR) file where:
 	//   -ss 14.000 -t 17.000 -> 16974ms (26ms short, like macOS FFmpeg 9.0.2)
-	//   -ss 29.000 -t 17.000 -> 16000ms (1000ms short)
+	//   -ss 29.000 -t 17.000 -> 16000ms (1000ms short, right at 1s right-context margin -> no probe)
+	//   -ss 20.000 -t 17.000 -> 15500ms (1500ms short middle window -> triggers probe, audio exists -> NOT EOF)
+	//   -ss 44.500 -t 17.000 -> 15500ms (1500ms short genuine tail ending at 60s -> triggers probe, 0 bytes -> EOF)
 	//   -ss 40.000 -t 17.000 -> 14000ms (3000ms short -> triggers EOF probe; probe at 54.250s has audio!)
 	//   -ss 54.000 -t 17.000 -> 6000ms  (real tail ending at 60s -> probe at 60.250s returns 0 bytes!)
 	//   -ss 65.000 -t 17.000 -> 0 bytes (past EOF)
@@ -692,6 +694,8 @@ ms=0
 case "$ss" in
   14.000) ms=16974 ;;
   29.000) ms=16000 ;;
+  20.000) ms=15500 ;;
+  44.500) ms=15500 ;;
   40.000) ms=14000 ;;
   54.000) ms=6000 ;;
   65.000) ms=0 ;;
@@ -745,7 +749,26 @@ fi
 		t.Fatalf("expected 2 total ffmpeg calls (no probe for 1s shortfall), got %d", calls)
 	}
 
-	// 3. 3000ms short middle window (>2s margin): probes ahead at 54.250s, sees audio -> NOT EOF.
+	// 3. 1500ms short (>1s right-context margin) distinguishes broken middle window vs genuine tail.
+	cMid15, err := decodeChunkFFmpeg(context.Background(), cfg, "dummy.m4a", 20_000, 17_000)
+	if err != nil {
+		t.Fatalf("decode 20s 1.5s-short mid: %v", err)
+	}
+	defer cMid15.Close()
+	if cMid15.DurationMs != 15_500 || cMid15.ReachedEOF {
+		t.Fatalf("expected 15500ms mid-file window non-EOF after positive probe, got dur=%d eof=%v", cMid15.DurationMs, cMid15.ReachedEOF)
+	}
+	cTail15, err := decodeChunkFFmpeg(context.Background(), cfg, "dummy.m4a", 44_500, 17_000)
+	if err != nil {
+		t.Fatalf("decode 44.5s 1.5s-short tail: %v", err)
+	}
+	defer cTail15.Close()
+	if cTail15.DurationMs != 15_500 || !cTail15.ReachedEOF {
+		t.Fatalf("expected 15500ms real tail window ReachedEOF=true after 0-byte probe, got dur=%d eof=%v", cTail15.DurationMs, cTail15.ReachedEOF)
+	}
+
+	// 4. 3000ms short middle window (>1s margin): probes ahead at 54.250s, sees audio -> NOT EOF.
+	callsBefore40 := countCalls()
 	c3, err := decodeChunkFFmpeg(context.Background(), cfg, "dummy.m4a", 40_000, 17_000)
 	if err != nil {
 		t.Fatalf("decode 40s: %v", err)
@@ -754,8 +777,8 @@ fi
 	if c3.DurationMs != 14_000 || c3.ReachedEOF {
 		t.Fatalf("expected 14000ms non-EOF after positive probe, got dur=%d eof=%v", c3.DurationMs, c3.ReachedEOF)
 	}
-	if calls := countCalls(); calls != 4 {
-		t.Fatalf("expected 4 total ffmpeg calls (1 decode + 1 probe), got %d", calls)
+	if calls := countCalls(); calls != callsBefore40+2 {
+		t.Fatalf("expected 2 ffmpeg calls (1 decode + 1 probe), got %d", calls-callsBefore40)
 	}
 
 	// 4. Genuine tail window (6000ms ending at 60s): probes at 60.250s, 0 bytes -> ReachedEOF=true.

@@ -245,7 +245,8 @@ func readCachedTranscript(dataDir string, ep model.PodcastEpisode) (TranscriptRe
 	normSrc := normalizeTranscriptSource(c.Source)
 	switch c.Version {
 	case transcriptCacheVersionASR:
-		if normSrc != "local-asr" || c.EndMs <= 0 || c.CoveredWindows <= 0 {
+		expected := expectedProgressiveWindows(c.EndMs)
+		if normSrc != "local-asr" || expected <= 0 || c.CoveredWindows != expected {
 			return TranscriptResult{}, false
 		}
 	case transcriptCacheVersionLegacy:
@@ -300,7 +301,8 @@ func saveCachedTranscript(dataDir string, ep model.PodcastEpisode, source string
 }
 
 func saveCompleteASRTranscript(dataDir string, ep model.PodcastEpisode, cues []model.PodcastTranscriptCue, endMs int64, coveredWindows int) ([]model.PodcastTranscriptCue, error) {
-	if endMs <= 0 || coveredWindows <= 0 {
+	expected := expectedProgressiveWindows(endMs)
+	if expected <= 0 || coveredWindows != expected {
 		return nil, ErrSubtitleInvalid
 	}
 	return writeTranscriptCache(dataDir, ep, transcriptCache{
