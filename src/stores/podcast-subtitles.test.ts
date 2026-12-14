@@ -501,4 +501,80 @@ describe("podcast subtitles async races & state transitions", () => {
     expect(usePodcast.getState().transcriptSource).toBe("partial");
     expect(usePodcast.getState().transcriptError).toContain("radio:podcastNoTranscript");
   });
+
+  it("C15: preserves existing/incremental cues on load failure while keeping episode isolation and surfacing real errors", async () => {
+    vi.resetModules();
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+    usePodcast.getState().initListeners();
+
+    // 1. Same episode has captions; both loadTranscript and startTranscription preflight fail.
+    const cues = [{ startMs: 0, endMs: 2000, text: "RSS caption" }];
+    usePodcast.setState({
+      transcriptEpisodeId: "ep-a",
+      transcript: cues,
+      transcriptSource: "feed",
+      transcriptComplete: true,
+      transcriptError: "",
+    });
+    const snap = deferred<PodcastTranscriptSnapshot>();
+    const job = deferred<PodcastSubtitleState>();
+    vi.mocked(Service.podcastLoadTranscriptDetailed).mockReturnValueOnce(snap.promise);
+    vi.mocked(Service.podcastStartTranscription).mockReturnValueOnce(job.promise);
+
+    const load = usePodcast.getState().loadTranscript("ep-a");
+    const start = usePodcast.getState().startTranscription("ep-a");
+    snap.reject(new Error("load failed"));
+    await load;
+    expect(usePodcast.getState().transcript).toEqual(cues);
+    expect(usePodcast.getState().transcriptError).toContain("load failed");
+
+    job.reject(new Error("radio:subtitleRuntime"));
+    await start;
+    expect(usePodcast.getState().transcript).toEqual(cues);
+    expect(usePodcast.getState().transcriptSource).toBe("feed");
+    expect(usePodcast.getState().transcriptComplete).toBe(true);
+    expect(usePodcast.getState().transcriptError).toContain("radio:subtitleRuntime");
+
+    // 2. Switching to ep-b clears ep-a captions even when ep-b load fails, and reports error.
+    vi.mocked(Service.podcastLoadTranscriptDetailed).mockRejectedValueOnce(new Error("network down"));
+    await usePodcast.getState().loadTranscript("ep-b");
+    expect(usePodcast.getState().transcriptEpisodeId).toBe("ep-b");
+    expect(usePodcast.getState().transcript).toEqual([]);
+    expect(usePodcast.getState().transcriptError).toContain("network down");
+
+    // 3. loadTranscript started during startTranscription preflight is aborted once preflight succeeds,
+    //    and incremental cues arriving before failure are preserved.
+    const startOk = deferred<PodcastSubtitleState>();
+    const loadDuringPreflight = deferred<PodcastTranscriptSnapshot>();
+    vi.mocked(Service.podcastStartTranscription).mockReturnValueOnce(startOk.promise);
+    vi.mocked(Service.podcastLoadTranscriptDetailed).mockReturnValueOnce(loadDuringPreflight.promise);
+
+    const startP = usePodcast.getState().startTranscription("ep-b");
+    const loadP = usePodcast.getState().loadTranscript("ep-b");
+    cuesHandler?.({
+      episodeId: "ep-b",
+      reset: false,
+      cues: [{ startMs: 0, endMs: 1000, text: "Live chunk" }],
+      source: "partial",
+      complete: false,
+    });
+    startOk.resolve({
+      revision: 20,
+      episodeId: "ep-b",
+      episodeTitle: "Ep B",
+      status: "loading",
+      positionMs: 0,
+      coveredWindows: 0,
+      totalWindows: 4,
+      cueCount: 1,
+    });
+    await startP;
+    loadDuringPreflight.reject(new Error("stale rss failure"));
+    await loadP;
+
+    expect(usePodcast.getState().transcript).toEqual([{ startMs: 0, endMs: 1000, text: "Live chunk" }]);
+    expect(usePodcast.getState().transcriptError).toBe("");
+    expect(usePodcast.getState().transcriptLoading).toBe(false);
+  });
 });

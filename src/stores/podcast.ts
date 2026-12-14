@@ -2056,14 +2056,19 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       if (ctrl.signal.aborted || isAbortError(e)) return;
       if (seq === transcriptSeq && get().transcriptEpisodeId === episodeId) {
         pendingIncremental = null;
-        set((s) => ({
-          // Explicit feed refresh keeps existing partial cues visible when the feed has no transcript.
-          transcript: preferFeed ? s.transcript : [],
-          transcriptSource: preferFeed ? s.transcriptSource : "",
-          transcriptComplete: preferFeed ? s.transcriptComplete : false,
-          transcriptLoading: false,
-          transcriptError: String(e),
-        }));
+        set((s) => {
+          // Existing same-episode captions (or live incremental cues) stay intact
+          // on load failure; episode switches already cleared them at load start.
+          // Do not flash a stale load error over an actively running ASR job for
+          // this episode, while still reporting real errors otherwise.
+          const jobActive =
+            s.subtitleJob?.episodeId === episodeId &&
+            (s.subtitleJob.status === "loading" || s.subtitleJob.status === "generating");
+          return {
+            transcriptLoading: false,
+            transcriptError: jobActive ? s.transcriptError : String(e),
+          };
+        });
       }
     } finally {
       if (transcriptAbort === ctrl) transcriptAbort = null;
@@ -2125,7 +2130,9 @@ export const usePodcast = create<PodcastState>((set, get) => ({
           return s;
         }
         const viewingTarget = s.transcriptEpisodeId === episodeId;
-        const shouldAbortStaleLoad = viewingTarget && s.transcriptLoading && seqAtStart === transcriptSeq;
+        const jobStarting = st.status === "loading" || st.status === "generating";
+        const shouldAbortStaleLoad =
+          viewingTarget && s.transcriptLoading && (seqAtStart === transcriptSeq || jobStarting);
         if (shouldAbortStaleLoad) {
           transcriptAbort?.abort();
           transcriptAbort = null;
