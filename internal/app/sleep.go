@@ -55,16 +55,19 @@ func (s *Service) SetSleepTimer(minutes int) (SleepTimer, error) {
 // current podcast episode (blocking queue auto-next). Requires an active
 // podcast session so armed/ready states are never silently cleared on start.
 func (s *Service) SetSleepTimerEnd() (SleepTimer, error) {
-	s.mu.Lock()
-	activePodcast := s.currentEpisodeID != "" || s.transientEpisode != nil
-	s.mu.Unlock()
-	if !activePodcast {
-		return s.GetSleepTimer(), errors.New("no active podcast playback")
-	}
+	// Acquire sleepMu before checking s.mu so a concurrent StopPlayback/PlayStation
+	// (which clears currentEpisodeID under s.mu, then calls clearSleepEnd under sleepMu)
+	// can never interleave and leave Mode=="end" armed after playback stops.
 	s.sleepMu.Lock()
 	defer s.sleepMu.Unlock()
 	if s.ctx.Err() != nil {
 		return SleepTimer{}, context.Canceled
+	}
+	s.mu.Lock()
+	activePodcast := s.currentEpisodeID != "" || s.transientEpisode != nil
+	s.mu.Unlock()
+	if !activePodcast {
+		return s.sleepState, errors.New("no active podcast playback")
 	}
 	if s.sleepTimer != nil {
 		s.sleepTimer.Stop()

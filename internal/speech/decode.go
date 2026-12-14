@@ -311,6 +311,14 @@ func (d *mygoWindowDecoder) DecodeWindow(ctx context.Context, startMs, durationM
 		if err := d.advance(ctx, wantStart-d.cursorSamp, nil); err != nil {
 			return nil, err
 		}
+		// Recover any samples >= wantStart decoded during the final buffer read.
+		if d.ring.contains(wantStart) {
+			cached := d.ring.sliceFrom(wantStart)
+			if len(cached) >= wantCount {
+				return writePCMChunk(d.dataDir, startMs, cached[:wantCount], false)
+			}
+			out = append(out, cached...)
+		}
 	}
 
 	needMore := wantCount - len(out)

@@ -253,6 +253,7 @@ type ChunkRecognizer struct {
 	stderrCh  <-chan []byte
 	lock      *ResourceLock
 	closeOnce sync.Once
+	reapOnce  sync.Once
 }
 
 // StartChunkRecognizer prepares the speech runtime, verifies the model, and
@@ -434,9 +435,17 @@ func (r *ChunkRecognizer) nextEvent(ctx context.Context, timeout time.Duration) 
 	}
 }
 
+func (r *ChunkRecognizer) reapProcess() {
+	r.reapOnce.Do(func() {
+		if r.cmd != nil {
+			killProcessGroup(r.cmd)
+			_ = r.cmd.Wait()
+		}
+	})
+}
+
 func (r *ChunkRecognizer) collectStderr() string {
-	killProcessGroup(r.cmd)
-	_ = r.cmd.Wait()
+	r.reapProcess()
 	if r.stderrCh == nil {
 		return ""
 	}
@@ -511,10 +520,7 @@ func (r *ChunkRecognizer) Close() error {
 		if r.stdin != nil {
 			_ = r.stdin.Close()
 		}
-		if r.cmd != nil {
-			killProcessGroup(r.cmd)
-			_ = r.cmd.Wait()
-		}
+		r.reapProcess()
 		if r.stderrCh != nil {
 			<-r.stderrCh
 			r.stderrCh = nil

@@ -304,6 +304,8 @@ let transcriptSeq = 0;
 let speechDoctorSeq = 0;
 let speechModelsSeq = 0;
 let speechTaskSeq = 0;
+let queueSeq = 0;
+let downloadsSeq = 0;
 let pendingIncremental: { seq: number; episodeId: string; cues: PodcastTranscriptCue[] } | null = null;
 
 interface SubscriptionMutation {
@@ -1852,13 +1854,18 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   },
 
   loadQueue: async () => {
+    const seq = ++queueSeq;
     set({ queueLoading: true });
     try {
       const queue = await Service.podcastListQueue();
-      set({ queue, queueLoading: false });
+      if (seq === queueSeq) {
+        set({ queue, queueLoading: false });
+      }
     } catch (e) {
-      set({ queueLoading: false });
-      notifyError(e, () => get().loadQueue());
+      if (seq === queueSeq) {
+        set({ queueLoading: false });
+        notifyError(e, () => get().loadQueue());
+      }
     }
   },
 
@@ -1895,22 +1902,28 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   queueClear: async () => {
     await runWithError(async () => {
       await Service.podcastQueueClear();
+      queueSeq++;
       storeHooks.onQueueCleared?.();
-      set({ queue: [] });
+      set({ queue: [], queueLoading: false });
     });
   },
 
   loadDownloads: async () => {
+    const seq = ++downloadsSeq;
     set({ downloadsLoading: true });
     try {
       const [downloads, downloadStats] = await Promise.all([
         Service.podcastListDownloads(),
         Service.podcastDownloadStats().catch(() => null),
       ]);
-      set({ downloads, downloadStats, downloadsLoading: false });
+      if (seq === downloadsSeq) {
+        set({ downloads, downloadStats, downloadsLoading: false });
+      }
     } catch (e) {
-      set({ downloadsLoading: false });
-      notifyError(e, () => get().loadDownloads());
+      if (seq === downloadsSeq) {
+        set({ downloadsLoading: false });
+        notifyError(e, () => get().loadDownloads());
+      }
     }
   },
 

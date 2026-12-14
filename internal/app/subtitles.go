@@ -665,18 +665,25 @@ func (s *Service) PodcastStartTranscription(episodeID string, startPositionMs in
 			}
 		}
 		ctrl.state = final
-		ctrl.active = false
 		ctrl.preparing = false
-		ctrl.episodeID = ""
-		ctrl.media = model.PodcastEpisodeMedia{}
 		ctrl.cancel = nil
 		ctrl.follower = nil
 		ctrl.inFlightCues = nil
 		ctrl.mu.Unlock()
 
-		coord.Release(ep.ID, podcast.OpTranscription)
+		// Emit final cue/state events BEFORE releasing OpTranscription and the
+		// active slot so a newly started import/transcription cannot race ahead
+		// and get overwritten by this job's Reset:true event or hit spurious ErrSubtitleBusy.
 		s.emitSubtitleCues(finalCuesEv)
 		s.emitSubtitleState(final)
+		coord.Release(ep.ID, podcast.OpTranscription)
+
+		ctrl.mu.Lock()
+		ctrl.active = false
+		ctrl.episodeID = ""
+		ctrl.media = model.PodcastEpisodeMedia{}
+		ctrl.mu.Unlock()
+
 		s.powerChanged()
 		if s.podcastMgr != nil {
 			s.podcastMgr.Wake()

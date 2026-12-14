@@ -245,9 +245,12 @@ func (r *relay) probe(req *http.Request, target *url.URL, timeout time.Duration)
 			}
 			trimmed := prefix
 			if len(prefix) >= 3 && prefix[0] == 0xef && prefix[1] == 0xbb && prefix[2] == 0xbf {
-				if bomPrefix, bomErr := body.Peek(10); bomErr == nil || bomErr == io.EOF {
-					trimmed = bomPrefix[3:]
+				bomPrefix, bomErr := body.Peek(10)
+				if bomErr != nil && bomErr != io.EOF {
+					resp.Body.Close()
+					return probeError(bomErr)
 				}
+				trimmed = bomPrefix[3:]
 			}
 			if !strings.HasPrefix(string(trimmed), "#EXTM3U") {
 				kind = resourceBinary

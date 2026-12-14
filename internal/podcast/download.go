@@ -403,14 +403,26 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 	dl.Retries = 0
 	dl.RetryAt = ""
 
+	if latest, found, _ := m.store.GetPodcastDownload(dl.EpisodeID); !found || latest.Generation != dl.Generation {
+		return context.Canceled
+	}
 	if err := os.Rename(partPath, finalPath); err != nil {
 		return m.failDownload(dl, err.Error(), false, 0)
 	}
 	ok, uerr := m.store.UpdatePodcastDownloadCAS(dl)
 	if uerr != nil || !ok {
-		// Superseded while finishing; clean up published file if row is now removed/cancelled.
+		// Superseded while finishing: remove final file on remove/cancel, or
+		// restore the .part file on pause/re-enqueue so finalPath is never orphaned.
 		if latest, found, _ := m.store.GetPodcastDownload(dl.EpisodeID); !found || latest.State == model.DownloadRemoved || latest.State == model.DownloadCancelled {
 			_ = os.Remove(finalPath)
+		} else if latest.State != model.DownloadComplete {
+			if _, statErr := os.Stat(partPath); os.IsNotExist(statErr) {
+				if os.Rename(finalPath, partPath) != nil {
+					_ = os.Remove(finalPath)
+				}
+			} else {
+				_ = os.Remove(finalPath)
+			}
 		}
 		return context.Canceled
 	}

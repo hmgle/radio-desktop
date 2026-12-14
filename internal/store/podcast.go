@@ -341,11 +341,20 @@ func (s *Store) SubscribePodcastWithAliases(preview model.PodcastPreview, reques
 		feed.RefreshedAt = nowRFC3339()
 	}
 
+	if feed.URL != "" {
+		var ownerID string
+		err := tx.QueryRow("SELECT id FROM podcast_feeds WHERE url = ?", feed.URL).Scan(&ownerID)
+		if err == nil && ownerID != feed.ID {
+			return model.PodcastFeed{}, ErrPodcastURLConflict
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return model.PodcastFeed{}, err
+		}
+	}
+
 	if err := writePodcastFeedTx(tx, feed); err != nil {
 		return model.PodcastFeed{}, err
 	}
-	seenAlias := make(map[string]struct{}, len(candidates))
-	var savedAliases []string
 	for _, alias := range candidates {
 		if alias == "" {
 			continue
@@ -353,11 +362,27 @@ func (s *Store) SubscribePodcastWithAliases(preview model.PodcastPreview, reques
 		if _, err := tx.Exec("INSERT OR IGNORE INTO podcast_aliases(url, feed_id) VALUES(?, ?)", alias, feed.ID); err != nil {
 			return model.PodcastFeed{}, err
 		}
-		if _, dup := seenAlias[alias]; !dup {
-			seenAlias[alias] = struct{}{}
-			savedAliases = append(savedAliases, alias)
+	}
+	var savedAliases []string
+	aliasRows, err := tx.Query("SELECT url FROM podcast_aliases WHERE feed_id = ? ORDER BY url", feed.ID)
+	if err != nil {
+		return model.PodcastFeed{}, err
+	}
+	for aliasRows.Next() {
+		var u string
+		if err := aliasRows.Scan(&u); err != nil {
+			aliasRows.Close()
+			return model.PodcastFeed{}, err
+		}
+		if u != "" {
+			savedAliases = append(savedAliases, u)
 		}
 	}
+	if err := aliasRows.Err(); err != nil {
+		aliasRows.Close()
+		return model.PodcastFeed{}, err
+	}
+	aliasRows.Close()
 	if _, err := mergePodcastEpisodesTx(tx, feed.ID, preview.Episodes, false); err != nil {
 		return model.PodcastFeed{}, err
 	}
@@ -1417,6 +1442,14 @@ func (s *Store) PodcastQueueNext(episodeID, afterEpisodeID string) error {
 	ids, err := queueIDsTx(tx)
 	if err != nil {
 		return err
+	}
+	if afterEpisodeID == episodeID {
+		for _, id := range ids {
+			if id == episodeID {
+				return nil
+			}
+		}
+		afterEpisodeID = ""
 	}
 	filtered := make([]string, 0, len(ids)+1)
 	for _, id := range ids {
