@@ -389,3 +389,152 @@ func TestListPodcastFeedsIncludesAliasURLs(t *testing.T) {
 		}
 	}
 }
+
+func TestInitialSyncPendingAvoidsInboxFloodEvenAfterErrorAndPreservesMetadata(t *testing.T) {
+	st := testStore(t)
+	ctx := context.Background()
+
+	// Optimistic seed subscription with 0 episodes and InitialSyncPending=true.
+	feed, err := st.SubscribePodcastWithAliases(
+		model.PodcastPreview{
+			Feed: model.PodcastFeed{
+				URL:                "https://seed.example.test/rss.xml",
+				Title:              "Seed Show",
+				Author:             "Seed Author",
+				Image:              "https://cdn.example.test/art.jpg",
+				Description:        "Seed Desc",
+				InitialSyncPending: true,
+			},
+		},
+		"https://seed.example.test/rss.xml",
+		"https://podcasts.apple.com/cn/podcast/id123456",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !feed.InitialSyncPending || feed.RefreshedAt != "" {
+		t.Fatalf("expected pending initial sync with empty RefreshedAt, got %+v", feed)
+	}
+	if _, err := st.SavePodcastShowSettings(feed.ID, model.PodcastShowSettings{AutoDownload: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate first background sync failure: InitialSyncPending must stay true.
+	if err := st.RecordPodcastRefreshError(feed, "timeout"); err != nil {
+		t.Fatal(err)
+	}
+	afterErr, err := st.GetPodcastFeed(feed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !afterErr.InitialSyncPending || afterErr.Failures != 1 {
+		t.Fatalf("expected InitialSyncPending preserved after error, got %+v", afterErr)
+	}
+
+	// Retry succeeds with 2 historical episodes and sparse metadata (empty Author/Image).
+	initialPreview := &model.PodcastPreview{
+		Feed: model.PodcastFeed{
+			URL:   feed.URL,
+			Title: "Seed Show",
+		},
+		Episodes: []model.PodcastEpisode{
+			{GUID: "g2", Title: "Ep 2", Published: "2026-12-10T10:00:00Z", URL: "https://cdn.example.test/2.mp3"},
+			{GUID: "g1", Title: "Ep 1", Published: "2026-12-09T10:00:00Z", URL: "https://cdn.example.test/1.mp3"},
+		},
+	}
+	if _, err := st.RefreshMergePodcast(afterErr, initialPreview); err != nil {
+		t.Fatal(err)
+	}
+	synced, err := st.GetPodcastFeed(feed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if synced.InitialSyncPending || synced.Error != "" {
+		t.Fatalf("expected InitialSyncPending cleared after first sync, got %+v", synced)
+	}
+	if synced.Author != "Seed Author" || synced.Image != "https://cdn.example.test/art.jpg" || synced.Description != "Seed Desc" {
+		t.Fatalf("expected fallback metadata preserved, got %+v", synced)
+	}
+	inbox, err := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "inbox"})
+	if err != nil || inbox.Total != 0 {
+		t.Fatalf("initial sync must NOT flood inbox, got total=%d err=%v", inbox.Total, err)
+	}
+	dls, err := st.ListRawPodcastDownloads()
+	if err != nil || len(dls) != 0 {
+		t.Fatalf("initial sync must NOT trigger auto-download flood, got %+v err=%v", dls, err)
+	}
+
+	// Subsequent refresh with a genuinely new episode MUST enter Inbox and AutoDownload.
+	nextPreview := &model.PodcastPreview{
+		Feed: model.PodcastFeed{URL: feed.URL, Title: "Seed Show"},
+		Episodes: []model.PodcastEpisode{
+			{GUID: "g3", Title: "Ep 3", Published: "2026-12-12T10:00:00Z", URL: "https://cdn.example.test/3.mp3"},
+			{GUID: "g2", Title: "Ep 2", Published: "2026-12-10T10:00:00Z", URL: "https://cdn.example.test/2.mp3"},
+			{GUID: "g1", Title: "Ep 1", Published: "2026-12-09T10:00:00Z", URL: "https://cdn.example.test/1.mp3"},
+		},
+	}
+	newCount, err := st.RefreshMergePodcast(synced, nextPreview)
+	if err != nil || newCount != 1 {
+		t.Fatalf("expected 1 new episode, got count=%d err=%v", newCount, err)
+	}
+	inbox2, err := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "inbox"})
+	if err != nil || inbox2.Total != 1 || inbox2.Items[0].GUID != "g3" {
+		t.Fatalf("expected Ep 3 in inbox, got %+v err=%v", inbox2.Items, err)
+	}
+}
+
+func TestResubscribePodcastPreservesLocalDataAndAliases(t *testing.T) {
+	st := testStore(t)
+	ctx := context.Background()
+
+	feed, err := st.SubscribePodcastWithAliases(
+		model.PodcastPreview{
+			Feed: model.PodcastFeed{URL: "https://resub.example.test/feed.xml", Title: "Resub Show"},
+			Episodes: []model.PodcastEpisode{
+				{GUID: "g1", Title: "Ep 1", URL: "https://cdn.example.test/ep1.mp3"},
+			},
+		},
+		"https://resub.example.test/feed.xml",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UnsubscribePodcast(feed.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	resub, err := st.ResubscribePodcast(feed.ID, "https://podcasts.apple.com/us/podcast/id555")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resub.Subscribed || resub.RefreshedAt != "" {
+		t.Fatalf("expected resubscribed feed with empty RefreshedAt, got %+v", resub)
+	}
+	if !strings.Contains(strings.Join(resub.AliasURLs, ","), "https://podcasts.apple.com/us/podcast/id555") {
+		t.Fatalf("expected new alias persisted, got %+v", resub.AliasURLs)
+	}
+	allEps, err := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "all", FeedID: feed.ID})
+	if err != nil || allEps.Total != 1 {
+		t.Fatalf("expected existing local episode preserved, got total=%d err=%v", allEps.Total, err)
+	}
+	if _, err := st.SavePodcastShowSettings(feed.ID, model.PodcastShowSettings{AutoDownload: true}); err != nil {
+		t.Fatal(err)
+	}
+	// Episodes published while unsubscribed belong in the library only.
+	count, err := st.RefreshMergePodcast(resub, &model.PodcastPreview{
+		Feed: model.PodcastFeed{URL: feed.URL, Title: feed.Title},
+		Episodes: []model.PodcastEpisode{
+			{GUID: "g2", Title: "Missed", URL: "https://cdn.example.test/ep2.mp3"},
+		},
+	})
+	if err != nil || count != 0 {
+		t.Fatalf("resubscription backfill counted %d new episodes, err=%v", count, err)
+	}
+	inbox, err := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "inbox"})
+	if err != nil || inbox.Total != 0 {
+		t.Fatalf("resubscription backfill added %d inbox items, err=%v", inbox.Total, err)
+	}
+	if downloads, err := st.ListRawPodcastDownloads(); err != nil || len(downloads) != 0 {
+		t.Fatalf("resubscription scheduled downloads: %+v, err=%v", downloads, err)
+	}
+}

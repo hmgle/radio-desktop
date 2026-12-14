@@ -1503,3 +1503,101 @@ func (r *dataAndErrorReader) Read(p []byte) (int, error) {
 	n := copy(p, r.data)
 	return n, r.err
 }
+
+func TestShouldFallbackToAppleDistinguishesPerRequestTimeoutFromCallerCtx(t *testing.T) {
+	liveCtx := context.Background()
+	if !ShouldFallbackToApple(liveCtx, context.DeadlineExceeded) {
+		t.Fatal("expected per-request DeadlineExceeded while caller ctx is live to allow Apple fallback")
+	}
+	if ShouldFallbackToApple(liveCtx, context.Canceled) {
+		t.Fatal("expected context.Canceled to suppress Apple fallback")
+	}
+	if ShouldFallbackToApple(liveCtx, ErrRateLimited) {
+		t.Fatal("expected ErrRateLimited to suppress Apple fallback")
+	}
+	if ShouldFallbackToApple(liveCtx, nil) {
+		t.Fatal("expected nil error to return false")
+	}
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if ShouldFallbackToApple(canceledCtx, errors.New("boom")) {
+		t.Fatal("expected canceled caller ctx to suppress Apple fallback")
+	}
+
+	expiredCtx, cancelExpired := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelExpired()
+	if ShouldFallbackToApple(expiredCtx, context.DeadlineExceeded) {
+		t.Fatal("expected expired caller ctx deadline to suppress Apple fallback")
+	}
+}
+
+func TestManagerEnqueueRefreshRunsImmediatelyEvenWithAutoRefreshDisabled(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		fmt.Fprint(w, `<rss version="2.0"><channel><title>Immediate Sync Show</title><item><guid>e1</guid><title>Ep 1</title><enclosure url="https://example.test/e1.mp3" type="audio/mpeg"/></item></channel></rss>`)
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	feed, err := st.SubscribePodcastWithAliases(
+		model.PodcastPreview{
+			Feed: model.PodcastFeed{
+				URL:                srv.URL + "/feed.xml",
+				Title:              "Immediate Sync Show",
+				InitialSyncPending: true,
+			},
+		},
+		srv.URL+"/feed.xml",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	doneCh := make(chan string, 4)
+	mgr := NewManager(ManagerConfig{
+		Store:        st,
+		Client:       NewClient(srv.Client().Transport),
+		DataDir:      t.TempDir(),
+		RefreshHours: func() int { return 0 }, // Periodic auto-refresh disabled
+		OnChanged: func(reason string) {
+			doneCh <- reason
+		},
+	})
+	mgr.Start(context.Background())
+	defer mgr.Close()
+
+	// Duplicate enqueue calls for the same feed should coalesce cleanly.
+	mgr.EnqueueRefresh(feed)
+	mgr.EnqueueRefresh(feed)
+
+	select {
+	case reason := <-doneCh:
+		if reason != "feeds" {
+			t.Fatalf("expected feeds change event, got %q", reason)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for immediate EnqueueRefresh completion")
+	}
+
+	updated, err := st.GetPodcastFeed(feed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.InitialSyncPending {
+		t.Fatalf("expected InitialSyncPending cleared after background sync, got %+v", updated)
+	}
+	page, err := st.QueryPodcastLibrary(context.Background(), model.PodcastLibraryQuery{View: "all", FeedID: feed.ID})
+	if err != nil || page.Total != 1 {
+		t.Fatalf("expected 1 synced episode, got total=%d err=%v", page.Total, err)
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("expected coalesced single RSS fetch, got %d", got)
+	}
+}

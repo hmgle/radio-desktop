@@ -28,19 +28,20 @@ import (
 )
 
 const (
-	userAgent              = "radio-desktop/0.6.2"
-	maxFeedBytes           = 10 << 20 // 10 MiB for metadata, directory JSON, chapters, and OPML
-	maxRSSFeedBytes        = 50 << 20 // 50 MiB decompressed RSS/Atom safety cap (stream-parsed)
-	maxDiscoverHTMLBytes   = 4 << 20  // 4 MiB for HTML <head> feed auto-discovery
-	maxXMLDepth            = 64
-	maxEpisodes            = 10_000
-	maxRedirects           = 5
-	requestTimeout         = 25 * time.Second
-	feedRequestTimeout     = 60 * time.Second
-	DefaultPreviewEpisodes = 8
-	DefaultBrowseEpisodes  = 50
-	podcastNS              = "https://podcastindex.org/namespace/1.0"
-	podloveChapterNS       = "http://podlove.org/simple-chapters"
+	userAgent                 = "radio-desktop/0.6.2"
+	maxFeedBytes              = 10 << 20 // 10 MiB for metadata, directory JSON, chapters, and OPML
+	maxRSSFeedBytes           = 50 << 20 // 50 MiB decompressed RSS/Atom safety cap (stream-parsed)
+	maxDiscoverHTMLBytes      = 4 << 20  // 4 MiB for HTML <head> feed auto-discovery
+	maxXMLDepth               = 64
+	maxEpisodes               = 10_000
+	maxRedirects              = 5
+	requestTimeout            = 25 * time.Second
+	feedRequestTimeout        = 60 * time.Second
+	feedResponseHeaderTimeout = 20 * time.Second
+	DefaultPreviewEpisodes    = 8
+	DefaultBrowseEpisodes     = 50
+	podcastNS                 = "https://podcastindex.org/namespace/1.0"
+	podloveChapterNS          = "http://podlove.org/simple-chapters"
 )
 
 var (
@@ -79,6 +80,12 @@ func NewClient(transport http.RoundTripper) *Client {
 	if transport == nil {
 		transport = netproxy.Transport()
 	}
+	feedTransport := transport
+	if ht, ok := transport.(*http.Transport); ok && ht.ResponseHeaderTimeout == 0 {
+		cloned := ht.Clone()
+		cloned.ResponseHeaderTimeout = feedResponseHeaderTimeout
+		feedTransport = cloned
+	}
 	return &Client{
 		transport: transport,
 		http: &http.Client{
@@ -87,7 +94,7 @@ func NewClient(transport http.RoundTripper) *Client {
 			CheckRedirect: safeRedirectPolicy,
 		},
 		noRedir: &http.Client{
-			Transport: transport,
+			Transport: feedTransport,
 			Timeout:   feedRequestTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
@@ -255,6 +262,11 @@ type parseOptions struct {
 // safe canonical redirect handling (301/308 & <itunes:new-feed-url>). Returns
 // (nil, true, nil) on HTTP 304 Not Modified.
 func (c *Client) Fetch(ctx context.Context, rawURL string, old *model.PodcastFeed) (*model.PodcastPreview, bool, error) {
+	// Preview validators describe the full HTTP response, even when only
+	// the first few episodes were parsed. A 304 cannot fill that gap.
+	if old != nil && old.InitialSyncPending {
+		old = nil
+	}
 	return c.fetch(ctx, rawURL, old, parseOptions{
 		maxBytes: maxRSSFeedBytes,
 	})

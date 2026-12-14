@@ -428,16 +428,32 @@ function CoverImage({
 function QuickSubscribeButton({
   targetUrl,
   fallbackUrl = "",
+  item,
 }: {
   targetUrl: string;
   fallbackUrl?: string;
+  item?: PodcastDirectoryItem;
 }) {
   const subscribing = usePodcast((s) => isAnyUrlSubscribing(s.subscribingUrls, [targetUrl, fallbackUrl]));
   return (
     <button
       type="button"
       disabled={!targetUrl || subscribing}
-      onClick={() => void usePodcast.getState().subscribeShowByUrl(targetUrl, fallbackUrl)}
+      onClick={() =>
+        void usePodcast.getState().subscribeShowByUrl(
+          targetUrl,
+          fallbackUrl,
+          item
+            ? {
+                title: item.collectionName || undefined,
+                author: item.artistName || undefined,
+                image: item.artworkUrl || undefined,
+                website: item.collectionViewUrl || undefined,
+                description: item.description || undefined,
+              }
+            : undefined,
+        )
+      }
       aria-label={subscribing ? m.podcastSubscribing() : m.podcastSubscribe()}
       title={subscribing ? m.podcastSubscribing() : m.podcastSubscribe()}
       className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--accent)]/40 bg-[var(--accent)]/10 text-[var(--accent)] transition-colors hover:bg-[var(--accent)] hover:text-white disabled:opacity-40"
@@ -507,7 +523,7 @@ function ShowGridCard({
               >
                 {m.podcastViewShow()}
               </button>
-              <QuickSubscribeButton targetUrl={targetUrl} fallbackUrl={fallbackUrl} />
+              <QuickSubscribeButton targetUrl={targetUrl} fallbackUrl={fallbackUrl} item={item} />
             </>
           )}
         </div>
@@ -568,7 +584,7 @@ function ShowShelfCard({
               >
                 {m.podcastViewShow()}
               </button>
-              <QuickSubscribeButton targetUrl={targetUrl} fallbackUrl={fallbackUrl} />
+              <QuickSubscribeButton targetUrl={targetUrl} fallbackUrl={fallbackUrl} item={item} />
             </>
           )}
         </div>
@@ -749,7 +765,7 @@ function TopResultCard({
                 >
                   {m.podcastViewShow()}
                 </button>
-                <QuickSubscribeButton targetUrl={targetUrl} fallbackUrl={fallbackUrl} />
+                <QuickSubscribeButton targetUrl={targetUrl} fallbackUrl={fallbackUrl} item={show} />
               </>
             )}
           </div>

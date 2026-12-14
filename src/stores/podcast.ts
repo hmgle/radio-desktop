@@ -18,6 +18,7 @@ import {
   type PodcastRefreshResult,
   type PodcastSearchResult,
   type PodcastShowSettings,
+  type PodcastSubscribeSeed,
   type PodcastSubtitleCuesEvent,
   type PodcastSubtitleState,
   type PodcastTranscriptCue,
@@ -199,7 +200,11 @@ interface PodcastState {
   openBrowseShow: (rawURL: string | null, fallbackURL?: string) => Promise<void>;
   loadAllBrowseEpisodes: () => Promise<void>;
   subscribeBrowseShow: () => Promise<PodcastFeed | null>;
-  subscribeShowByUrl: (rawURL: string, fallbackURL?: string) => Promise<PodcastFeed | null>;
+  subscribeShowByUrl: (
+    rawURL: string,
+    fallbackURL?: string,
+    seedMeta?: Omit<PodcastSubscribeSeed, "url" | "fallbackUrl">,
+  ) => Promise<PodcastFeed | null>;
   setDiscoverCountry: (country: string) => void;
   setDiscoverQuery: (query: string) => void;
 
@@ -640,6 +645,61 @@ function mergeChannelShows(
   return merged;
 }
 
+function findSeedMetadata(
+  s: Pick<PodcastState, "browseShowUrl" | "browseShowFallbackUrl" | "browseShowData" | "previewData" | "discoverItems" | "discoverSearch" | "activeChannel" | "activeChannelShows">,
+  urls: string[],
+): Omit<PodcastSubscribeSeed, "url" | "fallbackUrl"> {
+  if (s.browseShowData && anyUrlKeyOverlap(browseShowUrlKeys(s), urls)) {
+    const f = s.browseShowData.feed;
+    return {
+      title: f.title || undefined,
+      author: f.author || undefined,
+      image: f.image || undefined,
+      website: f.website || undefined,
+      description: f.description || undefined,
+    };
+  }
+  if (
+    s.previewData &&
+    anyUrlKeyOverlap([s.previewData.subscriptionUrl, s.previewData.feed.url], urls)
+  ) {
+    const f = s.previewData.feed;
+    return {
+      title: f.title || undefined,
+      author: f.author || undefined,
+      image: f.image || undefined,
+      website: f.website || undefined,
+      description: f.description || undefined,
+    };
+  }
+  const showLists: PodcastDirectoryItem[][] = [s.discoverItems, s.activeChannelShows];
+  if (s.discoverSearch) {
+    showLists.push(s.discoverSearch.shows);
+    for (const ch of s.discoverSearch.channels) {
+      if (ch.shows) showLists.push(ch.shows);
+    }
+    for (const tr of s.discoverSearch.topResults) {
+      if (tr.show) showLists.push([tr.show]);
+      if (tr.channel?.shows) showLists.push(tr.channel.shows);
+    }
+  }
+  if (s.activeChannel?.shows) showLists.push(s.activeChannel.shows);
+  for (const list of showLists) {
+    for (const item of list) {
+      if (matchesAnyURL(item, urls)) {
+        return {
+          title: item.collectionName || undefined,
+          author: item.artistName || undefined,
+          image: item.artworkUrl || undefined,
+          website: item.collectionViewUrl || undefined,
+          description: item.description || undefined,
+        };
+      }
+    }
+  }
+  return {};
+}
+
 function annotateShowList(
   items: PodcastDirectoryItem[],
   urls: string[],
@@ -877,25 +937,16 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     });
     events.podcastChanged.on((reason: string) => {
       const s = get();
-      if (reason === "feeds" || reason === "settings") {
-        void s.loadFeeds();
-        if (s.selectedFeedId) void s.loadShowEpisodes("preserve");
-      }
-      if (reason === "episodes" || reason === "feeds") {
-        void s.loadLibrary("preserve");
-        if (s.selectedFeedId) void s.loadShowEpisodes("preserve");
-        void s.loadFeeds();
-      }
-      if (reason === "queue") {
-        void s.loadQueue();
-        if (s.selectedFeedId) void s.loadShowEpisodes("preserve");
-        void s.loadLibrary("preserve");
-      }
-      if (reason === "downloads") {
-        void s.loadDownloads();
-        if (s.selectedFeedId) void s.loadShowEpisodes("preserve");
-        void s.loadLibrary("preserve");
-      }
+      const reloadFeeds = reason === "feeds" || reason === "settings" || reason === "episodes";
+      const reloadShow =
+        Boolean(s.selectedFeedId) &&
+        (reason === "feeds" || reason === "settings" || reason === "episodes" || reason === "queue" || reason === "downloads");
+      const reloadLibrary = reason === "episodes" || reason === "feeds" || reason === "queue" || reason === "downloads";
+      if (reloadFeeds) void s.loadFeeds();
+      if (reloadShow) void s.loadShowEpisodes("preserve");
+      if (reloadLibrary) void s.loadLibrary("preserve");
+      if (reason === "queue") void s.loadQueue();
+      if (reason === "downloads") void s.loadDownloads();
     });
     events.podcastSubtitleCues?.on((ev: PodcastSubtitleCuesEvent) => {
       set((s) => {
@@ -1585,7 +1636,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     return get().subscribeShowByUrl(targetUrl, fallback);
   },
 
-  subscribeShowByUrl: async (rawURL, fallbackURL = "") => {
+  subscribeShowByUrl: async (rawURL, fallbackURL = "", seedMeta) => {
     const trimmed = rawURL.trim();
     const trimmedFallback = fallbackURL.trim();
     if (!trimmed) return null;
@@ -1602,6 +1653,17 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       return null;
     }
 
+    const inferredMeta = findSeedMetadata(beforeStart, [...seedURLs, ...matchedBefore, ...browseKeysBefore]);
+    const resolvedSeed: PodcastSubscribeSeed = {
+      url: trimmed,
+      fallbackUrl: trimmedFallback || undefined,
+      title: seedMeta?.title || inferredMeta.title,
+      author: seedMeta?.author || inferredMeta.author,
+      image: seedMeta?.image || inferredMeta.image,
+      website: seedMeta?.website || inferredMeta.website,
+      description: seedMeta?.description || inferredMeta.description,
+    };
+
     for (const k of lockKeys) {
       subscribingRefCounts.set(k, (subscribingRefCounts.get(k) ?? 0) + 1);
     }
@@ -1616,7 +1678,9 @@ export const usePodcast = create<PodcastState>((set, get) => ({
 
     try {
       let feed: PodcastFeed;
-      if (trimmedFallback && typeof Service.podcastSubscribeWithFallback === "function") {
+      if (typeof Service.podcastSubscribeWithSeed === "function") {
+        feed = await Service.podcastSubscribeWithSeed(resolvedSeed);
+      } else if (trimmedFallback && typeof Service.podcastSubscribeWithFallback === "function") {
         feed = await Service.podcastSubscribeWithFallback(trimmed, trimmedFallback);
       } else {
         try {
@@ -1700,9 +1764,20 @@ export const usePodcast = create<PodcastState>((set, get) => ({
 
   confirmSubscribe: async (rawURL) => {
     const seq = previewSeq;
+    const previewFeed = get().previewData?.feed;
     set({ previewSubscribing: true, previewError: "" });
     try {
-      const feed = await Service.podcastSubscribe(rawURL);
+      const feed =
+        typeof Service.podcastSubscribeWithSeed === "function"
+          ? await Service.podcastSubscribeWithSeed({
+              url: rawURL,
+              title: previewFeed?.title || undefined,
+              author: previewFeed?.author || undefined,
+              image: previewFeed?.image || undefined,
+              website: previewFeed?.website || undefined,
+              description: previewFeed?.description || undefined,
+            })
+          : await Service.podcastSubscribe(rawURL);
       let navSeq: number | null = null;
       if (seq === previewSeq) {
         navSeq = ++previewSeq;

@@ -252,6 +252,7 @@ export interface PodcastFeed {
   episodeCount: number;
   sort?: string;
   aliasUrls?: string[];
+  initialSyncPending?: boolean;
 }
 
 export interface PodcastLibraryQuery {
@@ -326,6 +327,16 @@ export interface PodcastShowSettings {
   completionSeconds: number;
   autoDownload: boolean;
   autoCleanup: boolean;
+}
+
+export interface PodcastSubscribeSeed {
+  url: string;
+  fallbackUrl?: string;
+  title?: string;
+  author?: string;
+  image?: string;
+  website?: string;
+  description?: string;
 }
 
 /** PodcastSubtitleCuesEvent streams incremental or full cue updates for an episode. */
@@ -779,8 +790,19 @@ export const Service = {
    * fallbackURL (and its canonical Apple Podcasts URL when applicable) as aliases
    * even when direct RSS succeeds without making extra network requests. If direct
    * RSS fails and fallbackURL is an Apple Podcasts URL, falls back to Apple Lookup.
+   * When an unexpired complete full-detail browse cache entry already exists for
+   * rawURL/fallbackURL, it is reused without an extra network round trip.
    */
   podcastSubscribeWithFallback: bind<[string, string], PodcastFeed>("Service.PodcastSubscribeWithFallback", (rawURL: string, fallbackURL: string) => [rawURL, fallbackURL]),
+  /**
+   * PodcastSubscribeWithSeed subscribes locally without blocking on a full RSS
+   * network fetch whenever sufficient data is already available (from browse or
+   * preview cache, a previously unsubscribed local record, or directory card
+   * metadata) and immediately queues an asynchronous background sync to backfill
+   * the full episode list. Bare URLs without cache/seed fall back to a normal
+   * network subscribe.
+   */
+  podcastSubscribeWithSeed: bind<[PodcastSubscribeSeed], PodcastFeed>("Service.PodcastSubscribeWithSeed", (seed: PodcastSubscribeSeed) => [seed]),
   /**
    * PodcastSubtitleFollow updates the prioritized playback timestamp for the
    * active progressive transcription job so seeks decode immediately.

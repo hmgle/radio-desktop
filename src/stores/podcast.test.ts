@@ -1161,4 +1161,103 @@ describe("podcast store", () => {
     expect(usePodcast.getState().feeds).toEqual([]);
     expect(usePodcast.getState().feedsLoading).toBe(false);
   });
+
+  it("prefers podcastSubscribeWithSeed with inferred discover/preview metadata when supported", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+
+    const seedMock = vi.fn();
+    (Service as unknown as Record<string, unknown>).podcastSubscribeWithSeed = seedMock;
+    try {
+      const feedUrl = "https://seed.example.test/feed.xml";
+      const appleUrl = "https://podcasts.apple.com/cn/podcast/seed/id888888?uo=4";
+      const syncedFeed: PodcastFeed = {
+        ...sampleFeed,
+        id: "feed-seed",
+        url: feedUrl,
+        title: "Seeded Show",
+        author: "Seed Host",
+        initialSyncPending: true,
+        episodeCount: 0,
+        unplayedCount: 0,
+      };
+      usePodcast.setState({
+        discoverItems: [
+          {
+            collectionId: "888888",
+            collectionName: "Seeded Show",
+            artistName: "Seed Host",
+            artworkUrl: "https://cdn.example.test/art.jpg",
+            feedUrl,
+            collectionViewUrl: appleUrl,
+          },
+        ],
+      });
+      seedMock.mockResolvedValueOnce(syncedFeed);
+      vi.mocked(Service.podcastListFeeds).mockResolvedValueOnce([syncedFeed]);
+
+      const res = await usePodcast.getState().subscribeShowByUrl(feedUrl, appleUrl);
+      expect(res?.id).toBe("feed-seed");
+      expect(seedMock).toHaveBeenCalledWith({
+        url: feedUrl,
+        fallbackUrl: appleUrl,
+        title: "Seeded Show",
+        author: "Seed Host",
+        image: "https://cdn.example.test/art.jpg",
+        website: appleUrl,
+        description: undefined,
+      });
+
+      // confirmSubscribe also forwards preview metadata through podcastSubscribeWithSeed.
+      usePodcast.setState({
+        previewOpen: true,
+        previewData: {
+          feed: { ...sampleFeed, id: "", subscribed: false, url: "https://prev.example.test/rss.xml", title: "Previewed", author: "Prev Host", image: "https://cdn.example.test/p.jpg" },
+          episodes: [],
+          subscriptionUrl: "https://prev.example.test/rss.xml",
+        },
+      });
+      const prevSub: PodcastFeed = { ...sampleFeed, id: "feed-prev", url: "https://prev.example.test/rss.xml", title: "Previewed", initialSyncPending: true };
+      seedMock.mockResolvedValueOnce(prevSub);
+      vi.mocked(Service.podcastListFeeds).mockResolvedValueOnce([prevSub]);
+      const confirmed = await usePodcast.getState().confirmSubscribe("https://prev.example.test/rss.xml");
+      expect(confirmed?.id).toBe("feed-prev");
+      expect(seedMock).toHaveBeenLastCalledWith({
+        url: "https://prev.example.test/rss.xml",
+        title: "Previewed",
+        author: "Prev Host",
+        image: "https://cdn.example.test/p.jpg",
+        website: undefined,
+        description: "Desc",
+      });
+    } finally {
+      delete (Service as unknown as Record<string, unknown>).podcastSubscribeWithSeed;
+    }
+  });
+
+  it("reloads feeds and show episodes only once per podcastChanged('feeds') event", async () => {
+    const { Service, events } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+
+    let onChanged: ((reason: string) => void) | undefined;
+    vi.mocked(events.podcastChanged.on).mockImplementation((cb: (reason: string) => void) => {
+      onChanged = cb;
+      return () => {};
+    });
+    usePodcast.getState().initListeners();
+
+    vi.mocked(Service.podcastListFeeds).mockClear();
+    vi.mocked(Service.podcastLibrary).mockClear();
+    vi.mocked(Service.podcastListFeeds).mockResolvedValue([sampleFeed]);
+    vi.mocked(Service.podcastLibrary).mockResolvedValue({ items: [], total: 0, offset: 0, hasMore: false });
+    usePodcast.setState({ selectedFeedId: "f1" });
+
+    expect(onChanged).toBeTypeOf("function");
+    onChanged!("feeds");
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(Service.podcastListFeeds).toHaveBeenCalledTimes(1);
+    // 1 call for selected show episodes + 1 call for library view (not 2 show calls).
+    expect(Service.podcastLibrary).toHaveBeenCalledTimes(2);
+  });
 });

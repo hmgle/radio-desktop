@@ -143,12 +143,19 @@ export function PodcastSubscriptions() {
                     <p className="mt-0.5 truncate text-xs text-neutral-500 dark:text-neutral-400">{feed.author}</p>
                   )}
                   <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-neutral-500 dark:text-neutral-400">
+                    {feed.initialSyncPending && !feed.error && (
+                      <span className="rounded-full bg-[var(--accent)]/10 px-2 py-0.5 font-medium text-[var(--accent)]">
+                        {m.podcastSyncing()}
+                      </span>
+                    )}
                     {feed.unplayedCount > 0 && (
                       <span className="rounded-full bg-[var(--accent)]/12 px-2 py-0.5 font-medium text-[var(--accent)]">
                         {m.podcastUnplayedCount(feed.unplayedCount)}
                       </span>
                     )}
-                    <span>{m.podcastEpisodesCount(feed.episodeCount)}</span>
+                    {(!feed.initialSyncPending || feed.episodeCount > 0 || Boolean(feed.error)) && (
+                      <span>{m.podcastEpisodesCount(feed.episodeCount)}</span>
+                    )}
                   </div>
                   {feed.error && (
                     <p title={feed.error} className="mt-1 truncate text-[11px] text-red-500">

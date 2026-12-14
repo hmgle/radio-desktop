@@ -17,7 +17,7 @@ vi.mock("../mygo", () => ({
     podcastListBookmarks: vi.fn().mockResolvedValue([]),
     podcastLoadTranscriptDetailed: vi.fn(),
     podcastLoadFeedTranscript: vi.fn(),
-    podcastSubscribe: vi.fn(),
+    podcastSubscribeWithSeed: vi.fn(),
     podcastUnsubscribe: vi.fn().mockResolvedValue(undefined),
     podcastListFeeds: vi.fn().mockResolvedValue([]),
     podcastLibrary: vi.fn().mockResolvedValue({ items: [], total: 0, offset: 0, hasMore: false }),
@@ -350,7 +350,7 @@ it("hides download/bookmarks/subtitles for ephemeral episodes and allows subscri
     episodeCount: 1,
     aliasUrls: ["https://example.test/feed.xml"],
   };
-  vi.mocked(Service.podcastSubscribe).mockResolvedValueOnce(subscribedFeed);
+  vi.mocked(Service.podcastSubscribeWithSeed).mockResolvedValueOnce(subscribedFeed);
   vi.mocked(Service.podcastListFeeds).mockResolvedValue([subscribedFeed]);
   const loadBookmarks = vi.fn();
   const loadChapters = vi.fn();
@@ -400,7 +400,11 @@ it("hides download/bookmarks/subtitles for ephemeral episodes and allows subscri
   // Clicking "Subscribe to show" subscribes without stopping playback.
   fireEvent.click(screen.getByRole("button", { name: "Subscribe to show" }));
   await waitFor(() => {
-    expect(Service.podcastSubscribe).toHaveBeenCalledWith("https://example.test/feed.xml");
+    expect(Service.podcastSubscribeWithSeed).toHaveBeenCalledWith(expect.objectContaining({
+      url: "https://example.test/feed.xml",
+      title: ep.feedTitle,
+      author: ep.feedAuthor,
+    }));
     expect(screen.getByRole("button", { name: /Subscribed/i })).toBeTruthy();
   });
   expect(useRadio.getState().playState).toBe("playing");
@@ -452,7 +456,7 @@ it("does not leak show A subscribe result onto show B and syncs Apple/RSS aliase
   };
 
   let resolveSubA!: (feed: typeof subFeedA) => void;
-  vi.mocked(Service.podcastSubscribe).mockReturnValueOnce(new Promise((r) => { resolveSubA = r; }));
+  vi.mocked(Service.podcastSubscribeWithSeed).mockReturnValueOnce(new Promise((r) => { resolveSubA = r; }));
   vi.mocked(Service.podcastListFeeds).mockResolvedValue([subFeedA]);
 
   usePodcast.setState({

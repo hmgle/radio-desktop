@@ -96,6 +96,8 @@ import { usePodcast } from "../../stores/podcast";
 import { usePlaybackTime } from "../../stores/playbackTime";
 import { PodcastView } from "./PodcastView";
 import { PodcastBrowseShowDetail } from "./PodcastBrowseShowDetail";
+import { PodcastSubscriptions } from "./PodcastSubscriptions";
+import { PodcastShowDetail } from "./PodcastShowDetail";
 import { AddPodcastDialog, PodcastPreviewDialog } from "./PodcastDialogs";
 import { PlayerBar } from "../PlayerBar";
 import { NowPlayingLayer } from "../NowPlayingLayer";
@@ -1070,5 +1072,64 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
     expect(screen.queryByText(/\b2 episodes\b/)).toBeNull();
     expect(screen.getByText("Showing up to 200 recent episodes (directory limit)")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Load/i })).toBeNull();
+  });
+
+  it("displays background syncing status and feed refresh error banner with retry in Subscriptions and ShowDetail", async () => {
+    const syncingFeed: PodcastFeed = {
+      ...sampleFeed,
+      id: "feed-syncing",
+      title: "Syncing Show",
+      initialSyncPending: true,
+      episodeCount: 0,
+      unplayedCount: 0,
+      error: "",
+    };
+    const erroredFeed: PodcastFeed = {
+      ...sampleFeed,
+      id: "feed-errored",
+      title: "Errored Show",
+      initialSyncPending: true,
+      episodeCount: 0,
+      unplayedCount: 0,
+      error: "radio:podcastHTTP: 503",
+    };
+
+    serviceMock.podcastListFeeds.mockResolvedValue([syncingFeed, erroredFeed]);
+    usePodcast.setState({
+      feeds: [syncingFeed, erroredFeed],
+      feedsLoaded: true,
+      selectedFeedId: null,
+    });
+
+    const { unmount } = render(<PodcastSubscriptions />);
+    await waitFor(() => {
+      expect(screen.getByText("Syncing…")).toBeTruthy();
+      expect(screen.getByText("Syncing Show")).toBeTruthy();
+    });
+    unmount();
+
+    // Open the syncing show detail: shows syncing banner instead of empty episodes message.
+    usePodcast.setState({
+      feeds: [syncingFeed, erroredFeed],
+      selectedFeedId: syncingFeed.id,
+      showEpisodes: [],
+      showTotal: 0,
+      showLoading: false,
+    });
+    const { rerender } = render(<PodcastShowDetail />);
+    expect(screen.getAllByText("Syncing episodes in the background…").length).toBeGreaterThan(0);
+    expect(screen.queryByText("No episodes match the current filter.")).toBeNull();
+
+    // Switch to errored show detail: shows error banner and Retry button triggering refresh.
+    act(() => {
+      usePodcast.setState({ selectedFeedId: erroredFeed.id });
+    });
+    rerender(<PodcastShowDetail />);
+    expect(screen.getByRole("alert").textContent).toContain("503");
+    serviceMock.podcastRefresh.mockResolvedValueOnce([]);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(serviceMock.podcastRefresh).toHaveBeenCalledWith(erroredFeed.id);
+    });
   });
 });

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { messages as m } from "../../locales";
+import { errorText } from "../../i18n";
 import { usePodcast, type PodcastSortKey, type PodcastStatusFilter } from "../../stores/podcast";
 import { useVirtualList } from "../../hooks/useVirtualList";
 import { EPISODE_ROW_STRIDE, EpisodeRow, PodcastIcon } from "./EpisodeRow";
@@ -120,6 +121,34 @@ export function PodcastShowDetail() {
         {confirmUnsub && (
           <p className="mt-2 text-xs text-red-600 dark:text-red-400">{m.podcastConfirmUnsubscribe()}</p>
         )}
+        {feed?.error && (
+          <div
+            role="alert"
+            className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300"
+          >
+            <span className="min-w-0 flex-1 break-words">{errorText(feed.error)}</span>
+            <button
+              type="button"
+              disabled={refreshing}
+              onClick={() => void usePodcast.getState().refreshFeeds(selectedFeedId)}
+              className="shrink-0 rounded-md border border-red-300 px-2 py-0.5 text-xs font-medium hover:bg-red-100 disabled:opacity-40 dark:border-red-800 dark:hover:bg-red-900/40"
+            >
+              {m.retry()}
+            </button>
+          </div>
+        )}
+        {feed?.initialSyncPending && !feed.error && (
+          <div
+            role="status"
+            className="mt-2 flex items-center gap-2 rounded-lg bg-[var(--accent)]/10 px-3 py-1.5 text-xs text-[var(--accent)]"
+          >
+            <span
+              aria-hidden="true"
+              className="h-3 w-3 animate-spin rounded-full border-2 border-current border-t-transparent"
+            />
+            <span>{m.podcastSyncingEpisodes()}</span>
+          </div>
+        )}
 
         {/* Filter bar */}
         <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -202,7 +231,7 @@ export function PodcastShowDetail() {
           </div>
         ) : episodes.length === 0 ? (
           <div className="flex h-full items-center justify-center text-xs text-neutral-500">
-            {m.podcastEmptyEpisodes()}
+            {feed?.initialSyncPending && !feed.error ? m.podcastSyncingEpisodes() : m.podcastEmptyEpisodes()}
           </div>
         ) : (
           <>

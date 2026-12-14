@@ -82,15 +82,31 @@ func (r *relay) typedURL(raw string, kind resourceKind) string {
 }
 
 func (r *relay) isSignedURL(raw string, wantKind resourceKind) bool {
+	_, ok := r.decodeSignedURL(raw, wantKind)
+	return ok
+}
+
+func (r *relay) decodeSignedURL(raw string, wantKind resourceKind) (string, bool) {
 	if !strings.HasPrefix(raw, r.base+"/") {
-		return false
+		return "", false
 	}
 	parts := strings.Split(strings.TrimPrefix(raw, r.base+"/"), "/")
 	if len(parts) != 3 || resourceKind(parts[2]) != wantKind {
-		return false
+		return "", false
 	}
 	sig, err := base64.RawURLEncoding.DecodeString(parts[0])
-	return err == nil && hmac.Equal(sig, r.signature(parts[1], wantKind))
+	if err != nil || !hmac.Equal(sig, r.signature(parts[1], wantKind)) {
+		return "", false
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", false
+	}
+	target := string(decoded)
+	if _, err := remoteURL(target); err != nil {
+		return "", false
+	}
+	return target, true
 }
 
 func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {

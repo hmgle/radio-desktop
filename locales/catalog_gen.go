@@ -2369,6 +2369,26 @@ func (msgs Messages) PodcastRefreshShow() string {
 	return Catalog.Format(msgs.locale, "podcastRefreshShow", nil)
 }
 
+// PodcastSyncing says "Syncing…"
+// in the language the app shows.
+func PodcastSyncing() string { return In(i18n.Locale()).PodcastSyncing() }
+
+// PodcastSyncing says "Syncing…"
+// in the language of msgs.
+func (msgs Messages) PodcastSyncing() string {
+	return Catalog.Format(msgs.locale, "podcastSyncing", nil)
+}
+
+// PodcastSyncingEpisodes says "Syncing episodes in the background…"
+// in the language the app shows.
+func PodcastSyncingEpisodes() string { return In(i18n.Locale()).PodcastSyncingEpisodes() }
+
+// PodcastSyncingEpisodes says "Syncing episodes in the background…"
+// in the language of msgs.
+func (msgs Messages) PodcastSyncingEpisodes() string {
+	return Catalog.Format(msgs.locale, "podcastSyncingEpisodes", nil)
+}
+
 // PodcastImportOPML says "Import OPML"
 // in the language the app shows.
 func PodcastImportOPML() string { return In(i18n.Locale()).PodcastImportOPML() }

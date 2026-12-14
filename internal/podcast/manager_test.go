@@ -1,0 +1,936 @@
+package podcast
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"radio-desktop/internal/model"
+	"radio-desktop/internal/store"
+)
+
+func testPodcastStore(t *testing.T) *store.Store {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
+
+func waitSignal(t *testing.T, ch <-chan struct{}, desc string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for %s", desc)
+	}
+}
+
+func TestManagerEnqueueRefreshRequeuesAfterUnsubscribeResubscribeInFlight(t *testing.T) {
+	var hits atomic.Int32
+	req1Started := make(chan struct{})
+	releaseReq1 := make(chan struct{})
+	req2Started := make(chan struct{})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		switch n {
+		case 1:
+			close(req1Started)
+			select {
+			case <-releaseReq1:
+			case <-r.Context().Done():
+				return
+			}
+		case 2:
+			close(req2Started)
+		}
+		fmt.Fprintf(w, `<rss version="2.0"><channel><title>Resub Show</title>
+			<item><guid>ep-%d</guid><title>Ep %d</title><enclosure url="https://example.test/ep-%d.mp3" type="audio/mpeg"/></item>
+		</channel></rss>`, n, n, n)
+	}))
+	defer srv.Close()
+
+	st := testPodcastStore(t)
+	feedURL := srv.URL + "/feed.xml"
+	feed, err := st.SubscribePodcastWithAliases(model.PodcastPreview{
+		Feed: model.PodcastFeed{
+			URL:                feedURL,
+			Title:              "Resub Show",
+			InitialSyncPending: true,
+		},
+	}, feedURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	syncedCh := make(chan struct{}, 8)
+	mgr := NewManager(ManagerConfig{
+		Store:        st,
+		Client:       NewClient(srv.Client().Transport),
+		DataDir:      t.TempDir(),
+		RefreshHours: func() int { return 0 }, // Auto-refresh disabled
+		OnChanged: func(reason string) {
+			if reason == "feeds" {
+				select {
+				case syncedCh <- struct{}{}:
+				default:
+				}
+			}
+		},
+	})
+	mgr.Start(context.Background())
+	defer mgr.Close()
+
+	mgr.EnqueueRefresh(feed)
+	waitSignal(t, req1Started, "request #1 to enter HTTP handler")
+
+	// Same-revision duplicate while in-flight must not trigger an extra fetch.
+	mgr.EnqueueRefresh(feed)
+
+	// Unsubscribe (rev 2) and immediately re-subscribe (rev 3) while req #1 (rev 1) is blocked.
+	if err := st.UnsubscribePodcast(feed.ID); err != nil {
+		t.Fatal(err)
+	}
+	resub, err := st.SubscribePodcastWithAliases(model.PodcastPreview{
+		Feed: model.PodcastFeed{
+			URL:                feedURL,
+			Title:              "Resub Show",
+			InitialSyncPending: true,
+		},
+	}, feedURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resub.ID != feed.ID || resub.Revision != 3 || !resub.InitialSyncPending {
+		t.Fatalf("unexpected resubscribed feed: %+v", resub)
+	}
+
+	// Enqueue for the new revision (twice to verify same-revision dedup on follow-up).
+	mgr.EnqueueRefresh(resub)
+	mgr.EnqueueRefresh(resub)
+
+	// Unblock stale request #1 -> its writeback (rev 1) is ignored by store,
+	// so Manager must automatically run request #2 against rev 3.
+	close(releaseReq1)
+	waitSignal(t, req2Started, "follow-up request #2 for new revision")
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		cur, gerr := st.GetPodcastFeed(feed.ID)
+		if gerr != nil {
+			t.Fatal(gerr)
+		}
+		if !cur.InitialSyncPending && cur.RefreshedAt != "" {
+			if cur.Revision != 4 {
+				t.Fatalf("expected revision 4 after follow-up sync, got %d", cur.Revision)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("feed remained pending after follow-up sync: %+v", cur)
+		}
+		select {
+		case <-syncedCh:
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+
+	// Give the loop a brief window to ensure no 3rd duplicate request is dispatched.
+	mgr.Close()
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("expected exactly 2 HTTP fetches (1 stale + 1 follow-up), got %d", got)
+	}
+	page, err := st.QueryPodcastLibrary(context.Background(), model.PodcastLibraryQuery{View: "all", FeedID: feed.ID})
+	if err != nil || page.Total != 1 || page.Items[0].GUID != "ep-2" {
+		t.Fatalf("expected ep-2 persisted from follow-up sync, got total=%d items=%+v err=%v", page.Total, page.Items, err)
+	}
+}
+
+func TestManagerEnqueueRefreshDeduplicatesSameRevisionWhileInFlight(t *testing.T) {
+	var hits atomic.Int32
+	reqStarted := make(chan struct{})
+	releaseReq := make(chan struct{})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			close(reqStarted)
+			select {
+			case <-releaseReq:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		fmt.Fprint(w, `<rss version="2.0"><channel><title>Dedup Show</title>
+			<item><guid>e1</guid><title>Ep 1</title><enclosure url="https://example.test/e1.mp3" type="audio/mpeg"/></item>
+		</channel></rss>`)
+	}))
+	defer srv.Close()
+
+	st := testPodcastStore(t)
+	feed, err := st.SubscribePodcastWithAliases(model.PodcastPreview{
+		Feed: model.PodcastFeed{
+			URL:                srv.URL + "/feed.xml",
+			Title:              "Dedup Show",
+			InitialSyncPending: true,
+		},
+	}, srv.URL+"/feed.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	changedCh := make(chan struct{}, 4)
+	mgr := NewManager(ManagerConfig{
+		Store:        st,
+		Client:       NewClient(srv.Client().Transport),
+		DataDir:      t.TempDir(),
+		RefreshHours: func() int { return 0 },
+		OnChanged: func(reason string) {
+			if reason == "feeds" {
+				select {
+				case changedCh <- struct{}{}:
+				default:
+				}
+			}
+		},
+	})
+	mgr.Start(context.Background())
+	defer mgr.Close()
+
+	mgr.EnqueueRefresh(feed)
+	waitSignal(t, reqStarted, "in-flight request start")
+
+	// Enqueue repeatedly while same revision is already in-flight.
+	mgr.EnqueueRefresh(feed)
+	mgr.EnqueueRefresh(feed)
+	mgr.EnqueueRefresh(feed)
+
+	close(releaseReq)
+	waitSignal(t, changedCh, "feed refresh completion")
+	mgr.Close()
+
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("expected 1 deduplicated HTTP fetch for same revision, got %d", got)
+	}
+	cur, err := st.GetPodcastFeed(feed.ID)
+	if err != nil || cur.InitialSyncPending {
+		t.Fatalf("expected synced feed, got %+v err=%v", cur, err)
+	}
+}
+
+func TestManagerPeriodicRefreshNotifiesOncePerBatch(t *testing.T) {
+	st := testPodcastStore(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `<rss><channel><title>Show</title><item><title>One</title>
+			<enclosure url="https://example.test/1.mp3" type="audio/mpeg"/></item></channel></rss>`)
+	}))
+	defer srv.Close()
+	for i := range 6 {
+		url := fmt.Sprintf("%s/%d", srv.URL, i)
+		_, err := st.SubscribePodcast(model.PodcastPreview{Feed: model.PodcastFeed{
+			URL: url, Title: "Show", RefreshedAt: "2020-01-01T00:00:00Z",
+		}}, url)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var notifications atomic.Int32
+	done := make(chan struct{}, 1)
+	mgr := NewManager(ManagerConfig{
+		Store: st, Client: NewClient(srv.Client().Transport), DataDir: t.TempDir(),
+		OnChanged: func(reason string) {
+			if reason == "feeds" && notifications.Add(1) == 1 {
+				done <- struct{}{}
+			}
+		},
+	})
+	mgr.initialRefreshDelay = time.Millisecond
+	mgr.Start(t.Context())
+	defer mgr.Close()
+	waitSignal(t, done, "periodic batch")
+	feeds, err := st.ListPodcastFeeds(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range feeds {
+		if f.EpisodeCount != 1 {
+			t.Fatalf("periodic notification before batch completed: %+v", f)
+		}
+	}
+	mgr.Close()
+	if got := notifications.Load(); got != 1 {
+		t.Fatalf("got %d notifications, want one per batch", got)
+	}
+}
+
+func TestManagerImmediateQueueNotBlockedBySlowPeriodicRefreshes(t *testing.T) {
+	var curInFlight, maxInFlight atomic.Int32
+	periodicStarted := make(chan string, 10)
+	releasePeriodic := make(chan struct{})
+	fastDone := make(chan struct{})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		active := curInFlight.Add(1)
+		for {
+			prev := maxInFlight.Load()
+			if active <= prev || maxInFlight.CompareAndSwap(prev, active) {
+				break
+			}
+		}
+		defer curInFlight.Add(-1)
+
+		if r.URL.Path == "/fast.xml" {
+			fmt.Fprint(w, `<rss version="2.0"><channel><title>Fast Show</title>
+				<item><guid>fast-1</guid><title>Fast Ep</title><enclosure url="https://example.test/fast.mp3" type="audio/mpeg"/></item>
+			</channel></rss>`)
+			return
+		}
+		periodicStarted <- r.URL.Path
+		select {
+		case <-releasePeriodic:
+		case <-r.Context().Done():
+			return
+		}
+		fmt.Fprintf(w, `<rss version="2.0"><channel><title>Slow %s</title>
+			<item><guid>slow-%s</guid><title>Slow Ep</title><enclosure url="https://example.test/slow.mp3" type="audio/mpeg"/></item>
+		</channel></rss>`, r.URL.Path, r.URL.Path)
+	}))
+	defer srv.Close()
+
+	st := testPodcastStore(t)
+	// Create 4 overdue periodic feeds (more than maxPeriodicRefreshSlots == 3).
+	for i := 0; i < 4; i++ {
+		u := fmt.Sprintf("%s/slow-%d.xml", srv.URL, i)
+		_, err := st.SubscribePodcastWithAliases(model.PodcastPreview{
+			Feed: model.PodcastFeed{
+				URL:         u,
+				Title:       fmt.Sprintf("Slow %d", i),
+				RefreshedAt: "2020-01-01T00:00:00Z",
+			},
+		}, u)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var fastIDMu sync.Mutex
+	var fastFeedID string
+	mgr := NewManager(ManagerConfig{
+		Store:        st,
+		Client:       NewClient(srv.Client().Transport),
+		DataDir:      t.TempDir(),
+		RefreshHours: func() int { return 1 },
+		OnChanged: func(reason string) {
+			if reason != "feeds" {
+				return
+			}
+			fastIDMu.Lock()
+			fid := fastFeedID
+			fastIDMu.Unlock()
+			if fid == "" {
+				return
+			}
+			if f, err := st.GetPodcastFeed(fid); err == nil && !f.InitialSyncPending {
+				select {
+				case <-fastDone:
+				default:
+					close(fastDone)
+				}
+			}
+		},
+	})
+	mgr.initialRefreshDelay = time.Millisecond
+	mgr.refreshInterval = time.Hour
+	mgr.Start(context.Background())
+	defer func() {
+		select {
+		case <-releasePeriodic:
+		default:
+			close(releasePeriodic)
+		}
+		mgr.Close()
+	}()
+
+	// Wait until all 3 periodic slots are saturated and blocked in HTTP.
+	for i := 0; i < maxPeriodicRefreshSlots; i++ {
+		select {
+		case <-periodicStarted:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for periodic refresh #%d to start", i+1)
+		}
+	}
+
+	// Ensure periodic refreshes do not consume the 4th slot reserved for immediate/manual work.
+	select {
+	case extra := <-periodicStarted:
+		t.Fatalf("periodic refreshes exceeded slot cap (%d), unexpectedly started %s", maxPeriodicRefreshSlots, extra)
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	// Now subscribe a new fast show and enqueue immediate refresh while all 3 slow periodic feeds are still blocked.
+	fastFeed, err := st.SubscribePodcastWithAliases(model.PodcastPreview{
+		Feed: model.PodcastFeed{
+			URL:                srv.URL + "/fast.xml",
+			Title:              "Fast Show",
+			InitialSyncPending: true,
+		},
+	}, srv.URL+"/fast.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fastIDMu.Lock()
+	fastFeedID = fastFeed.ID
+	fastIDMu.Unlock()
+
+	mgr.EnqueueRefresh(fastFeed)
+
+	// Fast immediate sync MUST complete even though slow periodic refreshes are still blocked.
+	waitSignal(t, fastDone, "immediate refresh to finish while periodic refreshes are blocked")
+
+	page, err := st.QueryPodcastLibrary(context.Background(), model.PodcastLibraryQuery{View: "all", FeedID: fastFeed.ID})
+	if err != nil || page.Total != 1 {
+		t.Fatalf("expected fast immediate feed episode persisted, got total=%d err=%v", page.Total, err)
+	}
+
+	close(releasePeriodic)
+	// The 4th periodic feed should now start and finish cleanly.
+	select {
+	case <-periodicStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for 4th periodic feed after releasing blocked ones")
+	}
+
+	if peak := maxInFlight.Load(); peak > maxConcurrentRefreshes {
+		t.Fatalf("peak concurrent refreshes = %d, exceeded maxConcurrentRefreshes = %d", peak, maxConcurrentRefreshes)
+	}
+}
+
+func TestManagerUnifiedDedupCoversWritebackAndPreservesManualSemantics(t *testing.T) {
+	t.Run("manual joins in-flight background refresh and receives post-writeback result", func(t *testing.T) {
+		var hits atomic.Int32
+		started := make(chan struct{})
+		release := make(chan struct{})
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if hits.Add(1) == 1 {
+				close(started)
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			fmt.Fprint(w, `<rss version="2.0"><channel><title>Shared Show</title>
+				<item><guid>g1</guid><title>Ep 1</title><enclosure url="https://example.test/1.mp3" type="audio/mpeg"/></item>
+				<item><guid>g2</guid><title>Ep 2</title><enclosure url="https://example.test/2.mp3" type="audio/mpeg"/></item>
+			</channel></rss>`)
+		}))
+		defer srv.Close()
+
+		st := testPodcastStore(t)
+		feed, err := st.SubscribePodcastWithAliases(model.PodcastPreview{
+			Feed: model.PodcastFeed{URL: srv.URL + "/feed.xml", Title: "Shared Show"},
+			Episodes: []model.PodcastEpisode{
+				{GUID: "g1", Title: "Ep 1", URL: "https://example.test/1.mp3"},
+			},
+		}, srv.URL+"/feed.xml")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		mgr := NewManager(ManagerConfig{
+			Store:        st,
+			Client:       NewClient(srv.Client().Transport),
+			DataDir:      t.TempDir(),
+			RefreshHours: func() int { return 0 },
+		})
+		mgr.Start(context.Background())
+		defer mgr.Close()
+
+		mgr.EnqueueRefresh(feed)
+		waitSignal(t, started, "background refresh start")
+
+		type manualOut struct {
+			res []model.PodcastRefreshResult
+			err error
+		}
+		manualDone := make(chan manualOut, 1)
+		go func() {
+			res, err := mgr.RefreshFeeds(context.Background(), feed.ID)
+			manualDone <- manualOut{res: res, err: err}
+		}()
+
+		// Give manual RefreshFeeds a moment to attach to the existing flight.
+		time.Sleep(30 * time.Millisecond)
+		if got := hits.Load(); got != 1 {
+			t.Fatalf("expected manual refresh to dedup onto in-flight background refresh, got %d hits", got)
+		}
+
+		close(release)
+		out := <-manualDone
+		if out.err != nil || len(out.res) != 1 || !out.res[0].OK || out.res[0].NewEpisodes != 1 {
+			t.Fatalf("unexpected manual refresh result: res=%+v err=%v", out.res, out.err)
+		}
+		// Writeback must ALREADY be committed when RefreshFeeds returns.
+		page, err := st.QueryPodcastLibrary(context.Background(), model.PodcastLibraryQuery{View: "all", FeedID: feed.ID})
+		if err != nil || page.Total != 2 {
+			t.Fatalf("expected 2 episodes committed before manual RefreshFeeds returned, got total=%d err=%v", page.Total, err)
+		}
+		mgr.Close()
+		if got := hits.Load(); got != 1 {
+			t.Fatalf("expected 1 total HTTP fetch, got %d", got)
+		}
+	})
+
+	t.Run("canceling manual waiter does not abort background refresh", func(t *testing.T) {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		bgDone := make(chan struct{}, 2)
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-started:
+			default:
+				close(started)
+			}
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+			fmt.Fprint(w, `<rss version="2.0"><channel><title>Cancel Waiter Show</title>
+				<item><guid>e1</guid><title>Ep 1</title><enclosure url="https://example.test/1.mp3" type="audio/mpeg"/></item>
+			</channel></rss>`)
+		}))
+		defer srv.Close()
+
+		st := testPodcastStore(t)
+		feed, err := st.SubscribePodcastWithAliases(model.PodcastPreview{
+			Feed: model.PodcastFeed{
+				URL:                srv.URL + "/feed.xml",
+				Title:              "Cancel Waiter Show",
+				InitialSyncPending: true,
+			},
+		}, srv.URL+"/feed.xml")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		mgr := NewManager(ManagerConfig{
+			Store:        st,
+			Client:       NewClient(srv.Client().Transport),
+			DataDir:      t.TempDir(),
+			RefreshHours: func() int { return 0 },
+			OnChanged: func(reason string) {
+				if reason == "feeds" {
+					select {
+					case bgDone <- struct{}{}:
+					default:
+					}
+				}
+			},
+		})
+		mgr.Start(context.Background())
+		defer mgr.Close()
+
+		mgr.EnqueueRefresh(feed)
+		waitSignal(t, started, "background refresh start")
+
+		manualCtx, cancelManual := context.WithCancel(context.Background())
+		manualErr := make(chan error, 1)
+		go func() {
+			_, err := mgr.RefreshFeeds(manualCtx, feed.ID)
+			manualErr <- err
+		}()
+		time.Sleep(25 * time.Millisecond)
+		cancelManual()
+
+		select {
+		case err := <-manualErr:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("expected context.Canceled from manual waiter, got %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("manual RefreshFeeds did not return promptly on context cancellation")
+		}
+
+		// Background flight must still complete once released.
+		close(release)
+		waitSignal(t, bgDone, "background refresh completion after manual cancel")
+		cur, err := st.GetPodcastFeed(feed.ID)
+		if err != nil || cur.InitialSyncPending {
+			t.Fatalf("expected background refresh to finish cleanly, got %+v err=%v", cur, err)
+		}
+	})
+
+	t.Run("canceling manual-owned flight re-enqueues coalesced EnqueueRefresh", func(t *testing.T) {
+		var hits atomic.Int32
+		req1Started := make(chan struct{})
+		bgDone := make(chan struct{}, 2)
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if hits.Add(1) == 1 {
+				close(req1Started)
+				<-r.Context().Done()
+				return
+			}
+			fmt.Fprint(w, `<rss version="2.0"><channel><title>Manual Cancel Recovery</title>
+				<item><guid>e1</guid><title>Ep 1</title><enclosure url="https://example.test/1.mp3" type="audio/mpeg"/></item>
+			</channel></rss>`)
+		}))
+		defer srv.Close()
+
+		st := testPodcastStore(t)
+		feed, err := st.SubscribePodcastWithAliases(model.PodcastPreview{
+			Feed: model.PodcastFeed{
+				URL:                srv.URL + "/feed.xml",
+				Title:              "Manual Cancel Recovery",
+				InitialSyncPending: true,
+			},
+		}, srv.URL+"/feed.xml")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		mgr := NewManager(ManagerConfig{
+			Store:        st,
+			Client:       NewClient(srv.Client().Transport),
+			DataDir:      t.TempDir(),
+			RefreshHours: func() int { return 0 },
+			OnChanged: func(reason string) {
+				if reason == "feeds" {
+					select {
+					case bgDone <- struct{}{}:
+					default:
+					}
+				}
+			},
+		})
+		// Start after manual refresh acquires the flight so startup recovery doesn't race req #1.
+		manualCtx, cancelManual := context.WithCancel(context.Background())
+		manualErr := make(chan error, 1)
+		go func() {
+			_, err := mgr.RefreshFeeds(manualCtx, feed.ID)
+			manualErr <- err
+		}()
+		waitSignal(t, req1Started, "manual-owned flight start")
+
+		mgr.Start(context.Background())
+		defer mgr.Close()
+
+		// Coalesce an EnqueueRefresh onto the manual-owned flight, then cancel manualCtx.
+		mgr.EnqueueRefresh(feed)
+		cancelManual()
+
+		if err := <-manualErr; !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled from manual RefreshFeeds, got %v", err)
+		}
+		waitSignal(t, bgDone, "re-enqueued background refresh after manual cancel")
+
+		cur, err := st.GetPodcastFeed(feed.ID)
+		if err != nil || cur.InitialSyncPending {
+			t.Fatalf("expected feed synced by re-enqueued background refresh, got %+v err=%v", cur, err)
+		}
+	})
+
+	t.Run("unified concurrency ceiling across manual, immediate, and periodic refreshes", func(t *testing.T) {
+		var curInFlight, maxInFlight atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			active := curInFlight.Add(1)
+			for {
+				prev := maxInFlight.Load()
+				if active <= prev || maxInFlight.CompareAndSwap(prev, active) {
+					break
+				}
+			}
+			defer curInFlight.Add(-1)
+			time.Sleep(15 * time.Millisecond)
+			fmt.Fprintf(w, `<rss version="2.0"><channel><title>Show %s</title>
+				<item><guid>e-%s</guid><title>Ep</title><enclosure url="https://example.test%s.mp3" type="audio/mpeg"/></item>
+			</channel></rss>`, r.URL.Path, r.URL.Path, r.URL.Path)
+		}))
+		defer srv.Close()
+
+		st := testPodcastStore(t)
+		feeds := make([]model.PodcastFeed, 0, 10)
+		for i := 0; i < 10; i++ {
+			u := fmt.Sprintf("%s/f-%d.xml", srv.URL, i)
+			f, err := st.SubscribePodcastWithAliases(model.PodcastPreview{
+				Feed: model.PodcastFeed{
+					URL:         u,
+					Title:       fmt.Sprintf("Show %d", i),
+					RefreshedAt: "2020-01-01T00:00:00Z",
+				},
+			}, u)
+			if err != nil {
+				t.Fatal(err)
+			}
+			feeds = append(feeds, f)
+		}
+
+		mgr := NewManager(ManagerConfig{
+			Store:        st,
+			Client:       NewClient(srv.Client().Transport),
+			DataDir:      t.TempDir(),
+			RefreshHours: func() int { return 1 },
+		})
+		mgr.initialRefreshDelay = time.Millisecond
+		mgr.refreshInterval = time.Hour
+		mgr.Start(context.Background())
+		defer mgr.Close()
+
+		// Fire immediate enqueues and two concurrent manual RefreshFeeds calls simultaneously.
+		for _, feed := range feeds[:5] {
+			mgr.EnqueueRefresh(feed)
+		}
+		var wg sync.WaitGroup
+		errs := make(chan error, 2)
+		for range 2 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				res, err := mgr.RefreshFeeds(context.Background(), "")
+				if err != nil {
+					errs <- err
+					return
+				}
+				if len(res) != len(feeds) {
+					errs <- fmt.Errorf("expected %d results, got %d", len(feeds), len(res))
+				}
+			}()
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Fatal(err)
+		}
+
+		if peak := maxInFlight.Load(); peak > maxConcurrentRefreshes {
+			t.Fatalf("peak concurrent refreshes = %d, exceeded maxConcurrentRefreshes = %d", peak, maxConcurrentRefreshes)
+		}
+	})
+}
+
+func TestManagerStartupRecoversUnattemptedInitialSyncWhenAutoRefreshDisabled(t *testing.T) {
+	var pendingHits, failedInitialHits, dueOldHits, failedEmptyRefHits atomic.Int32
+	pendingDone := make(chan struct{}, 2)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/pending.xml":
+			pendingHits.Add(1)
+		case "/failed-initial.xml":
+			failedInitialHits.Add(1)
+		case "/due-old.xml":
+			dueOldHits.Add(1)
+		case "/failed-empty-ref.xml":
+			failedEmptyRefHits.Add(1)
+		}
+		fmt.Fprintf(w, `<rss version="2.0"><channel><title>Show %s</title>
+			<item><guid>e1</guid><title>Ep 1</title><enclosure url="https://example.test/e1.mp3" type="audio/mpeg"/></item>
+		</channel></rss>`, r.URL.Path)
+	}))
+	defer srv.Close()
+
+	st := testPodcastStore(t)
+
+	// 1. Unattempted InitialSyncPending feed (app exited before first sync finished) -> MUST recover.
+	feedPending, err := st.SubscribePodcastWithAliases(model.PodcastPreview{
+		Feed: model.PodcastFeed{
+			URL:                srv.URL + "/pending.xml",
+			Title:              "Pending Show",
+			InitialSyncPending: true,
+		},
+	}, srv.URL+"/pending.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. InitialSyncPending feed that already failed an attempt -> MUST NOT retry when auto-refresh is off.
+	feedFailed, err := st.SubscribePodcastWithAliases(model.PodcastPreview{
+		Feed: model.PodcastFeed{
+			URL:                srv.URL + "/failed-initial.xml",
+			Title:              "Failed Initial Show",
+			InitialSyncPending: true,
+		},
+	}, srv.URL+"/failed-initial.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordPodcastRefreshError(feedFailed, "timeout"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Normal overdue feed -> MUST NOT refresh when auto-refresh is off.
+	_, err = st.SubscribePodcastWithAliases(model.PodcastPreview{
+		Feed: model.PodcastFeed{
+			URL:         srv.URL + "/due-old.xml",
+			Title:       "Overdue Show",
+			RefreshedAt: "2020-01-01T00:00:00Z",
+		},
+	}, srv.URL+"/due-old.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Defensive case: InitialSyncPending with empty RefreshedAt but recorded failure -> MUST NOT retry.
+	feedFailedEmpty, err := st.SubscribePodcastWithAliases(model.PodcastPreview{
+		Feed: model.PodcastFeed{
+			URL:                srv.URL + "/failed-empty-ref.xml",
+			Title:              "Failed Empty Ref",
+			InitialSyncPending: true,
+		},
+	}, srv.URL+"/failed-empty-ref.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordPodcastRefreshError(feedFailedEmpty, "radio:podcastHTTP: 500"); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(ManagerConfig{
+		Store:        st,
+		Client:       NewClient(srv.Client().Transport),
+		DataDir:      t.TempDir(),
+		RefreshHours: func() int { return 0 }, // Auto-refresh disabled
+		OnChanged: func(reason string) {
+			if reason == "feeds" {
+				select {
+				case pendingDone <- struct{}{}:
+				default:
+				}
+			}
+		},
+	})
+	mgr.initialRefreshDelay = 10 * time.Millisecond
+	mgr.refreshInterval = 20 * time.Millisecond
+	mgr.Start(context.Background())
+
+	waitSignal(t, pendingDone, "startup recovery of unattempted InitialSyncPending feed")
+	// Let at least one periodic tick elapse to verify disabled auto-refresh is still respected.
+	time.Sleep(50 * time.Millisecond)
+	mgr.Close()
+
+	updated, err := st.GetPodcastFeed(feedPending.ID)
+	if err != nil || updated.InitialSyncPending || updated.RefreshedAt == "" {
+		t.Fatalf("expected pending feed recovered on startup, got %+v err=%v", updated, err)
+	}
+	if got := pendingHits.Load(); got != 1 {
+		t.Fatalf("expected 1 startup recovery fetch for pending feed, got %d", got)
+	}
+	if got := failedInitialHits.Load(); got != 0 {
+		t.Fatalf("must not retry failed InitialSyncPending feed when auto-refresh is off, got %d hits", got)
+	}
+	if got := dueOldHits.Load(); got != 0 {
+		t.Fatalf("must not refresh overdue normal feed when auto-refresh is off, got %d hits", got)
+	}
+	if got := failedEmptyRefHits.Load(); got != 0 {
+		t.Fatalf("must not retry feed with recorded error when auto-refresh is off, got %d hits", got)
+	}
+
+	// Verify defensive predicate rejects feeds with any recorded error/failure even if RefreshedAt is empty.
+	if shouldRecoverInitialSync(model.PodcastFeed{Subscribed: true, InitialSyncPending: true, Failures: 1}) {
+		t.Fatal("shouldRecoverInitialSync must reject feeds with Failures > 0")
+	}
+	if shouldRecoverInitialSync(model.PodcastFeed{Subscribed: true, InitialSyncPending: true, Error: "boom"}) {
+		t.Fatal("shouldRecoverInitialSync must reject feeds with non-empty Error")
+	}
+	if !shouldRecoverInitialSync(model.PodcastFeed{Subscribed: true, InitialSyncPending: true}) {
+		t.Fatal("shouldRecoverInitialSync must accept subscribed unattempted InitialSyncPending feeds")
+	}
+}
+
+func TestManagerEnqueueRefreshRequeuesOnSingleRevisionBumpInFlight(t *testing.T) {
+	var hits atomic.Int32
+	req1Started := make(chan struct{})
+	releaseReq1 := make(chan struct{})
+	req2Started := make(chan struct{})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		switch n {
+		case 1:
+			close(req1Started)
+			select {
+			case <-releaseReq1:
+			case <-r.Context().Done():
+				return
+			}
+		case 2:
+			close(req2Started)
+		}
+		fmt.Fprintf(w, `<rss version="2.0"><channel><title>Single Bump Show</title>
+			<item><guid>ep-%d</guid><title>Ep %d</title><enclosure url="https://example.test/sb-%d.mp3" type="audio/mpeg"/></item>
+		</channel></rss>`, n, n, n)
+	}))
+	defer srv.Close()
+
+	st := testPodcastStore(t)
+	feedURL := srv.URL + "/feed.xml"
+	feed, err := st.SubscribePodcastWithAliases(model.PodcastPreview{
+		Feed: model.PodcastFeed{
+			URL:                feedURL,
+			Title:              "Single Bump Show",
+			InitialSyncPending: true,
+		},
+	}, feedURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(ManagerConfig{
+		Store:        st,
+		Client:       NewClient(srv.Client().Transport),
+		DataDir:      t.TempDir(),
+		RefreshHours: func() int { return 0 },
+	})
+	mgr.Start(context.Background())
+	defer mgr.Close()
+
+	mgr.EnqueueRefresh(feed)
+	waitSignal(t, req1Started, "request #1 start")
+
+	// External SubscribePodcastWithAliases bumps revision by +1 (rev 1 -> rev 2) with InitialSyncPending=true.
+	bumped, err := st.SubscribePodcastWithAliases(model.PodcastPreview{
+		Feed: model.PodcastFeed{
+			URL:                feedURL,
+			Title:              "Single Bump Show",
+			InitialSyncPending: true,
+		},
+	}, feedURL)
+	if err != nil || bumped.Revision != 2 {
+		t.Fatalf("expected revision 2, got %+v err=%v", bumped, err)
+	}
+	mgr.EnqueueRefresh(bumped)
+
+	close(releaseReq1)
+	waitSignal(t, req2Started, "follow-up request #2 after +1 revision bump")
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		cur, gerr := st.GetPodcastFeed(feed.ID)
+		if gerr != nil {
+			t.Fatal(gerr)
+		}
+		if !cur.InitialSyncPending && cur.Revision == 3 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("feed remained pending after +1 revision bump: %+v", cur)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mgr.Close()
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("expected 2 fetches, got %d", got)
+	}
+}
