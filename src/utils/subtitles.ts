@@ -83,6 +83,21 @@ export class SubtitleIndex {
   }
 }
 
+function compareCueTime(a: PodcastTranscriptCue, b: PodcastTranscriptCue): number {
+  return a.startMs - b.startMs || a.endMs - b.endMs;
+}
+
+function appendUniqueCue(out: PodcastTranscriptCue[], cue: PodcastTranscriptCue) {
+  // Scan backwards over the contiguous run sharing identical (startMs, endMs)
+  // so exact duplicates are dropped even when distinct texts share timestamps.
+  for (let k = out.length - 1; k >= 0; k--) {
+    const prev = out[k]!;
+    if (prev.startMs !== cue.startMs || prev.endMs !== cue.endMs) break;
+    if (prev.text === cue.text) return;
+  }
+  out.push(cue);
+}
+
 /**
  * Merges incoming cues into an already-sorted cue array while keeping
  * (startMs, endMs) order and avoiding exact duplicates.
@@ -92,27 +107,67 @@ export function mergeSortedCues(
   incoming: PodcastTranscriptCue[],
 ): PodcastTranscriptCue[] {
   if (incoming.length === 0) return existing;
-  if (existing.length === 0) {
-    return [...incoming].sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
+
+  // Sort incoming only if it is not already in (startMs, endMs) order.
+  let sortedIncoming = incoming;
+  let inOrder = true;
+  for (let i = 1; i < incoming.length; i++) {
+    if (compareCueTime(incoming[i - 1]!, incoming[i]!) > 0) {
+      inOrder = false;
+      break;
+    }
   }
-  const out = [...existing];
-  for (const cue of incoming) {
-    let lo = 0;
-    let hi = out.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      const cur = out[mid]!;
-      if (cur.startMs < cue.startMs || (cur.startMs === cue.startMs && cur.endMs <= cue.endMs)) {
-        lo = mid + 1;
-      } else {
-        hi = mid;
-      }
+  if (!inOrder) {
+    sortedIncoming = [...incoming].sort(compareCueTime);
+  }
+
+  if (existing.length === 0) {
+    const out: PodcastTranscriptCue[] = [];
+    for (let i = 0; i < sortedIncoming.length; i++) {
+      appendUniqueCue(out, sortedIncoming[i]!);
     }
-    const prev = lo > 0 ? out[lo - 1] : undefined;
-    if (prev && prev.startMs === cue.startMs && prev.endMs === cue.endMs && prev.text === cue.text) {
-      continue;
+    return out;
+  }
+
+  // Fast paths for strictly disjoint append/prepend batches (common during
+  // progressive forward playback and reverse backfill): single native array concat.
+  const firstIn = sortedIncoming[0]!;
+  const lastIn = sortedIncoming[sortedIncoming.length - 1]!;
+  if (compareCueTime(existing[existing.length - 1]!, firstIn) < 0) {
+    const deduped: PodcastTranscriptCue[] = [];
+    for (let i = 0; i < sortedIncoming.length; i++) {
+      appendUniqueCue(deduped, sortedIncoming[i]!);
     }
-    out.splice(lo, 0, cue);
+    return existing.concat(deduped);
+  }
+  if (compareCueTime(lastIn, existing[0]!) < 0) {
+    const deduped: PodcastTranscriptCue[] = [];
+    for (let i = 0; i < sortedIncoming.length; i++) {
+      appendUniqueCue(deduped, sortedIncoming[i]!);
+    }
+    return deduped.concat(existing);
+  }
+
+  // General O(N+M) stable two-pointer merge with exact-duplicate suppression.
+  const out: PodcastTranscriptCue[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < existing.length && j < sortedIncoming.length) {
+    const a = existing[i]!;
+    const b = sortedIncoming[j]!;
+    if (compareCueTime(a, b) <= 0) {
+      appendUniqueCue(out, a);
+      i++;
+    } else {
+      appendUniqueCue(out, b);
+      j++;
+    }
+  }
+  while (i < existing.length) {
+    appendUniqueCue(out, existing[i++]!);
+  }
+  while (j < sortedIncoming.length) {
+    appendUniqueCue(out, sortedIncoming[j++]!);
   }
   return out;
 }

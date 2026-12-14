@@ -1,11 +1,13 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -157,19 +159,25 @@ func (s *Store) ListPodcastFeeds(ctx context.Context, query string) ([]model.Pod
 }
 
 func sortFeedsByTitle(feeds []model.PodcastFeed) {
-	for i := 1; i < len(feeds); i++ {
-		cur := feeds[i]
-		curKey := strings.ToLower(cur.Title)
-		j := i - 1
-		for j >= 0 {
-			key := strings.ToLower(feeds[j].Title)
-			if key < curKey || (key == curKey && feeds[j].ID <= cur.ID) {
-				break
-			}
-			feeds[j+1] = feeds[j]
-			j--
+	if len(feeds) < 2 {
+		return
+	}
+	type keyed struct {
+		feed model.PodcastFeed
+		key  string
+	}
+	items := make([]keyed, len(feeds))
+	for i, f := range feeds {
+		items[i] = keyed{feed: f, key: strings.ToLower(f.Title)}
+	}
+	slices.SortFunc(items, func(a, b keyed) int {
+		if c := cmp.Compare(a.key, b.key); c != 0 {
+			return c
 		}
-		feeds[j+1] = cur
+		return cmp.Compare(a.feed.ID, b.feed.ID)
+	})
+	for i, it := range items {
+		feeds[i] = it.feed
 	}
 }
 
@@ -651,12 +659,13 @@ func mergePodcastEpisodesTx(tx *sql.Tx, feedID string, episodes []model.PodcastE
 	rows.Close()
 
 	upsert, err := tx.Prepare(`
-		INSERT INTO podcast_episodes(id, feed_id, identity, title_lower, published, source_order, json)
-		VALUES(?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO podcast_episodes(id, feed_id, identity, title_lower, published, source_order, enclosure_url, json)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(feed_id, identity) DO UPDATE SET
 			title_lower = excluded.title_lower,
 			published = excluded.published,
 			source_order = excluded.source_order,
+			enclosure_url = excluded.enclosure_url,
 			json = excluded.json
 	`)
 	if err != nil {
@@ -700,7 +709,7 @@ func mergePodcastEpisodesTx(tx *sql.Tx, feedID string, episodes []model.PodcastE
 					}
 				}
 			}
-			if _, err := upsert.Exec(ep.ID, feedID, identity, strings.ToLower(ep.Title), ep.Published, ep.SourceOrder, newRaw); err != nil {
+			if _, err := upsert.Exec(ep.ID, feedID, identity, strings.ToLower(ep.Title), ep.Published, ep.SourceOrder, ep.URL, newRaw); err != nil {
 				return 0, err
 			}
 			existing[identity] = existingRow{id: ep.ID, raw: newRaw}
@@ -713,7 +722,7 @@ func mergePodcastEpisodesTx(tx *sql.Tx, feedID string, episodes []model.PodcastE
 			return 0, err
 		}
 		newRaw := string(rawBytes)
-		if _, err := upsert.Exec(ep.ID, feedID, identity, strings.ToLower(ep.Title), ep.Published, ep.SourceOrder, newRaw); err != nil {
+		if _, err := upsert.Exec(ep.ID, feedID, identity, strings.ToLower(ep.Title), ep.Published, ep.SourceOrder, ep.URL, newRaw); err != nil {
 			return 0, err
 		}
 		existing[identity] = existingRow{id: ep.ID, raw: newRaw}
@@ -866,11 +875,12 @@ func (s *Store) FindPodcastEpisodeID(feedID, guid, audioURL string) (string, boo
 		if id, ok, err := lookupIdentity("url:" + audioURL); err != nil || ok {
 			return id, ok, err
 		}
-		// Episodes stored under a GUID identity still record their enclosure URL in JSON.
-		// Reject a URL match when both sides carry distinct non-empty GUIDs.
+		// Episodes stored under a GUID identity still record their enclosure URL in
+		// the indexed enclosure_url column. Reject a URL match when both sides carry
+		// distinct non-empty GUIDs.
 		rows, err := s.db.Query(
-			"SELECT id, json FROM podcast_episodes WHERE feed_id = ? ORDER BY published DESC, source_order ASC, id ASC",
-			feedID,
+			"SELECT id, json FROM podcast_episodes WHERE feed_id = ? AND enclosure_url = ? ORDER BY published DESC, source_order ASC, id ASC",
+			feedID, audioURL,
 		)
 		if err != nil {
 			return "", false, err
@@ -1026,8 +1036,9 @@ func (s *Store) QueryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQ
 		}
 		defer rows.Close()
 		matched := make([]model.PodcastEpisodeDetail, 0)
+		feedCache := make(map[string]feedMeta)
 		for rows.Next() {
-			detail, err := scanEpisodeRow(rows)
+			detail, err := scanEpisodeRow(rows, feedCache)
 			if err != nil {
 				return model.PodcastEpisodePage{}, err
 			}
@@ -1052,7 +1063,15 @@ func (s *Store) QueryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQ
 	}
 
 	var total int
-	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) "+from+" "+where, args...).Scan(&total); err != nil {
+	countFrom := from
+	if view == "all" && q.Status == "" && !q.DownloadedOnly {
+		if q.FeedID != "" {
+			countFrom = "FROM podcast_episodes e"
+		} else {
+			countFrom = "FROM podcast_episodes e JOIN podcast_feeds f ON f.id = e.feed_id"
+		}
+	}
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) "+countFrom+" "+where, args...).Scan(&total); err != nil {
 		return model.PodcastEpisodePage{}, err
 	}
 	if total == 0 {
@@ -1074,8 +1093,9 @@ func (s *Store) QueryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQ
 	defer rows.Close()
 
 	items := make([]model.PodcastEpisodeDetail, 0, min(limit, total))
+	feedCache := make(map[string]feedMeta)
 	for rows.Next() {
-		detail, err := scanEpisodeRow(rows)
+		detail, err := scanEpisodeRow(rows, feedCache)
 		if err != nil {
 			return model.PodcastEpisodePage{}, err
 		}
@@ -1093,7 +1113,13 @@ func (s *Store) QueryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQ
 	}, nil
 }
 
-func scanEpisodeRow(rows *sql.Rows) (model.PodcastEpisodeDetail, error) {
+type feedMeta struct {
+	title  string
+	author string
+	image  string
+}
+
+func scanEpisodeRow(rows *sql.Rows, feedCache map[string]feedMeta) (model.PodcastEpisodeDetail, error) {
 	var epRaw, feedRaw string
 	var posMs, obsDurMs, completed sql.NullInt64
 	var saved, queued, inInbox int
@@ -1101,9 +1127,16 @@ func scanEpisodeRow(rows *sql.Rows) (model.PodcastEpisodeDetail, error) {
 	if err := rows.Scan(&epRaw, &feedRaw, &posMs, &obsDurMs, &completed, &saved, &queued, &inInbox, &dlRaw); err != nil {
 		return model.PodcastEpisodeDetail{}, err
 	}
-	var feed model.PodcastFeed
-	_ = json.Unmarshal([]byte(feedRaw), &feed)
-	return decodeEpisodeDetail(epRaw, posMs, obsDurMs, completed, feed.Title, feed.Author, feed.Image, saved, queued, inInbox, dlRaw)
+	meta, ok := feedCache[feedRaw]
+	if !ok {
+		var feed model.PodcastFeed
+		_ = json.Unmarshal([]byte(feedRaw), &feed)
+		meta = feedMeta{title: feed.Title, author: feed.Author, image: feed.Image}
+		if feedCache != nil {
+			feedCache[feedRaw] = meta
+		}
+	}
+	return decodeEpisodeDetail(epRaw, posMs, obsDurMs, completed, meta.title, meta.author, meta.image, saved, queued, inInbox, dlRaw)
 }
 
 // ---- progress, history, saved, inbox, batch mark ----
@@ -1204,45 +1237,79 @@ func (s *Store) MarkPodcastEpisodesBatch(episodeIDs []string, played bool) (int,
 		return 0, err
 	}
 	defer tx.Rollback()
+
+	upsert, err := tx.Prepare(`
+		INSERT INTO podcast_progress(episode_id, position_ms, duration_ms, completed, updated_at)
+		VALUES(?, ?, ?, ?, ?)
+		ON CONFLICT(episode_id) DO UPDATE SET
+			position_ms = excluded.position_ms,
+			duration_ms = CASE WHEN excluded.duration_ms > 0 THEN excluded.duration_ms ELSE podcast_progress.duration_ms END,
+			completed = excluded.completed,
+			updated_at = excluded.updated_at
+	`)
+	if err != nil {
+		return 0, err
+	}
+	defer upsert.Close()
+
 	now := nowRFC3339()
 	count := 0
-	for _, id := range episodeIDs {
-		var epRaw string
-		var posMs, obsDurMs, comp sql.NullInt64
-		err := tx.QueryRow(`
-			SELECT e.json, p.position_ms, p.duration_ms, p.completed
+	const chunk = 400
+	for start := 0; start < len(episodeIDs); start += chunk {
+		batch := episodeIDs[start:min(start+chunk, len(episodeIDs))]
+		// Deduplicate within chunk while preserving count for duplicate caller IDs?
+		// Match original behavior: count each matching entry in episodeIDs.
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			args[i] = id
+		}
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(batch)), ",")
+		rows, err := tx.Query(`
+			SELECT e.id, e.json, p.position_ms, p.duration_ms, p.completed
 			FROM podcast_episodes e
 			LEFT JOIN podcast_progress p ON p.episode_id = e.id
-			WHERE e.id = ?
-		`, id).Scan(&epRaw, &posMs, &obsDurMs, &comp)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
+			WHERE e.id IN (`+placeholders+`)
+		`, args...)
 		if err != nil {
 			return 0, err
 		}
-		var ep model.PodcastEpisode
-		if err := json.Unmarshal([]byte(epRaw), &ep); err != nil {
-			continue
+		loaded := make(map[string]model.PodcastEpisode, len(batch))
+		for rows.Next() {
+			var id, epRaw string
+			var posMs, obsDurMs, comp sql.NullInt64
+			if err := rows.Scan(&id, &epRaw, &posMs, &obsDurMs, &comp); err != nil {
+				rows.Close()
+				return 0, err
+			}
+			var ep model.PodcastEpisode
+			if err := json.Unmarshal([]byte(epRaw), &ep); err != nil {
+				continue
+			}
+			if posMs.Valid {
+				ep.PositionMs = posMs.Int64
+				ep.ObservedDurationMs = obsDurMs.Int64
+				ep.Completed = comp.Int64 != 0
+			}
+			loaded[id] = ep
 		}
-		if posMs.Valid {
-			ep.PositionMs = posMs.Int64
-			ep.ObservedDurationMs = obsDurMs.Int64
-			ep.Completed = comp.Int64 != 0
-		}
-		ep.Mark(played)
-		if _, err := tx.Exec(`
-			INSERT INTO podcast_progress(episode_id, position_ms, duration_ms, completed, updated_at)
-			VALUES(?, ?, ?, ?, ?)
-			ON CONFLICT(episode_id) DO UPDATE SET
-				position_ms = excluded.position_ms,
-				duration_ms = CASE WHEN excluded.duration_ms > 0 THEN excluded.duration_ms ELSE podcast_progress.duration_ms END,
-				completed = excluded.completed,
-				updated_at = excluded.updated_at
-		`, ep.ID, ep.PositionMs, ep.ObservedDurationMs, boolToInt(ep.Completed), now); err != nil {
+		if err := rows.Err(); err != nil {
+			rows.Close()
 			return 0, err
 		}
-		count++
+		rows.Close()
+
+		for _, id := range batch {
+			ep, ok := loaded[id]
+			if !ok {
+				continue
+			}
+			ep.Mark(played)
+			if _, err := upsert.Exec(ep.ID, ep.PositionMs, ep.ObservedDurationMs, boolToInt(ep.Completed), now); err != nil {
+				return 0, err
+			}
+			loaded[id] = ep
+			count++
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
@@ -1307,8 +1374,9 @@ func (s *Store) ListPodcastQueue() ([]model.PodcastEpisodeDetail, error) {
 	}
 	defer rows.Close()
 	out := make([]model.PodcastEpisodeDetail, 0)
+	feedCache := make(map[string]feedMeta)
 	for rows.Next() {
-		d, err := scanEpisodeRow(rows)
+		d, err := scanEpisodeRow(rows, feedCache)
 		if err != nil {
 			return nil, err
 		}
@@ -1736,8 +1804,9 @@ func (s *Store) ListPodcastDownloads() ([]model.PodcastEpisodeDetail, error) {
 	}
 	defer rows.Close()
 	out := make([]model.PodcastEpisodeDetail, 0)
+	feedCache := make(map[string]feedMeta)
 	for rows.Next() {
-		d, err := scanEpisodeRow(rows)
+		d, err := scanEpisodeRow(rows, feedCache)
 		if err != nil {
 			return nil, err
 		}

@@ -417,15 +417,34 @@ func mergeSortedCues(dst *[]model.PodcastTranscriptCue, incoming []model.Podcast
 		*dst = append(h, cp...)
 		return
 	}
-	for _, cue := range cp {
-		at := sort.Search(len(h), func(i int) bool {
-			return !lessCueOrEqual(h[i], cue)
-		})
-		h = append(h, model.PodcastTranscriptCue{})
-		copy(h[at+1:], h[at:])
-		h[at] = cue
+	// Fast path: entire incoming batch inserts cleanly at one position in h
+	// (e.g., contiguous progressive backfill windows), using a single in-place shift.
+	at := sort.Search(len(h), func(i int) bool {
+		return !lessCueOrEqual(h[i], cp[0])
+	})
+	if at == len(h) || lessCueOrEqual(cp[len(cp)-1], h[at]) {
+		n := len(cp)
+		h = append(h, cp...)
+		copy(h[at+n:], h[at:len(h)-n])
+		copy(h[at:], cp)
+		*dst = h
+		return
 	}
-	*dst = h
+	// General O(N+M) stable two-pointer merge for interleaved batches.
+	out := make([]model.PodcastTranscriptCue, 0, len(h)+len(cp))
+	i, j := 0, 0
+	for i < len(h) && j < len(cp) {
+		if lessCueOrEqual(h[i], cp[j]) {
+			out = append(out, h[i])
+			i++
+		} else {
+			out = append(out, cp[j])
+			j++
+		}
+	}
+	out = append(out, h[i:]...)
+	out = append(out, cp[j:]...)
+	*dst = out
 }
 
 func lessCueOrEqual(a, b model.PodcastTranscriptCue) bool {

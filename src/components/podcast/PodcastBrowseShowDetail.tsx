@@ -11,14 +11,19 @@ import { formatDurationMs, formatPublished } from "./format";
 
 const BROWSE_ROW_STRIDE = 88; // 84px row + 4px gap
 
-function compareEpisodePublished(a: PodcastEpisode, b: PodcastEpisode): number {
-  if (a.published && b.published && a.published !== b.published) {
-    const ta = Date.parse(a.published);
-    const tb = Date.parse(b.published);
-    if (!Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb) {
-      return ta - tb;
+interface IndexedBrowseEpisode {
+  ep: PodcastEpisode;
+  publishedMs: number;
+  titleLower: string;
+  descLower: string;
+}
+
+function compareIndexedPublished(a: IndexedBrowseEpisode, b: IndexedBrowseEpisode): number {
+  if (a.ep.published && b.ep.published && a.ep.published !== b.ep.published) {
+    if (!Number.isNaN(a.publishedMs) && !Number.isNaN(b.publishedMs) && a.publishedMs !== b.publishedMs) {
+      return a.publishedMs - b.publishedMs;
     }
-    return a.published.localeCompare(b.published);
+    return a.ep.published.localeCompare(b.ep.published);
   }
   return 0;
 }
@@ -52,38 +57,46 @@ export function PodcastBrowseShowDetail() {
   const hasFeed = Boolean(data && !hasCandidates && (data.feed.title || data.feed.url || data.feed.id));
   const episodesCap = data?.episodesCap ?? 0;
 
-  const episodes = useMemo(() => {
+  const indexedEpisodes = useMemo<IndexedBrowseEpisode[]>(() => {
     if (!data?.episodes) return [];
+    return data.episodes.map((ep) => ({
+      ep,
+      publishedMs: ep.published ? Date.parse(ep.published) : Number.NaN,
+      titleLower: ep.title.toLowerCase(),
+      descLower: ep.description ? ep.description.toLowerCase() : "",
+    }));
+  }, [data?.episodes]);
+
+  const episodes = useMemo(() => {
+    if (indexedEpisodes.length === 0) return [];
     const needle = query.trim().toLowerCase();
     const filtered = needle
-      ? data.episodes.filter(
-          (ep) =>
-            ep.title.toLowerCase().includes(needle) ||
-            (ep.description && ep.description.toLowerCase().includes(needle)),
+      ? indexedEpisodes.filter(
+          (item) => item.titleLower.includes(needle) || item.descLower.includes(needle),
         )
-      : [...data.episodes];
+      : [...indexedEpisodes];
 
     if (sort === "newest") {
       filtered.sort((a, b) => {
-        const cmp = compareEpisodePublished(b, a);
+        const cmp = compareIndexedPublished(b, a);
         if (cmp !== 0) return cmp;
-        if (a.published && !b.published) return -1;
-        if (!a.published && b.published) return 1;
-        return (a.sourceOrder ?? 0) - (b.sourceOrder ?? 0);
+        if (a.ep.published && !b.ep.published) return -1;
+        if (!a.ep.published && b.ep.published) return 1;
+        return (a.ep.sourceOrder ?? 0) - (b.ep.sourceOrder ?? 0);
       });
     } else if (sort === "oldest") {
       filtered.sort((a, b) => {
-        const cmp = compareEpisodePublished(a, b);
+        const cmp = compareIndexedPublished(a, b);
         if (cmp !== 0) return cmp;
-        if (a.published && !b.published) return -1;
-        if (!a.published && b.published) return 1;
-        return (b.sourceOrder ?? 0) - (a.sourceOrder ?? 0);
+        if (a.ep.published && !b.ep.published) return -1;
+        if (!a.ep.published && b.ep.published) return 1;
+        return (b.ep.sourceOrder ?? 0) - (a.ep.sourceOrder ?? 0);
       });
     } else if (sort === "title") {
-      filtered.sort((a, b) => a.title.localeCompare(b.title));
+      filtered.sort((a, b) => a.ep.title.localeCompare(b.ep.title));
     }
-    return filtered;
-  }, [data?.episodes, query, sort]);
+    return filtered.map((item) => item.ep);
+  }, [indexedEpisodes, query, sort]);
 
   const virtual = useVirtualList(listRef, episodes.length, BROWSE_ROW_STRIDE);
 
