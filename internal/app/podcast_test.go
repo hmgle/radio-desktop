@@ -1735,6 +1735,14 @@ func TestPodcastSubscribeReusesBrowseAndPreviewCaches(t *testing.T) {
 	largeXML := largeBuf.String()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The feed hasn't changed since preview. Its validators are only
+		// usable once we have actually stored the complete document.
+		w.Header().Set("ETag", `"v1"`)
+		w.Header().Set("Last-Modified", "Mon, 14 Dec 2026 00:00:00 GMT")
+		if r.Header.Get("If-None-Match") != "" || r.Header.Get("If-Modified-Since") != "" {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 		w.Header().Set("Content-Type", "application/rss+xml")
 		switch r.URL.Path {
 		case "/small.xml":
@@ -1841,6 +1849,13 @@ func TestPodcastSubscribeReusesBrowseAndPreviewCaches(t *testing.T) {
 	}
 	if got := previewHits.Load(); got != 2 {
 		t.Fatalf("expected 2 total fetches (1 preview + 1 async backfill), got %d", got)
+	}
+	synced, err := st.GetPodcastFeed(prevFeed.ID)
+	if err != nil || synced.InitialSyncPending {
+		t.Fatalf("expected completed initial sync, got %+v err=%v", synced, err)
+	}
+	if _, notModified, err := client.RefreshFeed(ctx, synced); err != nil || !notModified {
+		t.Fatalf("expected conditional GET after backfill, got notModified=%v err=%v", notModified, err)
 	}
 }
 

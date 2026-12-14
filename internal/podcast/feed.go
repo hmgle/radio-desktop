@@ -262,6 +262,11 @@ type parseOptions struct {
 // safe canonical redirect handling (301/308 & <itunes:new-feed-url>). Returns
 // (nil, true, nil) on HTTP 304 Not Modified.
 func (c *Client) Fetch(ctx context.Context, rawURL string, old *model.PodcastFeed) (*model.PodcastPreview, bool, error) {
+	// Preview validators describe the full HTTP response, even when only
+	// the first few episodes were parsed. A 304 cannot fill that gap.
+	if old != nil && old.InitialSyncPending {
+		old = nil
+	}
 	return c.fetch(ctx, rawURL, old, parseOptions{
 		maxBytes: maxRSSFeedBytes,
 	})
