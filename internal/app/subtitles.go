@@ -642,6 +642,19 @@ func (s *Service) PodcastStartTranscription(episodeID string, startPositionMs in
 			}
 		}
 
+		// 1. Emit final Reset:true cues while OpTranscription and ctrl.active are
+		// still held (and ctrl.inFlightCues is still populated), so no concurrent
+		// import or new job can race ahead and get overwritten by finalCuesEv.
+		s.emitSubtitleCues(finalCuesEv)
+
+		// 2. Release OpTranscription BEFORE clearing ctrl.active so any caller
+		// observing Status=="done"/cancelled/failed can immediately start a new
+		// job without hitting a spurious ErrSubtitleBusy.
+		coord.Release(ep.ID, podcast.OpTranscription)
+
+		// 3. Atomically publish terminal state and mark the slot inactive so any
+		// reader observing the terminal state reads persisted cues instead of an
+		// empty in-flight snapshot.
 		ctrl.mu.Lock()
 		ctrl.revision++
 		final := ctrl.state
@@ -664,24 +677,17 @@ func (s *Service) PodcastStartTranscription(episodeID string, startPositionMs in
 			}
 		}
 		ctrl.state = final
+		ctrl.active = false
 		ctrl.preparing = false
+		ctrl.episodeID = ""
+		ctrl.media = model.PodcastEpisodeMedia{}
 		ctrl.cancel = nil
 		ctrl.follower = nil
 		ctrl.inFlightCues = nil
 		ctrl.mu.Unlock()
 
-		// Emit final cue/state events BEFORE releasing OpTranscription and the
-		// active slot so a newly started import/transcription cannot race ahead
-		// and get overwritten by this job's Reset:true event or hit spurious ErrSubtitleBusy.
-		s.emitSubtitleCues(finalCuesEv)
+		// 4. Emit terminal state after the slot and coordinator lock are released.
 		s.emitSubtitleState(final)
-		coord.Release(ep.ID, podcast.OpTranscription)
-
-		ctrl.mu.Lock()
-		ctrl.active = false
-		ctrl.episodeID = ""
-		ctrl.media = model.PodcastEpisodeMedia{}
-		ctrl.mu.Unlock()
 
 		s.powerChanged()
 		if s.podcastMgr != nil {
