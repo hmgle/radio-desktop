@@ -4826,3 +4826,55 @@ func SubtitleVerifying() string { return In(i18n.Locale()).SubtitleVerifying() }
 func (msgs Messages) SubtitleVerifying() string {
 	return Catalog.Format(msgs.locale, "subtitleVerifying", nil)
 }
+
+// WebViewMissingTitle says "WebView runtime required"
+// in the language the app shows.
+func WebViewMissingTitle() string { return In(i18n.Locale()).WebViewMissingTitle() }
+
+// WebViewMissingTitle says "WebView runtime required"
+// in the language of msgs.
+func (msgs Messages) WebViewMissingTitle() string {
+	return Catalog.Format(msgs.locale, "webViewMissingTitle", nil)
+}
+
+// WebViewMissingWindowsDetail says "Radio Desktop requires Microsoft Edge WebView2 Runtime to open its window. Install the Evergreen Runtime from the off…"
+// in the language the app shows.
+func WebViewMissingWindowsDetail(url string) string {
+	return In(i18n.Locale()).WebViewMissingWindowsDetail(url)
+}
+
+// WebViewMissingWindowsDetail says "Radio Desktop requires Microsoft Edge WebView2 Runtime to open its window. Install the Evergreen Runtime from the off…"
+// in the language of msgs.
+func (msgs Messages) WebViewMissingWindowsDetail(url string) string {
+	return Catalog.Format(msgs.locale, "webViewMissingWindowsDetail", map[string]any{"url": url})
+}
+
+// WebViewMissingLinuxDetail says "Install WebKitGTK with your package manager (libwebkit2gtk-4.1-0 on Debian or Ubuntu), then restart Radio Desktop."
+// in the language the app shows.
+func WebViewMissingLinuxDetail() string { return In(i18n.Locale()).WebViewMissingLinuxDetail() }
+
+// WebViewMissingLinuxDetail says "Install WebKitGTK with your package manager (libwebkit2gtk-4.1-0 on Debian or Ubuntu), then restart Radio Desktop."
+// in the language of msgs.
+func (msgs Messages) WebViewMissingLinuxDetail() string {
+	return Catalog.Format(msgs.locale, "webViewMissingLinuxDetail", nil)
+}
+
+// WebViewMissingOtherDetail says "Radio Desktop cannot use the system WebView. Check for system updates, then restart Radio Desktop."
+// in the language the app shows.
+func WebViewMissingOtherDetail() string { return In(i18n.Locale()).WebViewMissingOtherDetail() }
+
+// WebViewMissingOtherDetail says "Radio Desktop cannot use the system WebView. Check for system updates, then restart Radio Desktop."
+// in the language of msgs.
+func (msgs Messages) WebViewMissingOtherDetail() string {
+	return Catalog.Format(msgs.locale, "webViewMissingOtherDetail", nil)
+}
+
+// WebViewMissingDownload says "Open download page"
+// in the language the app shows.
+func WebViewMissingDownload() string { return In(i18n.Locale()).WebViewMissingDownload() }
+
+// WebViewMissingDownload says "Open download page"
+// in the language of msgs.
+func (msgs Messages) WebViewMissingDownload() string {
+	return Catalog.Format(msgs.locale, "webViewMissingDownload", nil)
+}

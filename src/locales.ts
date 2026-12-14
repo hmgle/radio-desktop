@@ -1907,6 +1907,26 @@ export interface Messages {
    * `Verifying SHA-256…`
    */
   subtitleVerifying(): string;
+  /**
+   * `WebView runtime required`
+   */
+  webViewMissingTitle(): string;
+  /**
+   * `Radio Desktop requires Microsoft Edge WebView2 Runtime to open its window. Install the Evergreen Runtime from the official Microsoft download page, then launch Radio Desktop again:  {url}`
+   */
+  webViewMissingWindowsDetail(url: string): string;
+  /**
+   * `Install WebKitGTK with your package manager (libwebkit2gtk-4.1-0 on Debian or Ubuntu), then restart Radio Desktop.`
+   */
+  webViewMissingLinuxDetail(): string;
+  /**
+   * `Radio Desktop cannot use the system WebView. Check for system updates, then restart Radio Desktop.`
+   */
+  webViewMissingOtherDetail(): string;
+  /**
+   * `Open download page`
+   */
+  webViewMissingDownload(): string;
 }
 
 const catalog = createCatalog<Messages>({
@@ -2393,6 +2413,11 @@ const catalog = createCatalog<Messages>({
     "subtitleDownloadingFile": ["file"],
     "subtitleExtractingRuntime": [],
     "subtitleVerifying": [],
+    "webViewMissingTitle": [],
+    "webViewMissingWindowsDetail": ["url"],
+    "webViewMissingLinuxDetail": [],
+    "webViewMissingOtherDetail": [],
+    "webViewMissingDownload": [],
   },
   messages: {
     "en": {
@@ -2872,6 +2897,11 @@ const catalog = createCatalog<Messages>({
       "subtitleDownloadingFile": "Downloading {file}",
       "subtitleExtractingRuntime": "Extracting native runtime…",
       "subtitleVerifying": "Verifying SHA-256…",
+      "webViewMissingTitle": "WebView runtime required",
+      "webViewMissingWindowsDetail": "Radio Desktop requires Microsoft Edge WebView2 Runtime to open its window. Install the Evergreen Runtime from the official Microsoft download page, then launch Radio Desktop again:\n\n{url}",
+      "webViewMissingLinuxDetail": "Install WebKitGTK with your package manager (libwebkit2gtk-4.1-0 on Debian or Ubuntu), then restart Radio Desktop.",
+      "webViewMissingOtherDetail": "Radio Desktop cannot use the system WebView. Check for system updates, then restart Radio Desktop.",
+      "webViewMissingDownload": "Open download page",
     },
     "zh-CN": {
       "errorDetails": "错误详情",
@@ -3350,6 +3380,11 @@ const catalog = createCatalog<Messages>({
       "subtitleDownloadingFile": "正在下载 {file}",
       "subtitleExtractingRuntime": "正在解压原生语音引擎…",
       "subtitleVerifying": "正在校验 SHA-256…",
+      "webViewMissingTitle": "缺少 WebView 运行时",
+      "webViewMissingWindowsDetail": "Radio Desktop 需要 Microsoft Edge WebView2 Runtime 才能打开窗口。请前往微软官方页面安装 Evergreen Runtime 后重新启动 Radio Desktop：\n\n{url}",
+      "webViewMissingLinuxDetail": "请使用系统软件包管理器安装 WebKitGTK（在 Debian 或 Ubuntu 上为 libwebkit2gtk-4.1-0），然后重新启动 Radio Desktop。",
+      "webViewMissingOtherDetail": "Radio Desktop 无法使用系统 WebView。请检查系统更新，然后重新启动 Radio Desktop。",
+      "webViewMissingDownload": "打开下载页面",
     },
   },
 });

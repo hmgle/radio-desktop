@@ -1,11 +1,17 @@
 package main
 
 import (
+	"errors"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+
+	"github.com/egoist/mygo"
 
 	"radio-desktop/internal/app"
 	"radio-desktop/internal/store"
+	"radio-desktop/locales"
 )
 
 func TestBindSettingsRunsOnceAtStartupAndDispatchesUpdatesOnMain(t *testing.T) {
@@ -52,5 +58,51 @@ func TestBindSettingsRunsOnceAtStartupAndDispatchesUpdatesOnMain(t *testing.T) {
 	}
 	if last := applied[len(applied)-1]; last.Appearance != "dark" || last.Language != "zh-CN" {
 		t.Fatalf("unexpected final applied settings: %+v", last)
+	}
+}
+
+func TestShowWebViewError(t *testing.T) {
+	for _, tc := range []struct {
+		name, goos, lang string
+		button           int
+		err              error
+		wantDownload     bool
+	}{
+		{"download", "windows", "en", 0, nil, true},
+		{"cancel", "windows", "zh-CN", 1, nil, false},
+		{"dismissed", "windows", "en", -1, nil, false},
+		{"dialog error", "windows", "en", 0, errors.New("no dialog"), false},
+		{"linux", "linux", "zh-CN", 0, nil, false},
+		{"macOS", "darwin", "en", 0, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			msgs := locales.In(tc.lang)
+			var opts mygo.MessageOptions
+			download := showWebViewError(tc.goos, msgs, func(o mygo.MessageOptions) (mygo.MessageResult, error) {
+				opts = o
+				return mygo.MessageResult{Button: tc.button}, tc.err
+			})
+			if download != tc.wantDownload {
+				t.Errorf("download = %v, want %v", download, tc.wantDownload)
+			}
+			if opts.Type != mygo.MessageError || opts.Message != msgs.WebViewMissingTitle() || opts.Detail == "" {
+				t.Errorf("unexpected dialog: %+v", opts)
+			}
+			buttons := []string{msgs.Quit()}
+			switch tc.goos {
+			case "windows":
+				buttons = []string{msgs.WebViewMissingDownload(), msgs.Quit()}
+				if !strings.Contains(opts.Detail, "WebView2") || !strings.Contains(opts.Detail, webView2DownloadURL) {
+					t.Errorf("missing runtime or download URL: %q", opts.Detail)
+				}
+			case "linux":
+				if !strings.Contains(opts.Detail, "WebKitGTK") {
+					t.Errorf("missing WebKitGTK hint: %q", opts.Detail)
+				}
+			}
+			if !slices.Equal(opts.Buttons, buttons) || opts.CancelButton != len(buttons)-1 {
+				t.Errorf("buttons = %v, cancel = %d, want %v with Quit as cancel", opts.Buttons, opts.CancelButton, buttons)
+			}
+		})
 	}
 }

@@ -81,7 +81,6 @@ func run() error {
 	app.ConfigureUpdater(svc, pluginUpdater{})
 
 	mygo.App.WhenReady(func() {
-		app.WatchPlaybackRecovery()
 		applySettings := func(v app.Settings) {
 			language := v.Language
 			if language == "system" {
@@ -91,6 +90,18 @@ func run() error {
 			mygo.Theme.SetSource(mygo.ThemeSource(v.Appearance))
 		}
 		bindSettings(svc, applySettings, mygo.RunOnMain)
+		// NewWindow panics without a WebView. Use a native dialog before
+		// starting any UI that would keep the app running.
+		if !mygo.WebViewAvailable() {
+			if showWebViewError(runtime.GOOS, locales.In(mygo.App.Locale()), mygo.Dialog.Message) {
+				if err := mygo.Shell.OpenExternal(webView2DownloadURL); err != nil {
+					log.Printf("open WebView2 download page: %v", err)
+				}
+			}
+			mygo.App.Quit()
+			return
+		}
+		app.WatchPlaybackRecovery()
 		var tray *mygo.Tray
 		keepRunning := app.NewKeepRunningController(mygo.Power.KeepRunning)
 		syncKeepRunning := func() { keepRunning.Sync(app.ShouldKeepRunning(svc)) }
@@ -314,6 +325,34 @@ func bindSettings(svc *app.Service, apply func(app.Settings), runOnMain func(fun
 	svc.OnSettingsChange = func(app.Settings) {
 		runOnMain(func() { apply(svc.GetSettings()) })
 	}
+}
+
+const webView2DownloadURL = "https://developer.microsoft.com/microsoft-edge/webview2/"
+
+// showWebViewError reports whether the user requested the download page.
+func showWebViewError(goos string, msgs locales.Messages, show func(mygo.MessageOptions) (mygo.MessageResult, error)) bool {
+	opts := mygo.MessageOptions{
+		Type:    mygo.MessageError,
+		Title:   "Radio Desktop",
+		Message: msgs.WebViewMissingTitle(),
+		Buttons: []string{msgs.Quit()},
+	}
+	switch goos {
+	case "windows":
+		opts.Detail = msgs.WebViewMissingWindowsDetail(webView2DownloadURL)
+		opts.Buttons = []string{msgs.WebViewMissingDownload(), msgs.Quit()}
+		opts.CancelButton = 1 // Escape and closing the dialog must never open a browser.
+	case "linux":
+		opts.Detail = msgs.WebViewMissingLinuxDetail()
+	default:
+		opts.Detail = msgs.WebViewMissingOtherDetail()
+	}
+	result, err := show(opts)
+	if err != nil {
+		log.Printf("show WebView error: %v", err)
+		return false
+	}
+	return goos == "windows" && result.Button == 0
 }
 
 type pluginUpdater struct{}

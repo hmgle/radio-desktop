@@ -475,5 +475,10 @@
   "subtitleRuntimeSeparateHint": "当前所选语音模型已就绪，可直接复用无需重下。仅需再下载小型原生 sherpa-onnx 运行时（{size}）即可离线使用，无需 Python 或 uv。",
   "subtitleDownloadingFile": "正在下载 {file}",
   "subtitleExtractingRuntime": "正在解压原生语音引擎…",
-  "subtitleVerifying": "正在校验 SHA-256…"
+  "subtitleVerifying": "正在校验 SHA-256…",
+  "webViewMissingTitle": "缺少 WebView 运行时",
+  "webViewMissingWindowsDetail": "Radio Desktop 需要 Microsoft Edge WebView2 Runtime 才能打开窗口。请前往微软官方页面安装 Evergreen Runtime 后重新启动 Radio Desktop：\n\n{url}",
+  "webViewMissingLinuxDetail": "请使用系统软件包管理器安装 WebKitGTK（在 Debian 或 Ubuntu 上为 libwebkit2gtk-4.1-0），然后重新启动 Radio Desktop。",
+  "webViewMissingOtherDetail": "Radio Desktop 无法使用系统 WebView。请检查系统更新，然后重新启动 Radio Desktop。",
+  "webViewMissingDownload": "打开下载页面"
 }

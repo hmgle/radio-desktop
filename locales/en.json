@@ -475,5 +475,10 @@
   "subtitleRuntimeSeparateHint": "Your active speech model is already installed. Download the small native sherpa-onnx runtime ({size}) once to run it offline—no Python or uv needed.",
   "subtitleDownloadingFile": "Downloading {file}",
   "subtitleExtractingRuntime": "Extracting native runtime…",
-  "subtitleVerifying": "Verifying SHA-256…"
+  "subtitleVerifying": "Verifying SHA-256…",
+  "webViewMissingTitle": "WebView runtime required",
+  "webViewMissingWindowsDetail": "Radio Desktop requires Microsoft Edge WebView2 Runtime to open its window. Install the Evergreen Runtime from the official Microsoft download page, then launch Radio Desktop again:\n\n{url}",
+  "webViewMissingLinuxDetail": "Install WebKitGTK with your package manager (libwebkit2gtk-4.1-0 on Debian or Ubuntu), then restart Radio Desktop.",
+  "webViewMissingOtherDetail": "Radio Desktop cannot use the system WebView. Check for system updates, then restart Radio Desktop.",
+  "webViewMissingDownload": "Open download page"
 }
