@@ -1506,3 +1506,79 @@ func TestPodcastSubscribeWithFallbackPersistsAppleAliasWithoutExtraNetworkCall(t
 		t.Fatalf("expected Charts items to match subscribed feed %q after restart, got %+v (subMap=%+v)", feed.ID, chartItems, subMap)
 	}
 }
+
+func TestPodcastRefreshAppleOnlyWithoutFeedURL(t *testing.T) {
+	var hasEp2 atomic.Bool
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Hostname() != "itunes.apple.com" {
+			return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+		}
+		q := req.URL.Query()
+		if q.Get("id") != "1900001234" {
+			return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+		}
+		if q.Get("entity") == "podcastEpisode" {
+			ep2 := ""
+			if hasEp2.Load() {
+				ep2 = `{"wrapperType":"podcastEpisode","kind":"podcast-episode","trackId":40002,"trackName":"Ep 2 New","episodeGuid":"apple-only-2","episodeUrl":"https://media.example.test/ao2.m4a","episodeFileExtension":"m4a","releaseDate":"2026-12-14T12:00:00Z","trackTimeMillis":900000},`
+			}
+			body := `{"resultCount":2,"results":[
+				{"wrapperType":"track","kind":"podcast","collectionId":1900001234,"collectionName":"Apple Only Show","artistName":"Host","collectionViewUrl":"https://podcasts.apple.com/cn/podcast/apple-only/id1900001234?uo=4","trackCount":2},
+				` + ep2 + `
+				{"wrapperType":"podcastEpisode","kind":"podcast-episode","trackId":40001,"trackName":"Ep 1 Initial","episodeGuid":"apple-only-1","episodeUrl":"https://media.example.test/ao1.m4a","episodeFileExtension":"m4a","releaseDate":"2026-12-10T12:00:00Z","trackTimeMillis":800000}
+			]}`
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+				Request:    req,
+			}, nil
+		}
+		// Base lookup omits feedUrl so Discover returns empty urls and nil error.
+		body := `{"resultCount":1,"results":[{"wrapperType":"track","kind":"podcast","collectionId":1900001234,"collectionName":"Apple Only Show"}]}`
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Request:    req,
+		}, nil
+	})
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := New(st, nil)
+	defer Close(svc)
+	dataDir := t.TempDir()
+	ConfigurePodcasts(svc, dataDir)
+	makeClient := func() {
+		c := podcast.NewClient(rt)
+		svc.podcastClient = c
+		svc.podcastMgr = podcast.NewManager(podcast.ManagerConfig{Store: st, Client: c, DataDir: dataDir})
+	}
+	makeClient()
+
+	ctx := context.Background()
+	appleURL := "https://podcasts.apple.com/cn/podcast/id1900001234"
+	subFeed, err := svc.PodcastSubscribe(ctx, appleURL)
+	if err != nil {
+		t.Fatalf("PodcastSubscribe(apple-only): %v", err)
+	}
+	if subFeed.Title != "Apple Only Show" {
+		t.Fatalf("unexpected subscribed feed: %+v", subFeed)
+	}
+
+	// Publish a second episode and refresh with a fresh client; must fall back to
+	// FetchAppleShow instead of returning a fake no-op success when Discover returns empty urls.
+	hasEp2.Store(true)
+	makeClient()
+	res, err := svc.PodcastRefresh(ctx, subFeed.ID)
+	if err != nil || len(res) != 1 || !res[0].OK || res[0].NewEpisodes != 1 {
+		t.Fatalf("PodcastRefresh(apple-only): res=%+v err=%v", res, err)
+	}
+	allEps, err := svc.PodcastLibrary(ctx, model.PodcastLibraryQuery{View: "all", FeedID: subFeed.ID})
+	if err != nil || allEps.Total != 2 {
+		t.Fatalf("expected 2 episodes after Apple-only refresh, got total=%d err=%v", allEps.Total, err)
+	}
+}

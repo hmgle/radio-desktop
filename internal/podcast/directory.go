@@ -423,8 +423,10 @@ func (c *Client) RefreshFeed(ctx context.Context, feed model.PodcastFeed) (*mode
 			rssOld := feed
 			rssOld.URL = rssURL
 			p, notMod, err = c.Fetch(ctx, rssURL, &rssOld)
-		} else {
+		} else if derr != nil {
 			err = derr
+		} else {
+			err = ErrNoPublicFeed
 		}
 		if err == nil {
 			if notMod {
@@ -444,23 +446,25 @@ func (c *Client) RefreshFeed(ctx context.Context, feed model.PodcastFeed) (*mode
 				p.Feed.AliasURLs = aliases
 				return p, false, nil
 			}
+			err = ErrInvalidFeed
 		}
-		if (err != nil || p == nil) && ShouldFallbackToApple(err) {
+		if ShouldFallbackToApple(err) {
 			if ap, apAliases, aerr := c.FetchAppleShow(ctx, feed.URL, maxAppleLookupEpisodes); aerr == nil && ap != nil {
 				ap.Feed.URL = feed.URL
 				ap.Feed.ETag = ""
 				ap.Feed.Modified = ""
 				ap.Feed.AliasURLs = apAliases
 				return ap, false, nil
-			} else if err == nil {
-				err = aerr
 			}
 		}
 		return p, notMod, err
 	}
 
 	p, notMod, err := c.Fetch(ctx, feed.URL, &feed)
-	if (err != nil || (!notMod && p == nil)) && appleURL != "" && ShouldFallbackToApple(err) {
+	if !notMod && p == nil && err == nil {
+		err = ErrInvalidFeed
+	}
+	if !notMod && err != nil && appleURL != "" && ShouldFallbackToApple(err) {
 		if ap, apAliases, aerr := c.FetchAppleShow(ctx, appleURL, maxAppleLookupEpisodes); aerr == nil && ap != nil {
 			ap.Feed.URL = feed.URL
 			ap.Feed.ETag = ""
