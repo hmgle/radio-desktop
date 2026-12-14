@@ -335,27 +335,38 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 		flags |= os.O_TRUNC
 	}
 
-	dl.URL = ep.URL
-	dl.Media = ep.Media()
-	dl.Bytes = offset
-	dl.TotalBytes = totalBytes
-	dl.ETag = strings.TrimSpace(resp.Header.Get("ETag"))
-	dl.Modified = strings.TrimSpace(resp.Header.Get("Last-Modified"))
+	nextDL := dl
+	nextDL.URL = ep.URL
+	nextDL.Media = ep.Media()
+	nextDL.Bytes = offset
+	nextDL.TotalBytes = totalBytes
+	nextDL.ETag = strings.TrimSpace(resp.Header.Get("ETag"))
+	nextDL.Modified = strings.TrimSpace(resp.Header.Get("Last-Modified"))
 
-	// Verify ownership via CAS under dlStateMu BEFORE opening/truncating .part so
-	// a late response after Pause/Cancel/Remove cannot wipe partial bytes or
-	// recreate a removed staging file.
+	// Verify ownership under dlStateMu BEFORE opening/truncating .part so a late
+	// response after Pause/Cancel/Remove cannot wipe partial bytes or recreate a
+	// removed staging file, and persist the new response validators via CAS only
+	// AFTER OpenFile succeeds so an open failure never labels untouched old .part
+	// bytes with the new ETag/Last-Modified.
 	m.dlStateMu.Lock()
-	ok, uerr := m.store.UpdatePodcastDownloadCAS(dl)
-	if uerr != nil || !ok {
+	latest, found, gerr := m.store.GetPodcastDownload(dl.EpisodeID)
+	if gerr != nil || !found || latest.Generation != dl.Generation || latest.State != model.DownloadDownloading {
 		m.dlStateMu.Unlock()
 		return context.Canceled
 	}
 	partFile, err := os.OpenFile(partPath, flags, 0o644)
-	m.dlStateMu.Unlock()
 	if err != nil {
+		m.dlStateMu.Unlock()
 		return m.failDownload(dl, err.Error(), false, 0)
 	}
+	ok, uerr := m.store.UpdatePodcastDownloadCAS(nextDL)
+	if uerr != nil || !ok {
+		partFile.Close()
+		m.dlStateMu.Unlock()
+		return context.Canceled
+	}
+	dl = nextDL
+	m.dlStateMu.Unlock()
 	m.emitProgress(dl)
 
 	buf := make([]byte, 32<<10)
@@ -448,7 +459,7 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 	// concurrent state transitions can neither clobber DownloadComplete nor leave
 	// finalPath orphaned on disk.
 	m.dlStateMu.Lock()
-	latest, found, gerr := m.store.GetPodcastDownload(dl.EpisodeID)
+	latest, found, gerr = m.store.GetPodcastDownload(dl.EpisodeID)
 	if gerr != nil || !found || latest.Generation != dl.Generation || latest.State != model.DownloadDownloading {
 		m.dlStateMu.Unlock()
 		return context.Canceled

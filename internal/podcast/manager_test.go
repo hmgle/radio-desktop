@@ -1193,3 +1193,126 @@ func TestDownloadCASRejectsSameGenerationNonDownloadingRow(t *testing.T) {
 		t.Fatalf("superseded worker overwrote paused row: found=%v cur=%+v err=%v", found, cur, err)
 	}
 }
+
+func TestDownloadOpenFailurePreservesPreviousETag(t *testing.T) {
+	newData := []byte("ID3new-audio")
+	oldPart := []byte("ID3old")
+
+	st := testPodcastStore(t)
+	feed, err := st.SubscribePodcast(model.PodcastPreview{
+		Feed: model.PodcastFeed{URL: "https://dl.example/rss.xml", Title: "Show"},
+		Episodes: []model.PodcastEpisode{
+			{GUID: "ep-etag", Title: "Ep ETag", URL: "https://dl.example/ep1.mp3", Mime: "audio/mpeg", Bytes: int64(len(newData))},
+		},
+	}, "https://dl.example/rss.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := st.QueryPodcastLibrary(context.Background(), model.PodcastLibraryQuery{View: "all", FeedID: feed.ID, Limit: 5})
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("query episodes: %v", err)
+	}
+	ep := page.Items[0]
+
+	dataDir := t.TempDir()
+	dlDir := filepath.Join(dataDir, "podcasts")
+	partPath := stagingPath(dlDir, ep.ID)
+	savedPart := partPath + ".saved"
+	if err := os.MkdirAll(filepath.Dir(partPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(partPath, oldPart, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SavePodcastDownload(model.PodcastDownload{
+		EpisodeID:  ep.ID,
+		State:      model.DownloadPaused,
+		URL:        ep.URL,
+		Media:      ep.Media(),
+		Bytes:      int64(len(oldPart)),
+		TotalBytes: int64(len(newData)),
+		ETag:       `"old"`,
+		Generation: 2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var attempt atomic.Int32
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		n := attempt.Add(1)
+		// On attempt 1, inject a portable OpenFile failure (root/Windows-safe):
+		// os.Stat already observed the 6-byte old .part; replacing it with a
+		// directory makes os.OpenFile fail before truncation.
+		if n == 1 {
+			if err := os.Rename(partPath, savedPart); err != nil {
+				t.Errorf("save part: %v", err)
+			}
+			if err := os.Mkdir(partPath, 0o755); err != nil {
+				t.Errorf("mkdir part: %v", err)
+			}
+		}
+		rec := httptest.NewRecorder()
+		rec.Header().Set("ETag", `"new"`)
+		rec.Header().Set("Content-Type", "audio/mpeg")
+		if req.Header.Get("Range") == "bytes=6-" && req.Header.Get("If-Range") == `"new"` {
+			rec.Header().Set("Content-Range", fmt.Sprintf("bytes 6-%d/%d", len(newData)-1, len(newData)))
+			rec.WriteHeader(http.StatusPartialContent)
+			_, _ = rec.Write(newData[6:])
+			return rec.Result(), nil
+		}
+		rec.Header().Set("Content-Length", fmt.Sprintf("%d", len(newData)))
+		rec.WriteHeader(http.StatusOK)
+		_, _ = rec.Write(newData)
+		return rec.Result(), nil
+	})
+	mgr := NewManager(ManagerConfig{
+		Store:   st,
+		Client:  NewClient(rt),
+		DataDir: dataDir,
+	})
+
+	// Attempt 1: OpenFile fails after receiving 200 + ETag "new"; persisted row
+	// must NOT adopt ETag "new" for untouched old .part bytes.
+	q, err := mgr.EnqueueDownload(ep.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, ok, err := st.ClaimPodcastDownload(q)
+	if err != nil || !ok {
+		t.Fatalf("claim 1: ok=%v err=%v", ok, err)
+	}
+	if err := mgr.downloadOne(context.Background(), claim); err == nil {
+		t.Fatal("expected attempt 1 to fail when .part cannot be opened")
+	}
+	afterFail, found, err := st.GetPodcastDownload(ep.ID)
+	if err != nil || !found {
+		t.Fatalf("get after fail: found=%v err=%v", found, err)
+	}
+	if afterFail.ETag == `"new"` {
+		t.Fatalf("open failure persisted new ETag on untouched old .part: %+v", afterFail)
+	}
+
+	// Restore the original old .part file and retry; resume must NOT splice new
+	// tail bytes onto old prefix bytes.
+	if err := os.Remove(partPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(savedPart, partPath); err != nil {
+		t.Fatal(err)
+	}
+	q2, err := mgr.EnqueueDownload(ep.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim2, ok, err := st.ClaimPodcastDownload(q2)
+	if err != nil || !ok {
+		t.Fatalf("claim 2: ok=%v err=%v", ok, err)
+	}
+	if err := mgr.downloadOne(context.Background(), claim2); err != nil {
+		t.Fatalf("attempt 2 failed: %v", err)
+	}
+	got, err := os.ReadFile(DownloadPath(dlDir, ep.ID))
+	if err != nil || string(got) != string(newData) {
+		t.Fatalf("final file corrupted: got=%q want=%q err=%v", string(got), string(newData), err)
+	}
+}
