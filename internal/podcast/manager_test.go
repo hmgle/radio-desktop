@@ -91,11 +91,11 @@ func TestManagerEnqueueRefreshRequeuesAfterUnsubscribeResubscribeInFlight(t *tes
 	mgr.Start(context.Background())
 	defer mgr.Close()
 
-	mgr.EnqueueRefresh(feed.ID)
+	mgr.EnqueueRefresh(feed)
 	waitSignal(t, req1Started, "request #1 to enter HTTP handler")
 
 	// Same-revision duplicate while in-flight must not trigger an extra fetch.
-	mgr.EnqueueRefresh(feed.ID)
+	mgr.EnqueueRefresh(feed)
 
 	// Unsubscribe (rev 2) and immediately re-subscribe (rev 3) while req #1 (rev 1) is blocked.
 	if err := st.UnsubscribePodcast(feed.ID); err != nil {
@@ -116,8 +116,8 @@ func TestManagerEnqueueRefreshRequeuesAfterUnsubscribeResubscribeInFlight(t *tes
 	}
 
 	// Enqueue for the new revision (twice to verify same-revision dedup on follow-up).
-	mgr.EnqueueRefresh(feed.ID)
-	mgr.EnqueueRefresh(feed.ID)
+	mgr.EnqueueRefresh(resub)
+	mgr.EnqueueRefresh(resub)
 
 	// Unblock stale request #1 -> its writeback (rev 1) is ignored by store,
 	// so Manager must automatically run request #2 against rev 3.
@@ -206,13 +206,13 @@ func TestManagerEnqueueRefreshDeduplicatesSameRevisionWhileInFlight(t *testing.T
 	mgr.Start(context.Background())
 	defer mgr.Close()
 
-	mgr.EnqueueRefresh(feed.ID)
+	mgr.EnqueueRefresh(feed)
 	waitSignal(t, reqStarted, "in-flight request start")
 
 	// Enqueue repeatedly while same revision is already in-flight.
-	mgr.EnqueueRefresh(feed.ID)
-	mgr.EnqueueRefresh(feed.ID)
-	mgr.EnqueueRefresh(feed.ID)
+	mgr.EnqueueRefresh(feed)
+	mgr.EnqueueRefresh(feed)
+	mgr.EnqueueRefresh(feed)
 
 	close(releaseReq)
 	waitSignal(t, changedCh, "feed refresh completion")
@@ -224,6 +224,51 @@ func TestManagerEnqueueRefreshDeduplicatesSameRevisionWhileInFlight(t *testing.T
 	cur, err := st.GetPodcastFeed(feed.ID)
 	if err != nil || cur.InitialSyncPending {
 		t.Fatalf("expected synced feed, got %+v err=%v", cur, err)
+	}
+}
+
+func TestManagerPeriodicRefreshNotifiesOncePerBatch(t *testing.T) {
+	st := testPodcastStore(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `<rss><channel><title>Show</title><item><title>One</title>
+			<enclosure url="https://example.test/1.mp3" type="audio/mpeg"/></item></channel></rss>`)
+	}))
+	defer srv.Close()
+	for i := range 6 {
+		url := fmt.Sprintf("%s/%d", srv.URL, i)
+		_, err := st.SubscribePodcast(model.PodcastPreview{Feed: model.PodcastFeed{
+			URL: url, Title: "Show", RefreshedAt: "2020-01-01T00:00:00Z",
+		}}, url)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var notifications atomic.Int32
+	done := make(chan struct{}, 1)
+	mgr := NewManager(ManagerConfig{
+		Store: st, Client: NewClient(srv.Client().Transport), DataDir: t.TempDir(),
+		OnChanged: func(reason string) {
+			if reason == "feeds" && notifications.Add(1) == 1 {
+				done <- struct{}{}
+			}
+		},
+	})
+	mgr.initialRefreshDelay = time.Millisecond
+	mgr.Start(t.Context())
+	defer mgr.Close()
+	waitSignal(t, done, "periodic batch")
+	feeds, err := st.ListPodcastFeeds(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range feeds {
+		if f.EpisodeCount != 1 {
+			t.Fatalf("periodic notification before batch completed: %+v", f)
+		}
+	}
+	mgr.Close()
+	if got := notifications.Load(); got != 1 {
+		t.Fatalf("got %d notifications, want one per batch", got)
 	}
 }
 
@@ -346,7 +391,7 @@ func TestManagerImmediateQueueNotBlockedBySlowPeriodicRefreshes(t *testing.T) {
 	fastFeedID = fastFeed.ID
 	fastIDMu.Unlock()
 
-	mgr.EnqueueRefresh(fastFeed.ID)
+	mgr.EnqueueRefresh(fastFeed)
 
 	// Fast immediate sync MUST complete even though slow periodic refreshes are still blocked.
 	waitSignal(t, fastDone, "immediate refresh to finish while periodic refreshes are blocked")
@@ -411,7 +456,7 @@ func TestManagerUnifiedDedupCoversWritebackAndPreservesManualSemantics(t *testin
 		mgr.Start(context.Background())
 		defer mgr.Close()
 
-		mgr.EnqueueRefresh(feed.ID)
+		mgr.EnqueueRefresh(feed)
 		waitSignal(t, started, "background refresh start")
 
 		type manualOut struct {
@@ -497,7 +542,7 @@ func TestManagerUnifiedDedupCoversWritebackAndPreservesManualSemantics(t *testin
 		mgr.Start(context.Background())
 		defer mgr.Close()
 
-		mgr.EnqueueRefresh(feed.ID)
+		mgr.EnqueueRefresh(feed)
 		waitSignal(t, started, "background refresh start")
 
 		manualCtx, cancelManual := context.WithCancel(context.Background())
@@ -583,7 +628,7 @@ func TestManagerUnifiedDedupCoversWritebackAndPreservesManualSemantics(t *testin
 		defer mgr.Close()
 
 		// Coalesce an EnqueueRefresh onto the manual-owned flight, then cancel manualCtx.
-		mgr.EnqueueRefresh(feed.ID)
+		mgr.EnqueueRefresh(feed)
 		cancelManual()
 
 		if err := <-manualErr; !errors.Is(err, context.Canceled) {
@@ -616,7 +661,7 @@ func TestManagerUnifiedDedupCoversWritebackAndPreservesManualSemantics(t *testin
 		defer srv.Close()
 
 		st := testPodcastStore(t)
-		feedIDs := make([]string, 0, 10)
+		feeds := make([]model.PodcastFeed, 0, 10)
 		for i := 0; i < 10; i++ {
 			u := fmt.Sprintf("%s/f-%d.xml", srv.URL, i)
 			f, err := st.SubscribePodcastWithAliases(model.PodcastPreview{
@@ -629,7 +674,7 @@ func TestManagerUnifiedDedupCoversWritebackAndPreservesManualSemantics(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			feedIDs = append(feedIDs, f.ID)
+			feeds = append(feeds, f)
 		}
 
 		mgr := NewManager(ManagerConfig{
@@ -644,8 +689,8 @@ func TestManagerUnifiedDedupCoversWritebackAndPreservesManualSemantics(t *testin
 		defer mgr.Close()
 
 		// Fire immediate enqueues and two concurrent manual RefreshFeeds calls simultaneously.
-		for _, id := range feedIDs[:5] {
-			mgr.EnqueueRefresh(id)
+		for _, feed := range feeds[:5] {
+			mgr.EnqueueRefresh(feed)
 		}
 		var wg sync.WaitGroup
 		errs := make(chan error, 2)
@@ -658,8 +703,8 @@ func TestManagerUnifiedDedupCoversWritebackAndPreservesManualSemantics(t *testin
 					errs <- err
 					return
 				}
-				if len(res) != len(feedIDs) {
-					errs <- fmt.Errorf("expected %d results, got %d", len(feedIDs), len(res))
+				if len(res) != len(feeds) {
+					errs <- fmt.Errorf("expected %d results, got %d", len(feeds), len(res))
 				}
 			}()
 		}
@@ -851,7 +896,7 @@ func TestManagerEnqueueRefreshRequeuesOnSingleRevisionBumpInFlight(t *testing.T)
 	mgr.Start(context.Background())
 	defer mgr.Close()
 
-	mgr.EnqueueRefresh(feed.ID)
+	mgr.EnqueueRefresh(feed)
 	waitSignal(t, req1Started, "request #1 start")
 
 	// External SubscribePodcastWithAliases bumps revision by +1 (rev 1 -> rev 2) with InitialSyncPending=true.
@@ -865,7 +910,7 @@ func TestManagerEnqueueRefreshRequeuesOnSingleRevisionBumpInFlight(t *testing.T)
 	if err != nil || bumped.Revision != 2 {
 		t.Fatalf("expected revision 2, got %+v err=%v", bumped, err)
 	}
-	mgr.EnqueueRefresh(feed.ID)
+	mgr.EnqueueRefresh(bumped)
 
 	close(releaseReq1)
 	waitSignal(t, req2Started, "follow-up request #2 after +1 revision bump")

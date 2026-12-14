@@ -1574,8 +1574,8 @@ func TestManagerEnqueueRefreshRunsImmediatelyEvenWithAutoRefreshDisabled(t *test
 	defer mgr.Close()
 
 	// Duplicate enqueue calls for the same feed should coalesce cleanly.
-	mgr.EnqueueRefresh(feed.ID)
-	mgr.EnqueueRefresh(feed.ID)
+	mgr.EnqueueRefresh(feed)
+	mgr.EnqueueRefresh(feed)
 
 	select {
 	case reason := <-doneCh:

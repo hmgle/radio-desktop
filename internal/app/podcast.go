@@ -798,7 +798,7 @@ func (s *Service) PodcastSubscribeWithSeed(ctx context.Context, seed model.Podca
 
 func (s *Service) finishPodcastSubscription(feed model.PodcastFeed) model.PodcastFeed {
 	if feed.InitialSyncPending && s.podcastMgr != nil {
-		s.podcastMgr.EnqueueRefresh(feed.ID)
+		s.podcastMgr.EnqueueRefresh(feed)
 	}
 	feed.Image = s.rewriteFeedImage(feed.Image)
 	_ = EventPodcastChanged.Broadcast("feeds")
