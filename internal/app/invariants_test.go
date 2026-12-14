@@ -7,16 +7,28 @@ import (
 	"time"
 
 	"radio-desktop/internal/model"
+	"radio-desktop/internal/network"
 )
 
-// TestInvariantC3_PodcastNowPlayingUsesCanonicalArtURL reproduces counterexample C3:
-// PodcastPlayEpisode and PodcastPlayTransient must pass the canonical upstream FeedImage
-// (not a loopback relay URL) to nowPlaying, so manual proxy mode never sends 127.0.0.1 to a proxy.
+// TestInvariantC3_PodcastNowPlayingUsesCanonicalArtURL reproduces counterexample C3
+// with a real loopback relay enabled:
+//   - PodcastPlayEpisode passes the canonical upstream FeedImage to nowPlaying while
+//     serving a single-wrapped relay URL to the UI.
+//   - PodcastPlayTransient unwraps a relay-rewritten FeedImage (returned by
+//     PodcastPreview / PodcastBrowseShow) via originalMediaURL so nowPlaying gets
+//     the canonical upstream URL and the UI does not receive a double-wrapped relay URL.
 func TestInvariantC3_PodcastNowPlayingUsesCanonicalArtURL(t *testing.T) {
 	canonicalArt := "https://cdn.example/show-art.jpg"
 	s, _, eps := setupPodcastTestService(t, []model.PodcastEpisode{
 		{GUID: "ep1", Title: "Episode 1", URL: "https://cdn.example/ep1.mp3", DurationMs: 60000},
 	})
+	netSess, err := network.New(network.Config{Mode: "direct"})
+	if err != nil {
+		t.Fatalf("network.New: %v", err)
+	}
+	t.Cleanup(func() { netSess.Close() })
+	s.network = netSess
+
 	// Set canonical artwork on the subscribed feed.
 	feeds, err := s.store.ListPodcastFeeds(t.Context(), "")
 	if err != nil || len(feeds) == 0 {
@@ -31,10 +43,11 @@ func TestInvariantC3_PodcastNowPlayingUsesCanonicalArtURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// UI still receives the rewritten relay URL (when network relay is active),
-	// while OS Now Playing receives the canonical upstream URL.
-	if s.network != nil && !strings.HasPrefix(info.Episode.FeedImage, "http://127.0.0.1:") {
+	if !strings.HasPrefix(info.Episode.FeedImage, "http://127.0.0.1:") {
 		t.Fatalf("expected rewritten UI artwork URL, got %q", info.Episode.FeedImage)
+	}
+	if unwrapped := s.originalMediaURL(info.Episode.FeedImage); unwrapped != canonicalArt {
+		t.Fatalf("UI artwork URL was not single-wrapped: originalMediaURL(%q) = %q, want %q", info.Episode.FeedImage, unwrapped, canonicalArt)
 	}
 	s.np.mu.Lock()
 	gotArt := s.np.artURL
@@ -43,12 +56,17 @@ func TestInvariantC3_PodcastNowPlayingUsesCanonicalArtURL(t *testing.T) {
 		t.Fatalf("C3 violated on PodcastPlayEpisode: np.artURL = %q, want %q", gotArt, canonicalArt)
 	}
 
-	// Same invariant for transient playback.
+	// Round-trip: simulate frontend passing relay-rewritten feed.image from
+	// PodcastBrowseShow / PodcastPreview back into PodcastPlayTransient.
 	transientArt := "https://cdn.example/transient-art.jpg"
-	_, err = s.PodcastPlayTransient(model.PodcastTransientEpisode{
+	rewrittenArt := s.rewriteFeedImage(transientArt)
+	if !strings.HasPrefix(rewrittenArt, "http://127.0.0.1:") {
+		t.Fatalf("expected relay-rewritten preview artwork URL, got %q", rewrittenArt)
+	}
+	tInfo, err := s.PodcastPlayTransient(model.PodcastTransientEpisode{
 		Title:     "Transient Ep",
 		FeedTitle: "Transient Show",
-		FeedImage: transientArt,
+		FeedImage: rewrittenArt,
 		URL:       "https://cdn.example/transient.mp3",
 	})
 	if err != nil {
@@ -58,7 +76,13 @@ func TestInvariantC3_PodcastNowPlayingUsesCanonicalArtURL(t *testing.T) {
 	gotArt = s.np.artURL
 	s.np.mu.Unlock()
 	if gotArt != transientArt {
-		t.Fatalf("C3 violated on PodcastPlayTransient: np.artURL = %q, want %q", gotArt, transientArt)
+		t.Fatalf("C3 violated on PodcastPlayTransient round-trip: np.artURL = %q, want %q", gotArt, transientArt)
+	}
+	if tInfo.Episode.FeedImage != rewrittenArt {
+		t.Fatalf("PodcastPlayTransient double-wrapped UI artwork URL: got %q, want %q", tInfo.Episode.FeedImage, rewrittenArt)
+	}
+	if unwrapped := s.originalMediaURL(tInfo.Episode.FeedImage); unwrapped != transientArt {
+		t.Fatalf("PodcastPlayTransient UI artwork unwrap mismatch: got %q, want %q", unwrapped, transientArt)
 	}
 }
 

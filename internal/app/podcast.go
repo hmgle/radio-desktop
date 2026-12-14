@@ -954,6 +954,8 @@ func (s *Service) buildPodcastPlayInfo(episodeID string, fromStart bool) (Podcas
 		}
 	}
 
+	rawFeedImage := strings.TrimSpace(s.originalMediaURL(strings.TrimSpace(ep.FeedImage)))
+	ep.FeedImage = rawFeedImage
 	info := PodcastPlayInfo{
 		Episode:      s.rewriteEpisodeDetail(ep),
 		ShowSettings: showSettings,
@@ -965,7 +967,7 @@ func (s *Service) buildPodcastPlayInfo(episodeID string, fromStart bool) (Podcas
 		SkipBack:     skipBack,
 		SkipForward:  skipForward,
 	}
-	return info, ep.FeedImage, nil
+	return info, rawFeedImage, nil
 }
 
 // PodcastGetPlayInfo returns episode playback info without starting playback
@@ -1104,7 +1106,7 @@ func (s *Service) PodcastPlayTransient(req model.PodcastTransientEpisode) (Podca
 	if len(req.Chapters) > 0 {
 		chapters = append([]model.PodcastChapter(nil), req.Chapters...)
 	}
-	rawFeedImage := strings.TrimSpace(req.FeedImage)
+	rawFeedImage := strings.TrimSpace(s.originalMediaURL(strings.TrimSpace(req.FeedImage)))
 	ep := model.PodcastEpisodeDetail{
 		PodcastEpisode: model.PodcastEpisode{
 			ID:          ephemeralEpisodeID(audioURL),
