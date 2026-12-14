@@ -287,11 +287,6 @@ func loadCachedTranscriptWithSource(dataDir string, ep model.PodcastEpisode) ([]
 	return res.Cues, res.Source, true
 }
 
-func loadCachedTranscript(dataDir string, ep model.PodcastEpisode) ([]model.PodcastTranscriptCue, bool) {
-	cues, _, ok := loadCachedTranscriptWithSource(dataDir, ep)
-	return cues, ok
-}
-
 func saveCachedTranscript(dataDir string, ep model.PodcastEpisode, source string, cues []model.PodcastTranscriptCue) ([]model.PodcastTranscriptCue, error) {
 	return writeTranscriptCache(dataDir, ep, transcriptCache{
 		Version: transcriptCacheVersionLegacy,

@@ -110,6 +110,7 @@ type httpRangeReader struct {
 	spoolLen   int64
 	spoolDone  bool
 	spoolErr   error
+	liveMu     sync.Mutex
 	liveResp   *http.Response
 	liveCancel context.CancelFunc
 }
@@ -356,7 +357,9 @@ func (r *httpRangeReader) initSpool(initial []byte, eof bool, resp *http.Respons
 		reqCancel()
 	} else {
 		r.liveResp = resp
+		r.liveMu.Lock()
 		r.liveCancel = reqCancel
+		r.liveMu.Unlock()
 	}
 	return nil
 }
@@ -380,7 +383,10 @@ func (r *httpRangeReader) ensureSpooled(target int64) error {
 		if err := r.ctx.Err(); err != nil {
 			return err
 		}
-		n, rerr := readBodyOnce(r.ctx, r.liveResp.Body, r.liveCancel, buf)
+		r.liveMu.Lock()
+		cancel := r.liveCancel
+		r.liveMu.Unlock()
+		n, rerr := readBodyOnce(r.ctx, r.liveResp.Body, cancel, buf)
 		if n > 0 {
 			if r.spoolLen+int64(n) > maxNoRangeSpoolLen {
 				return fmt.Errorf("%w: non-range media exceeds %d bytes", errNeedsFFmpeg, maxNoRangeSpoolLen)
@@ -417,10 +423,22 @@ func (r *httpRangeReader) ensureSpooled(target int64) error {
 	return nil
 }
 
+func (r *httpRangeReader) abortLive() {
+	r.liveMu.Lock()
+	cancel := r.liveCancel
+	r.liveMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
 func (r *httpRangeReader) closeLiveResp() {
-	if r.liveCancel != nil {
-		r.liveCancel()
-		r.liveCancel = nil
+	r.liveMu.Lock()
+	cancel := r.liveCancel
+	r.liveCancel = nil
+	r.liveMu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 	if r.liveResp != nil {
 		_ = r.liveResp.Body.Close()
@@ -902,8 +920,8 @@ func (s *spoolStreamReader) SetContext(ctx context.Context) {
 }
 
 func (s *spoolStreamReader) Abort() {
-	if s.parent != nil && s.parent.liveCancel != nil {
-		s.parent.liveCancel()
+	if s.parent != nil {
+		s.parent.abortLive()
 	}
 }
 

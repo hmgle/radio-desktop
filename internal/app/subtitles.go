@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"sort"
 	"strings"
 	"sync"
 
@@ -643,6 +642,19 @@ func (s *Service) PodcastStartTranscription(episodeID string, startPositionMs in
 			}
 		}
 
+		// 1. Emit final Reset:true cues while OpTranscription and ctrl.active are
+		// still held (and ctrl.inFlightCues is still populated), so no concurrent
+		// import or new job can race ahead and get overwritten by finalCuesEv.
+		s.emitSubtitleCues(finalCuesEv)
+
+		// 2. Release OpTranscription BEFORE clearing ctrl.active so any caller
+		// observing Status=="done"/cancelled/failed can immediately start a new
+		// job without hitting a spurious ErrSubtitleBusy.
+		coord.Release(ep.ID, podcast.OpTranscription)
+
+		// 3. Atomically publish terminal state and mark the slot inactive so any
+		// reader observing the terminal state reads persisted cues instead of an
+		// empty in-flight snapshot.
 		ctrl.mu.Lock()
 		ctrl.revision++
 		final := ctrl.state
@@ -674,9 +686,9 @@ func (s *Service) PodcastStartTranscription(episodeID string, startPositionMs in
 		ctrl.inFlightCues = nil
 		ctrl.mu.Unlock()
 
-		coord.Release(ep.ID, podcast.OpTranscription)
-		s.emitSubtitleCues(finalCuesEv)
+		// 4. Emit terminal state after the slot and coordinator lock are released.
 		s.emitSubtitleState(final)
+
 		s.powerChanged()
 		if s.podcastMgr != nil {
 			s.podcastMgr.Wake()
@@ -777,16 +789,5 @@ func sanitizeExportName(title string) string {
 }
 
 func insertSortedCues(dst []model.PodcastTranscriptCue, incoming []model.PodcastTranscriptCue) []model.PodcastTranscriptCue {
-	for _, cue := range incoming {
-		at := sort.Search(len(dst), func(i int) bool {
-			if dst[i].StartMs != cue.StartMs {
-				return dst[i].StartMs > cue.StartMs
-			}
-			return dst[i].EndMs > cue.EndMs
-		})
-		dst = append(dst, model.PodcastTranscriptCue{})
-		copy(dst[at+1:], dst[at:])
-		dst[at] = cue
-	}
-	return dst
+	return podcast.MergeSortedCues(dst, incoming)
 }

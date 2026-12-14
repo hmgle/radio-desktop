@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"modernc.org/sqlite"
 
@@ -185,7 +186,18 @@ CREATE TABLE IF NOT EXISTS podcast_bookmarks (
 CREATE INDEX IF NOT EXISTS idx_podcast_bookmarks_ep ON podcast_bookmarks(episode_id, position_ms, id);
 `
 
-const currentSchemaVersion = 3
+const schemaV4 = `
+CREATE INDEX IF NOT EXISTS idx_stations_active_country ON stations(active, country, countryname);
+CREATE INDEX IF NOT EXISTS idx_podcast_episodes_published ON podcast_episodes(published DESC, source_order ASC, id ASC);
+CREATE VIRTUAL TABLE IF NOT EXISTS stations_fts USING fts5(
+	search,
+	content='stations',
+	content_rowid='rowid',
+	tokenize='trigram case_sensitive 1'
+);
+`
+
+const currentSchemaVersion = 4
 
 // Store wraps the SQLite database. WAL allows readers to continue while
 // a catalog publication holds the write transaction.
@@ -199,7 +211,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	fileURL := &url.URL{Path: filepath.ToSlash(path)}
-	dsn := "file:" + fileURL.EscapedPath() + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_txlock=immediate"
+	dsn := "file:" + fileURL.EscapedPath() + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-32000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(134217728)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -214,6 +226,27 @@ func Open(path string) (*Store, error) {
 
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
+
+func hasTableColumn(tx *sql.Tx, table, column string) (bool, error) {
+	rows, err := tx.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
 
 func migrate(db *sql.DB) error {
 	var version int
@@ -238,8 +271,33 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 		defer tx.Rollback()
-		if _, err := tx.Exec(schemaV3); err != nil {
-			return err
+		if version < 3 {
+			if _, err := tx.Exec(schemaV3); err != nil {
+				return err
+			}
+		}
+		if version < 4 {
+			if _, err := tx.Exec(schemaV4); err != nil {
+				return err
+			}
+			hasURL, err := hasTableColumn(tx, "podcast_episodes", "enclosure_url")
+			if err != nil {
+				return err
+			}
+			if !hasURL {
+				if _, err := tx.Exec("ALTER TABLE podcast_episodes ADD COLUMN enclosure_url TEXT NOT NULL DEFAULT ''"); err != nil {
+					return err
+				}
+				if _, err := tx.Exec("UPDATE podcast_episodes SET enclosure_url = COALESCE(json_extract(json, '$.url'), '') WHERE enclosure_url = ''"); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.Exec("CREATE INDEX IF NOT EXISTS idx_podcast_episodes_feed_url ON podcast_episodes(feed_id, enclosure_url, published DESC, source_order ASC, id ASC)"); err != nil {
+				return err
+			}
+			if _, err := tx.Exec("INSERT INTO stations_fts(stations_fts) VALUES('rebuild')"); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", currentSchemaVersion)); err != nil {
 			return err
@@ -276,9 +334,18 @@ func (s *Store) Search(req SearchRequest) (SearchResult, error) {
 	return s.SearchContext(context.Background(), req)
 }
 
+const ftsSparseCap = 500
+
+func canUseFTSQuery(needle string) bool {
+	return utf8.RuneCountInString(needle) >= 3 && !strings.ContainsRune(needle, 0)
+}
+
+func ftsPhraseQuery(needle string) string {
+	return `"` + strings.ReplaceAll(needle, `"`, `""`) + `"`
+}
+
 // SearchContext runs a station query and stops when ctx is canceled.
 func (s *Store) SearchContext(ctx context.Context, req SearchRequest) (SearchResult, error) {
-	where, args := searchWhere(req)
 	order := searchOrder(req)
 
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -286,14 +353,6 @@ func (s *Store) SearchContext(ctx context.Context, req SearchRequest) (SearchRes
 		return SearchResult{}, err
 	}
 	defer tx.Rollback()
-
-	total := 0
-	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM stations "+where, args...).Scan(&total); err != nil {
-		return SearchResult{}, err
-	}
-	if total == 0 {
-		return SearchResult{Total: 0, Items: []model.Station{}}, nil
-	}
 
 	limit := req.Limit
 	if limit <= 0 || limit > 500 {
@@ -304,7 +363,53 @@ func (s *Store) SearchContext(ctx context.Context, req SearchRequest) (SearchRes
 		offset = 0
 	}
 
-	query := "SELECT json, (SELECT COUNT(*) FROM favorites f WHERE f.uuid = stations.uuid), active FROM stations " +
+	// Adaptive FTS5 trigram probe:
+	// - 0 hits: return immediately in O(log N) without touching stations.
+	// - <= ftsSparseCap hits: restrict stations by the exact matched rowids (no
+	//   second FTS scan, no large temp sort).
+	// - > ftsSparseCap hits (wide query like "station"/"rock"): fall back to the
+	//   direct stations scan so LIMIT uses the ordering index without sorting all hits.
+	var sparseRowIDs []int64
+	if needle := strings.ToLower(strings.TrimSpace(req.Query)); canUseFTSQuery(needle) {
+		pRows, err := tx.QueryContext(ctx,
+			"SELECT rowid FROM stations_fts WHERE stations_fts MATCH ? LIMIT ?",
+			ftsPhraseQuery(needle), ftsSparseCap+1)
+		if err != nil {
+			return SearchResult{}, err
+		}
+		ids := make([]int64, 0, 64)
+		for pRows.Next() {
+			var rid int64
+			if err := pRows.Scan(&rid); err != nil {
+				pRows.Close()
+				return SearchResult{}, err
+			}
+			ids = append(ids, rid)
+		}
+		if err := pRows.Err(); err != nil {
+			pRows.Close()
+			return SearchResult{}, err
+		}
+		pRows.Close()
+		if len(ids) == 0 {
+			return SearchResult{Total: 0, Items: []model.Station{}}, nil
+		}
+		if len(ids) <= ftsSparseCap {
+			sparseRowIDs = ids
+		}
+	}
+
+	where, args := searchWhereWithRowIDs(req, sparseRowIDs)
+
+	total := 0
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM stations "+where, args...).Scan(&total); err != nil {
+		return SearchResult{}, err
+	}
+	if total == 0 {
+		return SearchResult{Total: 0, Items: []model.Station{}}, nil
+	}
+
+	query := "SELECT stations.json, (SELECT COUNT(*) FROM favorites f WHERE f.uuid = stations.uuid), stations.active FROM stations " +
 		where + " " + order + " LIMIT ? OFFSET ?"
 	rows, err := tx.QueryContext(ctx, query, append(args, limit, offset)...)
 	if err != nil {
@@ -333,27 +438,49 @@ func (s *Store) SearchContext(ctx context.Context, req SearchRequest) (SearchRes
 }
 
 func searchWhere(req SearchRequest) (string, []any) {
-	conds := []string{sourceCondition(req.Source)}
+	return searchWhereWithRowIDs(req, nil)
+}
+
+func searchWhereWithRowIDs(req SearchRequest, rowIDs []int64) (string, []any) {
+	var conds []string
 	var args []any
 
+	if len(rowIDs) > 0 {
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(rowIDs)), ",")
+		conds = append(conds, "stations.rowid IN ("+placeholders+")")
+		for _, rid := range rowIDs {
+			args = append(args, rid)
+		}
+		// Prevent SQLite from scanning a full active-ordered index (30k-50k rows)
+		// to avoid sorting at most ftsSparseCap matched rowids.
+		srcCond := sourceCondition(req.Source)
+		if strings.HasPrefix(srcCond, "stations.active = 1") {
+			srcCond = "+" + srcCond
+		}
+		conds = append(conds, srcCond)
+	} else {
+		conds = append(conds, sourceCondition(req.Source))
+	}
 	if req.Query != "" {
-		conds = append(conds, "search LIKE ? ESCAPE '\\'")
-		args = append(args, "%"+escapeLike(strings.ToLower(strings.TrimSpace(req.Query)))+"%")
+		if needle := strings.ToLower(strings.TrimSpace(req.Query)); needle != "" {
+			conds = append(conds, "instr(stations.search, ?) > 0")
+			args = append(args, needle)
+		}
 	}
 	if req.Country != "" {
-		conds = append(conds, "country = ?")
+		conds = append(conds, "stations.country = ?")
 		args = append(args, strings.ToUpper(req.Country))
 	}
 	if req.Language != "" {
-		conds = append(conds, "uuid IN (SELECT uuid FROM ("+facetRows("station_lang", "lang", req.Source)+") WHERE lang = ?)")
+		conds = append(conds, "stations.uuid IN (SELECT uuid FROM ("+facetRows("station_lang", "lang", req.Source)+") WHERE lang = ?)")
 		args = append(args, strings.ToLower(req.Language))
 	}
 	if req.Tag != "" {
-		conds = append(conds, "uuid IN (SELECT uuid FROM ("+facetRows("station_tag", "tag", req.Source)+") WHERE tag = ?)")
+		conds = append(conds, "stations.uuid IN (SELECT uuid FROM ("+facetRows("station_tag", "tag", req.Source)+") WHERE tag = ?)")
 		args = append(args, strings.ToLower(req.Tag))
 	}
 	if req.MinBitrate > 0 {
-		conds = append(conds, "bitrate >= ?")
+		conds = append(conds, "stations.bitrate >= ?")
 		args = append(args, req.MinBitrate)
 	}
 	return "WHERE " + strings.Join(conds, " AND "), args
@@ -363,13 +490,13 @@ func searchWhere(req SearchRequest) (string, []any) {
 func sourceCondition(source string) string {
 	switch source {
 	case "favorites":
-		return "uuid IN (SELECT uuid FROM favorites)"
+		return "stations.uuid IN (SELECT uuid FROM favorites)"
 	case "history":
-		return "uuid IN (SELECT uuid FROM history)"
+		return "stations.uuid IN (SELECT uuid FROM history)"
 	case "custom":
-		return "active = 1 AND custom = 1"
+		return "stations.active = 1 AND stations.custom = 1"
 	default:
-		return "active = 1"
+		return "stations.active = 1"
 	}
 }
 
@@ -392,9 +519,27 @@ func searchOrder(req SearchRequest) string {
 	}
 }
 
-func escapeLike(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-	return r.Replace(s)
+// prefixUpperBound returns the smallest string strictly greater than every
+// string with prefix p under SQLite BINARY byte ordering, or ("", false) when
+// p consists exclusively of 0xFF bytes.
+func prefixUpperBound(p string) (string, bool) {
+	b := []byte(p)
+	for i := len(b) - 1; i >= 0; i-- {
+		if b[i] < 0xFF {
+			b[i]++
+			return string(b[:i+1]), true
+		}
+	}
+	return "", false
+}
+
+// prefixRangeSQL returns a BINARY-index-friendly prefix predicate equivalent
+// to HasPrefix(column, p).
+func prefixRangeSQL(column, p string) (string, []any) {
+	if hi, ok := prefixUpperBound(p); ok {
+		return "(" + column + " >= ? AND " + column + " < ?)", []any{p, hi}
+	}
+	return "(" + column + " >= ?)", []any{p}
 }
 
 // GetStation returns one station by uuid.
@@ -491,13 +636,32 @@ func (s *Store) AddCustomStation(st *model.Station) error {
 		return err
 	}
 	defer tx.Rollback()
+
+	var oldRowID int64
+	var oldSearch string
+	hadOld := tx.QueryRow("SELECT rowid, search FROM stations WHERE uuid = ?", st.StationUUID).Scan(&oldRowID, &oldSearch) == nil
+
+	searchText := st.SearchText()
 	if _, err := tx.Exec("INSERT INTO stations(uuid, name, search, country, countryname, bitrate, custom, active, json) "+
 		"VALUES(?,?,?,?,?,?,1,1,?) ON CONFLICT(uuid) DO UPDATE SET name=excluded.name, search=excluded.search, "+
 		"country=excluded.country, countryname=excluded.countryname, bitrate=excluded.bitrate, json=excluded.json, active=1",
-		st.StationUUID, st.Name, st.SearchText(), strings.ToUpper(st.CountryCode), strings.ToLower(st.Country),
+		st.StationUUID, st.Name, searchText, strings.ToUpper(st.CountryCode), strings.ToLower(st.Country),
 		st.Bitrate, stationJSON(*st)); err != nil {
 		return err
 	}
+	var newRowID int64
+	if err := tx.QueryRow("SELECT rowid FROM stations WHERE uuid = ?", st.StationUUID).Scan(&newRowID); err != nil {
+		return err
+	}
+	if hadOld {
+		if _, err := tx.Exec("INSERT INTO stations_fts(stations_fts, rowid, search) VALUES('delete', ?, ?)", oldRowID, oldSearch); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec("INSERT INTO stations_fts(rowid, search) VALUES(?, ?)", newRowID, searchText); err != nil {
+		return err
+	}
+
 	for _, table := range []string{"station_lang", "station_tag"} {
 		if _, err := tx.Exec("DELETE FROM "+table+" WHERE uuid = ?", st.StationUUID); err != nil {
 			return err
@@ -524,6 +688,16 @@ func (s *Store) RemoveCustomStation(uuid string) error {
 		return err
 	}
 	defer tx.Rollback()
+
+	var rowID int64
+	var oldSearch string
+	err = tx.QueryRow("SELECT rowid, search FROM stations WHERE uuid = ? AND custom = 1", uuid).Scan(&rowID, &oldSearch)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("store: %s is not a custom station", uuid)
+	}
+	if err != nil {
+		return err
+	}
 	res, err := tx.Exec("DELETE FROM stations WHERE uuid = ? AND custom = 1", uuid)
 	if err != nil {
 		return err
@@ -534,6 +708,9 @@ func (s *Store) RemoveCustomStation(uuid string) error {
 	}
 	if n == 0 {
 		return fmt.Errorf("store: %s is not a custom station", uuid)
+	}
+	if _, err := tx.Exec("INSERT INTO stations_fts(stations_fts, rowid, search) VALUES('delete', ?, ?)", rowID, oldSearch); err != nil {
+		return err
 	}
 	for _, table := range []string{"station_lang", "station_tag", "favorites", "history"} {
 		if _, err := tx.Exec("DELETE FROM "+table+" WHERE uuid = ?", uuid); err != nil {
@@ -556,8 +733,11 @@ func (s *Store) CountriesContext(ctx context.Context, prefix, source string, lim
 	q := "SELECT country, MAX(countryname), COUNT(*) n FROM stations WHERE " + sourceCondition(source) + " AND country <> ''"
 	args := []any{}
 	if p := strings.TrimSpace(prefix); p != "" {
-		q += " AND (country LIKE ? ESCAPE '\\' OR countryname LIKE ? ESCAPE '\\'"
-		args = append(args, escapeLike(strings.ToUpper(p))+"%", escapeLike(strings.ToLower(p))+"%")
+		codeCond, codeArgs := prefixRangeSQL("country", strings.ToUpper(p))
+		nameCond, nameArgs := prefixRangeSQL("countryname", strings.ToLower(p))
+		q += " AND (" + codeCond + " OR " + nameCond
+		args = append(args, codeArgs...)
+		args = append(args, nameArgs...)
 		// Resolve localized prefixes before grouping and LIMIT; the catalog
 		// retains its original labels and counts, and needs no migration.
 		codes := chineseCountryPrefixCodes(p)
@@ -615,16 +795,21 @@ func (s *Store) TagsContext(ctx context.Context, prefix, source string, limit in
 }
 
 func (s *Store) tokenFacets(ctx context.Context, table, column, prefix, source string, limit int) ([]Facet, error) {
-	q := "SELECT " + column + ", " + column + ", COUNT(DISTINCT uuid) n FROM (" +
-		facetRows(table, column, source) + ") WHERE " + column + " <> ''"
-	switch source {
-	case "favorites", "history", "custom":
-		q += " AND uuid IN (SELECT uuid FROM stations WHERE " + sourceCondition(source) + ")"
-	}
+	var q string
 	args := []any{}
-	if p := strings.TrimSpace(prefix); p != "" {
-		q += " AND " + column + " LIKE ? ESCAPE '\\'"
-		args = append(args, escapeLike(strings.ToLower(p))+"%")
+	if source == "" || source == "all" {
+		// Direct query against the active junction table allows SQLite to use
+		// idx_station_<col>_<col> for an index-only B-tree range scan.
+		q = "SELECT " + column + ", " + column + ", COUNT(DISTINCT uuid) n FROM " + table + " WHERE " + column + " <> ''"
+	} else {
+		q = "SELECT " + column + ", " + column + ", COUNT(DISTINCT uuid) n FROM (" +
+			facetRows(table, column, source) + ") WHERE " + column + " <> ''" +
+			" AND uuid IN (SELECT uuid FROM stations WHERE " + sourceCondition(source) + ")"
+	}
+	if p := strings.ToLower(strings.TrimSpace(prefix)); p != "" {
+		cond, pArgs := prefixRangeSQL(column, p)
+		q += " AND " + cond
+		args = append(args, pArgs...)
 	}
 	return s.queryFacets(ctx, q+" GROUP BY "+column+" ORDER BY n DESC, "+column, limit, args)
 }
@@ -717,6 +902,18 @@ func (s *Store) PublishCatalog(stations []model.Station) error {
 	return s.PublishCatalogContext(context.Background(), stations)
 }
 
+type existingStationState struct {
+	rowID  int64
+	active int
+	search string
+	raw    string
+}
+
+type facetPair struct {
+	uuid  string
+	token string
+}
+
 // PublishCatalogContext rolls back an interrupted publication.
 func (s *Store) PublishCatalogContext(ctx context.Context, stations []model.Station) error {
 	if err := ctx.Err(); err != nil {
@@ -735,82 +932,302 @@ func (s *Store) PublishCatalogContext(ctx context.Context, stations []model.Stat
 		}
 	}
 
-	var prev int
-	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM stations WHERE active = 1 AND custom = 0").Scan(&prev); err != nil {
-		return err
-	}
-	if prev > 0 && len(uniq) == 0 || prev > 1000 && len(uniq) < prev*3/4 {
-		return fmt.Errorf("%w: previous %d, incoming %d", ErrShrink, prev, len(uniq))
-	}
-
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.ExecContext(ctx, "UPDATE stations SET active = 0 WHERE custom = 0"); err != nil {
+	// Perform shrink check inside the write transaction to avoid TOCTOU races.
+	var prev int
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM stations WHERE active = 1 AND custom = 0").Scan(&prev); err != nil {
 		return err
 	}
-	upsert, err := tx.PrepareContext(ctx, "INSERT INTO stations(uuid, name, search, country, countryname, bitrate, votes, clickcount, custom, active, json) "+
-		"VALUES(?,?,?,?,?,?,?,?,0,1,?) ON CONFLICT(uuid) DO UPDATE SET name=excluded.name, search=excluded.search, "+
-		"country=excluded.country, countryname=excluded.countryname, bitrate=excluded.bitrate, votes=excluded.votes, "+
-		"clickcount=excluded.clickcount, json=excluded.json, active=1")
+	if prev > 0 && len(uniq) == 0 || prev > 1000 && len(uniq) < prev*3/4 {
+		return fmt.Errorf("%w: previous %d, incoming %d", ErrShrink, prev, len(uniq))
+	}
+
+	// Snapshot existing non-custom stations so warm re-publishes only touch
+	// added, changed, or delisted rows instead of rewriting all 30k-50k rows.
+	existing := make(map[string]existingStationState, prev)
+	rows, err := tx.QueryContext(ctx, "SELECT uuid, rowid, active, search, json FROM stations WHERE custom = 0")
 	if err != nil {
 		return err
 	}
-	defer upsert.Close()
-	for _, uuid := range order {
-		st := uniq[uuid]
-		if _, err := upsert.ExecContext(ctx, st.StationUUID, st.Name, st.SearchText(), strings.ToUpper(st.CountryCode),
-			strings.ToLower(st.Country), st.Bitrate, st.Votes, st.ClickCount, stationJSON(st)); err != nil {
+	for rows.Next() {
+		var id string
+		var st existingStationState
+		if err := rows.Scan(&id, &st.rowID, &st.active, &st.search, &st.raw); err != nil {
+			rows.Close()
 			return err
+		}
+		existing[id] = st
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	// Identify delisted stations (currently active, absent from incoming).
+	delisted := make([]string, 0)
+	for id, old := range existing {
+		if old.active != 0 {
+			if _, ok := uniq[id]; !ok {
+				delisted = append(delisted, id)
+			}
 		}
 	}
 
-	// Token indexes describe the current catalog. Saved lists read delisted
-	// stations' tokens from their retained station records.
-	for _, table := range []string{"station_lang", "station_tag"} {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE uuid IN (SELECT uuid FROM stations WHERE custom = 0)"); err != nil {
+	// Identify added/changed/reactivated stations.
+	type ftsChange struct {
+		uuid      string
+		oldRowID  int64
+		oldSearch string
+		newSearch string
+		hadOld    bool
+	}
+	var toUpsert []model.Station
+	var toUpsertJSON []string
+	var toUpsertSearch []string
+	var facetRefreshIDs []string
+	var ftsChanges []ftsChange
+
+	for _, id := range order {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
+		st := uniq[id]
+		raw := stationJSON(st)
+		if old, ok := existing[id]; ok {
+			if old.active == 1 && old.raw == raw {
+				continue
+			}
+			search := st.SearchText()
+			if old.search != search {
+				ftsChanges = append(ftsChanges, ftsChange{
+					uuid:      id,
+					oldRowID:  old.rowID,
+					oldSearch: old.search,
+					newSearch: search,
+					hadOld:    true,
+				})
+			}
+			toUpsert = append(toUpsert, st)
+			toUpsertJSON = append(toUpsertJSON, raw)
+			toUpsertSearch = append(toUpsertSearch, search)
+			facetRefreshIDs = append(facetRefreshIDs, id)
+		} else {
+			search := st.SearchText()
+			ftsChanges = append(ftsChanges, ftsChange{
+				uuid:      id,
+				newSearch: search,
+			})
+			toUpsert = append(toUpsert, st)
+			toUpsertJSON = append(toUpsertJSON, raw)
+			toUpsertSearch = append(toUpsertSearch, search)
+		}
 	}
-	langs, tags, err := prepareFacetInserts(ctx, tx)
-	if err != nil {
-		return err
-	}
-	defer langs.Close()
-	defer tags.Close()
-	for _, uuid := range order {
-		if err := insertFacets(ctx, langs, tags, uniq[uuid]); err != nil {
+
+	// Deactivate delisted stations and remove their active facet tokens.
+	if len(delisted) > 0 {
+		if err := execBatchedIDs(ctx, tx, "UPDATE stations SET active = 0 WHERE custom = 0 AND uuid IN (", ")", delisted); err != nil {
 			return err
+		}
+		for _, table := range []string{"station_lang", "station_tag"} {
+			if err := execBatchedIDs(ctx, tx, "DELETE FROM "+table+" WHERE uuid IN (", ")", delisted); err != nil {
+				return err
+			}
+		}
+	}
+
+	// Upsert added/changed/reactivated stations.
+	if len(toUpsert) > 0 {
+		upsert, err := tx.PrepareContext(ctx, "INSERT INTO stations(uuid, name, search, country, countryname, bitrate, votes, clickcount, custom, active, json) "+
+			"VALUES(?,?,?,?,?,?,?,?,0,1,?) ON CONFLICT(uuid) DO UPDATE SET name=excluded.name, search=excluded.search, "+
+			"country=excluded.country, countryname=excluded.countryname, bitrate=excluded.bitrate, votes=excluded.votes, "+
+			"clickcount=excluded.clickcount, json=excluded.json, active=1")
+		if err != nil {
+			return err
+		}
+		for i, st := range toUpsert {
+			if _, err := upsert.ExecContext(ctx, st.StationUUID, st.Name, toUpsertSearch[i], strings.ToUpper(st.CountryCode),
+				strings.ToLower(st.Country), st.Bitrate, st.Votes, st.ClickCount, toUpsertJSON[i]); err != nil {
+				upsert.Close()
+				return err
+			}
+		}
+		upsert.Close()
+
+		// For bulk cold publishes, drop/recreate secondary facet indexes around batched inserts.
+		bulkRebuild := len(toUpsert) >= 2000 && len(toUpsert) >= len(order)/2
+		if bulkRebuild {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM station_lang WHERE uuid IN (SELECT uuid FROM stations WHERE custom = 0)"); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "DELETE FROM station_tag WHERE uuid IN (SELECT uuid FROM stations WHERE custom = 0)"); err != nil {
+				return err
+			}
+			for _, dropSQL := range []string{
+				"DROP INDEX IF EXISTS idx_station_lang_lang",
+				"DROP INDEX IF EXISTS idx_station_lang_uuid",
+				"DROP INDEX IF EXISTS idx_station_tag_tag",
+				"DROP INDEX IF EXISTS idx_station_tag_uuid",
+			} {
+				if _, err := tx.ExecContext(ctx, dropSQL); err != nil {
+					return err
+				}
+			}
+			langPairs := make([]facetPair, 0, len(order)*2)
+			tagPairs := make([]facetPair, 0, len(order)*3)
+			for _, id := range order {
+				st := uniq[id]
+				for _, l := range st.Languages() {
+					langPairs = append(langPairs, facetPair{uuid: id, token: l})
+				}
+				for _, tg := range st.TagList() {
+					tagPairs = append(tagPairs, facetPair{uuid: id, token: tg})
+				}
+			}
+			if err := batchInsertFacets(ctx, tx, "station_lang", "lang", langPairs); err != nil {
+				return err
+			}
+			if err := batchInsertFacets(ctx, tx, "station_tag", "tag", tagPairs); err != nil {
+				return err
+			}
+			for _, createSQL := range []string{
+				"CREATE INDEX IF NOT EXISTS idx_station_lang_lang ON station_lang(lang, uuid)",
+				"CREATE INDEX IF NOT EXISTS idx_station_lang_uuid ON station_lang(uuid)",
+				"CREATE INDEX IF NOT EXISTS idx_station_tag_tag ON station_tag(tag, uuid)",
+				"CREATE INDEX IF NOT EXISTS idx_station_tag_uuid ON station_tag(uuid)",
+			} {
+				if _, err := tx.ExecContext(ctx, createSQL); err != nil {
+					return err
+				}
+			}
+		} else {
+			if len(facetRefreshIDs) > 0 {
+				for _, table := range []string{"station_lang", "station_tag"} {
+					if err := execBatchedIDs(ctx, tx, "DELETE FROM "+table+" WHERE uuid IN (", ")", facetRefreshIDs); err != nil {
+						return err
+					}
+				}
+			}
+			langPairs := make([]facetPair, 0, len(toUpsert)*2)
+			tagPairs := make([]facetPair, 0, len(toUpsert)*3)
+			for _, st := range toUpsert {
+				for _, l := range st.Languages() {
+					langPairs = append(langPairs, facetPair{uuid: st.StationUUID, token: l})
+				}
+				for _, tg := range st.TagList() {
+					tagPairs = append(tagPairs, facetPair{uuid: st.StationUUID, token: tg})
+				}
+			}
+			if err := batchInsertFacets(ctx, tx, "station_lang", "lang", langPairs); err != nil {
+				return err
+			}
+			if err := batchInsertFacets(ctx, tx, "station_tag", "tag", tagPairs); err != nil {
+				return err
+			}
+		}
+	}
+
+	if len(ftsChanges) > 0 {
+		// Apply per-row incremental FTS5 updates for small diffs to avoid a full
+		// 30k-50k row trigram rebuild when only a few stations changed.
+		if len(ftsChanges) <= 500 {
+			delStmt, err := tx.PrepareContext(ctx, "INSERT INTO stations_fts(stations_fts, rowid, search) VALUES('delete', ?, ?)")
+			if err != nil {
+				return err
+			}
+			defer delStmt.Close()
+			insStmt, err := tx.PrepareContext(ctx, "INSERT INTO stations_fts(rowid, search) VALUES(?, ?)")
+			if err != nil {
+				return err
+			}
+			defer insStmt.Close()
+			rowIDStmt, err := tx.PrepareContext(ctx, "SELECT rowid FROM stations WHERE uuid = ?")
+			if err != nil {
+				return err
+			}
+			defer rowIDStmt.Close()
+			for _, ch := range ftsChanges {
+				if ch.hadOld {
+					if _, err := delStmt.ExecContext(ctx, ch.oldRowID, ch.oldSearch); err != nil {
+						return err
+					}
+				}
+				var newRowID int64
+				if err := rowIDStmt.QueryRowContext(ctx, ch.uuid).Scan(&newRowID); err != nil {
+					return err
+				}
+				if _, err := insStmt.ExecContext(ctx, newRowID, ch.newSearch); err != nil {
+					return err
+				}
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO stations_fts(stations_fts) VALUES('rebuild')"); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()
 }
 
-func prepareFacetInserts(ctx context.Context, tx *sql.Tx) (*sql.Stmt, *sql.Stmt, error) {
-	langs, err := tx.PrepareContext(ctx, "INSERT INTO station_lang(uuid, lang) VALUES(?, ?)")
-	if err != nil {
-		return nil, nil, err
-	}
-	tags, err := tx.PrepareContext(ctx, "INSERT INTO station_tag(uuid, tag) VALUES(?, ?)")
-	if err != nil {
-		langs.Close()
-		return nil, nil, err
-	}
-	return langs, tags, nil
-}
-
-func insertFacets(ctx context.Context, langs, tags *sql.Stmt, st model.Station) error {
-	for _, lang := range st.Languages() {
-		if _, err := langs.ExecContext(ctx, st.StationUUID, lang); err != nil {
+func execBatchedIDs(ctx context.Context, tx *sql.Tx, prefix, suffix string, ids []string) error {
+	const chunk = 500
+	for start := 0; start < len(ids); start += chunk {
+		end := min(start+chunk, len(ids))
+		batch := ids[start:end]
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			args[i] = id
+		}
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(batch)), ",")
+		if _, err := tx.ExecContext(ctx, prefix+placeholders+suffix, args...); err != nil {
 			return err
 		}
 	}
-	for _, tag := range st.TagList() {
-		if _, err := tags.ExecContext(ctx, st.StationUUID, tag); err != nil {
+	return nil
+}
+
+func batchInsertFacets(ctx context.Context, tx *sql.Tx, table, column string, pairs []facetPair) error {
+	if len(pairs) == 0 {
+		return nil
+	}
+	const chunk = 400 // 800 SQLite bind parameters per statement (< 999 limit)
+	fullSQL := "INSERT INTO " + table + "(uuid, " + column + ") VALUES " + strings.TrimSuffix(strings.Repeat("(?,?),", chunk), ",")
+	var fullStmt *sql.Stmt
+	if len(pairs) >= chunk {
+		var err error
+		fullStmt, err = tx.PrepareContext(ctx, fullSQL)
+		if err != nil {
 			return err
+		}
+		defer fullStmt.Close()
+	}
+	args := make([]any, chunk*2)
+	for start := 0; start < len(pairs); start += chunk {
+		end := min(start+chunk, len(pairs))
+		batch := pairs[start:end]
+		if len(batch) == chunk {
+			for i, p := range batch {
+				args[i*2] = p.uuid
+				args[i*2+1] = p.token
+			}
+			if _, err := fullStmt.ExecContext(ctx, args...); err != nil {
+				return err
+			}
+		} else {
+			tailArgs := make([]any, len(batch)*2)
+			for i, p := range batch {
+				tailArgs[i*2] = p.uuid
+				tailArgs[i*2+1] = p.token
+			}
+			tailSQL := "INSERT INTO " + table + "(uuid, " + column + ") VALUES " + strings.TrimSuffix(strings.Repeat("(?,?),", len(batch)), ",")
+			if _, err := tx.ExecContext(ctx, tailSQL, tailArgs...); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

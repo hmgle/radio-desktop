@@ -330,6 +330,15 @@ func (d *remoteMP3Decoder) DecodeWindow(ctx context.Context, startMs, durationMs
 		if err := d.advanceSamples(ctx, skip, nil); err != nil {
 			return nil, err
 		}
+		// Recover any samples >= wantStart decoded during the final buffer read
+		// (which can overshoot wantStart by up to one scratch buffer).
+		if d.ring.contains(wantStart) {
+			cached := d.ring.sliceFrom(wantStart)
+			if len(cached) >= wantCount {
+				return writePCMChunk(d.dataDir, startMs, cached[:wantCount], false)
+			}
+			out = append(out, cached...)
+		}
 	}
 
 	needMore := wantCount - len(out)

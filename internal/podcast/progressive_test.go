@@ -977,3 +977,42 @@ func TestLiveSpeechEndToEnd(t *testing.T) {
 		t.Fatalf("reparse exported VTT: len=%d err=%v", len(reparsed), err)
 	}
 }
+
+func TestMergeSortedCuesPreservesTieOrderAndStability(t *testing.T) {
+	// Existing A(3,4), incoming [B(1,2), C(3,4)] -> must place existing A before incoming C: B, A, C.
+	dst := []model.PodcastTranscriptCue{{StartMs: 3, EndMs: 4, Text: "A"}}
+	got := MergeSortedCues(dst, []model.PodcastTranscriptCue{
+		{StartMs: 1, EndMs: 2, Text: "B"},
+		{StartMs: 3, EndMs: 4, Text: "C"},
+	})
+	wantTexts := []string{"B", "A", "C"}
+	if len(got) != len(wantTexts) {
+		t.Fatalf("len=%d want %d: %+v", len(got), len(wantTexts), got)
+	}
+	for i, w := range wantTexts {
+		if got[i].Text != w {
+			t.Fatalf("idx %d: got %+v, want order %v", i, got, wantTexts)
+		}
+	}
+
+	// Unsorted incoming with equal timestamps must preserve incoming relative order (stable sort)
+	// AND keep existing cues ahead of incoming cues with identical (StartMs, EndMs).
+	dst2 := []model.PodcastTranscriptCue{
+		{StartMs: 5, EndMs: 6, Text: "old1"},
+		{StartMs: 5, EndMs: 6, Text: "old2"},
+	}
+	got2 := MergeSortedCues(dst2, []model.PodcastTranscriptCue{
+		{StartMs: 5, EndMs: 6, Text: "new1"},
+		{StartMs: 1, EndMs: 2, Text: "early"},
+		{StartMs: 5, EndMs: 6, Text: "new2"},
+	})
+	want2 := []string{"early", "old1", "old2", "new1", "new2"}
+	if len(got2) != len(want2) {
+		t.Fatalf("len=%d want %d: %+v", len(got2), len(want2), got2)
+	}
+	for i, w := range want2 {
+		if got2[i].Text != w {
+			t.Fatalf("idx %d: got %+v, want order %v", i, got2, want2)
+		}
+	}
+}

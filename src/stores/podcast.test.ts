@@ -1260,4 +1260,48 @@ describe("podcast store", () => {
     // 1 call for selected show episodes + 1 call for library view (not 2 show calls).
     expect(Service.podcastLibrary).toHaveBeenCalledTimes(2);
   });
+
+  it("C5: ignores stale out-of-order loadQueue and loadDownloads responses after mutations", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+
+    let resolveStaleQueue!: (v: PodcastEpisodeDetail[]) => void;
+    const staleQueueP = new Promise<PodcastEpisodeDetail[]>((r) => {
+      resolveStaleQueue = r;
+    });
+    vi.mocked(Service.podcastListQueue).mockReturnValueOnce(staleQueueP);
+    vi.mocked(Service.podcastQueueClear).mockResolvedValueOnce(undefined);
+
+    const loadP = usePodcast.getState().loadQueue();
+    await usePodcast.getState().queueClear();
+    expect(usePodcast.getState().queue).toEqual([]);
+
+    resolveStaleQueue([sampleEp]);
+    await loadP;
+    expect(usePodcast.getState().queue).toEqual([]);
+
+    // Same guard for loadDownloads: older request finishing after newer request.
+    let resolveOldDl!: (v: PodcastEpisodeDetail[]) => void;
+    const oldDlP = new Promise<PodcastEpisodeDetail[]>((r) => {
+      resolveOldDl = r;
+    });
+    vi.mocked(Service.podcastListDownloads)
+      .mockReturnValueOnce(oldDlP)
+      .mockResolvedValueOnce([]);
+    vi.mocked(Service.podcastDownloadStats).mockResolvedValue({
+      downloads: 0,
+      completed: 0,
+      bytes: 0,
+      availableBytes: 0,
+      directory: "",
+    });
+
+    const dl1 = usePodcast.getState().loadDownloads();
+    await usePodcast.getState().loadDownloads();
+    expect(usePodcast.getState().downloads).toEqual([]);
+
+    resolveOldDl([sampleEp]);
+    await dl1;
+    expect(usePodcast.getState().downloads).toEqual([]);
+  });
 });

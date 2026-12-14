@@ -221,7 +221,7 @@ export function PodcastDiscover() {
                 >
                   ← {m.podcastBackToSearch()}
                 </button>
-                <ChannelArtwork channel={activeChannel} size="md" />
+                <ChannelArtwork channel={activeChannel} />
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-semibold">{activeChannel.name}</p>
                   <p className="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
@@ -344,9 +344,10 @@ export function PodcastDiscover() {
                   </div>
                   <div className="space-y-2">
                     {searchResult!.episodes.map((ep, idx) => (
-                      <DirectoryEpisodeRow
+                      <DirectoryEpisodeCard
+                        variant="row"
                         key={`${ep.trackId || ep.episodeUrl || ep.trackName}-${idx}`}
-                        episode={ep}
+                        ep={ep}
                         onOpenSubscribed={openSubscribedShow}
                         onPreview={openShowPreview}
                       />
@@ -472,6 +473,45 @@ function QuickSubscribeButton({
   );
 }
 
+function ShowCardActions({
+  item,
+  onOpenSubscribed,
+  onPreview,
+  compact = false,
+}: {
+  item: PodcastDirectoryItem;
+  onOpenSubscribed: (feedId: string) => Promise<void>;
+  onPreview: (url: string, fallbackUrl?: string) => void;
+  compact?: boolean;
+}) {
+  const targetUrl = item.feedUrl || item.collectionViewUrl || "";
+  const fallbackUrl = item.feedUrl && item.collectionViewUrl ? item.collectionViewUrl : "";
+  if (item.localFeedId) {
+    return (
+      <button
+        type="button"
+        onClick={() => void onOpenSubscribed(item.localFeedId!)}
+        className={`${compact ? "w-full px-2" : "px-2.5"} rounded-lg bg-emerald-500/15 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-400`}
+      >
+        {m.podcastSubscribed()} →
+      </button>
+    );
+  }
+  return (
+    <>
+      <button
+        type="button"
+        disabled={!targetUrl}
+        onClick={() => onPreview(targetUrl, fallbackUrl)}
+        className={`${compact ? "min-w-0 flex-1 px-2" : "px-2.5"} rounded-lg border border-neutral-300 py-1 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800`}
+      >
+        {m.podcastViewShow()}
+      </button>
+      <QuickSubscribeButton targetUrl={targetUrl} fallbackUrl={fallbackUrl} item={item} />
+    </>
+  );
+}
+
 function ShowGridCard({
   item,
   onOpenSubscribed,
@@ -481,9 +521,6 @@ function ShowGridCard({
   onOpenSubscribed: (feedId: string) => Promise<void>;
   onPreview: (url: string, fallbackUrl?: string) => void;
 }) {
-  const targetUrl = item.feedUrl || item.collectionViewUrl || "";
-  const fallbackUrl = item.feedUrl && item.collectionViewUrl ? item.collectionViewUrl : "";
-  const subscribed = Boolean(item.localFeedId);
   return (
     <div className="flex items-start gap-3 rounded-xl border border-neutral-200 bg-white p-3 dark:border-neutral-800 dark:bg-neutral-900">
       <div className="relative flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-neutral-200 dark:bg-neutral-800">
@@ -505,27 +542,7 @@ function ShowGridCard({
           <p className="mt-0.5 truncate text-[11px] text-neutral-400">{item.primaryGenreName}</p>
         )}
         <div className="mt-2 flex items-center gap-1.5">
-          {subscribed ? (
-            <button
-              type="button"
-              onClick={() => void onOpenSubscribed(item.localFeedId!)}
-              className="rounded-lg bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-400"
-            >
-              {m.podcastSubscribed()} →
-            </button>
-          ) : (
-            <>
-              <button
-                type="button"
-                disabled={!targetUrl}
-                onClick={() => onPreview(targetUrl, fallbackUrl)}
-                className="rounded-lg border border-neutral-300 px-2.5 py-1 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
-              >
-                {m.podcastViewShow()}
-              </button>
-              <QuickSubscribeButton targetUrl={targetUrl} fallbackUrl={fallbackUrl} item={item} />
-            </>
-          )}
+          <ShowCardActions item={item} onOpenSubscribed={onOpenSubscribed} onPreview={onPreview} />
         </div>
       </div>
     </div>
@@ -543,9 +560,6 @@ function ShowShelfCard({
   onOpenSubscribed: (feedId: string) => Promise<void>;
   onPreview: (url: string, fallbackUrl?: string) => void;
 }) {
-  const targetUrl = item.feedUrl || item.collectionViewUrl || "";
-  const fallbackUrl = item.feedUrl && item.collectionViewUrl ? item.collectionViewUrl : "";
-  const subscribed = Boolean(item.localFeedId);
   return (
     <div
       className={`flex flex-col rounded-xl border border-neutral-200 bg-white p-2.5 transition-colors hover:border-neutral-300 dark:border-neutral-800 dark:bg-neutral-900 dark:hover:border-neutral-700 ${
@@ -566,45 +580,24 @@ function ShowShelfCard({
           <p className="mt-0.5 truncate text-[10px] text-neutral-400">{item.primaryGenreName}</p>
         )}
         <div className="mt-auto flex items-center gap-1.5 pt-2.5">
-          {subscribed ? (
-            <button
-              type="button"
-              onClick={() => void onOpenSubscribed(item.localFeedId!)}
-              className="w-full rounded-lg bg-emerald-500/15 px-2 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-400"
-            >
-              {m.podcastSubscribed()} →
-            </button>
-          ) : (
-            <>
-              <button
-                type="button"
-                disabled={!targetUrl}
-                onClick={() => onPreview(targetUrl, fallbackUrl)}
-                className="min-w-0 flex-1 rounded-lg border border-neutral-300 px-2 py-1 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
-              >
-                {m.podcastViewShow()}
-              </button>
-              <QuickSubscribeButton targetUrl={targetUrl} fallbackUrl={fallbackUrl} item={item} />
-            </>
-          )}
+          <ShowCardActions item={item} onOpenSubscribed={onOpenSubscribed} onPreview={onPreview} compact />
         </div>
       </div>
     </div>
   );
 }
 
-function ChannelArtwork({ channel, size = "md" }: { channel: PodcastDirectoryChannel; size?: "sm" | "md" }) {
+function ChannelArtwork({ channel }: { channel: PodcastDirectoryChannel }) {
   const arts = (channel.artworks && channel.artworks.length > 0
     ? channel.artworks
     : channel.artworkUrl
       ? [channel.artworkUrl]
       : []
   ).slice(0, 4);
-  const dim = size === "sm" ? "h-14 w-14" : "h-14 w-14";
 
   if (arts.length >= 2) {
     return (
-      <div className={`grid ${dim} shrink-0 grid-cols-2 grid-rows-2 gap-0.5 overflow-hidden rounded-xl bg-neutral-200 dark:bg-neutral-800`}>
+      <div className="grid h-14 w-14 shrink-0 grid-cols-2 grid-rows-2 gap-0.5 overflow-hidden rounded-xl bg-neutral-200 dark:bg-neutral-800">
         {arts.map((src, i) => (
           <img key={i} src={src} alt="" className="h-full w-full object-cover" />
         ))}
@@ -616,7 +609,7 @@ function ChannelArtwork({ channel, size = "md" }: { channel: PodcastDirectoryCha
     );
   }
   return (
-    <div className={`flex ${dim} shrink-0 items-center justify-center overflow-hidden rounded-xl bg-neutral-200 dark:bg-neutral-800`}>
+    <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-neutral-200 dark:bg-neutral-800">
       {arts[0] ? (
         <img src={arts[0]} alt="" className="h-full w-full object-cover" />
       ) : (
@@ -650,7 +643,7 @@ function ChannelCard({
         expanded ? "w-full" : "w-64 shrink-0"
       }`}
     >
-      <ChannelArtwork channel={channel} size="md" />
+      <ChannelArtwork channel={channel} />
       <div className="min-w-0 flex-1">
         <p title={channel.name} className="truncate text-sm font-semibold">
           {channel.name}
@@ -694,7 +687,7 @@ function TopResultCard({
       ch.showCount > 1 ? m.podcastChannelShowsCount(ch.showCount) : m.podcastChannelPublisher();
     return (
       <div className="flex w-72 shrink-0 items-start gap-3 rounded-xl border border-neutral-200 bg-white p-3 sm:w-80 dark:border-neutral-800 dark:bg-neutral-900">
-        <ChannelArtwork channel={ch} size="sm" />
+        <ChannelArtwork channel={ch} />
         <div className="min-w-0 flex-1">
           <span className="inline-block rounded bg-indigo-500/12 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:text-indigo-300">
             {m.podcastTypeChannel()}
@@ -719,7 +712,8 @@ function TopResultCard({
 
   if (result.kind === "episode" && result.episode) {
     return (
-      <TopEpisodeResultCard
+      <DirectoryEpisodeCard
+        variant="card"
         ep={result.episode}
         onOpenSubscribed={onOpenSubscribed}
         onPreview={onPreview}
@@ -729,8 +723,6 @@ function TopResultCard({
 
   if (result.show) {
     const show = result.show;
-    const targetUrl = show.feedUrl || show.collectionViewUrl || "";
-    const fallbackUrl = show.feedUrl && show.collectionViewUrl ? show.collectionViewUrl : "";
     return (
       <div className="flex w-72 shrink-0 items-start gap-3 rounded-xl border border-neutral-200 bg-white p-3 sm:w-80 dark:border-neutral-800 dark:bg-neutral-900">
         <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-neutral-200 dark:bg-neutral-800">
@@ -747,27 +739,7 @@ function TopResultCard({
             {show.artistName}
           </p>
           <div className="mt-2 flex items-center gap-1.5">
-            {show.localFeedId ? (
-              <button
-                type="button"
-                onClick={() => void onOpenSubscribed(show.localFeedId!)}
-                className="rounded-lg bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-400"
-              >
-                {m.podcastSubscribed()} →
-              </button>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  disabled={!targetUrl}
-                  onClick={() => onPreview(targetUrl, fallbackUrl)}
-                  className="rounded-lg border border-neutral-300 px-2.5 py-1 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
-                >
-                  {m.podcastViewShow()}
-                </button>
-                <QuickSubscribeButton targetUrl={targetUrl} fallbackUrl={fallbackUrl} item={show} />
-              </>
-            )}
+            <ShowCardActions item={show} onOpenSubscribed={onOpenSubscribed} onPreview={onPreview} />
           </div>
         </div>
       </div>
@@ -805,12 +777,14 @@ function playDirectoryEpisode(ep: PodcastDirectoryEpisode) {
   });
 }
 
-function TopEpisodeResultCard({
+function DirectoryEpisodeCard({
   ep,
+  variant,
   onOpenSubscribed,
   onPreview,
 }: {
   ep: PodcastDirectoryEpisode;
+  variant: "card" | "row";
   onOpenSubscribed: (feedId: string) => Promise<void>;
   onPreview: (url: string, fallbackUrl?: string) => void;
 }) {
@@ -826,14 +800,54 @@ function TopEpisodeResultCard({
   const active = isCurrent && (playState === "playing" || playState === "connecting");
   const targetUrl = ep.feedUrl || ep.collectionViewUrl || "";
   const fallbackUrl = ep.feedUrl && ep.collectionViewUrl ? ep.collectionViewUrl : "";
-  const meta = [ep.collectionName, formatDurationMs(ep.durationMs)].filter(Boolean).join(" · ");
+  const isCard = variant === "card";
+  const meta = (isCard
+    ? [ep.collectionName, formatDurationMs(ep.durationMs)]
+    : [ep.collectionName, formatPublished(ep.published), formatDurationMs(ep.durationMs)]
+  )
+    .filter(Boolean)
+    .join(" · ");
+  const btnPy = isCard ? "py-1" : "py-1.5";
+  const actions = (
+    <>
+      {ep.episodeUrl && (
+        <button
+          type="button"
+          onClick={() => playDirectoryEpisode(ep)}
+          className={`rounded-lg bg-[var(--accent)] px-2.5 ${btnPy} text-xs font-medium text-white hover:opacity-95`}
+        >
+          {active ? m.pause() : m.play()}
+        </button>
+      )}
+      {ep.localFeedId ? (
+        <button
+          type="button"
+          onClick={() => void onOpenSubscribed(ep.localFeedId!)}
+          className={`rounded-lg bg-emerald-500/15 px-2.5 ${btnPy} text-xs font-medium text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-400`}
+        >
+          {m.podcastSubscribed()} →
+        </button>
+      ) : (
+        <button
+          type="button"
+          disabled={!targetUrl}
+          onClick={() => onPreview(targetUrl, fallbackUrl)}
+          className={`rounded-lg border border-neutral-300 px-2.5 ${btnPy} text-xs hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800`}
+        >
+          {m.podcastViewShow()}
+        </button>
+      )}
+    </>
+  );
 
   return (
     <div
-      className={`flex w-72 shrink-0 items-start gap-3 rounded-xl border p-3 sm:w-80 ${
+      className={`flex items-start gap-3 rounded-xl border p-3 ${isCard ? "w-72 shrink-0 sm:w-80" : "transition-colors"} ${
         isCurrent
           ? "border-[var(--accent)]/50 bg-[var(--accent)]/6 dark:bg-[var(--accent)]/12"
-          : "border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900"
+          : isCard
+            ? "border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900"
+            : "border-neutral-200 bg-white hover:border-neutral-300 dark:border-neutral-800 dark:bg-neutral-900 dark:hover:border-neutral-700"
       }`}
     >
       <button
@@ -866,174 +880,40 @@ function TopEpisodeResultCard({
           </span>
         )}
       </button>
-      <div className="min-w-0 flex-1">
-        <span className="inline-block rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
-          {m.podcastTypeEpisode()}
-        </span>
-        <p title={ep.trackName} className="mt-1 truncate text-sm font-semibold">
-          {ep.trackName}
-        </p>
-        <p title={meta} className="mt-0.5 truncate text-xs text-neutral-500 dark:text-neutral-400">
-          {meta}
-        </p>
-        <div className="mt-2 flex flex-wrap items-center gap-1.5">
-          {ep.episodeUrl && (
-            <button
-              type="button"
-              onClick={() => playDirectoryEpisode(ep)}
-              className="rounded-lg bg-[var(--accent)] px-2.5 py-1 text-xs font-medium text-white hover:opacity-95"
-            >
-              {active ? m.pause() : m.play()}
-            </button>
-          )}
-          {ep.localFeedId ? (
-            <button
-              type="button"
-              onClick={() => void onOpenSubscribed(ep.localFeedId!)}
-              className="rounded-lg bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-400"
-            >
-              {m.podcastSubscribed()} →
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={!targetUrl}
-              onClick={() => onPreview(targetUrl, fallbackUrl)}
-              className="rounded-lg border border-neutral-300 px-2.5 py-1 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
-            >
-              {m.podcastViewShow()}
-            </button>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function DirectoryEpisodeRow({
-  episode,
-  onOpenSubscribed,
-  onPreview,
-}: {
-  episode: PodcastDirectoryEpisode;
-  onOpenSubscribed: (feedId: string) => Promise<void>;
-  onPreview: (url: string, fallbackUrl?: string) => void;
-}) {
-  const isCurrent = useRadio((s) =>
-    isMatchingPodcastEpisode(s, {
-      url: episode.episodeUrl,
-      guid: episode.episodeGuid,
-      feedId: episode.localFeedId,
-    }),
-  );
-  const playState = useRadio((s) =>
-    isMatchingPodcastEpisode(s, {
-      url: episode.episodeUrl,
-      guid: episode.episodeGuid,
-      feedId: episode.localFeedId,
-    })
-      ? s.playState
-      : null,
-  );
-  const playing = isCurrent && playState === "playing";
-  const active = isCurrent && (playState === "playing" || playState === "connecting");
-  const targetUrl = episode.feedUrl || episode.collectionViewUrl || "";
-  const fallbackUrl = episode.feedUrl && episode.collectionViewUrl ? episode.collectionViewUrl : "";
-  const meta = [
-    episode.collectionName,
-    formatPublished(episode.published),
-    formatDurationMs(episode.durationMs),
-  ]
-    .filter(Boolean)
-    .join(" · ");
-
-  return (
-    <div
-      className={`flex items-start gap-3 rounded-xl border p-3 transition-colors ${
-        isCurrent
-          ? "border-[var(--accent)]/50 bg-[var(--accent)]/6 dark:bg-[var(--accent)]/12"
-          : "border-neutral-200 bg-white hover:border-neutral-300 dark:border-neutral-800 dark:bg-neutral-900 dark:hover:border-neutral-700"
-      }`}
-    >
-      <button
-        type="button"
-        disabled={!episode.episodeUrl}
-        onClick={() => playDirectoryEpisode(episode)}
-        aria-label={active ? m.pause() : m.play()}
-        title={active ? m.pause() : m.play()}
-        className="relative flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-neutral-200 disabled:cursor-default dark:bg-neutral-800"
+      <div
+        className={`min-w-0 flex-1 ${!isCard && ep.episodeUrl ? "cursor-pointer" : ""}`}
+        onClick={
+          !isCard
+            ? () => {
+                if (ep.episodeUrl) playDirectoryEpisode(ep);
+              }
+            : undefined
+        }
       >
-        <CoverImage src={episode.artworkUrl} className="h-14 w-14 object-cover" />
-        {episode.episodeUrl && (
-          <span
-            className={`absolute inset-0 flex items-center justify-center transition-opacity ${
-              active ? "bg-black/45 opacity-100" : "bg-black/35 opacity-0 hover:opacity-100"
-            }`}
-          >
-            {playing ? (
-              <EqBars />
-            ) : active ? (
-              <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" className="h-5 w-5 text-white">
-                <rect x="6" y="5" width="4" height="14" rx="1" />
-                <rect x="14" y="5" width="4" height="14" rx="1" />
-              </svg>
-            ) : (
-              <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" className="ml-0.5 h-5 w-5 text-white">
-                <path d="M8 5.5v13a.6.6 0 0 0 .92.5l10.2-6.5a.6.6 0 0 0 0-1L8.92 5A.6.6 0 0 0 8 5.5z" />
-              </svg>
-            )}
+        {isCard && (
+          <span className="inline-block rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+            {m.podcastTypeEpisode()}
           </span>
         )}
-      </button>
-      <div
-        className={`min-w-0 flex-1 ${episode.episodeUrl ? "cursor-pointer" : ""}`}
-        onClick={() => {
-          if (episode.episodeUrl) playDirectoryEpisode(episode);
-        }}
-      >
-        <p title={episode.trackName} className="line-clamp-1 text-sm font-medium">
-          {episode.trackName}
+        <p
+          title={ep.trackName}
+          className={isCard ? "mt-1 truncate text-sm font-semibold" : "line-clamp-1 text-sm font-medium"}
+        >
+          {ep.trackName}
         </p>
         {meta && (
           <p title={meta} className="mt-0.5 truncate text-xs text-neutral-500 dark:text-neutral-400">
             {meta}
           </p>
         )}
-        {episode.description && (
+        {!isCard && ep.description && (
           <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-neutral-600 dark:text-neutral-300">
-            {episode.description}
+            {ep.description}
           </p>
         )}
+        {isCard && <div className="mt-2 flex flex-wrap items-center gap-1.5">{actions}</div>}
       </div>
-      <div className="flex shrink-0 items-center gap-1.5 self-center">
-        {episode.episodeUrl && (
-          <button
-            type="button"
-            onClick={() => playDirectoryEpisode(episode)}
-            className="rounded-lg bg-[var(--accent)] px-2.5 py-1.5 text-xs font-medium text-white hover:opacity-95"
-          >
-            {active ? m.pause() : m.play()}
-          </button>
-        )}
-        {episode.localFeedId ? (
-          <button
-            type="button"
-            onClick={() => void onOpenSubscribed(episode.localFeedId!)}
-            className="rounded-lg bg-emerald-500/15 px-2.5 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-400"
-          >
-            {m.podcastSubscribed()} →
-          </button>
-        ) : (
-          <button
-            type="button"
-            disabled={!targetUrl}
-            onClick={() => onPreview(targetUrl, fallbackUrl)}
-            className="rounded-lg border border-neutral-300 px-2.5 py-1.5 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
-          >
-            {m.podcastViewShow()}
-          </button>
-        )}
-      </div>
+      {!isCard && <div className="flex shrink-0 items-center gap-1.5 self-center">{actions}</div>}
     </div>
   );
 }

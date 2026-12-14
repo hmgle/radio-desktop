@@ -60,6 +60,11 @@ type Manager struct {
 	running       map[string]uint64
 	flights       map[string]*refreshFlight
 	refreshSem    chan struct{}
+
+	// Serializes download control transitions (enqueue/pause/cancel/remove)
+	// against worker finalization (rename + CAS) without holding locks across
+	// network I/O or callbacks.
+	dlStateMu sync.Mutex
 }
 
 // ManagerConfig configures a podcast Manager.
@@ -249,11 +254,15 @@ func (m *Manager) EnqueueDownload(episodeID string) (model.PodcastDownload, erro
 	if err != nil {
 		return model.PodcastDownload{}, err
 	}
+
+	m.dlStateMu.Lock()
 	existing, found, err := m.store.GetPodcastDownload(episodeID)
 	if err != nil {
+		m.dlStateMu.Unlock()
 		return model.PodcastDownload{}, err
 	}
 	if found && existing.OfflinePath(ep.PodcastEpisode) != "" {
+		m.dlStateMu.Unlock()
 		return existing, nil
 	}
 	dl := existing
@@ -268,7 +277,14 @@ func (m *Manager) EnqueueDownload(episodeID string) (model.PodcastDownload, erro
 	dl.EnqueuedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	dl.Generation++
 	if err := m.store.SavePodcastDownload(dl); err != nil {
+		m.dlStateMu.Unlock()
 		return model.PodcastDownload{}, err
+	}
+	cancel := m.activeCancel(episodeID)
+	m.dlStateMu.Unlock()
+
+	if cancel != nil {
+		cancel()
 	}
 	m.emitProgress(dl)
 	m.emitChanged("downloads")
@@ -292,19 +308,23 @@ func (m *Manager) RemoveDownload(episodeID string) error {
 		return err
 	}
 	defer m.releaseDownloadOp(episodeID)
-	m.cancelActive(episodeID)
+	dlDir := m.downloadDir()
+
+	m.dlStateMu.Lock()
 	dl, found, err := m.store.GetPodcastDownload(episodeID)
 	if err != nil {
+		m.dlStateMu.Unlock()
 		return err
 	}
 	if !found {
+		m.dlStateMu.Unlock()
 		return nil
 	}
 	if dl.Path != "" {
 		_ = os.Remove(dl.Path)
 	}
-	_ = os.Remove(DownloadPath(m.downloadDir(), episodeID))
-	_ = os.Remove(stagingPath(m.downloadDir(), episodeID))
+	_ = os.Remove(DownloadPath(dlDir, episodeID))
+	_ = os.Remove(stagingPath(dlDir, episodeID))
 
 	dl.State = model.DownloadRemoved
 	dl.Bytes = 0
@@ -314,7 +334,14 @@ func (m *Manager) RemoveDownload(episodeID string) error {
 	dl.RetryAt = ""
 	dl.Generation++
 	if err := m.store.SavePodcastDownload(dl); err != nil {
+		m.dlStateMu.Unlock()
 		return err
+	}
+	cancel := m.activeCancel(episodeID)
+	m.dlStateMu.Unlock()
+
+	if cancel != nil {
+		cancel()
 	}
 	m.emitProgress(dl)
 	m.emitChanged("downloads")
@@ -326,15 +353,20 @@ func (m *Manager) transitionDownload(episodeID, targetState string, removeStagin
 		return model.PodcastDownload{}, err
 	}
 	defer m.releaseDownloadOp(episodeID)
-	m.cancelActive(episodeID)
+	dlDir := m.downloadDir()
+
+	m.dlStateMu.Lock()
 	dl, found, err := m.store.GetPodcastDownload(episodeID)
 	if err != nil {
+		m.dlStateMu.Unlock()
 		return model.PodcastDownload{}, err
 	}
 	if !found {
+		m.dlStateMu.Unlock()
 		return model.PodcastDownload{}, store.ErrPodcastNotFound
 	}
 	if dl.State == model.DownloadComplete {
+		m.dlStateMu.Unlock()
 		return dl, nil
 	}
 	dl.State = targetState
@@ -343,23 +375,28 @@ func (m *Manager) transitionDownload(episodeID, targetState string, removeStagin
 	dl.Generation++
 	if removeStaging {
 		dl.Bytes = 0
-		_ = os.Remove(stagingPath(m.downloadDir(), episodeID))
+		_ = os.Remove(stagingPath(dlDir, episodeID))
 	}
 	if err := m.store.SavePodcastDownload(dl); err != nil {
+		m.dlStateMu.Unlock()
 		return model.PodcastDownload{}, err
+	}
+	cancel := m.activeCancel(episodeID)
+	m.dlStateMu.Unlock()
+
+	if cancel != nil {
+		cancel()
 	}
 	m.emitProgress(dl)
 	m.emitChanged("downloads")
 	return dl, nil
 }
 
-func (m *Manager) cancelActive(episodeID string) {
+func (m *Manager) activeCancel(episodeID string) context.CancelFunc {
 	m.mu.Lock()
 	cancel := m.active[episodeID]
 	m.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
+	return cancel
 }
 
 // DownloadStats summarizes offline download counts and disk usage.
@@ -435,19 +472,29 @@ func (m *Manager) scheduleTick() {
 				continue
 			}
 		}
-		m.mu.Lock()
-		busy := len(m.active) >= maxConcurrentDownloads
-		_, running := m.active[item.EpisodeID]
-		m.mu.Unlock()
-		if busy || running || m.isSubtitleBusy(item.EpisodeID) {
+		if m.isSubtitleBusy(item.EpisodeID) {
 			continue
 		}
 		if err := m.acquireDownloadOp(item.EpisodeID); err != nil {
 			continue
 		}
 
+		// Serialize ClaimPodcastDownload + m.active registration under dlStateMu -> mu
+		// so Pause/Cancel/Remove/Enqueue can never interleave between DB claim and
+		// worker registration or collide on the same Generation.
+		m.dlStateMu.Lock()
+		m.mu.Lock()
+		busy := len(m.active) >= maxConcurrentDownloads
+		_, running := m.active[item.EpisodeID]
+		m.mu.Unlock()
+		if busy || running {
+			m.dlStateMu.Unlock()
+			m.releaseDownloadOp(item.EpisodeID)
+			continue
+		}
 		claimed, ok, err := m.store.ClaimPodcastDownload(item)
 		if err != nil || !ok {
+			m.dlStateMu.Unlock()
 			m.releaseDownloadOp(item.EpisodeID)
 			continue
 		}
@@ -456,6 +503,8 @@ func (m *Manager) scheduleTick() {
 		m.active[item.EpisodeID] = dlCancel
 		m.wg.Add(1)
 		m.mu.Unlock()
+		m.dlStateMu.Unlock()
+
 		if m.onActiveDownloadsDelta != nil {
 			m.onActiveDownloadsDelta()
 		}

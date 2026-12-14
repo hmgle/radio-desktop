@@ -776,3 +776,105 @@ func TestPodcastLoadFeedTranscriptBypassesPartialAndProtectsComplete(t *testing.
 		t.Fatalf("expected complete import protected, got %+v", snapProtected)
 	}
 }
+
+func TestInvariantC7_DoneStateReadableRestartableAndFinalResetOrdered(t *testing.T) {
+	svc, _, eps := setupPodcastTestService(t, []model.PodcastEpisode{
+		{GUID: "c7-ep1", Title: "Ep 1", URL: "https://cdn.example/c7-1.mp3", DurationMs: 15000},
+		{GUID: "c7-ep2", Title: "Ep 2", URL: "https://cdn.example/c7-2.mp3", DurationMs: 15000},
+	})
+	ep1, ep2 := eps[0], eps[1]
+	svc.subtitleCheckFn = func(context.Context, speech.Config) error { return nil }
+
+	var (
+		mu             sync.Mutex
+		events         []string
+		ep1FinalReset  bool
+		ep2Started     bool
+		snapOnDone     PodcastTranscriptSnapshot
+		snapOnDoneErr  error
+		startOnDoneErr error
+	)
+	ep2Done := make(chan struct{}, 1)
+
+	svc.subtitleCuesHook = func(ev PodcastSubtitleCuesEvent) {
+		mu.Lock()
+		if ev.EpisodeID == ep1.ID && ev.Reset && ev.Complete {
+			ep1FinalReset = true
+			events = append(events, "ep1:final-reset")
+			// While emitting ep1's final Reset:true, the slot must still be held so
+			// a second job cannot slip in and get clobbered by this Reset:true.
+			mu.Unlock()
+			if _, err := svc.PodcastStartTranscription(ep2.ID, 0); !errors.Is(err, podcast.ErrSubtitleBusy) {
+				t.Errorf("expected ErrSubtitleBusy during ep1 final Reset emission, got %v", err)
+			}
+			return
+		}
+		if ev.EpisodeID == ep2.ID && ev.Reset && ev.Complete {
+			events = append(events, "ep2:final-reset")
+		}
+		mu.Unlock()
+	}
+
+	svc.subtitleStateHook = func(st PodcastSubtitleState) {
+		if st.EpisodeID == ep1.ID && st.Status == "done" {
+			mu.Lock()
+			events = append(events, "ep1:done")
+			mu.Unlock()
+			// Immediately upon seeing Status=="done", persisted transcript must be
+			// readable AND starting a new transcription job must succeed (not busy).
+			snap, err := svc.PodcastLoadTranscriptDetailed(context.Background(), ep1.ID)
+			_, startErr := svc.PodcastStartTranscription(ep2.ID, 0)
+			mu.Lock()
+			snapOnDone = snap
+			snapOnDoneErr = err
+			startOnDoneErr = startErr
+			ep2Started = startErr == nil
+			mu.Unlock()
+		} else if st.EpisodeID == ep2.ID && st.Status == "done" {
+			select {
+			case ep2Done <- struct{}{}:
+			default:
+			}
+		}
+	}
+
+	svc.subtitleGenerateFn = func(ctx context.Context, params podcast.ProgressiveParams) ([]model.PodcastTranscriptCue, error) {
+		cue := model.PodcastTranscriptCue{StartMs: 0, EndMs: 1000, Text: "Cue for " + params.Episode.Title}
+		if params.OnCues != nil {
+			params.OnCues(false, []model.PodcastTranscriptCue{cue})
+		}
+		// Persist complete cache just like real GenerateProgressiveTranscript.
+		vtt := filepath.Join(t.TempDir(), params.Episode.ID+".vtt")
+		if err := os.WriteFile(vtt, []byte("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\n"+cue.Text+"\n"), 0o644); err != nil {
+			return nil, err
+		}
+		if _, err := podcast.ImportTranscript(params.DataDir, params.Episode, vtt); err != nil {
+			return nil, err
+		}
+		return []model.PodcastTranscriptCue{cue}, nil
+	}
+
+	if _, err := svc.PodcastStartTranscription(ep1.ID, 0); err != nil {
+		t.Fatalf("start ep1: %v", err)
+	}
+	select {
+	case <-ep2Done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for ep2 completion")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !ep1FinalReset {
+		t.Fatal("missing ep1 final Reset:true event")
+	}
+	if snapOnDoneErr != nil || !snapOnDone.Complete || len(snapOnDone.Cues) != 1 || snapOnDone.Job.Status != "done" {
+		t.Fatalf("unexpected snapshot on done: %+v err=%v", snapOnDone, snapOnDoneErr)
+	}
+	if startOnDoneErr != nil || !ep2Started {
+		t.Fatalf("failed to immediately start ep2 on ep1 done: err=%v", startOnDoneErr)
+	}
+	if len(events) < 3 || events[0] != "ep1:final-reset" || events[1] != "ep1:done" || events[2] != "ep2:final-reset" {
+		t.Fatalf("unexpected event order: %v", events)
+	}
+}

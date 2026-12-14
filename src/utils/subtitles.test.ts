@@ -45,6 +45,90 @@ describe("mergeSortedCues", () => {
     ]);
     expect(merged.map((c) => c.startMs)).toEqual([15000, 60000, 62500, 63000]);
   });
+
+  it("C10: deduplicates exact duplicates on empty existing and same-timestamp collisions", () => {
+    const dupInitial = mergeSortedCues(
+      [],
+      [
+        { startMs: 1000, endMs: 2000, text: "hi" },
+        { startMs: 1000, endMs: 2000, text: "hi" },
+      ],
+    );
+    expect(dupInitial).toEqual([{ startMs: 1000, endMs: 2000, text: "hi" }]);
+
+    const collision = mergeSortedCues(
+      [
+        { startMs: 1000, endMs: 2000, text: "A" },
+        { startMs: 1000, endMs: 2000, text: "B" },
+      ],
+      [{ startMs: 1000, endMs: 2000, text: "A" }],
+    );
+    expect(collision).toEqual([
+      { startMs: 1000, endMs: 2000, text: "A" },
+      { startMs: 1000, endMs: 2000, text: "B" },
+    ]);
+  });
+
+  it("preserves existing-before-incoming order on boundary ties and handles large same-timestamp bursts linearly", () => {
+    const tieMerged = mergeSortedCues(
+      [{ startMs: 3, endMs: 4, text: "A" }],
+      [
+        { startMs: 1, endMs: 2, text: "B" },
+        { startMs: 3, endMs: 4, text: "C" },
+      ],
+    );
+    expect(tieMerged.map((c) => c.text)).toEqual(["B", "A", "C"]);
+
+    // 5,000 cues sharing identical (startMs, endMs) with distinct text + duplicates:
+    // linear-time lazy Set keeps this fast while deduplicating every repeat.
+    const burst = Array.from({ length: 5000 }, (_, i) => ({
+      startMs: 1000,
+      endMs: 2000,
+      text: `line-${i % 2500}`,
+    }));
+    const deduped = mergeSortedCues([], burst);
+    expect(deduped).toHaveLength(2500);
+    expect(deduped[0]!.text).toBe("line-0");
+    expect(deduped[2499]!.text).toBe("line-2499");
+  });
+});
+
+describe("V4: SubtitleIndex property oracle", () => {
+  it("matches brute-force linear scan across randomized overlapping cue sets and edge positions", () => {
+    let seed = 0x12345678;
+    const nextRand = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 0x100000000;
+    };
+
+    for (let trial = 0; trial < 100; trial++) {
+      const n = Math.floor(nextRand() * 40);
+      const cues = Array.from({ length: n }, (_, i) => {
+        const startMs = Math.floor(nextRand() * 5000);
+        const endMs = startMs + 1 + Math.floor(nextRand() * 2000);
+        return { startMs, endMs, text: `c${i}` };
+      }).sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
+
+      const idx = new SubtitleIndex(cues);
+      const probePoints = [-10, 0, Number.NaN, 10000];
+      for (const c of cues) {
+        probePoints.push(c.startMs - 1, c.startMs, c.endMs - 1, c.endMs);
+      }
+      for (const pos of probePoints) {
+        const got = idx.query(pos);
+        const wantActive: number[] = [];
+        let wantAnchor = -1;
+        for (let i = 0; i < cues.length; i++) {
+          const c = cues[i]!;
+          if (c.startMs <= pos) {
+            wantAnchor = i;
+            if (pos < c.endMs) wantActive.push(i);
+          }
+        }
+        expect(got).toEqual({ activeIndices: wantActive, anchorIndex: wantAnchor });
+      }
+    }
+  });
 });
 
 describe("isSpeechSetupError", () => {

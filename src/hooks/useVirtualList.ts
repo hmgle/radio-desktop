@@ -19,7 +19,7 @@ export function useVirtualList(
   itemHeight: number,
   overscan = 8,
 ): VirtualRange {
-  const [scrollTop, setScrollTop] = useState(0);
+  const [scrollRow, setScrollRow] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(0);
 
   useEffect(() => {
@@ -28,7 +28,11 @@ export function useVirtualList(
     const measure = () => setViewportHeight(el.clientHeight);
     measure();
 
-    const onScroll = () => setScrollTop(el.scrollTop);
+    const onScroll = () => {
+      const row = Math.max(0, Math.floor(el.scrollTop / itemHeight));
+      setScrollRow((prev) => (prev === row ? prev : row));
+    };
+    onScroll();
     el.addEventListener("scroll", onScroll, { passive: true });
 
     let ro: ResizeObserver | null = null;
@@ -40,7 +44,7 @@ export function useVirtualList(
       el.removeEventListener("scroll", onScroll);
       ro?.disconnect();
     };
-  }, [containerRef]);
+  }, [containerRef, itemHeight]);
 
   const scrollToIndex = useCallback(
     (index: number) => {
@@ -65,7 +69,8 @@ export function useVirtualList(
     if (!el || viewportHeight <= 0) return;
     const maxScroll = Math.max(0, itemCount * itemHeight - viewportHeight);
     if (el.scrollTop > maxScroll) el.scrollTop = maxScroll;
-    setScrollTop((prev) => (prev > maxScroll ? maxScroll : prev));
+    const maxRow = Math.max(0, Math.floor(maxScroll / itemHeight));
+    setScrollRow((prev) => (prev > maxRow ? maxRow : prev));
   }, [containerRef, itemCount, itemHeight, viewportHeight]);
 
   // When unmeasured (e.g. initial SSR/jsdom test render), render items directly
@@ -80,11 +85,11 @@ export function useVirtualList(
     };
   }
 
-  const maxScrollTop = Math.max(0, itemCount * itemHeight - viewportHeight);
-  const clampedScrollTop = Math.min(Math.max(0, scrollTop), maxScrollTop);
+  const maxScrollRow = Math.max(0, Math.floor(Math.max(0, itemCount * itemHeight - viewportHeight) / itemHeight));
+  const clampedRow = Math.min(Math.max(0, scrollRow), maxScrollRow);
   const visibleCount = Math.ceil(viewportHeight / itemHeight) + overscan * 2;
   const maxStart = Math.max(0, itemCount - 1);
-  const start = Math.min(maxStart, Math.max(0, Math.floor(clampedScrollTop / itemHeight) - overscan));
+  const start = Math.min(maxStart, Math.max(0, clampedRow - overscan));
   const end = Math.min(itemCount, Math.max(start + 1, start + visibleCount));
   return {
     start,

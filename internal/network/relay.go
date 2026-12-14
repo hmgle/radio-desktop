@@ -294,6 +294,9 @@ func (r *relay) rewritePlaylist(data []byte, base *url.URL) ([]byte, error) {
 			// Native parsers may accept malformed unquoted URI attributes.
 			// Refuse any attribute we cannot rewrite, rather than allowing
 			// an upstream URL to reach a platform's own network stack.
+			if !strings.Contains(line, "URI=") {
+				continue
+			}
 			if len(playlistURIAttribute.FindAllStringIndex(line, -1)) != len(playlistURI.FindAllStringIndex(line, -1)) {
 				return nil, errors.New("malformed playlist URI")
 			}

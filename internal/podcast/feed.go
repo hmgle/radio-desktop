@@ -1241,21 +1241,31 @@ func parseDurationMs(value string) (int64, bool) {
 	return int64(ms), true
 }
 
-var dateLayouts = []string{
-	time.RFC3339Nano,
-	time.RFC3339,
-	time.RFC1123Z,
-	time.RFC1123,
-	time.RFC822Z,
-	time.RFC822,
-	"Mon, 2 Jan 2006 15:04:05 -0700",
-	"Mon, 2 Jan 2006 15:04:05 MST",
-	"2 Jan 2006 15:04:05 -0700",
-	"2 Jan 2006 15:04:05 MST",
-	"Mon, 02 Jan 2006 15:04:05 -07:00",
-	"2006-01-02 15:04:05",
-	"2006-01-02",
-}
+var (
+	dateLayoutsISO = []string{
+		time.RFC3339,
+		time.RFC3339Nano,
+		"2006-01-02 15:04:05",
+		"2006-01-02",
+		"2 Jan 2006 15:04:05 -0700",
+		"2 Jan 2006 15:04:05 MST",
+		time.RFC822Z,
+		time.RFC822,
+	}
+	dateLayoutsRFC = []string{
+		time.RFC1123Z,
+		"Mon, 2 Jan 2006 15:04:05 -0700",
+		time.RFC1123,
+		"Mon, 2 Jan 2006 15:04:05 MST",
+		"Mon, 02 Jan 2006 15:04:05 -07:00",
+		time.RFC822Z,
+		time.RFC822,
+		"2 Jan 2006 15:04:05 -0700",
+		"2 Jan 2006 15:04:05 MST",
+		time.RFC3339,
+		time.RFC3339Nano,
+	}
+)
 
 func parsePublished(raw string) string {
 	s := strings.TrimSpace(raw)
@@ -1263,7 +1273,11 @@ func parsePublished(raw string) string {
 		return ""
 	}
 	tryParse := func(candidate string) (time.Time, bool) {
-		for _, layout := range dateLayouts {
+		layouts := dateLayoutsRFC
+		if len(candidate) > 0 && candidate[0] >= '0' && candidate[0] <= '9' {
+			layouts = dateLayoutsISO
+		}
+		for _, layout := range layouts {
 			if t, err := time.Parse(layout, candidate); err == nil {
 				return t.UTC(), true
 			}

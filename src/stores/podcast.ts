@@ -69,6 +69,42 @@ async function fetchLibraryRange(
   return { items, total };
 }
 
+async function runWithError(fn: () => Promise<void>) {
+  try {
+    await fn();
+  } catch (e) {
+    notifyError(e);
+  }
+}
+
+async function runDownloadOp(fn: () => Promise<unknown>, get: () => PodcastState) {
+  try {
+    await fn();
+    void get().loadDownloads();
+  } catch (e) {
+    notifyError(e);
+  }
+}
+
+async function runSpeechOp(
+  fn: () => Promise<unknown>,
+  get: () => PodcastState,
+  opts: { ignoreCanceled?: boolean; refreshOnError?: boolean } = {},
+): Promise<boolean> {
+  const { ignoreCanceled = false, refreshOnError = true } = opts;
+  try {
+    await fn();
+    await get().refreshSpeechStatus();
+    return true;
+  } catch (e) {
+    if (refreshOnError) await get().refreshSpeechStatus();
+    if (!ignoreCanceled || !String(e).includes("context canceled")) {
+      notifyError(e);
+    }
+    return false;
+  }
+}
+
 interface PodcastState {
   // Subscriptions & show detail
   feeds: PodcastFeed[];
@@ -268,6 +304,8 @@ let transcriptSeq = 0;
 let speechDoctorSeq = 0;
 let speechModelsSeq = 0;
 let speechTaskSeq = 0;
+let queueSeq = 0;
+let downloadsSeq = 0;
 let pendingIncremental: { seq: number; episodeId: string; cues: PodcastTranscriptCue[] } | null = null;
 
 interface SubscriptionMutation {
@@ -1816,122 +1854,84 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   },
 
   loadQueue: async () => {
+    const seq = ++queueSeq;
     set({ queueLoading: true });
     try {
       const queue = await Service.podcastListQueue();
-      set({ queue, queueLoading: false });
+      if (seq === queueSeq) {
+        set({ queue, queueLoading: false });
+      }
     } catch (e) {
-      set({ queueLoading: false });
-      notifyError(e, () => get().loadQueue());
+      if (seq === queueSeq) {
+        set({ queueLoading: false });
+        notifyError(e, () => get().loadQueue());
+      }
     }
   },
 
   queueAdd: async (episodeId) => {
-    try {
+    await runWithError(async () => {
       await Service.podcastQueueAdd(episodeId);
       await get().loadQueue();
-    } catch (e) {
-      notifyError(e);
-    }
+    });
   },
 
   queueNext: async (episodeId, afterEpisodeId = "") => {
-    try {
+    await runWithError(async () => {
       await Service.podcastQueueNext(episodeId, afterEpisodeId);
       storeHooks.onQueueNext?.(episodeId, afterEpisodeId);
       await get().loadQueue();
-    } catch (e) {
-      notifyError(e);
-    }
+    });
   },
 
   queueRemove: async (episodeId) => {
-    try {
+    await runWithError(async () => {
       await Service.podcastQueueRemove(episodeId);
       storeHooks.onQueueRemoved?.(episodeId);
       await get().loadQueue();
-    } catch (e) {
-      notifyError(e);
-    }
+    });
   },
 
   queueMove: async (episodeId, toIndex) => {
-    try {
+    await runWithError(async () => {
       await Service.podcastQueueMove(episodeId, toIndex);
       await get().loadQueue();
-    } catch (e) {
-      notifyError(e);
-    }
+    });
   },
 
   queueClear: async () => {
-    try {
+    await runWithError(async () => {
       await Service.podcastQueueClear();
+      queueSeq++;
       storeHooks.onQueueCleared?.();
-      set({ queue: [] });
-    } catch (e) {
-      notifyError(e);
-    }
+      set({ queue: [], queueLoading: false });
+    });
   },
 
   loadDownloads: async () => {
+    const seq = ++downloadsSeq;
     set({ downloadsLoading: true });
     try {
       const [downloads, downloadStats] = await Promise.all([
         Service.podcastListDownloads(),
         Service.podcastDownloadStats().catch(() => null),
       ]);
-      set({ downloads, downloadStats, downloadsLoading: false });
+      if (seq === downloadsSeq) {
+        set({ downloads, downloadStats, downloadsLoading: false });
+      }
     } catch (e) {
-      set({ downloadsLoading: false });
-      notifyError(e, () => get().loadDownloads());
+      if (seq === downloadsSeq) {
+        set({ downloadsLoading: false });
+        notifyError(e, () => get().loadDownloads());
+      }
     }
   },
 
-  downloadEnqueue: async (episodeId) => {
-    try {
-      await Service.podcastDownloadEnqueue(episodeId);
-      void get().loadDownloads();
-    } catch (e) {
-      notifyError(e);
-    }
-  },
-
-  downloadPause: async (episodeId) => {
-    try {
-      await Service.podcastDownloadPause(episodeId);
-      void get().loadDownloads();
-    } catch (e) {
-      notifyError(e);
-    }
-  },
-
-  downloadResume: async (episodeId) => {
-    try {
-      await Service.podcastDownloadResume(episodeId);
-      void get().loadDownloads();
-    } catch (e) {
-      notifyError(e);
-    }
-  },
-
-  downloadCancel: async (episodeId) => {
-    try {
-      await Service.podcastDownloadCancel(episodeId);
-      void get().loadDownloads();
-    } catch (e) {
-      notifyError(e);
-    }
-  },
-
-  downloadRemove: async (episodeId) => {
-    try {
-      await Service.podcastDownloadRemove(episodeId);
-      void get().loadDownloads();
-    } catch (e) {
-      notifyError(e);
-    }
-  },
+  downloadEnqueue: (episodeId) => runDownloadOp(() => Service.podcastDownloadEnqueue(episodeId), get),
+  downloadPause: (episodeId) => runDownloadOp(() => Service.podcastDownloadPause(episodeId), get),
+  downloadResume: (episodeId) => runDownloadOp(() => Service.podcastDownloadResume(episodeId), get),
+  downloadCancel: (episodeId) => runDownloadOp(() => Service.podcastDownloadCancel(episodeId), get),
+  downloadRemove: (episodeId) => runDownloadOp(() => Service.podcastDownloadRemove(episodeId), get),
 
   loadChapters: async (episodeId) => {
     const seq = ++chaptersSeq;
@@ -2056,14 +2056,19 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       if (ctrl.signal.aborted || isAbortError(e)) return;
       if (seq === transcriptSeq && get().transcriptEpisodeId === episodeId) {
         pendingIncremental = null;
-        set((s) => ({
-          // Explicit feed refresh keeps existing partial cues visible when the feed has no transcript.
-          transcript: preferFeed ? s.transcript : [],
-          transcriptSource: preferFeed ? s.transcriptSource : "",
-          transcriptComplete: preferFeed ? s.transcriptComplete : false,
-          transcriptLoading: false,
-          transcriptError: String(e),
-        }));
+        set((s) => {
+          // Existing same-episode captions (or live incremental cues) stay intact
+          // on load failure; episode switches already cleared them at load start.
+          // Do not flash a stale load error over an actively running ASR job for
+          // this episode, while still reporting real errors otherwise.
+          const jobActive =
+            s.subtitleJob?.episodeId === episodeId &&
+            (s.subtitleJob.status === "loading" || s.subtitleJob.status === "generating");
+          return {
+            transcriptLoading: false,
+            transcriptError: jobActive ? s.transcriptError : String(e),
+          };
+        });
       }
     } finally {
       if (transcriptAbort === ctrl) transcriptAbort = null;
@@ -2125,7 +2130,9 @@ export const usePodcast = create<PodcastState>((set, get) => ({
           return s;
         }
         const viewingTarget = s.transcriptEpisodeId === episodeId;
-        const shouldAbortStaleLoad = viewingTarget && s.transcriptLoading && seqAtStart === transcriptSeq;
+        const jobStarting = st.status === "loading" || st.status === "generating";
+        const shouldAbortStaleLoad =
+          viewingTarget && s.transcriptLoading && (seqAtStart === transcriptSeq || jobStarting);
         if (shouldAbortStaleLoad) {
           transcriptAbort?.abort();
           transcriptAbort = null;
@@ -2223,70 +2230,11 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     await Promise.allSettled([taskP, modelsP, doctorP]);
   },
 
-  prepareSpeech: async (modelId = "") => {
-    try {
-      await Service.speechPrepare(modelId);
-      await get().refreshSpeechStatus();
-      return true;
-    } catch (e) {
-      await get().refreshSpeechStatus();
-      if (!String(e).includes("context canceled")) {
-        notifyError(e);
-      }
-      return false;
-    }
-  },
-
-  setupSpeechRuntime: async () => {
-    try {
-      await Service.speechSetupRuntime();
-      await get().refreshSpeechStatus();
-      return true;
-    } catch (e) {
-      await get().refreshSpeechStatus();
-      if (!String(e).includes("context canceled")) {
-        notifyError(e);
-      }
-      return false;
-    }
-  },
-
-  installSpeechModel: async (modelId) => {
-    try {
-      await Service.speechInstallModel(modelId);
-      await get().refreshSpeechStatus();
-      return true;
-    } catch (e) {
-      await get().refreshSpeechStatus();
-      if (!String(e).includes("context canceled")) {
-        notifyError(e);
-      }
-      return false;
-    }
-  },
-
-  verifySpeechModel: async (modelId) => {
-    try {
-      await Service.speechVerifyModel(modelId);
-      await get().refreshSpeechStatus();
-      return true;
-    } catch (e) {
-      notifyError(e);
-      await get().refreshSpeechStatus();
-      return false;
-    }
-  },
-
-  removeSpeechModel: async (modelId) => {
-    try {
-      await Service.speechRemoveModel(modelId);
-      await get().refreshSpeechStatus();
-      return true;
-    } catch (e) {
-      notifyError(e);
-      return false;
-    }
-  },
+  prepareSpeech: (modelId = "") => runSpeechOp(() => Service.speechPrepare(modelId), get, { ignoreCanceled: true }),
+  setupSpeechRuntime: () => runSpeechOp(() => Service.speechSetupRuntime(), get, { ignoreCanceled: true }),
+  installSpeechModel: (modelId) => runSpeechOp(() => Service.speechInstallModel(modelId), get, { ignoreCanceled: true }),
+  verifySpeechModel: (modelId) => runSpeechOp(() => Service.speechVerifyModel(modelId), get),
+  removeSpeechModel: (modelId) => runSpeechOp(() => Service.speechRemoveModel(modelId), get, { refreshOnError: false }),
 
   cancelSpeechTask: () => {
     void Service.speechCancelTask().catch(() => {});

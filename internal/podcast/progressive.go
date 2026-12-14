@@ -401,31 +401,68 @@ func appendPartialWindow(dataDir string, ep model.PodcastEpisode, p *partialTran
 }
 
 func mergeSortedCues(dst *[]model.PodcastTranscriptCue, incoming []model.PodcastTranscriptCue) {
+	*dst = MergeSortedCues(*dst, incoming)
+}
+
+// MergeSortedCues stably merges incoming cues into an already-sorted slice dst,
+// keeping (StartMs, EndMs) ascending order and placing existing cues before
+// incoming cues on equal timestamps.
+func MergeSortedCues(dst []model.PodcastTranscriptCue, incoming []model.PodcastTranscriptCue) []model.PodcastTranscriptCue {
 	if len(incoming) == 0 {
-		return
+		return dst
 	}
-	cp := make([]model.PodcastTranscriptCue, len(incoming))
-	copy(cp, incoming)
-	sort.Slice(cp, func(i, j int) bool {
-		if cp[i].StartMs != cp[j].StartMs {
-			return cp[i].StartMs < cp[j].StartMs
+	cp := incoming
+	inOrder := true
+	for i := 1; i < len(cp); i++ {
+		if !lessCueOrEqual(cp[i-1], cp[i]) {
+			inOrder = false
+			break
 		}
-		return cp[i].EndMs < cp[j].EndMs
-	})
-	h := *dst
-	if len(h) == 0 || lessCueOrEqual(h[len(h)-1], cp[0]) {
-		*dst = append(h, cp...)
-		return
 	}
-	for _, cue := range cp {
-		at := sort.Search(len(h), func(i int) bool {
-			return !lessCueOrEqual(h[i], cue)
+	if !inOrder {
+		cp = make([]model.PodcastTranscriptCue, len(incoming))
+		copy(cp, incoming)
+		sort.SliceStable(cp, func(i, j int) bool {
+			return strictlyLessCue(cp[i], cp[j])
 		})
-		h = append(h, model.PodcastTranscriptCue{})
-		copy(h[at+1:], h[at:])
-		h[at] = cue
 	}
-	*dst = h
+	if len(dst) == 0 || lessCueOrEqual(dst[len(dst)-1], cp[0]) {
+		return append(dst, cp...)
+	}
+	// Fast path: entire incoming batch inserts strictly before dst[at],
+	// preserving existing-before-incoming order on equal timestamps.
+	at := sort.Search(len(dst), func(i int) bool {
+		return !lessCueOrEqual(dst[i], cp[0])
+	})
+	if at == len(dst) || strictlyLessCue(cp[len(cp)-1], dst[at]) {
+		n := len(cp)
+		dst = append(dst, cp...)
+		copy(dst[at+n:], dst[at:len(dst)-n])
+		copy(dst[at:], cp)
+		return dst
+	}
+	// General O(N+M) stable two-pointer merge for interleaved/tied batches.
+	out := make([]model.PodcastTranscriptCue, 0, len(dst)+len(cp))
+	i, j := 0, 0
+	for i < len(dst) && j < len(cp) {
+		if lessCueOrEqual(dst[i], cp[j]) {
+			out = append(out, dst[i])
+			i++
+		} else {
+			out = append(out, cp[j])
+			j++
+		}
+	}
+	out = append(out, dst[i:]...)
+	out = append(out, cp[j:]...)
+	return out
+}
+
+func strictlyLessCue(a, b model.PodcastTranscriptCue) bool {
+	if a.StartMs != b.StartMs {
+		return a.StartMs < b.StartMs
+	}
+	return a.EndMs < b.EndMs
 }
 
 func lessCueOrEqual(a, b model.PodcastTranscriptCue) bool {

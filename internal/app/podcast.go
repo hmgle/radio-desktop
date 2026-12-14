@@ -898,14 +898,14 @@ func (s *Service) PodcastMarkEpisodes(episodeIDs []string, played bool) (int, er
 
 // ---- Playback, Progress & Per-Show Settings ----
 
-func (s *Service) buildPodcastPlayInfo(episodeID string, fromStart bool) (PodcastPlayInfo, error) {
+func (s *Service) buildPodcastPlayInfo(episodeID string, fromStart bool) (PodcastPlayInfo, string, error) {
 	ep, err := s.store.GetPodcastEpisode(episodeID)
 	if err != nil {
-		return PodcastPlayInfo{}, err
+		return PodcastPlayInfo{}, "", err
 	}
 	showSettings, err := s.store.PodcastShowSettings(ep.FeedID)
 	if err != nil {
-		return PodcastPlayInfo{}, err
+		return PodcastPlayInfo{}, "", err
 	}
 	global := s.GetSettings()
 	rate := global.PodcastSpeed
@@ -954,7 +954,9 @@ func (s *Service) buildPodcastPlayInfo(episodeID string, fromStart bool) (Podcas
 		}
 	}
 
-	return PodcastPlayInfo{
+	rawFeedImage := strings.TrimSpace(s.originalMediaURL(strings.TrimSpace(ep.FeedImage)))
+	ep.FeedImage = rawFeedImage
+	info := PodcastPlayInfo{
 		Episode:      s.rewriteEpisodeDetail(ep),
 		ShowSettings: showSettings,
 		PlayURL:      playURL,
@@ -964,27 +966,22 @@ func (s *Service) buildPodcastPlayInfo(episodeID string, fromStart bool) (Podcas
 		Rate:         rate,
 		SkipBack:     skipBack,
 		SkipForward:  skipForward,
-	}, nil
+	}
+	return info, rawFeedImage, nil
 }
 
 // PodcastGetPlayInfo returns episode playback info without starting playback
 // (used to arm the last session's episode on startup).
 func (s *Service) PodcastGetPlayInfo(episodeID string) (PodcastPlayInfo, error) {
-	return s.buildPodcastPlayInfo(episodeID, false)
+	info, _, err := s.buildPodcastPlayInfo(episodeID, false)
+	return info, err
 }
 
-// PodcastPlayEpisode selects an episode session, updates OS Now Playing, records
-// history & last-played episode, and returns playback URLs and preferences.
-func (s *Service) PodcastPlayEpisode(episodeID string, fromStart bool) (PodcastPlayInfo, error) {
-	info, err := s.buildPodcastPlayInfo(episodeID, fromStart)
-	if err != nil {
-		return PodcastPlayInfo{}, err
-	}
-
+func (s *Service) activatePodcastSession(info *PodcastPlayInfo, rawFeedImage string, transient *model.PodcastEpisodeDetail) error {
 	s.mu.Lock()
 	if s.closing {
 		s.mu.Unlock()
-		return PodcastPlayInfo{}, context.Canceled
+		return context.Canceled
 	}
 	sc := s.detachSidecarLocked()
 	s.sessionID++
@@ -992,15 +989,24 @@ func (s *Service) PodcastPlayEpisode(episodeID string, fromStart bool) (PodcastP
 	s.selected = PlayInfo{}
 	s.sourceID, s.candidate = 0, -1
 	s.currentUUID = ""
-	s.currentEpisodeID = info.Episode.ID
-	s.currentEpisodeMedia = info.Episode.Media()
-	s.transientEpisode = nil
+	if transient != nil {
+		epCopy := *transient
+		s.currentEpisodeID = ""
+		s.currentEpisodeMedia = model.PodcastEpisodeMedia{}
+		s.transientEpisode = &epCopy
+	} else {
+		s.currentEpisodeID = info.Episode.ID
+		s.currentEpisodeMedia = info.Episode.Media()
+		s.transientEpisode = nil
+	}
 	s.stoppedPodcast = podcastSessionSnapshot{}
+	// Pass canonical upstream artwork URL (not loopback relay URL) to Now Playing
+	// because np.httpClient already uses the configured proxy Transport.
 	s.np.setEpisode(
 		info.Episode.Title,
 		info.Episode.FeedTitle,
 		info.Episode.FeedAuthor,
-		info.Episode.FeedImage,
+		rawFeedImage,
 		info.Episode.EffectiveDurationMs(),
 		info.StartMs,
 		info.Rate,
@@ -1013,6 +1019,19 @@ func (s *Service) PodcastPlayEpisode(episodeID string, fromStart bool) (PodcastP
 	s.np.announce()
 	s.powerChanged()
 	s.uiChanged()
+	return nil
+}
+
+// PodcastPlayEpisode selects an episode session, updates OS Now Playing, records
+// history & last-played episode, and returns playback URLs and preferences.
+func (s *Service) PodcastPlayEpisode(episodeID string, fromStart bool) (PodcastPlayInfo, error) {
+	info, rawFeedImage, err := s.buildPodcastPlayInfo(episodeID, fromStart)
+	if err != nil {
+		return PodcastPlayInfo{}, err
+	}
+	if err := s.activatePodcastSession(&info, rawFeedImage, nil); err != nil {
+		return PodcastPlayInfo{}, err
+	}
 
 	if fromStart || info.Episode.Completed {
 		wasCompleted := info.Episode.Completed
@@ -1087,6 +1106,7 @@ func (s *Service) PodcastPlayTransient(req model.PodcastTransientEpisode) (Podca
 	if len(req.Chapters) > 0 {
 		chapters = append([]model.PodcastChapter(nil), req.Chapters...)
 	}
+	rawFeedImage := strings.TrimSpace(s.originalMediaURL(strings.TrimSpace(req.FeedImage)))
 	ep := model.PodcastEpisodeDetail{
 		PodcastEpisode: model.PodcastEpisode{
 			ID:          ephemeralEpisodeID(audioURL),
@@ -1104,7 +1124,7 @@ func (s *Service) PodcastPlayTransient(req model.PodcastTransientEpisode) (Podca
 		},
 		FeedTitle:  strings.TrimSpace(req.FeedTitle),
 		FeedAuthor: strings.TrimSpace(req.FeedAuthor),
-		FeedImage:  s.rewriteFeedImage(strings.TrimSpace(req.FeedImage)),
+		FeedImage:  s.rewriteFeedImage(rawFeedImage),
 	}
 	playURL := audioURL
 	if s.network != nil {
@@ -1123,39 +1143,9 @@ func (s *Service) PodcastPlayTransient(req model.PodcastTransientEpisode) (Podca
 		SkipForward:     15,
 	}
 
-	epCopy := ep
-	s.mu.Lock()
-	if s.closing {
-		s.mu.Unlock()
-		return PodcastPlayInfo{}, context.Canceled
+	if err := s.activatePodcastSession(&info, rawFeedImage, &ep); err != nil {
+		return PodcastPlayInfo{}, err
 	}
-	sc := s.detachSidecarLocked()
-	s.sessionID++
-	info.SessionID = s.sessionID
-	s.selected = PlayInfo{}
-	s.sourceID, s.candidate = 0, -1
-	s.currentUUID = ""
-	s.currentEpisodeID = ""
-	s.currentEpisodeMedia = model.PodcastEpisodeMedia{}
-	s.transientEpisode = &epCopy
-	s.stoppedPodcast = podcastSessionSnapshot{}
-	s.np.setEpisode(
-		info.Episode.Title,
-		info.Episode.FeedTitle,
-		info.Episode.FeedAuthor,
-		info.Episode.FeedImage,
-		info.Episode.EffectiveDurationMs(),
-		0,
-		info.Rate,
-		mygo.PlaybackPlaying,
-	)
-	s.mu.Unlock()
-
-	s.clearSleepEnd()
-	stopSidecar(sc)
-	s.np.announce()
-	s.powerChanged()
-	s.uiChanged()
 	return info, nil
 }
 
@@ -1199,11 +1189,18 @@ func (s *Service) PodcastReportProgress(sessionID uint64, episodeID string, posi
 	s.mu.Unlock()
 
 	if transientMatch {
-		s.np.mu.Lock()
-		state := s.np.state
-		s.np.mu.Unlock()
-		s.np.updateTimeline(state, positionMs, durationMs, rate)
-		s.np.announce()
+		s.mu.Lock()
+		stillActive := s.sessionID == sessionID && s.transientEpisode != nil && s.transientEpisode.ID == episodeID
+		if stillActive {
+			s.np.mu.Lock()
+			state := s.np.state
+			s.np.mu.Unlock()
+			s.np.updateTimeline(state, positionMs, durationMs, rate)
+		}
+		s.mu.Unlock()
+		if stillActive {
+			s.np.announce()
+		}
 		return nil
 	}
 	if !activeMatch && !stoppedMatch {
@@ -1213,13 +1210,21 @@ func (s *Service) PodcastReportProgress(sessionID uint64, episodeID string, posi
 		return err
 	}
 	if activeMatch {
-		s.ensureSubtitles().follow(episodeID, expectedMedia, positionMs)
-		state := mygo.PlaybackPlaying
-		s.np.mu.Lock()
-		state = s.np.state
-		s.np.mu.Unlock()
-		s.np.updateTimeline(state, positionMs, durationMs, rate)
-		s.np.announce()
+		// Re-verify session identity after DB I/O so a superseded progress report
+		// can never overwrite a newly started podcast session's Now Playing timeline.
+		s.mu.Lock()
+		stillActive := s.sessionID == sessionID && s.currentEpisodeID == episodeID
+		if stillActive {
+			s.np.mu.Lock()
+			state := s.np.state
+			s.np.mu.Unlock()
+			s.np.updateTimeline(state, positionMs, durationMs, rate)
+		}
+		s.mu.Unlock()
+		if stillActive {
+			s.ensureSubtitles().follow(episodeID, expectedMedia, positionMs)
+			s.np.announce()
+		}
 	}
 	if completed {
 		_ = EventPodcastChanged.Broadcast("episodes")
