@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -932,5 +933,115 @@ func TestManagerEnqueueRefreshRequeuesOnSingleRevisionBumpInFlight(t *testing.T)
 	mgr.Close()
 	if got := hits.Load(); got != 2 {
 		t.Fatalf("expected 2 fetches, got %d", got)
+	}
+}
+
+func TestDownloadResumeHandles416OnEOFPartAndSerializesPause(t *testing.T) {
+	audio := append([]byte("ID3\x03\x00\x00\x00\x00\x00\x00"), make([]byte, 256)...)
+	const etag = `"v1-audio"`
+	var range416Hits, fullHits atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Content-Type", "audio/mpeg")
+		if r.Header.Get("Range") != "" {
+			range416Hits.Add(1)
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", len(audio)))
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		fullHits.Add(1)
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(audio)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(audio)
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "c6.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	dataDir := t.TempDir()
+
+	feed, err := st.SubscribePodcast(model.PodcastPreview{
+		Feed: model.PodcastFeed{URL: srv.URL + "/rss.xml", Title: "DL Show"},
+		Episodes: []model.PodcastEpisode{
+			{GUID: "ep-416", Title: "EOF Part Ep", URL: srv.URL + "/audio.mp3", Bytes: int64(len(audio))},
+		},
+	}, srv.URL+"/rss.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := st.QueryPodcastLibrary(context.Background(), model.PodcastLibraryQuery{View: "all", FeedID: feed.ID, Limit: 5})
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("query episodes: %v", err)
+	}
+	ep := page.Items[0]
+
+	// Seed a paused download whose .part file is already at EOF with strong ETag.
+	dlDir := filepath.Join(dataDir, "podcasts")
+	partPath := stagingPath(dlDir, ep.ID)
+	if err := os.MkdirAll(filepath.Dir(partPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(partPath, audio, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SavePodcastDownload(model.PodcastDownload{
+		EpisodeID:  ep.ID,
+		State:      model.DownloadPaused,
+		URL:        ep.URL,
+		Media:      ep.Media(),
+		Bytes:      int64(len(audio)),
+		TotalBytes: int64(len(audio)),
+		ETag:       etag,
+		Generation: 2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	doneCh := make(chan struct{}, 1)
+	mgr := NewManager(ManagerConfig{
+		Store:   st,
+		Client:  NewClient(srv.Client().Transport),
+		DataDir: dataDir,
+		OnProgress: func(ev DownloadProgressEvent) {
+			if ev.EpisodeID == ep.ID && ev.State == model.DownloadComplete {
+				select {
+				case doneCh <- struct{}{}:
+				default:
+				}
+			}
+		},
+	})
+	mgr.Start(context.Background())
+	defer mgr.Close()
+
+	if _, err := mgr.EnqueueDownload(ep.ID); err != nil {
+		t.Fatalf("EnqueueDownload: %v", err)
+	}
+	select {
+	case <-doneCh:
+	case <-time.After(3 * time.Second):
+		dl, _, _ := st.GetPodcastDownload(ep.ID)
+		t.Fatalf("timed out waiting for 416 resume completion; state=%+v", dl)
+	}
+	if range416Hits.Load() != 1 || fullHits.Load() != 1 {
+		t.Fatalf("expected 1 Range 416 + 1 full GET retry, got 416=%d full=%d", range416Hits.Load(), fullHits.Load())
+	}
+	// Pause after completion must preserve DownloadComplete and leave no orphan .part.
+	paused, err := mgr.PauseDownload(ep.ID)
+	if err != nil {
+		t.Fatalf("PauseDownload after complete: %v", err)
+	}
+	if paused.State != model.DownloadComplete {
+		t.Fatalf("PauseDownload clobbered completed state: %+v", paused)
+	}
+	if _, err := os.Stat(DownloadPath(dlDir, ep.ID)); err != nil {
+		t.Fatalf("expected final audio file on disk: %v", err)
+	}
+	if _, err := os.Stat(partPath); !os.IsNotExist(err) {
+		t.Fatalf("expected .part removed after completion, err=%v", err)
 	}
 }

@@ -60,6 +60,11 @@ type Manager struct {
 	running       map[string]uint64
 	flights       map[string]*refreshFlight
 	refreshSem    chan struct{}
+
+	// Serializes download control transitions (enqueue/pause/cancel/remove)
+	// against worker finalization (rename + CAS) without holding locks across
+	// network I/O or callbacks.
+	dlStateMu sync.Mutex
 }
 
 // ManagerConfig configures a podcast Manager.
@@ -249,11 +254,16 @@ func (m *Manager) EnqueueDownload(episodeID string) (model.PodcastDownload, erro
 	if err != nil {
 		return model.PodcastDownload{}, err
 	}
+	m.cancelActive(episodeID)
+
+	m.dlStateMu.Lock()
 	existing, found, err := m.store.GetPodcastDownload(episodeID)
 	if err != nil {
+		m.dlStateMu.Unlock()
 		return model.PodcastDownload{}, err
 	}
 	if found && existing.OfflinePath(ep.PodcastEpisode) != "" {
+		m.dlStateMu.Unlock()
 		return existing, nil
 	}
 	dl := existing
@@ -268,8 +278,11 @@ func (m *Manager) EnqueueDownload(episodeID string) (model.PodcastDownload, erro
 	dl.EnqueuedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	dl.Generation++
 	if err := m.store.SavePodcastDownload(dl); err != nil {
+		m.dlStateMu.Unlock()
 		return model.PodcastDownload{}, err
 	}
+	m.dlStateMu.Unlock()
+
 	m.emitProgress(dl)
 	m.emitChanged("downloads")
 	m.Wake()
@@ -293,11 +306,15 @@ func (m *Manager) RemoveDownload(episodeID string) error {
 	}
 	defer m.releaseDownloadOp(episodeID)
 	m.cancelActive(episodeID)
+
+	m.dlStateMu.Lock()
 	dl, found, err := m.store.GetPodcastDownload(episodeID)
 	if err != nil {
+		m.dlStateMu.Unlock()
 		return err
 	}
 	if !found {
+		m.dlStateMu.Unlock()
 		return nil
 	}
 	if dl.Path != "" {
@@ -314,8 +331,11 @@ func (m *Manager) RemoveDownload(episodeID string) error {
 	dl.RetryAt = ""
 	dl.Generation++
 	if err := m.store.SavePodcastDownload(dl); err != nil {
+		m.dlStateMu.Unlock()
 		return err
 	}
+	m.dlStateMu.Unlock()
+
 	m.emitProgress(dl)
 	m.emitChanged("downloads")
 	return nil
@@ -327,14 +347,19 @@ func (m *Manager) transitionDownload(episodeID, targetState string, removeStagin
 	}
 	defer m.releaseDownloadOp(episodeID)
 	m.cancelActive(episodeID)
+
+	m.dlStateMu.Lock()
 	dl, found, err := m.store.GetPodcastDownload(episodeID)
 	if err != nil {
+		m.dlStateMu.Unlock()
 		return model.PodcastDownload{}, err
 	}
 	if !found {
+		m.dlStateMu.Unlock()
 		return model.PodcastDownload{}, store.ErrPodcastNotFound
 	}
 	if dl.State == model.DownloadComplete {
+		m.dlStateMu.Unlock()
 		return dl, nil
 	}
 	dl.State = targetState
@@ -346,8 +371,11 @@ func (m *Manager) transitionDownload(episodeID, targetState string, removeStagin
 		_ = os.Remove(stagingPath(m.downloadDir(), episodeID))
 	}
 	if err := m.store.SavePodcastDownload(dl); err != nil {
+		m.dlStateMu.Unlock()
 		return model.PodcastDownload{}, err
 	}
+	m.dlStateMu.Unlock()
+
 	m.emitProgress(dl)
 	m.emitChanged("downloads")
 	return dl, nil
