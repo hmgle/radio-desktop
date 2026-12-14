@@ -38,6 +38,7 @@ const (
 	requestTimeout         = 25 * time.Second
 	feedRequestTimeout     = 60 * time.Second
 	DefaultPreviewEpisodes = 8
+	DefaultBrowseEpisodes  = 50
 	podcastNS              = "https://podcastindex.org/namespace/1.0"
 	podloveChapterNS       = "http://podlove.org/simple-chapters"
 )
@@ -295,6 +296,32 @@ func (c *Client) FetchPreviewWithDiscovery(ctx context.Context, rawURL string, m
 		maxBytes:            maxRSSFeedBytes,
 		previewEpisodeLimit: maxPreviewEpisodes,
 		skipEpisodeDetails:  true,
+		allowHTMLDiscovery:  true,
+	})
+}
+
+// FetchBrowse retrieves a browsable feed snapshot with episode descriptions and
+// chapters intact. When maxEpisodes > 0, streaming stops early after maxEpisodes
+// items; when maxEpisodes == 0, all episodes up to the parser limit are read.
+func (c *Client) FetchBrowse(ctx context.Context, rawURL string, maxEpisodes int) (*model.PodcastPreview, bool, error) {
+	if maxEpisodes < 0 {
+		maxEpisodes = DefaultBrowseEpisodes
+	}
+	return c.fetch(ctx, rawURL, nil, parseOptions{
+		maxBytes:            maxRSSFeedBytes,
+		previewEpisodeLimit: maxEpisodes,
+	})
+}
+
+// FetchBrowseWithDiscovery retrieves a browsable feed snapshot, falling back to
+// HTML feed discovery when the document is a webpage.
+func (c *Client) FetchBrowseWithDiscovery(ctx context.Context, rawURL string, maxEpisodes int) (*model.PodcastPreview, bool, error) {
+	if maxEpisodes < 0 {
+		maxEpisodes = DefaultBrowseEpisodes
+	}
+	return c.fetch(ctx, rawURL, nil, parseOptions{
+		maxBytes:            maxRSSFeedBytes,
+		previewEpisodeLimit: maxEpisodes,
 		allowHTMLDiscovery:  true,
 	})
 }

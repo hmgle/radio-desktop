@@ -17,6 +17,7 @@ vi.mock("../mygo", () => ({
     podcastSearch: vi.fn(),
     podcastSearchGrouped: vi.fn(),
     podcastChannelShows: vi.fn(),
+    podcastBrowseShow: vi.fn(),
     podcastPreview: vi.fn(),
     podcastSubscribe: vi.fn(),
     podcastListQueue: vi.fn(),
@@ -836,5 +837,76 @@ describe("podcast store", () => {
     await staleChartsRetry?.();
     expect(Service.podcastCharts).toHaveBeenCalledTimes(1);
     expect(usePodcast.getState().discoverMode).toBe("search");
+  });
+
+  it("browses unsubscribed shows inline, guards stale responses, loads all episodes, and syncs subscribe/unsubscribe state", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+
+    let resolveA!: (v: Awaited<ReturnType<typeof Service.podcastBrowseShow>>) => void;
+    let resolveB!: (v: Awaited<ReturnType<typeof Service.podcastBrowseShow>>) => void;
+    vi.mocked(Service.podcastBrowseShow)
+      .mockReturnValueOnce(new Promise((r) => { resolveA = r; }))
+      .mockReturnValueOnce(new Promise((r) => { resolveB = r; }))
+      .mockResolvedValueOnce({
+        feed: { ...sampleFeed, id: "", subscribed: false, url: "https://example.test/b.xml", title: "Show B" },
+        episodes: [sampleEp, { ...sampleEp, id: "", guid: "ep2", title: "Episode 2", url: "https://example.test/ep2.mp3" }],
+        episodesTruncated: false,
+        subscriptionUrl: "https://example.test/b.xml",
+      });
+
+    const pA = usePodcast.getState().openBrowseShow("https://example.test/a.xml");
+    const pB = usePodcast.getState().openBrowseShow("https://example.test/b.xml");
+
+    resolveB({
+      feed: { ...sampleFeed, id: "", subscribed: false, url: "https://example.test/b.xml", title: "Show B" },
+      episodes: [sampleEp],
+      episodesTruncated: true,
+      subscriptionUrl: "https://example.test/b.xml",
+    });
+    await pB;
+    resolveA({
+      feed: { ...sampleFeed, id: "", subscribed: false, url: "https://example.test/a.xml", title: "Show A" },
+      episodes: [],
+      subscriptionUrl: "https://example.test/a.xml",
+    });
+    await pA;
+
+    expect(usePodcast.getState().browseShowData?.feed.title).toBe("Show B");
+    expect(usePodcast.getState().browseShowData?.episodesTruncated).toBe(true);
+
+    // Load all episodes updates browseShowData cleanly.
+    await usePodcast.getState().loadAllBrowseEpisodes();
+    expect(Service.podcastBrowseShow).toHaveBeenLastCalledWith("https://example.test/b.xml", 0);
+    expect(usePodcast.getState().browseShowData?.episodes).toHaveLength(2);
+    expect(usePodcast.getState().browseShowData?.episodesTruncated).toBe(false);
+
+    // Subscribing from browse view updates browseShowData & discoverItems.
+    usePodcast.setState({
+      discoverItems: [
+        {
+          collectionId: "b1",
+          collectionName: "Show B",
+          artistName: "Host",
+          feedUrl: "https://example.test/b.xml",
+        },
+      ],
+    });
+    const subscribedB = { ...sampleFeed, id: "feed-b", url: "https://example.test/b.xml", title: "Show B", subscribed: true };
+    vi.mocked(Service.podcastSubscribe).mockResolvedValueOnce(subscribedB);
+    vi.mocked(Service.podcastListFeeds).mockResolvedValueOnce([subscribedB]);
+    const res = await usePodcast.getState().subscribeBrowseShow();
+    expect(res?.id).toBe("feed-b");
+    expect(usePodcast.getState().browseShowData?.feed.subscribed).toBe(true);
+    expect(usePodcast.getState().browseShowData?.feed.id).toBe("feed-b");
+    expect(usePodcast.getState().discoverItems[0]?.localFeedId).toBe("feed-b");
+
+    // Unsubscribing clears browseShowData.feed.subscribed.
+    vi.mocked(Service.podcastUnsubscribe).mockResolvedValueOnce(undefined);
+    vi.mocked(Service.podcastListFeeds).mockResolvedValueOnce([]);
+    vi.mocked(Service.podcastLibrary).mockResolvedValueOnce({ items: [], total: 0, offset: 0, hasMore: false });
+    await usePodcast.getState().unsubscribeFeed("feed-b");
+    expect(usePodcast.getState().browseShowData?.feed.subscribed).toBe(false);
+    expect(usePodcast.getState().browseShowData?.feed.id).toBe("");
   });
 });

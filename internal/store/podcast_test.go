@@ -305,3 +305,46 @@ func TestSavePodcastProgressPreservesCompletedAndResetClearsIt(t *testing.T) {
 		t.Fatalf("unexpected state after ResetPodcastProgress: completed=%v pos=%d dur=%d", got.Completed, got.PositionMs, got.ObservedDurationMs)
 	}
 }
+
+func TestFindPodcastEpisodeID(t *testing.T) {
+	st := testStore(t)
+	feed, err := st.SubscribePodcast(model.PodcastPreview{
+		Feed: model.PodcastFeed{URL: "https://example.test/find.xml", Title: "Find Show"},
+		Episodes: []model.PodcastEpisode{
+			{GUID: "guid-1", Title: "Episode One", URL: "https://cdn.example.test/ep1.mp3", Published: "2026-12-01T00:00:00Z"},
+			{Title: "Episode Two", URL: "https://cdn.example.test/ep2.mp3", Published: "2026-12-02T00:00:00Z"},
+		},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := st.QueryPodcastLibrary(context.Background(), model.PodcastLibraryQuery{View: "all", FeedID: feed.ID})
+	if err != nil || len(page.Items) != 2 {
+		t.Fatalf("query: %+v, %v", page, err)
+	}
+	byTitle := map[string]string{}
+	for _, it := range page.Items {
+		byTitle[it.Title] = it.ID
+	}
+
+	// Match by GUID.
+	if id, ok, err := st.FindPodcastEpisodeID(feed.ID, "guid-1", "", ""); err != nil || !ok || id != byTitle["Episode One"] {
+		t.Fatalf("by GUID: id=%q ok=%v err=%v", id, ok, err)
+	}
+	// Match by enclosure URL even when stored identity is GUID.
+	if id, ok, err := st.FindPodcastEpisodeID(feed.ID, "", "https://cdn.example.test/ep1.mp3", ""); err != nil || !ok || id != byTitle["Episode One"] {
+		t.Fatalf("by JSON URL: id=%q ok=%v err=%v", id, ok, err)
+	}
+	// Match by URL identity.
+	if id, ok, err := st.FindPodcastEpisodeID(feed.ID, "", "https://cdn.example.test/ep2.mp3", ""); err != nil || !ok || id != byTitle["Episode Two"] {
+		t.Fatalf("by URL identity: id=%q ok=%v err=%v", id, ok, err)
+	}
+	// Match by case-insensitive title fallback.
+	if id, ok, err := st.FindPodcastEpisodeID(feed.ID, "", "https://different.cdn/ep2.mp3", "  episode two "); err != nil || !ok || id != byTitle["Episode Two"] {
+		t.Fatalf("by title fallback: id=%q ok=%v err=%v", id, ok, err)
+	}
+	// Non-matching episode returns ok=false.
+	if _, ok, err := st.FindPodcastEpisodeID(feed.ID, "missing", "https://cdn.example.test/none.mp3", "Unknown"); err != nil || ok {
+		t.Fatalf("expected no match, got ok=%v err=%v", ok, err)
+	}
+}

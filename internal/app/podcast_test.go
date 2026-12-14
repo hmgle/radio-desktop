@@ -819,3 +819,199 @@ func TestPodcastInvalidFeedNoRefetchAndSinglePassHTMLDiscovery(t *testing.T) {
 		t.Fatalf("PodcastSubscribe(broken-html): expected %v, got %v", readBoom, err)
 	}
 }
+
+func TestPodcastBrowseShowAndTransientPlayback(t *testing.T) {
+	var feedHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/feed.xml" {
+			feedHits.Add(1)
+			w.Header().Set("Content-Type", "application/rss+xml")
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:psc="http://podlove.org/simple-chapters">
+  <channel>
+    <title>Browse Show</title>
+    <itunes:author>Browse Host</itunes:author>
+    <description>Show overview</description>
+    <itunes:image href="http://`+r.Host+`/cover.png"/>
+    <item>
+      <guid>ep-1</guid>
+      <title>Episode One</title>
+      <description>Full show notes for episode one.</description>
+      <pubDate>Tue, 10 Dec 2026 10:00:00 GMT</pubDate>
+      <enclosure url="http://`+r.Host+`/ep1.mp3" type="audio/mpeg" length="12345"/>
+      <itunes:duration>10:00</itunes:duration>
+      <psc:chapters version="1.2">
+        <psc:chapter start="00:00:00" title="Intro"/>
+        <psc:chapter start="00:02:30" title="Main Topic"/>
+      </psc:chapters>
+    </item>
+    <item>
+      <guid>ep-2</guid>
+      <title>Episode Two</title>
+      <description>Full show notes for episode two.</description>
+      <pubDate>Mon, 09 Dec 2026 10:00:00 GMT</pubDate>
+      <enclosure url="http://`+r.Host+`/ep2.mp3" type="audio/mpeg" length="23456"/>
+      <itunes:duration>20:00</itunes:duration>
+    </item>
+    <item>
+      <guid>ep-3</guid>
+      <title>Episode Three</title>
+      <description>Full show notes for episode three.</description>
+      <pubDate>Sun, 08 Dec 2026 10:00:00 GMT</pubDate>
+      <enclosure url="http://`+r.Host+`/ep3.mp3" type="audio/mpeg" length="34567"/>
+      <itunes:duration>30:00</itunes:duration>
+    </item>
+  </channel>
+</rss>`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := New(st, nil)
+	defer Close(svc)
+	ConfigurePodcasts(svc, t.TempDir())
+
+	ctx := context.Background()
+	feedURL := srv.URL + "/feed.xml"
+
+	// 1. PodcastBrowseShow with limit=2 stops early while preserving full show notes & chapters.
+	browsed, err := svc.PodcastBrowseShow(ctx, feedURL, 2)
+	if err != nil {
+		t.Fatalf("PodcastBrowseShow(2): %v", err)
+	}
+	if len(browsed.Episodes) != 2 || !browsed.EpisodesTruncated {
+		t.Fatalf("expected 2 truncated browse episodes, got len=%d truncated=%v", len(browsed.Episodes), browsed.EpisodesTruncated)
+	}
+	if browsed.Episodes[0].Description != "Full show notes for episode one." {
+		t.Fatalf("expected full description in browse mode, got %q", browsed.Episodes[0].Description)
+	}
+	if len(browsed.Episodes[0].Chapters) != 2 {
+		t.Fatalf("expected embedded chapters in browse mode, got %+v", browsed.Episodes[0].Chapters)
+	}
+	if browsed.Feed.Subscribed {
+		t.Fatal("expected unsubscribed feed before subscribing")
+	}
+
+	// Repeat with limit <= cached limit hits memory cache (no extra HTTP fetch).
+	if _, err := svc.PodcastBrowseShow(ctx, feedURL, 2); err != nil {
+		t.Fatalf("PodcastBrowseShow(cached): %v", err)
+	}
+	if got := feedHits.Load(); got != 1 {
+		t.Fatalf("expected 1 HTTP hit after cached browse, got %d", got)
+	}
+
+	// Requesting limit=0 loads all episodes and populates full cache.
+	fullBrowse, err := svc.PodcastBrowseShow(ctx, feedURL, 0)
+	if err != nil {
+		t.Fatalf("PodcastBrowseShow(0): %v", err)
+	}
+	if len(fullBrowse.Episodes) != 3 || fullBrowse.EpisodesTruncated {
+		t.Fatalf("expected 3 full browse episodes, got len=%d truncated=%v", len(fullBrowse.Episodes), fullBrowse.EpisodesTruncated)
+	}
+	if got := feedHits.Load(); got != 2 {
+		t.Fatalf("expected 2 HTTP hits after full browse, got %d", got)
+	}
+
+	// 2. Transient playback does not persist feeds, episodes, history, progress, or last-episode pref.
+	ep0 := fullBrowse.Episodes[0]
+	playInfo, err := svc.PodcastPlayTransient(model.PodcastTransientEpisode{
+		Title:           ep0.Title,
+		FeedTitle:       fullBrowse.Feed.Title,
+		FeedAuthor:      fullBrowse.Feed.Author,
+		FeedImage:       fullBrowse.Feed.Image,
+		FeedURL:         fullBrowse.Feed.URL,
+		SubscriptionURL: fullBrowse.SubscriptionURL,
+		GUID:            ep0.GUID,
+		Published:       ep0.Published,
+		Description:     ep0.Description,
+		URL:             ep0.URL,
+		Mime:            ep0.Mime,
+		Bytes:           ep0.Bytes,
+		DurationMs:      ep0.DurationMs,
+		Chapters:        ep0.Chapters,
+	})
+	if err != nil {
+		t.Fatalf("PodcastPlayTransient: %v", err)
+	}
+	if !playInfo.Ephemeral || playInfo.SessionID == 0 || playInfo.PlayURL != ep0.URL {
+		t.Fatalf("unexpected transient play info: %+v", playInfo)
+	}
+	if playInfo.SubscriptionURL != feedURL {
+		t.Fatalf("expected subscriptionUrl=%q, got %q", feedURL, playInfo.SubscriptionURL)
+	}
+	if CurrentFavorite(svc) {
+		t.Fatal("transient episode must not report favorite/saved")
+	}
+
+	// Sleep timer "end of episode" works during transient playback.
+	timer, err := svc.SetSleepTimerEnd()
+	if err != nil || timer.Mode != "end" {
+		t.Fatalf("SetSleepTimerEnd during transient playback: timer=%+v err=%v", timer, err)
+	}
+
+	// Chapters resolve from in-memory transient episode.
+	chaps, err := svc.PodcastChapters(ctx, playInfo.Episode.ID)
+	if err != nil || len(chaps) != 2 || chaps[1].Title != "Main Topic" {
+		t.Fatalf("PodcastChapters for transient episode: %+v, %v", chaps, err)
+	}
+
+	// Reporting progress updates timeline without writing SQLite.
+	if err := svc.PodcastReportProgress(playInfo.SessionID, playInfo.Episode.ID, 45_000, 600_000, false, 1.0); err != nil {
+		t.Fatalf("PodcastReportProgress(transient): %v", err)
+	}
+	feeds, err := svc.PodcastListFeeds(ctx, "")
+	if err != nil || len(feeds) != 0 {
+		t.Fatalf("transient playback must not create feeds: %+v, %v", feeds, err)
+	}
+	hist, err := svc.PodcastLibrary(ctx, model.PodcastLibraryQuery{View: "history"})
+	if err != nil || hist.Total != 0 {
+		t.Fatalf("transient playback must not create history: %+v, %v", hist, err)
+	}
+	cont, err := svc.PodcastLibrary(ctx, model.PodcastLibraryQuery{View: "continue"})
+	if err != nil || cont.Total != 0 {
+		t.Fatalf("transient playback must not create continue progress: %+v, %v", cont, err)
+	}
+	if lastEp, ok, _ := st.GetMeta("pref_last_episode"); ok && lastEp != "" {
+		t.Fatalf("transient playback must not persist pref_last_episode, got %q", lastEp)
+	}
+
+	// 3. Invalid audio URL is rejected.
+	if _, err := svc.PodcastPlayTransient(model.PodcastTransientEpisode{Title: "Bad", URL: "file:///etc/passwd"}); !errors.Is(err, podcast.ErrInvalidURL) {
+		t.Fatalf("expected ErrInvalidURL for non-http transient URL, got %v", err)
+	}
+
+	// 4. After subscribing, PodcastPlayTransient automatically resolves to the persisted local episode.
+	subFeed, err := svc.PodcastSubscribe(ctx, feedURL)
+	if err != nil {
+		t.Fatalf("PodcastSubscribe: %v", err)
+	}
+	// Cached browse now reflects subscribed state dynamically.
+	afterSubBrowse, err := svc.PodcastBrowseShow(ctx, feedURL, 2)
+	if err != nil || !afterSubBrowse.Feed.Subscribed || afterSubBrowse.Feed.ID != subFeed.ID {
+		t.Fatalf("expected cached browse to report subscribed feed %q, got %+v err=%v", subFeed.ID, afterSubBrowse.Feed, err)
+	}
+	resolvedPlay, err := svc.PodcastPlayTransient(model.PodcastTransientEpisode{
+		Title:   ep0.Title,
+		FeedURL: feedURL,
+		URL:     ep0.URL,
+	})
+	if err != nil {
+		t.Fatalf("PodcastPlayTransient(subscribed show): %v", err)
+	}
+	if resolvedPlay.Ephemeral {
+		t.Fatalf("expected subscribed show episode to resolve to local playback, got ephemeral: %+v", resolvedPlay)
+	}
+	if resolvedPlay.Episode.FeedID != subFeed.ID {
+		t.Fatalf("expected resolved local feedId=%q, got %q", subFeed.ID, resolvedPlay.Episode.FeedID)
+	}
+	histAfter, err := svc.PodcastLibrary(ctx, model.PodcastLibraryQuery{View: "history"})
+	if err != nil || histAfter.Total != 1 {
+		t.Fatalf("expected local playback to record history, got %+v, %v", histAfter, err)
+	}
+}

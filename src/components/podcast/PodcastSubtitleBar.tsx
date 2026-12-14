@@ -67,15 +67,16 @@ function ActiveCaptionLine({
 
 export function PodcastSubtitleBar() {
   const showBar = useSettings((s) => s.value.subtitleShowBar);
-  const { mediaKind, episode, openNowPlaying } = useRadio(
+  const { mediaKind, episode, podcastEphemeral, openNowPlaying } = useRadio(
     useShallow((s) => ({
       mediaKind: s.mediaKind,
       episode: s.episode,
+      podcastEphemeral: s.podcastEphemeral,
       openNowPlaying: s.openNowPlaying,
     })),
   );
 
-  const episodeId = mediaKind === "podcast" && episode ? episode.id : "";
+  const episodeId = mediaKind === "podcast" && episode && !podcastEphemeral ? episode.id : "";
   const { cues, loading, error, job } = usePodcast(
     useShallow((s) => ({
       cues: s.transcriptEpisodeId === episodeId ? s.transcript : EMPTY_CUES,

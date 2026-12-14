@@ -1040,6 +1040,38 @@ export interface Messages {
    */
   podcastPreviewShow(): string;
   /**
+   * `View show`
+   */
+  podcastViewShow(): string;
+  /**
+   * `Back to Discover`
+   */
+  podcastBackToDiscover(): string;
+  /**
+   * `Back to channel`
+   */
+  podcastBackToChannel(): string;
+  /**
+   * `Load all episodes`
+   */
+  podcastLoadAllEpisodes(): string;
+  /**
+   * `Loading all episodes…`
+   */
+  podcastLoadingAllEpisodes(): string;
+  /**
+   * `Subscribe to show`
+   */
+  podcastSubscribeShow(): string;
+  /**
+   * `Preview`
+   */
+  podcastPreviewBadge(): string;
+  /**
+   * `Open in subscriptions`
+   */
+  podcastOpenSubscribedShow(): string;
+  /**
    * `No podcast subscriptions yet. Discover shows or add an RSS link.`
    */
   podcastEmptySubscriptions(): string;
@@ -2132,6 +2164,14 @@ const catalog = createCatalog<Messages>({
     "podcastCollapse": [],
     "podcastNoSearchResults": [],
     "podcastPreviewShow": [],
+    "podcastViewShow": [],
+    "podcastBackToDiscover": [],
+    "podcastBackToChannel": [],
+    "podcastLoadAllEpisodes": [],
+    "podcastLoadingAllEpisodes": [],
+    "podcastSubscribeShow": [],
+    "podcastPreviewBadge": [],
+    "podcastOpenSubscribedShow": [],
     "podcastEmptySubscriptions": [],
     "podcastEmptyEpisodes": [],
     "podcastEmptyQueue": [],
@@ -2600,6 +2640,14 @@ const catalog = createCatalog<Messages>({
       "podcastCollapse": "Collapse",
       "podcastNoSearchResults": "No matching shows, channels, or episodes found.",
       "podcastPreviewShow": "Preview show",
+      "podcastViewShow": "View show",
+      "podcastBackToDiscover": "Back to Discover",
+      "podcastBackToChannel": "Back to channel",
+      "podcastLoadAllEpisodes": "Load all episodes",
+      "podcastLoadingAllEpisodes": "Loading all episodes…",
+      "podcastSubscribeShow": "Subscribe to show",
+      "podcastPreviewBadge": "Preview",
+      "podcastOpenSubscribedShow": "Open in subscriptions",
       "podcastEmptySubscriptions": "No podcast subscriptions yet. Discover shows or add an RSS link.",
       "podcastEmptyEpisodes": "No episodes match the current filter.",
       "podcastEmptyQueue": "Your playback queue is empty.",
@@ -3067,6 +3115,14 @@ const catalog = createCatalog<Messages>({
       "podcastCollapse": "收起",
       "podcastNoSearchResults": "未找到匹配的节目、频道或单集。",
       "podcastPreviewShow": "预览节目",
+      "podcastViewShow": "查看节目",
+      "podcastBackToDiscover": "返回发现",
+      "podcastBackToChannel": "返回频道",
+      "podcastLoadAllEpisodes": "加载全部单集",
+      "podcastLoadingAllEpisodes": "正在加载全部单集…",
+      "podcastSubscribeShow": "订阅该节目",
+      "podcastPreviewBadge": "试听",
+      "podcastOpenSubscribedShow": "在订阅中打开",
       "podcastEmptySubscriptions": "还没有订阅播客。去“发现”逛逛或添加 RSS 链接吧。",
       "podcastEmptyEpisodes": "没有符合当前筛选条件的单集。",
       "podcastEmptyQueue": "播放队列为空。",

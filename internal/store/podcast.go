@@ -623,6 +623,90 @@ func (s *Store) GetPodcastEpisode(episodeID string) (model.PodcastEpisodeDetail,
 	return decodeEpisodeDetail(epRaw, posMs, obsDurMs, completed, feed.Title, feed.Author, feed.Image, saved, queued, inInbox, dlRaw)
 }
 
+// FindPodcastEpisodeID looks up an existing local episode inside feedID by
+// GUID identity, enclosure URL identity/field, or exact case-insensitive title.
+func (s *Store) FindPodcastEpisodeID(feedID, guid, audioURL, title string) (string, bool, error) {
+	feedID = strings.TrimSpace(feedID)
+	if feedID == "" {
+		return "", false, nil
+	}
+	guid = strings.TrimSpace(guid)
+	audioURL = strings.TrimSpace(audioURL)
+	titleLower := strings.ToLower(strings.TrimSpace(title))
+
+	lookupIdentity := func(ident string) (string, bool, error) {
+		var id string
+		err := s.db.QueryRow(
+			"SELECT id FROM podcast_episodes WHERE feed_id = ? AND identity = ? LIMIT 1",
+			feedID, ident,
+		).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", false, nil
+		}
+		if err != nil {
+			return "", false, err
+		}
+		return id, true, nil
+	}
+
+	if guid != "" {
+		if id, ok, err := lookupIdentity("guid:" + guid); err != nil || ok {
+			return id, ok, err
+		}
+	}
+	if audioURL != "" {
+		if id, ok, err := lookupIdentity("url:" + audioURL); err != nil || ok {
+			return id, ok, err
+		}
+		// Episodes with GUID identities still store their enclosure URL in JSON.
+		rows, err := s.db.Query(
+			"SELECT id, json FROM podcast_episodes WHERE feed_id = ? ORDER BY published DESC, source_order ASC, id ASC",
+			feedID,
+		)
+		if err != nil {
+			return "", false, err
+		}
+		var urlMatch string
+		for rows.Next() {
+			var id, raw string
+			if err := rows.Scan(&id, &raw); err != nil {
+				rows.Close()
+				return "", false, err
+			}
+			var ep model.PodcastEpisode
+			if json.Unmarshal([]byte(raw), &ep) == nil && ep.URL == audioURL {
+				urlMatch = id
+				break
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return "", false, err
+		}
+		rows.Close()
+		if urlMatch != "" {
+			return urlMatch, true, nil
+		}
+	}
+	if titleLower != "" {
+		var id string
+		err := s.db.QueryRow(`
+			SELECT id FROM podcast_episodes
+			WHERE feed_id = ? AND title_lower = ?
+			ORDER BY published DESC, source_order ASC, id ASC
+			LIMIT 1
+		`, feedID, titleLower).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", false, nil
+		}
+		if err != nil {
+			return "", false, err
+		}
+		return id, true, nil
+	}
+	return "", false, nil
+}
+
 // QueryPodcastLibrary runs a consistent paginated query across podcast collections.
 func (s *Store) QueryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQuery) (model.PodcastEpisodePage, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})

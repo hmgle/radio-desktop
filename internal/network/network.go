@@ -99,6 +99,9 @@ func (s *Session) ResourceURL(raw string) string {
 	if s == nil || s.relay == nil || raw == "" {
 		return raw
 	}
+	if s.relay.isSignedURL(raw, resourceBinary) {
+		return raw
+	}
 	return s.relay.typedURL(raw, resourceBinary)
 }
 

@@ -159,6 +159,7 @@ export function PlayerBar() {
     station,
     episode,
     podcastOffline,
+    podcastEphemeral,
     skipBack,
     skipForward,
     title,
@@ -179,6 +180,7 @@ export function PlayerBar() {
       station: s.station,
       episode: s.episode,
       podcastOffline: s.podcastOffline,
+      podcastEphemeral: s.podcastEphemeral,
       skipBack: s.skipBack,
       skipForward: s.skipForward,
       title: s.title,
@@ -211,7 +213,12 @@ export function PlayerBar() {
   const podcastSubtitle =
     playState === "failed"
       ? errorText(playbackError) || m.failed()
-      : [episode?.feedTitle, podcastOffline ? m.podcastOffline() : ""].filter(Boolean).join(" · ") || "—";
+      : [
+          episode?.feedTitle,
+          podcastEphemeral ? m.podcastPreviewBadge() : podcastOffline ? m.podcastOffline() : "",
+        ]
+          .filter(Boolean)
+          .join(" · ") || "—";
   const subtitle = isPodcast ? podcastSubtitle : radioSubtitle;
 
   return (
@@ -325,7 +332,7 @@ export function PlayerBar() {
                 +{skipForward}s
               </button>
               <PodcastSpeedButton />
-              <PodcastSubtitleButton episodeId={episode.id} />
+              {!podcastEphemeral && <PodcastSubtitleButton episodeId={episode.id} />}
             </>
           )}
 

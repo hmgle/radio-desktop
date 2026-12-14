@@ -228,6 +228,28 @@ type PodcastPreview struct {
 	CandidateURLs     []string         `json:"candidateUrls,omitempty"`
 }
 
+// PodcastTransientEpisode carries metadata for playing an unsubscribed or
+// directory-discovered episode without persisting it to the local library.
+type PodcastTransientEpisode struct {
+	Title           string           `json:"title"`
+	FeedTitle       string           `json:"feedTitle"`
+	FeedAuthor      string           `json:"feedAuthor,omitempty"`
+	FeedImage       string           `json:"feedImage,omitempty"`
+	FeedURL         string           `json:"feedUrl,omitempty"`
+	SubscriptionURL string           `json:"subscriptionUrl,omitempty"`
+	LocalFeedID     string           `json:"localFeedId,omitempty"`
+	GUID            string           `json:"guid,omitempty"`
+	Published       string           `json:"published,omitempty"`
+	Description     string           `json:"description,omitempty"`
+	Website         string           `json:"website,omitempty"`
+	URL             string           `json:"url"`
+	Mime            string           `json:"mime,omitempty"`
+	Bytes           int64            `json:"bytes,omitempty"`
+	DurationMs      int64            `json:"durationMs,omitempty"`
+	Chapters        []PodcastChapter `json:"chapters,omitempty"`
+	ChaptersURL     string           `json:"chaptersUrl,omitempty"`
+}
+
 // PodcastCategory describes one Apple Podcasts top-level category.
 type PodcastCategory struct {
 	ID      string `json:"id"`

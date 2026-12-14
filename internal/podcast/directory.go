@@ -384,8 +384,8 @@ func parsePodcastEpisodeRows(rows []map[string]any, subscribed map[string]string
 			continue
 		}
 		seen[dedupeKey] = struct{}{}
-		rawDesc := firstNonEmpty(jsonString(row["shortDescription"]), jsonString(row["description"]))
-		desc := truncateRunes(htmlToPlain(rawDesc), 360)
+		rawDesc := firstNonEmpty(jsonString(row["description"]), jsonString(row["shortDescription"]))
+		desc := truncateRunes(htmlToPlain(rawDesc), 4000)
 		ep := model.PodcastDirectoryEpisode{
 			TrackID:           tid,
 			TrackName:         title,

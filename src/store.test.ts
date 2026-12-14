@@ -50,6 +50,7 @@ vi.mock("./mygo", () => ({
     playStation: vi.fn(),
     playURL: vi.fn(),
     podcastPlayEpisode: vi.fn(),
+    podcastPlayTransient: vi.fn(),
     podcastGetPlayInfo: vi.fn(),
     podcastReportProgress: vi.fn().mockResolvedValue(undefined),
     podcastQueueConsume: vi.fn().mockResolvedValue(""),
@@ -1114,5 +1115,59 @@ describe("podcast progress persistence and playback intent races", () => {
     useRadio.getState().seekPodcast(88);
     await useRadio.getState().playPodcastEpisode("ep-other");
     expect(player.playVod).toHaveBeenLastCalledWith(expect.objectContaining({ startMs: 0 }));
+  });
+
+  it("plays transient podcast episodes without saving, subtitle auto-load, or queue auto-next, and replays from idle", async () => {
+    const { Service } = await import("./mygo");
+    const { player } = await import("./player");
+    const { useRadio } = await import("./store");
+    const { useSettings } = await import("./settings");
+    const { usePodcast } = await import("./stores/podcast");
+
+    const loadTranscriptSpy = vi.spyOn(usePodcast.getState(), "loadTranscript").mockResolvedValue();
+    useSettings.setState((s) => ({ value: { ...s.value, subtitleShowBar: true, podcastAutoNext: true } }));
+
+    const transientInfo = {
+      ...makePodcastPlayInfo("ephemeral:abc123", 81),
+      ephemeral: true,
+      subscriptionUrl: "https://example.test/show.xml",
+    };
+    const req = {
+      title: "Preview Episode",
+      feedTitle: "Preview Show",
+      url: "https://example.test/preview.mp3",
+      subscriptionUrl: "https://example.test/show.xml",
+    };
+    vi.mocked(Service.podcastPlayTransient).mockResolvedValue(transientInfo);
+    vi.mocked(Service.podcastSaveEpisode).mockClear();
+    vi.mocked(Service.podcastQueueConsume).mockClear();
+
+    await useRadio.getState().playTransientPodcastEpisode(req);
+    expect(useRadio.getState().mediaKind).toBe("podcast");
+    expect(useRadio.getState().podcastEphemeral).toBe(true);
+    expect(useRadio.getState().podcastSubscriptionUrl).toBe("https://example.test/show.xml");
+    expect(useRadio.getState().podcastQueueMode).toBe(false);
+    expect(loadTranscriptSpy).not.toHaveBeenCalled();
+
+    // Favorite shortcut is ignored for ephemeral playback.
+    useRadio.getState().handleUICommand("favorite");
+    expect(Service.podcastSaveEpisode).not.toHaveBeenCalled();
+
+    // Replaying from idle re-invokes podcastPlayTransient instead of podcastPlayEpisode.
+    vi.mocked(Service.podcastPlayEpisode).mockClear();
+    useRadio.setState({ playState: "idle" });
+    useRadio.getState().togglePlay();
+    await Promise.resolve();
+    expect(Service.podcastPlayTransient).toHaveBeenCalledTimes(2);
+    expect(Service.podcastPlayEpisode).not.toHaveBeenCalled();
+
+    // When backend resolves a subscribed local episode (ephemeral: false), podcastEphemeral clears.
+    vi.mocked(Service.podcastPlayTransient).mockResolvedValueOnce({
+      ...makePodcastPlayInfo("local-ep-1", 82),
+      ephemeral: false,
+    });
+    await useRadio.getState().playTransientPodcastEpisode(req);
+    expect(useRadio.getState().podcastEphemeral).toBe(false);
+    expect(useRadio.getState().episode?.id).toBe("local-ep-1");
   });
 });

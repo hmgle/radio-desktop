@@ -311,3 +311,79 @@ it("avoids re-rendering 2000 subtitle rows on playback ticks within the same cue
   act(() => { usePlaybackTime.setState({ currentTime: 2.1 }); });
   expect(screen.getByText("line 1").closest("button")!.className).toContain("font-semibold");
 });
+
+it("hides download/bookmarks/subtitles for ephemeral episodes and allows subscribing without stopping playback", async () => {
+  const ep = {
+    id: "ephemeral:abc",
+    feedId: "",
+    title: "Audition Episode",
+    description: "Preview show notes",
+    url: "https://example.test/audition.mp3",
+    positionMs: 0,
+    durationMs: 600_000,
+    completed: false,
+    sourceOrder: 0,
+    feedTitle: "Audition Show",
+    feedAuthor: "Host",
+    feedImage: "",
+    saved: false,
+    queued: false,
+    inInbox: false,
+    offlineAvailable: false,
+  };
+  const subscribeShowByUrl = vi.fn().mockResolvedValue({
+    id: "feed-new",
+    url: "https://example.test/feed.xml",
+    title: "Audition Show",
+    author: "Host",
+    description: "",
+    image: "",
+    website: "",
+    subscribed: true,
+    failures: 0,
+    revision: 1,
+    unplayedCount: 1,
+    episodeCount: 1,
+  });
+  const loadBookmarks = vi.fn();
+  const loadChapters = vi.fn();
+  const seekPodcast = vi.fn();
+  usePodcast.setState({
+    feeds: [],
+    loadChapters,
+    loadBookmarks,
+    subscribeShowByUrl,
+  });
+  useRadio.setState({
+    mediaKind: "podcast",
+    station: null,
+    episode: ep,
+    playState: "playing",
+    podcastEphemeral: true,
+    podcastSubscriptionUrl: "https://example.test/feed.xml",
+    nowPlayingOpen: true,
+    nowPlayingTab: "subtitles",
+    seekPodcast,
+  });
+
+  render(<NowPlayingLayer />);
+
+  // Falls back to Show Notes, hides Bookmarks/Subtitles tabs and Download button.
+  expect(screen.getByText("Preview show notes")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Chapters" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Bookmarks" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Subtitles" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Download" })).toBeNull();
+  expect(loadChapters).toHaveBeenCalledWith("ephemeral:abc");
+  expect(loadBookmarks).not.toHaveBeenCalled();
+
+  // Play from start seeks to 0 while playing instead of calling podcastPlayEpisode.
+  fireEvent.click(screen.getByRole("button", { name: "Play from start" }));
+  expect(seekPodcast).toHaveBeenCalledWith(0);
+
+  // Clicking "Subscribe to show" subscribes without stopping playback.
+  fireEvent.click(screen.getByRole("button", { name: "Subscribe to show" }));
+  expect(subscribeShowByUrl).toHaveBeenCalledWith("https://example.test/feed.xml");
+  expect(await screen.findByRole("button", { name: /Subscribed/i })).toBeTruthy();
+  expect(useRadio.getState().playState).toBe("playing");
+});

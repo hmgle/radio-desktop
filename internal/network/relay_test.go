@@ -235,3 +235,24 @@ func TestRelayStripsBOMBeforeRewritingPlaylist(t *testing.T) {
 		t.Fatalf("expected rewritten segment URL, got %q", lines[2])
 	}
 }
+
+func TestResourceURLIdempotentForSignedArtwork(t *testing.T) {
+	s, err := New(Config{Mode: "direct"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	first := s.ResourceURL("https://cdn.example.test/cover.jpg")
+	if first == "" || first == "https://cdn.example.test/cover.jpg" {
+		t.Fatalf("expected signed relay URL, got %q", first)
+	}
+	second := s.ResourceURL(first)
+	if second != first {
+		t.Fatalf("ResourceURL double-wrapped own signed URL:\nfirst:  %s\nsecond: %s", first, second)
+	}
+	tampered := first + "x"
+	if got := s.ResourceURL(tampered); got == tampered {
+		t.Fatalf("expected tampered loopback URL not to pass signature check verbatim")
+	}
+}

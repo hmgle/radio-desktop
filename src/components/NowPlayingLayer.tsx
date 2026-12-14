@@ -300,6 +300,9 @@ function EpisodeDetails() {
   const {
     episode,
     podcastOffline,
+    podcastEphemeral,
+    podcastSubscriptionUrl,
+    podcastTransientRequest,
     playState,
     playbackError,
     volume,
@@ -307,16 +310,21 @@ function EpisodeDetails() {
     skipForward,
     nowPlayingTab,
     setNowPlayingTab,
+    openNowPlaying,
     togglePlay,
     setVolume,
     seekPodcast,
     skipPodcast,
     setPodcastRate,
     playPodcastEpisode,
+    playTransientPodcastEpisode,
   } = useRadio(
     useShallow((s) => ({
       episode: s.episode,
       podcastOffline: s.podcastOffline,
+      podcastEphemeral: s.podcastEphemeral,
+      podcastSubscriptionUrl: s.podcastSubscriptionUrl,
+      podcastTransientRequest: s.podcastTransientRequest,
       playState: s.playState,
       playbackError: s.playbackError,
       volume: s.volume,
@@ -324,31 +332,51 @@ function EpisodeDetails() {
       skipForward: s.skipForward,
       nowPlayingTab: s.nowPlayingTab,
       setNowPlayingTab: s.setNowPlayingTab,
+      openNowPlaying: s.openNowPlaying,
       togglePlay: s.togglePlay,
       setVolume: s.setVolume,
       seekPodcast: s.seekPodcast,
       skipPodcast: s.skipPodcast,
       setPodcastRate: s.setPodcastRate,
       playPodcastEpisode: s.playPodcastEpisode,
+      playTransientPodcastEpisode: s.playTransientPodcastEpisode,
     })),
   );
 
-  const tab = nowPlayingTab;
+  const [subscribingShow, setSubscribingShow] = useState(false);
+  const [subscribedFeedId, setSubscribedFeedId] = useState("");
+  const matchingSubscribedFeed = usePodcast((s) =>
+    podcastEphemeral && podcastSubscriptionUrl
+      ? (s.feeds.find((f) => f.url === podcastSubscriptionUrl) ?? null)
+      : null,
+  );
+  const resolvedSubscribedId = subscribedFeedId || matchingSubscribedFeed?.id || "";
+
+  const tab = podcastEphemeral && (nowPlayingTab === "bookmarks" || nowPlayingTab === "subtitles")
+    ? "notes"
+    : nowPlayingTab;
   const setTab = setNowPlayingTab;
+
+  useEffect(() => {
+    setSubscribingShow(false);
+    setSubscribedFeedId("");
+  }, [episode?.id]);
 
   useEffect(() => {
     if (!episode) return;
     void usePodcast.getState().loadChapters(episode.id);
-    void usePodcast.getState().loadBookmarks(episode.id);
-  }, [episode?.id]);
+    if (!podcastEphemeral) {
+      void usePodcast.getState().loadBookmarks(episode.id);
+    }
+  }, [episode?.id, podcastEphemeral]);
 
   useEffect(() => {
-    if (!episode || tab !== "subtitles") return;
+    if (!episode || podcastEphemeral || tab !== "subtitles") return;
     const st = usePodcast.getState();
     if (st.transcriptEpisodeId !== episode.id) {
       void st.loadTranscript(episode.id);
     }
-  }, [episode?.id, tab]);
+  }, [episode?.id, podcastEphemeral, tab]);
 
   if (!episode) return null;
 
@@ -364,7 +392,11 @@ function EpisodeDetails() {
           <div className="w-full text-center">
             <p className="truncate text-xs font-medium text-neutral-500 dark:text-neutral-400">
               {episode.feedTitle}
-              {podcastOffline ? ` · ${m.podcastOffline()}` : ""}
+              {podcastEphemeral
+                ? ` · ${m.podcastPreviewBadge()}`
+                : podcastOffline
+                  ? ` · ${m.podcastOffline()}`
+                  : ""}
             </p>
             {playState === "failed" && (
               <p role="alert" className="mt-1 text-xs text-red-500">
@@ -418,12 +450,25 @@ function EpisodeDetails() {
             <EpisodeSpeedSelect setPodcastRate={setPodcastRate} />
             <button
               type="button"
-              onClick={() => void playPodcastEpisode(episode.id, { fromStart: true })}
+              onClick={() => {
+                if (podcastEphemeral) {
+                  if (playState === "playing") {
+                    seekPodcast(0);
+                  } else if (playState === "paused") {
+                    seekPodcast(0);
+                    togglePlay();
+                  } else if (podcastTransientRequest) {
+                    void playTransientPodcastEpisode(podcastTransientRequest);
+                  }
+                } else {
+                  void playPodcastEpisode(episode.id, { fromStart: true });
+                }
+              }}
               className="h-8 rounded-lg border border-neutral-300 px-2.5 text-xs hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
             >
               {m.podcastPlayFromStart()}
             </button>
-            {!episode.offlineAvailable && (
+            {!podcastEphemeral && !episode.offlineAvailable && (
               <button
                 type="button"
                 onClick={() => void usePodcast.getState().downloadEnqueue(episode.id)}
@@ -431,6 +476,38 @@ function EpisodeDetails() {
               >
                 {m.podcastDownload()}
               </button>
+            )}
+            {podcastEphemeral && podcastSubscriptionUrl && (
+              resolvedSubscribedId ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    openNowPlaying(false);
+                    useRadio.getState().setSource("podcast-subscriptions");
+                    void usePodcast.getState().openShow(resolvedSubscribedId);
+                  }}
+                  className="h-8 rounded-lg bg-emerald-500/15 px-2.5 text-xs font-medium text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-400"
+                >
+                  {m.podcastSubscribed()} →
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={subscribingShow}
+                  onClick={async () => {
+                    setSubscribingShow(true);
+                    try {
+                      const feed = await usePodcast.getState().subscribeShowByUrl(podcastSubscriptionUrl);
+                      if (feed) setSubscribedFeedId(feed.id);
+                    } finally {
+                      setSubscribingShow(false);
+                    }
+                  }}
+                  className="h-8 rounded-lg bg-[var(--accent)] px-3 text-xs font-medium text-white hover:opacity-95 disabled:opacity-50"
+                >
+                  {subscribingShow ? m.podcastSubscribing() : m.podcastSubscribeShow()}
+                </button>
+              )
             )}
           </div>
 
@@ -458,12 +535,17 @@ function EpisodeDetails() {
 
           <div className="mt-4 flex gap-1 border-b border-neutral-200 pb-2 dark:border-neutral-800">
             {(
-              [
-                ["notes", m.podcastShowNotes()],
-                ["chapters", m.podcastChapters()],
-                ["bookmarks", m.podcastBookmarks()],
-                ["subtitles", m.podcastSubtitles()],
-              ] as const
+              podcastEphemeral
+                ? ([
+                    ["notes", m.podcastShowNotes()],
+                    ["chapters", m.podcastChapters()],
+                  ] as const)
+                : ([
+                    ["notes", m.podcastShowNotes()],
+                    ["chapters", m.podcastChapters()],
+                    ["bookmarks", m.podcastBookmarks()],
+                    ["subtitles", m.podcastSubtitles()],
+                  ] as const)
             ).map(([key, label]) => (
               <button
                 key={key}
@@ -494,8 +576,8 @@ function EpisodeDetails() {
             )}
 
             {tab === "chapters" && <ChaptersPanel episodeId={episode.id} />}
-            {tab === "bookmarks" && <BookmarksPanel episodeId={episode.id} />}
-            {tab === "subtitles" && <SubtitlesPanel episodeId={episode.id} />}
+            {!podcastEphemeral && tab === "bookmarks" && <BookmarksPanel episodeId={episode.id} />}
+            {!podcastEphemeral && tab === "subtitles" && <SubtitlesPanel episodeId={episode.id} />}
           </div>
         </section>
       </div>

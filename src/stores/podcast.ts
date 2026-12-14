@@ -118,6 +118,14 @@ interface PodcastState {
   activeChannelLoading: boolean;
   activeChannelError: string;
 
+  // Inline unsubscribed show detail inside Discover
+  browseShowUrl: string;
+  browseShowData: PodcastPreview | null;
+  browseShowLoading: boolean;
+  browseShowLoadingAll: boolean;
+  browseShowError: string;
+  browseShowSubscribing: boolean;
+
   // Preview modal
   previewOpen: boolean;
   previewLoading: boolean;
@@ -184,6 +192,10 @@ interface PodcastState {
   loadCharts: (opts?: { country?: string; category?: string; random?: boolean }) => Promise<void>;
   searchDirectory: (query: string, country?: string) => Promise<void>;
   openChannel: (channel: PodcastDirectoryChannel | null) => Promise<void>;
+  openBrowseShow: (rawURL: string | null) => Promise<void>;
+  loadAllBrowseEpisodes: () => Promise<void>;
+  subscribeBrowseShow: () => Promise<PodcastFeed | null>;
+  subscribeShowByUrl: (rawURL: string) => Promise<PodcastFeed | null>;
   setDiscoverCountry: (country: string) => void;
   setDiscoverQuery: (query: string) => void;
 
@@ -232,11 +244,13 @@ interface PodcastState {
 let listenersWired = false;
 let discoverAbort: AbortController | null = null;
 let channelAbort: AbortController | null = null;
+let browseAbort: AbortController | null = null;
 let libraryAbort: AbortController | null = null;
 let showAbort: AbortController | null = null;
 let previewAbort: AbortController | null = null;
 let transcriptAbort: AbortController | null = null;
 let previewSeq = 0;
+let browseSeq = 0;
 let showSettingsSeq = 0;
 let chaptersSeq = 0;
 let bookmarksSeq = 0;
@@ -604,6 +618,13 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   activeChannelLoading: false,
   activeChannelError: "",
 
+  browseShowUrl: "",
+  browseShowData: null,
+  browseShowLoading: false,
+  browseShowLoadingAll: false,
+  browseShowError: "",
+  browseShowSubscribing: false,
+
   previewOpen: false,
   previewLoading: false,
   previewError: "",
@@ -871,6 +892,10 @@ export const usePodcast = create<PodcastState>((set, get) => ({
         discoverSearch: clearDiscoverSearchFeed(s.discoverSearch, feedId),
         activeChannel: s.activeChannel ? clearChannelFeed(s.activeChannel, feedId) : null,
         activeChannelShows: clearShowListFeed(s.activeChannelShows, feedId),
+        browseShowData:
+          s.browseShowData && s.browseShowData.feed.id === feedId
+            ? { ...s.browseShowData, feed: { ...s.browseShowData.feed, id: "", subscribed: false } }
+            : s.browseShowData,
       }));
       await get().loadFeeds();
       void get().loadLibrary(true);
@@ -1058,6 +1083,9 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     discoverAbort?.abort();
     channelAbort?.abort();
     channelAbort = null;
+    browseAbort?.abort();
+    browseAbort = null;
+    browseSeq++;
     const ctrl = new AbortController();
     discoverAbort = ctrl;
     const startSeq = subMutationSeq;
@@ -1079,6 +1107,12 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       activeChannelShows: [],
       activeChannelLoading: false,
       activeChannelError: "",
+      browseShowUrl: "",
+      browseShowData: null,
+      browseShowLoading: false,
+      browseShowLoadingAll: false,
+      browseShowError: "",
+      browseShowSubscribing: false,
     });
     try {
       const res = await callWithSignal(Service.podcastCharts, ctrl.signal, country, category, random ? 12 : 50, random);
@@ -1107,6 +1141,9 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     discoverAbort?.abort();
     channelAbort?.abort();
     channelAbort = null;
+    browseAbort?.abort();
+    browseAbort = null;
+    browseSeq++;
     const ctrl = new AbortController();
     discoverAbort = ctrl;
     const startSeq = subMutationSeq;
@@ -1126,6 +1163,12 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       activeChannelShows: [],
       activeChannelLoading: false,
       activeChannelError: "",
+      browseShowUrl: "",
+      browseShowData: null,
+      browseShowLoading: false,
+      browseShowLoadingAll: false,
+      browseShowError: "",
+      browseShowSubscribing: false,
     });
     try {
       const res = await callWithSignal(Service.podcastSearchGrouped, ctrl.signal, trimmed, cc, 25);
@@ -1149,12 +1192,21 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   openChannel: async (channel) => {
     channelAbort?.abort();
     channelAbort = null;
+    browseAbort?.abort();
+    browseAbort = null;
+    browseSeq++;
     if (!channel) {
       set({
         activeChannel: null,
         activeChannelShows: [],
         activeChannelLoading: false,
         activeChannelError: "",
+        browseShowUrl: "",
+        browseShowData: null,
+        browseShowLoading: false,
+        browseShowLoadingAll: false,
+        browseShowError: "",
+        browseShowSubscribing: false,
       });
       return;
     }
@@ -1169,6 +1221,12 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       activeChannelShows: initialShows,
       activeChannelLoading: Boolean(channel.artistId),
       activeChannelError: "",
+      browseShowUrl: "",
+      browseShowData: null,
+      browseShowLoading: false,
+      browseShowLoadingAll: false,
+      browseShowError: "",
+      browseShowSubscribing: false,
     });
     if (!channel.artistId) return;
     const ctrl = new AbortController();
@@ -1200,6 +1258,119 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       void s.searchDirectory(s.discoverQuery, discoverCountry);
     } else {
       void s.loadCharts({ country: discoverCountry, random: s.discoverMode === "random" });
+    }
+  },
+
+  openBrowseShow: async (rawURL) => {
+    browseAbort?.abort();
+    browseAbort = null;
+    const seq = ++browseSeq;
+    if (!rawURL || !rawURL.trim()) {
+      set({
+        browseShowUrl: "",
+        browseShowData: null,
+        browseShowLoading: false,
+        browseShowLoadingAll: false,
+        browseShowError: "",
+        browseShowSubscribing: false,
+      });
+      return;
+    }
+    const trimmed = rawURL.trim();
+    const ctrl = new AbortController();
+    browseAbort = ctrl;
+    set({
+      browseShowUrl: trimmed,
+      browseShowData: null,
+      browseShowLoading: true,
+      browseShowLoadingAll: false,
+      browseShowError: "",
+      browseShowSubscribing: false,
+    });
+    try {
+      const data = await callWithSignal(Service.podcastBrowseShow, ctrl.signal, trimmed, 50);
+      if (seq !== browseSeq || ctrl.signal.aborted) return;
+      set({ browseShowData: data, browseShowLoading: false });
+    } catch (e) {
+      if (seq !== browseSeq || ctrl.signal.aborted || isAbortError(e)) return;
+      set({ browseShowLoading: false, browseShowError: String(e) });
+    }
+  },
+
+  loadAllBrowseEpisodes: async () => {
+    const s = get();
+    const targetUrl = s.browseShowData?.subscriptionUrl || s.browseShowData?.feed.url || s.browseShowUrl;
+    if (!targetUrl || s.browseShowLoading || s.browseShowLoadingAll) return;
+    browseAbort?.abort();
+    const ctrl = new AbortController();
+    browseAbort = ctrl;
+    const seq = ++browseSeq;
+    set({ browseShowLoadingAll: true, browseShowError: "" });
+    try {
+      const data = await callWithSignal(Service.podcastBrowseShow, ctrl.signal, targetUrl, 0);
+      if (seq !== browseSeq || ctrl.signal.aborted) return;
+      set({ browseShowData: data, browseShowLoadingAll: false });
+    } catch (e) {
+      if (seq !== browseSeq || ctrl.signal.aborted || isAbortError(e)) return;
+      set({ browseShowLoadingAll: false, browseShowError: String(e) });
+      notifyError(e, () => get().loadAllBrowseEpisodes());
+    }
+  },
+
+  subscribeBrowseShow: async () => {
+    const s = get();
+    const targetUrl = s.browseShowData?.subscriptionUrl || s.browseShowData?.feed.url || s.browseShowUrl;
+    if (!targetUrl || s.browseShowSubscribing) return null;
+    const seq = browseSeq;
+    set({ browseShowSubscribing: true, browseShowError: "" });
+    try {
+      const feed = await get().subscribeShowByUrl(targetUrl);
+      if (seq === browseSeq) {
+        set((cur) => ({
+          browseShowSubscribing: false,
+          browseShowData:
+            feed && cur.browseShowData
+              ? { ...cur.browseShowData, feed: { ...cur.browseShowData.feed, id: feed.id, subscribed: true } }
+              : cur.browseShowData,
+        }));
+      }
+      return feed;
+    } catch (e) {
+      if (seq === browseSeq) {
+        set({ browseShowSubscribing: false, browseShowError: String(e) });
+      }
+      return null;
+    }
+  },
+
+  subscribeShowByUrl: async (rawURL) => {
+    const trimmed = rawURL.trim();
+    if (!trimmed) return null;
+    try {
+      const feed = await Service.podcastSubscribe(trimmed);
+      const before = get();
+      const baseURLs = [trimmed, feed.url].filter(Boolean);
+      const matchedURLs = collectMatchingURLs(before, (it) => matchesAnyURL(it, baseURLs));
+      const urls = Array.from(new Set([...baseURLs, ...matchedURLs]));
+      recordSubMutation("subscribe", feed.id, urls);
+      set((s) => ({
+        discoverItems: annotateShowList(s.discoverItems, urls, feed.id),
+        discoverSearch: annotateDiscoverSearch(s.discoverSearch, urls, feed.id),
+        activeChannel: s.activeChannel ? annotateChannel(s.activeChannel, urls, feed.id) : null,
+        activeChannelShows: annotateShowList(s.activeChannelShows, urls, feed.id),
+        browseShowData:
+          s.browseShowData &&
+          (urls.includes(s.browseShowUrl) ||
+            urls.includes(s.browseShowData.subscriptionUrl) ||
+            urls.includes(s.browseShowData.feed.url))
+            ? { ...s.browseShowData, feed: { ...s.browseShowData.feed, id: feed.id, subscribed: true } }
+            : s.browseShowData,
+      }));
+      await get().loadFeeds();
+      return feed;
+    } catch (e) {
+      notifyError(e);
+      return null;
     }
   },
 
