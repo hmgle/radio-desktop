@@ -260,7 +260,7 @@ export function PodcastBrowseShowDetail() {
                 className="flex flex-col gap-1"
               >
                 {episodes.slice(virtual.start, virtual.end).map((ep, idx) => (
-                  <BrowseEpisodeRow
+                  <TransientEpisodeRow
                     key={ep.guid || ep.url || `${virtual.start + idx}`}
                     episode={ep}
                     feed={data.feed}
@@ -299,21 +299,25 @@ export function PodcastBrowseShowDetail() {
   );
 }
 
-const BrowseEpisodeRow = memo(function BrowseEpisodeRow({
+export const TransientEpisodeRow = memo(function TransientEpisodeRow({
   episode,
   feed,
   subscriptionUrl,
+  compact = false,
 }: {
   episode: PodcastEpisode;
-  feed: PodcastFeed;
+  feed: Pick<PodcastFeed, "id" | "url" | "title" | "author" | "image" | "subscribed">;
   subscriptionUrl: string;
+  compact?: boolean;
 }) {
-  const feedId = feed.subscribed ? feed.id : "";
+  const feedId = !compact && feed.subscribed ? feed.id : "";
   const isCurrent = useRadio((s) =>
-    isMatchingPodcastEpisode(s, { url: episode.url, guid: episode.guid, feedId }),
+    isMatchingPodcastEpisode(s, { url: episode.url, guid: episode.guid, feedId: feedId || undefined }),
   );
   const playState = useRadio((s) =>
-    isMatchingPodcastEpisode(s, { url: episode.url, guid: episode.guid, feedId }) ? s.playState : null,
+    isMatchingPodcastEpisode(s, { url: episode.url, guid: episode.guid, feedId: feedId || undefined })
+      ? s.playState
+      : null,
   );
   const togglePlay = useRadio((s) => s.togglePlay);
   const playTransient = useRadio((s) => s.playTransientPodcastEpisode);
@@ -334,7 +338,7 @@ const BrowseEpisodeRow = memo(function BrowseEpisodeRow({
       feedImage: feed.image,
       feedUrl: feed.url,
       subscriptionUrl,
-      localFeedId: feed.subscribed ? feed.id : "",
+      ...(compact ? {} : { localFeedId: feedId }),
       guid: episode.guid,
       published: episode.published,
       description: episode.description,
@@ -349,14 +353,23 @@ const BrowseEpisodeRow = memo(function BrowseEpisodeRow({
   };
 
   const meta = [formatPublished(episode.published), formatDurationMs(episode.durationMs)].filter(Boolean).join(" · ");
+  const iconCls = compact ? "h-3 w-3" : "h-4 w-4";
 
   return (
     <div
-      className={`group flex h-[84px] shrink-0 items-center gap-3 rounded-xl px-3 transition-colors ${
-        isCurrent
-          ? "bg-[var(--accent)]/8 dark:bg-[var(--accent)]/15"
-          : "hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"
-      }`}
+      className={
+        compact
+          ? `flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs transition-colors ${
+              isCurrent
+                ? "bg-[var(--accent)]/10 dark:bg-[var(--accent)]/15"
+                : "hover:bg-neutral-100 dark:hover:bg-neutral-800/70"
+            }`
+          : `group flex h-[84px] shrink-0 items-center gap-3 rounded-xl px-3 transition-colors ${
+              isCurrent
+                ? "bg-[var(--accent)]/8 dark:bg-[var(--accent)]/15"
+                : "hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"
+            }`
+      }
     >
       <button
         type="button"
@@ -364,39 +377,47 @@ const BrowseEpisodeRow = memo(function BrowseEpisodeRow({
         onClick={onPlay}
         aria-label={active ? m.pause() : m.play()}
         title={active ? m.pause() : m.play()}
-        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-40 ${
+        className={`flex shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-40 ${
+          compact ? "h-7 w-7" : "h-10 w-10"
+        } ${
           active
             ? "bg-[var(--accent)] text-white"
-            : "bg-neutral-200/90 text-neutral-700 hover:bg-[var(--accent)] hover:text-white dark:bg-neutral-800 dark:text-neutral-200"
+            : `${compact ? "bg-neutral-200" : "bg-neutral-200/90"} text-neutral-700 hover:bg-[var(--accent)] hover:text-white dark:bg-neutral-800 dark:text-neutral-200`
         }`}
       >
         {playing ? (
           <EqBars />
         ) : active ? (
-          <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" className="h-4 w-4">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" className={iconCls}>
             <rect x="6" y="5" width="4" height="14" rx="1" />
             <rect x="14" y="5" width="4" height="14" rx="1" />
           </svg>
         ) : (
-          <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" className="ml-0.5 h-4 w-4">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" className={`ml-0.5 ${iconCls}`}>
             <path d="M8 5.5v13a.6.6 0 0 0 .92.5l10.2-6.5a.6.6 0 0 0 0-1L8.92 5A.6.6 0 0 0 8 5.5z" />
           </svg>
         )}
       </button>
 
       <div className="min-w-0 flex-1 cursor-pointer" onClick={onPlay}>
-        <p title={episode.title} className="truncate text-sm font-medium">
+        <p title={compact ? undefined : episode.title} className={compact ? "truncate font-medium" : "truncate text-sm font-medium"}>
           {episode.title}
         </p>
-        {meta && (
-          <p className="mt-0.5 truncate text-xs text-neutral-500 dark:text-neutral-400">
-            {meta}
-          </p>
-        )}
-        {episode.description && (
-          <p className="mt-0.5 line-clamp-1 text-xs text-neutral-500 dark:text-neutral-400">
-            {episode.description}
-          </p>
+        {compact ? (
+          <p className="text-[11px] text-neutral-400">{meta}</p>
+        ) : (
+          <>
+            {meta && (
+              <p className="mt-0.5 truncate text-xs text-neutral-500 dark:text-neutral-400">
+                {meta}
+              </p>
+            )}
+            {episode.description && (
+              <p className="mt-0.5 line-clamp-1 text-xs text-neutral-500 dark:text-neutral-400">
+                {episode.description}
+              </p>
+            )}
+          </>
         )}
       </div>
     </div>

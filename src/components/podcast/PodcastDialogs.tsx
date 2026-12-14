@@ -2,12 +2,12 @@ import { useState } from "react";
 import { messages as m } from "../../locales";
 import { errorText } from "../../i18n";
 import type { PodcastShowSettings } from "../../mygo";
-import { isMatchingPodcastEpisode, useRadio } from "../../store";
+import { useRadio } from "../../store";
 import { usePodcast } from "../../stores/podcast";
 import { Modal } from "../Dialogs";
-import { EqBars } from "../ui";
-import { formatDurationMs, formatPublished, SPEED_PRESETS } from "./format";
+import { SPEED_PRESETS } from "./format";
 import { PodcastIcon } from "./EpisodeRow";
+import { TransientEpisodeRow } from "./PodcastBrowseShowDetail";
 
 const inputClass =
   "h-9 w-full rounded-lg border border-neutral-300 bg-white px-2.5 text-sm outline-none transition-colors focus:border-[var(--accent)] dark:border-neutral-700 dark:bg-neutral-800";
@@ -140,14 +140,12 @@ export function PodcastPreviewDialog() {
 
           <div className="max-h-56 space-y-1 overflow-y-auto rounded-xl border border-neutral-200 p-2 dark:border-neutral-800">
             {(data.episodes ?? []).slice(0, 8).map((ep, i) => (
-              <PreviewEpisodeRow
+              <TransientEpisodeRow
                 key={ep.guid || ep.url || i}
                 episode={ep}
-                feedTitle={data.feed.title}
-                feedAuthor={data.feed.author}
-                feedImage={data.feed.image}
-                feedUrl={data.feed.url}
+                feed={data.feed}
                 subscriptionUrl={data.subscriptionUrl || data.feed.url}
+                compact
               />
             ))}
           </div>
@@ -178,99 +176,6 @@ export function PodcastPreviewDialog() {
         </div>
       ) : null}
     </Modal>
-  );
-}
-
-function PreviewEpisodeRow({
-  episode,
-  feedTitle,
-  feedAuthor,
-  feedImage,
-  feedUrl,
-  subscriptionUrl,
-}: {
-  episode: NonNullable<ReturnType<typeof usePodcast.getState>["previewData"]>["episodes"][number];
-  feedTitle: string;
-  feedAuthor: string;
-  feedImage: string;
-  feedUrl: string;
-  subscriptionUrl: string;
-}) {
-  const isCurrent = useRadio((s) => isMatchingPodcastEpisode(s, { url: episode.url, guid: episode.guid }));
-  const playState = useRadio((s) =>
-    isMatchingPodcastEpisode(s, { url: episode.url, guid: episode.guid }) ? s.playState : null,
-  );
-  const togglePlay = useRadio((s) => s.togglePlay);
-  const playTransient = useRadio((s) => s.playTransientPodcastEpisode);
-  const playing = isCurrent && playState === "playing";
-  const active = isCurrent && (playState === "playing" || playState === "connecting");
-
-  const onPlay = () => {
-    if (!episode.url) return;
-    if (isCurrent) {
-      togglePlay();
-      return;
-    }
-    void playTransient({
-      title: episode.title,
-      feedTitle,
-      feedAuthor,
-      feedImage,
-      feedUrl,
-      subscriptionUrl,
-      guid: episode.guid,
-      published: episode.published,
-      description: episode.description,
-      website: episode.website,
-      url: episode.url,
-      mime: episode.mime,
-      bytes: episode.bytes,
-      durationMs: episode.durationMs,
-      chapters: episode.chapters,
-      chaptersUrl: episode.chaptersUrl,
-    });
-  };
-
-  return (
-    <div
-      className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs transition-colors ${
-        isCurrent
-          ? "bg-[var(--accent)]/10 dark:bg-[var(--accent)]/15"
-          : "hover:bg-neutral-100 dark:hover:bg-neutral-800/70"
-      }`}
-    >
-      <button
-        type="button"
-        disabled={!episode.url}
-        onClick={onPlay}
-        aria-label={active ? m.pause() : m.play()}
-        title={active ? m.pause() : m.play()}
-        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-40 ${
-          active
-            ? "bg-[var(--accent)] text-white"
-            : "bg-neutral-200 text-neutral-700 hover:bg-[var(--accent)] hover:text-white dark:bg-neutral-800 dark:text-neutral-200"
-        }`}
-      >
-        {playing ? (
-          <EqBars />
-        ) : active ? (
-          <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" className="h-3 w-3">
-            <rect x="6" y="5" width="4" height="14" rx="1" />
-            <rect x="14" y="5" width="4" height="14" rx="1" />
-          </svg>
-        ) : (
-          <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" className="ml-0.5 h-3 w-3">
-            <path d="M8 5.5v13a.6.6 0 0 0 .92.5l10.2-6.5a.6.6 0 0 0 0-1L8.92 5A.6.6 0 0 0 8 5.5z" />
-          </svg>
-        )}
-      </button>
-      <div className="min-w-0 flex-1 cursor-pointer" onClick={onPlay}>
-        <p className="truncate font-medium">{episode.title}</p>
-        <p className="text-[11px] text-neutral-400">
-          {[formatPublished(episode.published), formatDurationMs(episode.durationMs)].filter(Boolean).join(" · ")}
-        </p>
-      </div>
-    </div>
   );
 }
 

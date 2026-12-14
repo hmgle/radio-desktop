@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { messages as m } from "../../locales";
 import {
   usePodcast,
@@ -7,7 +7,7 @@ import {
   type PodcastStatusFilter,
 } from "../../stores/podcast";
 import { useVirtualList } from "../../hooks/useVirtualList";
-import { EPISODE_ROW_STRIDE, EpisodeRow } from "./EpisodeRow";
+import { BatchSelectBar, EPISODE_ROW_STRIDE, EpisodeRow } from "./EpisodeRow";
 
 const EMPTY_IDS: string[] = [];
 
@@ -24,6 +24,8 @@ export function PodcastLibrary() {
   const loading = usePodcast((s) => s.libraryLoading);
   const loadingMore = usePodcast((s) => s.libraryLoadingMore);
   const selectedIds = usePodcast((s) => (s.selectionScope === "library" ? s.selectedEpisodeIds : EMPTY_IDS));
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const onToggleCheck = useCallback((id: string) => usePodcast.getState().toggleEpisodeSelected(id, "library"), []);
 
   const listRef = useRef<HTMLDivElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
@@ -136,32 +138,7 @@ export function PodcastLibrary() {
           </label>
         </div>
 
-        {selectedIds.length > 0 && (
-          <div className="flex items-center gap-2 rounded-lg bg-[var(--accent)]/10 px-3 py-1.5 text-xs">
-            <span className="font-medium text-[var(--accent)]">{m.podcastSelectedCount(selectedIds.length)}</span>
-            <button
-              type="button"
-              onClick={() => void usePodcast.getState().markEpisodes(selectedIds, true)}
-              className="rounded bg-[var(--accent)] px-2 py-0.5 text-white"
-            >
-              {m.podcastMarkPlayed()}
-            </button>
-            <button
-              type="button"
-              onClick={() => void usePodcast.getState().markEpisodes(selectedIds, false)}
-              className="rounded border border-neutral-300 bg-white px-2 py-0.5 dark:border-neutral-700 dark:bg-neutral-800"
-            >
-              {m.podcastMarkUnplayed()}
-            </button>
-            <button
-              type="button"
-              onClick={() => usePodcast.getState().clearSelectedEpisodes("library")}
-              className="ml-auto text-neutral-500 hover:underline"
-            >
-              {m.cancel()}
-            </button>
-          </div>
-        )}
+        <BatchSelectBar selectedIds={selectedIds} scope="library" />
       </div>
 
       <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
@@ -185,8 +162,8 @@ export function PodcastLibrary() {
                   showFeedName
                   selectable
                   inboxMode={view === "inbox"}
-                  checked={selectedIds.includes(ep.id)}
-                  onToggleCheck={(id) => usePodcast.getState().toggleEpisodeSelected(id, "library")}
+                  checked={selectedSet.has(ep.id)}
+                  onToggleCheck={onToggleCheck}
                 />
               ))}
             </div>

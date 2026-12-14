@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -96,29 +97,7 @@ func EffectiveThreads(threads int) int {
 // SourceKey returns the cache compatibility key for partial transcription checkpoints.
 func (c Config) SourceKey() string {
 	n := c.normalized()
-	return n.Model + ":" + n.Language + ":" + itoa(n.MaxSegmentSecs) + ":clip1"
-}
-
-func itoa(v int) string {
-	if v == 0 {
-		return "0"
-	}
-	neg := v < 0
-	if neg {
-		v = -v
-	}
-	var buf [20]byte
-	i := len(buf)
-	for v > 0 {
-		i--
-		buf[i] = byte('0' + v%10)
-		v /= 10
-	}
-	if neg {
-		i--
-		buf[i] = '-'
-	}
-	return string(buf[i:])
+	return n.Model + ":" + n.Language + ":" + strconv.Itoa(n.MaxSegmentSecs) + ":clip1"
 }
 
 // ModelSpec defines a model entry from the embedded manifest.

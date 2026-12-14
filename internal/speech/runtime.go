@@ -167,19 +167,6 @@ func verifyNativeRuntimeFiles(ctx context.Context, runtimeDir string, spec Runti
 	return nil
 }
 
-func nativeRuntimeFilesPresent(runtimeDir string, spec RuntimeSpec) (bool, error) {
-	if len(spec.Files) == 0 {
-		return false, nil
-	}
-	for _, f := range spec.Files {
-		ok, err := filePresent(filepath.Join(runtimeDir, f.Name), f.asModelFile())
-		if err != nil || !ok {
-			return false, err
-		}
-	}
-	return true, nil
-}
-
 func installNativeRuntime(
 	ctx context.Context,
 	cfg Config,

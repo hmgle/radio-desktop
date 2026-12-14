@@ -39,7 +39,6 @@ export const EpisodeRow = memo(function EpisodeRow(props: EpisodeRowProps) {
   const playState = useRadio((s) => (s.mediaKind === "podcast" && s.episode?.id === episode.id ? s.playState : null));
   const playPodcastEpisode = useRadio((s) => s.playPodcastEpisode);
   const togglePlay = useRadio((s) => s.togglePlay);
-  const currentEpisodeId = useRadio((s) => (s.mediaKind === "podcast" ? s.episode?.id ?? "" : ""));
 
   const [imgErr, setImgErr] = useState(false);
   useEffect(() => setImgErr(false), [episode.feedImage]);
@@ -239,7 +238,11 @@ export const EpisodeRow = memo(function EpisodeRow(props: EpisodeRowProps) {
             {!episode.queued && (
               <button
                 type="button"
-                onClick={() => void usePodcast.getState().queueNext(episode.id, currentEpisodeId)}
+                onClick={() => {
+                  const st = useRadio.getState();
+                  const curId = st.mediaKind === "podcast" ? (st.episode?.id ?? "") : "";
+                  void usePodcast.getState().queueNext(episode.id, curId);
+                }}
                 aria-label={m.podcastPlayNext()}
                 title={m.podcastPlayNext()}
                 className="rounded-lg px-1.5 py-1 text-[11px] text-neutral-400 hover:bg-neutral-200 hover:text-neutral-700 dark:hover:bg-neutral-700 dark:hover:text-neutral-200"
@@ -311,6 +314,44 @@ export const EpisodeRow = memo(function EpisodeRow(props: EpisodeRowProps) {
     </div>
   );
 });
+
+export function BatchSelectBar({
+  selectedIds,
+  scope,
+  className = "",
+}: {
+  selectedIds: string[];
+  scope: "show" | "library";
+  className?: string;
+}) {
+  if (selectedIds.length === 0) return null;
+  return (
+    <div className={`flex items-center gap-2 rounded-lg bg-[var(--accent)]/10 px-3 py-1.5 text-xs ${className}`}>
+      <span className="font-medium text-[var(--accent)]">{m.podcastSelectedCount(selectedIds.length)}</span>
+      <button
+        type="button"
+        onClick={() => void usePodcast.getState().markEpisodes(selectedIds, true)}
+        className="rounded bg-[var(--accent)] px-2 py-0.5 text-white"
+      >
+        {m.podcastMarkPlayed()}
+      </button>
+      <button
+        type="button"
+        onClick={() => void usePodcast.getState().markEpisodes(selectedIds, false)}
+        className="rounded border border-neutral-300 bg-white px-2 py-0.5 dark:border-neutral-700 dark:bg-neutral-800"
+      >
+        {m.podcastMarkUnplayed()}
+      </button>
+      <button
+        type="button"
+        onClick={() => usePodcast.getState().clearSelectedEpisodes(scope)}
+        className="ml-auto text-neutral-500 hover:underline"
+      >
+        {m.cancel()}
+      </button>
+    </div>
+  );
+}
 
 export function PodcastIcon({ className = "h-5 w-5" }: { className?: string }) {
   return (
