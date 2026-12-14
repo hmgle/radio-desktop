@@ -909,4 +909,42 @@ describe("podcast store", () => {
     expect(usePodcast.getState().browseShowData?.feed.subscribed).toBe(false);
     expect(usePodcast.getState().browseShowData?.feed.id).toBe("");
   });
+
+  it("quick-subscribes by URL with automatic Apple fallback and per-URL in-flight guard", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+
+    const blockedRss = "https://feed.xyzfm.space/blocked";
+    const appleUrl = "https://podcasts.apple.com/cn/podcast/show/id1559695855?uo=4";
+    const subscribedShow = {
+      ...sampleFeed,
+      id: "feed-apple",
+      url: "https://podcasts.apple.com/cn/podcast/id1559695855",
+      title: "知行小酒馆",
+      subscribed: true,
+    };
+
+    usePodcast.setState({
+      discoverItems: [
+        {
+          collectionId: "1559695855",
+          collectionName: "知行小酒馆",
+          artistName: "有知有行",
+          feedUrl: blockedRss,
+          collectionViewUrl: appleUrl,
+        },
+      ],
+    });
+    vi.mocked(Service.podcastSubscribe)
+      .mockRejectedValueOnce(new Error("radio:podcastInvalidFeed"))
+      .mockResolvedValueOnce(subscribedShow);
+    vi.mocked(Service.podcastListFeeds).mockResolvedValueOnce([subscribedShow]);
+
+    const feed = await usePodcast.getState().subscribeShowByUrl(blockedRss, appleUrl);
+    expect(feed?.id).toBe("feed-apple");
+    expect(Service.podcastSubscribe).toHaveBeenNthCalledWith(1, blockedRss);
+    expect(Service.podcastSubscribe).toHaveBeenNthCalledWith(2, appleUrl);
+    expect(usePodcast.getState().discoverItems[0]?.localFeedId).toBe("feed-apple");
+    expect(usePodcast.getState().subscribingUrls[blockedRss]).toBeUndefined();
+  });
 });

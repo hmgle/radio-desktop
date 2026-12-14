@@ -425,6 +425,37 @@ function CoverImage({
   return <img src={src} alt="" onError={() => setFailed(true)} className={className} />;
 }
 
+function QuickSubscribeButton({
+  targetUrl,
+  fallbackUrl = "",
+}: {
+  targetUrl: string;
+  fallbackUrl?: string;
+}) {
+  const subscribing = usePodcast((s) => Boolean(targetUrl && s.subscribingUrls[targetUrl]));
+  return (
+    <button
+      type="button"
+      disabled={!targetUrl || subscribing}
+      onClick={() => void usePodcast.getState().subscribeShowByUrl(targetUrl, fallbackUrl)}
+      aria-label={subscribing ? m.podcastSubscribing() : m.podcastSubscribe()}
+      title={subscribing ? m.podcastSubscribing() : m.podcastSubscribe()}
+      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--accent)]/40 bg-[var(--accent)]/10 text-[var(--accent)] transition-colors hover:bg-[var(--accent)] hover:text-white disabled:opacity-40"
+    >
+      {subscribing ? (
+        <span
+          aria-hidden="true"
+          className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent"
+        />
+      ) : (
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.25" className="h-3.5 w-3.5">
+          <path d="M12 5v14M5 12h14" strokeLinecap="round" />
+        </svg>
+      )}
+    </button>
+  );
+}
+
 function ShowGridCard({
   item,
   onOpenSubscribed,
@@ -457,7 +488,7 @@ function ShowGridCard({
         {item.primaryGenreName && (
           <p className="mt-0.5 truncate text-[11px] text-neutral-400">{item.primaryGenreName}</p>
         )}
-        <div className="mt-2">
+        <div className="mt-2 flex items-center gap-1.5">
           {subscribed ? (
             <button
               type="button"
@@ -467,14 +498,17 @@ function ShowGridCard({
               {m.podcastSubscribed()} →
             </button>
           ) : (
-            <button
-              type="button"
-              disabled={!targetUrl}
-              onClick={() => onPreview(targetUrl, fallbackUrl)}
-              className="rounded-lg border border-neutral-300 px-2.5 py-1 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
-            >
-              {m.podcastViewShow()}
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={!targetUrl}
+                onClick={() => onPreview(targetUrl, fallbackUrl)}
+                className="rounded-lg border border-neutral-300 px-2.5 py-1 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
+              >
+                {m.podcastViewShow()}
+              </button>
+              <QuickSubscribeButton targetUrl={targetUrl} fallbackUrl={fallbackUrl} />
+            </>
           )}
         </div>
       </div>
@@ -515,7 +549,7 @@ function ShowShelfCard({
         {item.primaryGenreName && (
           <p className="mt-0.5 truncate text-[10px] text-neutral-400">{item.primaryGenreName}</p>
         )}
-        <div className="mt-auto pt-2.5">
+        <div className="mt-auto flex items-center gap-1.5 pt-2.5">
           {subscribed ? (
             <button
               type="button"
@@ -525,14 +559,17 @@ function ShowShelfCard({
               {m.podcastSubscribed()} →
             </button>
           ) : (
-            <button
-              type="button"
-              disabled={!targetUrl}
-              onClick={() => onPreview(targetUrl, fallbackUrl)}
-              className="w-full rounded-lg border border-neutral-300 px-2 py-1 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
-            >
-              {m.podcastViewShow()}
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={!targetUrl}
+                onClick={() => onPreview(targetUrl, fallbackUrl)}
+                className="min-w-0 flex-1 rounded-lg border border-neutral-300 px-2 py-1 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
+              >
+                {m.podcastViewShow()}
+              </button>
+              <QuickSubscribeButton targetUrl={targetUrl} fallbackUrl={fallbackUrl} />
+            </>
           )}
         </div>
       </div>
@@ -693,7 +730,7 @@ function TopResultCard({
           <p title={show.artistName} className="mt-0.5 truncate text-xs text-neutral-500 dark:text-neutral-400">
             {show.artistName}
           </p>
-          <div className="mt-2">
+          <div className="mt-2 flex items-center gap-1.5">
             {show.localFeedId ? (
               <button
                 type="button"
@@ -703,14 +740,17 @@ function TopResultCard({
                 {m.podcastSubscribed()} →
               </button>
             ) : (
-              <button
-                type="button"
-                disabled={!targetUrl}
-                onClick={() => onPreview(targetUrl)}
-                className="rounded-lg border border-neutral-300 px-2.5 py-1 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
-              >
-                {m.podcastViewShow()}
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={!targetUrl}
+                  onClick={() => onPreview(targetUrl, fallbackUrl)}
+                  className="rounded-lg border border-neutral-300 px-2.5 py-1 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                >
+                  {m.podcastViewShow()}
+                </button>
+                <QuickSubscribeButton targetUrl={targetUrl} fallbackUrl={fallbackUrl} />
+              </>
             )}
           </div>
         </div>

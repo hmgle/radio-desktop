@@ -126,6 +126,7 @@ interface PodcastState {
   browseShowLoadingAll: boolean;
   browseShowError: string;
   browseShowSubscribing: boolean;
+  subscribingUrls: Record<string, boolean>;
 
   // Preview modal
   previewOpen: boolean;
@@ -196,7 +197,7 @@ interface PodcastState {
   openBrowseShow: (rawURL: string | null, fallbackURL?: string) => Promise<void>;
   loadAllBrowseEpisodes: () => Promise<void>;
   subscribeBrowseShow: () => Promise<PodcastFeed | null>;
-  subscribeShowByUrl: (rawURL: string) => Promise<PodcastFeed | null>;
+  subscribeShowByUrl: (rawURL: string, fallbackURL?: string) => Promise<PodcastFeed | null>;
   setDiscoverCountry: (country: string) => void;
   setDiscoverQuery: (query: string) => void;
 
@@ -626,6 +627,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   browseShowLoadingAll: false,
   browseShowError: "",
   browseShowSubscribing: false,
+  subscribingUrls: {},
 
   previewOpen: false,
   previewLoading: false,
@@ -1338,7 +1340,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     const seq = browseSeq;
     set({ browseShowSubscribing: true, browseShowError: "" });
     try {
-      const feed = await get().subscribeShowByUrl(targetUrl);
+      const feed = await get().subscribeShowByUrl(targetUrl, s.browseShowFallbackUrl);
       if (seq === browseSeq) {
         set((cur) => ({
           browseShowSubscribing: false,
@@ -1357,13 +1359,25 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     }
   },
 
-  subscribeShowByUrl: async (rawURL) => {
+  subscribeShowByUrl: async (rawURL, fallbackURL = "") => {
     const trimmed = rawURL.trim();
+    const trimmedFallback = fallbackURL.trim();
     if (!trimmed) return null;
+    if (get().subscribingUrls[trimmed]) return null;
+    set((s) => ({ subscribingUrls: { ...s.subscribingUrls, [trimmed]: true } }));
     try {
-      const feed = await Service.podcastSubscribe(trimmed);
+      let feed: PodcastFeed;
+      try {
+        feed = await Service.podcastSubscribe(trimmed);
+      } catch (primaryErr) {
+        if (trimmedFallback && trimmedFallback !== trimmed) {
+          feed = await Service.podcastSubscribe(trimmedFallback);
+        } else {
+          throw primaryErr;
+        }
+      }
       const before = get();
-      const baseURLs = [trimmed, feed.url].filter(Boolean);
+      const baseURLs = [trimmed, trimmedFallback, feed.url].filter(Boolean);
       const matchedURLs = collectMatchingURLs(before, (it) => matchesAnyURL(it, baseURLs));
       const urls = Array.from(new Set([...baseURLs, ...matchedURLs]));
       recordSubMutation("subscribe", feed.id, urls);
@@ -1385,6 +1399,13 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     } catch (e) {
       notifyError(e);
       return null;
+    } finally {
+      set((s) => {
+        if (!s.subscribingUrls[trimmed]) return s;
+        const next = { ...s.subscribingUrls };
+        delete next[trimmed];
+        return { subscribingUrls: next };
+      });
     }
   },
 

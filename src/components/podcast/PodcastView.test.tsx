@@ -195,6 +195,7 @@ beforeEach(() => {
     browseShowLoadingAll: false,
     browseShowError: "",
     browseShowSubscribing: false,
+    subscribingUrls: {},
     previewOpen: false,
     previewLoading: false,
     previewError: "",
@@ -875,5 +876,23 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
     // Going back returns to search results.
     fireEvent.click(screen.getByRole("button", { name: /Back to results/i }));
     await waitFor(() => expect(screen.getByRole("heading", { name: "Top Results" })).toBeTruthy());
+
+    // Quick "+" subscribe button on the show card subscribes directly without opening the detail view.
+    serviceMock.podcastSubscribe.mockResolvedValueOnce({
+      ...sampleFeed,
+      id: "feed-501",
+      url: show.feedUrl,
+      title: show.collectionName,
+      subscribed: true,
+    });
+    serviceMock.podcastListFeeds.mockResolvedValueOnce([
+      { ...sampleFeed, id: "feed-501", url: show.feedUrl, title: show.collectionName, subscribed: true },
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Subscribe" }));
+    await waitFor(() => {
+      expect(serviceMock.podcastSubscribe).toHaveBeenCalledWith(show.feedUrl);
+      expect(screen.getAllByRole("button", { name: /Subscribed/i }).length).toBeGreaterThan(0);
+    });
+    expect(usePodcast.getState().browseShowUrl).toBe("");
   });
 });
