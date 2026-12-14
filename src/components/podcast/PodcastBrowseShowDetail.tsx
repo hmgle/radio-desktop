@@ -14,6 +14,7 @@ const BROWSE_ROW_STRIDE = 88; // 84px row + 4px gap
 export function PodcastBrowseShowDetail() {
   useLocale();
   const browseUrl = usePodcast((s) => s.browseShowUrl);
+  const browseFallbackUrl = usePodcast((s) => s.browseShowFallbackUrl);
   const data = usePodcast((s) => s.browseShowData);
   const loading = usePodcast((s) => s.browseShowLoading);
   const loadingAll = usePodcast((s) => s.browseShowLoadingAll);
@@ -188,7 +189,7 @@ export function PodcastBrowseShowDetail() {
             <span>{errorText(error)}</span>
             <button
               type="button"
-              onClick={() => void usePodcast.getState().openBrowseShow(browseUrl)}
+              onClick={() => void usePodcast.getState().openBrowseShow(browseUrl, browseFallbackUrl)}
               className="shrink-0 rounded-lg border border-red-300 px-2.5 py-1 text-xs font-medium hover:bg-red-100 dark:border-red-800 dark:hover:bg-red-900/40"
             >
               {m.retry()}

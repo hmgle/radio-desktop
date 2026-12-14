@@ -120,6 +120,7 @@ interface PodcastState {
 
   // Inline unsubscribed show detail inside Discover
   browseShowUrl: string;
+  browseShowFallbackUrl: string;
   browseShowData: PodcastPreview | null;
   browseShowLoading: boolean;
   browseShowLoadingAll: boolean;
@@ -192,7 +193,7 @@ interface PodcastState {
   loadCharts: (opts?: { country?: string; category?: string; random?: boolean }) => Promise<void>;
   searchDirectory: (query: string, country?: string) => Promise<void>;
   openChannel: (channel: PodcastDirectoryChannel | null) => Promise<void>;
-  openBrowseShow: (rawURL: string | null) => Promise<void>;
+  openBrowseShow: (rawURL: string | null, fallbackURL?: string) => Promise<void>;
   loadAllBrowseEpisodes: () => Promise<void>;
   subscribeBrowseShow: () => Promise<PodcastFeed | null>;
   subscribeShowByUrl: (rawURL: string) => Promise<PodcastFeed | null>;
@@ -619,6 +620,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   activeChannelError: "",
 
   browseShowUrl: "",
+  browseShowFallbackUrl: "",
   browseShowData: null,
   browseShowLoading: false,
   browseShowLoadingAll: false,
@@ -1108,6 +1110,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       activeChannelLoading: false,
       activeChannelError: "",
       browseShowUrl: "",
+      browseShowFallbackUrl: "",
       browseShowData: null,
       browseShowLoading: false,
       browseShowLoadingAll: false,
@@ -1164,6 +1167,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       activeChannelLoading: false,
       activeChannelError: "",
       browseShowUrl: "",
+      browseShowFallbackUrl: "",
       browseShowData: null,
       browseShowLoading: false,
       browseShowLoadingAll: false,
@@ -1222,6 +1226,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       activeChannelLoading: Boolean(channel.artistId),
       activeChannelError: "",
       browseShowUrl: "",
+      browseShowFallbackUrl: "",
       browseShowData: null,
       browseShowLoading: false,
       browseShowLoadingAll: false,
@@ -1261,13 +1266,14 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     }
   },
 
-  openBrowseShow: async (rawURL) => {
+  openBrowseShow: async (rawURL, fallbackURL = "") => {
     browseAbort?.abort();
     browseAbort = null;
     const seq = ++browseSeq;
     if (!rawURL || !rawURL.trim()) {
       set({
         browseShowUrl: "",
+        browseShowFallbackUrl: "",
         browseShowData: null,
         browseShowLoading: false,
         browseShowLoadingAll: false,
@@ -1277,10 +1283,12 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       return;
     }
     const trimmed = rawURL.trim();
+    const trimmedFallback = fallbackURL.trim();
     const ctrl = new AbortController();
     browseAbort = ctrl;
     set({
       browseShowUrl: trimmed,
+      browseShowFallbackUrl: trimmedFallback,
       browseShowData: null,
       browseShowLoading: true,
       browseShowLoadingAll: false,
@@ -1288,7 +1296,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       browseShowSubscribing: false,
     });
     try {
-      const data = await callWithSignal(Service.podcastBrowseShow, ctrl.signal, trimmed, 50);
+      const data = await callWithSignal(Service.podcastBrowseShow, ctrl.signal, trimmed, trimmedFallback, 50);
       if (seq !== browseSeq || ctrl.signal.aborted) return;
       set({ browseShowData: data, browseShowLoading: false });
     } catch (e) {
@@ -1307,7 +1315,13 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     const seq = ++browseSeq;
     set({ browseShowLoadingAll: true, browseShowError: "" });
     try {
-      const data = await callWithSignal(Service.podcastBrowseShow, ctrl.signal, targetUrl, 0);
+      const data = await callWithSignal(
+        Service.podcastBrowseShow,
+        ctrl.signal,
+        targetUrl,
+        s.browseShowFallbackUrl,
+        0,
+      );
       if (seq !== browseSeq || ctrl.signal.aborted) return;
       set({ browseShowData: data, browseShowLoadingAll: false });
     } catch (e) {

@@ -877,7 +877,7 @@ describe("podcast store", () => {
 
     // Load all episodes updates browseShowData cleanly.
     await usePodcast.getState().loadAllBrowseEpisodes();
-    expect(Service.podcastBrowseShow).toHaveBeenLastCalledWith("https://example.test/b.xml", 0);
+    expect(Service.podcastBrowseShow).toHaveBeenLastCalledWith("https://example.test/b.xml", "", 0);
     expect(usePodcast.getState().browseShowData?.episodes).toHaveLength(2);
     expect(usePodcast.getState().browseShowData?.episodesTruncated).toBe(false);
 

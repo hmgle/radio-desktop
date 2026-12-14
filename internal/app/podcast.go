@@ -49,6 +49,14 @@ type podcastBrowseCacheEntry struct {
 	at      time.Time
 	limit   int // 0 means full feed
 	preview model.PodcastPreview
+	aliases []string
+}
+
+func shouldFallbackToApple(err error) bool {
+	return err != nil &&
+		!errors.Is(err, context.Canceled) &&
+		!errors.Is(err, context.DeadlineExceeded) &&
+		!errors.Is(err, podcast.ErrRateLimited)
 }
 
 const (
@@ -297,10 +305,19 @@ func (s *Service) PodcastPreview(ctx context.Context, rawURL string) (model.Podc
 		if err != nil {
 			return model.PodcastPreview{}, err
 		}
-		if len(urls) == 0 {
-			return model.PodcastPreview{}, podcast.ErrNoPublicFeed
+		var preview *model.PodcastPreview
+		if len(urls) > 0 {
+			preview, _, err = client.FetchPreview(ctx, urls[0], podcast.DefaultPreviewEpisodes)
+		} else {
+			err = podcast.ErrNoPublicFeed
 		}
-		preview, _, err := client.FetchPreview(ctx, urls[0], podcast.DefaultPreviewEpisodes)
+		if (err != nil || preview == nil) && shouldFallbackToApple(err) {
+			if ap, _, aerr := client.FetchAppleShow(ctx, rawURL, podcast.DefaultPreviewEpisodes); aerr == nil && ap != nil {
+				preview, err = ap, nil
+			} else if err == nil {
+				err = aerr
+			}
+		}
 		if err != nil {
 			return model.PodcastPreview{}, err
 		}
@@ -345,7 +362,7 @@ func (s *Service) PodcastPreview(ctx context.Context, rawURL string) (model.Podc
 	return *preview, nil
 }
 
-func (s *Service) decorateBrowsePreview(raw model.PodcastPreview) model.PodcastPreview {
+func (s *Service) decorateBrowsePreview(raw model.PodcastPreview, aliases []string) model.PodcastPreview {
 	out := raw
 	if len(raw.Episodes) > 0 {
 		out.Episodes = append([]model.PodcastEpisode(nil), raw.Episodes...)
@@ -354,7 +371,10 @@ func (s *Service) decorateBrowsePreview(raw model.PodcastPreview) model.PodcastP
 		out.CandidateURLs = append([]string(nil), raw.CandidateURLs...)
 	}
 	if s.store != nil {
-		for _, candidate := range []string{out.SubscriptionURL, out.Feed.URL} {
+		candidates := make([]string, 0, 2+len(aliases))
+		candidates = append(candidates, out.SubscriptionURL, out.Feed.URL)
+		candidates = append(candidates, aliases...)
+		for _, candidate := range candidates {
 			if candidate == "" {
 				continue
 			}
@@ -369,29 +389,29 @@ func (s *Service) decorateBrowsePreview(raw model.PodcastPreview) model.PodcastP
 	return out
 }
 
-func (s *Service) getBrowseCache(rawURL string, limit int) (model.PodcastPreview, bool) {
+func (s *Service) getBrowseCache(rawURL string, limit int) (model.PodcastPreview, []string, bool) {
 	now := time.Now()
 	s.browseCacheMu.Lock()
 	defer s.browseCacheMu.Unlock()
 	if s.browseCache == nil {
-		return model.PodcastPreview{}, false
+		return model.PodcastPreview{}, nil, false
 	}
 	entry, ok := s.browseCache[rawURL]
 	if !ok || now.Sub(entry.at) >= podcastBrowseCacheTTL {
 		if ok {
 			delete(s.browseCache, rawURL)
 		}
-		return model.PodcastPreview{}, false
+		return model.PodcastPreview{}, nil, false
 	}
 	// A full fetch (limit == 0) or a non-truncated fetch satisfies any request;
 	// otherwise a cached slice satisfies requests with limit > 0 and limit <= entry.limit.
 	if entry.limit == 0 || !entry.preview.EpisodesTruncated || (limit > 0 && entry.limit >= limit) {
-		return entry.preview, true
+		return entry.preview, entry.aliases, true
 	}
-	return model.PodcastPreview{}, false
+	return model.PodcastPreview{}, nil, false
 }
 
-func (s *Service) putBrowseCache(rawURL string, limit int, preview model.PodcastPreview) {
+func (s *Service) putBrowseCache(rawURL string, limit int, preview model.PodcastPreview, aliases []string) {
 	if len(preview.CandidateURLs) > 0 {
 		return
 	}
@@ -417,34 +437,53 @@ func (s *Service) putBrowseCache(rawURL string, limit int, preview model.Podcast
 		at:      now,
 		limit:   limit,
 		preview: preview,
+		aliases: append([]string(nil), aliases...),
 	}
 }
 
 // PodcastBrowseShow fetches a browsable show snapshot (with episode show notes
 // and chapters) without subscribing. Pass limit > 0 for fast early-stop browsing
-// (default 50 when limit < 0) or limit == 0 to load all episodes.
-func (s *Service) PodcastBrowseShow(ctx context.Context, rawURL string, limit int) (model.PodcastPreview, error) {
+// (default 50 when limit < 0) or limit == 0 to load all episodes. When the direct
+// RSS feed is unavailable and an Apple Podcasts URL is provided (either rawURL or
+// fallbackURL), falls back to Apple Podcasts' public Lookup API.
+func (s *Service) PodcastBrowseShow(ctx context.Context, rawURL, fallbackURL string, limit int) (model.PodcastPreview, error) {
 	rawURL = strings.TrimSpace(rawURL)
+	fallbackURL = strings.TrimSpace(fallbackURL)
 	if limit < 0 {
 		limit = podcast.DefaultBrowseEpisodes
 	}
-	if cached, ok := s.getBrowseCache(rawURL, limit); ok {
-		return s.decorateBrowsePreview(cached), nil
+	if cached, aliases, ok := s.getBrowseCache(rawURL, limit); ok {
+		return s.decorateBrowsePreview(cached, aliases), nil
 	}
 	client := s.ensurePodcastClient()
 	var (
 		preview *model.PodcastPreview
+		aliases []string
 		err     error
 	)
+	appleURL := ""
+	if podcast.IsApplePodcastURL(rawURL) {
+		appleURL = rawURL
+	} else if podcast.IsApplePodcastURL(fallbackURL) {
+		appleURL = fallbackURL
+	}
 	if podcast.IsApplePodcastURL(rawURL) {
 		urls, derr := client.Discover(ctx, rawURL)
 		if derr != nil {
 			return model.PodcastPreview{}, derr
 		}
-		if len(urls) == 0 {
-			return model.PodcastPreview{}, podcast.ErrNoPublicFeed
+		if len(urls) > 0 {
+			preview, _, err = client.FetchBrowse(ctx, urls[0], limit)
+		} else {
+			err = podcast.ErrNoPublicFeed
 		}
-		preview, _, err = client.FetchBrowse(ctx, urls[0], limit)
+		if (err != nil || preview == nil) && shouldFallbackToApple(err) {
+			if ap, apAliases, aerr := client.FetchAppleShow(ctx, rawURL, limit); aerr == nil && ap != nil {
+				preview, aliases, err = ap, apAliases, nil
+			} else if err == nil {
+				err = aerr
+			}
+		}
 		if err != nil {
 			return model.PodcastPreview{}, err
 		}
@@ -454,37 +493,46 @@ func (s *Service) PodcastBrowseShow(ctx context.Context, rawURL string, limit in
 		preview.SubscriptionURL = rawURL
 	} else {
 		preview, _, err = client.FetchBrowseWithDiscovery(ctx, rawURL, limit)
+		if err == nil && preview != nil && len(preview.CandidateURLs) == 1 {
+			cand := preview.CandidateURLs[0]
+			if cand == rawURL {
+				preview, err = nil, podcast.ErrInvalidFeed
+			} else {
+				var p2 *model.PodcastPreview
+				p2, _, err = client.FetchBrowse(ctx, cand, limit)
+				if err == nil && p2 != nil {
+					p2.SubscriptionURL = cand
+					preview = p2
+				} else {
+					preview = nil
+				}
+			}
+		} else if err == nil && preview != nil && len(preview.CandidateURLs) > 1 {
+			return model.PodcastPreview{
+				SubscriptionURL: rawURL,
+				CandidateURLs:   preview.CandidateURLs,
+			}, nil
+		} else if err == nil && preview != nil {
+			preview.SubscriptionURL = rawURL
+		}
+		if (err != nil || preview == nil) && appleURL != "" && shouldFallbackToApple(err) {
+			if ap, apAliases, aerr := client.FetchAppleShow(ctx, appleURL, limit); aerr == nil && ap != nil {
+				ap.SubscriptionURL = appleURL
+				preview, aliases, err = ap, append(apAliases, rawURL), nil
+			}
+		}
 		if err != nil {
 			return model.PodcastPreview{}, err
 		}
 		if preview == nil {
 			return model.PodcastPreview{}, podcast.ErrInvalidFeed
 		}
-		if len(preview.CandidateURLs) == 1 {
-			cand := preview.CandidateURLs[0]
-			if cand == rawURL {
-				return model.PodcastPreview{}, podcast.ErrInvalidFeed
-			}
-			p2, _, ferr := client.FetchBrowse(ctx, cand, limit)
-			if ferr != nil {
-				return model.PodcastPreview{}, ferr
-			}
-			if p2 == nil {
-				return model.PodcastPreview{}, podcast.ErrInvalidFeed
-			}
-			p2.SubscriptionURL = cand
-			preview = p2
-		} else if len(preview.CandidateURLs) > 1 {
-			return model.PodcastPreview{
-				SubscriptionURL: rawURL,
-				CandidateURLs:   preview.CandidateURLs,
-			}, nil
-		} else {
-			preview.SubscriptionURL = rawURL
+		if appleURL != "" {
+			aliases = append(aliases, appleURL)
 		}
 	}
-	s.putBrowseCache(rawURL, limit, *preview)
-	return s.decorateBrowsePreview(*preview), nil
+	s.putBrowseCache(rawURL, limit, *preview, aliases)
+	return s.decorateBrowsePreview(*preview, aliases), nil
 }
 
 // PodcastSubscribe fetches and subscribes to a podcast feed URL (or Apple URL).
@@ -493,6 +541,7 @@ func (s *Service) PodcastSubscribe(ctx context.Context, rawURL string) (model.Po
 	client := s.ensurePodcastClient()
 	var (
 		preview *model.PodcastPreview
+		aliases []string
 		err     error
 	)
 	if podcast.IsApplePodcastURL(rawURL) {
@@ -500,10 +549,18 @@ func (s *Service) PodcastSubscribe(ctx context.Context, rawURL string) (model.Po
 		if derr != nil {
 			return model.PodcastFeed{}, derr
 		}
-		if len(urls) == 0 {
-			return model.PodcastFeed{}, podcast.ErrNoPublicFeed
+		if len(urls) > 0 {
+			preview, _, err = client.Fetch(ctx, urls[0], nil)
+		} else {
+			err = podcast.ErrNoPublicFeed
 		}
-		preview, _, err = client.Fetch(ctx, urls[0], nil)
+		if (err != nil || preview == nil) && shouldFallbackToApple(err) {
+			if ap, apAliases, aerr := client.FetchAppleShow(ctx, rawURL, 0); aerr == nil && ap != nil {
+				preview, aliases, err = ap, apAliases, nil
+			} else if err == nil {
+				err = aerr
+			}
+		}
 		if err != nil {
 			return model.PodcastFeed{}, err
 		}
@@ -526,7 +583,7 @@ func (s *Service) PodcastSubscribe(ctx context.Context, rawURL string) (model.Po
 	if preview == nil {
 		return model.PodcastFeed{}, podcast.ErrInvalidFeed
 	}
-	feed, err := s.store.SubscribePodcast(*preview, rawURL)
+	feed, err := s.store.SubscribePodcastWithAliases(*preview, rawURL, aliases...)
 	if err != nil {
 		return model.PodcastFeed{}, err
 	}

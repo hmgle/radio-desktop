@@ -333,6 +333,181 @@ func (c *Client) LookupArtistShows(ctx context.Context, artistID, country string
 	return parsePodcastShowRows(rows, subscribed), nil
 }
 
+const maxAppleLookupEpisodes = 200
+
+// FetchAppleShow queries Apple Podcasts' public Lookup API for a show's
+// metadata and playable episodes. It serves as an official directory fallback
+// when a show's direct RSS feed URL is unavailable or access-restricted.
+// Returns the constructed preview and any extra alias URLs (e.g. upstream RSS
+// feedUrl and Apple collectionViewUrl) associated with the show.
+func (c *Client) FetchAppleShow(ctx context.Context, appleURL string, maxEpisodes int) (*model.PodcastPreview, []string, error) {
+	u, err := ValidateURL(appleURL, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !IsApplePodcastURL(u.String()) {
+		return nil, nil, ErrNoPublicFeed
+	}
+	id, country := parseApplePodcastURL(u)
+	if id == "" {
+		return nil, nil, ErrNoPublicFeed
+	}
+	limit := maxEpisodes
+	if limit <= 0 || limit > maxAppleLookupEpisodes {
+		limit = maxAppleLookupEpisodes
+	}
+	params := url.Values{
+		"id":     {id},
+		"entity": {"podcastEpisode"},
+		"limit":  {strconv.Itoa(limit)},
+	}
+	if country != "" {
+		params.Set("country", country)
+	}
+	rows, err := c.appleJSON(ctx, "lookup", params)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	canonicalURL := canonicalApplePodcastURL(id, country)
+	feed := model.PodcastFeed{
+		URL:         canonicalURL,
+		RefreshedAt: time.Now().UTC().Format(time.RFC3339Nano),
+	}
+	var (
+		trackCount int
+		episodes   []model.PodcastEpisode
+		aliases    []string
+		seenAlias  = make(map[string]struct{})
+		seenEp     = make(map[string]struct{})
+	)
+	addAlias := func(raw string) {
+		if valid, verr := ValidateURL(raw, nil); verr == nil {
+			s := valid.String()
+			if _, dup := seenAlias[s]; !dup {
+				seenAlias[s] = struct{}{}
+				aliases = append(aliases, s)
+			}
+		}
+	}
+	addAlias(u.String())
+	addAlias(canonicalURL)
+
+	for _, row := range rows {
+		wt := strings.ToLower(jsonString(row["wrapperType"]))
+		kind := strings.ToLower(jsonString(row["kind"]))
+		if wt == "track" || kind == "podcast" {
+			if t := firstNonEmpty(jsonString(row["collectionName"]), jsonString(row["trackName"])); t != "" {
+				feed.Title = t
+			}
+			if a := jsonString(row["artistName"]); a != "" {
+				feed.Author = a
+			}
+			if img := firstNonEmpty(jsonString(row["artworkUrl600"]), jsonString(row["artworkUrl100"])); img != "" {
+				feed.Image = img
+			}
+			if viewURL := jsonString(row["collectionViewUrl"]); viewURL != "" {
+				feed.Website = viewURL
+				addAlias(viewURL)
+			}
+			if feedURL := jsonString(row["feedUrl"]); feedURL != "" {
+				addAlias(feedURL)
+			}
+			if tc := int(jsonInt64(row["trackCount"])); tc > trackCount {
+				trackCount = tc
+			}
+			continue
+		}
+		if wt != "podcastepisode" && kind != "podcast-episode" {
+			continue
+		}
+		rawEpURL := jsonString(row["episodeUrl"])
+		validEpURL, verr := ValidateURL(rawEpURL, nil)
+		if verr != nil {
+			continue
+		}
+		epURL := validEpURL.String()
+		guid := jsonString(row["episodeGuid"])
+		tid := jsonStringID(row["trackId"])
+		if guid == "" && tid != "" {
+			guid = "apple:" + tid
+		}
+		dedupeKey := firstNonEmpty(guid, epURL)
+		if _, dup := seenEp[dedupeKey]; dup {
+			continue
+		}
+		seenEp[dedupeKey] = struct{}{}
+
+		if feed.Title == "" {
+			feed.Title = jsonString(row["collectionName"])
+		}
+		if feed.Image == "" {
+			feed.Image = firstNonEmpty(jsonString(row["artworkUrl600"]), jsonString(row["artworkUrl160"]), jsonString(row["artworkUrl100"]))
+		}
+		if feedURL := jsonString(row["feedUrl"]); feedURL != "" {
+			addAlias(feedURL)
+		}
+		if viewURL := jsonString(row["collectionViewUrl"]); viewURL != "" {
+			if feed.Website == "" {
+				feed.Website = viewURL
+			}
+			addAlias(viewURL)
+		}
+
+		title := firstNonEmpty(jsonString(row["trackName"]), epURL)
+		rawDesc := firstNonEmpty(jsonString(row["description"]), jsonString(row["shortDescription"]))
+		desc := cleanMultilineText(rawDesc)
+		ep := model.PodcastEpisode{
+			GUID:        guid,
+			Title:       title,
+			Published:   jsonString(row["releaseDate"]),
+			Description: desc,
+			Website:     jsonString(row["trackViewUrl"]),
+			URL:         epURL,
+			Mime:        inferAppleEpisodeMime(jsonString(row["episodeContentType"]), jsonString(row["episodeFileExtension"])),
+			DurationMs:  jsonInt64(row["trackTimeMillis"]),
+			SourceOrder: int64(len(episodes)),
+		}
+		episodes = append(episodes, ep)
+	}
+
+	if feed.Title == "" || len(episodes) == 0 {
+		return nil, nil, ErrNoPublicFeed
+	}
+	if feed.Website == "" {
+		feed.Website = canonicalURL
+	}
+	truncated := limit < maxAppleLookupEpisodes && (trackCount > len(episodes) || len(episodes) >= limit)
+	return &model.PodcastPreview{
+		Feed:              feed,
+		Episodes:          episodes,
+		EpisodesTruncated: truncated,
+		SubscriptionURL:   canonicalURL,
+	}, aliases, nil
+}
+
+func inferAppleEpisodeMime(contentType, ext string) string {
+	switch strings.ToLower(strings.TrimSpace(ext)) {
+	case "m4a", "mp4":
+		return "audio/mp4"
+	case "mp3":
+		return "audio/mpeg"
+	case "ogg", "oga", "opus":
+		return "audio/ogg"
+	case "wav":
+		return "audio/wav"
+	case "flac":
+		return "audio/flac"
+	case "aac":
+		return "audio/aac"
+	}
+	ct := strings.ToLower(strings.TrimSpace(contentType))
+	if strings.HasPrefix(ct, "audio/") {
+		return ct
+	}
+	return "audio/mpeg"
+}
+
 func parsePodcastShowRows(rows []map[string]any, subscribed map[string]string) []model.PodcastDirectoryItem {
 	items := make([]model.PodcastDirectoryItem, 0, len(rows))
 	seen := make(map[string]struct{}, len(rows))

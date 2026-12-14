@@ -722,6 +722,7 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
       collectionName: "Unfollowed Pod",
       artistName: "Indie Host",
       feedUrl: "https://example.test/unfollowed.xml",
+      collectionViewUrl: "https://podcasts.apple.com/cn/podcast/unfollowed/id501?uo=4",
     };
     const ep = {
       trackId: "9001",
@@ -729,6 +730,7 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
       collectionId: "501",
       collectionName: "Unfollowed Pod",
       feedUrl: "https://example.test/unfollowed.xml",
+      collectionViewUrl: "https://podcasts.apple.com/cn/podcast/unfollowed/id501?uo=4",
       episodeUrl: "https://cdn.example.test/direct.mp3",
       description: "Play straight from search.",
       published: "2026-12-11T10:00:00Z",
@@ -835,11 +837,15 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
       );
     });
 
-    // Clicking "View show" opens inline PodcastBrowseShowDetail without modal.
+    // Clicking "View show" opens inline PodcastBrowseShowDetail without modal, passing Apple fallback URL.
     const viewButtons = screen.getAllByRole("button", { name: "View show" });
     fireEvent.click(viewButtons[0]!);
     await waitFor(() => {
-      expect(serviceMock.podcastBrowseShow).toHaveBeenCalledWith(show.feedUrl, 50);
+      expect(serviceMock.podcastBrowseShow).toHaveBeenCalledWith(
+        show.feedUrl,
+        show.collectionViewUrl,
+        50,
+      );
       expect(screen.getByText("Show Detail Episode 1")).toBeTruthy();
       expect(screen.getByRole("button", { name: "Load all episodes" })).toBeTruthy();
     });
@@ -847,7 +853,11 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
     // Loading all episodes fetches full list.
     fireEvent.click(screen.getByRole("button", { name: "Load all episodes" }));
     await waitFor(() => {
-      expect(serviceMock.podcastBrowseShow).toHaveBeenLastCalledWith(show.feedUrl, 0);
+      expect(serviceMock.podcastBrowseShow).toHaveBeenLastCalledWith(
+        show.feedUrl,
+        show.collectionViewUrl,
+        0,
+      );
       expect(screen.getByText("Show Detail Episode 2")).toBeTruthy();
     });
 

@@ -209,20 +209,40 @@ func (s *Store) SubscribedPodcastURLMap() (map[string]string, error) {
 // SubscribePodcast creates or re-subscribes a podcast feed from a fetched preview.
 // Initial subscription does NOT flood the inbox with historical episodes.
 func (s *Store) SubscribePodcast(preview model.PodcastPreview, requestedURL string) (model.PodcastFeed, error) {
+	return s.SubscribePodcastWithAliases(preview, requestedURL)
+}
+
+// SubscribePodcastWithAliases creates or re-subscribes a podcast feed and records
+// any additional alias URLs (such as an upstream RSS feedUrl alongside an Apple
+// Podcasts canonical URL) for deduplication and directory matching.
+func (s *Store) SubscribePodcastWithAliases(preview model.PodcastPreview, requestedURL string, extraAliases ...string) (model.PodcastFeed, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return model.PodcastFeed{}, err
 	}
 	defer tx.Rollback()
 
-	existing, ok, err := podcastFeedByURLTx(tx, requestedURL)
-	if err != nil {
-		return model.PodcastFeed{}, err
+	candidates := make([]string, 0, 2+len(extraAliases))
+	if requestedURL != "" {
+		candidates = append(candidates, requestedURL)
 	}
-	if !ok && preview.Feed.URL != requestedURL {
-		existing, ok, err = podcastFeedByURLTx(tx, preview.Feed.URL)
+	if preview.Feed.URL != "" && preview.Feed.URL != requestedURL {
+		candidates = append(candidates, preview.Feed.URL)
+	}
+	candidates = append(candidates, extraAliases...)
+
+	var existing model.PodcastFeed
+	var ok bool
+	for _, cand := range candidates {
+		if cand == "" {
+			continue
+		}
+		existing, ok, err = podcastFeedByURLTx(tx, cand)
 		if err != nil {
 			return model.PodcastFeed{}, err
+		}
+		if ok {
+			break
 		}
 	}
 
@@ -244,7 +264,7 @@ func (s *Store) SubscribePodcast(preview model.PodcastPreview, requestedURL stri
 	if err := writePodcastFeedTx(tx, feed); err != nil {
 		return model.PodcastFeed{}, err
 	}
-	for _, alias := range []string{requestedURL, feed.URL} {
+	for _, alias := range candidates {
 		if alias == "" {
 			continue
 		}

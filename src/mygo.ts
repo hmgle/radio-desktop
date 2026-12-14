@@ -629,9 +629,11 @@ export const Service = {
   /**
    * PodcastBrowseShow fetches a browsable show snapshot (with episode show notes
    * and chapters) without subscribing. Pass limit > 0 for fast early-stop browsing
-   * (default 50 when limit < 0) or limit == 0 to load all episodes.
+   * (default 50 when limit < 0) or limit == 0 to load all episodes. When the direct
+   * RSS feed is unavailable and an Apple Podcasts URL is provided (either rawURL or
+   * fallbackURL), falls back to Apple Podcasts' public Lookup API.
    */
-  podcastBrowseShow: bind<[string, number], PodcastPreview>("Service.PodcastBrowseShow", (rawURL: string, limit: number) => [rawURL, limit]),
+  podcastBrowseShow: bind<[string, string, number], PodcastPreview>("Service.PodcastBrowseShow", (rawURL: string, fallbackURL: string, limit: number) => [rawURL, fallbackURL, limit]),
   /**
    * PodcastCancelTranscription cancels the active podcast transcription job.
    * If episodeID is non-empty, only cancels when it matches the active job.

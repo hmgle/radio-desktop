@@ -490,9 +490,12 @@ func (c *Client) Discover(ctx context.Context, rawURL string) ([]string, error) 
 	return drainAndDiscoverHTML(capR, resp.Body, finalURL)
 }
 
-func (c *Client) discoverApple(ctx context.Context, u *url.URL) ([]string, error) {
-	var id string
-	for _, seg := range strings.Split(strings.Trim(u.Path, "/"), "/") {
+func parseApplePodcastURL(u *url.URL) (id, country string) {
+	if u == nil {
+		return "", ""
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	for _, seg := range parts {
 		if after, ok := strings.CutPrefix(seg, "id"); ok && after != "" && isASCIIAllDigits(after) {
 			id = after
 		}
@@ -502,12 +505,27 @@ func (c *Client) discoverApple(ctx context.Context, u *url.URL) ([]string, error
 			id = qid
 		}
 	}
+	if len(parts) > 0 && len(parts[0]) == 2 && isASCIIAlpha(parts[0]) {
+		country = strings.ToLower(parts[0])
+	}
+	return id, country
+}
+
+func canonicalApplePodcastURL(id, country string) string {
+	if country != "" {
+		return fmt.Sprintf("https://podcasts.apple.com/%s/podcast/id%s", strings.ToLower(country), id)
+	}
+	return fmt.Sprintf("https://podcasts.apple.com/podcast/id%s", id)
+}
+
+func (c *Client) discoverApple(ctx context.Context, u *url.URL) ([]string, error) {
+	id, country := parseApplePodcastURL(u)
 	if id == "" {
 		return nil, ErrNoPublicFeed
 	}
 	params := url.Values{"id": {id}}
-	if parts := strings.Split(strings.Trim(u.Path, "/"), "/"); len(parts) > 0 && len(parts[0]) == 2 && isASCIIAlpha(parts[0]) {
-		params.Set("country", strings.ToLower(parts[0]))
+	if country != "" {
+		params.Set("country", country)
 	}
 	rows, err := c.appleJSON(ctx, "lookup", params)
 	if err != nil {
