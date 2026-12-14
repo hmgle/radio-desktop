@@ -87,15 +87,48 @@ function compareCueTime(a: PodcastTranscriptCue, b: PodcastTranscriptCue): numbe
   return a.startMs - b.startMs || a.endMs - b.endMs;
 }
 
-function appendUniqueCue(out: PodcastTranscriptCue[], cue: PodcastTranscriptCue) {
-  // Scan backwards over the contiguous run sharing identical (startMs, endMs)
-  // so exact duplicates are dropped even when distinct texts share timestamps.
-  for (let k = out.length - 1; k >= 0; k--) {
-    const prev = out[k]!;
-    if (prev.startMs !== cue.startMs || prev.endMs !== cue.endMs) break;
-    if (prev.text === cue.text) return;
+/**
+ * Linear-time exact-duplicate suppressor for sorted cue streams.
+ * Lazily allocates a Set only when two consecutive cues share (startMs, endMs)
+ * with distinct text, keeping distinct-timestamp merges allocation-free and
+ * same-timestamp bursts O(N) instead of O(N^2).
+ */
+class UniqueCueWriter {
+  readonly out: PodcastTranscriptCue[] = [];
+  private hasLast = false;
+  private lastStartMs = 0;
+  private lastEndMs = 0;
+  private firstText = "";
+  private seen: Set<string> | null = null;
+
+  push(cue: PodcastTranscriptCue) {
+    if (!this.hasLast || cue.startMs !== this.lastStartMs || cue.endMs !== this.lastEndMs) {
+      this.hasLast = true;
+      this.lastStartMs = cue.startMs;
+      this.lastEndMs = cue.endMs;
+      this.firstText = cue.text;
+      this.seen = null;
+      this.out.push(cue);
+      return;
+    }
+    if (this.seen === null) {
+      if (cue.text === this.firstText) return;
+      this.seen = new Set([this.firstText, cue.text]);
+      this.out.push(cue);
+      return;
+    }
+    if (this.seen.has(cue.text)) return;
+    this.seen.add(cue.text);
+    this.out.push(cue);
   }
-  out.push(cue);
+}
+
+function dedupSortedCues(sorted: PodcastTranscriptCue[]): PodcastTranscriptCue[] {
+  const w = new UniqueCueWriter();
+  for (let i = 0; i < sorted.length; i++) {
+    w.push(sorted[i]!);
+  }
+  return w.out;
 }
 
 /**
@@ -122,54 +155,42 @@ export function mergeSortedCues(
   }
 
   if (existing.length === 0) {
-    const out: PodcastTranscriptCue[] = [];
-    for (let i = 0; i < sortedIncoming.length; i++) {
-      appendUniqueCue(out, sortedIncoming[i]!);
-    }
-    return out;
+    return dedupSortedCues(sortedIncoming);
   }
 
   // Fast paths for strictly disjoint append/prepend batches (common during
-  // progressive forward playback and reverse backfill): single native array concat.
+  // progressive forward playback and reverse backfill): single native concat.
   const firstIn = sortedIncoming[0]!;
   const lastIn = sortedIncoming[sortedIncoming.length - 1]!;
   if (compareCueTime(existing[existing.length - 1]!, firstIn) < 0) {
-    const deduped: PodcastTranscriptCue[] = [];
-    for (let i = 0; i < sortedIncoming.length; i++) {
-      appendUniqueCue(deduped, sortedIncoming[i]!);
-    }
-    return existing.concat(deduped);
+    return existing.concat(dedupSortedCues(sortedIncoming));
   }
   if (compareCueTime(lastIn, existing[0]!) < 0) {
-    const deduped: PodcastTranscriptCue[] = [];
-    for (let i = 0; i < sortedIncoming.length; i++) {
-      appendUniqueCue(deduped, sortedIncoming[i]!);
-    }
-    return deduped.concat(existing);
+    return dedupSortedCues(sortedIncoming).concat(existing);
   }
 
   // General O(N+M) stable two-pointer merge with exact-duplicate suppression.
-  const out: PodcastTranscriptCue[] = [];
+  const writer = new UniqueCueWriter();
   let i = 0;
   let j = 0;
   while (i < existing.length && j < sortedIncoming.length) {
     const a = existing[i]!;
     const b = sortedIncoming[j]!;
     if (compareCueTime(a, b) <= 0) {
-      appendUniqueCue(out, a);
+      writer.push(a);
       i++;
     } else {
-      appendUniqueCue(out, b);
+      writer.push(b);
       j++;
     }
   }
   while (i < existing.length) {
-    appendUniqueCue(out, existing[i++]!);
+    writer.push(existing[i++]!);
   }
   while (j < sortedIncoming.length) {
-    appendUniqueCue(out, sortedIncoming[j++]!);
+    writer.push(sortedIncoming[j++]!);
   }
-  return out;
+  return writer.out;
 }
 
 const RUNTIME_CONFIG_ERROR_RE =

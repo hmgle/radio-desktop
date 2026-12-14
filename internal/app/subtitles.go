@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"sort"
 	"strings"
 	"sync"
 
@@ -784,57 +783,5 @@ func sanitizeExportName(title string) string {
 }
 
 func insertSortedCues(dst []model.PodcastTranscriptCue, incoming []model.PodcastTranscriptCue) []model.PodcastTranscriptCue {
-	if len(incoming) == 0 {
-		return dst
-	}
-	lessOrEq := func(a, b model.PodcastTranscriptCue) bool {
-		if a.StartMs != b.StartMs {
-			return a.StartMs < b.StartMs
-		}
-		return a.EndMs <= b.EndMs
-	}
-	cp := incoming
-	sorted := true
-	for i := 1; i < len(cp); i++ {
-		if !lessOrEq(cp[i-1], cp[i]) {
-			sorted = false
-			break
-		}
-	}
-	if !sorted {
-		cp = append([]model.PodcastTranscriptCue(nil), incoming...)
-		sort.SliceStable(cp, func(i, j int) bool {
-			if cp[i].StartMs != cp[j].StartMs {
-				return cp[i].StartMs < cp[j].StartMs
-			}
-			return cp[i].EndMs < cp[j].EndMs
-		})
-	}
-	if len(dst) == 0 || lessOrEq(dst[len(dst)-1], cp[0]) {
-		return append(dst, cp...)
-	}
-	at := sort.Search(len(dst), func(i int) bool {
-		return !lessOrEq(dst[i], cp[0])
-	})
-	if at == len(dst) || lessOrEq(cp[len(cp)-1], dst[at]) {
-		n := len(cp)
-		dst = append(dst, cp...)
-		copy(dst[at+n:], dst[at:len(dst)-n])
-		copy(dst[at:], cp)
-		return dst
-	}
-	out := make([]model.PodcastTranscriptCue, 0, len(dst)+len(cp))
-	i, j := 0, 0
-	for i < len(dst) && j < len(cp) {
-		if lessOrEq(dst[i], cp[j]) {
-			out = append(out, dst[i])
-			i++
-		} else {
-			out = append(out, cp[j])
-			j++
-		}
-	}
-	out = append(out, dst[i:]...)
-	out = append(out, cp[j:]...)
-	return out
+	return podcast.MergeSortedCues(dst, incoming)
 }

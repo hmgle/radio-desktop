@@ -68,6 +68,29 @@ describe("mergeSortedCues", () => {
       { startMs: 1000, endMs: 2000, text: "B" },
     ]);
   });
+
+  it("preserves existing-before-incoming order on boundary ties and handles large same-timestamp bursts linearly", () => {
+    const tieMerged = mergeSortedCues(
+      [{ startMs: 3, endMs: 4, text: "A" }],
+      [
+        { startMs: 1, endMs: 2, text: "B" },
+        { startMs: 3, endMs: 4, text: "C" },
+      ],
+    );
+    expect(tieMerged.map((c) => c.text)).toEqual(["B", "A", "C"]);
+
+    // 5,000 cues sharing identical (startMs, endMs) with distinct text + duplicates:
+    // linear-time lazy Set keeps this fast while deduplicating every repeat.
+    const burst = Array.from({ length: 5000 }, (_, i) => ({
+      startMs: 1000,
+      endMs: 2000,
+      text: `line-${i % 2500}`,
+    }));
+    const deduped = mergeSortedCues([], burst);
+    expect(deduped).toHaveLength(2500);
+    expect(deduped[0]!.text).toBe("line-0");
+    expect(deduped[2499]!.text).toBe("line-2499");
+  });
 });
 
 describe("V4: SubtitleIndex property oracle", () => {

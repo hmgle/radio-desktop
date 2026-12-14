@@ -143,3 +143,20 @@ func TestInvariantC13_SetSleepTimerEndNeverArmedWithoutPodcast(t *testing.T) {
 		}
 	}
 }
+
+func TestInsertSortedCuesPreservesExistingBeforeIncomingOnTie(t *testing.T) {
+	dst := []model.PodcastTranscriptCue{{StartMs: 3, EndMs: 4, Text: "A"}}
+	got := insertSortedCues(dst, []model.PodcastTranscriptCue{
+		{StartMs: 1, EndMs: 2, Text: "B"},
+		{StartMs: 3, EndMs: 4, Text: "C"},
+	})
+	want := []string{"B", "A", "C"}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v, want %v", got, want)
+	}
+	for i, w := range want {
+		if got[i].Text != w {
+			t.Fatalf("got %+v, want %v", got, want)
+		}
+	}
+}
