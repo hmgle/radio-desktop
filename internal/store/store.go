@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -364,18 +363,6 @@ func (s *Store) SearchContext(ctx context.Context, req SearchRequest) (SearchRes
 		offset = 0
 	}
 
-	// Fast uniform random sampling without replacement for unfiltered catalog picks
-	// (avoids scanning and sorting all 30k-50k rows for "Play Random Station").
-	if req.Sort == "random" && (req.Source == "" || req.Source == "all") &&
-		req.Query == "" && req.Country == "" && req.Language == "" && req.Tag == "" &&
-		req.MinBitrate == 0 && offset == 0 && limit <= 20 {
-		if items, total, ok, err := sampleActiveStationsRandom(ctx, tx, limit); err != nil {
-			return SearchResult{}, err
-		} else if ok {
-			return SearchResult{Total: total, Items: items}, nil
-		}
-	}
-
 	// Adaptive FTS5 trigram probe:
 	// - 0 hits: return immediately in O(log N) without touching stations.
 	// - <= ftsSparseCap hits: restrict stations by the exact matched rowids (no
@@ -448,82 +435,6 @@ func (s *Store) SearchContext(ctx context.Context, req SearchRequest) (SearchRes
 		items = append(items, st)
 	}
 	return SearchResult{Total: total, Items: items}, rows.Err()
-}
-
-func sampleActiveStationsRandom(ctx context.Context, tx *sql.Tx, limit int) ([]model.Station, int, bool, error) {
-	var minID, maxID sql.NullInt64
-	// Split MIN and MAX into scalar subqueries so SQLite uses B-tree endpoint
-	// lookups instead of scanning every row in stations.
-	if err := tx.QueryRowContext(ctx, "SELECT (SELECT MIN(rowid) FROM stations), (SELECT MAX(rowid) FROM stations)").Scan(&minID, &maxID); err != nil {
-		return nil, 0, false, err
-	}
-	if !minID.Valid || !maxID.Valid || maxID.Int64 < minID.Int64 {
-		return nil, 0, false, nil
-	}
-	span := maxID.Int64 - minID.Int64 + 1
-	if span <= int64(limit*4) {
-		return nil, 0, false, nil
-	}
-	// When all rows are active, COUNT(*) over stations avoids filtering on active.
-	var hasInactive int
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM stations WHERE active = 0)").Scan(&hasInactive); err != nil {
-		return nil, 0, false, err
-	}
-	var total int
-	if hasInactive == 0 {
-		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM stations").Scan(&total); err != nil {
-			return nil, 0, false, err
-		}
-	} else {
-		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM stations WHERE active = 1").Scan(&total); err != nil {
-			return nil, 0, false, err
-		}
-	}
-	if total <= limit*4 {
-		return nil, 0, false, nil
-	}
-
-	stmt, err := tx.PrepareContext(ctx,
-		"SELECT json, (SELECT COUNT(*) FROM favorites f WHERE f.uuid = stations.uuid), active FROM stations WHERE rowid = ? AND active = 1")
-	if err != nil {
-		return nil, 0, false, err
-	}
-	defer stmt.Close()
-
-	seen := make(map[int64]struct{}, limit)
-	items := make([]model.Station, 0, limit)
-	maxAttempts := limit * 12
-	for attempt := 0; attempt < maxAttempts && len(items) < limit; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return nil, 0, false, err
-		}
-		rid := minID.Int64 + rand.Int64N(span)
-		if _, dup := seen[rid]; dup {
-			continue
-		}
-		var raw string
-		var fav, active int
-		err := stmt.QueryRowContext(ctx, rid).Scan(&raw, &fav, &active)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return nil, 0, false, err
-		}
-		var st model.Station
-		if json.Unmarshal([]byte(raw), &st) != nil {
-			continue
-		}
-		seen[rid] = struct{}{}
-		st.Favorite = fav != 0
-		st.Inactive = active == 0
-		st.TagsList = st.TagList()
-		items = append(items, st)
-	}
-	if len(items) < limit {
-		return nil, 0, false, nil
-	}
-	return items, total, true, nil
 }
 
 func searchWhere(req SearchRequest) (string, []any) {

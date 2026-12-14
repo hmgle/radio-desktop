@@ -310,31 +310,6 @@ func TestPublishCatalogIncrementalFTSSync(t *testing.T) {
 	}
 }
 
-func TestRandomMinMaxUsesIndexEndpoints(t *testing.T) {
-	s := testStore(t)
-	if err := s.PublishCatalog(syntheticStations(50)); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := s.db.Query("EXPLAIN QUERY PLAN SELECT (SELECT MIN(rowid) FROM stations), (SELECT MAX(rowid) FROM stations)")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id, parent, unused int
-		var detail string
-		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(detail, "SCAN stations") {
-			t.Fatalf("split MIN/MAX should use endpoint SEARCH, not full SCAN: %s", detail)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestMigrateV3WithDataToV4(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "v3_populated.db")
 	rawDB, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath))

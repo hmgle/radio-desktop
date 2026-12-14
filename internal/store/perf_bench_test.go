@@ -76,8 +76,18 @@ func BenchmarkStoreHotPaths(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
 			res, err := s.Search(SearchRequest{Sort: "random", Limit: 2})
-			if err != nil || len(res.Items) != 2 {
-				b.Fatalf("Search random failed: len=%d err=%v", len(res.Items), err)
+			if err != nil || len(res.Items) != 2 || res.Total != numStations {
+				b.Fatalf("Search random failed: len=%d total=%d err=%v", len(res.Items), res.Total, err)
+			}
+		}
+	})
+
+	b.Run("SearchRandomBrowse_30k", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			res, err := s.Search(SearchRequest{Sort: "random", Limit: 50})
+			if err != nil || len(res.Items) != 50 || res.Total != numStations {
+				b.Fatalf("Search random browse failed: len=%d total=%d err=%v", len(res.Items), res.Total, err)
 			}
 		}
 	})
