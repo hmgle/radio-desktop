@@ -1700,8 +1700,9 @@ func (s *Store) SavePodcastDownload(dl model.PodcastDownload) error {
 	return tx.Commit()
 }
 
-// UpdatePodcastDownloadCAS saves dl only if the persisted row still has the
-// same Generation, returning false when superseded by pause/cancel/remove.
+// UpdatePodcastDownloadCAS saves dl only if the persisted row is still an active
+// downloading record with the same Generation, returning false when superseded
+// by pause/cancel/remove/re-enqueue.
 func (s *Store) UpdatePodcastDownloadCAS(dl model.PodcastDownload) (bool, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -1720,7 +1721,7 @@ func (s *Store) UpdatePodcastDownloadCAS(dl model.PodcastDownload) (bool, error)
 	if err := json.Unmarshal([]byte(existingRaw), &existing); err != nil {
 		return false, err
 	}
-	if existing.Generation != dl.Generation {
+	if existing.Generation != dl.Generation || existing.State != model.DownloadDownloading {
 		return false, nil
 	}
 	if err := savePodcastDownloadTx(tx, dl); err != nil {

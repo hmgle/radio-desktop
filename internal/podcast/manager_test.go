@@ -1045,3 +1045,151 @@ func TestDownloadResumeHandles416OnEOFPartAndSerializesPause(t *testing.T) {
 		t.Fatalf("expected .part removed after completion, err=%v", err)
 	}
 }
+
+func TestDownloadLateResponseDoesNotTruncateOrRecreatePart(t *testing.T) {
+	audio := append([]byte("ID3\x03\x00\x00\x00\x00\x00\x00"), make([]byte, 256)...)
+	existingPart := []byte("keep-partial-bytes")
+
+	for _, action := range []string{"pause", "cancel", "remove"} {
+		t.Run(action, func(t *testing.T) {
+			st, err := store.Open(filepath.Join(t.TempDir(), "late.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			dataDir := t.TempDir()
+			dlDir := filepath.Join(dataDir, "podcasts")
+
+			feed, err := st.SubscribePodcast(model.PodcastPreview{
+				Feed: model.PodcastFeed{URL: "https://dl.example/rss.xml", Title: "Show"},
+				Episodes: []model.PodcastEpisode{
+					{GUID: "g1", Title: "Ep 1", URL: "https://dl.example/ep1.mp3", Bytes: int64(len(audio))},
+				},
+			}, "https://dl.example/rss.xml")
+			if err != nil {
+				t.Fatal(err)
+			}
+			page, err := st.QueryPodcastLibrary(context.Background(), model.PodcastLibraryQuery{View: "all", FeedID: feed.ID, Limit: 5})
+			if err != nil || len(page.Items) != 1 {
+				t.Fatalf("query episodes: %v", err)
+			}
+			ep := page.Items[0]
+
+			partPath := stagingPath(dlDir, ep.ID)
+			if err := os.MkdirAll(filepath.Dir(partPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(partPath, existingPart, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			claimed := model.PodcastDownload{
+				EpisodeID:  ep.ID,
+				State:      model.DownloadDownloading,
+				URL:        ep.URL,
+				Media:      ep.Media(),
+				Bytes:      int64(len(existingPart)),
+				TotalBytes: int64(len(audio)),
+				ETag:       `"v1"`,
+				Generation: 2,
+			}
+			if err := st.SavePodcastDownload(claimed); err != nil {
+				t.Fatal(err)
+			}
+
+			var mgr *Manager
+			rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				// Simulate Pause/Cancel/Remove racing just before HTTP 200 returns.
+				switch action {
+				case "pause":
+					_, _ = mgr.PauseDownload(ep.ID)
+				case "cancel":
+					_, _ = mgr.CancelDownload(ep.ID)
+				case "remove":
+					_ = mgr.RemoveDownload(ep.ID)
+				}
+				rec := httptest.NewRecorder()
+				rec.Header().Set("Content-Type", "audio/mpeg")
+				rec.Header().Set("Content-Length", fmt.Sprintf("%d", len(audio)))
+				rec.WriteHeader(http.StatusOK)
+				_, _ = rec.Write(audio)
+				return rec.Result(), nil
+			})
+			mgr = NewManager(ManagerConfig{
+				Store:   st,
+				Client:  NewClient(rt),
+				DataDir: dataDir,
+			})
+
+			_ = mgr.downloadOne(context.Background(), claimed)
+
+			got, err := os.ReadFile(partPath)
+			if action == "pause" {
+				if err != nil || string(got) != string(existingPart) {
+					t.Fatalf("pause lost partial data: got=%q err=%v", string(got), err)
+				}
+			} else if !os.IsNotExist(err) {
+				t.Fatalf("%s recreated .part file: got=%q err=%v", action, string(got), err)
+			}
+		})
+	}
+}
+
+func TestDownloadCASRejectsSameGenerationNonDownloadingRow(t *testing.T) {
+	audio := append([]byte("ID3\x03\x00\x00\x00\x00\x00\x00"), make([]byte, 256)...)
+	st, err := store.Open(filepath.Join(t.TempDir(), "cas.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	dataDir := t.TempDir()
+
+	feed, err := st.SubscribePodcast(model.PodcastPreview{
+		Feed: model.PodcastFeed{URL: "https://dl.example/rss.xml", Title: "Show"},
+		Episodes: []model.PodcastEpisode{
+			{GUID: "g1", Title: "Ep 1", URL: "https://dl.example/ep1.mp3", Bytes: int64(len(audio))},
+		},
+	}, "https://dl.example/rss.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := st.QueryPodcastLibrary(context.Background(), model.PodcastLibraryQuery{View: "all", FeedID: feed.ID, Limit: 5})
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("query episodes: %v", err)
+	}
+	ep := page.Items[0]
+
+	// Persisted row is paused at generation 2; a superseded worker holding generation 2
+	// must be rejected by UpdatePodcastDownloadCAS and must never complete it.
+	if err := st.SavePodcastDownload(model.PodcastDownload{
+		EpisodeID:  ep.ID,
+		State:      model.DownloadPaused,
+		Generation: 2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		rec.Header().Set("Content-Type", "audio/mpeg")
+		rec.Header().Set("Content-Length", fmt.Sprintf("%d", len(audio)))
+		rec.WriteHeader(http.StatusOK)
+		_, _ = rec.Write(audio)
+		return rec.Result(), nil
+	})
+	mgr := NewManager(ManagerConfig{
+		Store:   st,
+		Client:  NewClient(rt),
+		DataDir: dataDir,
+	})
+	staleClaim := model.PodcastDownload{
+		EpisodeID:  ep.ID,
+		State:      model.DownloadDownloading,
+		Generation: 2,
+	}
+	_ = mgr.downloadOne(context.Background(), staleClaim)
+
+	cur, found, err := st.GetPodcastDownload(ep.ID)
+	if err != nil || !found || cur.State != model.DownloadPaused {
+		t.Fatalf("superseded worker overwrote paused row: found=%v cur=%+v err=%v", found, cur, err)
+	}
+}

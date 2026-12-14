@@ -207,11 +207,13 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 		m.dlStateMu.Lock()
 		reused := false
 		if info, statErr := os.Stat(finalPath); statErr == nil && !info.IsDir() && info.Size() > 0 && dl.Bytes == info.Size() {
-			dl.State = model.DownloadComplete
-			dl.BytesPerSecond = 0
-			dl.Error = ""
-			if ok, uerr := m.store.UpdatePodcastDownloadCAS(dl); uerr == nil && ok {
+			done := dl
+			done.State = model.DownloadComplete
+			done.BytesPerSecond = 0
+			done.Error = ""
+			if ok, uerr := m.store.UpdatePodcastDownloadCAS(done); uerr == nil && ok {
 				_ = os.Remove(partPath)
+				dl = done
 				reused = true
 			}
 		}
@@ -271,11 +273,11 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 		return m.failDownload(dl, err.Error(), true, 0)
 	}
 	// If resuming from an existing .part (e.g. paused at EOF before rename)
-	// returns HTTP 416 Range Not Satisfiable, discard the stale .part and
-	// perform one bounded full-GET retry instead of blindly trusting file size.
+	// returns HTTP 416 Range Not Satisfiable, perform one bounded full-GET retry
+	// without deleting .part early; truncation only occurs under dlStateMu after
+	// a valid full response arrives and CAS confirms we still own this download.
 	if offset > 0 && resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
 		_ = resp.Body.Close()
-		_ = os.Remove(partPath)
 		offset = 0
 		dl.Bytes = 0
 		dl.ETag = ""
@@ -332,10 +334,6 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 	} else {
 		flags |= os.O_TRUNC
 	}
-	partFile, err := os.OpenFile(partPath, flags, 0o644)
-	if err != nil {
-		return m.failDownload(dl, err.Error(), false, 0)
-	}
 
 	dl.URL = ep.URL
 	dl.Media = ep.Media()
@@ -343,9 +341,20 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 	dl.TotalBytes = totalBytes
 	dl.ETag = strings.TrimSpace(resp.Header.Get("ETag"))
 	dl.Modified = strings.TrimSpace(resp.Header.Get("Last-Modified"))
-	if ok, uerr := m.store.UpdatePodcastDownloadCAS(dl); uerr != nil || !ok {
-		partFile.Close()
+
+	// Verify ownership via CAS under dlStateMu BEFORE opening/truncating .part so
+	// a late response after Pause/Cancel/Remove cannot wipe partial bytes or
+	// recreate a removed staging file.
+	m.dlStateMu.Lock()
+	ok, uerr := m.store.UpdatePodcastDownloadCAS(dl)
+	if uerr != nil || !ok {
+		m.dlStateMu.Unlock()
 		return context.Canceled
+	}
+	partFile, err := os.OpenFile(partPath, flags, 0o644)
+	m.dlStateMu.Unlock()
+	if err != nil {
+		return m.failDownload(dl, err.Error(), false, 0)
 	}
 	m.emitProgress(dl)
 
@@ -414,7 +423,12 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 		expectedSize = resp.ContentLength
 	}
 	if err := validateDownloadedAudio(partPath, expectedSize, resp.Header.Get("Content-Type")); err != nil {
-		_ = os.Remove(partPath)
+		m.dlStateMu.Lock()
+		if latest, found, gerr := m.store.GetPodcastDownload(dl.EpisodeID); gerr == nil && found &&
+			latest.Generation == dl.Generation && latest.State == model.DownloadDownloading {
+			_ = os.Remove(partPath)
+		}
+		m.dlStateMu.Unlock()
 		return m.failDownload(dl, err.Error(), false, 0)
 	}
 
@@ -443,7 +457,7 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 		m.dlStateMu.Unlock()
 		return m.failDownload(dl, err.Error(), false, 0)
 	}
-	ok, uerr := m.store.UpdatePodcastDownloadCAS(dl)
+	ok, uerr = m.store.UpdatePodcastDownloadCAS(dl)
 	if uerr != nil || !ok {
 		if os.Rename(finalPath, partPath) != nil {
 			_ = os.Remove(finalPath)
