@@ -2,7 +2,6 @@ package podcast
 
 import (
 	"context"
-	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -483,32 +482,7 @@ func (m *Manager) refreshList(ctx context.Context, feeds []model.PodcastFeed) ([
 			wg.Add(1)
 			go func(idx int, feed model.PodcastFeed) {
 				defer wg.Done()
-				if IsApplePodcastURL(feed.URL) {
-					var (
-						p      *model.PodcastPreview
-						notMod bool
-						err    error
-					)
-					if urls, derr := m.client.Discover(ctx, feed.URL); derr == nil && len(urls) > 0 {
-						p, notMod, err = m.client.Fetch(ctx, urls[0], &feed)
-					} else {
-						err = derr
-					}
-					if (err != nil || (!notMod && p == nil)) &&
-						!errors.Is(err, context.Canceled) &&
-						!errors.Is(err, context.DeadlineExceeded) &&
-						!errors.Is(err, ErrRateLimited) {
-						if ap, _, aerr := m.client.FetchAppleShow(ctx, feed.URL, maxAppleLookupEpisodes); aerr == nil && ap != nil {
-							ap.Feed.URL = feed.URL
-							p, notMod, err = ap, false, nil
-						} else if err == nil {
-							err = aerr
-						}
-					}
-					outcomes[idx] = fetchOutcome{preview: p, notMod: notMod, err: err}
-					return
-				}
-				p, notMod, err := m.client.Fetch(ctx, feed.URL, &feed)
+				p, notMod, err := m.client.RefreshFeed(ctx, feed)
 				outcomes[idx] = fetchOutcome{preview: p, notMod: notMod, err: err}
 			}(i, f)
 		}

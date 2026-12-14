@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -1242,5 +1243,194 @@ func TestPodcastPlayTransientIdentityAndSubscriptionGuards(t *testing.T) {
 	}
 	if hist, err := svc.PodcastLibrary(ctx, model.PodcastLibraryQuery{View: "history"}); err != nil || hist.Total != 1 {
 		t.Fatalf("ephemeral play after unsubscribe must not add history entries, got %+v, %v", hist, err)
+	}
+}
+
+func TestPodcastAppleFallbackRecoveryBackfillAndOPMLRoundtrip(t *testing.T) {
+	var rssAvailable atomic.Bool
+	var appleHasEp12 atomic.Bool
+
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Hostname() {
+		case "feed.xyzfm.space":
+			if !rssAvailable.Load() {
+				return &http.Response{
+					StatusCode: http.StatusFound,
+					Header:     http.Header{"Location": {"https://other-qiniu.jellow.site/403.html"}},
+					Body:       io.NopCloser(strings.NewReader("")),
+					Request:    req,
+				}, nil
+			}
+			rssBody := `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+  <channel>
+    <title>Recovery Show</title>
+    <itunes:author>Recovery Host</itunes:author>
+    <item>
+      <guid>guid-11</guid>
+      <title>Ep 11 Brand New</title>
+      <pubDate>Mon, 14 Dec 2026 10:00:00 GMT</pubDate>
+      <enclosure url="https://media.example.test/ep11.m4a" type="audio/mp4" length="1100"/>
+    </item>
+    <item>
+      <guid>guid-10</guid>
+      <title>Ep 10 Existing</title>
+      <pubDate>Thu, 10 Dec 2026 10:00:00 GMT</pubDate>
+      <enclosure url="https://media.example.test/ep10.m4a" type="audio/mp4" length="1000"/>
+    </item>
+    <item>
+      <guid>guid-9</guid>
+      <title>Ep 9 Existing</title>
+      <pubDate>Tue, 01 Dec 2026 10:00:00 GMT</pubDate>
+      <enclosure url="https://media.example.test/ep9.m4a" type="audio/mp4" length="900"/>
+    </item>
+    <item>
+      <guid>guid-8</guid>
+      <title>Ep 8 Historical Backfill</title>
+      <pubDate>Fri, 20 Nov 2026 10:00:00 GMT</pubDate>
+      <enclosure url="https://media.example.test/ep8.m4a" type="audio/mp4" length="800"/>
+    </item>
+    <item>
+      <guid>guid-7</guid>
+      <title>Ep 7 Historical Backfill</title>
+      <pubDate>Tue, 10 Nov 2026 10:00:00 GMT</pubDate>
+      <enclosure url="https://media.example.test/ep7.m4a" type="audio/mp4" length="700"/>
+    </item>
+  </channel>
+</rss>`
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/rss+xml"}},
+				Body:       io.NopCloser(strings.NewReader(rssBody)),
+				Request:    req,
+			}, nil
+		case "other-qiniu.jellow.site":
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"text/html"}},
+				Body:       io.NopCloser(strings.NewReader(`<!doctype html><html><body>403</body></html>`)),
+				Request:    req,
+			}, nil
+		case "itunes.apple.com":
+			q := req.URL.Query()
+			if q.Get("id") != "1559695855" {
+				return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+			}
+			if q.Get("entity") == "podcastEpisode" {
+				ep12 := ""
+				if appleHasEp12.Load() {
+					ep12 = `{"wrapperType":"podcastEpisode","kind":"podcast-episode","trackId":30012,"trackName":"Ep 12 After Reblock","episodeGuid":"guid-12","episodeUrl":"https://media.example.test/ep12.m4a","episodeFileExtension":"m4a","releaseDate":"2026-12-15T10:00:00Z","trackTimeMillis":1200000},`
+				}
+				body := `{"resultCount":3,"results":[
+					{"wrapperType":"track","kind":"podcast","collectionId":1559695855,"collectionName":"Recovery Show","artistName":"Recovery Host","feedUrl":"https://feed.xyzfm.space/recovery","collectionViewUrl":"https://podcasts.apple.com/cn/podcast/recovery/id1559695855?uo=4","trackCount":12},
+					` + ep12 + `
+					{"wrapperType":"podcastEpisode","kind":"podcast-episode","trackId":30010,"trackName":"Ep 10 Existing","episodeGuid":"guid-10","episodeUrl":"https://media.example.test/ep10.m4a","episodeFileExtension":"m4a","releaseDate":"2026-12-10T10:00:00Z","trackTimeMillis":1000000},
+					{"wrapperType":"podcastEpisode","kind":"podcast-episode","trackId":30009,"trackName":"Ep 9 Existing","episodeGuid":"guid-9","episodeUrl":"https://media.example.test/ep9.m4a","episodeFileExtension":"m4a","releaseDate":"2026-12-01T10:00:00Z","trackTimeMillis":900000}
+				]}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(body)),
+					Request:    req,
+				}, nil
+			}
+			body := `{"resultCount":1,"results":[{"wrapperType":"track","kind":"podcast","collectionId":1559695855,"collectionName":"Recovery Show","feedUrl":"https://feed.xyzfm.space/recovery"}]}`
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+				Request:    req,
+			}, nil
+		}
+		return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+	})
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := New(st, nil)
+	defer Close(svc)
+	dataDir := t.TempDir()
+	ConfigurePodcasts(svc, dataDir)
+	makeClient := func() *podcast.Client {
+		c := podcast.NewClient(rt)
+		svc.podcastClient = c
+		svc.podcastMgr = podcast.NewManager(podcast.ManagerConfig{Store: st, Client: c, DataDir: dataDir})
+		return c
+	}
+	makeClient()
+
+	ctx := context.Background()
+	appleURL := "https://podcasts.apple.com/cn/podcast/id1559695855"
+
+	// Subscribe while RSS is blocked -> lands on Apple fallback with Ep 10 & Ep 9.
+	subFeed, err := svc.PodcastSubscribe(ctx, appleURL)
+	if err != nil {
+		t.Fatalf("PodcastSubscribe(blocked): %v", err)
+	}
+	if _, err := svc.PodcastUpdateShowSettings(subFeed.ID, model.PodcastShowSettings{AutoDownload: true}); err != nil {
+		t.Fatalf("PodcastUpdateShowSettings: %v", err)
+	}
+
+	// 1. RSS temporarily recovers with 1 genuinely new episode (Ep 11) + 2 older historical episodes (Ep 8, Ep 7).
+	rssAvailable.Store(true)
+	makeClient()
+	res1, err := svc.PodcastRefresh(ctx, subFeed.ID)
+	if err != nil || len(res1) != 1 || !res1[0].OK || res1[0].NewEpisodes != 1 {
+		t.Fatalf("refresh during RSS recovery: res=%+v err=%v", res1, err)
+	}
+	allEps, err := svc.PodcastLibrary(ctx, model.PodcastLibraryQuery{View: "all", FeedID: subFeed.ID})
+	if err != nil || allEps.Total != 5 {
+		t.Fatalf("expected all 5 episodes stored (including backfill), got total=%d err=%v", allEps.Total, err)
+	}
+	inbox, err := svc.PodcastLibrary(ctx, model.PodcastLibraryQuery{View: "inbox"})
+	if err != nil || inbox.Total != 1 || inbox.Items[0].GUID != "guid-11" {
+		t.Fatalf("expected ONLY genuinely new Ep 11 in inbox (not historical backfill), got %+v err=%v", inbox.Items, err)
+	}
+	dls, err := svc.PodcastListDownloads()
+	if err != nil || len(dls) != 1 || dls[0].GUID != "guid-11" {
+		t.Fatalf("expected AutoDownload ONLY for genuinely new Ep 11, got %+v err=%v", dls, err)
+	}
+	afterRecFeed, err := st.GetPodcastFeed(subFeed.ID)
+	if err != nil || !podcast.IsApplePodcastURL(afterRecFeed.URL) {
+		t.Fatalf("expected feed.URL to preserve Apple fallback URL, got %+v err=%v", afterRecFeed, err)
+	}
+
+	// 2. RSS becomes blocked AGAIN; Apple Lookup publishes Ep 12 -> refresh still works via Apple fallback.
+	rssAvailable.Store(false)
+	appleHasEp12.Store(true)
+	makeClient()
+	res2, err := svc.PodcastRefresh(ctx, subFeed.ID)
+	if err != nil || len(res2) != 1 || !res2[0].OK || res2[0].NewEpisodes != 1 {
+		t.Fatalf("refresh after RSS re-blocked: res=%+v err=%v", res2, err)
+	}
+	inbox2, err := svc.PodcastLibrary(ctx, model.PodcastLibraryQuery{View: "inbox"})
+	if err != nil || inbox2.Total != 2 {
+		t.Fatalf("expected Ep 12 added to inbox after re-block, got total=%d err=%v", inbox2.Total, err)
+	}
+
+	// 3. OPML export + re-import into a fresh store while RSS is blocked succeeds cleanly.
+	opmlPath := filepath.Join(t.TempDir(), "export.opml")
+	exportedCount, err := podcast.ExportOPML(st, opmlPath)
+	if err != nil || exportedCount != 1 {
+		t.Fatalf("ExportOPML: count=%d err=%v", exportedCount, err)
+	}
+	opmlBytes, err := os.ReadFile(opmlPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	freshStore, err := store.Open(filepath.Join(t.TempDir(), "fresh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	importClient := podcast.NewClient(rt)
+	report, err := importClient.ImportOPML(ctx, freshStore, opmlBytes)
+	if err != nil || report.Total != 1 || report.Imported != 1 || report.Failed != 0 {
+		t.Fatalf("ImportOPML roundtrip for Apple-fallback feed failed: report=%+v err=%v", report, err)
+	}
+	reimportedFeeds, err := freshStore.ListPodcastFeeds(ctx, "")
+	if err != nil || len(reimportedFeeds) != 1 || reimportedFeeds[0].Title != "Recovery Show" {
+		t.Fatalf("unexpected reimported feeds: %+v err=%v", reimportedFeeds, err)
 	}
 }

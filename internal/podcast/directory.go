@@ -335,6 +335,142 @@ func (c *Client) LookupArtistShows(ctx context.Context, artistID, country string
 
 const maxAppleLookupEpisodes = 200
 
+// ShouldFallbackToApple reports whether a direct RSS error warrants falling
+// back to Apple Podcasts' public Lookup API.
+func ShouldFallbackToApple(err error) bool {
+	return err != nil &&
+		!errors.Is(err, context.Canceled) &&
+		!errors.Is(err, context.DeadlineExceeded) &&
+		!errors.Is(err, ErrRateLimited)
+}
+
+// FetchAppleOrRSS resolves an Apple Podcasts URL by trying its discovered RSS
+// feed first and falling back to Apple Podcasts' public Lookup API when the
+// RSS feed is missing or inaccessible. When previewOnly is true, uses
+// lightweight preview parsing; otherwise uses FetchBrowse (when maxEpisodes > 0)
+// or full Fetch (when maxEpisodes <= 0).
+func (c *Client) FetchAppleOrRSS(ctx context.Context, appleURL string, maxEpisodes int, previewOnly bool) (*model.PodcastPreview, []string, error) {
+	appleURL = strings.TrimSpace(appleURL)
+	urls, derr := c.Discover(ctx, appleURL)
+	if derr != nil {
+		return nil, nil, derr
+	}
+	var (
+		preview *model.PodcastPreview
+		aliases []string
+		err     error
+	)
+	if len(urls) > 0 {
+		if previewOnly {
+			preview, _, err = c.FetchPreview(ctx, urls[0], maxEpisodes)
+		} else if maxEpisodes > 0 {
+			preview, _, err = c.FetchBrowse(ctx, urls[0], maxEpisodes)
+		} else {
+			preview, _, err = c.Fetch(ctx, urls[0], nil)
+		}
+		if err == nil && preview != nil {
+			if u, uerr := ValidateURL(appleURL, nil); uerr == nil {
+				if id, cc := parseApplePodcastURL(u); id != "" {
+					aliases = append(aliases, canonicalApplePodcastURL(id, cc))
+				}
+			}
+			aliases = append(aliases, appleURL, urls[0])
+		}
+	} else {
+		err = ErrNoPublicFeed
+	}
+	if (err != nil || preview == nil) && ShouldFallbackToApple(err) {
+		if ap, apAliases, aerr := c.FetchAppleShow(ctx, appleURL, maxEpisodes); aerr == nil && ap != nil {
+			preview, aliases, err = ap, apAliases, nil
+		} else if err == nil {
+			err = aerr
+		}
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if preview == nil {
+		return nil, nil, ErrInvalidFeed
+	}
+	return preview, aliases, nil
+}
+
+// RefreshFeed refreshes a subscribed feed, preserving Apple Podcasts fallback
+// capability when a feed is anchored on an Apple URL or has an Apple alias.
+func (c *Client) RefreshFeed(ctx context.Context, feed model.PodcastFeed) (*model.PodcastPreview, bool, error) {
+	appleURL := ""
+	if IsApplePodcastURL(feed.URL) {
+		appleURL = feed.URL
+	} else {
+		for _, alias := range feed.AliasURLs {
+			if IsApplePodcastURL(alias) {
+				appleURL = alias
+				break
+			}
+		}
+	}
+
+	if IsApplePodcastURL(feed.URL) {
+		var (
+			p      *model.PodcastPreview
+			notMod bool
+			err    error
+			rssURL string
+		)
+		if urls, derr := c.Discover(ctx, feed.URL); derr == nil && len(urls) > 0 {
+			rssURL = urls[0]
+			rssOld := feed
+			rssOld.URL = rssURL
+			p, notMod, err = c.Fetch(ctx, rssURL, &rssOld)
+		} else {
+			err = derr
+		}
+		if err == nil {
+			if notMod {
+				return nil, true, nil
+			}
+			if p != nil {
+				// Keep the canonical Apple URL on feed.URL so temporary RSS recovery
+				// never forfeits Apple Lookup fallback if RSS becomes blocked again.
+				aliases := []string{feed.URL}
+				if p.Feed.URL != "" && p.Feed.URL != feed.URL {
+					aliases = append(aliases, p.Feed.URL)
+				}
+				if rssURL != "" && rssURL != feed.URL && rssURL != p.Feed.URL {
+					aliases = append(aliases, rssURL)
+				}
+				p.Feed.URL = feed.URL
+				p.Feed.AliasURLs = aliases
+				return p, false, nil
+			}
+		}
+		if (err != nil || p == nil) && ShouldFallbackToApple(err) {
+			if ap, apAliases, aerr := c.FetchAppleShow(ctx, feed.URL, maxAppleLookupEpisodes); aerr == nil && ap != nil {
+				ap.Feed.URL = feed.URL
+				ap.Feed.ETag = ""
+				ap.Feed.Modified = ""
+				ap.Feed.AliasURLs = apAliases
+				return ap, false, nil
+			} else if err == nil {
+				err = aerr
+			}
+		}
+		return p, notMod, err
+	}
+
+	p, notMod, err := c.Fetch(ctx, feed.URL, &feed)
+	if (err != nil || (!notMod && p == nil)) && appleURL != "" && ShouldFallbackToApple(err) {
+		if ap, apAliases, aerr := c.FetchAppleShow(ctx, appleURL, maxAppleLookupEpisodes); aerr == nil && ap != nil {
+			ap.Feed.URL = feed.URL
+			ap.Feed.ETag = ""
+			ap.Feed.Modified = ""
+			ap.Feed.AliasURLs = apAliases
+			return ap, false, nil
+		}
+	}
+	return p, notMod, err
+}
+
 // FetchAppleShow queries Apple Podcasts' public Lookup API for a show's
 // metadata and playable episodes. It serves as an official directory fallback
 // when a show's direct RSS feed URL is unavailable or access-restricted.
