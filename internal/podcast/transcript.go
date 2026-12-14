@@ -43,11 +43,18 @@ type TranscriptResult struct {
 	Complete bool                         `json:"complete"`
 }
 
+const (
+	transcriptCacheVersionLegacy = 1
+	transcriptCacheVersionASR    = 2
+)
+
 type transcriptCache struct {
-	Version  int                          `json:"version"`
-	Media    model.PodcastEpisodeMedia    `json:"media"`
-	Source   string                       `json:"source"`
-	Segments []model.PodcastTranscriptCue `json:"segments"`
+	Version        int                          `json:"version"`
+	Media          model.PodcastEpisodeMedia    `json:"media"`
+	Source         string                       `json:"source"`
+	EndMs          int64                        `json:"endMs,omitempty"`
+	CoveredWindows int                          `json:"coveredWindows,omitempty"`
+	Segments       []model.PodcastTranscriptCue `json:"segments"`
 }
 
 func transcriptCachePath(dataDir, episodeID string) string {
@@ -202,42 +209,82 @@ func parseSubtitleTimestamp(raw string) (int64, error) {
 	return totalMs, nil
 }
 
-func loadCachedTranscriptWithSource(dataDir string, ep model.PodcastEpisode) ([]model.PodcastTranscriptCue, string, bool) {
+// isSuspectLegacyASRCache checks ONLY legacy v1 local-asr caches (which lack
+// verified window coverage metadata) for severe early truncation such as the
+// FFmpeg short-window false-EOF bug. New v2 local-asr caches are verified by
+// full window coverage at write time and never use last-cue heuristics so
+// episodes with long silent/music outros remain complete.
+func isSuspectLegacyASRCache(ep model.PodcastEpisode, cues []model.PodcastTranscriptCue) bool {
+	durMs := ep.EffectiveDurationMs()
+	if durMs <= 0 || len(cues) == 0 {
+		return false
+	}
+	lastEndMs := cues[len(cues)-1].EndMs
+	gapMs := durMs - lastEndMs
+	if gapMs < 2*progressiveWindowMs {
+		return false
+	}
+	return lastEndMs*100 < durMs*85 || gapMs >= 120_000
+}
+
+func readCachedTranscript(dataDir string, ep model.PodcastEpisode) (TranscriptResult, bool) {
 	p := transcriptCachePath(dataDir, ep.ID)
 	f, err := os.Open(p)
 	if err != nil {
-		return nil, "", false
+		return TranscriptResult{}, false
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, maxTranscriptBytes+1))
 	if err != nil || int64(len(data)) > maxTranscriptBytes {
-		return nil, "", false
+		return TranscriptResult{}, false
 	}
 	var c transcriptCache
-	if err := json.Unmarshal(data, &c); err != nil || c.Version != 1 || c.Media != ep.Media() {
-		return nil, "", false
+	if err := json.Unmarshal(data, &c); err != nil || c.Media != ep.Media() {
+		return TranscriptResult{}, false
 	}
-	// Feed-fetched captions invalidate if their feed link disappears; explicit
-	// local imports and local-asr caches remain usable offline as long as EpisodeMedia matches.
-	if strings.HasPrefix(c.Source, "http://") || strings.HasPrefix(c.Source, "https://") {
-		found := false
-		for _, ref := range ep.Transcripts {
-			if ref.URL == c.Source {
-				found = true
-				break
+	normSrc := normalizeTranscriptSource(c.Source)
+	switch c.Version {
+	case transcriptCacheVersionASR:
+		expected := expectedProgressiveWindows(c.EndMs)
+		if normSrc != "local-asr" || expected <= 0 || c.CoveredWindows != expected {
+			return TranscriptResult{}, false
+		}
+	case transcriptCacheVersionLegacy:
+		// Feed-fetched captions invalidate if their feed link disappears; explicit
+		// local imports and local-asr caches remain usable offline as long as EpisodeMedia matches.
+		if strings.HasPrefix(c.Source, "http://") || strings.HasPrefix(c.Source, "https://") {
+			found := false
+			for _, ref := range ep.Transcripts {
+				if ref.URL == c.Source {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return TranscriptResult{}, false
 			}
 		}
-		if !found {
-			return nil, "", false
-		}
+	default:
+		return TranscriptResult{}, false
 	}
 	if len(c.Segments) == 0 || len(c.Segments) > maxTranscriptCues {
-		return nil, "", false
+		return TranscriptResult{}, false
 	}
 	if err := validateCues(c.Segments); err != nil {
+		return TranscriptResult{}, false
+	}
+	if c.Version == transcriptCacheVersionLegacy && normSrc == "local-asr" && isSuspectLegacyASRCache(ep, c.Segments) {
+		return TranscriptResult{Cues: c.Segments, Source: "partial", Complete: false}, true
+	}
+	return TranscriptResult{Cues: c.Segments, Source: normSrc, Complete: true}, true
+}
+
+func loadCachedTranscriptWithSource(dataDir string, ep model.PodcastEpisode) ([]model.PodcastTranscriptCue, string, bool) {
+	res, ok := readCachedTranscript(dataDir, ep)
+	if !ok || !res.Complete {
 		return nil, "", false
 	}
-	return c.Segments, normalizeTranscriptSource(c.Source), true
+	return res.Cues, res.Source, true
 }
 
 func loadCachedTranscript(dataDir string, ep model.PodcastEpisode) ([]model.PodcastTranscriptCue, bool) {
@@ -246,6 +293,28 @@ func loadCachedTranscript(dataDir string, ep model.PodcastEpisode) ([]model.Podc
 }
 
 func saveCachedTranscript(dataDir string, ep model.PodcastEpisode, source string, cues []model.PodcastTranscriptCue) ([]model.PodcastTranscriptCue, error) {
+	return writeTranscriptCache(dataDir, ep, transcriptCache{
+		Version: transcriptCacheVersionLegacy,
+		Media:   ep.Media(),
+		Source:  source,
+	}, cues)
+}
+
+func saveCompleteASRTranscript(dataDir string, ep model.PodcastEpisode, cues []model.PodcastTranscriptCue, endMs int64, coveredWindows int) ([]model.PodcastTranscriptCue, error) {
+	expected := expectedProgressiveWindows(endMs)
+	if expected <= 0 || coveredWindows != expected {
+		return nil, ErrSubtitleInvalid
+	}
+	return writeTranscriptCache(dataDir, ep, transcriptCache{
+		Version:        transcriptCacheVersionASR,
+		Media:          ep.Media(),
+		Source:         "local-asr",
+		EndMs:          endMs,
+		CoveredWindows: coveredWindows,
+	}, cues)
+}
+
+func writeTranscriptCache(dataDir string, ep model.PodcastEpisode, header transcriptCache, cues []model.PodcastTranscriptCue) ([]model.PodcastTranscriptCue, error) {
 	cp := make([]model.PodcastTranscriptCue, len(cues))
 	copy(cp, cues)
 	if err := validateCues(cp); err != nil {
@@ -255,19 +324,15 @@ func saveCachedTranscript(dataDir string, ep model.PodcastEpisode, source string
 	transcriptWriteMu.Lock()
 	defer transcriptWriteMu.Unlock()
 
-	// A slow feed fetch must never overwrite an explicit import or local-asr result.
-	if strings.HasPrefix(source, "http://") || strings.HasPrefix(source, "https://") {
+	// A slow feed fetch must never overwrite an explicit import or valid complete local-asr result.
+	if strings.HasPrefix(header.Source, "http://") || strings.HasPrefix(header.Source, "https://") {
 		if existing, _, ok := loadCachedTranscriptWithSource(dataDir, ep); ok {
 			return existing, nil
 		}
 	}
 
-	payload, err := json.Marshal(transcriptCache{
-		Version:  1,
-		Media:    ep.Media(),
-		Source:   source,
-		Segments: cp,
-	})
+	header.Segments = cp
+	payload, err := json.Marshal(header)
 	if err != nil {
 		return nil, err
 	}
@@ -303,11 +368,15 @@ func ImportTranscript(dataDir string, ep model.PodcastEpisode, filePath string) 
 
 // LoadCachedOrPartialTranscript returns cached full or partial local-asr cues without network I/O.
 func LoadCachedOrPartialTranscript(dataDir string, ep model.PodcastEpisode) (TranscriptResult, bool) {
-	if cached, src, ok := loadCachedTranscriptWithSource(dataDir, ep); ok {
-		return TranscriptResult{Cues: cached, Source: src, Complete: true}, true
+	cached, hasCached := readCachedTranscript(dataDir, ep)
+	if hasCached && cached.Complete {
+		return cached, true
 	}
 	if partial, ok := LoadPartialTranscript(dataDir, ep); ok {
 		return TranscriptResult{Cues: partial, Source: "partial", Complete: false}, true
+	}
+	if hasCached {
+		return cached, true
 	}
 	return TranscriptResult{}, false
 }
