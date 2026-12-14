@@ -874,6 +874,7 @@ func TestPodcastBrowseShowAndTransientPlayback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer st.Close()
 	svc := New(st, nil)
 	defer Close(svc)
 	ConfigurePodcasts(svc, t.TempDir())
@@ -1072,6 +1073,7 @@ func TestPodcastAppleDirectoryFallbackWhenRSSBlocked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer st.Close()
 	svc := New(st, nil)
 	defer Close(svc)
 	dataDir := t.TempDir()
@@ -1150,6 +1152,7 @@ func TestPodcastPlayTransientIdentityAndSubscriptionGuards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer st.Close()
 	svc := New(st, nil)
 	defer Close(svc)
 	ConfigurePodcasts(svc, t.TempDir())
@@ -1349,6 +1352,7 @@ func TestPodcastAppleFallbackRecoveryBackfillAndOPMLRoundtrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer st.Close()
 	svc := New(st, nil)
 	defer Close(svc)
 	dataDir := t.TempDir()
@@ -1424,6 +1428,7 @@ func TestPodcastAppleFallbackRecoveryBackfillAndOPMLRoundtrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer freshStore.Close()
 	importClient := podcast.NewClient(rt)
 	report, err := importClient.ImportOPML(ctx, freshStore, opmlBytes)
 	if err != nil || report.Total != 1 || report.Imported != 1 || report.Failed != 0 {
@@ -1461,6 +1466,7 @@ func TestPodcastSubscribeWithFallbackPersistsAppleAliasWithoutExtraNetworkCall(t
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer st.Close()
 	svc := New(st, nil)
 	defer Close(svc)
 	dataDir := t.TempDir()
@@ -1548,6 +1554,7 @@ func TestPodcastRefreshAppleOnlyWithoutFeedURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer st.Close()
 	svc := New(st, nil)
 	defer Close(svc)
 	dataDir := t.TempDir()
