@@ -271,8 +271,81 @@ interface SubscriptionMutation {
 let subMutationSeq = 0;
 const subMutations: SubscriptionMutation[] = [];
 
+const subscribingRefCounts = new Map<string, number>();
+
+export function canonicalPodcastUrlKey(raw?: string): string {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return "";
+  try {
+    const u = new URL(trimmed);
+    const host = u.hostname.toLowerCase();
+    if (host === "podcasts.apple.com" || host === "itunes.apple.com") {
+      let id = "";
+      for (const seg of u.pathname.split("/").filter(Boolean)) {
+        if (/^id\d+$/.test(seg)) {
+          id = seg.slice(2);
+        }
+      }
+      if (!id) {
+        const qid = u.searchParams.get("id") ?? "";
+        if (/^\d+$/.test(qid)) id = qid;
+      }
+      if (id) return `apple-id:${id}`;
+    }
+    u.hash = "";
+    return u.toString();
+  } catch {
+    return trimmed;
+  }
+}
+
+export function expandPodcastUrlKeys(urls: Iterable<string | undefined>): string[] {
+  const out = new Set<string>();
+  for (const raw of urls) {
+    const trimmed = (raw ?? "").trim();
+    if (!trimmed) continue;
+    out.add(trimmed);
+    const canon = canonicalPodcastUrlKey(trimmed);
+    if (canon) out.add(canon);
+  }
+  return Array.from(out);
+}
+
+export function isAnyUrlSubscribing(
+  subscribingUrls: Record<string, boolean>,
+  urls: Iterable<string | undefined>,
+): boolean {
+  for (const k of expandPodcastUrlKeys(urls)) {
+    if (subscribingUrls[k]) return true;
+  }
+  return false;
+}
+
+function browseShowUrlKeys(s: {
+  browseShowUrl: string;
+  browseShowFallbackUrl: string;
+  browseShowData: PodcastPreview | null;
+}): string[] {
+  return expandPodcastUrlKeys([
+    s.browseShowUrl,
+    s.browseShowFallbackUrl,
+    s.browseShowData?.subscriptionUrl,
+    s.browseShowData?.feed.url,
+  ]);
+}
+
+function isBrowseShowSubscribing(s: {
+  browseShowUrl: string;
+  browseShowFallbackUrl: string;
+  browseShowData: PodcastPreview | null;
+  subscribingUrls: Record<string, boolean>;
+}): boolean {
+  if (!s.browseShowUrl) return false;
+  return isAnyUrlSubscribing(s.subscribingUrls, browseShowUrlKeys(s));
+}
+
 function recordSubMutation(kind: "subscribe" | "unsubscribe", feedId: string, urls: Iterable<string>) {
-  const unique = Array.from(new Set(Array.from(urls).filter(Boolean)));
+  const unique = expandPodcastUrlKeys(urls);
   subMutations.push({ seq: ++subMutationSeq, kind, feedId, urls: unique });
   if (subMutations.length > 200) {
     subMutations.splice(0, subMutations.length - 200);
@@ -323,10 +396,50 @@ function matchesAnyURL(
   urls: string[],
 ): boolean {
   if (urls.length === 0) return false;
-  return (
-    (Boolean(item.feedUrl) && urls.includes(item.feedUrl!)) ||
-    (Boolean(item.collectionViewUrl) && urls.includes(item.collectionViewUrl!))
-  );
+  const keySet = new Set(expandPodcastUrlKeys(urls));
+  return expandPodcastUrlKeys([item.feedUrl, item.collectionViewUrl]).some((k) => keySet.has(k));
+}
+
+function anyUrlKeyOverlap(a: Iterable<string | undefined>, b: Iterable<string | undefined>): boolean {
+  const setA = new Set(expandPodcastUrlKeys(a));
+  if (setA.size === 0) return false;
+  for (const k of expandPodcastUrlKeys(b)) {
+    if (setA.has(k)) return true;
+  }
+  return false;
+}
+
+function replaySubMutationsOnPreview(
+  preview: PodcastPreview,
+  startSeq: number,
+  extraUrls: Iterable<string | undefined>,
+): PodcastPreview {
+  const keys = expandPodcastUrlKeys([preview.subscriptionUrl, preview.feed.url, ...extraUrls]);
+  let feedId = preview.feed.id;
+  let subscribed = preview.feed.subscribed;
+  for (const m of subMutations) {
+    if (m.seq <= startSeq) continue;
+    if (m.kind === "subscribe") {
+      if (anyUrlKeyOverlap(keys, m.urls)) {
+        feedId = m.feedId;
+        subscribed = true;
+      }
+    } else if ((feedId && feedId === m.feedId) || anyUrlKeyOverlap(keys, m.urls)) {
+      feedId = "";
+      subscribed = false;
+    }
+  }
+  if (feedId === preview.feed.id && subscribed === preview.feed.subscribed) {
+    return preview;
+  }
+  return {
+    ...preview,
+    feed: {
+      ...preview.feed,
+      id: feedId,
+      subscribed,
+    },
+  };
 }
 
 function applySubMutationsToItem<T extends { feedUrl?: string; collectionViewUrl?: string; localFeedId?: string }>(
@@ -884,6 +997,9 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       const removedFeed = before.feeds.find((f) => f.id === feedId);
       const removedURLs = collectMatchingURLs(before, (it) => it.localFeedId === feedId);
       if (removedFeed?.url) removedURLs.push(removedFeed.url);
+      if (before.browseShowData?.feed.id === feedId) {
+        removedURLs.push(...browseShowUrlKeys(before));
+      }
       recordSubMutation("unsubscribe", feedId, removedURLs);
       set((s) => ({
         selectedFeedId: s.selectedFeedId === feedId ? null : s.selectedFeedId,
@@ -1286,21 +1402,32 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     }
     const trimmed = rawURL.trim();
     const trimmedFallback = fallbackURL.trim();
+    const startSubSeq = subMutationSeq;
     const ctrl = new AbortController();
     browseAbort = ctrl;
-    set({
+    set((s) => ({
       browseShowUrl: trimmed,
       browseShowFallbackUrl: trimmedFallback,
       browseShowData: null,
       browseShowLoading: true,
       browseShowLoadingAll: false,
       browseShowError: "",
-      browseShowSubscribing: false,
-    });
+      browseShowSubscribing: isAnyUrlSubscribing(s.subscribingUrls, [trimmed, trimmedFallback]),
+    }));
     try {
       const data = await callWithSignal(Service.podcastBrowseShow, ctrl.signal, trimmed, trimmedFallback, 50);
       if (seq !== browseSeq || ctrl.signal.aborted) return;
-      set({ browseShowData: data, browseShowLoading: false });
+      const synced = replaySubMutationsOnPreview(data, startSubSeq, [trimmed, trimmedFallback]);
+      set((s) => ({
+        browseShowData: synced,
+        browseShowLoading: false,
+        browseShowSubscribing: isBrowseShowSubscribing({
+          browseShowUrl: s.browseShowUrl,
+          browseShowFallbackUrl: s.browseShowFallbackUrl,
+          browseShowData: synced,
+          subscribingUrls: s.subscribingUrls,
+        }),
+      }));
     } catch (e) {
       if (seq !== browseSeq || ctrl.signal.aborted || isAbortError(e)) return;
       set({ browseShowLoading: false, browseShowError: String(e) });
@@ -1315,6 +1442,8 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     const ctrl = new AbortController();
     browseAbort = ctrl;
     const seq = ++browseSeq;
+    const startSubSeq = subMutationSeq;
+    const extraUrls = browseShowUrlKeys(s);
     set({ browseShowLoadingAll: true, browseShowError: "" });
     try {
       const data = await callWithSignal(
@@ -1325,7 +1454,17 @@ export const usePodcast = create<PodcastState>((set, get) => ({
         0,
       );
       if (seq !== browseSeq || ctrl.signal.aborted) return;
-      set({ browseShowData: data, browseShowLoadingAll: false });
+      const synced = replaySubMutationsOnPreview(data, startSubSeq, extraUrls);
+      set((cur) => ({
+        browseShowData: synced,
+        browseShowLoadingAll: false,
+        browseShowSubscribing: isBrowseShowSubscribing({
+          browseShowUrl: cur.browseShowUrl,
+          browseShowFallbackUrl: cur.browseShowFallbackUrl,
+          browseShowData: synced,
+          subscribingUrls: cur.subscribingUrls,
+        }),
+      }));
     } catch (e) {
       if (seq !== browseSeq || ctrl.signal.aborted || isAbortError(e)) return;
       set({ browseShowLoadingAll: false, browseShowError: String(e) });
@@ -1336,35 +1475,43 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   subscribeBrowseShow: async () => {
     const s = get();
     const targetUrl = s.browseShowData?.subscriptionUrl || s.browseShowData?.feed.url || s.browseShowUrl;
-    if (!targetUrl || s.browseShowSubscribing) return null;
-    const seq = browseSeq;
-    set({ browseShowSubscribing: true, browseShowError: "" });
-    try {
-      const feed = await get().subscribeShowByUrl(targetUrl, s.browseShowFallbackUrl);
-      if (seq === browseSeq) {
-        set((cur) => ({
-          browseShowSubscribing: false,
-          browseShowData:
-            feed && cur.browseShowData
-              ? { ...cur.browseShowData, feed: { ...cur.browseShowData.feed, id: feed.id, subscribed: true } }
-              : cur.browseShowData,
-        }));
-      }
-      return feed;
-    } catch (e) {
-      if (seq === browseSeq) {
-        set({ browseShowSubscribing: false, browseShowError: String(e) });
-      }
-      return null;
-    }
+    if (!targetUrl || s.browseShowSubscribing || isBrowseShowSubscribing(s)) return null;
+    const fallback =
+      s.browseShowFallbackUrl ||
+      (s.browseShowUrl && s.browseShowUrl !== targetUrl ? s.browseShowUrl : "");
+    set({ browseShowError: "" });
+    return get().subscribeShowByUrl(targetUrl, fallback);
   },
 
   subscribeShowByUrl: async (rawURL, fallbackURL = "") => {
     const trimmed = rawURL.trim();
     const trimmedFallback = fallbackURL.trim();
     if (!trimmed) return null;
-    if (get().subscribingUrls[trimmed]) return null;
-    set((s) => ({ subscribingUrls: { ...s.subscribingUrls, [trimmed]: true } }));
+
+    const beforeStart = get();
+    const seedURLs = [trimmed, trimmedFallback].filter(Boolean);
+    const matchedBefore = collectMatchingURLs(beforeStart, (it) => matchesAnyURL(it, seedURLs));
+    const browseKeysBefore =
+      beforeStart.browseShowUrl && anyUrlKeyOverlap(browseShowUrlKeys(beforeStart), [...seedURLs, ...matchedBefore])
+        ? browseShowUrlKeys(beforeStart)
+        : [];
+    const lockKeys = expandPodcastUrlKeys([...seedURLs, ...matchedBefore, ...browseKeysBefore]);
+    if (lockKeys.some((k) => Boolean(beforeStart.subscribingUrls[k]))) {
+      return null;
+    }
+
+    for (const k of lockKeys) {
+      subscribingRefCounts.set(k, (subscribingRefCounts.get(k) ?? 0) + 1);
+    }
+    set((s) => {
+      const nextSub = { ...s.subscribingUrls };
+      for (const k of lockKeys) nextSub[k] = true;
+      return {
+        subscribingUrls: nextSub,
+        browseShowSubscribing: isBrowseShowSubscribing({ ...s, subscribingUrls: nextSub }),
+      };
+    });
+
     try {
       let feed: PodcastFeed;
       try {
@@ -1377,9 +1524,12 @@ export const usePodcast = create<PodcastState>((set, get) => ({
         }
       }
       const before = get();
-      const baseURLs = [trimmed, trimmedFallback, feed.url].filter(Boolean);
+      const baseURLs = [trimmed, trimmedFallback, feed.url, ...lockKeys].filter(Boolean);
       const matchedURLs = collectMatchingURLs(before, (it) => matchesAnyURL(it, baseURLs));
-      const urls = Array.from(new Set([...baseURLs, ...matchedURLs]));
+      const browseMatch =
+        before.browseShowUrl !== "" && anyUrlKeyOverlap(browseShowUrlKeys(before), [...baseURLs, ...matchedURLs]);
+      const extraBrowseURLs = browseMatch ? browseShowUrlKeys(before) : [];
+      const urls = expandPodcastUrlKeys([...baseURLs, ...matchedURLs, ...extraBrowseURLs]);
       recordSubMutation("subscribe", feed.id, urls);
       set((s) => ({
         discoverItems: annotateShowList(s.discoverItems, urls, feed.id),
@@ -1387,10 +1537,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
         activeChannel: s.activeChannel ? annotateChannel(s.activeChannel, urls, feed.id) : null,
         activeChannelShows: annotateShowList(s.activeChannelShows, urls, feed.id),
         browseShowData:
-          s.browseShowData &&
-          (urls.includes(s.browseShowUrl) ||
-            urls.includes(s.browseShowData.subscriptionUrl) ||
-            urls.includes(s.browseShowData.feed.url))
+          s.browseShowData && anyUrlKeyOverlap(browseShowUrlKeys(s), urls)
             ? { ...s.browseShowData, feed: { ...s.browseShowData.feed, id: feed.id, subscribed: true } }
             : s.browseShowData,
       }));
@@ -1401,10 +1548,20 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       return null;
     } finally {
       set((s) => {
-        if (!s.subscribingUrls[trimmed]) return s;
-        const next = { ...s.subscribingUrls };
-        delete next[trimmed];
-        return { subscribingUrls: next };
+        const nextSub = { ...s.subscribingUrls };
+        for (const k of lockKeys) {
+          const remaining = (subscribingRefCounts.get(k) ?? 1) - 1;
+          if (remaining <= 0) {
+            subscribingRefCounts.delete(k);
+            delete nextSub[k];
+          } else {
+            subscribingRefCounts.set(k, remaining);
+          }
+        }
+        return {
+          subscribingUrls: nextSub,
+          browseShowSubscribing: isBrowseShowSubscribing({ ...s, subscribingUrls: nextSub }),
+        };
       });
     }
   },
@@ -1451,13 +1608,17 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       const before = get();
       const baseURLs = [rawURL, feed.url].filter(Boolean);
       const matchedURLs = collectMatchingURLs(before, (it) => matchesAnyURL(it, baseURLs));
-      const urls = Array.from(new Set([...baseURLs, ...matchedURLs]));
+      const urls = expandPodcastUrlKeys([...baseURLs, ...matchedURLs]);
       recordSubMutation("subscribe", feed.id, urls);
       set((s) => ({
         discoverItems: annotateShowList(s.discoverItems, urls, feed.id),
         discoverSearch: annotateDiscoverSearch(s.discoverSearch, urls, feed.id),
         activeChannel: s.activeChannel ? annotateChannel(s.activeChannel, urls, feed.id) : null,
         activeChannelShows: annotateShowList(s.activeChannelShows, urls, feed.id),
+        browseShowData:
+          s.browseShowData && anyUrlKeyOverlap(browseShowUrlKeys(s), urls)
+            ? { ...s.browseShowData, feed: { ...s.browseShowData.feed, id: feed.id, subscribed: true } }
+            : s.browseShowData,
       }));
       await get().loadFeeds();
       return navSeq !== null && previewSeq === navSeq ? feed : null;

@@ -8,7 +8,7 @@ import type {
   PodcastTopResult,
 } from "../../mygo";
 import { isMatchingPodcastEpisode, useRadio } from "../../store";
-import { usePodcast } from "../../stores/podcast";
+import { isAnyUrlSubscribing, usePodcast } from "../../stores/podcast";
 import { EqBars } from "../ui";
 import { PodcastIcon } from "./EpisodeRow";
 import { HorizontalShelf } from "./HorizontalShelf";
@@ -432,7 +432,7 @@ function QuickSubscribeButton({
   targetUrl: string;
   fallbackUrl?: string;
 }) {
-  const subscribing = usePodcast((s) => Boolean(targetUrl && s.subscribingUrls[targetUrl]));
+  const subscribing = usePodcast((s) => isAnyUrlSubscribing(s.subscribingUrls, [targetUrl, fallbackUrl]));
   return (
     <button
       type="button"

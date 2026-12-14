@@ -947,4 +947,155 @@ describe("podcast store", () => {
     expect(usePodcast.getState().discoverItems[0]?.localFeedId).toBe("feed-apple");
     expect(usePodcast.getState().subscribingUrls[blockedRss]).toBeUndefined();
   });
+
+  it("handles concurrent subscribeBrowseShow and loadAllBrowseEpisodes without stranding busy state or clobbering subscription", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+
+    const showUrl = "https://example.test/concurrent.xml";
+    const initialData = {
+      feed: { ...sampleFeed, id: "", subscribed: false, url: showUrl, title: "Concurrent Show" },
+      episodes: [sampleEp],
+      episodesTruncated: true,
+      subscriptionUrl: showUrl,
+    };
+    const fullStaleData = {
+      feed: { ...sampleFeed, id: "", subscribed: false, url: showUrl, title: "Concurrent Show" },
+      episodes: [sampleEp, { ...sampleEp, id: "", guid: "ep2", title: "Episode 2", url: "https://example.test/ep2.mp3" }],
+      episodesTruncated: false,
+      subscriptionUrl: showUrl,
+    };
+    const subscribedFeed = { ...sampleFeed, id: "feed-conc", subscribed: true, url: showUrl, title: "Concurrent Show" };
+
+    // Case 1: subscribe starts -> loadAll starts and resolves FIRST -> subscribe resolves SECOND.
+    let resolveSub1!: (f: PodcastFeed) => void;
+    let resolveAll1!: (p: Awaited<ReturnType<typeof Service.podcastBrowseShow>>) => void;
+    vi.mocked(Service.podcastBrowseShow)
+      .mockResolvedValueOnce(initialData)
+      .mockReturnValueOnce(new Promise((r) => { resolveAll1 = r; }));
+    vi.mocked(Service.podcastSubscribe).mockReturnValueOnce(new Promise((r) => { resolveSub1 = r; }));
+    vi.mocked(Service.podcastListFeeds).mockResolvedValue([subscribedFeed]);
+
+    await usePodcast.getState().openBrowseShow(showUrl);
+    const pSub1 = usePodcast.getState().subscribeBrowseShow();
+    expect(usePodcast.getState().browseShowSubscribing).toBe(true);
+
+    const pAll1 = usePodcast.getState().loadAllBrowseEpisodes();
+    expect(usePodcast.getState().browseShowLoadingAll).toBe(true);
+    expect(usePodcast.getState().browseShowSubscribing).toBe(true);
+
+    resolveAll1(fullStaleData);
+    await pAll1;
+    expect(usePodcast.getState().browseShowData?.episodes).toHaveLength(2);
+    expect(usePodcast.getState().browseShowSubscribing).toBe(true);
+
+    resolveSub1(subscribedFeed);
+    await pSub1;
+    expect(usePodcast.getState().browseShowSubscribing).toBe(false);
+    expect(usePodcast.getState().browseShowData?.feed.subscribed).toBe(true);
+    expect(usePodcast.getState().browseShowData?.feed.id).toBe("feed-conc");
+
+    // Case 2: subscribe resolves FIRST -> stale loadAll (with subscribed: false) resolves SECOND.
+    const showUrl2 = "https://example.test/concurrent-2.xml";
+    const initialData2 = {
+      feed: { ...sampleFeed, id: "", subscribed: false, url: showUrl2, title: "Concurrent Show 2" },
+      episodes: [sampleEp],
+      episodesTruncated: true,
+      subscriptionUrl: showUrl2,
+    };
+    const staleAllData2 = {
+      feed: { ...sampleFeed, id: "", subscribed: false, url: showUrl2, title: "Concurrent Show 2" },
+      episodes: [sampleEp, { ...sampleEp, id: "", guid: "ep2", title: "Episode 2", url: "https://example.test/ep2.mp3" }],
+      episodesTruncated: false,
+      subscriptionUrl: showUrl2,
+    };
+    const subscribedFeed2 = { ...sampleFeed, id: "feed-conc-2", subscribed: true, url: showUrl2, title: "Concurrent Show 2" };
+
+    let resolveSub2!: (f: PodcastFeed) => void;
+    let resolveAll2!: (p: Awaited<ReturnType<typeof Service.podcastBrowseShow>>) => void;
+    vi.mocked(Service.podcastBrowseShow)
+      .mockResolvedValueOnce(initialData2)
+      .mockReturnValueOnce(new Promise((r) => { resolveAll2 = r; }));
+    vi.mocked(Service.podcastSubscribe).mockReturnValueOnce(new Promise((r) => { resolveSub2 = r; }));
+    vi.mocked(Service.podcastListFeeds).mockResolvedValue([subscribedFeed, subscribedFeed2]);
+
+    await usePodcast.getState().openBrowseShow(showUrl2);
+    const pSub2 = usePodcast.getState().subscribeBrowseShow();
+    const pAll2 = usePodcast.getState().loadAllBrowseEpisodes();
+
+    resolveSub2(subscribedFeed2);
+    await pSub2;
+    expect(usePodcast.getState().browseShowSubscribing).toBe(false);
+    expect(usePodcast.getState().browseShowData?.feed.subscribed).toBe(true);
+
+    resolveAll2(staleAllData2);
+    await pAll2;
+    expect(usePodcast.getState().browseShowData?.episodes).toHaveLength(2);
+    expect(usePodcast.getState().browseShowData?.feed.subscribed).toBe(true);
+    expect(usePodcast.getState().browseShowData?.feed.id).toBe("feed-conc-2");
+    expect(usePodcast.getState().browseShowSubscribing).toBe(false);
+
+    // Case 3: failed subscribe after concurrent loadAll still clears browseShowSubscribing.
+    const showUrl3 = "https://example.test/concurrent-3.xml";
+    let rejectSub3!: (err: Error) => void;
+    let resolveAll3!: (p: Awaited<ReturnType<typeof Service.podcastBrowseShow>>) => void;
+    vi.mocked(Service.podcastBrowseShow)
+      .mockResolvedValueOnce({ ...initialData, feed: { ...initialData.feed, url: showUrl3 }, subscriptionUrl: showUrl3 })
+      .mockReturnValueOnce(new Promise((r) => { resolveAll3 = r; }));
+    vi.mocked(Service.podcastSubscribe).mockReturnValueOnce(new Promise((_, rej) => { rejectSub3 = rej; }));
+
+    await usePodcast.getState().openBrowseShow(showUrl3);
+    const pSub3 = usePodcast.getState().subscribeBrowseShow();
+    const pAll3 = usePodcast.getState().loadAllBrowseEpisodes();
+    resolveAll3({ ...fullStaleData, feed: { ...fullStaleData.feed, url: showUrl3 }, subscriptionUrl: showUrl3 });
+    await pAll3;
+    rejectSub3(new Error("network fail"));
+    await pSub3;
+    expect(usePodcast.getState().browseShowSubscribing).toBe(false);
+  });
+
+  it("prevents duplicate subscribe and preserves subscription state when opening View show right after quick subscribe", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+
+    const rssUrl = "https://feed.xyzfm.space/quick";
+    const searchAppleUrl = "https://podcasts.apple.com/cn/podcast/quick-show/id1559695855?uo=4";
+    const canonicalAppleUrl = "https://podcasts.apple.com/cn/podcast/id1559695855";
+    const subscribedFeed = { ...sampleFeed, id: "feed-quick", subscribed: true, url: canonicalAppleUrl, title: "Quick Show" };
+
+    let resolveSub!: (f: PodcastFeed) => void;
+    let resolveBrowse!: (p: Awaited<ReturnType<typeof Service.podcastBrowseShow>>) => void;
+    vi.mocked(Service.podcastSubscribe).mockReturnValueOnce(new Promise((r) => { resolveSub = r; }));
+    vi.mocked(Service.podcastBrowseShow).mockReturnValueOnce(new Promise((r) => { resolveBrowse = r; }));
+    vi.mocked(Service.podcastListFeeds).mockResolvedValue([subscribedFeed]);
+
+    // 1. User clicks "+" quick subscribe on card, then immediately clicks "View show".
+    const pQuick = usePodcast.getState().subscribeShowByUrl(rssUrl, searchAppleUrl);
+    const pBrowse = usePodcast.getState().openBrowseShow(rssUrl, searchAppleUrl);
+
+    expect(usePodcast.getState().browseShowSubscribing).toBe(true);
+
+    // 2. Attempting to subscribe again from browse view while quick subscribe is in-flight is a no-op.
+    const dup = await usePodcast.getState().subscribeBrowseShow();
+    expect(dup).toBeNull();
+    expect(Service.podcastSubscribe).toHaveBeenCalledTimes(1);
+
+    // 3. Quick subscribe finishes BEFORE openBrowseShow resolves with stale subscribed: false.
+    resolveSub(subscribedFeed);
+    await pQuick;
+    expect(usePodcast.getState().browseShowSubscribing).toBe(false);
+
+    resolveBrowse({
+      feed: { ...sampleFeed, id: "", subscribed: false, url: canonicalAppleUrl, title: "Quick Show" },
+      episodes: [sampleEp],
+      episodesTruncated: false,
+      subscriptionUrl: searchAppleUrl,
+    });
+    await pBrowse;
+
+    // Browse view reflects the completed subscription instead of regressing to unsubscribed.
+    expect(usePodcast.getState().browseShowData?.feed.subscribed).toBe(true);
+    expect(usePodcast.getState().browseShowData?.feed.id).toBe("feed-quick");
+    expect(usePodcast.getState().browseShowSubscribing).toBe(false);
+  });
 });
