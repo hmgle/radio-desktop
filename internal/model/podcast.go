@@ -291,6 +291,7 @@ type PodcastDirectoryChannel struct {
 type PodcastDirectoryEpisode struct {
 	TrackID           string `json:"trackId"`
 	TrackName         string `json:"trackName"`
+	EpisodeGUID       string `json:"episodeGuid,omitempty"`
 	CollectionID      string `json:"collectionId,omitempty"`
 	CollectionName    string `json:"collectionName"`
 	FeedURL           string `json:"feedUrl,omitempty"`

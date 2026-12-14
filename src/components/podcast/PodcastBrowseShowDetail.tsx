@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { messages as m } from "../../locales";
 import { errorText, useLocale } from "../../i18n";
 import type { PodcastEpisode, PodcastFeed } from "../../mygo";
-import { useRadio } from "../../store";
+import { isMatchingPodcastEpisode, useRadio } from "../../store";
 import { usePodcast, type PodcastSortKey } from "../../stores/podcast";
 import { useVirtualList } from "../../hooks/useVirtualList";
 import { EqBars } from "../ui";
@@ -259,9 +259,12 @@ const BrowseEpisodeRow = memo(function BrowseEpisodeRow({
   feed: PodcastFeed;
   subscriptionUrl: string;
 }) {
-  const isCurrent = useRadio((s) => s.mediaKind === "podcast" && Boolean(episode.url) && s.episode?.url === episode.url);
+  const feedId = feed.subscribed ? feed.id : "";
+  const isCurrent = useRadio((s) =>
+    isMatchingPodcastEpisode(s, { url: episode.url, guid: episode.guid, feedId }),
+  );
   const playState = useRadio((s) =>
-    s.mediaKind === "podcast" && Boolean(episode.url) && s.episode?.url === episode.url ? s.playState : null,
+    isMatchingPodcastEpisode(s, { url: episode.url, guid: episode.guid, feedId }) ? s.playState : null,
   );
   const togglePlay = useRadio((s) => s.togglePlay);
   const playTransient = useRadio((s) => s.playTransientPodcastEpisode);

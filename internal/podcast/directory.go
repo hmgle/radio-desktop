@@ -564,6 +564,7 @@ func parsePodcastEpisodeRows(rows []map[string]any, subscribed map[string]string
 		ep := model.PodcastDirectoryEpisode{
 			TrackID:           tid,
 			TrackName:         title,
+			EpisodeGUID:       jsonString(row["episodeGuid"]),
 			CollectionID:      cid,
 			CollectionName:    jsonString(row["collectionName"]),
 			FeedURL:           jsonString(row["feedUrl"]),

@@ -36,6 +36,25 @@ export function isPodcastSource(s: Source): s is PodcastNavSource {
   return s.startsWith("podcast-");
 }
 
+export function isMatchingPodcastEpisode(
+  state: Pick<RadioState, "mediaKind" | "episode" | "podcastSourceUrl">,
+  candidate: { url?: string; guid?: string; feedId?: string },
+): boolean {
+  if (state.mediaKind !== "podcast" || !state.episode) return false;
+  if (candidate.url && (state.episode.url === candidate.url || state.podcastSourceUrl === candidate.url)) {
+    return true;
+  }
+  if (
+    candidate.guid &&
+    state.episode.guid === candidate.guid &&
+    candidate.feedId &&
+    state.episode.feedId === candidate.feedId
+  ) {
+    return true;
+  }
+  return false;
+}
+
 const PAGE_SIZE = 50;
 const VOLUME_KEY = "radio.volume";
 const PROGRESS_COMMIT_MS = 5000;
@@ -82,6 +101,7 @@ interface RadioState {
   podcastOffline: boolean;
   podcastEphemeral: boolean;
   podcastSubscriptionUrl: string;
+  podcastSourceUrl: string;
   podcastTransientRequest: PodcastTransientEpisode | null;
   podcastQueueMode: boolean;
   podcastExplicitNextIds: string[];
@@ -301,6 +321,7 @@ async function startPlayback(load: () => Promise<PlayInfo>, failedStation?: Stat
       podcastOffline: false,
       podcastEphemeral: false,
       podcastSubscriptionUrl: "",
+      podcastSourceUrl: "",
       podcastTransientRequest: null,
       podcastQueueMode: false,
       podcastExplicitNextIds: [],
@@ -389,6 +410,7 @@ async function startPodcastPlayback(
       podcastOffline: info.offline,
       podcastEphemeral: ephemeral,
       podcastSubscriptionUrl: info.subscriptionUrl ?? "",
+      podcastSourceUrl: transientReq?.url ?? "",
       podcastTransientRequest: ephemeral ? transientReq : null,
       podcastQueueMode: ephemeral ? false : queueMode,
       podcastExplicitNextIds: [],
@@ -469,6 +491,7 @@ export const useRadio = create<RadioState>((set, get) => ({
   podcastOffline: false,
   podcastEphemeral: false,
   podcastSubscriptionUrl: "",
+  podcastSourceUrl: "",
   podcastTransientRequest: null,
   podcastQueueMode: false,
   podcastExplicitNextIds: [],
@@ -576,6 +599,7 @@ export const useRadio = create<RadioState>((set, get) => ({
           playbackError: "",
           podcastQueueMode: false,
           podcastExplicitNextIds: [],
+          podcastSourceUrl: "",
         });
         break;
       case "add":

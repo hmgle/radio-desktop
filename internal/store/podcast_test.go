@@ -327,24 +327,24 @@ func TestFindPodcastEpisodeID(t *testing.T) {
 		byTitle[it.Title] = it.ID
 	}
 
-	// Match by GUID.
-	if id, ok, err := st.FindPodcastEpisodeID(feed.ID, "guid-1", "", ""); err != nil || !ok || id != byTitle["Episode One"] {
+	// Match by GUID even when enclosure URL differs (e.g. CDN/tracking redirect).
+	if id, ok, err := st.FindPodcastEpisodeID(feed.ID, "guid-1", "https://proxy.example.test/ep1-redirect.mp3"); err != nil || !ok || id != byTitle["Episode One"] {
 		t.Fatalf("by GUID: id=%q ok=%v err=%v", id, ok, err)
 	}
-	// Match by enclosure URL even when stored identity is GUID.
-	if id, ok, err := st.FindPodcastEpisodeID(feed.ID, "", "https://cdn.example.test/ep1.mp3", ""); err != nil || !ok || id != byTitle["Episode One"] {
+	// Match by enclosure URL even when stored identity is GUID and caller has no GUID.
+	if id, ok, err := st.FindPodcastEpisodeID(feed.ID, "", "https://cdn.example.test/ep1.mp3"); err != nil || !ok || id != byTitle["Episode One"] {
 		t.Fatalf("by JSON URL: id=%q ok=%v err=%v", id, ok, err)
 	}
 	// Match by URL identity.
-	if id, ok, err := st.FindPodcastEpisodeID(feed.ID, "", "https://cdn.example.test/ep2.mp3", ""); err != nil || !ok || id != byTitle["Episode Two"] {
+	if id, ok, err := st.FindPodcastEpisodeID(feed.ID, "", "https://cdn.example.test/ep2.mp3"); err != nil || !ok || id != byTitle["Episode Two"] {
 		t.Fatalf("by URL identity: id=%q ok=%v err=%v", id, ok, err)
 	}
-	// Match by case-insensitive title fallback.
-	if id, ok, err := st.FindPodcastEpisodeID(feed.ID, "", "https://different.cdn/ep2.mp3", "  episode two "); err != nil || !ok || id != byTitle["Episode Two"] {
-		t.Fatalf("by title fallback: id=%q ok=%v err=%v", id, ok, err)
+	// Distinct non-empty GUID must NOT match an older episode even on URL collision.
+	if id, ok, err := st.FindPodcastEpisodeID(feed.ID, "guid-new", "https://cdn.example.test/ep1.mp3"); err != nil || ok {
+		t.Fatalf("conflicting GUID should not match, got id=%q ok=%v err=%v", id, ok, err)
 	}
-	// Non-matching episode returns ok=false.
-	if _, ok, err := st.FindPodcastEpisodeID(feed.ID, "missing", "https://cdn.example.test/none.mp3", "Unknown"); err != nil || ok {
-		t.Fatalf("expected no match, got ok=%v err=%v", ok, err)
+	// Unsynced new episode with new GUID & URL returns ok=false (no title-only aliasing).
+	if id, ok, err := st.FindPodcastEpisodeID(feed.ID, "guid-999", "https://cdn.example.test/ep999.mp3"); err != nil || ok {
+		t.Fatalf("expected no match for new episode, got id=%q ok=%v err=%v", id, ok, err)
 	}
 }

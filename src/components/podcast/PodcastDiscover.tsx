@@ -7,7 +7,7 @@ import type {
   PodcastDirectoryItem,
   PodcastTopResult,
 } from "../../mygo";
-import { useRadio } from "../../store";
+import { isMatchingPodcastEpisode, useRadio } from "../../store";
 import { usePodcast } from "../../stores/podcast";
 import { EqBars } from "../ui";
 import { PodcastIcon } from "./EpisodeRow";
@@ -764,7 +764,11 @@ function TopResultCard({
 function playDirectoryEpisode(ep: PodcastDirectoryEpisode) {
   if (!ep.episodeUrl) return;
   const s = useRadio.getState();
-  const isCurrent = s.mediaKind === "podcast" && s.episode?.url === ep.episodeUrl;
+  const isCurrent = isMatchingPodcastEpisode(s, {
+    url: ep.episodeUrl,
+    guid: ep.episodeGuid,
+    feedId: ep.localFeedId,
+  });
   if (isCurrent) {
     s.togglePlay();
     return;
@@ -776,6 +780,7 @@ function playDirectoryEpisode(ep: PodcastDirectoryEpisode) {
     feedUrl: ep.feedUrl,
     subscriptionUrl: ep.collectionViewUrl || ep.feedUrl || "",
     localFeedId: ep.localFeedId || "",
+    guid: ep.episodeGuid || "",
     published: ep.published,
     description: ep.description,
     website: ep.trackViewUrl || ep.collectionViewUrl || "",
@@ -793,9 +798,13 @@ function TopEpisodeResultCard({
   onOpenSubscribed: (feedId: string) => Promise<void>;
   onPreview: (url: string, fallbackUrl?: string) => void;
 }) {
-  const isCurrent = useRadio((s) => s.mediaKind === "podcast" && Boolean(ep.episodeUrl) && s.episode?.url === ep.episodeUrl);
+  const isCurrent = useRadio((s) =>
+    isMatchingPodcastEpisode(s, { url: ep.episodeUrl, guid: ep.episodeGuid, feedId: ep.localFeedId }),
+  );
   const playState = useRadio((s) =>
-    s.mediaKind === "podcast" && Boolean(ep.episodeUrl) && s.episode?.url === ep.episodeUrl ? s.playState : null,
+    isMatchingPodcastEpisode(s, { url: ep.episodeUrl, guid: ep.episodeGuid, feedId: ep.localFeedId })
+      ? s.playState
+      : null,
   );
   const playing = isCurrent && playState === "playing";
   const active = isCurrent && (playState === "playing" || playState === "connecting");
@@ -894,11 +903,19 @@ function DirectoryEpisodeRow({
   onOpenSubscribed: (feedId: string) => Promise<void>;
   onPreview: (url: string, fallbackUrl?: string) => void;
 }) {
-  const isCurrent = useRadio(
-    (s) => s.mediaKind === "podcast" && Boolean(episode.episodeUrl) && s.episode?.url === episode.episodeUrl,
+  const isCurrent = useRadio((s) =>
+    isMatchingPodcastEpisode(s, {
+      url: episode.episodeUrl,
+      guid: episode.episodeGuid,
+      feedId: episode.localFeedId,
+    }),
   );
   const playState = useRadio((s) =>
-    s.mediaKind === "podcast" && Boolean(episode.episodeUrl) && s.episode?.url === episode.episodeUrl
+    isMatchingPodcastEpisode(s, {
+      url: episode.episodeUrl,
+      guid: episode.episodeGuid,
+      feedId: episode.localFeedId,
+    })
       ? s.playState
       : null,
   );

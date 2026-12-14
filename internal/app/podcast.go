@@ -831,9 +831,14 @@ func (s *Service) PodcastPlayTransient(req model.PodcastTransientEpisode) (Podca
 	}
 	audioURL := parsedAudio.String()
 
-	// Prefer the persisted local episode when the show is already subscribed.
+	// Prefer the persisted local episode only when the show is currently subscribed.
 	if s.store != nil {
-		feedID := strings.TrimSpace(req.LocalFeedID)
+		var feedID string
+		if candidateID := strings.TrimSpace(req.LocalFeedID); candidateID != "" {
+			if existing, ferr := s.store.GetPodcastFeed(candidateID); ferr == nil && existing.Subscribed {
+				feedID = existing.ID
+			}
+		}
 		if feedID == "" {
 			for _, candidate := range []string{strings.TrimSpace(req.FeedURL), strings.TrimSpace(req.SubscriptionURL)} {
 				if candidate == "" {
@@ -846,7 +851,7 @@ func (s *Service) PodcastPlayTransient(req model.PodcastTransientEpisode) (Podca
 			}
 		}
 		if feedID != "" {
-			if localID, ok, ferr := s.store.FindPodcastEpisodeID(feedID, req.GUID, audioURL, req.Title); ferr == nil && ok {
+			if localID, ok, ferr := s.store.FindPodcastEpisodeID(feedID, req.GUID, audioURL); ferr == nil && ok {
 				return s.PodcastPlayEpisode(localID, false)
 			}
 		}

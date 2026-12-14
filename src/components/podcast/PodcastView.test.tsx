@@ -895,4 +895,86 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
     });
     expect(usePodcast.getState().browseShowUrl).toBe("");
   });
+
+  it("highlights and toggles pause on a Discover episode when backend resolves a local episode with a different URL", async () => {
+    const dirEp = {
+      trackId: "7001",
+      trackName: "Matched Episode",
+      episodeGuid: "guid-matched-1",
+      collectionId: "700",
+      collectionName: "Subscribed Pod",
+      feedUrl: "https://example.org/rss.xml",
+      episodeUrl: "https://apple-proxy.example.org/ep1-tracking.mp3",
+      localFeedId: "feed-1",
+    };
+    serviceMock.podcastSearchGrouped.mockResolvedValueOnce({
+      query: "Matched",
+      country: "US",
+      topResults: [{ kind: "episode", episode: dirEp }],
+      shows: [],
+      channels: [],
+      episodes: [dirEp],
+    });
+    // Backend matches local episode whose stored RSS enclosure URL differs from the directory URL.
+    serviceMock.podcastPlayTransient.mockResolvedValueOnce({
+      sessionId: 77,
+      episode: {
+        ...sampleEpisode,
+        id: "ep-local-1",
+        feedId: "feed-1",
+        guid: "guid-matched-1",
+        title: "Matched Episode",
+        url: "https://rss-cdn.example.org/ep1-canonical.mp3",
+      },
+      showSettings: {
+        speed: 0,
+        sort: "",
+        skipBack: 15,
+        skipForward: 15,
+        skipIntro: 0,
+        skipOutro: 0,
+        completionSeconds: 0,
+        autoDownload: false,
+        autoCleanup: false,
+      },
+      playUrl: "https://rss-cdn.example.org/ep1-canonical.mp3",
+      offline: false,
+      ephemeral: false,
+      startMs: 0,
+      rate: 1,
+      skipBack: 15,
+      skipForward: 15,
+    });
+
+    const togglePlay = vi.fn();
+    useRadio.setState({ source: "podcast-discover", togglePlay });
+    render(<PodcastView />);
+
+    const searchInput = screen.getByPlaceholderText("Search Apple Podcasts…");
+    fireEvent.change(searchInput, { target: { value: "Matched" } });
+    fireEvent.submit(searchInput.closest("form")!);
+    await waitFor(() => expect(screen.getAllByText("Matched Episode").length).toBeGreaterThan(0));
+
+    // Clicking Play passes episodeGuid and resolves to the local episode with a different URL.
+    fireEvent.click(screen.getAllByRole("button", { name: "Play" })[0]!);
+    await waitFor(() => {
+      expect(serviceMock.podcastPlayTransient).toHaveBeenCalledWith(
+        expect.objectContaining({
+          guid: "guid-matched-1",
+          url: "https://apple-proxy.example.org/ep1-tracking.mp3",
+          localFeedId: "feed-1",
+        }),
+      );
+    });
+
+    // Simulate active playback; the Discover card must match and toggle pause instead of replaying.
+    act(() => {
+      useRadio.setState({ playState: "playing" });
+    });
+    const pauseButtons = screen.getAllByRole("button", { name: "Pause" });
+    expect(pauseButtons.length).toBeGreaterThan(0);
+    fireEvent.click(pauseButtons[0]!);
+    expect(togglePlay).toHaveBeenCalledOnce();
+    expect(serviceMock.podcastPlayTransient).toHaveBeenCalledTimes(1);
+  });
 });

@@ -643,16 +643,17 @@ func (s *Store) GetPodcastEpisode(episodeID string) (model.PodcastEpisodeDetail,
 	return decodeEpisodeDetail(epRaw, posMs, obsDurMs, completed, feed.Title, feed.Author, feed.Image, saved, queued, inInbox, dlRaw)
 }
 
-// FindPodcastEpisodeID looks up an existing local episode inside feedID by
-// GUID identity, enclosure URL identity/field, or exact case-insensitive title.
-func (s *Store) FindPodcastEpisodeID(feedID, guid, audioURL, title string) (string, bool, error) {
+// FindPodcastEpisodeID looks up an existing local episode inside feedID using
+// reliable media identity only (GUID identity or enclosure URL). It never
+// falls back to title-only matching so newly published episodes with reused
+// titles are not aliased onto older episodes.
+func (s *Store) FindPodcastEpisodeID(feedID, guid, audioURL string) (string, bool, error) {
 	feedID = strings.TrimSpace(feedID)
 	if feedID == "" {
 		return "", false, nil
 	}
 	guid = strings.TrimSpace(guid)
 	audioURL = strings.TrimSpace(audioURL)
-	titleLower := strings.ToLower(strings.TrimSpace(title))
 
 	lookupIdentity := func(ident string) (string, bool, error) {
 		var id string
@@ -678,7 +679,8 @@ func (s *Store) FindPodcastEpisodeID(feedID, guid, audioURL, title string) (stri
 		if id, ok, err := lookupIdentity("url:" + audioURL); err != nil || ok {
 			return id, ok, err
 		}
-		// Episodes with GUID identities still store their enclosure URL in JSON.
+		// Episodes stored under a GUID identity still record their enclosure URL in JSON.
+		// Reject a URL match when both sides carry distinct non-empty GUIDs.
 		rows, err := s.db.Query(
 			"SELECT id, json FROM podcast_episodes WHERE feed_id = ? ORDER BY published DESC, source_order ASC, id ASC",
 			feedID,
@@ -695,8 +697,10 @@ func (s *Store) FindPodcastEpisodeID(feedID, guid, audioURL, title string) (stri
 			}
 			var ep model.PodcastEpisode
 			if json.Unmarshal([]byte(raw), &ep) == nil && ep.URL == audioURL {
-				urlMatch = id
-				break
+				if guid == "" || ep.GUID == "" || ep.GUID == guid {
+					urlMatch = id
+					break
+				}
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -707,22 +711,6 @@ func (s *Store) FindPodcastEpisodeID(feedID, guid, audioURL, title string) (stri
 		if urlMatch != "" {
 			return urlMatch, true, nil
 		}
-	}
-	if titleLower != "" {
-		var id string
-		err := s.db.QueryRow(`
-			SELECT id FROM podcast_episodes
-			WHERE feed_id = ? AND title_lower = ?
-			ORDER BY published DESC, source_order ASC, id ASC
-			LIMIT 1
-		`, feedID, titleLower).Scan(&id)
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", false, nil
-		}
-		if err != nil {
-			return "", false, err
-		}
-		return id, true, nil
 	}
 	return "", false, nil
 }

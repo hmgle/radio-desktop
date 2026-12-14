@@ -1143,3 +1143,104 @@ func TestPodcastAppleDirectoryFallbackWhenRSSBlocked(t *testing.T) {
 		t.Fatalf("PodcastRefresh(Apple fallback show): results=%+v err=%v", results, err)
 	}
 }
+
+func TestPodcastPlayTransientIdentityAndSubscriptionGuards(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := New(st, nil)
+	defer Close(svc)
+	ConfigurePodcasts(svc, t.TempDir())
+
+	ctx := context.Background()
+	feed, err := st.SubscribePodcast(model.PodcastPreview{
+		Feed: model.PodcastFeed{
+			URL:   "https://example.test/daily.xml",
+			Title: "Daily Brief",
+		},
+		Episodes: []model.PodcastEpisode{
+			{
+				GUID:      "guid-old",
+				Title:     "Morning Update",
+				Published: "2026-12-01T08:00:00Z",
+				URL:       "https://cdn.example.test/old-audio.mp3",
+			},
+			{
+				GUID:      "guid-unplayed",
+				Title:     "Evening Wrap",
+				Published: "2026-12-02T08:00:00Z",
+				URL:       "https://cdn.example.test/evening-audio.mp3",
+			},
+		},
+	}, "https://example.test/daily.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Unsynced new episode reusing the same title ("Morning Update") with new GUID/URL/date
+	// MUST play transiently with the new audio and MUST NOT alias onto the old episode or record history.
+	newEpPlay, err := svc.PodcastPlayTransient(model.PodcastTransientEpisode{
+		Title:       "Morning Update",
+		FeedTitle:   feed.Title,
+		FeedURL:     feed.URL,
+		LocalFeedID: feed.ID,
+		GUID:        "guid-new",
+		Published:   "2026-12-14T08:00:00Z",
+		URL:         "https://cdn.example.test/new-audio.mp3",
+	})
+	if err != nil {
+		t.Fatalf("PodcastPlayTransient(same-title new episode): %v", err)
+	}
+	if !newEpPlay.Ephemeral {
+		t.Fatalf("expected unsynced same-title episode to play ephemerally, got %+v", newEpPlay)
+	}
+	if newEpPlay.PlayURL != "https://cdn.example.test/new-audio.mp3" {
+		t.Fatalf("expected new audio URL, got %q", newEpPlay.PlayURL)
+	}
+	if hist, err := svc.PodcastLibrary(ctx, model.PodcastLibraryQuery{View: "history"}); err != nil || hist.Total != 0 {
+		t.Fatalf("same-title transient play must not record history on old episode: %+v, %v", hist, err)
+	}
+
+	// 2. Directory episode with matching episodeGuid and a different redirect/proxy URL
+	// resolves to the local episode on the currently subscribed show.
+	matchedPlay, err := svc.PodcastPlayTransient(model.PodcastTransientEpisode{
+		Title:       "Morning Update",
+		FeedTitle:   feed.Title,
+		FeedURL:     feed.URL,
+		LocalFeedID: feed.ID,
+		GUID:        "guid-old",
+		URL:         "https://apple-proxy.example.test/redirect-old.mp3",
+	})
+	if err != nil {
+		t.Fatalf("PodcastPlayTransient(matching guid): %v", err)
+	}
+	if matchedPlay.Ephemeral || matchedPlay.Episode.FeedID != feed.ID {
+		t.Fatalf("expected matching GUID to resolve to local episode, got %+v", matchedPlay)
+	}
+	if hist, err := svc.PodcastLibrary(ctx, model.PodcastLibraryQuery{View: "history"}); err != nil || hist.Total != 1 {
+		t.Fatalf("expected local play to record 1 history entry, got %+v, %v", hist, err)
+	}
+
+	// 3. After unsubscribing, a stale LocalFeedID must NOT resolve to the local episode or write history.
+	if err := svc.PodcastUnsubscribe(feed.ID); err != nil {
+		t.Fatalf("PodcastUnsubscribe: %v", err)
+	}
+	afterUnsubPlay, err := svc.PodcastPlayTransient(model.PodcastTransientEpisode{
+		Title:       "Evening Wrap",
+		FeedTitle:   feed.Title,
+		FeedURL:     feed.URL,
+		LocalFeedID: feed.ID, // stale LocalFeedID from cached Discover state
+		GUID:        "guid-unplayed",
+		URL:         "https://cdn.example.test/evening-audio.mp3",
+	})
+	if err != nil {
+		t.Fatalf("PodcastPlayTransient(after unsubscribe): %v", err)
+	}
+	if !afterUnsubPlay.Ephemeral {
+		t.Fatalf("stale LocalFeedID after unsubscribe must play ephemerally, got %+v", afterUnsubPlay)
+	}
+	if hist, err := svc.PodcastLibrary(ctx, model.PodcastLibraryQuery{View: "history"}); err != nil || hist.Total != 1 {
+		t.Fatalf("ephemeral play after unsubscribe must not add history entries, got %+v, %v", hist, err)
+	}
+}

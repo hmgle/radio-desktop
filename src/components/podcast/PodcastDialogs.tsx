@@ -2,7 +2,7 @@ import { useState } from "react";
 import { messages as m } from "../../locales";
 import { errorText } from "../../i18n";
 import type { PodcastShowSettings } from "../../mygo";
-import { useRadio } from "../../store";
+import { isMatchingPodcastEpisode, useRadio } from "../../store";
 import { usePodcast } from "../../stores/podcast";
 import { Modal } from "../Dialogs";
 import { EqBars } from "../ui";
@@ -191,9 +191,9 @@ function PreviewEpisodeRow({
   feedUrl: string;
   subscriptionUrl: string;
 }) {
-  const isCurrent = useRadio((s) => s.mediaKind === "podcast" && Boolean(episode.url) && s.episode?.url === episode.url);
+  const isCurrent = useRadio((s) => isMatchingPodcastEpisode(s, { url: episode.url, guid: episode.guid }));
   const playState = useRadio((s) =>
-    s.mediaKind === "podcast" && Boolean(episode.url) && s.episode?.url === episode.url ? s.playState : null,
+    isMatchingPodcastEpisode(s, { url: episode.url, guid: episode.guid }) ? s.playState : null,
   );
   const togglePlay = useRadio((s) => s.togglePlay);
   const playTransient = useRadio((s) => s.playTransientPodcastEpisode);

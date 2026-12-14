@@ -109,6 +109,7 @@ export interface PodcastDirectoryChannel {
 export interface PodcastDirectoryEpisode {
   trackId: string;
   trackName: string;
+  episodeGuid?: string;
   collectionId?: string;
   collectionName: string;
   feedUrl?: string;
