@@ -56,7 +56,7 @@ func (s *Service) SetSleepTimer(minutes int) (SleepTimer, error) {
 // podcast session so armed/ready states are never silently cleared on start.
 func (s *Service) SetSleepTimerEnd() (SleepTimer, error) {
 	s.mu.Lock()
-	activePodcast := s.currentEpisodeID != ""
+	activePodcast := s.currentEpisodeID != "" || s.transientEpisode != nil
 	s.mu.Unlock()
 	if !activePodcast {
 		return s.GetSleepTimer(), errors.New("no active podcast playback")

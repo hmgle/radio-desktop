@@ -211,7 +211,7 @@ func (c *Client) Search(ctx context.Context, query, country string, limit int, s
 	if err != nil {
 		return nil, err
 	}
-	return parsePodcastShowRows(rows, subscribed), nil
+	return parsePodcastShowRows(rows, expandSubscribedMap(subscribed)), nil
 }
 
 // SearchGrouped queries Apple Podcasts for shows and episodes in parallel,
@@ -276,12 +276,13 @@ func (c *Client) SearchGrouped(ctx context.Context, query, country string, limit
 	}
 
 	shows := []model.PodcastDirectoryItem{}
+	expandedSub := expandSubscribedMap(subscribed)
 	if showErr == nil {
-		shows = parsePodcastShowRows(showRows, subscribed)
+		shows = parsePodcastShowRows(showRows, expandedSub)
 	}
 	episodes := []model.PodcastDirectoryEpisode{}
 	if epErr == nil {
-		episodes = parsePodcastEpisodeRows(epRows, subscribed)
+		episodes = parsePodcastEpisodeRows(epRows, expandedSub)
 	}
 	// Only degrade gracefully when at least one displayable result was returned;
 	// if one side failed and the other returned nothing, surface the actual error.
@@ -330,7 +331,327 @@ func (c *Client) LookupArtistShows(ctx context.Context, artistID, country string
 	if err != nil {
 		return nil, err
 	}
-	return parsePodcastShowRows(rows, subscribed), nil
+	return parsePodcastShowRows(rows, expandSubscribedMap(subscribed)), nil
+}
+
+const maxAppleLookupEpisodes = 200
+
+// ShouldFallbackToApple reports whether a direct RSS error warrants falling
+// back to Apple Podcasts' public Lookup API.
+func ShouldFallbackToApple(err error) bool {
+	return err != nil &&
+		!errors.Is(err, context.Canceled) &&
+		!errors.Is(err, context.DeadlineExceeded) &&
+		!errors.Is(err, ErrRateLimited)
+}
+
+// FetchAppleOrRSS resolves an Apple Podcasts URL by trying its discovered RSS
+// feed first and falling back to Apple Podcasts' public Lookup API when the
+// RSS feed is missing or inaccessible. When previewOnly is true, uses
+// lightweight preview parsing; otherwise uses FetchBrowse (when maxEpisodes > 0)
+// or full Fetch (when maxEpisodes <= 0).
+func (c *Client) FetchAppleOrRSS(ctx context.Context, appleURL string, maxEpisodes int, previewOnly bool) (*model.PodcastPreview, []string, error) {
+	appleURL = strings.TrimSpace(appleURL)
+	urls, derr := c.Discover(ctx, appleURL)
+	if derr != nil {
+		return nil, nil, derr
+	}
+	var (
+		preview *model.PodcastPreview
+		aliases []string
+		err     error
+	)
+	if len(urls) > 0 {
+		if previewOnly {
+			preview, _, err = c.FetchPreview(ctx, urls[0], maxEpisodes)
+		} else if maxEpisodes > 0 {
+			preview, _, err = c.FetchBrowse(ctx, urls[0], maxEpisodes)
+		} else {
+			preview, _, err = c.Fetch(ctx, urls[0], nil)
+		}
+		if err == nil && preview != nil {
+			if u, uerr := ValidateURL(appleURL, nil); uerr == nil {
+				if id, cc := parseApplePodcastURL(u); id != "" {
+					aliases = append(aliases, canonicalApplePodcastURL(id, cc))
+				}
+			}
+			aliases = append(aliases, appleURL, urls[0])
+		}
+	} else {
+		err = ErrNoPublicFeed
+	}
+	if (err != nil || preview == nil) && ShouldFallbackToApple(err) {
+		if ap, apAliases, aerr := c.FetchAppleShow(ctx, appleURL, maxEpisodes); aerr == nil && ap != nil {
+			preview, aliases, err = ap, apAliases, nil
+		} else if err == nil {
+			err = aerr
+		}
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if preview == nil {
+		return nil, nil, ErrInvalidFeed
+	}
+	return preview, aliases, nil
+}
+
+// RefreshFeed refreshes a subscribed feed, preserving Apple Podcasts fallback
+// capability when a feed is anchored on an Apple URL or has an Apple alias.
+func (c *Client) RefreshFeed(ctx context.Context, feed model.PodcastFeed) (*model.PodcastPreview, bool, error) {
+	appleURL := ""
+	if IsApplePodcastURL(feed.URL) {
+		appleURL = feed.URL
+	} else {
+		for _, alias := range feed.AliasURLs {
+			if IsApplePodcastURL(alias) {
+				appleURL = alias
+				break
+			}
+		}
+	}
+
+	if IsApplePodcastURL(feed.URL) {
+		var (
+			p      *model.PodcastPreview
+			notMod bool
+			err    error
+			rssURL string
+		)
+		if urls, derr := c.Discover(ctx, feed.URL); derr == nil && len(urls) > 0 {
+			rssURL = urls[0]
+			rssOld := feed
+			rssOld.URL = rssURL
+			p, notMod, err = c.Fetch(ctx, rssURL, &rssOld)
+		} else if derr != nil {
+			err = derr
+		} else {
+			err = ErrNoPublicFeed
+		}
+		if err == nil {
+			if notMod {
+				return nil, true, nil
+			}
+			if p != nil {
+				// Keep the canonical Apple URL on feed.URL so temporary RSS recovery
+				// never forfeits Apple Lookup fallback if RSS becomes blocked again.
+				aliases := []string{feed.URL}
+				if p.Feed.URL != "" && p.Feed.URL != feed.URL {
+					aliases = append(aliases, p.Feed.URL)
+				}
+				if rssURL != "" && rssURL != feed.URL && rssURL != p.Feed.URL {
+					aliases = append(aliases, rssURL)
+				}
+				p.Feed.URL = feed.URL
+				p.Feed.AliasURLs = aliases
+				return p, false, nil
+			}
+			err = ErrInvalidFeed
+		}
+		if ShouldFallbackToApple(err) {
+			if ap, apAliases, aerr := c.FetchAppleShow(ctx, feed.URL, maxAppleLookupEpisodes); aerr == nil && ap != nil {
+				ap.Feed.URL = feed.URL
+				ap.Feed.ETag = ""
+				ap.Feed.Modified = ""
+				ap.Feed.AliasURLs = apAliases
+				return ap, false, nil
+			}
+		}
+		return p, notMod, err
+	}
+
+	p, notMod, err := c.Fetch(ctx, feed.URL, &feed)
+	if !notMod && p == nil && err == nil {
+		err = ErrInvalidFeed
+	}
+	if !notMod && err != nil && appleURL != "" && ShouldFallbackToApple(err) {
+		if ap, apAliases, aerr := c.FetchAppleShow(ctx, appleURL, maxAppleLookupEpisodes); aerr == nil && ap != nil {
+			ap.Feed.URL = feed.URL
+			ap.Feed.ETag = ""
+			ap.Feed.Modified = ""
+			ap.Feed.AliasURLs = apAliases
+			return ap, false, nil
+		}
+	}
+	return p, notMod, err
+}
+
+// FetchAppleShow queries Apple Podcasts' public Lookup API for a show's
+// metadata and playable episodes. It serves as an official directory fallback
+// when a show's direct RSS feed URL is unavailable or access-restricted.
+// Returns the constructed preview and any extra alias URLs (e.g. upstream RSS
+// feedUrl and Apple collectionViewUrl) associated with the show.
+func (c *Client) FetchAppleShow(ctx context.Context, appleURL string, maxEpisodes int) (*model.PodcastPreview, []string, error) {
+	u, err := ValidateURL(appleURL, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !IsApplePodcastURL(u.String()) {
+		return nil, nil, ErrNoPublicFeed
+	}
+	id, country := parseApplePodcastURL(u)
+	if id == "" {
+		return nil, nil, ErrNoPublicFeed
+	}
+	limit := maxEpisodes
+	if limit <= 0 || limit > maxAppleLookupEpisodes {
+		limit = maxAppleLookupEpisodes
+	}
+	params := url.Values{
+		"id":     {id},
+		"entity": {"podcastEpisode"},
+		"limit":  {strconv.Itoa(limit)},
+	}
+	if country != "" {
+		params.Set("country", country)
+	}
+	rows, err := c.appleJSON(ctx, "lookup", params)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	canonicalURL := canonicalApplePodcastURL(id, country)
+	feed := model.PodcastFeed{
+		URL:         canonicalURL,
+		RefreshedAt: time.Now().UTC().Format(time.RFC3339Nano),
+	}
+	var (
+		trackCount int
+		episodes   []model.PodcastEpisode
+		aliases    []string
+		seenAlias  = make(map[string]struct{})
+		seenEp     = make(map[string]struct{})
+	)
+	addAlias := func(raw string) {
+		if valid, verr := ValidateURL(raw, nil); verr == nil {
+			s := valid.String()
+			if _, dup := seenAlias[s]; !dup {
+				seenAlias[s] = struct{}{}
+				aliases = append(aliases, s)
+			}
+		}
+	}
+	addAlias(u.String())
+	addAlias(canonicalURL)
+
+	for _, row := range rows {
+		wt := strings.ToLower(jsonString(row["wrapperType"]))
+		kind := strings.ToLower(jsonString(row["kind"]))
+		if wt == "track" || kind == "podcast" {
+			if t := firstNonEmpty(jsonString(row["collectionName"]), jsonString(row["trackName"])); t != "" {
+				feed.Title = t
+			}
+			if a := jsonString(row["artistName"]); a != "" {
+				feed.Author = a
+			}
+			if img := firstNonEmpty(jsonString(row["artworkUrl600"]), jsonString(row["artworkUrl100"])); img != "" {
+				feed.Image = img
+			}
+			if viewURL := jsonString(row["collectionViewUrl"]); viewURL != "" {
+				feed.Website = viewURL
+				addAlias(viewURL)
+			}
+			if feedURL := jsonString(row["feedUrl"]); feedURL != "" {
+				addAlias(feedURL)
+			}
+			if tc := int(jsonInt64(row["trackCount"])); tc > trackCount {
+				trackCount = tc
+			}
+			continue
+		}
+		if wt != "podcastepisode" && kind != "podcast-episode" {
+			continue
+		}
+		rawEpURL := jsonString(row["episodeUrl"])
+		validEpURL, verr := ValidateURL(rawEpURL, nil)
+		if verr != nil {
+			continue
+		}
+		epURL := validEpURL.String()
+		guid := jsonString(row["episodeGuid"])
+		tid := jsonStringID(row["trackId"])
+		if guid == "" && tid != "" {
+			guid = "apple:" + tid
+		}
+		dedupeKey := firstNonEmpty(guid, epURL)
+		if _, dup := seenEp[dedupeKey]; dup {
+			continue
+		}
+		seenEp[dedupeKey] = struct{}{}
+
+		if feed.Title == "" {
+			feed.Title = jsonString(row["collectionName"])
+		}
+		if feed.Image == "" {
+			feed.Image = firstNonEmpty(jsonString(row["artworkUrl600"]), jsonString(row["artworkUrl160"]), jsonString(row["artworkUrl100"]))
+		}
+		if feedURL := jsonString(row["feedUrl"]); feedURL != "" {
+			addAlias(feedURL)
+		}
+		if viewURL := jsonString(row["collectionViewUrl"]); viewURL != "" {
+			if feed.Website == "" {
+				feed.Website = viewURL
+			}
+			addAlias(viewURL)
+		}
+
+		title := firstNonEmpty(jsonString(row["trackName"]), epURL)
+		rawDesc := firstNonEmpty(jsonString(row["description"]), jsonString(row["shortDescription"]))
+		desc := cleanMultilineText(rawDesc)
+		ep := model.PodcastEpisode{
+			GUID:        guid,
+			Title:       title,
+			Published:   jsonString(row["releaseDate"]),
+			Description: desc,
+			Website:     jsonString(row["trackViewUrl"]),
+			URL:         epURL,
+			Mime:        inferAppleEpisodeMime(jsonString(row["episodeContentType"]), jsonString(row["episodeFileExtension"])),
+			DurationMs:  jsonInt64(row["trackTimeMillis"]),
+			SourceOrder: int64(len(episodes)),
+		}
+		episodes = append(episodes, ep)
+	}
+
+	if feed.Title == "" || len(episodes) == 0 {
+		return nil, nil, ErrNoPublicFeed
+	}
+	if feed.Website == "" {
+		feed.Website = canonicalURL
+	}
+	truncated := limit < maxAppleLookupEpisodes && (trackCount > len(episodes) || len(episodes) >= limit)
+	episodesCap := 0
+	if trackCount > maxAppleLookupEpisodes || (limit >= maxAppleLookupEpisodes && (trackCount > len(episodes) || len(episodes) >= maxAppleLookupEpisodes)) {
+		episodesCap = maxAppleLookupEpisodes
+	}
+	return &model.PodcastPreview{
+		Feed:              feed,
+		Episodes:          episodes,
+		EpisodesTruncated: truncated,
+		EpisodesCap:       episodesCap,
+		SubscriptionURL:   canonicalURL,
+	}, aliases, nil
+}
+
+func inferAppleEpisodeMime(contentType, ext string) string {
+	switch strings.ToLower(strings.TrimSpace(ext)) {
+	case "m4a", "mp4":
+		return "audio/mp4"
+	case "mp3":
+		return "audio/mpeg"
+	case "ogg", "oga", "opus":
+		return "audio/ogg"
+	case "wav":
+		return "audio/wav"
+	case "flac":
+		return "audio/flac"
+	case "aac":
+		return "audio/aac"
+	}
+	ct := strings.ToLower(strings.TrimSpace(contentType))
+	if strings.HasPrefix(ct, "audio/") {
+		return ct
+	}
+	return "audio/mpeg"
 }
 
 func parsePodcastShowRows(rows []map[string]any, subscribed map[string]string) []model.PodcastDirectoryItem {
@@ -384,11 +705,12 @@ func parsePodcastEpisodeRows(rows []map[string]any, subscribed map[string]string
 			continue
 		}
 		seen[dedupeKey] = struct{}{}
-		rawDesc := firstNonEmpty(jsonString(row["shortDescription"]), jsonString(row["description"]))
-		desc := truncateRunes(htmlToPlain(rawDesc), 360)
+		rawDesc := firstNonEmpty(jsonString(row["description"]), jsonString(row["shortDescription"]))
+		desc := truncateRunes(htmlToPlain(rawDesc), 4000)
 		ep := model.PodcastDirectoryEpisode{
 			TrackID:           tid,
 			TrackName:         title,
+			EpisodeGUID:       jsonString(row["episodeGuid"]),
 			CollectionID:      cid,
 			CollectionName:    jsonString(row["collectionName"]),
 			FeedURL:           jsonString(row["feedUrl"]),
@@ -707,8 +1029,9 @@ func (c *Client) Charts(ctx context.Context, country, category string, limit int
 	if len(out) > limit {
 		out = out[:limit]
 	}
+	expandedSub := expandSubscribedMap(subscribed)
 	for i := range out {
-		annotateItem(&out[i], subscribed)
+		annotateItem(&out[i], expandedSub)
 	}
 	return model.PodcastChartResult{
 		Items:    out,
@@ -847,8 +1170,9 @@ func pickChartArtwork(val any) string {
 
 // AnnotateDirectoryItems refreshes LocalFeedID on each show using subscribed.
 func AnnotateDirectoryItems(items []model.PodcastDirectoryItem, subscribed map[string]string) {
+	index := expandSubscribedMap(subscribed)
 	for i := range items {
-		annotateItem(&items[i], subscribed)
+		annotateItem(&items[i], index)
 	}
 }
 
@@ -858,25 +1182,48 @@ func AnnotateSearchResult(res *model.PodcastSearchResult, subscribed map[string]
 	if res == nil {
 		return
 	}
-	AnnotateDirectoryItems(res.Shows, subscribed)
+	index := expandSubscribedMap(subscribed)
+	for i := range res.Shows {
+		annotateItem(&res.Shows[i], index)
+	}
 	for i := range res.Channels {
-		AnnotateDirectoryItems(res.Channels[i].Shows, subscribed)
+		for j := range res.Channels[i].Shows {
+			annotateItem(&res.Channels[i].Shows[j], index)
+		}
 	}
 	for i := range res.Episodes {
-		res.Episodes[i].LocalFeedID = lookupSubscribed(res.Episodes[i].FeedURL, res.Episodes[i].CollectionViewURL, subscribed)
+		res.Episodes[i].LocalFeedID = lookupSubscribed(res.Episodes[i].FeedURL, res.Episodes[i].CollectionViewURL, index)
 	}
 	for i := range res.TopResults {
 		if res.TopResults[i].Show != nil {
-			annotateItem(res.TopResults[i].Show, subscribed)
+			annotateItem(res.TopResults[i].Show, index)
 		}
 		if res.TopResults[i].Channel != nil {
-			AnnotateDirectoryItems(res.TopResults[i].Channel.Shows, subscribed)
+			for j := range res.TopResults[i].Channel.Shows {
+				annotateItem(&res.TopResults[i].Channel.Shows[j], index)
+			}
 		}
 		if res.TopResults[i].Episode != nil {
 			ep := res.TopResults[i].Episode
-			ep.LocalFeedID = lookupSubscribed(ep.FeedURL, ep.CollectionViewURL, subscribed)
+			ep.LocalFeedID = lookupSubscribed(ep.FeedURL, ep.CollectionViewURL, index)
 		}
 	}
+}
+
+func expandSubscribedMap(subscribed map[string]string) map[string]string {
+	if len(subscribed) == 0 {
+		return subscribed
+	}
+	out := make(map[string]string, len(subscribed)*2)
+	for u, id := range subscribed {
+		out[u] = id
+		if key := ApplePodcastIDKey(u); key != "" {
+			if _, exists := out[key]; !exists {
+				out[key] = id
+			}
+		}
+	}
+	return out
 }
 
 func annotateItem(item *model.PodcastDirectoryItem, subscribed map[string]string) {
@@ -891,10 +1238,20 @@ func lookupSubscribed(feedURL, collectionViewURL string, subscribed map[string]s
 		if id, ok := subscribed[feedURL]; ok {
 			return id
 		}
+		if key := ApplePodcastIDKey(feedURL); key != "" {
+			if id, ok := subscribed[key]; ok {
+				return id
+			}
+		}
 	}
 	if collectionViewURL != "" {
 		if id, ok := subscribed[collectionViewURL]; ok {
 			return id
+		}
+		if key := ApplePodcastIDKey(collectionViewURL); key != "" {
+			if id, ok := subscribed[key]; ok {
+				return id
+			}
 		}
 	}
 	return ""

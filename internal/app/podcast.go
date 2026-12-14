@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"log"
@@ -9,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/netproxy"
@@ -26,18 +29,37 @@ var (
 	EventPodcastDownloadProgress = mygo.NewEvent[podcast.DownloadProgressEvent]("podcastDownloadProgress")
 )
 
-// PodcastPlayInfo is returned by PodcastPlayEpisode / PodcastGetPlayInfo.
+// PodcastPlayInfo is returned by PodcastPlayEpisode / PodcastGetPlayInfo / PodcastPlayTransient.
 type PodcastPlayInfo struct {
-	SessionID    uint64                     `json:"sessionId"`
-	Episode      model.PodcastEpisodeDetail `json:"episode"`
-	ShowSettings model.PodcastShowSettings  `json:"showSettings"`
-	PlayURL      string                     `json:"playUrl"`
-	FallbackURL  string                     `json:"fallbackUrl,omitempty"`
-	Offline      bool                       `json:"offline"`
-	StartMs      int64                      `json:"startMs"`
-	Rate         float64                    `json:"rate"`
-	SkipBack     int                        `json:"skipBack"`
-	SkipForward  int                        `json:"skipForward"`
+	SessionID       uint64                     `json:"sessionId"`
+	Episode         model.PodcastEpisodeDetail `json:"episode"`
+	ShowSettings    model.PodcastShowSettings  `json:"showSettings"`
+	PlayURL         string                     `json:"playUrl"`
+	FallbackURL     string                     `json:"fallbackUrl,omitempty"`
+	Offline         bool                       `json:"offline"`
+	Ephemeral       bool                       `json:"ephemeral,omitempty"`
+	SubscriptionURL string                     `json:"subscriptionUrl,omitempty"`
+	StartMs         int64                      `json:"startMs"`
+	Rate            float64                    `json:"rate"`
+	SkipBack        int                        `json:"skipBack"`
+	SkipForward     int                        `json:"skipForward"`
+}
+
+type podcastBrowseCacheEntry struct {
+	at      time.Time
+	limit   int // 0 means full feed
+	preview model.PodcastPreview
+	aliases []string
+}
+
+const (
+	podcastBrowseCacheTTL = 10 * time.Minute
+	podcastBrowseCacheMax = 16
+)
+
+func ephemeralEpisodeID(audioURL string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(audioURL)))
+	return "ephemeral:" + hex.EncodeToString(sum[:12])
 }
 
 // ConfigurePodcasts initializes the podcast HTTP client and background manager
@@ -272,19 +294,9 @@ func (s *Service) PodcastPreview(ctx context.Context, rawURL string) (model.Podc
 	rawURL = strings.TrimSpace(rawURL)
 	client := s.ensurePodcastClient()
 	if podcast.IsApplePodcastURL(rawURL) {
-		urls, err := client.Discover(ctx, rawURL)
+		preview, _, err := client.FetchAppleOrRSS(ctx, rawURL, podcast.DefaultPreviewEpisodes, true)
 		if err != nil {
 			return model.PodcastPreview{}, err
-		}
-		if len(urls) == 0 {
-			return model.PodcastPreview{}, podcast.ErrNoPublicFeed
-		}
-		preview, _, err := client.FetchPreview(ctx, urls[0], podcast.DefaultPreviewEpisodes)
-		if err != nil {
-			return model.PodcastPreview{}, err
-		}
-		if preview == nil {
-			return model.PodcastPreview{}, podcast.ErrInvalidFeed
 		}
 		preview.SubscriptionURL = rawURL
 		preview.Feed.Image = s.rewriteFeedImage(preview.Feed.Image)
@@ -324,46 +336,224 @@ func (s *Service) PodcastPreview(ctx context.Context, rawURL string) (model.Podc
 	return *preview, nil
 }
 
-// PodcastSubscribe fetches and subscribes to a podcast feed URL (or Apple URL).
-func (s *Service) PodcastSubscribe(ctx context.Context, rawURL string) (model.PodcastFeed, error) {
+func (s *Service) decorateBrowsePreview(raw model.PodcastPreview, aliases []string) model.PodcastPreview {
+	out := raw
+	if len(raw.Episodes) > 0 {
+		out.Episodes = append([]model.PodcastEpisode(nil), raw.Episodes...)
+	}
+	if len(raw.CandidateURLs) > 0 {
+		out.CandidateURLs = append([]string(nil), raw.CandidateURLs...)
+	}
+	if s.store != nil {
+		candidates := make([]string, 0, 2+len(aliases))
+		candidates = append(candidates, out.SubscriptionURL, out.Feed.URL)
+		candidates = append(candidates, aliases...)
+		for _, candidate := range candidates {
+			if candidate == "" {
+				continue
+			}
+			if existing, ok, err := s.store.PodcastFeedByURL(candidate); err == nil && ok && existing.Subscribed {
+				out.Feed.ID = existing.ID
+				out.Feed.Subscribed = true
+				break
+			}
+		}
+	}
+	out.Feed.Image = s.rewriteFeedImage(out.Feed.Image)
+	return out
+}
+
+func (s *Service) getBrowseCache(rawURL string, limit int) (model.PodcastPreview, []string, bool) {
+	now := time.Now()
+	s.browseCacheMu.Lock()
+	defer s.browseCacheMu.Unlock()
+	if s.browseCache == nil {
+		return model.PodcastPreview{}, nil, false
+	}
+	entry, ok := s.browseCache[rawURL]
+	if !ok || now.Sub(entry.at) >= podcastBrowseCacheTTL {
+		if ok {
+			delete(s.browseCache, rawURL)
+		}
+		return model.PodcastPreview{}, nil, false
+	}
+	// A full fetch (limit == 0) or a non-truncated fetch satisfies any request;
+	// otherwise a cached slice satisfies requests with limit > 0 and limit <= entry.limit.
+	if entry.limit == 0 || !entry.preview.EpisodesTruncated || (limit > 0 && entry.limit >= limit) {
+		return entry.preview, entry.aliases, true
+	}
+	return model.PodcastPreview{}, nil, false
+}
+
+func (s *Service) putBrowseCache(rawURL string, limit int, preview model.PodcastPreview, aliases []string) {
+	if len(preview.CandidateURLs) > 0 {
+		return
+	}
+	now := time.Now()
+	s.browseCacheMu.Lock()
+	defer s.browseCacheMu.Unlock()
+	if s.browseCache == nil {
+		s.browseCache = make(map[string]podcastBrowseCacheEntry)
+	}
+	if len(s.browseCache) >= podcastBrowseCacheMax {
+		var oldestKey string
+		var oldestAt time.Time
+		for k, v := range s.browseCache {
+			if oldestKey == "" || v.at.Before(oldestAt) {
+				oldestKey, oldestAt = k, v.at
+			}
+		}
+		if oldestKey != "" {
+			delete(s.browseCache, oldestKey)
+		}
+	}
+	s.browseCache[rawURL] = podcastBrowseCacheEntry{
+		at:      now,
+		limit:   limit,
+		preview: preview,
+		aliases: append([]string(nil), aliases...),
+	}
+}
+
+// PodcastBrowseShow fetches a browsable show snapshot (with episode show notes
+// and chapters) without subscribing. Pass limit > 0 for fast early-stop browsing
+// (default 50 when limit < 0) or limit == 0 to load all episodes. When the direct
+// RSS feed is unavailable and an Apple Podcasts URL is provided (either rawURL or
+// fallbackURL), falls back to Apple Podcasts' public Lookup API.
+func (s *Service) PodcastBrowseShow(ctx context.Context, rawURL, fallbackURL string, limit int) (model.PodcastPreview, error) {
 	rawURL = strings.TrimSpace(rawURL)
+	fallbackURL = strings.TrimSpace(fallbackURL)
+	if limit < 0 {
+		limit = podcast.DefaultBrowseEpisodes
+	}
+	if cached, aliases, ok := s.getBrowseCache(rawURL, limit); ok {
+		return s.decorateBrowsePreview(cached, aliases), nil
+	}
 	client := s.ensurePodcastClient()
 	var (
 		preview *model.PodcastPreview
+		aliases []string
 		err     error
 	)
+	appleURL := ""
 	if podcast.IsApplePodcastURL(rawURL) {
-		urls, derr := client.Discover(ctx, rawURL)
-		if derr != nil {
-			return model.PodcastFeed{}, derr
+		appleURL = rawURL
+	} else if podcast.IsApplePodcastURL(fallbackURL) {
+		appleURL = fallbackURL
+	}
+	if podcast.IsApplePodcastURL(rawURL) {
+		preview, aliases, err = client.FetchAppleOrRSS(ctx, rawURL, limit, false)
+		if err != nil {
+			return model.PodcastPreview{}, err
 		}
-		if len(urls) == 0 {
-			return model.PodcastFeed{}, podcast.ErrNoPublicFeed
+		preview.SubscriptionURL = rawURL
+	} else {
+		preview, _, err = client.FetchBrowseWithDiscovery(ctx, rawURL, limit)
+		if err == nil && preview != nil && len(preview.CandidateURLs) == 1 {
+			cand := preview.CandidateURLs[0]
+			if cand == rawURL {
+				preview, err = nil, podcast.ErrInvalidFeed
+			} else {
+				var p2 *model.PodcastPreview
+				p2, _, err = client.FetchBrowse(ctx, cand, limit)
+				if err == nil && p2 != nil {
+					p2.SubscriptionURL = cand
+					preview = p2
+				} else {
+					preview = nil
+				}
+			}
+		} else if err == nil && preview != nil && len(preview.CandidateURLs) > 1 {
+			return model.PodcastPreview{
+				SubscriptionURL: rawURL,
+				CandidateURLs:   preview.CandidateURLs,
+			}, nil
+		} else if err == nil && preview != nil {
+			preview.SubscriptionURL = rawURL
 		}
-		preview, _, err = client.Fetch(ctx, urls[0], nil)
+		if (err != nil || preview == nil) && appleURL != "" && podcast.ShouldFallbackToApple(err) {
+			if ap, apAliases, aerr := client.FetchAppleShow(ctx, appleURL, limit); aerr == nil && ap != nil {
+				ap.SubscriptionURL = appleURL
+				preview, aliases, err = ap, append(apAliases, rawURL), nil
+			}
+		}
+		if err != nil {
+			return model.PodcastPreview{}, err
+		}
+		if preview == nil {
+			return model.PodcastPreview{}, podcast.ErrInvalidFeed
+		}
+		if appleURL != "" {
+			aliases = append(aliases, appleURL)
+		}
+	}
+	s.putBrowseCache(rawURL, limit, *preview, aliases)
+	return s.decorateBrowsePreview(*preview, aliases), nil
+}
+
+// PodcastSubscribe fetches and subscribes to a podcast feed URL (or Apple URL).
+func (s *Service) PodcastSubscribe(ctx context.Context, rawURL string) (model.PodcastFeed, error) {
+	return s.PodcastSubscribeWithFallback(ctx, rawURL, "")
+}
+
+// PodcastSubscribeWithFallback fetches and subscribes to rawURL, persisting
+// fallbackURL (and its canonical Apple Podcasts URL when applicable) as aliases
+// even when direct RSS succeeds without making extra network requests. If direct
+// RSS fails and fallbackURL is an Apple Podcasts URL, falls back to Apple Lookup.
+func (s *Service) PodcastSubscribeWithFallback(ctx context.Context, rawURL, fallbackURL string) (model.PodcastFeed, error) {
+	rawURL = strings.TrimSpace(rawURL)
+	fallbackURL = strings.TrimSpace(fallbackURL)
+	client := s.ensurePodcastClient()
+	var (
+		preview *model.PodcastPreview
+		aliases []string
+		err     error
+	)
+	if fallbackURL != "" {
+		if valid, verr := podcast.ValidateURL(fallbackURL, nil); verr == nil {
+			aliases = append(aliases, valid.String())
+			if canon := podcast.CanonicalApplePodcastURL(valid.String()); canon != "" {
+				aliases = append(aliases, canon)
+			}
+		}
+	}
+	if podcast.IsApplePodcastURL(rawURL) {
+		var apAliases []string
+		preview, apAliases, err = client.FetchAppleOrRSS(ctx, rawURL, 0, false)
 		if err != nil {
 			return model.PodcastFeed{}, err
 		}
+		aliases = append(aliases, apAliases...)
 	} else {
 		preview, _, err = client.FetchWithDiscovery(ctx, rawURL)
+		if err == nil && preview != nil && len(preview.CandidateURLs) > 0 {
+			if len(preview.CandidateURLs) != 1 || preview.CandidateURLs[0] == rawURL {
+				preview, err = nil, podcast.ErrInvalidFeed
+			} else {
+				var p2 *model.PodcastPreview
+				p2, _, err = client.Fetch(ctx, preview.CandidateURLs[0], nil)
+				if err == nil {
+					preview = p2
+				} else {
+					preview = nil
+				}
+			}
+		}
+		if (err != nil || preview == nil) && podcast.IsApplePodcastURL(fallbackURL) && podcast.ShouldFallbackToApple(err) {
+			var apAliases []string
+			if ap, aa, aerr := client.FetchAppleOrRSS(ctx, fallbackURL, 0, false); aerr == nil && ap != nil {
+				preview, apAliases, err = ap, aa, nil
+				aliases = append(aliases, apAliases...)
+			}
+		}
 		if err != nil {
 			return model.PodcastFeed{}, err
-		}
-		if preview != nil && len(preview.CandidateURLs) > 0 {
-			if len(preview.CandidateURLs) != 1 || preview.CandidateURLs[0] == rawURL {
-				return model.PodcastFeed{}, podcast.ErrInvalidFeed
-			}
-			p2, _, ferr := client.Fetch(ctx, preview.CandidateURLs[0], nil)
-			if ferr != nil {
-				return model.PodcastFeed{}, ferr
-			}
-			preview = p2
 		}
 	}
 	if preview == nil {
 		return model.PodcastFeed{}, podcast.ErrInvalidFeed
 	}
-	feed, err := s.store.SubscribePodcast(*preview, rawURL)
+	feed, err := s.store.SubscribePodcastWithAliases(*preview, rawURL, aliases...)
 	if err != nil {
 		return model.PodcastFeed{}, err
 	}
@@ -561,6 +751,7 @@ func (s *Service) PodcastPlayEpisode(episodeID string, fromStart bool) (PodcastP
 	s.currentUUID = ""
 	s.currentEpisodeID = info.Episode.ID
 	s.currentEpisodeMedia = info.Episode.Media()
+	s.transientEpisode = nil
 	s.stoppedPodcast = podcastSessionSnapshot{}
 	s.np.setEpisode(
 		info.Episode.Title,
@@ -599,6 +790,132 @@ func (s *Service) PodcastPlayEpisode(episodeID string, fromStart bool) (PodcastP
 	return info, nil
 }
 
+// PodcastPlayTransient plays an unsubscribed or directory-discovered episode
+// without persisting it to the local library, history, or progress store.
+// When the episode belongs to an already-subscribed local show and a matching
+// local episode exists, it automatically plays the local episode instead.
+func (s *Service) PodcastPlayTransient(req model.PodcastTransientEpisode) (PodcastPlayInfo, error) {
+	parsedAudio, err := podcast.ValidateURL(req.URL, nil)
+	if err != nil {
+		return PodcastPlayInfo{}, err
+	}
+	audioURL := parsedAudio.String()
+
+	// Prefer the persisted local episode only when the show is currently subscribed.
+	if s.store != nil {
+		var feedID string
+		if candidateID := strings.TrimSpace(req.LocalFeedID); candidateID != "" {
+			if existing, ferr := s.store.GetPodcastFeed(candidateID); ferr == nil && existing.Subscribed {
+				feedID = existing.ID
+			}
+		}
+		if feedID == "" {
+			for _, candidate := range []string{strings.TrimSpace(req.FeedURL), strings.TrimSpace(req.SubscriptionURL)} {
+				if candidate == "" {
+					continue
+				}
+				if existing, ok, ferr := s.store.PodcastFeedByURL(candidate); ferr == nil && ok && existing.Subscribed {
+					feedID = existing.ID
+					break
+				}
+			}
+		}
+		if feedID != "" {
+			if localID, ok, ferr := s.store.FindPodcastEpisodeID(feedID, req.GUID, audioURL); ferr == nil && ok {
+				return s.PodcastPlayEpisode(localID, false)
+			}
+		}
+	}
+
+	global := s.GetSettings()
+	rate := global.PodcastSpeed
+	if !model.ValidPodcastSpeed(rate) {
+		rate = 1.0
+	}
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		title = audioURL
+	}
+	subURL := strings.TrimSpace(req.SubscriptionURL)
+	if subURL == "" {
+		subURL = strings.TrimSpace(req.FeedURL)
+	}
+	var chapters []model.PodcastChapter
+	if len(req.Chapters) > 0 {
+		chapters = append([]model.PodcastChapter(nil), req.Chapters...)
+	}
+	ep := model.PodcastEpisodeDetail{
+		PodcastEpisode: model.PodcastEpisode{
+			ID:          ephemeralEpisodeID(audioURL),
+			GUID:        strings.TrimSpace(req.GUID),
+			Title:       title,
+			Published:   strings.TrimSpace(req.Published),
+			Description: strings.TrimSpace(req.Description),
+			Website:     strings.TrimSpace(req.Website),
+			URL:         audioURL,
+			Mime:        strings.TrimSpace(req.Mime),
+			Bytes:       req.Bytes,
+			DurationMs:  req.DurationMs,
+			Chapters:    chapters,
+			ChaptersURL: strings.TrimSpace(req.ChaptersURL),
+		},
+		FeedTitle:  strings.TrimSpace(req.FeedTitle),
+		FeedAuthor: strings.TrimSpace(req.FeedAuthor),
+		FeedImage:  s.rewriteFeedImage(strings.TrimSpace(req.FeedImage)),
+	}
+	playURL := audioURL
+	if s.network != nil {
+		playURL = s.network.MediaURL(audioURL)
+	}
+	info := PodcastPlayInfo{
+		Episode:         ep,
+		ShowSettings:    model.PodcastShowSettings{},
+		PlayURL:         playURL,
+		Offline:         false,
+		Ephemeral:       true,
+		SubscriptionURL: subURL,
+		StartMs:         0,
+		Rate:            rate,
+		SkipBack:        15,
+		SkipForward:     15,
+	}
+
+	epCopy := ep
+	s.mu.Lock()
+	if s.closing {
+		s.mu.Unlock()
+		return PodcastPlayInfo{}, context.Canceled
+	}
+	sc := s.detachSidecarLocked()
+	s.sessionID++
+	info.SessionID = s.sessionID
+	s.selected = PlayInfo{}
+	s.sourceID, s.candidate = 0, -1
+	s.currentUUID = ""
+	s.currentEpisodeID = ""
+	s.currentEpisodeMedia = model.PodcastEpisodeMedia{}
+	s.transientEpisode = &epCopy
+	s.stoppedPodcast = podcastSessionSnapshot{}
+	s.np.setEpisode(
+		info.Episode.Title,
+		info.Episode.FeedTitle,
+		info.Episode.FeedAuthor,
+		info.Episode.FeedImage,
+		info.Episode.EffectiveDurationMs(),
+		0,
+		info.Rate,
+		mygo.PlaybackPlaying,
+	)
+	s.mu.Unlock()
+
+	s.clearSleepEnd()
+	stopSidecar(sc)
+	s.np.announce()
+	s.powerChanged()
+	s.uiChanged()
+	return info, nil
+}
+
 func (s *Service) saveLastEpisode(sessionID uint64, episodeID string) {
 	s.lastStationMu.Lock()
 	defer s.lastStationMu.Unlock()
@@ -621,8 +938,12 @@ func (s *Service) saveLastEpisode(sessionID uint64, episodeID string) {
 // podcast session is still accepted using its captured media snapshot.
 func (s *Service) PodcastReportProgress(sessionID uint64, episodeID string, positionMs, durationMs int64, completed bool, rate float64) error {
 	s.mu.Lock()
-	activeMatch := sessionID != 0 && sessionID == s.sessionID && s.currentEpisodeID == episodeID
-	stoppedMatch := !activeMatch &&
+	transientMatch := sessionID != 0 &&
+		sessionID == s.sessionID &&
+		s.transientEpisode != nil &&
+		s.transientEpisode.ID == episodeID
+	activeMatch := !transientMatch && sessionID != 0 && sessionID == s.sessionID && s.currentEpisodeID == episodeID
+	stoppedMatch := !transientMatch && !activeMatch &&
 		sessionID != 0 &&
 		sessionID == s.stoppedPodcast.sessionID &&
 		s.stoppedPodcast.episodeID == episodeID
@@ -634,6 +955,14 @@ func (s *Service) PodcastReportProgress(sessionID uint64, episodeID string, posi
 	}
 	s.mu.Unlock()
 
+	if transientMatch {
+		s.np.mu.Lock()
+		state := s.np.state
+		s.np.mu.Unlock()
+		s.np.updateTimeline(state, positionMs, durationMs, rate)
+		s.np.announce()
+		return nil
+	}
 	if !activeMatch && !stoppedMatch {
 		return nil
 	}
@@ -812,6 +1141,16 @@ func (s *Service) PodcastDownloadRemove(episodeID string) error {
 
 // PodcastChapters returns chapters (Podcasting 2.0 JSON or embedded Podlove) for an episode.
 func (s *Service) PodcastChapters(ctx context.Context, episodeID string) ([]model.PodcastChapter, error) {
+	s.mu.Lock()
+	var transient *model.PodcastEpisode
+	if s.transientEpisode != nil && s.transientEpisode.ID == episodeID {
+		epCopy := s.transientEpisode.PodcastEpisode
+		transient = &epCopy
+	}
+	s.mu.Unlock()
+	if transient != nil {
+		return s.ensurePodcastClient().LoadChapters(ctx, *transient)
+	}
 	ep, err := s.store.GetPodcastEpisode(episodeID)
 	if err != nil {
 		return nil, err

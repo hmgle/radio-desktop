@@ -109,6 +109,7 @@ export interface PodcastDirectoryChannel {
 export interface PodcastDirectoryEpisode {
   trackId: string;
   trackName: string;
+  episodeGuid?: string;
   collectionId?: string;
   collectionName: string;
   feedUrl?: string;
@@ -250,6 +251,7 @@ export interface PodcastFeed {
   unplayedCount: number;
   episodeCount: number;
   sort?: string;
+  aliasUrls?: string[];
 }
 
 export interface PodcastLibraryQuery {
@@ -271,7 +273,7 @@ export interface PodcastOPMLImportReport {
   results: PodcastRefreshResult[];
 }
 
-/** PodcastPlayInfo is returned by PodcastPlayEpisode / PodcastGetPlayInfo. */
+/** PodcastPlayInfo is returned by PodcastPlayEpisode / PodcastGetPlayInfo / PodcastPlayTransient. */
 export interface PodcastPlayInfo {
   sessionId: number;
   episode: PodcastEpisodeDetail;
@@ -279,6 +281,8 @@ export interface PodcastPlayInfo {
   playUrl: string;
   fallbackUrl?: string;
   offline: boolean;
+  ephemeral?: boolean;
+  subscriptionUrl?: string;
   startMs: number;
   rate: number;
   skipBack: number;
@@ -289,6 +293,7 @@ export interface PodcastPreview {
   feed: PodcastFeed;
   episodes: PodcastEpisode[];
   episodesTruncated?: boolean;
+  episodesCap?: number;
   subscriptionUrl: string;
   candidateUrls?: string[];
 }
@@ -376,6 +381,26 @@ export interface PodcastTranscriptSnapshot {
   source: string;
   complete: boolean;
   job: PodcastSubtitleState;
+}
+
+export interface PodcastTransientEpisode {
+  title: string;
+  feedTitle: string;
+  feedAuthor?: string;
+  feedImage?: string;
+  feedUrl?: string;
+  subscriptionUrl?: string;
+  localFeedId?: string;
+  guid?: string;
+  published?: string;
+  description?: string;
+  website?: string;
+  url: string;
+  mime?: string;
+  bytes?: number;
+  durationMs?: number;
+  chapters?: PodcastChapter[];
+  chaptersUrl?: string;
 }
 
 export interface Progress {
@@ -605,6 +630,14 @@ export const Service = {
   /** PodcastAddBookmark creates a timestamped bookmark on an episode. */
   podcastAddBookmark: bind<[string, number, string], PodcastBookmark>("Service.PodcastAddBookmark", (episodeID: string, positionMs: number, note: string) => [episodeID, positionMs, note]),
   /**
+   * PodcastBrowseShow fetches a browsable show snapshot (with episode show notes
+   * and chapters) without subscribing. Pass limit > 0 for fast early-stop browsing
+   * (default 50 when limit < 0) or limit == 0 to load all episodes. When the direct
+   * RSS feed is unavailable and an Apple Podcasts URL is provided (either rawURL or
+   * fallbackURL), falls back to Apple Podcasts' public Lookup API.
+   */
+  podcastBrowseShow: bind<[string, string, number], PodcastPreview>("Service.PodcastBrowseShow", (rawURL: string, fallbackURL: string, limit: number) => [rawURL, fallbackURL, limit]),
+  /**
    * PodcastCancelTranscription cancels the active podcast transcription job.
    * If episodeID is non-empty, only cancels when it matches the active job.
    */
@@ -694,6 +727,13 @@ export const Service = {
    * history & last-played episode, and returns playback URLs and preferences.
    */
   podcastPlayEpisode: bind<[string, boolean], PodcastPlayInfo>("Service.PodcastPlayEpisode", (episodeID: string, fromStart: boolean) => [episodeID, fromStart]),
+  /**
+   * PodcastPlayTransient plays an unsubscribed or directory-discovered episode
+   * without persisting it to the local library, history, or progress store.
+   * When the episode belongs to an already-subscribed local show and a matching
+   * local episode exists, it automatically plays the local episode instead.
+   */
+  podcastPlayTransient: bind<[PodcastTransientEpisode], PodcastPlayInfo>("Service.PodcastPlayTransient", (req: PodcastTransientEpisode) => [req]),
   /** PodcastPreview fetches a podcast feed (resolving Apple URLs or webpages) without subscribing. */
   podcastPreview: bind<[string], PodcastPreview>("Service.PodcastPreview", (rawURL: string) => [rawURL]),
   /** PodcastQueueAdd appends an episode to the queue. */
@@ -734,6 +774,13 @@ export const Service = {
   podcastStartTranscription: bind<[string, number], PodcastSubtitleState>("Service.PodcastStartTranscription", (episodeID: string, startPositionMs: number) => [episodeID, startPositionMs]),
   /** PodcastSubscribe fetches and subscribes to a podcast feed URL (or Apple URL). */
   podcastSubscribe: bind<[string], PodcastFeed>("Service.PodcastSubscribe", (rawURL: string) => [rawURL]),
+  /**
+   * PodcastSubscribeWithFallback fetches and subscribes to rawURL, persisting
+   * fallbackURL (and its canonical Apple Podcasts URL when applicable) as aliases
+   * even when direct RSS succeeds without making extra network requests. If direct
+   * RSS fails and fallbackURL is an Apple Podcasts URL, falls back to Apple Lookup.
+   */
+  podcastSubscribeWithFallback: bind<[string, string], PodcastFeed>("Service.PodcastSubscribeWithFallback", (rawURL: string, fallbackURL: string) => [rawURL, fallbackURL]),
   /**
    * PodcastSubtitleFollow updates the prioritized playback timestamp for the
    * active progressive transcription job so seeks decode immediately.

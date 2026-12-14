@@ -482,7 +482,7 @@ func (m *Manager) refreshList(ctx context.Context, feeds []model.PodcastFeed) ([
 			wg.Add(1)
 			go func(idx int, feed model.PodcastFeed) {
 				defer wg.Done()
-				p, notMod, err := m.client.Fetch(ctx, feed.URL, &feed)
+				p, notMod, err := m.client.RefreshFeed(ctx, feed)
 				outcomes[idx] = fetchOutcome{preview: p, notMod: notMod, err: err}
 			}(i, f)
 		}

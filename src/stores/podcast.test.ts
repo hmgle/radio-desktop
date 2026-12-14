@@ -17,8 +17,10 @@ vi.mock("../mygo", () => ({
     podcastSearch: vi.fn(),
     podcastSearchGrouped: vi.fn(),
     podcastChannelShows: vi.fn(),
+    podcastBrowseShow: vi.fn(),
     podcastPreview: vi.fn(),
     podcastSubscribe: vi.fn(),
+    podcastSubscribeWithFallback: vi.fn(),
     podcastListQueue: vi.fn(),
     podcastQueueAdd: vi.fn(),
     podcastQueueNext: vi.fn(),
@@ -836,5 +838,327 @@ describe("podcast store", () => {
     await staleChartsRetry?.();
     expect(Service.podcastCharts).toHaveBeenCalledTimes(1);
     expect(usePodcast.getState().discoverMode).toBe("search");
+  });
+
+  it("browses unsubscribed shows inline, guards stale responses, loads all episodes, and syncs subscribe/unsubscribe state", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+
+    let resolveA!: (v: Awaited<ReturnType<typeof Service.podcastBrowseShow>>) => void;
+    let resolveB!: (v: Awaited<ReturnType<typeof Service.podcastBrowseShow>>) => void;
+    vi.mocked(Service.podcastBrowseShow)
+      .mockReturnValueOnce(new Promise((r) => { resolveA = r; }))
+      .mockReturnValueOnce(new Promise((r) => { resolveB = r; }))
+      .mockResolvedValueOnce({
+        feed: { ...sampleFeed, id: "", subscribed: false, url: "https://example.test/b.xml", title: "Show B" },
+        episodes: [sampleEp, { ...sampleEp, id: "", guid: "ep2", title: "Episode 2", url: "https://example.test/ep2.mp3" }],
+        episodesTruncated: false,
+        subscriptionUrl: "https://example.test/b.xml",
+      });
+
+    const pA = usePodcast.getState().openBrowseShow("https://example.test/a.xml");
+    const pB = usePodcast.getState().openBrowseShow("https://example.test/b.xml");
+
+    resolveB({
+      feed: { ...sampleFeed, id: "", subscribed: false, url: "https://example.test/b.xml", title: "Show B" },
+      episodes: [sampleEp],
+      episodesTruncated: true,
+      subscriptionUrl: "https://example.test/b.xml",
+    });
+    await pB;
+    resolveA({
+      feed: { ...sampleFeed, id: "", subscribed: false, url: "https://example.test/a.xml", title: "Show A" },
+      episodes: [],
+      subscriptionUrl: "https://example.test/a.xml",
+    });
+    await pA;
+
+    expect(usePodcast.getState().browseShowData?.feed.title).toBe("Show B");
+    expect(usePodcast.getState().browseShowData?.episodesTruncated).toBe(true);
+
+    // Load all episodes updates browseShowData cleanly.
+    await usePodcast.getState().loadAllBrowseEpisodes();
+    expect(Service.podcastBrowseShow).toHaveBeenLastCalledWith("https://example.test/b.xml", "", 0);
+    expect(usePodcast.getState().browseShowData?.episodes).toHaveLength(2);
+    expect(usePodcast.getState().browseShowData?.episodesTruncated).toBe(false);
+
+    // Subscribing from browse view updates browseShowData & discoverItems.
+    usePodcast.setState({
+      discoverItems: [
+        {
+          collectionId: "b1",
+          collectionName: "Show B",
+          artistName: "Host",
+          feedUrl: "https://example.test/b.xml",
+        },
+      ],
+    });
+    const subscribedB = { ...sampleFeed, id: "feed-b", url: "https://example.test/b.xml", title: "Show B", subscribed: true };
+    vi.mocked(Service.podcastSubscribe).mockResolvedValueOnce(subscribedB);
+    vi.mocked(Service.podcastListFeeds).mockResolvedValueOnce([subscribedB]);
+    const res = await usePodcast.getState().subscribeBrowseShow();
+    expect(res?.id).toBe("feed-b");
+    expect(usePodcast.getState().browseShowData?.feed.subscribed).toBe(true);
+    expect(usePodcast.getState().browseShowData?.feed.id).toBe("feed-b");
+    expect(usePodcast.getState().discoverItems[0]?.localFeedId).toBe("feed-b");
+
+    // Unsubscribing clears browseShowData.feed.subscribed.
+    vi.mocked(Service.podcastUnsubscribe).mockResolvedValueOnce(undefined);
+    vi.mocked(Service.podcastListFeeds).mockResolvedValueOnce([]);
+    vi.mocked(Service.podcastLibrary).mockResolvedValueOnce({ items: [], total: 0, offset: 0, hasMore: false });
+    await usePodcast.getState().unsubscribeFeed("feed-b");
+    expect(usePodcast.getState().browseShowData?.feed.subscribed).toBe(false);
+    expect(usePodcast.getState().browseShowData?.feed.id).toBe("");
+  });
+
+  it("quick-subscribes by URL with automatic Apple fallback and per-URL in-flight guard", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+
+    const blockedRss = "https://feed.xyzfm.space/blocked";
+    const appleUrl = "https://podcasts.apple.com/cn/podcast/show/id1559695855?uo=4";
+    const subscribedShow = {
+      ...sampleFeed,
+      id: "feed-apple",
+      url: "https://podcasts.apple.com/cn/podcast/id1559695855",
+      title: "知行小酒馆",
+      subscribed: true,
+    };
+
+    usePodcast.setState({
+      discoverItems: [
+        {
+          collectionId: "1559695855",
+          collectionName: "知行小酒馆",
+          artistName: "有知有行",
+          feedUrl: blockedRss,
+          collectionViewUrl: appleUrl,
+        },
+      ],
+    });
+    vi.mocked(Service.podcastSubscribeWithFallback).mockResolvedValueOnce(subscribedShow);
+    vi.mocked(Service.podcastListFeeds).mockResolvedValueOnce([subscribedShow]);
+
+    const feed = await usePodcast.getState().subscribeShowByUrl(blockedRss, appleUrl);
+    expect(feed?.id).toBe("feed-apple");
+    expect(Service.podcastSubscribeWithFallback).toHaveBeenCalledWith(blockedRss, appleUrl);
+    expect(usePodcast.getState().discoverItems[0]?.localFeedId).toBe("feed-apple");
+    expect(usePodcast.getState().subscribingUrls[blockedRss]).toBeUndefined();
+  });
+
+  it("handles concurrent subscribeBrowseShow and loadAllBrowseEpisodes without stranding busy state or clobbering subscription", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+
+    const showUrl = "https://example.test/concurrent.xml";
+    const initialData = {
+      feed: { ...sampleFeed, id: "", subscribed: false, url: showUrl, title: "Concurrent Show" },
+      episodes: [sampleEp],
+      episodesTruncated: true,
+      subscriptionUrl: showUrl,
+    };
+    const fullStaleData = {
+      feed: { ...sampleFeed, id: "", subscribed: false, url: showUrl, title: "Concurrent Show" },
+      episodes: [sampleEp, { ...sampleEp, id: "", guid: "ep2", title: "Episode 2", url: "https://example.test/ep2.mp3" }],
+      episodesTruncated: false,
+      subscriptionUrl: showUrl,
+    };
+    const subscribedFeed = { ...sampleFeed, id: "feed-conc", subscribed: true, url: showUrl, title: "Concurrent Show" };
+
+    // Case 1: subscribe starts -> loadAll starts and resolves FIRST -> subscribe resolves SECOND.
+    let resolveSub1!: (f: PodcastFeed) => void;
+    let resolveAll1!: (p: Awaited<ReturnType<typeof Service.podcastBrowseShow>>) => void;
+    vi.mocked(Service.podcastBrowseShow)
+      .mockResolvedValueOnce(initialData)
+      .mockReturnValueOnce(new Promise((r) => { resolveAll1 = r; }));
+    vi.mocked(Service.podcastSubscribe).mockReturnValueOnce(new Promise((r) => { resolveSub1 = r; }));
+    vi.mocked(Service.podcastListFeeds).mockResolvedValue([subscribedFeed]);
+
+    await usePodcast.getState().openBrowseShow(showUrl);
+    const pSub1 = usePodcast.getState().subscribeBrowseShow();
+    expect(usePodcast.getState().browseShowSubscribing).toBe(true);
+
+    const pAll1 = usePodcast.getState().loadAllBrowseEpisodes();
+    expect(usePodcast.getState().browseShowLoadingAll).toBe(true);
+    expect(usePodcast.getState().browseShowSubscribing).toBe(true);
+
+    resolveAll1(fullStaleData);
+    await pAll1;
+    expect(usePodcast.getState().browseShowData?.episodes).toHaveLength(2);
+    expect(usePodcast.getState().browseShowSubscribing).toBe(true);
+
+    resolveSub1(subscribedFeed);
+    await pSub1;
+    expect(usePodcast.getState().browseShowSubscribing).toBe(false);
+    expect(usePodcast.getState().browseShowData?.feed.subscribed).toBe(true);
+    expect(usePodcast.getState().browseShowData?.feed.id).toBe("feed-conc");
+
+    // Case 2: subscribe resolves FIRST -> stale loadAll (with subscribed: false) resolves SECOND.
+    const showUrl2 = "https://example.test/concurrent-2.xml";
+    const initialData2 = {
+      feed: { ...sampleFeed, id: "", subscribed: false, url: showUrl2, title: "Concurrent Show 2" },
+      episodes: [sampleEp],
+      episodesTruncated: true,
+      subscriptionUrl: showUrl2,
+    };
+    const staleAllData2 = {
+      feed: { ...sampleFeed, id: "", subscribed: false, url: showUrl2, title: "Concurrent Show 2" },
+      episodes: [sampleEp, { ...sampleEp, id: "", guid: "ep2", title: "Episode 2", url: "https://example.test/ep2.mp3" }],
+      episodesTruncated: false,
+      subscriptionUrl: showUrl2,
+    };
+    const subscribedFeed2 = { ...sampleFeed, id: "feed-conc-2", subscribed: true, url: showUrl2, title: "Concurrent Show 2" };
+
+    let resolveSub2!: (f: PodcastFeed) => void;
+    let resolveAll2!: (p: Awaited<ReturnType<typeof Service.podcastBrowseShow>>) => void;
+    vi.mocked(Service.podcastBrowseShow)
+      .mockResolvedValueOnce(initialData2)
+      .mockReturnValueOnce(new Promise((r) => { resolveAll2 = r; }));
+    vi.mocked(Service.podcastSubscribe).mockReturnValueOnce(new Promise((r) => { resolveSub2 = r; }));
+    vi.mocked(Service.podcastListFeeds).mockResolvedValue([subscribedFeed, subscribedFeed2]);
+
+    await usePodcast.getState().openBrowseShow(showUrl2);
+    const pSub2 = usePodcast.getState().subscribeBrowseShow();
+    const pAll2 = usePodcast.getState().loadAllBrowseEpisodes();
+
+    resolveSub2(subscribedFeed2);
+    await pSub2;
+    expect(usePodcast.getState().browseShowSubscribing).toBe(false);
+    expect(usePodcast.getState().browseShowData?.feed.subscribed).toBe(true);
+
+    resolveAll2(staleAllData2);
+    await pAll2;
+    expect(usePodcast.getState().browseShowData?.episodes).toHaveLength(2);
+    expect(usePodcast.getState().browseShowData?.feed.subscribed).toBe(true);
+    expect(usePodcast.getState().browseShowData?.feed.id).toBe("feed-conc-2");
+    expect(usePodcast.getState().browseShowSubscribing).toBe(false);
+
+    // Case 3: failed subscribe after concurrent loadAll still clears browseShowSubscribing.
+    const showUrl3 = "https://example.test/concurrent-3.xml";
+    let rejectSub3!: (err: Error) => void;
+    let resolveAll3!: (p: Awaited<ReturnType<typeof Service.podcastBrowseShow>>) => void;
+    vi.mocked(Service.podcastBrowseShow)
+      .mockResolvedValueOnce({ ...initialData, feed: { ...initialData.feed, url: showUrl3 }, subscriptionUrl: showUrl3 })
+      .mockReturnValueOnce(new Promise((r) => { resolveAll3 = r; }));
+    vi.mocked(Service.podcastSubscribe).mockReturnValueOnce(new Promise((_, rej) => { rejectSub3 = rej; }));
+
+    await usePodcast.getState().openBrowseShow(showUrl3);
+    const pSub3 = usePodcast.getState().subscribeBrowseShow();
+    const pAll3 = usePodcast.getState().loadAllBrowseEpisodes();
+    resolveAll3({ ...fullStaleData, feed: { ...fullStaleData.feed, url: showUrl3 }, subscriptionUrl: showUrl3 });
+    await pAll3;
+    rejectSub3(new Error("network fail"));
+    await pSub3;
+    expect(usePodcast.getState().browseShowSubscribing).toBe(false);
+  });
+
+  it("prevents duplicate subscribe and preserves subscription state when opening View show right after quick subscribe", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+
+    const rssUrl = "https://feed.xyzfm.space/quick";
+    const searchAppleUrl = "https://podcasts.apple.com/cn/podcast/quick-show/id1559695855?uo=4";
+    const canonicalAppleUrl = "https://podcasts.apple.com/cn/podcast/id1559695855";
+    const subscribedFeed = { ...sampleFeed, id: "feed-quick", subscribed: true, url: canonicalAppleUrl, title: "Quick Show" };
+
+    let resolveSub!: (f: PodcastFeed) => void;
+    let resolveBrowse!: (p: Awaited<ReturnType<typeof Service.podcastBrowseShow>>) => void;
+    vi.mocked(Service.podcastSubscribeWithFallback).mockReturnValueOnce(new Promise((r) => { resolveSub = r; }));
+    vi.mocked(Service.podcastBrowseShow).mockReturnValueOnce(new Promise((r) => { resolveBrowse = r; }));
+    vi.mocked(Service.podcastListFeeds).mockResolvedValue([subscribedFeed]);
+
+    // 1. User clicks "+" quick subscribe on card, then immediately clicks "View show".
+    const pQuick = usePodcast.getState().subscribeShowByUrl(rssUrl, searchAppleUrl);
+    const pBrowse = usePodcast.getState().openBrowseShow(rssUrl, searchAppleUrl);
+
+    expect(usePodcast.getState().browseShowSubscribing).toBe(true);
+
+    // 2. Attempting to subscribe again from browse view while quick subscribe is in-flight is a no-op.
+    const dup = await usePodcast.getState().subscribeBrowseShow();
+    expect(dup).toBeNull();
+    expect(Service.podcastSubscribeWithFallback).toHaveBeenCalledTimes(1);
+
+    // 3. Quick subscribe finishes BEFORE openBrowseShow resolves with stale subscribed: false.
+    resolveSub(subscribedFeed);
+    await pQuick;
+    expect(usePodcast.getState().browseShowSubscribing).toBe(false);
+
+    resolveBrowse({
+      feed: { ...sampleFeed, id: "", subscribed: false, url: canonicalAppleUrl, title: "Quick Show" },
+      episodes: [sampleEp],
+      episodesTruncated: false,
+      subscriptionUrl: searchAppleUrl,
+    });
+    await pBrowse;
+
+    // Browse view reflects the completed subscription instead of regressing to unsubscribed.
+    expect(usePodcast.getState().browseShowData?.feed.subscribed).toBe(true);
+    expect(usePodcast.getState().browseShowData?.feed.id).toBe("feed-quick");
+    expect(usePodcast.getState().browseShowSubscribing).toBe(false);
+  });
+
+  it("ignores stale loadFeeds responses that arrive after unsubscribeFeed", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast, findSubscribedFeedId } = await import("./podcast");
+
+    const feedA: PodcastFeed = {
+      ...sampleFeed,
+      id: "feed-a",
+      url: "https://example.test/a.xml",
+      aliasUrls: ["https://podcasts.apple.com/cn/podcast/id111"],
+      subscribed: true,
+    };
+    usePodcast.setState({
+      feeds: [feedA],
+      feedsLoaded: true,
+      subscribedByUrlKey: {
+        "https://example.test/a.xml": "feed-a",
+        "apple-id:111": "feed-a",
+      },
+    });
+
+    // Case 1: loadFeeds #1 starts before unsubscribe; unsubscribe finishes (#2 resolves []);
+    // then stale loadFeeds #1 resolves with [feedA] -> must NOT resurrect feedA.
+    let resolveStaleLoad!: (feeds: PodcastFeed[]) => void;
+    vi.mocked(Service.podcastListFeeds)
+      .mockReturnValueOnce(new Promise((r) => { resolveStaleLoad = r; }))
+      .mockResolvedValueOnce([]);
+    vi.mocked(Service.podcastUnsubscribe).mockResolvedValueOnce(undefined);
+    vi.mocked(Service.podcastLibrary).mockResolvedValue({ items: [], total: 0, offset: 0, hasMore: false });
+
+    const pStale = usePodcast.getState().loadFeeds();
+    await usePodcast.getState().unsubscribeFeed("feed-a");
+    expect(usePodcast.getState().feeds).toEqual([]);
+    expect(findSubscribedFeedId(usePodcast.getState(), ["https://podcasts.apple.com/cn/podcast/id111"])).toBe("");
+
+    resolveStaleLoad([feedA]);
+    await pStale;
+    expect(usePodcast.getState().feeds).toEqual([]);
+    expect(findSubscribedFeedId(usePodcast.getState(), ["https://podcasts.apple.com/cn/podcast/id111"])).toBe("");
+
+    // Case 2: loadFeeds #1 starts before unsubscribe; unsubscribe triggers loadFeeds #2 (still pending);
+    // stale loadFeeds #1 resolves BEFORE #2 -> must be ignored and keep feedsLoading true until #2 completes.
+    usePodcast.setState({ feeds: [feedA], feedsLoaded: true });
+    let resolveStale2!: (feeds: PodcastFeed[]) => void;
+    let resolveFresh2!: (feeds: PodcastFeed[]) => void;
+    vi.mocked(Service.podcastListFeeds)
+      .mockReturnValueOnce(new Promise((r) => { resolveStale2 = r; }))
+      .mockReturnValueOnce(new Promise((r) => { resolveFresh2 = r; }));
+    vi.mocked(Service.podcastUnsubscribe).mockResolvedValueOnce(undefined);
+
+    const pStale2 = usePodcast.getState().loadFeeds();
+    const pUnsub2 = usePodcast.getState().unsubscribeFeed("feed-a");
+    await Promise.resolve();
+    await Promise.resolve();
+
+    resolveStale2([feedA]);
+    await pStale2;
+    expect(usePodcast.getState().feeds).toEqual([]);
+    expect(usePodcast.getState().feedsLoading).toBe(true);
+
+    resolveFresh2([]);
+    await pUnsub2;
+    expect(usePodcast.getState().feeds).toEqual([]);
+    expect(usePodcast.getState().feedsLoading).toBe(false);
   });
 });

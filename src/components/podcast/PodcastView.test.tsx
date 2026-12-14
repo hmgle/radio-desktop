@@ -42,6 +42,8 @@ const serviceMock = vi.hoisted(() => ({
     episodes: [],
   }),
   podcastChannelShows: vi.fn().mockResolvedValue([]),
+  podcastBrowseShow: vi.fn(),
+  podcastPlayTransient: vi.fn(),
   podcastPreview: vi.fn(),
   podcastSubscribe: vi.fn(),
   podcastMarkEpisodes: vi.fn().mockResolvedValue(1),
@@ -77,6 +79,7 @@ vi.mock("../../mygo", () => ({
 vi.mock("../../player", () => ({
   player: {
     stop: vi.fn(),
+    playVod: vi.fn(),
     seek: vi.fn(),
     skipBy: vi.fn(),
     setPlaybackRate: vi.fn(),
@@ -92,6 +95,7 @@ import { useRadio } from "../../store";
 import { usePodcast } from "../../stores/podcast";
 import { usePlaybackTime } from "../../stores/playbackTime";
 import { PodcastView } from "./PodcastView";
+import { PodcastBrowseShowDetail } from "./PodcastBrowseShowDetail";
 import { AddPodcastDialog, PodcastPreviewDialog } from "./PodcastDialogs";
 import { PlayerBar } from "../PlayerBar";
 import { NowPlayingLayer } from "../NowPlayingLayer";
@@ -144,6 +148,9 @@ beforeEach(() => {
     mediaKind: "radio",
     station: null,
     episode: null,
+    podcastEphemeral: false,
+    podcastSubscriptionUrl: "",
+    podcastTransientRequest: null,
     playState: "idle",
     nowPlayingOpen: false,
     muted: false,
@@ -183,6 +190,13 @@ beforeEach(() => {
     activeChannelShows: [],
     activeChannelLoading: false,
     activeChannelError: "",
+    browseShowUrl: "",
+    browseShowData: null,
+    browseShowLoading: false,
+    browseShowLoadingAll: false,
+    browseShowError: "",
+    browseShowSubscribing: false,
+    subscribingUrls: {},
     previewOpen: false,
     previewLoading: false,
     previewError: "",
@@ -702,5 +716,359 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
     await waitFor(() => expect(screen.getByText("Surprise Pick")).toBeTruthy());
     expect(serviceMock.podcastCharts).toHaveBeenCalledTimes(1);
     expect(usePodcast.getState().discoverMode).toBe("random");
+  });
+
+  it("plays search episodes directly and browses/plays unsubscribed shows inline in Discover", async () => {
+    const show = {
+      collectionId: "501",
+      collectionName: "Unfollowed Pod",
+      artistName: "Indie Host",
+      feedUrl: "https://example.test/unfollowed.xml",
+      collectionViewUrl: "https://podcasts.apple.com/cn/podcast/unfollowed/id501?uo=4",
+    };
+    const ep = {
+      trackId: "9001",
+      trackName: "Direct Play Search Episode",
+      collectionId: "501",
+      collectionName: "Unfollowed Pod",
+      feedUrl: "https://example.test/unfollowed.xml",
+      collectionViewUrl: "https://podcasts.apple.com/cn/podcast/unfollowed/id501?uo=4",
+      episodeUrl: "https://cdn.example.test/direct.mp3",
+      description: "Play straight from search.",
+      published: "2026-12-11T10:00:00Z",
+      durationMs: 1_200_000,
+    };
+    serviceMock.podcastSearchGrouped.mockResolvedValueOnce({
+      query: "Unfollowed",
+      country: "US",
+      topResults: [{ kind: "episode", episode: ep }],
+      shows: [show],
+      channels: [],
+      episodes: [ep],
+    });
+    serviceMock.podcastPlayTransient.mockResolvedValue({
+      sessionId: 42,
+      episode: {
+        ...sampleEpisode,
+        id: "ephemeral:1234",
+        feedId: "",
+        title: ep.trackName,
+        feedTitle: ep.collectionName,
+        url: ep.episodeUrl,
+      },
+      showSettings: {
+        speed: 0,
+        sort: "",
+        skipBack: 15,
+        skipForward: 15,
+        skipIntro: 0,
+        skipOutro: 0,
+        completionSeconds: 0,
+        autoDownload: false,
+        autoCleanup: false,
+      },
+      playUrl: ep.episodeUrl,
+      offline: false,
+      ephemeral: true,
+      subscriptionUrl: ep.feedUrl,
+      startMs: 0,
+      rate: 1,
+      skipBack: 15,
+      skipForward: 15,
+    });
+    serviceMock.podcastBrowseShow
+      .mockResolvedValueOnce({
+        feed: { ...sampleFeed, id: "", subscribed: false, url: show.feedUrl, title: show.collectionName, author: show.artistName },
+        episodes: [
+          {
+            ...sampleEpisode,
+            id: "",
+            guid: "u-1",
+            title: "Show Detail Episode 1",
+            description: "First episode show notes",
+            url: "https://cdn.example.test/u1.mp3",
+          },
+        ],
+        episodesTruncated: true,
+        subscriptionUrl: show.feedUrl,
+      })
+      .mockResolvedValueOnce({
+        feed: { ...sampleFeed, id: "", subscribed: false, url: show.feedUrl, title: show.collectionName, author: show.artistName },
+        episodes: [
+          {
+            ...sampleEpisode,
+            id: "",
+            guid: "u-1",
+            title: "Show Detail Episode 1",
+            description: "First episode show notes",
+            url: "https://cdn.example.test/u1.mp3",
+          },
+          {
+            ...sampleEpisode,
+            id: "",
+            guid: "u-2",
+            title: "Show Detail Episode 2",
+            description: "Older episode show notes",
+            url: "https://cdn.example.test/u2.mp3",
+          },
+        ],
+        episodesTruncated: false,
+        subscriptionUrl: show.feedUrl,
+      });
+
+    useRadio.setState({ source: "podcast-discover" });
+    usePodcast.setState({ browseShowUrl: "", browseShowData: null });
+    render(<PodcastView />);
+
+    const searchInput = screen.getByPlaceholderText("Search Apple Podcasts…");
+    fireEvent.change(searchInput, { target: { value: "Unfollowed" } });
+    fireEvent.submit(searchInput.closest("form")!);
+
+    await waitFor(() => expect(screen.getAllByText("Direct Play Search Episode").length).toBeGreaterThan(0));
+
+    // Direct play from Discover search result calls podcastPlayTransient.
+    const playButtons = screen.getAllByRole("button", { name: "Play" });
+    fireEvent.click(playButtons[0]!);
+    await waitFor(() => {
+      expect(serviceMock.podcastPlayTransient).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Direct Play Search Episode",
+          url: "https://cdn.example.test/direct.mp3",
+          feedUrl: show.feedUrl,
+        }),
+      );
+    });
+
+    // Clicking "View show" opens inline PodcastBrowseShowDetail without modal, passing Apple fallback URL.
+    const viewButtons = screen.getAllByRole("button", { name: "View show" });
+    fireEvent.click(viewButtons[0]!);
+    await waitFor(() => {
+      expect(serviceMock.podcastBrowseShow).toHaveBeenCalledWith(
+        show.feedUrl,
+        show.collectionViewUrl,
+        50,
+      );
+      expect(screen.getByText("Show Detail Episode 1")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Load all episodes" })).toBeTruthy();
+    });
+
+    // Loading all episodes fetches full list.
+    fireEvent.click(screen.getByRole("button", { name: "Load all episodes" }));
+    await waitFor(() => {
+      expect(serviceMock.podcastBrowseShow).toHaveBeenLastCalledWith(
+        show.feedUrl,
+        show.collectionViewUrl,
+        0,
+      );
+      expect(screen.getByText("Show Detail Episode 2")).toBeTruthy();
+    });
+
+    // Clicking an episode in inline browse view triggers transient playback.
+    fireEvent.click(screen.getByText("Show Detail Episode 2"));
+    await waitFor(() => {
+      expect(serviceMock.podcastPlayTransient).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          title: "Show Detail Episode 2",
+          url: "https://cdn.example.test/u2.mp3",
+        }),
+      );
+    });
+
+    // Going back returns to search results.
+    fireEvent.click(screen.getByRole("button", { name: /Back to results/i }));
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Top Results" })).toBeTruthy());
+
+    // Quick "+" subscribe button on the show card subscribes directly without opening the detail view.
+    serviceMock.podcastSubscribe.mockResolvedValueOnce({
+      ...sampleFeed,
+      id: "feed-501",
+      url: show.feedUrl,
+      title: show.collectionName,
+      subscribed: true,
+    });
+    serviceMock.podcastListFeeds.mockResolvedValueOnce([
+      { ...sampleFeed, id: "feed-501", url: show.feedUrl, title: show.collectionName, subscribed: true },
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Subscribe" }));
+    await waitFor(() => {
+      expect(serviceMock.podcastSubscribe).toHaveBeenCalledWith(show.feedUrl);
+      expect(screen.getAllByRole("button", { name: /Subscribed/i }).length).toBeGreaterThan(0);
+    });
+    expect(usePodcast.getState().browseShowUrl).toBe("");
+  });
+
+  it("highlights and toggles pause on a Discover episode when backend resolves a local episode with a different URL", async () => {
+    const dirEp = {
+      trackId: "7001",
+      trackName: "Matched Episode",
+      episodeGuid: "guid-matched-1",
+      collectionId: "700",
+      collectionName: "Subscribed Pod",
+      feedUrl: "https://example.org/rss.xml",
+      episodeUrl: "https://apple-proxy.example.org/ep1-tracking.mp3",
+      localFeedId: "feed-1",
+    };
+    serviceMock.podcastSearchGrouped.mockResolvedValueOnce({
+      query: "Matched",
+      country: "US",
+      topResults: [{ kind: "episode", episode: dirEp }],
+      shows: [],
+      channels: [],
+      episodes: [dirEp],
+    });
+    // Backend matches local episode whose stored RSS enclosure URL differs from the directory URL.
+    serviceMock.podcastPlayTransient.mockResolvedValueOnce({
+      sessionId: 77,
+      episode: {
+        ...sampleEpisode,
+        id: "ep-local-1",
+        feedId: "feed-1",
+        guid: "guid-matched-1",
+        title: "Matched Episode",
+        url: "https://rss-cdn.example.org/ep1-canonical.mp3",
+      },
+      showSettings: {
+        speed: 0,
+        sort: "",
+        skipBack: 15,
+        skipForward: 15,
+        skipIntro: 0,
+        skipOutro: 0,
+        completionSeconds: 0,
+        autoDownload: false,
+        autoCleanup: false,
+      },
+      playUrl: "https://rss-cdn.example.org/ep1-canonical.mp3",
+      offline: false,
+      ephemeral: false,
+      startMs: 0,
+      rate: 1,
+      skipBack: 15,
+      skipForward: 15,
+    });
+
+    const togglePlay = vi.fn();
+    useRadio.setState({ source: "podcast-discover", togglePlay });
+    render(<PodcastView />);
+
+    const searchInput = screen.getByPlaceholderText("Search Apple Podcasts…");
+    fireEvent.change(searchInput, { target: { value: "Matched" } });
+    fireEvent.submit(searchInput.closest("form")!);
+    await waitFor(() => expect(screen.getAllByText("Matched Episode").length).toBeGreaterThan(0));
+
+    // Clicking Play passes episodeGuid and resolves to the local episode with a different URL.
+    fireEvent.click(screen.getAllByRole("button", { name: "Play" })[0]!);
+    await waitFor(() => {
+      expect(serviceMock.podcastPlayTransient).toHaveBeenCalledWith(
+        expect.objectContaining({
+          guid: "guid-matched-1",
+          url: "https://apple-proxy.example.org/ep1-tracking.mp3",
+          localFeedId: "feed-1",
+        }),
+      );
+    });
+
+    // Simulate active playback; the Discover card must match and toggle pause instead of replaying.
+    act(() => {
+      useRadio.setState({ playState: "playing" });
+    });
+    const pauseButtons = screen.getAllByRole("button", { name: "Pause" });
+    expect(pauseButtons.length).toBeGreaterThan(0);
+    fireEvent.click(pauseButtons[0]!);
+    expect(togglePlay).toHaveBeenCalledOnce();
+    expect(serviceMock.podcastPlayTransient).toHaveBeenCalledTimes(1);
+  });
+
+  it("handles multi-candidate browse response with null episodes without crashing or showing Subscribe", async () => {
+    usePodcast.setState({
+      browseShowUrl: "https://example.test/page",
+      browseShowData: {
+        feed: { ...sampleFeed, id: "", url: "", title: "", author: "", description: "", subscribed: false },
+        subscriptionUrl: "https://example.test/page",
+        episodes: null as unknown as PodcastEpisodeDetail[],
+        candidateUrls: ["https://a.test/rss", "https://b.test/rss"],
+      },
+      browseShowLoading: false,
+      browseShowError: "",
+    });
+
+    render(<PodcastBrowseShowDetail />);
+    expect(screen.getByText("https://a.test/rss")).toBeTruthy();
+    expect(screen.getByText("https://b.test/rss")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Subscribe" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Sort order" })).toBeNull();
+
+    expect(await usePodcast.getState().subscribeBrowseShow()).toBeNull();
+  });
+
+  it("sorts ascending-order browse feeds newest-first under default newest sort", () => {
+    usePodcast.setState({
+      browseShowUrl: sampleFeed.url,
+      browseShowData: {
+        feed: { ...sampleFeed, id: "", subscribed: false },
+        subscriptionUrl: sampleFeed.url,
+        episodes: [
+          { ...sampleEpisode, guid: "ep-old", title: "Older", published: "2026-01-15T10:00:00Z", sourceOrder: 0 },
+          { ...sampleEpisode, guid: "ep-new", title: "Latest", published: "2026-12-06T10:00:00Z", sourceOrder: 1 },
+        ],
+      },
+      browseShowLoading: false,
+      browseShowError: "",
+    });
+
+    const { container } = render(<PodcastBrowseShowDetail />);
+    const renderedTitles = () =>
+      Array.from(container.querySelectorAll("p[title]")).map((el) => el.getAttribute("title"));
+
+    expect(renderedTitles()).toEqual(["Latest", "Older"]);
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Sort order" }), { target: { value: "oldest" } });
+    expect(renderedTitles()).toEqual(["Older", "Latest"]);
+  });
+
+  it("labels Apple directory 200-episode cap clearly without claiming a full list or looping Load all", () => {
+    const cappedEpisodes = [
+      { ...sampleEpisode, guid: "ep-1", title: "Ep 1", published: "2026-12-06T10:00:00Z" },
+      { ...sampleEpisode, guid: "ep-2", title: "Ep 2", published: "2026-12-05T10:00:00Z" },
+    ];
+
+    // 1. Initial truncated page on a capped directory show labels the cap on the load button.
+    usePodcast.setState({
+      browseShowUrl: "https://podcasts.apple.com/cn/podcast/id1559695855",
+      browseShowData: {
+        feed: { ...sampleFeed, id: "", subscribed: false, url: "https://podcasts.apple.com/cn/podcast/id1559695855" },
+        subscriptionUrl: "https://podcasts.apple.com/cn/podcast/id1559695855",
+        episodes: cappedEpisodes,
+        episodesTruncated: true,
+        episodesCap: 200,
+      },
+      browseShowLoading: false,
+      browseShowLoadingAll: false,
+      browseShowError: "",
+    });
+
+    const { rerender } = render(<PodcastBrowseShowDetail />);
+    expect(screen.getByText(/2\+ episodes/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Load more episodes (up to 200)" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Load all episodes" })).toBeNull();
+
+    // 2. After loading up to the directory cap (episodesTruncated=false, episodesCap=200),
+    // shows "2+ episodes" + cap notice and hides the load button to prevent infinite loading.
+    act(() => {
+      usePodcast.setState({
+        browseShowData: {
+          feed: { ...sampleFeed, id: "", subscribed: false, url: "https://podcasts.apple.com/cn/podcast/id1559695855" },
+          subscriptionUrl: "https://podcasts.apple.com/cn/podcast/id1559695855",
+          episodes: cappedEpisodes,
+          episodesTruncated: false,
+          episodesCap: 200,
+        },
+      });
+    });
+    rerender(<PodcastBrowseShowDetail />);
+    expect(screen.getByText(/2\+ episodes/)).toBeTruthy();
+    expect(screen.queryByText(/\b2 episodes\b/)).toBeNull();
+    expect(screen.getByText("Showing up to 200 recent episodes (directory limit)")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Load/i })).toBeNull();
   });
 });

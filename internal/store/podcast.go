@@ -120,6 +120,37 @@ func (s *Store) ListPodcastFeeds(ctx context.Context, query string) ([]model.Pod
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	if len(feeds) > 0 {
+		aliasRows, aerr := s.db.QueryContext(ctx, `
+			SELECT a.feed_id, a.url
+			FROM podcast_aliases a
+			JOIN podcast_feeds f ON f.id = a.feed_id
+			WHERE f.subscribed = 1
+			ORDER BY a.feed_id, a.url
+		`)
+		if aerr != nil {
+			return nil, aerr
+		}
+		aliasByFeed := make(map[string][]string)
+		for aliasRows.Next() {
+			var fid, u string
+			if err := aliasRows.Scan(&fid, &u); err != nil {
+				aliasRows.Close()
+				return nil, err
+			}
+			aliasByFeed[fid] = append(aliasByFeed[fid], u)
+		}
+		if err := aliasRows.Err(); err != nil {
+			aliasRows.Close()
+			return nil, err
+		}
+		aliasRows.Close()
+		for i := range feeds {
+			if aliases := aliasByFeed[feeds[i].ID]; len(aliases) > 0 {
+				feeds[i].AliasURLs = aliases
+			}
+		}
+	}
 	// Stable case-insensitive sort by title then ID.
 	sortFeedsByTitle(feeds)
 	return feeds, nil
@@ -155,6 +186,16 @@ func (s *Store) GetPodcastFeed(feedID string) (model.PodcastFeed, error) {
 	var f model.PodcastFeed
 	if err := json.Unmarshal([]byte(raw), &f); err != nil {
 		return model.PodcastFeed{}, err
+	}
+	aliasRows, aerr := s.db.Query("SELECT url FROM podcast_aliases WHERE feed_id = ? ORDER BY url", feedID)
+	if aerr == nil {
+		for aliasRows.Next() {
+			var u string
+			if aliasRows.Scan(&u) == nil && u != "" {
+				f.AliasURLs = append(f.AliasURLs, u)
+			}
+		}
+		aliasRows.Close()
 	}
 	return f, nil
 }
@@ -209,20 +250,40 @@ func (s *Store) SubscribedPodcastURLMap() (map[string]string, error) {
 // SubscribePodcast creates or re-subscribes a podcast feed from a fetched preview.
 // Initial subscription does NOT flood the inbox with historical episodes.
 func (s *Store) SubscribePodcast(preview model.PodcastPreview, requestedURL string) (model.PodcastFeed, error) {
+	return s.SubscribePodcastWithAliases(preview, requestedURL)
+}
+
+// SubscribePodcastWithAliases creates or re-subscribes a podcast feed and records
+// any additional alias URLs (such as an upstream RSS feedUrl alongside an Apple
+// Podcasts canonical URL) for deduplication and directory matching.
+func (s *Store) SubscribePodcastWithAliases(preview model.PodcastPreview, requestedURL string, extraAliases ...string) (model.PodcastFeed, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return model.PodcastFeed{}, err
 	}
 	defer tx.Rollback()
 
-	existing, ok, err := podcastFeedByURLTx(tx, requestedURL)
-	if err != nil {
-		return model.PodcastFeed{}, err
+	candidates := make([]string, 0, 2+len(extraAliases))
+	if requestedURL != "" {
+		candidates = append(candidates, requestedURL)
 	}
-	if !ok && preview.Feed.URL != requestedURL {
-		existing, ok, err = podcastFeedByURLTx(tx, preview.Feed.URL)
+	if preview.Feed.URL != "" && preview.Feed.URL != requestedURL {
+		candidates = append(candidates, preview.Feed.URL)
+	}
+	candidates = append(candidates, extraAliases...)
+
+	var existing model.PodcastFeed
+	var ok bool
+	for _, cand := range candidates {
+		if cand == "" {
+			continue
+		}
+		existing, ok, err = podcastFeedByURLTx(tx, cand)
 		if err != nil {
 			return model.PodcastFeed{}, err
+		}
+		if ok {
+			break
 		}
 	}
 
@@ -244,12 +305,18 @@ func (s *Store) SubscribePodcast(preview model.PodcastPreview, requestedURL stri
 	if err := writePodcastFeedTx(tx, feed); err != nil {
 		return model.PodcastFeed{}, err
 	}
-	for _, alias := range []string{requestedURL, feed.URL} {
+	seenAlias := make(map[string]struct{}, len(candidates))
+	var savedAliases []string
+	for _, alias := range candidates {
 		if alias == "" {
 			continue
 		}
 		if _, err := tx.Exec("INSERT OR IGNORE INTO podcast_aliases(url, feed_id) VALUES(?, ?)", alias, feed.ID); err != nil {
 			return model.PodcastFeed{}, err
+		}
+		if _, dup := seenAlias[alias]; !dup {
+			seenAlias[alias] = struct{}{}
+			savedAliases = append(savedAliases, alias)
 		}
 	}
 	if _, err := mergePodcastEpisodesTx(tx, feed.ID, preview.Episodes, false); err != nil {
@@ -258,6 +325,7 @@ func (s *Store) SubscribePodcast(preview model.PodcastPreview, requestedURL stri
 	if err := tx.Commit(); err != nil {
 		return model.PodcastFeed{}, err
 	}
+	feed.AliasURLs = savedAliases
 	return feed, nil
 }
 
@@ -321,6 +389,16 @@ func (s *Store) RefreshMergePodcast(old model.PodcastFeed, preview *model.Podcas
 	}
 	if _, err := tx.Exec("INSERT OR IGNORE INTO podcast_aliases(url, feed_id) VALUES(?, ?)", feed.URL, feed.ID); err != nil {
 		return 0, err
+	}
+	if preview != nil {
+		for _, alias := range preview.Feed.AliasURLs {
+			if alias == "" {
+				continue
+			}
+			if _, err := tx.Exec("INSERT OR IGNORE INTO podcast_aliases(url, feed_id) VALUES(?, ?)", alias, feed.ID); err != nil {
+				return 0, err
+			}
+		}
 	}
 
 	newCount := 0
@@ -403,6 +481,7 @@ func writePodcastFeedTx(tx *sql.Tx, feed model.PodcastFeed) error {
 	canonical.UnplayedCount = 0
 	canonical.EpisodeCount = 0
 	canonical.Sort = ""
+	canonical.AliasURLs = nil
 	raw, err := json.Marshal(canonical)
 	if err != nil {
 		return err
@@ -428,6 +507,20 @@ func loadShowSettingsTx(tx *sql.Tx, feedID string) model.PodcastShowSettings {
 	return cfg
 }
 
+func parseEpisodeTime(raw string) (time.Time, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, false
+	}
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t, true
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t, true
+	}
+	return time.Time{}, false
+}
+
 func mergePodcastEpisodesTx(tx *sql.Tx, feedID string, episodes []model.PodcastEpisode, baseline bool) (int, error) {
 	settings := loadShowSettingsTx(tx, feedID)
 
@@ -436,17 +529,25 @@ func mergePodcastEpisodesTx(tx *sql.Tx, feedID string, episodes []model.PodcastE
 		raw string
 	}
 	existing := make(map[string]existingRow)
-	rows, err := tx.Query("SELECT identity, id, json FROM podcast_episodes WHERE feed_id = ?", feedID)
+	var oldestExistingTime time.Time
+	hasOldestExisting := false
+	rows, err := tx.Query("SELECT identity, id, published, json FROM podcast_episodes WHERE feed_id = ?", feedID)
 	if err != nil {
 		return 0, err
 	}
 	for rows.Next() {
-		var ident, id, raw string
-		if err := rows.Scan(&ident, &id, &raw); err != nil {
+		var ident, id, pub, raw string
+		if err := rows.Scan(&ident, &id, &pub, &raw); err != nil {
 			rows.Close()
 			return 0, err
 		}
 		existing[ident] = existingRow{id: id, raw: raw}
+		if t, ok := parseEpisodeTime(pub); ok {
+			if !hasOldestExisting || t.Before(oldestExistingTime) {
+				oldestExistingTime = t
+				hasOldestExisting = true
+			}
+		}
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -521,6 +622,19 @@ func mergePodcastEpisodesTx(tx *sql.Tx, feedID string, episodes []model.PodcastE
 			return 0, err
 		}
 		existing[identity] = existingRow{id: ep.ID, raw: newRaw}
+
+		// Older historical episodes backfilled when a fuller source (e.g. recovered RSS
+		// after an Apple Lookup cap) appears must be stored without flooding Inbox or
+		// triggering AutoDownload.
+		isHistoricalBackfill := false
+		if baseline && hasOldestExisting {
+			if epTime, ok := parseEpisodeTime(ep.Published); ok && epTime.Before(oldestExistingTime) {
+				isHistoricalBackfill = true
+			}
+		}
+		if isHistoricalBackfill {
+			continue
+		}
 		newCount++
 
 		if baseline {
@@ -621,6 +735,78 @@ func (s *Store) GetPodcastEpisode(episodeID string) (model.PodcastEpisodeDetail,
 	var feed model.PodcastFeed
 	_ = json.Unmarshal([]byte(feedRaw), &feed)
 	return decodeEpisodeDetail(epRaw, posMs, obsDurMs, completed, feed.Title, feed.Author, feed.Image, saved, queued, inInbox, dlRaw)
+}
+
+// FindPodcastEpisodeID looks up an existing local episode inside feedID using
+// reliable media identity only (GUID identity or enclosure URL). It never
+// falls back to title-only matching so newly published episodes with reused
+// titles are not aliased onto older episodes.
+func (s *Store) FindPodcastEpisodeID(feedID, guid, audioURL string) (string, bool, error) {
+	feedID = strings.TrimSpace(feedID)
+	if feedID == "" {
+		return "", false, nil
+	}
+	guid = strings.TrimSpace(guid)
+	audioURL = strings.TrimSpace(audioURL)
+
+	lookupIdentity := func(ident string) (string, bool, error) {
+		var id string
+		err := s.db.QueryRow(
+			"SELECT id FROM podcast_episodes WHERE feed_id = ? AND identity = ? LIMIT 1",
+			feedID, ident,
+		).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", false, nil
+		}
+		if err != nil {
+			return "", false, err
+		}
+		return id, true, nil
+	}
+
+	if guid != "" {
+		if id, ok, err := lookupIdentity("guid:" + guid); err != nil || ok {
+			return id, ok, err
+		}
+	}
+	if audioURL != "" {
+		if id, ok, err := lookupIdentity("url:" + audioURL); err != nil || ok {
+			return id, ok, err
+		}
+		// Episodes stored under a GUID identity still record their enclosure URL in JSON.
+		// Reject a URL match when both sides carry distinct non-empty GUIDs.
+		rows, err := s.db.Query(
+			"SELECT id, json FROM podcast_episodes WHERE feed_id = ? ORDER BY published DESC, source_order ASC, id ASC",
+			feedID,
+		)
+		if err != nil {
+			return "", false, err
+		}
+		var urlMatch string
+		for rows.Next() {
+			var id, raw string
+			if err := rows.Scan(&id, &raw); err != nil {
+				rows.Close()
+				return "", false, err
+			}
+			var ep model.PodcastEpisode
+			if json.Unmarshal([]byte(raw), &ep) == nil && ep.URL == audioURL {
+				if guid == "" || ep.GUID == "" || ep.GUID == guid {
+					urlMatch = id
+					break
+				}
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return "", false, err
+		}
+		rows.Close()
+		if urlMatch != "" {
+			return urlMatch, true, nil
+		}
+	}
+	return "", false, nil
 }
 
 // QueryPodcastLibrary runs a consistent paginated query across podcast collections.

@@ -7,6 +7,7 @@ import type {
   PodcastEpisodeDetail,
   PodcastPlayInfo,
   PodcastShowSettings,
+  PodcastTransientEpisode,
   Progress,
   Station,
   Status,
@@ -33,6 +34,25 @@ export type NowPlayingTab = "notes" | "chapters" | "bookmarks" | "subtitles";
 
 export function isPodcastSource(s: Source): s is PodcastNavSource {
   return s.startsWith("podcast-");
+}
+
+export function isMatchingPodcastEpisode(
+  state: Pick<RadioState, "mediaKind" | "episode" | "podcastSourceUrl">,
+  candidate: { url?: string; guid?: string; feedId?: string },
+): boolean {
+  if (state.mediaKind !== "podcast" || !state.episode) return false;
+  if (candidate.url && (state.episode.url === candidate.url || state.podcastSourceUrl === candidate.url)) {
+    return true;
+  }
+  if (
+    candidate.guid &&
+    state.episode.guid === candidate.guid &&
+    candidate.feedId &&
+    state.episode.feedId === candidate.feedId
+  ) {
+    return true;
+  }
+  return false;
 }
 
 const PAGE_SIZE = 50;
@@ -79,6 +99,10 @@ interface RadioState {
   episode: PodcastEpisodeDetail | null;
   podcastShowSettings: PodcastShowSettings | null;
   podcastOffline: boolean;
+  podcastEphemeral: boolean;
+  podcastSubscriptionUrl: string;
+  podcastSourceUrl: string;
+  podcastTransientRequest: PodcastTransientEpisode | null;
   podcastQueueMode: boolean;
   podcastExplicitNextIds: string[];
   skipBack: number;
@@ -104,6 +128,7 @@ interface RadioState {
   playLastStation: () => Promise<void>;
   playURL: (url: string) => Promise<void>;
   playPodcastEpisode: (episodeId: string, opts?: { fromStart?: boolean; queueMode?: boolean }) => Promise<void>;
+  playTransientPodcastEpisode: (req: PodcastTransientEpisode) => Promise<void>;
   seekPodcast: (seconds: number) => void;
   skipPodcast: (deltaSeconds: number) => void;
   setPodcastRate: (rate: number) => void;
@@ -294,6 +319,10 @@ async function startPlayback(load: () => Promise<PlayInfo>, failedStation?: Stat
       episode: null,
       podcastShowSettings: null,
       podcastOffline: false,
+      podcastEphemeral: false,
+      podcastSubscriptionUrl: "",
+      podcastSourceUrl: "",
+      podcastTransientRequest: null,
       podcastQueueMode: false,
       podcastExplicitNextIds: [],
       sessionId: info.sessionId,
@@ -337,6 +366,7 @@ async function startPodcastPlayback(
   load: () => Promise<PodcastPlayInfo>,
   queueMode: boolean,
   fromStart = false,
+  transientReq: PodcastTransientEpisode | null = null,
 ) {
   restoreSeq++;
   const seq = ++playSeq;
@@ -364,10 +394,11 @@ async function startPodcastPlayback(
       return;
     }
     pendingPlayback = false;
+    const ephemeral = Boolean(info.ephemeral);
     podcastSessionCompleted = Boolean(info.episode.completed);
     podcastSessionEnded = false;
     const startMs =
-      !fromStart && readySeek && readySeek.episodeId === info.episode.id
+      !fromStart && !ephemeral && readySeek && readySeek.episodeId === info.episode.id
         ? readySeek.positionMs
         : info.startMs;
     const candidates = info.fallbackUrl ? [info.playUrl, info.fallbackUrl] : [info.playUrl];
@@ -377,7 +408,11 @@ async function startPodcastPlayback(
       episode: info.episode,
       podcastShowSettings: info.showSettings,
       podcastOffline: info.offline,
-      podcastQueueMode: queueMode,
+      podcastEphemeral: ephemeral,
+      podcastSubscriptionUrl: info.subscriptionUrl ?? "",
+      podcastSourceUrl: transientReq?.url ?? "",
+      podcastTransientRequest: ephemeral ? transientReq : null,
+      podcastQueueMode: ephemeral ? false : queueMode,
       podcastExplicitNextIds: [],
       skipBack: info.skipBack || 15,
       skipForward: info.skipForward || 15,
@@ -399,7 +434,7 @@ async function startPodcastPlayback(
       completionSec: info.showSettings.completionSeconds || 0,
     });
     startProgressTimer();
-    if (useSettings.getState().value.subtitleShowBar) {
+    if (!ephemeral && useSettings.getState().value.subtitleShowBar) {
       void usePodcast.getState().loadTranscript(info.episode.id);
     }
   } catch (e) {
@@ -454,6 +489,10 @@ export const useRadio = create<RadioState>((set, get) => ({
   episode: null,
   podcastShowSettings: null,
   podcastOffline: false,
+  podcastEphemeral: false,
+  podcastSubscriptionUrl: "",
+  podcastSourceUrl: "",
+  podcastTransientRequest: null,
   podcastQueueMode: false,
   podcastExplicitNextIds: [],
   skipBack: 15,
@@ -529,7 +568,9 @@ export const useRadio = create<RadioState>((set, get) => ({
       }
       case "favorite":
         if (s.mediaKind === "radio" && s.station) void s.toggleFavorite(s.station);
-        else if (s.mediaKind === "podcast" && s.episode) void usePodcast.getState().toggleSaveEpisode(s.episode);
+        else if (s.mediaKind === "podcast" && s.episode && !s.podcastEphemeral) {
+          void usePodcast.getState().toggleSaveEpisode(s.episode);
+        }
         break;
       case "stop":
         if (canFlushPodcast(s) && s.episode) {
@@ -558,6 +599,7 @@ export const useRadio = create<RadioState>((set, get) => ({
           playbackError: "",
           podcastQueueMode: false,
           podcastExplicitNextIds: [],
+          podcastSourceUrl: "",
         });
         break;
       case "add":
@@ -743,12 +785,23 @@ export const useRadio = create<RadioState>((set, get) => ({
     }
   },
 
+  playTransientPodcastEpisode: async (req) => {
+    try {
+      await startPodcastPlayback(() => Service.podcastPlayTransient(req), false, false, req);
+    } catch (e) {
+      console.error("playTransientPodcastEpisode failed", e);
+      notifyError(e, () => get().playTransientPodcastEpisode(req));
+    }
+  },
+
   seekPodcast: (seconds) => {
     const s = get();
     if (s.mediaKind !== "podcast" || !s.episode) return;
     player.seek(seconds);
     const targetMs = Math.max(0, Math.round(player.currentTimeSec() * 1000));
-    usePodcast.getState().followSubtitlePosition(s.episode.id, targetMs);
+    if (!s.podcastEphemeral) {
+      usePodcast.getState().followSubtitlePosition(s.episode.id, targetMs);
+    }
     if (s.playState === "ready") {
       pendingReadySeek = {
         episodeId: s.episode.id,
@@ -764,7 +817,9 @@ export const useRadio = create<RadioState>((set, get) => ({
     if (s.mediaKind !== "podcast" || !s.episode) return;
     player.skipBy(deltaSeconds);
     const targetMs = Math.max(0, Math.round(player.currentTimeSec() * 1000));
-    usePodcast.getState().followSubtitlePosition(s.episode.id, targetMs);
+    if (!s.podcastEphemeral) {
+      usePodcast.getState().followSubtitlePosition(s.episode.id, targetMs);
+    }
     if (s.playState === "ready") {
       pendingReadySeek = {
         episodeId: s.episode.id,
@@ -806,7 +861,11 @@ export const useRadio = create<RadioState>((set, get) => ({
     }
     if (s.playState === "idle" || s.playState === "failed" || s.playState === "ready") {
       if (s.mediaKind === "podcast" && s.episode) {
-        void s.playPodcastEpisode(s.episode.id, { queueMode: s.podcastQueueMode });
+        if (s.podcastEphemeral && s.podcastTransientRequest) {
+          void s.playTransientPodcastEpisode(s.podcastTransientRequest);
+        } else {
+          void s.playPodcastEpisode(s.episode.id, { queueMode: s.podcastQueueMode });
+        }
         return;
       }
       if (s.station?.stationuuid) void s.playStation(s.station);
@@ -1012,6 +1071,9 @@ export const useRadio = create<RadioState>((set, get) => ({
       const sleepAtEnd = s.sleepTimer.mode === "end";
       if (sleepAtEnd) {
         void Service.setSleepTimer(0).then(applySleepTimer).catch(() => {});
+      }
+      if (s.podcastEphemeral) {
+        return;
       }
 
       const consumeAndAdvance = async () => {

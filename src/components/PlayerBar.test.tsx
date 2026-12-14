@@ -23,3 +23,34 @@ it("stops a connecting stream while keeping its station selected", () => {
   fireEvent.click(screen.getByTitle("View station details"));
   expect(useRadio.getState().nowPlayingOpen).toBe(false);
 });
+
+it("shows Preview label and hides CC subtitle toggle for ephemeral podcast playback", () => {
+  useRadio.setState({
+    mediaKind: "podcast",
+    station: null,
+    episode: {
+      id: "ephemeral:1",
+      feedId: "",
+      title: "Preview Ep",
+      description: "",
+      url: "https://example.test/ep.mp3",
+      positionMs: 0,
+      durationMs: 300_000,
+      completed: false,
+      sourceOrder: 0,
+      feedTitle: "Preview Show",
+      feedAuthor: "Host",
+      feedImage: "",
+      saved: false,
+      queued: false,
+      inInbox: false,
+      offlineAvailable: false,
+    },
+    podcastEphemeral: true,
+    playState: "playing",
+    sessionId: 5,
+  });
+  render(<PlayerBar />);
+  expect(screen.getByText("Preview Show · Preview")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Toggle live subtitles" })).toBeNull();
+});

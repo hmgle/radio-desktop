@@ -73,24 +73,25 @@ func (s PodcastShowSettings) Validate() error {
 
 // PodcastFeed represents a public RSS/Atom podcast subscription.
 type PodcastFeed struct {
-	ID            string `json:"id"`
-	URL           string `json:"url"`
-	Title         string `json:"title"`
-	Author        string `json:"author"`
-	Description   string `json:"description"`
-	Image         string `json:"image"`
-	Website       string `json:"website"`
-	Subscribed    bool   `json:"subscribed"`
-	ETag          string `json:"etag,omitempty"`
-	Modified      string `json:"modified,omitempty"`
-	RefreshedAt   string `json:"refreshedAt,omitempty"`
-	Error         string `json:"error,omitempty"`
-	Failures      int    `json:"failures"`
-	Revision      uint64 `json:"revision"`
-	NewFeedURL    string `json:"newFeedUrl,omitempty"`
-	UnplayedCount int    `json:"unplayedCount"`
-	EpisodeCount  int    `json:"episodeCount"`
-	Sort          string `json:"sort,omitempty"`
+	ID            string   `json:"id"`
+	URL           string   `json:"url"`
+	Title         string   `json:"title"`
+	Author        string   `json:"author"`
+	Description   string   `json:"description"`
+	Image         string   `json:"image"`
+	Website       string   `json:"website"`
+	Subscribed    bool     `json:"subscribed"`
+	ETag          string   `json:"etag,omitempty"`
+	Modified      string   `json:"modified,omitempty"`
+	RefreshedAt   string   `json:"refreshedAt,omitempty"`
+	Error         string   `json:"error,omitempty"`
+	Failures      int      `json:"failures"`
+	Revision      uint64   `json:"revision"`
+	NewFeedURL    string   `json:"newFeedUrl,omitempty"`
+	UnplayedCount int      `json:"unplayedCount"`
+	EpisodeCount  int      `json:"episodeCount"`
+	Sort          string   `json:"sort,omitempty"`
+	AliasURLs     []string `json:"aliasUrls,omitempty"`
 }
 
 // PodcastEpisode represents a single podcast episode with audio enclosure.
@@ -224,8 +225,31 @@ type PodcastPreview struct {
 	Feed              PodcastFeed      `json:"feed"`
 	Episodes          []PodcastEpisode `json:"episodes"`
 	EpisodesTruncated bool             `json:"episodesTruncated,omitempty"`
+	EpisodesCap       int              `json:"episodesCap,omitempty"`
 	SubscriptionURL   string           `json:"subscriptionUrl"`
 	CandidateURLs     []string         `json:"candidateUrls,omitempty"`
+}
+
+// PodcastTransientEpisode carries metadata for playing an unsubscribed or
+// directory-discovered episode without persisting it to the local library.
+type PodcastTransientEpisode struct {
+	Title           string           `json:"title"`
+	FeedTitle       string           `json:"feedTitle"`
+	FeedAuthor      string           `json:"feedAuthor,omitempty"`
+	FeedImage       string           `json:"feedImage,omitempty"`
+	FeedURL         string           `json:"feedUrl,omitempty"`
+	SubscriptionURL string           `json:"subscriptionUrl,omitempty"`
+	LocalFeedID     string           `json:"localFeedId,omitempty"`
+	GUID            string           `json:"guid,omitempty"`
+	Published       string           `json:"published,omitempty"`
+	Description     string           `json:"description,omitempty"`
+	Website         string           `json:"website,omitempty"`
+	URL             string           `json:"url"`
+	Mime            string           `json:"mime,omitempty"`
+	Bytes           int64            `json:"bytes,omitempty"`
+	DurationMs      int64            `json:"durationMs,omitempty"`
+	Chapters        []PodcastChapter `json:"chapters,omitempty"`
+	ChaptersURL     string           `json:"chaptersUrl,omitempty"`
 }
 
 // PodcastCategory describes one Apple Podcasts top-level category.
@@ -269,6 +293,7 @@ type PodcastDirectoryChannel struct {
 type PodcastDirectoryEpisode struct {
 	TrackID           string `json:"trackId"`
 	TrackName         string `json:"trackName"`
+	EpisodeGUID       string `json:"episodeGuid,omitempty"`
 	CollectionID      string `json:"collectionId,omitempty"`
 	CollectionName    string `json:"collectionName"`
 	FeedURL           string `json:"feedUrl,omitempty"`

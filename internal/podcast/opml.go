@@ -101,6 +101,7 @@ func (c *Client) ImportOPML(ctx context.Context, st *store.Store, data []byte) (
 		batch := urls[start:end]
 		type fetchRes struct {
 			preview *model.PodcastPreview
+			aliases []string
 			err     error
 		}
 		fetched := make([]fetchRes, len(batch))
@@ -109,6 +110,11 @@ func (c *Client) ImportOPML(ctx context.Context, st *store.Store, data []byte) (
 			wg.Add(1)
 			go func(idx int, rawURL string) {
 				defer wg.Done()
+				if IsApplePodcastURL(rawURL) {
+					p, aliases, ferr := c.FetchAppleOrRSS(ctx, rawURL, 0, false)
+					fetched[idx] = fetchRes{preview: p, aliases: aliases, err: ferr}
+					return
+				}
 				p, _, ferr := c.Fetch(ctx, rawURL, nil)
 				fetched[idx] = fetchRes{preview: p, err: ferr}
 			}(i, u)
@@ -142,7 +148,7 @@ func (c *Client) ImportOPML(ctx context.Context, st *store.Store, data []byte) (
 				})
 				continue
 			}
-			feed, err := st.SubscribePodcast(*res.preview, u)
+			feed, err := st.SubscribePodcastWithAliases(*res.preview, u, res.aliases...)
 			if err != nil {
 				report.Failed++
 				report.Results = append(report.Results, model.PodcastRefreshResult{

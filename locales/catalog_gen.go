@@ -2633,6 +2633,118 @@ func (msgs Messages) PodcastPreviewShow() string {
 	return Catalog.Format(msgs.locale, "podcastPreviewShow", nil)
 }
 
+// PodcastViewShow says "View show"
+// in the language the app shows.
+func PodcastViewShow() string { return In(i18n.Locale()).PodcastViewShow() }
+
+// PodcastViewShow says "View show"
+// in the language of msgs.
+func (msgs Messages) PodcastViewShow() string {
+	return Catalog.Format(msgs.locale, "podcastViewShow", nil)
+}
+
+// PodcastBackToDiscover says "Back to Discover"
+// in the language the app shows.
+func PodcastBackToDiscover() string { return In(i18n.Locale()).PodcastBackToDiscover() }
+
+// PodcastBackToDiscover says "Back to Discover"
+// in the language of msgs.
+func (msgs Messages) PodcastBackToDiscover() string {
+	return Catalog.Format(msgs.locale, "podcastBackToDiscover", nil)
+}
+
+// PodcastBackToChannel says "Back to channel"
+// in the language the app shows.
+func PodcastBackToChannel() string { return In(i18n.Locale()).PodcastBackToChannel() }
+
+// PodcastBackToChannel says "Back to channel"
+// in the language of msgs.
+func (msgs Messages) PodcastBackToChannel() string {
+	return Catalog.Format(msgs.locale, "podcastBackToChannel", nil)
+}
+
+// PodcastLoadAllEpisodes says "Load all episodes"
+// in the language the app shows.
+func PodcastLoadAllEpisodes() string { return In(i18n.Locale()).PodcastLoadAllEpisodes() }
+
+// PodcastLoadAllEpisodes says "Load all episodes"
+// in the language of msgs.
+func (msgs Messages) PodcastLoadAllEpisodes() string {
+	return Catalog.Format(msgs.locale, "podcastLoadAllEpisodes", nil)
+}
+
+// PodcastLoadingAllEpisodes says "Loading all episodes…"
+// in the language the app shows.
+func PodcastLoadingAllEpisodes() string { return In(i18n.Locale()).PodcastLoadingAllEpisodes() }
+
+// PodcastLoadingAllEpisodes says "Loading all episodes…"
+// in the language of msgs.
+func (msgs Messages) PodcastLoadingAllEpisodes() string {
+	return Catalog.Format(msgs.locale, "podcastLoadingAllEpisodes", nil)
+}
+
+// PodcastLoadMoreEpisodesCap says "Load more episodes (up to {cap, number})"
+// in the language the app shows.
+func PodcastLoadMoreEpisodesCap(cap int) string {
+	return In(i18n.Locale()).PodcastLoadMoreEpisodesCap(cap)
+}
+
+// PodcastLoadMoreEpisodesCap says "Load more episodes (up to {cap, number})"
+// in the language of msgs.
+func (msgs Messages) PodcastLoadMoreEpisodesCap(cap int) string {
+	return Catalog.Format(msgs.locale, "podcastLoadMoreEpisodesCap", map[string]any{"cap": cap})
+}
+
+// PodcastLoadingMoreEpisodes says "Loading more episodes…"
+// in the language the app shows.
+func PodcastLoadingMoreEpisodes() string { return In(i18n.Locale()).PodcastLoadingMoreEpisodes() }
+
+// PodcastLoadingMoreEpisodes says "Loading more episodes…"
+// in the language of msgs.
+func (msgs Messages) PodcastLoadingMoreEpisodes() string {
+	return Catalog.Format(msgs.locale, "podcastLoadingMoreEpisodes", nil)
+}
+
+// PodcastDirectoryCapHint says "Showing up to {cap, number} recent episodes (directory limit)"
+// in the language the app shows.
+func PodcastDirectoryCapHint(cap int) string { return In(i18n.Locale()).PodcastDirectoryCapHint(cap) }
+
+// PodcastDirectoryCapHint says "Showing up to {cap, number} recent episodes (directory limit)"
+// in the language of msgs.
+func (msgs Messages) PodcastDirectoryCapHint(cap int) string {
+	return Catalog.Format(msgs.locale, "podcastDirectoryCapHint", map[string]any{"cap": cap})
+}
+
+// PodcastSubscribeShow says "Subscribe to show"
+// in the language the app shows.
+func PodcastSubscribeShow() string { return In(i18n.Locale()).PodcastSubscribeShow() }
+
+// PodcastSubscribeShow says "Subscribe to show"
+// in the language of msgs.
+func (msgs Messages) PodcastSubscribeShow() string {
+	return Catalog.Format(msgs.locale, "podcastSubscribeShow", nil)
+}
+
+// PodcastPreviewBadge says "Preview"
+// in the language the app shows.
+func PodcastPreviewBadge() string { return In(i18n.Locale()).PodcastPreviewBadge() }
+
+// PodcastPreviewBadge says "Preview"
+// in the language of msgs.
+func (msgs Messages) PodcastPreviewBadge() string {
+	return Catalog.Format(msgs.locale, "podcastPreviewBadge", nil)
+}
+
+// PodcastOpenSubscribedShow says "Open in subscriptions"
+// in the language the app shows.
+func PodcastOpenSubscribedShow() string { return In(i18n.Locale()).PodcastOpenSubscribedShow() }
+
+// PodcastOpenSubscribedShow says "Open in subscriptions"
+// in the language of msgs.
+func (msgs Messages) PodcastOpenSubscribedShow() string {
+	return Catalog.Format(msgs.locale, "podcastOpenSubscribedShow", nil)
+}
+
 // PodcastEmptySubscriptions says "No podcast subscriptions yet. Discover shows or add an RSS link."
 // in the language the app shows.
 func PodcastEmptySubscriptions() string { return In(i18n.Locale()).PodcastEmptySubscriptions() }

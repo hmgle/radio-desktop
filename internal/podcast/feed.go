@@ -38,6 +38,7 @@ const (
 	requestTimeout         = 25 * time.Second
 	feedRequestTimeout     = 60 * time.Second
 	DefaultPreviewEpisodes = 8
+	DefaultBrowseEpisodes  = 50
 	podcastNS              = "https://podcastindex.org/namespace/1.0"
 	podloveChapterNS       = "http://podlove.org/simple-chapters"
 )
@@ -299,6 +300,32 @@ func (c *Client) FetchPreviewWithDiscovery(ctx context.Context, rawURL string, m
 	})
 }
 
+// FetchBrowse retrieves a browsable feed snapshot with episode descriptions and
+// chapters intact. When maxEpisodes > 0, streaming stops early after maxEpisodes
+// items; when maxEpisodes == 0, all episodes up to the parser limit are read.
+func (c *Client) FetchBrowse(ctx context.Context, rawURL string, maxEpisodes int) (*model.PodcastPreview, bool, error) {
+	if maxEpisodes < 0 {
+		maxEpisodes = DefaultBrowseEpisodes
+	}
+	return c.fetch(ctx, rawURL, nil, parseOptions{
+		maxBytes:            maxRSSFeedBytes,
+		previewEpisodeLimit: maxEpisodes,
+	})
+}
+
+// FetchBrowseWithDiscovery retrieves a browsable feed snapshot, falling back to
+// HTML feed discovery when the document is a webpage.
+func (c *Client) FetchBrowseWithDiscovery(ctx context.Context, rawURL string, maxEpisodes int) (*model.PodcastPreview, bool, error) {
+	if maxEpisodes < 0 {
+		maxEpisodes = DefaultBrowseEpisodes
+	}
+	return c.fetch(ctx, rawURL, nil, parseOptions{
+		maxBytes:            maxRSSFeedBytes,
+		previewEpisodeLimit: maxEpisodes,
+		allowHTMLDiscovery:  true,
+	})
+}
+
 func (c *Client) fetch(ctx context.Context, rawURL string, old *model.PodcastFeed, opts parseOptions) (*model.PodcastPreview, bool, error) {
 	current, err := ValidateURL(rawURL, nil)
 	if err != nil {
@@ -463,9 +490,12 @@ func (c *Client) Discover(ctx context.Context, rawURL string) ([]string, error) 
 	return drainAndDiscoverHTML(capR, resp.Body, finalURL)
 }
 
-func (c *Client) discoverApple(ctx context.Context, u *url.URL) ([]string, error) {
-	var id string
-	for _, seg := range strings.Split(strings.Trim(u.Path, "/"), "/") {
+func parseApplePodcastURL(u *url.URL) (id, country string) {
+	if u == nil {
+		return "", ""
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	for _, seg := range parts {
 		if after, ok := strings.CutPrefix(seg, "id"); ok && after != "" && isASCIIAllDigits(after) {
 			id = after
 		}
@@ -475,12 +505,55 @@ func (c *Client) discoverApple(ctx context.Context, u *url.URL) ([]string, error
 			id = qid
 		}
 	}
+	if len(parts) > 0 && len(parts[0]) == 2 && isASCIIAlpha(parts[0]) {
+		country = strings.ToLower(parts[0])
+	}
+	return id, country
+}
+
+func canonicalApplePodcastURL(id, country string) string {
+	if country != "" {
+		return fmt.Sprintf("https://podcasts.apple.com/%s/podcast/id%s", strings.ToLower(country), id)
+	}
+	return fmt.Sprintf("https://podcasts.apple.com/podcast/id%s", id)
+}
+
+// ApplePodcastIDKey returns a region- and slug-independent identity key
+// ("apple-id:<digits>") for Apple Podcasts URLs, or "" for other URLs.
+func ApplePodcastIDKey(raw string) string {
+	u, err := ValidateURL(raw, nil)
+	if err != nil || !IsApplePodcastURL(u.String()) {
+		return ""
+	}
+	id, _ := parseApplePodcastURL(u)
+	if id == "" {
+		return ""
+	}
+	return "apple-id:" + id
+}
+
+// CanonicalApplePodcastURL returns the normalized Apple Podcasts show URL
+// (without slug or query string) if raw is a valid Apple Podcasts show URL.
+func CanonicalApplePodcastURL(raw string) string {
+	u, err := ValidateURL(raw, nil)
+	if err != nil || !IsApplePodcastURL(u.String()) {
+		return ""
+	}
+	id, cc := parseApplePodcastURL(u)
+	if id == "" {
+		return ""
+	}
+	return canonicalApplePodcastURL(id, cc)
+}
+
+func (c *Client) discoverApple(ctx context.Context, u *url.URL) ([]string, error) {
+	id, country := parseApplePodcastURL(u)
 	if id == "" {
 		return nil, ErrNoPublicFeed
 	}
 	params := url.Values{"id": {id}}
-	if parts := strings.Split(strings.Trim(u.Path, "/"), "/"); len(parts) > 0 && len(parts[0]) == 2 && isASCIIAlpha(parts[0]) {
-		params.Set("country", strings.ToLower(parts[0]))
+	if country != "" {
+		params.Set("country", country)
 	}
 	rows, err := c.appleJSON(ctx, "lookup", params)
 	if err != nil {

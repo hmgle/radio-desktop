@@ -81,6 +81,18 @@ func (r *relay) typedURL(raw string, kind resourceKind) string {
 	return r.base + "/" + sig + "/" + encoded + "/" + string(kind)
 }
 
+func (r *relay) isSignedURL(raw string, wantKind resourceKind) bool {
+	if !strings.HasPrefix(raw, r.base+"/") {
+		return false
+	}
+	parts := strings.Split(strings.TrimPrefix(raw, r.base+"/"), "/")
+	if len(parts) != 3 || resourceKind(parts[2]) != wantKind {
+		return false
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(parts[0])
+	return err == nil && hmac.Equal(sig, r.signature(parts[1], wantKind))
+}
+
 func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// Exact Host and per-process signatures prevent DNS rebinding and
 	// unauthenticated callers from turning this into an open forward proxy.

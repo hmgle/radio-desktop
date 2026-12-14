@@ -65,6 +65,7 @@ export default function App() {
       const podcastSubtitles =
         state.mediaKind === "podcast" &&
         state.episode &&
+        !state.podcastEphemeral &&
         !interactive &&
         !state.settingsOpen &&
         !e.metaKey &&

@@ -17,6 +17,10 @@ vi.mock("../mygo", () => ({
     podcastListBookmarks: vi.fn().mockResolvedValue([]),
     podcastLoadTranscriptDetailed: vi.fn(),
     podcastLoadFeedTranscript: vi.fn(),
+    podcastSubscribe: vi.fn(),
+    podcastUnsubscribe: vi.fn().mockResolvedValue(undefined),
+    podcastListFeeds: vi.fn().mockResolvedValue([]),
+    podcastLibrary: vi.fn().mockResolvedValue({ items: [], total: 0, offset: 0, hasMore: false }),
   },
   events: {},
 }));
@@ -310,4 +314,227 @@ it("avoids re-rendering 2000 subtitle rows on playback ticks within the same cue
   // Advancing into cue 1 updates the active row.
   act(() => { usePlaybackTime.setState({ currentTime: 2.1 }); });
   expect(screen.getByText("line 1").closest("button")!.className).toContain("font-semibold");
+});
+
+it("hides download/bookmarks/subtitles for ephemeral episodes and allows subscribing without stopping playback", async () => {
+  const ep = {
+    id: "ephemeral:abc",
+    feedId: "",
+    title: "Audition Episode",
+    description: "Preview show notes",
+    url: "https://example.test/audition.mp3",
+    positionMs: 0,
+    durationMs: 600_000,
+    completed: false,
+    sourceOrder: 0,
+    feedTitle: "Audition Show",
+    feedAuthor: "Host",
+    feedImage: "",
+    saved: false,
+    queued: false,
+    inInbox: false,
+    offlineAvailable: false,
+  };
+  const subscribedFeed = {
+    id: "feed-new",
+    url: "https://example.test/feed.xml",
+    title: "Audition Show",
+    author: "Host",
+    description: "",
+    image: "",
+    website: "",
+    subscribed: true,
+    failures: 0,
+    revision: 1,
+    unplayedCount: 1,
+    episodeCount: 1,
+    aliasUrls: ["https://example.test/feed.xml"],
+  };
+  vi.mocked(Service.podcastSubscribe).mockResolvedValueOnce(subscribedFeed);
+  vi.mocked(Service.podcastListFeeds).mockResolvedValue([subscribedFeed]);
+  const loadBookmarks = vi.fn();
+  const loadChapters = vi.fn();
+  const seekPodcast = vi.fn();
+  usePodcast.setState({
+    feeds: [],
+    feedsLoaded: true,
+    subscribedByUrlKey: {},
+    subscribingUrls: {},
+    loadChapters,
+    loadBookmarks,
+  });
+  useRadio.setState({
+    mediaKind: "podcast",
+    station: null,
+    episode: ep,
+    playState: "playing",
+    podcastEphemeral: true,
+    podcastSubscriptionUrl: "https://example.test/feed.xml",
+    podcastTransientRequest: {
+      title: ep.title,
+      feedTitle: ep.feedTitle,
+      url: ep.url,
+      feedUrl: "https://example.test/feed.xml",
+      subscriptionUrl: "https://example.test/feed.xml",
+    },
+    nowPlayingOpen: true,
+    nowPlayingTab: "subtitles",
+    seekPodcast,
+  });
+
+  render(<NowPlayingLayer />);
+
+  // Falls back to Show Notes, hides Bookmarks/Subtitles tabs and Download button.
+  expect(screen.getByText("Preview show notes")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Chapters" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Bookmarks" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Subtitles" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Download" })).toBeNull();
+  expect(loadChapters).toHaveBeenCalledWith("ephemeral:abc");
+  expect(loadBookmarks).not.toHaveBeenCalled();
+
+  // Play from start seeks to 0 while playing instead of calling podcastPlayEpisode.
+  fireEvent.click(screen.getByRole("button", { name: "Play from start" }));
+  expect(seekPodcast).toHaveBeenCalledWith(0);
+
+  // Clicking "Subscribe to show" subscribes without stopping playback.
+  fireEvent.click(screen.getByRole("button", { name: "Subscribe to show" }));
+  await waitFor(() => {
+    expect(Service.podcastSubscribe).toHaveBeenCalledWith("https://example.test/feed.xml");
+    expect(screen.getByRole("button", { name: /Subscribed/i })).toBeTruthy();
+  });
+  expect(useRadio.getState().playState).toBe("playing");
+});
+
+it("does not leak show A subscribe result onto show B and syncs Apple/RSS aliases and unsubscribe across reopens", async () => {
+  const epA = {
+    id: "ephemeral:show-a",
+    feedId: "",
+    title: "Show A Episode",
+    description: "Notes A",
+    url: "https://media.example.test/a.m4a",
+    positionMs: 0,
+    durationMs: 300_000,
+    completed: false,
+    sourceOrder: 0,
+    feedTitle: "Show A",
+    feedAuthor: "Host A",
+    feedImage: "",
+    saved: false,
+    queued: false,
+    inInbox: false,
+    offlineAvailable: false,
+  };
+  const epB = {
+    ...epA,
+    id: "ephemeral:show-b",
+    title: "Show B Episode",
+    feedTitle: "Show B",
+    url: "https://media.example.test/b.m4a",
+  };
+  const searchAppleA = "https://podcasts.apple.com/cn/podcast/show-a/id1559695855?uo=4";
+  const canonicalAppleA = "https://podcasts.apple.com/cn/podcast/id1559695855";
+  const redirectedRssA = "https://new-cdn.example.test/show-a.xml";
+  const subFeedA = {
+    id: "feed-a",
+    url: redirectedRssA,
+    title: "Show A",
+    author: "Host A",
+    description: "",
+    image: "",
+    website: "",
+    subscribed: true,
+    failures: 0,
+    revision: 1,
+    unplayedCount: 1,
+    episodeCount: 1,
+    aliasUrls: [canonicalAppleA, "https://feed.xyzfm.space/show-a"],
+  };
+
+  let resolveSubA!: (feed: typeof subFeedA) => void;
+  vi.mocked(Service.podcastSubscribe).mockReturnValueOnce(new Promise((r) => { resolveSubA = r; }));
+  vi.mocked(Service.podcastListFeeds).mockResolvedValue([subFeedA]);
+
+  usePodcast.setState({
+    feeds: [],
+    feedsLoaded: true,
+    subscribedByUrlKey: {},
+    subscribingUrls: {},
+    loadChapters: vi.fn(),
+    loadBookmarks: vi.fn(),
+  });
+  useRadio.setState({
+    mediaKind: "podcast",
+    station: null,
+    episode: epA,
+    playState: "playing",
+    podcastEphemeral: true,
+    podcastSubscriptionUrl: searchAppleA,
+    podcastTransientRequest: {
+      title: epA.title,
+      feedTitle: epA.feedTitle,
+      url: epA.url,
+      feedUrl: "https://feed.xyzfm.space/show-a",
+      subscriptionUrl: searchAppleA,
+    },
+    nowPlayingOpen: true,
+    nowPlayingTab: "notes",
+  });
+
+  const { unmount } = render(<NowPlayingLayer />);
+
+  // Start subscribing show A, then switch to show B before show A resolves.
+  fireEvent.click(screen.getByRole("button", { name: "Subscribe to show" }));
+  expect(screen.getByRole("button", { name: "Subscribing…" })).toBeTruthy();
+
+  act(() => {
+    useRadio.setState({
+      episode: epB,
+      podcastSubscriptionUrl: "https://example.test/show-b.xml",
+      podcastTransientRequest: {
+        title: epB.title,
+        feedTitle: epB.feedTitle,
+        url: epB.url,
+        feedUrl: "https://example.test/show-b.xml",
+        subscriptionUrl: "https://example.test/show-b.xml",
+      },
+    });
+  });
+  expect(screen.getByRole("button", { name: "Subscribe to show" })).toBeTruthy();
+
+  // Show A finishes subscribing -> show B MUST stay unsubscribed!
+  await act(async () => {
+    resolveSubA(subFeedA);
+    await Promise.resolve();
+  });
+  await waitFor(() => expect(usePodcast.getState().feeds).toHaveLength(1));
+  expect(screen.getByRole("button", { name: "Subscribe to show" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Subscribed/i })).toBeNull();
+
+  // Reopen NowPlayingLayer on show A with a different normalized Apple/RSS URL (loaded from feeds + aliases).
+  unmount();
+  usePodcast.setState({ feeds: [subFeedA], subscribedByUrlKey: {} });
+  useRadio.setState({
+    episode: epA,
+    podcastSubscriptionUrl: searchAppleA,
+    podcastTransientRequest: {
+      title: epA.title,
+      feedTitle: epA.feedTitle,
+      url: epA.url,
+      feedUrl: "https://feed.xyzfm.space/show-a",
+      subscriptionUrl: searchAppleA,
+    },
+    nowPlayingOpen: true,
+  });
+  render(<NowPlayingLayer />);
+  expect(screen.getByRole("button", { name: /Subscribed/i })).toBeTruthy();
+
+  // Unsubscribing show A syncs NowPlayingLayer back to "Subscribe to show".
+  vi.mocked(Service.podcastListFeeds).mockResolvedValueOnce([]);
+  await act(async () => {
+    await usePodcast.getState().unsubscribeFeed("feed-a");
+  });
+  await waitFor(() => {
+    expect(screen.getByRole("button", { name: "Subscribe to show" })).toBeTruthy();
+  });
 });

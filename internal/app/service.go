@@ -113,6 +113,9 @@ type Service struct {
 	speechMgr     *speech.Manager
 	subtitles     *subtitleController
 
+	browseCacheMu sync.Mutex
+	browseCache   map[string]podcastBrowseCacheEntry
+
 	// Optional test hooks for deterministic concurrency & lifecycle tests.
 	subtitleCheckFn    func(ctx context.Context, cfg speech.Config) error
 	subtitleGenerateFn func(ctx context.Context, params podcast.ProgressiveParams) ([]model.PodcastTranscriptCue, error)
@@ -146,6 +149,7 @@ type Service struct {
 	currentUUID         string
 	currentEpisodeID    string
 	currentEpisodeMedia model.PodcastEpisodeMedia
+	transientEpisode    *model.PodcastEpisodeDetail
 	stoppedPodcast      podcastSessionSnapshot
 	sidecar             *icy.Sidecar
 	sessionID           uint64
@@ -189,8 +193,9 @@ func CurrentFavorite(s *Service) bool {
 	s.mu.Lock()
 	uuid := s.currentUUID
 	epID := s.currentEpisodeID
+	transient := s.transientEpisode != nil
 	s.mu.Unlock()
-	if s.store == nil {
+	if s.store == nil || transient {
 		return false
 	}
 	if epID != "" {
@@ -465,13 +470,13 @@ func StopPlayback(s *Service) {
 }
 
 func (s *Service) stopPlaybackLocked() *icy.Sidecar {
-	if s.currentEpisodeID != "" {
+	if s.currentEpisodeID != "" && s.transientEpisode == nil {
 		s.stoppedPodcast = podcastSessionSnapshot{
 			sessionID: s.sessionID,
 			episodeID: s.currentEpisodeID,
 			media:     s.currentEpisodeMedia,
 		}
-	} else if s.currentUUID != "" {
+	} else if s.currentUUID != "" || s.transientEpisode != nil {
 		s.stoppedPodcast = podcastSessionSnapshot{}
 	}
 	s.sessionID++ // invalidate reports still queued for the stopped session
@@ -481,6 +486,7 @@ func (s *Service) stopPlaybackLocked() *icy.Sidecar {
 	s.currentUUID = ""
 	s.currentEpisodeID = ""
 	s.currentEpisodeMedia = model.PodcastEpisodeMedia{}
+	s.transientEpisode = nil
 	s.np.clear()
 	return sc
 }
@@ -682,6 +688,7 @@ func (s *Service) selectPlayback(info *PlayInfo) error {
 	s.currentUUID = info.Station.StationUUID
 	s.currentEpisodeID = ""
 	s.currentEpisodeMedia = model.PodcastEpisodeMedia{}
+	s.transientEpisode = nil
 	s.stoppedPodcast = podcastSessionSnapshot{}
 	s.np.setStation(info.Station.Name, info.Station.Country)
 	s.np.setArtURL(info.Station.Favicon)

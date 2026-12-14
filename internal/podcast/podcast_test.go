@@ -1326,6 +1326,169 @@ func TestFeedRootErrorAndSinglePassHTMLDiscovery(t *testing.T) {
 	}
 }
 
+func TestFetchAppleShow(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		id := r.URL.Query().Get("id")
+		if id == "999999" {
+			_, _ = io.WriteString(w, `{"resultCount":1,"results":[{"wrapperType":"track","kind":"podcast","collectionId":999999,"collectionName":"Apple Only Show"}]}`)
+			return
+		}
+		if id == "12345" {
+			_, _ = io.WriteString(w, `{
+				"resultCount": 2,
+				"results": [
+					{"wrapperType":"track","kind":"podcast","collectionId":12345,"collectionName":"Small Apple Show","artistName":"Host","trackCount":1},
+					{"wrapperType":"podcastEpisode","kind":"podcast-episode","trackId":1,"trackName":"Only Ep","episodeGuid":"only-1","episodeUrl":"https://media.example.test/only.mp3","releaseDate":"2026-12-10T12:00:00Z"}
+				]
+			}`)
+			return
+		}
+		if id == "1559695855" {
+			_, _ = io.WriteString(w, `{
+				"resultCount": 3,
+				"results": [
+					{
+						"wrapperType": "track",
+						"kind": "podcast",
+						"collectionId": 1559695855,
+						"collectionName": "知行小酒馆",
+						"artistName": "有知有行",
+						"artworkUrl600": "https://art.example.test/cover.jpg",
+						"feedUrl": "https://feed.xyzfm.space/j8yp8gxkmgqr",
+						"collectionViewUrl": "https://podcasts.apple.com/cn/podcast/show/id1559695855?uo=4",
+						"trackCount": 262
+					},
+					{
+						"wrapperType": "podcastEpisode",
+						"kind": "podcast-episode",
+						"trackId": 10001,
+						"trackName": "E262 Episode",
+						"episodeGuid": "guid-262",
+						"episodeUrl": "https://media.xyzcdn.net/ep262.m4a",
+						"episodeContentType": "audio",
+						"episodeFileExtension": "m4a",
+						"releaseDate": "2026-12-11T12:00:00Z",
+						"trackTimeMillis": 4093000,
+						"description": "Line 1\nLine 2",
+						"trackViewUrl": "https://podcasts.apple.com/cn/podcast/ep/id1559695855?i=10001"
+					},
+					{
+						"wrapperType": "podcastEpisode",
+						"kind": "podcast-episode",
+						"trackId": 10002,
+						"trackName": "E261 Episode",
+						"episodeUrl": "https://media.xyzcdn.net/ep261.mp3",
+						"episodeFileExtension": "mp3",
+						"releaseDate": "2026-12-02T12:00:00Z",
+						"trackTimeMillis": 3000000
+					}
+				]
+			}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.Client().Transport)
+	c.appleBase = srv.URL
+	ctx := context.Background()
+
+	prev, aliases, err := c.FetchAppleShow(ctx, "https://podcasts.apple.com/cn/podcast/id1559695855", 50)
+	if err != nil {
+		t.Fatalf("FetchAppleShow: %v", err)
+	}
+	if prev.Feed.Title != "知行小酒馆" || prev.Feed.Author != "有知有行" || prev.Feed.URL != "https://podcasts.apple.com/cn/podcast/id1559695855" {
+		t.Fatalf("unexpected feed metadata: %+v", prev.Feed)
+	}
+	if !prev.EpisodesTruncated || prev.EpisodesCap != maxAppleLookupEpisodes || len(prev.Episodes) != 2 {
+		t.Fatalf("expected 2 episodes with truncated=true cap=%d (trackCount=262, limit=50), got len=%d truncated=%v cap=%d", maxAppleLookupEpisodes, len(prev.Episodes), prev.EpisodesTruncated, prev.EpisodesCap)
+	}
+	if prev.Episodes[0].GUID != "guid-262" || prev.Episodes[0].Mime != "audio/mp4" || prev.Episodes[0].Description != "Line 1\n\nLine 2" {
+		t.Fatalf("unexpected ep0: %+v", prev.Episodes[0])
+	}
+	if prev.Episodes[1].GUID != "apple:10002" || prev.Episodes[1].Mime != "audio/mpeg" {
+		t.Fatalf("unexpected ep1: %+v", prev.Episodes[1])
+	}
+	joinedAliases := strings.Join(aliases, ",")
+	if !strings.Contains(joinedAliases, "https://feed.xyzfm.space/j8yp8gxkmgqr") {
+		t.Fatalf("expected upstream feedUrl in aliases, got %+v", aliases)
+	}
+
+	// Full lookup (limit=0 -> 200) does not claim truncated because Apple caps at 200,
+	// but DOES report EpisodesCap so the UI indicates the directory cap instead of claiming a full feed.
+	fullPrev, _, err := c.FetchAppleShow(ctx, "https://podcasts.apple.com/cn/podcast/id1559695855", 0)
+	if err != nil {
+		t.Fatalf("FetchAppleShow(0): %v", err)
+	}
+	if fullPrev.EpisodesTruncated || fullPrev.EpisodesCap != maxAppleLookupEpisodes {
+		t.Fatalf("expected full Apple lookup (limit=0) truncated=false cap=%d, got truncated=%v cap=%d", maxAppleLookupEpisodes, fullPrev.EpisodesTruncated, fullPrev.EpisodesCap)
+	}
+
+	// Show within Apple's directory cap reports neither truncated nor capped.
+	smallPrev, _, err := c.FetchAppleShow(ctx, "https://podcasts.apple.com/cn/podcast/id12345", 0)
+	if err != nil {
+		t.Fatalf("FetchAppleShow(small): %v", err)
+	}
+	if smallPrev.EpisodesTruncated || smallPrev.EpisodesCap != 0 {
+		t.Fatalf("expected small Apple show truncated=false cap=0, got truncated=%v cap=%d", smallPrev.EpisodesTruncated, smallPrev.EpisodesCap)
+	}
+
+	// Show with no playable episodes returns ErrNoPublicFeed.
+	if _, _, err := c.FetchAppleShow(ctx, "https://podcasts.apple.com/cn/podcast/id999999", 50); !errors.Is(err, ErrNoPublicFeed) {
+		t.Fatalf("expected ErrNoPublicFeed for episode-less show, got %v", err)
+	}
+}
+
+func TestAnnotateMatchesNormalizedAppleIDs(t *testing.T) {
+	// Simulate subscribing via Search where RSS succeeded and the Search Apple URL
+	// (with slug + ?uo=4) was persisted as an alias.
+	subscribed := map[string]string{
+		"https://feed.example.test/show.xml":                                "feed-1",
+		"https://podcasts.apple.com/cn/podcast/some-slug/id1559695855?uo=4": "feed-1",
+	}
+	// Charts only carry /cn/podcast/id1559695855 (no slug, no query, no feedUrl).
+	chartItems := []model.PodcastDirectoryItem{
+		{
+			CollectionID:      "1559695855",
+			CollectionName:    "知行小酒馆",
+			CollectionViewURL: "https://podcasts.apple.com/cn/podcast/id1559695855",
+		},
+		{
+			CollectionID:      "1559695855",
+			CollectionName:    "知行小酒馆 (US storefront)",
+			CollectionViewURL: "https://podcasts.apple.com/us/podcast/id1559695855",
+		},
+		{
+			CollectionID:      "999999999",
+			CollectionName:    "Other Show",
+			CollectionViewURL: "https://podcasts.apple.com/cn/podcast/id999999999",
+		},
+	}
+	AnnotateDirectoryItems(chartItems, subscribed)
+	if chartItems[0].LocalFeedID != "feed-1" || chartItems[1].LocalFeedID != "feed-1" {
+		t.Fatalf("expected normalized Apple ID match for chart items, got %+v", chartItems)
+	}
+	if chartItems[2].LocalFeedID != "" {
+		t.Fatalf("unrelated show should not match, got %+v", chartItems[2])
+	}
+
+	searchRes := &model.PodcastSearchResult{
+		Episodes: []model.PodcastDirectoryEpisode{
+			{
+				TrackID:           "ep-1",
+				TrackName:         "Ep 1",
+				CollectionViewURL: "https://itunes.apple.com/podcast/id1559695855",
+			},
+		},
+	}
+	AnnotateSearchResult(searchRes, subscribed)
+	if searchRes.Episodes[0].LocalFeedID != "feed-1" {
+		t.Fatalf("expected normalized Apple ID match on search episode, got %+v", searchRes.Episodes[0])
+	}
+}
+
 type dataAndErrorReader struct {
 	data []byte
 	err  error
