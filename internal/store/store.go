@@ -464,21 +464,16 @@ func sampleActiveStationsRandom(ctx context.Context, tx *sql.Tx, limit int) ([]m
 	if span <= int64(limit*4) {
 		return nil, 0, false, nil
 	}
-	// Check if there are any inactive rows; if none, span == total (exact O(1) when dense,
-	// else read active count). Using EXISTS(active=0) with idx_stations_active_country is O(log N)!
+	// When all rows are active, COUNT(*) over stations avoids filtering on active.
 	var hasInactive int
 	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM stations WHERE active = 0)").Scan(&hasInactive); err != nil {
 		return nil, 0, false, err
 	}
 	var total int
-	if hasInactive == 0 && minID.Int64 == 1 {
-		// Verify no rowid gaps only when total is needed; wait: custom station deletions can leave rowid gaps.
-		// Check exact active count via COUNT(*) only if gaps exist? Even better: check if maxID == count via quick probe or meta!
-		var activeCount int
-		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM stations").Scan(&activeCount); err != nil {
+	if hasInactive == 0 {
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM stations").Scan(&total); err != nil {
 			return nil, 0, false, err
 		}
-		total = activeCount
 	} else {
 		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM stations WHERE active = 1").Scan(&total); err != nil {
 			return nil, 0, false, err

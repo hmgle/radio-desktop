@@ -16,9 +16,12 @@ import (
 
 // TestInvariantC4_SubscribeURLConflictAndAliasConsistency reproduces counterexample C4:
 // (a) Redirect collision with another feed's canonical URL OR alias URL returns
-//     ErrPodcastURLConflict and leaves the database untouched.
+//
+//	ErrPodcastURLConflict and leaves the database untouched.
+//
 // (b) Re-subscribing with an extra alias owned by another feed is NOT falsely rejected,
-//     retains older aliases, and never claims an alias owned by another feed.
+//
+//	retains older aliases, and never claims an alias owned by another feed.
 func TestInvariantC4_SubscribeURLConflictAndAliasConsistency(t *testing.T) {
 	s := testStore(t)
 
@@ -247,10 +250,10 @@ func TestSearchFTSNULSpecialCharsAndWideSparseParity(t *testing.T) {
 		`"alpha"`,
 		`'beta'`,
 		"and or not * ^",
-		"ra",                  // < 3 runes
-		"rare midnight jazz",  // sparse FTS path (8 hits)
-		"common station",      // wide path (> 500 hits)
-		"does-not-exist-xyz",  // zero-hit FTS early exit
+		"ra",                 // < 3 runes
+		"rare midnight jazz", // sparse FTS path (8 hits)
+		"common station",     // wide path (> 500 hits)
+		"does-not-exist-xyz", // zero-hit FTS early exit
 	}
 	for _, q := range queries {
 		got, err := s.Search(SearchRequest{Query: q, Limit: 50})

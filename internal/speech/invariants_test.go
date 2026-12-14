@@ -3,7 +3,6 @@ package speech
 import (
 	"context"
 	"encoding/binary"
-	"io"
 	"math"
 	"math/rand/v2"
 	"net/http"
@@ -249,6 +248,3 @@ func TestInvariantV6_ResamplerBoundsAndAccuracy(t *testing.T) {
 		}
 	}
 }
-
-// Ensure io import is used when testing EOF paths.
-var _ = io.EOF

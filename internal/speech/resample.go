@@ -11,10 +11,10 @@ import (
 )
 
 const (
-	targetSampleRate    = 16000
-	sincHalfTaps        = 8 // half-width in output-rate samples (16 taps total at 1x, scaled by downsampling ratio)
-	maxExactPolyPhases  = 512
-	interpPolyPhases    = 256
+	targetSampleRate   = 16000
+	sincHalfTaps       = 8 // half-width in output-rate samples (16 taps total at 1x, scaled by downsampling ratio)
+	maxExactPolyPhases = 512
+	interpPolyPhases   = 256
 )
 
 // monoResampler converts interleaved multi-channel float32 samples at srcRate
