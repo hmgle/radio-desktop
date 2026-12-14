@@ -518,6 +518,34 @@ func canonicalApplePodcastURL(id, country string) string {
 	return fmt.Sprintf("https://podcasts.apple.com/podcast/id%s", id)
 }
 
+// ApplePodcastIDKey returns a region- and slug-independent identity key
+// ("apple-id:<digits>") for Apple Podcasts URLs, or "" for other URLs.
+func ApplePodcastIDKey(raw string) string {
+	u, err := ValidateURL(raw, nil)
+	if err != nil || !IsApplePodcastURL(u.String()) {
+		return ""
+	}
+	id, _ := parseApplePodcastURL(u)
+	if id == "" {
+		return ""
+	}
+	return "apple-id:" + id
+}
+
+// CanonicalApplePodcastURL returns the normalized Apple Podcasts show URL
+// (without slug or query string) if raw is a valid Apple Podcasts show URL.
+func CanonicalApplePodcastURL(raw string) string {
+	u, err := ValidateURL(raw, nil)
+	if err != nil || !IsApplePodcastURL(u.String()) {
+		return ""
+	}
+	id, cc := parseApplePodcastURL(u)
+	if id == "" {
+		return ""
+	}
+	return canonicalApplePodcastURL(id, cc)
+}
+
 func (c *Client) discoverApple(ctx context.Context, u *url.URL) ([]string, error) {
 	id, country := parseApplePodcastURL(u)
 	if id == "" {

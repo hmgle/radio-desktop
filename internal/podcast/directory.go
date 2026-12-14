@@ -211,7 +211,7 @@ func (c *Client) Search(ctx context.Context, query, country string, limit int, s
 	if err != nil {
 		return nil, err
 	}
-	return parsePodcastShowRows(rows, subscribed), nil
+	return parsePodcastShowRows(rows, expandSubscribedMap(subscribed)), nil
 }
 
 // SearchGrouped queries Apple Podcasts for shows and episodes in parallel,
@@ -276,12 +276,13 @@ func (c *Client) SearchGrouped(ctx context.Context, query, country string, limit
 	}
 
 	shows := []model.PodcastDirectoryItem{}
+	expandedSub := expandSubscribedMap(subscribed)
 	if showErr == nil {
-		shows = parsePodcastShowRows(showRows, subscribed)
+		shows = parsePodcastShowRows(showRows, expandedSub)
 	}
 	episodes := []model.PodcastDirectoryEpisode{}
 	if epErr == nil {
-		episodes = parsePodcastEpisodeRows(epRows, subscribed)
+		episodes = parsePodcastEpisodeRows(epRows, expandedSub)
 	}
 	// Only degrade gracefully when at least one displayable result was returned;
 	// if one side failed and the other returned nothing, surface the actual error.
@@ -330,7 +331,7 @@ func (c *Client) LookupArtistShows(ctx context.Context, artistID, country string
 	if err != nil {
 		return nil, err
 	}
-	return parsePodcastShowRows(rows, subscribed), nil
+	return parsePodcastShowRows(rows, expandSubscribedMap(subscribed)), nil
 }
 
 const maxAppleLookupEpisodes = 200
@@ -1019,8 +1020,9 @@ func (c *Client) Charts(ctx context.Context, country, category string, limit int
 	if len(out) > limit {
 		out = out[:limit]
 	}
+	expandedSub := expandSubscribedMap(subscribed)
 	for i := range out {
-		annotateItem(&out[i], subscribed)
+		annotateItem(&out[i], expandedSub)
 	}
 	return model.PodcastChartResult{
 		Items:    out,
@@ -1159,8 +1161,9 @@ func pickChartArtwork(val any) string {
 
 // AnnotateDirectoryItems refreshes LocalFeedID on each show using subscribed.
 func AnnotateDirectoryItems(items []model.PodcastDirectoryItem, subscribed map[string]string) {
+	index := expandSubscribedMap(subscribed)
 	for i := range items {
-		annotateItem(&items[i], subscribed)
+		annotateItem(&items[i], index)
 	}
 }
 
@@ -1170,25 +1173,48 @@ func AnnotateSearchResult(res *model.PodcastSearchResult, subscribed map[string]
 	if res == nil {
 		return
 	}
-	AnnotateDirectoryItems(res.Shows, subscribed)
+	index := expandSubscribedMap(subscribed)
+	for i := range res.Shows {
+		annotateItem(&res.Shows[i], index)
+	}
 	for i := range res.Channels {
-		AnnotateDirectoryItems(res.Channels[i].Shows, subscribed)
+		for j := range res.Channels[i].Shows {
+			annotateItem(&res.Channels[i].Shows[j], index)
+		}
 	}
 	for i := range res.Episodes {
-		res.Episodes[i].LocalFeedID = lookupSubscribed(res.Episodes[i].FeedURL, res.Episodes[i].CollectionViewURL, subscribed)
+		res.Episodes[i].LocalFeedID = lookupSubscribed(res.Episodes[i].FeedURL, res.Episodes[i].CollectionViewURL, index)
 	}
 	for i := range res.TopResults {
 		if res.TopResults[i].Show != nil {
-			annotateItem(res.TopResults[i].Show, subscribed)
+			annotateItem(res.TopResults[i].Show, index)
 		}
 		if res.TopResults[i].Channel != nil {
-			AnnotateDirectoryItems(res.TopResults[i].Channel.Shows, subscribed)
+			for j := range res.TopResults[i].Channel.Shows {
+				annotateItem(&res.TopResults[i].Channel.Shows[j], index)
+			}
 		}
 		if res.TopResults[i].Episode != nil {
 			ep := res.TopResults[i].Episode
-			ep.LocalFeedID = lookupSubscribed(ep.FeedURL, ep.CollectionViewURL, subscribed)
+			ep.LocalFeedID = lookupSubscribed(ep.FeedURL, ep.CollectionViewURL, index)
 		}
 	}
+}
+
+func expandSubscribedMap(subscribed map[string]string) map[string]string {
+	if len(subscribed) == 0 {
+		return subscribed
+	}
+	out := make(map[string]string, len(subscribed)*2)
+	for u, id := range subscribed {
+		out[u] = id
+		if key := ApplePodcastIDKey(u); key != "" {
+			if _, exists := out[key]; !exists {
+				out[key] = id
+			}
+		}
+	}
+	return out
 }
 
 func annotateItem(item *model.PodcastDirectoryItem, subscribed map[string]string) {
@@ -1203,10 +1229,20 @@ func lookupSubscribed(feedURL, collectionViewURL string, subscribed map[string]s
 		if id, ok := subscribed[feedURL]; ok {
 			return id
 		}
+		if key := ApplePodcastIDKey(feedURL); key != "" {
+			if id, ok := subscribed[key]; ok {
+				return id
+			}
+		}
 	}
 	if collectionViewURL != "" {
 		if id, ok := subscribed[collectionViewURL]; ok {
 			return id
+		}
+		if key := ApplePodcastIDKey(collectionViewURL); key != "" {
+			if id, ok := subscribed[key]; ok {
+				return id
+			}
 		}
 	}
 	return ""

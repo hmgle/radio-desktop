@@ -255,6 +255,7 @@ let previewAbort: AbortController | null = null;
 let transcriptAbort: AbortController | null = null;
 let previewSeq = 0;
 let browseSeq = 0;
+let feedsLoadSeq = 0;
 let showSettingsSeq = 0;
 let chaptersSeq = 0;
 let bookmarksSeq = 0;
@@ -341,6 +342,16 @@ export function findSubscribedFeedId(
     }
   }
   return "";
+}
+
+function filterUnsubscribedFeeds(feeds: PodcastFeed[], startSeq: number): PodcastFeed[] {
+  const latestByFeedId = new Map<string, "subscribe" | "unsubscribe">();
+  for (const m of subMutations) {
+    if (m.seq <= startSeq) continue;
+    latestByFeedId.set(m.feedId, m.kind);
+  }
+  if (latestByFeedId.size === 0) return feeds;
+  return feeds.filter((f) => latestByFeedId.get(f.id) !== "unsubscribe");
 }
 
 function buildSubscribedByUrlKey(feeds: PodcastFeed[], startSeq: number): Record<string, string> {
@@ -952,10 +963,13 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   },
 
   loadFeeds: async () => {
+    const seq = ++feedsLoadSeq;
     const startSeq = subMutationSeq;
     set({ feedsLoading: true });
     try {
-      const feeds = await Service.podcastListFeeds("");
+      const rawFeeds = await Service.podcastListFeeds("");
+      if (seq !== feedsLoadSeq) return;
+      const feeds = filterUnsubscribedFeeds(rawFeeds, startSeq);
       set({
         feeds,
         feedsLoading: false,
@@ -963,6 +977,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
         subscribedByUrlKey: buildSubscribedByUrlKey(feeds, startSeq),
       });
     } catch (e) {
+      if (seq !== feedsLoadSeq) return;
       set({ feedsLoading: false });
       notifyError(e, () => get().loadFeeds());
     }
@@ -1600,13 +1615,17 @@ export const usePodcast = create<PodcastState>((set, get) => ({
 
     try {
       let feed: PodcastFeed;
-      try {
-        feed = await Service.podcastSubscribe(trimmed);
-      } catch (primaryErr) {
-        if (trimmedFallback && trimmedFallback !== trimmed) {
-          feed = await Service.podcastSubscribe(trimmedFallback);
-        } else {
-          throw primaryErr;
+      if (trimmedFallback && typeof Service.podcastSubscribeWithFallback === "function") {
+        feed = await Service.podcastSubscribeWithFallback(trimmed, trimmedFallback);
+      } else {
+        try {
+          feed = await Service.podcastSubscribe(trimmed);
+        } catch (primaryErr) {
+          if (trimmedFallback && trimmedFallback !== trimmed) {
+            feed = await Service.podcastSubscribe(trimmedFallback);
+          } else {
+            throw primaryErr;
+          }
         }
       }
       const before = get();

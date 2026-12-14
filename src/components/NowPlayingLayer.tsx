@@ -503,11 +503,9 @@ function EpisodeDetails() {
                   type="button"
                   disabled={subscribingShow}
                   onClick={() => {
-                    const fallback =
-                      podcastTransientRequest?.feedUrl && podcastTransientRequest.feedUrl !== podcastSubscriptionUrl
-                        ? podcastTransientRequest.feedUrl
-                        : "";
-                    void usePodcast.getState().subscribeShowByUrl(podcastSubscriptionUrl, fallback);
+                    const primary = podcastTransientRequest?.feedUrl || podcastSubscriptionUrl;
+                    const fallback = primary !== podcastSubscriptionUrl ? podcastSubscriptionUrl : "";
+                    void usePodcast.getState().subscribeShowByUrl(primary, fallback);
                   }}
                   className="h-8 rounded-lg bg-[var(--accent)] px-3 text-xs font-medium text-white hover:opacity-95 disabled:opacity-50"
                 >

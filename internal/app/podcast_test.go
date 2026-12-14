@@ -1434,3 +1434,75 @@ func TestPodcastAppleFallbackRecoveryBackfillAndOPMLRoundtrip(t *testing.T) {
 		t.Fatalf("unexpected reimported feeds: %+v err=%v", reimportedFeeds, err)
 	}
 }
+
+func TestPodcastSubscribeWithFallbackPersistsAppleAliasWithoutExtraNetworkCall(t *testing.T) {
+	var appleHits atomic.Int32
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if strings.Contains(req.URL.Hostname(), "apple.com") {
+			appleHits.Add(1)
+			return &http.Response{StatusCode: http.StatusInternalServerError, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+		}
+		if req.URL.Hostname() == "rss.example.test" && req.URL.Path == "/feed.xml" {
+			rss := `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Search Direct RSS Show</title>
+  <item><guid>g1</guid><title>Ep 1</title><pubDate>Mon, 14 Dec 2026 10:00:00 GMT</pubDate><enclosure url="https://media.example.test/1.mp3" type="audio/mpeg" length="100"/></item>
+</channel></rss>`
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/rss+xml"}},
+				Body:       io.NopCloser(strings.NewReader(rss)),
+				Request:    req,
+			}, nil
+		}
+		return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+	})
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := New(st, nil)
+	defer Close(svc)
+	dataDir := t.TempDir()
+	ConfigurePodcasts(svc, dataDir)
+	client := podcast.NewClient(rt)
+	svc.podcastClient = client
+	svc.podcastMgr = podcast.NewManager(podcast.ManagerConfig{Store: st, Client: client, DataDir: dataDir})
+
+	ctx := context.Background()
+	rssURL := "https://rss.example.test/feed.xml"
+	searchAppleURL := "https://podcasts.apple.com/cn/podcast/direct-show/id1800001234?uo=4"
+
+	feed, err := svc.PodcastSubscribeWithFallback(ctx, rssURL, searchAppleURL)
+	if err != nil {
+		t.Fatalf("PodcastSubscribeWithFallback: %v", err)
+	}
+	if got := appleHits.Load(); got != 0 {
+		t.Fatalf("expected 0 Apple network calls when direct RSS succeeds, got %d", got)
+	}
+	if feed.URL != rssURL || !feed.Subscribed {
+		t.Fatalf("unexpected subscribed feed: %+v", feed)
+	}
+
+	// Simulate app restart / charts refresh: Charts only have /cn/podcast/id1800001234 (no feedUrl, no slug).
+	subMap, err := st.SubscribedPodcastURLMap()
+	if err != nil {
+		t.Fatal(err)
+	}
+	chartItems := []model.PodcastDirectoryItem{
+		{
+			CollectionID:      "1800001234",
+			CollectionName:    "Search Direct RSS Show",
+			CollectionViewURL: "https://podcasts.apple.com/cn/podcast/id1800001234",
+		},
+		{
+			CollectionID:      "1800001234",
+			CollectionName:    "Search Direct RSS Show (US)",
+			CollectionViewURL: "https://podcasts.apple.com/us/podcast/id1800001234",
+		},
+	}
+	podcast.AnnotateDirectoryItems(chartItems, subMap)
+	if chartItems[0].LocalFeedID != feed.ID || chartItems[1].LocalFeedID != feed.ID {
+		t.Fatalf("expected Charts items to match subscribed feed %q after restart, got %+v (subMap=%+v)", feed.ID, chartItems, subMap)
+	}
+}

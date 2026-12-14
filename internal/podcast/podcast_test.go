@@ -1421,6 +1421,54 @@ func TestFetchAppleShow(t *testing.T) {
 	}
 }
 
+func TestAnnotateMatchesNormalizedAppleIDs(t *testing.T) {
+	// Simulate subscribing via Search where RSS succeeded and the Search Apple URL
+	// (with slug + ?uo=4) was persisted as an alias.
+	subscribed := map[string]string{
+		"https://feed.example.test/show.xml":                                "feed-1",
+		"https://podcasts.apple.com/cn/podcast/some-slug/id1559695855?uo=4": "feed-1",
+	}
+	// Charts only carry /cn/podcast/id1559695855 (no slug, no query, no feedUrl).
+	chartItems := []model.PodcastDirectoryItem{
+		{
+			CollectionID:      "1559695855",
+			CollectionName:    "知行小酒馆",
+			CollectionViewURL: "https://podcasts.apple.com/cn/podcast/id1559695855",
+		},
+		{
+			CollectionID:      "1559695855",
+			CollectionName:    "知行小酒馆 (US storefront)",
+			CollectionViewURL: "https://podcasts.apple.com/us/podcast/id1559695855",
+		},
+		{
+			CollectionID:      "999999999",
+			CollectionName:    "Other Show",
+			CollectionViewURL: "https://podcasts.apple.com/cn/podcast/id999999999",
+		},
+	}
+	AnnotateDirectoryItems(chartItems, subscribed)
+	if chartItems[0].LocalFeedID != "feed-1" || chartItems[1].LocalFeedID != "feed-1" {
+		t.Fatalf("expected normalized Apple ID match for chart items, got %+v", chartItems)
+	}
+	if chartItems[2].LocalFeedID != "" {
+		t.Fatalf("unrelated show should not match, got %+v", chartItems[2])
+	}
+
+	searchRes := &model.PodcastSearchResult{
+		Episodes: []model.PodcastDirectoryEpisode{
+			{
+				TrackID:           "ep-1",
+				TrackName:         "Ep 1",
+				CollectionViewURL: "https://itunes.apple.com/podcast/id1559695855",
+			},
+		},
+	}
+	AnnotateSearchResult(searchRes, subscribed)
+	if searchRes.Episodes[0].LocalFeedID != "feed-1" {
+		t.Fatalf("expected normalized Apple ID match on search episode, got %+v", searchRes.Episodes[0])
+	}
+}
+
 type dataAndErrorReader struct {
 	data []byte
 	err  error

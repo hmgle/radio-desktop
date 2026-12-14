@@ -774,6 +774,13 @@ export const Service = {
   /** PodcastSubscribe fetches and subscribes to a podcast feed URL (or Apple URL). */
   podcastSubscribe: bind<[string], PodcastFeed>("Service.PodcastSubscribe", (rawURL: string) => [rawURL]),
   /**
+   * PodcastSubscribeWithFallback fetches and subscribes to rawURL, persisting
+   * fallbackURL (and its canonical Apple Podcasts URL when applicable) as aliases
+   * even when direct RSS succeeds without making extra network requests. If direct
+   * RSS fails and fallbackURL is an Apple Podcasts URL, falls back to Apple Lookup.
+   */
+  podcastSubscribeWithFallback: bind<[string, string], PodcastFeed>("Service.PodcastSubscribeWithFallback", (rawURL: string, fallbackURL: string) => [rawURL, fallbackURL]),
+  /**
    * PodcastSubtitleFollow updates the prioritized playback timestamp for the
    * active progressive transcription job so seeks decode immediately.
    */

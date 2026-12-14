@@ -493,32 +493,61 @@ func (s *Service) PodcastBrowseShow(ctx context.Context, rawURL, fallbackURL str
 
 // PodcastSubscribe fetches and subscribes to a podcast feed URL (or Apple URL).
 func (s *Service) PodcastSubscribe(ctx context.Context, rawURL string) (model.PodcastFeed, error) {
+	return s.PodcastSubscribeWithFallback(ctx, rawURL, "")
+}
+
+// PodcastSubscribeWithFallback fetches and subscribes to rawURL, persisting
+// fallbackURL (and its canonical Apple Podcasts URL when applicable) as aliases
+// even when direct RSS succeeds without making extra network requests. If direct
+// RSS fails and fallbackURL is an Apple Podcasts URL, falls back to Apple Lookup.
+func (s *Service) PodcastSubscribeWithFallback(ctx context.Context, rawURL, fallbackURL string) (model.PodcastFeed, error) {
 	rawURL = strings.TrimSpace(rawURL)
+	fallbackURL = strings.TrimSpace(fallbackURL)
 	client := s.ensurePodcastClient()
 	var (
 		preview *model.PodcastPreview
 		aliases []string
 		err     error
 	)
+	if fallbackURL != "" {
+		if valid, verr := podcast.ValidateURL(fallbackURL, nil); verr == nil {
+			aliases = append(aliases, valid.String())
+			if canon := podcast.CanonicalApplePodcastURL(valid.String()); canon != "" {
+				aliases = append(aliases, canon)
+			}
+		}
+	}
 	if podcast.IsApplePodcastURL(rawURL) {
-		preview, aliases, err = client.FetchAppleOrRSS(ctx, rawURL, 0, false)
+		var apAliases []string
+		preview, apAliases, err = client.FetchAppleOrRSS(ctx, rawURL, 0, false)
 		if err != nil {
 			return model.PodcastFeed{}, err
 		}
+		aliases = append(aliases, apAliases...)
 	} else {
 		preview, _, err = client.FetchWithDiscovery(ctx, rawURL)
+		if err == nil && preview != nil && len(preview.CandidateURLs) > 0 {
+			if len(preview.CandidateURLs) != 1 || preview.CandidateURLs[0] == rawURL {
+				preview, err = nil, podcast.ErrInvalidFeed
+			} else {
+				var p2 *model.PodcastPreview
+				p2, _, err = client.Fetch(ctx, preview.CandidateURLs[0], nil)
+				if err == nil {
+					preview = p2
+				} else {
+					preview = nil
+				}
+			}
+		}
+		if (err != nil || preview == nil) && podcast.IsApplePodcastURL(fallbackURL) && podcast.ShouldFallbackToApple(err) {
+			var apAliases []string
+			if ap, aa, aerr := client.FetchAppleOrRSS(ctx, fallbackURL, 0, false); aerr == nil && ap != nil {
+				preview, apAliases, err = ap, aa, nil
+				aliases = append(aliases, apAliases...)
+			}
+		}
 		if err != nil {
 			return model.PodcastFeed{}, err
-		}
-		if preview != nil && len(preview.CandidateURLs) > 0 {
-			if len(preview.CandidateURLs) != 1 || preview.CandidateURLs[0] == rawURL {
-				return model.PodcastFeed{}, podcast.ErrInvalidFeed
-			}
-			p2, _, ferr := client.Fetch(ctx, preview.CandidateURLs[0], nil)
-			if ferr != nil {
-				return model.PodcastFeed{}, ferr
-			}
-			preview = p2
 		}
 	}
 	if preview == nil {
