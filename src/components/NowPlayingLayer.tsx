@@ -10,7 +10,7 @@ const EMPTY_BOOKMARKS: PodcastBookmark[] = [];
 const EMPTY_CUES: PodcastTranscriptCue[] = [];
 import { useRadio } from "../store";
 import { usePlaybackTime } from "../stores/playbackTime";
-import { usePodcast } from "../stores/podcast";
+import { findSubscribedFeedId, isAnyUrlSubscribing, usePodcast } from "../stores/podcast";
 import { notifyError } from "../notifications";
 import { Modal } from "./Dialogs";
 import { EqBars, HeartIcon, RadioIcon, CountryFlag } from "./ui";
@@ -343,14 +343,19 @@ function EpisodeDetails() {
     })),
   );
 
-  const [subscribingShow, setSubscribingShow] = useState(false);
-  const [subscribedFeedId, setSubscribedFeedId] = useState("");
-  const matchingSubscribedFeed = usePodcast((s) =>
-    podcastEphemeral && podcastSubscriptionUrl
-      ? (s.feeds.find((f) => f.url === podcastSubscriptionUrl) ?? null)
-      : null,
+  const showSubscribeUrls = useMemo(
+    () =>
+      [podcastSubscriptionUrl, podcastTransientRequest?.feedUrl, podcastTransientRequest?.subscriptionUrl].filter(
+        (u): u is string => Boolean(u),
+      ),
+    [podcastSubscriptionUrl, podcastTransientRequest?.feedUrl, podcastTransientRequest?.subscriptionUrl],
   );
-  const resolvedSubscribedId = subscribedFeedId || matchingSubscribedFeed?.id || "";
+  const resolvedSubscribedId = usePodcast((s) =>
+    podcastEphemeral && showSubscribeUrls.length > 0 ? findSubscribedFeedId(s, showSubscribeUrls) : "",
+  );
+  const subscribingShow = usePodcast((s) =>
+    podcastEphemeral && showSubscribeUrls.length > 0 ? isAnyUrlSubscribing(s.subscribingUrls, showSubscribeUrls) : false,
+  );
 
   const tab = podcastEphemeral && (nowPlayingTab === "bookmarks" || nowPlayingTab === "subtitles")
     ? "notes"
@@ -358,9 +363,12 @@ function EpisodeDetails() {
   const setTab = setNowPlayingTab;
 
   useEffect(() => {
-    setSubscribingShow(false);
-    setSubscribedFeedId("");
-  }, [episode?.id]);
+    if (!podcastEphemeral || showSubscribeUrls.length === 0) return;
+    const st = usePodcast.getState();
+    if (!st.feedsLoaded && !st.feedsLoading && typeof Service.podcastListFeeds === "function") {
+      void st.loadFeeds();
+    }
+  }, [podcastEphemeral, showSubscribeUrls]);
 
   useEffect(() => {
     if (!episode) return;
@@ -494,14 +502,12 @@ function EpisodeDetails() {
                 <button
                   type="button"
                   disabled={subscribingShow}
-                  onClick={async () => {
-                    setSubscribingShow(true);
-                    try {
-                      const feed = await usePodcast.getState().subscribeShowByUrl(podcastSubscriptionUrl);
-                      if (feed) setSubscribedFeedId(feed.id);
-                    } finally {
-                      setSubscribingShow(false);
-                    }
+                  onClick={() => {
+                    const fallback =
+                      podcastTransientRequest?.feedUrl && podcastTransientRequest.feedUrl !== podcastSubscriptionUrl
+                        ? podcastTransientRequest.feedUrl
+                        : "";
+                    void usePodcast.getState().subscribeShowByUrl(podcastSubscriptionUrl, fallback);
                   }}
                   className="h-8 rounded-lg bg-[var(--accent)] px-3 text-xs font-medium text-white hover:opacity-95 disabled:opacity-50"
                 >

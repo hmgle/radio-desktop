@@ -73,24 +73,25 @@ func (s PodcastShowSettings) Validate() error {
 
 // PodcastFeed represents a public RSS/Atom podcast subscription.
 type PodcastFeed struct {
-	ID            string `json:"id"`
-	URL           string `json:"url"`
-	Title         string `json:"title"`
-	Author        string `json:"author"`
-	Description   string `json:"description"`
-	Image         string `json:"image"`
-	Website       string `json:"website"`
-	Subscribed    bool   `json:"subscribed"`
-	ETag          string `json:"etag,omitempty"`
-	Modified      string `json:"modified,omitempty"`
-	RefreshedAt   string `json:"refreshedAt,omitempty"`
-	Error         string `json:"error,omitempty"`
-	Failures      int    `json:"failures"`
-	Revision      uint64 `json:"revision"`
-	NewFeedURL    string `json:"newFeedUrl,omitempty"`
-	UnplayedCount int    `json:"unplayedCount"`
-	EpisodeCount  int    `json:"episodeCount"`
-	Sort          string `json:"sort,omitempty"`
+	ID            string   `json:"id"`
+	URL           string   `json:"url"`
+	Title         string   `json:"title"`
+	Author        string   `json:"author"`
+	Description   string   `json:"description"`
+	Image         string   `json:"image"`
+	Website       string   `json:"website"`
+	Subscribed    bool     `json:"subscribed"`
+	ETag          string   `json:"etag,omitempty"`
+	Modified      string   `json:"modified,omitempty"`
+	RefreshedAt   string   `json:"refreshedAt,omitempty"`
+	Error         string   `json:"error,omitempty"`
+	Failures      int      `json:"failures"`
+	Revision      uint64   `json:"revision"`
+	NewFeedURL    string   `json:"newFeedUrl,omitempty"`
+	UnplayedCount int      `json:"unplayedCount"`
+	EpisodeCount  int      `json:"episodeCount"`
+	Sort          string   `json:"sort,omitempty"`
+	AliasURLs     []string `json:"aliasUrls,omitempty"`
 }
 
 // PodcastEpisode represents a single podcast episode with audio enclosure.

@@ -73,6 +73,8 @@ interface PodcastState {
   feeds: PodcastFeed[];
   feedsQuery: string;
   feedsLoading: boolean;
+  feedsLoaded: boolean;
+  subscribedByUrlKey: Record<string, string>;
   refreshingFeeds: boolean;
   selectedFeedId: string | null;
   showEpisodes: PodcastEpisodeDetail[];
@@ -319,6 +321,79 @@ export function isAnyUrlSubscribing(
     if (subscribingUrls[k]) return true;
   }
   return false;
+}
+
+export function findSubscribedFeedId(
+  state: Pick<PodcastState, "feeds" | "subscribedByUrlKey">,
+  urls: Iterable<string | undefined>,
+): string {
+  const keys = expandPodcastUrlKeys(urls);
+  if (keys.length === 0) return "";
+  for (const k of keys) {
+    const id = state.subscribedByUrlKey[k];
+    if (id) return id;
+  }
+  const keySet = new Set(keys);
+  for (const f of state.feeds) {
+    if (!f.subscribed) continue;
+    if (expandPodcastUrlKeys([f.url, ...(f.aliasUrls ?? [])]).some((k) => keySet.has(k))) {
+      return f.id;
+    }
+  }
+  return "";
+}
+
+function buildSubscribedByUrlKey(feeds: PodcastFeed[], startSeq: number): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const f of feeds) {
+    if (!f.subscribed) continue;
+    for (const k of expandPodcastUrlKeys([f.url, ...(f.aliasUrls ?? [])])) {
+      map[k] = f.id;
+    }
+  }
+  for (const m of subMutations) {
+    if (m.seq <= startSeq) continue;
+    if (m.kind === "subscribe") {
+      for (const k of expandPodcastUrlKeys(m.urls)) {
+        map[k] = m.feedId;
+      }
+    } else {
+      const removedKeys = new Set(expandPodcastUrlKeys(m.urls));
+      for (const [k, v] of Object.entries(map)) {
+        if (v === m.feedId || removedKeys.has(k)) {
+          delete map[k];
+        }
+      }
+    }
+  }
+  return map;
+}
+
+function applySubscribeToUrlMap(
+  current: Record<string, string>,
+  feedId: string,
+  urls: Iterable<string | undefined>,
+): Record<string, string> {
+  const next = { ...current };
+  for (const k of expandPodcastUrlKeys(urls)) {
+    next[k] = feedId;
+  }
+  return next;
+}
+
+function removeFeedFromUrlMap(
+  current: Record<string, string>,
+  feedId: string,
+  urls: Iterable<string | undefined>,
+): Record<string, string> {
+  const removedKeys = new Set(expandPodcastUrlKeys(urls));
+  const next: Record<string, string> = {};
+  for (const [k, v] of Object.entries(current)) {
+    if (v !== feedId && !removedKeys.has(k)) {
+      next[k] = v;
+    }
+  }
+  return next;
 }
 
 function browseShowUrlKeys(s: {
@@ -691,6 +766,8 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   feeds: [],
   feedsQuery: "",
   feedsLoading: false,
+  feedsLoaded: false,
+  subscribedByUrlKey: {},
   refreshingFeeds: false,
   selectedFeedId: null,
   showEpisodes: [],
@@ -875,10 +952,16 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   },
 
   loadFeeds: async () => {
+    const startSeq = subMutationSeq;
     set({ feedsLoading: true });
     try {
       const feeds = await Service.podcastListFeeds("");
-      set({ feeds, feedsLoading: false });
+      set({
+        feeds,
+        feedsLoading: false,
+        feedsLoaded: true,
+        subscribedByUrlKey: buildSubscribedByUrlKey(feeds, startSeq),
+      });
     } catch (e) {
       set({ feedsLoading: false });
       notifyError(e, () => get().loadFeeds());
@@ -997,11 +1080,14 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       const removedFeed = before.feeds.find((f) => f.id === feedId);
       const removedURLs = collectMatchingURLs(before, (it) => it.localFeedId === feedId);
       if (removedFeed?.url) removedURLs.push(removedFeed.url);
+      if (removedFeed?.aliasUrls) removedURLs.push(...removedFeed.aliasUrls);
       if (before.browseShowData?.feed.id === feedId) {
         removedURLs.push(...browseShowUrlKeys(before));
       }
       recordSubMutation("unsubscribe", feedId, removedURLs);
       set((s) => ({
+        feeds: s.feeds.filter((f) => f.id !== feedId),
+        subscribedByUrlKey: removeFeedFromUrlMap(s.subscribedByUrlKey, feedId, removedURLs),
         selectedFeedId: s.selectedFeedId === feedId ? null : s.selectedFeedId,
         showEpisodes: s.selectedFeedId === feedId ? [] : s.showEpisodes,
         showTotal: s.selectedFeedId === feedId ? 0 : s.showTotal,
@@ -1524,7 +1610,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
         }
       }
       const before = get();
-      const baseURLs = [trimmed, trimmedFallback, feed.url, ...lockKeys].filter(Boolean);
+      const baseURLs = [trimmed, trimmedFallback, feed.url, ...(feed.aliasUrls ?? []), ...lockKeys].filter(Boolean);
       const matchedURLs = collectMatchingURLs(before, (it) => matchesAnyURL(it, baseURLs));
       const browseMatch =
         before.browseShowUrl !== "" && anyUrlKeyOverlap(browseShowUrlKeys(before), [...baseURLs, ...matchedURLs]);
@@ -1532,6 +1618,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       const urls = expandPodcastUrlKeys([...baseURLs, ...matchedURLs, ...extraBrowseURLs]);
       recordSubMutation("subscribe", feed.id, urls);
       set((s) => ({
+        subscribedByUrlKey: applySubscribeToUrlMap(s.subscribedByUrlKey, feed.id, urls),
         discoverItems: annotateShowList(s.discoverItems, urls, feed.id),
         discoverSearch: annotateDiscoverSearch(s.discoverSearch, urls, feed.id),
         activeChannel: s.activeChannel ? annotateChannel(s.activeChannel, urls, feed.id) : null,
@@ -1606,11 +1693,12 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       // Annotate any matching item in discover state and refresh subscriptions even
       // if the user already closed this preview or opened another show's preview.
       const before = get();
-      const baseURLs = [rawURL, feed.url].filter(Boolean);
+      const baseURLs = [rawURL, feed.url, ...(feed.aliasUrls ?? [])].filter(Boolean);
       const matchedURLs = collectMatchingURLs(before, (it) => matchesAnyURL(it, baseURLs));
       const urls = expandPodcastUrlKeys([...baseURLs, ...matchedURLs]);
       recordSubMutation("subscribe", feed.id, urls);
       set((s) => ({
+        subscribedByUrlKey: applySubscribeToUrlMap(s.subscribedByUrlKey, feed.id, urls),
         discoverItems: annotateShowList(s.discoverItems, urls, feed.id),
         discoverSearch: annotateDiscoverSearch(s.discoverSearch, urls, feed.id),
         activeChannel: s.activeChannel ? annotateChannel(s.activeChannel, urls, feed.id) : null,

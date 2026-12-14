@@ -251,6 +251,7 @@ export interface PodcastFeed {
   unplayedCount: number;
   episodeCount: number;
   sort?: string;
+  aliasUrls?: string[];
 }
 
 export interface PodcastLibraryQuery {

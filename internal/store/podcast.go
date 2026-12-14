@@ -120,6 +120,37 @@ func (s *Store) ListPodcastFeeds(ctx context.Context, query string) ([]model.Pod
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	if len(feeds) > 0 {
+		aliasRows, aerr := s.db.QueryContext(ctx, `
+			SELECT a.feed_id, a.url
+			FROM podcast_aliases a
+			JOIN podcast_feeds f ON f.id = a.feed_id
+			WHERE f.subscribed = 1
+			ORDER BY a.feed_id, a.url
+		`)
+		if aerr != nil {
+			return nil, aerr
+		}
+		aliasByFeed := make(map[string][]string)
+		for aliasRows.Next() {
+			var fid, u string
+			if err := aliasRows.Scan(&fid, &u); err != nil {
+				aliasRows.Close()
+				return nil, err
+			}
+			aliasByFeed[fid] = append(aliasByFeed[fid], u)
+		}
+		if err := aliasRows.Err(); err != nil {
+			aliasRows.Close()
+			return nil, err
+		}
+		aliasRows.Close()
+		for i := range feeds {
+			if aliases := aliasByFeed[feeds[i].ID]; len(aliases) > 0 {
+				feeds[i].AliasURLs = aliases
+			}
+		}
+	}
 	// Stable case-insensitive sort by title then ID.
 	sortFeedsByTitle(feeds)
 	return feeds, nil
@@ -264,12 +295,18 @@ func (s *Store) SubscribePodcastWithAliases(preview model.PodcastPreview, reques
 	if err := writePodcastFeedTx(tx, feed); err != nil {
 		return model.PodcastFeed{}, err
 	}
+	seenAlias := make(map[string]struct{}, len(candidates))
+	var savedAliases []string
 	for _, alias := range candidates {
 		if alias == "" {
 			continue
 		}
 		if _, err := tx.Exec("INSERT OR IGNORE INTO podcast_aliases(url, feed_id) VALUES(?, ?)", alias, feed.ID); err != nil {
 			return model.PodcastFeed{}, err
+		}
+		if _, dup := seenAlias[alias]; !dup {
+			seenAlias[alias] = struct{}{}
+			savedAliases = append(savedAliases, alias)
 		}
 	}
 	if _, err := mergePodcastEpisodesTx(tx, feed.ID, preview.Episodes, false); err != nil {
@@ -278,6 +315,7 @@ func (s *Store) SubscribePodcastWithAliases(preview model.PodcastPreview, reques
 	if err := tx.Commit(); err != nil {
 		return model.PodcastFeed{}, err
 	}
+	feed.AliasURLs = savedAliases
 	return feed, nil
 }
 

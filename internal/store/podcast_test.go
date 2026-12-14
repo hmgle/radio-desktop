@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"radio-desktop/internal/model"
@@ -346,5 +347,45 @@ func TestFindPodcastEpisodeID(t *testing.T) {
 	// Unsynced new episode with new GUID & URL returns ok=false (no title-only aliasing).
 	if id, ok, err := st.FindPodcastEpisodeID(feed.ID, "guid-999", "https://cdn.example.test/ep999.mp3"); err != nil || ok {
 		t.Fatalf("expected no match for new episode, got id=%q ok=%v err=%v", id, ok, err)
+	}
+}
+
+func TestListPodcastFeedsIncludesAliasURLs(t *testing.T) {
+	st := testStore(t)
+	ctx := context.Background()
+
+	feed, err := st.SubscribePodcastWithAliases(
+		model.PodcastPreview{
+			Feed: model.PodcastFeed{
+				URL:   "https://podcasts.apple.com/cn/podcast/id1559695855",
+				Title: "Aliased Show",
+			},
+			Episodes: []model.PodcastEpisode{
+				{GUID: "g1", Title: "Ep 1", URL: "https://media.example.test/ep1.m4a"},
+			},
+		},
+		"https://podcasts.apple.com/cn/podcast/show/id1559695855?uo=4",
+		"https://feed.xyzfm.space/j8yp8gxkmgqr",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(feed.AliasURLs) < 3 {
+		t.Fatalf("expected SubscribePodcastWithAliases to return aliases, got %+v", feed.AliasURLs)
+	}
+
+	listed, err := st.ListPodcastFeeds(ctx, "")
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("ListPodcastFeeds: %+v, %v", listed, err)
+	}
+	joined := strings.Join(listed[0].AliasURLs, ",")
+	for _, want := range []string{
+		"https://podcasts.apple.com/cn/podcast/id1559695855",
+		"https://podcasts.apple.com/cn/podcast/show/id1559695855?uo=4",
+		"https://feed.xyzfm.space/j8yp8gxkmgqr",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected alias %q in ListPodcastFeeds output %+v", want, listed[0].AliasURLs)
+		}
 	}
 }
