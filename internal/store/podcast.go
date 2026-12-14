@@ -341,14 +341,13 @@ func (s *Store) SubscribePodcastWithAliases(preview model.PodcastPreview, reques
 		feed.RefreshedAt = nowRFC3339()
 	}
 
+	// Prevent a permanent redirect from colliding with another feed's canonical
+	// URL or recorded alias URL (mirroring RefreshMergePodcast).
 	if feed.URL != "" {
-		var ownerID string
-		err := tx.QueryRow("SELECT id FROM podcast_feeds WHERE url = ?", feed.URL).Scan(&ownerID)
-		if err == nil && ownerID != feed.ID {
-			return model.PodcastFeed{}, ErrPodcastURLConflict
-		}
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		if owner, found, err := podcastFeedByURLTx(tx, feed.URL); err != nil {
 			return model.PodcastFeed{}, err
+		} else if found && owner.ID != feed.ID {
+			return model.PodcastFeed{}, ErrPodcastURLConflict
 		}
 	}
 

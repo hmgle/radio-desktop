@@ -11,10 +11,10 @@ import (
 )
 
 // TestInvariantC4_SubscribeURLConflictAndAliasConsistency reproduces counterexample C4:
-// (a) Redirect collision with another feed's canonical URL returns ErrPodcastURLConflict
-//     instead of crashing with raw SQLite UNIQUE constraint error.
-// (b) Returned feed.AliasURLs reflects true persisted aliases (retaining older aliases
-//     and never claiming an alias owned by another feed).
+// (a) Redirect collision with another feed's canonical URL OR alias URL returns
+//     ErrPodcastURLConflict and leaves the database untouched.
+// (b) Re-subscribing with an extra alias owned by another feed is NOT falsely rejected,
+//     retains older aliases, and never claims an alias owned by another feed.
 func TestInvariantC4_SubscribeURLConflictAndAliasConsistency(t *testing.T) {
 	s := testStore(t)
 
@@ -31,21 +31,55 @@ func TestInvariantC4_SubscribeURLConflictAndAliasConsistency(t *testing.T) {
 		t.Fatalf("subscribe B: %v", err)
 	}
 
-	// (a) Redirect from A's requested URL to B's canonical URL must return ErrPodcastURLConflict.
+	// (a1) Redirect from A's requested URL to B's canonical URL must return ErrPodcastURLConflict.
 	_, err = s.SubscribePodcastWithAliases(model.PodcastPreview{
-		Feed: model.PodcastFeed{URL: feedB.URL, Title: "Show A Redirected"},
+		Feed:     model.PodcastFeed{URL: feedB.URL, Title: "Show A Redirected"},
+		Episodes: []model.PodcastEpisode{{GUID: "ep-conflict-1", Title: "Should Not Persist", URL: "https://b.example/e1.mp3"}},
 	}, "https://a.example/rss")
 	if !errors.Is(err, ErrPodcastURLConflict) {
-		t.Fatalf("expected ErrPodcastURLConflict, got %v", err)
+		t.Fatalf("expected ErrPodcastURLConflict for canonical collision, got %v", err)
 	}
 
-	// (b) Re-subscribing A with an alias already owned by B must preserve A's existing
-	// aliases and must NOT include B's alias in feedA.AliasURLs.
+	// (a2) Redirect from A's requested URL to B's ALIAS URL must also return ErrPodcastURLConflict.
+	_, err = s.SubscribePodcastWithAliases(model.PodcastPreview{
+		Feed:     model.PodcastFeed{URL: "https://b.example/alias", Title: "Show A Alias Redirect"},
+		Episodes: []model.PodcastEpisode{{GUID: "ep-conflict-2", Title: "Should Not Persist", URL: "https://b.example/e2.mp3"}},
+	}, "https://a.example/rss")
+	if !errors.Is(err, ErrPodcastURLConflict) {
+		t.Fatalf("expected ErrPodcastURLConflict for alias collision, got %v", err)
+	}
+
+	// Verify failed conflict transactions left both feeds, aliases, and episodes untouched.
+	gotA, err := s.GetPodcastFeed(feedA.ID)
+	if err != nil {
+		t.Fatalf("GetPodcastFeed A: %v", err)
+	}
+	if gotA.URL != feedA.URL || gotA.Title != "Show A" || gotA.Revision != feedA.Revision {
+		t.Fatalf("conflict mutated feed A: got %+v, want url=%q rev=%d", gotA, feedA.URL, feedA.Revision)
+	}
+	gotB, err := s.GetPodcastFeed(feedB.ID)
+	if err != nil {
+		t.Fatalf("GetPodcastFeed B: %v", err)
+	}
+	if gotB.URL != feedB.URL || gotB.Revision != feedB.Revision || !slices.Contains(gotB.AliasURLs, "https://b.example/alias") {
+		t.Fatalf("conflict mutated feed B: got %+v", gotB)
+	}
+	ownerC, ok, err := s.PodcastFeedByURL("https://b.example/alias")
+	if err != nil || !ok || ownerC.ID != feedB.ID {
+		t.Fatalf("alias C owner changed: ok=%v owner=%q want=%q err=%v", ok, ownerC.ID, feedB.ID, err)
+	}
+	pageA, err := s.QueryPodcastLibrary(t.Context(), model.PodcastLibraryQuery{View: "all", FeedID: feedA.ID, Limit: 10})
+	if err != nil || pageA.Total != 0 {
+		t.Fatalf("conflict leaked episodes into feed A: total=%d err=%v", pageA.Total, err)
+	}
+
+	// (b) Re-subscribing A with an extra alias already owned by B must succeed (not falsely
+	// rejected), preserve A's existing aliases, and must NOT include B's alias in feedA.AliasURLs.
 	resubA, err := s.SubscribePodcastWithAliases(model.PodcastPreview{
 		Feed: model.PodcastFeed{URL: feedA.URL, Title: "Show A Updated"},
 	}, feedA.URL, "https://b.example/alias", "https://a.example/new-alias")
 	if err != nil {
-		t.Fatalf("resubscribe A: %v", err)
+		t.Fatalf("resubscribe A with foreign extra alias should not fail: %v", err)
 	}
 	if !slices.Contains(resubA.AliasURLs, "https://a.example/old-alias") {
 		t.Fatalf("lost existing alias on resubscribe: %v", resubA.AliasURLs)
