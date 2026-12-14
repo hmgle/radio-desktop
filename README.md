@@ -17,7 +17,7 @@ Browse stations around the world, find a favorite, and keep listening from the s
 ## Features
 
 - **A local radio catalog.** Search the [Radio Browser](https://www.radio-browser.info/) directory by station name, country, language, or tag. Filter by bitrate and sort by popularity, votes, name, bitrate, or randomly (one sample of up to 50, replaced with Shuffle). A small initial catalog is followed by a full background sync.
-- **Built-in podcasts & live subtitles.** Discover shows, channels, and episodes via categorized Apple Podcasts search (Top Results, Shows, Channels, and Episodes with horizontal scrollable shelves), 19 regional category charts, or random picks; subscribe via RSS/Atom (with streaming parsing for large feeds), Apple URLs, or podcast homepages; organize episodes across Inbox, Continue, Saved, History, and Queue; download episodes for offline Range playback; use chapters, timestamped bookmarks, timed VTT/SRT subtitles (RSS, local import/export, or optional on-device progressive ASR via an in-app native `sherpa-onnx` + Silero VAD worker with built-in MP3/M4A/WAV/OGG/FLAC decoding—no Python/`uv` required and FFmpeg optional—plus a floating live subtitle bar and searchable transcript panel), playback speed (0.5x–3.0x), per-show skip/cleanup settings, sleep at end of episode, and OPML 2.0 import/export.
+- **Built-in podcasts & live subtitles.** Discover shows, channels, and episodes via categorized Apple Podcasts search (Top Results, Shows, Channels, and Episodes with horizontal scrollable shelves), 19 regional category charts, or random picks; subscribe via RSS/Atom (with streaming parsing for large feeds), Apple URLs, or podcast homepages; organize episodes across Inbox, Continue, Saved, History, and Queue; download episodes for offline Range playback; use chapters, timestamped bookmarks, timed VTT/SRT subtitles (RSS, local import/export, or optional on-device progressive ASR via an in-app native `sherpa-onnx` + Silero VAD worker that decodes common formats such as MP3 and AAC-LC without Python or `uv`, plus a floating live subtitle bar and searchable transcript panel), playback speed (0.5x–3.0x), per-show skip/cleanup settings, sleep at end of episode, and OPML 2.0 import/export.
 - **Your own collection.** Favorites, recently played stations, custom stations, and quick playback of a stream URL. Delisted favorites and history remain accessible.
 - **Live track information.** ICY titles and artwork when supplied by the broadcaster, plus an expanded station details view. Metadata follows stream changes and disconnects while paused.
 - **Desktop controls.** System tray, media play/pause keys, and Now Playing integration where supported by the OS and desktop environment.
@@ -81,6 +81,8 @@ Output goes into `build/<platform>-<architecture>/`. macOS builds produce an `.a
 4. Open **Settings** to choose a language, theme, startup behavior, and close behavior. Closing the window hides it to the tray by default; use **Quit** in the tray or app menu to exit.
 
 See the [user guide](docs/user-guide.md) ([中文](docs/user-guide.zh-CN.md)) for shortcuts, backup instructions, network behavior, and troubleshooting.
+
+For local transcription of HE-AAC, Opus, or HLS episodes, see [when to configure FFmpeg](docs/user-guide.md#ffmpeg-for-podcast-transcription).
 
 ## How it works
 
