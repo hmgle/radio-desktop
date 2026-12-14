@@ -718,54 +718,40 @@ func (s *Service) PodcastSubscribeWithSeed(ctx context.Context, seed model.Podca
 		return model.PodcastFeed{}, err
 	}
 	primaryStr := validPrimary.String()
-	baseAliases := collectSubscribeAliases(primaryStr, fallbackURL)
+	cached, hit := s.findAnyBrowseCache(primaryStr, fallbackURL)
+	extra := append([]string{cached.preview.Feed.URL, cached.preview.SubscriptionURL}, cached.aliases...)
+	aliases := collectSubscribeAliases(primaryStr, fallbackURL, extra...)
 
-	// 1. Reuse any unexpired browse or preview cache entry.
-	if cached, ok := s.findAnyBrowseCache(primaryStr, fallbackURL); ok {
-		complete := browseEntryComplete(cached)
-		preview := cached.preview
-		if !complete {
-			preview.Feed.InitialSyncPending = true
-			preview.Feed.RefreshedAt = ""
+	// A lightweight preview can omit notes, chapters and transcripts. Keep
+	// existing episodes intact until a full refresh can replace their data.
+	if !hit || !browseEntryComplete(cached) {
+		for _, candidate := range aliases {
+			existing, found, err := s.store.PodcastFeedByURL(candidate)
+			if err != nil {
+				return model.PodcastFeed{}, err
+			}
+			if !found {
+				continue
+			}
+			feed, err := s.store.ResubscribePodcast(existing.ID, aliases...)
+			if err != nil {
+				return model.PodcastFeed{}, err
+			}
+			return s.finishPodcastSubscription(feed), nil
 		}
-		allAliases := collectSubscribeAliases(primaryStr, fallbackURL, cached.aliases...)
-		feed, err := s.store.SubscribePodcastWithAliases(preview, primaryStr, allAliases...)
+	}
+
+	if hit {
+		preview := cached.preview
+		preview.Feed.InitialSyncPending = !browseEntryComplete(cached)
+		feed, err := s.store.SubscribePodcastWithAliases(preview, primaryStr, aliases...)
 		if err != nil {
 			return model.PodcastFeed{}, err
 		}
-		if !complete && s.podcastMgr != nil {
-			s.podcastMgr.EnqueueRefresh(feed.ID)
-		}
-		feed.Image = s.rewriteFeedImage(feed.Image)
-		_ = EventPodcastChanged.Broadcast("feeds")
-		return feed, nil
+		return s.finishPodcastSubscription(feed), nil
 	}
 
-	// 2. Instantly re-subscribe an existing feed stored in SQLite (preserving
-	// local episodes, playback progress, bookmarks, and offline downloads).
-	if s.store != nil {
-		for _, cand := range baseAliases {
-			existing, found, ferr := s.store.PodcastFeedByURL(cand)
-			if ferr != nil {
-				return model.PodcastFeed{}, ferr
-			}
-			if found {
-				wasSubscribed := existing.Subscribed
-				feed, rerr := s.store.ResubscribePodcast(existing.ID, baseAliases...)
-				if rerr != nil {
-					return model.PodcastFeed{}, rerr
-				}
-				if (!wasSubscribed || feed.InitialSyncPending) && s.podcastMgr != nil {
-					s.podcastMgr.EnqueueRefresh(feed.ID)
-				}
-				feed.Image = s.rewriteFeedImage(feed.Image)
-				_ = EventPodcastChanged.Broadcast("feeds")
-				return feed, nil
-			}
-		}
-	}
-
-	// 3. Optimistically persist from already-known directory/preview metadata
+	// Optimistically persist from already-known directory/preview metadata
 	// and fetch the full episode catalog asynchronously in the background.
 	title := strings.TrimSpace(seed.Title)
 	if title != "" {
@@ -799,20 +785,24 @@ func (s *Service) PodcastSubscribeWithSeed(ctx context.Context, seed model.Podca
 			},
 			SubscriptionURL: primaryStr,
 		}
-		feed, serr := s.store.SubscribePodcastWithAliases(preview, primaryStr, baseAliases...)
-		if serr != nil {
-			return model.PodcastFeed{}, serr
+		feed, err := s.store.SubscribePodcastWithAliases(preview, primaryStr, aliases...)
+		if err != nil {
+			return model.PodcastFeed{}, err
 		}
-		if s.podcastMgr != nil {
-			s.podcastMgr.EnqueueRefresh(feed.ID)
-		}
-		feed.Image = s.rewriteFeedImage(feed.Image)
-		_ = EventPodcastChanged.Broadcast("feeds")
-		return feed, nil
+		return s.finishPodcastSubscription(feed), nil
 	}
 
-	// 4. Bare URL without cached preview, existing record, or seed metadata.
+	// Bare URL without cached preview, existing record, or seed metadata.
 	return s.PodcastSubscribeWithFallback(ctx, primaryStr, fallbackURL)
+}
+
+func (s *Service) finishPodcastSubscription(feed model.PodcastFeed) model.PodcastFeed {
+	if feed.InitialSyncPending && s.podcastMgr != nil {
+		s.podcastMgr.EnqueueRefresh(feed.ID)
+	}
+	feed.Image = s.rewriteFeedImage(feed.Image)
+	_ = EventPodcastChanged.Broadcast("feeds")
+	return feed
 }
 
 // PodcastUnsubscribe unsubscribes a show while keeping local listening data and downloads.

@@ -517,4 +517,24 @@ func TestResubscribePodcastPreservesLocalDataAndAliases(t *testing.T) {
 	if err != nil || allEps.Total != 1 {
 		t.Fatalf("expected existing local episode preserved, got total=%d err=%v", allEps.Total, err)
 	}
+	if _, err := st.SavePodcastShowSettings(feed.ID, model.PodcastShowSettings{AutoDownload: true}); err != nil {
+		t.Fatal(err)
+	}
+	// Episodes published while unsubscribed belong in the library only.
+	count, err := st.RefreshMergePodcast(resub, &model.PodcastPreview{
+		Feed: model.PodcastFeed{URL: feed.URL, Title: feed.Title},
+		Episodes: []model.PodcastEpisode{
+			{GUID: "g2", Title: "Missed", URL: "https://cdn.example.test/ep2.mp3"},
+		},
+	})
+	if err != nil || count != 0 {
+		t.Fatalf("resubscription backfill counted %d new episodes, err=%v", count, err)
+	}
+	inbox, err := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "inbox"})
+	if err != nil || inbox.Total != 0 {
+		t.Fatalf("resubscription backfill added %d inbox items, err=%v", inbox.Total, err)
+	}
+	if downloads, err := st.ListRawPodcastDownloads(); err != nil || len(downloads) != 0 {
+		t.Fatalf("resubscription scheduled downloads: %+v, err=%v", downloads, err)
+	}
 }

@@ -1859,6 +1859,42 @@ func TestPodcastSubscribeReusesBrowseAndPreviewCaches(t *testing.T) {
 	}
 }
 
+func TestPodcastResubscribePreservesStoredEpisodeDetails(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := New(st, nil)
+	defer Close(svc)
+	const rss = "https://example.test/rss"
+	const apple = "https://podcasts.apple.com/us/podcast/show/id1234"
+	snapshot := model.PodcastPreview{
+		Feed: model.PodcastFeed{URL: rss, Title: "Show"},
+		Episodes: []model.PodcastEpisode{
+			{GUID: "1", URL: "https://example.test/1.mp3", Title: "One", Description: "Notes"},
+		},
+	}
+	feed, err := st.SubscribePodcast(snapshot, rss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.PodcastUnsubscribe(feed.ID); err != nil {
+		t.Fatal(err)
+	}
+	// The Apple preview resolves to the stored RSS feed but omits show notes.
+	snapshot.Episodes[0].Description = ""
+	svc.putBrowseCache(apple, podcast.DefaultPreviewEpisodes, true, snapshot, []string{rss})
+	resub, err := svc.PodcastSubscribeWithSeed(t.Context(), model.PodcastSubscribeSeed{URL: apple})
+	if err != nil || resub.ID != feed.ID {
+		t.Fatalf("resubscribe = %+v, err=%v", resub, err)
+	}
+	page, err := st.QueryPodcastLibrary(t.Context(), model.PodcastLibraryQuery{View: "all", FeedID: feed.ID})
+	if err != nil || len(page.Items) != 1 || page.Items[0].Description != "Notes" {
+		t.Fatalf("preview overwrote stored episode details: %+v, err=%v", page.Items, err)
+	}
+}
+
 func TestPodcastDirectRSSTimeoutFallsBackToAppleWithoutDoubleFetch(t *testing.T) {
 	var rssHits, appleHits atomic.Int32
 	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {

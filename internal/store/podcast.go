@@ -362,6 +362,8 @@ func (s *Store) ResubscribePodcast(feedID string, extraAliases ...string) (model
 	wasSubscribed := feed.Subscribed
 	feed.Subscribed = true
 	if !wasSubscribed {
+		// Treat episodes published during the gap like an initial import.
+		feed.InitialSyncPending = true
 		feed.Error = ""
 		feed.Failures = 0
 		feed.RefreshedAt = ""
@@ -725,25 +727,23 @@ func mergePodcastEpisodesTx(tx *sql.Tx, feedID string, episodes []model.PodcastE
 				isHistoricalBackfill = true
 			}
 		}
-		if isHistoricalBackfill {
+		if !baseline || isHistoricalBackfill {
 			continue
 		}
 		newCount++
 
-		if baseline {
-			if _, err := tx.Exec("INSERT OR IGNORE INTO podcast_inbox(episode_id) VALUES(?)", ep.ID); err != nil {
-				return 0, err
+		if _, err := tx.Exec("INSERT OR IGNORE INTO podcast_inbox(episode_id) VALUES(?)", ep.ID); err != nil {
+			return 0, err
+		}
+		if settings.AutoDownload {
+			dl := model.PodcastDownload{
+				EpisodeID:  ep.ID,
+				State:      model.DownloadQueued,
+				EnqueuedAt: nowRFC3339(),
+				Generation: 1,
 			}
-			if settings.AutoDownload {
-				dl := model.PodcastDownload{
-					EpisodeID:  ep.ID,
-					State:      model.DownloadQueued,
-					EnqueuedAt: nowRFC3339(),
-					Generation: 1,
-				}
-				if err := savePodcastDownloadTx(tx, dl); err != nil {
-					return 0, err
-				}
+			if err := savePodcastDownloadTx(tx, dl); err != nil {
+				return 0, err
 			}
 		}
 	}
