@@ -337,11 +337,17 @@ func (c *Client) LookupArtistShows(ctx context.Context, artistID, country string
 const maxAppleLookupEpisodes = 200
 
 // ShouldFallbackToApple reports whether a direct RSS error warrants falling
-// back to Apple Podcasts' public Lookup API.
-func ShouldFallbackToApple(err error) bool {
-	return err != nil &&
-		!errors.Is(err, context.Canceled) &&
-		!errors.Is(err, context.DeadlineExceeded) &&
+// back to Apple Podcasts' public Lookup API. Caller cancellation or caller
+// deadline expiration suppresses fallback, whereas a per-request HTTP timeout
+// while ctx is still live allows falling back to Apple Lookup.
+func ShouldFallbackToApple(ctx context.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
+	return !errors.Is(err, context.Canceled) &&
 		!errors.Is(err, ErrRateLimited)
 }
 
@@ -380,7 +386,7 @@ func (c *Client) FetchAppleOrRSS(ctx context.Context, appleURL string, maxEpisod
 	} else {
 		err = ErrNoPublicFeed
 	}
-	if (err != nil || preview == nil) && ShouldFallbackToApple(err) {
+	if (err != nil || preview == nil) && ShouldFallbackToApple(ctx, err) {
 		if ap, apAliases, aerr := c.FetchAppleShow(ctx, appleURL, maxEpisodes); aerr == nil && ap != nil {
 			preview, aliases, err = ap, apAliases, nil
 		} else if err == nil {
@@ -448,7 +454,7 @@ func (c *Client) RefreshFeed(ctx context.Context, feed model.PodcastFeed) (*mode
 			}
 			err = ErrInvalidFeed
 		}
-		if ShouldFallbackToApple(err) {
+		if ShouldFallbackToApple(ctx, err) {
 			if ap, apAliases, aerr := c.FetchAppleShow(ctx, feed.URL, maxAppleLookupEpisodes); aerr == nil && ap != nil {
 				ap.Feed.URL = feed.URL
 				ap.Feed.ETag = ""
@@ -464,7 +470,7 @@ func (c *Client) RefreshFeed(ctx context.Context, feed model.PodcastFeed) (*mode
 	if !notMod && p == nil && err == nil {
 		err = ErrInvalidFeed
 	}
-	if !notMod && err != nil && appleURL != "" && ShouldFallbackToApple(err) {
+	if !notMod && err != nil && appleURL != "" && ShouldFallbackToApple(ctx, err) {
 		if ap, apAliases, aerr := c.FetchAppleShow(ctx, appleURL, maxAppleLookupEpisodes); aerr == nil && ap != nil {
 			ap.Feed.URL = feed.URL
 			ap.Feed.ETag = ""

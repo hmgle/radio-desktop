@@ -233,6 +233,8 @@
   "podcastRefreshAll": "Refresh all",
   "podcastRefreshing": "Refreshing…",
   "podcastRefreshShow": "Refresh",
+  "podcastSyncing": "Syncing…",
+  "podcastSyncingEpisodes": "Syncing episodes in the background…",
   "podcastImportOPML": "Import OPML",
   "podcastExportOPML": "Export OPML",
   "podcastOpmlImporting": "Importing…",

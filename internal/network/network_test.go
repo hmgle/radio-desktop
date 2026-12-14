@@ -322,3 +322,22 @@ func TestManualSOCKS5UsesRemoteDNS(t *testing.T) {
 		})
 	}
 }
+
+func TestOriginalResourceURLUnwrapsSignedRelayURL(t *testing.T) {
+	s := session(t, "direct", "")
+	remote := "https://cdn.example.test/cover.jpg?size=600"
+	signed := s.ResourceURL(remote)
+	if signed == remote {
+		t.Fatalf("expected direct mode to sign resource URL, got %q", signed)
+	}
+	if got := s.OriginalResourceURL(signed); got != remote {
+		t.Fatalf("OriginalResourceURL(signed) = %q, want %q", got, remote)
+	}
+	if got := s.OriginalResourceURL(remote); got != remote {
+		t.Fatalf("OriginalResourceURL(plain) = %q, want %q", got, remote)
+	}
+	tampered := signed + "x"
+	if got := s.OriginalResourceURL(tampered); got != tampered {
+		t.Fatalf("expected tampered URL not to unwrap, got %q", got)
+	}
+}

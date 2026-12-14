@@ -936,6 +936,14 @@ export interface Messages {
    */
   podcastRefreshShow(): string;
   /**
+   * `Syncing…`
+   */
+  podcastSyncing(): string;
+  /**
+   * `Syncing episodes in the background…`
+   */
+  podcastSyncingEpisodes(): string;
+  /**
    * `Import OPML`
    */
   podcastImportOPML(): string;
@@ -2170,6 +2178,8 @@ const catalog = createCatalog<Messages>({
     "podcastRefreshAll": [],
     "podcastRefreshing": [],
     "podcastRefreshShow": [],
+    "podcastSyncing": [],
+    "podcastSyncingEpisodes": [],
     "podcastImportOPML": [],
     "podcastExportOPML": [],
     "podcastOpmlImporting": [],
@@ -2654,6 +2664,8 @@ const catalog = createCatalog<Messages>({
       "podcastRefreshAll": "Refresh all",
       "podcastRefreshing": "Refreshing…",
       "podcastRefreshShow": "Refresh",
+      "podcastSyncing": "Syncing…",
+      "podcastSyncingEpisodes": "Syncing episodes in the background…",
       "podcastImportOPML": "Import OPML",
       "podcastExportOPML": "Export OPML",
       "podcastOpmlImporting": "Importing…",
@@ -3137,6 +3149,8 @@ const catalog = createCatalog<Messages>({
       "podcastRefreshAll": "全部刷新",
       "podcastRefreshing": "正在刷新…",
       "podcastRefreshShow": "刷新",
+      "podcastSyncing": "正在同步…",
+      "podcastSyncingEpisodes": "正在后台同步单集…",
       "podcastImportOPML": "导入 OPML",
       "podcastExportOPML": "导出 OPML",
       "podcastOpmlImporting": "正在导入…",

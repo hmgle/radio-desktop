@@ -291,6 +291,21 @@ func (s *Store) SubscribePodcastWithAliases(preview model.PodcastPreview, reques
 	if ok {
 		feed.ID = existing.ID
 		feed.Revision = existing.Revision + 1
+		if feed.Title == "" {
+			feed.Title = existing.Title
+		}
+		if feed.Author == "" {
+			feed.Author = existing.Author
+		}
+		if feed.Description == "" {
+			feed.Description = existing.Description
+		}
+		if feed.Image == "" {
+			feed.Image = existing.Image
+		}
+		if feed.Website == "" {
+			feed.Website = existing.Website
+		}
 	} else {
 		feed.ID = uuid.NewString()
 		feed.Revision = 1
@@ -298,7 +313,9 @@ func (s *Store) SubscribePodcastWithAliases(preview model.PodcastPreview, reques
 	feed.Subscribed = true
 	feed.Error = ""
 	feed.Failures = 0
-	if feed.RefreshedAt == "" {
+	if feed.InitialSyncPending {
+		feed.RefreshedAt = ""
+	} else if feed.RefreshedAt == "" {
 		feed.RefreshedAt = nowRFC3339()
 	}
 
@@ -322,6 +339,65 @@ func (s *Store) SubscribePodcastWithAliases(preview model.PodcastPreview, reques
 	if _, err := mergePodcastEpisodesTx(tx, feed.ID, preview.Episodes, false); err != nil {
 		return model.PodcastFeed{}, err
 	}
+	if err := tx.Commit(); err != nil {
+		return model.PodcastFeed{}, err
+	}
+	feed.AliasURLs = savedAliases
+	return feed, nil
+}
+
+// ResubscribePodcast re-subscribes an existing feed locally without waiting for
+// a network fetch, preserving stored episodes, progress, downloads, and aliases.
+func (s *Store) ResubscribePodcast(feedID string, extraAliases ...string) (model.PodcastFeed, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return model.PodcastFeed{}, err
+	}
+	defer tx.Rollback()
+
+	feed, err := getPodcastFeedTx(tx, feedID)
+	if err != nil {
+		return model.PodcastFeed{}, err
+	}
+	wasSubscribed := feed.Subscribed
+	feed.Subscribed = true
+	if !wasSubscribed {
+		feed.Error = ""
+		feed.Failures = 0
+		feed.RefreshedAt = ""
+		feed.Revision++
+		if err := writePodcastFeedTx(tx, feed); err != nil {
+			return model.PodcastFeed{}, err
+		}
+	}
+	for _, alias := range extraAliases {
+		if alias == "" {
+			continue
+		}
+		if _, err := tx.Exec("INSERT OR IGNORE INTO podcast_aliases(url, feed_id) VALUES(?, ?)", alias, feed.ID); err != nil {
+			return model.PodcastFeed{}, err
+		}
+	}
+	aliasRows, aerr := tx.Query("SELECT url FROM podcast_aliases WHERE feed_id = ? ORDER BY url", feed.ID)
+	if aerr != nil {
+		return model.PodcastFeed{}, aerr
+	}
+	var savedAliases []string
+	for aliasRows.Next() {
+		var u string
+		if err := aliasRows.Scan(&u); err != nil {
+			aliasRows.Close()
+			return model.PodcastFeed{}, err
+		}
+		if u != "" {
+			savedAliases = append(savedAliases, u)
+		}
+	}
+	if err := aliasRows.Err(); err != nil {
+		aliasRows.Close()
+		return model.PodcastFeed{}, err
+	}
+	aliasRows.Close()
 	if err := tx.Commit(); err != nil {
 		return model.PodcastFeed{}, err
 	}
@@ -366,12 +442,29 @@ func (s *Store) RefreshMergePodcast(old model.PodcastFeed, preview *model.Podcas
 		return 0, nil
 	}
 
+	baseline := !current.InitialSyncPending
 	feed := current
 	if preview != nil {
 		feed = preview.Feed
+		if feed.Title == "" {
+			feed.Title = current.Title
+		}
+		if feed.Author == "" {
+			feed.Author = current.Author
+		}
+		if feed.Description == "" {
+			feed.Description = current.Description
+		}
+		if feed.Image == "" {
+			feed.Image = current.Image
+		}
+		if feed.Website == "" {
+			feed.Website = current.Website
+		}
 	}
 	feed.ID = old.ID
 	feed.Subscribed = true
+	feed.InitialSyncPending = false
 	feed.Error = ""
 	feed.Failures = 0
 	feed.Revision = old.Revision + 1
@@ -403,7 +496,7 @@ func (s *Store) RefreshMergePodcast(old model.PodcastFeed, preview *model.Podcas
 
 	newCount := 0
 	if preview != nil {
-		newCount, err = mergePodcastEpisodesTx(tx, feed.ID, preview.Episodes, true)
+		newCount, err = mergePodcastEpisodesTx(tx, feed.ID, preview.Episodes, baseline)
 		if err != nil {
 			return 0, err
 		}

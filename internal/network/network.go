@@ -105,6 +105,18 @@ func (s *Session) ResourceURL(raw string) string {
 	return s.relay.typedURL(raw, resourceBinary)
 }
 
+// OriginalResourceURL unwraps a signed loopback binary resource URL back to
+// its canonical upstream HTTP(S) URL before persisting it across restarts.
+func (s *Session) OriginalResourceURL(raw string) string {
+	if s == nil || s.relay == nil || raw == "" {
+		return raw
+	}
+	if orig, ok := s.relay.decodeSignedURL(raw, resourceBinary); ok {
+		return orig
+	}
+	return raw
+}
+
 // LocalFileURL returns a loopback HTTP URL with Range support for a verified
 // local audio file inside rootDir, available in all proxy modes.
 func (s *Session) LocalFileURL(rootDir, filePath, contentType string) (string, error) {

@@ -33,13 +33,17 @@ type Manager struct {
 	onProgress             func(ev DownloadProgressEvent)
 	onActiveDownloadsDelta func()
 
-	mu      sync.Mutex
-	ctx     context.Context
-	cancel  context.CancelFunc
-	started bool
-	wg      sync.WaitGroup
-	active  map[string]context.CancelFunc
-	wakeCh  chan struct{}
+	mu              sync.Mutex
+	ctx             context.Context
+	cancel          context.CancelFunc
+	started         bool
+	wg              sync.WaitGroup
+	active          map[string]context.CancelFunc
+	wakeCh          chan struct{}
+	refreshWakeCh   chan struct{}
+	pendingRefresh  map[string]struct{}
+	inFlightRefresh map[string]int
+	refreshSem      chan struct{}
 }
 
 // ManagerConfig configures a podcast Manager.
@@ -73,6 +77,10 @@ func NewManager(cfg ManagerConfig) *Manager {
 		onActiveDownloadsDelta: cfg.OnActiveDownloadsChanged,
 		active:                 make(map[string]context.CancelFunc),
 		wakeCh:                 make(chan struct{}, 1),
+		refreshWakeCh:          make(chan struct{}, 1),
+		pendingRefresh:         make(map[string]struct{}),
+		inFlightRefresh:        make(map[string]int),
+		refreshSem:             make(chan struct{}, maxConcurrentRefreshes),
 	}
 }
 
@@ -117,6 +125,48 @@ func (m *Manager) Wake() {
 	case m.wakeCh <- struct{}{}:
 	default:
 	}
+}
+
+// EnqueueRefresh schedules an immediate asynchronous background refresh for a
+// single subscribed feed (e.g., right after an instant/partial subscription).
+// It runs independently of the periodic auto-refresh interval and coalesces
+// duplicate requests for the same feed.
+func (m *Manager) EnqueueRefresh(feedID string) {
+	if feedID == "" {
+		return
+	}
+	m.mu.Lock()
+	if m.inFlightRefresh[feedID] == 0 {
+		m.pendingRefresh[feedID] = struct{}{}
+	}
+	m.mu.Unlock()
+	select {
+	case m.refreshWakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (m *Manager) beginFeedRefresh(feedID string) {
+	m.mu.Lock()
+	m.inFlightRefresh[feedID]++
+	delete(m.pendingRefresh, feedID)
+	m.mu.Unlock()
+}
+
+func (m *Manager) endFeedRefresh(feedID string) {
+	m.mu.Lock()
+	if m.inFlightRefresh[feedID] <= 1 {
+		delete(m.inFlightRefresh, feedID)
+	} else {
+		m.inFlightRefresh[feedID]--
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) isFeedRefreshing(feedID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.inFlightRefresh[feedID] > 0
 }
 
 // ActiveDownloadCount returns the number of currently running download workers.
@@ -482,6 +532,8 @@ func (m *Manager) refreshList(ctx context.Context, feeds []model.PodcastFeed) ([
 			wg.Add(1)
 			go func(idx int, feed model.PodcastFeed) {
 				defer wg.Done()
+				m.beginFeedRefresh(feed.ID)
+				defer m.endFeedRefresh(feed.ID)
 				p, notMod, err := m.client.RefreshFeed(ctx, feed)
 				outcomes[idx] = fetchOutcome{preview: p, notMod: notMod, err: err}
 			}(i, f)
@@ -537,26 +589,101 @@ func (m *Manager) refreshList(ctx context.Context, feeds []model.PodcastFeed) ([
 	return results, nil
 }
 
+func (m *Manager) drainPendingRefreshes() {
+	if m.ctx.Err() != nil {
+		return
+	}
+	m.mu.Lock()
+	if len(m.pendingRefresh) == 0 {
+		m.mu.Unlock()
+		return
+	}
+	ids := make([]string, 0, len(m.pendingRefresh))
+	for id := range m.pendingRefresh {
+		delete(m.pendingRefresh, id)
+		if m.inFlightRefresh[id] == 0 {
+			m.inFlightRefresh[id] = 1
+			ids = append(ids, id)
+		}
+	}
+	for range ids {
+		m.wg.Add(1)
+	}
+	m.mu.Unlock()
+
+	for _, id := range ids {
+		go m.runSingleBackgroundRefresh(id)
+	}
+}
+
+func (m *Manager) runSingleBackgroundRefresh(feedID string) {
+	defer m.wg.Done()
+	defer m.endFeedRefresh(feedID)
+
+	select {
+	case m.refreshSem <- struct{}{}:
+		defer func() { <-m.refreshSem }()
+	case <-m.ctx.Done():
+		return
+	}
+
+	feed, err := m.store.GetPodcastFeed(feedID)
+	if err != nil || !feed.Subscribed {
+		return
+	}
+	p, notMod, err := m.client.RefreshFeed(m.ctx, feed)
+	if m.ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		_ = m.store.RecordPodcastRefreshError(feed, err.Error())
+	} else {
+		var previewPtr *model.PodcastPreview
+		if !notMod {
+			previewPtr = p
+		}
+		if _, merr := m.store.RefreshMergePodcast(feed, previewPtr); merr != nil {
+			_ = m.store.RecordPodcastRefreshError(feed, merr.Error())
+		}
+	}
+	m.emitChanged("feeds")
+	m.Wake()
+}
+
 func (m *Manager) refreshLoop() {
 	defer m.wg.Done()
-	// Wait briefly after startup before checking due feeds.
+	// Drain any refreshes enqueued before Start, and respond immediately to
+	// subscription-triggered refreshes during the initial startup delay.
+	m.drainPendingRefreshes()
 	initial := time.NewTimer(15 * time.Second)
-	select {
-	case <-m.ctx.Done():
-		initial.Stop()
-		return
-	case <-initial.C:
+	defer initial.Stop()
+	initialDone := false
+	for !initialDone {
+		select {
+		case <-m.ctx.Done():
+			return
+		case <-m.refreshWakeCh:
+			m.drainPendingRefreshes()
+		case <-initial.C:
+			initialDone = true
+		}
 	}
 
 	ticker := time.NewTicker(5 * time.Minute)
 	defer ticker.Stop()
 
+	m.drainPendingRefreshes()
+	m.checkDueRefreshes()
+
 	for {
-		m.checkDueRefreshes()
 		select {
 		case <-m.ctx.Done():
 			return
+		case <-m.refreshWakeCh:
+			m.drainPendingRefreshes()
 		case <-ticker.C:
+			m.drainPendingRefreshes()
+			m.checkDueRefreshes()
 		}
 	}
 }
@@ -576,6 +703,9 @@ func (m *Manager) checkDueRefreshes() {
 	now := time.Now().UTC()
 	var due []model.PodcastFeed
 	for _, f := range feeds {
+		if m.isFeedRefreshing(f.ID) {
+			continue
+		}
 		if feedDueForRefresh(f, hours, now) {
 			due = append(due, f)
 		}
