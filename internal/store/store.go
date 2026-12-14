@@ -335,9 +335,18 @@ func (s *Store) Search(req SearchRequest) (SearchResult, error) {
 	return s.SearchContext(context.Background(), req)
 }
 
+const ftsSparseCap = 500
+
+func canUseFTSQuery(needle string) bool {
+	return utf8.RuneCountInString(needle) >= 3 && !strings.ContainsRune(needle, 0)
+}
+
+func ftsPhraseQuery(needle string) string {
+	return `"` + strings.ReplaceAll(needle, `"`, `""`) + `"`
+}
+
 // SearchContext runs a station query and stops when ctx is canceled.
 func (s *Store) SearchContext(ctx context.Context, req SearchRequest) (SearchResult, error) {
-	from, where, args := searchFromWhere(req)
 	order := searchOrder(req)
 
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -367,45 +376,53 @@ func (s *Store) SearchContext(ctx context.Context, req SearchRequest) (SearchRes
 		}
 	}
 
-	// When driving from stations_fts at offset 0, compute total via window
-	// function in one pass so the FTS5 trigram index is only scanned once.
-	if offset == 0 && strings.HasPrefix(from, "FROM stations_fts") {
-		query := "SELECT stations.json, (SELECT COUNT(*) FROM favorites f WHERE f.uuid = stations.uuid), stations.active, COUNT(*) OVER() " +
-			from + " " + where + " " + order + " LIMIT ?"
-		rows, err := tx.QueryContext(ctx, query, append(args, limit)...)
+	// Adaptive FTS5 trigram probe:
+	// - 0 hits: return immediately in O(log N) without touching stations.
+	// - <= ftsSparseCap hits: restrict stations by the exact matched rowids (no
+	//   second FTS scan, no large temp sort).
+	// - > ftsSparseCap hits (wide query like "station"/"rock"): fall back to the
+	//   direct stations scan so LIMIT uses the ordering index without sorting all hits.
+	var sparseRowIDs []int64
+	if needle := strings.ToLower(strings.TrimSpace(req.Query)); canUseFTSQuery(needle) {
+		pRows, err := tx.QueryContext(ctx,
+			"SELECT rowid FROM stations_fts WHERE stations_fts MATCH ? LIMIT ?",
+			ftsPhraseQuery(needle), ftsSparseCap+1)
 		if err != nil {
 			return SearchResult{}, err
 		}
-		defer rows.Close()
-		items := make([]model.Station, 0, limit)
-		total := 0
-		for rows.Next() {
-			var raw string
-			var fav, active int
-			if err := rows.Scan(&raw, &fav, &active, &total); err != nil {
+		ids := make([]int64, 0, 64)
+		for pRows.Next() {
+			var rid int64
+			if err := pRows.Scan(&rid); err != nil {
+				pRows.Close()
 				return SearchResult{}, err
 			}
-			var st model.Station
-			if err := json.Unmarshal([]byte(raw), &st); err != nil {
-				continue
-			}
-			st.Favorite = fav != 0
-			st.Inactive = active == 0
-			st.TagsList = st.TagList()
-			items = append(items, st)
+			ids = append(ids, rid)
 		}
-		return SearchResult{Total: total, Items: items}, rows.Err()
+		if err := pRows.Err(); err != nil {
+			pRows.Close()
+			return SearchResult{}, err
+		}
+		pRows.Close()
+		if len(ids) == 0 {
+			return SearchResult{Total: 0, Items: []model.Station{}}, nil
+		}
+		if len(ids) <= ftsSparseCap {
+			sparseRowIDs = ids
+		}
 	}
 
+	where, args := searchWhereWithRowIDs(req, sparseRowIDs)
+
 	total := 0
-	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) "+from+" "+where, args...).Scan(&total); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM stations "+where, args...).Scan(&total); err != nil {
 		return SearchResult{}, err
 	}
 	if total == 0 {
 		return SearchResult{Total: 0, Items: []model.Station{}}, nil
 	}
 
-	query := "SELECT stations.json, (SELECT COUNT(*) FROM favorites f WHERE f.uuid = stations.uuid), stations.active " + from + " " +
+	query := "SELECT stations.json, (SELECT COUNT(*) FROM favorites f WHERE f.uuid = stations.uuid), stations.active FROM stations " +
 		where + " " + order + " LIMIT ? OFFSET ?"
 	rows, err := tx.QueryContext(ctx, query, append(args, limit, offset)...)
 	if err != nil {
@@ -435,7 +452,9 @@ func (s *Store) SearchContext(ctx context.Context, req SearchRequest) (SearchRes
 
 func sampleActiveStationsRandom(ctx context.Context, tx *sql.Tx, limit int) ([]model.Station, int, bool, error) {
 	var minID, maxID sql.NullInt64
-	if err := tx.QueryRowContext(ctx, "SELECT MIN(rowid), MAX(rowid) FROM stations").Scan(&minID, &maxID); err != nil {
+	// Split MIN and MAX into scalar subqueries so SQLite uses B-tree endpoint
+	// lookups instead of scanning every row in stations.
+	if err := tx.QueryRowContext(ctx, "SELECT (SELECT MIN(rowid) FROM stations), (SELECT MAX(rowid) FROM stations)").Scan(&minID, &maxID); err != nil {
 		return nil, 0, false, err
 	}
 	if !minID.Valid || !maxID.Valid || maxID.Int64 < minID.Int64 {
@@ -513,30 +532,35 @@ func sampleActiveStationsRandom(ctx context.Context, tx *sql.Tx, limit int) ([]m
 }
 
 func searchWhere(req SearchRequest) (string, []any) {
-	_, where, args := searchFromWhere(req)
-	return where, args
+	return searchWhereWithRowIDs(req, nil)
 }
 
-func searchFromWhere(req SearchRequest) (string, string, []any) {
-	from := "FROM stations"
+func searchWhereWithRowIDs(req SearchRequest, rowIDs []int64) (string, []any) {
 	var conds []string
 	var args []any
 
+	if len(rowIDs) > 0 {
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(rowIDs)), ",")
+		conds = append(conds, "stations.rowid IN ("+placeholders+")")
+		for _, rid := range rowIDs {
+			args = append(args, rid)
+		}
+		// Prevent SQLite from scanning a full active-ordered index (30k-50k rows)
+		// to avoid sorting at most ftsSparseCap matched rowids.
+		srcCond := sourceCondition(req.Source)
+		if strings.HasPrefix(srcCond, "stations.active = 1") {
+			srcCond = "+" + srcCond
+		}
+		conds = append(conds, srcCond)
+	} else {
+		conds = append(conds, sourceCondition(req.Source))
+	}
 	if req.Query != "" {
-		needle := strings.ToLower(strings.TrimSpace(req.Query))
-		if needle != "" {
-			if utf8.RuneCountInString(needle) >= 3 {
-				ftsQuery := `"` + strings.ReplaceAll(needle, `"`, `""`) + `"`
-				from = "FROM stations_fts CROSS JOIN stations ON stations.rowid = stations_fts.rowid"
-				conds = append(conds, "stations_fts MATCH ?", "instr(stations.search, ?) > 0")
-				args = append(args, ftsQuery, needle)
-			} else {
-				conds = append(conds, "instr(stations.search, ?) > 0")
-				args = append(args, needle)
-			}
+		if needle := strings.ToLower(strings.TrimSpace(req.Query)); needle != "" {
+			conds = append(conds, "instr(stations.search, ?) > 0")
+			args = append(args, needle)
 		}
 	}
-	conds = append(conds, sourceCondition(req.Source))
 	if req.Country != "" {
 		conds = append(conds, "stations.country = ?")
 		args = append(args, strings.ToUpper(req.Country))
@@ -553,7 +577,7 @@ func searchFromWhere(req SearchRequest) (string, string, []any) {
 		conds = append(conds, "stations.bitrate >= ?")
 		args = append(args, req.MinBitrate)
 	}
-	return from, "WHERE " + strings.Join(conds, " AND "), args
+	return "WHERE " + strings.Join(conds, " AND "), args
 }
 
 // Results and facet counts use the same source boundary.
@@ -1050,11 +1074,18 @@ func (s *Store) PublishCatalogContext(ctx context.Context, stations []model.Stat
 	}
 
 	// Identify added/changed/reactivated stations.
+	type ftsChange struct {
+		uuid      string
+		oldRowID  int64
+		oldSearch string
+		newSearch string
+		hadOld    bool
+	}
 	var toUpsert []model.Station
 	var toUpsertJSON []string
 	var toUpsertSearch []string
 	var facetRefreshIDs []string
-	ftsDirty := false
+	var ftsChanges []ftsChange
 
 	for _, id := range order {
 		if err := ctx.Err(); err != nil {
@@ -1068,17 +1099,27 @@ func (s *Store) PublishCatalogContext(ctx context.Context, stations []model.Stat
 			}
 			search := st.SearchText()
 			if old.search != search {
-				ftsDirty = true
+				ftsChanges = append(ftsChanges, ftsChange{
+					uuid:      id,
+					oldRowID:  old.rowID,
+					oldSearch: old.search,
+					newSearch: search,
+					hadOld:    true,
+				})
 			}
 			toUpsert = append(toUpsert, st)
 			toUpsertJSON = append(toUpsertJSON, raw)
 			toUpsertSearch = append(toUpsertSearch, search)
 			facetRefreshIDs = append(facetRefreshIDs, id)
 		} else {
-			ftsDirty = true
+			search := st.SearchText()
+			ftsChanges = append(ftsChanges, ftsChange{
+				uuid:      id,
+				newSearch: search,
+			})
 			toUpsert = append(toUpsert, st)
 			toUpsertJSON = append(toUpsertJSON, raw)
-			toUpsertSearch = append(toUpsertSearch, st.SearchText())
+			toUpsertSearch = append(toUpsertSearch, search)
 		}
 	}
 
@@ -1185,9 +1226,43 @@ func (s *Store) PublishCatalogContext(ctx context.Context, stations []model.Stat
 		}
 	}
 
-	if ftsDirty {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO stations_fts(stations_fts) VALUES('rebuild')"); err != nil {
-			return err
+	if len(ftsChanges) > 0 {
+		// Apply per-row incremental FTS5 updates for small diffs to avoid a full
+		// 30k-50k row trigram rebuild when only a few stations changed.
+		if len(ftsChanges) <= 500 {
+			delStmt, err := tx.PrepareContext(ctx, "INSERT INTO stations_fts(stations_fts, rowid, search) VALUES('delete', ?, ?)")
+			if err != nil {
+				return err
+			}
+			defer delStmt.Close()
+			insStmt, err := tx.PrepareContext(ctx, "INSERT INTO stations_fts(rowid, search) VALUES(?, ?)")
+			if err != nil {
+				return err
+			}
+			defer insStmt.Close()
+			rowIDStmt, err := tx.PrepareContext(ctx, "SELECT rowid FROM stations WHERE uuid = ?")
+			if err != nil {
+				return err
+			}
+			defer rowIDStmt.Close()
+			for _, ch := range ftsChanges {
+				if ch.hadOld {
+					if _, err := delStmt.ExecContext(ctx, ch.oldRowID, ch.oldSearch); err != nil {
+						return err
+					}
+				}
+				var newRowID int64
+				if err := rowIDStmt.QueryRowContext(ctx, ch.uuid).Scan(&newRowID); err != nil {
+					return err
+				}
+				if _, err := insStmt.ExecContext(ctx, newRowID, ch.newSearch); err != nil {
+					return err
+				}
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO stations_fts(stations_fts) VALUES('rebuild')"); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()

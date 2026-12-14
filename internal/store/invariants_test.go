@@ -1,10 +1,14 @@
 package store
 
 import (
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"radio-desktop/internal/model"
@@ -204,5 +208,239 @@ func TestInvariantV1_ActiveFacetTablesAndFTSSync(t *testing.T) {
 				t.Fatalf("step %d FTS mismatch for %q: got=%d oracle=%d", step, q, got.Total, oracleCount)
 			}
 		}
+	}
+}
+
+func TestSearchFTSNULSpecialCharsAndWideSparseParity(t *testing.T) {
+	s := testStore(t)
+	// Create > ftsSparseCap (500) stations so both wide (>500) and sparse (<=500) paths run.
+	const n = 650
+	stations := make([]model.Station, n)
+	for i := range n {
+		name := fmt.Sprintf("Common Station %04d", i)
+		if i == 0 {
+			name = `Quoted "Alpha" 'Beta' AND OR NOT * ^`
+		} else if i == 1 {
+			name = "Null\x00Byte Station"
+		} else if i < 10 {
+			name = fmt.Sprintf("Rare Midnight Jazz %04d", i)
+		}
+		stations[i] = model.Station{
+			StationUUID: fmt.Sprintf("st-%04d", i),
+			Name:        name,
+			URL:         fmt.Sprintf("https://stream.example/%d.mp3", i),
+			Country:     "Germany",
+			CountryCode: "DE",
+			Language:    "english",
+			Tags:        "music",
+			ClickCount:  uint64(n - i),
+		}
+	}
+	if err := s.PublishCatalog(stations); err != nil {
+		t.Fatal(err)
+	}
+
+	queries := []string{
+		"abc\x00x",
+		"null\x00byte",
+		"\x00",
+		`"alpha"`,
+		`'beta'`,
+		"and or not * ^",
+		"ra",                  // < 3 runes
+		"rare midnight jazz",  // sparse FTS path (8 hits)
+		"common station",      // wide path (> 500 hits)
+		"does-not-exist-xyz",  // zero-hit FTS early exit
+	}
+	for _, q := range queries {
+		got, err := s.Search(SearchRequest{Query: q, Limit: 50})
+		if err != nil {
+			t.Fatalf("Search(%q) returned unexpected error: %v", q, err)
+		}
+		needle := strings.ToLower(strings.TrimSpace(q))
+		var oracle int
+		if err := s.db.QueryRow("SELECT COUNT(*) FROM stations WHERE active = 1 AND instr(search, ?) > 0", needle).Scan(&oracle); err != nil {
+			t.Fatal(err)
+		}
+		if got.Total != oracle {
+			t.Fatalf("Search(%q) total=%d, want oracle=%d", q, got.Total, oracle)
+		}
+	}
+}
+
+func TestPublishCatalogIncrementalFTSSync(t *testing.T) {
+	s := testStore(t)
+	stations := syntheticStations(100)
+	if err := s.PublishCatalog(stations); err != nil {
+		t.Fatal(err)
+	}
+
+	// Modify exactly 1 station's name (triggers incremental FTS5 delete+insert, not full rebuild)
+	// and append 1 brand-new station.
+	updated := append([]model.Station(nil), stations...)
+	updated[5].Name = "Unique Renamed Synthwave FM"
+	updated = append(updated, model.Station{
+		StationUUID: "st-brand-new",
+		Name:        "Brand New LoFi Beats",
+		URL:         "https://stream.example/new.mp3",
+		Country:     "Japan",
+		CountryCode: "JP",
+		Language:    "japanese",
+		Tags:        "lofi",
+	})
+	if err := s.PublishCatalog(updated); err != nil {
+		t.Fatal(err)
+	}
+
+	// Old name of station 5 must no longer match; new name and new station must match.
+	oldRes, err := s.Search(SearchRequest{Query: stations[5].Name, Limit: 10})
+	if err != nil || oldRes.Total != 0 {
+		t.Fatalf("old name still matched after incremental FTS update: total=%d err=%v", oldRes.Total, err)
+	}
+	newRes, err := s.Search(SearchRequest{Query: "unique renamed synthwave", Limit: 10})
+	if err != nil || newRes.Total != 1 || newRes.Items[0].StationUUID != stations[5].StationUUID {
+		t.Fatalf("renamed station not found in FTS: res=%+v err=%v", newRes, err)
+	}
+	addedRes, err := s.Search(SearchRequest{Query: "brand new lofi", Limit: 10})
+	if err != nil || addedRes.Total != 1 || addedRes.Items[0].StationUUID != "st-brand-new" {
+		t.Fatalf("added station not found in FTS: res=%+v err=%v", addedRes, err)
+	}
+}
+
+func TestRandomMinMaxUsesIndexEndpoints(t *testing.T) {
+	s := testStore(t)
+	if err := s.PublishCatalog(syntheticStations(50)); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.db.Query("EXPLAIN QUERY PLAN SELECT (SELECT MIN(rowid) FROM stations), (SELECT MAX(rowid) FROM stations)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(detail, "SCAN stations") {
+			t.Fatalf("split MIN/MAX should use endpoint SEARCH, not full SCAN: %s", detail)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMigrateV3WithDataToV4(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "v3_populated.db")
+	rawDB, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB.Exec(schemaV1 + schemaV3 + "PRAGMA user_version = 3;"); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+
+	// Populate v3 stations (active catalog, archived favorite, custom).
+	activeSt := model.Station{
+		StationUUID: "v3-active-1", Name: "V3 Berlin Jazz", URL: "https://v3.example/1",
+		Country: "Germany", CountryCode: "DE", Language: "german", Tags: "jazz", ClickCount: 100,
+	}
+	archivedSt := model.Station{
+		StationUUID: "v3-arch-1", Name: "V3 Archived Classic", URL: "https://v3.example/2",
+		Country: "France", CountryCode: "FR", Language: "french", Tags: "classical",
+	}
+	customSt := model.Station{
+		StationUUID: "custom-v3-1", Name: "V3 Custom Ambient", URL: "https://v3.example/3",
+		Country: "Japan", CountryCode: "JP", Language: "japanese", Tags: "ambient", Custom: true,
+	}
+	for _, row := range []struct {
+		st             model.Station
+		custom, active int
+	}{
+		{activeSt, 0, 1},
+		{archivedSt, 0, 0},
+		{customSt, 1, 1},
+	} {
+		b, _ := json.Marshal(row.st)
+		if _, err := rawDB.Exec(
+			"INSERT INTO stations(uuid, name, search, country, countryname, bitrate, votes, clickcount, custom, active, json) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+			row.st.StationUUID, row.st.Name, row.st.SearchText(), row.st.CountryCode, strings.ToLower(row.st.Country),
+			row.st.Bitrate, row.st.Votes, row.st.ClickCount, row.custom, row.active, string(b),
+		); err != nil {
+			rawDB.Close()
+			t.Fatal(err)
+		}
+	}
+	if _, err := rawDB.Exec("INSERT INTO favorites(uuid, created_at) VALUES(?, 1000)", archivedSt.StationUUID); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+
+	// Populate v3 podcast feed & episode (v3 schema has NO enclosure_url column).
+	feed := model.PodcastFeed{ID: "v3-feed-1", URL: "https://v3.example/rss.xml", Title: "V3 Podcast", Subscribed: true}
+	feedJSON, _ := json.Marshal(feed)
+	if _, err := rawDB.Exec("INSERT INTO podcast_feeds(id, url, subscribed, json) VALUES(?, ?, 1, ?)", feed.ID, feed.URL, string(feedJSON)); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	ep := model.PodcastEpisode{
+		ID: "v3-ep-1", FeedID: feed.ID, GUID: "v3-guid-1", Title: "V3 Episode One",
+		Published: "2025-01-01T00:00:00Z", URL: "https://cdn.v3.example/ep1.mp3",
+	}
+	epJSON, _ := json.Marshal(ep)
+	if _, err := rawDB.Exec(
+		"INSERT INTO podcast_episodes(id, feed_id, identity, title_lower, published, source_order, json) VALUES(?, ?, ?, ?, ?, 0, ?)",
+		ep.ID, feed.ID, "guid:"+ep.GUID, strings.ToLower(ep.Title), ep.Published, string(epJSON),
+	); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Open via Store.Open() to run v3 -> v4 migration with existing data.
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open v3 DB: %v", err)
+	}
+	defer s.Close()
+
+	var ver int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil || ver != currentSchemaVersion {
+		t.Fatalf("user_version = %d, want %d (err=%v)", ver, currentSchemaVersion, err)
+	}
+
+	// Verify stations_fts was backfilled for active, custom, and archived favorite rows.
+	if res, err := s.Search(SearchRequest{Query: "berlin jazz", Limit: 10}); err != nil || res.Total != 1 || res.Items[0].StationUUID != activeSt.StationUUID {
+		t.Fatalf("v3->v4 FTS missed active station: res=%+v err=%v", res, err)
+	}
+	if res, err := s.Search(SearchRequest{Query: "custom ambient", Source: "custom", Limit: 10}); err != nil || res.Total != 1 || res.Items[0].StationUUID != customSt.StationUUID {
+		t.Fatalf("v3->v4 FTS missed custom station: res=%+v err=%v", res, err)
+	}
+	if res, err := s.Search(SearchRequest{Query: "archived classic", Source: "favorites", Limit: 10}); err != nil || res.Total != 1 || res.Items[0].StationUUID != archivedSt.StationUUID {
+		t.Fatalf("v3->v4 FTS missed archived favorite station: res=%+v err=%v", res, err)
+	}
+	if res, err := s.Search(SearchRequest{Query: "abc\x00x", Limit: 10}); err != nil || res.Total != 0 {
+		t.Fatalf("v3->v4 NUL search failed: res=%+v err=%v", res, err)
+	}
+
+	// Verify podcast_episodes.enclosure_url was backfilled and indexed.
+	foundID, ok, err := s.FindPodcastEpisodeID(feed.ID, "", ep.URL)
+	if err != nil || !ok || foundID != ep.ID {
+		t.Fatalf("v3->v4 FindPodcastEpisodeID by URL failed: id=%q ok=%v err=%v", foundID, ok, err)
+	}
+
+	// Verify countries & library queries work cleanly on migrated data.
+	countries, err := s.Countries("", "all", 10)
+	if err != nil || len(countries) != 2 {
+		t.Fatalf("v3->v4 Countries failed: %+v err=%v", countries, err)
+	}
+	page, err := s.QueryPodcastLibrary(t.Context(), model.PodcastLibraryQuery{View: "all", Limit: 10})
+	if err != nil || page.Total != 1 || page.Items[0].ID != ep.ID {
+		t.Fatalf("v3->v4 QueryPodcastLibrary failed: %+v err=%v", page, err)
 	}
 }
