@@ -29,7 +29,7 @@ import (
 const (
 	// defaultVolume matches radio-cli's default.
 	defaultVolume = 80
-	appVersion    = "0.6.1"
+	appVersion    = "0.6.2"
 	userAgent     = "radio-desktop/" + appVersion
 )
 

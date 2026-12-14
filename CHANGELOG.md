@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.6.2 — 2026-12-14
+
+### 缺失系统 WebView 运行时时的启动提示与安全退出
+
+- **启动前置检测与原生本地化弹窗**：
+  - 修复在未安装系统 WebView 运行时的环境（如未预装 Microsoft Edge WebView2 Runtime 的 Windows 系统或缺少 WebKitGTK 的 Linux 桌面）中，从桌面快捷方式启动时无任何提示即静默崩溃退出的问题。
+  - 在应用就绪并应用语言与主题设置后、创建菜单栏、托盘与主窗口前先检测 `mygo.WebViewAvailable()`；若不可用，则弹出按当前语言本地化的原生错误提示框，随后干净退出（退出码 `0`，不产生崩溃日志，也不启动后台同步或播客任务），并保持与 `MYGO_GENERATE` 绑定生成流程兼容。
+  - **Windows 引导与取消安全语义**：弹窗明确提示需要 **Microsoft Edge WebView2 Runtime（Evergreen Runtime）** 与微软官方页面（`https://developer.microsoft.com/microsoft-edge/webview2/`），提供「打开下载页面」与「退出 Radio Desktop」按钮；显式将取消、`Esc`、关闭对话框及弹窗异常绑定到退出分支，确保仅在用户主动点击下载按钮时才打开浏览器。
+  - **Linux 与其他平台提示**：Linux 明确提示通过系统软件包管理器安装 WebKitGTK（如 Debian / Ubuntu 的 `libwebkit2gtk-4.1-0`），其他平台提示检查系统更新后重启。
+
+### 验证与限制
+
+- 后端全包通过 `gofmt`、`CGO_ENABLED=0 go vet ./...`、`go tool mygo vet .` 与 `CGO_ENABLED=0 go test -count=1 ./...` 校验，新增 `TestShowWebViewError` 覆盖 Windows 下载/取消/关窗/弹窗错误及 Linux/macOS 分支与中英文文案。
+- 前端通过 TypeScript 类型检查、28 组 Vitest 单元测试（293 项用例）与生产构建验证。
+- Windows 环境已实测缺失 WebView2 Runtime 时的中文原生提示弹窗及 `Esc` 正常退出（退出码 `0`、无新增崩溃日志）；安装 WebView2 Runtime 后的完整 Windows 图形界面与编解码兼容性仍需实机验证。
+- 发布包覆盖 Linux x86_64（`.deb`、`.rpm`、tarball + `install.sh`）、macOS Apple Silicon（arm64）与 Intel（x86_64）及 Windows x64，随附同提交源码包、签名更新清单（`update-*.json`）/差分包与 `SHA256SUMS`。
+- 应用内更新使用 Ed25519 签名验证；当前发布未配置 macOS Developer ID 与 Windows 代码签名证书。
+
 ## 0.6.1 — 2026-12-14
 
 ### 播客未订阅试听、快捷订阅与受限 RSS 回退

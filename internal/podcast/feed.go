@@ -28,7 +28,7 @@ import (
 )
 
 const (
-	userAgent              = "radio-desktop/0.6.1"
+	userAgent              = "radio-desktop/0.6.2"
 	maxFeedBytes           = 10 << 20 // 10 MiB for metadata, directory JSON, chapters, and OPML
 	maxRSSFeedBytes        = 50 << 20 // 50 MiB decompressed RSS/Atom safety cap (stream-parsed)
 	maxDiscoverHTMLBytes   = 4 << 20  // 4 MiB for HTML <head> feed auto-discovery
