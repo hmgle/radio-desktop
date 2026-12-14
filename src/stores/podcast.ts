@@ -1575,6 +1575,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
 
   subscribeBrowseShow: async () => {
     const s = get();
+    if (s.browseShowData?.candidateUrls && s.browseShowData.candidateUrls.length > 0) return null;
     const targetUrl = s.browseShowData?.subscriptionUrl || s.browseShowData?.feed.url || s.browseShowUrl;
     if (!targetUrl || s.browseShowSubscribing || isBrowseShowSubscribing(s)) return null;
     const fallback =

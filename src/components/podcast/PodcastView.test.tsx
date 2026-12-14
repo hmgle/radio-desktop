@@ -95,6 +95,7 @@ import { useRadio } from "../../store";
 import { usePodcast } from "../../stores/podcast";
 import { usePlaybackTime } from "../../stores/playbackTime";
 import { PodcastView } from "./PodcastView";
+import { PodcastBrowseShowDetail } from "./PodcastBrowseShowDetail";
 import { AddPodcastDialog, PodcastPreviewDialog } from "./PodcastDialogs";
 import { PlayerBar } from "../PlayerBar";
 import { NowPlayingLayer } from "../NowPlayingLayer";
@@ -976,5 +977,98 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
     fireEvent.click(pauseButtons[0]!);
     expect(togglePlay).toHaveBeenCalledOnce();
     expect(serviceMock.podcastPlayTransient).toHaveBeenCalledTimes(1);
+  });
+
+  it("handles multi-candidate browse response with null episodes without crashing or showing Subscribe", async () => {
+    usePodcast.setState({
+      browseShowUrl: "https://example.test/page",
+      browseShowData: {
+        feed: { ...sampleFeed, id: "", url: "", title: "", author: "", description: "", subscribed: false },
+        subscriptionUrl: "https://example.test/page",
+        episodes: null as unknown as PodcastEpisodeDetail[],
+        candidateUrls: ["https://a.test/rss", "https://b.test/rss"],
+      },
+      browseShowLoading: false,
+      browseShowError: "",
+    });
+
+    render(<PodcastBrowseShowDetail />);
+    expect(screen.getByText("https://a.test/rss")).toBeTruthy();
+    expect(screen.getByText("https://b.test/rss")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Subscribe" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Sort order" })).toBeNull();
+
+    expect(await usePodcast.getState().subscribeBrowseShow()).toBeNull();
+  });
+
+  it("sorts ascending-order browse feeds newest-first under default newest sort", () => {
+    usePodcast.setState({
+      browseShowUrl: sampleFeed.url,
+      browseShowData: {
+        feed: { ...sampleFeed, id: "", subscribed: false },
+        subscriptionUrl: sampleFeed.url,
+        episodes: [
+          { ...sampleEpisode, guid: "ep-old", title: "Older", published: "2026-01-15T10:00:00Z", sourceOrder: 0 },
+          { ...sampleEpisode, guid: "ep-new", title: "Latest", published: "2026-12-06T10:00:00Z", sourceOrder: 1 },
+        ],
+      },
+      browseShowLoading: false,
+      browseShowError: "",
+    });
+
+    const { container } = render(<PodcastBrowseShowDetail />);
+    const renderedTitles = () =>
+      Array.from(container.querySelectorAll("p[title]")).map((el) => el.getAttribute("title"));
+
+    expect(renderedTitles()).toEqual(["Latest", "Older"]);
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Sort order" }), { target: { value: "oldest" } });
+    expect(renderedTitles()).toEqual(["Older", "Latest"]);
+  });
+
+  it("labels Apple directory 200-episode cap clearly without claiming a full list or looping Load all", () => {
+    const cappedEpisodes = [
+      { ...sampleEpisode, guid: "ep-1", title: "Ep 1", published: "2026-12-06T10:00:00Z" },
+      { ...sampleEpisode, guid: "ep-2", title: "Ep 2", published: "2026-12-05T10:00:00Z" },
+    ];
+
+    // 1. Initial truncated page on a capped directory show labels the cap on the load button.
+    usePodcast.setState({
+      browseShowUrl: "https://podcasts.apple.com/cn/podcast/id1559695855",
+      browseShowData: {
+        feed: { ...sampleFeed, id: "", subscribed: false, url: "https://podcasts.apple.com/cn/podcast/id1559695855" },
+        subscriptionUrl: "https://podcasts.apple.com/cn/podcast/id1559695855",
+        episodes: cappedEpisodes,
+        episodesTruncated: true,
+        episodesCap: 200,
+      },
+      browseShowLoading: false,
+      browseShowLoadingAll: false,
+      browseShowError: "",
+    });
+
+    const { rerender } = render(<PodcastBrowseShowDetail />);
+    expect(screen.getByText(/2\+ episodes/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Load more episodes (up to 200)" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Load all episodes" })).toBeNull();
+
+    // 2. After loading up to the directory cap (episodesTruncated=false, episodesCap=200),
+    // shows "2+ episodes" + cap notice and hides the load button to prevent infinite loading.
+    act(() => {
+      usePodcast.setState({
+        browseShowData: {
+          feed: { ...sampleFeed, id: "", subscribed: false, url: "https://podcasts.apple.com/cn/podcast/id1559695855" },
+          subscriptionUrl: "https://podcasts.apple.com/cn/podcast/id1559695855",
+          episodes: cappedEpisodes,
+          episodesTruncated: false,
+          episodesCap: 200,
+        },
+      });
+    });
+    rerender(<PodcastBrowseShowDetail />);
+    expect(screen.getByText(/2\+ episodes/)).toBeTruthy();
+    expect(screen.queryByText(/\b2 episodes\b/)).toBeNull();
+    expect(screen.getByText("Showing up to 200 recent episodes (directory limit)")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Load/i })).toBeNull();
   });
 });

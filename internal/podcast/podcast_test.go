@@ -1334,6 +1334,16 @@ func TestFetchAppleShow(t *testing.T) {
 			_, _ = io.WriteString(w, `{"resultCount":1,"results":[{"wrapperType":"track","kind":"podcast","collectionId":999999,"collectionName":"Apple Only Show"}]}`)
 			return
 		}
+		if id == "12345" {
+			_, _ = io.WriteString(w, `{
+				"resultCount": 2,
+				"results": [
+					{"wrapperType":"track","kind":"podcast","collectionId":12345,"collectionName":"Small Apple Show","artistName":"Host","trackCount":1},
+					{"wrapperType":"podcastEpisode","kind":"podcast-episode","trackId":1,"trackName":"Only Ep","episodeGuid":"only-1","episodeUrl":"https://media.example.test/only.mp3","releaseDate":"2026-12-10T12:00:00Z"}
+				]
+			}`)
+			return
+		}
 		if id == "1559695855" {
 			_, _ = io.WriteString(w, `{
 				"resultCount": 3,
@@ -1392,8 +1402,8 @@ func TestFetchAppleShow(t *testing.T) {
 	if prev.Feed.Title != "知行小酒馆" || prev.Feed.Author != "有知有行" || prev.Feed.URL != "https://podcasts.apple.com/cn/podcast/id1559695855" {
 		t.Fatalf("unexpected feed metadata: %+v", prev.Feed)
 	}
-	if !prev.EpisodesTruncated || len(prev.Episodes) != 2 {
-		t.Fatalf("expected 2 episodes with truncated=true (trackCount=262, limit=50), got len=%d truncated=%v", len(prev.Episodes), prev.EpisodesTruncated)
+	if !prev.EpisodesTruncated || prev.EpisodesCap != maxAppleLookupEpisodes || len(prev.Episodes) != 2 {
+		t.Fatalf("expected 2 episodes with truncated=true cap=%d (trackCount=262, limit=50), got len=%d truncated=%v cap=%d", maxAppleLookupEpisodes, len(prev.Episodes), prev.EpisodesTruncated, prev.EpisodesCap)
 	}
 	if prev.Episodes[0].GUID != "guid-262" || prev.Episodes[0].Mime != "audio/mp4" || prev.Episodes[0].Description != "Line 1\n\nLine 2" {
 		t.Fatalf("unexpected ep0: %+v", prev.Episodes[0])
@@ -1406,13 +1416,23 @@ func TestFetchAppleShow(t *testing.T) {
 		t.Fatalf("expected upstream feedUrl in aliases, got %+v", aliases)
 	}
 
-	// Full lookup (limit=0 -> 200) does not claim truncated because Apple caps at 200.
+	// Full lookup (limit=0 -> 200) does not claim truncated because Apple caps at 200,
+	// but DOES report EpisodesCap so the UI indicates the directory cap instead of claiming a full feed.
 	fullPrev, _, err := c.FetchAppleShow(ctx, "https://podcasts.apple.com/cn/podcast/id1559695855", 0)
 	if err != nil {
 		t.Fatalf("FetchAppleShow(0): %v", err)
 	}
-	if fullPrev.EpisodesTruncated {
-		t.Fatal("expected full Apple lookup (limit=0) not to report EpisodesTruncated")
+	if fullPrev.EpisodesTruncated || fullPrev.EpisodesCap != maxAppleLookupEpisodes {
+		t.Fatalf("expected full Apple lookup (limit=0) truncated=false cap=%d, got truncated=%v cap=%d", maxAppleLookupEpisodes, fullPrev.EpisodesTruncated, fullPrev.EpisodesCap)
+	}
+
+	// Show within Apple's directory cap reports neither truncated nor capped.
+	smallPrev, _, err := c.FetchAppleShow(ctx, "https://podcasts.apple.com/cn/podcast/id12345", 0)
+	if err != nil {
+		t.Fatalf("FetchAppleShow(small): %v", err)
+	}
+	if smallPrev.EpisodesTruncated || smallPrev.EpisodesCap != 0 {
+		t.Fatalf("expected small Apple show truncated=false cap=0, got truncated=%v cap=%d", smallPrev.EpisodesTruncated, smallPrev.EpisodesCap)
 	}
 
 	// Show with no playable episodes returns ErrNoPublicFeed.

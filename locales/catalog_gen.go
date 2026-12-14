@@ -2683,6 +2683,38 @@ func (msgs Messages) PodcastLoadingAllEpisodes() string {
 	return Catalog.Format(msgs.locale, "podcastLoadingAllEpisodes", nil)
 }
 
+// PodcastLoadMoreEpisodesCap says "Load more episodes (up to {cap, number})"
+// in the language the app shows.
+func PodcastLoadMoreEpisodesCap(cap int) string {
+	return In(i18n.Locale()).PodcastLoadMoreEpisodesCap(cap)
+}
+
+// PodcastLoadMoreEpisodesCap says "Load more episodes (up to {cap, number})"
+// in the language of msgs.
+func (msgs Messages) PodcastLoadMoreEpisodesCap(cap int) string {
+	return Catalog.Format(msgs.locale, "podcastLoadMoreEpisodesCap", map[string]any{"cap": cap})
+}
+
+// PodcastLoadingMoreEpisodes says "Loading more episodes…"
+// in the language the app shows.
+func PodcastLoadingMoreEpisodes() string { return In(i18n.Locale()).PodcastLoadingMoreEpisodes() }
+
+// PodcastLoadingMoreEpisodes says "Loading more episodes…"
+// in the language of msgs.
+func (msgs Messages) PodcastLoadingMoreEpisodes() string {
+	return Catalog.Format(msgs.locale, "podcastLoadingMoreEpisodes", nil)
+}
+
+// PodcastDirectoryCapHint says "Showing up to {cap, number} recent episodes (directory limit)"
+// in the language the app shows.
+func PodcastDirectoryCapHint(cap int) string { return In(i18n.Locale()).PodcastDirectoryCapHint(cap) }
+
+// PodcastDirectoryCapHint says "Showing up to {cap, number} recent episodes (directory limit)"
+// in the language of msgs.
+func (msgs Messages) PodcastDirectoryCapHint(cap int) string {
+	return Catalog.Format(msgs.locale, "podcastDirectoryCapHint", map[string]any{"cap": cap})
+}
+
 // PodcastSubscribeShow says "Subscribe to show"
 // in the language the app shows.
 func PodcastSubscribeShow() string { return In(i18n.Locale()).PodcastSubscribeShow() }

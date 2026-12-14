@@ -120,10 +120,15 @@ export function PodcastPreviewDialog() {
                 <p className="text-xs text-neutral-500 dark:text-neutral-400">{data.feed.author}</p>
               )}
               <p className="mt-1 text-xs text-neutral-400">
-                {data.episodesTruncated
-                  ? m.podcastEpisodesCountMore(data.episodes.length)
-                  : m.podcastEpisodesCount(data.episodes.length)}
+                {data.episodesTruncated || (data.episodesCap ?? 0) > 0
+                  ? m.podcastEpisodesCountMore((data.episodes ?? []).length)
+                  : m.podcastEpisodesCount((data.episodes ?? []).length)}
               </p>
+              {(data.episodesCap ?? 0) > 0 && (
+                <p className="mt-0.5 text-[11px] text-neutral-500 dark:text-neutral-400">
+                  {m.podcastDirectoryCapHint(data.episodesCap!)}
+                </p>
+              )}
             </div>
           </div>
 
@@ -134,7 +139,7 @@ export function PodcastPreviewDialog() {
           )}
 
           <div className="max-h-56 space-y-1 overflow-y-auto rounded-xl border border-neutral-200 p-2 dark:border-neutral-800">
-            {data.episodes.slice(0, 8).map((ep, i) => (
+            {(data.episodes ?? []).slice(0, 8).map((ep, i) => (
               <PreviewEpisodeRow
                 key={ep.guid || ep.url || i}
                 episode={ep}

@@ -1060,6 +1060,18 @@ export interface Messages {
    */
   podcastLoadingAllEpisodes(): string;
   /**
+   * `Load more episodes (up to {cap, number})`
+   */
+  podcastLoadMoreEpisodesCap(cap: number): string;
+  /**
+   * `Loading more episodes…`
+   */
+  podcastLoadingMoreEpisodes(): string;
+  /**
+   * `Showing up to {cap, number} recent episodes (directory limit)`
+   */
+  podcastDirectoryCapHint(cap: number): string;
+  /**
    * `Subscribe to show`
    */
   podcastSubscribeShow(): string;
@@ -2169,6 +2181,9 @@ const catalog = createCatalog<Messages>({
     "podcastBackToChannel": [],
     "podcastLoadAllEpisodes": [],
     "podcastLoadingAllEpisodes": [],
+    "podcastLoadMoreEpisodesCap": ["cap"],
+    "podcastLoadingMoreEpisodes": [],
+    "podcastDirectoryCapHint": ["cap"],
     "podcastSubscribeShow": [],
     "podcastPreviewBadge": [],
     "podcastOpenSubscribedShow": [],
@@ -2645,6 +2660,9 @@ const catalog = createCatalog<Messages>({
       "podcastBackToChannel": "Back to channel",
       "podcastLoadAllEpisodes": "Load all episodes",
       "podcastLoadingAllEpisodes": "Loading all episodes…",
+      "podcastLoadMoreEpisodesCap": "Load more episodes (up to {cap, number})",
+      "podcastLoadingMoreEpisodes": "Loading more episodes…",
+      "podcastDirectoryCapHint": "Showing up to {cap, number} recent episodes (directory limit)",
       "podcastSubscribeShow": "Subscribe to show",
       "podcastPreviewBadge": "Preview",
       "podcastOpenSubscribedShow": "Open in subscriptions",
@@ -3120,6 +3138,9 @@ const catalog = createCatalog<Messages>({
       "podcastBackToChannel": "返回频道",
       "podcastLoadAllEpisodes": "加载全部单集",
       "podcastLoadingAllEpisodes": "正在加载全部单集…",
+      "podcastLoadMoreEpisodesCap": "加载更多单集（最多 {cap, number} 集）",
+      "podcastLoadingMoreEpisodes": "正在加载更多单集…",
+      "podcastDirectoryCapHint": "仅显示最近 {cap, number} 集（目录上限）",
       "podcastSubscribeShow": "订阅该节目",
       "podcastPreviewBadge": "试听",
       "podcastOpenSubscribedShow": "在订阅中打开",

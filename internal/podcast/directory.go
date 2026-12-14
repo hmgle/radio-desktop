@@ -615,10 +615,15 @@ func (c *Client) FetchAppleShow(ctx context.Context, appleURL string, maxEpisode
 		feed.Website = canonicalURL
 	}
 	truncated := limit < maxAppleLookupEpisodes && (trackCount > len(episodes) || len(episodes) >= limit)
+	episodesCap := 0
+	if trackCount > maxAppleLookupEpisodes || (limit >= maxAppleLookupEpisodes && (trackCount > len(episodes) || len(episodes) >= maxAppleLookupEpisodes)) {
+		episodesCap = maxAppleLookupEpisodes
+	}
 	return &model.PodcastPreview{
 		Feed:              feed,
 		Episodes:          episodes,
 		EpisodesTruncated: truncated,
+		EpisodesCap:       episodesCap,
 		SubscriptionURL:   canonicalURL,
 	}, aliases, nil
 }

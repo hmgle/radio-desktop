@@ -11,6 +11,18 @@ import { formatDurationMs, formatPublished } from "./format";
 
 const BROWSE_ROW_STRIDE = 88; // 84px row + 4px gap
 
+function compareEpisodePublished(a: PodcastEpisode, b: PodcastEpisode): number {
+  if (a.published && b.published && a.published !== b.published) {
+    const ta = Date.parse(a.published);
+    const tb = Date.parse(b.published);
+    if (!Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb) {
+      return ta - tb;
+    }
+    return a.published.localeCompare(b.published);
+  }
+  return 0;
+}
+
 export function PodcastBrowseShowDetail() {
   useLocale();
   const browseUrl = usePodcast((s) => s.browseShowUrl);
@@ -35,6 +47,11 @@ export function PodcastBrowseShowDetail() {
     if (listRef.current) listRef.current.scrollTop = 0;
   }, [browseUrl]);
 
+  const rawEpisodes = data?.episodes ?? [];
+  const hasCandidates = Boolean(data?.candidateUrls && data.candidateUrls.length > 0);
+  const hasFeed = Boolean(data && !hasCandidates && (data.feed.title || data.feed.url || data.feed.id));
+  const episodesCap = data?.episodesCap ?? 0;
+
   const episodes = useMemo(() => {
     if (!data?.episodes) return [];
     const needle = query.trim().toLowerCase();
@@ -46,11 +63,20 @@ export function PodcastBrowseShowDetail() {
         )
       : [...data.episodes];
 
-    if (sort === "oldest") {
+    if (sort === "newest") {
       filtered.sort((a, b) => {
-        if (a.published && b.published && a.published !== b.published) {
-          return a.published.localeCompare(b.published);
-        }
+        const cmp = compareEpisodePublished(b, a);
+        if (cmp !== 0) return cmp;
+        if (a.published && !b.published) return -1;
+        if (!a.published && b.published) return 1;
+        return (a.sourceOrder ?? 0) - (b.sourceOrder ?? 0);
+      });
+    } else if (sort === "oldest") {
+      filtered.sort((a, b) => {
+        const cmp = compareEpisodePublished(a, b);
+        if (cmp !== 0) return cmp;
+        if (a.published && !b.published) return -1;
+        if (!a.published && b.published) return 1;
         return (b.sourceOrder ?? 0) - (a.sourceOrder ?? 0);
       });
     } else if (sort === "title") {
@@ -87,7 +113,7 @@ export function PodcastBrowseShowDetail() {
             ← {backLabel}
           </button>
 
-          {data?.feed ? (
+          {hasFeed && data ? (
             <>
               <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-neutral-200 dark:bg-neutral-800">
                 {data.feed.image ? (
@@ -101,9 +127,9 @@ export function PodcastBrowseShowDetail() {
                 <p className="truncate text-xs text-neutral-500 dark:text-neutral-400">
                   {[
                     data.feed.author,
-                    data.episodesTruncated
-                      ? m.podcastEpisodesCountMore(data.episodes.length)
-                      : m.podcastEpisodesCount(data.episodes.length),
+                    data.episodesTruncated || episodesCap > 0
+                      ? m.podcastEpisodesCountMore(rawEpisodes.length)
+                      : m.podcastEpisodesCount(rawEpisodes.length),
                   ]
                     .filter(Boolean)
                     .join(" · ")}
@@ -231,7 +257,7 @@ export function PodcastBrowseShowDetail() {
               </div>
             )}
 
-            {data.episodesTruncated && (
+            {data.episodesTruncated ? (
               <div className="mt-4 flex justify-center pb-4">
                 <button
                   type="button"
@@ -239,10 +265,20 @@ export function PodcastBrowseShowDetail() {
                   onClick={() => void usePodcast.getState().loadAllBrowseEpisodes()}
                   className="rounded-lg border border-neutral-300 bg-white px-4 py-2 text-xs font-medium hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-900 dark:hover:bg-neutral-800"
                 >
-                  {loadingAll ? m.podcastLoadingAllEpisodes() : m.podcastLoadAllEpisodes()}
+                  {episodesCap > 0
+                    ? loadingAll
+                      ? m.podcastLoadingMoreEpisodes()
+                      : m.podcastLoadMoreEpisodesCap(episodesCap)
+                    : loadingAll
+                      ? m.podcastLoadingAllEpisodes()
+                      : m.podcastLoadAllEpisodes()}
                 </button>
               </div>
-            )}
+            ) : episodesCap > 0 ? (
+              <p className="mt-4 pb-4 text-center text-xs text-neutral-500 dark:text-neutral-400">
+                {m.podcastDirectoryCapHint(episodesCap)}
+              </p>
+            ) : null}
           </>
         ) : null}
       </div>

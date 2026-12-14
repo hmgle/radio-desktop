@@ -225,6 +225,7 @@ type PodcastPreview struct {
 	Feed              PodcastFeed      `json:"feed"`
 	Episodes          []PodcastEpisode `json:"episodes"`
 	EpisodesTruncated bool             `json:"episodesTruncated,omitempty"`
+	EpisodesCap       int              `json:"episodesCap,omitempty"`
 	SubscriptionURL   string           `json:"subscriptionUrl"`
 	CandidateURLs     []string         `json:"candidateUrls,omitempty"`
 }
