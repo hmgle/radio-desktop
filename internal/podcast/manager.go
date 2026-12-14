@@ -2,6 +2,7 @@ package podcast
 
 import (
 	"context"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -13,9 +14,30 @@ import (
 )
 
 const (
-	maxConcurrentDownloads = 2
-	maxConcurrentRefreshes = 4
+	maxConcurrentDownloads     = 2
+	maxConcurrentRefreshes     = 4
+	maxPeriodicRefreshSlots    = maxConcurrentRefreshes - 1
+	defaultInitialRefreshDelay = 15 * time.Second
+	defaultRefreshInterval     = 5 * time.Minute
 )
+
+type refreshFlight struct {
+	feedID           string
+	done             chan struct{}
+	loaded           bool
+	baseRevision     uint64
+	wantRevision     uint64
+	backgroundWanted bool
+	skipped          bool
+	result           model.PodcastRefreshResult
+	err              error
+}
+
+type bgRefreshJob struct {
+	feedID   string
+	periodic bool
+	flight   *refreshFlight
+}
 
 // Manager coordinates background podcast downloads, auto-cleanup, and
 // periodic feed refreshes under the application's lifecycle context.
@@ -33,17 +55,25 @@ type Manager struct {
 	onProgress             func(ev DownloadProgressEvent)
 	onActiveDownloadsDelta func()
 
-	mu              sync.Mutex
-	ctx             context.Context
-	cancel          context.CancelFunc
-	started         bool
-	wg              sync.WaitGroup
-	active          map[string]context.CancelFunc
-	wakeCh          chan struct{}
-	refreshWakeCh   chan struct{}
-	pendingRefresh  map[string]struct{}
-	inFlightRefresh map[string]int
-	refreshSem      chan struct{}
+	initialRefreshDelay time.Duration
+	refreshInterval     time.Duration
+
+	mu             sync.Mutex
+	ctx            context.Context
+	cancel         context.CancelFunc
+	started        bool
+	wg             sync.WaitGroup
+	active         map[string]context.CancelFunc
+	wakeCh         chan struct{}
+	refreshWakeCh  chan struct{}
+	immediateQueue []string
+	immediateSet   map[string]uint64
+	periodicQueue  []string
+	periodicSet    map[string]struct{}
+	flights        map[string]*refreshFlight
+	bgActive       int
+	periodicActive int
+	refreshSem     chan struct{}
 }
 
 // ManagerConfig configures a podcast Manager.
@@ -78,8 +108,11 @@ func NewManager(cfg ManagerConfig) *Manager {
 		active:                 make(map[string]context.CancelFunc),
 		wakeCh:                 make(chan struct{}, 1),
 		refreshWakeCh:          make(chan struct{}, 1),
-		pendingRefresh:         make(map[string]struct{}),
-		inFlightRefresh:        make(map[string]int),
+		initialRefreshDelay:    defaultInitialRefreshDelay,
+		refreshInterval:        defaultRefreshInterval,
+		immediateSet:           make(map[string]uint64),
+		periodicSet:            make(map[string]struct{}),
+		flights:                make(map[string]*refreshFlight),
 		refreshSem:             make(chan struct{}, maxConcurrentRefreshes),
 	}
 }
@@ -129,44 +162,91 @@ func (m *Manager) Wake() {
 
 // EnqueueRefresh schedules an immediate asynchronous background refresh for a
 // single subscribed feed (e.g., right after an instant/partial subscription).
-// It runs independently of the periodic auto-refresh interval and coalesces
-// duplicate requests for the same feed.
+// It runs independently of the periodic auto-refresh interval, deduplicates
+// same-revision requests, and guarantees a follow-up refresh when a newer feed
+// revision arrives while an older refresh is already in flight.
 func (m *Manager) EnqueueRefresh(feedID string) {
-	if feedID == "" {
+	if feedID == "" || m.store == nil {
+		return
+	}
+	cur, err := m.store.GetPodcastFeed(feedID)
+	if err != nil || !cur.Subscribed {
 		return
 	}
 	m.mu.Lock()
-	if m.inFlightRefresh[feedID] == 0 {
-		m.pendingRefresh[feedID] = struct{}{}
+	delete(m.periodicSet, feedID)
+	if flight := m.flights[feedID]; flight != nil {
+		flight.backgroundWanted = true
+		if cur.Revision > flight.wantRevision {
+			flight.wantRevision = cur.Revision
+		}
+		m.mu.Unlock()
+		return
 	}
+	m.enqueueImmediateLocked(feedID, cur.Revision)
 	m.mu.Unlock()
+	m.wakeRefreshLoop()
+}
+
+func (m *Manager) wakeRefreshLoop() {
 	select {
 	case m.refreshWakeCh <- struct{}{}:
 	default:
 	}
 }
 
-func (m *Manager) beginFeedRefresh(feedID string) {
-	m.mu.Lock()
-	m.inFlightRefresh[feedID]++
-	delete(m.pendingRefresh, feedID)
-	m.mu.Unlock()
-}
-
-func (m *Manager) endFeedRefresh(feedID string) {
-	m.mu.Lock()
-	if m.inFlightRefresh[feedID] <= 1 {
-		delete(m.inFlightRefresh, feedID)
-	} else {
-		m.inFlightRefresh[feedID]--
+func (m *Manager) enqueueImmediateLocked(feedID string, targetRev uint64) {
+	delete(m.periodicSet, feedID)
+	if existingRev, ok := m.immediateSet[feedID]; ok {
+		if targetRev > existingRev {
+			m.immediateSet[feedID] = targetRev
+		}
+		return
 	}
-	m.mu.Unlock()
+	m.immediateSet[feedID] = targetRev
+	m.immediateQueue = append(m.immediateQueue, feedID)
 }
 
-func (m *Manager) isFeedRefreshing(feedID string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.inFlightRefresh[feedID] > 0
+func (m *Manager) popImmediateLocked() (string, uint64, bool) {
+	for len(m.immediateQueue) > 0 {
+		id := m.immediateQueue[0]
+		m.immediateQueue[0] = ""
+		m.immediateQueue = m.immediateQueue[1:]
+		if rev, ok := m.immediateSet[id]; ok {
+			delete(m.immediateSet, id)
+			if len(m.immediateQueue) == 0 {
+				m.immediateQueue = nil
+			}
+			return id, rev, true
+		}
+	}
+	m.immediateQueue = nil
+	return "", 0, false
+}
+
+func (m *Manager) enqueuePeriodicLocked(feedID string) {
+	if _, ok := m.periodicSet[feedID]; ok {
+		return
+	}
+	m.periodicSet[feedID] = struct{}{}
+	m.periodicQueue = append(m.periodicQueue, feedID)
+}
+
+func (m *Manager) popPeriodicLocked() (string, bool) {
+	for len(m.periodicQueue) > 0 {
+		id := m.periodicQueue[0]
+		m.periodicQueue[0] = ""
+		m.periodicQueue = m.periodicQueue[1:]
+		if _, ok := m.periodicSet[id]; ok {
+			delete(m.periodicSet, id)
+			if len(m.periodicQueue) == 0 {
+				m.periodicQueue = nil
+			}
+			return id, true
+		}
+	}
+	m.periodicQueue = nil
+	return "", false
 }
 
 // ActiveDownloadCount returns the number of currently running download workers.
@@ -493,6 +573,9 @@ func (m *Manager) isActive(episodeID string) bool {
 // concurrently (up to 4 workers), recording per-feed outcomes and emitting
 // podcast change notifications.
 func (m *Manager) RefreshFeeds(ctx context.Context, feedID string) ([]model.PodcastRefreshResult, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	var feeds []model.PodcastFeed
 	if feedID != "" {
 		f, err := m.store.GetPodcastFeed(feedID)
@@ -511,151 +594,435 @@ func (m *Manager) RefreshFeeds(ctx context.Context, feedID string) ([]model.Podc
 }
 
 func (m *Manager) refreshList(ctx context.Context, feeds []model.PodcastFeed) ([]model.PodcastRefreshResult, error) {
-	results := make([]model.PodcastRefreshResult, 0, len(feeds))
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if len(feeds) == 0 {
-		return results, nil
+		return []model.PodcastRefreshResult{}, nil
 	}
-	for start := 0; start < len(feeds); start += maxConcurrentRefreshes {
-		if ctx.Err() != nil {
-			return results, ctx.Err()
-		}
-		end := min(start+maxConcurrentRefreshes, len(feeds))
-		batch := feeds[start:end]
-		type fetchOutcome struct {
-			preview *model.PodcastPreview
-			notMod  bool
-			err     error
-		}
-		outcomes := make([]fetchOutcome, len(batch))
-		var wg sync.WaitGroup
-		for i, f := range batch {
-			wg.Add(1)
-			go func(idx int, feed model.PodcastFeed) {
-				defer wg.Done()
-				m.beginFeedRefresh(feed.ID)
-				defer m.endFeedRefresh(feed.ID)
-				p, notMod, err := m.client.RefreshFeed(ctx, feed)
-				outcomes[idx] = fetchOutcome{preview: p, notMod: notMod, err: err}
-			}(i, f)
-		}
-		wg.Wait()
 
-		for i, f := range batch {
-			if ctx.Err() != nil {
-				return results, ctx.Err()
+	if len(feeds) == 1 {
+		res, err := m.refreshOneManual(ctx, feeds[0])
+		if err != nil {
+			return nil, err
+		}
+		m.emitChanged("feeds")
+		m.Wake()
+		return []model.PodcastRefreshResult{res}, nil
+	}
+
+	workers := min(len(feeds), maxConcurrentRefreshes)
+	jobs := make(chan int, len(feeds))
+	for i := range feeds {
+		jobs <- i
+	}
+	close(jobs)
+
+	slots := make([]model.PodcastRefreshResult, len(feeds))
+	filled := make([]bool, len(feeds))
+	var (
+		wg       sync.WaitGroup
+		errMu    sync.Mutex
+		firstErr error
+	)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				if ctx.Err() != nil {
+					errMu.Lock()
+					if firstErr == nil {
+						firstErr = ctx.Err()
+					}
+					errMu.Unlock()
+					return
+				}
+				res, err := m.refreshOneManual(ctx, feeds[idx])
+				if err != nil {
+					errMu.Lock()
+					if firstErr == nil {
+						firstErr = err
+					}
+					errMu.Unlock()
+					if ctx.Err() != nil {
+						return
+					}
+					continue
+				}
+				slots[idx] = res
+				filled[idx] = true
 			}
-			out := outcomes[i]
-			if out.err != nil {
-				// Parent context cancellation is already handled above via ctx.Err();
-				// a single feed's per-request timeout must record its failure and
-				// let the remaining subscriptions continue refreshing.
-				_ = m.store.RecordPodcastRefreshError(f, out.err.Error())
-				results = append(results, model.PodcastRefreshResult{
-					FeedID: f.ID,
-					Title:  f.Title,
-					URL:    f.URL,
-					OK:     false,
-					Error:  out.err.Error(),
-				})
-				continue
-			}
-			var previewPtr *model.PodcastPreview
-			if !out.notMod {
-				previewPtr = out.preview
-			}
-			newCount, err := m.store.RefreshMergePodcast(f, previewPtr)
-			if err != nil {
-				_ = m.store.RecordPodcastRefreshError(f, err.Error())
-				results = append(results, model.PodcastRefreshResult{
-					FeedID: f.ID,
-					Title:  f.Title,
-					URL:    f.URL,
-					OK:     false,
-					Error:  err.Error(),
-				})
-				continue
-			}
-			results = append(results, model.PodcastRefreshResult{
-				FeedID:      f.ID,
-				Title:       f.Title,
-				URL:         f.URL,
-				OK:          true,
-				NewEpisodes: newCount,
-			})
+		}()
+	}
+	wg.Wait()
+
+	results := make([]model.PodcastRefreshResult, 0, len(feeds))
+	for i := range feeds {
+		if filled[i] {
+			results = append(results, slots[i])
 		}
 	}
-	m.emitChanged("feeds")
-	m.Wake()
+	if len(results) > 0 {
+		m.emitChanged("feeds")
+		m.Wake()
+	}
+	if ctx.Err() != nil {
+		return results, ctx.Err()
+	}
+	if firstErr != nil {
+		return results, firstErr
+	}
 	return results, nil
 }
 
-func (m *Manager) drainPendingRefreshes() {
-	if m.ctx.Err() != nil {
-		return
-	}
-	m.mu.Lock()
-	if len(m.pendingRefresh) == 0 {
-		m.mu.Unlock()
-		return
-	}
-	ids := make([]string, 0, len(m.pendingRefresh))
-	for id := range m.pendingRefresh {
-		delete(m.pendingRefresh, id)
-		if m.inFlightRefresh[id] == 0 {
-			m.inFlightRefresh[id] = 1
-			ids = append(ids, id)
+func (m *Manager) refreshOneManual(ctx context.Context, feed model.PodcastFeed) (model.PodcastRefreshResult, error) {
+	reloadedForImmediate := false
+	for {
+		if ctx.Err() != nil {
+			return model.PodcastRefreshResult{}, ctx.Err()
 		}
-	}
-	for range ids {
-		m.wg.Add(1)
-	}
-	m.mu.Unlock()
+		m.mu.Lock()
+		existing := m.flights[feed.ID]
+		if existing == nil {
+			if targetRev, ok := m.immediateSet[feed.ID]; ok && targetRev > feed.Revision && !reloadedForImmediate {
+				m.mu.Unlock()
+				reloadedForImmediate = true
+				latest, err := m.store.GetPodcastFeed(feed.ID)
+				if err != nil {
+					if errors.Is(err, store.ErrPodcastNotFound) {
+						return model.PodcastRefreshResult{
+							FeedID: feed.ID,
+							Title:  feed.Title,
+							URL:    feed.URL,
+							OK:     true,
+						}, nil
+					}
+					return model.PodcastRefreshResult{}, err
+				}
+				if !latest.Subscribed {
+					return model.PodcastRefreshResult{
+						FeedID: latest.ID,
+						Title:  latest.Title,
+						URL:    latest.URL,
+						OK:     true,
+					}, nil
+				}
+				feed = latest
+				continue
+			}
+			flight := &refreshFlight{
+				feedID:       feed.ID,
+				done:         make(chan struct{}),
+				loaded:       true,
+				baseRevision: feed.Revision,
+			}
+			if targetRev, ok := m.immediateSet[feed.ID]; ok {
+				delete(m.immediateSet, feed.ID)
+				flight.backgroundWanted = true
+				flight.wantRevision = targetRev
+			}
+			delete(m.periodicSet, feed.ID)
+			m.flights[feed.ID] = flight
+			m.mu.Unlock()
+			return m.executeOwnedFlight(ctx, flight, &feed, false)
+		}
+		m.mu.Unlock()
 
-	for _, id := range ids {
-		go m.runSingleBackgroundRefresh(id)
+		// Wait for the in-flight refresh (including store writeback) without
+		// holding m.mu or a refreshSem slot so callers can never deadlock.
+		select {
+		case <-existing.done:
+		case <-ctx.Done():
+			return model.PodcastRefreshResult{}, ctx.Err()
+		}
+
+		if existing.err == nil && !existing.skipped && existing.loaded && existing.baseRevision >= feed.Revision {
+			return existing.result, nil
+		}
+
+		latest, err := m.store.GetPodcastFeed(feed.ID)
+		if err != nil {
+			if errors.Is(err, store.ErrPodcastNotFound) {
+				return model.PodcastRefreshResult{
+					FeedID: feed.ID,
+					Title:  feed.Title,
+					URL:    feed.URL,
+					OK:     true,
+				}, nil
+			}
+			return model.PodcastRefreshResult{}, err
+		}
+		if !latest.Subscribed {
+			return model.PodcastRefreshResult{
+				FeedID: latest.ID,
+				Title:  latest.Title,
+				URL:    latest.URL,
+				OK:     true,
+			}, nil
+		}
+		feed = latest
 	}
 }
 
-func (m *Manager) runSingleBackgroundRefresh(feedID string) {
-	defer m.wg.Done()
-	defer m.endFeedRefresh(feedID)
+func (m *Manager) executeOwnedFlight(
+	execCtx context.Context,
+	flight *refreshFlight,
+	initialFeed *model.PodcastFeed,
+	emitOnFinish bool,
+) (model.PodcastRefreshResult, error) {
+	var (
+		res       model.PodcastRefreshResult
+		abortErr  error
+		written   bool
+		skipped   bool
+		emittedOK bool
+	)
+	defer func() {
+		requeued := m.finishFlight(flight, res, abortErr, written, skipped)
+		if emitOnFinish && emittedOK && !requeued {
+			m.emitChanged("feeds")
+			m.Wake()
+		}
+	}()
 
 	select {
 	case m.refreshSem <- struct{}{}:
 		defer func() { <-m.refreshSem }()
-	case <-m.ctx.Done():
-		return
+	case <-execCtx.Done():
+		abortErr = execCtx.Err()
+		return model.PodcastRefreshResult{}, abortErr
 	}
 
-	feed, err := m.store.GetPodcastFeed(feedID)
-	if err != nil || !feed.Subscribed {
-		return
+	var feed model.PodcastFeed
+	if initialFeed != nil {
+		feed = *initialFeed
+	} else {
+		f, err := m.store.GetPodcastFeed(flight.feedID)
+		if err != nil {
+			if errors.Is(err, store.ErrPodcastNotFound) {
+				skipped = true
+				return model.PodcastRefreshResult{}, nil
+			}
+			abortErr = err
+			return model.PodcastRefreshResult{}, err
+		}
+		m.mu.Lock()
+		flight.baseRevision = f.Revision
+		flight.loaded = true
+		m.mu.Unlock()
+		if !f.Subscribed {
+			skipped = true
+			return model.PodcastRefreshResult{}, nil
+		}
+		feed = f
 	}
-	p, notMod, err := m.client.RefreshFeed(m.ctx, feed)
+
+	p, notMod, err := m.client.RefreshFeed(execCtx, feed)
+	if execCtx.Err() != nil {
+		abortErr = execCtx.Err()
+		return model.PodcastRefreshResult{}, abortErr
+	}
+	if err != nil {
+		// Parent context cancellation is handled above via execCtx.Err();
+		// a single feed's per-request timeout records its failure and lets
+		// remaining subscriptions continue refreshing.
+		_ = m.store.RecordPodcastRefreshError(feed, err.Error())
+		res = model.PodcastRefreshResult{
+			FeedID: feed.ID,
+			Title:  feed.Title,
+			URL:    feed.URL,
+			OK:     false,
+			Error:  err.Error(),
+		}
+		emittedOK = true
+		return res, nil
+	}
+
+	var previewPtr *model.PodcastPreview
+	if !notMod {
+		previewPtr = p
+	}
+	newCount, merr := m.store.RefreshMergePodcast(feed, previewPtr)
+	if merr != nil {
+		_ = m.store.RecordPodcastRefreshError(feed, merr.Error())
+		res = model.PodcastRefreshResult{
+			FeedID: feed.ID,
+			Title:  feed.Title,
+			URL:    feed.URL,
+			OK:     false,
+			Error:  merr.Error(),
+		}
+		emittedOK = true
+		return res, nil
+	}
+
+	written = true
+	res = model.PodcastRefreshResult{
+		FeedID:      feed.ID,
+		Title:       feed.Title,
+		URL:         feed.URL,
+		OK:          true,
+		NewEpisodes: newCount,
+	}
+	emittedOK = true
+	return res, nil
+}
+
+func (m *Manager) finishFlight(
+	flight *refreshFlight,
+	res model.PodcastRefreshResult,
+	abortErr error,
+	written, skipped bool,
+) (requeued bool) {
+	m.mu.Lock()
+	wantRev := flight.wantRevision
+	baseRev := flight.baseRevision
+	loaded := flight.loaded
+	bgWanted := flight.backgroundWanted
+	m.mu.Unlock()
+
+	needRequeue := false
+	requeueRev := wantRev
+
+	if abortErr != nil && bgWanted {
+		needRequeue = true
+	} else if loaded && wantRev > baseRev {
+		if abortErr == nil && written && wantRev == baseRev+1 && m.store != nil {
+			// Distinguish our own RefreshMergePodcast bump (baseRev -> baseRev+1)
+			// from an external mutation (e.g. re-subscribe) that bumped baseRev -> baseRev+1
+			// and turned our RefreshMergePodcast into a no-op.
+			if cur, err := m.store.GetPodcastFeed(flight.feedID); err == nil {
+				if cur.Subscribed && (cur.Revision > baseRev+1 || cur.InitialSyncPending || cur.RefreshedAt == "") {
+					needRequeue = true
+					if cur.Revision > requeueRev {
+						requeueRev = cur.Revision
+					}
+				}
+			}
+		} else if !written || wantRev > baseRev+1 {
+			needRequeue = true
+		}
+	}
+
+	m.mu.Lock()
+	if flight.wantRevision > wantRev {
+		if flight.wantRevision > requeueRev {
+			requeueRev = flight.wantRevision
+		}
+		if !loaded || flight.wantRevision > baseRev {
+			needRequeue = true
+		}
+	}
+	if abortErr != nil && flight.backgroundWanted {
+		needRequeue = true
+	}
+
+	flight.result = res
+	flight.err = abortErr
+	flight.skipped = skipped
+
+	if m.flights[flight.feedID] == flight {
+		delete(m.flights, flight.feedID)
+	}
+	if needRequeue && (m.ctx == nil || m.ctx.Err() == nil) {
+		m.enqueueImmediateLocked(flight.feedID, requeueRev)
+		requeued = true
+	}
+	close(flight.done)
+	m.mu.Unlock()
+
+	if requeued {
+		m.wakeRefreshLoop()
+	}
+	return requeued
+}
+
+func (m *Manager) dispatchBackgroundRefreshes() {
 	if m.ctx.Err() != nil {
 		return
 	}
-	if err != nil {
-		_ = m.store.RecordPodcastRefreshError(feed, err.Error())
-	} else {
-		var previewPtr *model.PodcastPreview
-		if !notMod {
-			previewPtr = p
+	var jobs []bgRefreshJob
+	m.mu.Lock()
+	for m.bgActive < maxConcurrentRefreshes && len(m.immediateSet) > 0 {
+		id, targetRev, ok := m.popImmediateLocked()
+		if !ok {
+			break
 		}
-		if _, merr := m.store.RefreshMergePodcast(feed, previewPtr); merr != nil {
-			_ = m.store.RecordPodcastRefreshError(feed, merr.Error())
+		delete(m.periodicSet, id)
+		if existing := m.flights[id]; existing != nil {
+			existing.backgroundWanted = true
+			if targetRev > existing.wantRevision {
+				existing.wantRevision = targetRev
+			}
+			continue
 		}
+		flight := &refreshFlight{
+			feedID:           id,
+			done:             make(chan struct{}),
+			wantRevision:     targetRev,
+			backgroundWanted: true,
+		}
+		m.flights[id] = flight
+		m.bgActive++
+		m.wg.Add(1)
+		jobs = append(jobs, bgRefreshJob{feedID: id, periodic: false, flight: flight})
 	}
-	m.emitChanged("feeds")
-	m.Wake()
+	for m.bgActive < maxConcurrentRefreshes && m.periodicActive < maxPeriodicRefreshSlots && len(m.periodicSet) > 0 {
+		id, ok := m.popPeriodicLocked()
+		if !ok {
+			break
+		}
+		if _, inImm := m.immediateSet[id]; inImm || m.flights[id] != nil {
+			continue
+		}
+		flight := &refreshFlight{
+			feedID: id,
+			done:   make(chan struct{}),
+		}
+		m.flights[id] = flight
+		m.bgActive++
+		m.periodicActive++
+		m.wg.Add(1)
+		jobs = append(jobs, bgRefreshJob{feedID: id, periodic: true, flight: flight})
+	}
+	m.mu.Unlock()
+
+	for _, job := range jobs {
+		go m.runBackgroundJob(job)
+	}
+}
+
+func (m *Manager) runBackgroundJob(job bgRefreshJob) {
+	defer func() {
+		m.mu.Lock()
+		m.bgActive--
+		if job.periodic {
+			m.periodicActive--
+		}
+		m.mu.Unlock()
+		if m.ctx.Err() == nil {
+			m.wakeRefreshLoop()
+		}
+		m.wg.Done()
+	}()
+	_, _ = m.executeOwnedFlight(m.ctx, job.flight, nil, true)
 }
 
 func (m *Manager) refreshLoop() {
 	defer m.wg.Done()
-	// Drain any refreshes enqueued before Start, and respond immediately to
-	// subscription-triggered refreshes during the initial startup delay.
-	m.drainPendingRefreshes()
-	initial := time.NewTimer(15 * time.Second)
+
+	// Recover unfinished initial syncs left behind by a prior shutdown even
+	// when periodic auto-refresh is disabled, without retrying feeds that
+	// already completed an attempt or recorded an error.
+	m.recoverPendingInitialSyncs()
+	m.dispatchBackgroundRefreshes()
+
+	initialDelay := m.initialRefreshDelay
+	if initialDelay <= 0 {
+		initialDelay = defaultInitialRefreshDelay
+	}
+	initial := time.NewTimer(initialDelay)
 	defer initial.Stop()
 	initialDone := false
 	for !initialDone {
@@ -663,32 +1030,68 @@ func (m *Manager) refreshLoop() {
 		case <-m.ctx.Done():
 			return
 		case <-m.refreshWakeCh:
-			m.drainPendingRefreshes()
+			m.dispatchBackgroundRefreshes()
 		case <-initial.C:
 			initialDone = true
 		}
 	}
 
-	ticker := time.NewTicker(5 * time.Minute)
+	interval := m.refreshInterval
+	if interval <= 0 {
+		interval = defaultRefreshInterval
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	m.drainPendingRefreshes()
-	m.checkDueRefreshes()
+	m.enqueueDueRefreshes()
+	m.dispatchBackgroundRefreshes()
 
 	for {
 		select {
 		case <-m.ctx.Done():
 			return
 		case <-m.refreshWakeCh:
-			m.drainPendingRefreshes()
+			m.dispatchBackgroundRefreshes()
 		case <-ticker.C:
-			m.drainPendingRefreshes()
-			m.checkDueRefreshes()
+			m.enqueueDueRefreshes()
+			m.dispatchBackgroundRefreshes()
 		}
 	}
 }
 
-func (m *Manager) checkDueRefreshes() {
+func shouldRecoverInitialSync(f model.PodcastFeed) bool {
+	return f.Subscribed && f.InitialSyncPending && f.RefreshedAt == "" && f.Failures == 0 && f.Error == ""
+}
+
+func (m *Manager) recoverPendingInitialSyncs() {
+	if m.ctx.Err() != nil || m.store == nil {
+		return
+	}
+	feeds, err := m.store.ListPodcastFeeds(m.ctx, "")
+	if err != nil || len(feeds) == 0 {
+		return
+	}
+	m.mu.Lock()
+	for _, f := range feeds {
+		if !shouldRecoverInitialSync(f) {
+			continue
+		}
+		if flight := m.flights[f.ID]; flight != nil {
+			flight.backgroundWanted = true
+			if f.Revision > flight.wantRevision {
+				flight.wantRevision = f.Revision
+			}
+			continue
+		}
+		m.enqueueImmediateLocked(f.ID, f.Revision)
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) enqueueDueRefreshes() {
+	if m.ctx.Err() != nil || m.store == nil {
+		return
+	}
 	hours := 6
 	if m.refreshHoursFn != nil {
 		hours = m.refreshHoursFn()
@@ -701,18 +1104,20 @@ func (m *Manager) checkDueRefreshes() {
 		return
 	}
 	now := time.Now().UTC()
-	var due []model.PodcastFeed
+	m.mu.Lock()
 	for _, f := range feeds {
-		if m.isFeedRefreshing(f.ID) {
+		if !feedDueForRefresh(f, hours, now) {
 			continue
 		}
-		if feedDueForRefresh(f, hours, now) {
-			due = append(due, f)
+		if _, inImm := m.immediateSet[f.ID]; inImm {
+			continue
 		}
+		if m.flights[f.ID] != nil {
+			continue
+		}
+		m.enqueuePeriodicLocked(f.ID)
 	}
-	if len(due) > 0 {
-		_, _ = m.refreshList(m.ctx, due)
-	}
+	m.mu.Unlock()
 }
 
 func feedDueForRefresh(f model.PodcastFeed, refreshHours int, now time.Time) bool {
