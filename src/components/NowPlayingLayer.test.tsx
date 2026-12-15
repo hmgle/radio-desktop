@@ -753,7 +753,9 @@ it("virtualizes long variable-height subtitle lists without querySelectorAll on 
 
     // Simulate the native End key scroll. The actual height of the last
     // rows differs from their estimate, so the bottom moves on mount.
-    fireEvent.keyDown(list, { key: "End" });
+    const focusedCue = screen.getByText(/Cue 1800:/).closest("button")!;
+    focusedCue.focus();
+    fireEvent.keyDown(focusedCue, { key: "End" });
     expect(screen.getByRole("button", { name: /Manual reading/ })).toBeTruthy();
     Object.defineProperty(list, "scrollHeight", {
       configurable: true,
@@ -768,6 +770,7 @@ it("virtualizes long variable-height subtitle lists without querySelectorAll on 
     fireEvent.scroll(list);
     expect(screen.getByText(/Cue 2499:/)).toBeTruthy();
     expect(list.scrollTop).toBeCloseTo(list.scrollHeight - list.clientHeight);
+    expect(document.activeElement).toBe(list);
     fireEvent.click(screen.getByRole("button", { name: /Manual reading/ }));
 
     // 3. Manual scroll must NOT call querySelectorAll on the list container.

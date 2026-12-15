@@ -948,6 +948,8 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
     const map = rowElementsRef.current;
     const prev = map.get(key);
     if (prev && prev !== el) {
+      // Keep keyboard navigation in the list when its focused cue scrolls out.
+      if (document.activeElement === prev) listRef.current?.focus({ preventScroll: true });
       rowResizeObserverRef.current?.unobserve(prev);
     }
     if (el) {
@@ -1492,6 +1494,7 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
         <div
           ref={listRef}
           data-subtitle-list="true"
+          tabIndex={0}
           style={{ overflowAnchor: "none" }}
           onWheel={startManualReading}
           onTouchMove={startManualReading}
