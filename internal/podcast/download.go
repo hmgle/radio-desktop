@@ -183,6 +183,8 @@ func looksLikeAudioHeader(b []byte) bool {
 // via Range when validators match, verifies the result in pure Go, and atomically
 // publishes to the final destination.
 func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload) error {
+	defer m.releaseDownloadBudget(claimed.EpisodeID)
+
 	epDetail, err := m.store.GetPodcastEpisode(claimed.EpisodeID)
 	if err != nil {
 		return m.failDownload(claimed, err.Error(), false, 0)
@@ -240,9 +242,6 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 		if avail < minFreeDiskBytes+uint64(remaining) {
 			return m.failDownload(dl, ErrInsufficientSpace.Error(), false, 0)
 		}
-	}
-	if err := m.enforceStorageLimit(max(int64(0), ep.Bytes-offset), ep.ID); err != nil {
-		return m.failDownload(dl, err.Error(), false, 0)
 	}
 
 	// Stream with no overall deadline (long episodes can take minutes); keep
@@ -306,6 +305,7 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 
 	resuming := resp.StatusCode == http.StatusPartialContent
 	var totalBytes int64
+	var knownContentLength int64
 	if resuming {
 		cr, ok := parseContentRange(resp.Header.Get("Content-Range"))
 		if !ok || cr.start != offset || cr.total <= 0 || cr.end != cr.total-1 {
@@ -316,10 +316,12 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 			return m.failDownload(dl, ErrInvalidAudio.Error(), false, 0)
 		}
 		totalBytes = cr.total
+		knownContentLength = cr.total
 	} else {
 		offset = 0
 		if resp.ContentLength > 0 {
 			totalBytes = resp.ContentLength
+			knownContentLength = resp.ContentLength
 		}
 	}
 	if totalBytes == 0 && ep.Bytes > 0 {
@@ -331,10 +333,13 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 			return m.failDownload(dl, ErrInsufficientSpace.Error(), false, 0)
 		}
 	}
-	if totalBytes > offset {
-		if err := m.enforceStorageLimit(totalBytes-offset, ep.ID); err != nil {
-			return m.failDownload(dl, err.Error(), false, 0)
+	var reservedBudget int64
+	if knownContentLength > 0 {
+		granted, berr := m.ensureDownloadBudget(ep.ID, knownContentLength, knownContentLength)
+		if berr != nil {
+			return m.failDownload(dl, berr.Error(), false, 0)
 		}
+		reservedBudget = granted
 	}
 
 	flags := os.O_CREATE | os.O_WRONLY
@@ -391,6 +396,22 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 		}
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
+			if m.maxStorageBytes() > 0 && written+int64(n) > reservedBudget {
+				wantMin := written + int64(n)
+				granted, berr := m.ensureDownloadBudget(ep.ID, wantMin, wantMin+downloadBudgetLeaseStep)
+				if berr != nil {
+					partFile.Close()
+					m.dlStateMu.Lock()
+					if latest, found, gerr := m.store.GetPodcastDownload(dl.EpisodeID); gerr == nil && found &&
+						latest.Generation == dl.Generation && latest.State == model.DownloadDownloading {
+						_ = os.Remove(partPath)
+					}
+					m.dlStateMu.Unlock()
+					dl.Bytes = 0
+					return m.failDownload(dl, berr.Error(), false, 0)
+				}
+				reservedBudget = granted
+			}
 			if _, werr := partFile.Write(buf[:n]); werr != nil {
 				partFile.Close()
 				return m.failDownload(dl, werr.Error(), false, 0)
@@ -487,9 +508,10 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 	}
 	m.dlStateMu.Unlock()
 
+	m.releaseDownloadBudget(ep.ID)
 	m.emitProgress(dl)
 	m.emitChanged("downloads")
-	_ = m.enforceStorageLimit(0, ep.ID)
+	m.enforceStorageLimitIdle()
 	return nil
 }
 

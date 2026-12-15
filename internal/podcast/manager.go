@@ -18,6 +18,7 @@ const (
 	maxPeriodicRefreshSlots    = maxConcurrentRefreshes - 1
 	defaultInitialRefreshDelay = 15 * time.Second
 	defaultRefreshInterval     = 5 * time.Minute
+	downloadBudgetLeaseStep    = 1 << 20 // 1 MiB lease increment for unknown-length streams
 )
 
 // A flight covers both the HTTP request and its database transaction.
@@ -66,6 +67,11 @@ type Manager struct {
 	// against worker finalization (rename + CAS) without holding locks across
 	// network I/O or callbacks.
 	dlStateMu sync.Mutex
+
+	// Serializes storage budget reservations and quota evictions across
+	// concurrent downloads. Lock order: storageMu -> dlStateMu -> mu.
+	storageMu sync.Mutex
+	reserved  map[string]int64
 }
 
 // ManagerConfig configures a podcast Manager.
@@ -108,6 +114,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 		running:                make(map[string]uint64),
 		flights:                make(map[string]*refreshFlight),
 		refreshSem:             make(chan struct{}, maxConcurrentRefreshes),
+		reserved:               make(map[string]int64),
 	}
 }
 
@@ -246,23 +253,97 @@ func fileSizeRegular(path string) int64 {
 	return info.Size()
 }
 
+func appendUniquePath(dst []string, raw string) []string {
+	if raw == "" {
+		return dst
+	}
+	clean := filepath.Clean(raw)
+	for _, existing := range dst {
+		if existing == clean {
+			return dst
+		}
+	}
+	return append(dst, clean)
+}
+
+// downloadFilePaths returns deduplicated completed and staging file paths for dl
+// across both the current download directory and any previous directory recorded
+// in dl.Path (e.g. after changing PodcastDownloadDir).
+func downloadFilePaths(currentDlDir string, dl model.PodcastDownload) (completePaths, partialPaths []string) {
+	if dl.Path != "" {
+		completePaths = appendUniquePath(completePaths, dl.Path)
+		if oldDir := filepath.Dir(dl.Path); oldDir != "" && oldDir != "." {
+			partialPaths = appendUniquePath(partialPaths, stagingPath(oldDir, dl.EpisodeID))
+		}
+	}
+	completePaths = appendUniquePath(completePaths, DownloadPath(currentDlDir, dl.EpisodeID))
+	partialPaths = appendUniquePath(partialPaths, stagingPath(currentDlDir, dl.EpisodeID))
+	return completePaths, partialPaths
+}
+
+func sumPathsBytes(paths []string) int64 {
+	var total int64
+	for _, p := range paths {
+		total += fileSizeRegular(p)
+	}
+	return total
+}
+
 func downloadCompleteBytes(dlDir string, dl model.PodcastDownload) int64 {
 	if dl.State != model.DownloadComplete {
 		return 0
 	}
-	if dl.Path != "" {
-		if sz := fileSizeRegular(dl.Path); sz > 0 {
-			return sz
-		}
-	}
-	return fileSizeRegular(DownloadPath(dlDir, dl.EpisodeID))
+	completePaths, _ := downloadFilePaths(dlDir, dl)
+	return sumPathsBytes(completePaths)
 }
 
 func downloadPartialBytes(dlDir string, dl model.PodcastDownload) int64 {
-	if dl.State == model.DownloadComplete {
-		return 0
+	_, partialPaths := downloadFilePaths(dlDir, dl)
+	return sumPathsBytes(partialPaths)
+}
+
+func downloadActualDiskBytes(dlDir string, dl model.PodcastDownload) int64 {
+	completePaths, partialPaths := downloadFilePaths(dlDir, dl)
+	all := make([]string, 0, len(completePaths)+len(partialPaths))
+	for _, p := range completePaths {
+		all = appendUniquePath(all, p)
 	}
-	return fileSizeRegular(stagingPath(dlDir, dl.EpisodeID))
+	for _, p := range partialPaths {
+		all = appendUniquePath(all, p)
+	}
+	return sumPathsBytes(all)
+}
+
+// removeFilesStrict deletes every existing path in paths, returning actual freed
+// regular-file bytes and the first non-ErrNotExist error encountered.
+func removeFilesStrict(paths []string) (freed int64, firstErr error) {
+	for _, p := range paths {
+		info, statErr := os.Stat(p)
+		if statErr != nil {
+			if os.IsNotExist(statErr) {
+				continue
+			}
+			if firstErr == nil {
+				firstErr = statErr
+			}
+			continue
+		}
+		var sz int64
+		if info.Mode().IsRegular() {
+			sz = info.Size()
+		}
+		if err := os.Remove(p); err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		freed += sz
+	}
+	return freed, firstErr
 }
 
 func (m *Manager) activeEpisodeID() string {
@@ -272,57 +353,267 @@ func (m *Manager) activeEpisodeID() string {
 	return ""
 }
 
-// enforceStorageLimit reclaims oldest played downloads when offline audio exceeds
-// the configured storage cap (plus reserveBytes for an incoming download).
-// Unplayed downloads are never silently evicted; if reserveBytes still cannot fit,
-// ErrStorageLimitExceeded is returned.
-func (m *Manager) enforceStorageLimit(reserveBytes int64, excludeEpisodeID string) error {
-	maxBytes := m.maxStorageBytes()
-	if maxBytes <= 0 {
-		return nil
-	}
+func (m *Manager) releaseDownloadBudget(episodeID string) {
+	m.storageMu.Lock()
+	delete(m.reserved, episodeID)
+	m.storageMu.Unlock()
+}
+
+type evictCandidate struct {
+	episodeID  string
+	generation int64
+	bytes      int64
+}
+
+func (m *Manager) storageSnapshotLocked(excludeEpisodeID string) (otherBytes int64, evictable []evictCandidate, evictableTotal int64, err error) {
 	usage, err := m.store.ListPodcastDownloadUsage()
 	if err != nil {
-		return nil
+		return 0, nil, 0, err
 	}
 	dlDir := m.downloadDir()
-	var currentBytes int64
-	type candidate struct {
-		episodeID string
-		bytes     int64
-	}
 	activeEp := m.activeEpisodeID()
-	var evictable []candidate
+	seen := make(map[string]bool, len(usage))
 	for _, u := range usage {
-		cBytes := downloadCompleteBytes(dlDir, u.Download)
-		pBytes := downloadPartialBytes(dlDir, u.Download)
-		currentBytes += cBytes + pBytes
+		id := u.Download.EpisodeID
+		seen[id] = true
+		if id == excludeEpisodeID {
+			continue
+		}
+		diskBytes := downloadActualDiskBytes(dlDir, u.Download)
+		if r, ok := m.reserved[id]; ok && r > diskBytes {
+			otherBytes += r
+		} else {
+			otherBytes += diskBytes
+		}
 		if u.Download.State == model.DownloadComplete &&
 			u.Completed &&
 			!u.InQueue &&
-			u.Download.EpisodeID != excludeEpisodeID &&
-			u.Download.EpisodeID != activeEp &&
-			!m.isActive(u.Download.EpisodeID) &&
-			!m.isSubtitleBusy(u.Download.EpisodeID) &&
-			cBytes > 0 {
-			evictable = append(evictable, candidate{episodeID: u.Download.EpisodeID, bytes: cBytes})
+			id != activeEp &&
+			!m.isActive(id) &&
+			!m.isSubtitleBusy(id) &&
+			diskBytes > 0 {
+			evictable = append(evictable, evictCandidate{
+				episodeID:  id,
+				generation: u.Download.Generation,
+				bytes:      diskBytes,
+			})
+			evictableTotal += diskBytes
 		}
 	}
-	if currentBytes+reserveBytes <= maxBytes {
-		return nil
+	for id, r := range m.reserved {
+		if id == excludeEpisodeID || seen[id] {
+			continue
+		}
+		otherBytes += r
 	}
+	return otherBytes, evictable, evictableTotal, nil
+}
+
+// ensureDownloadBudget guarantees episodeID has at least minRequired total bytes
+// reserved within the configured storage cap, granting up to idealTarget if it
+// fits without extra evictions. Oldest eligible played episodes are evicted only
+// when doing so can actually satisfy minRequired; otherwise ErrStorageLimitExceeded
+// is returned without deleting any played files.
+func (m *Manager) ensureDownloadBudget(episodeID string, minRequired, idealTarget int64) (int64, error) {
+	maxBytes := m.maxStorageBytes()
+	if maxBytes <= 0 {
+		return max(minRequired, idealTarget), nil
+	}
+	if idealTarget < minRequired {
+		idealTarget = minRequired
+	}
+	if minRequired > maxBytes {
+		return 0, ErrStorageLimitExceeded
+	}
+
+	var evictedDLs []model.PodcastDownload
+	emitEvicted := func() {
+		for _, dl := range evictedDLs {
+			m.emitProgress(dl)
+		}
+		if len(evictedDLs) > 0 {
+			m.emitChanged("downloads")
+		}
+	}
+
+	m.storageMu.Lock()
+	otherBytes, evictable, evictableTotal, err := m.storageSnapshotLocked(episodeID)
+	if err != nil {
+		m.storageMu.Unlock()
+		return 0, err
+	}
+	// Fast path: idealTarget fits without evicting anything.
+	if otherBytes+idealTarget <= maxBytes {
+		m.reserved[episodeID] = idealTarget
+		m.storageMu.Unlock()
+		return idealTarget, nil
+	}
+	// Fits minRequired without evicting anything: grant exact available headroom.
+	if otherBytes+minRequired <= maxBytes {
+		granted := maxBytes - otherBytes
+		m.reserved[episodeID] = granted
+		m.storageMu.Unlock()
+		return granted, nil
+	}
+	// All-or-nothing pre-check: if evicting every eligible played episode still
+	// cannot fit minRequired, reject immediately and preserve all played files.
+	if otherBytes-evictableTotal+minRequired > maxBytes {
+		m.storageMu.Unlock()
+		return 0, ErrStorageLimitExceeded
+	}
+
+	remainingEvictable := evictableTotal
 	for _, cand := range evictable {
-		if currentBytes+reserveBytes <= maxBytes {
+		if otherBytes+minRequired <= maxBytes {
 			break
 		}
-		if err := m.RemoveDownload(cand.episodeID); err == nil {
-			currentBytes -= cand.bytes
+		remainingEvictable -= cand.bytes
+		removed, freed, _, dl, rmErr := m.removeDownloadIfMatching(cand.episodeID, cand.generation, "quota_evict")
+		if removed && rmErr == nil {
+			otherBytes -= freed
+			evictedDLs = append(evictedDLs, dl)
+		}
+		if otherBytes-remainingEvictable+minRequired > maxBytes {
+			break
 		}
 	}
-	if reserveBytes > 0 && currentBytes+reserveBytes > maxBytes {
-		return ErrStorageLimitExceeded
+	if otherBytes+minRequired > maxBytes {
+		m.storageMu.Unlock()
+		emitEvicted()
+		return 0, ErrStorageLimitExceeded
 	}
-	return nil
+	granted := min(idealTarget, maxBytes-otherBytes)
+	if granted < minRequired {
+		granted = minRequired
+	}
+	m.reserved[episodeID] = granted
+	m.storageMu.Unlock()
+	emitEvicted()
+	return granted, nil
+}
+
+// enforceStorageLimitIdle evicts oldest eligible played episodes whenever total
+// committed offline audio exceeds the configured cap (e.g. after lowering the
+// cap or completing an episode).
+func (m *Manager) enforceStorageLimitIdle() {
+	maxBytes := m.maxStorageBytes()
+	if maxBytes <= 0 {
+		return
+	}
+	var evictedDLs []model.PodcastDownload
+
+	m.storageMu.Lock()
+	otherBytes, evictable, _, err := m.storageSnapshotLocked("")
+	if err != nil || otherBytes <= maxBytes {
+		m.storageMu.Unlock()
+		return
+	}
+	for _, cand := range evictable {
+		if otherBytes <= maxBytes {
+			break
+		}
+		removed, freed, _, dl, rmErr := m.removeDownloadIfMatching(cand.episodeID, cand.generation, "quota_evict")
+		if removed && rmErr == nil {
+			otherBytes -= freed
+			evictedDLs = append(evictedDLs, dl)
+		}
+	}
+	m.storageMu.Unlock()
+
+	for _, dl := range evictedDLs {
+		m.emitProgress(dl)
+	}
+	if len(evictedDLs) > 0 {
+		m.emitChanged("downloads")
+	}
+}
+
+func matchesCleanupRule(u model.PodcastDownloadUsage, rule string) bool {
+	dl := u.Download
+	switch rule {
+	case "played":
+		return dl.State == model.DownloadComplete && u.Completed
+	case "quota_evict":
+		return dl.State == model.DownloadComplete && u.Completed && !u.InQueue
+	case "stale_partials":
+		return dl.State == model.DownloadPaused ||
+			dl.State == model.DownloadFailed ||
+			dl.State == model.DownloadCancelled ||
+			dl.State == model.DownloadStale
+	case "all_downloads":
+		return dl.State != model.DownloadQueued &&
+			dl.State != model.DownloadDownloading &&
+			dl.State != model.DownloadRemoved
+	default:
+		return false
+	}
+}
+
+// removeDownloadIfMatching re-validates live DB state, generation, active
+// playback/download/transcription protection, and cleanup rule under dlStateMu
+// before deleting files. On os.Remove error, the DB record is preserved in its
+// previous retryable state and the error is returned.
+func (m *Manager) removeDownloadIfMatching(episodeID string, expectedGen int64, rule string) (removed bool, freed int64, skippedActive bool, updated model.PodcastDownload, err error) {
+	if err := m.acquireDownloadOp(episodeID); err != nil {
+		return false, 0, true, model.PodcastDownload{}, nil
+	}
+	defer m.releaseDownloadOp(episodeID)
+	dlDir := m.downloadDir()
+
+	m.dlStateMu.Lock()
+	u, found, gerr := m.store.GetPodcastDownloadUsage(episodeID)
+	if gerr != nil {
+		m.dlStateMu.Unlock()
+		return false, 0, false, model.PodcastDownload{}, gerr
+	}
+	if !found || u.Download.State == model.DownloadRemoved {
+		m.dlStateMu.Unlock()
+		return false, 0, false, model.PodcastDownload{}, nil
+	}
+	dl := u.Download
+	if expectedGen > 0 && dl.Generation != expectedGen {
+		m.dlStateMu.Unlock()
+		return false, 0, true, model.PodcastDownload{}, nil
+	}
+	if episodeID == m.activeEpisodeID() || m.isActive(episodeID) || m.isSubtitleBusy(episodeID) ||
+		dl.State == model.DownloadQueued || dl.State == model.DownloadDownloading {
+		m.dlStateMu.Unlock()
+		return false, 0, true, model.PodcastDownload{}, nil
+	}
+	if !matchesCleanupRule(u, rule) {
+		m.dlStateMu.Unlock()
+		return false, 0, false, model.PodcastDownload{}, nil
+	}
+
+	completePaths, partialPaths := downloadFilePaths(dlDir, dl)
+	allPaths := make([]string, 0, len(completePaths)+len(partialPaths))
+	for _, p := range completePaths {
+		allPaths = appendUniquePath(allPaths, p)
+	}
+	for _, p := range partialPaths {
+		allPaths = appendUniquePath(allPaths, p)
+	}
+
+	freedBytes, rmErr := removeFilesStrict(allPaths)
+	if rmErr != nil {
+		m.dlStateMu.Unlock()
+		return false, freedBytes, false, model.PodcastDownload{}, rmErr
+	}
+
+	dl.State = model.DownloadRemoved
+	dl.Path = ""
+	dl.Bytes = 0
+	dl.TotalBytes = 0
+	dl.BytesPerSecond = 0
+	dl.Error = ""
+	dl.RetryAt = ""
+	dl.Generation++
+	if serr := m.store.SavePodcastDownload(dl); serr != nil {
+		m.dlStateMu.Unlock()
+		return false, freedBytes, false, model.PodcastDownload{}, serr
+	}
+	m.dlStateMu.Unlock()
+	return true, freedBytes, false, dl, nil
 }
 
 // DownloadStorageSummary inspects real disk usage and reclaimable counts for
@@ -347,12 +638,14 @@ func (m *Manager) DownloadStorageSummary() (model.StorageSummary, error) {
 		dl := u.Download
 		isBusy := dl.EpisodeID == activeEp || m.isActive(dl.EpisodeID) || m.isSubtitleBusy(dl.EpisodeID)
 		if dl.State == model.DownloadComplete {
-			sz := downloadCompleteBytes(dlDir, dl)
+			cSz := downloadCompleteBytes(dlDir, dl)
+			pSz := downloadPartialBytes(dlDir, dl)
 			out.AudioCompletedCount++
-			out.AudioCompletedBytes += sz
+			out.AudioCompletedBytes += cSz
+			out.AudioPartialBytes += pSz
 			if u.Completed && !isBusy {
 				out.PlayedAudioCount++
-				out.PlayedAudioBytes += sz
+				out.PlayedAudioBytes += cSz + pSz
 			}
 		} else {
 			sz := downloadPartialBytes(dlDir, dl)
@@ -372,46 +665,52 @@ func (m *Manager) DownloadStorageSummary() (model.StorageSummary, error) {
 // CleanupDownloads executes a rule-based cleanup of offline podcast audio files.
 // Supported rules: "played", "stale_partials", "all_downloads".
 func (m *Manager) CleanupDownloads(rule string) (model.StorageCleanupResult, error) {
+	switch rule {
+	case "played", "stale_partials", "all_downloads":
+	default:
+		return model.StorageCleanupResult{}, store.ErrPodcastNotFound
+	}
 	usage, err := m.store.ListPodcastDownloadUsage()
 	if err != nil {
 		return model.StorageCleanupResult{}, err
 	}
-	dlDir := m.downloadDir()
-	activeEp := m.activeEpisodeID()
 	res := model.StorageCleanupResult{Rule: rule}
+	var removedDLs []model.PodcastDownload
+	var firstErr error
 
 	for _, u := range usage {
 		dl := u.Download
-		var match bool
-		switch rule {
-		case "played":
-			match = dl.State == model.DownloadComplete && u.Completed
-		case "stale_partials":
-			match = dl.State == model.DownloadPaused ||
-				dl.State == model.DownloadFailed ||
-				dl.State == model.DownloadCancelled ||
-				dl.State == model.DownloadStale
-		case "all_downloads":
-			match = true
-		default:
-			return model.StorageCleanupResult{}, store.ErrPodcastNotFound
-		}
-		if !match {
-			continue
-		}
-		if dl.EpisodeID == activeEp || m.isActive(dl.EpisodeID) || m.isSubtitleBusy(dl.EpisodeID) {
+		if rule == "all_downloads" && (dl.State == model.DownloadQueued || dl.State == model.DownloadDownloading) {
 			res.SkippedActive++
 			continue
 		}
-		sz := downloadCompleteBytes(dlDir, dl) + downloadPartialBytes(dlDir, dl)
-		if err := m.RemoveDownload(dl.EpisodeID); err != nil {
+		if !matchesCleanupRule(u, rule) {
+			continue
+		}
+		removed, freed, skipped, updated, rmErr := m.removeDownloadIfMatching(dl.EpisodeID, dl.Generation, rule)
+		if rmErr != nil {
+			if firstErr == nil {
+				firstErr = rmErr
+			}
+			continue
+		}
+		if skipped {
 			res.SkippedActive++
 			continue
 		}
-		res.RemovedCount++
-		res.FreedBytes += sz
+		if removed {
+			res.RemovedCount++
+			res.FreedBytes += freed
+			removedDLs = append(removedDLs, updated)
+		}
 	}
-	return res, nil
+	for _, dl := range removedDLs {
+		m.emitProgress(dl)
+	}
+	if res.RemovedCount > 0 {
+		m.emitChanged("downloads")
+	}
+	return res, firstErr
 }
 
 func (m *Manager) emitChanged(reason string) {
@@ -511,13 +810,28 @@ func (m *Manager) RemoveDownload(episodeID string) error {
 		m.dlStateMu.Unlock()
 		return nil
 	}
-	if dl.Path != "" {
-		_ = os.Remove(dl.Path)
+	completePaths, partialPaths := downloadFilePaths(dlDir, dl)
+	allPaths := make([]string, 0, len(completePaths)+len(partialPaths))
+	for _, p := range completePaths {
+		allPaths = appendUniquePath(allPaths, p)
 	}
-	_ = os.Remove(DownloadPath(dlDir, episodeID))
-	_ = os.Remove(stagingPath(dlDir, episodeID))
+	for _, p := range partialPaths {
+		allPaths = appendUniquePath(allPaths, p)
+	}
+	cancel := m.activeCancel(episodeID)
+	if cancel == nil {
+		if _, rmErr := removeFilesStrict(allPaths); rmErr != nil {
+			m.dlStateMu.Unlock()
+			return rmErr
+		}
+	} else {
+		for _, p := range allPaths {
+			_ = os.Remove(p)
+		}
+	}
 
 	dl.State = model.DownloadRemoved
+	dl.Path = ""
 	dl.Bytes = 0
 	dl.TotalBytes = 0
 	dl.BytesPerSecond = 0
@@ -528,7 +842,6 @@ func (m *Manager) RemoveDownload(episodeID string) error {
 		m.dlStateMu.Unlock()
 		return err
 	}
-	cancel := m.activeCancel(episodeID)
 	m.dlStateMu.Unlock()
 
 	if cancel != nil {
@@ -566,7 +879,10 @@ func (m *Manager) transitionDownload(episodeID, targetState string, removeStagin
 	dl.Generation++
 	if removeStaging {
 		dl.Bytes = 0
-		_ = os.Remove(stagingPath(dlDir, episodeID))
+		_, partialPaths := downloadFilePaths(dlDir, dl)
+		for _, p := range partialPaths {
+			_ = os.Remove(p)
+		}
 	}
 	if err := m.store.SavePodcastDownload(dl); err != nil {
 		m.dlStateMu.Unlock()
@@ -644,7 +960,7 @@ func (m *Manager) scheduleTick() {
 	if m.activeEpisodeIDFn != nil {
 		activeEp = m.activeEpisodeIDFn()
 	}
-	_ = m.enforceStorageLimit(0, "")
+	m.enforceStorageLimitIdle()
 
 	for _, item := range items {
 		if m.ctx.Err() != nil {
@@ -654,8 +970,12 @@ func (m *Manager) scheduleTick() {
 			if item.EpisodeID == activeEp || m.isActive(item.EpisodeID) || m.isSubtitleBusy(item.EpisodeID) {
 				continue
 			}
-			if err := m.RemoveDownload(item.EpisodeID); err != nil {
+			removed, _, _, updated, err := m.removeDownloadIfMatching(item.EpisodeID, item.Generation, "quota_evict")
+			if err != nil {
 				log.Printf("podcast auto-cleanup %s: %v", item.EpisodeID, err)
+			} else if removed {
+				m.emitProgress(updated)
+				m.emitChanged("downloads")
 			}
 			continue
 		}

@@ -1867,6 +1867,36 @@ func (s *Store) ListPodcastDownloadUsage() ([]model.PodcastDownloadUsage, error)
 	return out, rows.Err()
 }
 
+// GetPodcastDownloadUsage returns the live download row plus played/queue flags
+// for a single episode.
+func (s *Store) GetPodcastDownloadUsage(episodeID string) (model.PodcastDownloadUsage, bool, error) {
+	var raw string
+	var completed, inQueue int
+	err := s.db.QueryRow(`
+		SELECT d.json,
+		       COALESCE(p.completed, 0),
+		       EXISTS(SELECT 1 FROM podcast_queue q WHERE q.episode_id = d.episode_id)
+		FROM podcast_downloads d
+		LEFT JOIN podcast_progress p ON p.episode_id = d.episode_id
+		WHERE d.episode_id = ?
+	`, episodeID).Scan(&raw, &completed, &inQueue)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.PodcastDownloadUsage{}, false, nil
+	}
+	if err != nil {
+		return model.PodcastDownloadUsage{}, false, err
+	}
+	var dl model.PodcastDownload
+	if err := json.Unmarshal([]byte(raw), &dl); err != nil {
+		return model.PodcastDownloadUsage{}, false, err
+	}
+	return model.PodcastDownloadUsage{
+		Download:  dl,
+		Completed: completed != 0,
+		InQueue:   inQueue != 0,
+	}, true, nil
+}
+
 // ScheduledPodcastDownloads returns queued/downloading rows in FIFO order plus
 // completed rows eligible for per-show auto_cleanup.
 func (s *Store) ScheduledPodcastDownloads() ([]model.PodcastDownload, error) {
