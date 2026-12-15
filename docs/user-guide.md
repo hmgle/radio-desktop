@@ -79,7 +79,8 @@ Settings persist locally. Network proxy changes require fully quitting and reope
 | Closing the window | Hide and keep playing (default), or quit |
 | Network proxy | Automatic (default), manual proxy, or direct; restart after applying changes |
 | Podcasts | Default region, refresh interval, default playback speed, auto-play next in queue, download folder, and OPML import/export |
-| Subtitles & Speech Recognition | Optional in-app native `sherpa-onnx` runtime and model setup, FFmpeg path, model & language selection, threads, max VAD segment duration (2–8 s), custom mirror, and live subtitle bar toggle |
+| Subtitles & Speech Recognition | Optional in-app native `sherpa-onnx` runtime and model setup, FFmpeg path, model & language selection, threads, max VAD segment duration (2–8 s), custom mirror, live subtitle bar toggle, and subtitle font size (12–24 px) & cross-platform font presets (System, Serif, Monospace) |
+| Storage & Cache | Real-time disk usage breakdown across offline podcast audio, speech models/runtime, and subtitle cache; configurable offline audio storage cap with oldest-played auto-eviction (protecting unplayed downloads); one-click cleanup for played episodes, incomplete/stale audio cache, subtitle cache (with confirmation), and all offline audio (protecting active playback and transcription) |
 | Software updates | Check for updates manually, toggle daily background checks and automatic download/install (for writable installs) |
 
 The sleep timer stops playback at the deadline, including after switching stations. During active podcast playback, **End of episode** stops playback when the current episode finishes (taking precedence over queue auto-next). It resets when you quit the app.
