@@ -30,6 +30,7 @@ type Settings struct {
 	PodcastSpeed           float64 `json:"podcastSpeed"`
 	PodcastAutoNext        bool    `json:"podcastAutoNext"`
 	PodcastDownloadDir     string  `json:"podcastDownloadDir"`
+	PodcastMaxStorageMB    int     `json:"podcastMaxStorageMB"`
 	SubtitleModel          string  `json:"subtitleModel"`
 	SubtitleLanguage       string  `json:"subtitleLanguage"`
 	SubtitleThreads        int     `json:"subtitleThreads"`
@@ -38,6 +39,8 @@ type Settings struct {
 	SubtitleUvPath         string  `json:"subtitleUvPath"`
 	SubtitleFfmpegPath     string  `json:"subtitleFfmpegPath"`
 	SubtitleShowBar        bool    `json:"subtitleShowBar"`
+	SubtitleFontSize       int     `json:"subtitleFontSize"`
+	SubtitleFontFamily     string  `json:"subtitleFontFamily"`
 }
 
 // SettingsPatch changes only supplied fields, avoiding lost updates when
@@ -56,6 +59,7 @@ type SettingsPatch struct {
 	PodcastSpeed           *float64 `json:"podcastSpeed,omitempty"`
 	PodcastAutoNext        *bool    `json:"podcastAutoNext,omitempty"`
 	PodcastDownloadDir     *string  `json:"podcastDownloadDir,omitempty"`
+	PodcastMaxStorageMB    *int     `json:"podcastMaxStorageMB,omitempty"`
 	SubtitleModel          *string  `json:"subtitleModel,omitempty"`
 	SubtitleLanguage       *string  `json:"subtitleLanguage,omitempty"`
 	SubtitleThreads        *int     `json:"subtitleThreads,omitempty"`
@@ -64,6 +68,8 @@ type SettingsPatch struct {
 	SubtitleUvPath         *string  `json:"subtitleUvPath,omitempty"`
 	SubtitleFfmpegPath     *string  `json:"subtitleFfmpegPath,omitempty"`
 	SubtitleShowBar        *bool    `json:"subtitleShowBar,omitempty"`
+	SubtitleFontSize       *int     `json:"subtitleFontSize,omitempty"`
+	SubtitleFontFamily     *string  `json:"subtitleFontFamily,omitempty"`
 }
 
 type savedSettings struct {
@@ -90,6 +96,8 @@ func defaultSettings() Settings {
 		SubtitleMaxSegmentSecs: speech.DefaultMaxSegmentSecs,
 		SubtitleUvPath:         "uv",
 		SubtitleFfmpegPath:     "ffmpeg",
+		SubtitleFontSize:       14,
+		SubtitleFontFamily:     "system",
 	}
 }
 
@@ -152,6 +160,9 @@ func (v Settings) validate() error {
 	if !model.ValidPodcastSpeed(v.PodcastSpeed) {
 		return errors.New("radio:invalidSettings")
 	}
+	if v.PodcastMaxStorageMB < 0 || v.PodcastMaxStorageMB > 1_048_576 {
+		return errors.New("radio:invalidSettings")
+	}
 	if err := speech.ValidateModel(v.SubtitleModel); err != nil {
 		return errors.New("radio:invalidSettings")
 	}
@@ -165,6 +176,12 @@ func (v Settings) validate() error {
 		return errors.New("radio:invalidSettings")
 	}
 	if err := speech.ValidateMirrorURL(v.SubtitleModelMirror); err != nil {
+		return errors.New("radio:invalidSettings")
+	}
+	if v.SubtitleFontSize < 12 || v.SubtitleFontSize > 24 {
+		return errors.New("radio:invalidSettings")
+	}
+	if v.SubtitleFontFamily != "system" && v.SubtitleFontFamily != "serif" && v.SubtitleFontFamily != "mono" {
 		return errors.New("radio:invalidSettings")
 	}
 	return (network.Config{Mode: v.ProxyMode, URL: v.ProxyURL}).Validate()
@@ -227,6 +244,9 @@ func (s *Service) UpdateSettings(p SettingsPatch) (Settings, error) {
 	if p.PodcastDownloadDir != nil {
 		next.PodcastDownloadDir = strings.TrimSpace(*p.PodcastDownloadDir)
 	}
+	if p.PodcastMaxStorageMB != nil {
+		next.PodcastMaxStorageMB = *p.PodcastMaxStorageMB
+	}
 	if p.SubtitleModel != nil {
 		next.SubtitleModel = strings.TrimSpace(*p.SubtitleModel)
 		if p.SubtitleLanguage == nil {
@@ -267,6 +287,12 @@ func (s *Service) UpdateSettings(p SettingsPatch) (Settings, error) {
 	if p.SubtitleShowBar != nil {
 		next.SubtitleShowBar = *p.SubtitleShowBar
 	}
+	if p.SubtitleFontSize != nil {
+		next.SubtitleFontSize = *p.SubtitleFontSize
+	}
+	if p.SubtitleFontFamily != nil {
+		next.SubtitleFontFamily = strings.TrimSpace(*p.SubtitleFontFamily)
+	}
 	if err := next.validate(); err != nil {
 		return s.settings, err
 	}
@@ -281,6 +307,9 @@ func (s *Service) UpdateSettings(p SettingsPatch) (Settings, error) {
 	_ = EventSettingsChanged.Broadcast(next)
 	s.settingsMu.Unlock()
 	locked = false
+	if (p.PodcastMaxStorageMB != nil || p.PodcastDownloadDir != nil) && s.podcastMgr != nil {
+		s.podcastMgr.Wake()
+	}
 	if s.OnSettingsChange != nil {
 		s.OnSettingsChange(next)
 	}

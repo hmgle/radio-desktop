@@ -37,6 +37,7 @@ type Manager struct {
 
 	dataDir                string
 	downloadDirFn          func() string
+	maxStorageBytesFn      func() int64
 	refreshHoursFn         func() int
 	activeEpisodeIDFn      func() string
 	isSubtitleActiveFn     func(episodeID string) bool
@@ -73,6 +74,7 @@ type ManagerConfig struct {
 	Client                   *Client
 	DataDir                  string
 	DownloadDir              func() string
+	MaxStorageBytes          func() int64
 	RefreshHours             func() int
 	ActiveEpisodeID          func() string
 	IsSubtitleActive         func(episodeID string) bool
@@ -89,6 +91,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 		client:                 cfg.Client,
 		dataDir:                cfg.DataDir,
 		downloadDirFn:          cfg.DownloadDir,
+		maxStorageBytesFn:      cfg.MaxStorageBytes,
 		refreshHoursFn:         cfg.RefreshHours,
 		activeEpisodeIDFn:      cfg.ActiveEpisodeID,
 		isSubtitleActiveFn:     cfg.IsSubtitleActive,
@@ -221,6 +224,194 @@ func (m *Manager) downloadDir() string {
 // DownloadDir returns the resolved offline download root directory.
 func (m *Manager) DownloadDir() string {
 	return m.downloadDir()
+}
+
+func (m *Manager) maxStorageBytes() int64 {
+	if m.maxStorageBytesFn != nil {
+		if v := m.maxStorageBytesFn(); v > 0 {
+			return v
+		}
+	}
+	return 0
+}
+
+func fileSizeRegular(path string) int64 {
+	if path == "" {
+		return 0
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return 0
+	}
+	return info.Size()
+}
+
+func downloadCompleteBytes(dlDir string, dl model.PodcastDownload) int64 {
+	if dl.State != model.DownloadComplete {
+		return 0
+	}
+	if dl.Path != "" {
+		if sz := fileSizeRegular(dl.Path); sz > 0 {
+			return sz
+		}
+	}
+	return fileSizeRegular(DownloadPath(dlDir, dl.EpisodeID))
+}
+
+func downloadPartialBytes(dlDir string, dl model.PodcastDownload) int64 {
+	if dl.State == model.DownloadComplete {
+		return 0
+	}
+	return fileSizeRegular(stagingPath(dlDir, dl.EpisodeID))
+}
+
+func (m *Manager) activeEpisodeID() string {
+	if m.activeEpisodeIDFn != nil {
+		return m.activeEpisodeIDFn()
+	}
+	return ""
+}
+
+// enforceStorageLimit reclaims oldest played downloads when offline audio exceeds
+// the configured storage cap (plus reserveBytes for an incoming download).
+// Unplayed downloads are never silently evicted; if reserveBytes still cannot fit,
+// ErrStorageLimitExceeded is returned.
+func (m *Manager) enforceStorageLimit(reserveBytes int64, excludeEpisodeID string) error {
+	maxBytes := m.maxStorageBytes()
+	if maxBytes <= 0 {
+		return nil
+	}
+	usage, err := m.store.ListPodcastDownloadUsage()
+	if err != nil {
+		return nil
+	}
+	dlDir := m.downloadDir()
+	var currentBytes int64
+	type candidate struct {
+		episodeID string
+		bytes     int64
+	}
+	activeEp := m.activeEpisodeID()
+	var evictable []candidate
+	for _, u := range usage {
+		cBytes := downloadCompleteBytes(dlDir, u.Download)
+		pBytes := downloadPartialBytes(dlDir, u.Download)
+		currentBytes += cBytes + pBytes
+		if u.Download.State == model.DownloadComplete &&
+			u.Completed &&
+			!u.InQueue &&
+			u.Download.EpisodeID != excludeEpisodeID &&
+			u.Download.EpisodeID != activeEp &&
+			!m.isActive(u.Download.EpisodeID) &&
+			!m.isSubtitleBusy(u.Download.EpisodeID) &&
+			cBytes > 0 {
+			evictable = append(evictable, candidate{episodeID: u.Download.EpisodeID, bytes: cBytes})
+		}
+	}
+	if currentBytes+reserveBytes <= maxBytes {
+		return nil
+	}
+	for _, cand := range evictable {
+		if currentBytes+reserveBytes <= maxBytes {
+			break
+		}
+		if err := m.RemoveDownload(cand.episodeID); err == nil {
+			currentBytes -= cand.bytes
+		}
+	}
+	if reserveBytes > 0 && currentBytes+reserveBytes > maxBytes {
+		return ErrStorageLimitExceeded
+	}
+	return nil
+}
+
+// DownloadStorageSummary inspects real disk usage and reclaimable counts for
+// offline podcast audio downloads.
+func (m *Manager) DownloadStorageSummary() (model.StorageSummary, error) {
+	usage, err := m.store.ListPodcastDownloadUsage()
+	if err != nil {
+		return model.StorageSummary{}, err
+	}
+	dlDir := m.downloadDir()
+	_ = os.MkdirAll(dlDir, 0o755)
+	avail, _ := availableDiskSpace(dlDir)
+	activeEp := m.activeEpisodeID()
+
+	out := model.StorageSummary{
+		MaxStorageBytes: m.maxStorageBytes(),
+		AvailableBytes:  int64(avail),
+		DownloadDir:     dlDir,
+		DataDir:         m.dataDir,
+	}
+	for _, u := range usage {
+		dl := u.Download
+		isBusy := dl.EpisodeID == activeEp || m.isActive(dl.EpisodeID) || m.isSubtitleBusy(dl.EpisodeID)
+		if dl.State == model.DownloadComplete {
+			sz := downloadCompleteBytes(dlDir, dl)
+			out.AudioCompletedCount++
+			out.AudioCompletedBytes += sz
+			if u.Completed && !isBusy {
+				out.PlayedAudioCount++
+				out.PlayedAudioBytes += sz
+			}
+		} else {
+			sz := downloadPartialBytes(dlDir, dl)
+			out.AudioPartialBytes += sz
+			if dl.State == model.DownloadDownloading || dl.State == model.DownloadQueued || m.isActive(dl.EpisodeID) {
+				out.AudioActiveCount++
+			} else if !isBusy {
+				out.PartialReclaimCount++
+				out.PartialReclaimBytes += sz
+			}
+		}
+	}
+	out.AudioBytes = out.AudioCompletedBytes + out.AudioPartialBytes
+	return out, nil
+}
+
+// CleanupDownloads executes a rule-based cleanup of offline podcast audio files.
+// Supported rules: "played", "stale_partials", "all_downloads".
+func (m *Manager) CleanupDownloads(rule string) (model.StorageCleanupResult, error) {
+	usage, err := m.store.ListPodcastDownloadUsage()
+	if err != nil {
+		return model.StorageCleanupResult{}, err
+	}
+	dlDir := m.downloadDir()
+	activeEp := m.activeEpisodeID()
+	res := model.StorageCleanupResult{Rule: rule}
+
+	for _, u := range usage {
+		dl := u.Download
+		var match bool
+		switch rule {
+		case "played":
+			match = dl.State == model.DownloadComplete && u.Completed
+		case "stale_partials":
+			match = dl.State == model.DownloadPaused ||
+				dl.State == model.DownloadFailed ||
+				dl.State == model.DownloadCancelled ||
+				dl.State == model.DownloadStale
+		case "all_downloads":
+			match = true
+		default:
+			return model.StorageCleanupResult{}, store.ErrPodcastNotFound
+		}
+		if !match {
+			continue
+		}
+		if dl.EpisodeID == activeEp || m.isActive(dl.EpisodeID) || m.isSubtitleBusy(dl.EpisodeID) {
+			res.SkippedActive++
+			continue
+		}
+		sz := downloadCompleteBytes(dlDir, dl) + downloadPartialBytes(dlDir, dl)
+		if err := m.RemoveDownload(dl.EpisodeID); err != nil {
+			res.SkippedActive++
+			continue
+		}
+		res.RemovedCount++
+		res.FreedBytes += sz
+	}
+	return res, nil
 }
 
 func (m *Manager) emitChanged(reason string) {
@@ -453,6 +644,7 @@ func (m *Manager) scheduleTick() {
 	if m.activeEpisodeIDFn != nil {
 		activeEp = m.activeEpisodeIDFn()
 	}
+	_ = m.enforceStorageLimit(0, "")
 
 	for _, item := range items {
 		if m.ctx.Err() != nil {

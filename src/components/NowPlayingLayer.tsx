@@ -1,9 +1,17 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { errorText } from "../i18n";
 import { messages as m } from "../locales";
 import { Service, type PodcastBookmark, type PodcastChapter, type PodcastTranscriptCue } from "../mygo";
-import { isSpeechSetupError, SubtitleIndex } from "../utils/subtitles";
+import { useSettings } from "../settings";
+import {
+  clampSubtitleFontSize,
+  isSpeechSetupError,
+  SUBTITLE_FONT_SIZE_MAX,
+  SUBTITLE_FONT_SIZE_MIN,
+  SubtitleIndex,
+  subtitleTextStyle,
+} from "../utils/subtitles";
 
 const EMPTY_CHAPTERS: PodcastChapter[] = [];
 const EMPTY_BOOKMARKS: PodcastBookmark[] = [];
@@ -722,6 +730,7 @@ const SubtitleCueRow = memo(function SubtitleCueRow({
   cueKey,
   isActive,
   isPrimary,
+  textStyle,
   onSeek,
   onPrimaryRef,
 }: {
@@ -729,6 +738,7 @@ const SubtitleCueRow = memo(function SubtitleCueRow({
   cueKey: string;
   isActive: boolean;
   isPrimary: boolean;
+  textStyle: CSSProperties;
   onSeek: (sec: number) => void;
   onPrimaryRef: (el: HTMLButtonElement | null) => void;
 }) {
@@ -738,7 +748,7 @@ const SubtitleCueRow = memo(function SubtitleCueRow({
       ref={isPrimary ? onPrimaryRef : undefined}
       type="button"
       onClick={() => onSeek(cue.startMs / 1000)}
-      className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs leading-relaxed transition-colors ${
+      className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-1.5 text-left leading-relaxed transition-colors ${
         isActive
           ? "bg-[var(--accent)]/12 font-semibold text-[var(--accent)]"
           : "text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
@@ -747,7 +757,9 @@ const SubtitleCueRow = memo(function SubtitleCueRow({
       <span className="mt-0.5 w-12 shrink-0 font-mono text-[10px] tabular-nums text-neutral-400">
         {formatTimeSec(cue.startMs / 1000)}
       </span>
-      <span className="min-w-0 flex-1 select-text break-words">{cue.text}</span>
+      <span style={textStyle} className="min-w-0 flex-1 select-text break-words">
+        {cue.text}
+      </span>
     </button>
   );
 });
@@ -762,6 +774,17 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
       error: s.transcriptEpisodeId === episodeId ? s.transcriptError : "",
       job: s.subtitleJob,
     })),
+  );
+  const { subtitleFontSize, subtitleFontFamily } = useSettings(
+    useShallow((s) => ({
+      subtitleFontSize: s.value.subtitleFontSize,
+      subtitleFontFamily: s.value.subtitleFontFamily,
+    })),
+  );
+  const clampedFontSize = clampSubtitleFontSize(subtitleFontSize);
+  const cueTextStyle = useMemo(
+    () => subtitleTextStyle(subtitleFontSize, subtitleFontFamily, "list"),
+    [subtitleFontSize, subtitleFontFamily],
   );
   const seekPodcast = useRadio((s) => s.seekPodcast);
   const [follow, setFollow] = useState(true);
@@ -943,20 +966,52 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
           </span>
         )}
         {cues.length > 0 && (
-          <button
-            type="button"
-            onClick={() => {
-              anchorStateRef.current = null;
-              setFollow((f) => !f);
-            }}
-            className={`ml-auto rounded-lg px-2.5 py-1 text-[11px] ${
-              follow
-                ? "bg-neutral-200/70 dark:bg-neutral-800"
-                : "bg-amber-500/15 font-medium text-amber-700 dark:text-amber-300"
-            }`}
-          >
-            {follow ? m.podcastAutoFollow() : `${m.podcastManualScroll()} · ${m.podcastResumeFollow()}`}
-          </button>
+          <div className="ml-auto flex items-center gap-1.5">
+            <div className="flex items-center overflow-hidden rounded-lg border border-neutral-300 dark:border-neutral-700">
+              <button
+                type="button"
+                aria-label={m.subtitleFontSizeDecrease()}
+                title={m.subtitleFontSizeDecrease()}
+                disabled={clampedFontSize <= SUBTITLE_FONT_SIZE_MIN}
+                onClick={() =>
+                  void useSettings.getState().update({
+                    subtitleFontSize: Math.max(SUBTITLE_FONT_SIZE_MIN, clampedFontSize - 2),
+                  })
+                }
+                className="px-2 py-1 text-[11px] hover:bg-neutral-100 disabled:opacity-40 dark:hover:bg-neutral-800"
+              >
+                A-
+              </button>
+              <button
+                type="button"
+                aria-label={m.subtitleFontSizeIncrease()}
+                title={m.subtitleFontSizeIncrease()}
+                disabled={clampedFontSize >= SUBTITLE_FONT_SIZE_MAX}
+                onClick={() =>
+                  void useSettings.getState().update({
+                    subtitleFontSize: Math.min(SUBTITLE_FONT_SIZE_MAX, clampedFontSize + 2),
+                  })
+                }
+                className="border-l border-neutral-300 px-2 py-1 text-[11px] hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
+              >
+                A+
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                anchorStateRef.current = null;
+                setFollow((f) => !f);
+              }}
+              className={`rounded-lg px-2.5 py-1 text-[11px] ${
+                follow
+                  ? "bg-neutral-200/70 dark:bg-neutral-800"
+                  : "bg-amber-500/15 font-medium text-amber-700 dark:text-amber-300"
+              }`}
+            >
+              {follow ? m.podcastAutoFollow() : `${m.podcastManualScroll()} · ${m.podcastResumeFollow()}`}
+            </button>
+          </div>
         )}
       </div>
 
@@ -1063,6 +1118,7 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
               cueKey={key}
               isActive={activeSet.has(idx) || (activeSet.size === 0 && idx === anchorIndex)}
               isPrimary={idx === primaryIdx}
+              textStyle={cueTextStyle}
               onSeek={seekPodcast}
               onPrimaryRef={setPrimaryRef}
             />

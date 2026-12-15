@@ -6,15 +6,43 @@ import { usePodcast } from "../../stores/podcast";
 import { formatBytes } from "./format";
 import { PodcastIcon } from "./EpisodeRow";
 
+function openStorageSettings() {
+  useRadio.getState().openSettings(true);
+  requestAnimationFrame(() => {
+    document.getElementById("storage-settings")?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+  });
+}
+
 export function PodcastDownloads() {
   const downloads = usePodcast((s) => s.downloads);
   const stats = usePodcast((s) => s.downloadStats);
+  const storage = usePodcast((s) => s.storageSummary);
+  const cleanupBusy = usePodcast((s) => s.storageCleanupBusy);
   const loading = usePodcast((s) => s.downloadsLoading);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const [cleanupNotice, setCleanupNotice] = useState("");
 
   useEffect(() => {
     void usePodcast.getState().loadDownloads();
   }, []);
+
+  const playedCount = storage?.playedAudioCount ?? 0;
+  const playedBytes = storage?.playedAudioBytes ?? 0;
+  const maxStorageBytes = storage?.maxStorageBytes ?? 0;
+  const audioBytes = storage?.audioBytes ?? stats?.bytes ?? 0;
+
+  const handleCleanPlayed = async () => {
+    setCleanupNotice("");
+    const res = await usePodcast.getState().cleanupStorage("played");
+    if (!res) return;
+    if (res.removedCount === 0 && res.freedBytes === 0) {
+      setCleanupNotice(m.storageCleanupNothing());
+    } else if (res.skippedActive > 0) {
+      setCleanupNotice(m.storageCleanupDoneWithSkipped(res.removedCount, formatBytes(res.freedBytes), res.skippedActive));
+    } else {
+      setCleanupNotice(m.storageCleanupDone(res.removedCount, formatBytes(res.freedBytes)));
+    }
+  };
 
   const stateLabel = (state?: string) => {
     switch (state) {
@@ -32,13 +60,44 @@ export function PodcastDownloads() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 bg-white/70 px-4 py-3 dark:border-neutral-800 dark:bg-neutral-900/50">
-        <h2 className="text-sm font-semibold">{m.podcastDownloads()}</h2>
-        {stats && (
-          <p className="text-xs text-neutral-500 dark:text-neutral-400">
-            {m.podcastStorageStats(stats.completed, formatBytes(stats.bytes), formatBytes(stats.availableBytes))}
-          </p>
-        )}
+        <div className="min-w-0">
+          <h2 className="text-sm font-semibold">{m.podcastDownloads()}</h2>
+          {stats && (
+            <p className="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
+              {m.podcastStorageStats(stats.completed, formatBytes(stats.bytes), formatBytes(stats.availableBytes))}
+              {maxStorageBytes > 0 ? ` · ${m.storageLimitUsage(formatBytes(audioBytes), formatBytes(maxStorageBytes))}` : ""}
+            </p>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {playedCount > 0 && (
+            <button
+              type="button"
+              disabled={cleanupBusy !== ""}
+              onClick={() => void handleCleanPlayed()}
+              className="rounded-lg bg-[var(--accent)] px-2.5 py-1 font-medium text-white hover:opacity-90 disabled:opacity-40"
+            >
+              {m.storageCleanPlayed()} ({playedCount} · {formatBytes(playedBytes)})
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={openStorageSettings}
+            className="rounded-lg border border-neutral-300 px-2.5 py-1 text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+          >
+            {m.storageManageButton()}
+          </button>
+        </div>
       </div>
+      {cleanupNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="border-b border-neutral-200 bg-neutral-50 px-4 py-1.5 text-xs text-neutral-600 dark:border-neutral-800 dark:bg-neutral-900/70 dark:text-neutral-300"
+        >
+          {cleanupNotice}
+        </div>
+      )}
 
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
         {loading && downloads.length === 0 ? (

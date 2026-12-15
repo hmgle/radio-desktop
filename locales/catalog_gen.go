@@ -4898,3 +4898,433 @@ func WebViewMissingDownload() string { return In(i18n.Locale()).WebViewMissingDo
 func (msgs Messages) WebViewMissingDownload() string {
 	return Catalog.Format(msgs.locale, "webViewMissingDownload", nil)
 }
+
+// PodcastStorageLimitExceeded says "Offline download storage limit reached. Clean up downloads or raise the limit in Settings."
+// in the language the app shows.
+func PodcastStorageLimitExceeded() string { return In(i18n.Locale()).PodcastStorageLimitExceeded() }
+
+// PodcastStorageLimitExceeded says "Offline download storage limit reached. Clean up downloads or raise the limit in Settings."
+// in the language of msgs.
+func (msgs Messages) PodcastStorageLimitExceeded() string {
+	return Catalog.Format(msgs.locale, "podcastStorageLimitExceeded", nil)
+}
+
+// SubtitleFontSize says "Subtitle font size"
+// in the language the app shows.
+func SubtitleFontSize() string { return In(i18n.Locale()).SubtitleFontSize() }
+
+// SubtitleFontSize says "Subtitle font size"
+// in the language of msgs.
+func (msgs Messages) SubtitleFontSize() string {
+	return Catalog.Format(msgs.locale, "subtitleFontSize", nil)
+}
+
+// SubtitleFontSizeHint says "Applies to the live subtitle bar and full transcript view (12–24 px)."
+// in the language the app shows.
+func SubtitleFontSizeHint() string { return In(i18n.Locale()).SubtitleFontSizeHint() }
+
+// SubtitleFontSizeHint says "Applies to the live subtitle bar and full transcript view (12–24 px)."
+// in the language of msgs.
+func (msgs Messages) SubtitleFontSizeHint() string {
+	return Catalog.Format(msgs.locale, "subtitleFontSizeHint", nil)
+}
+
+// SubtitleFontSizeDecrease says "Decrease subtitle font size"
+// in the language the app shows.
+func SubtitleFontSizeDecrease() string { return In(i18n.Locale()).SubtitleFontSizeDecrease() }
+
+// SubtitleFontSizeDecrease says "Decrease subtitle font size"
+// in the language of msgs.
+func (msgs Messages) SubtitleFontSizeDecrease() string {
+	return Catalog.Format(msgs.locale, "subtitleFontSizeDecrease", nil)
+}
+
+// SubtitleFontSizeIncrease says "Increase subtitle font size"
+// in the language the app shows.
+func SubtitleFontSizeIncrease() string { return In(i18n.Locale()).SubtitleFontSizeIncrease() }
+
+// SubtitleFontSizeIncrease says "Increase subtitle font size"
+// in the language of msgs.
+func (msgs Messages) SubtitleFontSizeIncrease() string {
+	return Catalog.Format(msgs.locale, "subtitleFontSizeIncrease", nil)
+}
+
+// SubtitleFontFamily says "Subtitle font"
+// in the language the app shows.
+func SubtitleFontFamily() string { return In(i18n.Locale()).SubtitleFontFamily() }
+
+// SubtitleFontFamily says "Subtitle font"
+// in the language of msgs.
+func (msgs Messages) SubtitleFontFamily() string {
+	return Catalog.Format(msgs.locale, "subtitleFontFamily", nil)
+}
+
+// SubtitleFontFamilyHint says "Cross-platform font style preset for captions and transcripts."
+// in the language the app shows.
+func SubtitleFontFamilyHint() string { return In(i18n.Locale()).SubtitleFontFamilyHint() }
+
+// SubtitleFontFamilyHint says "Cross-platform font style preset for captions and transcripts."
+// in the language of msgs.
+func (msgs Messages) SubtitleFontFamilyHint() string {
+	return Catalog.Format(msgs.locale, "subtitleFontFamilyHint", nil)
+}
+
+// SubtitleFontSystem says "System default (Sans-serif)"
+// in the language the app shows.
+func SubtitleFontSystem() string { return In(i18n.Locale()).SubtitleFontSystem() }
+
+// SubtitleFontSystem says "System default (Sans-serif)"
+// in the language of msgs.
+func (msgs Messages) SubtitleFontSystem() string {
+	return Catalog.Format(msgs.locale, "subtitleFontSystem", nil)
+}
+
+// SubtitleFontSerif says "Serif"
+// in the language the app shows.
+func SubtitleFontSerif() string { return In(i18n.Locale()).SubtitleFontSerif() }
+
+// SubtitleFontSerif says "Serif"
+// in the language of msgs.
+func (msgs Messages) SubtitleFontSerif() string {
+	return Catalog.Format(msgs.locale, "subtitleFontSerif", nil)
+}
+
+// SubtitleFontMono says "Monospace"
+// in the language the app shows.
+func SubtitleFontMono() string { return In(i18n.Locale()).SubtitleFontMono() }
+
+// SubtitleFontMono says "Monospace"
+// in the language of msgs.
+func (msgs Messages) SubtitleFontMono() string {
+	return Catalog.Format(msgs.locale, "subtitleFontMono", nil)
+}
+
+// SubtitleFontPreviewLabel says "Preview"
+// in the language the app shows.
+func SubtitleFontPreviewLabel() string { return In(i18n.Locale()).SubtitleFontPreviewLabel() }
+
+// SubtitleFontPreviewLabel says "Preview"
+// in the language of msgs.
+func (msgs Messages) SubtitleFontPreviewLabel() string {
+	return Catalog.Format(msgs.locale, "subtitleFontPreviewLabel", nil)
+}
+
+// SubtitleFontPreviewSample says "Welcome back to the show — live captions scale smoothly."
+// in the language the app shows.
+func SubtitleFontPreviewSample() string { return In(i18n.Locale()).SubtitleFontPreviewSample() }
+
+// SubtitleFontPreviewSample says "Welcome back to the show — live captions scale smoothly."
+// in the language of msgs.
+func (msgs Messages) SubtitleFontPreviewSample() string {
+	return Catalog.Format(msgs.locale, "subtitleFontPreviewSample", nil)
+}
+
+// StorageGroup says "Storage & Cache"
+// in the language the app shows.
+func StorageGroup() string { return In(i18n.Locale()).StorageGroup() }
+
+// StorageGroup says "Storage & Cache"
+// in the language of msgs.
+func (msgs Messages) StorageGroup() string {
+	return Catalog.Format(msgs.locale, "storageGroup", nil)
+}
+
+// StorageOverviewTitle says "Disk usage overview"
+// in the language the app shows.
+func StorageOverviewTitle() string { return In(i18n.Locale()).StorageOverviewTitle() }
+
+// StorageOverviewTitle says "Disk usage overview"
+// in the language of msgs.
+func (msgs Messages) StorageOverviewTitle() string {
+	return Catalog.Format(msgs.locale, "storageOverviewTitle", nil)
+}
+
+// StorageTotalUsed says "{used} used · {free} free on disk"
+// in the language the app shows.
+func StorageTotalUsed(used string, free string) string {
+	return In(i18n.Locale()).StorageTotalUsed(used, free)
+}
+
+// StorageTotalUsed says "{used} used · {free} free on disk"
+// in the language of msgs.
+func (msgs Messages) StorageTotalUsed(used string, free string) string {
+	return Catalog.Format(msgs.locale, "storageTotalUsed", map[string]any{"used": used, "free": free})
+}
+
+// StorageOfflineAudio says "Offline podcast audio"
+// in the language the app shows.
+func StorageOfflineAudio() string { return In(i18n.Locale()).StorageOfflineAudio() }
+
+// StorageOfflineAudio says "Offline podcast audio"
+// in the language of msgs.
+func (msgs Messages) StorageOfflineAudio() string {
+	return Catalog.Format(msgs.locale, "storageOfflineAudio", nil)
+}
+
+// StorageOfflineAudioMeta says "{completed, number} episodes downloaded"
+// in the language the app shows.
+func StorageOfflineAudioMeta(completed int) string {
+	return In(i18n.Locale()).StorageOfflineAudioMeta(completed)
+}
+
+// StorageOfflineAudioMeta says "{completed, number} episodes downloaded"
+// in the language of msgs.
+func (msgs Messages) StorageOfflineAudioMeta(completed int) string {
+	return Catalog.Format(msgs.locale, "storageOfflineAudioMeta", map[string]any{"completed": completed})
+}
+
+// StorageOfflineAudioPartialMeta says "{completed, number} episodes · {partial} incomplete cache"
+// in the language the app shows.
+func StorageOfflineAudioPartialMeta(completed int, partial string) string {
+	return In(i18n.Locale()).StorageOfflineAudioPartialMeta(completed, partial)
+}
+
+// StorageOfflineAudioPartialMeta says "{completed, number} episodes · {partial} incomplete cache"
+// in the language of msgs.
+func (msgs Messages) StorageOfflineAudioPartialMeta(completed int, partial string) string {
+	return Catalog.Format(msgs.locale, "storageOfflineAudioPartialMeta", map[string]any{"completed": completed, "partial": partial})
+}
+
+// StoragePlayedReclaimable says "{count, number} played ({size}) reclaimable"
+// in the language the app shows.
+func StoragePlayedReclaimable(count int, size string) string {
+	return In(i18n.Locale()).StoragePlayedReclaimable(count, size)
+}
+
+// StoragePlayedReclaimable says "{count, number} played ({size}) reclaimable"
+// in the language of msgs.
+func (msgs Messages) StoragePlayedReclaimable(count int, size string) string {
+	return Catalog.Format(msgs.locale, "storagePlayedReclaimable", map[string]any{"count": count, "size": size})
+}
+
+// StorageSpeechModels says "Speech models & runtime"
+// in the language the app shows.
+func StorageSpeechModels() string { return In(i18n.Locale()).StorageSpeechModels() }
+
+// StorageSpeechModels says "Speech models & runtime"
+// in the language of msgs.
+func (msgs Messages) StorageSpeechModels() string {
+	return Catalog.Format(msgs.locale, "storageSpeechModels", nil)
+}
+
+// StorageSpeechModelsMeta says "{count, number} models installed · runtime {runtime}"
+// in the language the app shows.
+func StorageSpeechModelsMeta(count int, runtime string) string {
+	return In(i18n.Locale()).StorageSpeechModelsMeta(count, runtime)
+}
+
+// StorageSpeechModelsMeta says "{count, number} models installed · runtime {runtime}"
+// in the language of msgs.
+func (msgs Messages) StorageSpeechModelsMeta(count int, runtime string) string {
+	return Catalog.Format(msgs.locale, "storageSpeechModelsMeta", map[string]any{"count": count, "runtime": runtime})
+}
+
+// StorageManageModels says "Manage models"
+// in the language the app shows.
+func StorageManageModels() string { return In(i18n.Locale()).StorageManageModels() }
+
+// StorageManageModels says "Manage models"
+// in the language of msgs.
+func (msgs Messages) StorageManageModels() string {
+	return Catalog.Format(msgs.locale, "storageManageModels", nil)
+}
+
+// StorageTranscriptCache says "Subtitle cache"
+// in the language the app shows.
+func StorageTranscriptCache() string { return In(i18n.Locale()).StorageTranscriptCache() }
+
+// StorageTranscriptCache says "Subtitle cache"
+// in the language of msgs.
+func (msgs Messages) StorageTranscriptCache() string {
+	return Catalog.Format(msgs.locale, "storageTranscriptCache", nil)
+}
+
+// StorageTranscriptCacheMeta says "{count, number} cached files"
+// in the language the app shows.
+func StorageTranscriptCacheMeta(count int) string {
+	return In(i18n.Locale()).StorageTranscriptCacheMeta(count)
+}
+
+// StorageTranscriptCacheMeta says "{count, number} cached files"
+// in the language of msgs.
+func (msgs Messages) StorageTranscriptCacheMeta(count int) string {
+	return Catalog.Format(msgs.locale, "storageTranscriptCacheMeta", map[string]any{"count": count})
+}
+
+// StorageLimit says "Offline audio storage limit"
+// in the language the app shows.
+func StorageLimit() string { return In(i18n.Locale()).StorageLimit() }
+
+// StorageLimit says "Offline audio storage limit"
+// in the language of msgs.
+func (msgs Messages) StorageLimit() string {
+	return Catalog.Format(msgs.locale, "storageLimit", nil)
+}
+
+// StorageLimitHint says "Automatically cleans up the oldest played episodes when exceeded. Unplayed downloads are never deleted automatically."
+// in the language the app shows.
+func StorageLimitHint() string { return In(i18n.Locale()).StorageLimitHint() }
+
+// StorageLimitHint says "Automatically cleans up the oldest played episodes when exceeded. Unplayed downloads are never deleted automatically."
+// in the language of msgs.
+func (msgs Messages) StorageLimitHint() string {
+	return Catalog.Format(msgs.locale, "storageLimitHint", nil)
+}
+
+// StorageLimitUnlimited says "Unlimited"
+// in the language the app shows.
+func StorageLimitUnlimited() string { return In(i18n.Locale()).StorageLimitUnlimited() }
+
+// StorageLimitUnlimited says "Unlimited"
+// in the language of msgs.
+func (msgs Messages) StorageLimitUnlimited() string {
+	return Catalog.Format(msgs.locale, "storageLimitUnlimited", nil)
+}
+
+// StorageLimitCustom says "Custom (MB)"
+// in the language the app shows.
+func StorageLimitCustom() string { return In(i18n.Locale()).StorageLimitCustom() }
+
+// StorageLimitCustom says "Custom (MB)"
+// in the language of msgs.
+func (msgs Messages) StorageLimitCustom() string {
+	return Catalog.Format(msgs.locale, "storageLimitCustom", nil)
+}
+
+// StorageLimitUsage says "{used} / {limit} limit"
+// in the language the app shows.
+func StorageLimitUsage(used string, limit string) string {
+	return In(i18n.Locale()).StorageLimitUsage(used, limit)
+}
+
+// StorageLimitUsage says "{used} / {limit} limit"
+// in the language of msgs.
+func (msgs Messages) StorageLimitUsage(used string, limit string) string {
+	return Catalog.Format(msgs.locale, "storageLimitUsage", map[string]any{"used": used, "limit": limit})
+}
+
+// StorageLimitExceededBanner says "Offline audio currently exceeds your {limit} limit. Clean up downloads or raise the limit."
+// in the language the app shows.
+func StorageLimitExceededBanner(limit string) string {
+	return In(i18n.Locale()).StorageLimitExceededBanner(limit)
+}
+
+// StorageLimitExceededBanner says "Offline audio currently exceeds your {limit} limit. Clean up downloads or raise the limit."
+// in the language of msgs.
+func (msgs Messages) StorageLimitExceededBanner(limit string) string {
+	return Catalog.Format(msgs.locale, "storageLimitExceededBanner", map[string]any{"limit": limit})
+}
+
+// StorageCleanupTitle says "Quick cleanup"
+// in the language the app shows.
+func StorageCleanupTitle() string { return In(i18n.Locale()).StorageCleanupTitle() }
+
+// StorageCleanupTitle says "Quick cleanup"
+// in the language of msgs.
+func (msgs Messages) StorageCleanupTitle() string {
+	return Catalog.Format(msgs.locale, "storageCleanupTitle", nil)
+}
+
+// StorageCleanupHint says "Currently playing episodes and active transcriptions are always protected."
+// in the language the app shows.
+func StorageCleanupHint() string { return In(i18n.Locale()).StorageCleanupHint() }
+
+// StorageCleanupHint says "Currently playing episodes and active transcriptions are always protected."
+// in the language of msgs.
+func (msgs Messages) StorageCleanupHint() string {
+	return Catalog.Format(msgs.locale, "storageCleanupHint", nil)
+}
+
+// StorageCleanPlayed says "Clean played episodes"
+// in the language the app shows.
+func StorageCleanPlayed() string { return In(i18n.Locale()).StorageCleanPlayed() }
+
+// StorageCleanPlayed says "Clean played episodes"
+// in the language of msgs.
+func (msgs Messages) StorageCleanPlayed() string {
+	return Catalog.Format(msgs.locale, "storageCleanPlayed", nil)
+}
+
+// StorageCleanPartials says "Clean incomplete downloads"
+// in the language the app shows.
+func StorageCleanPartials() string { return In(i18n.Locale()).StorageCleanPartials() }
+
+// StorageCleanPartials says "Clean incomplete downloads"
+// in the language of msgs.
+func (msgs Messages) StorageCleanPartials() string {
+	return Catalog.Format(msgs.locale, "storageCleanPartials", nil)
+}
+
+// StorageCleanTranscripts says "Clear subtitle cache"
+// in the language the app shows.
+func StorageCleanTranscripts() string { return In(i18n.Locale()).StorageCleanTranscripts() }
+
+// StorageCleanTranscripts says "Clear subtitle cache"
+// in the language of msgs.
+func (msgs Messages) StorageCleanTranscripts() string {
+	return Catalog.Format(msgs.locale, "storageCleanTranscripts", nil)
+}
+
+// StorageCleanAllAudio says "Clear all offline audio"
+// in the language the app shows.
+func StorageCleanAllAudio() string { return In(i18n.Locale()).StorageCleanAllAudio() }
+
+// StorageCleanAllAudio says "Clear all offline audio"
+// in the language of msgs.
+func (msgs Messages) StorageCleanAllAudio() string {
+	return Catalog.Format(msgs.locale, "storageCleanAllAudio", nil)
+}
+
+// StorageConfirmCleanAllAudio says "Remove all downloaded offline audio files? Currently playing episodes and active downloads will be kept."
+// in the language the app shows.
+func StorageConfirmCleanAllAudio() string { return In(i18n.Locale()).StorageConfirmCleanAllAudio() }
+
+// StorageConfirmCleanAllAudio says "Remove all downloaded offline audio files? Currently playing episodes and active downloads will be kept."
+// in the language of msgs.
+func (msgs Messages) StorageConfirmCleanAllAudio() string {
+	return Catalog.Format(msgs.locale, "storageConfirmCleanAllAudio", nil)
+}
+
+// StorageCleanupDone says "Cleaned {count, number} items, freed {size}."
+// in the language the app shows.
+func StorageCleanupDone(count int, size string) string {
+	return In(i18n.Locale()).StorageCleanupDone(count, size)
+}
+
+// StorageCleanupDone says "Cleaned {count, number} items, freed {size}."
+// in the language of msgs.
+func (msgs Messages) StorageCleanupDone(count int, size string) string {
+	return Catalog.Format(msgs.locale, "storageCleanupDone", map[string]any{"count": count, "size": size})
+}
+
+// StorageCleanupDoneWithSkipped says "Cleaned {count, number} items, freed {size} ({skipped, number} active items kept)."
+// in the language the app shows.
+func StorageCleanupDoneWithSkipped(count int, size string, skipped int) string {
+	return In(i18n.Locale()).StorageCleanupDoneWithSkipped(count, size, skipped)
+}
+
+// StorageCleanupDoneWithSkipped says "Cleaned {count, number} items, freed {size} ({skipped, number} active items kept)."
+// in the language of msgs.
+func (msgs Messages) StorageCleanupDoneWithSkipped(count int, size string, skipped int) string {
+	return Catalog.Format(msgs.locale, "storageCleanupDoneWithSkipped", map[string]any{"count": count, "size": size, "skipped": skipped})
+}
+
+// StorageCleanupNothing says "Nothing to clean up."
+// in the language the app shows.
+func StorageCleanupNothing() string { return In(i18n.Locale()).StorageCleanupNothing() }
+
+// StorageCleanupNothing says "Nothing to clean up."
+// in the language of msgs.
+func (msgs Messages) StorageCleanupNothing() string {
+	return Catalog.Format(msgs.locale, "storageCleanupNothing", nil)
+}
+
+// StorageManageButton says "Storage settings"
+// in the language the app shows.
+func StorageManageButton() string { return In(i18n.Locale()).StorageManageButton() }
+
+// StorageManageButton says "Storage settings"
+// in the language of msgs.
+func (msgs Messages) StorageManageButton() string {
+	return Catalog.Format(msgs.locale, "storageManageButton", nil)
+}

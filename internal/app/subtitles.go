@@ -89,6 +89,18 @@ func (c *subtitleController) isSubtitleActive(episodeID string) bool {
 	return c.active && c.episodeID == episodeID
 }
 
+func (c *subtitleController) activeEpisodeID() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.active {
+		return ""
+	}
+	return c.episodeID
+}
+
 func (c *subtitleController) hasActiveWork() bool {
 	if c == nil {
 		return false

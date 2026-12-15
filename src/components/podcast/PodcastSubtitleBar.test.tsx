@@ -220,4 +220,15 @@ describe("PodcastSubtitleBar", () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(screen.getByText("Episode 2 live caption")).toBeTruthy();
   });
+
+  it("applies configured subtitle font size and font family to the active caption", () => {
+    useSettings.setState({
+      value: { ...defaultSettings, subtitleShowBar: true, subtitleFontSize: 20, subtitleFontFamily: "mono" },
+      ready: true,
+    });
+    render(<PodcastSubtitleBar />);
+    const line = screen.getByText("Live subtitle caption line");
+    expect(line.style.fontSize).toBe("20px");
+    expect(line.style.fontFamily).toContain("monospace");
+  });
 });

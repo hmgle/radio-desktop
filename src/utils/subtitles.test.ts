@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { isSpeechSetupError, mergeSortedCues, SubtitleIndex } from "./subtitles";
+import {
+  clampSubtitleFontSize,
+  isSpeechSetupError,
+  mergeSortedCues,
+  normalizeSubtitleFontFamily,
+  SubtitleIndex,
+  subtitleTextStyle,
+} from "./subtitles";
 
 describe("SubtitleIndex", () => {
   it("handles empty cues", () => {
@@ -137,5 +144,29 @@ describe("isSpeechSetupError", () => {
     expect(isSpeechSetupError("radio:subtitleIntegrity: sensevoice-small-int8")).toBe(true);
     expect(isSpeechSetupError("radio:subtitleFfmpeg")).toBe(true);
     expect(isSpeechSetupError("radio:podcastSubtitleMissing")).toBe(false);
+  });
+});
+
+describe("subtitle typography helpers", () => {
+  it("clamps font sizes and maps cross-platform font family presets for bar and list variants", () => {
+    expect(clampSubtitleFontSize(undefined)).toBe(14);
+    expect(clampSubtitleFontSize(8)).toBe(12);
+    expect(clampSubtitleFontSize(36)).toBe(24);
+    expect(normalizeSubtitleFontFamily("serif")).toBe("serif");
+    expect(normalizeSubtitleFontFamily("mono")).toBe("mono");
+    expect(normalizeSubtitleFontFamily("unknown")).toBe("system");
+
+    expect(subtitleTextStyle(18, "serif", "bar")).toEqual({
+      fontSize: "18px",
+      fontFamily: expect.stringContaining("Georgia"),
+    });
+    expect(subtitleTextStyle(18, "mono", "list")).toEqual({
+      fontSize: "16px",
+      fontFamily: expect.stringContaining("monospace"),
+    });
+    expect(subtitleTextStyle(12, "system", "list")).toEqual({
+      fontSize: "12px",
+      fontFamily: "inherit",
+    });
   });
 });

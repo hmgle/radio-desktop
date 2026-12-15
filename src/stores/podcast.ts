@@ -22,6 +22,8 @@ import {
   type PodcastSubtitleCuesEvent,
   type PodcastSubtitleState,
   type PodcastTranscriptCue,
+  type StorageCleanupResult,
+  type StorageSummary,
   type TaskProgress,
 } from "../mygo";
 import { notifyError } from "../notifications";
@@ -95,6 +97,7 @@ async function runSpeechOp(
   try {
     await fn();
     await get().refreshSpeechStatus();
+    if (get().storageSummary !== null) void get().loadStorageSummary();
     return true;
   } catch (e) {
     if (refreshOnError) await get().refreshSpeechStatus();
@@ -180,6 +183,9 @@ interface PodcastState {
   downloads: PodcastEpisodeDetail[];
   downloadStats: PodcastDownloadStats | null;
   downloadsLoading: boolean;
+  storageSummary: StorageSummary | null;
+  storageLoading: boolean;
+  storageCleanupBusy: string;
 
   // Active episode detail extras (NowPlayingLayer)
   chaptersEpisodeId: string;
@@ -261,6 +267,8 @@ interface PodcastState {
   downloadResume: (episodeId: string) => Promise<void>;
   downloadCancel: (episodeId: string) => Promise<void>;
   downloadRemove: (episodeId: string) => Promise<void>;
+  loadStorageSummary: () => Promise<void>;
+  cleanupStorage: (rule: string) => Promise<StorageCleanupResult | null>;
 
   loadChapters: (episodeId: string) => Promise<void>;
   loadBookmarks: (episodeId: string) => Promise<void>;
@@ -306,6 +314,7 @@ let speechModelsSeq = 0;
 let speechTaskSeq = 0;
 let queueSeq = 0;
 let downloadsSeq = 0;
+let storageSeq = 0;
 let pendingIncremental: { seq: number; episodeId: string; cues: PodcastTranscriptCue[] } | null = null;
 
 interface SubscriptionMutation {
@@ -939,6 +948,9 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   downloads: [],
   downloadStats: null,
   downloadsLoading: false,
+  storageSummary: null,
+  storageLoading: false,
+  storageCleanupBusy: "",
 
   chaptersEpisodeId: "",
   chapters: [],
@@ -985,6 +997,9 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       if (reloadLibrary) void s.loadLibrary("preserve");
       if (reason === "queue") void s.loadQueue();
       if (reason === "downloads") void s.loadDownloads();
+      if ((reason === "downloads" || reason === "episodes" || reason === "storage") && s.storageSummary !== null) {
+        void s.loadStorageSummary();
+      }
     });
     events.podcastSubtitleCues?.on((ev: PodcastSubtitleCuesEvent) => {
       set((s) => {
@@ -1912,18 +1927,58 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     const seq = ++downloadsSeq;
     set({ downloadsLoading: true });
     try {
-      const [downloads, downloadStats] = await Promise.all([
+      const [downloads, downloadStats, storageSummary] = await Promise.all([
         Service.podcastListDownloads(),
         Service.podcastDownloadStats().catch(() => null),
+        typeof Service.storageGetSummary === "function"
+          ? Service.storageGetSummary().catch(() => null)
+          : Promise.resolve(null),
       ]);
       if (seq === downloadsSeq) {
-        set({ downloads, downloadStats, downloadsLoading: false });
+        set((s) => ({
+          downloads,
+          downloadStats,
+          storageSummary: storageSummary ?? s.storageSummary,
+          downloadsLoading: false,
+        }));
       }
     } catch (e) {
       if (seq === downloadsSeq) {
         set({ downloadsLoading: false });
         notifyError(e, () => get().loadDownloads());
       }
+    }
+  },
+
+  loadStorageSummary: async () => {
+    if (typeof Service.storageGetSummary !== "function") return;
+    const seq = ++storageSeq;
+    set({ storageLoading: true });
+    try {
+      const storageSummary = await Service.storageGetSummary();
+      if (seq === storageSeq) {
+        set({ storageSummary, storageLoading: false });
+      }
+    } catch (e) {
+      if (seq === storageSeq) {
+        set({ storageLoading: false });
+        notifyError(e, () => get().loadStorageSummary());
+      }
+    }
+  },
+
+  cleanupStorage: async (rule) => {
+    if (typeof Service.storageCleanup !== "function") return null;
+    set({ storageCleanupBusy: rule });
+    try {
+      const res = await Service.storageCleanup(rule);
+      await Promise.all([get().loadStorageSummary(), get().loadDownloads()]);
+      return res;
+    } catch (e) {
+      notifyError(e);
+      return null;
+    } finally {
+      set({ storageCleanupBusy: "" });
     }
   },
 

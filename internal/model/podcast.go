@@ -379,6 +379,47 @@ type PodcastDownloadStats struct {
 	Directory      string `json:"directory"`
 }
 
+// PodcastDownloadUsage pairs a persisted download record with playback/queue state
+// for storage accounting and cleanup eligibility.
+type PodcastDownloadUsage struct {
+	Download  PodcastDownload `json:"download"`
+	Completed bool            `json:"completed"`
+	InQueue   bool            `json:"inQueue"`
+}
+
+// StorageSummary reports disk usage across offline podcast audio, speech
+// models/runtime, and subtitle caches, along with reclaimable cleanup counts.
+type StorageSummary struct {
+	AudioBytes            int64  `json:"audioBytes"`
+	AudioCompletedBytes   int64  `json:"audioCompletedBytes"`
+	AudioPartialBytes     int64  `json:"audioPartialBytes"`
+	AudioCompletedCount   int    `json:"audioCompletedCount"`
+	AudioActiveCount      int    `json:"audioActiveCount"`
+	PlayedAudioBytes      int64  `json:"playedAudioBytes"`
+	PlayedAudioCount      int    `json:"playedAudioCount"`
+	PartialReclaimBytes   int64  `json:"partialReclaimBytes"`
+	PartialReclaimCount   int    `json:"partialReclaimCount"`
+	SpeechModelsBytes     int64  `json:"speechModelsBytes"`
+	SpeechModelsInstalled int    `json:"speechModelsInstalled"`
+	SpeechRuntimeBytes    int64  `json:"speechRuntimeBytes"`
+	SpeechTempBytes       int64  `json:"speechTempBytes"`
+	TranscriptCacheBytes  int64  `json:"transcriptCacheBytes"`
+	TranscriptCacheCount  int    `json:"transcriptCacheCount"`
+	TotalBytes            int64  `json:"totalBytes"`
+	MaxStorageBytes       int64  `json:"maxStorageBytes"`
+	AvailableBytes        int64  `json:"availableBytes"`
+	DownloadDir           string `json:"downloadDir"`
+	DataDir               string `json:"dataDir"`
+}
+
+// StorageCleanupResult reports the outcome of a rule-based storage cleanup action.
+type StorageCleanupResult struct {
+	Rule          string `json:"rule"`
+	RemovedCount  int    `json:"removedCount"`
+	FreedBytes    int64  `json:"freedBytes"`
+	SkippedActive int    `json:"skippedActive"`
+}
+
 // PodcastRefreshResult records one feed's refresh or OPML import outcome.
 type PodcastRefreshResult struct {
 	FeedID      string `json:"feedId,omitempty"`

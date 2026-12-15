@@ -57,9 +57,74 @@ type transcriptCache struct {
 	Segments       []model.PodcastTranscriptCue `json:"segments"`
 }
 
-func transcriptCachePath(dataDir, episodeID string) string {
+func transcriptCacheDir(dataDir string) string {
+	return filepath.Join(dataDir, "podcasts", "transcripts")
+}
+
+func transcriptCacheHash(episodeID string) string {
 	sum := sha256.Sum256([]byte(episodeID))
-	return filepath.Join(dataDir, "podcasts", "transcripts", hex.EncodeToString(sum[:])+".json")
+	return hex.EncodeToString(sum[:])
+}
+
+func transcriptCachePath(dataDir, episodeID string) string {
+	return filepath.Join(transcriptCacheDir(dataDir), transcriptCacheHash(episodeID)+".json")
+}
+
+// TranscriptCacheStats returns the file count and total disk bytes of cached
+// subtitle/transcript files (complete and partial) under podcasts/transcripts.
+func TranscriptCacheStats(dataDir string) (count int, totalBytes int64) {
+	entries, err := os.ReadDir(transcriptCacheDir(dataDir))
+	if err != nil {
+		return 0, 0
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		count++
+		totalBytes += info.Size()
+	}
+	return count, totalBytes
+}
+
+// CleanupTranscriptCache removes cached transcript .json and .partial.json files,
+// skipping any files belonging to skipEpisodeID (e.g. an active transcription job).
+func CleanupTranscriptCache(dataDir, skipEpisodeID string) (removed int, freedBytes int64, skipped int) {
+	transcriptWriteMu.Lock()
+	defer transcriptWriteMu.Unlock()
+
+	dir := transcriptCacheDir(dataDir)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, 0, 0
+	}
+	skipHash := ""
+	if skipEpisodeID != "" {
+		skipHash = transcriptCacheHash(skipEpisodeID)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		if skipHash != "" && (name == skipHash+".json" || name == skipHash+".partial.json") {
+			skipped++
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, name)); err == nil {
+			removed++
+			freedBytes += info.Size()
+		}
+	}
+	return removed, freedBytes, skipped
 }
 
 func normalizeTranscriptSource(raw string) string {

@@ -22,8 +22,9 @@ const (
 )
 
 var (
-	ErrInsufficientSpace = errors.New("radio:podcastInsufficientSpace")
-	ErrInvalidAudio      = errors.New("radio:podcastInvalidAudio")
+	ErrInsufficientSpace    = errors.New("radio:podcastInsufficientSpace")
+	ErrStorageLimitExceeded = errors.New("radio:podcastStorageLimitExceeded")
+	ErrInvalidAudio         = errors.New("radio:podcastInvalidAudio")
 )
 
 var retryBackoffs = []time.Duration{
@@ -240,6 +241,9 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 			return m.failDownload(dl, ErrInsufficientSpace.Error(), false, 0)
 		}
 	}
+	if err := m.enforceStorageLimit(max(int64(0), ep.Bytes-offset), ep.ID); err != nil {
+		return m.failDownload(dl, err.Error(), false, 0)
+	}
 
 	// Stream with no overall deadline (long episodes can take minutes); keep
 	// transport header timeout bounded.
@@ -325,6 +329,11 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 	if avail, spaceErr := availableDiskSpace(dlDir); spaceErr == nil && totalBytes > offset {
 		if avail < minFreeDiskBytes+uint64(totalBytes-offset) {
 			return m.failDownload(dl, ErrInsufficientSpace.Error(), false, 0)
+		}
+	}
+	if totalBytes > offset {
+		if err := m.enforceStorageLimit(totalBytes-offset, ep.ID); err != nil {
+			return m.failDownload(dl, err.Error(), false, 0)
 		}
 	}
 
@@ -480,6 +489,7 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 
 	m.emitProgress(dl)
 	m.emitChanged("downloads")
+	_ = m.enforceStorageLimit(0, ep.ID)
 	return nil
 }
 
