@@ -40,6 +40,7 @@ export function StorageSettings() {
   const [customMode, setCustomMode] = useState(!isPreset);
   const [customReset, setCustomReset] = useState(0);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [confirmClearTranscripts, setConfirmClearTranscripts] = useState(false);
   const [notice, setNotice] = useState("");
 
   useEffect(() => {
@@ -73,6 +74,8 @@ export function StorageSettings() {
   const partialCount = summary?.partialReclaimCount ?? 0;
   const partialBytes = summary?.partialReclaimBytes ?? 0;
   const transcriptCount = summary?.transcriptCacheCount ?? 0;
+  const transcriptReclaimCount = summary?.transcriptReclaimCount ?? transcriptCount;
+  const transcriptReclaimBytes = summary?.transcriptReclaimBytes ?? transcriptBytes;
   const hasAnyAudio = (summary?.audioCompletedCount ?? 0) > 0 || partialCount > 0;
 
   const runCleanup = async (rule: string) => {
@@ -316,12 +319,14 @@ export function StorageSettings() {
 
             <button
               type="button"
-              disabled={busy || transcriptCount === 0}
-              onClick={() => void runCleanup("transcript_cache")}
+              disabled={busy || transcriptReclaimCount === 0}
+              onClick={() => setConfirmClearTranscripts(true)}
               className={settingsControl}
             >
               {m.storageCleanTranscripts()}
-              {transcriptCount > 0 ? ` (${transcriptCount} · ${formatBytes(transcriptBytes)})` : ""}
+              {transcriptReclaimCount > 0
+                ? ` (${transcriptReclaimCount} · ${formatBytes(transcriptReclaimBytes)})`
+                : ""}
             </button>
 
             <button
@@ -338,6 +343,40 @@ export function StorageSettings() {
           </p>
         </div>
       </SettingsGroup>
+
+      {confirmClearTranscripts && (
+        <Modal
+          title={m.storageCleanTranscripts()}
+          onClose={() => {
+            if (!busy) setConfirmClearTranscripts(false);
+          }}
+        >
+          <p className="text-sm leading-relaxed text-neutral-600 dark:text-neutral-300">
+            {m.storageConfirmCleanTranscripts()}
+          </p>
+          <div className="mt-4 flex justify-end gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setConfirmClearTranscripts(false)}
+              className="rounded-lg px-3 py-2 text-sm hover:bg-neutral-100 disabled:opacity-50 dark:hover:bg-neutral-800"
+            >
+              {m.cancel()}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                setConfirmClearTranscripts(false);
+                await runCleanup("transcript_cache");
+              }}
+              className="rounded-lg bg-red-600 px-3 py-2 text-sm text-white disabled:opacity-50"
+            >
+              {m.storageCleanTranscripts()}
+            </button>
+          </div>
+        </Modal>
+      )}
 
       {confirmClearAll && (
         <Modal

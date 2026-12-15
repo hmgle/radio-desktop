@@ -8,6 +8,24 @@ import (
 	"radio-desktop/internal/podcast"
 )
 
+func (s *Service) protectedTranscriptEpisodeIDs() []string {
+	s.mu.Lock()
+	playingEp := s.currentEpisodeID
+	ctrl := s.subtitles
+	s.mu.Unlock()
+
+	var ids []string
+	if playingEp != "" {
+		ids = append(ids, playingEp)
+	}
+	if ctrl != nil {
+		if subEp := ctrl.activeEpisodeID(); subEp != "" && subEp != playingEp {
+			ids = append(ids, subEp)
+		}
+	}
+	return ids
+}
+
 // StorageGetSummary returns disk usage across offline podcast downloads,
 // local speech models/runtime, and cached subtitles, along with reclaimable totals.
 func (s *Service) StorageGetSummary() (model.StorageSummary, error) {
@@ -29,9 +47,14 @@ func (s *Service) StorageGetSummary() (model.StorageSummary, error) {
 	summary.SpeechRuntimeBytes = speechUsage.RuntimeBytes
 	summary.SpeechTempBytes = speechUsage.TempBytes
 
-	tCount, tBytes := podcast.TranscriptCacheStats(s.podcastDataDir())
+	tCount, tBytes, tReclaimCount, tReclaimBytes := podcast.TranscriptCacheStats(
+		s.podcastDataDir(),
+		s.protectedTranscriptEpisodeIDs()...,
+	)
 	summary.TranscriptCacheCount = tCount
 	summary.TranscriptCacheBytes = tBytes
+	summary.TranscriptReclaimCount = tReclaimCount
+	summary.TranscriptReclaimBytes = tReclaimBytes
 
 	summary.TotalBytes = summary.AudioBytes +
 		summary.SpeechModelsBytes +
@@ -53,14 +76,10 @@ func (s *Service) StorageCleanup(rule string) (model.StorageCleanupResult, error
 		}
 		return s.podcastMgr.CleanupDownloads(rule)
 	case "transcript_cache":
-		activeEp := ""
-		s.mu.Lock()
-		ctrl := s.subtitles
-		s.mu.Unlock()
-		if ctrl != nil {
-			activeEp = ctrl.activeEpisodeID()
-		}
-		removed, freed, skipped := podcast.CleanupTranscriptCache(s.podcastDataDir(), activeEp)
+		removed, freed, skipped, rmErr := podcast.CleanupTranscriptCache(
+			s.podcastDataDir(),
+			s.protectedTranscriptEpisodeIDs()...,
+		)
 		if removed > 0 && s.ctx.Err() == nil {
 			_ = EventPodcastChanged.Broadcast("storage")
 		}
@@ -69,7 +88,7 @@ func (s *Service) StorageCleanup(rule string) (model.StorageCleanupResult, error
 			RemovedCount:  removed,
 			FreedBytes:    freed,
 			SkippedActive: skipped,
-		}, nil
+		}, rmErr
 	default:
 		return model.StorageCleanupResult{}, errors.New("radio:invalidSettings")
 	}

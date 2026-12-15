@@ -5265,6 +5265,18 @@ func (msgs Messages) StorageCleanTranscripts() string {
 	return Catalog.Format(msgs.locale, "storageCleanTranscripts", nil)
 }
 
+// StorageConfirmCleanTranscripts says "Remove cached subtitle files? This deletes RSS-fetched captions, locally generated ASR subtitles and partial progress…"
+// in the language the app shows.
+func StorageConfirmCleanTranscripts() string {
+	return In(i18n.Locale()).StorageConfirmCleanTranscripts()
+}
+
+// StorageConfirmCleanTranscripts says "Remove cached subtitle files? This deletes RSS-fetched captions, locally generated ASR subtitles and partial progress…"
+// in the language of msgs.
+func (msgs Messages) StorageConfirmCleanTranscripts() string {
+	return Catalog.Format(msgs.locale, "storageConfirmCleanTranscripts", nil)
+}
+
 // StorageCleanAllAudio says "Clear all offline audio"
 // in the language the app shows.
 func StorageCleanAllAudio() string { return In(i18n.Locale()).StorageCleanAllAudio() }

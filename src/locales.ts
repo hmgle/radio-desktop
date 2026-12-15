@@ -2076,6 +2076,10 @@ export interface Messages {
    */
   storageCleanTranscripts(): string;
   /**
+   * `Remove cached subtitle files? This deletes RSS-fetched captions, locally generated ASR subtitles and partial progress, and imported subtitles (they will need to be re-generated or re-imported). Subtitles for the currently playing episode and any active transcription will be kept.`
+   */
+  storageConfirmCleanTranscripts(): string;
+  /**
    * `Clear all offline audio`
    */
   storageCleanAllAudio(): string;
@@ -2627,6 +2631,7 @@ const catalog = createCatalog<Messages>({
     "storageCleanPlayed": [],
     "storageCleanPartials": [],
     "storageCleanTranscripts": [],
+    "storageConfirmCleanTranscripts": [],
     "storageCleanAllAudio": [],
     "storageConfirmCleanAllAudio": [],
     "storageCleanupDone": ["count", "size"],
@@ -3154,6 +3159,7 @@ const catalog = createCatalog<Messages>({
       "storageCleanPlayed": "Clean played episodes",
       "storageCleanPartials": "Clean incomplete downloads",
       "storageCleanTranscripts": "Clear subtitle cache",
+      "storageConfirmCleanTranscripts": "Remove cached subtitle files? This deletes RSS-fetched captions, locally generated ASR subtitles and partial progress, and imported subtitles (they will need to be re-generated or re-imported). Subtitles for the currently playing episode and any active transcription will be kept.",
       "storageCleanAllAudio": "Clear all offline audio",
       "storageConfirmCleanAllAudio": "Remove all downloaded offline audio files? Currently playing episodes and active downloads will be kept.",
       "storageCleanupDone": "Cleaned {count, number} items, freed {size}.",
@@ -3680,6 +3686,7 @@ const catalog = createCatalog<Messages>({
       "storageCleanPlayed": "清理已播完单集",
       "storageCleanPartials": "清理未完成缓存",
       "storageCleanTranscripts": "清理字幕缓存",
+      "storageConfirmCleanTranscripts": "确定清理字幕缓存吗？此操作会删除 RSS 字幕缓存、本地语音识别生成的字幕及中断进度，以及手动导入的字幕（后续需重新转写或重新导入）。正在播放的单集与正在转写的任务将被保留。",
       "storageCleanAllAudio": "清空全部离线音频",
       "storageConfirmCleanAllAudio": "确定删除所有已下载的离线播客音频吗？正在播放和下载中的单集将被保留。",
       "storageCleanupDone": "已清理 {count, number} 项，释放 {size}。",

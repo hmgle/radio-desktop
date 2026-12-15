@@ -572,6 +572,8 @@ export interface StorageSummary {
   speechTempBytes: number;
   transcriptCacheBytes: number;
   transcriptCacheCount: number;
+  transcriptReclaimBytes: number;
+  transcriptReclaimCount: number;
   totalBytes: number;
   maxStorageBytes: number;
   availableBytes: number;

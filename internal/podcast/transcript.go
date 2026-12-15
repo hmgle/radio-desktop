@@ -70,48 +70,103 @@ func transcriptCachePath(dataDir, episodeID string) string {
 	return filepath.Join(transcriptCacheDir(dataDir), transcriptCacheHash(episodeID)+".json")
 }
 
-// TranscriptCacheStats returns the file count and total disk bytes of cached
-// subtitle/transcript files (complete and partial) under podcasts/transcripts.
-func TranscriptCacheStats(dataDir string) (count int, totalBytes int64) {
+// isTranscriptCacheFileName reports whether name matches the exact managed cache
+// file naming (<64-lowercase-hex>.json or <64-lowercase-hex>.partial.json).
+func isTranscriptCacheFileName(name string) (hash string, isPartial bool, ok bool) {
+	switch {
+	case strings.HasSuffix(name, ".partial.json"):
+		hash = name[:len(name)-len(".partial.json")]
+		isPartial = true
+	case strings.HasSuffix(name, ".json"):
+		hash = name[:len(name)-len(".json")]
+	default:
+		return "", false, false
+	}
+	if len(hash) != 64 {
+		return "", false, false
+	}
+	for i := 0; i < len(hash); i++ {
+		c := hash[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return "", false, false
+		}
+	}
+	return hash, isPartial, true
+}
+
+func buildProtectedTranscriptHashes(episodeIDs []string) map[string]bool {
+	if len(episodeIDs) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(episodeIDs))
+	for _, id := range episodeIDs {
+		if id != "" {
+			out[transcriptCacheHash(id)] = true
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// TranscriptCacheStats returns the total and reclaimable file counts and disk
+// bytes of managed subtitle/transcript cache files under podcasts/transcripts.
+// Files belonging to protectedEpisodeIDs are counted in totals but excluded from
+// reclaimable counts; unrelated .json files are ignored.
+func TranscriptCacheStats(dataDir string, protectedEpisodeIDs ...string) (totalCount int, totalBytes int64, reclaimCount int, reclaimBytes int64) {
 	entries, err := os.ReadDir(transcriptCacheDir(dataDir))
 	if err != nil {
-		return 0, 0
+		return 0, 0, 0, 0
 	}
+	protected := buildProtectedTranscriptHashes(protectedEpisodeIDs)
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+		if entry.IsDir() {
+			continue
+		}
+		hash, _, ok := isTranscriptCacheFileName(entry.Name())
+		if !ok {
 			continue
 		}
 		info, err := entry.Info()
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		count++
-		totalBytes += info.Size()
+		sz := info.Size()
+		totalCount++
+		totalBytes += sz
+		if !protected[hash] {
+			reclaimCount++
+			reclaimBytes += sz
+		}
 	}
-	return count, totalBytes
+	return totalCount, totalBytes, reclaimCount, reclaimBytes
 }
 
-// CleanupTranscriptCache removes cached transcript .json and .partial.json files,
-// skipping any files belonging to skipEpisodeID (e.g. an active transcription job).
-func CleanupTranscriptCache(dataDir, skipEpisodeID string) (removed int, freedBytes int64, skipped int) {
+// CleanupTranscriptCache removes managed transcript .json and .partial.json
+// files, skipping any files belonging to protectedEpisodeIDs (such as the
+// currently playing episode or an active transcription job) and ignoring
+// unrelated JSON files.
+func CleanupTranscriptCache(dataDir string, protectedEpisodeIDs ...string) (removed int, freedBytes int64, skipped int, firstErr error) {
 	transcriptWriteMu.Lock()
 	defer transcriptWriteMu.Unlock()
 
 	dir := transcriptCacheDir(dataDir)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return 0, 0, 0
+		return 0, 0, 0, nil
 	}
-	skipHash := ""
-	if skipEpisodeID != "" {
-		skipHash = transcriptCacheHash(skipEpisodeID)
-	}
+	protected := buildProtectedTranscriptHashes(protectedEpisodeIDs)
 	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".json") {
+		if entry.IsDir() {
 			continue
 		}
-		if skipHash != "" && (name == skipHash+".json" || name == skipHash+".partial.json") {
+		name := entry.Name()
+		hash, _, ok := isTranscriptCacheFileName(name)
+		if !ok {
+			continue
+		}
+		if protected[hash] {
 			skipped++
 			continue
 		}
@@ -119,12 +174,19 @@ func CleanupTranscriptCache(dataDir, skipEpisodeID string) (removed int, freedBy
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		if err := os.Remove(filepath.Join(dir, name)); err == nil {
-			removed++
-			freedBytes += info.Size()
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
+		removed++
+		freedBytes += info.Size()
 	}
-	return removed, freedBytes, skipped
+	return removed, freedBytes, skipped, firstErr
 }
 
 func normalizeTranscriptSource(raw string) string {

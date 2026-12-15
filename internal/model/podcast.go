@@ -403,8 +403,10 @@ type StorageSummary struct {
 	SpeechModelsInstalled int    `json:"speechModelsInstalled"`
 	SpeechRuntimeBytes    int64  `json:"speechRuntimeBytes"`
 	SpeechTempBytes       int64  `json:"speechTempBytes"`
-	TranscriptCacheBytes  int64  `json:"transcriptCacheBytes"`
-	TranscriptCacheCount  int    `json:"transcriptCacheCount"`
+	TranscriptCacheBytes   int64  `json:"transcriptCacheBytes"`
+	TranscriptCacheCount   int    `json:"transcriptCacheCount"`
+	TranscriptReclaimBytes int64  `json:"transcriptReclaimBytes"`
+	TranscriptReclaimCount int    `json:"transcriptReclaimCount"`
 	TotalBytes            int64  `json:"totalBytes"`
 	MaxStorageBytes       int64  `json:"maxStorageBytes"`
 	AvailableBytes        int64  `json:"availableBytes"`

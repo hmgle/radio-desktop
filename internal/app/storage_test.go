@@ -131,7 +131,8 @@ func TestStorageSummaryAndCleanupRules(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Seed two transcript cache files; mark epUnplayed as actively transcribing.
+	// Seed three managed transcript cache files (inactive epPlayed, playing epPlaying,
+	// actively transcribing epUnplayed) plus an unrelated JSON file that must be ignored.
 	vttPath := filepath.Join(t.TempDir(), "sample.vtt")
 	vtt := "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHello world\n"
 	if err := os.WriteFile(vttPath, []byte(vtt), 0o644); err != nil {
@@ -140,7 +141,14 @@ func TestStorageSummaryAndCleanupRules(t *testing.T) {
 	if _, err := podcast.ImportTranscript(dataDir, epPlayed, vttPath); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := podcast.ImportTranscript(dataDir, epPlaying, vttPath); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := podcast.ImportTranscript(dataDir, epUnplayed, vttPath); err != nil {
+		t.Fatal(err)
+	}
+	unrelatedPath := filepath.Join(dataDir, "podcasts", "transcripts", "unrelated-notes.json")
+	if err := os.WriteFile(unrelatedPath, []byte(`{"keep":true}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	ctrl := svc.ensureSubtitles()
@@ -170,8 +178,10 @@ func TestStorageSummaryAndCleanupRules(t *testing.T) {
 	if summary.SpeechModelsBytes != 8192 || summary.SpeechRuntimeBytes != 4000 {
 		t.Fatalf("speech bytes = (models=%d, runtime=%d), want (8192, 4000)", summary.SpeechModelsBytes, summary.SpeechRuntimeBytes)
 	}
-	if summary.TranscriptCacheCount != 2 || summary.TranscriptCacheBytes <= 0 {
-		t.Fatalf("transcript cache = (%d, %d)", summary.TranscriptCacheCount, summary.TranscriptCacheBytes)
+	// Only the 3 managed SHA-256 transcript files are counted (unrelated-notes.json ignored);
+	// only epPlayed (1 file) is reclaimable because epPlaying and epUnplayed are protected.
+	if summary.TranscriptCacheCount != 3 || summary.TranscriptReclaimCount != 1 || summary.TranscriptCacheBytes <= 0 || summary.TranscriptReclaimBytes <= 0 {
+		t.Fatalf("transcript cache = (total=%d/%d, reclaim=%d/%d)", summary.TranscriptCacheCount, summary.TranscriptCacheBytes, summary.TranscriptReclaimCount, summary.TranscriptReclaimBytes)
 	}
 	if summary.MaxStorageBytes != int64(limitMB)<<20 {
 		t.Fatalf("maxStorageBytes = %d, want %d", summary.MaxStorageBytes, int64(limitMB)<<20)
@@ -204,13 +214,23 @@ func TestStorageSummaryAndCleanupRules(t *testing.T) {
 		t.Fatalf("stale_partials cleanup = %+v", res)
 	}
 
-	// 3. Clean transcript cache: removes ep-played transcript, protects actively transcribing ep-unplayed.
+	// 3. Clean transcript cache: removes epPlayed transcript, protects BOTH actively
+	// playing epPlaying AND actively transcribing epUnplayed, and leaves unrelated JSON untouched.
 	res, err = svc.StorageCleanup("transcript_cache")
 	if err != nil {
 		t.Fatalf("StorageCleanup(transcript_cache): %v", err)
 	}
-	if res.RemovedCount != 1 || res.SkippedActive != 1 || res.FreedBytes <= 0 {
-		t.Fatalf("transcript_cache cleanup = %+v", res)
+	if res.RemovedCount != 1 || res.SkippedActive != 2 || res.FreedBytes <= 0 {
+		t.Fatalf("transcript_cache cleanup = %+v, want removed=1 skipped=2", res)
+	}
+	if _, err := os.Stat(unrelatedPath); err != nil {
+		t.Fatalf("unrelated JSON file must not be removed: %v", err)
+	}
+	if _, ok := podcast.LoadCachedOrPartialTranscript(dataDir, epPlaying); !ok {
+		t.Fatalf("playing episode transcript must be preserved")
+	}
+	if _, ok := podcast.LoadCachedOrPartialTranscript(dataDir, epUnplayed); !ok {
+		t.Fatalf("transcribing episode transcript must be preserved")
 	}
 
 	// 4. Clear transcription lock and test all_downloads (still protects active ep-playing).

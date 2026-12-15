@@ -22,6 +22,8 @@ const sampleSummary: StorageSummary = {
   speechTempBytes: 0,
   transcriptCacheBytes: 2 * 1024 * 1024,
   transcriptCacheCount: 8,
+  transcriptReclaimBytes: 1500 * 1024,
+  transcriptReclaimCount: 6,
   totalBytes: 854 * 1024 * 1024,
   maxStorageBytes: 512 * 1024 * 1024,
   availableBytes: 20 * 1024 * 1024 * 1024,
@@ -120,5 +122,19 @@ describe("StorageSettings", () => {
     const confirmButtons = screen.getAllByText("Clear all offline audio");
     fireEvent.click(confirmButtons[confirmButtons.length - 1]!);
     await waitFor(() => expect(Service.storageCleanup).toHaveBeenCalledWith("all_downloads"));
+  });
+
+  it("requires confirmation with clear scope and cost before clearing subtitle cache", async () => {
+    const { Service } = await import("../mygo");
+    render(<StorageSettings />);
+    await waitFor(() => expect(screen.getByText(/Clear subtitle cache \(6/)).toBeTruthy());
+
+    fireEvent.click(screen.getByText(/Clear subtitle cache \(6/));
+    expect(screen.getByText(/locally generated ASR subtitles and partial progress, and imported subtitles/)).toBeTruthy();
+    expect(Service.storageCleanup).not.toHaveBeenCalled();
+
+    const confirmButtons = screen.getAllByText("Clear subtitle cache");
+    fireEvent.click(confirmButtons[confirmButtons.length - 1]!);
+    await waitFor(() => expect(Service.storageCleanup).toHaveBeenCalledWith("transcript_cache"));
   });
 });
