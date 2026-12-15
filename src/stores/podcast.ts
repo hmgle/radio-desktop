@@ -97,7 +97,7 @@ async function runSpeechOp(
   try {
     await fn();
     await get().refreshSpeechStatus();
-    if (get().storageSummary !== null) void get().loadStorageSummary();
+    if (get().storageSummary !== null) void get().loadStorageSummary({ force: true });
     return true;
   } catch (e) {
     if (refreshOnError) await get().refreshSpeechStatus();
@@ -267,7 +267,7 @@ interface PodcastState {
   downloadResume: (episodeId: string) => Promise<void>;
   downloadCancel: (episodeId: string) => Promise<void>;
   downloadRemove: (episodeId: string) => Promise<void>;
-  loadStorageSummary: () => Promise<void>;
+  loadStorageSummary: (opts?: { force?: boolean }) => Promise<void>;
   cleanupStorage: (rule: string) => Promise<StorageCleanupResult | null>;
 
   loadChapters: (episodeId: string) => Promise<void>;
@@ -315,6 +315,8 @@ let speechTaskSeq = 0;
 let queueSeq = 0;
 let downloadsSeq = 0;
 let storageSeq = 0;
+let storageInFlight: Promise<void> | null = null;
+let storageFollowUp = false;
 let pendingIncremental: { seq: number; episodeId: string; cues: PodcastTranscriptCue[] } | null = null;
 
 interface SubscriptionMutation {
@@ -998,7 +1000,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       if (reason === "queue") void s.loadQueue();
       if (reason === "downloads") void s.loadDownloads();
       if ((reason === "downloads" || reason === "episodes" || reason === "storage") && s.storageSummary !== null) {
-        void s.loadStorageSummary();
+        void s.loadStorageSummary({ force: true });
       }
     });
     events.podcastSubtitleCues?.on((ev: PodcastSubtitleCuesEvent) => {
@@ -1927,20 +1929,12 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     const seq = ++downloadsSeq;
     set({ downloadsLoading: true });
     try {
-      const [downloads, downloadStats, storageSummary] = await Promise.all([
+      const [downloads, downloadStats] = await Promise.all([
         Service.podcastListDownloads(),
         Service.podcastDownloadStats().catch(() => null),
-        typeof Service.storageGetSummary === "function"
-          ? Service.storageGetSummary().catch(() => null)
-          : Promise.resolve(null),
       ]);
       if (seq === downloadsSeq) {
-        set((s) => ({
-          downloads,
-          downloadStats,
-          storageSummary: storageSummary ?? s.storageSummary,
-          downloadsLoading: false,
-        }));
+        set({ downloads, downloadStats, downloadsLoading: false });
       }
     } catch (e) {
       if (seq === downloadsSeq) {
@@ -1950,21 +1944,39 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     }
   },
 
-  loadStorageSummary: async () => {
-    if (typeof Service.storageGetSummary !== "function") return;
-    const seq = ++storageSeq;
-    set({ storageLoading: true });
-    try {
-      const storageSummary = await Service.storageGetSummary();
-      if (seq === storageSeq) {
-        set({ storageSummary, storageLoading: false });
+  loadStorageSummary: (opts = {}) => {
+    if (typeof Service.storageGetSummary !== "function") return Promise.resolve();
+    if (storageInFlight) {
+      if (opts.force) {
+        storageFollowUp = true;
       }
-    } catch (e) {
-      if (seq === storageSeq) {
-        set({ storageLoading: false });
-        notifyError(e, () => get().loadStorageSummary());
-      }
+      return storageInFlight;
     }
+    const run = async () => {
+      do {
+        storageFollowUp = false;
+        const seq = ++storageSeq;
+        set({ storageLoading: true });
+        try {
+          const storageSummary = await Service.storageGetSummary();
+          if (seq === storageSeq) {
+            set({ storageSummary, storageLoading: storageFollowUp });
+          }
+        } catch (e) {
+          if (seq === storageSeq) {
+            set({ storageLoading: storageFollowUp });
+            notifyError(e, () => get().loadStorageSummary({ force: true }));
+          }
+        }
+      } while (storageFollowUp);
+    };
+    const promise = run().finally(() => {
+      if (storageInFlight === promise) {
+        storageInFlight = null;
+      }
+    });
+    storageInFlight = promise;
+    return promise;
   },
 
   cleanupStorage: async (rule) => {
@@ -1972,7 +1984,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     set({ storageCleanupBusy: rule });
     try {
       const res = await Service.storageCleanup(rule);
-      await Promise.all([get().loadStorageSummary(), get().loadDownloads()]);
+      await Promise.all([get().loadStorageSummary({ force: true }), get().loadDownloads()]);
       return res;
     } catch (e) {
       notifyError(e);

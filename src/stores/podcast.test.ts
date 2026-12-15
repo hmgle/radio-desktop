@@ -1304,4 +1304,89 @@ describe("podcast store", () => {
     await dl1;
     expect(usePodcast.getState().downloads).toEqual([]);
   });
+
+  it("unifies storageSummary ownership, deduplicates passive scans, and serializes forced refreshes", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+
+    const mkSummary = (audioBytes: number) => ({
+      audioBytes,
+      audioCompletedBytes: audioBytes,
+      audioPartialBytes: 0,
+      audioCompletedCount: audioBytes > 0 ? 1 : 0,
+      audioActiveCount: 0,
+      playedAudioBytes: 0,
+      playedAudioCount: 0,
+      partialReclaimBytes: 0,
+      partialReclaimCount: 0,
+      speechModelsBytes: 0,
+      speechModelsInstalled: 0,
+      speechRuntimeBytes: 0,
+      speechTempBytes: 0,
+      transcriptCacheBytes: 0,
+      transcriptCacheCount: 0,
+      transcriptReclaimBytes: 0,
+      transcriptReclaimCount: 0,
+      totalBytes: audioBytes,
+      maxStorageBytes: 0,
+      availableBytes: 1_000_000,
+      downloadDir: "/d",
+      dataDir: "/data",
+    });
+
+    const summaryMock = vi.fn();
+    const cleanupMock = vi.fn().mockResolvedValue({ rule: "played", removedCount: 1, freedBytes: 500, skippedActive: 0 });
+    (Service as unknown as Record<string, unknown>).storageGetSummary = summaryMock;
+    (Service as unknown as Record<string, unknown>).storageCleanup = cleanupMock;
+    try {
+      vi.mocked(Service.podcastListDownloads).mockResolvedValue([]);
+      vi.mocked(Service.podcastDownloadStats).mockResolvedValue({
+        downloads: 0,
+        completed: 0,
+        bytes: 0,
+        availableBytes: 1_000_000,
+        directory: "/d",
+      });
+
+      // 1. loadDownloads never invokes storageGetSummary directly.
+      await usePodcast.getState().loadDownloads();
+      expect(summaryMock).not.toHaveBeenCalled();
+
+      // 2. Concurrent passive loadStorageSummary calls deduplicate into a single RPC.
+      let resolveFirst!: (v: ReturnType<typeof mkSummary>) => void;
+      summaryMock.mockReturnValueOnce(new Promise((r) => { resolveFirst = r; }));
+      const p1 = usePodcast.getState().loadStorageSummary();
+      const p2 = usePodcast.getState().loadStorageSummary();
+      expect(summaryMock).toHaveBeenCalledTimes(1);
+
+      // 3. A forced refresh arriving while scan #1 is in flight queues ONE serial follow-up
+      // rather than launching an overlapping scan whose stale sibling could clobber it.
+      let resolveSecond!: (v: ReturnType<typeof mkSummary>) => void;
+      summaryMock.mockReturnValueOnce(new Promise((r) => { resolveSecond = r; }));
+      const pForced = usePodcast.getState().loadStorageSummary({ force: true });
+      expect(summaryMock).toHaveBeenCalledTimes(1); // still serial until #1 settles
+
+      resolveFirst(mkSummary(1000));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(summaryMock).toHaveBeenCalledTimes(2);
+      expect(usePodcast.getState().storageSummary?.audioBytes).toBe(1000);
+      expect(usePodcast.getState().storageLoading).toBe(true);
+
+      resolveSecond(mkSummary(200));
+      await Promise.all([p1, p2, pForced]);
+      expect(usePodcast.getState().storageSummary?.audioBytes).toBe(200);
+      expect(usePodcast.getState().storageLoading).toBe(false);
+
+      // 4. cleanupStorage triggers exactly ONE storageGetSummary call (not two via loadDownloads).
+      summaryMock.mockClear();
+      summaryMock.mockResolvedValueOnce(mkSummary(0));
+      await usePodcast.getState().cleanupStorage("played");
+      expect(summaryMock).toHaveBeenCalledTimes(1);
+      expect(usePodcast.getState().storageSummary?.audioBytes).toBe(0);
+    } finally {
+      delete (Service as unknown as Record<string, unknown>).storageGetSummary;
+      delete (Service as unknown as Record<string, unknown>).storageCleanup;
+    }
+  });
 });

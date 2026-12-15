@@ -24,6 +24,7 @@ export function PodcastDownloads() {
 
   useEffect(() => {
     void usePodcast.getState().loadDownloads();
+    void usePodcast.getState().loadStorageSummary();
   }, []);
 
   const playedCount = storage?.playedAudioCount ?? 0;

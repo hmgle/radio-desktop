@@ -48,7 +48,7 @@ export function StorageSettings() {
   }, [isPreset]);
 
   useEffect(() => {
-    void usePodcast.getState().loadStorageSummary();
+    void usePodcast.getState().loadStorageSummary({ force: true });
   }, [value.podcastMaxStorageMB, value.podcastDownloadDir]);
 
   const audioBytes = summary?.audioBytes ?? 0;
@@ -89,7 +89,7 @@ export function StorageSettings() {
   const applyLimitMB = async (mb: number) => {
     await update({ podcastMaxStorageMB: mb });
     if (!useSettings.getState().error) {
-      void usePodcast.getState().loadStorageSummary();
+      void usePodcast.getState().loadStorageSummary({ force: true });
     }
   };
 
@@ -114,7 +114,7 @@ export function StorageSettings() {
             <button
               type="button"
               disabled={loading || busy}
-              onClick={() => void usePodcast.getState().loadStorageSummary()}
+              onClick={() => void usePodcast.getState().loadStorageSummary({ force: true })}
               className={settingsControl}
             >
               {m.refresh()}
