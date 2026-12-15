@@ -12,10 +12,15 @@ import {
   SubtitleIndex,
   subtitleTextStyle,
 } from "../utils/subtitles";
+import { estimateSubtitleCueHeight, VirtualHeightIndex } from "../utils/virtualHeightIndex";
 
 const EMPTY_CHAPTERS: PodcastChapter[] = [];
 const EMPTY_BOOKMARKS: PodcastBookmark[] = [];
 const EMPTY_CUES: PodcastTranscriptCue[] = [];
+const SUBTITLE_ROW_GAP = 4;
+const SUBTITLE_LIST_PADDING = 8;
+const SUBTITLE_FALLBACK_VIEWPORT_HEIGHT = 384;
+const SUBTITLE_OVERSCAN = 12;
 import { useRadio } from "../store";
 import { usePlaybackTime } from "../stores/playbackTime";
 import { findSubscribedFeedId, isAnyUrlSubscribing, usePodcast } from "../stores/podcast";
@@ -725,27 +730,38 @@ function buildStableCueKeys(cues: PodcastTranscriptCue[]): string[] {
   });
 }
 
+function measureElementHeight(el: HTMLElement): number {
+  const rectH = el.getBoundingClientRect?.().height ?? 0;
+  if (Number.isFinite(rectH) && rectH > 0) return rectH;
+  const offsetH = el.offsetHeight;
+  return Number.isFinite(offsetH) && offsetH > 0 ? offsetH : 0;
+}
+
 const SubtitleCueRow = memo(function SubtitleCueRow({
   cue,
   cueKey,
   isActive,
-  isPrimary,
   textStyle,
   onSeek,
-  onPrimaryRef,
+  onRowRef,
 }: {
   cue: PodcastTranscriptCue;
   cueKey: string;
   isActive: boolean;
-  isPrimary: boolean;
   textStyle: CSSProperties;
   onSeek: (sec: number) => void;
-  onPrimaryRef: (el: HTMLButtonElement | null) => void;
+  onRowRef: (key: string, el: HTMLButtonElement | null) => void;
 }) {
+  const setButtonRef = useCallback(
+    (el: HTMLButtonElement | null) => {
+      onRowRef(cueKey, el);
+    },
+    [onRowRef, cueKey],
+  );
   return (
     <button
       data-cue-key={cueKey}
-      ref={isPrimary ? onPrimaryRef : undefined}
+      ref={setButtonRef}
       type="button"
       onClick={() => onSeek(cue.startMs / 1000)}
       className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-1.5 text-left leading-relaxed transition-colors ${
@@ -790,13 +806,26 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
   const [follow, setFollow] = useState(true);
   const [search, setSearch] = useState("");
   const [exportedNote, setExportedNote] = useState(false);
+  const [viewportHeight, setViewportHeight] = useState(0);
+  const [contentWidth, setContentWidth] = useState(0);
+  const [, setScrollRangeKey] = useState("0:0");
 
   const listRef = useRef<HTMLDivElement | null>(null);
-  const activeRef = useRef<HTMLButtonElement | null>(null);
-  const anchorStateRef = useRef<{ key: string; viewportTop: number } | null>(null);
-  const setPrimaryRef = useCallback((el: HTMLButtonElement | null) => {
-    activeRef.current = el;
-  }, []);
+  const innerRef = useRef<HTMLDivElement | null>(null);
+  const rowElementsRef = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const measuredHeightsRef = useRef<Map<string, number>>(new Map());
+  const layoutSigRef = useRef<string>("");
+  const followRef = useRef(follow);
+  followRef.current = follow;
+  const scrollTopRef = useRef(0);
+  const programmaticScrollTopRef = useRef<number | null>(null);
+  const anchorStateRef = useRef<{ key: string; viewportOffset: number; mode: "virtual" | "dom" } | null>(null);
+  const committedRangeRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
+  const prevVisibleItemsRef = useRef<{ cue: PodcastTranscriptCue; idx: number; key: string }[] | null>(null);
+  const prevLayoutSigRef = useRef<string>("");
+  const prevFollowRef = useRef(follow);
+  const prevPrimaryIdxRef = useRef<number>(-1);
+  const rowResizeObserverRef = useRef<ResizeObserver | null>(null);
 
   const index = useMemo(() => new SubtitleIndex(cues), [cues]);
   const stableKeys = useMemo(() => buildStableCueKeys(cues), [cues]);
@@ -819,67 +848,397 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
   }, [activeSig]);
 
   const trimmedSearch = search.trim().toLowerCase();
-  const visibleItems = useMemo(() => {
+  const { visibleItems, keyToIndex } = useMemo(() => {
+    const items: { cue: PodcastTranscriptCue; idx: number; key: string }[] = [];
+    const indexByKey = new Map<string, number>();
     if (!trimmedSearch) {
-      return cues.map((cue, idx) => ({ cue, idx, key: stableKeys[idx]! }));
-    }
-    const out: { cue: PodcastTranscriptCue; idx: number; key: string }[] = [];
-    for (let i = 0; i < cues.length; i++) {
-      const cue = cues[i]!;
-      if (cue.text.toLowerCase().includes(trimmedSearch)) {
-        out.push({ cue, idx: i, key: stableKeys[i]! });
+      for (let i = 0; i < cues.length; i++) {
+        const key = stableKeys[i]!;
+        indexByKey.set(key, i);
+        items.push({ cue: cues[i]!, idx: i, key });
+      }
+    } else {
+      for (let i = 0; i < cues.length; i++) {
+        const cue = cues[i]!;
+        if (cue.text.toLowerCase().includes(trimmedSearch)) {
+          const key = stableKeys[i]!;
+          indexByKey.set(key, items.length);
+          items.push({ cue, idx: i, key });
+        }
       }
     }
-    return out;
+    return { visibleItems: items, keyToIndex: indexByKey };
   }, [cues, stableKeys, trimmedSearch]);
 
-  // Capture top visible cue anchor relative to the scroll container's viewport
-  // so backfilling earlier windows never shifts the manual reading position.
-  const captureReadingAnchor = useCallback(() => {
-    const container = listRef.current;
-    if (!container) return;
-    const boxTop = container.getBoundingClientRect().top;
-    const buttons = container.querySelectorAll<HTMLButtonElement>("[data-cue-key]");
-    for (const btn of buttons) {
-      const rect = btn.getBoundingClientRect();
-      if (rect.bottom > boxTop) {
-        anchorStateRef.current = {
-          key: btn.dataset.cueKey || "",
-          viewportTop: rect.top - boxTop,
-        };
-        return;
-      }
+  const primaryVisibleIdx =
+    !trimmedSearch && primaryIdx >= 0 && primaryIdx < visibleItems.length ? primaryIdx : -1;
+  const primaryKey = primaryVisibleIdx >= 0 ? visibleItems[primaryVisibleIdx]!.key : "";
+
+  const widthBucket = contentWidth > 0 ? Math.round(contentWidth / 8) * 8 : 0;
+  const layoutSig = `${clampedFontSize}|${subtitleFontFamily}|${widthBucket}`;
+  const heightTable = useMemo(() => {
+    if (layoutSigRef.current !== layoutSig) {
+      measuredHeightsRef.current.clear();
+      layoutSigRef.current = layoutSig;
+    }
+    const measured = measuredHeightsRef.current;
+    const heights = new Float64Array(visibleItems.length);
+    for (let i = 0; i < visibleItems.length; i++) {
+      const item = visibleItems[i]!;
+      const cached = measured.get(item.key);
+      heights[i] =
+        cached !== undefined
+          ? cached
+          : estimateSubtitleCueHeight(item.cue.text, clampedFontSize, contentWidth);
+    }
+    return new VirtualHeightIndex(heights, SUBTITLE_ROW_GAP);
+  }, [visibleItems, layoutSig, clampedFontSize, contentWidth]);
+
+  const heightTableRef = useRef(heightTable);
+  heightTableRef.current = heightTable;
+  const visibleItemsRef = useRef(visibleItems);
+  visibleItemsRef.current = visibleItems;
+  const keyToIndexRef = useRef(keyToIndex);
+  keyToIndexRef.current = keyToIndex;
+
+  const effectiveViewportHeight = viewportHeight > 0 ? viewportHeight : SUBTITLE_FALLBACK_VIEWPORT_HEIGHT;
+  const effectiveViewportHeightRef = useRef(effectiveViewportHeight);
+  effectiveViewportHeightRef.current = effectiveViewportHeight;
+
+  const maxScrollTop = Math.max(0, heightTable.totalHeight() + SUBTITLE_LIST_PADDING * 2 - effectiveViewportHeight);
+
+  // Derive render-time scroll position so prepends, font changes, and off-screen
+  // auto-follow jumps mount the target slice immediately without a blank frame.
+  let renderScrollTop = Math.min(maxScrollTop, Math.max(0, scrollTopRef.current));
+  const itemsChangedThisRender = prevVisibleItemsRef.current !== visibleItems;
+  const layoutChangedThisRender = prevLayoutSigRef.current !== layoutSig;
+  const followTurnedOnThisRender = follow && !prevFollowRef.current;
+
+  if (!follow && anchorStateRef.current && (itemsChangedThisRender || layoutChangedThisRender)) {
+    const anchorIdx = keyToIndex.get(anchorStateRef.current.key);
+    if (anchorIdx !== undefined) {
+      renderScrollTop = Math.min(
+        maxScrollTop,
+        Math.max(0, SUBTITLE_LIST_PADDING + heightTable.offsetOf(anchorIdx) - anchorStateRef.current.viewportOffset),
+      );
+    }
+  } else if (follow && !trimmedSearch && primaryVisibleIdx >= 0) {
+    const prevRange = committedRangeRef.current;
+    const primaryInPrevRange = prevRange.start <= primaryVisibleIdx && primaryVisibleIdx < prevRange.end;
+    if (!primaryInPrevRange || itemsChangedThisRender || layoutChangedThisRender || followTurnedOnThisRender) {
+      const rowTop = SUBTITLE_LIST_PADDING + heightTable.offsetOf(primaryVisibleIdx);
+      const rowHeight = heightTable.heightOf(primaryVisibleIdx);
+      renderScrollTop = Math.min(
+        maxScrollTop,
+        Math.max(0, rowTop + rowHeight / 2 - effectiveViewportHeight / 2),
+      );
+    }
+  }
+
+  const virtualRange = heightTable.computeRange(
+    Math.max(0, renderScrollTop - SUBTITLE_LIST_PADDING),
+    effectiveViewportHeight,
+    SUBTITLE_OVERSCAN,
+  );
+
+  // Register/unregister mounted row buttons and observe async height changes
+  // (e.g. webfont load or wrapping changes) without ever calling querySelectorAll.
+  const onRowRef = useCallback((key: string, el: HTMLButtonElement | null) => {
+    const map = rowElementsRef.current;
+    const prev = map.get(key);
+    if (prev && prev !== el) {
+      rowResizeObserverRef.current?.unobserve(prev);
+    }
+    if (el) {
+      map.set(key, el);
+      rowResizeObserverRef.current?.observe(el);
+    } else {
+      map.delete(key);
     }
   }, []);
 
-  useLayoutEffect(() => {
-    if (follow) return;
-    const anchor = anchorStateRef.current;
-    const container = listRef.current;
-    if (!anchor || !anchor.key || !container) return;
-    const buttons = container.querySelectorAll<HTMLButtonElement>("[data-cue-key]");
-    let target: HTMLButtonElement | null = null;
-    for (const btn of buttons) {
-      if (btn.dataset.cueKey === anchor.key) {
-        target = btn;
-        break;
-      }
-    }
-    if (target) {
-      const boxTop = container.getBoundingClientRect().top;
-      const currentViewportTop = target.getBoundingClientRect().top - boxTop;
-      const shift = currentViewportTop - anchor.viewportTop;
-      if (shift !== 0) {
-        container.scrollTop = Math.max(0, container.scrollTop + shift);
-      }
-    }
-  }, [cues, follow, trimmedSearch, subtitleFontSize, subtitleFontFamily]);
-
+  // Observe container dimensions and mounted row resizes when the list is shown.
+  const hasList = visibleItems.length > 0;
   useEffect(() => {
-    if (follow && !trimmedSearch && activeRef.current) {
-      activeRef.current.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    const el = listRef.current;
+    if (!el) return;
+    const syncSize = () => {
+      const nextH = el.clientHeight;
+      const nextW = Math.max(0, el.clientWidth - SUBTITLE_LIST_PADDING * 2);
+      setViewportHeight((prev) => (prev === nextH ? prev : nextH));
+      setContentWidth((prev) => (Math.abs(prev - nextW) < 4 ? prev : nextW));
+    };
+    syncSize();
+    if (typeof ResizeObserver === "undefined") return;
+    const containerRO = new ResizeObserver(syncSize);
+    containerRO.observe(el);
+
+    const rowRO = new ResizeObserver((entries) => {
+      const container = listRef.current;
+      if (!container) return;
+      const table = heightTableRef.current;
+      const idxMap = keyToIndexRef.current;
+      const anchor = anchorStateRef.current;
+      const anchorIdx = anchor ? idxMap.get(anchor.key) : undefined;
+      let deltaAboveAnchor = 0;
+      let changed = false;
+
+      for (const entry of entries) {
+        const target = entry.target as HTMLElement;
+        const key = target.dataset.cueKey;
+        if (!key) continue;
+        const idx = idxMap.get(key);
+        if (idx === undefined) continue;
+        const blockSize = entry.borderBoxSize?.[0]?.blockSize ?? 0;
+        const h = blockSize > 0 ? blockSize : measureElementHeight(target);
+        if (h <= 0) continue;
+        if (Math.abs(h - table.heightOf(idx)) > 0.5) {
+          measuredHeightsRef.current.set(key, h);
+          const delta = table.setHeight(idx, h);
+          changed = true;
+          if (anchorIdx !== undefined && idx < anchorIdx) {
+            deltaAboveAnchor += delta;
+          }
+        }
+      }
+      if (!changed) return;
+      if (!followRef.current && deltaAboveAnchor !== 0 && anchor?.mode === "virtual") {
+        const vp = container.clientHeight > 0 ? container.clientHeight : effectiveViewportHeightRef.current;
+        const maxTop = Math.max(0, table.totalHeight() + SUBTITLE_LIST_PADDING * 2 - vp);
+        const nextTop = Math.min(maxTop, Math.max(0, container.scrollTop + deltaAboveAnchor));
+        programmaticScrollTopRef.current = nextTop;
+        container.scrollTop = nextTop;
+        scrollTopRef.current = nextTop;
+      }
+      const vp = container.clientHeight > 0 ? container.clientHeight : effectiveViewportHeightRef.current;
+      const nextRange = table.computeRange(Math.max(0, container.scrollTop - SUBTITLE_LIST_PADDING), vp, SUBTITLE_OVERSCAN);
+      const cur = committedRangeRef.current;
+      if (nextRange.start !== cur.start || nextRange.end !== cur.end) {
+        setScrollRangeKey(`${nextRange.start}:${nextRange.end}`);
+      } else if (innerRef.current) {
+        innerRef.current.style.paddingTop = `${nextRange.paddingTop}px`;
+        innerRef.current.style.paddingBottom = `${nextRange.paddingBottom}px`;
+      }
+    });
+    rowResizeObserverRef.current = rowRO;
+    for (const btn of rowElementsRef.current.values()) {
+      rowRO.observe(btn);
     }
-  }, [primaryIdx, follow, trimmedSearch, subtitleFontSize, subtitleFontFamily]);
+    return () => {
+      containerRO.disconnect();
+      rowRO.disconnect();
+      if (rowResizeObserverRef.current === rowRO) {
+        rowResizeObserverRef.current = null;
+      }
+    };
+  }, [hasList]);
+
+  // Capture reading anchor in O(log N) from the height index during scrolling.
+  const captureVirtualAnchor = useCallback((scrollTop: number) => {
+    const items = visibleItemsRef.current;
+    const table = heightTableRef.current;
+    if (items.length === 0 || table.length === 0) return;
+    const contentY = Math.max(0, scrollTop - SUBTITLE_LIST_PADDING);
+    const idx = table.findFirstVisibleIndex(contentY);
+    const item = items[idx];
+    if (!item) return;
+    anchorStateRef.current = {
+      key: item.key,
+      viewportOffset: SUBTITLE_LIST_PADDING + table.offsetOf(idx) - scrollTop,
+      mode: "virtual",
+    };
+  }, []);
+
+  // Capture top visible cue anchor relative to the scroll container's viewport
+  // without querySelectorAll or full-list scans.
+  const captureReadingAnchor = useCallback(() => {
+    const container = listRef.current;
+    const items = visibleItemsRef.current;
+    if (!container || items.length === 0) return;
+    const cur = committedRangeRef.current;
+    const isUnvirtualized = cur.start === 0 && cur.end === items.length;
+    if (isUnvirtualized) {
+      const boxRect = container.getBoundingClientRect();
+      if (boxRect.height > 0) {
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i]!;
+          const btn = rowElementsRef.current.get(item.key);
+          if (!btn) continue;
+          const rect = btn.getBoundingClientRect();
+          if (rect.height > 0 && rect.bottom > boxRect.top) {
+            anchorStateRef.current = {
+              key: item.key,
+              viewportOffset: rect.top - boxRect.top,
+              mode: "dom",
+            };
+            return;
+          }
+        }
+      }
+    }
+    captureVirtualAnchor(container.scrollTop);
+  }, [captureVirtualAnchor]);
+
+  useLayoutEffect(() => {
+    const container = listRef.current;
+    if (!container || visibleItems.length === 0) {
+      committedRangeRef.current = { start: 0, end: 0 };
+      prevVisibleItemsRef.current = visibleItems;
+      prevLayoutSigRef.current = layoutSig;
+      prevFollowRef.current = follow;
+      prevPrimaryIdxRef.current = primaryVisibleIdx;
+      return;
+    }
+
+    const itemsChanged = prevVisibleItemsRef.current !== visibleItems;
+    const layoutChanged = prevLayoutSigRef.current !== layoutSig;
+    const followTurnedOn = follow && !prevFollowRef.current;
+    const primaryChanged = primaryVisibleIdx !== prevPrimaryIdxRef.current;
+    const wasPrimaryMountedBefore =
+      primaryVisibleIdx >= 0 &&
+      committedRangeRef.current.start <= primaryVisibleIdx &&
+      primaryVisibleIdx < committedRangeRef.current.end;
+
+    const anchor = anchorStateRef.current;
+    const anchorIdx = anchor ? keyToIndex.get(anchor.key) : undefined;
+
+    // 1. Measure only the currently mounted slice [start, end).
+    let anyHeightChanged = false;
+    let deltaAboveAnchor = 0;
+    for (let i = virtualRange.start; i < virtualRange.end; i++) {
+      const item = visibleItems[i]!;
+      const el = rowElementsRef.current.get(item.key);
+      if (!el) continue;
+      const h = measureElementHeight(el);
+      if (h <= 0) continue;
+      const prevH = heightTable.heightOf(i);
+      if (Math.abs(h - prevH) > 0.5) {
+        measuredHeightsRef.current.set(item.key, h);
+        const delta = heightTable.setHeight(i, h);
+        anyHeightChanged = true;
+        if (anchorIdx !== undefined && i < anchorIdx) {
+          deltaAboveAnchor += delta;
+        }
+      } else if (!measuredHeightsRef.current.has(item.key)) {
+        measuredHeightsRef.current.set(item.key, h);
+      }
+    }
+
+    const vp = container.clientHeight > 0 ? container.clientHeight : effectiveViewportHeight;
+    const nextMaxScrollTop = Math.max(0, heightTable.totalHeight() + SUBTITLE_LIST_PADDING * 2 - vp);
+
+    // 2. Preserve manual reading anchor across prepends, font/layout changes, and upstream height measurements.
+    if (!follow && anchor && anchorIdx !== undefined) {
+      const anchorEl = rowElementsRef.current.get(anchor.key);
+      if (itemsChanged || layoutChanged) {
+        const isUnvirtualized = virtualRange.start === 0 && virtualRange.end === visibleItems.length;
+        if (anchor.mode === "dom" && isUnvirtualized && anchorEl) {
+          const boxRect = container.getBoundingClientRect();
+          const btnRect = anchorEl.getBoundingClientRect();
+          if (boxRect.height > 0 && btnRect.height > 0) {
+            const shift = btnRect.top - boxRect.top - anchor.viewportOffset;
+            if (shift !== 0) {
+              const nextTop = Math.max(0, container.scrollTop + shift);
+              programmaticScrollTopRef.current = nextTop;
+              container.scrollTop = nextTop;
+              scrollTopRef.current = nextTop;
+            }
+          } else {
+            const nextTop = Math.min(
+              nextMaxScrollTop,
+              Math.max(0, SUBTITLE_LIST_PADDING + heightTable.offsetOf(anchorIdx) - anchor.viewportOffset),
+            );
+            programmaticScrollTopRef.current = nextTop;
+            container.scrollTop = nextTop;
+            scrollTopRef.current = nextTop;
+          }
+        } else {
+          const nextTop = Math.min(
+            nextMaxScrollTop,
+            Math.max(0, SUBTITLE_LIST_PADDING + heightTable.offsetOf(anchorIdx) - anchor.viewportOffset),
+          );
+          if (Math.abs(container.scrollTop - nextTop) > 0.5) {
+            programmaticScrollTopRef.current = nextTop;
+            container.scrollTop = nextTop;
+          }
+          scrollTopRef.current = container.scrollTop;
+        }
+      } else if (deltaAboveAnchor !== 0 && anchor.mode === "virtual") {
+        const nextTop = Math.min(nextMaxScrollTop, Math.max(0, container.scrollTop + deltaAboveAnchor));
+        programmaticScrollTopRef.current = nextTop;
+        container.scrollTop = nextTop;
+        scrollTopRef.current = nextTop;
+      }
+    } else if (follow && !trimmedSearch && primaryVisibleIdx >= 0) {
+      // 3. Auto-follow: jump directly when off-screen or reflowed, smooth-center when nearby.
+      const needsImmediateJump =
+        !wasPrimaryMountedBefore || itemsChanged || layoutChanged || followTurnedOn;
+      if (needsImmediateJump) {
+        const centeredTop = Math.min(
+          nextMaxScrollTop,
+          Math.max(
+            0,
+            SUBTITLE_LIST_PADDING +
+              heightTable.offsetOf(primaryVisibleIdx) +
+              heightTable.heightOf(primaryVisibleIdx) / 2 -
+              vp / 2,
+          ),
+        );
+        if (Math.abs(container.scrollTop - centeredTop) > 0.5) {
+          programmaticScrollTopRef.current = centeredTop;
+          container.scrollTop = centeredTop;
+        }
+        scrollTopRef.current = container.scrollTop;
+      }
+      if (primaryChanged || followTurnedOn || layoutChanged || itemsChanged) {
+        const activeEl = rowElementsRef.current.get(primaryKey);
+        activeEl?.scrollIntoView?.({
+          block: "center",
+          behavior: needsImmediateJump ? "auto" : "smooth",
+        });
+      }
+    } else if (itemsChanged || layoutChanged) {
+      if (container.scrollTop > nextMaxScrollTop) {
+        programmaticScrollTopRef.current = nextMaxScrollTop;
+        container.scrollTop = nextMaxScrollTop;
+      }
+      scrollTopRef.current = container.scrollTop;
+    }
+
+    committedRangeRef.current = { start: virtualRange.start, end: virtualRange.end };
+    prevVisibleItemsRef.current = visibleItems;
+    prevLayoutSigRef.current = layoutSig;
+    prevFollowRef.current = follow;
+    prevPrimaryIdxRef.current = primaryVisibleIdx;
+
+    // 4. Sync window or spacer padding if measured heights changed significantly.
+    if (anyHeightChanged) {
+      const nextRange = heightTable.computeRange(
+        Math.max(0, container.scrollTop - SUBTITLE_LIST_PADDING),
+        vp,
+        SUBTITLE_OVERSCAN,
+      );
+      if (nextRange.start !== virtualRange.start || nextRange.end !== virtualRange.end) {
+        setScrollRangeKey(`${nextRange.start}:${nextRange.end}`);
+      } else if (innerRef.current) {
+        innerRef.current.style.paddingTop = `${nextRange.paddingTop}px`;
+        innerRef.current.style.paddingBottom = `${nextRange.paddingBottom}px`;
+      }
+    }
+  }, [
+    virtualRange.start,
+    virtualRange.end,
+    visibleItems,
+    keyToIndex,
+    heightTable,
+    layoutSig,
+    follow,
+    trimmedSearch,
+    primaryVisibleIdx,
+    primaryKey,
+    activeSig,
+    effectiveViewportHeight,
+  ]);
 
   useEffect(() => {
     if (!exportedNote) return;
@@ -1004,8 +1363,10 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
               onClick={() => {
                 if (follow) {
                   captureReadingAnchor();
+                  followRef.current = false;
                 } else {
                   anchorStateRef.current = null;
+                  followRef.current = true;
                 }
                 setFollow((f) => !f);
               }}
@@ -1071,6 +1432,11 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
             value={search}
             onChange={(e) => {
               anchorStateRef.current = null;
+              scrollTopRef.current = 0;
+              if (listRef.current) {
+                programmaticScrollTopRef.current = 0;
+                listRef.current.scrollTop = 0;
+              }
               setSearch(e.target.value);
             }}
             placeholder={m.podcastSubtitleSearchPlaceholder()}
@@ -1109,29 +1475,56 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
       ) : (
         <div
           ref={listRef}
+          data-subtitle-list="true"
           onWheel={() => {
-            if (follow) {
+            if (followRef.current) {
               captureReadingAnchor();
+              followRef.current = false;
               setFollow(false);
             }
           }}
           onScroll={() => {
-            if (!follow) captureReadingAnchor();
+            const container = listRef.current;
+            if (!container) return;
+            const st = container.scrollTop;
+            scrollTopRef.current = st;
+            const isProgrammatic =
+              programmaticScrollTopRef.current !== null &&
+              Math.abs(st - programmaticScrollTopRef.current) < 1;
+            programmaticScrollTopRef.current = null;
+            if (!followRef.current && !isProgrammatic) {
+              captureVirtualAnchor(st);
+            }
+            const vp = container.clientHeight > 0 ? container.clientHeight : effectiveViewportHeight;
+            const next = heightTable.computeRange(
+              Math.max(0, st - SUBTITLE_LIST_PADDING),
+              vp,
+              SUBTITLE_OVERSCAN,
+            );
+            const cur = committedRangeRef.current;
+            if (next.start !== cur.start || next.end !== cur.end) {
+              setScrollRangeKey(`${next.start}:${next.end}`);
+            }
           }}
-          className="max-h-96 space-y-1 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-2 dark:border-neutral-800 dark:bg-neutral-900"
+          className="max-h-96 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-2 dark:border-neutral-800 dark:bg-neutral-900"
         >
-          {visibleItems.map(({ cue, idx, key }) => (
-            <SubtitleCueRow
-              key={key}
-              cue={cue}
-              cueKey={key}
-              isActive={activeSet.has(idx) || (activeSet.size === 0 && idx === anchorIndex)}
-              isPrimary={idx === primaryIdx}
-              textStyle={cueTextStyle}
-              onSeek={seekPodcast}
-              onPrimaryRef={setPrimaryRef}
-            />
-          ))}
+          <div
+            ref={innerRef}
+            style={{ paddingTop: virtualRange.paddingTop, paddingBottom: virtualRange.paddingBottom }}
+            className="space-y-1"
+          >
+            {visibleItems.slice(virtualRange.start, virtualRange.end).map(({ cue, idx, key }) => (
+              <SubtitleCueRow
+                key={key}
+                cue={cue}
+                cueKey={key}
+                isActive={activeSet.has(idx) || (activeSet.size === 0 && idx === anchorIndex)}
+                textStyle={cueTextStyle}
+                onSeek={seekPodcast}
+                onRowRef={onRowRef}
+              />
+            ))}
+          </div>
         </div>
       )}
     </div>
