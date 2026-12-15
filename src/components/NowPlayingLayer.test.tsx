@@ -238,7 +238,6 @@ it("preserves manual reading anchor when backfilling earlier cues and shows in-p
   const button = screen.getByText("line 20").closest("button")!;
   const box = button.closest("[data-subtitle-list]") as HTMLDivElement;
   const origOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
-  const origClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
 
   Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
     configurable: true,
@@ -267,8 +266,7 @@ it("preserves manual reading anchor when backfilling earlier cues and shows in-p
   } finally {
     if (origOffsetHeight) Object.defineProperty(HTMLElement.prototype, "offsetHeight", origOffsetHeight);
     else delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetHeight;
-    if (origClientHeight) Object.defineProperty(HTMLElement.prototype, "clientHeight", origClientHeight);
-    else delete (box as unknown as Record<string, unknown>).clientHeight;
+    delete (box as unknown as Record<string, unknown>).clientHeight;
   }
 });
 
@@ -746,6 +744,31 @@ it("virtualizes long variable-height subtitle lists without querySelectorAll on 
     // Clicking a virtualized row seeks to its exact start time.
     fireEvent.click(cue1800Btn);
     expect(seekPodcast).toHaveBeenCalledWith(1801);
+
+    // A scrollbar drag has no preceding wheel event.
+    list.scrollTop = 500;
+    fireEvent.scroll(list);
+    expect(screen.queryByText(/Cue 1800:/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Manual reading/ }));
+
+    // Simulate the native End key scroll. The actual height of the last
+    // rows differs from their estimate, so the bottom moves on mount.
+    fireEvent.keyDown(list, { key: "End" });
+    expect(screen.getByRole("button", { name: /Manual reading/ })).toBeTruthy();
+    Object.defineProperty(list, "scrollHeight", {
+      configurable: true,
+      get() {
+        const inner = list.firstElementChild as HTMLElement;
+        const rows = Array.from(inner.children) as HTMLElement[];
+        return 16 + parseFloat(inner.style.paddingTop) + parseFloat(inner.style.paddingBottom)
+          + rows.reduce((sum, row) => sum + row.offsetHeight, 0) + 4 * (rows.length - 1);
+      },
+    });
+    list.scrollTop = list.scrollHeight - list.clientHeight;
+    fireEvent.scroll(list);
+    expect(screen.getByText(/Cue 2499:/)).toBeTruthy();
+    expect(list.scrollTop).toBeCloseTo(list.scrollHeight - list.clientHeight);
+    fireEvent.click(screen.getByRole("button", { name: /Manual reading/ }));
 
     // 3. Manual scroll must NOT call querySelectorAll on the list container.
     const qsaSpy = vi.spyOn(list, "querySelectorAll");
