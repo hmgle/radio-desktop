@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -668,13 +670,15 @@ func mergePodcastEpisodesTx(tx *sql.Tx, feedID string, episodes []model.PodcastE
 	rows.Close()
 
 	upsert, err := tx.Prepare(`
-		INSERT INTO podcast_episodes(id, feed_id, identity, title_lower, published, source_order, enclosure_url, json)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO podcast_episodes(id, feed_id, identity, title_lower, published, source_order, enclosure_url, enclosure_bytes, enclosure_duration_ms, json)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(feed_id, identity) DO UPDATE SET
 			title_lower = excluded.title_lower,
 			published = excluded.published,
 			source_order = excluded.source_order,
 			enclosure_url = excluded.enclosure_url,
+			enclosure_bytes = excluded.enclosure_bytes,
+			enclosure_duration_ms = excluded.enclosure_duration_ms,
 			json = excluded.json
 	`)
 	if err != nil {
@@ -718,7 +722,7 @@ func mergePodcastEpisodesTx(tx *sql.Tx, feedID string, episodes []model.PodcastE
 					}
 				}
 			}
-			if _, err := upsert.Exec(ep.ID, feedID, identity, strings.ToLower(ep.Title), ep.Published, ep.SourceOrder, ep.URL, newRaw); err != nil {
+			if _, err := upsert.Exec(ep.ID, feedID, identity, strings.ToLower(ep.Title), ep.Published, ep.SourceOrder, ep.URL, ep.Bytes, ep.DurationMs, newRaw); err != nil {
 				return 0, err
 			}
 			existing[identity] = existingRow{id: ep.ID, raw: newRaw}
@@ -731,7 +735,7 @@ func mergePodcastEpisodesTx(tx *sql.Tx, feedID string, episodes []model.PodcastE
 			return 0, err
 		}
 		newRaw := string(rawBytes)
-		if _, err := upsert.Exec(ep.ID, feedID, identity, strings.ToLower(ep.Title), ep.Published, ep.SourceOrder, ep.URL, newRaw); err != nil {
+		if _, err := upsert.Exec(ep.ID, feedID, identity, strings.ToLower(ep.Title), ep.Published, ep.SourceOrder, ep.URL, ep.Bytes, ep.DurationMs, newRaw); err != nil {
 			return 0, err
 		}
 		existing[identity] = existingRow{id: ep.ID, raw: newRaw}
@@ -770,6 +774,65 @@ func mergePodcastEpisodesTx(tx *sql.Tx, feedID string, episodes []model.PodcastE
 
 // ---- episodes & library queries ----
 
+func isOfflineFileValid(statFn func(string) (os.FileInfo, error), path string) bool {
+	if path == "" {
+		return false
+	}
+	info, err := statFn(path)
+	return err == nil && !info.IsDir() && info.Size() > 0
+}
+
+// offlineFileChecker deduplicates real-time filesystem stat checks within a
+// single query call without retaining any cross-query cache.
+type offlineFileChecker struct {
+	statFn           func(string) (os.FileInfo, error)
+	pathOK           map[string]bool
+	missingDir       map[string]bool
+	missingDirCounts map[string]int
+}
+
+func newOfflineFileChecker(statFn func(string) (os.FileInfo, error)) *offlineFileChecker {
+	if statFn == nil {
+		statFn = os.Stat
+	}
+	return &offlineFileChecker{
+		statFn:           statFn,
+		pathOK:           make(map[string]bool),
+		missingDir:       make(map[string]bool),
+		missingDirCounts: make(map[string]int),
+	}
+}
+
+func (c *offlineFileChecker) valid(path string) bool {
+	if path == "" {
+		return false
+	}
+	if ok, seen := c.pathOK[path]; seen {
+		return ok
+	}
+	dir := filepath.Dir(path)
+	if c.missingDir[dir] {
+		c.pathOK[path] = false
+		return false
+	}
+	info, err := c.statFn(path)
+	if err == nil && !info.IsDir() && info.Size() > 0 {
+		c.pathOK[path] = true
+		return true
+	}
+	c.pathOK[path] = false
+	if err != nil && errors.Is(err, os.ErrNotExist) && dir != "" && dir != "." && dir != path {
+		if _, checked := c.missingDir[dir]; !checked {
+			c.missingDirCounts[dir]++
+			if c.missingDirCounts[dir] >= 2 {
+				dinfo, derr := c.statFn(dir)
+				c.missingDir[dir] = (derr != nil && errors.Is(derr, os.ErrNotExist)) || (derr == nil && !dinfo.IsDir())
+			}
+		}
+	}
+	return false
+}
+
 func decodeEpisodeDetail(
 	epRaw string,
 	posMs sql.NullInt64,
@@ -778,6 +841,24 @@ func decodeEpisodeDetail(
 	feedTitle, feedAuthor, feedImage string,
 	saved, queued, inInbox int,
 	dlRaw sql.NullString,
+) (model.PodcastEpisodeDetail, error) {
+	return decodeEpisodeDetailWithFileCheck(
+		epRaw, posMs, obsDurMs, completed,
+		feedTitle, feedAuthor, feedImage,
+		saved, queued, inInbox, dlRaw,
+		func(path string) bool { return isOfflineFileValid(os.Stat, path) },
+	)
+}
+
+func decodeEpisodeDetailWithFileCheck(
+	epRaw string,
+	posMs sql.NullInt64,
+	obsDurMs sql.NullInt64,
+	completed sql.NullInt64,
+	feedTitle, feedAuthor, feedImage string,
+	saved, queued, inInbox int,
+	dlRaw sql.NullString,
+	fileValid func(string) bool,
 ) (model.PodcastEpisodeDetail, error) {
 	var ep model.PodcastEpisode
 	if err := json.Unmarshal([]byte(epRaw), &ep); err != nil {
@@ -805,7 +886,7 @@ func decodeEpisodeDetail(
 			detail.DownloadSpeed = dl.BytesPerSecond
 			detail.DownloadError = dl.Error
 			if dl.State == model.DownloadComplete {
-				if dl.OfflinePath(ep) != "" {
+				if dl.Path != "" && dl.MatchesMedia(ep) && fileValid(dl.Path) {
 					detail.DownloadState = model.DownloadComplete
 					detail.OfflineAvailable = true
 				} else {
@@ -1028,45 +1109,122 @@ func (s *Store) QueryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQ
 	}
 	offset := max(0, q.Offset)
 
-	// When DownloadedOnly is set, verify actual filesystem availability so stale
-	// or deleted files are filtered accurately before paginating.
+	// When DownloadedOnly is set, perform a lightweight scalar candidate scan
+	// that validates media fingerprints directly in SQLite (without reading or
+	// decoding episode/feed/download JSON blobs) and verifies real-time
+	// filesystem availability with per-query stat deduplication, then hydrates
+	// full episode details only for the requested page slice.
 	if q.DownloadedOnly {
-		sqlStr := fmt.Sprintf(`
-			SELECT e.json, f.json, p.position_ms, p.duration_ms, p.completed,
+		candidateFrom := downloadedCandidateFrom(view, q.Status)
+		candidateClauses := make([]string, len(clauses), len(clauses)+6)
+		copy(candidateClauses, clauses)
+		candidateClauses = append(
+			candidateClauses,
+			"d.file_path != ''",
+			"d.download_url != ''",
+			"d.download_url = e.enclosure_url",
+			"d.media_url = e.enclosure_url",
+			"d.media_bytes = e.enclosure_bytes",
+			"d.media_duration_ms = e.enclosure_duration_ms",
+		)
+		candidateWhere := "WHERE " + strings.Join(candidateClauses, " AND ")
+		candidateSQL := fmt.Sprintf(`
+			SELECT e.id, d.file_path
+			%s %s %s
+		`, candidateFrom, candidateWhere, orderBy)
+
+		rows, err := tx.QueryContext(ctx, candidateSQL, args...)
+		if err != nil {
+			return model.PodcastEpisodePage{}, err
+		}
+		checker := newOfflineFileChecker(s.stat)
+		pageIDs := make([]string, 0, limit)
+		total := 0
+		for rows.Next() {
+			var id, path string
+			if err := rows.Scan(&id, &path); err != nil {
+				rows.Close()
+				return model.PodcastEpisodePage{}, err
+			}
+			if !checker.valid(path) {
+				continue
+			}
+			if total >= offset && len(pageIDs) < limit {
+				pageIDs = append(pageIDs, id)
+			}
+			total++
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return model.PodcastEpisodePage{}, err
+		}
+		rows.Close()
+
+		if len(pageIDs) == 0 {
+			return model.PodcastEpisodePage{
+				Items:     []model.PodcastEpisodeDetail{},
+				Total:     total,
+				Offset:    offset,
+				HasMore:   false,
+				FeedTitle: feedTitle,
+			}, nil
+		}
+
+		placeholders := strings.Repeat("?,", len(pageIDs)-1) + "?"
+		pageArgs := make([]any, len(pageIDs))
+		idxByID := make(map[string]int, len(pageIDs))
+		for i, id := range pageIDs {
+			pageArgs[i] = id
+			idxByID[id] = i
+		}
+		detailSQL := fmt.Sprintf(`
+			SELECT e.id, e.json, f.json, p.position_ms, p.duration_ms, p.completed,
 			       EXISTS(SELECT 1 FROM podcast_saved s WHERE s.episode_id = e.id),
 			       EXISTS(SELECT 1 FROM podcast_queue q WHERE q.episode_id = e.id),
 			       EXISTS(SELECT 1 FROM podcast_inbox i WHERE i.episode_id = e.id),
 			       d.json
-			%s %s %s
-		`, from, where, orderBy)
-		rows, err := tx.QueryContext(ctx, sqlStr, args...)
+			FROM podcast_episodes e
+			JOIN podcast_feeds f ON f.id = e.feed_id
+			LEFT JOIN podcast_progress p ON p.episode_id = e.id
+			LEFT JOIN podcast_downloads d ON d.episode_id = e.id
+			WHERE e.id IN (%s)
+		`, placeholders)
+		detailRows, err := tx.QueryContext(ctx, detailSQL, pageArgs...)
 		if err != nil {
 			return model.PodcastEpisodePage{}, err
 		}
-		defer rows.Close()
-		matched := make([]model.PodcastEpisodeDetail, 0)
+		defer detailRows.Close()
+
+		items := make([]model.PodcastEpisodeDetail, len(pageIDs))
 		feedCache := make(map[string]feedMeta)
-		for rows.Next() {
-			detail, err := scanEpisodeRow(rows, feedCache)
+		filled := 0
+		for detailRows.Next() {
+			id, detail, err := scanEpisodeRowWithID(detailRows, feedCache, checker.valid)
 			if err != nil {
 				return model.PodcastEpisodePage{}, err
 			}
-			if detail.OfflineAvailable {
-				matched = append(matched, detail)
+			if slot, ok := idxByID[id]; ok {
+				items[slot] = detail
+				filled++
 			}
 		}
-		if err := rows.Err(); err != nil {
+		if err := detailRows.Err(); err != nil {
 			return model.PodcastEpisodePage{}, err
 		}
-		total := len(matched)
-		start := min(offset, total)
-		end := min(start+limit, total)
-		pageItems := matched[start:end]
+		if filled != len(pageIDs) {
+			compact := make([]model.PodcastEpisodeDetail, 0, filled)
+			for _, item := range items {
+				if item.ID != "" {
+					compact = append(compact, item)
+				}
+			}
+			items = compact
+		}
 		return model.PodcastEpisodePage{
-			Items:     pageItems,
+			Items:     items,
 			Total:     total,
 			Offset:    offset,
-			HasMore:   end < total,
+			HasMore:   offset+len(items) < total,
 			FeedTitle: feedTitle,
 		}, nil
 	}
@@ -1103,8 +1261,9 @@ func (s *Store) QueryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQ
 
 	items := make([]model.PodcastEpisodeDetail, 0, min(limit, total))
 	feedCache := make(map[string]feedMeta)
+	checker := newOfflineFileChecker(s.stat)
 	for rows.Next() {
-		detail, err := scanEpisodeRow(rows, feedCache)
+		detail, err := scanEpisodeRowWithFileCheck(rows, feedCache, checker.valid)
 		if err != nil {
 			return model.PodcastEpisodePage{}, err
 		}
@@ -1122,20 +1281,46 @@ func (s *Store) QueryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQ
 	}, nil
 }
 
+func downloadedCandidateFrom(view, status string) string {
+	progressJoin := ""
+	if status != "" {
+		progressJoin = "\n\t\t\tLEFT JOIN podcast_progress p ON p.episode_id = e.id"
+	}
+	switch view {
+	case "saved":
+		return `FROM podcast_downloads d
+			JOIN podcast_saved sv ON sv.episode_id = d.episode_id
+			JOIN podcast_episodes e ON e.id = d.episode_id
+			JOIN podcast_feeds f ON f.id = e.feed_id` + progressJoin
+	case "inbox":
+		return `FROM podcast_downloads d
+			JOIN podcast_inbox ib ON ib.episode_id = d.episode_id
+			JOIN podcast_episodes e ON e.id = d.episode_id
+			JOIN podcast_feeds f ON f.id = e.feed_id` + progressJoin
+	case "continue":
+		return `FROM podcast_downloads d
+			JOIN podcast_progress p ON p.episode_id = d.episode_id
+			JOIN podcast_episodes e ON e.id = d.episode_id
+			JOIN podcast_feeds f ON f.id = e.feed_id`
+	case "history":
+		return `FROM podcast_downloads d
+			JOIN (SELECT episode_id, MAX(played_at) AS played_at FROM podcast_history GROUP BY episode_id) h ON h.episode_id = d.episode_id
+			JOIN podcast_episodes e ON e.id = d.episode_id
+			JOIN podcast_feeds f ON f.id = e.feed_id` + progressJoin
+	default: // "all"
+		return `FROM podcast_downloads d
+			JOIN podcast_episodes e ON e.id = d.episode_id
+			JOIN podcast_feeds f ON f.id = e.feed_id` + progressJoin
+	}
+}
+
 type feedMeta struct {
 	title  string
 	author string
 	image  string
 }
 
-func scanEpisodeRow(rows *sql.Rows, feedCache map[string]feedMeta) (model.PodcastEpisodeDetail, error) {
-	var epRaw, feedRaw string
-	var posMs, obsDurMs, completed sql.NullInt64
-	var saved, queued, inInbox int
-	var dlRaw sql.NullString
-	if err := rows.Scan(&epRaw, &feedRaw, &posMs, &obsDurMs, &completed, &saved, &queued, &inInbox, &dlRaw); err != nil {
-		return model.PodcastEpisodeDetail{}, err
-	}
+func lookupFeedMeta(feedRaw string, feedCache map[string]feedMeta) feedMeta {
 	meta, ok := feedCache[feedRaw]
 	if !ok {
 		var feed model.PodcastFeed
@@ -1145,7 +1330,36 @@ func scanEpisodeRow(rows *sql.Rows, feedCache map[string]feedMeta) (model.Podcas
 			feedCache[feedRaw] = meta
 		}
 	}
-	return decodeEpisodeDetail(epRaw, posMs, obsDurMs, completed, meta.title, meta.author, meta.image, saved, queued, inInbox, dlRaw)
+	return meta
+}
+
+func scanEpisodeRow(rows *sql.Rows, feedCache map[string]feedMeta) (model.PodcastEpisodeDetail, error) {
+	return scanEpisodeRowWithFileCheck(rows, feedCache, func(path string) bool { return isOfflineFileValid(os.Stat, path) })
+}
+
+func scanEpisodeRowWithFileCheck(rows *sql.Rows, feedCache map[string]feedMeta, fileValid func(string) bool) (model.PodcastEpisodeDetail, error) {
+	var epRaw, feedRaw string
+	var posMs, obsDurMs, completed sql.NullInt64
+	var saved, queued, inInbox int
+	var dlRaw sql.NullString
+	if err := rows.Scan(&epRaw, &feedRaw, &posMs, &obsDurMs, &completed, &saved, &queued, &inInbox, &dlRaw); err != nil {
+		return model.PodcastEpisodeDetail{}, err
+	}
+	meta := lookupFeedMeta(feedRaw, feedCache)
+	return decodeEpisodeDetailWithFileCheck(epRaw, posMs, obsDurMs, completed, meta.title, meta.author, meta.image, saved, queued, inInbox, dlRaw, fileValid)
+}
+
+func scanEpisodeRowWithID(rows *sql.Rows, feedCache map[string]feedMeta, fileValid func(string) bool) (string, model.PodcastEpisodeDetail, error) {
+	var id, epRaw, feedRaw string
+	var posMs, obsDurMs, completed sql.NullInt64
+	var saved, queued, inInbox int
+	var dlRaw sql.NullString
+	if err := rows.Scan(&id, &epRaw, &feedRaw, &posMs, &obsDurMs, &completed, &saved, &queued, &inInbox, &dlRaw); err != nil {
+		return "", model.PodcastEpisodeDetail{}, err
+	}
+	meta := lookupFeedMeta(feedRaw, feedCache)
+	detail, err := decodeEpisodeDetailWithFileCheck(epRaw, posMs, obsDurMs, completed, meta.title, meta.author, meta.image, saved, queued, inInbox, dlRaw, fileValid)
+	return id, detail, err
 }
 
 // ---- progress, history, saved, inbox, batch mark ----
@@ -1660,13 +1874,18 @@ func savePodcastDownloadTx(tx *sql.Tx, dl model.PodcastDownload) error {
 		return err
 	}
 	_, err = tx.Exec(`
-		INSERT INTO podcast_downloads(episode_id, state, enqueued_at, json)
-		VALUES(?, ?, ?, ?)
+		INSERT INTO podcast_downloads(episode_id, state, enqueued_at, download_url, media_url, media_bytes, media_duration_ms, file_path, json)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(episode_id) DO UPDATE SET
 			state = excluded.state,
 			enqueued_at = excluded.enqueued_at,
+			download_url = excluded.download_url,
+			media_url = excluded.media_url,
+			media_bytes = excluded.media_bytes,
+			media_duration_ms = excluded.media_duration_ms,
+			file_path = excluded.file_path,
 			json = excluded.json
-	`, dl.EpisodeID, dl.State, dl.EnqueuedAt, string(raw))
+	`, dl.EpisodeID, dl.State, dl.EnqueuedAt, dl.URL, dl.Media.URL, dl.Media.Bytes, dl.Media.DurationMs, dl.Path, string(raw))
 	return err
 }
 

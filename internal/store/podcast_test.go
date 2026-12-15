@@ -3,10 +3,15 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"radio-desktop/internal/model"
 )
@@ -536,5 +541,370 @@ func TestResubscribePodcastPreservesLocalDataAndAliases(t *testing.T) {
 	}
 	if downloads, err := st.ListRawPodcastDownloads(); err != nil || len(downloads) != 0 {
 		t.Fatalf("resubscription scheduled downloads: %+v, err=%v", downloads, err)
+	}
+}
+
+func TestQueryPodcastLibraryDownloadedOnlyPaginationRealTimeAndStatDedup(t *testing.T) {
+	st := testStore(t)
+	ctx := context.Background()
+	dlDir := t.TempDir()
+
+	base := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	eps := make([]model.PodcastEpisode, 10)
+	for i := range eps {
+		eps[i] = model.PodcastEpisode{
+			GUID:       fmt.Sprintf("g-%02d", i),
+			Title:      fmt.Sprintf("Episode %02d", i),
+			Published:  base.Add(time.Duration(i) * time.Hour).Format(time.RFC3339),
+			URL:        fmt.Sprintf("https://cdn.example.test/ep-%02d.mp3", i),
+			Bytes:      int64(1000 + i),
+			DurationMs: int64(60_000 + i*1000),
+		}
+	}
+	feed, err := st.SubscribePodcast(model.PodcastPreview{
+		Feed:     model.PodcastFeed{URL: "https://dl-test.example.test/feed.xml", Title: "DL Show", Author: "Host"},
+		Episodes: eps,
+	}, "https://dl-test.example.test/feed.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	allPage, err := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "all", FeedID: feed.ID, Sort: "oldest", Limit: 20})
+	if err != nil || len(allPage.Items) != 10 {
+		t.Fatalf("setup list: len=%d err=%v", len(allPage.Items), err)
+	}
+	byGUID := make(map[string]model.PodcastEpisodeDetail, 10)
+	for _, item := range allPage.Items {
+		byGUID[item.GUID] = item
+	}
+
+	writeAudio := func(name string, content []byte) string {
+		p := filepath.Join(dlDir, name)
+		if err := os.WriteFile(p, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	// Set up:
+	// - g-00..g-05: valid distinct audio files (6 valid)
+	// - g-06: externally deleted file (still complete in DB)
+	// - g-07: externally truncated 0-byte file
+	// - g-08: path points to a directory
+	// - g-09: stale media (bytes mismatch)
+	paths := make(map[string]string)
+	for i := 0; i < 6; i++ {
+		guid := fmt.Sprintf("g-%02d", i)
+		ep := byGUID[guid]
+		p := writeAudio(guid+".mp3", []byte("audio-bytes"))
+		paths[guid] = p
+		if err := st.SavePodcastDownload(model.PodcastDownload{
+			EpisodeID: ep.ID,
+			State:     model.DownloadComplete,
+			URL:       ep.URL,
+			Media:     ep.Media(),
+			Bytes:     11,
+			Path:      p,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// g-06: missing file
+	{
+		ep := byGUID["g-06"]
+		missingPath := filepath.Join(dlDir, "deleted.mp3")
+		paths["g-06"] = missingPath
+		if err := st.SavePodcastDownload(model.PodcastDownload{
+			EpisodeID: ep.ID, State: model.DownloadComplete, URL: ep.URL, Media: ep.Media(), Path: missingPath,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// g-07: zero-byte file
+	{
+		ep := byGUID["g-07"]
+		emptyPath := writeAudio("empty.mp3", nil)
+		paths["g-07"] = emptyPath
+		if err := st.SavePodcastDownload(model.PodcastDownload{
+			EpisodeID: ep.ID, State: model.DownloadComplete, URL: ep.URL, Media: ep.Media(), Path: emptyPath,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// g-08: directory path
+	{
+		ep := byGUID["g-08"]
+		dirPath := filepath.Join(dlDir, "as-dir")
+		if err := os.MkdirAll(dirPath, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		paths["g-08"] = dirPath
+		if err := st.SavePodcastDownload(model.PodcastDownload{
+			EpisodeID: ep.ID, State: model.DownloadComplete, URL: ep.URL, Media: ep.Media(), Path: dirPath,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// g-09: stale media (bytes mismatch) with existing file on disk
+	{
+		ep := byGUID["g-09"]
+		stalePath := writeAudio("stale.mp3", []byte("stale-audio"))
+		paths["g-09"] = stalePath
+		staleMedia := ep.Media()
+		staleMedia.Bytes++
+		if err := st.SavePodcastDownload(model.PodcastDownload{
+			EpisodeID: ep.ID, State: model.DownloadComplete, URL: ep.URL, Media: staleMedia, Path: stalePath,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Track stat calls to verify no double-statting between candidate validation
+	// and page hydration, and zero stats for media-mismatched rows.
+	var statCalls atomic.Int64
+	st.statFile = func(p string) (os.FileInfo, error) {
+		statCalls.Add(1)
+		return os.Stat(p)
+	}
+
+	// 1. Paginate newest first (Limit 2): g-05,g-04 | g-03,g-02 | g-01,g-00 | past-end.
+	p1, err := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "all", DownloadedOnly: true, Sort: "newest", Limit: 2, Offset: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p1.Total != 6 || !p1.HasMore || len(p1.Items) != 2 || p1.Items[0].GUID != "g-05" || p1.Items[1].GUID != "g-04" {
+		t.Fatalf("page 1 mismatch: total=%d hasMore=%v guids=%v", p1.Total, p1.HasMore, []string{p1.Items[0].GUID, p1.Items[1].GUID})
+	}
+	if !p1.Items[0].OfflineAvailable || p1.Items[0].DownloadState != model.DownloadComplete {
+		t.Fatalf("page 1 item 0 download state invalid: %+v", p1.Items[0])
+	}
+	// Candidates passing SQL media check: g-00..g-08 (9 distinct paths). g-09 rejected in SQL (0 stats).
+	// Phase 2 hydrates 2 items with 0 additional stats => exactly 9 stats.
+	if got := statCalls.Load(); got != 9 {
+		t.Fatalf("expected 9 stat calls (no double-stat on page items, 0 on stale media), got %d", got)
+	}
+
+	p2, err := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "all", DownloadedOnly: true, Sort: "newest", Limit: 2, Offset: 2})
+	if err != nil || p2.Total != 6 || !p2.HasMore || len(p2.Items) != 2 || p2.Items[0].GUID != "g-03" || p2.Items[1].GUID != "g-02" {
+		t.Fatalf("page 2 mismatch: %+v, err=%v", p2, err)
+	}
+	p3, err := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "all", DownloadedOnly: true, Sort: "newest", Limit: 2, Offset: 4})
+	if err != nil || p3.Total != 6 || p3.HasMore || len(p3.Items) != 2 || p3.Items[0].GUID != "g-01" || p3.Items[1].GUID != "g-00" {
+		t.Fatalf("page 3 mismatch: %+v, err=%v", p3, err)
+	}
+	pPast, err := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "all", DownloadedOnly: true, Sort: "newest", Limit: 2, Offset: 20})
+	if err != nil || pPast.Total != 6 || pPast.HasMore || pPast.Items == nil || len(pPast.Items) != 0 {
+		t.Fatalf("past-end page mismatch: %+v, err=%v", pPast, err)
+	}
+
+	// 2. Oldest & title ordering + views (saved, continue, history) + status filters.
+	oldest, err := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "all", DownloadedOnly: true, Sort: "oldest", Limit: 3})
+	if err != nil || oldest.Total != 6 || oldest.Items[0].GUID != "g-00" || oldest.Items[2].GUID != "g-02" {
+		t.Fatalf("oldest sort mismatch: %+v, err=%v", oldest, err)
+	}
+	if err := st.SavePodcastEpisode(byGUID["g-02"].ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SavePodcastEpisode(byGUID["g-06"].ID, true); err != nil { // missing file
+		t.Fatal(err)
+	}
+	savedPage, err := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "saved", DownloadedOnly: true})
+	if err != nil || savedPage.Total != 1 || len(savedPage.Items) != 1 || savedPage.Items[0].GUID != "g-02" || !savedPage.Items[0].Saved {
+		t.Fatalf("saved downloaded view mismatch: %+v, err=%v", savedPage, err)
+	}
+	if err := st.SavePodcastProgress(byGUID["g-01"].ID, byGUID["g-01"].Media(), 15_000, 61_000, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SavePodcastProgress(byGUID["g-04"].ID, byGUID["g-04"].Media(), 64_000, 64_000, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddPodcastPlay(byGUID["g-01"].ID); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	if err := st.AddPodcastPlay(byGUID["g-04"].ID); err != nil {
+		t.Fatal(err)
+	}
+	contPage, err := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "continue", DownloadedOnly: true})
+	if err != nil || contPage.Total != 1 || contPage.Items[0].GUID != "g-01" {
+		t.Fatalf("continue downloaded view mismatch: %+v, err=%v", contPage, err)
+	}
+	histPage, err := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "history", DownloadedOnly: true})
+	if err != nil || histPage.Total != 2 || histPage.Items[0].GUID != "g-04" || histPage.Items[1].GUID != "g-01" {
+		t.Fatalf("history downloaded view mismatch: %+v, err=%v", histPage, err)
+	}
+	playedPage, err := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "all", DownloadedOnly: true, Status: "played"})
+	if err != nil || playedPage.Total != 1 || playedPage.Items[0].GUID != "g-04" {
+		t.Fatalf("played status filter mismatch: %+v, err=%v", playedPage, err)
+	}
+
+	// 3. Real-time external file deletion, truncation, recreation, and media change (zero stale cache).
+	if err := os.Remove(paths["g-05"]); err != nil {
+		t.Fatal(err)
+	}
+	afterDel, err := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "all", DownloadedOnly: true, Sort: "newest", Limit: 10})
+	if err != nil || afterDel.Total != 5 || afterDel.Items[0].GUID != "g-04" {
+		t.Fatalf("external delete not reflected immediately: total=%d items=%+v err=%v", afterDel.Total, afterDel.Items, err)
+	}
+	// Recreate g-05 externally -> immediately visible again.
+	if err := os.WriteFile(paths["g-05"], []byte("restored"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	afterRestore, err := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "all", DownloadedOnly: true, Sort: "newest", Limit: 10})
+	if err != nil || afterRestore.Total != 6 || afterRestore.Items[0].GUID != "g-05" {
+		t.Fatalf("external restore not reflected immediately: total=%d err=%v", afterRestore.Total, err)
+	}
+	// Refresh feed changing g-04's enclosure Bytes -> immediately excluded as stale without calling stat on it.
+	updatedEps := slices.Clone(eps)
+	updatedEps[4].Bytes = 999_999
+	if _, err := st.RefreshMergePodcast(feed, &model.PodcastPreview{Feed: feed, Episodes: updatedEps}); err != nil {
+		t.Fatal(err)
+	}
+	afterMediaChange, err := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "all", DownloadedOnly: true, Sort: "newest", Limit: 10})
+	if err != nil || afterMediaChange.Total != 5 {
+		t.Fatalf("media change not reflected immediately: total=%d err=%v", afterMediaChange.Total, err)
+	}
+	for _, it := range afterMediaChange.Items {
+		if it.GUID == "g-04" {
+			t.Fatalf("stale media episode g-04 should have been excluded")
+		}
+	}
+
+	// 4. Missing parent directory short-circuit avoids per-file stat storm.
+	missingSubDir := filepath.Join(dlDir, "unmounted-drive")
+	for i := 0; i < 6; i++ {
+		guid := fmt.Sprintf("g-%02d", i)
+		ep := byGUID[guid]
+		if i == 4 {
+			ep.Bytes = 999_999
+		}
+		if err := st.SavePodcastDownload(model.PodcastDownload{
+			EpisodeID: ep.ID,
+			State:     model.DownloadComplete,
+			URL:       ep.URL,
+			Media:     ep.Media(),
+			Path:      filepath.Join(missingSubDir, guid+".mp3"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	statCalls.Store(0)
+	unmountedPage, err := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "all", DownloadedOnly: true, Limit: 10})
+	if err != nil || unmountedPage.Total != 0 || len(unmountedPage.Items) != 0 {
+		t.Fatalf("expected 0 items for unmounted dir: %+v, err=%v", unmountedPage, err)
+	}
+	// 6 files in missingSubDir => 2 file stats + 1 dir stat = 3 stats (plus 3 other existing invalid paths in dlDir = 6 total).
+	if got := statCalls.Load(); got != 6 {
+		t.Fatalf("expected missing-dir short-circuit to do 6 stats total (not 9), got %d", got)
+	}
+
+	// 5. Shared file path across multiple episodes stats only once per query.
+	sharedFile := writeAudio("shared.mp3", []byte("shared-audio"))
+	for i := 0; i < 5; i++ {
+		guid := fmt.Sprintf("g-%02d", i)
+		ep := byGUID[guid]
+		if i == 4 {
+			ep.Bytes = 999_999
+		}
+		if err := st.SavePodcastDownload(model.PodcastDownload{
+			EpisodeID: ep.ID,
+			State:     model.DownloadComplete,
+			URL:       ep.URL,
+			Media:     ep.Media(),
+			Path:      sharedFile,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	statCalls.Store(0)
+	sharedPage, err := st.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "all", DownloadedOnly: true, Limit: 2})
+	if err != nil || sharedPage.Total != 5 || len(sharedPage.Items) != 2 || !sharedPage.HasMore {
+		t.Fatalf("shared path page mismatch: %+v, err=%v", sharedPage, err)
+	}
+	// 1 stat for sharedFile + 1 for g-05 (missingSubDir) + 3 for g-06..g-08 = 5 stats (not 9 or 11).
+	if got := statCalls.Load(); got != 5 {
+		t.Fatalf("expected shared path deduplication (5 stats), got %d", got)
+	}
+}
+
+func TestSchemaV4ToV5MigrationBackfillsDownloadedValidationColumns(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "v4.db")
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB.Exec(schemaV1 + schemaV3 + schemaV4 + `
+		ALTER TABLE podcast_episodes ADD COLUMN enclosure_url TEXT NOT NULL DEFAULT '';
+		PRAGMA user_version = 4;
+	`); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+
+	feed := model.PodcastFeed{ID: "f-v4", URL: "https://v4.example.test/feed.xml", Title: "V4 Show", Subscribed: true}
+	feedJSON, _ := json.Marshal(feed)
+	if _, err := rawDB.Exec("INSERT INTO podcast_feeds(id, url, subscribed, json) VALUES(?, ?, 1, ?)", feed.ID, feed.URL, string(feedJSON)); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+
+	validFile := filepath.Join(dir, "ok.mp3")
+	if err := os.WriteFile(validFile, []byte("ok"), 0o600); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+
+	insertEp := func(ep model.PodcastEpisode) {
+		raw, _ := json.Marshal(ep)
+		if _, err := rawDB.Exec(
+			"INSERT INTO podcast_episodes(id, feed_id, identity, title_lower, published, source_order, enclosure_url, json) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+			ep.ID, ep.FeedID, "guid:"+ep.GUID, strings.ToLower(ep.Title), ep.Published, ep.SourceOrder, ep.URL, string(raw),
+		); err != nil {
+			rawDB.Close()
+			t.Fatal(err)
+		}
+	}
+	epOK := model.PodcastEpisode{ID: "ep-ok", FeedID: feed.ID, GUID: "ok", Title: "OK Ep", Published: "2026-01-03T00:00:00Z", URL: "https://v4.example.test/ok.mp3", Bytes: 2048, DurationMs: 120_000}
+	epStale := model.PodcastEpisode{ID: "ep-stale", FeedID: feed.ID, GUID: "stale", Title: "Stale Ep", Published: "2026-01-02T00:00:00Z", URL: "https://v4.example.test/stale.mp3", Bytes: 4096, DurationMs: 240_000}
+	epBadJSON := model.PodcastEpisode{ID: "ep-bad", FeedID: feed.ID, GUID: "bad", Title: "Bad JSON Ep", Published: "2026-01-01T00:00:00Z", URL: "https://v4.example.test/bad.mp3", Bytes: 1024, DurationMs: 60_000}
+	insertEp(epOK)
+	insertEp(epStale)
+	insertEp(epBadJSON)
+
+	dlOK, _ := json.Marshal(model.PodcastDownload{EpisodeID: epOK.ID, State: model.DownloadComplete, URL: epOK.URL, Media: epOK.Media(), Path: validFile})
+	staleMedia := epStale.Media()
+	staleMedia.DurationMs = 999_999
+	dlStale, _ := json.Marshal(model.PodcastDownload{EpisodeID: epStale.ID, State: model.DownloadComplete, URL: epStale.URL, Media: staleMedia, Path: validFile})
+
+	if _, err := rawDB.Exec("INSERT INTO podcast_downloads(episode_id, state, enqueued_at, json) VALUES(?, 'complete', '', ?)", epOK.ID, string(dlOK)); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	if _, err := rawDB.Exec("INSERT INTO podcast_downloads(episode_id, state, enqueued_at, json) VALUES(?, 'complete', '', ?)", epStale.ID, string(dlStale)); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	if _, err := rawDB.Exec("INSERT INTO podcast_downloads(episode_id, state, enqueued_at, json) VALUES(?, 'complete', '', '{not-json')", epBadJSON.ID); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	rawDB.Close()
+
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("migrate v4 -> v5 failed: %v", err)
+	}
+	defer st.Close()
+
+	var ver int
+	if err := st.db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil || ver != currentSchemaVersion {
+		t.Fatalf("user_version = %d, want %d (err=%v)", ver, currentSchemaVersion, err)
+	}
+	page, err := st.QueryPodcastLibrary(context.Background(), model.PodcastLibraryQuery{View: "all", DownloadedOnly: true})
+	if err != nil {
+		t.Fatalf("QueryPodcastLibrary after v4->v5 migration: %v", err)
+	}
+	if page.Total != 1 || len(page.Items) != 1 || page.Items[0].ID != epOK.ID || !page.Items[0].OfflineAvailable {
+		t.Fatalf("unexpected migrated DownloadedOnly page: %+v", page)
 	}
 }

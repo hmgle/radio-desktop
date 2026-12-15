@@ -197,12 +197,20 @@ CREATE VIRTUAL TABLE IF NOT EXISTS stations_fts USING fts5(
 );
 `
 
-const currentSchemaVersion = 4
+const currentSchemaVersion = 5
 
 // Store wraps the SQLite database. WAL allows readers to continue while
 // a catalog publication holds the write transaction.
 type Store struct {
-	db *sql.DB
+	db       *sql.DB
+	statFile func(string) (os.FileInfo, error)
+}
+
+func (s *Store) stat(path string) (os.FileInfo, error) {
+	if s != nil && s.statFile != nil {
+		return s.statFile(path)
+	}
+	return os.Stat(path)
 }
 
 // Open creates or opens the database at path and applies migrations.
@@ -297,6 +305,73 @@ func migrate(db *sql.DB) error {
 			}
 			if _, err := tx.Exec("INSERT INTO stations_fts(stations_fts) VALUES('rebuild')"); err != nil {
 				return err
+			}
+		}
+		if version < 5 {
+			type colMigration struct {
+				table string
+				col   string
+				ddl   string
+				fill  string
+			}
+			cols := []colMigration{
+				{
+					table: "podcast_episodes",
+					col:   "enclosure_bytes",
+					ddl:   "ALTER TABLE podcast_episodes ADD COLUMN enclosure_bytes INTEGER NOT NULL DEFAULT 0",
+					fill:  "UPDATE podcast_episodes SET enclosure_bytes = COALESCE(CASE WHEN json_valid(json) THEN CAST(json_extract(json, '$.bytes') AS INTEGER) ELSE 0 END, 0)",
+				},
+				{
+					table: "podcast_episodes",
+					col:   "enclosure_duration_ms",
+					ddl:   "ALTER TABLE podcast_episodes ADD COLUMN enclosure_duration_ms INTEGER NOT NULL DEFAULT 0",
+					fill:  "UPDATE podcast_episodes SET enclosure_duration_ms = COALESCE(CASE WHEN json_valid(json) THEN CAST(json_extract(json, '$.durationMs') AS INTEGER) ELSE 0 END, 0)",
+				},
+				{
+					table: "podcast_downloads",
+					col:   "download_url",
+					ddl:   "ALTER TABLE podcast_downloads ADD COLUMN download_url TEXT NOT NULL DEFAULT ''",
+					fill:  "UPDATE podcast_downloads SET download_url = COALESCE(CASE WHEN json_valid(json) THEN CAST(json_extract(json, '$.url') AS TEXT) ELSE '' END, '')",
+				},
+				{
+					table: "podcast_downloads",
+					col:   "media_url",
+					ddl:   "ALTER TABLE podcast_downloads ADD COLUMN media_url TEXT NOT NULL DEFAULT ''",
+					fill:  "UPDATE podcast_downloads SET media_url = COALESCE(CASE WHEN json_valid(json) THEN CAST(json_extract(json, '$.media.url') AS TEXT) ELSE '' END, '')",
+				},
+				{
+					table: "podcast_downloads",
+					col:   "media_bytes",
+					ddl:   "ALTER TABLE podcast_downloads ADD COLUMN media_bytes INTEGER NOT NULL DEFAULT 0",
+					fill:  "UPDATE podcast_downloads SET media_bytes = COALESCE(CASE WHEN json_valid(json) THEN CAST(json_extract(json, '$.media.bytes') AS INTEGER) ELSE 0 END, 0)",
+				},
+				{
+					table: "podcast_downloads",
+					col:   "media_duration_ms",
+					ddl:   "ALTER TABLE podcast_downloads ADD COLUMN media_duration_ms INTEGER NOT NULL DEFAULT 0",
+					fill:  "UPDATE podcast_downloads SET media_duration_ms = COALESCE(CASE WHEN json_valid(json) THEN CAST(json_extract(json, '$.media.durationMs') AS INTEGER) ELSE 0 END, 0)",
+				},
+				{
+					table: "podcast_downloads",
+					col:   "file_path",
+					ddl:   "ALTER TABLE podcast_downloads ADD COLUMN file_path TEXT NOT NULL DEFAULT ''",
+					fill:  "UPDATE podcast_downloads SET file_path = COALESCE(CASE WHEN json_valid(json) THEN CAST(json_extract(json, '$.path') AS TEXT) ELSE '' END, '')",
+				},
+			}
+			for _, c := range cols {
+				exists, err := hasTableColumn(tx, c.table, c.col)
+				if err != nil {
+					return err
+				}
+				if exists {
+					continue
+				}
+				if _, err := tx.Exec(c.ddl); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(c.fill); err != nil {
+					return err
+				}
 			}
 		}
 		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", currentSchemaVersion)); err != nil {
