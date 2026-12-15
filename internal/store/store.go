@@ -256,6 +256,54 @@ func hasTableColumn(tx *sql.Tx, table, column string) (bool, error) {
 	return false, rows.Err()
 }
 
+// Backfill all media fields in one pass per table. Malformed JSON keeps
+// the column defaults and cannot make an offline download available.
+func migratePodcastMedia(tx *sql.Tx) error {
+	for _, table := range []struct {
+		name    string
+		columns []string
+		update  string
+	}{
+		{"podcast_episodes", []string{
+			"enclosure_bytes INTEGER NOT NULL DEFAULT 0",
+			"enclosure_duration_ms INTEGER NOT NULL DEFAULT 0",
+		}, `UPDATE podcast_episodes SET
+			enclosure_bytes = COALESCE(json_extract(json, '$.bytes'), 0),
+			enclosure_duration_ms = COALESCE(json_extract(json, '$.durationMs'), 0)
+			WHERE json_valid(json)`},
+		{"podcast_downloads", []string{
+			"download_url TEXT NOT NULL DEFAULT ''",
+			"media_url TEXT NOT NULL DEFAULT ''",
+			"media_bytes INTEGER NOT NULL DEFAULT 0",
+			"media_duration_ms INTEGER NOT NULL DEFAULT 0",
+			"file_path TEXT NOT NULL DEFAULT ''",
+		}, `UPDATE podcast_downloads SET
+			download_url = COALESCE(json_extract(json, '$.url'), ''),
+			media_url = COALESCE(json_extract(json, '$.media.url'), ''),
+			media_bytes = COALESCE(json_extract(json, '$.media.bytes'), 0),
+			media_duration_ms = COALESCE(json_extract(json, '$.media.durationMs'), 0),
+			file_path = COALESCE(json_extract(json, '$.path'), '')
+			WHERE json_valid(json) AND json_extract(json, '$.state') = state`},
+	} {
+		for _, def := range table.columns {
+			name, _, _ := strings.Cut(def, " ")
+			exists, err := hasTableColumn(tx, table.name, name)
+			if err != nil {
+				return err
+			}
+			if !exists {
+				if _, err := tx.Exec("ALTER TABLE " + table.name + " ADD COLUMN " + def); err != nil {
+					return err
+				}
+			}
+		}
+		if _, err := tx.Exec(table.update); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func migrate(db *sql.DB) error {
 	var version int
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
@@ -308,70 +356,8 @@ func migrate(db *sql.DB) error {
 			}
 		}
 		if version < 5 {
-			type colMigration struct {
-				table string
-				col   string
-				ddl   string
-				fill  string
-			}
-			cols := []colMigration{
-				{
-					table: "podcast_episodes",
-					col:   "enclosure_bytes",
-					ddl:   "ALTER TABLE podcast_episodes ADD COLUMN enclosure_bytes INTEGER NOT NULL DEFAULT 0",
-					fill:  "UPDATE podcast_episodes SET enclosure_bytes = COALESCE(CASE WHEN json_valid(json) THEN CAST(json_extract(json, '$.bytes') AS INTEGER) ELSE 0 END, 0)",
-				},
-				{
-					table: "podcast_episodes",
-					col:   "enclosure_duration_ms",
-					ddl:   "ALTER TABLE podcast_episodes ADD COLUMN enclosure_duration_ms INTEGER NOT NULL DEFAULT 0",
-					fill:  "UPDATE podcast_episodes SET enclosure_duration_ms = COALESCE(CASE WHEN json_valid(json) THEN CAST(json_extract(json, '$.durationMs') AS INTEGER) ELSE 0 END, 0)",
-				},
-				{
-					table: "podcast_downloads",
-					col:   "download_url",
-					ddl:   "ALTER TABLE podcast_downloads ADD COLUMN download_url TEXT NOT NULL DEFAULT ''",
-					fill:  "UPDATE podcast_downloads SET download_url = COALESCE(CASE WHEN json_valid(json) THEN CAST(json_extract(json, '$.url') AS TEXT) ELSE '' END, '')",
-				},
-				{
-					table: "podcast_downloads",
-					col:   "media_url",
-					ddl:   "ALTER TABLE podcast_downloads ADD COLUMN media_url TEXT NOT NULL DEFAULT ''",
-					fill:  "UPDATE podcast_downloads SET media_url = COALESCE(CASE WHEN json_valid(json) THEN CAST(json_extract(json, '$.media.url') AS TEXT) ELSE '' END, '')",
-				},
-				{
-					table: "podcast_downloads",
-					col:   "media_bytes",
-					ddl:   "ALTER TABLE podcast_downloads ADD COLUMN media_bytes INTEGER NOT NULL DEFAULT 0",
-					fill:  "UPDATE podcast_downloads SET media_bytes = COALESCE(CASE WHEN json_valid(json) THEN CAST(json_extract(json, '$.media.bytes') AS INTEGER) ELSE 0 END, 0)",
-				},
-				{
-					table: "podcast_downloads",
-					col:   "media_duration_ms",
-					ddl:   "ALTER TABLE podcast_downloads ADD COLUMN media_duration_ms INTEGER NOT NULL DEFAULT 0",
-					fill:  "UPDATE podcast_downloads SET media_duration_ms = COALESCE(CASE WHEN json_valid(json) THEN CAST(json_extract(json, '$.media.durationMs') AS INTEGER) ELSE 0 END, 0)",
-				},
-				{
-					table: "podcast_downloads",
-					col:   "file_path",
-					ddl:   "ALTER TABLE podcast_downloads ADD COLUMN file_path TEXT NOT NULL DEFAULT ''",
-					fill:  "UPDATE podcast_downloads SET file_path = COALESCE(CASE WHEN json_valid(json) THEN CAST(json_extract(json, '$.path') AS TEXT) ELSE '' END, '')",
-				},
-			}
-			for _, c := range cols {
-				exists, err := hasTableColumn(tx, c.table, c.col)
-				if err != nil {
-					return err
-				}
-				if exists {
-					continue
-				}
-				if _, err := tx.Exec(c.ddl); err != nil {
-					return err
-				}
-				if _, err := tx.Exec(c.fill); err != nil {
-					return err
-				}
+			if err := migratePodcastMedia(tx); err != nil {
+				return err
 			}
 		}
 		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", currentSchemaVersion)); err != nil {
