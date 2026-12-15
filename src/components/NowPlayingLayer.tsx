@@ -1112,10 +1112,14 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
     const anchor = anchorStateRef.current;
     const anchorIdx = anchor ? keyToIndex.get(anchor.key) : undefined;
 
-    // 1. Measure only the currently mounted slice [start, end).
+    // ResizeObserver tracks rows retained across scrolls. Only newly
+    // mounted rows need a synchronous read when moving the window.
+    const previous = committedRangeRef.current;
+    const reuseMeasurements = rowResizeObserverRef.current && !itemsChanged && !layoutChanged && !primaryChanged;
     let anyHeightChanged = false;
     let deltaAboveAnchor = 0;
     for (let i = virtualRange.start; i < virtualRange.end; i++) {
+      if (reuseMeasurements && i >= previous.start && i < previous.end) continue;
       const item = visibleItems[i]!;
       const el = rowElementsRef.current.get(item.key);
       if (!el) continue;
@@ -1137,7 +1141,6 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
     const vp = container.clientHeight > 0 ? container.clientHeight : effectiveViewportHeight;
     const nextMaxScrollTop = Math.max(0, heightTable.totalHeight() + SUBTITLE_LIST_PADDING * 2 - vp);
 
-    // 2. Preserve manual reading anchor across prepends, font/layout changes, and upstream height measurements.
     // At the bottom, the browser may already have clamped scrollTop as
     // estimated rows were replaced. Applying their height delta again
     // would pull the viewport away from the last cue.
@@ -1187,7 +1190,7 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
         scrollTopRef.current = nextTop;
       }
     } else if (follow && !trimmedSearch && primaryVisibleIdx >= 0) {
-      // 3. Auto-follow: jump directly when off-screen or reflowed, smooth-center when nearby.
+      // Auto-follow: jump directly when off-screen or reflowed, smooth-center when nearby.
       const needsImmediateJump =
         !wasPrimaryMountedBefore || itemsChanged || layoutChanged || followTurnedOn;
       if (needsImmediateJump) {
@@ -1229,7 +1232,7 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
     prevFollowRef.current = follow;
     prevPrimaryIdxRef.current = primaryVisibleIdx;
 
-    // 4. Sync window or spacer padding if measured heights changed significantly.
+    // Sync window or spacer padding if measured heights changed significantly.
     if (anyHeightChanged) {
       const nextRange = heightTable.computeRange(
         Math.max(0, container.scrollTop - SUBTITLE_LIST_PADDING),
