@@ -197,12 +197,13 @@ CREATE VIRTUAL TABLE IF NOT EXISTS stations_fts USING fts5(
 );
 `
 
-const currentSchemaVersion = 4
+const currentSchemaVersion = 5
 
 // Store wraps the SQLite database. WAL allows readers to continue while
 // a catalog publication holds the write transaction.
 type Store struct {
-	db *sql.DB
+	db       *sql.DB
+	statFile func(string) (os.FileInfo, error)
 }
 
 // Open creates or opens the database at path and applies migrations.
@@ -246,6 +247,54 @@ func hasTableColumn(tx *sql.Tx, table, column string) (bool, error) {
 		}
 	}
 	return false, rows.Err()
+}
+
+// Backfill all media fields in one pass per table. Malformed JSON keeps
+// the column defaults and cannot make an offline download available.
+func migratePodcastMedia(tx *sql.Tx) error {
+	for _, table := range []struct {
+		name    string
+		columns []string
+		update  string
+	}{
+		{"podcast_episodes", []string{
+			"enclosure_bytes INTEGER NOT NULL DEFAULT 0",
+			"enclosure_duration_ms INTEGER NOT NULL DEFAULT 0",
+		}, `UPDATE podcast_episodes SET
+			enclosure_bytes = COALESCE(json_extract(json, '$.bytes'), 0),
+			enclosure_duration_ms = COALESCE(json_extract(json, '$.durationMs'), 0)
+			WHERE json_valid(json)`},
+		{"podcast_downloads", []string{
+			"download_url TEXT NOT NULL DEFAULT ''",
+			"media_url TEXT NOT NULL DEFAULT ''",
+			"media_bytes INTEGER NOT NULL DEFAULT 0",
+			"media_duration_ms INTEGER NOT NULL DEFAULT 0",
+			"file_path TEXT NOT NULL DEFAULT ''",
+		}, `UPDATE podcast_downloads SET
+			download_url = COALESCE(json_extract(json, '$.url'), ''),
+			media_url = COALESCE(json_extract(json, '$.media.url'), ''),
+			media_bytes = COALESCE(json_extract(json, '$.media.bytes'), 0),
+			media_duration_ms = COALESCE(json_extract(json, '$.media.durationMs'), 0),
+			file_path = COALESCE(json_extract(json, '$.path'), '')
+			WHERE json_valid(json) AND json_extract(json, '$.state') = state`},
+	} {
+		for _, def := range table.columns {
+			name, _, _ := strings.Cut(def, " ")
+			exists, err := hasTableColumn(tx, table.name, name)
+			if err != nil {
+				return err
+			}
+			if !exists {
+				if _, err := tx.Exec("ALTER TABLE " + table.name + " ADD COLUMN " + def); err != nil {
+					return err
+				}
+			}
+		}
+		if _, err := tx.Exec(table.update); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func migrate(db *sql.DB) error {
@@ -296,6 +345,11 @@ func migrate(db *sql.DB) error {
 				return err
 			}
 			if _, err := tx.Exec("INSERT INTO stations_fts(stations_fts) VALUES('rebuild')"); err != nil {
+				return err
+			}
+		}
+		if version < 5 {
+			if err := migratePodcastMedia(tx); err != nil {
 				return err
 			}
 		}

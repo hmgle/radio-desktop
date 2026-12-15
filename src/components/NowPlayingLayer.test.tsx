@@ -236,26 +236,22 @@ it("preserves manual reading anchor when backfilling earlier cues and shows in-p
   expect(screen.getByText(/100 lines/)).toBeTruthy();
 
   const button = screen.getByText("line 20").closest("button")!;
-  const box = button.parentElement!;
-  const top = (el: Element) => Array.from(box.children).indexOf(el) * 30;
-  const origOffsetTop = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetTop");
+  const box = button.closest("[data-subtitle-list]") as HTMLDivElement;
   const origOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
-  const origGetBCR = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "getBoundingClientRect");
 
-  Object.defineProperty(HTMLElement.prototype, "offsetTop", { configurable: true, get() { return top(this); } });
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, get() { return 30; } });
-  Object.defineProperty(HTMLElement.prototype, "getBoundingClientRect", {
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
     configurable: true,
-    value() {
-      const t = this === box ? 0 : top(this) - box.scrollTop;
-      return { top: t, bottom: t + 30, height: 30, left: 0, right: 300, width: 300, x: 0, y: t, toJSON() {} };
+    get() {
+      return (this as HTMLElement).hasAttribute("data-cue-key") ? 30 : 384;
     },
   });
+  Object.defineProperty(box, "clientHeight", { configurable: true, get: () => 300 });
 
   try {
     fireEvent.wheel(box);
     box.scrollTop = 605;
     fireEvent.scroll(box);
+    const scrollBeforePrepend = box.scrollTop;
 
     act(() => {
       usePodcast.setState({
@@ -263,14 +259,14 @@ it("preserves manual reading anchor when backfilling earlier cues and shows in-p
       });
     });
 
-    expect(box.scrollTop).toBe(635);
+    // Prepending one earlier cue shifts scrollTop forward by one row stride
+    // (row height + 4px gap) so the anchored reading line stays pinned.
+    expect(box.scrollTop).toBeGreaterThan(scrollBeforePrepend + 30);
+    expect(box.scrollTop).toBeLessThanOrEqual(scrollBeforePrepend + 45);
   } finally {
-    if (origOffsetTop) Object.defineProperty(HTMLElement.prototype, "offsetTop", origOffsetTop);
-    else delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetTop;
     if (origOffsetHeight) Object.defineProperty(HTMLElement.prototype, "offsetHeight", origOffsetHeight);
     else delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetHeight;
-    if (origGetBCR) Object.defineProperty(HTMLElement.prototype, "getBoundingClientRect", origGetBCR);
-    else delete (HTMLElement.prototype as unknown as Record<string, unknown>).getBoundingClientRect;
+    delete (box as unknown as Record<string, unknown>).clientHeight;
   }
 });
 
@@ -624,7 +620,7 @@ it("scales subtitle list font size monotonically from default 14px and preserves
   // 3. In manual scroll mode, resizing font preserves the anchored cue's viewport offset.
   const secondText = screen.getByText("Second caption line");
   const secondBtn = secondText.closest("button") as HTMLButtonElement;
-  const listContainer = secondBtn.parentElement as HTMLDivElement;
+  const listContainer = secondBtn.closest("[data-subtitle-list]") as HTMLDivElement;
   listContainer.getBoundingClientRect = () => ({ top: 100, bottom: 300, left: 0, right: 400, width: 400, height: 200, x: 0, y: 100, toJSON: () => ({}) });
   const firstBtn = screen.getByText("First caption line").closest("button") as HTMLButtonElement;
   firstBtn.getBoundingClientRect = () => ({ top: 50, bottom: 90, left: 0, right: 400, width: 400, height: 40, x: 0, y: 50, toJSON: () => ({}) });
@@ -640,4 +636,212 @@ it("scales subtitle list font size monotonically from default 14px and preserves
   fireEvent.click(incBtn);
   await waitFor(() => expect(screen.getByText("Second caption line").style.fontSize).toBe("16px"));
   expect(listContainer.scrollTop).toBe(245);
+});
+
+it("virtualizes long variable-height subtitle lists without querySelectorAll on manual scroll and preserves jump, search, prepend, and font reflow", async () => {
+  const totalCues = 2500;
+  const cues = Array.from({ length: totalCues }, (_, i) => ({
+    startMs: (i + 1) * 1000,
+    endMs: (i + 2) * 1000,
+    text:
+      i % 5 === 0
+        ? `Cue ${i}: ${"Long wrapped transcript segment ".repeat(4).trim()}`
+        : `Cue ${i}: short caption`,
+  }));
+  const ep: PodcastEpisodeDetail = {
+    id: "ep-virt-long",
+    feedId: "feed-1",
+    title: "Long Virtualized Episode",
+    description: "",
+    url: "https://example.test/virt.mp3",
+    positionMs: 1000,
+    durationMs: 3_000_000,
+    completed: false,
+    sourceOrder: 0,
+    feedTitle: "Show",
+    feedAuthor: "Host",
+    feedImage: "",
+    saved: false,
+    queued: false,
+    inInbox: false,
+    offlineAvailable: false,
+  };
+  const seekPodcast = vi.fn();
+  vi.mocked(Service.updateSettings).mockImplementation(async (patch) => ({
+    ...useSettings.getState().value,
+    ...patch,
+  }));
+  useSettings.setState({ value: { ...defaultSettings, subtitleFontSize: 14, subtitleFontFamily: "system" }, ready: true });
+  usePlaybackTime.setState({ currentTime: 1, duration: 3000 });
+  usePodcast.setState({
+    transcriptEpisodeId: ep.id,
+    transcript: cues,
+    transcriptSource: "local-asr",
+    transcriptComplete: true,
+    transcriptLoading: false,
+    transcriptError: "",
+    subtitleJob: null,
+    loadChapters: vi.fn(),
+    loadBookmarks: vi.fn(),
+  });
+  useRadio.setState({
+    mediaKind: "podcast",
+    station: null,
+    episode: ep,
+    playState: "playing",
+    podcastEphemeral: false,
+    nowPlayingOpen: true,
+    nowPlayingTab: "subtitles",
+    seekPodcast,
+  });
+
+  // Simulate dynamic variable heights based on text length and current font size.
+  const origOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+  const origClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+    configurable: true,
+    get() {
+      const el = this as HTMLElement;
+      if (el.hasAttribute("data-cue-key")) {
+        const textSpan = el.querySelector("span:last-child") as HTMLElement | null;
+        const fs = Number.parseInt(textSpan?.style.fontSize || "14", 10) || 14;
+        const len = textSpan?.textContent?.length ?? 20;
+        return len > 80 ? Math.round(fs * 5) : Math.round(fs * 2.5);
+      }
+      return 384;
+    },
+  });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+    configurable: true,
+    get() {
+      const el = this as HTMLElement;
+      return el.hasAttribute("data-subtitle-list") ? 384 : 0;
+    },
+  });
+
+  try {
+    render(<NowPlayingLayer />);
+    const list = document.querySelector("[data-subtitle-list]") as HTMLDivElement;
+    expect(list).toBeTruthy();
+
+    // 1. Virtualization: only a bounded window of cue rows is mounted out of 2500.
+    const mountedCount = () => list.querySelectorAll("button[data-cue-key]").length;
+    expect(mountedCount()).toBeGreaterThan(0);
+    expect(mountedCount()).toBeLessThan(60);
+    expect(screen.getByText(/Cue 0:/)).toBeTruthy();
+    expect(screen.queryByText(/Cue 1800:/)).toBeNull();
+
+    // 2. Auto-follow long jump: scrubbing to t=1801s jumps straight to Cue 1800 and mounts it active.
+    act(() => {
+      usePlaybackTime.setState({ currentTime: 1801 });
+    });
+    const cue1800Btn = screen.getByText(/Cue 1800:/).closest("button") as HTMLButtonElement;
+    expect(cue1800Btn.className).toContain("font-semibold");
+    expect(screen.queryByText(/Cue 0:/)).toBeNull();
+    expect(mountedCount()).toBeLessThan(60);
+    expect(list.scrollTop).toBeGreaterThan(50_000);
+
+    // Clicking a virtualized row seeks to its exact start time.
+    fireEvent.click(cue1800Btn);
+    expect(seekPodcast).toHaveBeenCalledWith(1801);
+
+    // A scrollbar drag has no preceding wheel event.
+    list.scrollTop = 500;
+    fireEvent.scroll(list);
+    expect(screen.queryByText(/Cue 1800:/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Manual reading/ }));
+
+    // Simulate the native End key scroll. The actual height of the last
+    // rows differs from their estimate, so the bottom moves on mount.
+    const focusedCue = screen.getByText(/Cue 1800:/).closest("button")!;
+    focusedCue.focus();
+    fireEvent.keyDown(focusedCue, { key: "End" });
+    expect(screen.getByRole("button", { name: /Manual reading/ })).toBeTruthy();
+    Object.defineProperty(list, "scrollHeight", {
+      configurable: true,
+      get() {
+        const inner = list.firstElementChild as HTMLElement;
+        const rows = Array.from(inner.children) as HTMLElement[];
+        return 16 + parseFloat(inner.style.paddingTop) + parseFloat(inner.style.paddingBottom)
+          + rows.reduce((sum, row) => sum + row.offsetHeight, 0) + 4 * (rows.length - 1);
+      },
+    });
+    list.scrollTop = list.scrollHeight - list.clientHeight;
+    fireEvent.scroll(list);
+    expect(screen.getByText(/Cue 2499:/)).toBeTruthy();
+    expect(list.scrollTop).toBeCloseTo(list.scrollHeight - list.clientHeight);
+    expect(document.activeElement).toBe(list);
+    fireEvent.click(screen.getByRole("button", { name: /Manual reading/ }));
+
+    // 3. Manual scroll must NOT call querySelectorAll on the list container.
+    const qsaSpy = vi.spyOn(list, "querySelectorAll");
+    fireEvent.wheel(list);
+    list.scrollTop = 20_000;
+    fireEvent.scroll(list);
+    list.scrollTop = 20_120;
+    fireEvent.scroll(list);
+    list.scrollTop = 20_480;
+    fireEvent.scroll(list);
+    expect(qsaSpy).not.toHaveBeenCalled();
+    qsaSpy.mockRestore();
+
+    // Mounted rows are now around the 20_480px offset, still bounded.
+    expect(mountedCount()).toBeLessThan(60);
+    expect(screen.queryByText(/Cue 1800:/)).toBeNull();
+
+    // 4. Progressive prepend while manually scrolled deep shifts scrollTop and preserves mounted anchor.
+    const firstMountedBefore = list.querySelector("button[data-cue-key]") as HTMLButtonElement;
+    expect(firstMountedBefore).toBeTruthy();
+    const scrollBeforePrepend = list.scrollTop;
+    const prepended = Array.from({ length: 40 }, (_, i) => ({
+      startMs: i * 10,
+      endMs: i * 10 + 5,
+      text: `Backfilled intro ${i}`,
+    }));
+    act(() => {
+      usePodcast.setState({ transcript: [...prepended, ...cues] });
+    });
+    expect(list.scrollTop).toBeGreaterThan(scrollBeforePrepend + 1000);
+    expect(mountedCount()).toBeLessThan(60);
+
+    // 5. Font size change in manual mode preserves scrolled anchor region (scrollTop grows as text wraps taller).
+    const scrollBeforeFontGrow = list.scrollTop;
+    const incBtn = screen.getByRole("button", { name: "Increase subtitle font size" });
+    fireEvent.click(incBtn);
+    await waitFor(() => {
+      const sample = list.querySelector("button[data-cue-key] span:last-child") as HTMLElement | null;
+      expect(sample?.style.fontSize).toBe("16px");
+    });
+    expect(list.scrollTop).toBeGreaterThan(scrollBeforeFontGrow);
+
+    // 6. Font family change in manual mode keeps the list anchored & bounded.
+    act(() => {
+      useSettings.setState({
+        value: { ...useSettings.getState().value, subtitleFontFamily: "serif" },
+      });
+    });
+    expect(mountedCount()).toBeLessThan(60);
+    expect(list.scrollTop).toBeGreaterThan(scrollBeforeFontGrow);
+
+    // 7. Resuming auto-follow jumps back to the active cue (Cue 1800, now shifted to index 1840).
+    fireEvent.click(screen.getByRole("button", { name: /Manual reading/ }));
+    expect(screen.getByText(/Cue 1800:/).closest("button")!.className).toContain("font-semibold");
+    expect(mountedCount()).toBeLessThan(60);
+
+    // 8. Search on long list resets scroll, filters accurately, and clearing restores auto-follow to Cue 1800.
+    const searchInput = screen.getByRole("searchbox");
+    fireEvent.change(searchInput, { target: { value: "Cue 2499:" } });
+    expect(screen.getByText(/Cue 2499:/)).toBeTruthy();
+    expect(list.scrollTop).toBe(0);
+    expect(mountedCount()).toBe(1);
+
+    fireEvent.change(searchInput, { target: { value: "" } });
+    expect(screen.getByText(/Cue 1800:/).closest("button")!.className).toContain("font-semibold");
+    expect(mountedCount()).toBeLessThan(60);
+  } finally {
+    if (origOffsetHeight) Object.defineProperty(HTMLElement.prototype, "offsetHeight", origOffsetHeight);
+    else delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetHeight;
+    if (origClientHeight) Object.defineProperty(HTMLElement.prototype, "clientHeight", origClientHeight);
+    else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+  }
 });
