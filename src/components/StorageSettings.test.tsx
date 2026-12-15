@@ -96,8 +96,12 @@ describe("StorageSettings", () => {
     await waitFor(() => expect(screen.getByText(/854 MB used/)).toBeTruthy());
 
     const select = screen.getByLabelText("Offline audio storage limit") as HTMLSelectElement;
+    vi.mocked(Service.storageGetSummary).mockClear();
     fireEvent.change(select, { target: { value: "2048" } });
     await waitFor(() => expect(Service.updateSettings).toHaveBeenCalledWith({ podcastMaxStorageMB: 2048 }));
+    await waitFor(() => expect(Service.storageGetSummary).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(Service.storageGetSummary).toHaveBeenCalledTimes(1);
 
     fireEvent.change(select, { target: { value: "custom" } });
     const input = screen.getByLabelText("Custom (MB)") as HTMLInputElement;

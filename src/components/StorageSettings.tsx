@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { messages as m } from "../locales";
 import type { StorageCleanupResult } from "../mygo";
@@ -42,13 +42,16 @@ export function StorageSettings() {
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [confirmClearTranscripts, setConfirmClearTranscripts] = useState(false);
   const [notice, setNotice] = useState("");
+  const mountedRef = useRef(false);
 
   useEffect(() => {
     if (!isPreset) setCustomMode(true);
   }, [isPreset]);
 
   useEffect(() => {
-    void usePodcast.getState().loadStorageSummary({ force: true });
+    const force = mountedRef.current;
+    mountedRef.current = true;
+    void usePodcast.getState().loadStorageSummary(force ? { force: true } : undefined);
   }, [value.podcastMaxStorageMB, value.podcastDownloadDir]);
 
   const audioBytes = summary?.audioBytes ?? 0;
@@ -88,9 +91,6 @@ export function StorageSettings() {
 
   const applyLimitMB = async (mb: number) => {
     await update({ podcastMaxStorageMB: mb });
-    if (!useSettings.getState().error) {
-      void usePodcast.getState().loadStorageSummary({ force: true });
-    }
   };
 
   const jumpToModels = () => {

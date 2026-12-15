@@ -97,7 +97,10 @@ async function runSpeechOp(
   try {
     await fn();
     await get().refreshSpeechStatus();
-    if (get().storageSummary !== null) void get().loadStorageSummary({ force: true });
+    const st = get();
+    if (st.storageSummary !== null || st.storageLoading || storageInFlight !== null) {
+      void st.loadStorageSummary({ force: true });
+    }
     return true;
   } catch (e) {
     if (refreshOnError) await get().refreshSpeechStatus();
@@ -999,7 +1002,10 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       if (reloadLibrary) void s.loadLibrary("preserve");
       if (reason === "queue") void s.loadQueue();
       if (reason === "downloads") void s.loadDownloads();
-      if ((reason === "downloads" || reason === "episodes" || reason === "storage") && s.storageSummary !== null) {
+      if (
+        (reason === "downloads" || reason === "episodes" || reason === "storage") &&
+        (s.storageSummary !== null || s.storageLoading || storageInFlight !== null)
+      ) {
         void s.loadStorageSummary({ force: true });
       }
     });

@@ -1384,6 +1384,31 @@ describe("podcast store", () => {
       await usePodcast.getState().cleanupStorage("played");
       expect(summaryMock).toHaveBeenCalledTimes(1);
       expect(usePodcast.getState().storageSummary?.audioBytes).toBe(0);
+
+      // 5. podcastChanged('storage'/'downloads') during initial scan (while storageSummary is still null)
+      // queues a follow-up scan instead of being dropped.
+      let onChanged: ((reason: string) => void) | undefined;
+      const { events } = await import("../mygo");
+      vi.mocked(events.podcastChanged.on).mockImplementation((cb: (reason: string) => void) => {
+        onChanged = cb;
+        return () => {};
+      });
+      usePodcast.getState().initListeners();
+      usePodcast.setState({ storageSummary: null, storageLoading: false });
+      summaryMock.mockClear();
+      let resolveInit!: (v: ReturnType<typeof mkSummary>) => void;
+      summaryMock
+        .mockReturnValueOnce(new Promise((r) => { resolveInit = r; }))
+        .mockResolvedValueOnce(mkSummary(900));
+
+      const pInit = usePodcast.getState().loadStorageSummary();
+      expect(usePodcast.getState().storageSummary).toBeNull();
+      expect(usePodcast.getState().storageLoading).toBe(true);
+      onChanged?.("storage");
+      resolveInit(mkSummary(0));
+      await pInit;
+      expect(summaryMock).toHaveBeenCalledTimes(2);
+      expect(usePodcast.getState().storageSummary?.audioBytes).toBe(900);
     } finally {
       delete (Service as unknown as Record<string, unknown>).storageGetSummary;
       delete (Service as unknown as Record<string, unknown>).storageCleanup;
