@@ -263,13 +263,47 @@ func fileSizeRegular(path string) int64 {
 	return info.Size()
 }
 
+func sameDirIdentity(dirA, dirB string) bool {
+	ca, cb := filepath.Clean(dirA), filepath.Clean(dirB)
+	if ca == cb {
+		return true
+	}
+	if ia, errA := os.Stat(ca); errA == nil {
+		if ib, errB := os.Stat(cb); errB == nil && os.SameFile(ia, ib) {
+			return true
+		}
+	}
+	if ra, errA := filepath.EvalSymlinks(ca); errA == nil {
+		if rb, errB := filepath.EvalSymlinks(cb); errB == nil && filepath.Clean(ra) == filepath.Clean(rb) {
+			return true
+		}
+	}
+	return false
+}
+
+func sameFileIdentity(pathA, pathB string) bool {
+	ca, cb := filepath.Clean(pathA), filepath.Clean(pathB)
+	if ca == cb {
+		return true
+	}
+	if ia, errA := os.Stat(ca); errA == nil {
+		if ib, errB := os.Stat(cb); errB == nil && os.SameFile(ia, ib) {
+			return true
+		}
+	}
+	if filepath.Base(ca) == filepath.Base(cb) && sameDirIdentity(filepath.Dir(ca), filepath.Dir(cb)) {
+		return true
+	}
+	return false
+}
+
 func appendUniquePath(dst []string, raw string) []string {
 	if raw == "" {
 		return dst
 	}
 	clean := filepath.Clean(raw)
 	for _, existing := range dst {
-		if existing == clean {
+		if sameFileIdentity(existing, clean) {
 			return dst
 		}
 	}
@@ -282,7 +316,7 @@ func appendUniquePath(dst []string, raw string) []string {
 func downloadFilePaths(currentDlDir string, dl model.PodcastDownload) (completePaths, partialPaths []string) {
 	if dl.Path != "" {
 		completePaths = appendUniquePath(completePaths, dl.Path)
-		if oldDir := filepath.Dir(dl.Path); oldDir != "" && oldDir != "." {
+		if oldDir := filepath.Dir(dl.Path); oldDir != "" && oldDir != "." && !sameDirIdentity(oldDir, currentDlDir) {
 			partialPaths = appendUniquePath(partialPaths, stagingPath(oldDir, dl.EpisodeID))
 		}
 	}
@@ -293,8 +327,27 @@ func downloadFilePaths(currentDlDir string, dl model.PodcastDownload) (completeP
 
 func sumPathsBytes(paths []string) int64 {
 	var total int64
+	var seen []os.FileInfo
 	for _, p := range paths {
-		total += fileSizeRegular(p)
+		if p == "" {
+			continue
+		}
+		info, err := os.Stat(p)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		dup := false
+		for _, prev := range seen {
+			if os.SameFile(prev, info) {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			continue
+		}
+		seen = append(seen, info)
+		total += info.Size()
 	}
 	return total
 }
@@ -324,22 +377,25 @@ func downloadActualDiskBytes(dlDir string, dl model.PodcastDownload) int64 {
 	return sumPathsBytes(all)
 }
 
-func pathsHaveExistingEntry(paths []string) (exists bool, regularBytes int64) {
+func pathsHaveReclaimableEntry(paths []string) (hasNonEmptyRegular bool, hasNonRegularOrErr bool) {
 	for _, p := range paths {
 		info, err := os.Stat(p)
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue
 			}
-			exists = true
+			hasNonRegularOrErr = true
 			continue
 		}
-		exists = true
 		if info.Mode().IsRegular() {
-			regularBytes += info.Size()
+			if info.Size() > 0 {
+				hasNonEmptyRegular = true
+			}
+		} else {
+			hasNonRegularOrErr = true
 		}
 	}
-	return exists, regularBytes
+	return hasNonEmptyRegular, hasNonRegularOrErr
 }
 
 // removeFilesStrict deletes every existing path in paths, returning actual freed
@@ -743,7 +799,7 @@ func (m *Manager) removeDownloadIfMatching(episodeID string, expectedGen int64, 
 		allPaths = appendUniquePath(allPaths, p)
 	}
 
-	if hasEntry, _ := pathsHaveExistingEntry(allPaths); !hasEntry {
+	if hasNonEmpty, hasNonRegOrErr := pathsHaveReclaimableEntry(allPaths); !hasNonEmpty && !hasNonRegOrErr {
 		m.dlStateMu.Unlock()
 		return false, 0, false, model.PodcastDownload{}, nil
 	}
@@ -804,7 +860,7 @@ func (m *Manager) DownloadStorageSummary() (model.StorageSummary, error) {
 				out.PlayedAudioBytes += cSz + pSz
 			}
 		} else {
-			sz := downloadPartialBytes(dlDir, dl)
+			sz := downloadActualDiskBytes(dlDir, dl)
 			out.AudioPartialBytes += sz
 			if dl.State == model.DownloadDownloading || dl.State == model.DownloadQueued || m.isActive(dl.EpisodeID) {
 				out.AudioActiveCount++
@@ -1085,7 +1141,7 @@ func (m *Manager) DownloadStats() (model.PodcastDownloadStats, error) {
 				stats.Completed++
 			}
 		} else {
-			stats.Bytes += downloadPartialBytes(dir, d)
+			stats.Bytes += downloadActualDiskBytes(dir, d)
 		}
 	}
 	return stats, nil

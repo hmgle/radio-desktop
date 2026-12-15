@@ -996,3 +996,231 @@ func TestStorageAccountingIgnoresMissingFilesAndZeroByteFailedRecords(t *testing
 		t.Fatalf("zero-byte failed record must be preserved, got %+v", failedRow)
 	}
 }
+
+func TestDirAliasPreservesReusableAudioResumingPartAndDeduplicatesStats(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink test requires Unix")
+	}
+	fullPayload := makeMP3Payload(6000)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/resume.mp3" && r.Header.Get("Range") == "bytes=2000-" {
+			w.Header().Set("Content-Type", "audio/mpeg")
+			w.Header().Set("Content-Range", "bytes 2000-5999/6000")
+			w.Header().Set("Content-Length", "4000")
+			w.Header().Set("ETag", `"v1"`)
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(fullPayload[2000:])
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	dataDir := t.TempDir()
+	st, err := store.Open(filepath.Join(dataDir, "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	eps := seedTestEpisodes(t, st, srv.URL+"/feed.xml", []model.PodcastEpisode{
+		{GUID: "reuse", Title: "Reuse Alias", URL: srv.URL + "/reuse.mp3", Bytes: 4000},
+		{GUID: "resume", Title: "Resume Alias", URL: srv.URL + "/resume.mp3", Bytes: 6000},
+	})
+	reuseEp, resumeEp := eps["reuse"], eps["resume"]
+
+	mgr := NewManager(ManagerConfig{
+		Store:           st,
+		Client:          NewClient(srv.Client().Transport),
+		DataDir:         dataDir,
+		MaxStorageBytes: func() int64 { return 12_000 },
+	})
+	dd := mgr.DownloadDir()
+	if err := os.MkdirAll(filepath.Join(dd, ".staging"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(dataDir, "alias-podcasts")
+	if err := os.Symlink(dd, alias); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Reusable complete audio whose DB Path uses symlink alias.
+	realReusePath := DownloadPath(dd, reuseEp.ID)
+	if err := os.WriteFile(realReusePath, makeMP3Payload(4000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SavePodcastDownload(model.PodcastDownload{
+		EpisodeID:  reuseEp.ID,
+		State:      model.DownloadDownloading,
+		URL:        reuseEp.URL,
+		Media:      reuseEp.Media(),
+		Bytes:      4000,
+		TotalBytes: 4000,
+		Path:       DownloadPath(alias, reuseEp.ID),
+		Generation: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Paused partial whose DB Path uses symlink alias: must NOT double-count in summary
+	// and must resume without deleting the aliased .part file.
+	realPartPath := stagingPath(dd, resumeEp.ID)
+	if err := os.WriteFile(realPartPath, fullPayload[:2000], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SavePodcastDownload(model.PodcastDownload{
+		EpisodeID:  resumeEp.ID,
+		State:      model.DownloadPaused,
+		URL:        resumeEp.URL,
+		Media:      resumeEp.Media(),
+		Bytes:      2000,
+		TotalBytes: 6000,
+		ETag:       `"v1"`,
+		Path:       DownloadPath(alias, resumeEp.ID),
+		Generation: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Summary before starting must deduplicate aliased paths (4000 + 2000 = 6000, NOT 12000).
+	preSum, err := mgr.DownloadStorageSummary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preSum.AudioBytes != 6000 || preSum.PartialReclaimBytes != 2000 {
+		t.Fatalf("aliased paths double-counted: %+v", preSum)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr.Start(ctx)
+	defer mgr.Close()
+
+	// reuseEp should complete by reusing realReusePath without deleting it.
+	waitDownloadState(t, st, reuseEp.ID, model.DownloadComplete)
+	if _, err := os.Stat(realReusePath); err != nil {
+		t.Fatalf("reused file deleted via alias path: %v", err)
+	}
+
+	// resumeEp should resume from 2000 via HTTP 206 and complete cleanly.
+	if _, err := mgr.EnqueueDownload(resumeEp.ID); err != nil {
+		t.Fatal(err)
+	}
+	doneResume := waitDownloadState(t, st, resumeEp.ID, model.DownloadComplete)
+	if doneResume.Bytes != 6000 {
+		t.Fatalf("resumed bytes = %d, want 6000", doneResume.Bytes)
+	}
+	postSum, err := mgr.DownloadStorageSummary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if postSum.AudioBytes != 10_000 || postSum.AudioCompletedCount != 2 {
+		t.Fatalf("post summary = %+v, want audioBytes=10000 completed=2", postSum)
+	}
+}
+
+func TestStaleLeftoverAudioAndZeroBytePartConsistency(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+
+	dataDir := t.TempDir()
+	st, err := store.Open(filepath.Join(dataDir, "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	eps := seedTestEpisodes(t, st, srv.URL+"/feed.xml", []model.PodcastEpisode{
+		{GUID: "stale", Title: "Stale Leftover", URL: srv.URL + "/new.mp3", Bytes: 6000},
+		{GUID: "zero", Title: "Zero Byte Part", URL: srv.URL + "/zero.mp3", Bytes: 6000},
+	})
+	staleEp, zeroEp := eps["stale"], eps["zero"]
+
+	mgr := NewManager(ManagerConfig{
+		Store:           st,
+		Client:          NewClient(srv.Client().Transport),
+		DataDir:         dataDir,
+		MaxStorageBytes: func() int64 { return 7000 },
+	})
+	dd := mgr.DownloadDir()
+	if err := os.MkdirAll(filepath.Join(dd, ".staging"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Complete file from an older URL; re-enqueuing hits HTTP 404 leaving staleEp.audio (4000B) on disk.
+	staleAudio := DownloadPath(dd, staleEp.ID)
+	if err := os.WriteFile(staleAudio, makeMP3Payload(4000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SavePodcastDownload(model.PodcastDownload{
+		EpisodeID:  staleEp.ID,
+		State:      model.DownloadComplete,
+		URL:        "https://example.test/old.mp3",
+		Media:      staleEp.Media(),
+		Bytes:      4000,
+		Path:       staleAudio,
+		Generation: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Failed download with an actual 0-byte .part file on disk.
+	zeroPart := stagingPath(dd, zeroEp.ID)
+	if err := os.WriteFile(zeroPart, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SavePodcastDownload(model.PodcastDownload{
+		EpisodeID:  zeroEp.ID,
+		State:      model.DownloadFailed,
+		URL:        zeroEp.URL,
+		Media:      zeroEp.Media(),
+		Bytes:      0,
+		Path:       DownloadPath(dd, zeroEp.ID),
+		Error:      "radio:podcastHTTP: 404",
+		Generation: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := mgr.EnqueueDownload(staleEp.ID); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr.Start(ctx)
+	defer mgr.Close()
+
+	waitDownloadState(t, st, staleEp.ID, model.DownloadFailed)
+
+	// Both summary and DownloadStats must report the leftover 4000B audio, and only 1 reclaimable item (not zeroEp).
+	sum, err := mgr.DownloadStorageSummary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stats, err := mgr.DownloadStats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.AudioBytes != 4000 || sum.AudioPartialBytes != 4000 || sum.PartialReclaimCount != 1 || sum.PartialReclaimBytes != 4000 {
+		t.Fatalf("summary mismatch for stale leftover + zero-byte part: %+v", sum)
+	}
+	if stats.Bytes != 4000 || stats.Completed != 0 {
+		t.Fatalf("DownloadStats mismatch: %+v", stats)
+	}
+
+	// Cleanup stale_partials must remove ONLY staleEp's 4000B file, preserving zeroEp's failed record.
+	res, err := mgr.CleanupDownloads("stale_partials")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.RemovedCount != 1 || res.FreedBytes != 4000 {
+		t.Fatalf("cleanup stale_partials = %+v, want removed=1 freed=4000", res)
+	}
+	if _, err := os.Stat(staleAudio); !os.IsNotExist(err) {
+		t.Fatalf("expected stale leftover audio deleted, stat err=%v", err)
+	}
+	zeroDL, ok, _ := st.GetPodcastDownload(zeroEp.ID)
+	if !ok || zeroDL.State != model.DownloadFailed {
+		t.Fatalf("zero-byte .part failed record must not be removed in batch cleanup, got %+v", zeroDL)
+	}
+}

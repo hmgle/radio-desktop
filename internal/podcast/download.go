@@ -205,10 +205,15 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 	dl := claimed
 	prevPath := claimed.Path
 	var staleOldPaths []string
-	if prevPath != "" && filepath.Clean(prevPath) != filepath.Clean(finalPath) {
-		staleOldPaths = appendUniquePath(staleOldPaths, prevPath)
-		if oldDir := filepath.Dir(prevPath); oldDir != "" && oldDir != "." && filepath.Clean(oldDir) != filepath.Clean(dlDir) {
-			staleOldPaths = appendUniquePath(staleOldPaths, stagingPath(oldDir, ep.ID))
+	if prevPath != "" {
+		if !sameFileIdentity(prevPath, finalPath) && !sameFileIdentity(prevPath, partPath) {
+			staleOldPaths = appendUniquePath(staleOldPaths, prevPath)
+		}
+		if oldDir := filepath.Dir(prevPath); oldDir != "" && oldDir != "." && !sameDirIdentity(oldDir, dlDir) {
+			oldPart := stagingPath(oldDir, ep.ID)
+			if !sameFileIdentity(oldPart, partPath) && !sameFileIdentity(oldPart, finalPath) {
+				staleOldPaths = appendUniquePath(staleOldPaths, oldPart)
+			}
 		}
 	}
 
@@ -216,7 +221,11 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 	if dl.MatchesMedia(ep) {
 		m.dlStateMu.Lock()
 		reused := false
-		if info, statErr := os.Stat(finalPath); statErr == nil && !info.IsDir() && info.Size() > 0 && dl.Bytes == info.Size() {
+		canceled := false
+		latest, found, gerr := m.store.GetPodcastDownload(dl.EpisodeID)
+		if gerr != nil || !found || latest.Generation != dl.Generation || latest.State != model.DownloadDownloading || ctx.Err() != nil {
+			canceled = true
+		} else if info, statErr := os.Stat(finalPath); statErr == nil && !info.IsDir() && info.Size() > 0 && dl.Bytes == info.Size() {
 			if _, rmErr := removeFilesStrict(staleOldPaths); rmErr == nil {
 				done := dl
 				done.Path = finalPath
@@ -231,6 +240,9 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 			}
 		}
 		m.dlStateMu.Unlock()
+		if canceled {
+			return context.Canceled
+		}
 		if reused {
 			m.emitProgress(dl)
 			m.emitChanged("downloads")
