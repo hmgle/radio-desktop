@@ -30,7 +30,10 @@ export function PodcastDownloads() {
   const playedCount = storage?.playedAudioCount ?? 0;
   const playedBytes = storage?.playedAudioBytes ?? 0;
   const maxStorageBytes = storage?.maxStorageBytes ?? 0;
-  const audioBytes = storage?.audioBytes ?? stats?.bytes ?? 0;
+  const completedCount = storage ? storage.audioCompletedCount : (stats?.completed ?? 0);
+  const audioBytes = storage ? storage.audioBytes : (stats?.bytes ?? 0);
+  const availableBytes = storage ? storage.availableBytes : (stats?.availableBytes ?? 0);
+  const hasStats = storage !== null || stats !== null;
 
   const handleCleanPlayed = async () => {
     setCleanupNotice("");
@@ -63,9 +66,9 @@ export function PodcastDownloads() {
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 bg-white/70 px-4 py-3 dark:border-neutral-800 dark:bg-neutral-900/50">
         <div className="min-w-0">
           <h2 className="text-sm font-semibold">{m.podcastDownloads()}</h2>
-          {stats && (
+          {hasStats && (
             <p className="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
-              {m.podcastStorageStats(stats.completed, formatBytes(stats.bytes), formatBytes(stats.availableBytes))}
+              {m.podcastStorageStats(completedCount, formatBytes(audioBytes), formatBytes(availableBytes))}
               {maxStorageBytes > 0 ? ` · ${m.storageLimitUsage(formatBytes(audioBytes), formatBytes(maxStorageBytes))}` : ""}
             </p>
           )}

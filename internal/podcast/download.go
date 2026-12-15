@@ -203,21 +203,31 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 	partPath := stagingPath(dlDir, ep.ID)
 
 	dl := claimed
-	dl.Path = finalPath
+	prevPath := claimed.Path
+	var staleOldPaths []string
+	if prevPath != "" && filepath.Clean(prevPath) != filepath.Clean(finalPath) {
+		staleOldPaths = appendUniquePath(staleOldPaths, prevPath)
+		if oldDir := filepath.Dir(prevPath); oldDir != "" && oldDir != "." && filepath.Clean(oldDir) != filepath.Clean(dlDir) {
+			staleOldPaths = appendUniquePath(staleOldPaths, stagingPath(oldDir, ep.ID))
+		}
+	}
 
 	// Reuse complete file on disk if it already matches current media.
 	if dl.MatchesMedia(ep) {
 		m.dlStateMu.Lock()
 		reused := false
 		if info, statErr := os.Stat(finalPath); statErr == nil && !info.IsDir() && info.Size() > 0 && dl.Bytes == info.Size() {
-			done := dl
-			done.State = model.DownloadComplete
-			done.BytesPerSecond = 0
-			done.Error = ""
-			if ok, uerr := m.store.UpdatePodcastDownloadCAS(done); uerr == nil && ok {
-				_ = os.Remove(partPath)
-				dl = done
-				reused = true
+			if _, rmErr := removeFilesStrict(staleOldPaths); rmErr == nil {
+				done := dl
+				done.Path = finalPath
+				done.State = model.DownloadComplete
+				done.BytesPerSecond = 0
+				done.Error = ""
+				if ok, uerr := m.store.UpdatePodcastDownloadCAS(done); uerr == nil && ok {
+					_ = os.Remove(partPath)
+					dl = done
+					reused = true
+				}
 			}
 		}
 		m.dlStateMu.Unlock()
@@ -360,6 +370,7 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 	}
 
 	nextDL := dl
+	nextDL.Path = finalPath
 	nextDL.URL = ep.URL
 	nextDL.Media = ep.Media()
 	nextDL.Bytes = offset
@@ -367,16 +378,22 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 	nextDL.ETag = strings.TrimSpace(resp.Header.Get("ETag"))
 	nextDL.Modified = strings.TrimSpace(resp.Header.Get("Last-Modified"))
 
-	// Verify ownership under dlStateMu BEFORE opening/truncating .part so a late
-	// response after Pause/Cancel/Remove cannot wipe partial bytes or recreate a
-	// removed staging file, and persist the new response validators via CAS only
-	// AFTER OpenFile succeeds so an open failure never labels untouched old .part
-	// bytes with the new ETag/Last-Modified.
+	// Verify ownership under dlStateMu BEFORE removing old-dir staging files or
+	// opening/truncating .part so a late response after Pause/Cancel/Remove
+	// cannot wipe partial bytes or recreate a removed staging file, and persist
+	// the new Path/validators via CAS only AFTER stale old-dir files are cleared
+	// and OpenFile succeeds so old .part files are never orphaned across dir switches.
 	m.dlStateMu.Lock()
 	latest, found, gerr := m.store.GetPodcastDownload(dl.EpisodeID)
 	if gerr != nil || !found || latest.Generation != dl.Generation || latest.State != model.DownloadDownloading {
 		m.dlStateMu.Unlock()
 		return context.Canceled
+	}
+	if len(staleOldPaths) > 0 {
+		if _, rmErr := removeFilesStrict(staleOldPaths); rmErr != nil {
+			m.dlStateMu.Unlock()
+			return m.failDownload(dl, rmErr.Error(), false, 0)
+		}
 	}
 	partFile, err := os.OpenFile(partPath, flags, 0o644)
 	if err != nil {

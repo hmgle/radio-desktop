@@ -804,3 +804,195 @@ func TestQuotaCanceledWorkerAndMidFlightCapChanges(t *testing.T) {
 		})
 	}
 }
+
+func TestQuotaSwitchDirRemovesOldPartialAndPreservesPathOnEarlyFail(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/fail.mp3" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "audio/mpeg")
+		w.Header().Set("Content-Length", "6000")
+		_, _ = w.Write(makeMP3Payload(6000))
+	}))
+	defer srv.Close()
+
+	dataDir := t.TempDir()
+	oldDir := filepath.Join(t.TempDir(), "old")
+	newDir := filepath.Join(t.TempDir(), "new")
+	if err := os.MkdirAll(filepath.Join(oldDir, ".staging"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(newDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(filepath.Join(dataDir, "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	eps := seedTestEpisodes(t, st, srv.URL+"/feed.xml", []model.PodcastEpisode{
+		{GUID: "ok", Title: "Switch Succeed", URL: srv.URL + "/ok.mp3", Bytes: 6000},
+		{GUID: "fail", Title: "Switch Early Fail", URL: srv.URL + "/fail.mp3", Bytes: 6000},
+	})
+	okEp, failEp := eps["ok"], eps["fail"]
+
+	oldOkPart := stagingPath(oldDir, okEp.ID)
+	oldFailPart := stagingPath(oldDir, failEp.ID)
+	if err := os.WriteFile(oldOkPart, bytes.Repeat([]byte("P"), 4000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldFailPart, bytes.Repeat([]byte("F"), 2500), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []struct {
+		ep model.PodcastEpisode
+		sz int64
+	}{
+		{okEp, 4000},
+		{failEp, 2500},
+	} {
+		if err := st.SavePodcastDownload(model.PodcastDownload{
+			EpisodeID:  item.ep.ID,
+			State:      model.DownloadPaused,
+			URL:        item.ep.URL,
+			Media:      item.ep.Media(),
+			Bytes:      item.sz,
+			TotalBytes: 6000,
+			Path:       DownloadPath(oldDir, item.ep.ID),
+			Generation: 1,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mgr := NewManager(ManagerConfig{
+		Store:           st,
+		Client:          NewClient(srv.Client().Transport),
+		DataDir:         dataDir,
+		DownloadDir:     func() string { return newDir },
+		MaxStorageBytes: func() int64 { return 10_000 },
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr.Start(ctx)
+	defer mgr.Close()
+
+	// 1. Successful retry in newDir removes oldDir/.staging/<id>.part so it cannot be orphaned.
+	if _, err := mgr.EnqueueDownload(okEp.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitDownloadState(t, st, okEp.ID, model.DownloadComplete)
+	if _, err := os.Stat(oldOkPart); !os.IsNotExist(err) {
+		t.Fatalf("expected old-dir partial deleted on dir switch, stat err = %v", err)
+	}
+
+	// 2. Early HTTP 404 failure in newDir preserves oldDir Path so oldFailPart stays tracked and reclaimable.
+	if _, err := mgr.EnqueueDownload(failEp.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitDownloadState(t, st, failEp.ID, model.DownloadFailed)
+	sum, err := mgr.DownloadStorageSummary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.AudioCompletedBytes != 6000 || sum.AudioPartialBytes != 2500 || sum.PartialReclaimCount != 1 {
+		t.Fatalf("expected oldFailPart still tracked after early fail, got %+v", sum)
+	}
+	res, err := mgr.CleanupDownloads("stale_partials")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.RemovedCount != 1 || res.FreedBytes != 2500 {
+		t.Fatalf("cleanup stale_partials = %+v, want removed=1 freed=2500", res)
+	}
+	if _, err := os.Stat(oldFailPart); !os.IsNotExist(err) {
+		t.Fatalf("expected oldFailPart removed, stat err = %v", err)
+	}
+}
+
+func TestStorageAccountingIgnoresMissingFilesAndZeroByteFailedRecords(t *testing.T) {
+	dataDir := t.TempDir()
+	st, err := store.Open(filepath.Join(dataDir, "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	eps := seedTestEpisodes(t, st, "https://example.test/feed.xml", []model.PodcastEpisode{
+		{GUID: "real", Title: "Real Played", URL: "https://example.test/real.mp3", Bytes: 3000},
+		{GUID: "missing", Title: "Missing File Played", URL: "https://example.test/missing.mp3", Bytes: 3000},
+		{GUID: "failed0", Title: "Failed No Part", URL: "https://example.test/failed.mp3", Bytes: 3000},
+		{GUID: "part", Title: "Paused With Part", URL: "https://example.test/part.mp3", Bytes: 3000},
+	})
+	if _, err := st.MarkPodcastEpisodesBatch([]string{eps["real"].ID, eps["missing"].ID}, true); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(ManagerConfig{Store: st, Client: NewClient(nil), DataDir: dataDir})
+	dlDir := mgr.DownloadDir()
+	if err := os.MkdirAll(filepath.Join(dlDir, ".staging"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realPath := DownloadPath(dlDir, eps["real"].ID)
+	if err := os.WriteFile(realPath, makeMP3Payload(3000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	partPath := stagingPath(dlDir, eps["part"].ID)
+	if err := os.WriteFile(partPath, bytes.Repeat([]byte("P"), 1500), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, dl := range []model.PodcastDownload{
+		{EpisodeID: eps["real"].ID, State: model.DownloadComplete, URL: eps["real"].URL, Media: eps["real"].Media(), Bytes: 3000, Path: realPath, Generation: 1},
+		{EpisodeID: eps["missing"].ID, State: model.DownloadComplete, URL: eps["missing"].URL, Media: eps["missing"].Media(), Bytes: 3000, Path: DownloadPath(dlDir, eps["missing"].ID), Generation: 1},
+		{EpisodeID: eps["failed0"].ID, State: model.DownloadFailed, URL: eps["failed0"].URL, Media: eps["failed0"].Media(), Bytes: 0, Error: "radio:podcastHTTP: 404", Generation: 1},
+		{EpisodeID: eps["part"].ID, State: model.DownloadPaused, URL: eps["part"].URL, Media: eps["part"].Media(), Bytes: 1500, Path: DownloadPath(dlDir, eps["part"].ID), Generation: 1},
+	} {
+		if err := st.SavePodcastDownload(dl); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	sum, err := mgr.DownloadStorageSummary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stats, err := mgr.DownloadStats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.AudioCompletedCount != 1 || sum.AudioCompletedBytes != 3000 || sum.PlayedAudioCount != 1 || sum.PlayedAudioBytes != 3000 {
+		t.Fatalf("summary completed/played mismatch: %+v", sum)
+	}
+	if sum.PartialReclaimCount != 1 || sum.PartialReclaimBytes != 1500 || sum.AudioBytes != 4500 {
+		t.Fatalf("summary partial mismatch: %+v", sum)
+	}
+	if stats.Completed != sum.AudioCompletedCount || stats.Bytes != sum.AudioBytes {
+		t.Fatalf("DownloadStats (%+v) disagrees with DownloadStorageSummary (%+v)", stats, sum)
+	}
+
+	// Cleanup played only removes real file, not missing-file record.
+	res, err := mgr.CleanupDownloads("played")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.RemovedCount != 1 || res.FreedBytes != 3000 {
+		t.Fatalf("cleanup played = %+v, want removed=1 freed=3000", res)
+	}
+
+	// Cleanup stale_partials removes only ep with real .part, preserving zero-byte failed error record.
+	res, err = mgr.CleanupDownloads("stale_partials")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.RemovedCount != 1 || res.FreedBytes != 1500 {
+		t.Fatalf("cleanup stale_partials = %+v, want removed=1 freed=1500", res)
+	}
+	failedRow, ok, _ := st.GetPodcastDownload(eps["failed0"].ID)
+	if !ok || failedRow.State != model.DownloadFailed {
+		t.Fatalf("zero-byte failed record must be preserved, got %+v", failedRow)
+	}
+}

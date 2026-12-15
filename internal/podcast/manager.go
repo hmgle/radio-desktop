@@ -324,6 +324,24 @@ func downloadActualDiskBytes(dlDir string, dl model.PodcastDownload) int64 {
 	return sumPathsBytes(all)
 }
 
+func pathsHaveExistingEntry(paths []string) (exists bool, regularBytes int64) {
+	for _, p := range paths {
+		info, err := os.Stat(p)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			exists = true
+			continue
+		}
+		exists = true
+		if info.Mode().IsRegular() {
+			regularBytes += info.Size()
+		}
+	}
+	return exists, regularBytes
+}
+
 // removeFilesStrict deletes every existing path in paths, returning actual freed
 // regular-file bytes and the first non-ErrNotExist error encountered.
 func removeFilesStrict(paths []string) (freed int64, firstErr error) {
@@ -725,6 +743,11 @@ func (m *Manager) removeDownloadIfMatching(episodeID string, expectedGen int64, 
 		allPaths = appendUniquePath(allPaths, p)
 	}
 
+	if hasEntry, _ := pathsHaveExistingEntry(allPaths); !hasEntry {
+		m.dlStateMu.Unlock()
+		return false, 0, false, model.PodcastDownload{}, nil
+	}
+
 	freedBytes, rmErr := removeFilesStrict(allPaths)
 	if rmErr != nil {
 		m.dlStateMu.Unlock()
@@ -771,10 +794,12 @@ func (m *Manager) DownloadStorageSummary() (model.StorageSummary, error) {
 		if dl.State == model.DownloadComplete {
 			cSz := downloadCompleteBytes(dlDir, dl)
 			pSz := downloadPartialBytes(dlDir, dl)
-			out.AudioCompletedCount++
-			out.AudioCompletedBytes += cSz
+			if cSz > 0 {
+				out.AudioCompletedCount++
+				out.AudioCompletedBytes += cSz
+			}
 			out.AudioPartialBytes += pSz
-			if u.Completed && !isBusy {
+			if u.Completed && !isBusy && (cSz+pSz) > 0 {
 				out.PlayedAudioCount++
 				out.PlayedAudioBytes += cSz + pSz
 			}
@@ -783,7 +808,7 @@ func (m *Manager) DownloadStorageSummary() (model.StorageSummary, error) {
 			out.AudioPartialBytes += sz
 			if dl.State == model.DownloadDownloading || dl.State == model.DownloadQueued || m.isActive(dl.EpisodeID) {
 				out.AudioActiveCount++
-			} else if !isBusy {
+			} else if !isBusy && sz > 0 {
 				out.PartialReclaimCount++
 				out.PartialReclaimBytes += sz
 			}
@@ -1052,9 +1077,15 @@ func (m *Manager) DownloadStats() (model.PodcastDownloadStats, error) {
 		Directory:      dir,
 	}
 	for _, d := range rows {
-		stats.Bytes += d.Bytes
 		if d.State == model.DownloadComplete {
-			stats.Completed++
+			cSz := downloadCompleteBytes(dir, d)
+			pSz := downloadPartialBytes(dir, d)
+			stats.Bytes += cSz + pSz
+			if cSz > 0 {
+				stats.Completed++
+			}
+		} else {
+			stats.Bytes += downloadPartialBytes(dir, d)
 		}
 	}
 	return stats, nil
