@@ -2,10 +2,12 @@ package podcast
 
 import (
 	"context"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"radio-desktop/internal/model"
@@ -70,8 +72,16 @@ type Manager struct {
 
 	// Serializes storage budget reservations and quota evictions across
 	// concurrent downloads. Lock order: storageMu -> dlStateMu -> mu.
-	storageMu sync.Mutex
-	reserved  map[string]int64
+	storageMu       sync.Mutex
+	reserved        map[string]budgetReservation
+	lastObservedCap int64
+	budgetEpoch     atomic.Uint64
+}
+
+type budgetReservation struct {
+	bytes int64
+	cap   int64
+	epoch uint64
 }
 
 // ManagerConfig configures a podcast Manager.
@@ -114,7 +124,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 		running:                make(map[string]uint64),
 		flights:                make(map[string]*refreshFlight),
 		refreshSem:             make(chan struct{}, maxConcurrentRefreshes),
-		reserved:               make(map[string]int64),
+		reserved:               make(map[string]budgetReservation),
 	}
 }
 
@@ -359,13 +369,68 @@ func (m *Manager) releaseDownloadBudget(episodeID string) {
 	m.storageMu.Unlock()
 }
 
+func (m *Manager) currentBudgetEpoch() uint64 {
+	return m.budgetEpoch.Load()
+}
+
+// syncBudgetCapLocked updates the tracked cap and invalidates stale reservations
+// whenever a quota is newly enabled or tightened so idle enforcement never
+// evicts other files based on a doomed worker's pre-change reservation, and
+// active workers re-validate before writing.
+func (m *Manager) syncBudgetCapLocked(maxBytes int64) uint64 {
+	prev := m.lastObservedCap
+	if maxBytes != prev {
+		m.lastObservedCap = maxBytes
+		if maxBytes <= 0 {
+			clear(m.reserved)
+		} else if prev == 0 || maxBytes < prev {
+			m.budgetEpoch.Add(1)
+			clear(m.reserved)
+		}
+	}
+	return m.budgetEpoch.Load()
+}
+
+type downloadOwner struct {
+	ctx        context.Context
+	episodeID  string
+	generation int64
+}
+
+func (m *Manager) isOwnerStillValidLocked(owner *downloadOwner) bool {
+	if owner == nil {
+		return true
+	}
+	if owner.ctx != nil && owner.ctx.Err() != nil {
+		return false
+	}
+	latest, found, err := m.store.GetPodcastDownload(owner.episodeID)
+	if err != nil || !found || latest.Generation != owner.generation || latest.State != model.DownloadDownloading {
+		return false
+	}
+	return owner.ctx == nil || owner.ctx.Err() == nil
+}
+
+func (m *Manager) isOwnerStillValid(owner *downloadOwner) bool {
+	if owner == nil {
+		return true
+	}
+	if owner.ctx != nil && owner.ctx.Err() != nil {
+		return false
+	}
+	m.dlStateMu.Lock()
+	ok := m.isOwnerStillValidLocked(owner)
+	m.dlStateMu.Unlock()
+	return ok
+}
+
 type evictCandidate struct {
 	episodeID  string
 	generation int64
 	bytes      int64
 }
 
-func (m *Manager) storageSnapshotLocked(excludeEpisodeID string) (otherBytes int64, evictable []evictCandidate, evictableTotal int64, err error) {
+func (m *Manager) storageSnapshotLocked(excludeEpisodeID string, epoch uint64) (otherBytes int64, evictable []evictCandidate, evictableTotal int64, err error) {
 	usage, err := m.store.ListPodcastDownloadUsage()
 	if err != nil {
 		return 0, nil, 0, err
@@ -380,8 +445,8 @@ func (m *Manager) storageSnapshotLocked(excludeEpisodeID string) (otherBytes int
 			continue
 		}
 		diskBytes := downloadActualDiskBytes(dlDir, u.Download)
-		if r, ok := m.reserved[id]; ok && r > diskBytes {
-			otherBytes += r
+		if r, ok := m.reserved[id]; ok && r.epoch == epoch && r.bytes > diskBytes {
+			otherBytes += r.bytes
 		} else {
 			otherBytes += diskBytes
 		}
@@ -401,29 +466,37 @@ func (m *Manager) storageSnapshotLocked(excludeEpisodeID string) (otherBytes int
 		}
 	}
 	for id, r := range m.reserved {
-		if id == excludeEpisodeID || seen[id] {
+		if id == excludeEpisodeID || seen[id] || r.epoch != epoch {
 			continue
 		}
-		otherBytes += r
+		otherBytes += r.bytes
 	}
 	return otherBytes, evictable, evictableTotal, nil
 }
 
 // ensureDownloadBudget guarantees episodeID has at least minRequired total bytes
 // reserved within the configured storage cap, granting up to idealTarget if it
-// fits without extra evictions. Oldest eligible played episodes are evicted only
-// when doing so can actually satisfy minRequired; otherwise ErrStorageLimitExceeded
-// is returned without deleting any played files.
-func (m *Manager) ensureDownloadBudget(episodeID string, minRequired, idealTarget int64) (int64, error) {
+// fits without extra evictions. The requesting worker's context, generation, and
+// downloading state are verified before any eviction or reservation so a canceled
+// or superseded worker can never evict other episodes.
+func (m *Manager) ensureDownloadBudget(ctx context.Context, episodeID string, generation int64, minRequired, idealTarget int64) (granted int64, grantedCap int64, grantedEpoch uint64, err error) {
+	owner := &downloadOwner{ctx: ctx, episodeID: episodeID, generation: generation}
+	if !m.isOwnerStillValid(owner) {
+		return 0, 0, 0, context.Canceled
+	}
 	maxBytes := m.maxStorageBytes()
 	if maxBytes <= 0 {
-		return max(minRequired, idealTarget), nil
+		m.storageMu.Lock()
+		epoch := m.syncBudgetCapLocked(0)
+		delete(m.reserved, episodeID)
+		m.storageMu.Unlock()
+		return 0, 0, epoch, nil
 	}
 	if idealTarget < minRequired {
 		idealTarget = minRequired
 	}
 	if minRequired > maxBytes {
-		return 0, ErrStorageLimitExceeded
+		return 0, maxBytes, m.currentBudgetEpoch(), ErrStorageLimitExceeded
 	}
 
 	var evictedDLs []model.PodcastDownload
@@ -437,29 +510,59 @@ func (m *Manager) ensureDownloadBudget(episodeID string, minRequired, idealTarge
 	}
 
 	m.storageMu.Lock()
-	otherBytes, evictable, evictableTotal, err := m.storageSnapshotLocked(episodeID)
-	if err != nil {
+	// Re-read cap under storageMu so concurrent cap transitions serialize cleanly.
+	maxBytes = m.maxStorageBytes()
+	epoch := m.syncBudgetCapLocked(maxBytes)
+	if maxBytes <= 0 {
+		delete(m.reserved, episodeID)
 		m.storageMu.Unlock()
-		return 0, err
+		return 0, 0, epoch, nil
+	}
+	if !m.isOwnerStillValid(owner) {
+		delete(m.reserved, episodeID)
+		m.storageMu.Unlock()
+		return 0, maxBytes, epoch, context.Canceled
+	}
+	if minRequired > maxBytes {
+		delete(m.reserved, episodeID)
+		m.storageMu.Unlock()
+		return 0, maxBytes, epoch, ErrStorageLimitExceeded
+	}
+
+	otherBytes, evictable, evictableTotal, snapErr := m.storageSnapshotLocked(episodeID, epoch)
+	if snapErr != nil {
+		m.storageMu.Unlock()
+		return 0, maxBytes, epoch, snapErr
 	}
 	// Fast path: idealTarget fits without evicting anything.
 	if otherBytes+idealTarget <= maxBytes {
-		m.reserved[episodeID] = idealTarget
+		if !m.isOwnerStillValid(owner) {
+			delete(m.reserved, episodeID)
+			m.storageMu.Unlock()
+			return 0, maxBytes, epoch, context.Canceled
+		}
+		m.reserved[episodeID] = budgetReservation{bytes: idealTarget, cap: maxBytes, epoch: epoch}
 		m.storageMu.Unlock()
-		return idealTarget, nil
+		return idealTarget, maxBytes, epoch, nil
 	}
 	// Fits minRequired without evicting anything: grant exact available headroom.
 	if otherBytes+minRequired <= maxBytes {
-		granted := maxBytes - otherBytes
-		m.reserved[episodeID] = granted
+		if !m.isOwnerStillValid(owner) {
+			delete(m.reserved, episodeID)
+			m.storageMu.Unlock()
+			return 0, maxBytes, epoch, context.Canceled
+		}
+		avail := maxBytes - otherBytes
+		m.reserved[episodeID] = budgetReservation{bytes: avail, cap: maxBytes, epoch: epoch}
 		m.storageMu.Unlock()
-		return granted, nil
+		return avail, maxBytes, epoch, nil
 	}
 	// All-or-nothing pre-check: if evicting every eligible played episode still
 	// cannot fit minRequired, reject immediately and preserve all played files.
 	if otherBytes-evictableTotal+minRequired > maxBytes {
+		delete(m.reserved, episodeID)
 		m.storageMu.Unlock()
-		return 0, ErrStorageLimitExceeded
+		return 0, maxBytes, epoch, ErrStorageLimitExceeded
 	}
 
 	remainingEvictable := evictableTotal
@@ -467,8 +570,20 @@ func (m *Manager) ensureDownloadBudget(episodeID string, minRequired, idealTarge
 		if otherBytes+minRequired <= maxBytes {
 			break
 		}
+		if !m.isOwnerStillValid(owner) {
+			delete(m.reserved, episodeID)
+			m.storageMu.Unlock()
+			emitEvicted()
+			return 0, maxBytes, epoch, context.Canceled
+		}
 		remainingEvictable -= cand.bytes
-		removed, freed, _, dl, rmErr := m.removeDownloadIfMatching(cand.episodeID, cand.generation, "quota_evict")
+		removed, freed, _, dl, rmErr := m.removeDownloadIfMatching(cand.episodeID, cand.generation, "quota_evict", owner)
+		if errors.Is(rmErr, context.Canceled) {
+			delete(m.reserved, episodeID)
+			m.storageMu.Unlock()
+			emitEvicted()
+			return 0, maxBytes, epoch, context.Canceled
+		}
 		if removed && rmErr == nil {
 			otherBytes -= freed
 			evictedDLs = append(evictedDLs, dl)
@@ -477,33 +592,43 @@ func (m *Manager) ensureDownloadBudget(episodeID string, minRequired, idealTarge
 			break
 		}
 	}
-	if otherBytes+minRequired > maxBytes {
+	if !m.isOwnerStillValid(owner) {
+		delete(m.reserved, episodeID)
 		m.storageMu.Unlock()
 		emitEvicted()
-		return 0, ErrStorageLimitExceeded
+		return 0, maxBytes, epoch, context.Canceled
 	}
-	granted := min(idealTarget, maxBytes-otherBytes)
-	if granted < minRequired {
-		granted = minRequired
+	if otherBytes+minRequired > maxBytes {
+		delete(m.reserved, episodeID)
+		m.storageMu.Unlock()
+		emitEvicted()
+		return 0, maxBytes, epoch, ErrStorageLimitExceeded
 	}
-	m.reserved[episodeID] = granted
+	avail := min(idealTarget, maxBytes-otherBytes)
+	if avail < minRequired {
+		avail = minRequired
+	}
+	m.reserved[episodeID] = budgetReservation{bytes: avail, cap: maxBytes, epoch: epoch}
 	m.storageMu.Unlock()
 	emitEvicted()
-	return granted, nil
+	return avail, maxBytes, epoch, nil
 }
 
 // enforceStorageLimitIdle evicts oldest eligible played episodes whenever total
 // committed offline audio exceeds the configured cap (e.g. after lowering the
-// cap or completing an episode).
+// cap or completing an episode). Stale reservations from an earlier cap are
+// invalidated first so doomed workers cannot trigger false evictions.
 func (m *Manager) enforceStorageLimitIdle() {
-	maxBytes := m.maxStorageBytes()
-	if maxBytes <= 0 {
-		return
-	}
 	var evictedDLs []model.PodcastDownload
 
 	m.storageMu.Lock()
-	otherBytes, evictable, _, err := m.storageSnapshotLocked("")
+	maxBytes := m.maxStorageBytes()
+	epoch := m.syncBudgetCapLocked(maxBytes)
+	if maxBytes <= 0 {
+		m.storageMu.Unlock()
+		return
+	}
+	otherBytes, evictable, _, err := m.storageSnapshotLocked("", epoch)
 	if err != nil || otherBytes <= maxBytes {
 		m.storageMu.Unlock()
 		return
@@ -512,7 +637,7 @@ func (m *Manager) enforceStorageLimitIdle() {
 		if otherBytes <= maxBytes {
 			break
 		}
-		removed, freed, _, dl, rmErr := m.removeDownloadIfMatching(cand.episodeID, cand.generation, "quota_evict")
+		removed, freed, _, dl, rmErr := m.removeDownloadIfMatching(cand.episodeID, cand.generation, "quota_evict", nil)
 		if removed && rmErr == nil {
 			otherBytes -= freed
 			evictedDLs = append(evictedDLs, dl)
@@ -551,9 +676,11 @@ func matchesCleanupRule(u model.PodcastDownloadUsage, rule string) bool {
 
 // removeDownloadIfMatching re-validates live DB state, generation, active
 // playback/download/transcription protection, and cleanup rule under dlStateMu
-// before deleting files. On os.Remove error, the DB record is preserved in its
-// previous retryable state and the error is returned.
-func (m *Manager) removeDownloadIfMatching(episodeID string, expectedGen int64, rule string) (removed bool, freed int64, skippedActive bool, updated model.PodcastDownload, err error) {
+// before deleting files. When owner != nil, it also atomically verifies the
+// requesting worker is still active under dlStateMu before deleting anything.
+// On os.Remove error, the DB record is preserved in its previous retryable state
+// and the error is returned.
+func (m *Manager) removeDownloadIfMatching(episodeID string, expectedGen int64, rule string, owner *downloadOwner) (removed bool, freed int64, skippedActive bool, updated model.PodcastDownload, err error) {
 	if err := m.acquireDownloadOp(episodeID); err != nil {
 		return false, 0, true, model.PodcastDownload{}, nil
 	}
@@ -561,6 +688,10 @@ func (m *Manager) removeDownloadIfMatching(episodeID string, expectedGen int64, 
 	dlDir := m.downloadDir()
 
 	m.dlStateMu.Lock()
+	if !m.isOwnerStillValidLocked(owner) {
+		m.dlStateMu.Unlock()
+		return false, 0, false, model.PodcastDownload{}, context.Canceled
+	}
 	u, found, gerr := m.store.GetPodcastDownloadUsage(episodeID)
 	if gerr != nil {
 		m.dlStateMu.Unlock()
@@ -687,7 +818,7 @@ func (m *Manager) CleanupDownloads(rule string) (model.StorageCleanupResult, err
 		if !matchesCleanupRule(u, rule) {
 			continue
 		}
-		removed, freed, skipped, updated, rmErr := m.removeDownloadIfMatching(dl.EpisodeID, dl.Generation, rule)
+		removed, freed, skipped, updated, rmErr := m.removeDownloadIfMatching(dl.EpisodeID, dl.Generation, rule, nil)
 		if rmErr != nil {
 			if firstErr == nil {
 				firstErr = rmErr
@@ -970,7 +1101,7 @@ func (m *Manager) scheduleTick() {
 			if item.EpisodeID == activeEp || m.isActive(item.EpisodeID) || m.isSubtitleBusy(item.EpisodeID) {
 				continue
 			}
-			removed, _, _, updated, err := m.removeDownloadIfMatching(item.EpisodeID, item.Generation, "quota_evict")
+			removed, _, _, updated, err := m.removeDownloadIfMatching(item.EpisodeID, item.Generation, "quota_evict", nil)
 			if err != nil {
 				log.Printf("podcast auto-cleanup %s: %v", item.EpisodeID, err)
 			} else if removed {

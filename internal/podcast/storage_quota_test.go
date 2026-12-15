@@ -3,6 +3,7 @@ package podcast
 import (
 	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -472,7 +473,7 @@ func TestCleanupDownloadsLiveRevalidationAllDownloadsAndBatchNotify(t *testing.T
 	if _, err := st.MarkPodcastEpisodesBatch([]string{eps["p3"].ID}, false); err != nil {
 		t.Fatal(err)
 	}
-	removed, _, _, _, err := mgr.removeDownloadIfMatching(eps["p3"].ID, 1, "played")
+	removed, _, _, _, err := mgr.removeDownloadIfMatching(eps["p3"].ID, 1, "played", nil)
 	if err != nil || removed {
 		t.Fatalf("expected unplayed ep not removed, got removed=%v err=%v", removed, err)
 	}
@@ -485,7 +486,7 @@ func TestCleanupDownloadsLiveRevalidationAllDownloadsAndBatchNotify(t *testing.T
 	if err := st.SavePodcastDownload(dl3); err != nil {
 		t.Fatal(err)
 	}
-	removed, _, skipped, _, err := mgr.removeDownloadIfMatching(eps["p3"].ID, 1, "played")
+	removed, _, skipped, _, err := mgr.removeDownloadIfMatching(eps["p3"].ID, 1, "played", nil)
 	if err != nil || removed || !skipped {
 		t.Fatalf("expected stale generation skipped, got removed=%v skipped=%v err=%v", removed, skipped, err)
 	}
@@ -627,6 +628,13 @@ func TestCleanupDownloadsOldDownloadDirPartAndRemoveFailure(t *testing.T) {
 			t.Fatalf("failed remove must preserve retryable state, got %+v", dl)
 		}
 		// Quota budget must also refuse to evict/proceed when os.Remove fails!
+		if err := st.SavePodcastDownload(model.PodcastDownload{
+			EpisodeID:  "incoming",
+			State:      model.DownloadDownloading,
+			Generation: 1,
+		}); err != nil {
+			t.Fatal(err)
+		}
 		mgrCapped := NewManager(ManagerConfig{
 			Store:           st,
 			Client:          NewClient(nil),
@@ -634,8 +642,165 @@ func TestCleanupDownloadsOldDownloadDirPartAndRemoveFailure(t *testing.T) {
 			DownloadDir:     func() string { return dirB },
 			MaxStorageBytes: func() int64 { return 2000 },
 		})
-		if _, berr := mgrCapped.ensureDownloadBudget("incoming", 1000, 1000); berr != ErrStorageLimitExceeded {
+		if _, _, _, berr := mgrCapped.ensureDownloadBudget(context.Background(), "incoming", 1, 1000, 1000); berr != ErrStorageLimitExceeded {
 			t.Fatalf("expected ErrStorageLimitExceeded when eviction os.Remove fails, got %v", berr)
 		}
+	}
+}
+
+func TestQuotaCanceledWorkerAndMidFlightCapChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		initialCap int64
+		newCap     int64
+		cancelReq  bool
+		seedPlayed bool
+	}{
+		{name: "cancel-late-200-no-evict", initialCap: 7000, newCap: 7000, cancelReq: true, seedPlayed: true},
+		{name: "lower-cap-before-write-no-false-idle-evict", initialCap: 12000, newCap: 5000, seedPlayed: true},
+		{name: "enable-cap-before-write", initialCap: 0, newCap: 5000, seedPlayed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			st, err := store.Open(filepath.Join(dataDir, "radio.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+
+			eps := seedTestEpisodes(t, st, "https://example.test/feed.xml", []model.PodcastEpisode{
+				{GUID: "x", Title: "X", URL: "https://example.test/x.mp3", Bytes: 6000},
+				{GUID: "y", Title: "Y", URL: "https://example.test/y.mp3", Bytes: 4000},
+			})
+			x, y := eps["x"], eps["y"]
+
+			var capBytes atomic.Int64
+			capBytes.Store(tc.initialCap)
+
+			rx, tx := io.Pipe()
+			defer rx.Close()
+			defer tx.Close()
+			reqArrived := make(chan struct{})
+			respond := make(chan struct{})
+			began := make(chan struct{}, 1)
+
+			rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				close(reqArrived)
+				<-respond
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					ContentLength: 6000,
+					Header:        http.Header{"Content-Type": []string{"audio/mpeg"}},
+					Body:          rx,
+				}, nil
+			})
+
+			mgr := NewManager(ManagerConfig{
+				Store:           st,
+				Client:          NewClient(rt),
+				DataDir:         dataDir,
+				MaxStorageBytes: capBytes.Load,
+				OnProgress: func(ev DownloadProgressEvent) {
+					if ev.State == model.DownloadDownloading {
+						select {
+						case began <- struct{}{}:
+						default:
+						}
+					}
+				},
+			})
+			dlDir := mgr.DownloadDir()
+			if err := os.MkdirAll(dlDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			py := DownloadPath(dlDir, y.ID)
+			if tc.seedPlayed {
+				// Played 4000-byte file: fits in 5000 cap on its own, must NOT be evicted by
+				// either a canceled worker or idle enforcement reacting to a doomed worker's stale reservation.
+				if err := os.WriteFile(py, makeMP3Payload(4000), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := st.SavePodcastDownload(model.PodcastDownload{
+					EpisodeID:  y.ID,
+					State:      model.DownloadComplete,
+					URL:        y.URL,
+					Media:      y.Media(),
+					Bytes:      4000,
+					TotalBytes: 4000,
+					Path:       py,
+					Generation: 1,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := st.MarkPodcastEpisodesBatch([]string{y.ID}, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if _, err := mgr.EnqueueDownload(x.ID); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			mgr.Start(ctx)
+			defer mgr.Close()
+
+			<-reqArrived
+			if tc.cancelReq {
+				if _, err := mgr.CancelDownload(x.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			close(respond)
+
+			if !tc.cancelReq {
+				select {
+				case <-began:
+				case <-time.After(2 * time.Second):
+					t.Fatal("timed out waiting for download to open staging file")
+				}
+				capBytes.Store(tc.newCap)
+				mgr.Wake()
+				// Give idle tick a moment to run with the lowered cap before body bytes arrive.
+				time.Sleep(40 * time.Millisecond)
+				go func() {
+					_, _ = tx.Write(makeMP3Payload(6000))
+					_ = tx.Close()
+				}()
+			}
+
+			deadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadline) && mgr.ActiveDownloadCount() > 0 {
+				time.Sleep(10 * time.Millisecond)
+			}
+			_ = rx.Close()
+
+			dlX, _, _ := st.GetPodcastDownload(x.ID)
+			dlY, _, _ := st.GetPodcastDownload(y.ID)
+			sum, err := mgr.DownloadStorageSummary()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if tc.cancelReq {
+				if dlX.State != model.DownloadCancelled {
+					t.Fatalf("expected x cancelled, got %+v", dlX)
+				}
+				if dlY.State != model.DownloadComplete {
+					t.Fatalf("canceled worker must NOT evict y, got %+v", dlY)
+				}
+				return
+			}
+
+			if dlX.State != model.DownloadFailed || dlX.Error != ErrStorageLimitExceeded.Error() {
+				t.Fatalf("expected x quota-failed, got state=%q err=%q", dlX.State, dlX.Error)
+			}
+			if sum.AudioBytes > tc.newCap {
+				t.Fatalf("audioBytes %d exceeded new cap %d", sum.AudioBytes, tc.newCap)
+			}
+			if tc.seedPlayed && dlY.State != model.DownloadComplete {
+				t.Fatalf("played y (4000B <= 5000B cap) must NOT be falsely evicted by stale reservation, got %+v", dlY)
+			}
+		})
 	}
 }

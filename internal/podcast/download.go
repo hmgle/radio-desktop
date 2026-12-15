@@ -294,6 +294,9 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 		}
 	}
 	defer resp.Body.Close()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 
 	if resp.StatusCode == http.StatusTooManyRequests || (resp.StatusCode >= 500 && resp.StatusCode <= 599) {
 		retryAfter := time.Duration(parseRetryAfterSeconds(resp.Header.Get("Retry-After"), 0)) * time.Second
@@ -334,12 +337,19 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 		}
 	}
 	var reservedBudget int64
-	if knownContentLength > 0 {
-		granted, berr := m.ensureDownloadBudget(ep.ID, knownContentLength, knownContentLength)
+	var reservedCap int64
+	var reservedEpoch uint64
+	if knownContentLength > 0 && m.maxStorageBytes() > 0 {
+		granted, gCap, gEpoch, berr := m.ensureDownloadBudget(ctx, ep.ID, dl.Generation, knownContentLength, knownContentLength)
 		if berr != nil {
+			if errors.Is(berr, context.Canceled) {
+				return context.Canceled
+			}
 			return m.failDownload(dl, berr.Error(), false, 0)
 		}
 		reservedBudget = granted
+		reservedCap = gCap
+		reservedEpoch = gEpoch
 	}
 
 	flags := os.O_CREATE | os.O_WRONLY
@@ -396,21 +406,39 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 		}
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
-			if m.maxStorageBytes() > 0 && written+int64(n) > reservedBudget {
+			if ctx.Err() != nil {
+				partFile.Close()
+				return ctx.Err()
+			}
+			if curCap := m.maxStorageBytes(); curCap > 0 {
 				wantMin := written + int64(n)
-				granted, berr := m.ensureDownloadBudget(ep.ID, wantMin, wantMin+downloadBudgetLeaseStep)
-				if berr != nil {
-					partFile.Close()
-					m.dlStateMu.Lock()
-					if latest, found, gerr := m.store.GetPodcastDownload(dl.EpisodeID); gerr == nil && found &&
-						latest.Generation == dl.Generation && latest.State == model.DownloadDownloading {
-						_ = os.Remove(partPath)
-					}
-					m.dlStateMu.Unlock()
-					dl.Bytes = 0
-					return m.failDownload(dl, berr.Error(), false, 0)
+				if knownContentLength > wantMin {
+					wantMin = knownContentLength
 				}
-				reservedBudget = granted
+				if wantMin > reservedBudget || curCap != reservedCap || m.currentBudgetEpoch() != reservedEpoch {
+					ideal := wantMin
+					if knownContentLength == 0 {
+						ideal = wantMin + downloadBudgetLeaseStep
+					}
+					granted, gCap, gEpoch, berr := m.ensureDownloadBudget(ctx, ep.ID, dl.Generation, wantMin, ideal)
+					if berr != nil {
+						partFile.Close()
+						if errors.Is(berr, context.Canceled) {
+							return context.Canceled
+						}
+						m.dlStateMu.Lock()
+						if latest, found, gerr := m.store.GetPodcastDownload(dl.EpisodeID); gerr == nil && found &&
+							latest.Generation == dl.Generation && latest.State == model.DownloadDownloading {
+							_ = os.Remove(partPath)
+						}
+						m.dlStateMu.Unlock()
+						dl.Bytes = 0
+						return m.failDownload(dl, berr.Error(), false, 0)
+					}
+					reservedBudget = granted
+					reservedCap = gCap
+					reservedEpoch = gEpoch
+				}
 			}
 			if _, werr := partFile.Write(buf[:n]); werr != nil {
 				partFile.Close()
@@ -471,6 +499,28 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 		}
 		m.dlStateMu.Unlock()
 		return m.failDownload(dl, err.Error(), false, 0)
+	}
+
+	// Final cap verification before publishing in case the storage limit was
+	// newly enabled or tightened after the final body chunk was written.
+	if curCap := m.maxStorageBytes(); curCap > 0 && (written > reservedBudget || curCap != reservedCap || m.currentBudgetEpoch() != reservedEpoch) {
+		granted, gCap, gEpoch, berr := m.ensureDownloadBudget(ctx, ep.ID, dl.Generation, written, written)
+		if berr != nil {
+			if errors.Is(berr, context.Canceled) {
+				return context.Canceled
+			}
+			m.dlStateMu.Lock()
+			if latest, found, gerr := m.store.GetPodcastDownload(dl.EpisodeID); gerr == nil && found &&
+				latest.Generation == dl.Generation && latest.State == model.DownloadDownloading {
+				_ = os.Remove(partPath)
+			}
+			m.dlStateMu.Unlock()
+			dl.Bytes = 0
+			return m.failDownload(dl, berr.Error(), false, 0)
+		}
+		reservedBudget = granted
+		reservedCap = gCap
+		reservedEpoch = gEpoch
 	}
 
 	// Re-check CAS right before publishing final file so a concurrent cancel/remove
