@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Service, type PodcastEpisodeDetail, type Station } from "../mygo";
+import { defaultSettings, useSettings } from "../settings";
 import { useRadio } from "../store";
 import { usePodcast } from "../stores/podcast";
 import { usePlaybackTime } from "../stores/playbackTime";
@@ -21,6 +22,7 @@ vi.mock("../mygo", () => ({
     podcastUnsubscribe: vi.fn().mockResolvedValue(undefined),
     podcastListFeeds: vi.fn().mockResolvedValue([]),
     podcastLibrary: vi.fn().mockResolvedValue({ items: [], total: 0, offset: 0, hasMore: false }),
+    updateSettings: vi.fn(),
   },
   events: {},
 }));
@@ -541,4 +543,101 @@ it("does not leak show A subscribe result onto show B and syncs Apple/RSS aliase
   await waitFor(() => {
     expect(screen.getByRole("button", { name: "Subscribe to show" })).toBeTruthy();
   });
+});
+
+it("scales subtitle list font size monotonically from default 14px and preserves follow and manual reading anchors", async () => {
+  const ep: PodcastEpisodeDetail = {
+    id: "ep-sub-style",
+    feedId: "feed-1",
+    title: "Typography Episode",
+    description: "Notes",
+    url: "https://example.test/ep.mp3",
+    positionMs: 12_000,
+    durationMs: 600_000,
+    completed: false,
+    sourceOrder: 0,
+    feedTitle: "Show",
+    feedAuthor: "Host",
+    feedImage: "",
+    saved: false,
+    queued: false,
+    inInbox: false,
+    offlineAvailable: false,
+  };
+  const cues = [
+    { startMs: 0, endMs: 5000, text: "First caption line" },
+    { startMs: 5000, endMs: 10000, text: "Second caption line" },
+    { startMs: 10000, endMs: 15000, text: "Third active caption line" },
+  ];
+
+  vi.mocked(Service.updateSettings).mockImplementation(async (patch) => ({
+    ...useSettings.getState().value,
+    ...patch,
+  }));
+  useSettings.setState({ value: { ...defaultSettings, subtitleFontSize: 14, subtitleFontFamily: "system" }, ready: true });
+  usePlaybackTime.setState({ currentTime: 12, duration: 600, bufferedEnd: 60, playbackRate: 1, seeking: false });
+  usePodcast.setState({
+    transcriptEpisodeId: ep.id,
+    transcript: cues,
+    transcriptSource: "local-asr",
+    transcriptComplete: true,
+    transcriptLoading: false,
+    transcriptError: "",
+    subtitleJob: null,
+    loadChapters: vi.fn(),
+    loadBookmarks: vi.fn(),
+  });
+  useRadio.setState({
+    mediaKind: "podcast",
+    station: null,
+    episode: ep,
+    playState: "playing",
+    podcastEphemeral: false,
+    nowPlayingOpen: true,
+    nowPlayingTab: "subtitles",
+    seekPodcast: vi.fn(),
+  });
+
+  render(<NowPlayingLayer />);
+
+  const activeText = screen.getByText("Third active caption line");
+  const activeBtn = activeText.closest("button") as HTMLButtonElement;
+  const scrollIntoView = vi.fn();
+  activeBtn.scrollIntoView = scrollIntoView;
+
+  // 1. Default 14px renders as 14px; clicking A- visibly shrinks to 12px and disables A-.
+  expect(activeText.style.fontSize).toBe("14px");
+  const decBtn = screen.getByRole("button", { name: "Decrease subtitle font size" }) as HTMLButtonElement;
+  const incBtn = screen.getByRole("button", { name: "Increase subtitle font size" }) as HTMLButtonElement;
+  expect(decBtn.disabled).toBe(false);
+
+  fireEvent.click(decBtn);
+  await waitFor(() => expect(screen.getByText("Third active caption line").style.fontSize).toBe("12px"));
+  expect(decBtn.disabled).toBe(true);
+
+  // 2. In auto-follow mode, clicking A+ re-centers the active cue after style reflow.
+  scrollIntoView.mockClear();
+  fireEvent.click(incBtn);
+  await waitFor(() => expect(screen.getByText("Third active caption line").style.fontSize).toBe("14px"));
+  expect(scrollIntoView).toHaveBeenCalled();
+
+  // 3. In manual scroll mode, resizing font preserves the anchored cue's viewport offset.
+  const secondText = screen.getByText("Second caption line");
+  const secondBtn = secondText.closest("button") as HTMLButtonElement;
+  const listContainer = secondBtn.parentElement as HTMLDivElement;
+  listContainer.getBoundingClientRect = () => ({ top: 100, bottom: 300, left: 0, right: 400, width: 400, height: 200, x: 0, y: 100, toJSON: () => ({}) });
+  const firstBtn = screen.getByText("First caption line").closest("button") as HTMLButtonElement;
+  firstBtn.getBoundingClientRect = () => ({ top: 50, bottom: 90, left: 0, right: 400, width: 400, height: 40, x: 0, y: 50, toJSON: () => ({}) });
+  // Simulate line-wrapping reflow pushing secondBtn down by 45px once its fontSize becomes 16px.
+  secondBtn.getBoundingClientRect = () => {
+    const shift = secondText.style.fontSize === "16px" ? 45 : 0;
+    return { top: 110 + shift, bottom: 150 + shift, left: 0, right: 400, width: 400, height: 40, x: 0, y: 110 + shift, toJSON: () => ({}) };
+  };
+  listContainer.scrollTop = 200;
+
+  // Toggle follow off via toolbar button (captures secondBtn at viewportTop = 10).
+  fireEvent.click(screen.getByRole("button", { name: "Follow playback" }));
+  fireEvent.click(incBtn);
+  await waitFor(() => expect(screen.getByText("Second caption line").style.fontSize).toBe("16px"));
+  expect(listContainer.scrollTop).toBe(245);
 });

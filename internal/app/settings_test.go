@@ -70,6 +70,63 @@ func TestSettingsMissingFieldsAndCorruption(t *testing.T) {
 	}
 }
 
+func TestStorageLimitAndSubtitleStyleSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "radio.db")
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New(st, nil)
+	got := s.GetSettings()
+	if got.PodcastMaxStorageMB != 0 || got.SubtitleFontSize != 14 || got.SubtitleFontFamily != "system" {
+		t.Fatalf("unexpected defaults: %+v", got)
+	}
+
+	limit := 2048
+	size := 20
+	serif := "serif"
+	updated, err := s.UpdateSettings(SettingsPatch{
+		PodcastMaxStorageMB: &limit,
+		SubtitleFontSize:    &size,
+		SubtitleFontFamily:  &serif,
+	})
+	if err != nil {
+		t.Fatalf("UpdateSettings valid patch: %v", err)
+	}
+	if updated.PodcastMaxStorageMB != 2048 || updated.SubtitleFontSize != 20 || updated.SubtitleFontFamily != "serif" {
+		t.Fatalf("updated = %+v", updated)
+	}
+
+	neg := -1
+	huge := 2_000_000
+	tooSmall := 10
+	tooBig := 30
+	badFont := "comic-sans"
+	for _, patch := range []SettingsPatch{
+		{PodcastMaxStorageMB: &neg},
+		{PodcastMaxStorageMB: &huge},
+		{SubtitleFontSize: &tooSmall},
+		{SubtitleFontSize: &tooBig},
+		{SubtitleFontFamily: &badFont},
+	} {
+		if _, err := s.UpdateSettings(patch); err == nil {
+			t.Fatalf("accepted invalid patch %+v", patch)
+		}
+	}
+
+	st.Close()
+	st, err = store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	s = New(st, nil)
+	reloaded := s.GetSettings()
+	if reloaded.PodcastMaxStorageMB != 2048 || reloaded.SubtitleFontSize != 20 || reloaded.SubtitleFontFamily != "serif" {
+		t.Fatalf("lost settings after reload: %+v", reloaded)
+	}
+}
+
 func TestPlaybackAnimationPreferenceUpgradeAndPersistence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "radio.db")
 	st, err := store.Open(path)

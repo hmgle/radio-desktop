@@ -280,4 +280,24 @@ describe("SubtitleSettings", () => {
     expect(screen.getByText("Not checked")).toBeTruthy();
     expect(screen.queryByText(/Your active speech model is already installed/)).toBeNull();
   });
+
+  it("updates subtitle font size and font family presets with live preview", async () => {
+    const { Service } = await import("../mygo");
+    vi.mocked(Service.updateSettings).mockImplementation(async (patch) => ({
+      ...useSettings.getState().value,
+      ...patch,
+    }));
+
+    render(<SubtitleSettings />);
+    const preview = screen.getByTestId("subtitle-style-preview");
+    expect(preview.style.fontSize).toBe("14px");
+
+    fireEvent.click(screen.getByLabelText("Increase subtitle font size"));
+    await waitFor(() => expect(Service.updateSettings).toHaveBeenCalledWith({ subtitleFontSize: 15 }));
+    await waitFor(() => expect(screen.getByTestId("subtitle-style-preview").style.fontSize).toBe("15px"));
+
+    fireEvent.change(screen.getByLabelText("Subtitle font"), { target: { value: "serif" } });
+    await waitFor(() => expect(Service.updateSettings).toHaveBeenCalledWith({ subtitleFontFamily: "serif" }));
+    await waitFor(() => expect(screen.getByTestId("subtitle-style-preview").style.fontFamily).toContain("Georgia"));
+  });
 });

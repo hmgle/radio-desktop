@@ -85,6 +85,9 @@ func ConfigurePodcasts(s *Service, dataDir string) {
 		DownloadDir: func() string {
 			return s.GetSettings().PodcastDownloadDir
 		},
+		MaxStorageBytes: func() int64 {
+			return int64(s.GetSettings().PodcastMaxStorageMB) << 20
+		},
 		RefreshHours: func() int {
 			return s.GetSettings().PodcastRefreshHours
 		},

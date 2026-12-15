@@ -1,4 +1,40 @@
+import type { CSSProperties } from "react";
 import type { PodcastTranscriptCue } from "../mygo";
+
+export const SUBTITLE_FONT_SIZE_MIN = 12;
+export const SUBTITLE_FONT_SIZE_MAX = 24;
+export const SUBTITLE_FONT_SIZE_DEFAULT = 14;
+
+export type SubtitleFontFamily = "system" | "serif" | "mono";
+
+export const SUBTITLE_FONT_STACKS: Record<SubtitleFontFamily, string> = {
+  system: "inherit",
+  serif: '"Georgia", "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "SimSun", serif',
+  mono: 'ui-monospace, "SF Mono", "Cascadia Mono", "Consolas", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", monospace',
+};
+
+export function clampSubtitleFontSize(size: number | undefined): number {
+  if (typeof size !== "number" || !Number.isFinite(size)) return SUBTITLE_FONT_SIZE_DEFAULT;
+  return Math.min(SUBTITLE_FONT_SIZE_MAX, Math.max(SUBTITLE_FONT_SIZE_MIN, Math.round(size)));
+}
+
+export function normalizeSubtitleFontFamily(family: string | undefined): SubtitleFontFamily {
+  if (family === "serif" || family === "mono") return family;
+  return "system";
+}
+
+export function subtitleTextStyle(
+  fontSize: number | undefined,
+  fontFamily: string | undefined,
+  _variant: "bar" | "list" = "bar",
+): CSSProperties {
+  const clamped = clampSubtitleFontSize(fontSize);
+  const familyKey = normalizeSubtitleFontFamily(fontFamily);
+  return {
+    fontSize: `${clamped}px`,
+    fontFamily: SUBTITLE_FONT_STACKS[familyKey],
+  };
+}
 
 export interface CueLookupResult {
   /** All cue indices currently active (startMs <= posMs < endMs), sorted ascending. */

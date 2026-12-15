@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import { useEffect, useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { errorText } from "../../i18n";
@@ -7,7 +8,7 @@ import { useSettings } from "../../settings";
 import { useRadio } from "../../store";
 import { usePlaybackTime } from "../../stores/playbackTime";
 import { usePodcast } from "../../stores/podcast";
-import { isSpeechSetupError, SubtitleIndex } from "../../utils/subtitles";
+import { isSpeechSetupError, SubtitleIndex, subtitleTextStyle } from "../../utils/subtitles";
 import { formatTimeSec } from "./format";
 
 const EMPTY_CUES: PodcastTranscriptCue[] = [];
@@ -23,10 +24,12 @@ function ActiveCaptionLine({
   cues,
   isGenerating,
   isLoadingModel,
+  captionStyle,
 }: {
   cues: PodcastTranscriptCue[];
   isGenerating: boolean;
   isLoadingModel: boolean;
+  captionStyle: CSSProperties;
 }) {
   const currentTime = usePlaybackTime((s) => s.currentTime);
   const index = useMemo(() => new SubtitleIndex(cues), [cues]);
@@ -36,7 +39,8 @@ function ActiveCaptionLine({
     const text = activeIndices.map((i) => cues[i]!.text).join(" · ");
     return (
       <p
-        className="line-clamp-2 text-center text-sm font-medium leading-snug text-neutral-900 dark:text-neutral-100"
+        style={captionStyle}
+        className="line-clamp-2 text-center font-medium leading-snug text-neutral-900 dark:text-neutral-100"
         title={text}
       >
         {text}
@@ -47,7 +51,8 @@ function ActiveCaptionLine({
     const text = cues[anchorIndex]!.text;
     return (
       <p
-        className="line-clamp-2 text-center text-sm leading-snug text-neutral-500 dark:text-neutral-400"
+        style={captionStyle}
+        className="line-clamp-2 text-center leading-snug text-neutral-500 dark:text-neutral-400"
         title={text}
       >
         {text}
@@ -66,7 +71,17 @@ function ActiveCaptionLine({
 }
 
 export function PodcastSubtitleBar() {
-  const showBar = useSettings((s) => s.value.subtitleShowBar);
+  const { showBar, fontSize, fontFamily } = useSettings(
+    useShallow((s) => ({
+      showBar: s.value.subtitleShowBar,
+      fontSize: s.value.subtitleFontSize,
+      fontFamily: s.value.subtitleFontFamily,
+    })),
+  );
+  const captionStyle = useMemo(
+    () => subtitleTextStyle(fontSize, fontFamily, "bar"),
+    [fontSize, fontFamily],
+  );
   const { mediaKind, episode, podcastEphemeral, openNowPlaying } = useRadio(
     useShallow((s) => ({
       mediaKind: s.mediaKind,
@@ -142,7 +157,12 @@ export function PodcastSubtitleBar() {
       {/* Center: live caption or empty-state quick actions */}
       <div className="min-w-0 flex-1">
         {cues.length > 0 || jobActive ? (
-          <ActiveCaptionLine cues={cues} isGenerating={isGenerating} isLoadingModel={isLoadingModel} />
+          <ActiveCaptionLine
+            cues={cues}
+            isGenerating={isGenerating}
+            isLoadingModel={isLoadingModel}
+            captionStyle={captionStyle}
+          />
         ) : loading ? (
           <p className="text-center text-xs text-neutral-500">{m.loading()}</p>
         ) : (

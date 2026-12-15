@@ -5,6 +5,13 @@ import { messages as m } from "../locales";
 import { Service } from "../mygo";
 import { useSettings } from "../settings";
 import { usePodcast } from "../stores/podcast";
+import {
+  clampSubtitleFontSize,
+  normalizeSubtitleFontFamily,
+  SUBTITLE_FONT_SIZE_MAX,
+  SUBTITLE_FONT_SIZE_MIN,
+  subtitleTextStyle,
+} from "../utils/subtitles";
 import { formatBytes } from "./podcast/format";
 import { SettingsGroup, SettingsRow, settingsControl } from "./SettingsPage";
 
@@ -469,6 +476,85 @@ export function SubtitleSettings() {
                 </div>
               );
             })}
+          </div>
+        </div>
+
+        {/* Subtitle Display: Font Size & Font Family */}
+        <SettingsRow label={m.subtitleFontSize()} hint={m.subtitleFontSizeHint()}>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              aria-label={m.subtitleFontSizeDecrease()}
+              disabled={clampSubtitleFontSize(value.subtitleFontSize) <= SUBTITLE_FONT_SIZE_MIN}
+              onClick={() =>
+                void update({
+                  subtitleFontSize: Math.max(
+                    SUBTITLE_FONT_SIZE_MIN,
+                    clampSubtitleFontSize(value.subtitleFontSize) - 1,
+                  ),
+                })
+              }
+              className={`${settingsControl} px-2 py-1 text-xs`}
+            >
+              A-
+            </button>
+            <input
+              type="range"
+              aria-label={m.subtitleFontSize()}
+              min={SUBTITLE_FONT_SIZE_MIN}
+              max={SUBTITLE_FONT_SIZE_MAX}
+              step={1}
+              value={clampSubtitleFontSize(value.subtitleFontSize)}
+              onChange={(e) => void update({ subtitleFontSize: Number(e.target.value) })}
+              className="h-1.5 w-24 cursor-pointer accent-[var(--accent)]"
+            />
+            <button
+              type="button"
+              aria-label={m.subtitleFontSizeIncrease()}
+              disabled={clampSubtitleFontSize(value.subtitleFontSize) >= SUBTITLE_FONT_SIZE_MAX}
+              onClick={() =>
+                void update({
+                  subtitleFontSize: Math.min(
+                    SUBTITLE_FONT_SIZE_MAX,
+                    clampSubtitleFontSize(value.subtitleFontSize) + 1,
+                  ),
+                })
+              }
+              className={`${settingsControl} px-2 py-1 text-xs`}
+            >
+              A+
+            </button>
+            <span className="w-10 text-right text-xs font-medium tabular-nums text-neutral-600 dark:text-neutral-300">
+              {clampSubtitleFontSize(value.subtitleFontSize)}px
+            </span>
+          </div>
+        </SettingsRow>
+
+        <SettingsRow label={m.subtitleFontFamily()} hint={m.subtitleFontFamilyHint()}>
+          <select
+            aria-label={m.subtitleFontFamily()}
+            className={settingsControl}
+            value={normalizeSubtitleFontFamily(value.subtitleFontFamily)}
+            onChange={(e) => void update({ subtitleFontFamily: e.target.value })}
+          >
+            <option value="system">{m.subtitleFontSystem()}</option>
+            <option value="serif">{m.subtitleFontSerif()}</option>
+            <option value="mono">{m.subtitleFontMono()}</option>
+          </select>
+        </SettingsRow>
+
+        <div className="px-4 py-3">
+          <div className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
+            {m.subtitleFontPreviewLabel()}
+          </div>
+          <div className="mt-1.5 rounded-lg border border-neutral-200 bg-neutral-100/80 px-3 py-2.5 text-center dark:border-neutral-800 dark:bg-neutral-950/70">
+            <p
+              data-testid="subtitle-style-preview"
+              style={subtitleTextStyle(value.subtitleFontSize, value.subtitleFontFamily, "bar")}
+              className="font-medium leading-snug text-neutral-900 dark:text-neutral-100"
+            >
+              {m.subtitleFontPreviewSample()}
+            </p>
           </div>
         </div>
 

@@ -455,6 +455,7 @@ export interface Settings {
   podcastSpeed: number;
   podcastAutoNext: boolean;
   podcastDownloadDir: string;
+  podcastMaxStorageMB: number;
   subtitleModel: string;
   subtitleLanguage: string;
   subtitleThreads: number;
@@ -463,6 +464,8 @@ export interface Settings {
   subtitleUvPath: string;
   subtitleFfmpegPath: string;
   subtitleShowBar: boolean;
+  subtitleFontSize: number;
+  subtitleFontFamily: string;
 }
 
 /**
@@ -483,6 +486,7 @@ export interface SettingsPatch {
   podcastSpeed?: number;
   podcastAutoNext?: boolean;
   podcastDownloadDir?: string;
+  podcastMaxStorageMB?: number;
   subtitleModel?: string;
   subtitleLanguage?: string;
   subtitleThreads?: number;
@@ -491,6 +495,8 @@ export interface SettingsPatch {
   subtitleUvPath?: string;
   subtitleFfmpegPath?: string;
   subtitleShowBar?: boolean;
+  subtitleFontSize?: number;
+  subtitleFontFamily?: string;
 }
 
 /**
@@ -541,6 +547,38 @@ export interface Status {
   lastSyncAt: number;
   catalogSize: number;
   syncing: boolean;
+}
+
+export interface StorageCleanupResult {
+  rule: string;
+  removedCount: number;
+  freedBytes: number;
+  skippedActive: number;
+}
+
+export interface StorageSummary {
+  audioBytes: number;
+  audioCompletedBytes: number;
+  audioPartialBytes: number;
+  audioCompletedCount: number;
+  audioActiveCount: number;
+  playedAudioBytes: number;
+  playedAudioCount: number;
+  partialReclaimBytes: number;
+  partialReclaimCount: number;
+  speechModelsBytes: number;
+  speechModelsInstalled: number;
+  speechRuntimeBytes: number;
+  speechTempBytes: number;
+  transcriptCacheBytes: number;
+  transcriptCacheCount: number;
+  transcriptReclaimBytes: number;
+  transcriptReclaimCount: number;
+  totalBytes: number;
+  maxStorageBytes: number;
+  availableBytes: number;
+  downloadDir: string;
+  dataDir: string;
 }
 
 /** SyncResult is the outcome of a catalog sync. */
@@ -872,6 +910,16 @@ export const Service = {
   speechSetupRuntime: bind<[], void>("Service.SpeechSetupRuntime", () => []),
   /** SpeechVerifyModel runs full SHA-256 verification on modelID and silero-vad. */
   speechVerifyModel: bind<[string], void>("Service.SpeechVerifyModel", (modelID: string) => [modelID]),
+  /**
+   * StorageCleanup executes a rule-based storage cleanup action:
+   * "played", "stale_partials", "all_downloads", or "transcript_cache".
+   */
+  storageCleanup: bind<[string], StorageCleanupResult>("Service.StorageCleanup", (rule: string) => [rule]),
+  /**
+   * StorageGetSummary returns disk usage across offline podcast downloads,
+   * local speech models/runtime, and cached subtitles, along with reclaimable totals.
+   */
+  storageGetSummary: bind<[], StorageSummary>("Service.StorageGetSummary", () => []),
   /**
    * SyncNow starts a background catalog sync. It returns immediately; the
    * UI follows progress via the syncProgress/syncDone events. On an empty

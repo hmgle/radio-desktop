@@ -1935,6 +1935,174 @@ export interface Messages {
    * `Open download page`
    */
   webViewMissingDownload(): string;
+  /**
+   * `Offline download storage limit reached. Clean up downloads or raise the limit in Settings.`
+   */
+  podcastStorageLimitExceeded(): string;
+  /**
+   * `Subtitle font size`
+   */
+  subtitleFontSize(): string;
+  /**
+   * `Applies to the live subtitle bar and full transcript view (12–24 px).`
+   */
+  subtitleFontSizeHint(): string;
+  /**
+   * `Decrease subtitle font size`
+   */
+  subtitleFontSizeDecrease(): string;
+  /**
+   * `Increase subtitle font size`
+   */
+  subtitleFontSizeIncrease(): string;
+  /**
+   * `Subtitle font`
+   */
+  subtitleFontFamily(): string;
+  /**
+   * `Cross-platform font style preset for captions and transcripts.`
+   */
+  subtitleFontFamilyHint(): string;
+  /**
+   * `System default (Sans-serif)`
+   */
+  subtitleFontSystem(): string;
+  /**
+   * `Serif`
+   */
+  subtitleFontSerif(): string;
+  /**
+   * `Monospace`
+   */
+  subtitleFontMono(): string;
+  /**
+   * `Preview`
+   */
+  subtitleFontPreviewLabel(): string;
+  /**
+   * `Welcome back to the show — live captions scale smoothly.`
+   */
+  subtitleFontPreviewSample(): string;
+  /**
+   * `Storage & Cache`
+   */
+  storageGroup(): string;
+  /**
+   * `Disk usage overview`
+   */
+  storageOverviewTitle(): string;
+  /**
+   * `{used} used · {free} free on disk`
+   */
+  storageTotalUsed(used: string, free: string): string;
+  /**
+   * `Offline podcast audio`
+   */
+  storageOfflineAudio(): string;
+  /**
+   * `{completed, number} episodes downloaded`
+   */
+  storageOfflineAudioMeta(completed: number): string;
+  /**
+   * `{completed, number} episodes · {partial} incomplete cache`
+   */
+  storageOfflineAudioPartialMeta(completed: number, partial: string): string;
+  /**
+   * `{count, number} played ({size}) reclaimable`
+   */
+  storagePlayedReclaimable(count: number, size: string): string;
+  /**
+   * `Speech models & runtime`
+   */
+  storageSpeechModels(): string;
+  /**
+   * `{count, number} models installed · runtime {runtime}`
+   */
+  storageSpeechModelsMeta(count: number, runtime: string): string;
+  /**
+   * `Manage models`
+   */
+  storageManageModels(): string;
+  /**
+   * `Subtitle cache`
+   */
+  storageTranscriptCache(): string;
+  /**
+   * `{count, number} cached files`
+   */
+  storageTranscriptCacheMeta(count: number): string;
+  /**
+   * `Offline audio storage limit`
+   */
+  storageLimit(): string;
+  /**
+   * `Automatically cleans up the oldest played episodes when exceeded. Unplayed downloads are never deleted automatically.`
+   */
+  storageLimitHint(): string;
+  /**
+   * `Unlimited`
+   */
+  storageLimitUnlimited(): string;
+  /**
+   * `Custom (MB)`
+   */
+  storageLimitCustom(): string;
+  /**
+   * `{used} / {limit} limit`
+   */
+  storageLimitUsage(used: string, limit: string): string;
+  /**
+   * `Offline audio currently exceeds your {limit} limit. Clean up downloads or raise the limit.`
+   */
+  storageLimitExceededBanner(limit: string): string;
+  /**
+   * `Quick cleanup`
+   */
+  storageCleanupTitle(): string;
+  /**
+   * `Currently playing episodes and active transcriptions are always protected.`
+   */
+  storageCleanupHint(): string;
+  /**
+   * `Clean played episodes`
+   */
+  storageCleanPlayed(): string;
+  /**
+   * `Clean incomplete downloads`
+   */
+  storageCleanPartials(): string;
+  /**
+   * `Clear subtitle cache`
+   */
+  storageCleanTranscripts(): string;
+  /**
+   * `Remove cached subtitle files? This deletes RSS-fetched captions, locally generated ASR subtitles and partial progress, and imported subtitles (they will need to be re-generated or re-imported). Subtitles for the currently playing episode and any active transcription will be kept.`
+   */
+  storageConfirmCleanTranscripts(): string;
+  /**
+   * `Clear all offline audio`
+   */
+  storageCleanAllAudio(): string;
+  /**
+   * `Remove all downloaded offline audio files? Currently playing episodes and active downloads will be kept.`
+   */
+  storageConfirmCleanAllAudio(): string;
+  /**
+   * `Cleaned {count, number} items, freed {size}.`
+   */
+  storageCleanupDone(count: number, size: string): string;
+  /**
+   * `Cleaned {count, number} items, freed {size} ({skipped, number} active items kept).`
+   */
+  storageCleanupDoneWithSkipped(count: number, size: string, skipped: number): string;
+  /**
+   * `Nothing to clean up.`
+   */
+  storageCleanupNothing(): string;
+  /**
+   * `Storage settings`
+   */
+  storageManageButton(): string;
 }
 
 const catalog = createCatalog<Messages>({
@@ -2428,6 +2596,48 @@ const catalog = createCatalog<Messages>({
     "webViewMissingLinuxDetail": [],
     "webViewMissingOtherDetail": [],
     "webViewMissingDownload": [],
+    "podcastStorageLimitExceeded": [],
+    "subtitleFontSize": [],
+    "subtitleFontSizeHint": [],
+    "subtitleFontSizeDecrease": [],
+    "subtitleFontSizeIncrease": [],
+    "subtitleFontFamily": [],
+    "subtitleFontFamilyHint": [],
+    "subtitleFontSystem": [],
+    "subtitleFontSerif": [],
+    "subtitleFontMono": [],
+    "subtitleFontPreviewLabel": [],
+    "subtitleFontPreviewSample": [],
+    "storageGroup": [],
+    "storageOverviewTitle": [],
+    "storageTotalUsed": ["used", "free"],
+    "storageOfflineAudio": [],
+    "storageOfflineAudioMeta": ["completed"],
+    "storageOfflineAudioPartialMeta": ["completed", "partial"],
+    "storagePlayedReclaimable": ["count", "size"],
+    "storageSpeechModels": [],
+    "storageSpeechModelsMeta": ["count", "runtime"],
+    "storageManageModels": [],
+    "storageTranscriptCache": [],
+    "storageTranscriptCacheMeta": ["count"],
+    "storageLimit": [],
+    "storageLimitHint": [],
+    "storageLimitUnlimited": [],
+    "storageLimitCustom": [],
+    "storageLimitUsage": ["used", "limit"],
+    "storageLimitExceededBanner": ["limit"],
+    "storageCleanupTitle": [],
+    "storageCleanupHint": [],
+    "storageCleanPlayed": [],
+    "storageCleanPartials": [],
+    "storageCleanTranscripts": [],
+    "storageConfirmCleanTranscripts": [],
+    "storageCleanAllAudio": [],
+    "storageConfirmCleanAllAudio": [],
+    "storageCleanupDone": ["count", "size"],
+    "storageCleanupDoneWithSkipped": ["count", "size", "skipped"],
+    "storageCleanupNothing": [],
+    "storageManageButton": [],
   },
   messages: {
     "en": {
@@ -2914,6 +3124,48 @@ const catalog = createCatalog<Messages>({
       "webViewMissingLinuxDetail": "Install WebKitGTK with your package manager (libwebkit2gtk-4.1-0 on Debian or Ubuntu), then restart Radio Desktop.",
       "webViewMissingOtherDetail": "Radio Desktop cannot use the system WebView. Check for system updates, then restart Radio Desktop.",
       "webViewMissingDownload": "Open download page",
+      "podcastStorageLimitExceeded": "Offline download storage limit reached. Clean up downloads or raise the limit in Settings.",
+      "subtitleFontSize": "Subtitle font size",
+      "subtitleFontSizeHint": "Applies to the live subtitle bar and full transcript view (12–24 px).",
+      "subtitleFontSizeDecrease": "Decrease subtitle font size",
+      "subtitleFontSizeIncrease": "Increase subtitle font size",
+      "subtitleFontFamily": "Subtitle font",
+      "subtitleFontFamilyHint": "Cross-platform font style preset for captions and transcripts.",
+      "subtitleFontSystem": "System default (Sans-serif)",
+      "subtitleFontSerif": "Serif",
+      "subtitleFontMono": "Monospace",
+      "subtitleFontPreviewLabel": "Preview",
+      "subtitleFontPreviewSample": "Welcome back to the show — live captions scale smoothly.",
+      "storageGroup": "Storage & Cache",
+      "storageOverviewTitle": "Disk usage overview",
+      "storageTotalUsed": "{used} used · {free} free on disk",
+      "storageOfflineAudio": "Offline podcast audio",
+      "storageOfflineAudioMeta": "{completed, number} episodes downloaded",
+      "storageOfflineAudioPartialMeta": "{completed, number} episodes · {partial} incomplete cache",
+      "storagePlayedReclaimable": "{count, number} played ({size}) reclaimable",
+      "storageSpeechModels": "Speech models & runtime",
+      "storageSpeechModelsMeta": "{count, number} models installed · runtime {runtime}",
+      "storageManageModels": "Manage models",
+      "storageTranscriptCache": "Subtitle cache",
+      "storageTranscriptCacheMeta": "{count, number} cached files",
+      "storageLimit": "Offline audio storage limit",
+      "storageLimitHint": "Automatically cleans up the oldest played episodes when exceeded. Unplayed downloads are never deleted automatically.",
+      "storageLimitUnlimited": "Unlimited",
+      "storageLimitCustom": "Custom (MB)",
+      "storageLimitUsage": "{used} / {limit} limit",
+      "storageLimitExceededBanner": "Offline audio currently exceeds your {limit} limit. Clean up downloads or raise the limit.",
+      "storageCleanupTitle": "Quick cleanup",
+      "storageCleanupHint": "Currently playing episodes and active transcriptions are always protected.",
+      "storageCleanPlayed": "Clean played episodes",
+      "storageCleanPartials": "Clean incomplete downloads",
+      "storageCleanTranscripts": "Clear subtitle cache",
+      "storageConfirmCleanTranscripts": "Remove cached subtitle files? This deletes RSS-fetched captions, locally generated ASR subtitles and partial progress, and imported subtitles (they will need to be re-generated or re-imported). Subtitles for the currently playing episode and any active transcription will be kept.",
+      "storageCleanAllAudio": "Clear all offline audio",
+      "storageConfirmCleanAllAudio": "Remove all downloaded offline audio files? Currently playing episodes and active downloads will be kept.",
+      "storageCleanupDone": "Cleaned {count, number} items, freed {size}.",
+      "storageCleanupDoneWithSkipped": "Cleaned {count, number} items, freed {size} ({skipped, number} active items kept).",
+      "storageCleanupNothing": "Nothing to clean up.",
+      "storageManageButton": "Storage settings",
     },
     "zh-CN": {
       "errorDetails": "错误详情",
@@ -3399,6 +3651,48 @@ const catalog = createCatalog<Messages>({
       "webViewMissingLinuxDetail": "请使用系统软件包管理器安装 WebKitGTK（在 Debian 或 Ubuntu 上为 libwebkit2gtk-4.1-0），然后重新启动 Radio Desktop。",
       "webViewMissingOtherDetail": "Radio Desktop 无法使用系统 WebView。请检查系统更新，然后重新启动 Radio Desktop。",
       "webViewMissingDownload": "打开下载页面",
+      "podcastStorageLimitExceeded": "已达到离线音频缓存上限，请清理已下载单集或在设置中调高上限。",
+      "subtitleFontSize": "字幕字号",
+      "subtitleFontSizeHint": "同时应用于底部实时字幕条与完整字幕列表（12–24 px）。",
+      "subtitleFontSizeDecrease": "减小字幕字号",
+      "subtitleFontSizeIncrease": "增大字幕字号",
+      "subtitleFontFamily": "字幕字体",
+      "subtitleFontFamilyHint": "跨平台字幕字体风格预设，无需依赖系统字体列表。",
+      "subtitleFontSystem": "系统默认（无衬线）",
+      "subtitleFontSerif": "衬线体",
+      "subtitleFontMono": "等宽体",
+      "subtitleFontPreviewLabel": "效果预览",
+      "subtitleFontPreviewSample": "欢迎收听本期播客 — Welcome back to the show，字幕字号与字体实时生效。",
+      "storageGroup": "存储空间与缓存",
+      "storageOverviewTitle": "本地存储概览",
+      "storageTotalUsed": "已占用 {used} · 磁盘剩余 {free}",
+      "storageOfflineAudio": "离线播客音频",
+      "storageOfflineAudioMeta": "已下载 {completed, number} 集",
+      "storageOfflineAudioPartialMeta": "已下载 {completed, number} 集 · 未完成缓存 {partial}",
+      "storagePlayedReclaimable": "其中已播完 {count, number} 集（可释放 {size}）",
+      "storageSpeechModels": "语音模型与引擎",
+      "storageSpeechModelsMeta": "已安装 {count, number} 个模型 · 运行时 {runtime}",
+      "storageManageModels": "管理模型",
+      "storageTranscriptCache": "字幕缓存",
+      "storageTranscriptCacheMeta": "{count, number} 个缓存文件",
+      "storageLimit": "离线音频缓存上限",
+      "storageLimitHint": "超出上限时自动按时间清理最旧的已播完单集；未播完单集不会被自动删除。",
+      "storageLimitUnlimited": "不限",
+      "storageLimitCustom": "自定义 (MB)",
+      "storageLimitUsage": "{used} / 上限 {limit}",
+      "storageLimitExceededBanner": "当前离线音频已超出 {limit} 上限，可一键清理已播完单集或调高上限。",
+      "storageCleanupTitle": "按规则一键清理",
+      "storageCleanupHint": "正在播放的单集与正在转写的任务将始终受到保护。",
+      "storageCleanPlayed": "清理已播完单集",
+      "storageCleanPartials": "清理未完成缓存",
+      "storageCleanTranscripts": "清理字幕缓存",
+      "storageConfirmCleanTranscripts": "确定清理字幕缓存吗？此操作会删除 RSS 字幕缓存、本地语音识别生成的字幕及中断进度，以及手动导入的字幕（后续需重新转写或重新导入）。正在播放的单集与正在转写的任务将被保留。",
+      "storageCleanAllAudio": "清空全部离线音频",
+      "storageConfirmCleanAllAudio": "确定删除所有已下载的离线播客音频吗？正在播放和下载中的单集将被保留。",
+      "storageCleanupDone": "已清理 {count, number} 项，释放 {size}。",
+      "storageCleanupDoneWithSkipped": "已清理 {count, number} 项，释放 {size}（保留 {skipped, number} 项活动内容）。",
+      "storageCleanupNothing": "当前没有可清理的内容。",
+      "storageManageButton": "存储治理",
     },
   },
 });

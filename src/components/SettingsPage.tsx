@@ -2,6 +2,7 @@ import { SleepTimerControl } from "./SleepTimerControl";
 import { ClearHistoryRow } from "./ClearHistoryRow";
 import { ErrorDetails } from "./ErrorDetails";
 import { ProxySettings } from "./ProxySettings";
+import { StorageSettings } from "./StorageSettings";
 import { SubtitleSettings } from "./SubtitleSettings";
 import { UpdateSettings } from "./UpdateSettings";
 import { useState, type ReactNode } from "react";
@@ -229,6 +230,8 @@ export function SettingsPage() {
           </SettingsGroup>
 
           <SubtitleSettings />
+
+          <StorageSettings />
 
           <ProxySettings />
 

@@ -96,6 +96,56 @@ func TempDir(dataDir string) string {
 	return filepath.Join(RootDir(dataDir), "tmp")
 }
 
+// StorageUsage reports actual disk footprint of speech models, native runtime,
+// and temporary decoded PCM chunks under <dataDir>/speech.
+type StorageUsage struct {
+	ModelsBytes     int64
+	ModelsInstalled int
+	RuntimeBytes    int64
+	TempBytes       int64
+}
+
+func dirRegularBytes(root string) int64 {
+	var total int64
+	_ = filepath.WalkDir(root, func(_ string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !d.Type().IsRegular() {
+			return nil
+		}
+		if info, ierr := d.Info(); ierr == nil {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
+}
+
+// StorageUsage scans the speech directories without taking exclusive locks.
+func (m *Manager) StorageUsage(cfg Config) StorageUsage {
+	cfg = cfg.normalized()
+	root := RootDir(cfg.DataDir)
+	var runtimeBytes int64
+	if entries, err := os.ReadDir(root); err == nil {
+		for _, entry := range entries {
+			if entry.IsDir() && strings.HasPrefix(entry.Name(), "runtime") {
+				runtimeBytes += dirRegularBytes(filepath.Join(root, entry.Name()))
+			}
+		}
+	}
+	u := StorageUsage{
+		ModelsBytes:  dirRegularBytes(filepath.Join(root, "models")),
+		RuntimeBytes: runtimeBytes,
+		TempBytes:    dirRegularBytes(TempDir(cfg.DataDir)),
+	}
+	if models, err := m.ListModels(cfg); err == nil {
+		for _, item := range models {
+			if item.Present {
+				u.ModelsInstalled++
+			}
+		}
+	}
+	return u
+}
+
 func modelFilePath(dataDir, modelID, rel string) string {
 	return filepath.Join(ModelDir(dataDir, modelID), filepath.FromSlash(rel))
 }
