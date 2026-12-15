@@ -853,7 +853,7 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
   }, []);
 
   useLayoutEffect(() => {
-    if (follow || trimmedSearch) return;
+    if (follow) return;
     const anchor = anchorStateRef.current;
     const container = listRef.current;
     if (!anchor || !anchor.key || !container) return;
@@ -873,13 +873,13 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
         container.scrollTop = Math.max(0, container.scrollTop + shift);
       }
     }
-  }, [cues, follow, trimmedSearch]);
+  }, [cues, follow, trimmedSearch, subtitleFontSize, subtitleFontFamily]);
 
   useEffect(() => {
     if (follow && !trimmedSearch && activeRef.current) {
       activeRef.current.scrollIntoView?.({ block: "center", behavior: "smooth" });
     }
-  }, [primaryIdx, follow, trimmedSearch]);
+  }, [primaryIdx, follow, trimmedSearch, subtitleFontSize, subtitleFontFamily]);
 
   useEffect(() => {
     if (!exportedNote) return;
@@ -973,11 +973,12 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
                 aria-label={m.subtitleFontSizeDecrease()}
                 title={m.subtitleFontSizeDecrease()}
                 disabled={clampedFontSize <= SUBTITLE_FONT_SIZE_MIN}
-                onClick={() =>
+                onClick={() => {
+                  if (!follow) captureReadingAnchor();
                   void useSettings.getState().update({
                     subtitleFontSize: Math.max(SUBTITLE_FONT_SIZE_MIN, clampedFontSize - 2),
-                  })
-                }
+                  });
+                }}
                 className="px-2 py-1 text-[11px] hover:bg-neutral-100 disabled:opacity-40 dark:hover:bg-neutral-800"
               >
                 A-
@@ -987,11 +988,12 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
                 aria-label={m.subtitleFontSizeIncrease()}
                 title={m.subtitleFontSizeIncrease()}
                 disabled={clampedFontSize >= SUBTITLE_FONT_SIZE_MAX}
-                onClick={() =>
+                onClick={() => {
+                  if (!follow) captureReadingAnchor();
                   void useSettings.getState().update({
                     subtitleFontSize: Math.min(SUBTITLE_FONT_SIZE_MAX, clampedFontSize + 2),
-                  })
-                }
+                  });
+                }}
                 className="border-l border-neutral-300 px-2 py-1 text-[11px] hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
               >
                 A+
@@ -1000,7 +1002,11 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
             <button
               type="button"
               onClick={() => {
-                anchorStateRef.current = null;
+                if (follow) {
+                  captureReadingAnchor();
+                } else {
+                  anchorStateRef.current = null;
+                }
                 setFollow((f) => !f);
               }}
               className={`rounded-lg px-2.5 py-1 text-[11px] ${
@@ -1063,7 +1069,10 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
           <input
             type="search"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              anchorStateRef.current = null;
+              setSearch(e.target.value);
+            }}
             placeholder={m.podcastSubtitleSearchPlaceholder()}
             aria-label={m.podcastSubtitleSearchPlaceholder()}
             className="h-8 min-w-0 flex-1 rounded-lg border border-neutral-300 bg-white px-2.5 text-xs outline-none focus:border-[var(--accent)] dark:border-neutral-700 dark:bg-neutral-800"

@@ -160,8 +160,8 @@ describe("subtitle typography helpers", () => {
       fontSize: "18px",
       fontFamily: expect.stringContaining("Georgia"),
     });
-    expect(subtitleTextStyle(18, "mono", "list")).toEqual({
-      fontSize: "16px",
+    expect(subtitleTextStyle(14, "mono", "list")).toEqual({
+      fontSize: "14px",
       fontFamily: expect.stringContaining("monospace"),
     });
     expect(subtitleTextStyle(12, "system", "list")).toEqual({

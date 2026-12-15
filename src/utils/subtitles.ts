@@ -26,13 +26,12 @@ export function normalizeSubtitleFontFamily(family: string | undefined): Subtitl
 export function subtitleTextStyle(
   fontSize: number | undefined,
   fontFamily: string | undefined,
-  variant: "bar" | "list" = "bar",
+  _variant: "bar" | "list" = "bar",
 ): CSSProperties {
   const clamped = clampSubtitleFontSize(fontSize);
-  const effectiveSize = variant === "list" ? Math.max(SUBTITLE_FONT_SIZE_MIN, clamped - 2) : clamped;
   const familyKey = normalizeSubtitleFontFamily(fontFamily);
   return {
-    fontSize: `${effectiveSize}px`,
+    fontSize: `${clamped}px`,
     fontFamily: SUBTITLE_FONT_STACKS[familyKey],
   };
 }
