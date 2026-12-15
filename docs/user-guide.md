@@ -117,6 +117,8 @@ No Radio Desktop account is required. The app stores the catalog, favorites, cus
 | Linux | `${XDG_CONFIG_HOME:-~/.config}/radio-desktop/` |
 | Windows | `%APPDATA%\radio-desktop\` |
 
+**Upgrading to 0.6.5** automatically migrates the database to schema v5 on first launch. Versions 0.6.4 and earlier cannot open it. To keep the option to downgrade, back up the data directory before upgrading. Restoring this backup will discard changes made after the backup.
+
 To back up or restore, **quit the app completely** and copy the entire directory, including any `radio.db-wal` and `radio.db-shm` files that remain (and the `podcasts/` offline audio subfolder if desired). Hiding the window is not quitting. Podcast subscriptions can also be exported and imported via OPML 2.0.
 
 Network connections include Radio Browser server discovery and catalog downloads, a Radio Browser click report when a directory station starts playing, station audio streams, an extra ICY metadata connection where applicable, station/track artwork requests, Apple Podcasts search/charts requests when browsing Discover, podcast RSS/Atom feed refreshes and enclosure/chapter/transcript downloads, and GitHub Releases update checks/downloads (when automatic updates are enabled or checked manually). HLS resources loaded by hls.js are requested through the Go backend. Those services can see your IP address and their requested resources. Browsing cached radio stations and local podcast libraries is offline. Some streams use unencrypted HTTP.

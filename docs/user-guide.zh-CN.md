@@ -107,6 +107,8 @@ macOS 使用 Cmd，Linux 和 Windows 使用 Ctrl。
 | Linux | `${XDG_CONFIG_HOME:-~/.config}/radio-desktop/` |
 | Windows | `%APPDATA%\radio-desktop\` |
 
+**升级到 0.6.5** 后首次启动会自动将数据库升级至 v5。0.6.4 及更早版本无法打开升级后的数据库。如需保留回退能力，请在升级前备份数据目录。恢复旧备份会丢失备份之后的更改。
+
 备份或恢复前，先**完全退出应用**，再复制整个目录，包括可能残留的 `radio.db-wal`、`radio.db-shm`（以及按需备份 `podcasts/` 离线音频子目录）。隐藏窗口不等于退出。播客订阅列表也可通过 OPML 2.0 导入导出。
 
 网络请求包括 Radio Browser 服务器发现与目录下载、目录电台成功起播后的点击上报、音频流、适用时的额外 ICY 元数据连接、台标和曲目封面、浏览播客发现时的 Apple Podcasts 搜索/榜单请求、播客 RSS/Atom 刷新与音频/章节/字幕下载，以及（启用自动更新或手动检查更新时的）GitHub Releases 更新检查与下载。hls.js 加载的 HLS 资源通过 Go 后端获取。服务方可看到 IP 和相应请求，缓存电台目录与本地播客资料库均支持离线浏览。部分音频流使用未加密的 HTTP。

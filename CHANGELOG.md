@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.6.5 — 2026-12-15
+
+### 长字幕阅读与离线播客分页
+
+- 「正在播放」的字幕面板只渲染视口附近的字幕。滚动长列表时减少布局测量，切换字号、调整窗口宽度或补入较早的字幕时保持阅读位置。支持用 Home、End 和翻页键浏览，恢复跟随后会回到当前播放行。
+- 「仅显示已下载」筛选只加载当前页的完整单集详情，同一次查询中相同路径只检查一次。删除或清空音频文件后，下一次查询会更新列表和总数。
+
+### 升级前请注意
+
+首次启动会自动将本地数据库升级至 v5。**0.6.4 及更早版本无法打开升级后的数据库。** 如需保留回退能力，请在升级前完全退出应用，按[备份说明](https://github.com/hmgle/radio-desktop/blob/v0.6.5/docs/user-guide.zh-CN.md)备份整个数据目录。回退时需恢复旧备份，升级后的新增记录不会随之保留。
+
+**Before upgrading** — Version 0.6.5 improves scrolling through long transcripts and paging through downloaded episodes. First launch upgrades the local database to schema v5. Versions 0.6.4 and earlier cannot open it. To keep the option to downgrade, quit the app and [back up the entire data directory](https://github.com/hmgle/radio-desktop/blob/v0.6.5/docs/user-guide.md) before upgrading.
+
+### 验证范围
+
+- Windows 安装程序未签名。macOS 和 Windows 实机安装、完整播放流程及跨版本应用内更新尚未验证。
+
 ## 0.6.4 — 2026-12-15
 
 ### 离线下载与缓存的空间治理面板
