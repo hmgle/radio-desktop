@@ -908,3 +908,24 @@ func TestSchemaV4ToV5MigrationBackfillsDownloadedValidationColumns(t *testing.T)
 		t.Fatalf("unexpected migrated DownloadedOnly page: %+v", page)
 	}
 }
+
+func TestOfflineFileCheckerKeepsLiteralParentPath(t *testing.T) {
+	// Traversing ".." after a symlink may reach a different directory
+	// than filepath.Clean would suggest.
+	dir := t.TempDir()
+	prefix := filepath.Join(dir, "link") + string(os.PathSeparator) + ".." + string(os.PathSeparator)
+	check := newOfflineFileChecker(func(path string) (os.FileInfo, error) {
+		if path == filepath.Join(dir, "ok.mp3") {
+			return os.Stat(filepath.Join(dir, "ok.mp3"))
+		}
+		return nil, os.ErrNotExist
+	})
+	if err := os.WriteFile(filepath.Join(dir, "ok.mp3"), []byte("audio"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check.valid(prefix + "missing1")
+	check.valid(prefix + "missing2")
+	if !check.valid(filepath.Join(dir, "ok.mp3")) {
+		t.Fatal("missing symlink parent hid a valid file in the literal directory")
+	}
+}

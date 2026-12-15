@@ -206,13 +206,6 @@ type Store struct {
 	statFile func(string) (os.FileInfo, error)
 }
 
-func (s *Store) stat(path string) (os.FileInfo, error) {
-	if s != nil && s.statFile != nil {
-		return s.statFile(path)
-	}
-	return os.Stat(path)
-}
-
 // Open creates or opens the database at path and applies migrations.
 func Open(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
