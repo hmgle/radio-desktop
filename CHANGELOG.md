@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.6.6 — 2026-12-16
+
+### 响应式播客字幕面板与滚动跟随优化
+
+- **自适应字幕阅读区域**：取消「正在播放」完整字幕列表的固定高度上限，随窗口尺寸填充工具栏与搜索框下方的可用空间；在较矮窗口下按视口高度自适应缩放播客封面以保留播控区域。窄屏单列布局仅在显示有效字幕列表时保留最小可视高度，避免空列表下产生多余间距；切换节目详情标签页时保持左侧封面、播控栏及顶部标签位置稳定。
+- **窗口缩放与重排下的稳定跟随**：窗口宽度/高度变化、文本折行重排或跨轮行高测量更新时，自动跟随模式保持当前高亮台词在字幕列表内居中且不连带滚动外层页面；平滑跟随与窗口快速缩小并发时不再误切入手动阅读，点击或拖动滚动条可立即切回手动阅读并保留锚点位置。
+
+### 升级前请注意
+
+- 从 `0.6.5` 升级时数据库结构保持 v5 不变；从 `0.6.4` 及更早版本升级时，首次启动仍会自动将本地数据库升级至 v5，**旧版无法打开升级后的数据库**。如需保留回退能力，请在升级前完全退出应用，按[备份说明](https://github.com/hmgle/radio-desktop/blob/v0.6.6/docs/user-guide.zh-CN.md)备份整个数据目录。
+
+**Before upgrading** — Upgrading from `0.6.5` keeps the existing schema v5 database unchanged. Upgrading from `0.6.4` or earlier migrates the local database to schema v5 on first launch, which older versions cannot open; quit the app and [back up the entire data directory](https://github.com/hmgle/radio-desktop/blob/v0.6.6/docs/user-guide.md) beforehand to preserve downgrade capability.
+
+### 验证范围
+
+- Windows 安装程序未签名，macOS 未配置 Developer ID 签名与公证；macOS 和 Windows 实机安装、原生桌面 WebView 实机音频联动播放及跨版本应用内更新尚未验证。
+
 ## 0.6.5 — 2026-12-15
 
 ### 长字幕阅读与离线播客分页

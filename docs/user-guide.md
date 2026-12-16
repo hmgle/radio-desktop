@@ -117,7 +117,7 @@ No Radio Desktop account is required. The app stores the catalog, favorites, cus
 | Linux | `${XDG_CONFIG_HOME:-~/.config}/radio-desktop/` |
 | Windows | `%APPDATA%\radio-desktop\` |
 
-**Upgrading to 0.6.5** automatically migrates the database to schema v5 on first launch. Versions 0.6.4 and earlier cannot open it. To keep the option to downgrade, back up the data directory before upgrading. Restoring this backup will discard changes made after the backup.
+**Upgrading to 0.6.5 or later** automatically migrates the database to schema v5 on first launch. Versions 0.6.4 and earlier cannot open it. To keep the option to downgrade, back up the data directory before upgrading. Restoring this backup will discard changes made after the backup.
 
 To back up or restore, **quit the app completely** and copy the entire directory, including any `radio.db-wal` and `radio.db-shm` files that remain (and the `podcasts/` offline audio subfolder if desired). Hiding the window is not quitting. Podcast subscriptions can also be exported and imported via OPML 2.0.
 
