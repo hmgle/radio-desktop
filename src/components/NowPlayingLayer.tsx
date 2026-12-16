@@ -405,8 +405,12 @@ function EpisodeDetails() {
   const active = playing || playState === "connecting";
 
   return (
-    <div className="np-layer-body min-h-0 flex-1 overflow-y-auto overscroll-contain pb-8 pt-3">
-      <div className="mx-auto grid max-w-5xl gap-8 min-[640px]:grid-cols-[260px_minmax(0,1fr)] lg:gap-12">
+    <div className="np-layer-body min-h-0 flex-1 overflow-y-auto overscroll-contain pb-4 pt-3">
+      <div
+        className={`mx-auto grid gap-8 min-[640px]:grid-cols-[260px_minmax(0,1fr)] lg:gap-12 ${
+          tab === "subtitles" ? "min-h-full max-w-[88rem]" : "max-w-5xl"
+        }`}
+      >
         {/* Left column: cover, scrubber, transport */}
         <section aria-label={m.nowPlaying()} className="flex min-w-0 flex-col items-center gap-4 pt-1">
           <CoverBig artwork={episode.feedImage} isPodcast />
@@ -550,11 +554,11 @@ function EpisodeDetails() {
         {/* Right column: tabs (Show Notes / Chapters / Bookmarks / Subtitles) */}
         <section className="flex min-w-0 flex-col">
           <h3 className="break-words text-xl font-semibold tracking-tight">{episode.title}</h3>
-          <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+          <p className="mt-1 break-words text-xs text-neutral-500 dark:text-neutral-400">
             {[episode.feedTitle, episode.feedAuthor, formatPublished(episode.published)].filter(Boolean).join(" · ")}
           </p>
 
-          <div className="mt-4 flex gap-1 border-b border-neutral-200 pb-2 dark:border-neutral-800">
+          <div className="mt-4 flex flex-wrap gap-1 border-b border-neutral-200 pb-2 dark:border-neutral-800">
             {(
               podcastEphemeral
                 ? ([
@@ -586,7 +590,7 @@ function EpisodeDetails() {
             ))}
           </div>
 
-          <div className="mt-4 min-h-0 flex-1">
+          <div className="mt-4 flex flex-auto flex-col">
             {tab === "notes" && (
               <div className="space-y-4">
                 <p className="whitespace-pre-line text-sm leading-relaxed text-neutral-700 dark:text-neutral-300">
@@ -903,8 +907,7 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
   keyToIndexRef.current = keyToIndex;
 
   const effectiveViewportHeight = viewportHeight > 0 ? viewportHeight : SUBTITLE_FALLBACK_VIEWPORT_HEIGHT;
-  const effectiveViewportHeightRef = useRef(effectiveViewportHeight);
-  effectiveViewportHeightRef.current = effectiveViewportHeight;
+  const committedViewportHeightRef = useRef(effectiveViewportHeight);
 
   const maxScrollTop = Math.max(0, heightTable.totalHeight() + SUBTITLE_LIST_PADDING * 2 - effectiveViewportHeight);
 
@@ -913,7 +916,12 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
   let renderScrollTop = Math.min(maxScrollTop, Math.max(0, scrollTopRef.current));
   const itemsChangedThisRender = prevVisibleItemsRef.current !== visibleItems;
   const layoutChangedThisRender = prevLayoutSigRef.current !== layoutSig;
-  const followTurnedOnThisRender = follow && !prevFollowRef.current;
+  // A shorter viewport can exclude the active row even when no text
+  // reflowed. Recenter without invalidating cached row measurements.
+  const needsFollowJump =
+    !prevFollowRef.current || itemsChangedThisRender || layoutChangedThisRender ||
+    committedViewportHeightRef.current !== effectiveViewportHeight ||
+    primaryVisibleIdx < committedRangeRef.current.start || primaryVisibleIdx >= committedRangeRef.current.end;
 
   if (!follow && anchorStateRef.current && (itemsChangedThisRender || layoutChangedThisRender)) {
     const anchorIdx = keyToIndex.get(anchorStateRef.current.key);
@@ -923,17 +931,13 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
         Math.max(0, SUBTITLE_LIST_PADDING + heightTable.offsetOf(anchorIdx) - anchorStateRef.current.viewportOffset),
       );
     }
-  } else if (follow && !trimmedSearch && primaryVisibleIdx >= 0) {
-    const prevRange = committedRangeRef.current;
-    const primaryInPrevRange = prevRange.start <= primaryVisibleIdx && primaryVisibleIdx < prevRange.end;
-    if (!primaryInPrevRange || itemsChangedThisRender || layoutChangedThisRender || followTurnedOnThisRender) {
-      const rowTop = SUBTITLE_LIST_PADDING + heightTable.offsetOf(primaryVisibleIdx);
-      const rowHeight = heightTable.heightOf(primaryVisibleIdx);
-      renderScrollTop = Math.min(
-        maxScrollTop,
-        Math.max(0, rowTop + rowHeight / 2 - effectiveViewportHeight / 2),
-      );
-    }
+  } else if (follow && primaryVisibleIdx >= 0 && needsFollowJump) {
+    const rowTop = SUBTITLE_LIST_PADDING + heightTable.offsetOf(primaryVisibleIdx);
+    const rowHeight = heightTable.heightOf(primaryVisibleIdx);
+    renderScrollTop = Math.min(
+      maxScrollTop,
+      Math.max(0, rowTop + rowHeight / 2 - effectiveViewportHeight / 2),
+    );
   }
 
   const virtualRange = heightTable.computeRange(
@@ -1006,14 +1010,14 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
       }
       if (!changed) return;
       if (!followRef.current && deltaAboveAnchor !== 0 && anchor?.mode === "virtual") {
-        const vp = container.clientHeight > 0 ? container.clientHeight : effectiveViewportHeightRef.current;
+        const vp = container.clientHeight > 0 ? container.clientHeight : committedViewportHeightRef.current;
         const maxTop = Math.max(0, table.totalHeight() + SUBTITLE_LIST_PADDING * 2 - vp);
         const nextTop = Math.min(maxTop, Math.max(0, container.scrollTop + deltaAboveAnchor));
         programmaticScrollTopRef.current = nextTop;
         container.scrollTop = nextTop;
         scrollTopRef.current = nextTop;
       }
-      const vp = container.clientHeight > 0 ? container.clientHeight : effectiveViewportHeightRef.current;
+      const vp = container.clientHeight > 0 ? container.clientHeight : committedViewportHeightRef.current;
       const nextRange = table.computeRange(Math.max(0, container.scrollTop - SUBTITLE_LIST_PADDING), vp, SUBTITLE_OVERSCAN);
       const cur = committedRangeRef.current;
       if (nextRange.start !== cur.start || nextRange.end !== cur.end) {
@@ -1090,6 +1094,7 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
   };
 
   useLayoutEffect(() => {
+    committedViewportHeightRef.current = effectiveViewportHeight;
     const container = listRef.current;
     if (!container || visibleItems.length === 0) {
       committedRangeRef.current = { start: 0, end: 0 };
@@ -1102,12 +1107,7 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
 
     const itemsChanged = prevVisibleItemsRef.current !== visibleItems;
     const layoutChanged = prevLayoutSigRef.current !== layoutSig;
-    const followTurnedOn = follow && !prevFollowRef.current;
     const primaryChanged = primaryVisibleIdx !== prevPrimaryIdxRef.current;
-    const wasPrimaryMountedBefore =
-      primaryVisibleIdx >= 0 &&
-      committedRangeRef.current.start <= primaryVisibleIdx &&
-      primaryVisibleIdx < committedRangeRef.current.end;
 
     const anchor = anchorStateRef.current;
     const anchorIdx = anchor ? keyToIndex.get(anchor.key) : undefined;
@@ -1191,9 +1191,7 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
       }
     } else if (follow && !trimmedSearch && primaryVisibleIdx >= 0) {
       // Auto-follow: jump directly when off-screen or reflowed, smooth-center when nearby.
-      const needsImmediateJump =
-        !wasPrimaryMountedBefore || itemsChanged || layoutChanged || followTurnedOn;
-      if (needsImmediateJump) {
+      if (needsFollowJump) {
         const centeredTop = Math.min(
           nextMaxScrollTop,
           Math.max(
@@ -1210,11 +1208,11 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
         }
         scrollTopRef.current = container.scrollTop;
       }
-      if (primaryChanged || followTurnedOn || layoutChanged || itemsChanged) {
+      if (primaryChanged || needsFollowJump) {
         const activeEl = rowElementsRef.current.get(primaryKey);
         activeEl?.scrollIntoView?.({
           block: "center",
-          behavior: needsImmediateJump ? "auto" : "smooth",
+          behavior: needsFollowJump ? "auto" : "smooth",
         });
       }
     } else if (itemsChanged || layoutChanged) {
@@ -1258,6 +1256,7 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
     primaryVisibleIdx,
     primaryKey,
     activeSig,
+    needsFollowJump,
     effectiveViewportHeight,
   ]);
 
@@ -1289,7 +1288,7 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
   };
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-auto flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2 text-xs">
         {isJobActive ? (
           <button
@@ -1494,6 +1493,8 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
       ) : visibleItems.length === 0 ? (
         <p className="text-xs text-neutral-500">{m.podcastSubtitleNoMatches()}</p>
       ) : (
+        // Size containment keeps the virtual spacers out of the grid's
+        // intrinsic height. Only the space below the toolbar is scrollable.
         <div
           ref={listRef}
           data-subtitle-list="true"
@@ -1536,7 +1537,7 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
               refreshRange((n) => n + 1);
             }
           }}
-          className="max-h-96 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-2 dark:border-neutral-800 dark:bg-neutral-900"
+          className="min-h-40 flex-auto overflow-y-auto rounded-xl border border-neutral-200 bg-white p-2 [contain:size] max-sm:min-h-[55vh] dark:border-neutral-800 dark:bg-neutral-900"
         >
           <div
             ref={innerRef}
@@ -1643,7 +1644,11 @@ function CoverBig({ artwork, favicon, isPodcast = false }: { artwork?: string; f
   const src = [artwork, favicon].find((url) => url && !failed.includes(url));
 
   return (
-    <div className="flex aspect-square w-full max-w-64 items-center justify-center overflow-hidden rounded-3xl border border-neutral-200 bg-white shadow-lg dark:border-neutral-800 dark:bg-neutral-900">
+    <div
+      className={`flex aspect-square w-full items-center justify-center overflow-hidden rounded-3xl border border-neutral-200 bg-white shadow-lg dark:border-neutral-800 dark:bg-neutral-900 ${
+        isPodcast ? "max-w-[clamp(8rem,100vh-26rem,16rem)]" : "max-w-64"
+      }`}
+    >
       {src ? (
         <img
           key={src}

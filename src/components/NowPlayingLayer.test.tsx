@@ -711,11 +711,23 @@ it("virtualizes long variable-height subtitle lists without querySelectorAll on 
       return 384;
     },
   });
+  let listHeight = 384;
+  let notifyListResize: () => void;
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private callback: ResizeObserverCallback) {}
+    observe(el: Element) {
+      if (el.hasAttribute("data-subtitle-list")) {
+        notifyListResize = () => this.callback([], this);
+      }
+    }
+    unobserve() {}
+    disconnect() {}
+  });
   Object.defineProperty(HTMLElement.prototype, "clientHeight", {
     configurable: true,
     get() {
       const el = this as HTMLElement;
-      return el.hasAttribute("data-subtitle-list") ? 384 : 0;
+      return el.hasAttribute("data-subtitle-list") ? listHeight : 0;
     },
   });
 
@@ -740,6 +752,30 @@ it("virtualizes long variable-height subtitle lists without querySelectorAll on 
     expect(screen.queryByText(/Cue 0:/)).toBeNull();
     expect(mountedCount()).toBeLessThan(60);
     expect(list.scrollTop).toBeGreaterThan(50_000);
+
+    // Height-only resizing must keep a stationary cue centered, even when
+    // shrinking would otherwise unmount it beyond the overscan window.
+    const resizeList = (height: number) => {
+      listHeight = height;
+      act(() => notifyListResize());
+    };
+    const expectCentered = () => {
+      const active = screen.getByText(/Cue 1800:/).closest("button")!;
+      const inner = active.parentElement!;
+      let top = 8 + parseFloat(inner.style.paddingTop);
+      for (const row of inner.children) {
+        if (row === active) break;
+        top += (row as HTMLElement).offsetHeight + 4;
+      }
+      expect(top + active.offsetHeight / 2 - list.scrollTop).toBeCloseTo(listHeight / 2);
+    };
+    const rowsAt384 = mountedCount();
+    resizeList(1800);
+    expectCentered();
+    expect(mountedCount()).toBeGreaterThan(rowsAt384);
+    resizeList(240);
+    expectCentered();
+    resizeList(384);
 
     // Clicking a virtualized row seeks to its exact start time.
     fireEvent.click(cue1800Btn);
@@ -784,6 +820,9 @@ it("virtualizes long variable-height subtitle lists without querySelectorAll on 
     fireEvent.scroll(list);
     expect(qsaSpy).not.toHaveBeenCalled();
     qsaSpy.mockRestore();
+    resizeList(760);
+    expect(list.scrollTop).toBe(20_480);
+    resizeList(384);
 
     // Mounted rows are now around the 20_480px offset, still bounded.
     expect(mountedCount()).toBeLessThan(60);
@@ -839,6 +878,7 @@ it("virtualizes long variable-height subtitle lists without querySelectorAll on 
     expect(screen.getByText(/Cue 1800:/).closest("button")!.className).toContain("font-semibold");
     expect(mountedCount()).toBeLessThan(60);
   } finally {
+    vi.unstubAllGlobals();
     if (origOffsetHeight) Object.defineProperty(HTMLElement.prototype, "offsetHeight", origOffsetHeight);
     else delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetHeight;
     if (origClientHeight) Object.defineProperty(HTMLElement.prototype, "clientHeight", origClientHeight);
