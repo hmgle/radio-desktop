@@ -407,8 +407,8 @@ function EpisodeDetails() {
   return (
     <div className="np-layer-body min-h-0 flex-1 overflow-y-auto overscroll-contain pb-4 pt-3">
       <div
-        className={`mx-auto grid gap-8 min-[640px]:grid-cols-[260px_minmax(0,1fr)] lg:gap-12 ${
-          tab === "subtitles" ? "min-h-full max-w-[88rem]" : "max-w-5xl"
+        className={`mx-auto grid max-w-[88rem] gap-8 min-[640px]:grid-cols-[260px_minmax(0,1fr)] lg:gap-12 ${
+          tab === "subtitles" ? "min-[640px]:min-h-full" : ""
         }`}
       >
         {/* Left column: cover, scrubber, transport */}
@@ -592,7 +592,7 @@ function EpisodeDetails() {
 
           <div className="mt-4 flex flex-auto flex-col">
             {tab === "notes" && (
-              <div className="space-y-4">
+              <div className="max-w-[716px] space-y-4">
                 <p className="whitespace-pre-line text-sm leading-relaxed text-neutral-700 dark:text-neutral-300">
                   {episode.description || m.unknown()}
                 </p>
