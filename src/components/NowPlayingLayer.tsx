@@ -784,6 +784,12 @@ const SubtitleCueRow = memo(function SubtitleCueRow({
   );
 });
 
+function centeredCueTop(table: VirtualHeightIndex, idx: number, viewport: number) {
+  const center = SUBTITLE_LIST_PADDING + table.offsetOf(idx) + table.heightOf(idx) / 2;
+  const maxTop = table.totalHeight() + SUBTITLE_LIST_PADDING * 2 - viewport;
+  return Math.max(0, Math.min(maxTop, center - viewport / 2));
+}
+
 const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: string }) {
   const { cues, source, complete, loading, error, job } = usePodcast(
     useShallow((s) => ({
@@ -824,6 +830,8 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
   const scrollTopRef = useRef(0);
   const atEndRef = useRef(false);
   const programmaticScrollTopRef = useRef<number | null>(null);
+  const smoothTargetRef = useRef<number | null>(null);
+  const interruptedTargetRef = useRef<number | null>(null);
   const anchorStateRef = useRef<{ key: string; viewportOffset: number; mode: "virtual" | "dom" } | null>(null);
   const committedRangeRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
   const prevVisibleItemsRef = useRef<{ cue: PodcastTranscriptCue; idx: number; key: string }[] | null>(null);
@@ -877,7 +885,6 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
 
   const primaryVisibleIdx =
     !trimmedSearch && primaryIdx >= 0 && primaryIdx < visibleItems.length ? primaryIdx : -1;
-  const primaryKey = primaryVisibleIdx >= 0 ? visibleItems[primaryVisibleIdx]!.key : "";
 
   const widthBucket = contentWidth > 0 ? Math.round(contentWidth / 8) * 8 : 0;
   const layoutSig = `${clampedFontSize}|${subtitleFontFamily}|${widthBucket}`;
@@ -918,10 +925,11 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
   const layoutChangedThisRender = prevLayoutSigRef.current !== layoutSig;
   // A shorter viewport can exclude the active row even when no text
   // reflowed. Recenter without invalidating cached row measurements.
-  const needsFollowJump =
+  const needsFollowJump = follow && primaryVisibleIdx >= 0 && (
     !prevFollowRef.current || itemsChangedThisRender || layoutChangedThisRender ||
     committedViewportHeightRef.current !== effectiveViewportHeight ||
-    primaryVisibleIdx < committedRangeRef.current.start || primaryVisibleIdx >= committedRangeRef.current.end;
+    primaryVisibleIdx < committedRangeRef.current.start || primaryVisibleIdx >= committedRangeRef.current.end
+  );
 
   if (!follow && anchorStateRef.current && (itemsChangedThisRender || layoutChangedThisRender)) {
     const anchorIdx = keyToIndex.get(anchorStateRef.current.key);
@@ -931,13 +939,8 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
         Math.max(0, SUBTITLE_LIST_PADDING + heightTable.offsetOf(anchorIdx) - anchorStateRef.current.viewportOffset),
       );
     }
-  } else if (follow && primaryVisibleIdx >= 0 && needsFollowJump) {
-    const rowTop = SUBTITLE_LIST_PADDING + heightTable.offsetOf(primaryVisibleIdx);
-    const rowHeight = heightTable.heightOf(primaryVisibleIdx);
-    renderScrollTop = Math.min(
-      maxScrollTop,
-      Math.max(0, rowTop + rowHeight / 2 - effectiveViewportHeight / 2),
-    );
+  } else if (needsFollowJump) {
+    renderScrollTop = centeredCueTop(heightTable, primaryVisibleIdx, effectiveViewportHeight);
   }
 
   const virtualRange = heightTable.computeRange(
@@ -964,6 +967,34 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
     }
   }, []);
 
+  const cancelSmoothFollow = useCallback((container: HTMLDivElement) => {
+    if (smoothTargetRef.current === null) return;
+    smoothTargetRef.current = null;
+    // An instant write at the current position aborts the native animation.
+    const top = container.scrollTop;
+    container.scrollTop = top;
+  }, []);
+
+  const centerCue = useCallback((container: HTMLDivElement, top: number, smooth: boolean) => {
+    if (smooth && container.scrollTo && Math.abs(container.scrollTop - top) >= 1) {
+      if (smoothTargetRef.current === top) return;
+      interruptedTargetRef.current = null;
+      programmaticScrollTopRef.current = null;
+      smoothTargetRef.current = top;
+      container.scrollTo({ top, behavior: "smooth" });
+      return;
+    }
+    const interrupted = smoothTargetRef.current !== null || interruptedTargetRef.current !== null;
+    cancelSmoothFollow(container);
+    if (Math.abs(container.scrollTop - top) > 0.5) {
+      const before = container.scrollTop;
+      container.scrollTop = top;
+      programmaticScrollTopRef.current = container.scrollTop;
+      interruptedTargetRef.current = interrupted && before !== container.scrollTop ? container.scrollTop : null;
+    }
+    scrollTopRef.current = container.scrollTop;
+  }, [cancelSmoothFollow]);
+
   // Observe container dimensions and mounted row resizes when the list is shown.
   const hasList = visibleItems.length > 0;
   useEffect(() => {
@@ -987,6 +1018,8 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
       const idxMap = keyToIndexRef.current;
       const anchor = anchorStateRef.current;
       const anchorIdx = anchor ? idxMap.get(anchor.key) : undefined;
+      const primary = prevPrimaryIdxRef.current;
+      let centerChanged = false;
       let deltaAboveAnchor = 0;
       let changed = false;
 
@@ -1003,21 +1036,23 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
           measuredHeightsRef.current.set(key, h);
           const delta = table.setHeight(idx, h);
           changed = true;
+          if (idx <= primary) centerChanged = true;
           if (anchorIdx !== undefined && idx < anchorIdx) {
             deltaAboveAnchor += delta;
           }
         }
       }
       if (!changed) return;
-      if (!followRef.current && deltaAboveAnchor !== 0 && anchor?.mode === "virtual") {
-        const vp = container.clientHeight > 0 ? container.clientHeight : committedViewportHeightRef.current;
+      const vp = container.clientHeight || committedViewportHeightRef.current;
+      if (followRef.current && centerChanged && primary >= 0 && primary < table.length) {
+        centerCue(container, centeredCueTop(table, primary, vp), smoothTargetRef.current !== null);
+      } else if (!followRef.current && deltaAboveAnchor !== 0 && anchor?.mode === "virtual") {
         const maxTop = Math.max(0, table.totalHeight() + SUBTITLE_LIST_PADDING * 2 - vp);
         const nextTop = Math.min(maxTop, Math.max(0, container.scrollTop + deltaAboveAnchor));
         programmaticScrollTopRef.current = nextTop;
         container.scrollTop = nextTop;
         scrollTopRef.current = nextTop;
       }
-      const vp = container.clientHeight > 0 ? container.clientHeight : committedViewportHeightRef.current;
       const nextRange = table.computeRange(Math.max(0, container.scrollTop - SUBTITLE_LIST_PADDING), vp, SUBTITLE_OVERSCAN);
       const cur = committedRangeRef.current;
       if (nextRange.start !== cur.start || nextRange.end !== cur.end) {
@@ -1032,13 +1067,15 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
       rowRO.observe(btn);
     }
     return () => {
+      smoothTargetRef.current = null;
+      interruptedTargetRef.current = null;
       containerRO.disconnect();
       rowRO.disconnect();
       if (rowResizeObserverRef.current === rowRO) {
         rowResizeObserverRef.current = null;
       }
     };
-  }, [hasList]);
+  }, [hasList, centerCue]);
 
   // Capture reading anchor in O(log N) from the height index during scrolling.
   const captureVirtualAnchor = useCallback((scrollTop: number) => {
@@ -1088,6 +1125,9 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
 
   const startManualReading = () => {
     if (!followRef.current) return;
+    if (listRef.current) cancelSmoothFollow(listRef.current);
+    interruptedTargetRef.current = null;
+    programmaticScrollTopRef.current = null;
     captureReadingAnchor();
     followRef.current = false;
     setFollow(false);
@@ -1117,6 +1157,7 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
     const previous = committedRangeRef.current;
     const reuseMeasurements = rowResizeObserverRef.current && !itemsChanged && !layoutChanged && !primaryChanged;
     let anyHeightChanged = false;
+    let centerChanged = false;
     let deltaAboveAnchor = 0;
     for (let i = virtualRange.start; i < virtualRange.end; i++) {
       if (reuseMeasurements && i >= previous.start && i < previous.end) continue;
@@ -1130,6 +1171,7 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
         measuredHeightsRef.current.set(item.key, h);
         const delta = heightTable.setHeight(i, h);
         anyHeightChanged = true;
+        if (i <= primaryVisibleIdx) centerChanged = true;
         if (anchorIdx !== undefined && i < anchorIdx) {
           deltaAboveAnchor += delta;
         }
@@ -1189,31 +1231,12 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
         container.scrollTop = nextTop;
         scrollTopRef.current = nextTop;
       }
-    } else if (follow && !trimmedSearch && primaryVisibleIdx >= 0) {
-      // Auto-follow: jump directly when off-screen or reflowed, smooth-center when nearby.
-      if (needsFollowJump) {
-        const centeredTop = Math.min(
-          nextMaxScrollTop,
-          Math.max(
-            0,
-            SUBTITLE_LIST_PADDING +
-              heightTable.offsetOf(primaryVisibleIdx) +
-              heightTable.heightOf(primaryVisibleIdx) / 2 -
-              vp / 2,
-          ),
-        );
-        if (Math.abs(container.scrollTop - centeredTop) > 0.5) {
-          programmaticScrollTopRef.current = centeredTop;
-          container.scrollTop = centeredTop;
-        }
-        scrollTopRef.current = container.scrollTop;
-      }
-      if (primaryChanged || needsFollowJump) {
-        const activeEl = rowElementsRef.current.get(primaryKey);
-        activeEl?.scrollIntoView?.({
-          block: "center",
-          behavior: needsFollowJump ? "auto" : "smooth",
-        });
+    } else if (follow && primaryVisibleIdx >= 0) {
+      // Later passes can mount previously unmeasured rows above the cue.
+      // Recompute the absolute target so their deltas are applied exactly once.
+      if (needsFollowJump || primaryChanged || centerChanged) {
+        const smooth = !needsFollowJump && (primaryChanged || smoothTargetRef.current !== null);
+        centerCue(container, centeredCueTop(heightTable, primaryVisibleIdx, vp), smooth);
       }
     } else if (itemsChanged || layoutChanged) {
       if (container.scrollTop > nextMaxScrollTop) {
@@ -1254,7 +1277,7 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
     follow,
     trimmedSearch,
     primaryVisibleIdx,
-    primaryKey,
+    centerCue,
     activeSig,
     needsFollowJump,
     effectiveViewportHeight,
@@ -1382,13 +1405,12 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
               type="button"
               onClick={() => {
                 if (follow) {
-                  captureReadingAnchor();
-                  followRef.current = false;
+                  startManualReading();
                 } else {
                   anchorStateRef.current = null;
                   followRef.current = true;
+                  setFollow(true);
                 }
-                setFollow((f) => !f);
               }}
               className={`rounded-lg px-2.5 py-1 text-[11px] ${
                 follow
@@ -1452,8 +1474,10 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
             value={search}
             onChange={(e) => {
               anchorStateRef.current = null;
+              interruptedTargetRef.current = null;
               scrollTopRef.current = 0;
               if (listRef.current) {
+                cancelSmoothFollow(listRef.current);
                 programmaticScrollTopRef.current = 0;
                 listRef.current.scrollTop = 0;
               }
@@ -1502,6 +1526,12 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
           style={{ overflowAnchor: "none" }}
           onWheel={startManualReading}
           onTouchMove={startManualReading}
+          onPointerDown={(event) => {
+            const box = event.currentTarget;
+            if (event.target !== box) return;
+            const x = event.clientX - box.getBoundingClientRect().left - box.clientLeft;
+            if (x < 0 || x >= box.clientWidth) startManualReading();
+          }}
           onKeyDown={(event) => {
             if (["Home", "End", "PageUp", "PageDown", "ArrowUp", "ArrowDown"].includes(event.key)) {
               startManualReading();
@@ -1511,10 +1541,18 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
             const container = listRef.current;
             if (!container) return;
             const st = container.scrollTop;
+            // Chromium can apply the last compositor delta after an instant
+            // resize jump. Correct it once, unless user input took over.
+            const interrupted = interruptedTargetRef.current;
+            interruptedTargetRef.current = null;
+            const previousTop = scrollTopRef.current;
             scrollTopRef.current = st;
-            const isProgrammatic =
-              programmaticScrollTopRef.current !== null &&
-              Math.abs(st - programmaticScrollTopRef.current) < 1;
+            const target = smoothTargetRef.current;
+            const inFlight = target !== null &&
+              st >= Math.min(previousTop, target) - 1 && st <= Math.max(previousTop, target) + 1;
+            if (target !== null && Math.abs(st - target) < 1) smoothTargetRef.current = null;
+            const isProgrammatic = inFlight || (programmaticScrollTopRef.current !== null &&
+              Math.abs(st - programmaticScrollTopRef.current) < 1);
             programmaticScrollTopRef.current = null;
             const vp = container.clientHeight > 0 ? container.clientHeight : effectiveViewportHeight;
             const next = heightTable.computeRange(
@@ -1522,10 +1560,17 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
               vp,
               SUBTITLE_OVERSCAN,
             );
-            // A scrollbar drag can leave the mounted range without any
-            // wheel event. Nearby smooth follow stays inside the overscan.
-            if (!isProgrammatic && primaryVisibleIdx >= 0 &&
-                (primaryVisibleIdx < next.start || primaryVisibleIdx >= next.end)) {
+            // Scroll events can precede ResizeObserver. A smaller viewport
+            // alone must not be interpreted as a scrollbar drag.
+            const resizing = vp !== effectiveViewportHeight ||
+              Math.abs(Math.max(0, container.clientWidth - SUBTITLE_LIST_PADDING * 2) - contentWidth) >= 4;
+            if (!resizing && interrupted !== null && followRef.current && Math.abs(st - interrupted) >= 1 &&
+                primaryVisibleIdx >= next.start && primaryVisibleIdx < next.end) {
+              centerCue(container, interrupted, false);
+              return;
+            }
+            if (!resizing && !isProgrammatic && primaryVisibleIdx >= 0 &&
+                (target !== null || primaryVisibleIdx < next.start || primaryVisibleIdx >= next.end)) {
               startManualReading();
             }
             if (!followRef.current && !isProgrammatic) {

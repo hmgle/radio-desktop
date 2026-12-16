@@ -598,8 +598,8 @@ it("scales subtitle list font size monotonically from default 14px and preserves
 
   const activeText = screen.getByText("Third active caption line");
   const activeBtn = activeText.closest("button") as HTMLButtonElement;
-  const scrollIntoView = vi.fn();
-  activeBtn.scrollIntoView = scrollIntoView;
+  const listContainer = activeBtn.closest("[data-subtitle-list]") as HTMLDivElement;
+  Object.defineProperty(listContainer, "clientHeight", { value: 50 });
 
   // 1. Default 14px renders as 14px; clicking A- visibly shrinks to 12px and disables A-.
   expect(activeText.style.fontSize).toBe("14px");
@@ -612,15 +612,14 @@ it("scales subtitle list font size monotonically from default 14px and preserves
   expect(decBtn.disabled).toBe(true);
 
   // 2. In auto-follow mode, clicking A+ re-centers the active cue after style reflow.
-  scrollIntoView.mockClear();
+  const smallerTop = listContainer.scrollTop;
   fireEvent.click(incBtn);
   await waitFor(() => expect(screen.getByText("Third active caption line").style.fontSize).toBe("14px"));
-  expect(scrollIntoView).toHaveBeenCalled();
+  expect(listContainer.scrollTop).toBeGreaterThan(smallerTop);
 
   // 3. In manual scroll mode, resizing font preserves the anchored cue's viewport offset.
   const secondText = screen.getByText("Second caption line");
   const secondBtn = secondText.closest("button") as HTMLButtonElement;
-  const listContainer = secondBtn.closest("[data-subtitle-list]") as HTMLDivElement;
   listContainer.getBoundingClientRect = () => ({ top: 100, bottom: 300, left: 0, right: 400, width: 400, height: 200, x: 0, y: 100, toJSON: () => ({}) });
   const firstBtn = screen.getByText("First caption line").closest("button") as HTMLButtonElement;
   firstBtn.getBoundingClientRect = () => ({ top: 50, bottom: 90, left: 0, right: 400, width: 400, height: 40, x: 0, y: 50, toJSON: () => ({}) });
@@ -636,6 +635,122 @@ it("scales subtitle list font size monotonically from default 14px and preserves
   fireEvent.click(incBtn);
   await waitFor(() => expect(screen.getByText("Second caption line").style.fontSize).toBe("16px"));
   expect(listContainer.scrollTop).toBe(245);
+});
+
+function renderResizingTranscript() {
+  const episode = { id: "resize", title: "Resize", feedTitle: "Show", durationMs: 2500000 } as PodcastEpisodeDetail;
+  useRadio.setState({
+    mediaKind: "podcast", episode, podcastEphemeral: false, nowPlayingOpen: true, nowPlayingTab: "subtitles",
+  });
+  useSettings.setState({ value: { ...defaultSettings, subtitleFontSize: 14 }, ready: true });
+  usePlaybackTime.setState({ currentTime: 530, duration: 2500 });
+  usePodcast.setState({
+    transcriptEpisodeId: episode.id, transcriptLoading: false, transcriptError: "", subtitleJob: null,
+    loadChapters: vi.fn(), loadBookmarks: vi.fn(),
+    transcript: Array.from({ length: 2500 }, (_, i) => ({
+      startMs: i * 1000, endMs: i * 1000 + 999, text: "It is still a difficult time. ".repeat(5) + i,
+    })),
+  });
+
+  const size = { width: 1098, height: 1181 };
+  let resize: () => void;
+  let measure: (rows: HTMLElement[]) => void;
+  const heights = new Map<HTMLElement, number>();
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private callback: ResizeObserverCallback) {}
+    observe(el: Element) {
+      if (el.hasAttribute("data-subtitle-list")) {
+        resize = () => this.callback([], this);
+      } else {
+        measure = (rows) => this.callback(rows.map(target => ({
+          target, borderBoxSize: [{ blockSize: target.offsetHeight, inlineSize: size.width }],
+          contentRect: target.getBoundingClientRect(), contentBoxSize: [], devicePixelContentBoxSize: [],
+        })), this);
+      }
+    }
+    disconnect() {}
+    unobserve() {}
+  });
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return heights.get(this) ?? (size.width < 900 ? 58 : 35);
+  });
+  const { container } = render(<NowPlayingLayer />);
+  const list = container.querySelector<HTMLDivElement>("[data-subtitle-list]")!;
+  const outer = list.closest<HTMLElement>(".np-layer-body")!;
+  Object.defineProperties(list, {
+    clientWidth: { get: () => size.width },
+    clientHeight: { get: () => size.height },
+  });
+  list.scrollTo = vi.fn();
+  const notify = () => act(() => resize());
+  notify();
+  const active = () => list.querySelector<HTMLButtonElement>("button.font-semibold")!;
+  const expectCentered = () => {
+    const row = active();
+    const inner = row.parentElement!;
+    let top = 8 + parseFloat(inner.style.paddingTop);
+    for (const el of inner.children) {
+      if (el === row) break;
+      top += (el as HTMLElement).offsetHeight + 4;
+    }
+    expect(top + row.offsetHeight / 2 - list.scrollTop).toBeCloseTo(size.height / 2);
+  };
+  return { list, outer, active, size, notify, heights, expectCentered,
+    measure: (...rows: HTMLElement[]) => act(() => measure(rows)) };
+}
+
+it("centers after extra rows mount during width reflow and asynchronous cue resizing", ({ onTestFinished }) => {
+  onTestFinished(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+  const { size, notify, measure, heights, active, expectCentered, list } = renderResizingTranscript();
+  expectCentered();
+  size.width = 700;
+  notify();
+  expectCentered();
+  size.width = 1098;
+  size.height = 1400;
+  notify();
+  expectCentered();
+  const before = list.scrollTop;
+  const above = active().previousElementSibling as HTMLElement;
+  heights.set(above, 55);
+  heights.set(active(), 45);
+  measure(above, active());
+  expect(list.scrollTop).toBeCloseTo(before + 25);
+  expectCentered();
+});
+
+it("keeps follow inside the list when a smooth scroll frame precedes the resize notification", ({ onTestFinished }) => {
+  onTestFinished(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+  const { outer, list, size, notify, expectCentered } = renderResizingTranscript();
+  outer.scrollTop = 23;
+  const scrollAncestor = vi.fn(() => { outer.scrollTop = 999; });
+  for (const row of list.querySelectorAll("button")) row.scrollIntoView = scrollAncestor;
+  size.height = 1800;
+  notify();
+  act(() => usePlaybackTime.setState({ currentTime: 531 }));
+  expect(list.scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: "smooth" }));
+  size.height = 180;
+  list.scrollTop += 3;
+  fireEvent.scroll(list);
+  notify();
+  expectCentered();
+  // A final animation delta can arrive after the instant resize jump.
+  list.scrollTop += 35;
+  fireEvent.scroll(list);
+  expectCentered();
+  expect(outer.scrollTop).toBe(23);
+  expect(screen.getByRole("button", { name: "Follow playback" })).toBeTruthy();
+  fireEvent.touchMove(list);
+  expect(screen.getByRole("button", { name: /Manual reading/ })).toBeTruthy();
+});
+
+it("lets scrollbar input interrupt smooth follow before the next frame", ({ onTestFinished }) => {
+  onTestFinished(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+  const { list, size } = renderResizingTranscript();
+  act(() => usePlaybackTime.setState({ currentTime: 531 }));
+  expect(list.scrollTo).toHaveBeenCalled();
+  fireEvent.pointerDown(list, { clientX: size.width + 3 });
+  expect(screen.getByRole("button", { name: /Manual reading/ })).toBeTruthy();
 });
 
 it("virtualizes long variable-height subtitle lists without querySelectorAll on manual scroll and preserves jump, search, prepend, and font reflow", async () => {
