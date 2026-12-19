@@ -4,6 +4,34 @@ import { bind, event } from "mygo-runtime";
 
 // ---- Types ----
 
+/** DeepLinkRegistrationStatus reports whether the OS URL scheme handler is registered. */
+export interface DeepLinkRegistrationStatus {
+  scheme: string;
+  packaged: boolean;
+  registered: boolean;
+}
+
+/** DeepLinkTarget is the resolved action returned to the frontend by ResolveDeepLink. */
+export interface DeepLinkTarget {
+  /** "station" | "station_delisted" | "custom_station_confirm" | "podcast_show" | "podcast_show_confirm" | "podcast_episode" | "podcast_episode_confirm" */
+  kind: string;
+  needsConfirmation: boolean;
+  host?: string;
+  station?: Station;
+  existingStationUuid?: string;
+  customName?: string;
+  customUrl?: string;
+  customHomepage?: string;
+  feedId?: string;
+  feedUrl?: string;
+  fallbackUrl?: string;
+  episodeId?: string;
+  guid?: string;
+  enclosure?: string;
+  startAtMs?: number;
+  transient?: PodcastTransientEpisode;
+}
+
 export interface DoctorReport {
   platform: string;
   platformSupported: boolean;
@@ -285,6 +313,7 @@ export interface PodcastPlayInfo {
   ephemeral?: boolean;
   subscriptionUrl?: string;
   startMs: number;
+  previousPositionMs?: number;
   rate: number;
   skipBack: number;
   skipForward: number;
@@ -410,6 +439,7 @@ export interface PodcastTransientEpisode {
   mime?: string;
   bytes?: number;
   durationMs?: number;
+  startAtMs?: number;
   chapters?: PodcastChapter[];
   chaptersUrl?: string;
 }
@@ -646,6 +676,8 @@ export const Service = {
   copyText: bind<[string], void>("Service.CopyText", (text: string) => [text]),
   /** Countries lists country facets for the filter dropdown. */
   countries: bind<[string, string], Facet[]>("Service.Countries", (prefix: string, source: string) => [prefix, source]),
+  /** DeepLinkStatus reports whether the custom radiodesktop:// scheme is registered. */
+  deepLinkStatus: bind<[], DeepLinkRegistrationStatus>("Service.DeepLinkStatus", () => []),
   /**
    * GetPlayInfo returns a station with its candidate URLs without starting
    * playback — used to arm the last session's station on startup.
@@ -777,6 +809,12 @@ export const Service = {
    */
   podcastPlayEpisode: bind<[string, boolean], PodcastPlayInfo>("Service.PodcastPlayEpisode", (episodeID: string, fromStart: boolean) => [episodeID, fromStart]),
   /**
+   * PodcastPlayEpisodeAt starts a subscribed episode at an explicit timestamp
+   * (clamped to [0, duration)), clearing completed and recording any overridden
+   * saved position in PreviousPositionMs.
+   */
+  podcastPlayEpisodeAt: bind<[string, number], PodcastPlayInfo>("Service.PodcastPlayEpisodeAt", (episodeID: string, startAtMs: number) => [episodeID, startAtMs]),
+  /**
    * PodcastPlayTransient plays an unsubscribed or directory-discovered episode
    * without persisting it to the local library, history, or progress store.
    * When the episode belongs to an already-subscribed local show and a matching
@@ -850,6 +888,11 @@ export const Service = {
   podcastUnsubscribe: bind<[string], void>("Service.PodcastUnsubscribe", (feedID: string) => [feedID]),
   /** PodcastUpdateShowSettings validates and saves per-show settings for feedID. */
   podcastUpdateShowSettings: bind<[string, PodcastShowSettings], PodcastShowSettings>("Service.PodcastUpdateShowSettings", (feedID: string, cfg: PodcastShowSettings) => [feedID, cfg]),
+  /**
+   * RegisterDeepLinkHandler explicitly registers radiodesktop:// with the OS
+   * (called only from a user action, never automatically on startup).
+   */
+  registerDeepLinkHandler: bind<[], DeepLinkRegistrationStatus>("Service.RegisterDeepLinkHandler", () => []),
   /** RemoveCustomStation deletes a user-defined station. */
   removeCustomStation: bind<[string], void>("Service.RemoveCustomStation", (uuid: string) => [uuid]),
   /** RemoveFavorite unmarks a station. */
@@ -874,6 +917,18 @@ export const Service = {
    * Radio Browser. Ephemeral URL plays pass an empty uuid and do nothing.
    */
   reportStarted: bind<[string], void>("Service.ReportStarted", (uuid: string) => [uuid]),
+  /**
+   * ResolveConfirmedPodcastEpisode fetches an unsubscribed feed AFTER user
+   * confirmation, first with the default episode limit (50) and retrying with
+   * limit=0 if an older episode is not in the initial page.
+   */
+  resolveConfirmedPodcastEpisode: bind<[string, string, string, string, number | null], PodcastTransientEpisode>("Service.ResolveConfirmedPodcastEpisode", (feedURL: string, fallbackURL: string, guid: string, enclosure: string, startAtMs: number | null) => [feedURL, fallbackURL, guid, enclosure, startAtMs]),
+  /**
+   * ResolveDeepLink parses, validates, and resolves a radiodesktop:// URI into a
+   * concrete DeepLinkTarget. Unknown external feeds and custom stream URLs return
+   * a confirmation target with Host populated BEFORE making any network fetch.
+   */
+  resolveDeepLink: bind<[string], DeepLinkTarget>("Service.ResolveDeepLink", (raw: string) => [raw]),
   /** Search runs a station list query. */
   search: bind<[SearchRequest], SearchResult>("Service.Search", (req: SearchRequest) => [req]),
   /** SetLastSource remembers the selected station list for startup restoration. */
@@ -931,6 +986,11 @@ export const Service = {
   /** Tags lists tag facets for the filter dropdown. */
   tags: bind<[string, string], Facet[]>("Service.Tags", (prefix: string, source: string) => [prefix, source]),
   /**
+   * TakeDeepLinks atomically consumes and clears all queued deep links.
+   * Consuming prevents dev reloads from replaying cold-start links.
+   */
+  takeDeepLinks: bind<[], string[]>("Service.TakeDeepLinks", () => []),
+  /**
    * UpdateSettings persists a validated patch before publishing it. Failed
    * writes leave the previous settings active.
    */
@@ -941,6 +1001,8 @@ export const Service = {
 
 /** Events sent by the Go side. Subscribe with `events.name.on(listener)`. */
 export const events = {
+  /** EventDeepLinkPending signals the frontend to drain Service.TakeDeepLinks(). */
+  deepLinkPending: event<number>("deepLinkPending"),
   /**
    * EventMediaCommand carries a media-key or menu action to the frontend:
    * "play", "pause", "stop", "next", or "previous".

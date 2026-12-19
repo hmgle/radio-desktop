@@ -2,6 +2,9 @@
   "name": "radio-desktop",
   "identifier": "com.hmgle.radio-desktop",
   "version": "0.6.6",
+  "urlSchemes": [
+    "radiodesktop"
+  ],
   "icon": "resources/icon.png",
   "devUrl": "http://localhost:5173",
   "devCommand": "bun run dev:web",

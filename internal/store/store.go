@@ -734,6 +734,99 @@ func (s *Store) AddCustomStation(st *model.Station) error {
 	return tx.Commit()
 }
 
+// UpsertCatalogStation inserts or updates a single non-custom directory station
+// (e.g. fetched by UUID via a deep link). The next full catalog sync reconciles it.
+func (s *Store) UpsertCatalogStation(st model.Station) error {
+	if !model.ValidUUID(st.StationUUID) || strings.TrimSpace(st.Name) == "" {
+		return errors.New("store: invalid catalog station")
+	}
+	st.Custom = false
+	st.Inactive = false
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var oldRowID int64
+	var oldSearch string
+	hadOld := tx.QueryRow("SELECT rowid, search FROM stations WHERE uuid = ?", st.StationUUID).Scan(&oldRowID, &oldSearch) == nil
+
+	searchText := st.SearchText()
+	if _, err := tx.Exec(
+		"INSERT INTO stations(uuid, name, search, country, countryname, bitrate, custom, active, json) "+
+			"VALUES(?,?,?,?,?,?,0,1,?) ON CONFLICT(uuid) DO UPDATE SET name=excluded.name, search=excluded.search, "+
+			"country=excluded.country, countryname=excluded.countryname, bitrate=excluded.bitrate, custom=0, json=excluded.json, active=1",
+		st.StationUUID, st.Name, searchText, strings.ToUpper(st.CountryCode), strings.ToLower(st.Country),
+		st.Bitrate, stationJSON(st),
+	); err != nil {
+		return err
+	}
+	var newRowID int64
+	if err := tx.QueryRow("SELECT rowid FROM stations WHERE uuid = ?", st.StationUUID).Scan(&newRowID); err != nil {
+		return err
+	}
+	if hadOld {
+		if _, err := tx.Exec("INSERT INTO stations_fts(stations_fts, rowid, search) VALUES('delete', ?, ?)", oldRowID, oldSearch); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec("INSERT INTO stations_fts(rowid, search) VALUES(?, ?)", newRowID, searchText); err != nil {
+		return err
+	}
+	for _, table := range []string{"station_lang", "station_tag"} {
+		if _, err := tx.Exec("DELETE FROM "+table+" WHERE uuid = ?", st.StationUUID); err != nil {
+			return err
+		}
+	}
+	for _, lang := range st.Languages() {
+		if _, err := tx.Exec("INSERT INTO station_lang(uuid, lang) VALUES(?, ?)", st.StationUUID, lang); err != nil {
+			return err
+		}
+	}
+	for _, tag := range st.TagList() {
+		if _, err := tx.Exec("INSERT INTO station_tag(uuid, tag) VALUES(?, ?)", st.StationUUID, tag); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// FindStationByStreamURL finds an existing active catalog or custom station whose
+// primary or resolved stream URL matches rawURL, preventing duplicates when
+// importing a shared custom-station deep link.
+func (s *Store) FindStationByStreamURL(rawURL string) (model.Station, bool, error) {
+	needle := strings.TrimSpace(rawURL)
+	if needle == "" {
+		return model.Station{}, false, nil
+	}
+	rows, err := s.db.Query(
+		"SELECT json, (SELECT COUNT(*) FROM favorites f WHERE f.uuid = stations.uuid) FROM stations "+
+			"WHERE active = 1 AND (json_extract(json, '$.url') = ? OR json_extract(json, '$.url_resolved') = ?) "+
+			"ORDER BY custom ASC, uuid ASC LIMIT 1",
+		needle, needle,
+	)
+	if err != nil {
+		return model.Station{}, false, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return model.Station{}, false, rows.Err()
+	}
+	var raw string
+	var fav int
+	if err := rows.Scan(&raw, &fav); err != nil {
+		return model.Station{}, false, err
+	}
+	var st model.Station
+	if err := json.Unmarshal([]byte(raw), &st); err != nil {
+		return model.Station{}, false, err
+	}
+	st.Favorite = fav != 0
+	st.TagsList = st.TagList()
+	return st, true, nil
+}
+
 // RemoveCustomStation deletes a user-defined station. Catalog stations
 // cannot be removed this way.
 func (s *Store) RemoveCustomStation(uuid string) error {

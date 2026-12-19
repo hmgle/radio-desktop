@@ -81,6 +81,15 @@ func run() error {
 	mygo.Use(updater.Plugin)
 	app.ConfigureUpdater(svc, pluginUpdater{})
 
+	// Register OnOpenURL before App.Run() (not inside WhenReady) so MyGo
+	// delivers cold-start launch-argument URLs, and reveal the main window
+	// directly because macOS Apple Events do not fire OnSecondInstance.
+	mygo.App.OnOpenURL(func(rawURL string) {
+		if app.EnqueueDeepLink(svc, rawURL) {
+			mygo.RunOnMain(showMainWindow)
+		}
+	})
+
 	mygo.App.WhenReady(func() {
 		applySettings := func(v app.Settings) {
 			language := v.Language
