@@ -69,10 +69,12 @@ vi.mock("./mygo", () => ({
     removeFavorite: vi.fn(),
     respondControlRequest: vi.fn().mockResolvedValue(undefined),
     setControlFrontendReady: vi.fn().mockResolvedValue(undefined),
+    takeDeepLinks: vi.fn().mockResolvedValue([]),
   },
   events: Object.fromEntries(
     [
       "controlRequest",
+      "deepLinkPending",
       "mediaCommand",
       "mediaSeek",
       "uiCommand",

@@ -83,9 +83,12 @@ vi.mock("./mygo", () => ({
     takeDeepLinks: () => takeDeepLinksMock(),
     resolveDeepLink: (...args: unknown[]) => resolveDeepLinkMock(...args),
     resolveConfirmedPodcastEpisode: (...args: unknown[]) => resolveConfirmedEpisodeMock(...args),
+    respondControlRequest: vi.fn().mockResolvedValue(undefined),
+    setControlFrontendReady: vi.fn().mockResolvedValue(undefined),
   },
   events: Object.fromEntries(
     [
+      "controlRequest",
       "deepLinkPending",
       "mediaCommand",
       "mediaSeek",
