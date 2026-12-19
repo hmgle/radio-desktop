@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -130,6 +131,8 @@ func run() error {
 				BackgroundThrottling: mygo.ThrottlingOff,
 			},
 		})
+		mainWindow.Set(win)
+		win.OnClosed(func() { mainWindow.Clear(win) })
 
 		// Closing the window keeps the radio playing from the tray — but
 		// a quit (tray 退出, Cmd+Q, OS logout/shutdown) must not be vetoed
@@ -189,14 +192,58 @@ func run() error {
 	return mygo.App.Run()
 }
 
-// showMainWindow also reveals a hidden window: App.Focus alone only
-// activates a visible window on some platforms.
-func showMainWindow() {
-	if windows := mygo.Windows(); len(windows) > 0 {
-		windows[0].Show()
-		windows[0].Focus()
+type focusableWindow interface {
+	Show()
+	Focus()
+	IsDestroyed() bool
+}
+
+type mainWindowSlot struct {
+	mu  sync.RWMutex
+	win *mygo.Window
+}
+
+func (m *mainWindowSlot) Set(w *mygo.Window) {
+	m.mu.Lock()
+	m.win = w
+	m.mu.Unlock()
+}
+
+func (m *mainWindowSlot) Clear(w *mygo.Window) {
+	m.mu.Lock()
+	if m.win == w {
+		m.win = nil
 	}
-	mygo.App.Focus()
+	m.mu.Unlock()
+}
+
+func (m *mainWindowSlot) Get() *mygo.Window {
+	m.mu.RLock()
+	w := m.win
+	m.mu.RUnlock()
+	if w == nil || w.IsDestroyed() {
+		return nil
+	}
+	return w
+}
+
+var mainWindow mainWindowSlot
+
+// showMainWindow also reveals a hidden window: App.Focus alone only
+// activates a visible window on some platforms. Using an explicit main-window
+// handle avoids relying on mygo.Windows()[0] when secondary windows exist.
+func showMainWindow() {
+	showWindow(mainWindow.Get(), mygo.App.Focus)
+}
+
+func showWindow(w focusableWindow, focusApp func()) {
+	if w != nil && !w.IsDestroyed() {
+		w.Show()
+		w.Focus()
+	}
+	if focusApp != nil {
+		focusApp()
+	}
 }
 
 // ui sends an app action to the frontend, which owns the audio element
