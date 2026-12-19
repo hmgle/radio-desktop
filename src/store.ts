@@ -2,7 +2,10 @@ import { useSettings } from "./settings";
 import { create } from "zustand";
 import { Service, events } from "./mygo";
 import type {
+  ControlFrontendRequest,
+  ControlFrontendResponse,
   PlaybackMeta,
+  PlaybackStatus,
   PlayInfo,
   PodcastEpisodeDetail,
   PodcastPlayInfo,
@@ -154,6 +157,7 @@ let playSeq = 0;
 let restoreSeq = 0;
 let sourceSave = Promise.resolve();
 let pendingPlayback = false;
+let activeControlRequestId: string | null = null;
 let playbackQueue: Promise<unknown> | null = null;
 let playbackReports = Promise.resolve();
 let podcastProgressQueue: Promise<void> = Promise.resolve();
@@ -248,6 +252,52 @@ function findStation(state: RadioState, uuid: string) {
   return state.station?.stationuuid === uuid ? state.station : state.items.find((item) => item.stationuuid === uuid);
 }
 
+async function setStationFavoriteStrict(uuid: string, desired: boolean): Promise<void> {
+  const st = useRadio.getState();
+  const current = findStation(st, uuid);
+  const prevConfirmed = current?.favorite ?? !desired;
+  const save = favoriteSaves.get(uuid) ?? {
+    queue: Promise.resolve(),
+    confirmed: prevConfirmed,
+    desired: prevConfirmed,
+    revision: 0,
+  };
+  favoriteSaves.set(uuid, save);
+  const revision = ++save.revision;
+  const apply = (favorite: boolean) => {
+    save.desired = favorite;
+    for (const favorites of favoriteReads.values()) favorites.set(uuid, favorite);
+    if (playbackRetry?.station.stationuuid === uuid) {
+      playbackRetry.station = { ...playbackRetry.station, favorite };
+    }
+    useRadio.setState((cur) => ({
+      items: cur.items.map((it) => (it.stationuuid === uuid ? { ...it, favorite } : it)),
+      station: cur.station?.stationuuid === uuid ? { ...cur.station, favorite } : cur.station,
+    }));
+  };
+  apply(desired);
+  let opErr: unknown = null;
+  save.queue = save.queue.then(async () => {
+    try {
+      if (desired) await Service.addFavorite(uuid);
+      else await Service.removeFavorite(uuid);
+      save.confirmed = desired;
+    } catch (e) {
+      opErr = e;
+      if (save.revision === revision) {
+        apply(save.confirmed);
+      }
+    } finally {
+      if (save.revision === revision) {
+        favoriteSaves.delete(uuid);
+        if (useRadio.getState().source === "favorites") void useRadio.getState().refresh();
+      }
+    }
+  });
+  await save.queue;
+  if (opErr) throw opErr;
+}
+
 function applySleepTimer(timer: SleepTimer) {
   const s = useRadio.getState();
   if (timer.generation < s.sleepTimer.generation) return;
@@ -307,6 +357,7 @@ async function startPlayback(load: () => Promise<PlayInfo>, failedStation?: Stat
       return;
     }
     pendingPlayback = false;
+    activeControlRequestId = null;
     stopProgressTimer();
     podcastSessionCompleted = false;
     podcastSessionEnded = false;
@@ -336,6 +387,7 @@ async function startPlayback(load: () => Promise<PlayInfo>, failedStation?: Stat
   } catch (e) {
     if (seq !== playSeq) return;
     pendingPlayback = false;
+    activeControlRequestId = null;
     if (failedStation) {
       stopProgressTimer();
       podcastSessionCompleted = false;
@@ -394,6 +446,7 @@ async function startPodcastPlayback(
       return;
     }
     pendingPlayback = false;
+    activeControlRequestId = null;
     const ephemeral = Boolean(info.ephemeral);
     podcastSessionCompleted = Boolean(info.episode.completed);
     podcastSessionEnded = false;
@@ -440,7 +493,260 @@ async function startPodcastPlayback(
   } catch (e) {
     if (seq !== playSeq) return;
     pendingPlayback = false;
+    activeControlRequestId = null;
     throw e;
+  }
+}
+
+export function samplePlaybackStatus(): PlaybackStatus {
+  const s = useRadio.getState();
+  const effectiveState = pendingPlayback ? "connecting" : s.playState;
+  const isPodcast = s.mediaKind === "podcast" && s.episode !== null;
+  const isRadio = s.mediaKind === "radio" && s.station !== null;
+  const activeSessionId = !pendingPlayback && s.sessionId > 0 && effectiveState !== "idle" ? s.sessionId : null;
+
+  let mediaKind: string | null = null;
+  let stationUuid: string | null = null;
+  let episodeId: string | null = null;
+  let title: string | null = null;
+  let showTitle: string | null = null;
+  let positionMs: number | null = null;
+  let durationMs: number | null = null;
+  let rate: number | null = null;
+
+  if (isPodcast && s.episode) {
+    mediaKind = "podcast";
+    episodeId = s.episode.id;
+    title = s.episode.title || s.title || null;
+    showTitle = s.episode.feedTitle || s.icyName || null;
+    positionMs = Math.max(0, Math.round(player.currentTimeSec() * 1000));
+    const durSec = player.durationSec();
+    durationMs = durSec > 0 ? Math.round(durSec * 1000) : null;
+    rate = player.getPlaybackRate();
+  } else if (isRadio && s.station) {
+    mediaKind = "radio";
+    stationUuid = s.station.stationuuid || null;
+    title = s.title || s.station.name || null;
+    showTitle = s.station.name || null;
+  }
+
+  return {
+    mediaKind,
+    stationUuid,
+    episodeId,
+    title,
+    showTitle,
+    state: effectiveState,
+    positionMs,
+    durationMs,
+    rate,
+    capabilities: {
+      canPlay: effectiveState !== "playing" && effectiveState !== "connecting",
+      canPause: effectiveState === "playing" || effectiveState === "connecting",
+      canStop: effectiveState !== "idle",
+      canSeek: isPodcast,
+      canSetRate: isPodcast,
+    },
+    sessionId: activeSessionId,
+    requestId: activeControlRequestId ?? undefined,
+    sampledAt: new Date().toISOString(),
+    source: "frontend",
+  };
+}
+
+function checkPlaybackGuards(req: ControlFrontendRequest): ControlFrontendResponse | null {
+  const s = useRadio.getState();
+  if (req.expectedSessionId !== undefined) {
+    const currentSession = pendingPlayback ? 0 : s.sessionId;
+    if (currentSession !== req.expectedSessionId) {
+      return {
+        requestId: req.requestId,
+        ok: false,
+        errorCode: "stale_session",
+        errorMessage: `session mismatch: expected ${req.expectedSessionId}, current ${currentSession}`,
+      };
+    }
+  }
+
+  const isBusy = pendingPlayback || s.playState === "playing" || s.playState === "connecting";
+  if (req.ifIdle && isBusy) {
+    return {
+      requestId: req.requestId,
+      ok: false,
+      errorCode: "busy_playing",
+      errorMessage: "playback is already active",
+    };
+  }
+  return null;
+}
+
+export async function handleControlRequest(req: ControlFrontendRequest): Promise<ControlFrontendResponse> {
+  const s = useRadio.getState();
+
+  if (req.method === "status") {
+    return {
+      requestId: req.requestId,
+      ok: true,
+      status: samplePlaybackStatus(),
+    };
+  }
+
+  const guardErr = checkPlaybackGuards(req);
+  if (guardErr) return guardErr;
+
+  const isBusy = pendingPlayback || s.playState === "playing" || s.playState === "connecting";
+
+  switch (req.method) {
+    case "playback.play": {
+      if (isBusy) {
+        return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
+      }
+      if (s.playState === "paused") {
+        s.togglePlay();
+        return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
+      }
+      activeControlRequestId = req.requestId;
+      s.togglePlay();
+      return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
+    }
+    case "playback.pause": {
+      if (isBusy) {
+        s.handleUICommand("pause");
+      }
+      return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
+    }
+    case "playback.stop": {
+      activeControlRequestId = null;
+      s.handleUICommand("stop");
+      return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
+    }
+    case "playback.toggle": {
+      if (!isBusy && s.playState !== "paused") {
+        activeControlRequestId = req.requestId;
+      }
+      s.togglePlay();
+      return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
+    }
+    case "playback.seek": {
+      if (s.mediaKind !== "podcast" || !s.episode) {
+        return {
+          requestId: req.requestId,
+          ok: false,
+          errorCode: "unsupported",
+          errorMessage: "relative seek is only supported for podcasts",
+        };
+      }
+      const deltaMs = req.deltaMs ?? 0;
+      s.skipPodcast(deltaMs / 1000);
+      return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
+    }
+    case "playback.seek_to": {
+      if (s.mediaKind !== "podcast" || !s.episode) {
+        return {
+          requestId: req.requestId,
+          ok: false,
+          errorCode: "unsupported",
+          errorMessage: "absolute seek is only supported for podcasts",
+        };
+      }
+      const posMs = Math.max(0, req.positionMs ?? 0);
+      s.seekPodcast(posMs / 1000);
+      return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
+    }
+    case "playback.rate": {
+      if (s.mediaKind !== "podcast" || !s.episode) {
+        return {
+          requestId: req.requestId,
+          ok: false,
+          errorCode: "unsupported",
+          errorMessage: "playback rate is only supported for podcasts",
+        };
+      }
+      const rate = req.rate;
+      if (rate === undefined || !Number.isFinite(rate) || rate < 0.5 || rate > 3.0) {
+        return {
+          requestId: req.requestId,
+          ok: false,
+          errorCode: "invalid_argument",
+          errorMessage: "rate must be between 0.5 and 3.0",
+        };
+      }
+      s.setPodcastRate(rate);
+      return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
+    }
+    case "stations.play": {
+      const uuid = (req.stationUuid ?? "").trim();
+      if (!uuid) {
+        return { requestId: req.requestId, ok: false, errorCode: "invalid_argument", errorMessage: "stationUuid is required" };
+      }
+      const startPlaySeq = playSeq;
+      let station = findStation(s, uuid);
+      if (!station) {
+        try {
+          station = await Service.getStation(uuid);
+        } catch (e) {
+          return { requestId: req.requestId, ok: false, errorCode: "not_found", errorMessage: String(e) };
+        }
+        // Re-validate guards and playSeq against live state after awaiting getStation
+        // so concurrent manual playback or stop cannot be hijacked.
+        const postGuardErr = checkPlaybackGuards(req);
+        if (postGuardErr) return postGuardErr;
+        if (playSeq !== startPlaySeq) {
+          return {
+            requestId: req.requestId,
+            ok: false,
+            errorCode: "stale_session",
+            errorMessage: "playback changed or stopped while resolving station",
+          };
+        }
+      }
+      activeControlRequestId = req.requestId;
+      // Trigger playStation (synchronously claims playSeq + pendingPlayback) and
+      // return accepted immediately without waiting on remote stream buffering.
+      void useRadio.getState().playStation(station).catch(() => {});
+      return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
+    }
+    case "favorites.add":
+    case "favorites.remove": {
+      const uuid = (req.stationUuid ?? "").trim();
+      if (!uuid) {
+        return { requestId: req.requestId, ok: false, errorCode: "invalid_argument", errorMessage: "stationUuid is required" };
+      }
+      const desired = req.method === "favorites.add";
+      try {
+        await setStationFavoriteStrict(uuid, desired);
+      } catch (e) {
+        return { requestId: req.requestId, ok: false, errorCode: "internal_error", errorMessage: String(e) };
+      }
+      return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
+    }
+    case "queue.add":
+    case "queue.play_next":
+    case "queue.move":
+    case "queue.remove": {
+      const epId = (req.episodeId ?? "").trim();
+      if (!epId) {
+        return { requestId: req.requestId, ok: false, errorCode: "invalid_argument", errorMessage: "episodeId is required" };
+      }
+      const action = req.method.slice("queue.".length) as "add" | "play_next" | "move" | "remove";
+      const afterEpisodeId = s.mediaKind === "podcast" && s.episode ? s.episode.id : "";
+      try {
+        await usePodcast.getState().mutateQueueStrict(action, epId, {
+          afterEpisodeId,
+          toIndex: req.toIndex,
+        });
+      } catch (e) {
+        return { requestId: req.requestId, ok: false, errorCode: "internal_error", errorMessage: String(e) };
+      }
+      return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
+    }
+    default:
+      return {
+        requestId: req.requestId,
+        ok: false,
+        errorCode: "unsupported",
+        errorMessage: `unsupported frontend control method: ${req.method}`,
+      };
   }
 }
 
@@ -588,6 +894,7 @@ export const useRadio = create<RadioState>((set, get) => ({
         restoreSeq++;
         playSeq++;
         pendingPlayback = false;
+        activeControlRequestId = null;
         player.stop();
         usePlaybackTime.getState().reset();
         set({
@@ -1110,6 +1417,24 @@ export const useRadio = create<RadioState>((set, get) => ({
       if (get().mediaKind === "podcast") get().seekPodcast(posMs / 1000);
     });
     events.uiCommand.on((action: string) => get().handleUICommand(action));
+    events.controlRequest.on((req: ControlFrontendRequest) => {
+      void handleControlRequest(req)
+        .then((resp) => Service.respondControlRequest(resp))
+        .catch((err) => {
+          void Service.respondControlRequest({
+            requestId: req.requestId,
+            ok: false,
+            errorCode: "internal_error",
+            errorMessage: String(err),
+          }).catch(() => {});
+        });
+    });
+    void Service.setControlFrontendReady(true).catch(() => {});
+    if (typeof window !== "undefined") {
+      window.addEventListener("beforeunload", () => {
+        void Service.setControlFrontendReady(false).catch(() => {});
+      });
+    }
     events.playbackRecovery.on(() => player.recover());
     events.sleepTimerChanged.on(applySleepTimer);
     void Service.getSleepTimer().then(applySleepTimer).catch(() => {});

@@ -262,6 +262,11 @@ interface PodcastState {
   queueNext: (episodeId: string, afterEpisodeId?: string) => Promise<void>;
   queueRemove: (episodeId: string) => Promise<void>;
   queueMove: (episodeId: string, toIndex: number) => Promise<void>;
+  mutateQueueStrict: (
+    action: "add" | "play_next" | "remove" | "move",
+    episodeId: string,
+    opts?: { afterEpisodeId?: string; toIndex?: number },
+  ) => Promise<void>;
   queueClear: () => Promise<void>;
 
   loadDownloads: () => Promise<void>;
@@ -1892,34 +1897,42 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     }
   },
 
+  mutateQueueStrict: async (action, episodeId, opts) => {
+    switch (action) {
+      case "add":
+        await Service.podcastQueueAdd(episodeId);
+        break;
+      case "play_next": {
+        const afterId = opts?.afterEpisodeId ?? "";
+        await Service.podcastQueueNext(episodeId, afterId);
+        storeHooks.onQueueNext?.(episodeId, afterId);
+        break;
+      }
+      case "remove":
+        await Service.podcastQueueRemove(episodeId);
+        storeHooks.onQueueRemoved?.(episodeId);
+        break;
+      case "move":
+        await Service.podcastQueueMove(episodeId, opts?.toIndex ?? 0);
+        break;
+    }
+    await get().loadQueue();
+  },
+
   queueAdd: async (episodeId) => {
-    await runWithError(async () => {
-      await Service.podcastQueueAdd(episodeId);
-      await get().loadQueue();
-    });
+    await runWithError(() => get().mutateQueueStrict("add", episodeId));
   },
 
   queueNext: async (episodeId, afterEpisodeId = "") => {
-    await runWithError(async () => {
-      await Service.podcastQueueNext(episodeId, afterEpisodeId);
-      storeHooks.onQueueNext?.(episodeId, afterEpisodeId);
-      await get().loadQueue();
-    });
+    await runWithError(() => get().mutateQueueStrict("play_next", episodeId, { afterEpisodeId }));
   },
 
   queueRemove: async (episodeId) => {
-    await runWithError(async () => {
-      await Service.podcastQueueRemove(episodeId);
-      storeHooks.onQueueRemoved?.(episodeId);
-      await get().loadQueue();
-    });
+    await runWithError(() => get().mutateQueueStrict("remove", episodeId));
   },
 
   queueMove: async (episodeId, toIndex) => {
-    await runWithError(async () => {
-      await Service.podcastQueueMove(episodeId, toIndex);
-      await get().loadQueue();
-    });
+    await runWithError(() => get().mutateQueueStrict("move", episodeId, { toIndex }));
   },
 
   queueClear: async () => {

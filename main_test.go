@@ -106,3 +106,66 @@ func TestShowWebViewError(t *testing.T) {
 		})
 	}
 }
+
+type fakeWindow struct {
+	shown     int
+	focused   int
+	destroyed bool
+}
+
+func (f *fakeWindow) Show()             { f.shown++ }
+func (f *fakeWindow) Focus()            { f.focused++ }
+func (f *fakeWindow) IsDestroyed() bool { return f.destroyed }
+
+func TestShowWindowExplicitHandle(t *testing.T) {
+	appFocus := 0
+	live := &fakeWindow{}
+	showWindow(live, func() { appFocus++ })
+	if live.shown != 1 || live.focused != 1 || appFocus != 1 {
+		t.Fatalf("live window = %+v, appFocus=%d", live, appFocus)
+	}
+
+	destroyed := &fakeWindow{destroyed: true}
+	showWindow(destroyed, func() { appFocus++ })
+	if destroyed.shown != 0 || destroyed.focused != 0 || appFocus != 2 {
+		t.Fatalf("destroyed window should not be shown/focused: %+v, appFocus=%d", destroyed, appFocus)
+	}
+
+	showWindow(nil, func() { appFocus++ })
+	if appFocus != 3 {
+		t.Fatalf("nil window should still invoke appFocus, got %d", appFocus)
+	}
+
+	// Empty mainWindowSlot returns typed (*mygo.Window)(nil); showWith must not panic.
+	var emptySlot mainWindowSlot
+	emptySlot.showWith(func() { appFocus++ })
+	if appFocus != 4 {
+		t.Fatalf("empty mainWindowSlot should invoke appFocus without panic, got %d", appFocus)
+	}
+}
+
+func TestDispatchEarlyBypassesSingleInstanceLock(t *testing.T) {
+	guiCalls := 0
+	fakeGUI := func() error {
+		guiCalls++
+		return nil
+	}
+
+	for _, args := range [][]string{
+		{"radio-desktop", "ctl", "--help"},
+		{"/usr/bin/radioctl", "--help"},
+		{"radio-desktop", "mcp", "--help"},
+	} {
+		code, handled := dispatchEarly(args, fakeGUI)
+		if !handled || code != 0 {
+			t.Fatalf("dispatchEarly(%v) = (%d, %v), want (0, true)", args, code, handled)
+		}
+	}
+	if guiCalls != 0 {
+		t.Fatalf("expected 0 GUI/lock invocations, got %d", guiCalls)
+	}
+
+	if _, handled := dispatchEarly([]string{"radio-desktop"}, fakeGUI); handled {
+		t.Fatal("normal GUI launch must not be intercepted by dispatchEarly")
+	}
+}

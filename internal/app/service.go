@@ -158,6 +158,8 @@ type Service struct {
 	sourceID            uint64
 	candidate           int
 	lastStationMu       sync.Mutex
+	playbackState       string
+	control             *controlBridge
 
 	// Sidecar callbacks never take mu: Stop waits for them outside mu, and
 	// metaEpoch drops late callbacks before Stop finishes.
@@ -170,6 +172,7 @@ func (s *Service) uiChanged() {
 	if s.OnUIStateChange != nil {
 		s.OnUIStateChange()
 	}
+	s.notifyControlStatus()
 }
 
 // PlayingNow reports active playback intent, including connecting.
@@ -218,7 +221,10 @@ func New(st *store.Store, dir *directory.Client) *Service {
 	// frontend's player, the only thing that can touch the audio element.
 	s.mediaOff = mygo.NowPlaying.OnCommand(func(cmd mygo.MediaCommand, pos time.Duration) {
 		if cmd == mygo.MediaSeek {
-			if err := EventMediaSeek.Broadcast(pos.Milliseconds()); err != nil {
+			posMs := max(int64(0), pos.Milliseconds())
+			s.np.seekPosition(posMs)
+			s.np.announce()
+			if err := EventMediaSeek.Broadcast(posMs); err != nil {
 				log.Printf("media seek: %v", err)
 			}
 			return
@@ -487,6 +493,7 @@ func (s *Service) stopPlaybackLocked() *icy.Sidecar {
 	s.currentEpisodeID = ""
 	s.currentEpisodeMedia = model.PodcastEpisodeMedia{}
 	s.transientEpisode = nil
+	s.playbackState = "idle"
 	s.np.clear()
 	return sc
 }
@@ -501,6 +508,7 @@ func (s *Service) ReportPlaybackState(state string, sessionID uint64) {
 		s.mu.Unlock()
 		return
 	}
+	s.playbackState = state
 	switch state {
 	case "playing", "connecting":
 		s.resumeSidecarLocked()

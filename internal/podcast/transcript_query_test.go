@@ -1,0 +1,111 @@
+package podcast
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"radio-desktop/internal/model"
+)
+
+func TestQueryCachedTranscriptContract(t *testing.T) {
+	dir := t.TempDir()
+	ep := model.PodcastEpisode{
+		ID:         "ep-transcript-1",
+		URL:        "https://example.com/ep1.mp3",
+		DurationMs: 60_000,
+	}
+
+	// Missing cache returns coverage=none, status=missing.
+	page, err := QueryCachedTranscript(dir, ep, TranscriptQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Coverage != "none" || page.Status != "missing" || page.Source != nil || len(page.Items) != 0 {
+		t.Fatalf("unexpected missing page: %+v", page)
+	}
+
+	// Invalid range rejected.
+	from, to := int64(20_000), int64(10_000)
+	if _, err := QueryCachedTranscript(dir, ep, TranscriptQuery{FromMs: &from, ToMs: &to}); err != ErrInvalidTimeRange {
+		t.Fatalf("expected ErrInvalidTimeRange, got %v", err)
+	}
+
+	// Partial ASR cache: window 0 (0..15s) covered with one cue; window 1 (15..30s) covered with silence; window 2 (30..45s) uncovered.
+	endMs := int64(60_000)
+	pt := partialTranscript{
+		Version: partialTranscriptVersion,
+		Media:   ep.Media(),
+		Source:  "local-asr",
+		Windows: []int64{0, 1},
+		EndMs:   &endMs,
+		Segments: []model.PodcastTranscriptCue{
+			{StartMs: 1_000, EndMs: 4_000, Text: "Hello world"},
+			{StartMs: 5_000, EndMs: 8_000, Text: "Second line"},
+		},
+	}
+	raw, _ := json.Marshal(pt)
+	if err := os.MkdirAll(filepath.Dir(partialTranscriptPath(dir, ep.ID)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(partialTranscriptPath(dir, ep.ID), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Paginated slice in covered window 0.
+	f0, t0 := int64(0), int64(15_000)
+	p0, err := QueryCachedTranscript(dir, ep, TranscriptQuery{FromMs: &f0, ToMs: &t0, Limit: 1, Offset: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p0.Coverage != "partial" || p0.Status != "ok" || p0.Total != 2 || len(p0.Items) != 1 || !p0.HasMore {
+		t.Fatalf("unexpected window 0 page: %+v", p0)
+	}
+	if len(p0.CoveredRangesMs) != 1 || p0.CoveredRangesMs[0] != [2]int64{0, 30_000} {
+		t.Fatalf("unexpected covered ranges: %+v", p0.CoveredRangesMs)
+	}
+
+	// Covered ASR window with no cues => no_speech.
+	f1, t1 := int64(15_000), int64(30_000)
+	p1, err := QueryCachedTranscript(dir, ep, TranscriptQuery{FromMs: &f1, ToMs: &t1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p1.Status != "no_speech" || p1.Total != 0 {
+		t.Fatalf("expected no_speech, got %+v", p1)
+	}
+
+	// Uncovered window => uncovered.
+	f2, t2 := int64(30_000), int64(45_000)
+	p2, err := QueryCachedTranscript(dir, ep, TranscriptQuery{FromMs: &f2, ToMs: &t2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p2.Status != "uncovered" {
+		t.Fatalf("expected uncovered, got %+v", p2)
+	}
+
+	// Complete feed cache with gap => status "ok" (never claims silence for feed captions).
+	if _, err := saveCachedTranscript(dir, ep, "https://example.com/t.vtt", []model.PodcastTranscriptCue{
+		{StartMs: 1_000, EndMs: 2_000, Text: "Intro"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fGap, tGap := int64(20_000), int64(25_000)
+	pGap, err := QueryCachedTranscript(dir, ep, TranscriptQuery{FromMs: &fGap, ToMs: &tGap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pGap.Coverage != "complete" || pGap.Status != "ok" || pGap.Source == nil || *pGap.Source != "feed" {
+		t.Fatalf("feed gap should be status=ok, got %+v", pGap)
+	}
+
+	// Corrupt cache file returns explicit error.
+	if err := os.WriteFile(transcriptCachePath(dir, ep.ID), []byte("{corrupt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := QueryCachedTranscript(dir, ep, TranscriptQuery{}); err != ErrSubtitleInvalid {
+		t.Fatalf("expected ErrSubtitleInvalid on corrupt cache, got %v", err)
+	}
+}

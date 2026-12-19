@@ -4,6 +4,36 @@ import { bind, event } from "mygo-runtime";
 
 // ---- Types ----
 
+/**
+ * ControlFrontendRequest is broadcast from Go to the main WebView to execute
+ * a correlated playback or state-reconciling control action.
+ */
+export interface ControlFrontendRequest {
+  requestId: string;
+  method: string;
+  expectedSessionId?: number;
+  ifIdle?: boolean;
+  deltaMs?: number;
+  positionMs?: number;
+  rate?: number;
+  stationUuid?: string;
+  episodeId?: string;
+  toIndex?: number;
+}
+
+/**
+ * ControlFrontendResponse is sent back from the main WebView via
+ * Service.RespondControlRequest to settle a pending ControlFrontendRequest.
+ */
+export interface ControlFrontendResponse {
+  requestId: string;
+  ok: boolean;
+  errorCode?: string;
+  errorMessage?: string;
+  accepted?: boolean;
+  status?: PlaybackStatus;
+}
+
 export interface DoctorReport {
   platform: string;
   platformSupported: boolean;
@@ -62,11 +92,36 @@ export interface PlayInfo {
   nativeCandidates?: string[];
 }
 
+export interface PlaybackCapabilities {
+  canPlay: boolean;
+  canPause: boolean;
+  canStop: boolean;
+  canSeek: boolean;
+  canSetRate: boolean;
+}
+
 /** PlaybackMeta identifies the playback session that produced the metadata. */
 export interface PlaybackMeta {
   sessionId: number;
   sourceId: number;
   meta: Meta;
+}
+
+export interface PlaybackStatus {
+  mediaKind: string | null;
+  stationUuid: string | null;
+  episodeId: string | null;
+  title: string | null;
+  showTitle: string | null;
+  state: string;
+  positionMs: number | null;
+  durationMs: number | null;
+  rate: number | null;
+  capabilities: PlaybackCapabilities;
+  sessionId: number | null;
+  requestId?: string;
+  sampledAt: string;
+  source?: string;
 }
 
 export interface PodcastBookmark {
@@ -874,8 +929,12 @@ export const Service = {
    * Radio Browser. Ephemeral URL plays pass an empty uuid and do nothing.
    */
   reportStarted: bind<[string], void>("Service.ReportStarted", (uuid: string) => [uuid]),
+  /** RespondControlRequest settles a pending frontend control request by RequestID. */
+  respondControlRequest: bind<[ControlFrontendResponse], void>("Service.RespondControlRequest", (resp: ControlFrontendResponse) => [resp]),
   /** Search runs a station list query. */
   search: bind<[SearchRequest], SearchResult>("Service.Search", (req: SearchRequest) => [req]),
+  /** SetControlFrontendReady marks whether the main WebView's control handler is mounted. */
+  setControlFrontendReady: bind<[boolean], void>("Service.SetControlFrontendReady", (ready: boolean) => [ready]),
   /** SetLastSource remembers the selected station list for startup restoration. */
   setLastSource: bind<[string], void>("Service.SetLastSource", (source: string) => [source]),
   /** SetSleepTimer replaces the countdown. Zero cancels it. */
@@ -941,6 +1000,8 @@ export const Service = {
 
 /** Events sent by the Go side. Subscribe with `events.name.on(listener)`. */
 export const events = {
+  /** EventControlRequest delivers a correlated local-control command to the main page. */
+  controlRequest: event<ControlFrontendRequest>("controlRequest"),
   /**
    * EventMediaCommand carries a media-key or menu action to the frontend:
    * "play", "pause", "stop", "next", or "previous".

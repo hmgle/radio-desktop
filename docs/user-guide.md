@@ -160,3 +160,62 @@ Manual and Direct modes support ordinary audio, standard HLS playlists and their
 | Catalog update rejected | The app retains the old catalog if the new one unexpectedly shrinks by more than 25%; retry later. |
 
 For a bug report, include OS/architecture, app version, steps, and relevant error details. Remove tokens, private stream URLs, and personal data from logs. See [contributing](../CONTRIBUTING.md).
+
+## Background control (CLI and MCP)
+
+While Radio Desktop is running (even minimized or hidden in the tray), you can control playback, inspect status, search your local library, and expose read-only or opt-in tools to AI agents without changing window visibility or keyboard focus.
+
+### CLI (`radio-desktop ctl` / `radioctl`)
+
+`radio-desktop ctl` (or a `radioctl` symlink pointing to the `radio-desktop` binary) exits immediately without touching the GUI or single-instance lock:
+
+```sh
+radio-desktop ctl status --json
+radio-desktop ctl status --follow --json       # NDJSON stream for status bars
+radio-desktop ctl toggle                       # also: play, pause, stop
+radio-desktop ctl seek -15s                    # signed relative seek on podcasts
+radio-desktop ctl seek +30s
+radio-desktop ctl seek-to 01:30                # absolute seek on podcasts
+radio-desktop ctl rate 1.25                    # 0.5–3.0; persists podcastSpeed (same as UI [ / ])
+radio-desktop ctl stations search "jazz" --limit 10 --json
+radio-desktop ctl stations play <station_uuid> --if-idle
+radio-desktop ctl favorites list --json        # also: favorites add|remove <uuid>
+radio-desktop ctl episodes search "science" --json
+radio-desktop ctl queue list --json            # also: queue add|play-next|move|remove
+radio-desktop ctl transcript --around 90s --window 60s --json
+```
+
+> **Note on `ctl rate`**: Consistent with the in-app `[` / `]` speed shortcuts, `ctl rate` updates and persists the saved `podcastSpeed` preference. Live radio rejects `seek`, `seek-to`, and `rate` without changing settings.
+
+#### Window manager examples (awesome WM / Wayland)
+
+```lua
+-- awesome WM keybindings (no focus change)
+awful.key({ modkey }, "Left",  function() awful.spawn({"radio-desktop", "ctl", "seek", "-15s"}, false) end),
+awful.key({ modkey }, "Right", function() awful.spawn({"radio-desktop", "ctl", "seek", "+15s"}, false) end),
+awful.key({ modkey }, "p",     function() awful.spawn({"radio-desktop", "ctl", "toggle"}, false) end),
+```
+
+Status bar widgets can subscribe with `awful.spawn.with_line_callback({"radio-desktop", "ctl", "status", "--follow", "--json"}, ...)` instead of polling.
+
+On Linux, MPRIS media keys remain supported (`playerctl`), while `rate` requires `ctl rate` because MyGo's MPRIS `Rate` property is read-only.
+
+### MCP over stdio (`radio-desktop mcp`)
+
+Configure your MCP client to spawn `radio-desktop mcp`:
+
+```json
+{
+  "mcpServers": {
+    "radio-desktop": {
+      "command": "radio-desktop",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+- **Read-only by default**: exposes `get_playback`, `search_stations`, `list_favorites`, `search_episodes`, `list_queue`, and `get_transcript` (strictly read-only over cached captions; never triggers ASR or alters progress). Private stream URLs and local paths are omitted.
+- **Opt-in permissions**: pass `--allow-playback` for explicit idempotent playback tools (`play`, `pause`, `stop`, `seek_relative`, `seek_to`, `set_rate`, `play_station`; `toggle` is intentionally omitted) and `--allow-library-writes` for favorites/queue edits. Use `expectedSessionId` and `ifIdle` to avoid interrupting manual playback.
+- **Trust boundary**: these flags govern the MCP bridge only; any process running as the same OS user with shell access can still invoke `radio-desktop ctl` directly over the user-private local IPC socket (`0700` dir, `0600` socket).
+

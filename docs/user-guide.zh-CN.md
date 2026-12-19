@@ -150,3 +150,62 @@ macOS 使用 Cmd，Linux 和 Windows 使用 Ctrl。
 | 目录更新被拒绝 | 新目录数量骤降超过 25% 时保留旧目录，请稍后重试。 |
 
 反馈问题请附系统、架构、应用版本、复现步骤与错误详情。分享前移除令牌、私有流地址和个人信息，详见[贡献指南](../CONTRIBUTING.md)（英文）。
+
+## 后台控制（CLI 与 MCP）
+
+当 Radio Desktop 正在运行时（即使最小化或隐藏在托盘中），你可以通过本地 IPC 在后台控制播放、查看状态、检索本地库，或通过 stdio MCP 接入 AI Agent，整个过程不改变窗口可见性，也不会抢占键盘焦点。
+
+### 命令行（`radio-desktop ctl` / `radioctl`）
+
+`radio-desktop ctl`（或指向 `radio-desktop` 的 `radioctl` 软链接）会在主程序入口最前端直接分发，不触碰 GUI 与单实例锁：
+
+```sh
+radio-desktop ctl status --json
+radio-desktop ctl status --follow --json       # NDJSON 状态流，适合状态栏组件
+radio-desktop ctl toggle                       # 也支持 play / pause / stop
+radio-desktop ctl seek -15s                    # 播客相对跳转（必须带 + / - 符号）
+radio-desktop ctl seek +30s
+radio-desktop ctl seek-to 01:30                # 播客绝对定位
+radio-desktop ctl rate 1.25                    # 0.5–3.0；与界面 [ / ] 一致，持久化 podcastSpeed
+radio-desktop ctl stations search "jazz" --limit 10 --json
+radio-desktop ctl stations play <station_uuid> --if-idle
+radio-desktop ctl favorites list --json        # 也支持 favorites add|remove <uuid>
+radio-desktop ctl episodes search "science" --json
+radio-desktop ctl queue list --json            # 也支持 queue add|play-next|move|remove
+radio-desktop ctl transcript --around 90s --window 60s --json
+```
+
+> **关于 `ctl rate` 持久化**：与界面内 `[` / `]` 倍速快捷键一致，`ctl rate` 会更新并持久化保存的 `podcastSpeed` 默认倍速。直播电台播放时会直接拒绝 `seek`、`seek-to` 与 `rate`，且不会修改任何设置。
+
+#### 窗口管理器示例（awesome WM / Wayland）
+
+```lua
+-- awesome WM 快捷键绑定（不抢占焦点）
+awful.key({ modkey }, "Left",  function() awful.spawn({"radio-desktop", "ctl", "seek", "-15s"}, false) end),
+awful.key({ modkey }, "Right", function() awful.spawn({"radio-desktop", "ctl", "seek", "+15s"}, false) end),
+awful.key({ modkey }, "p",     function() awful.spawn({"radio-desktop", "ctl", "toggle"}, false) end),
+```
+
+状态栏可通过 `awful.spawn.with_line_callback({"radio-desktop", "ctl", "status", "--follow", "--json"}, ...)` 订阅状态变更，无需定时轮询。
+
+Linux 下系统 MPRIS 媒体键（如 `playerctl`）继续可用；由于 MyGo 的 MPRIS `Rate` 属性为只读，调整倍速请使用 `ctl rate`。
+
+### MCP stdio 服务（`radio-desktop mcp`）
+
+在 MCP 客户端中配置：
+
+```json
+{
+  "mcpServers": {
+    "radio-desktop": {
+      "command": "radio-desktop",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+- **默认只读**：仅暴露 `get_playback`、`search_stations`、`list_favorites`、`search_episodes`、`list_queue`、`get_transcript`（严格只读已有缓存字幕，不触发离线语音识别、不修改播放进度），且响应中省略私有流地址与本地文件路径。
+- **按需授权**：传入 `--allow-playback` 开启显式幂等播放控制（`play` / `pause` / `stop` / `seek_relative` / `seek_to` / `set_rate` / `play_station`，刻意不暴露 `toggle`）；传入 `--allow-library-writes` 开启收藏与队列修改。支持 `expectedSessionId` 与 `ifIdle` 防误操作保护。
+- **信任边界**：上述权限开关仅约束 MCP 桥接层；同 OS 用户下具备 shell 权限的进程仍可通过当前用户私有的本地 IPC 套接字（`0700` 目录、`0600` 套接字）直接调用 `radio-desktop ctl`。
+
