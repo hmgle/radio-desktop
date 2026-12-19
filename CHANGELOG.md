@@ -4,7 +4,7 @@
 
 ### 后台控制：本地 IPC、CLI（`ctl` / `radioctl`）与 stdio MCP（#8）
 
-- **用户私有本地 IPC 与无焦点后台控制**：新增 `radio-desktop ctl`（支持通过 `radioctl` 软链接调用），在主程序入口最前端直接分发，不触碰 GUI 或单实例锁，也不改变窗口可见性与键盘焦点。底层在 Linux/macOS 使用权限受限的 Unix Domain Socket（`0700` 目录、`0600` 套接字，并校验 peer UID），Windows 使用本地回环与 `0600` token 文件鉴权。
+- **用户私有本地 IPC 与无焦点后台控制**：新增 `radio-desktop ctl`（支持通过 `radioctl` 软链接调用），在主程序入口最前端直接分发，不触碰 GUI 或单实例锁，也不改变窗口可见性与键盘焦点。底层在 Linux 与 macOS 使用权限受限的 Unix Domain Socket（`0700` 目录、`0600` 套接字，Windows 本地控制传输留待后续版本实现）。
 - **播放控制、状态流与本地库操作**：支持 `status` / `status --follow --json`（NDJSON 状态流，状态去重推送，适配 awesome WM / Wayland 状态栏）、`play` / `pause` / `toggle` / `stop`、`seek ±N` / `seek-to`、`rate`（`0.5–3.0`，与界面 `[` / `]` 快捷键一致持久化 `podcastSpeed`，直播电台直接拒绝且不改动设置）、`stations search|play`、`favorites list|add|remove`、`episodes search`、`queue list|add|play-next|move|remove` 与 `transcript`（严格只读已有缓存字幕，不触发 ASR）。播放切换与控制命令支持 `expectedSessionId` 与 `--if-idle` 防竞态保护。
 - **MCP over stdio（`radio-desktop mcp`）**：默认只读，暴露 `get_playback`、`search_stations`、`list_favorites`、`search_episodes`、`list_queue` 与 `get_transcript`，输出中省略私有流地址与本地文件路径；可通过 `--allow-playback`（仅暴露幂等播放控制，刻意不提供 `toggle`）与 `--allow-library-writes` 按需授权。
 

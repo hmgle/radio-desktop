@@ -3,7 +3,6 @@ package control
 import (
 	"bytes"
 	"encoding/json"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -36,11 +35,7 @@ func runMCPExchange(t *testing.T, tr Transport, args []string, requests []string
 }
 
 func TestMCPPermissionsNoToggleAndReconnect(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "mcp.sock")
-	tr, err := NewUnixTransport(sock, &bytes.Buffer{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	tr := newTestTransport(t, "mcp.sock")
 	fb := newFakeBackend()
 	srv := NewServer(tr, fb, nil)
 	if err := srv.Start(); err != nil {

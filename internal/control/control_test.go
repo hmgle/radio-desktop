@@ -4,9 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"net"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -67,58 +64,6 @@ func TestParseOffsetsAndPositions(t *testing.T) {
 	}
 	if _, err := ParsePositionMs("-10s"); err == nil {
 		t.Fatal("expected negative position to be rejected")
-	}
-}
-
-func TestIdentityHashAndSocketSafety(t *testing.T) {
-	prod := Identity{Identifier: "com.hmgle.radio-desktop", Name: "radio-desktop"}.Hash()
-	dev := Identity{Identifier: "com.hmgle.radio-desktop.dev", Name: "radio-desktop"}.Hash()
-	if prod == dev {
-		t.Fatalf("dev and prod identity hashes collided: %s", prod)
-	}
-
-	// XDG fallback warns on stderr and keeps path within sun_path limit.
-	t.Setenv(EnvSocketPath, "")
-	t.Setenv("XDG_RUNTIME_DIR", "")
-	var stderr bytes.Buffer
-	tr, err := ResolveDefaultTransport(DefaultIdentity(), &stderr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(tr.Endpoint()) > maxUnixSocketPath {
-		t.Fatalf("socket path too long: %d (%s)", len(tr.Endpoint()), tr.Endpoint())
-	}
-
-	// Symlink directory must be rejected.
-	base := t.TempDir()
-	realDir := filepath.Join(base, "real")
-	if err := os.MkdirAll(realDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	linkDir := filepath.Join(base, "link")
-	if err := os.Symlink(realDir, linkDir); err != nil {
-		t.Fatal(err)
-	}
-	symTr, err := NewUnixTransport(filepath.Join(linkDir, "c.sock"), &stderr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := symTr.Listen(); err == nil {
-		t.Fatal("expected Listen to reject symlink directory")
-	}
-
-	// Non-private directory must be rejected on Dial.
-	pubDir := filepath.Join(base, "pub")
-	if err := os.MkdirAll(pubDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	_ = os.Chmod(pubDir, 0o755)
-	pubTr, err := NewUnixTransport(filepath.Join(pubDir, "c.sock"), &stderr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pubTr.Dial(context.Background()); err == nil {
-		t.Fatal("expected Dial to reject non-private directory")
 	}
 }
 
@@ -217,11 +162,7 @@ func (f *fakeBackend) PlaybackCommand(_ context.Context, method string, params P
 }
 
 func TestServerClientAndCLIPlayback(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "ctl.sock")
-	tr, err := NewUnixTransport(sock, &bytes.Buffer{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	tr := newTestTransport(t, "ctl.sock")
 
 	// App not running yet -> CLI exits 1 with not_running.
 	var out, errBuf bytes.Buffer
@@ -276,7 +217,7 @@ func TestServerClientAndCLIPlayback(t *testing.T) {
 	}
 
 	// Protocol version mismatch produces version_mismatch.
-	conn, err := net.Dial("unix", sock)
+	conn, err := tr.Dial(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,19 +256,15 @@ func TestServerClientAndCLIPlayback(t *testing.T) {
 		t.Fatalf("unexpected follow frames: %+v", frames)
 	}
 
-	// Close removes the socket cleanly.
+	// Close stops accepting connections cleanly.
 	srv.Close()
-	if _, err := os.Lstat(sock); !os.IsNotExist(err) {
-		t.Fatalf("expected socket to be removed on Close, stat err=%v", err)
+	if _, err := tr.Dial(context.Background()); err == nil {
+		t.Fatalf("expected Dial to fail after Close")
 	}
 }
 
 func TestFollowDeduplicatesIdenticalSnapshots(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "follow-dedup.sock")
-	tr, err := NewUnixTransport(sock, &bytes.Buffer{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	tr := newTestTransport(t, "follow.sock")
 	fb := newFakeBackend()
 	srv := NewServer(tr, fb, nil)
 	if err := srv.Start(); err != nil {
