@@ -23,6 +23,7 @@ vi.mock("./player", () => ({
 
 const takeDeepLinksMock = vi.fn<() => Promise<string[]>>().mockResolvedValue([]);
 const resolveDeepLinkMock = vi.fn();
+const resolveConfirmedEpisodeMock = vi.fn();
 const playStationMock = vi.fn();
 const playURLMock = vi.fn();
 const podcastPlayEpisodeAtMock = vi.fn();
@@ -81,7 +82,7 @@ vi.mock("./mygo", () => ({
     removeFavorite: vi.fn(),
     takeDeepLinks: () => takeDeepLinksMock(),
     resolveDeepLink: (...args: unknown[]) => resolveDeepLinkMock(...args),
-    resolveConfirmedPodcastEpisode: vi.fn(),
+    resolveConfirmedPodcastEpisode: (...args: unknown[]) => resolveConfirmedEpisodeMock(...args),
   },
   events: Object.fromEntries(
     [
@@ -214,5 +215,66 @@ describe("deep link startup and confirmation", () => {
     await useRadio.getState().openDeepLink("radiodesktop://podcast/episode?feed=https://example.com/rss&guid=g-42&t=754");
 
     expect(podcastPlayEpisodeAtMock).toHaveBeenCalledWith("ep-42", 754_000);
+  });
+
+  it("drops stale openDeepLink A result when newer deep link B finishes first", async () => {
+    const stationB: Station = { ...linkedStation, stationuuid: "22222222-2222-2222-2222-222222222222", name: "Station B" };
+    let resolveA!: (v: unknown) => void;
+    let resolveB!: (v: unknown) => void;
+    resolveDeepLinkMock
+      .mockImplementationOnce(() => new Promise((r) => { resolveA = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveB = r; }));
+    playStationMock.mockResolvedValue({ sessionId: 2, station: stationB, candidates: [stationB.url] });
+
+    const { useRadio } = await import("./store");
+    const pA = useRadio.getState().openDeepLink("radiodesktop://station/" + linkedStation.stationuuid);
+    const pB = useRadio.getState().openDeepLink("radiodesktop://station/" + stationB.stationuuid);
+
+    resolveB({ kind: "station", needsConfirmation: false, station: stationB });
+    await pB;
+    resolveA({ kind: "station", needsConfirmation: false, station: linkedStation });
+    await pA;
+
+    expect(playStationMock).toHaveBeenCalledTimes(1);
+    expect(playStationMock).toHaveBeenCalledWith(stationB.stationuuid);
+  });
+
+  it("drops stale confirmDeepLink preview from A after cancelling A and opening B", async () => {
+    let resolveEpA!: (v: unknown) => void;
+    resolveConfirmedEpisodeMock.mockImplementationOnce(() => new Promise((r) => { resolveEpA = r; }));
+    resolveDeepLinkMock
+      .mockResolvedValueOnce({
+        kind: "podcast_episode_confirm",
+        needsConfirmation: true,
+        host: "a.example.org",
+        feedUrl: "https://a.example.org/rss.xml",
+        guid: "ep-a",
+      })
+      .mockResolvedValueOnce({
+        kind: "podcast_episode_confirm",
+        needsConfirmation: true,
+        host: "b.example.org",
+        feedUrl: "https://b.example.org/rss.xml",
+        guid: "ep-b",
+      });
+
+    const { useRadio } = await import("./store");
+    await useRadio.getState().openDeepLink("radiodesktop://podcast/episode?feed=https://a.example.org/rss.xml&guid=ep-a");
+    const confirmA = useRadio.getState().confirmDeepLink();
+
+    // User cancels A and opens B while A's preview fetch is still in flight.
+    useRadio.getState().dismissDeepLink();
+    await useRadio.getState().openDeepLink("radiodesktop://podcast/episode?feed=https://b.example.org/rss.xml&guid=ep-b");
+
+    // Late A response must not overwrite B's dialog.
+    resolveEpA({
+      title: "Episode A",
+      feedTitle: "Show A",
+      url: "https://a.example.org/ep-a.mp3",
+    });
+    await confirmA;
+
+    expect(useRadio.getState().pendingDeepLink?.host).toBe("b.example.org");
+    expect(useRadio.getState().resolvedDeepLinkEpisode).toBeNull();
   });
 });

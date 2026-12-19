@@ -162,6 +162,7 @@ let searchSeq = 0;
 let initialized = false;
 let playSeq = 0;
 let restoreSeq = 0;
+let deepLinkSeq = 0;
 let sourceSave = Promise.resolve();
 let pendingPlayback = false;
 let playbackQueue: Promise<unknown> | null = null;
@@ -833,12 +834,14 @@ export const useRadio = create<RadioState>((set, get) => ({
   },
 
   openDeepLink: async (raw) => {
+    const seq = ++deepLinkSeq;
     try {
       const target = await Service.resolveDeepLink(raw);
+      if (seq !== deepLinkSeq) return;
       switch (target.kind) {
         case "station":
           if (target.station) {
-            set({ pendingDeepLink: null, resolvedDeepLinkEpisode: null, settingsOpen: false });
+            set({ pendingDeepLink: null, resolvedDeepLinkEpisode: null, deepLinkBusy: false, settingsOpen: false });
             await get().playStation(target.station);
           }
           break;
@@ -847,14 +850,14 @@ export const useRadio = create<RadioState>((set, get) => ({
           break;
         case "podcast_show":
           if (target.feedId) {
-            set({ pendingDeepLink: null, resolvedDeepLinkEpisode: null, settingsOpen: false });
+            set({ pendingDeepLink: null, resolvedDeepLinkEpisode: null, deepLinkBusy: false, settingsOpen: false });
             get().setSource("podcast-subscriptions");
             await usePodcast.getState().openShow(target.feedId);
           }
           break;
         case "podcast_episode":
           if (target.episodeId) {
-            set({ pendingDeepLink: null, resolvedDeepLinkEpisode: null, settingsOpen: false });
+            set({ pendingDeepLink: null, resolvedDeepLinkEpisode: null, deepLinkBusy: false, settingsOpen: false });
             get().setSource("podcast-subscriptions");
             if (target.feedId) void usePodcast.getState().openShow(target.feedId);
             await get().playPodcastEpisode(target.episodeId, { startAtMs: target.startAtMs });
@@ -867,6 +870,7 @@ export const useRadio = create<RadioState>((set, get) => ({
           break;
       }
     } catch (e) {
+      if (seq !== deepLinkSeq) return;
       notifyError(e);
     }
   },
@@ -874,6 +878,7 @@ export const useRadio = create<RadioState>((set, get) => ({
   confirmDeepLink: async (mode = "play") => {
     const target = get().pendingDeepLink;
     if (!target || get().deepLinkBusy) return;
+    const seq = deepLinkSeq;
     set({ deepLinkBusy: true });
     try {
       if (target.kind === "custom_station_confirm" && target.customUrl) {
@@ -883,9 +888,11 @@ export const useRadio = create<RadioState>((set, get) => ({
             target.customUrl,
             target.customHomepage || "",
           );
+          if (seq !== deepLinkSeq || get().pendingDeepLink !== target) return;
           set({ pendingDeepLink: null, resolvedDeepLinkEpisode: null, deepLinkBusy: false });
           await get().playStation(saved);
         } else {
+          deepLinkSeq++;
           set({ pendingDeepLink: null, resolvedDeepLinkEpisode: null, deepLinkBusy: false });
           await get().playURL(target.customUrl);
         }
@@ -894,6 +901,7 @@ export const useRadio = create<RadioState>((set, get) => ({
       if (target.kind === "podcast_show_confirm") {
         const primary = target.feedUrl || target.fallbackUrl || "";
         const fallback = target.feedUrl ? target.fallbackUrl || "" : "";
+        deepLinkSeq++;
         set({ pendingDeepLink: null, resolvedDeepLinkEpisode: null, deepLinkBusy: false });
         get().setSource("podcast-discover");
         await usePodcast.getState().openBrowseShow(primary, fallback);
@@ -907,12 +915,14 @@ export const useRadio = create<RadioState>((set, get) => ({
           target.enclosure || "",
           target.startAtMs ?? null,
         );
+        if (seq !== deepLinkSeq || get().pendingDeepLink !== target) return;
         // Show preview with explicit Play button rather than auto-playing an external feed.
         set({ resolvedDeepLinkEpisode: ep, deepLinkBusy: false });
         return;
       }
       set({ pendingDeepLink: null, resolvedDeepLinkEpisode: null, deepLinkBusy: false });
     } catch (e) {
+      if (seq !== deepLinkSeq || get().pendingDeepLink !== target) return;
       set({ deepLinkBusy: false });
       notifyError(e);
     }
@@ -921,11 +931,15 @@ export const useRadio = create<RadioState>((set, get) => ({
   playResolvedDeepLinkEpisode: async () => {
     const ep = get().resolvedDeepLinkEpisode;
     if (!ep) return;
+    deepLinkSeq++;
     set({ pendingDeepLink: null, resolvedDeepLinkEpisode: null, deepLinkBusy: false });
     await get().playTransientPodcastEpisode(ep);
   },
 
-  dismissDeepLink: () => set({ pendingDeepLink: null, resolvedDeepLinkEpisode: null, deepLinkBusy: false }),
+  dismissDeepLink: () => {
+    deepLinkSeq++;
+    set({ pendingDeepLink: null, resolvedDeepLinkEpisode: null, deepLinkBusy: false });
+  },
 
   seekPodcast: (seconds) => {
     const s = get();
