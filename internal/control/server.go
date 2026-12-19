@@ -84,6 +84,7 @@ func (s *Server) Close() {
 		return
 	}
 	s.closed = true
+	ln := s.ln
 	cancel := s.cancel
 	cleanup := s.cleanup
 	conns := make([]net.Conn, 0, len(s.conns))
@@ -94,6 +95,9 @@ func (s *Server) Close() {
 
 	if cancel != nil {
 		cancel()
+	}
+	if ln != nil {
+		_ = ln.Close()
 	}
 	for _, c := range conns {
 		_ = c.Close()

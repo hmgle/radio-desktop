@@ -33,6 +33,7 @@ func (l *loopbackTestTransport) Listen() (net.Listener, func(), error) {
 	l.addr = ln.Addr().String()
 	l.mu.Unlock()
 	cleanup := func() {
+		_ = ln.Close()
 		l.mu.Lock()
 		l.addr = ""
 		l.mu.Unlock()
