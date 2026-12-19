@@ -1,0 +1,170 @@
+import { useEffect, useRef, useState } from "react";
+import { deriveCaptionSnapshot } from "../hooks/useCaptionModel";
+import { Service, events, type CaptionFrame, type PodcastSubtitleState, type PodcastTranscriptCue } from "../mygo";
+import { useRadio } from "../store";
+import { usePlaybackTime } from "../stores/playbackTime";
+import { usePodcast } from "../stores/podcast";
+import { SubtitleIndex } from "./subtitles";
+
+const LOOKAHEAD_BEFORE = 2;
+const LOOKAHEAD_AFTER = 8;
+const HEARTBEAT_MS = 1000;
+
+export function sliceLookaheadCues(
+  cues: PodcastTranscriptCue[],
+  positionMs: number,
+  index?: SubtitleIndex,
+): PodcastTranscriptCue[] {
+  if (cues.length === 0) return [];
+  const idx = index ?? new SubtitleIndex(cues);
+  const { activeIndices, anchorIndex } = idx.query(positionMs);
+  const pivot = activeIndices.length > 0 ? activeIndices[0]! : anchorIndex >= 0 ? anchorIndex : 0;
+  const start = Math.max(0, pivot - LOOKAHEAD_BEFORE);
+  const end = Math.min(cues.length, pivot + LOOKAHEAD_AFTER + 1);
+  return cues.slice(start, end);
+}
+
+export function buildCaptionFrame(params: {
+  seq: number;
+  episodeId: string;
+  title: string;
+  playing: boolean;
+  positionMs: number;
+  rate: number;
+  cues: PodcastTranscriptCue[];
+  loading: boolean;
+  error: string;
+  job: PodcastSubtitleState | null;
+  index?: SubtitleIndex;
+}): CaptionFrame {
+  const index = params.index ?? new SubtitleIndex(params.cues);
+  const snap = deriveCaptionSnapshot(params.cues, params.positionMs, {
+    episodeId: params.episodeId,
+    loading: params.loading,
+    error: params.error,
+    job: params.job,
+    index,
+  });
+  return {
+    seq: params.seq,
+    episodeId: params.episodeId,
+    title: params.title,
+    status: snap.status,
+    progressPct: snap.progressPct,
+    clock: {
+      positionMs: Math.max(0, Math.round(params.positionMs)),
+      rate: Number.isFinite(params.rate) && params.rate > 0 ? params.rate : 1,
+      playing: params.playing,
+    },
+    cues: sliceLookaheadCues(params.cues, params.positionMs, index),
+  };
+}
+
+/**
+ * Publishes CaptionFrame updates from the main page (single source of truth)
+ * to Go ONLY while the Desktop Caption Overlay is open. Uses store subscriptions
+ * and a 1s drift-correction interval while playing — never rAF or visibility.
+ */
+export function CaptionPublisher() {
+  const [overlayOpen, setOverlayOpen] = useState(false);
+  const seqRef = useRef(0);
+
+  useEffect(() => {
+    const off = events.overlayState?.on((st) => setOverlayOpen(Boolean(st.open)));
+    void Service.getCaptionOverlayState?.()
+      .then((st) => setOverlayOpen(Boolean(st?.open)))
+      .catch(() => {});
+    return () => {
+      off?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!overlayOpen) return;
+
+    let cachedCues: PodcastTranscriptCue[] | null = null;
+    let cachedIndex: SubtitleIndex | undefined;
+    const getIndex = (cues: PodcastTranscriptCue[]) => {
+      if (cues !== cachedCues) {
+        cachedCues = cues;
+        cachedIndex = new SubtitleIndex(cues);
+      }
+      return cachedIndex!;
+    };
+
+    const publish = () => {
+      const r = useRadio.getState();
+      const pt = usePlaybackTime.getState();
+      const pod = usePodcast.getState();
+      const episodeId = r.mediaKind === "podcast" && r.episode && !r.podcastEphemeral ? r.episode.id : "";
+      if (episodeId && pod.transcriptEpisodeId !== episodeId && !pod.transcriptLoading) {
+        void pod.loadTranscript(episodeId);
+      }
+      const cues = episodeId && pod.transcriptEpisodeId === episodeId ? pod.transcript : [];
+      const frame = buildCaptionFrame({
+        seq: ++seqRef.current,
+        episodeId,
+        title: episodeId && r.episode ? r.episode.title : "",
+        playing: r.playState === "playing",
+        positionMs: pt.currentTime * 1000,
+        rate: pt.playbackRate,
+        cues,
+        loading: episodeId !== "" && pod.transcriptEpisodeId === episodeId && pod.transcriptLoading,
+        error: episodeId !== "" && pod.transcriptEpisodeId === episodeId ? pod.transcriptError : "",
+        job: pod.subtitleJob,
+        index: getIndex(cues),
+      });
+      void Service.publishCaptionFrame?.(frame)?.catch(() => {});
+    };
+
+    publish();
+
+    let lastEpisodeId = useRadio.getState().episode?.id ?? "";
+    let lastPlayState = useRadio.getState().playState;
+    let lastMediaKind = useRadio.getState().mediaKind;
+    let lastRate = usePlaybackTime.getState().playbackRate;
+    let lastTimeSec = usePlaybackTime.getState().currentTime;
+
+    const unsubRadio = useRadio.subscribe((s) => {
+      const epId = s.episode?.id ?? "";
+      if (epId !== lastEpisodeId || s.playState !== lastPlayState || s.mediaKind !== lastMediaKind) {
+        lastEpisodeId = epId;
+        lastPlayState = s.playState;
+        lastMediaKind = s.mediaKind;
+        publish();
+      }
+    });
+
+    const unsubPod = usePodcast.subscribe(() => {
+      publish();
+    });
+
+    const unsubTime = usePlaybackTime.subscribe((t) => {
+      const rateChanged = t.playbackRate !== lastRate;
+      const timeChanged = t.currentTime !== lastTimeSec;
+      const jumped = Math.abs(t.currentTime - lastTimeSec) > 1.5;
+      const pausedSeek = timeChanged && useRadio.getState().playState !== "playing";
+      lastRate = t.playbackRate;
+      lastTimeSec = t.currentTime;
+      if (rateChanged || jumped || pausedSeek) {
+        publish();
+      }
+    });
+
+    // Periodic drift correction while playing (runs even when main window is hidden).
+    const timer = window.setInterval(() => {
+      if (useRadio.getState().playState === "playing") {
+        publish();
+      }
+    }, HEARTBEAT_MS);
+
+    return () => {
+      unsubRadio();
+      unsubPod();
+      unsubTime();
+      window.clearInterval(timer);
+    };
+  }, [overlayOpen]);
+
+  return null;
+}

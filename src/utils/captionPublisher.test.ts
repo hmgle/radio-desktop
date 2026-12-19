@@ -1,0 +1,141 @@
+// @vitest-environment jsdom
+import { createElement } from "react";
+import { act, cleanup, render } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CaptionFrame, PodcastTranscriptCue } from "../mygo";
+
+const publishFrameMock = vi.fn<(frame: CaptionFrame) => Promise<void>>().mockResolvedValue(undefined);
+const getOverlayStateMock = vi.fn().mockResolvedValue({ open: true, locked: false });
+let overlayListener: ((st: { open: boolean; locked: boolean }) => void) | null = null;
+
+vi.mock("../player", () => ({
+  player: {
+    setVolume: vi.fn(),
+    setMuted: vi.fn(),
+    stop: vi.fn(),
+  },
+}));
+vi.mock("../mygo", () => ({
+  Service: {
+    publishCaptionFrame: (frame: CaptionFrame) => publishFrameMock(frame),
+    getCaptionOverlayState: () => getOverlayStateMock(),
+  },
+  events: {
+    overlayState: {
+      on: (fn: (st: { open: boolean; locked: boolean }) => void) => {
+        overlayListener = fn;
+        return () => { overlayListener = null; };
+      },
+    },
+  },
+}));
+
+import { useRadio } from "../store";
+import { usePlaybackTime } from "../stores/playbackTime";
+import { usePodcast } from "../stores/podcast";
+import { SubtitleIndex } from "./subtitles";
+import { buildCaptionFrame, CaptionPublisher, sliceLookaheadCues } from "./captionPublisher";
+
+const sampleCues: PodcastTranscriptCue[] = Array.from({ length: 20 }, (_, i) => ({
+  startMs: i * 5000,
+  endMs: i * 5000 + 4000,
+  text: `Cue ${i}`,
+}));
+
+describe("captionPublisher frame derivation and paused seek publishing", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    overlayListener = null;
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("slices a bounded look-ahead window centered around current position", () => {
+    const windowCues = sliceLookaheadCues(sampleCues, 52_000); // index 10
+    expect(windowCues[0]?.text).toBe("Cue 8");
+    expect(windowCues[windowCues.length - 1]?.text).toBe("Cue 18");
+    expect(windowCues.length).toBe(11);
+  });
+
+  it("builds consistent CaptionFrame reusing a supplied SubtitleIndex", () => {
+    const idx = new SubtitleIndex(sampleCues);
+    const frame = buildCaptionFrame({
+      seq: 3,
+      episodeId: "ep-1",
+      title: "Show Ep",
+      playing: true,
+      positionMs: 12_345,
+      rate: 1.5,
+      cues: sampleCues,
+      loading: false,
+      error: "",
+      job: null,
+      index: idx,
+    });
+    expect(frame.seq).toBe(3);
+    expect(frame.status).toBe("ready");
+    expect(frame.clock).toEqual({ positionMs: 12345, rate: 1.5, playing: true });
+    expect(frame.cues.length).toBeGreaterThan(0);
+  });
+
+  it("publishes small paused seeks (<1.5s) across a cue boundary immediately", async () => {
+    const cues: PodcastTranscriptCue[] = [
+      { startMs: 0, endMs: 4000, text: "First" },
+      { startMs: 4000, endMs: 8000, text: "Second" },
+    ];
+    useRadio.setState({
+      mediaKind: "podcast",
+      podcastEphemeral: false,
+      playState: "paused",
+      episode: {
+        id: "ep-paused",
+        feedId: "f1",
+        guid: "g1",
+        title: "Paused Ep",
+        published: "",
+        description: "",
+        website: "",
+        url: "https://example.com/a.mp3",
+        mime: "audio/mpeg",
+        durationMs: 10_000,
+        positionMs: 3500,
+        completed: false,
+        saved: false,
+        queued: false,
+        sourceOrder: 0,
+        inInbox: false,
+        offlineAvailable: false,
+        feedTitle: "Show",
+        feedAuthor: "Host",
+        feedImage: "",
+      },
+    });
+    usePodcast.setState({
+      transcriptEpisodeId: "ep-paused",
+      transcript: cues,
+      transcriptLoading: false,
+      transcriptError: "",
+      subtitleJob: null,
+    });
+    usePlaybackTime.setState({ currentTime: 3.5, duration: 10, playbackRate: 1 });
+
+    render(createElement(CaptionPublisher));
+    await act(async () => {
+      overlayListener?.({ open: true, locked: false });
+    });
+
+    expect(publishFrameMock).toHaveBeenCalled();
+    expect(publishFrameMock.mock.calls.at(-1)?.[0].clock.positionMs).toBe(3500);
+    const beforeCount = publishFrameMock.mock.calls.length;
+
+    // Seek 1.0s forward while paused (3.5s -> 4.5s, under the 1.5s threshold, crossing cue boundary at 4.0s).
+    act(() => {
+      usePlaybackTime.setState({ currentTime: 4.5, duration: 10, playbackRate: 1 });
+    });
+
+    expect(publishFrameMock.mock.calls.length).toBeGreaterThan(beforeCount);
+    expect(publishFrameMock.mock.calls.at(-1)?.[0].clock.positionMs).toBe(4500);
+  });
+});

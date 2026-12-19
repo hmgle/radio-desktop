@@ -1,0 +1,82 @@
+import type { CaptionClock, PodcastTranscriptCue } from "../mygo";
+import { SubtitleIndex } from "../utils/subtitles";
+
+/**
+ * Computes the interpolated playback position in ms using monotonic wall time.
+ * Returns clock.positionMs directly when paused so no drift occurs.
+ */
+export function extrapolatePositionMs(clock: CaptionClock, receivedAtMs: number, nowMs: number): number {
+  const base = Math.max(0, clock.positionMs);
+  if (!clock.playing) return base;
+  const elapsed = Math.max(0, nowMs - receivedAtMs);
+  const rate = Number.isFinite(clock.rate) && clock.rate > 0 ? clock.rate : 1;
+  return base + elapsed * rate;
+}
+
+/**
+ * Returns the delay in real wall-clock milliseconds until the next cue start
+ * or end boundary strictly after posMs, or null when no future boundary exists
+ * or playback is paused. Clamps to [16ms, 10000ms] so timers never spin.
+ */
+export function nextCueBoundaryDelayMs(
+  cues: PodcastTranscriptCue[],
+  posMs: number,
+  rate: number,
+  playing: boolean,
+): number | null {
+  if (!playing || cues.length === 0) return null;
+  const effRate = Number.isFinite(rate) && rate > 0 ? rate : 1;
+  let nextMediaMs = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < cues.length; i++) {
+    const c = cues[i]!;
+    if (c.startMs > posMs && c.startMs < nextMediaMs) {
+      nextMediaMs = c.startMs;
+    }
+    if (c.endMs > posMs && c.endMs < nextMediaMs) {
+      nextMediaMs = c.endMs;
+    }
+  }
+  if (!Number.isFinite(nextMediaMs)) return null;
+  const wallMs = Math.ceil((nextMediaMs - posMs) / effRate) + 4;
+  return Math.max(16, Math.min(10_000, wallMs));
+}
+
+export interface OverlayRenderedCue {
+  primaryText: string;
+  secondaryPrevText: string;
+  secondaryNextText: string;
+  isActive: boolean;
+  prevCueStartMs: number | null;
+  nextCueStartMs: number | null;
+}
+
+export function resolveOverlayCue(
+  cues: PodcastTranscriptCue[],
+  index: SubtitleIndex,
+  posMs: number,
+): OverlayRenderedCue {
+  const { activeIndices, anchorIndex } = index.query(posMs);
+  const isActive = activeIndices.length > 0;
+  let primaryText = "";
+  let firstIdx = anchorIndex;
+  let lastIdx = anchorIndex;
+  if (isActive) {
+    primaryText = activeIndices.map((i) => cues[i]!.text).join(" · ");
+    firstIdx = activeIndices[0]!;
+    lastIdx = activeIndices[activeIndices.length - 1]!;
+  } else if (anchorIndex >= 0 && cues[anchorIndex]) {
+    primaryText = cues[anchorIndex]!.text;
+  }
+
+  const prevIdx = firstIdx > 0 ? firstIdx - 1 : -1;
+  const nextIdx = lastIdx >= 0 && lastIdx + 1 < cues.length ? lastIdx + 1 : lastIdx < 0 && cues.length > 0 ? 0 : -1;
+
+  return {
+    primaryText,
+    secondaryPrevText: prevIdx >= 0 ? cues[prevIdx]!.text : "",
+    secondaryNextText: nextIdx >= 0 ? cues[nextIdx]!.text : "",
+    isActive,
+    prevCueStartMs: prevIdx >= 0 ? cues[prevIdx]!.startMs : null,
+    nextCueStartMs: nextIdx >= 0 ? cues[nextIdx]!.startMs : null,
+  };
+}

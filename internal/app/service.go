@@ -131,6 +131,10 @@ type Service struct {
 	// sync starts or stops, so the host can acquire or release Power.KeepRunning.
 	OnPowerStateChange func()
 
+	// OnZenKeepAwakeChange, when set, runs when Zen Mode requests or releases
+	// display keep-awake.
+	OnZenKeepAwakeChange func(active bool)
+
 	// OnSettingsChange applies persisted settings outside the settings lock.
 	OnSettingsChange func(Settings)
 	settingsMu       sync.Mutex
@@ -163,6 +167,8 @@ type Service struct {
 	lastStationMu       sync.Mutex
 	playbackState       string
 	control             *controlBridge
+	zenKeepAwakeActive  bool
+	overlay             *CaptionOverlayController
 
 	// Sidecar callbacks never take mu: Stop waits for them outside mu, and
 	// metaEpoch drops late callbacks before Stop finishes.

@@ -56,3 +56,56 @@ func (s *Service) powerChanged() {
 		s.OnPowerStateChange()
 	}
 }
+
+const keepDisplayAwakeReason = "Viewing Zen Mode podcast captions"
+
+// KeepDisplayAwakeController manages at most one display-awake lease while Zen
+// Mode is visible and actively playing. Call Sync on the main thread.
+type KeepDisplayAwakeController struct {
+	acquire func(reason string, display bool) func()
+	release func()
+}
+
+// NewKeepDisplayAwakeController wraps mygo.Power.KeepAwake.
+func NewKeepDisplayAwakeController(acquire func(reason string, display bool) func()) *KeepDisplayAwakeController {
+	return &KeepDisplayAwakeController{acquire: acquire}
+}
+
+// Sync acquires or releases the display-awake lease.
+func (c *KeepDisplayAwakeController) Sync(active bool) {
+	if c == nil {
+		return
+	}
+	if active {
+		if c.release == nil && c.acquire != nil {
+			c.release = c.acquire(keepDisplayAwakeReason, true)
+		}
+		return
+	}
+	if c.release != nil {
+		rel := c.release
+		c.release = nil
+		rel()
+	}
+}
+
+// SetZenKeepAwake requests or releases display keep-awake while Zen Mode is active.
+func (s *Service) SetZenKeepAwake(active bool) {
+	s.mu.Lock()
+	if s.closing {
+		active = false
+	}
+	s.zenKeepAwakeActive = active
+	cb := s.OnZenKeepAwakeChange
+	s.mu.Unlock()
+	if cb != nil {
+		cb(active)
+	}
+}
+
+// ShouldKeepDisplayAwake reports whether Zen Mode currently holds a display-awake request.
+func ShouldKeepDisplayAwake(s *Service) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.closing && s.zenKeepAwakeActive
+}

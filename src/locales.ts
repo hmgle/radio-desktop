@@ -2187,6 +2187,138 @@ export interface Messages {
    * `Could not find the requested episode in this feed.`
    */
   podcastEpisodeNotFound(): string;
+  /**
+   * `Zen mode`
+   */
+  zenMode(): string;
+  /**
+   * `Exit Zen mode`
+   */
+  zenExit(): string;
+  /**
+   * `Full screen`
+   */
+  zenFullScreen(): string;
+  /**
+   * `Exit full screen`
+   */
+  zenExitFullScreen(): string;
+  /**
+   * `Back to current`
+   */
+  zenBackToCurrent(): string;
+  /**
+   * `Timestamps`
+   */
+  zenShowTimestamps(): string;
+  /**
+   * `Keep display awake`
+   */
+  zenKeepAwake(): string;
+  /**
+   * `Toggle Zen mode (podcast)`
+   */
+  zenShortcut(): string;
+  /**
+   * `Desktop captions`
+   */
+  desktopCaptions(): string;
+  /**
+   * `Show desktop captions`
+   */
+  desktopCaptionsShow(): string;
+  /**
+   * `Hide desktop captions`
+   */
+  desktopCaptionsHide(): string;
+  /**
+   * `Lock desktop captions`
+   */
+  desktopCaptionsLock(): string;
+  /**
+   * `Unlock desktop captions`
+   */
+  desktopCaptionsUnlock(): string;
+  /**
+   * `Open full transcript`
+   */
+  desktopCaptionsOpenMain(): string;
+  /**
+   * `Desktop captions & Zen mode`
+   */
+  desktopCaptionsSettingsTitle(): string;
+  /**
+   * `Show a floating always-on-top caption strip over other apps, or switch to full-window Zen mode.`
+   */
+  desktopCaptionsSettingsHint(): string;
+  /**
+   * `Overlay font size`
+   */
+  desktopCaptionsFontSize(): string;
+  /**
+   * `Overlay opacity`
+   */
+  desktopCaptionsOpacity(): string;
+  /**
+   * `Overlay background`
+   */
+  desktopCaptionsBackground(): string;
+  /**
+   * `None`
+   */
+  desktopCaptionsBackgroundNone(): string;
+  /**
+   * `Translucent`
+   */
+  desktopCaptionsBackgroundTranslucent(): string;
+  /**
+   * `Solid`
+   */
+  desktopCaptionsBackgroundSolid(): string;
+  /**
+   * `Overlay lines`
+   */
+  desktopCaptionsLines(): string;
+  /**
+   * `Current line`
+   */
+  desktopCaptionsLinesCurrent(): string;
+  /**
+   * `Current + next`
+   */
+  desktopCaptionsLinesCurrentNext(): string;
+  /**
+   * `Previous + current`
+   */
+  desktopCaptionsLinesPrevCurrent(): string;
+  /**
+   * `Global toggle shortcut`
+   */
+  desktopCaptionsToggleShortcut(): string;
+  /**
+   * `Global lock shortcut`
+   */
+  desktopCaptionsLockShortcut(): string;
+  /**
+   * `e.g. CmdOrCtrl+Alt+L (empty to disable)`
+   */
+  desktopCaptionsShortcutPlaceholder(): string;
+  /**
+   * `Paused`
+   */
+  desktopCaptionsPaused(): string;
+  /**
+   * `Previous line`
+   */
+  desktopCaptionsPrevCue(): string;
+  /**
+   * `Next line`
+   */
+  desktopCaptionsNextCue(): string;
+  /**
+   * `View`
+   */
+  menuView(): string;
 }
 
 const catalog = createCatalog<Messages>({
@@ -2743,6 +2875,39 @@ const catalog = createCatalog<Messages>({
     "shareLinkCopied": [],
     "shareTextCopied": [],
     "podcastEpisodeNotFound": [],
+    "zenMode": [],
+    "zenExit": [],
+    "zenFullScreen": [],
+    "zenExitFullScreen": [],
+    "zenBackToCurrent": [],
+    "zenShowTimestamps": [],
+    "zenKeepAwake": [],
+    "zenShortcut": [],
+    "desktopCaptions": [],
+    "desktopCaptionsShow": [],
+    "desktopCaptionsHide": [],
+    "desktopCaptionsLock": [],
+    "desktopCaptionsUnlock": [],
+    "desktopCaptionsOpenMain": [],
+    "desktopCaptionsSettingsTitle": [],
+    "desktopCaptionsSettingsHint": [],
+    "desktopCaptionsFontSize": [],
+    "desktopCaptionsOpacity": [],
+    "desktopCaptionsBackground": [],
+    "desktopCaptionsBackgroundNone": [],
+    "desktopCaptionsBackgroundTranslucent": [],
+    "desktopCaptionsBackgroundSolid": [],
+    "desktopCaptionsLines": [],
+    "desktopCaptionsLinesCurrent": [],
+    "desktopCaptionsLinesCurrentNext": [],
+    "desktopCaptionsLinesPrevCurrent": [],
+    "desktopCaptionsToggleShortcut": [],
+    "desktopCaptionsLockShortcut": [],
+    "desktopCaptionsShortcutPlaceholder": [],
+    "desktopCaptionsPaused": [],
+    "desktopCaptionsPrevCue": [],
+    "desktopCaptionsNextCue": [],
+    "menuView": [],
   },
   messages: {
     "en": {
@@ -3292,6 +3457,39 @@ const catalog = createCatalog<Messages>({
       "shareLinkCopied": "Share link copied to clipboard.",
       "shareTextCopied": "Share text copied to clipboard.",
       "podcastEpisodeNotFound": "Could not find the requested episode in this feed.",
+      "zenMode": "Zen mode",
+      "zenExit": "Exit Zen mode",
+      "zenFullScreen": "Full screen",
+      "zenExitFullScreen": "Exit full screen",
+      "zenBackToCurrent": "Back to current",
+      "zenShowTimestamps": "Timestamps",
+      "zenKeepAwake": "Keep display awake",
+      "zenShortcut": "Toggle Zen mode (podcast)",
+      "desktopCaptions": "Desktop captions",
+      "desktopCaptionsShow": "Show desktop captions",
+      "desktopCaptionsHide": "Hide desktop captions",
+      "desktopCaptionsLock": "Lock desktop captions",
+      "desktopCaptionsUnlock": "Unlock desktop captions",
+      "desktopCaptionsOpenMain": "Open full transcript",
+      "desktopCaptionsSettingsTitle": "Desktop captions & Zen mode",
+      "desktopCaptionsSettingsHint": "Show a floating always-on-top caption strip over other apps, or switch to full-window Zen mode.",
+      "desktopCaptionsFontSize": "Overlay font size",
+      "desktopCaptionsOpacity": "Overlay opacity",
+      "desktopCaptionsBackground": "Overlay background",
+      "desktopCaptionsBackgroundNone": "None",
+      "desktopCaptionsBackgroundTranslucent": "Translucent",
+      "desktopCaptionsBackgroundSolid": "Solid",
+      "desktopCaptionsLines": "Overlay lines",
+      "desktopCaptionsLinesCurrent": "Current line",
+      "desktopCaptionsLinesCurrentNext": "Current + next",
+      "desktopCaptionsLinesPrevCurrent": "Previous + current",
+      "desktopCaptionsToggleShortcut": "Global toggle shortcut",
+      "desktopCaptionsLockShortcut": "Global lock shortcut",
+      "desktopCaptionsShortcutPlaceholder": "e.g. CmdOrCtrl+Alt+L (empty to disable)",
+      "desktopCaptionsPaused": "Paused",
+      "desktopCaptionsPrevCue": "Previous line",
+      "desktopCaptionsNextCue": "Next line",
+      "menuView": "View",
     },
     "zh-CN": {
       "errorDetails": "错误详情",
@@ -3840,6 +4038,39 @@ const catalog = createCatalog<Messages>({
       "shareLinkCopied": "已复制分享链接。",
       "shareTextCopied": "已复制分享文本。",
       "podcastEpisodeNotFound": "未在该播客订阅源中找到目标单集。",
+      "zenMode": "沉浸模式",
+      "zenExit": "退出沉浸模式",
+      "zenFullScreen": "全屏",
+      "zenExitFullScreen": "退出全屏",
+      "zenBackToCurrent": "回到当前",
+      "zenShowTimestamps": "显示时间",
+      "zenKeepAwake": "保持屏幕常亮",
+      "zenShortcut": "切换沉浸字幕模式（播客）",
+      "desktopCaptions": "桌面字幕",
+      "desktopCaptionsShow": "显示桌面字幕",
+      "desktopCaptionsHide": "隐藏桌面字幕",
+      "desktopCaptionsLock": "锁定桌面字幕（鼠标穿透）",
+      "desktopCaptionsUnlock": "解锁桌面字幕",
+      "desktopCaptionsOpenMain": "打开主窗口完整字幕",
+      "desktopCaptionsSettingsTitle": "桌面字幕与沉浸模式",
+      "desktopCaptionsSettingsHint": "在其他应用上方悬浮显示播客字幕条，或在主窗口内开启全屏沉浸字幕视图。",
+      "desktopCaptionsFontSize": "悬浮字幕字号",
+      "desktopCaptionsOpacity": "悬浮字幕透明度",
+      "desktopCaptionsBackground": "悬浮背景板",
+      "desktopCaptionsBackgroundNone": "无背景",
+      "desktopCaptionsBackgroundTranslucent": "半透明",
+      "desktopCaptionsBackgroundSolid": "纯色",
+      "desktopCaptionsLines": "显示行数",
+      "desktopCaptionsLinesCurrent": "仅当前句",
+      "desktopCaptionsLinesCurrentNext": "当前句 + 下一句",
+      "desktopCaptionsLinesPrevCurrent": "上一句 + 当前句",
+      "desktopCaptionsToggleShortcut": "全局开关快捷键",
+      "desktopCaptionsLockShortcut": "全局锁定快捷键",
+      "desktopCaptionsShortcutPlaceholder": "如 CmdOrCtrl+Alt+L（留空禁用）",
+      "desktopCaptionsPaused": "已暂停",
+      "desktopCaptionsPrevCue": "上一句",
+      "desktopCaptionsNextCue": "下一句",
+      "menuView": "视图",
     },
   },
 });

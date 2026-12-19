@@ -12,6 +12,8 @@ import { PlayerBar } from "./components/PlayerBar";
 import { PodcastSubtitleBar } from "./components/podcast/PodcastSubtitleBar";
 import { AddStationDialog, DeepLinkConfirmDialog, PlayURLDialog } from "./components/Dialogs";
 import { NowPlayingLayer } from "./components/NowPlayingLayer";
+import { ZenMode } from "./components/ZenMode";
+import { CaptionPublisher } from "./utils/captionPublisher";
 import { TitleBar } from "./components/TitleBar";
 import { Toast } from "./components/Toast";
 import { PodcastView } from "./components/podcast/PodcastView";
@@ -72,7 +74,7 @@ export default function App() {
         !e.ctrlKey &&
         !e.altKey &&
         !e.shiftKey &&
-        key === "c";
+        (key === "c" || key === "z");
 
       if (!navigation && !closeSettings && !togglePlayback && !podcastSkip && !podcastSpeed && !podcastSubtitles) return;
 
@@ -94,6 +96,10 @@ export default function App() {
       }
       if (podcastSubtitles) {
         e.preventDefault();
+        if (key === "z") {
+          state.openZen(!state.zenOpen);
+          return;
+        }
         const cur = useSettings.getState().value.subtitleShowBar;
         void useSettings.getState().update({ subtitleShowBar: !cur });
         return;
@@ -185,6 +191,8 @@ export default function App() {
       <PodcastSubtitleBar />
       <PlayerBar />
       <NowPlayingLayer />
+      <ZenMode />
+      <CaptionPublisher />
       <Toast />
       {dialog === "add" && <AddStationDialog onClose={() => openDialog(null)} />}
       {dialog === "url" && <PlayURLDialog onClose={() => openDialog(null)} />}

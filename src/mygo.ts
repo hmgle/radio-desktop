@@ -4,6 +4,25 @@ import { bind, event } from "mygo-runtime";
 
 // ---- Types ----
 
+/** CaptionClock carries playback timeline state for local overlay interpolation. */
+export interface CaptionClock {
+  positionMs: number;
+  rate: number;
+  playing: boolean;
+}
+
+/** CaptionFrame is pushed from the main window to the overlay window via Go. */
+export interface CaptionFrame {
+  seq: number;
+  episodeId: string;
+  title: string;
+  /** idle|loading|noSubtitles|loadingModel|generating|waiting|ready|error */
+  status: string;
+  progressPct?: number;
+  clock: CaptionClock;
+  cues: PodcastTranscriptCue[];
+}
+
 /**
  * ControlFrontendRequest is broadcast from Go to the main WebView to execute
  * a correlated playback or state-reconciling control action.
@@ -107,6 +126,20 @@ export interface ModelInfo {
   licenseUrl: string;
   present: boolean;
   languages: string[];
+}
+
+/** OverlayRect describes an interactive input-region rectangle in overlay DIPs. */
+export interface OverlayRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** OverlayStateEvent notifies pages whether the desktop caption overlay is open and locked. */
+export interface OverlayStateEvent {
+  open: boolean;
+  locked: boolean;
 }
 
 /**
@@ -551,6 +584,16 @@ export interface Settings {
   subtitleShowBar: boolean;
   subtitleFontSize: number;
   subtitleFontFamily: string;
+  captionOverlayEnabled: boolean;
+  captionOverlayLocked: boolean;
+  captionOverlayFontSize: number;
+  captionOverlayOpacity: number;
+  captionOverlayBackground: string;
+  captionOverlayLines: string;
+  captionOverlayToggleShortcut: string;
+  captionOverlayLockShortcut: string;
+  zenFontScale: number;
+  zenKeepAwake: boolean;
 }
 
 /**
@@ -582,6 +625,16 @@ export interface SettingsPatch {
   subtitleShowBar?: boolean;
   subtitleFontSize?: number;
   subtitleFontFamily?: string;
+  captionOverlayEnabled?: boolean;
+  captionOverlayLocked?: boolean;
+  captionOverlayFontSize?: number;
+  captionOverlayOpacity?: number;
+  captionOverlayBackground?: string;
+  captionOverlayLines?: string;
+  captionOverlayToggleShortcut?: string;
+  captionOverlayLockShortcut?: string;
+  zenFontScale?: number;
+  zenKeepAwake?: boolean;
 }
 
 /**
@@ -720,6 +773,11 @@ export const Service = {
   addCustomStation: bind<[string, string, string], Station>("Service.AddCustomStation", (name: string, url: string, homepage: string) => [name, url, homepage]),
   /** AddFavorite marks a station favorite. */
   addFavorite: bind<[string], void>("Service.AddFavorite", (uuid: string) => [uuid]),
+  /**
+   * CaptionOverlayCommand routes overlay toolbar commands back to existing main
+   * playback / UI paths or updates persisted overlay settings.
+   */
+  captionOverlayCommand: bind<[string, number], void>("Service.CaptionOverlayCommand", (cmd: string, arg: number) => [cmd, arg]),
   /** CheckForUpdates opens the native update window and checks for a newer release. */
   checkForUpdates: bind<[], void>("Service.CheckForUpdates", () => []),
   /** ClearHistory deletes listening records and preserves the current selection. */
@@ -733,6 +791,13 @@ export const Service = {
   countries: bind<[string, string], Facet[]>("Service.Countries", (prefix: string, source: string) => [prefix, source]),
   /** DeepLinkStatus reports whether the custom radiodesktop:// scheme is registered. */
   deepLinkStatus: bind<[], DeepLinkRegistrationStatus>("Service.DeepLinkStatus", () => []),
+  /**
+   * GetCaptionOverlayFrame returns the most recently cached caption frame so a
+   * freshly opened or reloaded overlay renders immediately.
+   */
+  getCaptionOverlayFrame: bind<[], CaptionFrame>("Service.GetCaptionOverlayFrame", () => []),
+  /** GetCaptionOverlayState returns the current open/locked overlay state. */
+  getCaptionOverlayState: bind<[], OverlayStateEvent>("Service.GetCaptionOverlayState", () => []),
   /**
    * GetPlayInfo returns a station with its candidate URLs without starting
    * playback — used to arm the last session's station on startup.
@@ -751,6 +816,8 @@ export const Service = {
    * persisted updater preferences.
    */
   getUpdateState: bind<[], UpdateState>("Service.GetUpdateState", () => []),
+  /** IsFullScreen reports whether the calling window is currently in native full screen. */
+  isFullScreen: bind<[], boolean>("Service.IsFullScreen", () => []),
   /** Languages lists language facets for the filter dropdown. */
   languages: bind<[string, string], Facet[]>("Service.Languages", (prefix: string, source: string) => [prefix, source]),
   /** OpenHomepage opens station links in the default browser. */
@@ -944,6 +1011,11 @@ export const Service = {
   /** PodcastUpdateShowSettings validates and saves per-show settings for feedID. */
   podcastUpdateShowSettings: bind<[string, PodcastShowSettings], PodcastShowSettings>("Service.PodcastUpdateShowSettings", (feedID: string, cfg: PodcastShowSettings) => [feedID, cfg]),
   /**
+   * PublishCaptionFrame receives a frame from the main page and forwards it only
+   * to the overlay window.
+   */
+  publishCaptionFrame: bind<[CaptionFrame], void>("Service.PublishCaptionFrame", (frame: CaptionFrame) => [frame]),
+  /**
    * RegisterDeepLinkHandler explicitly registers radiodesktop:// with the OS
    * (called only from a user action, never automatically on startup).
    */
@@ -992,8 +1064,15 @@ export const Service = {
   respondControlRequest: bind<[ControlFrontendResponse], void>("Service.RespondControlRequest", (resp: ControlFrontendResponse) => [resp]),
   /** Search runs a station list query. */
   search: bind<[SearchRequest], SearchResult>("Service.Search", (req: SearchRequest) => [req]),
+  /**
+   * SetCaptionOverlayInputRegion updates the interactive unlock-handle rectangle
+   * while the overlay is in click-through locked mode.
+   */
+  setCaptionOverlayInputRegion: bind<[OverlayRect], void>("Service.SetCaptionOverlayInputRegion", (rect: OverlayRect) => [rect]),
   /** SetControlFrontendReady marks whether the main WebView's control handler is mounted. */
   setControlFrontendReady: bind<[boolean], void>("Service.SetControlFrontendReady", (ready: boolean) => [ready]),
+  /** SetFullScreen toggles native full screen on the calling window (used by Zen Mode). */
+  setFullScreen: bind<[boolean], void>("Service.SetFullScreen", (on: boolean) => [on]),
   /** SetLastSource remembers the selected station list for startup restoration. */
   setLastSource: bind<[string], void>("Service.SetLastSource", (source: string) => [source]),
   /** SetSleepTimer replaces the countdown. Zero cancels it. */
@@ -1010,6 +1089,8 @@ export const Service = {
   setUpdateAutomaticDownloads: bind<[boolean], UpdateState>("Service.SetUpdateAutomaticDownloads", (on: boolean) => [on]),
   /** SetVolume persists the volume preference. */
   setVolume: bind<[number], void>("Service.SetVolume", (volume: number) => [volume]),
+  /** SetZenKeepAwake requests or releases display keep-awake while Zen Mode is active. */
+  setZenKeepAwake: bind<[boolean], void>("Service.SetZenKeepAwake", (active: boolean) => [active]),
   /** SpeechCancelTask cancels any running runtime setup or model download. */
   speechCancelTask: bind<[], void>("Service.SpeechCancelTask", () => []),
   /** SpeechDoctor inspects platform support, ffmpeg, native sherpa-onnx runtime, and selected model. */
@@ -1082,6 +1163,10 @@ export const events = {
    * their dialogs).
    */
   uiCommand: event<string>("uiCommand"),
+  /** EventCaptionFrame pushes caption frames exclusively to the overlay window. */
+  captionFrame: event<CaptionFrame>("captionFrame"),
+  /** EventOverlayState notifies the main page and overlay of open/lock changes. */
+  overlayState: event<OverlayStateEvent>("overlayState"),
   /** EventPodcastChanged signals that feeds, episodes, queue, downloads, or settings changed. */
   podcastChanged: event<string>("podcastChanged"),
   /** EventPodcastDownloadProgress streams throttled download byte/state updates. */
