@@ -835,6 +835,7 @@ export const useRadio = create<RadioState>((set, get) => ({
 
   openDeepLink: async (raw) => {
     const seq = ++deepLinkSeq;
+    set({ pendingDeepLink: null, resolvedDeepLinkEpisode: null, deepLinkBusy: false });
     try {
       const target = await Service.resolveDeepLink(raw);
       if (seq !== deepLinkSeq) return;

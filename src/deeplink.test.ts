@@ -277,4 +277,67 @@ describe("deep link startup and confirmation", () => {
     expect(useRadio.getState().pendingDeepLink?.host).toBe("b.example.org");
     expect(useRadio.getState().resolvedDeepLinkEpisode).toBeNull();
   });
+
+  it("clears pending confirmation and busy state when a newer deep link fails or is delisted while A is confirming", async () => {
+    let resolveEpA!: (v: unknown) => void;
+    resolveConfirmedEpisodeMock.mockImplementationOnce(() => new Promise((r) => { resolveEpA = r; }));
+    resolveDeepLinkMock
+      .mockResolvedValueOnce({
+        kind: "podcast_episode_confirm",
+        needsConfirmation: true,
+        host: "a.example.org",
+        feedUrl: "https://a.example.org/rss.xml",
+        guid: "ep-a",
+      })
+      .mockResolvedValueOnce({
+        kind: "station_delisted",
+        needsConfirmation: false,
+      });
+
+    const { useRadio } = await import("./store");
+    await useRadio.getState().openDeepLink("radiodesktop://podcast/episode?feed=https://a.example.org/rss.xml&guid=ep-a");
+    const confirmA = useRadio.getState().confirmDeepLink();
+    expect(useRadio.getState().deepLinkBusy).toBe(true);
+
+    // Newer link B arrives while A's confirmation fetch is still pending, and B resolves to station_delisted.
+    await useRadio.getState().openDeepLink("radiodesktop://station/33333333-3333-3333-3333-333333333333");
+    expect(useRadio.getState().pendingDeepLink).toBeNull();
+    expect(useRadio.getState().deepLinkBusy).toBe(false);
+
+    // A's stale confirmation settles later and must stay dropped without reviving dialog or busy state.
+    resolveEpA({
+      title: "Episode A",
+      feedTitle: "Show A",
+      url: "https://a.example.org/ep-a.mp3",
+    });
+    await confirmA;
+
+    expect(useRadio.getState().pendingDeepLink).toBeNull();
+    expect(useRadio.getState().resolvedDeepLinkEpisode).toBeNull();
+    expect(useRadio.getState().deepLinkBusy).toBe(false);
+
+    // Same guarantee when B rejects during resolution while a new confirmation C is in flight.
+    let resolveEpC!: (v: unknown) => void;
+    resolveConfirmedEpisodeMock.mockImplementationOnce(() => new Promise((r) => { resolveEpC = r; }));
+    resolveDeepLinkMock
+      .mockResolvedValueOnce({
+        kind: "podcast_episode_confirm",
+        needsConfirmation: true,
+        host: "c.example.org",
+        feedUrl: "https://c.example.org/rss.xml",
+        guid: "ep-c",
+      })
+      .mockRejectedValueOnce(new Error("radio:deepLinkInvalid"));
+
+    await useRadio.getState().openDeepLink("radiodesktop://podcast/episode?feed=https://c.example.org/rss.xml&guid=ep-c");
+    const confirmC = useRadio.getState().confirmDeepLink();
+    await useRadio.getState().openDeepLink("radiodesktop://station/invalid");
+
+    resolveEpC({ title: "Episode C", feedTitle: "Show C", url: "https://c.example.org/ep-c.mp3" });
+    await confirmC;
+
+    expect(useRadio.getState().pendingDeepLink).toBeNull();
+    expect(useRadio.getState().resolvedDeepLinkEpisode).toBeNull();
+    expect(useRadio.getState().deepLinkBusy).toBe(false);
+  });
 });
