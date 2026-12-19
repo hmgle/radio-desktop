@@ -554,17 +554,8 @@ export function samplePlaybackStatus(): PlaybackStatus {
   };
 }
 
-export async function handleControlRequest(req: ControlFrontendRequest): Promise<ControlFrontendResponse> {
+function checkPlaybackGuards(req: ControlFrontendRequest): ControlFrontendResponse | null {
   const s = useRadio.getState();
-
-  if (req.method === "status") {
-    return {
-      requestId: req.requestId,
-      ok: true,
-      status: samplePlaybackStatus(),
-    };
-  }
-
   if (req.expectedSessionId !== undefined) {
     const currentSession = pendingPlayback ? 0 : s.sessionId;
     if (currentSession !== req.expectedSessionId) {
@@ -586,6 +577,24 @@ export async function handleControlRequest(req: ControlFrontendRequest): Promise
       errorMessage: "playback is already active",
     };
   }
+  return null;
+}
+
+export async function handleControlRequest(req: ControlFrontendRequest): Promise<ControlFrontendResponse> {
+  const s = useRadio.getState();
+
+  if (req.method === "status") {
+    return {
+      requestId: req.requestId,
+      ok: true,
+      status: samplePlaybackStatus(),
+    };
+  }
+
+  const guardErr = checkPlaybackGuards(req);
+  if (guardErr) return guardErr;
+
+  const isBusy = pendingPlayback || s.playState === "playing" || s.playState === "connecting";
 
   switch (req.method) {
     case "playback.play": {
@@ -670,6 +679,7 @@ export async function handleControlRequest(req: ControlFrontendRequest): Promise
       if (!uuid) {
         return { requestId: req.requestId, ok: false, errorCode: "invalid_argument", errorMessage: "stationUuid is required" };
       }
+      const startPlaySeq = playSeq;
       let station = findStation(s, uuid);
       if (!station) {
         try {
@@ -677,11 +687,23 @@ export async function handleControlRequest(req: ControlFrontendRequest): Promise
         } catch (e) {
           return { requestId: req.requestId, ok: false, errorCode: "not_found", errorMessage: String(e) };
         }
+        // Re-validate guards and playSeq against live state after awaiting getStation
+        // so concurrent manual playback or stop cannot be hijacked.
+        const postGuardErr = checkPlaybackGuards(req);
+        if (postGuardErr) return postGuardErr;
+        if (playSeq !== startPlaySeq) {
+          return {
+            requestId: req.requestId,
+            ok: false,
+            errorCode: "stale_session",
+            errorMessage: "playback changed or stopped while resolving station",
+          };
+        }
       }
       activeControlRequestId = req.requestId;
       // Trigger playStation (synchronously claims playSeq + pendingPlayback) and
       // return accepted immediately without waiting on remote stream buffering.
-      void s.playStation(station).catch(() => {});
+      void useRadio.getState().playStation(station).catch(() => {});
       return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
     }
     case "favorites.add":

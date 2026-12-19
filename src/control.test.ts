@@ -32,6 +32,8 @@ vi.mock("./player", () => ({
 }));
 
 const updateSettingsMock = vi.fn().mockResolvedValue({});
+const getStationMock = vi.fn();
+const playStationServiceMock = vi.fn();
 
 vi.mock("./mygo", () => ({
   Service: {
@@ -47,7 +49,8 @@ vi.mock("./mygo", () => ({
     updateSettings: (...args: unknown[]) => updateSettingsMock(...args),
     reportPlaybackSource: vi.fn().mockResolvedValue(undefined),
     reportPlaybackState: vi.fn(),
-    playStation: vi.fn(),
+    playStation: (...args: unknown[]) => playStationServiceMock(...args),
+    getStation: (...args: unknown[]) => getStationMock(...args),
     playURL: vi.fn(),
     podcastPlayEpisode: vi.fn(),
     podcastPlayTransient: vi.fn(),
@@ -215,5 +218,72 @@ describe("frontend control IPC handler", () => {
     expect(res.ok).toBe(true);
     expect(res.status?.rate).toBe(1.25);
     expect(updateSettingsMock).toHaveBeenCalledWith({ podcastSpeed: 1.25 });
+  });
+
+  it("re-checks ifIdle, expectedSessionId, and stop after awaiting Service.getStation in stations.play", async () => {
+    const { useRadio, handleControlRequest } = await import("./store");
+
+    // 1. ifIdle: user manually starts podcast while stations.play awaits getStation.
+    let resolveStation!: (st: Station) => void;
+    getStationMock.mockImplementationOnce(
+      () => new Promise<Station>((r) => { resolveStation = r; }),
+    );
+    useRadio.setState({ mediaKind: "radio", station: null, episode: null, items: [], playState: "idle", sessionId: 0 });
+
+    const req1 = handleControlRequest({
+      requestId: "sp-1",
+      method: "stations.play",
+      stationUuid: sampleStation.stationuuid,
+      ifIdle: true,
+    });
+    // Manual podcast starts while getStation is pending.
+    useRadio.setState({ mediaKind: "podcast", episode: sampleEpisode, playState: "playing", sessionId: 21 });
+    resolveStation(sampleStation);
+
+    const res1 = await req1;
+    expect(res1.ok).toBe(false);
+    expect(res1.errorCode).toBe("busy_playing");
+    expect(playStationServiceMock).not.toHaveBeenCalled();
+
+    // 2. expectedSessionId + stop during getStation invalidates stations.play.
+    let resolveStation2!: (st: Station) => void;
+    getStationMock.mockImplementationOnce(
+      () => new Promise<Station>((r) => { resolveStation2 = r; }),
+    );
+    useRadio.setState({ mediaKind: "podcast", episode: sampleEpisode, playState: "playing", sessionId: 22 });
+
+    const req2 = handleControlRequest({
+      requestId: "sp-2",
+      method: "stations.play",
+      stationUuid: sampleStation.stationuuid,
+      expectedSessionId: 22,
+    });
+    useRadio.getState().handleUICommand("stop");
+    resolveStation2(sampleStation);
+
+    const res2 = await req2;
+    expect(res2.ok).toBe(false);
+    expect(res2.errorCode).toBe("stale_session");
+    expect(playStationServiceMock).not.toHaveBeenCalled();
+
+    // 3. Even without expectedSessionId/ifIdle, a concurrent stop during getStation cancels stations.play.
+    let resolveStation3!: (st: Station) => void;
+    getStationMock.mockImplementationOnce(
+      () => new Promise<Station>((r) => { resolveStation3 = r; }),
+    );
+    useRadio.setState({ mediaKind: "podcast", episode: sampleEpisode, playState: "playing", sessionId: 23 });
+
+    const req3 = handleControlRequest({
+      requestId: "sp-3",
+      method: "stations.play",
+      stationUuid: sampleStation.stationuuid,
+    });
+    useRadio.getState().handleUICommand("stop");
+    resolveStation3(sampleStation);
+
+    const res3 = await req3;
+    expect(res3.ok).toBe(false);
+    expect(res3.errorCode).toBe("stale_session");
+    expect(playStationServiceMock).not.toHaveBeenCalled();
   });
 });
