@@ -47,11 +47,16 @@ type ControlFrontendResponse struct {
 // EventControlRequest delivers a correlated local-control command to the main page.
 var EventControlRequest = mygo.NewEvent[ControlFrontendRequest]("controlRequest")
 
+type pendingControl struct {
+	ch        chan ControlFrontendResponse
+	broadcast bool
+}
+
 type controlBridge struct {
 	mu      sync.Mutex
 	ready   bool
 	seq     atomic.Uint64
-	pending map[string]chan ControlFrontendResponse
+	pending map[string]pendingControl
 
 	subMu sync.Mutex
 	subs  map[uint64]chan control.PlaybackStatus
@@ -63,7 +68,7 @@ type controlBridge struct {
 
 func newControlBridge() *controlBridge {
 	return &controlBridge{
-		pending: make(map[string]chan ControlFrontendResponse),
+		pending: make(map[string]pendingControl),
 		subs:    make(map[uint64]chan control.PlaybackStatus),
 		dispatchFn: func(req ControlFrontendRequest) error {
 			return EventControlRequest.Broadcast(req)
@@ -86,9 +91,9 @@ func (s *Service) SetControlFrontendReady(ready bool) {
 	b.mu.Lock()
 	b.ready = ready
 	if !ready {
-		for id, ch := range b.pending {
+		for id, entry := range b.pending {
 			select {
-			case ch <- ControlFrontendResponse{
+			case entry.ch <- ControlFrontendResponse{
 				RequestID:    id,
 				OK:           false,
 				ErrorCode:    control.CodeNotReady,
@@ -103,21 +108,23 @@ func (s *Service) SetControlFrontendReady(ready bool) {
 }
 
 // RespondControlRequest settles a pending frontend control request by RequestID.
+// Read-only status samples do not broadcast to follow subscribers so polling
+// never causes duplicate frames or multi-subscriber amplification.
 func (s *Service) RespondControlRequest(resp ControlFrontendResponse) {
 	b := s.ensureControl()
 	b.mu.Lock()
-	ch, ok := b.pending[resp.RequestID]
+	entry, ok := b.pending[resp.RequestID]
 	if ok {
 		delete(b.pending, resp.RequestID)
 	}
 	b.mu.Unlock()
 	if ok {
 		select {
-		case ch <- resp:
+		case entry.ch <- resp:
 		default:
 		}
 	}
-	if resp.Status != nil {
+	if ok && entry.broadcast && resp.OK && resp.Status != nil {
 		s.broadcastControlStatus(*resp.Status)
 	}
 }
@@ -133,7 +140,10 @@ func (s *Service) callFrontendControl(ctx context.Context, req ControlFrontendRe
 		req.RequestID = fmt.Sprintf("ctl-%d", b.seq.Add(1))
 	}
 	ch := make(chan ControlFrontendResponse, 1)
-	b.pending[req.RequestID] = ch
+	b.pending[req.RequestID] = pendingControl{
+		ch:        ch,
+		broadcast: req.Method != "status",
+	}
 	dispatch := b.dispatchFn
 	b.mu.Unlock()
 

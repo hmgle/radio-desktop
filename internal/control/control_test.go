@@ -321,3 +321,62 @@ func TestServerClientAndCLIPlayback(t *testing.T) {
 		t.Fatalf("expected socket to be removed on Close, stat err=%v", err)
 	}
 }
+
+func TestFollowDeduplicatesIdenticalSnapshots(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "follow-dedup.sock")
+	tr, err := NewUnixTransport(sock, &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fb := newFakeBackend()
+	srv := NewServer(tr, fb, nil)
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	client := NewClient(tr)
+
+	var mu sync.Mutex
+	var frames []PlaybackStatus
+	done := make(chan error, 1)
+	go func() {
+		done <- client.FollowStatus(ctx, func(st PlaybackStatus) error {
+			mu.Lock()
+			frames = append(frames, st)
+			mu.Unlock()
+			return nil
+		})
+	}()
+
+	time.Sleep(80 * time.Millisecond)
+	// Push two identical snapshots (differing only by SampledAt) -> should be deduplicated.
+	fb.mu.Lock()
+	dup := fb.snapshotLocked()
+	for _, ch := range fb.subs {
+		ch <- dup
+		dup2 := fb.snapshotLocked()
+		ch <- dup2
+	}
+	fb.mu.Unlock()
+
+	time.Sleep(80 * time.Millisecond)
+	// Now push an actual state change -> must be delivered.
+	_, _ = client.Call(context.Background(), "playback.pause", PlaybackCommandParams{}, nil)
+	time.Sleep(80 * time.Millisecond)
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(frames) != 2 {
+		t.Fatalf("expected exactly 2 deduplicated frames (initial playing + paused), got %d: %+v", len(frames), frames)
+	}
+	if frames[0].State != "playing" || frames[1].State != "paused" {
+		t.Fatalf("unexpected frame states: %+v", frames)
+	}
+}

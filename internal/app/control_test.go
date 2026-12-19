@@ -76,6 +76,21 @@ func TestControlBackendStatusFallbackAndFrontendRoundTrip(t *testing.T) {
 	if !res.Accepted || res.Status == nil || res.Status.PositionMs == nil || *res.Status.PositionMs != 45_000 {
 		t.Fatalf("unexpected playback result: %+v", res)
 	}
+
+	// Read-only Status() calls must NOT broadcast to follow subscribers.
+	subCtx, subCancel := context.WithCancel(context.Background())
+	defer subCancel()
+	subCh, unsub := backend.SubscribeStatus(subCtx)
+	defer unsub()
+
+	if _, err := backend.Status(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case unexpected := <-subCh:
+		t.Fatalf("read-only Status() should not broadcast to follow subscribers, got %+v", unexpected)
+	case <-time.After(40 * time.Millisecond):
+	}
 }
 
 func TestNowPlayingSeekPositionUpdatesImmediatelyForDoublePress(t *testing.T) {

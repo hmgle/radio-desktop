@@ -221,7 +221,13 @@ func (s *Server) handleFollow(ctx context.Context, conn net.Conn, enc *json.Enco
 	ch, unsub := s.backend.SubscribeStatus(followCtx)
 	defer unsub()
 
+	var lastSent *PlaybackStatus
 	send := func(st PlaybackStatus) bool {
+		if lastSent != nil && playbackStatusSemanticallyEqual(*lastSent, st) {
+			return true
+		}
+		cp := st
+		lastSent = &cp
 		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		err := enc.Encode(Response{
 			ID:              reqID,
@@ -346,6 +352,28 @@ func toAPIError(err error) *APIError {
 		return NewError(CodeTimeout, "request canceled")
 	}
 	return NewError(CodeInternalError, err.Error())
+}
+
+func ptrEqual[T comparable](a, b *T) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func playbackStatusSemanticallyEqual(a, b PlaybackStatus) bool {
+	return a.State == b.State &&
+		a.Capabilities == b.Capabilities &&
+		ptrEqual(a.MediaKind, b.MediaKind) &&
+		ptrEqual(a.StationUUID, b.StationUUID) &&
+		ptrEqual(a.EpisodeID, b.EpisodeID) &&
+		ptrEqual(a.Title, b.Title) &&
+		ptrEqual(a.ShowTitle, b.ShowTitle) &&
+		ptrEqual(a.PositionMs, b.PositionMs) &&
+		ptrEqual(a.DurationMs, b.DurationMs) &&
+		ptrEqual(a.Rate, b.Rate) &&
+		ptrEqual(a.SessionID, b.SessionID) &&
+		ptrEqual(a.RequestID, b.RequestID)
 }
 
 func readBoundedLine(r *bufio.Reader, limit int) ([]byte, error) {
