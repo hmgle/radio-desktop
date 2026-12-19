@@ -135,4 +135,11 @@ func TestShowWindowExplicitHandle(t *testing.T) {
 	if appFocus != 3 {
 		t.Fatalf("nil window should still invoke appFocus, got %d", appFocus)
 	}
+
+	// Empty mainWindowSlot returns typed (*mygo.Window)(nil); showWith must not panic.
+	var emptySlot mainWindowSlot
+	emptySlot.showWith(func() { appFocus++ })
+	if appFocus != 4 {
+		t.Fatalf("empty mainWindowSlot should invoke appFocus without panic, got %d", appFocus)
+	}
 }
