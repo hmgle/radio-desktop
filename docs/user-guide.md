@@ -160,3 +160,21 @@ Manual and Direct modes support ordinary audio, standard HLS playlists and their
 | Catalog update rejected | The app retains the old catalog if the new one unexpectedly shrinks by more than 25%; retry later. |
 
 For a bug report, include OS/architecture, app version, steps, and relevant error details. Remove tokens, private stream URLs, and personal data from logs. See [contributing](../CONTRIBUTING.md).
+
+## Desktop captions and Zen mode (podcasts)
+
+Both presentation modes reuse the existing local-first subtitle pipeline (RSS `<podcast:transcript>`, imported VTT/SRT, and on-device progressive ASR):
+
+- **Zen mode (in-app)**: press `Z` while playing a podcast, use **View → Zen mode**, or click **Zen mode** in the subtitle bar for a distraction-free, large-type auto-following transcript. Click any line to seek, press `F` or double-click for native full screen, press `Esc` to exit full screen then Zen mode, and optionally enable **Keep display awake** while playing.
+- **Desktop caption overlay**: toggle manually from the subtitle bar, tray menu, **View → Desktop captions**, **Settings → Subtitles**, or an optional global shortcut. Visibility, lock state, position, and style are remembered across restarts. Hover when unlocked to drag, resize, adjust font size/opacity, or control playback. Lock the overlay to enable click-through (only the small unlock handle remains interactive, or unlock via tray/menu/shortcut).
+
+### Platform notes (Desktop caption overlay)
+
+| Platform | Always-on-top | Transparency | Click-through | Notes |
+| --- | --- | --- | --- | --- |
+| macOS | Supported | Supported | Supported | Non-activating window via `ShowInactive` |
+| Windows 10/11 | Supported | Supported | Supported | Topmost layered WebView2 window |
+| Linux X11 | Supported | Compositor required | Supported | Use **Solid** background plate if no compositor is running |
+| Linux Wayland (wlroots/KDE) | Supported (`wlr-layer-shell`) | Supported | Supported | Install `libgtk-layer-shell0` when packaging |
+| Linux Wayland (GNOME) | Limited | Supported | Supported | GNOME Mutter restricts client always-on-top & positioning |
+

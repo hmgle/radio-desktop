@@ -141,6 +141,16 @@ export function PodcastSubtitleBar() {
       <div className="flex shrink-0 items-center gap-1">
         <button
           type="button"
+          onClick={() => {
+            const cur = useSettings.getState().value.captionOverlayEnabled;
+            void useSettings.getState().update({ captionOverlayEnabled: !cur });
+          }}
+          className="rounded-lg px-2 py-1 text-xs font-medium text-neutral-600 hover:bg-neutral-200/70 dark:text-neutral-300 dark:hover:bg-neutral-800"
+        >
+          {m.desktopCaptions()}
+        </button>
+        <button
+          type="button"
           onClick={() => openZen(true)}
           className="rounded-lg px-2 py-1 text-xs font-medium text-neutral-600 hover:bg-neutral-200/70 dark:text-neutral-300 dark:hover:bg-neutral-800"
         >

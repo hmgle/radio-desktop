@@ -1,0 +1,293 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useLocale } from "../i18n";
+import { messages as m } from "../locales";
+import {
+  Service,
+  events,
+  type CaptionFrame,
+  type OverlayStateEvent,
+  type Settings,
+} from "../mygo";
+import { normalizeSubtitleFontFamily, SUBTITLE_FONT_STACKS, SubtitleIndex } from "../utils/subtitles";
+import { extrapolatePositionMs, nextCueBoundaryDelayMs, resolveOverlayCue } from "./clock";
+
+interface TimedFrame {
+  frame: CaptionFrame;
+  receivedAt: number;
+}
+
+const EMPTY_FRAME: CaptionFrame = {
+  seq: 0,
+  episodeId: "",
+  title: "",
+  status: "idle",
+  clock: { positionMs: 0, rate: 1, playing: false },
+  cues: [],
+};
+
+export function OverlayApp() {
+  useLocale();
+
+  const [timed, setTimed] = useState<TimedFrame>(() => ({ frame: EMPTY_FRAME, receivedAt: performance.now() }));
+  const [overlayState, setOverlayState] = useState<OverlayStateEvent>({ open: true, locked: false });
+  const [settings, setSettings] = useState<Partial<Settings>>({
+    captionOverlayFontSize: 28,
+    captionOverlayOpacity: 90,
+    captionOverlayBackground: "translucent",
+    captionOverlayLines: "currentNext",
+    subtitleFontFamily: "system",
+  });
+  const [hovered, setHovered] = useState(false);
+  const [tick, setTick] = useState(0);
+
+  const unlockBtnRef = useRef<HTMLButtonElement>(null);
+
+  // Subscribe exclusively to captionFrame, overlayState, and settingsChanged.
+  useEffect(() => {
+    const offFrame = events.captionFrame.on((frame) => {
+      setTimed({ frame, receivedAt: performance.now() });
+    });
+    const offState = events.overlayState.on((st) => {
+      setOverlayState(st);
+    });
+    const offSettings = events.settingsChanged.on((s) => {
+      setSettings(s);
+    });
+    void Service.getSettings().then(setSettings).catch(() => {});
+    void Service.getCaptionOverlayState().then(setOverlayState).catch(() => {});
+    void Service.getCaptionOverlayFrame()
+      .then((frame) => {
+        if (frame && frame.seq > 0) {
+          setTimed({ frame, receivedAt: performance.now() });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      offFrame();
+      offState();
+      offSettings();
+    };
+  }, []);
+
+  const cues = timed.frame.cues ?? [];
+  const index = useMemo(() => new SubtitleIndex(cues), [cues]);
+  const posMs = useMemo(
+    () => extrapolatePositionMs(timed.frame.clock, timed.receivedAt, performance.now()),
+    // Re-evaluate only on new frame or scheduled cue-boundary tick.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [timed, tick],
+  );
+  const rendered = useMemo(() => resolveOverlayCue(cues, index, posMs), [cues, index, posMs]);
+
+  // Schedule a single timer at the exact next cue boundary while playing (zero rAF, zero idle work).
+  useEffect(() => {
+    const delay = nextCueBoundaryDelayMs(cues, posMs, timed.frame.clock.rate, timed.frame.clock.playing);
+    if (delay === null) return;
+    const id = window.setTimeout(() => setTick((n) => n + 1), delay);
+    return () => window.clearTimeout(id);
+  }, [cues, posMs, timed.frame.clock.rate, timed.frame.clock.playing]);
+
+  // Report unlock-handle bounding rect to Go whenever locked state or window size changes.
+  useEffect(() => {
+    if (!overlayState.locked) return;
+    const report = () => {
+      const el = unlockBtnRef.current;
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      void Service.setCaptionOverlayInputRegion({
+        x: Math.max(0, Math.floor(r.left)),
+        y: Math.max(0, Math.floor(r.top)),
+        width: Math.max(1, Math.ceil(r.width)),
+        height: Math.max(1, Math.ceil(r.height)),
+      }).catch(() => {});
+    };
+    report();
+    window.addEventListener("resize", report);
+    return () => window.removeEventListener("resize", report);
+  }, [overlayState.locked]);
+
+  const fontSize = settings.captionOverlayFontSize ?? 28;
+  const opacity = (settings.captionOverlayOpacity ?? 90) / 100;
+  const background = settings.captionOverlayBackground ?? "translucent";
+  const lineMode = settings.captionOverlayLines ?? "currentNext";
+  const fontStack = SUBTITLE_FONT_STACKS[normalizeSubtitleFontFamily(settings.subtitleFontFamily ?? "system")];
+
+  const plateStyle =
+    background === "solid"
+      ? { backgroundColor: `rgba(15, 17, 21, ${Math.max(0.85, opacity)})` }
+      : background === "translucent"
+        ? { backgroundColor: `rgba(15, 17, 21, ${Math.min(0.78, opacity * 0.72)})` }
+        : { backgroundColor: hovered && !overlayState.locked ? "rgba(15, 17, 21, 0.55)" : "transparent" };
+
+  const statusText = (() => {
+    const st = timed.frame.status;
+    if (st === "loadingModel") return m.podcastSubtitleLoadingModel();
+    if (st === "generating") {
+      return `${m.podcastSubtitleGenerating()}${timed.frame.progressPct !== undefined ? ` · ${timed.frame.progressPct}%` : ""}`;
+    }
+    if (st === "noSubtitles") return m.podcastSubtitleMissing();
+    if (st === "waiting") return m.podcastSubtitleWaitingSpeech();
+    if (!timed.frame.clock.playing && timed.frame.episodeId) return m.desktopCaptionsPaused();
+    return "";
+  })();
+
+  const cmd = (name: string, arg = 0) => void Service.captionOverlayCommand(name, arg).catch(() => {});
+  const adjustFont = (delta: number) => {
+    const next = Math.max(16, Math.min(64, fontSize + delta));
+    void Service.updateSettings({ captionOverlayFontSize: next }).catch(() => {});
+  };
+  const adjustOpacity = (nextPct: number) => {
+    void Service.updateSettings({ captionOverlayOpacity: Math.max(20, Math.min(100, nextPct)) }).catch(() => {});
+  };
+
+  return (
+    <div
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      style={{ ...plateStyle, opacity }}
+      className={`relative flex h-full w-full flex-col justify-center rounded-2xl px-5 py-2.5 text-white transition-colors ${
+        overlayState.locked ? "" : "overlay-drag"
+      }`}
+    >
+      {/* Compact hover toolbar (only interactive when unlocked) */}
+      {!overlayState.locked && hovered && (
+        <div className="overlay-no-drag absolute inset-x-3 top-1.5 z-10 flex items-center justify-between gap-2 rounded-xl bg-black/75 px-2.5 py-1 text-[11px] backdrop-blur">
+          <span className="min-w-0 truncate text-white/75">{timed.frame.title || m.desktopCaptions()}</span>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => cmd("previous")}
+              className="rounded px-1.5 py-0.5 hover:bg-white/15"
+              title={m.podcastSkipBack(15)}
+            >
+              −15s
+            </button>
+            <button
+              type="button"
+              onClick={() => cmd("toggle")}
+              className="rounded px-1.5 py-0.5 font-medium hover:bg-white/15"
+            >
+              {timed.frame.clock.playing ? m.pause() : m.play()}
+            </button>
+            <button
+              type="button"
+              onClick={() => cmd("next")}
+              className="rounded px-1.5 py-0.5 hover:bg-white/15"
+              title={m.podcastSkipForward(15)}
+            >
+              +15s
+            </button>
+            {rendered.prevCueStartMs !== null && (
+              <button
+                type="button"
+                onClick={() => cmd("seek", rendered.prevCueStartMs!)}
+                className="rounded px-1.5 py-0.5 hover:bg-white/15"
+                title={m.desktopCaptionsPrevCue()}
+              >
+                ‹
+              </button>
+            )}
+            {rendered.nextCueStartMs !== null && (
+              <button
+                type="button"
+                onClick={() => cmd("seek", rendered.nextCueStartMs!)}
+                className="rounded px-1.5 py-0.5 hover:bg-white/15"
+                title={m.desktopCaptionsNextCue()}
+              >
+                ›
+              </button>
+            )}
+            <button type="button" onClick={() => adjustFont(-2)} className="rounded px-1 py-0.5 hover:bg-white/15">
+              A−
+            </button>
+            <button type="button" onClick={() => adjustFont(2)} className="rounded px-1 py-0.5 hover:bg-white/15">
+              A+
+            </button>
+            <input
+              type="range"
+              aria-label={m.desktopCaptionsOpacity()}
+              min={20}
+              max={100}
+              value={settings.captionOverlayOpacity ?? 90}
+              onChange={(e) => adjustOpacity(Number(e.target.value))}
+              className="w-12 accent-sky-400"
+            />
+            <button
+              type="button"
+              onClick={() => cmd("lock")}
+              title={m.desktopCaptionsLock()}
+              className="rounded px-1.5 py-0.5 hover:bg-white/15"
+            >
+              🔒
+            </button>
+            <button
+              type="button"
+              onClick={() => cmd("openMain")}
+              title={m.desktopCaptionsOpenMain()}
+              className="rounded px-1.5 py-0.5 hover:bg-white/15"
+            >
+              ⤢
+            </button>
+            <button
+              type="button"
+              onClick={() => cmd("close")}
+              title={m.desktopCaptionsHide()}
+              className="rounded px-1.5 py-0.5 hover:bg-white/15"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Locked mode unlock handle (sole interactive input region) */}
+      {overlayState.locked && (
+        <button
+          ref={unlockBtnRef}
+          type="button"
+          onClick={() => cmd("unlock")}
+          title={m.desktopCaptionsUnlock()}
+          aria-label={m.desktopCaptionsUnlock()}
+          className="overlay-no-drag absolute right-2 top-1.5 z-10 rounded-full bg-black/55 px-2 py-0.5 text-[10px] text-white/75 hover:bg-black/80 hover:text-white"
+        >
+          🔓
+        </button>
+      )}
+
+      {/* Caption lines */}
+      <div
+        className="overlay-caption-stroke flex flex-col items-center justify-center gap-0.5 text-center"
+        style={{ fontFamily: fontStack }}
+      >
+        {rendered.primaryText ? (
+          <>
+            {lineMode === "prevCurrent" && rendered.secondaryPrevText && (
+              <p
+                style={{ fontSize: `${Math.max(12, Math.round(fontSize * 0.68))}px` }}
+                className="line-clamp-1 leading-snug text-white/60"
+              >
+                {rendered.secondaryPrevText}
+              </p>
+            )}
+            <p
+              style={{ fontSize: `${fontSize}px` }}
+              className={`line-clamp-2 font-semibold leading-snug ${rendered.isActive ? "text-white" : "text-white/80"}`}
+            >
+              {rendered.primaryText}
+            </p>
+            {lineMode === "currentNext" && rendered.secondaryNextText && (
+              <p
+                style={{ fontSize: `${Math.max(12, Math.round(fontSize * 0.68))}px` }}
+                className="line-clamp-1 leading-snug text-white/60"
+              >
+                {rendered.secondaryNextText}
+              </p>
+            )}
+          </>
+        ) : statusText ? (
+          <p className="text-sm font-medium text-white/75">{statusText}</p>
+        ) : null}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,144 @@
+package app
+
+import (
+	"errors"
+	"path/filepath"
+	"testing"
+
+	"github.com/egoist/mygo"
+
+	"radio-desktop/internal/model"
+	"radio-desktop/internal/store"
+)
+
+type fakeOverlayWin struct {
+	shownInactive int
+	hidden        int
+	destroyed     bool
+	bounds        mygo.Rectangle
+	ignoreMouse   bool
+	inputRegions  []mygo.Rectangle
+	frames        []CaptionFrame
+	emitErr       error
+}
+
+func (f *fakeOverlayWin) ShowInactive()                     { f.shownInactive++ }
+func (f *fakeOverlayWin) Hide()                             { f.hidden++ }
+func (f *fakeOverlayWin) Destroy()                          { f.destroyed = true }
+func (f *fakeOverlayWin) IsDestroyed() bool                 { return f.destroyed }
+func (f *fakeOverlayWin) Bounds() mygo.Rectangle            { return f.bounds }
+func (f *fakeOverlayWin) SetBounds(r mygo.Rectangle)        { f.bounds = r }
+func (f *fakeOverlayWin) SetIgnoreMouseEvents(v bool)       { f.ignoreMouse = v }
+func (f *fakeOverlayWin) SetInputRegion(r []mygo.Rectangle) { f.inputRegions = r }
+func (f *fakeOverlayWin) EmitFrame(fr CaptionFrame) error {
+	if f.emitErr != nil {
+		return f.emitErr
+	}
+	f.frames = append(f.frames, fr)
+	return nil
+}
+
+func TestCaptionOverlayControllerLifecycleLockClampAndEmitAfterClose(t *testing.T) {
+	var created []*fakeOverlayWin
+	var broadcasts []OverlayStateEvent
+	displays := []mygo.Display{{WorkArea: mygo.Rectangle{X: 0, Y: 0, Width: 1920, Height: 1080}}}
+
+	ctrl := &CaptionOverlayController{
+		createWin: func(r mygo.Rectangle) OverlayWindowHandle {
+			w := &fakeOverlayWin{bounds: r}
+			created = append(created, w)
+			return w
+		},
+		displaysFn: func() []mygo.Display { return displays },
+		primaryFn:  func() mygo.Display { return displays[0] },
+		broadcastSt: func(ev OverlayStateEvent) {
+			broadcasts = append(broadcasts, ev)
+		},
+	}
+
+	// Publishing while closed caches frame without creating a window.
+	frame1 := CaptionFrame{
+		Seq:       1,
+		EpisodeID: "ep-1",
+		Status:    "ready",
+		Cues:      []model.PodcastTranscriptCue{{StartMs: 0, EndMs: 2000, Text: "Hello"}},
+	}
+	ctrl.PublishFrame(frame1)
+	if len(created) != 0 {
+		t.Fatalf("expected lazy creation, got %d windows", len(created))
+	}
+
+	// Opening creates window and replays cached frame immediately.
+	ctrl.Sync(true, false)
+	if len(created) != 1 || len(created[0].frames) != 1 || created[0].frames[0].Seq != 1 {
+		t.Fatalf("expected lazy window with replayed frame: created=%d", len(created))
+	}
+	if len(broadcasts) != 1 || !broadcasts[0].Open || broadcasts[0].Locked {
+		t.Fatalf("unexpected broadcast: %+v", broadcasts)
+	}
+
+	// Locking sets ignoreMouse + unlock-handle input region.
+	ctrl.SetInputRegion(OverlayRect{X: 10, Y: 12, Width: 80, Height: 28})
+	ctrl.Sync(true, true)
+	if !created[0].ignoreMouse || len(created[0].inputRegions) != 1 || created[0].inputRegions[0].Width != 80 {
+		t.Fatalf("expected click-through with input region, got ignore=%v regions=%+v", created[0].ignoreMouse, created[0].inputRegions)
+	}
+
+	// Disconnected monitor moves overlay back into visible display work area.
+	created[0].bounds = mygo.Rectangle{X: 3000, Y: 200, Width: 600, Height: 100}
+	ctrl.ClampToDisplays()
+	if created[0].bounds.X >= 1920 || created[0].bounds.X < 0 {
+		t.Fatalf("expected overlay clamped onto primary display, got %+v", created[0].bounds)
+	}
+
+	// Emit error after window destruction is handled gracefully without panic.
+	created[0].destroyed = true
+	created[0].emitErr = errors.New("window destroyed")
+	ctrl.PublishFrame(CaptionFrame{Seq: 2, EpisodeID: "ep-1", Status: "ready"})
+
+	// Destroy clears state cleanly.
+	ctrl.Destroy()
+	if ctrl.State().Open {
+		t.Fatal("expected overlay closed after Destroy")
+	}
+}
+
+func TestCaptionOverlaySettingsPersistenceAndShortcuts(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := New(st, nil)
+	defer Close(svc)
+
+	if err := svc.CaptionOverlayCommand("show", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.CaptionOverlayCommand("lock", 0); err != nil {
+		t.Fatal(err)
+	}
+	got := svc.GetSettings()
+	if !got.CaptionOverlayEnabled || !got.CaptionOverlayLocked {
+		t.Fatalf("expected overlay enabled+locked persisted, got %+v", got)
+	}
+
+	// Global shortcuts register/unregister cleanly.
+	registered := map[string]bool{}
+	mgr := NewOverlayShortcutManager(
+		func(acc string, _ func()) error { registered[acc] = true; return nil },
+		func(acc string) { delete(registered, acc) },
+	)
+	mgr.Sync("CmdOrCtrl+Alt+L", "CmdOrCtrl+Alt+Shift+L", func() {}, func() {})
+	if !registered["CmdOrCtrl+Alt+L"] || !registered["CmdOrCtrl+Alt+Shift+L"] {
+		t.Fatalf("shortcuts not registered: %+v", registered)
+	}
+	mgr.Sync("", "CmdOrCtrl+Alt+Shift+L", func() {}, func() {})
+	if registered["CmdOrCtrl+Alt+L"] || !registered["CmdOrCtrl+Alt+Shift+L"] {
+		t.Fatalf("toggle shortcut should be unregistered: %+v", registered)
+	}
+	mgr.UnregisterAll()
+	if len(registered) != 0 {
+		t.Fatalf("expected all shortcuts unregistered, got %+v", registered)
+	}
+}

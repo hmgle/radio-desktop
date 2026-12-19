@@ -81,9 +81,9 @@ export function ZenMode() {
   // Keep display awake only while Zen Mode is open, opted-in, and actively playing.
   useEffect(() => {
     const active = Boolean(zenOpen && episodeId && zenKeepAwake && playState === "playing");
-    void Service.setZenKeepAwake(active).catch(() => {});
+    void Service.setZenKeepAwake?.(active)?.catch(() => {});
     return () => {
-      if (active) void Service.setZenKeepAwake(false).catch(() => {});
+      if (active) void Service.setZenKeepAwake?.(false)?.catch(() => {});
     };
   }, [zenOpen, episodeId, zenKeepAwake, playState]);
 
@@ -117,7 +117,7 @@ export function ZenMode() {
       bumpChrome();
       return;
     }
-    void Service.setZenKeepAwake(false).catch(() => {});
+    void Service.setZenKeepAwake?.(false)?.catch(() => {});
     openZen(false);
   }, [isFullScreen, openZen, bumpChrome]);
 

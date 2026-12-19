@@ -106,7 +106,19 @@ func run() error {
 		var tray *mygo.Tray
 		keepRunning := app.NewKeepRunningController(mygo.Power.KeepRunning)
 		keepAwake := app.NewKeepDisplayAwakeController(mygo.Power.KeepAwake)
+		overlayCtrl := app.NewCaptionOverlayController(showMainWindow)
+		shortcutMgr := app.NewOverlayShortcutManager(mygo.GlobalShortcut.Register, mygo.GlobalShortcut.Unregister)
+		app.ConfigureCaptionOverlay(svc, overlayCtrl)
 		syncKeepRunning := func() { keepRunning.Sync(app.ShouldKeepRunning(svc)) }
+		syncOverlay := func(v app.Settings) {
+			overlayCtrl.Sync(v.CaptionOverlayEnabled, v.CaptionOverlayLocked)
+			shortcutMgr.Sync(
+				v.CaptionOverlayToggleShortcut,
+				v.CaptionOverlayLockShortcut,
+				func() { _ = svc.CaptionOverlayCommand("toggleOverlay", 0) },
+				func() { _ = svc.CaptionOverlayCommand("toggleLock", 0) },
+			)
+		}
 		// Wire host callbacks and tray before creating the window so bound
 		// service goroutines never race on callback fields.
 		setMenuBar(svc)
@@ -115,6 +127,20 @@ func run() error {
 		svc.OnZenKeepAwakeChange = func(active bool) { mygo.RunOnMain(func() { keepAwake.Sync(active) }) }
 		svc.OnUIStateChange = func() { mygo.RunOnMain(func() { syncTray(tray, svc) }) }
 		mygo.App.OnLocaleChanged(func(string) { setMenuBar(svc); syncTray(tray, svc) })
+		mygo.Screen.OnDisplaysChanged(func() { mygo.RunOnMain(overlayCtrl.ClampToDisplays) })
+		prevSettingsChange := svc.OnSettingsChange
+		svc.OnSettingsChange = func(v app.Settings) {
+			if prevSettingsChange != nil {
+				prevSettingsChange(v)
+			}
+			mygo.RunOnMain(func() {
+				latest := svc.GetSettings()
+				syncOverlay(latest)
+				setMenuBar(svc)
+				syncTray(tray, svc)
+			})
+		}
+		syncOverlay(svc.GetSettings())
 
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:     "Radio Desktop",
@@ -148,6 +174,8 @@ func run() error {
 		sessionEnding := false
 		mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
 			quitting = true
+			shortcutMgr.UnregisterAll()
+			overlayCtrl.Destroy()
 			if e != nil && e.SessionEnding {
 				sessionEnding = true
 				keepRunning.Sync(false)
@@ -310,6 +338,15 @@ func setMenuBar(svc *app.Service) {
 		}},
 		{Label: locales.MenuView(), Submenu: []*mygo.MenuItem{
 			{Label: locales.ZenMode(), Click: ui("zen")},
+			mygo.Separator(),
+			{
+				Label: locales.DesktopCaptions(),
+				Click: func(*mygo.MenuItem, *mygo.Window) { _ = svc.CaptionOverlayCommand("toggleOverlay", 0) },
+			},
+			{
+				Label: locales.DesktopCaptionsLock(),
+				Click: func(*mygo.MenuItem, *mygo.Window) { _ = svc.CaptionOverlayCommand("toggleLock", 0) },
+			},
 		}},
 		{Label: locales.MenuWindow(), Submenu: windowMenu},
 	}))
@@ -361,7 +398,19 @@ func syncTray(tray *mygo.Tray, svc *app.Service) {
 	} else {
 		items = append(items, &mygo.MenuItem{Label: locales.RandomStart(), Click: ui("random")})
 	}
+	st := svc.GetSettings()
+	overlayLabel := locales.DesktopCaptionsShow()
+	if st.CaptionOverlayEnabled {
+		overlayLabel = locales.DesktopCaptionsHide()
+	}
+	lockLabel := locales.DesktopCaptionsLock()
+	if st.CaptionOverlayLocked {
+		lockLabel = locales.DesktopCaptionsUnlock()
+	}
 	items = append(items,
+		mygo.Separator(),
+		&mygo.MenuItem{Label: overlayLabel, Click: func(*mygo.MenuItem, *mygo.Window) { _ = svc.CaptionOverlayCommand("toggleOverlay", 0) }},
+		&mygo.MenuItem{Label: lockLabel, Click: func(*mygo.MenuItem, *mygo.Window) { _ = svc.CaptionOverlayCommand("toggleLock", 0) }},
 		mygo.Separator(),
 		&mygo.MenuItem{Label: locales.Quit(), Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
 	)

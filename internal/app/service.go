@@ -163,6 +163,7 @@ type Service struct {
 	candidate           int
 	lastStationMu       sync.Mutex
 	zenKeepAwakeActive  bool
+	overlay             *CaptionOverlayController
 
 	// Sidecar callbacks never take mu: Stop waits for them outside mu, and
 	// metaEpoch drops late callbacks before Stop finishes.

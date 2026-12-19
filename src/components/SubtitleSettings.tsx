@@ -707,6 +707,158 @@ export function SubtitleSettings() {
             </form>
           </div>
         </details>
+
+        {/* Desktop Caption Overlay & Zen Mode */}
+        <div className="px-4 py-3 space-y-3">
+          <div>
+            <div className="text-sm font-medium">{m.desktopCaptionsSettingsTitle()}</div>
+            <p className="mt-0.5 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
+              {m.desktopCaptionsSettingsHint()}
+            </p>
+          </div>
+
+          {/* Live overlay preview */}
+          <div
+            className="flex flex-col items-center justify-center rounded-xl px-4 py-3 text-center text-white"
+            style={{
+              opacity: (value.captionOverlayOpacity ?? 90) / 100,
+              backgroundColor:
+                value.captionOverlayBackground === "solid"
+                  ? "rgb(15, 17, 21)"
+                  : value.captionOverlayBackground === "none"
+                    ? "rgba(15, 17, 21, 0.25)"
+                    : "rgba(15, 17, 21, 0.72)",
+            }}
+          >
+            <p
+              style={{ fontSize: `${Math.min(36, value.captionOverlayFontSize ?? 28)}px` }}
+              className="line-clamp-1 font-semibold leading-snug"
+            >
+              {m.desktopCaptions()}
+            </p>
+            {value.captionOverlayLines !== "current" && (
+              <p className="mt-0.5 line-clamp-1 text-xs text-white/65">{m.zenMode()}</p>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="flex items-center justify-between gap-2 text-xs">
+              <span>{m.desktopCaptionsShow()}</span>
+              <input
+                type="checkbox"
+                checked={Boolean(value.captionOverlayEnabled)}
+                onChange={(e) => void update({ captionOverlayEnabled: e.target.checked })}
+                className="h-4 w-4 accent-[var(--accent)]"
+              />
+            </label>
+            <label className="flex items-center justify-between gap-2 text-xs">
+              <span>{m.desktopCaptionsLock()}</span>
+              <input
+                type="checkbox"
+                checked={Boolean(value.captionOverlayLocked)}
+                onChange={(e) => void update({ captionOverlayLocked: e.target.checked })}
+                className="h-4 w-4 accent-[var(--accent)]"
+              />
+            </label>
+            <label className="flex items-center justify-between gap-2 text-xs">
+              <span>{m.desktopCaptionsFontSize()} ({value.captionOverlayFontSize ?? 28}px)</span>
+              <input
+                type="range"
+                min={16}
+                max={64}
+                value={value.captionOverlayFontSize ?? 28}
+                onChange={(e) => void update({ captionOverlayFontSize: Number(e.target.value) })}
+                className="w-28 accent-[var(--accent)]"
+              />
+            </label>
+            <label className="flex items-center justify-between gap-2 text-xs">
+              <span>{m.desktopCaptionsOpacity()} ({value.captionOverlayOpacity ?? 90}%)</span>
+              <input
+                type="range"
+                min={20}
+                max={100}
+                value={value.captionOverlayOpacity ?? 90}
+                onChange={(e) => void update({ captionOverlayOpacity: Number(e.target.value) })}
+                className="w-28 accent-[var(--accent)]"
+              />
+            </label>
+            <label className="flex items-center justify-between gap-2 text-xs">
+              <span>{m.desktopCaptionsBackground()}</span>
+              <select
+                value={value.captionOverlayBackground ?? "translucent"}
+                onChange={(e) => void update({ captionOverlayBackground: e.target.value })}
+                className={settingsControl}
+              >
+                <option value="none">{m.desktopCaptionsBackgroundNone()}</option>
+                <option value="translucent">{m.desktopCaptionsBackgroundTranslucent()}</option>
+                <option value="solid">{m.desktopCaptionsBackgroundSolid()}</option>
+              </select>
+            </label>
+            <label className="flex items-center justify-between gap-2 text-xs">
+              <span>{m.desktopCaptionsLines()}</span>
+              <select
+                value={value.captionOverlayLines ?? "currentNext"}
+                onChange={(e) => void update({ captionOverlayLines: e.target.value })}
+                className={settingsControl}
+              >
+                <option value="current">{m.desktopCaptionsLinesCurrent()}</option>
+                <option value="currentNext">{m.desktopCaptionsLinesCurrentNext()}</option>
+                <option value="prevCurrent">{m.desktopCaptionsLinesPrevCurrent()}</option>
+              </select>
+            </label>
+            <label className="flex items-center justify-between gap-2 text-xs">
+              <span>{m.zenKeepAwake()}</span>
+              <input
+                type="checkbox"
+                checked={Boolean(value.zenKeepAwake)}
+                onChange={(e) => void update({ zenKeepAwake: e.target.checked })}
+                className="h-4 w-4 accent-[var(--accent)]"
+              />
+            </label>
+          </div>
+
+          <form
+            className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const form = e.currentTarget;
+              const toggleVal = (form.elements.namedItem("overlayToggleShortcut") as HTMLInputElement).value.trim();
+              const lockVal = (form.elements.namedItem("overlayLockShortcut") as HTMLInputElement).value.trim();
+              void update({
+                captionOverlayToggleShortcut: toggleVal,
+                captionOverlayLockShortcut: lockVal,
+              });
+            }}
+          >
+            <label className="block text-xs">
+              <span className="font-medium">{m.desktopCaptionsToggleShortcut()}</span>
+              <input
+                key={`ot-${value.captionOverlayToggleShortcut}`}
+                name="overlayToggleShortcut"
+                type="text"
+                defaultValue={value.captionOverlayToggleShortcut}
+                placeholder={m.desktopCaptionsShortcutPlaceholder()}
+                className={`${settingsControl} mt-1 w-full`}
+              />
+            </label>
+            <label className="block text-xs">
+              <span className="font-medium">{m.desktopCaptionsLockShortcut()}</span>
+              <div className="mt-1 flex gap-2">
+                <input
+                  key={`ol-${value.captionOverlayLockShortcut}`}
+                  name="overlayLockShortcut"
+                  type="text"
+                  defaultValue={value.captionOverlayLockShortcut}
+                  placeholder={m.desktopCaptionsShortcutPlaceholder()}
+                  className={`${settingsControl} min-w-0 flex-1`}
+                />
+                <button type="submit" className={settingsControl}>
+                  {m.apply()}
+                </button>
+              </div>
+            </label>
+          </form>
+        </div>
       </SettingsGroup>
     </div>
   );

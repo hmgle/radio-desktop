@@ -13,6 +13,7 @@ import { PodcastSubtitleBar } from "./components/podcast/PodcastSubtitleBar";
 import { AddStationDialog, PlayURLDialog } from "./components/Dialogs";
 import { NowPlayingLayer } from "./components/NowPlayingLayer";
 import { ZenMode } from "./components/ZenMode";
+import { CaptionPublisher } from "./utils/captionPublisher";
 import { TitleBar } from "./components/TitleBar";
 import { Toast } from "./components/Toast";
 import { PodcastView } from "./components/podcast/PodcastView";
@@ -191,6 +192,7 @@ export default function App() {
       <PlayerBar />
       <NowPlayingLayer />
       <ZenMode />
+      <CaptionPublisher />
       <Toast />
       {dialog === "add" && <AddStationDialog onClose={() => openDialog(null)} />}
       {dialog === "url" && <PlayURLDialog onClose={() => openDialog(null)} />}
