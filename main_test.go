@@ -136,3 +136,29 @@ func TestShowWindowExplicitHandle(t *testing.T) {
 		t.Fatalf("nil window should still invoke appFocus, got %d", appFocus)
 	}
 }
+
+func TestDispatchEarlyBypassesSingleInstanceLock(t *testing.T) {
+	guiCalls := 0
+	fakeGUI := func() error {
+		guiCalls++
+		return nil
+	}
+
+	for _, args := range [][]string{
+		{"radio-desktop", "ctl", "--help"},
+		{"/usr/bin/radioctl", "--help"},
+		{"radio-desktop", "mcp"},
+	} {
+		code, handled := dispatchEarly(args, fakeGUI)
+		if !handled || code != 0 {
+			t.Fatalf("dispatchEarly(%v) = (%d, %v), want (0, true)", args, code, handled)
+		}
+	}
+	if guiCalls != 0 {
+		t.Fatalf("expected 0 GUI/lock invocations, got %d", guiCalls)
+	}
+
+	if _, handled := dispatchEarly([]string{"radio-desktop"}, fakeGUI); handled {
+		t.Fatal("normal GUI launch must not be intercepted by dispatchEarly")
+	}
+}

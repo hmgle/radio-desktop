@@ -21,6 +21,7 @@ import (
 
 	"radio-desktop/internal/app"
 	"radio-desktop/internal/audio"
+	"radio-desktop/internal/control"
 	"radio-desktop/internal/speech"
 	"radio-desktop/internal/store"
 	"radio-desktop/locales"
@@ -33,12 +34,45 @@ var trayIconPNG []byte
 var trayTemplatePNG []byte
 
 func main() {
-	if len(os.Args) >= 2 && os.Args[1] == speech.WorkerFlag {
-		os.Exit(speech.RunWorkerMain(os.Args[2:]))
+	if code, handled := dispatchEarly(os.Args, runMainApp); handled {
+		os.Exit(code)
 	}
 	if err := run(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func runMainApp() error {
+	return run()
+}
+
+// dispatchEarly intercepts non-GUI subcommands (speech worker, ctl, mcp, and
+// radioctl symlink invocations) before RequestSingleInstanceLock(), audio
+// isolation, SQLite open, or WebView initialization.
+func dispatchEarly(args []string, _ func() error) (int, bool) {
+	if len(args) >= 2 && args[1] == speech.WorkerFlag {
+		return speech.RunWorkerMain(args[2:]), true
+	}
+	mode, rest := control.ShouldDispatch(args)
+	switch mode {
+	case control.DispatchCTL:
+		return control.RunCLI(rest, control.CLIOptions{}), true
+	case control.DispatchMCP:
+		return control.RunCLI([]string{"--help"}, control.CLIOptions{}), true
+	default:
+		return 0, false
+	}
+}
+
+func controlIdentity() control.Identity {
+	id := control.DefaultIdentity()
+	if name := mygo.App.Name(); name != "" {
+		id.Name = name
+	}
+	if !mygo.App.IsPackaged() && os.Getenv("MYGO_DEV") != "" {
+		id.Identifier += ".dev"
+	}
+	return id
 }
 
 func run() error {
@@ -72,6 +106,21 @@ func run() error {
 	app.ConfigurePodcasts(svc, dataDir)
 	defer network.Close()
 	defer app.Close(svc) // wait before closing network and SQLite
+
+	var ctlServer *control.Server
+	if os.Getenv("MYGO_GENERATE") == "" {
+		if tr, err := control.ResolveDefaultTransport(controlIdentity(), os.Stderr); err != nil {
+			log.Printf("control ipc resolve: %v", err)
+		} else {
+			srv := control.NewServer(tr, app.ControlBackend(svc), nil)
+			if err := srv.Start(); err != nil {
+				log.Printf("control ipc start: %v", err)
+			} else {
+				ctlServer = srv
+				defer ctlServer.Close()
+			}
+		}
+	}
 	mygo.Bind(svc)
 	// HLS manifests, segments and keys use Go's HTTP client, including
 	// streams whose servers do not provide browser CORS headers.
@@ -160,6 +209,9 @@ func run() error {
 				sessionEnding = true
 			}
 			keepRunning.Sync(false)
+			if ctlServer != nil {
+				ctlServer.Close()
+			}
 			app.BeginShutdown(svc)
 		})
 		mygo.App.OnQuit(func() {

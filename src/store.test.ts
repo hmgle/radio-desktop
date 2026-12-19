@@ -64,9 +64,12 @@ vi.mock("./mygo", () => ({
     setVolume: vi.fn().mockResolvedValue(undefined),
     addFavorite: vi.fn(),
     removeFavorite: vi.fn(),
+    respondControlRequest: vi.fn().mockResolvedValue(undefined),
+    setControlFrontendReady: vi.fn().mockResolvedValue(undefined),
   },
   events: Object.fromEntries(
     [
+      "controlRequest",
       "mediaCommand",
       "mediaSeek",
       "uiCommand",

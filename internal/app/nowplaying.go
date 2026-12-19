@@ -113,6 +113,33 @@ func (n *nowPlaying) updateTimeline(state mygo.PlaybackState, positionMs, durati
 	n.mu.Unlock()
 }
 
+// seekPosition updates the published podcast timeline synchronously when an OS
+// media seek arrives, so back-to-back MPRIS relative seeks (e.g. playerctl
+// position 15- pressed twice) do not read a stale Now Playing position while
+// the frontend progress flush is still in flight.
+func (n *nowPlaying) seekPosition(positionMs int64) {
+	n.mu.Lock()
+	if !n.isPodcast || n.station == "" {
+		n.mu.Unlock()
+		return
+	}
+	if positionMs < 0 {
+		positionMs = 0
+	}
+	pos := time.Duration(positionMs) * time.Millisecond
+	if n.duration > 0 && pos > n.duration {
+		pos = n.duration
+	}
+	if n.position != pos {
+		n.changedLocked()
+		n.position = pos
+		art := n.artC[n.artURL]
+		info := n.buildInfoLocked(art)
+		mygo.NowPlaying.Set(info)
+	}
+	n.mu.Unlock()
+}
+
 // setArtURL sets the fallback artwork (the station's favicon) until an
 // ICY StreamArtwork arrives on top of it.
 func (n *nowPlaying) setArtURL(url string) {
