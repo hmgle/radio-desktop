@@ -236,13 +236,21 @@ func (m *mainWindowSlot) Get() *mygo.Window {
 	return w
 }
 
+func (m *mainWindowSlot) showWith(focusApp func()) {
+	var w focusableWindow
+	if win := m.Get(); win != nil {
+		w = win
+	}
+	showWindow(w, focusApp)
+}
+
 var mainWindow mainWindowSlot
 
 // showMainWindow also reveals a hidden window: App.Focus alone only
 // activates a visible window on some platforms. Using an explicit main-window
 // handle avoids relying on mygo.Windows()[0] when secondary windows exist.
 func showMainWindow() {
-	showWindow(mainWindow.Get(), mygo.App.Focus)
+	mainWindow.showWith(mygo.App.Focus)
 }
 
 func showWindow(w focusableWindow, focusApp func()) {
