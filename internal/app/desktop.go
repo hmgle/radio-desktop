@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"net/url"
 	"strings"
@@ -22,4 +23,27 @@ func (s *Service) OpenHomepage(rawURL string) error {
 		return errors.New("radio:invalidURL")
 	}
 	return mygo.Shell.OpenExternal(u.String())
+}
+
+// SetFullScreen toggles native full screen on the calling window (used by Zen Mode).
+func (s *Service) SetFullScreen(ctx context.Context, on bool) error {
+	win := mygo.CallerWindow(ctx)
+	if win == nil {
+		return nil
+	}
+	mygo.RunOnMain(func() {
+		if !win.IsDestroyed() {
+			win.SetFullScreen(on)
+		}
+	})
+	return nil
+}
+
+// IsFullScreen reports whether the calling window is currently in native full screen.
+func (s *Service) IsFullScreen(ctx context.Context) bool {
+	win := mygo.CallerWindow(ctx)
+	if win == nil || win.IsDestroyed() {
+		return false
+	}
+	return win.IsFullScreen()
 }

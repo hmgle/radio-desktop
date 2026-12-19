@@ -5340,3 +5340,343 @@ func StorageManageButton() string { return In(i18n.Locale()).StorageManageButton
 func (msgs Messages) StorageManageButton() string {
 	return Catalog.Format(msgs.locale, "storageManageButton", nil)
 }
+
+// ZenMode says "Zen mode"
+// in the language the app shows.
+func ZenMode() string { return In(i18n.Locale()).ZenMode() }
+
+// ZenMode says "Zen mode"
+// in the language of msgs.
+func (msgs Messages) ZenMode() string {
+	return Catalog.Format(msgs.locale, "zenMode", nil)
+}
+
+// ZenExit says "Exit Zen mode"
+// in the language the app shows.
+func ZenExit() string { return In(i18n.Locale()).ZenExit() }
+
+// ZenExit says "Exit Zen mode"
+// in the language of msgs.
+func (msgs Messages) ZenExit() string {
+	return Catalog.Format(msgs.locale, "zenExit", nil)
+}
+
+// ZenFullScreen says "Full screen"
+// in the language the app shows.
+func ZenFullScreen() string { return In(i18n.Locale()).ZenFullScreen() }
+
+// ZenFullScreen says "Full screen"
+// in the language of msgs.
+func (msgs Messages) ZenFullScreen() string {
+	return Catalog.Format(msgs.locale, "zenFullScreen", nil)
+}
+
+// ZenExitFullScreen says "Exit full screen"
+// in the language the app shows.
+func ZenExitFullScreen() string { return In(i18n.Locale()).ZenExitFullScreen() }
+
+// ZenExitFullScreen says "Exit full screen"
+// in the language of msgs.
+func (msgs Messages) ZenExitFullScreen() string {
+	return Catalog.Format(msgs.locale, "zenExitFullScreen", nil)
+}
+
+// ZenBackToCurrent says "Back to current"
+// in the language the app shows.
+func ZenBackToCurrent() string { return In(i18n.Locale()).ZenBackToCurrent() }
+
+// ZenBackToCurrent says "Back to current"
+// in the language of msgs.
+func (msgs Messages) ZenBackToCurrent() string {
+	return Catalog.Format(msgs.locale, "zenBackToCurrent", nil)
+}
+
+// ZenShowTimestamps says "Timestamps"
+// in the language the app shows.
+func ZenShowTimestamps() string { return In(i18n.Locale()).ZenShowTimestamps() }
+
+// ZenShowTimestamps says "Timestamps"
+// in the language of msgs.
+func (msgs Messages) ZenShowTimestamps() string {
+	return Catalog.Format(msgs.locale, "zenShowTimestamps", nil)
+}
+
+// ZenKeepAwake says "Keep display awake"
+// in the language the app shows.
+func ZenKeepAwake() string { return In(i18n.Locale()).ZenKeepAwake() }
+
+// ZenKeepAwake says "Keep display awake"
+// in the language of msgs.
+func (msgs Messages) ZenKeepAwake() string {
+	return Catalog.Format(msgs.locale, "zenKeepAwake", nil)
+}
+
+// ZenShortcut says "Toggle Zen mode (podcast)"
+// in the language the app shows.
+func ZenShortcut() string { return In(i18n.Locale()).ZenShortcut() }
+
+// ZenShortcut says "Toggle Zen mode (podcast)"
+// in the language of msgs.
+func (msgs Messages) ZenShortcut() string {
+	return Catalog.Format(msgs.locale, "zenShortcut", nil)
+}
+
+// DesktopCaptions says "Desktop captions"
+// in the language the app shows.
+func DesktopCaptions() string { return In(i18n.Locale()).DesktopCaptions() }
+
+// DesktopCaptions says "Desktop captions"
+// in the language of msgs.
+func (msgs Messages) DesktopCaptions() string {
+	return Catalog.Format(msgs.locale, "desktopCaptions", nil)
+}
+
+// DesktopCaptionsShow says "Show desktop captions"
+// in the language the app shows.
+func DesktopCaptionsShow() string { return In(i18n.Locale()).DesktopCaptionsShow() }
+
+// DesktopCaptionsShow says "Show desktop captions"
+// in the language of msgs.
+func (msgs Messages) DesktopCaptionsShow() string {
+	return Catalog.Format(msgs.locale, "desktopCaptionsShow", nil)
+}
+
+// DesktopCaptionsHide says "Hide desktop captions"
+// in the language the app shows.
+func DesktopCaptionsHide() string { return In(i18n.Locale()).DesktopCaptionsHide() }
+
+// DesktopCaptionsHide says "Hide desktop captions"
+// in the language of msgs.
+func (msgs Messages) DesktopCaptionsHide() string {
+	return Catalog.Format(msgs.locale, "desktopCaptionsHide", nil)
+}
+
+// DesktopCaptionsLock says "Lock desktop captions"
+// in the language the app shows.
+func DesktopCaptionsLock() string { return In(i18n.Locale()).DesktopCaptionsLock() }
+
+// DesktopCaptionsLock says "Lock desktop captions"
+// in the language of msgs.
+func (msgs Messages) DesktopCaptionsLock() string {
+	return Catalog.Format(msgs.locale, "desktopCaptionsLock", nil)
+}
+
+// DesktopCaptionsUnlock says "Unlock desktop captions"
+// in the language the app shows.
+func DesktopCaptionsUnlock() string { return In(i18n.Locale()).DesktopCaptionsUnlock() }
+
+// DesktopCaptionsUnlock says "Unlock desktop captions"
+// in the language of msgs.
+func (msgs Messages) DesktopCaptionsUnlock() string {
+	return Catalog.Format(msgs.locale, "desktopCaptionsUnlock", nil)
+}
+
+// DesktopCaptionsOpenMain says "Open full transcript"
+// in the language the app shows.
+func DesktopCaptionsOpenMain() string { return In(i18n.Locale()).DesktopCaptionsOpenMain() }
+
+// DesktopCaptionsOpenMain says "Open full transcript"
+// in the language of msgs.
+func (msgs Messages) DesktopCaptionsOpenMain() string {
+	return Catalog.Format(msgs.locale, "desktopCaptionsOpenMain", nil)
+}
+
+// DesktopCaptionsSettingsTitle says "Desktop captions & Zen mode"
+// in the language the app shows.
+func DesktopCaptionsSettingsTitle() string { return In(i18n.Locale()).DesktopCaptionsSettingsTitle() }
+
+// DesktopCaptionsSettingsTitle says "Desktop captions & Zen mode"
+// in the language of msgs.
+func (msgs Messages) DesktopCaptionsSettingsTitle() string {
+	return Catalog.Format(msgs.locale, "desktopCaptionsSettingsTitle", nil)
+}
+
+// DesktopCaptionsSettingsHint says "Show a floating always-on-top caption strip over other apps, or switch to full-window Zen mode."
+// in the language the app shows.
+func DesktopCaptionsSettingsHint() string { return In(i18n.Locale()).DesktopCaptionsSettingsHint() }
+
+// DesktopCaptionsSettingsHint says "Show a floating always-on-top caption strip over other apps, or switch to full-window Zen mode."
+// in the language of msgs.
+func (msgs Messages) DesktopCaptionsSettingsHint() string {
+	return Catalog.Format(msgs.locale, "desktopCaptionsSettingsHint", nil)
+}
+
+// DesktopCaptionsFontSize says "Overlay font size"
+// in the language the app shows.
+func DesktopCaptionsFontSize() string { return In(i18n.Locale()).DesktopCaptionsFontSize() }
+
+// DesktopCaptionsFontSize says "Overlay font size"
+// in the language of msgs.
+func (msgs Messages) DesktopCaptionsFontSize() string {
+	return Catalog.Format(msgs.locale, "desktopCaptionsFontSize", nil)
+}
+
+// DesktopCaptionsOpacity says "Overlay opacity"
+// in the language the app shows.
+func DesktopCaptionsOpacity() string { return In(i18n.Locale()).DesktopCaptionsOpacity() }
+
+// DesktopCaptionsOpacity says "Overlay opacity"
+// in the language of msgs.
+func (msgs Messages) DesktopCaptionsOpacity() string {
+	return Catalog.Format(msgs.locale, "desktopCaptionsOpacity", nil)
+}
+
+// DesktopCaptionsBackground says "Overlay background"
+// in the language the app shows.
+func DesktopCaptionsBackground() string { return In(i18n.Locale()).DesktopCaptionsBackground() }
+
+// DesktopCaptionsBackground says "Overlay background"
+// in the language of msgs.
+func (msgs Messages) DesktopCaptionsBackground() string {
+	return Catalog.Format(msgs.locale, "desktopCaptionsBackground", nil)
+}
+
+// DesktopCaptionsBackgroundNone says "None"
+// in the language the app shows.
+func DesktopCaptionsBackgroundNone() string { return In(i18n.Locale()).DesktopCaptionsBackgroundNone() }
+
+// DesktopCaptionsBackgroundNone says "None"
+// in the language of msgs.
+func (msgs Messages) DesktopCaptionsBackgroundNone() string {
+	return Catalog.Format(msgs.locale, "desktopCaptionsBackgroundNone", nil)
+}
+
+// DesktopCaptionsBackgroundTranslucent says "Translucent"
+// in the language the app shows.
+func DesktopCaptionsBackgroundTranslucent() string {
+	return In(i18n.Locale()).DesktopCaptionsBackgroundTranslucent()
+}
+
+// DesktopCaptionsBackgroundTranslucent says "Translucent"
+// in the language of msgs.
+func (msgs Messages) DesktopCaptionsBackgroundTranslucent() string {
+	return Catalog.Format(msgs.locale, "desktopCaptionsBackgroundTranslucent", nil)
+}
+
+// DesktopCaptionsBackgroundSolid says "Solid"
+// in the language the app shows.
+func DesktopCaptionsBackgroundSolid() string {
+	return In(i18n.Locale()).DesktopCaptionsBackgroundSolid()
+}
+
+// DesktopCaptionsBackgroundSolid says "Solid"
+// in the language of msgs.
+func (msgs Messages) DesktopCaptionsBackgroundSolid() string {
+	return Catalog.Format(msgs.locale, "desktopCaptionsBackgroundSolid", nil)
+}
+
+// DesktopCaptionsLines says "Overlay lines"
+// in the language the app shows.
+func DesktopCaptionsLines() string { return In(i18n.Locale()).DesktopCaptionsLines() }
+
+// DesktopCaptionsLines says "Overlay lines"
+// in the language of msgs.
+func (msgs Messages) DesktopCaptionsLines() string {
+	return Catalog.Format(msgs.locale, "desktopCaptionsLines", nil)
+}
+
+// DesktopCaptionsLinesCurrent says "Current line"
+// in the language the app shows.
+func DesktopCaptionsLinesCurrent() string { return In(i18n.Locale()).DesktopCaptionsLinesCurrent() }
+
+// DesktopCaptionsLinesCurrent says "Current line"
+// in the language of msgs.
+func (msgs Messages) DesktopCaptionsLinesCurrent() string {
+	return Catalog.Format(msgs.locale, "desktopCaptionsLinesCurrent", nil)
+}
+
+// DesktopCaptionsLinesCurrentNext says "Current + next"
+// in the language the app shows.
+func DesktopCaptionsLinesCurrentNext() string {
+	return In(i18n.Locale()).DesktopCaptionsLinesCurrentNext()
+}
+
+// DesktopCaptionsLinesCurrentNext says "Current + next"
+// in the language of msgs.
+func (msgs Messages) DesktopCaptionsLinesCurrentNext() string {
+	return Catalog.Format(msgs.locale, "desktopCaptionsLinesCurrentNext", nil)
+}
+
+// DesktopCaptionsLinesPrevCurrent says "Previous + current"
+// in the language the app shows.
+func DesktopCaptionsLinesPrevCurrent() string {
+	return In(i18n.Locale()).DesktopCaptionsLinesPrevCurrent()
+}
+
+// DesktopCaptionsLinesPrevCurrent says "Previous + current"
+// in the language of msgs.
+func (msgs Messages) DesktopCaptionsLinesPrevCurrent() string {
+	return Catalog.Format(msgs.locale, "desktopCaptionsLinesPrevCurrent", nil)
+}
+
+// DesktopCaptionsToggleShortcut says "Global toggle shortcut"
+// in the language the app shows.
+func DesktopCaptionsToggleShortcut() string { return In(i18n.Locale()).DesktopCaptionsToggleShortcut() }
+
+// DesktopCaptionsToggleShortcut says "Global toggle shortcut"
+// in the language of msgs.
+func (msgs Messages) DesktopCaptionsToggleShortcut() string {
+	return Catalog.Format(msgs.locale, "desktopCaptionsToggleShortcut", nil)
+}
+
+// DesktopCaptionsLockShortcut says "Global lock shortcut"
+// in the language the app shows.
+func DesktopCaptionsLockShortcut() string { return In(i18n.Locale()).DesktopCaptionsLockShortcut() }
+
+// DesktopCaptionsLockShortcut says "Global lock shortcut"
+// in the language of msgs.
+func (msgs Messages) DesktopCaptionsLockShortcut() string {
+	return Catalog.Format(msgs.locale, "desktopCaptionsLockShortcut", nil)
+}
+
+// DesktopCaptionsShortcutPlaceholder says "e.g. CmdOrCtrl+Alt+L (empty to disable)"
+// in the language the app shows.
+func DesktopCaptionsShortcutPlaceholder() string {
+	return In(i18n.Locale()).DesktopCaptionsShortcutPlaceholder()
+}
+
+// DesktopCaptionsShortcutPlaceholder says "e.g. CmdOrCtrl+Alt+L (empty to disable)"
+// in the language of msgs.
+func (msgs Messages) DesktopCaptionsShortcutPlaceholder() string {
+	return Catalog.Format(msgs.locale, "desktopCaptionsShortcutPlaceholder", nil)
+}
+
+// DesktopCaptionsPaused says "Paused"
+// in the language the app shows.
+func DesktopCaptionsPaused() string { return In(i18n.Locale()).DesktopCaptionsPaused() }
+
+// DesktopCaptionsPaused says "Paused"
+// in the language of msgs.
+func (msgs Messages) DesktopCaptionsPaused() string {
+	return Catalog.Format(msgs.locale, "desktopCaptionsPaused", nil)
+}
+
+// DesktopCaptionsPrevCue says "Previous line"
+// in the language the app shows.
+func DesktopCaptionsPrevCue() string { return In(i18n.Locale()).DesktopCaptionsPrevCue() }
+
+// DesktopCaptionsPrevCue says "Previous line"
+// in the language of msgs.
+func (msgs Messages) DesktopCaptionsPrevCue() string {
+	return Catalog.Format(msgs.locale, "desktopCaptionsPrevCue", nil)
+}
+
+// DesktopCaptionsNextCue says "Next line"
+// in the language the app shows.
+func DesktopCaptionsNextCue() string { return In(i18n.Locale()).DesktopCaptionsNextCue() }
+
+// DesktopCaptionsNextCue says "Next line"
+// in the language of msgs.
+func (msgs Messages) DesktopCaptionsNextCue() string {
+	return Catalog.Format(msgs.locale, "desktopCaptionsNextCue", nil)
+}
+
+// MenuView says "View"
+// in the language the app shows.
+func MenuView() string { return In(i18n.Locale()).MenuView() }
+
+// MenuView says "View"
+// in the language of msgs.
+func (msgs Messages) MenuView() string {
+	return Catalog.Format(msgs.locale, "menuView", nil)
+}

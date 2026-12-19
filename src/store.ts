@@ -81,8 +81,10 @@ interface RadioState {
   dialog: "add" | "url" | "add-podcast" | null;
   nowPlayingOpen: boolean;
   nowPlayingTab: NowPlayingTab;
+  zenOpen: boolean;
   settingsOpen: boolean;
   openSettings: (open: boolean) => void;
+  openZen: (open: boolean) => void;
 
   sleepTimer: SleepTimer;
   sleepError: string;
@@ -464,8 +466,15 @@ export const useRadio = create<RadioState>((set, get) => ({
   dialog: null,
   nowPlayingOpen: false,
   nowPlayingTab: "notes",
+  zenOpen: false,
   settingsOpen: false,
-  openSettings: (settingsOpen) => set({ settingsOpen, nowPlayingOpen: false, dialog: null }),
+  openSettings: (settingsOpen) => set({ settingsOpen, nowPlayingOpen: false, zenOpen: false, dialog: null }),
+  openZen: (zenOpen) =>
+    set((s) => ({
+      zenOpen: zenOpen && s.mediaKind === "podcast" && s.episode !== null,
+      nowPlayingOpen: zenOpen ? false : s.nowPlayingOpen,
+      settingsOpen: zenOpen ? false : s.settingsOpen,
+    })),
 
   sleepTimer: { deadline: 0, mode: "", generation: 0, expired: false },
   sleepError: "",
@@ -524,6 +533,17 @@ export const useRadio = create<RadioState>((set, get) => ({
     switch (action) {
       case "settings":
         get().openSettings(true);
+        break;
+      case "zen":
+        if (s.mediaKind === "podcast" && s.episode) {
+          get().openZen(!s.zenOpen);
+        }
+        break;
+      case "openSubtitles":
+        if (s.mediaKind === "podcast" && s.episode) {
+          get().openZen(false);
+          get().openNowPlaying(true, "subtitles");
+        }
         break;
       case "toggle":
         s.togglePlay();

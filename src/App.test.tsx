@@ -12,6 +12,7 @@ vi.mock("./components/FilterBar", () => ({ FilterBar: () => <input id="search-in
 vi.mock("./components/StationList", () => ({ StationList: () => <div tabIndex={0}>stations</div> }));
 vi.mock("./components/PlayerBar", () => ({ PlayerBar: () => <footer /> }));
 vi.mock("./components/NowPlayingLayer", () => ({ NowPlayingLayer: () => useRadio((s) => s.nowPlayingOpen) ? <button>Now playing</button> : null }));
+vi.mock("./components/ZenMode", () => ({ ZenMode: () => null }));
 vi.mock("./components/SettingsPage", () => ({ SettingsPage: () => <div>preferences</div> }));
 vi.mock("./components/Dialogs", () => ({ AddStationDialog: () => <div role="dialog" aria-modal="true">add</div>, PlayURLDialog: () => <div role="dialog" aria-modal="true">url</div> }));
 

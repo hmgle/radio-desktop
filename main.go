@@ -105,12 +105,14 @@ func run() error {
 		app.WatchPlaybackRecovery()
 		var tray *mygo.Tray
 		keepRunning := app.NewKeepRunningController(mygo.Power.KeepRunning)
+		keepAwake := app.NewKeepDisplayAwakeController(mygo.Power.KeepAwake)
 		syncKeepRunning := func() { keepRunning.Sync(app.ShouldKeepRunning(svc)) }
 		// Wire host callbacks and tray before creating the window so bound
 		// service goroutines never race on callback fields.
 		setMenuBar(svc)
 		tray = newTray(svc)
 		svc.OnPowerStateChange = func() { mygo.RunOnMain(syncKeepRunning) }
+		svc.OnZenKeepAwakeChange = func(active bool) { mygo.RunOnMain(func() { keepAwake.Sync(active) }) }
 		svc.OnUIStateChange = func() { mygo.RunOnMain(func() { syncTray(tray, svc) }) }
 		mygo.App.OnLocaleChanged(func(string) { setMenuBar(svc); syncTray(tray, svc) })
 
@@ -149,6 +151,7 @@ func run() error {
 			if e != nil && e.SessionEnding {
 				sessionEnding = true
 				keepRunning.Sync(false)
+				keepAwake.Sync(false)
 				app.BeginShutdown(svc)
 			}
 		})
@@ -160,10 +163,12 @@ func run() error {
 				sessionEnding = true
 			}
 			keepRunning.Sync(false)
+			keepAwake.Sync(false)
 			app.BeginShutdown(svc)
 		})
 		mygo.App.OnQuit(func() {
 			keepRunning.Sync(false)
+			keepAwake.Sync(false)
 			if sessionEnding {
 				app.Close(svc)
 			}
@@ -250,7 +255,7 @@ func showWindow(w focusableWindow, focusApp func()) {
 // and the dialogs.
 func ui(action string) func(*mygo.MenuItem, *mygo.Window) {
 	return func(*mygo.MenuItem, *mygo.Window) {
-		if action == "settings" || action == "add" || action == "playURL" {
+		if action == "settings" || action == "add" || action == "playURL" || action == "zen" || action == "openSubtitles" {
 			showMainWindow()
 		}
 		if err := app.EventUICommand.Broadcast(action); err != nil {
@@ -302,6 +307,9 @@ func setMenuBar(svc *app.Service) {
 			{Label: locales.ToggleFavorite(), Click: ui("favorite")},
 			mygo.Separator(),
 			{Label: locales.Stop(), Click: ui("stop")},
+		}},
+		{Label: locales.MenuView(), Submenu: []*mygo.MenuItem{
+			{Label: locales.ZenMode(), Click: ui("zen")},
 		}},
 		{Label: locales.MenuWindow(), Submenu: windowMenu},
 	}))

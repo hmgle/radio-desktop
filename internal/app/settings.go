@@ -17,59 +17,79 @@ import (
 // Settings contains the listener's persistent preferences. Volume stays in
 // its existing preference so upgrades retain the last listening level.
 type Settings struct {
-	Language               string  `json:"language"`
-	Appearance             string  `json:"appearance"`
-	Resume                 string  `json:"resume"`
-	AutoSyncDays           int     `json:"autoSyncDays"`
-	CloseBehavior          string  `json:"closeBehavior"`
-	PlaybackAnimations     bool    `json:"playbackAnimations"`
-	ProxyMode              string  `json:"proxyMode"`
-	ProxyURL               string  `json:"proxyURL"`
-	PodcastCountry         string  `json:"podcastCountry"`
-	PodcastRefreshHours    int     `json:"podcastRefreshHours"`
-	PodcastSpeed           float64 `json:"podcastSpeed"`
-	PodcastAutoNext        bool    `json:"podcastAutoNext"`
-	PodcastDownloadDir     string  `json:"podcastDownloadDir"`
-	PodcastMaxStorageMB    int     `json:"podcastMaxStorageMB"`
-	SubtitleModel          string  `json:"subtitleModel"`
-	SubtitleLanguage       string  `json:"subtitleLanguage"`
-	SubtitleThreads        int     `json:"subtitleThreads"`
-	SubtitleMaxSegmentSecs int     `json:"subtitleMaxSegmentSecs"`
-	SubtitleModelMirror    string  `json:"subtitleModelMirror"`
-	SubtitleUvPath         string  `json:"subtitleUvPath"`
-	SubtitleFfmpegPath     string  `json:"subtitleFfmpegPath"`
-	SubtitleShowBar        bool    `json:"subtitleShowBar"`
-	SubtitleFontSize       int     `json:"subtitleFontSize"`
-	SubtitleFontFamily     string  `json:"subtitleFontFamily"`
+	Language                     string  `json:"language"`
+	Appearance                   string  `json:"appearance"`
+	Resume                       string  `json:"resume"`
+	AutoSyncDays                 int     `json:"autoSyncDays"`
+	CloseBehavior                string  `json:"closeBehavior"`
+	PlaybackAnimations           bool    `json:"playbackAnimations"`
+	ProxyMode                    string  `json:"proxyMode"`
+	ProxyURL                     string  `json:"proxyURL"`
+	PodcastCountry               string  `json:"podcastCountry"`
+	PodcastRefreshHours          int     `json:"podcastRefreshHours"`
+	PodcastSpeed                 float64 `json:"podcastSpeed"`
+	PodcastAutoNext              bool    `json:"podcastAutoNext"`
+	PodcastDownloadDir           string  `json:"podcastDownloadDir"`
+	PodcastMaxStorageMB          int     `json:"podcastMaxStorageMB"`
+	SubtitleModel                string  `json:"subtitleModel"`
+	SubtitleLanguage             string  `json:"subtitleLanguage"`
+	SubtitleThreads              int     `json:"subtitleThreads"`
+	SubtitleMaxSegmentSecs       int     `json:"subtitleMaxSegmentSecs"`
+	SubtitleModelMirror          string  `json:"subtitleModelMirror"`
+	SubtitleUvPath               string  `json:"subtitleUvPath"`
+	SubtitleFfmpegPath           string  `json:"subtitleFfmpegPath"`
+	SubtitleShowBar              bool    `json:"subtitleShowBar"`
+	SubtitleFontSize             int     `json:"subtitleFontSize"`
+	SubtitleFontFamily           string  `json:"subtitleFontFamily"`
+	CaptionOverlayEnabled        bool    `json:"captionOverlayEnabled"`
+	CaptionOverlayLocked         bool    `json:"captionOverlayLocked"`
+	CaptionOverlayFontSize       int     `json:"captionOverlayFontSize"`
+	CaptionOverlayOpacity        int     `json:"captionOverlayOpacity"`
+	CaptionOverlayBackground     string  `json:"captionOverlayBackground"`
+	CaptionOverlayLines          string  `json:"captionOverlayLines"`
+	CaptionOverlayToggleShortcut string  `json:"captionOverlayToggleShortcut"`
+	CaptionOverlayLockShortcut   string  `json:"captionOverlayLockShortcut"`
+	ZenFontScale                 int     `json:"zenFontScale"`
+	ZenKeepAwake                 bool    `json:"zenKeepAwake"`
 }
 
 // SettingsPatch changes only supplied fields, avoiding lost updates when
 // different controls save in quick succession.
 type SettingsPatch struct {
-	Language               *string  `json:"language,omitempty"`
-	Appearance             *string  `json:"appearance,omitempty"`
-	Resume                 *string  `json:"resume,omitempty"`
-	AutoSyncDays           *int     `json:"autoSyncDays,omitempty"`
-	CloseBehavior          *string  `json:"closeBehavior,omitempty"`
-	PlaybackAnimations     *bool    `json:"playbackAnimations,omitempty"`
-	ProxyMode              *string  `json:"proxyMode,omitempty"`
-	ProxyURL               *string  `json:"proxyURL,omitempty"`
-	PodcastCountry         *string  `json:"podcastCountry,omitempty"`
-	PodcastRefreshHours    *int     `json:"podcastRefreshHours,omitempty"`
-	PodcastSpeed           *float64 `json:"podcastSpeed,omitempty"`
-	PodcastAutoNext        *bool    `json:"podcastAutoNext,omitempty"`
-	PodcastDownloadDir     *string  `json:"podcastDownloadDir,omitempty"`
-	PodcastMaxStorageMB    *int     `json:"podcastMaxStorageMB,omitempty"`
-	SubtitleModel          *string  `json:"subtitleModel,omitempty"`
-	SubtitleLanguage       *string  `json:"subtitleLanguage,omitempty"`
-	SubtitleThreads        *int     `json:"subtitleThreads,omitempty"`
-	SubtitleMaxSegmentSecs *int     `json:"subtitleMaxSegmentSecs,omitempty"`
-	SubtitleModelMirror    *string  `json:"subtitleModelMirror,omitempty"`
-	SubtitleUvPath         *string  `json:"subtitleUvPath,omitempty"`
-	SubtitleFfmpegPath     *string  `json:"subtitleFfmpegPath,omitempty"`
-	SubtitleShowBar        *bool    `json:"subtitleShowBar,omitempty"`
-	SubtitleFontSize       *int     `json:"subtitleFontSize,omitempty"`
-	SubtitleFontFamily     *string  `json:"subtitleFontFamily,omitempty"`
+	Language                     *string  `json:"language,omitempty"`
+	Appearance                   *string  `json:"appearance,omitempty"`
+	Resume                       *string  `json:"resume,omitempty"`
+	AutoSyncDays                 *int     `json:"autoSyncDays,omitempty"`
+	CloseBehavior                *string  `json:"closeBehavior,omitempty"`
+	PlaybackAnimations           *bool    `json:"playbackAnimations,omitempty"`
+	ProxyMode                    *string  `json:"proxyMode,omitempty"`
+	ProxyURL                     *string  `json:"proxyURL,omitempty"`
+	PodcastCountry               *string  `json:"podcastCountry,omitempty"`
+	PodcastRefreshHours          *int     `json:"podcastRefreshHours,omitempty"`
+	PodcastSpeed                 *float64 `json:"podcastSpeed,omitempty"`
+	PodcastAutoNext              *bool    `json:"podcastAutoNext,omitempty"`
+	PodcastDownloadDir           *string  `json:"podcastDownloadDir,omitempty"`
+	PodcastMaxStorageMB          *int     `json:"podcastMaxStorageMB,omitempty"`
+	SubtitleModel                *string  `json:"subtitleModel,omitempty"`
+	SubtitleLanguage             *string  `json:"subtitleLanguage,omitempty"`
+	SubtitleThreads              *int     `json:"subtitleThreads,omitempty"`
+	SubtitleMaxSegmentSecs       *int     `json:"subtitleMaxSegmentSecs,omitempty"`
+	SubtitleModelMirror          *string  `json:"subtitleModelMirror,omitempty"`
+	SubtitleUvPath               *string  `json:"subtitleUvPath,omitempty"`
+	SubtitleFfmpegPath           *string  `json:"subtitleFfmpegPath,omitempty"`
+	SubtitleShowBar              *bool    `json:"subtitleShowBar,omitempty"`
+	SubtitleFontSize             *int     `json:"subtitleFontSize,omitempty"`
+	SubtitleFontFamily           *string  `json:"subtitleFontFamily,omitempty"`
+	CaptionOverlayEnabled        *bool    `json:"captionOverlayEnabled,omitempty"`
+	CaptionOverlayLocked         *bool    `json:"captionOverlayLocked,omitempty"`
+	CaptionOverlayFontSize       *int     `json:"captionOverlayFontSize,omitempty"`
+	CaptionOverlayOpacity        *int     `json:"captionOverlayOpacity,omitempty"`
+	CaptionOverlayBackground     *string  `json:"captionOverlayBackground,omitempty"`
+	CaptionOverlayLines          *string  `json:"captionOverlayLines,omitempty"`
+	CaptionOverlayToggleShortcut *string  `json:"captionOverlayToggleShortcut,omitempty"`
+	CaptionOverlayLockShortcut   *string  `json:"captionOverlayLockShortcut,omitempty"`
+	ZenFontScale                 *int     `json:"zenFontScale,omitempty"`
+	ZenKeepAwake                 *bool    `json:"zenKeepAwake,omitempty"`
 }
 
 type savedSettings struct {
@@ -81,23 +101,33 @@ var EventSettingsChanged = mygo.NewEvent[Settings]("settingsChanged")
 
 func defaultSettings() Settings {
 	return Settings{
-		Language:               "system",
-		Appearance:             "system",
-		Resume:                 "selection",
-		AutoSyncDays:           7,
-		CloseBehavior:          "hide",
-		PlaybackAnimations:     true,
-		ProxyMode:              "auto",
-		PodcastRefreshHours:    6,
-		PodcastSpeed:           1.0,
-		SubtitleModel:          speech.DefaultModelID,
-		SubtitleLanguage:       speech.DefaultLanguage,
-		SubtitleThreads:        0,
-		SubtitleMaxSegmentSecs: speech.DefaultMaxSegmentSecs,
-		SubtitleUvPath:         "uv",
-		SubtitleFfmpegPath:     "ffmpeg",
-		SubtitleFontSize:       14,
-		SubtitleFontFamily:     "system",
+		Language:                     "system",
+		Appearance:                   "system",
+		Resume:                       "selection",
+		AutoSyncDays:                 7,
+		CloseBehavior:                "hide",
+		PlaybackAnimations:           true,
+		ProxyMode:                    "auto",
+		PodcastRefreshHours:          6,
+		PodcastSpeed:                 1.0,
+		SubtitleModel:                speech.DefaultModelID,
+		SubtitleLanguage:             speech.DefaultLanguage,
+		SubtitleThreads:              0,
+		SubtitleMaxSegmentSecs:       speech.DefaultMaxSegmentSecs,
+		SubtitleUvPath:               "uv",
+		SubtitleFfmpegPath:           "ffmpeg",
+		SubtitleFontSize:             14,
+		SubtitleFontFamily:           "system",
+		CaptionOverlayEnabled:        false,
+		CaptionOverlayLocked:         false,
+		CaptionOverlayFontSize:       28,
+		CaptionOverlayOpacity:        90,
+		CaptionOverlayBackground:     "translucent",
+		CaptionOverlayLines:          "currentNext",
+		CaptionOverlayToggleShortcut: "",
+		CaptionOverlayLockShortcut:   "",
+		ZenFontScale:                 100,
+		ZenKeepAwake:                 false,
 	}
 }
 
@@ -182,6 +212,24 @@ func (v Settings) validate() error {
 		return errors.New("radio:invalidSettings")
 	}
 	if v.SubtitleFontFamily != "system" && v.SubtitleFontFamily != "serif" && v.SubtitleFontFamily != "mono" {
+		return errors.New("radio:invalidSettings")
+	}
+	if v.CaptionOverlayFontSize < 16 || v.CaptionOverlayFontSize > 64 {
+		return errors.New("radio:invalidSettings")
+	}
+	if v.CaptionOverlayOpacity < 20 || v.CaptionOverlayOpacity > 100 {
+		return errors.New("radio:invalidSettings")
+	}
+	if v.CaptionOverlayBackground != "none" && v.CaptionOverlayBackground != "translucent" && v.CaptionOverlayBackground != "solid" {
+		return errors.New("radio:invalidSettings")
+	}
+	if v.CaptionOverlayLines != "current" && v.CaptionOverlayLines != "currentNext" && v.CaptionOverlayLines != "prevCurrent" {
+		return errors.New("radio:invalidSettings")
+	}
+	if len(v.CaptionOverlayToggleShortcut) > 64 || len(v.CaptionOverlayLockShortcut) > 64 {
+		return errors.New("radio:invalidSettings")
+	}
+	if v.ZenFontScale < 75 || v.ZenFontScale > 200 {
 		return errors.New("radio:invalidSettings")
 	}
 	return (network.Config{Mode: v.ProxyMode, URL: v.ProxyURL}).Validate()
@@ -292,6 +340,36 @@ func (s *Service) UpdateSettings(p SettingsPatch) (Settings, error) {
 	}
 	if p.SubtitleFontFamily != nil {
 		next.SubtitleFontFamily = strings.TrimSpace(*p.SubtitleFontFamily)
+	}
+	if p.CaptionOverlayEnabled != nil {
+		next.CaptionOverlayEnabled = *p.CaptionOverlayEnabled
+	}
+	if p.CaptionOverlayLocked != nil {
+		next.CaptionOverlayLocked = *p.CaptionOverlayLocked
+	}
+	if p.CaptionOverlayFontSize != nil {
+		next.CaptionOverlayFontSize = *p.CaptionOverlayFontSize
+	}
+	if p.CaptionOverlayOpacity != nil {
+		next.CaptionOverlayOpacity = *p.CaptionOverlayOpacity
+	}
+	if p.CaptionOverlayBackground != nil {
+		next.CaptionOverlayBackground = strings.TrimSpace(*p.CaptionOverlayBackground)
+	}
+	if p.CaptionOverlayLines != nil {
+		next.CaptionOverlayLines = strings.TrimSpace(*p.CaptionOverlayLines)
+	}
+	if p.CaptionOverlayToggleShortcut != nil {
+		next.CaptionOverlayToggleShortcut = strings.TrimSpace(*p.CaptionOverlayToggleShortcut)
+	}
+	if p.CaptionOverlayLockShortcut != nil {
+		next.CaptionOverlayLockShortcut = strings.TrimSpace(*p.CaptionOverlayLockShortcut)
+	}
+	if p.ZenFontScale != nil {
+		next.ZenFontScale = *p.ZenFontScale
+	}
+	if p.ZenKeepAwake != nil {
+		next.ZenKeepAwake = *p.ZenKeepAwake
 	}
 	if err := next.validate(); err != nil {
 		return s.settings, err

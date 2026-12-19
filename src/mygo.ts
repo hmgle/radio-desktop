@@ -466,6 +466,16 @@ export interface Settings {
   subtitleShowBar: boolean;
   subtitleFontSize: number;
   subtitleFontFamily: string;
+  captionOverlayEnabled: boolean;
+  captionOverlayLocked: boolean;
+  captionOverlayFontSize: number;
+  captionOverlayOpacity: number;
+  captionOverlayBackground: string;
+  captionOverlayLines: string;
+  captionOverlayToggleShortcut: string;
+  captionOverlayLockShortcut: string;
+  zenFontScale: number;
+  zenKeepAwake: boolean;
 }
 
 /**
@@ -497,6 +507,16 @@ export interface SettingsPatch {
   subtitleShowBar?: boolean;
   subtitleFontSize?: number;
   subtitleFontFamily?: string;
+  captionOverlayEnabled?: boolean;
+  captionOverlayLocked?: boolean;
+  captionOverlayFontSize?: number;
+  captionOverlayOpacity?: number;
+  captionOverlayBackground?: string;
+  captionOverlayLines?: string;
+  captionOverlayToggleShortcut?: string;
+  captionOverlayLockShortcut?: string;
+  zenFontScale?: number;
+  zenKeepAwake?: boolean;
 }
 
 /**
@@ -664,6 +684,8 @@ export const Service = {
    * persisted updater preferences.
    */
   getUpdateState: bind<[], UpdateState>("Service.GetUpdateState", () => []),
+  /** IsFullScreen reports whether the calling window is currently in native full screen. */
+  isFullScreen: bind<[], boolean>("Service.IsFullScreen", () => []),
   /** Languages lists language facets for the filter dropdown. */
   languages: bind<[string, string], Facet[]>("Service.Languages", (prefix: string, source: string) => [prefix, source]),
   /** OpenHomepage opens station links in the default browser. */
@@ -876,6 +898,8 @@ export const Service = {
   reportStarted: bind<[string], void>("Service.ReportStarted", (uuid: string) => [uuid]),
   /** Search runs a station list query. */
   search: bind<[SearchRequest], SearchResult>("Service.Search", (req: SearchRequest) => [req]),
+  /** SetFullScreen toggles native full screen on the calling window (used by Zen Mode). */
+  setFullScreen: bind<[boolean], void>("Service.SetFullScreen", (on: boolean) => [on]),
   /** SetLastSource remembers the selected station list for startup restoration. */
   setLastSource: bind<[string], void>("Service.SetLastSource", (source: string) => [source]),
   /** SetSleepTimer replaces the countdown. Zero cancels it. */
@@ -892,6 +916,8 @@ export const Service = {
   setUpdateAutomaticDownloads: bind<[boolean], UpdateState>("Service.SetUpdateAutomaticDownloads", (on: boolean) => [on]),
   /** SetVolume persists the volume preference. */
   setVolume: bind<[number], void>("Service.SetVolume", (volume: number) => [volume]),
+  /** SetZenKeepAwake requests or releases display keep-awake while Zen Mode is active. */
+  setZenKeepAwake: bind<[boolean], void>("Service.SetZenKeepAwake", (active: boolean) => [active]),
   /** SpeechCancelTask cancels any running runtime setup or model download. */
   speechCancelTask: bind<[], void>("Service.SpeechCancelTask", () => []),
   /** SpeechDoctor inspects platform support, ffmpeg, native sherpa-onnx runtime, and selected model. */
