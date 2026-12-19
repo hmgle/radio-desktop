@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const setFullScreenMock = vi.fn().mockResolvedValue(undefined);
@@ -61,6 +61,7 @@ import { ZenMode } from "./ZenMode";
 
 describe("ZenMode", () => {
   const seekSpy = vi.fn();
+  const skipSpy = vi.fn();
   const openZenSpy = vi.fn();
 
   beforeEach(() => {
@@ -84,6 +85,7 @@ describe("ZenMode", () => {
       podcastEphemeral: false,
       playState: "playing",
       seekPodcast: seekSpy,
+      skipPodcast: skipSpy,
       episode: {
         id: "ep-1",
         feedId: "feed-1",
@@ -138,5 +140,31 @@ describe("ZenMode", () => {
     // Second Esc exits Zen mode.
     fireEvent.keyDown(window, { key: "Escape" });
     expect(openZenSpy).toHaveBeenCalledWith(false);
+  });
+
+  it("detaches key listeners and exits Zen-entered full screen when switching to live radio", () => {
+    render(<ZenMode />);
+    fireEvent.keyDown(window, { key: "f" });
+    expect(setFullScreenMock).toHaveBeenCalledWith(true);
+    setFullScreenMock.mockClear();
+
+    // Even if zenOpen stayed true when mediaKind flipped to radio, Zen must hide,
+    // exit its own full screen, and stop intercepting ArrowRight.
+    act(() => {
+      useRadio.setState({ mediaKind: "radio", episode: null });
+    });
+    expect(screen.queryByTestId("zen-mode")).toBeNull();
+    expect(setFullScreenMock).toHaveBeenCalledWith(false);
+
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(skipSpy).not.toHaveBeenCalled();
+  });
+
+  it("does not exit full screen on radio switch if Zen did not enter full screen", () => {
+    render(<ZenMode />);
+    act(() => {
+      useRadio.setState({ mediaKind: "radio", episode: null });
+    });
+    expect(setFullScreenMock).not.toHaveBeenCalledWith(false);
   });
 });

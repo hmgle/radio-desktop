@@ -317,6 +317,7 @@ async function startPlayback(load: () => Promise<PlayInfo>, failedStation?: Stat
     usePlaybackTime.getState().reset();
     useRadio.setState({
       mediaKind: "radio",
+      zenOpen: false,
       station,
       episode: null,
       podcastShowSettings: null,

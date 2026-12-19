@@ -1,17 +1,94 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { useCaptionModel } from "../hooks/useCaptionModel";
+import { EMPTY_CAPTION_CUES } from "../hooks/useCaptionModel";
 import { errorText } from "../i18n";
 import { messages as m } from "../locales";
-import { Service } from "../mygo";
+import { Service, type PodcastTranscriptCue } from "../mygo";
 import { useSettings } from "../settings";
 import { useRadio } from "../store";
 import { usePlaybackTime } from "../stores/playbackTime";
 import { usePodcast } from "../stores/podcast";
-import { normalizeSubtitleFontFamily, SUBTITLE_FONT_STACKS } from "../utils/subtitles";
+import { normalizeSubtitleFontFamily, SUBTITLE_FONT_STACKS, SubtitleIndex } from "../utils/subtitles";
 import { formatTimeSec } from "./podcast/format";
 
 const CHROME_IDLE_MS = 3000;
+
+interface ZenCueRowProps {
+  cue: PodcastTranscriptCue;
+  isCurrent: boolean;
+  isFocus: boolean;
+  showTimestamps: boolean;
+  fontSizePx: number;
+  onSelect: (startMs: number) => void;
+  focusRef: React.RefObject<HTMLButtonElement | null>;
+}
+
+const ZenCueRow = memo(function ZenCueRow({
+  cue,
+  isCurrent,
+  isFocus,
+  showTimestamps,
+  fontSizePx,
+  onSelect,
+  focusRef,
+}: ZenCueRowProps) {
+  return (
+    <button
+      ref={isFocus ? focusRef : undefined}
+      type="button"
+      aria-current={isCurrent ? "true" : undefined}
+      aria-live={isCurrent ? "polite" : undefined}
+      onClick={() => onSelect(cue.startMs)}
+      style={{ fontSize: `${fontSizePx}px` }}
+      className={`w-full rounded-2xl px-4 py-2 text-left leading-snug transition-all duration-200 motion-reduce:transition-none ${
+        isCurrent
+          ? "bg-white/10 font-semibold text-white"
+          : "text-white/45 hover:bg-white/5 hover:text-white/80"
+      }`}
+    >
+      {showTimestamps && (
+        <span className="mr-3 inline-block align-middle font-mono text-xs tabular-nums text-white/45">
+          {formatTimeSec(cue.startMs / 1000)}
+        </span>
+      )}
+      <span className="align-middle">{cue.text}</span>
+    </button>
+  );
+});
+
+/**
+ * Isolates high-frequency playback time updates to the scrubber bar so
+ * ZenMode and its transcript rows only re-render on actual cue transitions.
+ */
+function ZenScrubber({
+  episodeDurationMs,
+  seekPodcast,
+}: {
+  episodeDurationMs?: number;
+  seekPodcast: (seconds: number) => void;
+}) {
+  const { currentTime, duration } = usePlaybackTime(
+    useShallow((s) => ({ currentTime: s.currentTime, duration: s.duration })),
+  );
+  const maxDur = duration > 0 ? duration : Math.max(currentTime, (episodeDurationMs || 0) / 1000, 1);
+
+  return (
+    <div className="flex items-center gap-3 text-xs tabular-nums text-white/70">
+      <span>{formatTimeSec(currentTime)}</span>
+      <input
+        type="range"
+        aria-label={m.podcastEpisodeDetails()}
+        min={0}
+        max={maxDur}
+        step={1}
+        value={Math.min(maxDur, currentTime)}
+        onChange={(e) => seekPodcast(Number(e.target.value))}
+        className="h-1.5 flex-1 cursor-pointer accent-[var(--accent)]"
+      />
+      <span>{duration > 0 ? formatTimeSec(duration) : "--:--"}</span>
+    </div>
+  );
+}
 
 export function ZenMode() {
   const {
@@ -50,15 +127,50 @@ export function ZenMode() {
     })),
   );
 
-  const episodeId = zenOpen && mediaKind === "podcast" && episode && !podcastEphemeral ? episode.id : "";
-  const { cues, activeIndices, anchorIndex, loading, error, isLoadingModel, isGenerating, progressPct } = useCaptionModel(
-    episodeId,
-    { autoLoad: Boolean(episodeId) },
+  const zenVisible = Boolean(zenOpen && episode && mediaKind === "podcast");
+  const episodeId = zenVisible && episode && !podcastEphemeral ? episode.id : "";
+
+  const { cues, loading, error, job } = usePodcast(
+    useShallow((s) => ({
+      cues: s.transcriptEpisodeId === episodeId ? s.transcript : EMPTY_CAPTION_CUES,
+      loading: s.transcriptEpisodeId === episodeId && s.transcriptLoading,
+      error: s.transcriptEpisodeId === episodeId ? s.transcriptError : "",
+      job: s.subtitleJob,
+    })),
   );
 
-  const { currentTime, duration } = usePlaybackTime(
-    useShallow((s) => ({ currentTime: s.currentTime, duration: s.duration })),
-  );
+  useEffect(() => {
+    if (!episodeId) return;
+    const state = usePodcast.getState();
+    if (state.transcriptEpisodeId !== episodeId) {
+      void state.loadTranscript(episodeId);
+    }
+  }, [episodeId]);
+
+  const index = useMemo(() => new SubtitleIndex(cues), [cues]);
+  // Subscribe only to a primitive cue-transition key so per-second timeupdate
+  // ticks inside the same cue never trigger ZenMode re-renders.
+  const cueKey = usePlaybackTime((s) => {
+    if (!zenVisible || cues.length === 0) return "";
+    const { activeIndices, anchorIndex } = index.query(s.currentTime * 1000);
+    return `${activeIndices.join(",")}:${anchorIndex}`;
+  });
+
+  const { activeIndices, anchorIndex } = useMemo(() => {
+    if (!cueKey) return { activeIndices: [] as number[], anchorIndex: -1 };
+    const [activePart, anchorPart] = cueKey.split(":");
+    const active = activePart ? activePart.split(",").map(Number) : [];
+    const anchor = Number(anchorPart ?? -1);
+    return { activeIndices: active, anchorIndex: Number.isNaN(anchor) ? -1 : anchor };
+  }, [cueKey]);
+
+  const jobForThis = job?.episodeId === episodeId ? job : null;
+  const isLoadingModel = jobForThis?.status === "loading";
+  const isGenerating = jobForThis?.status === "generating";
+  const progressPct =
+    jobForThis && jobForThis.totalWindows > 0
+      ? Math.min(100, Math.round((jobForThis.coveredWindows / jobForThis.totalWindows) * 100))
+      : undefined;
 
   const [autoFollow, setAutoFollow] = useState(true);
   const [showTimestamps, setShowTimestamps] = useState(true);
@@ -68,6 +180,7 @@ export function ZenMode() {
   const listRef = useRef<HTMLDivElement>(null);
   const activeRowRef = useRef<HTMLButtonElement>(null);
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const enteredFullScreenRef = useRef(false);
 
   const activeSet = useMemo(() => new Set(activeIndices), [activeIndices]);
   const focusIdx = activeIndices.length > 0 ? activeIndices[0]! : anchorIndex;
@@ -78,20 +191,25 @@ export function ZenMode() {
     idleTimerRef.current = setTimeout(() => setChromeVisible(false), CHROME_IDLE_MS);
   }, []);
 
-  // Keep display awake only while Zen Mode is open, opted-in, and actively playing.
+  // Keep display awake only while Zen Mode is visible, opted-in, and actively playing.
   useEffect(() => {
-    const active = Boolean(zenOpen && episodeId && zenKeepAwake && playState === "playing");
+    const active = Boolean(zenVisible && episodeId && zenKeepAwake && playState === "playing");
     void Service.setZenKeepAwake?.(active)?.catch(() => {});
     return () => {
       if (active) void Service.setZenKeepAwake?.(false)?.catch(() => {});
     };
-  }, [zenOpen, episodeId, zenKeepAwake, playState]);
+  }, [zenVisible, episodeId, zenKeepAwake, playState]);
 
-  // Sync full-screen status when Zen opens; exit full screen cleanly on close.
+  // Sync full-screen status when Zen opens; exit Zen-entered full screen when Zen closes or switches away.
   useEffect(() => {
-    if (!zenOpen) {
+    if (!zenVisible) {
       setAutoFollow(true);
       setChromeVisible(true);
+      if (enteredFullScreenRef.current) {
+        enteredFullScreenRef.current = false;
+        setIsFullScreen(false);
+        void Service.setFullScreen?.(false)?.catch(() => {});
+      }
       return;
     }
     bumpChrome();
@@ -101,19 +219,31 @@ export function ZenMode() {
     return () => {
       if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
     };
-  }, [zenOpen, bumpChrome]);
+  }, [zenVisible, bumpChrome]);
+
+  // Ensure Zen-entered full screen is also cleaned up on component unmount.
+  useEffect(() => {
+    return () => {
+      if (enteredFullScreenRef.current) {
+        enteredFullScreenRef.current = false;
+        void Service.setFullScreen?.(false)?.catch(() => {});
+      }
+    };
+  }, []);
 
   const toggleFullScreen = useCallback(() => {
     const next = !isFullScreen;
     setIsFullScreen(next);
-    void Service.setFullScreen?.(next).catch(() => {});
+    enteredFullScreenRef.current = next;
+    void Service.setFullScreen?.(next)?.catch(() => {});
     bumpChrome();
   }, [isFullScreen, bumpChrome]);
 
   const leaveZen = useCallback(() => {
     if (isFullScreen) {
       setIsFullScreen(false);
-      void Service.setFullScreen?.(false).catch(() => {});
+      enteredFullScreenRef.current = false;
+      void Service.setFullScreen?.(false)?.catch(() => {});
       bumpChrome();
       return;
     }
@@ -123,7 +253,7 @@ export function ZenMode() {
 
   // Smooth auto-follow active cue into visual center.
   useEffect(() => {
-    if (!zenOpen || !autoFollow || focusIdx < 0) return;
+    if (!zenVisible || !autoFollow || focusIdx < 0) return;
     const row = activeRowRef.current;
     if (row && typeof row.scrollIntoView === "function") {
       const reduced =
@@ -132,11 +262,11 @@ export function ZenMode() {
         window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       row.scrollIntoView({ block: "center", behavior: reduced ? "auto" : "smooth" });
     }
-  }, [zenOpen, autoFollow, focusIdx]);
+  }, [zenVisible, autoFollow, focusIdx]);
 
-  // Keyboard navigation inside Zen Mode.
+  // Keyboard navigation active ONLY while Zen Mode is actually visible for a podcast.
   useEffect(() => {
-    if (!zenOpen) return;
+    if (!zenVisible) return;
     const onKey = (e: KeyboardEvent) => {
       bumpChrome();
       if (e.key === "Escape") {
@@ -146,7 +276,7 @@ export function ZenMode() {
         return;
       }
       const target = e.target as HTMLElement | null;
-      if (target?.closest?.('input, textarea, select')) return;
+      if (target?.closest?.("input, textarea, select")) return;
 
       if (e.code === "Space") {
         e.preventDefault();
@@ -167,14 +297,21 @@ export function ZenMode() {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [zenOpen, leaveZen, togglePlay, skipPodcast, skipBack, skipForward, toggleFullScreen, bumpChrome]);
+  }, [zenVisible, leaveZen, togglePlay, skipPodcast, skipBack, skipForward, toggleFullScreen, bumpChrome]);
 
-  if (!zenOpen || !episode || mediaKind !== "podcast") return null;
+  const handleSelectCue = useCallback(
+    (startMs: number) => {
+      seekPodcast(startMs / 1000);
+      setAutoFollow(true);
+    },
+    [seekPodcast],
+  );
+
+  if (!zenVisible || !episode) return null;
 
   const basePx = Math.round(28 * (zenFontScale / 100));
   const inactivePx = Math.max(15, Math.round(basePx * 0.68));
   const fontStack = SUBTITLE_FONT_STACKS[normalizeSubtitleFontFamily(fontFamily)];
-  const maxDur = duration > 0 ? duration : Math.max(currentTime, (episode.durationMs || 0) / 1000, 1);
 
   return (
     <div
@@ -276,30 +413,16 @@ export function ZenMode() {
             cues.map((cue, idx) => {
               const isCurrent = activeSet.has(idx) || (activeIndices.length === 0 && idx === anchorIndex);
               return (
-                <button
+                <ZenCueRow
                   key={`${cue.startMs}-${idx}`}
-                  ref={idx === focusIdx ? activeRowRef : undefined}
-                  type="button"
-                  aria-current={isCurrent ? "true" : undefined}
-                  aria-live={isCurrent ? "polite" : undefined}
-                  onClick={() => {
-                    seekPodcast(cue.startMs / 1000);
-                    setAutoFollow(true);
-                  }}
-                  style={{ fontSize: `${isCurrent ? basePx : inactivePx}px` }}
-                  className={`w-full rounded-2xl px-4 py-2 text-left leading-snug transition-all duration-200 motion-reduce:transition-none ${
-                    isCurrent
-                      ? "bg-white/10 font-semibold text-white"
-                      : "text-white/45 hover:bg-white/5 hover:text-white/80"
-                  }`}
-                >
-                  {showTimestamps && (
-                    <span className="mr-3 inline-block align-middle font-mono text-xs tabular-nums text-white/45">
-                      {formatTimeSec(cue.startMs / 1000)}
-                    </span>
-                  )}
-                  <span className="align-middle">{cue.text}</span>
-                </button>
+                  cue={cue}
+                  isCurrent={isCurrent}
+                  isFocus={idx === focusIdx}
+                  showTimestamps={showTimestamps}
+                  fontSizePx={isCurrent ? basePx : inactivePx}
+                  onSelect={handleSelectCue}
+                  focusRef={activeRowRef}
+                />
               );
             })
           ) : (
@@ -318,7 +441,11 @@ export function ZenMode() {
               {!isLoadingModel && !isGenerating && !loading && !podcastEphemeral && (
                 <button
                   type="button"
-                  onClick={() => void usePodcast.getState().startTranscription(episode.id, Math.round(currentTime * 1000))}
+                  onClick={() =>
+                    void usePodcast
+                      .getState()
+                      .startTranscription(episode.id, Math.round(usePlaybackTime.getState().currentTime * 1000))
+                  }
                   className="rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-medium text-white hover:opacity-90"
                 >
                   {m.podcastGenerateSubtitles()}
@@ -348,20 +475,7 @@ export function ZenMode() {
           chromeVisible ? "opacity-100" : "pointer-events-none opacity-0"
         }`}
       >
-        <div className="flex items-center gap-3 text-xs tabular-nums text-white/70">
-          <span>{formatTimeSec(currentTime)}</span>
-          <input
-            type="range"
-            aria-label={m.podcastEpisodeDetails()}
-            min={0}
-            max={maxDur}
-            step={1}
-            value={Math.min(maxDur, currentTime)}
-            onChange={(e) => seekPodcast(Number(e.target.value))}
-            className="h-1.5 flex-1 cursor-pointer accent-[var(--accent)]"
-          />
-          <span>{duration > 0 ? formatTimeSec(duration) : "--:--"}</span>
-        </div>
+        <ZenScrubber episodeDurationMs={episode.durationMs} seekPodcast={seekPodcast} />
         <div className="mt-3 flex items-center justify-center gap-4">
           <button
             type="button"
