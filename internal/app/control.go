@@ -2,7 +2,10 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -10,6 +13,9 @@ import (
 	"github.com/egoist/mygo"
 
 	"radio-desktop/internal/control"
+	"radio-desktop/internal/model"
+	"radio-desktop/internal/podcast"
+	"radio-desktop/internal/store"
 )
 
 // ControlFrontendRequest is broadcast from Go to the main WebView to execute
@@ -332,6 +338,12 @@ func (b *serviceControlBackend) Capabilities() []string {
 		"status.follow",
 		"guards.session",
 		"guards.ifIdle",
+		"stations.search",
+		"stations.play",
+		"favorites",
+		"episodes.search",
+		"queue",
+		"transcript.read",
 	}
 }
 
@@ -408,4 +420,354 @@ func (b *serviceControlBackend) PlaybackCommand(ctx context.Context, method stri
 		RequestID: resp.RequestID,
 		Status:    resp.Status,
 	}, nil
+}
+
+func clampControlPage(limit, offset, defLimit, maxLimit int) (int, int) {
+	if limit <= 0 {
+		limit = defLimit
+	}
+	if limit > maxLimit {
+		limit = maxLimit
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	return limit, offset
+}
+
+func toStationSummary(st model.Station) control.StationSummary {
+	return control.StationSummary{
+		StationUUID: st.StationUUID,
+		Name:        st.Name,
+		Country:     st.Country,
+		CountryCode: st.CountryCode,
+		Language:    st.Language,
+		Tags:        st.TagList(),
+		Codec:       st.Codec,
+		Bitrate:     int(st.Bitrate),
+		Favorite:    st.Favorite,
+		Custom:      st.Custom,
+	}
+}
+
+func toEpisodeSummary(ep model.PodcastEpisodeDetail) control.EpisodeSummary {
+	return control.EpisodeSummary{
+		ID:         ep.ID,
+		FeedID:     ep.FeedID,
+		Title:      ep.Title,
+		FeedTitle:  ep.FeedTitle,
+		FeedAuthor: ep.FeedAuthor,
+		Published:  ep.Published,
+		DurationMs: ep.EffectiveDurationMs(),
+		PositionMs: ep.PositionMs,
+		Completed:  ep.Completed,
+		Saved:      ep.Saved,
+		Queued:     ep.Queued,
+	}
+}
+
+// ControlExtendedHandler serves read-only library/search/transcript queries
+// directly in Go (zero WebView round-trip, uniformly bounded) and routes
+// mutating playback/favorite/queue commands through the frontend store.
+func ControlExtendedHandler(s *Service) control.ExtendedHandler {
+	return func(ctx context.Context, method string, rawParams json.RawMessage) (any, bool, error) {
+		switch method {
+		case "stations.search":
+			var p control.SearchParams
+			if err := decodeOptionalJSON(rawParams, &p); err != nil {
+				return nil, true, err
+			}
+			limit, offset := clampControlPage(p.Limit, p.Offset, 20, 200)
+			res, err := s.store.SearchContext(ctx, store.SearchRequest{
+				Query:  strings.TrimSpace(p.Query),
+				Source: "all",
+				Sort:   "popularity",
+				Limit:  limit,
+				Offset: offset,
+			})
+			if err != nil {
+				return nil, true, err
+			}
+			items := make([]control.StationSummary, len(res.Items))
+			for i, st := range res.Items {
+				items[i] = toStationSummary(st)
+			}
+			return control.StationPage{
+				Items:   items,
+				Total:   res.Total,
+				Offset:  offset,
+				Limit:   limit,
+				HasMore: offset+len(items) < res.Total,
+			}, true, nil
+
+		case "favorites.list":
+			var p control.SearchParams
+			if err := decodeOptionalJSON(rawParams, &p); err != nil {
+				return nil, true, err
+			}
+			limit, offset := clampControlPage(p.Limit, p.Offset, 50, 200)
+			res, err := s.store.SearchContext(ctx, store.SearchRequest{
+				Query:  strings.TrimSpace(p.Query),
+				Source: "favorites",
+				Sort:   "name",
+				Limit:  limit,
+				Offset: offset,
+			})
+			if err != nil {
+				return nil, true, err
+			}
+			items := make([]control.StationSummary, len(res.Items))
+			for i, st := range res.Items {
+				items[i] = toStationSummary(st)
+			}
+			return control.StationPage{
+				Items:   items,
+				Total:   res.Total,
+				Offset:  offset,
+				Limit:   limit,
+				HasMore: offset+len(items) < res.Total,
+			}, true, nil
+
+		case "episodes.search":
+			var p control.SearchParams
+			if err := decodeOptionalJSON(rawParams, &p); err != nil {
+				return nil, true, err
+			}
+			limit, offset := clampControlPage(p.Limit, p.Offset, 20, 200)
+			res, err := s.store.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{
+				View:   "all",
+				Query:  strings.TrimSpace(p.Query),
+				Sort:   "newest",
+				Limit:  limit,
+				Offset: offset,
+			})
+			if err != nil {
+				return nil, true, err
+			}
+			items := make([]control.EpisodeSummary, len(res.Items))
+			for i, ep := range res.Items {
+				items[i] = toEpisodeSummary(ep)
+			}
+			return control.EpisodePage{
+				Items:   items,
+				Total:   res.Total,
+				Offset:  offset,
+				Limit:   limit,
+				HasMore: offset+len(items) < res.Total,
+			}, true, nil
+
+		case "queue.list":
+			var p control.SearchParams
+			if err := decodeOptionalJSON(rawParams, &p); err != nil {
+				return nil, true, err
+			}
+			limit, offset := clampControlPage(p.Limit, p.Offset, 50, 200)
+			all, err := s.store.ListPodcastQueue()
+			if err != nil {
+				return nil, true, err
+			}
+			total := len(all)
+			items := []control.EpisodeSummary{}
+			if offset < total {
+				end := min(offset+limit, total)
+				items = make([]control.EpisodeSummary, end-offset)
+				for i, ep := range all[offset:end] {
+					items[i] = toEpisodeSummary(ep)
+				}
+			}
+			return control.EpisodePage{
+				Items:   items,
+				Total:   total,
+				Offset:  offset,
+				Limit:   limit,
+				HasMore: offset+len(items) < total,
+			}, true, nil
+
+		case "transcript.get":
+			var p control.TranscriptQueryParams
+			if err := decodeOptionalJSON(rawParams, &p); err != nil {
+				return nil, true, err
+			}
+			epID := strings.TrimSpace(p.EpisodeID)
+			var curPosMs int64
+			if epID == "" {
+				s.mu.Lock()
+				epID = s.currentEpisodeID
+				s.mu.Unlock()
+				s.np.mu.Lock()
+				curPosMs = s.np.position.Milliseconds()
+				s.np.mu.Unlock()
+				if epID == "" {
+					return nil, true, control.NewError(control.CodeNotFound, "no active subscribed podcast episode")
+				}
+			}
+			ep, err := s.store.GetPodcastEpisode(epID)
+			if err != nil {
+				return nil, true, control.NewError(control.CodeNotFound, fmt.Sprintf("episode %s not found", epID))
+			}
+			fromMs, toMs := p.FromMs, p.ToMs
+			if fromMs == nil && toMs == nil && (p.AroundMs != nil || p.WindowMs != nil) {
+				center := curPosMs
+				if p.AroundMs != nil {
+					center = *p.AroundMs
+				}
+				win := int64(30_000)
+				if p.WindowMs != nil && *p.WindowMs > 0 {
+					win = min(*p.WindowMs, int64(600_000))
+				}
+				half := win / 2
+				f := max(int64(0), center-half)
+				t := center + (win - half)
+				if t <= f {
+					t = f + 1000
+				}
+				fromMs, toMs = &f, &t
+			}
+			page, err := podcast.QueryCachedTranscript(s.podcastDataDir(), ep.PodcastEpisode, podcast.TranscriptQuery{
+				FromMs: fromMs,
+				ToMs:   toMs,
+				Offset: p.Offset,
+				Limit:  p.Limit,
+			})
+			if err != nil {
+				if errors.Is(err, podcast.ErrInvalidTimeRange) {
+					return nil, true, control.NewError(control.CodeInvalidTimeRange, "invalid transcript time range (from must be < to and >= 0)")
+				}
+				return nil, true, control.NewError(control.CodeInternalError, err.Error())
+			}
+			return page, true, nil
+
+		case "stations.play":
+			var p control.PlaybackCommandParams
+			if err := decodeOptionalJSON(rawParams, &p); err != nil {
+				return nil, true, err
+			}
+			uuid := strings.TrimSpace(p.StationUUID)
+			if uuid == "" {
+				return nil, true, control.NewError(control.CodeInvalidArgument, "stationUuid is required")
+			}
+			if _, ok, err := s.store.GetStation(uuid); err != nil {
+				return nil, true, err
+			} else if !ok {
+				return nil, true, control.NewError(control.CodeNotFound, fmt.Sprintf("station %s not found", uuid))
+			}
+			resp, err := s.callFrontendControl(ctx, ControlFrontendRequest{
+				Method:            "stations.play",
+				StationUUID:       uuid,
+				ExpectedSessionID: p.ExpectedSessionID,
+				IfIdle:            p.IfIdle,
+			})
+			if err != nil {
+				return nil, true, err
+			}
+			return control.PlaybackCommandResult{
+				Accepted:  resp.Accepted,
+				RequestID: resp.RequestID,
+				Status:    resp.Status,
+			}, true, nil
+
+		case "favorites.add", "favorites.remove":
+			var p control.FavoriteMutationParams
+			if err := decodeOptionalJSON(rawParams, &p); err != nil {
+				return nil, true, err
+			}
+			uuid := strings.TrimSpace(p.StationUUID)
+			if uuid == "" {
+				return nil, true, control.NewError(control.CodeInvalidArgument, "stationUuid is required")
+			}
+			if _, ok, err := s.store.GetStation(uuid); err != nil {
+				return nil, true, err
+			} else if !ok {
+				return nil, true, control.NewError(control.CodeNotFound, fmt.Sprintf("station %s not found", uuid))
+			}
+			wantFav := method == "favorites.add"
+			if _, err := s.callFrontendControl(ctx, ControlFrontendRequest{
+				Method:      method,
+				StationUUID: uuid,
+			}); err != nil {
+				if control.ErrorCode(err) != control.CodeNotReady {
+					return nil, true, err
+				}
+				// Frontend not mounted yet; mutate store directly.
+				if wantFav {
+					if err := s.AddFavorite(uuid); err != nil {
+						return nil, true, err
+					}
+				} else {
+					if err := s.RemoveFavorite(uuid); err != nil {
+						return nil, true, err
+					}
+				}
+			}
+			return control.FavoriteMutationResult{StationUUID: uuid, Favorite: wantFav}, true, nil
+
+		case "queue.add", "queue.play_next", "queue.move", "queue.remove":
+			var p control.QueueMutationParams
+			if err := decodeOptionalJSON(rawParams, &p); err != nil {
+				return nil, true, err
+			}
+			epID := strings.TrimSpace(p.EpisodeID)
+			if epID == "" {
+				return nil, true, control.NewError(control.CodeInvalidArgument, "episodeId is required")
+			}
+			if _, err := s.store.GetPodcastEpisode(epID); err != nil {
+				return nil, true, control.NewError(control.CodeNotFound, fmt.Sprintf("episode %s not found", epID))
+			}
+			if method == "queue.move" && (p.ToIndex == nil || *p.ToIndex < 0) {
+				return nil, true, control.NewError(control.CodeInvalidArgument, "non-negative toIndex is required for queue.move")
+			}
+			if _, err := s.callFrontendControl(ctx, ControlFrontendRequest{
+				Method:    method,
+				EpisodeID: epID,
+				ToIndex:   p.ToIndex,
+			}); err != nil {
+				if control.ErrorCode(err) != control.CodeNotReady {
+					return nil, true, err
+				}
+				switch method {
+				case "queue.add":
+					if err := s.PodcastQueueAdd(epID); err != nil {
+						return nil, true, err
+					}
+				case "queue.play_next":
+					s.mu.Lock()
+					afterID := s.currentEpisodeID
+					s.mu.Unlock()
+					if err := s.PodcastQueueNext(epID, afterID); err != nil {
+						return nil, true, err
+					}
+				case "queue.move":
+					if err := s.PodcastQueueMove(epID, *p.ToIndex); err != nil {
+						return nil, true, err
+					}
+				case "queue.remove":
+					if err := s.PodcastQueueRemove(epID); err != nil {
+						return nil, true, err
+					}
+				}
+			}
+			q, err := s.store.ListPodcastQueue()
+			if err != nil {
+				return nil, true, err
+			}
+			return control.QueueMutationResult{
+				EpisodeID: epID,
+				Action:    strings.TrimPrefix(method, "queue."),
+				Total:     len(q),
+			}, true, nil
+
+		default:
+			return nil, false, nil
+		}
+	}
+}
+
+func decodeOptionalJSON(raw json.RawMessage, dst any) error {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		return control.NewError(control.CodeInvalidArgument, fmt.Sprintf("invalid params: %v", err))
+	}
+	return nil
 }

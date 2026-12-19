@@ -58,7 +58,7 @@ func dispatchEarly(args []string, _ func() error) (int, bool) {
 	case control.DispatchCTL:
 		return control.RunCLI(rest, control.CLIOptions{}), true
 	case control.DispatchMCP:
-		return control.RunCLI([]string{"--help"}, control.CLIOptions{}), true
+		return control.RunMCP(rest, control.MCPOptions{}), true
 	default:
 		return 0, false
 	}
@@ -112,7 +112,7 @@ func run() error {
 		if tr, err := control.ResolveDefaultTransport(controlIdentity(), os.Stderr); err != nil {
 			log.Printf("control ipc resolve: %v", err)
 		} else {
-			srv := control.NewServer(tr, app.ControlBackend(svc), nil)
+			srv := control.NewServer(tr, app.ControlBackend(svc), app.ControlExtendedHandler(svc))
 			if err := srv.Start(); err != nil {
 				log.Printf("control ipc start: %v", err)
 			} else {

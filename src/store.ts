@@ -252,6 +252,52 @@ function findStation(state: RadioState, uuid: string) {
   return state.station?.stationuuid === uuid ? state.station : state.items.find((item) => item.stationuuid === uuid);
 }
 
+async function setStationFavoriteStrict(uuid: string, desired: boolean): Promise<void> {
+  const st = useRadio.getState();
+  const current = findStation(st, uuid);
+  const prevConfirmed = current?.favorite ?? !desired;
+  const save = favoriteSaves.get(uuid) ?? {
+    queue: Promise.resolve(),
+    confirmed: prevConfirmed,
+    desired: prevConfirmed,
+    revision: 0,
+  };
+  favoriteSaves.set(uuid, save);
+  const revision = ++save.revision;
+  const apply = (favorite: boolean) => {
+    save.desired = favorite;
+    for (const favorites of favoriteReads.values()) favorites.set(uuid, favorite);
+    if (playbackRetry?.station.stationuuid === uuid) {
+      playbackRetry.station = { ...playbackRetry.station, favorite };
+    }
+    useRadio.setState((cur) => ({
+      items: cur.items.map((it) => (it.stationuuid === uuid ? { ...it, favorite } : it)),
+      station: cur.station?.stationuuid === uuid ? { ...cur.station, favorite } : cur.station,
+    }));
+  };
+  apply(desired);
+  let opErr: unknown = null;
+  save.queue = save.queue.then(async () => {
+    try {
+      if (desired) await Service.addFavorite(uuid);
+      else await Service.removeFavorite(uuid);
+      save.confirmed = desired;
+    } catch (e) {
+      opErr = e;
+      if (save.revision === revision) {
+        apply(save.confirmed);
+      }
+    } finally {
+      if (save.revision === revision) {
+        favoriteSaves.delete(uuid);
+        if (useRadio.getState().source === "favorites") void useRadio.getState().refresh();
+      }
+    }
+  });
+  await save.queue;
+  if (opErr) throw opErr;
+}
+
 function applySleepTimer(timer: SleepTimer) {
   const s = useRadio.getState();
   if (timer.generation < s.sleepTimer.generation) return;
@@ -617,6 +663,59 @@ export async function handleControlRequest(req: ControlFrontendRequest): Promise
         };
       }
       s.setPodcastRate(rate);
+      return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
+    }
+    case "stations.play": {
+      const uuid = (req.stationUuid ?? "").trim();
+      if (!uuid) {
+        return { requestId: req.requestId, ok: false, errorCode: "invalid_argument", errorMessage: "stationUuid is required" };
+      }
+      let station = findStation(s, uuid);
+      if (!station) {
+        try {
+          station = await Service.getStation(uuid);
+        } catch (e) {
+          return { requestId: req.requestId, ok: false, errorCode: "not_found", errorMessage: String(e) };
+        }
+      }
+      activeControlRequestId = req.requestId;
+      // Trigger playStation (synchronously claims playSeq + pendingPlayback) and
+      // return accepted immediately without waiting on remote stream buffering.
+      void s.playStation(station).catch(() => {});
+      return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
+    }
+    case "favorites.add":
+    case "favorites.remove": {
+      const uuid = (req.stationUuid ?? "").trim();
+      if (!uuid) {
+        return { requestId: req.requestId, ok: false, errorCode: "invalid_argument", errorMessage: "stationUuid is required" };
+      }
+      const desired = req.method === "favorites.add";
+      try {
+        await setStationFavoriteStrict(uuid, desired);
+      } catch (e) {
+        return { requestId: req.requestId, ok: false, errorCode: "internal_error", errorMessage: String(e) };
+      }
+      return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
+    }
+    case "queue.add":
+    case "queue.play_next":
+    case "queue.move":
+    case "queue.remove": {
+      const epId = (req.episodeId ?? "").trim();
+      if (!epId) {
+        return { requestId: req.requestId, ok: false, errorCode: "invalid_argument", errorMessage: "episodeId is required" };
+      }
+      const action = req.method.slice("queue.".length) as "add" | "play_next" | "move" | "remove";
+      const afterEpisodeId = s.mediaKind === "podcast" && s.episode ? s.episode.id : "";
+      try {
+        await usePodcast.getState().mutateQueueStrict(action, epId, {
+          afterEpisodeId,
+          toIndex: req.toIndex,
+        });
+      } catch (e) {
+        return { requestId: req.requestId, ok: false, errorCode: "internal_error", errorMessage: String(e) };
+      }
       return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
     }
     default:

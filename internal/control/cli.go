@@ -82,6 +82,16 @@ func RunCLI(args []string, opts CLIOptions) int {
 		return runRate(ctx, client, rest, stdout, stderr, jsonOut)
 	case "status":
 		return runStatus(ctx, client, rest, stdout, stderr, jsonOut)
+	case "stations":
+		return runStations(ctx, client, rest, stdout, stderr, jsonOut)
+	case "favorites":
+		return runFavorites(ctx, client, rest, stdout, stderr, jsonOut)
+	case "episodes":
+		return runEpisodes(ctx, client, rest, stdout, stderr, jsonOut)
+	case "queue":
+		return runQueue(ctx, client, rest, stdout, stderr, jsonOut)
+	case "transcript":
+		return runTranscript(ctx, client, rest, stdout, stderr, jsonOut)
 	default:
 		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown command %q (run with --help)", cmd)), 2)
 	}
@@ -347,6 +357,348 @@ func formatDurationShort(ms int64) string {
 	return fmt.Sprintf("%02d:%02d", m, s)
 }
 
+func parsePaginationFlags(args []string) (limit, offset int, positional []string, err error) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--limit":
+			if i+1 >= len(args) {
+				return 0, 0, nil, NewError(CodeInvalidArgument, "--limit requires a value")
+			}
+			i++
+			v, perr := strconv.Atoi(args[i])
+			if perr != nil || v <= 0 {
+				return 0, 0, nil, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --limit %q", args[i]))
+			}
+			limit = v
+		case strings.HasPrefix(a, "--limit="):
+			raw := strings.TrimPrefix(a, "--limit=")
+			v, perr := strconv.Atoi(raw)
+			if perr != nil || v <= 0 {
+				return 0, 0, nil, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --limit %q", raw))
+			}
+			limit = v
+		case a == "--offset":
+			if i+1 >= len(args) {
+				return 0, 0, nil, NewError(CodeInvalidArgument, "--offset requires a value")
+			}
+			i++
+			v, perr := strconv.Atoi(args[i])
+			if perr != nil || v < 0 {
+				return 0, 0, nil, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --offset %q", args[i]))
+			}
+			offset = v
+		case strings.HasPrefix(a, "--offset="):
+			raw := strings.TrimPrefix(a, "--offset=")
+			v, perr := strconv.Atoi(raw)
+			if perr != nil || v < 0 {
+				return 0, 0, nil, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --offset %q", raw))
+			}
+			offset = v
+		case strings.HasPrefix(a, "--"):
+			return 0, 0, nil, NewError(CodeInvalidArgument, fmt.Sprintf("unknown flag %q", a))
+		default:
+			positional = append(positional, a)
+		}
+	}
+	return limit, offset, positional, nil
+}
+
+func runStations(ctx context.Context, client *Client, args []string, stdout, stderr io.Writer, jsonOut bool) int {
+	if len(args) == 0 {
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "stations requires a subcommand: search | play"), 2)
+	}
+	sub, rest := args[0], args[1:]
+	switch sub {
+	case "search":
+		limit, offset, pos, err := parsePaginationFlags(rest)
+		if err != nil {
+			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
+		}
+		var page StationPage
+		if _, err := client.Call(ctx, "stations.search", SearchParams{
+			Query:  strings.Join(pos, " "),
+			Limit:  limit,
+			Offset: offset,
+		}, &page); err != nil {
+			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
+		}
+		if jsonOut {
+			return writeJSON(stdout, page)
+		}
+		for _, st := range page.Items {
+			fmt.Fprintf(stdout, "%s\t%s\t%s\n", st.StationUUID, st.Name, st.Country)
+		}
+		return 0
+	case "play":
+		params, pos, err := parseGuardFlags(rest)
+		if err != nil {
+			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
+		}
+		if len(pos) != 1 {
+			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "stations play requires <station_uuid>"), 2)
+		}
+		params.StationUUID = pos[0]
+		var res PlaybackCommandResult
+		if _, err := client.Call(ctx, "stations.play", params, &res); err != nil {
+			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
+		}
+		if jsonOut {
+			return writeJSON(stdout, res)
+		}
+		if res.Status != nil {
+			fmt.Fprintln(stdout, formatStatusLine(*res.Status))
+		}
+		return 0
+	default:
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown stations subcommand %q", sub)), 2)
+	}
+}
+
+func runFavorites(ctx context.Context, client *Client, args []string, stdout, stderr io.Writer, jsonOut bool) int {
+	if len(args) == 0 {
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "favorites requires a subcommand: list | add | remove"), 2)
+	}
+	sub, rest := args[0], args[1:]
+	switch sub {
+	case "list":
+		limit, offset, pos, err := parsePaginationFlags(rest)
+		if err != nil {
+			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
+		}
+		var page StationPage
+		if _, err := client.Call(ctx, "favorites.list", SearchParams{
+			Query:  strings.Join(pos, " "),
+			Limit:  limit,
+			Offset: offset,
+		}, &page); err != nil {
+			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
+		}
+		if jsonOut {
+			return writeJSON(stdout, page)
+		}
+		for _, st := range page.Items {
+			fmt.Fprintf(stdout, "%s\t%s\n", st.StationUUID, st.Name)
+		}
+		return 0
+	case "add", "remove":
+		if len(rest) != 1 || strings.HasPrefix(rest[0], "--") {
+			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("favorites %s requires <station_uuid>", sub)), 2)
+		}
+		var res FavoriteMutationResult
+		if _, err := client.Call(ctx, "favorites."+sub, FavoriteMutationParams{StationUUID: rest[0]}, &res); err != nil {
+			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
+		}
+		if jsonOut {
+			return writeJSON(stdout, res)
+		}
+		fmt.Fprintf(stdout, "%s favorite=%v\n", res.StationUUID, res.Favorite)
+		return 0
+	default:
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown favorites subcommand %q", sub)), 2)
+	}
+}
+
+func runEpisodes(ctx context.Context, client *Client, args []string, stdout, stderr io.Writer, jsonOut bool) int {
+	if len(args) == 0 || args[0] != "search" {
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "episodes requires subcommand: search"), 2)
+	}
+	limit, offset, pos, err := parsePaginationFlags(args[1:])
+	if err != nil {
+		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
+	}
+	var page EpisodePage
+	if _, err := client.Call(ctx, "episodes.search", SearchParams{
+		Query:  strings.Join(pos, " "),
+		Limit:  limit,
+		Offset: offset,
+	}, &page); err != nil {
+		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
+	}
+	if jsonOut {
+		return writeJSON(stdout, page)
+	}
+	for _, ep := range page.Items {
+		fmt.Fprintf(stdout, "%s\t%s\t%s\n", ep.ID, ep.FeedTitle, ep.Title)
+	}
+	return 0
+}
+
+func runQueue(ctx context.Context, client *Client, args []string, stdout, stderr io.Writer, jsonOut bool) int {
+	if len(args) == 0 {
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "queue requires a subcommand: list | add | play-next | move | remove"), 2)
+	}
+	sub, rest := args[0], args[1:]
+	switch sub {
+	case "list":
+		limit, offset, pos, err := parsePaginationFlags(rest)
+		if err != nil {
+			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
+		}
+		if len(pos) > 0 {
+			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "queue list takes no positional arguments"), 2)
+		}
+		var page EpisodePage
+		if _, err := client.Call(ctx, "queue.list", SearchParams{Limit: limit, Offset: offset}, &page); err != nil {
+			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
+		}
+		if jsonOut {
+			return writeJSON(stdout, page)
+		}
+		for i, ep := range page.Items {
+			fmt.Fprintf(stdout, "%d\t%s\t%s\n", page.Offset+i, ep.ID, ep.Title)
+		}
+		return 0
+	case "add", "play-next", "remove":
+		if len(rest) != 1 || strings.HasPrefix(rest[0], "--") {
+			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("queue %s requires <episode_id>", sub)), 2)
+		}
+		method := "queue." + strings.ReplaceAll(sub, "-", "_")
+		var res QueueMutationResult
+		if _, err := client.Call(ctx, method, QueueMutationParams{EpisodeID: rest[0]}, &res); err != nil {
+			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
+		}
+		if jsonOut {
+			return writeJSON(stdout, res)
+		}
+		fmt.Fprintf(stdout, "%s %s (queue=%d)\n", res.Action, res.EpisodeID, res.Total)
+		return 0
+	case "move":
+		if len(rest) != 2 {
+			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "queue move requires <episode_id> <index>"), 2)
+		}
+		idx, err := strconv.Atoi(rest[1])
+		if err != nil || idx < 0 {
+			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid queue index %q", rest[1])), 2)
+		}
+		var res QueueMutationResult
+		if _, err := client.Call(ctx, "queue.move", QueueMutationParams{EpisodeID: rest[0], ToIndex: &idx}, &res); err != nil {
+			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
+		}
+		if jsonOut {
+			return writeJSON(stdout, res)
+		}
+		fmt.Fprintf(stdout, "moved %s to %d (queue=%d)\n", res.EpisodeID, idx, res.Total)
+		return 0
+	default:
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown queue subcommand %q", sub)), 2)
+	}
+}
+
+func runTranscript(ctx context.Context, client *Client, args []string, stdout, stderr io.Writer, jsonOut bool) int {
+	var p TranscriptQueryParams
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		nextVal := func(flag string) (string, error) {
+			if eq := strings.IndexByte(a, '='); eq >= 0 {
+				return a[eq+1:], nil
+			}
+			if i+1 >= len(args) {
+				return "", NewError(CodeInvalidArgument, flag+" requires a value")
+			}
+			i++
+			return args[i], nil
+		}
+		switch {
+		case a == "--from" || strings.HasPrefix(a, "--from="):
+			raw, err := nextVal("--from")
+			if err != nil {
+				return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
+			}
+			ms, err := ParsePositionMs(raw)
+			if err != nil {
+				return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
+			}
+			p.FromMs = &ms
+		case a == "--to" || strings.HasPrefix(a, "--to="):
+			raw, err := nextVal("--to")
+			if err != nil {
+				return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
+			}
+			ms, err := ParsePositionMs(raw)
+			if err != nil {
+				return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
+			}
+			p.ToMs = &ms
+		case a == "--around" || strings.HasPrefix(a, "--around="):
+			raw, err := nextVal("--around")
+			if err != nil {
+				return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
+			}
+			ms, err := ParsePositionMs(raw)
+			if err != nil {
+				return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
+			}
+			p.AroundMs = &ms
+		case a == "--window" || strings.HasPrefix(a, "--window="):
+			raw, err := nextVal("--window")
+			if err != nil {
+				return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
+			}
+			ms, err := ParsePositionMs(raw)
+			if err != nil {
+				return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
+			}
+			p.WindowMs = &ms
+		case a == "--limit" || strings.HasPrefix(a, "--limit="):
+			raw, err := nextVal("--limit")
+			if err != nil {
+				return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
+			}
+			v, perr := strconv.Atoi(raw)
+			if perr != nil || v <= 0 {
+				return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --limit %q", raw)), 2)
+			}
+			p.Limit = v
+		case a == "--offset" || strings.HasPrefix(a, "--offset="):
+			raw, err := nextVal("--offset")
+			if err != nil {
+				return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
+			}
+			v, perr := strconv.Atoi(raw)
+			if perr != nil || v < 0 {
+				return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --offset %q", raw)), 2)
+			}
+			p.Offset = v
+		case strings.HasPrefix(a, "--"):
+			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown flag %q", a)), 2)
+		default:
+			if p.EpisodeID != "" {
+				return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "transcript accepts at most one episode_id"), 2)
+			}
+			p.EpisodeID = a
+		}
+	}
+
+	var raw json.RawMessage
+	if _, err := client.Call(ctx, "transcript.get", p, &raw); err != nil {
+		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
+	}
+	if jsonOut {
+		_, _ = stdout.Write(raw)
+		_, _ = stdout.Write([]byte("\n"))
+		return 0
+	}
+	var page struct {
+		Status string `json:"status"`
+		Items  []struct {
+			StartMs int64  `json:"start_ms"`
+			Text    string `json:"text"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &page); err != nil {
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInternalError, err.Error()), 1)
+	}
+	if len(page.Items) == 0 {
+		fmt.Fprintf(stdout, "(%s)\n", page.Status)
+		return 0
+	}
+	for _, item := range page.Items {
+		fmt.Fprintf(stdout, "[%s] %s\n", formatDurationShort(item.StartMs), item.Text)
+	}
+	return 0
+}
+
 func printCLIHelp(w io.Writer) {
 	fmt.Fprint(w, `Usage: radio-desktop ctl <command> [args] [--json]
        radioctl <command> [args] [--json]
@@ -360,6 +712,20 @@ Playback commands:
   seek-to <90s|01:30> [--session-id ID]    Absolute seek on podcasts
   rate <0.5..3.0> [--session-id ID]        Set podcast playback speed (persists podcastSpeed, matching UI [ / ])
   status [--follow] [--json]               Print current playback status (or stream NDJSON with --follow)
+
+Library & query commands (read-only queries run in Go without waking the WebView):
+  stations search <query> [--limit N] [--offset N]
+  stations play <uuid> [--if-idle] [--session-id ID]
+  favorites list [--limit N] [--offset N]
+  favorites add|remove <uuid>
+  episodes search <query> [--limit N] [--offset N]
+  queue list [--limit N] [--offset N]
+  queue add|play-next|remove <episode_id>
+  queue move <episode_id> <index>
+  transcript [episode_id] [--from TIME] [--to TIME] [--around TIME] [--window TIME] [--limit N] [--offset N]
+
+MCP stdio bridge:
+  radio-desktop mcp [--allow-playback] [--allow-library-writes]
 
 Global flags:
   --json                                   Emit machine-readable JSON on stdout

@@ -146,6 +146,98 @@ type PageMeta struct {
 	HasMore bool `json:"has_more"`
 }
 
+// StationSummary is the allowlisted public station metadata returned by CLI/MCP.
+// Private stream URLs and local proxy addresses are intentionally omitted.
+type StationSummary struct {
+	StationUUID string   `json:"stationUuid"`
+	Name        string   `json:"name"`
+	Country     string   `json:"country,omitempty"`
+	CountryCode string   `json:"countryCode,omitempty"`
+	Language    string   `json:"language,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+	Codec       string   `json:"codec,omitempty"`
+	Bitrate     int      `json:"bitrate,omitempty"`
+	Favorite    bool     `json:"favorite"`
+	Custom      bool     `json:"custom,omitempty"`
+}
+
+// StationPage is a uniformly paginated list of stations.
+type StationPage struct {
+	Items   []StationSummary `json:"items"`
+	Total   int              `json:"total"`
+	Offset  int              `json:"offset"`
+	Limit   int              `json:"limit"`
+	HasMore bool             `json:"has_more"`
+}
+
+// EpisodeSummary is the allowlisted public episode metadata returned by CLI/MCP.
+// Enclosure URLs and local file paths are intentionally omitted.
+type EpisodeSummary struct {
+	ID         string `json:"id"`
+	FeedID     string `json:"feedId"`
+	Title      string `json:"title"`
+	FeedTitle  string `json:"feedTitle,omitempty"`
+	FeedAuthor string `json:"feedAuthor,omitempty"`
+	Published  string `json:"published,omitempty"`
+	DurationMs int64  `json:"durationMs,omitempty"`
+	PositionMs int64  `json:"positionMs"`
+	Completed  bool   `json:"completed"`
+	Saved      bool   `json:"saved"`
+	Queued     bool   `json:"queued"`
+}
+
+// EpisodePage is a uniformly paginated list of local episodes.
+type EpisodePage struct {
+	Items   []EpisodeSummary `json:"items"`
+	Total   int              `json:"total"`
+	Offset  int              `json:"offset"`
+	Limit   int              `json:"limit"`
+	HasMore bool             `json:"has_more"`
+}
+
+// SearchParams configures paginated search or listing queries.
+type SearchParams struct {
+	Query  string `json:"query,omitempty"`
+	Limit  int    `json:"limit,omitempty"`
+	Offset int    `json:"offset,omitempty"`
+}
+
+// FavoriteMutationParams identifies a station to favorite or unfavorite.
+type FavoriteMutationParams struct {
+	StationUUID string `json:"stationUuid"`
+}
+
+// FavoriteMutationResult reports the updated favorite state.
+type FavoriteMutationResult struct {
+	StationUUID string `json:"stationUuid"`
+	Favorite    bool   `json:"favorite"`
+}
+
+// QueueMutationParams describes a podcast queue edit.
+type QueueMutationParams struct {
+	EpisodeID string `json:"episodeId"`
+	ToIndex   *int   `json:"toIndex,omitempty"`
+}
+
+// QueueMutationResult confirms a queue edit.
+type QueueMutationResult struct {
+	EpisodeID string `json:"episodeId"`
+	Action    string `json:"action"`
+	Total     int    `json:"total"`
+}
+
+// TranscriptQueryParams requests a bounded, strictly read-only slice over
+// already-cached captions for an episode (defaults to the active episode).
+type TranscriptQueryParams struct {
+	EpisodeID string `json:"episodeId,omitempty"`
+	FromMs    *int64 `json:"fromMs,omitempty"`
+	ToMs      *int64 `json:"toMs,omitempty"`
+	AroundMs  *int64 `json:"aroundMs,omitempty"`
+	WindowMs  *int64 `json:"windowMs,omitempty"`
+	Offset    int    `json:"offset,omitempty"`
+	Limit     int    `json:"limit,omitempty"`
+}
+
 // ParseSignedOffsetMs parses a required signed relative seek offset such as
 // "+15s", "-15s", "+1m30s", "-500ms", or "+30". Unsigned offsets are rejected
 // to keep relative `seek` distinct from absolute `seek-to`.

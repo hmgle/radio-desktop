@@ -147,7 +147,7 @@ func TestDispatchEarlyBypassesSingleInstanceLock(t *testing.T) {
 	for _, args := range [][]string{
 		{"radio-desktop", "ctl", "--help"},
 		{"/usr/bin/radioctl", "--help"},
-		{"radio-desktop", "mcp"},
+		{"radio-desktop", "mcp", "--help"},
 	} {
 		code, handled := dispatchEarly(args, fakeGUI)
 		if !handled || code != 0 {
