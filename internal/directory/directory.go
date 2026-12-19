@@ -214,6 +214,34 @@ func valid(st model.Station) bool {
 	return strings.TrimSpace(st.Name) != "" && model.ValidUUID(st.StationUUID)
 }
 
+// FetchByUUIDs fetches specific catalog stations by stationuuid from Radio
+// Browser's /json/stations/byuuid endpoint through the sticky-server failover path.
+func (c *Client) FetchByUUIDs(ctx context.Context, uuids []string) ([]model.Station, error) {
+	cleaned := make([]string, 0, len(uuids))
+	for _, id := range uuids {
+		id = strings.TrimSpace(id)
+		if model.ValidUUID(id) {
+			cleaned = append(cleaned, id)
+		}
+	}
+	if len(cleaned) == 0 {
+		return nil, nil
+	}
+	q := url.Values{}
+	q.Set("uuids", strings.Join(cleaned, ","))
+	var stations []model.Station
+	if err := c.getJSON(ctx, "/json/stations/byuuid?"+q.Encode(), &stations); err != nil {
+		return nil, err
+	}
+	out := make([]model.Station, 0, len(stations))
+	for _, st := range stations {
+		if valid(st) {
+			out = append(out, st)
+		}
+	}
+	return out, nil
+}
+
 // Bootstrap fetches the top PageSize stations by click count so a fresh
 // install has something to play within seconds.
 func (c *Client) Bootstrap(ctx context.Context) ([]model.Station, error) {

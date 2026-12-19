@@ -4,6 +4,7 @@ import { Service, events } from "./mygo";
 import type {
   ControlFrontendRequest,
   ControlFrontendResponse,
+  DeepLinkTarget,
   PlaybackMeta,
   PlaybackStatus,
   PlayInfo,
@@ -18,7 +19,9 @@ import type {
   SleepTimer,
 } from "./mygo";
 import { player, type PlayState } from "./player";
-import { notifyError } from "./notifications";
+import { notifyError, notifyInfo } from "./notifications";
+import { messages as m } from "./locales";
+import { formatTimeSec } from "./components/podcast/format";
 import { callWithSignal, isAbortError } from "./cancellable";
 import { usePlaybackTime } from "./stores/playbackTime";
 import { setPodcastStoreHooks, usePodcast } from "./stores/podcast";
@@ -82,6 +85,9 @@ interface RadioState {
   syncProgress: Progress | null;
   lastSyncResult: SyncResult | null;
   dialog: "add" | "url" | "add-podcast" | null;
+  pendingDeepLink: DeepLinkTarget | null;
+  resolvedDeepLinkEpisode: PodcastTransientEpisode | null;
+  deepLinkBusy: boolean;
   nowPlayingOpen: boolean;
   nowPlayingTab: NowPlayingTab;
   settingsOpen: boolean;
@@ -130,8 +136,12 @@ interface RadioState {
   playStation: (station: Station) => Promise<void>;
   playLastStation: () => Promise<void>;
   playURL: (url: string) => Promise<void>;
-  playPodcastEpisode: (episodeId: string, opts?: { fromStart?: boolean; queueMode?: boolean }) => Promise<void>;
+  playPodcastEpisode: (episodeId: string, opts?: { fromStart?: boolean; queueMode?: boolean; startAtMs?: number }) => Promise<void>;
   playTransientPodcastEpisode: (req: PodcastTransientEpisode) => Promise<void>;
+  openDeepLink: (raw: string) => Promise<void>;
+  confirmDeepLink: (mode?: "play" | "save") => Promise<void>;
+  playResolvedDeepLinkEpisode: () => Promise<void>;
+  dismissDeepLink: () => void;
   seekPodcast: (seconds: number) => void;
   skipPodcast: (deltaSeconds: number) => void;
   setPodcastRate: (rate: number) => void;
@@ -155,6 +165,7 @@ let searchSeq = 0;
 let initialized = false;
 let playSeq = 0;
 let restoreSeq = 0;
+let deepLinkSeq = 0;
 let sourceSave = Promise.resolve();
 let pendingPlayback = false;
 let activeControlRequestId: string | null = null;
@@ -419,6 +430,7 @@ async function startPodcastPlayback(
   queueMode: boolean,
   fromStart = false,
   transientReq: PodcastTransientEpisode | null = null,
+  explicitStart = false,
 ) {
   restoreSeq++;
   const seq = ++playSeq;
@@ -451,7 +463,7 @@ async function startPodcastPlayback(
     podcastSessionCompleted = Boolean(info.episode.completed);
     podcastSessionEnded = false;
     const startMs =
-      !fromStart && !ephemeral && readySeek && readySeek.episodeId === info.episode.id
+      !fromStart && !explicitStart && !ephemeral && readySeek && readySeek.episodeId === info.episode.id
         ? readySeek.positionMs
         : info.startMs;
     const candidates = info.fallbackUrl ? [info.playUrl, info.fallbackUrl] : [info.playUrl];
@@ -489,6 +501,14 @@ async function startPodcastPlayback(
     startProgressTimer();
     if (!ephemeral && useSettings.getState().value.subtitleShowBar) {
       void usePodcast.getState().loadTranscript(info.episode.id);
+    }
+    if (explicitStart && info.previousPositionMs && info.previousPositionMs > 0) {
+      const prevMs = info.previousPositionMs;
+      notifyInfo(
+        m.deepLinkStartedAt(formatTimeSec(startMs / 1000)),
+        () => useRadio.getState().seekPodcast(prevMs / 1000),
+        m.deepLinkResumeFrom(formatTimeSec(prevMs / 1000)),
+      );
     }
   } catch (e) {
     if (seq !== playSeq) return;
@@ -768,6 +788,9 @@ export const useRadio = create<RadioState>((set, get) => ({
   syncProgress: null,
   lastSyncResult: null,
   dialog: null,
+  pendingDeepLink: null,
+  resolvedDeepLinkEpisode: null,
+  deepLinkBusy: false,
   nowPlayingOpen: false,
   nowPlayingTab: "notes",
   settingsOpen: false,
@@ -1084,8 +1107,18 @@ export const useRadio = create<RadioState>((set, get) => ({
   playPodcastEpisode: async (episodeId, opts) => {
     const fromStart = Boolean(opts?.fromStart);
     const queueMode = Boolean(opts?.queueMode);
+    const hasStartAt = opts?.startAtMs !== undefined && Number.isFinite(opts.startAtMs);
     try {
-      await startPodcastPlayback(() => Service.podcastPlayEpisode(episodeId, fromStart), queueMode, fromStart);
+      await startPodcastPlayback(
+        () =>
+          hasStartAt
+            ? Service.podcastPlayEpisodeAt(episodeId, Math.max(0, Math.round(opts!.startAtMs!)))
+            : Service.podcastPlayEpisode(episodeId, fromStart),
+        queueMode,
+        fromStart,
+        null,
+        hasStartAt,
+      );
     } catch (e) {
       console.error("playPodcastEpisode failed", e);
       notifyError(e, () => get().playPodcastEpisode(episodeId, opts));
@@ -1094,11 +1127,126 @@ export const useRadio = create<RadioState>((set, get) => ({
 
   playTransientPodcastEpisode: async (req) => {
     try {
-      await startPodcastPlayback(() => Service.podcastPlayTransient(req), false, false, req);
+      await startPodcastPlayback(
+        () => Service.podcastPlayTransient(req),
+        false,
+        false,
+        req,
+        req.startAtMs !== undefined,
+      );
     } catch (e) {
       console.error("playTransientPodcastEpisode failed", e);
       notifyError(e, () => get().playTransientPodcastEpisode(req));
     }
+  },
+
+  openDeepLink: async (raw) => {
+    const seq = ++deepLinkSeq;
+    set({ pendingDeepLink: null, resolvedDeepLinkEpisode: null, deepLinkBusy: false });
+    try {
+      const target = await Service.resolveDeepLink(raw);
+      if (seq !== deepLinkSeq) return;
+      switch (target.kind) {
+        case "station":
+          if (target.station) {
+            set({ pendingDeepLink: null, resolvedDeepLinkEpisode: null, deepLinkBusy: false, settingsOpen: false });
+            await get().playStation(target.station);
+          }
+          break;
+        case "station_delisted":
+          notifyError(m.deepLinkStationDelisted());
+          break;
+        case "podcast_show":
+          if (target.feedId) {
+            set({ pendingDeepLink: null, resolvedDeepLinkEpisode: null, deepLinkBusy: false, settingsOpen: false });
+            get().setSource("podcast-subscriptions");
+            await usePodcast.getState().openShow(target.feedId);
+          }
+          break;
+        case "podcast_episode":
+          if (target.episodeId) {
+            set({ pendingDeepLink: null, resolvedDeepLinkEpisode: null, deepLinkBusy: false, settingsOpen: false });
+            get().setSource("podcast-subscriptions");
+            if (target.feedId) void usePodcast.getState().openShow(target.feedId);
+            await get().playPodcastEpisode(target.episodeId, { startAtMs: target.startAtMs });
+          }
+          break;
+        case "custom_station_confirm":
+        case "podcast_show_confirm":
+        case "podcast_episode_confirm":
+          set({ pendingDeepLink: target, resolvedDeepLinkEpisode: null, deepLinkBusy: false, settingsOpen: false });
+          break;
+      }
+    } catch (e) {
+      if (seq !== deepLinkSeq) return;
+      notifyError(e);
+    }
+  },
+
+  confirmDeepLink: async (mode = "play") => {
+    const target = get().pendingDeepLink;
+    if (!target || get().deepLinkBusy) return;
+    const seq = deepLinkSeq;
+    set({ deepLinkBusy: true });
+    try {
+      if (target.kind === "custom_station_confirm" && target.customUrl) {
+        if (mode === "save") {
+          const saved = await Service.addCustomStation(
+            target.customName || target.host || "Custom Station",
+            target.customUrl,
+            target.customHomepage || "",
+          );
+          if (seq !== deepLinkSeq || get().pendingDeepLink !== target) return;
+          set({ pendingDeepLink: null, resolvedDeepLinkEpisode: null, deepLinkBusy: false });
+          await get().playStation(saved);
+        } else {
+          deepLinkSeq++;
+          set({ pendingDeepLink: null, resolvedDeepLinkEpisode: null, deepLinkBusy: false });
+          await get().playURL(target.customUrl);
+        }
+        return;
+      }
+      if (target.kind === "podcast_show_confirm") {
+        const primary = target.feedUrl || target.fallbackUrl || "";
+        const fallback = target.feedUrl ? target.fallbackUrl || "" : "";
+        deepLinkSeq++;
+        set({ pendingDeepLink: null, resolvedDeepLinkEpisode: null, deepLinkBusy: false });
+        get().setSource("podcast-discover");
+        await usePodcast.getState().openBrowseShow(primary, fallback);
+        return;
+      }
+      if (target.kind === "podcast_episode_confirm") {
+        const ep = await Service.resolveConfirmedPodcastEpisode(
+          target.feedUrl || "",
+          target.fallbackUrl || "",
+          target.guid || "",
+          target.enclosure || "",
+          target.startAtMs ?? null,
+        );
+        if (seq !== deepLinkSeq || get().pendingDeepLink !== target) return;
+        // Show preview with explicit Play button rather than auto-playing an external feed.
+        set({ resolvedDeepLinkEpisode: ep, deepLinkBusy: false });
+        return;
+      }
+      set({ pendingDeepLink: null, resolvedDeepLinkEpisode: null, deepLinkBusy: false });
+    } catch (e) {
+      if (seq !== deepLinkSeq || get().pendingDeepLink !== target) return;
+      set({ deepLinkBusy: false });
+      notifyError(e);
+    }
+  },
+
+  playResolvedDeepLinkEpisode: async () => {
+    const ep = get().resolvedDeepLinkEpisode;
+    if (!ep) return;
+    deepLinkSeq++;
+    set({ pendingDeepLink: null, resolvedDeepLinkEpisode: null, deepLinkBusy: false });
+    await get().playTransientPodcastEpisode(ep);
+  },
+
+  dismissDeepLink: () => {
+    deepLinkSeq++;
+    set({ pendingDeepLink: null, resolvedDeepLinkEpisode: null, deepLinkBusy: false });
   },
 
   seekPodcast: (seconds) => {
@@ -1455,6 +1603,23 @@ export const useRadio = create<RadioState>((set, get) => ({
       }
     });
 
+    const drainDeepLinks = async () => {
+      try {
+        const links = await Service.takeDeepLinks();
+        if (links.length > 0) {
+          restoreSeq++;
+          await get().openDeepLink(links[links.length - 1]!);
+          return true;
+        }
+      } catch {
+        // Ignore queue drain errors.
+      }
+      return false;
+    };
+    events.deepLinkPending.on(() => {
+      void drainDeepLinks();
+    });
+
     try {
       await useSettings.getState().load();
       const resume = useSettings.getState().value.resume;
@@ -1478,7 +1643,10 @@ export const useRadio = create<RadioState>((set, get) => ({
         const source = status.lastSource as Source;
         if (validSources.includes(source)) set({ source });
       }
-      if (resume !== "off" && restore === restoreSeq) {
+      // Drain cold-start deep links BEFORE auto-resume so a launched link wins
+      // without the last station blipping on first.
+      const hadColdDeepLink = await drainDeepLinks();
+      if (!hadColdDeepLink && resume !== "off" && restore === restoreSeq) {
         if (status.lastMediaKind === "podcast" && status.lastEpisodeId) {
           try {
             const info = await Service.podcastGetPlayInfo(status.lastEpisodeId);

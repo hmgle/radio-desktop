@@ -219,3 +219,13 @@ Configure your MCP client to spawn `radio-desktop mcp`:
 - **Opt-in permissions**: pass `--allow-playback` for explicit idempotent playback tools (`play`, `pause`, `stop`, `seek_relative`, `seek_to`, `set_rate`, `play_station`; `toggle` is intentionally omitted) and `--allow-library-writes` for favorites/queue edits. Use `expectedSessionId` and `ifIdle` to avoid interrupting manual playback.
 - **Trust boundary**: these flags govern the MCP bridge only; any process running as the same OS user with shell access can still invoke `radio-desktop ctl` directly over the user-private local IPC socket (`0700` dir, `0600` socket).
 
+## Deep links and shareable links (`radiodesktop://`)
+
+Packaged builds register the `radiodesktop://` custom URL scheme so you can bookmark, share, or open stations and podcast episodes directly from other apps:
+
+- **Directory radio station**: `radiodesktop://station/<stationuuid>`
+- **Custom radio station** (prompts before playing/saving): `radiodesktop://station/custom?name=<name>&url=<http_or_https_url>`
+- **Podcast show**: `radiodesktop://podcast/show?feed=<rss_url>[&fallback=<apple_url>]`
+- **Podcast episode (with optional timestamp)**: `radiodesktop://podcast/episode?feed=<rss_url>&guid=<guid>[&t=754]` (falls back to `&enclosure=<audio_url>` when a feed has no GUID; accepts `t=754`, `t=12m34s`, or `t=00:12:34`)
+
+Use **Copy link**, **Copy link at current time**, or **Copy as text** in Now Playing and Podcast Show details. For safety, links pointing to local/private network addresses are blocked, and unknown external feeds or custom stream URLs always show the target host for confirmation before fetching or playing.

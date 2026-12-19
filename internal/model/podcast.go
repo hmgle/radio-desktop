@@ -262,6 +262,7 @@ type PodcastTransientEpisode struct {
 	Mime            string           `json:"mime,omitempty"`
 	Bytes           int64            `json:"bytes,omitempty"`
 	DurationMs      int64            `json:"durationMs,omitempty"`
+	StartAtMs       *int64           `json:"startAtMs,omitempty"`
 	Chapters        []PodcastChapter `json:"chapters,omitempty"`
 	ChaptersURL     string           `json:"chaptersUrl,omitempty"`
 }

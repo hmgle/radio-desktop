@@ -209,3 +209,13 @@ Linux 下系统 MPRIS 媒体键（如 `playerctl`）继续可用；由于 MyGo �
 - **按需授权**：传入 `--allow-playback` 开启显式幂等播放控制（`play` / `pause` / `stop` / `seek_relative` / `seek_to` / `set_rate` / `play_station`，刻意不暴露 `toggle`）；传入 `--allow-library-writes` 开启收藏与队列修改。支持 `expectedSessionId` 与 `ifIdle` 防误操作保护。
 - **信任边界**：上述权限开关仅约束 MCP 桥接层；同 OS 用户下具备 shell 权限的进程仍可通过当前用户私有的本地 IPC 套接字（`0700` 目录、`0600` 套接字）直接调用 `radio-desktop ctl`。
 
+## 深链与分享链接（`radiodesktop://`）
+
+打包版本会自动注册 `radiodesktop://` 自定义协议，支持从笔记、浏览器或聊天工具直接打开电台、播客节目或带时间戳的播客单集：
+
+- **目录电台**：`radiodesktop://station/<stationuuid>`
+- **自定义电台**（播放/保存前弹出确认）：`radiodesktop://station/custom?name=<名称>&url=<http/https地址>`
+- **播客节目**：`radiodesktop://podcast/show?feed=<RSS地址>[&fallback=<Apple链接>]`
+- **播客单集（可选时间戳）**：`radiodesktop://podcast/episode?feed=<RSS地址>&guid=<guid>[&t=754]`（无 GUID 时回退为 `&enclosure=<音频地址>`；支持 `754`、`12m34s`、`00:12:34`）
+
+可在“正在播放”详情页与播客节目页使用“复制链接”、“复制当前时间链接”和“复制分享文本”。出于安全考虑，指向本机或内网地址的外部链接会被自动拦截；未订阅的外部播客源与自定义流地址会先展示目标主机供用户确认后再发起请求或播放。

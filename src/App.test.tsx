@@ -13,7 +13,7 @@ vi.mock("./components/StationList", () => ({ StationList: () => <div tabIndex={0
 vi.mock("./components/PlayerBar", () => ({ PlayerBar: () => <footer /> }));
 vi.mock("./components/NowPlayingLayer", () => ({ NowPlayingLayer: () => useRadio((s) => s.nowPlayingOpen) ? <button>Now playing</button> : null }));
 vi.mock("./components/SettingsPage", () => ({ SettingsPage: () => <div>preferences</div> }));
-vi.mock("./components/Dialogs", () => ({ AddStationDialog: () => <div role="dialog" aria-modal="true">add</div>, PlayURLDialog: () => <div role="dialog" aria-modal="true">url</div> }));
+vi.mock("./components/Dialogs", () => ({ AddStationDialog: () => <div role="dialog" aria-modal="true">add</div>, PlayURLDialog: () => <div role="dialog" aria-modal="true">url</div>, DeepLinkConfirmDialog: () => null }));
 
 beforeEach(() => {
   useRadio.setState({ init: vi.fn().mockResolvedValue(undefined), togglePlay: vi.fn(), settingsOpen: false, nowPlayingOpen: false, dialog: null });

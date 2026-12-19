@@ -140,6 +140,9 @@ type Service struct {
 	sleepTimer *time.Timer
 	sleepState SleepTimer
 
+	deepLinkMu sync.Mutex
+	deepLinks  []string
+
 	updaterMu       sync.Mutex
 	updater         UpdateBackend
 	updateInstalled bool

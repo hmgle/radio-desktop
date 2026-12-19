@@ -24,7 +24,14 @@ const SUBTITLE_OVERSCAN = 12;
 import { useRadio } from "../store";
 import { usePlaybackTime } from "../stores/playbackTime";
 import { findSubscribedFeedId, isAnyUrlSubscribing, usePodcast } from "../stores/podcast";
-import { notifyError } from "../notifications";
+import { notifyError, notifyInfo } from "../notifications";
+import {
+  buildPodcastEpisodeShareLink,
+  buildPodcastEpisodeShareText,
+  buildStationShareLink,
+  buildStationShareText,
+  copyToClipboard,
+} from "../utils/shareLink";
 import { Modal } from "./Dialogs";
 import { EqBars, HeartIcon, RadioIcon, CountryFlag } from "./ui";
 import { PodcastIcon } from "./podcast/EpisodeRow";
@@ -225,6 +232,32 @@ function StationDetails() {
           </div>
 
           <div className="mt-6 space-y-4 border-t border-neutral-200 pt-5 dark:border-neutral-800">
+            {station.stationuuid && (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (await copyToClipboard(buildStationShareLink(station))) {
+                      notifyInfo(m.shareLinkCopied());
+                    }
+                  }}
+                  className="rounded-lg border border-neutral-300 px-2.5 py-1 text-xs font-medium hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                >
+                  {m.shareCopyLink()}
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (await copyToClipboard(buildStationShareText(station))) {
+                      notifyInfo(m.shareTextCopied());
+                    }
+                  }}
+                  className="rounded-lg border border-neutral-300 px-2.5 py-1 text-xs font-medium hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                >
+                  {m.shareCopyAsText()}
+                </button>
+              </div>
+            )}
             <AddressRow key={`stream:${streamURL}`} label={m.streamAddress()} value={streamURL} />
             {station.url && station.url !== streamURL && (
               <AddressRow key={`original:${station.url}`} label={m.originalStreamAddress()} value={station.url} />
@@ -502,6 +535,7 @@ function EpisodeDetails() {
                 {m.podcastDownload()}
               </button>
             )}
+            <EpisodeShareButtons episode={episode} subscriptionUrl={podcastSubscriptionUrl} />
             {podcastEphemeral && podcastSubscriptionUrl && (
               resolvedSubscribedId ? (
                 <button
@@ -1708,5 +1742,67 @@ function CoverBig({ artwork, favicon, isPodcast = false }: { artwork?: string; f
         <RadioIcon className="h-24 w-24 text-[var(--accent)]" />
       )}
     </div>
+  );
+}
+
+function EpisodeShareButtons({
+  episode,
+  subscriptionUrl,
+}: {
+  episode: import("../mygo").PodcastEpisodeDetail;
+  subscriptionUrl: string;
+}) {
+  const currentTime = usePlaybackTime((s) => s.currentTime);
+  const feedUrl = usePodcast((s) => s.feeds.find((f) => f.id === episode.feedId)?.url) || subscriptionUrl;
+  if (!feedUrl) return null;
+
+  const sec = Math.floor(Math.max(0, currentTime));
+  const copyLink = async (withTime: boolean) => {
+    const uri = buildPodcastEpisodeShareLink({
+      feedUrl,
+      episode,
+      timestampSec: withTime && sec > 0 ? sec : undefined,
+    });
+    if (await copyToClipboard(uri)) {
+      notifyInfo(m.shareLinkCopied());
+    }
+  };
+  const copyText = async () => {
+    const text = buildPodcastEpisodeShareText({
+      feedUrl,
+      episode,
+      timestampSec: sec > 0 ? sec : undefined,
+    });
+    if (await copyToClipboard(text)) {
+      notifyInfo(m.shareTextCopied());
+    }
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => void copyLink(false)}
+        className="h-8 rounded-lg border border-neutral-300 px-2.5 text-xs hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+      >
+        {m.shareCopyLink()}
+      </button>
+      {sec > 0 && (
+        <button
+          type="button"
+          onClick={() => void copyLink(true)}
+          className="h-8 rounded-lg border border-neutral-300 px-2.5 text-xs tabular-nums hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+        >
+          {m.shareCopyLinkAtTime(formatTimeSec(sec))}
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={() => void copyText()}
+        className="h-8 rounded-lg border border-neutral-300 px-2.5 text-xs hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+      >
+        {m.shareCopyAsText()}
+      </button>
+    </>
   );
 }

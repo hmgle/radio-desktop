@@ -31,18 +31,19 @@ var (
 
 // PodcastPlayInfo is returned by PodcastPlayEpisode / PodcastGetPlayInfo / PodcastPlayTransient.
 type PodcastPlayInfo struct {
-	SessionID       uint64                     `json:"sessionId"`
-	Episode         model.PodcastEpisodeDetail `json:"episode"`
-	ShowSettings    model.PodcastShowSettings  `json:"showSettings"`
-	PlayURL         string                     `json:"playUrl"`
-	FallbackURL     string                     `json:"fallbackUrl,omitempty"`
-	Offline         bool                       `json:"offline"`
-	Ephemeral       bool                       `json:"ephemeral,omitempty"`
-	SubscriptionURL string                     `json:"subscriptionUrl,omitempty"`
-	StartMs         int64                      `json:"startMs"`
-	Rate            float64                    `json:"rate"`
-	SkipBack        int                        `json:"skipBack"`
-	SkipForward     int                        `json:"skipForward"`
+	SessionID          uint64                     `json:"sessionId"`
+	Episode            model.PodcastEpisodeDetail `json:"episode"`
+	ShowSettings       model.PodcastShowSettings  `json:"showSettings"`
+	PlayURL            string                     `json:"playUrl"`
+	FallbackURL        string                     `json:"fallbackUrl,omitempty"`
+	Offline            bool                       `json:"offline"`
+	Ephemeral          bool                       `json:"ephemeral,omitempty"`
+	SubscriptionURL    string                     `json:"subscriptionUrl,omitempty"`
+	StartMs            int64                      `json:"startMs"`
+	PreviousPositionMs *int64                     `json:"previousPositionMs,omitempty"`
+	Rate               float64                    `json:"rate"`
+	SkipBack           int                        `json:"skipBack"`
+	SkipForward        int                        `json:"skipForward"`
 }
 
 type podcastBrowseCacheEntry struct {
@@ -901,7 +902,20 @@ func (s *Service) PodcastMarkEpisodes(episodeIDs []string, played bool) (int, er
 
 // ---- Playback, Progress & Per-Show Settings ----
 
-func (s *Service) buildPodcastPlayInfo(episodeID string, fromStart bool) (PodcastPlayInfo, string, error) {
+func clampStartMs(ms int64, durationMs int64) int64 {
+	if ms < 0 {
+		return 0
+	}
+	if durationMs > 0 && ms >= durationMs {
+		if durationMs > 1000 {
+			return durationMs - 1000
+		}
+		return 0
+	}
+	return ms
+}
+
+func (s *Service) buildPodcastPlayInfo(episodeID string, fromStart bool, overrideStartMs *int64) (PodcastPlayInfo, string, error) {
 	ep, err := s.store.GetPodcastEpisode(episodeID)
 	if err != nil {
 		return PodcastPlayInfo{}, "", err
@@ -928,7 +942,14 @@ func (s *Service) buildPodcastPlayInfo(episodeID string, fromStart bool) (Podcas
 	}
 
 	var startMs int64
-	if fromStart {
+	var prevPos *int64
+	if overrideStartMs != nil {
+		startMs = clampStartMs(*overrideStartMs, ep.EffectiveDurationMs())
+		if ep.PositionMs > 0 && ep.PositionMs != startMs {
+			p := ep.PositionMs
+			prevPos = &p
+		}
+	} else if fromStart {
 		startMs = 0
 	} else if ep.Completed {
 		startMs = int64(showSettings.SkipIntro) * 1000
@@ -960,15 +981,16 @@ func (s *Service) buildPodcastPlayInfo(episodeID string, fromStart bool) (Podcas
 	rawFeedImage := strings.TrimSpace(s.originalMediaURL(strings.TrimSpace(ep.FeedImage)))
 	ep.FeedImage = rawFeedImage
 	info := PodcastPlayInfo{
-		Episode:      s.rewriteEpisodeDetail(ep),
-		ShowSettings: showSettings,
-		PlayURL:      playURL,
-		FallbackURL:  fallbackURL,
-		Offline:      offline,
-		StartMs:      startMs,
-		Rate:         rate,
-		SkipBack:     skipBack,
-		SkipForward:  skipForward,
+		Episode:            s.rewriteEpisodeDetail(ep),
+		ShowSettings:       showSettings,
+		PlayURL:            playURL,
+		FallbackURL:        fallbackURL,
+		Offline:            offline,
+		StartMs:            startMs,
+		PreviousPositionMs: prevPos,
+		Rate:               rate,
+		SkipBack:           skipBack,
+		SkipForward:        skipForward,
 	}
 	return info, rawFeedImage, nil
 }
@@ -976,7 +998,7 @@ func (s *Service) buildPodcastPlayInfo(episodeID string, fromStart bool) (Podcas
 // PodcastGetPlayInfo returns episode playback info without starting playback
 // (used to arm the last session's episode on startup).
 func (s *Service) PodcastGetPlayInfo(episodeID string) (PodcastPlayInfo, error) {
-	info, _, err := s.buildPodcastPlayInfo(episodeID, false)
+	info, _, err := s.buildPodcastPlayInfo(episodeID, false, nil)
 	return info, err
 }
 
@@ -1028,7 +1050,18 @@ func (s *Service) activatePodcastSession(info *PodcastPlayInfo, rawFeedImage str
 // PodcastPlayEpisode selects an episode session, updates OS Now Playing, records
 // history & last-played episode, and returns playback URLs and preferences.
 func (s *Service) PodcastPlayEpisode(episodeID string, fromStart bool) (PodcastPlayInfo, error) {
-	info, rawFeedImage, err := s.buildPodcastPlayInfo(episodeID, fromStart)
+	return s.podcastPlayEpisodeInternal(episodeID, fromStart, nil)
+}
+
+// PodcastPlayEpisodeAt starts a subscribed episode at an explicit timestamp
+// (clamped to [0, duration)), clearing completed and recording any overridden
+// saved position in PreviousPositionMs.
+func (s *Service) PodcastPlayEpisodeAt(episodeID string, startAtMs int64) (PodcastPlayInfo, error) {
+	return s.podcastPlayEpisodeInternal(episodeID, false, &startAtMs)
+}
+
+func (s *Service) podcastPlayEpisodeInternal(episodeID string, fromStart bool, overrideStartMs *int64) (PodcastPlayInfo, error) {
+	info, rawFeedImage, err := s.buildPodcastPlayInfo(episodeID, fromStart, overrideStartMs)
 	if err != nil {
 		return PodcastPlayInfo{}, err
 	}
@@ -1036,7 +1069,7 @@ func (s *Service) PodcastPlayEpisode(episodeID string, fromStart bool) (PodcastP
 		return PodcastPlayInfo{}, err
 	}
 
-	if fromStart || info.Episode.Completed {
+	if fromStart || overrideStartMs != nil || info.Episode.Completed {
 		wasCompleted := info.Episode.Completed
 		if err := s.store.ResetPodcastProgress(info.Episode.ID, info.Episode.Media(), info.StartMs); err != nil {
 			log.Printf("podcast reset progress: %v", err)
@@ -1087,6 +1120,9 @@ func (s *Service) PodcastPlayTransient(req model.PodcastTransientEpisode) (Podca
 		}
 		if feedID != "" {
 			if localID, ok, ferr := s.store.FindPodcastEpisodeID(feedID, req.GUID, audioURL); ferr == nil && ok {
+				if req.StartAtMs != nil {
+					return s.PodcastPlayEpisodeAt(localID, *req.StartAtMs)
+				}
 				return s.PodcastPlayEpisode(localID, false)
 			}
 		}
@@ -1133,6 +1169,10 @@ func (s *Service) PodcastPlayTransient(req model.PodcastTransientEpisode) (Podca
 	if s.network != nil {
 		playURL = s.network.MediaURL(audioURL)
 	}
+	var transientStartMs int64
+	if req.StartAtMs != nil {
+		transientStartMs = clampStartMs(*req.StartAtMs, ep.EffectiveDurationMs())
+	}
 	info := PodcastPlayInfo{
 		Episode:         ep,
 		ShowSettings:    model.PodcastShowSettings{},
@@ -1140,7 +1180,7 @@ func (s *Service) PodcastPlayTransient(req model.PodcastTransientEpisode) (Podca
 		Offline:         false,
 		Ephemeral:       true,
 		SubscriptionURL: subURL,
-		StartMs:         0,
+		StartMs:         transientStartMs,
 		Rate:            rate,
 		SkipBack:        15,
 		SkipForward:     15,

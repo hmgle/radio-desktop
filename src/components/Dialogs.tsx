@@ -190,3 +190,116 @@ export function PlayURLDialog(props: { onClose: () => void }) {
     </Modal>
   );
 }
+
+export function DeepLinkConfirmDialog() {
+  const target = useRadio((s) => s.pendingDeepLink);
+  const resolvedEpisode = useRadio((s) => s.resolvedDeepLinkEpisode);
+  const busy = useRadio((s) => s.deepLinkBusy);
+  const confirmDeepLink = useRadio((s) => s.confirmDeepLink);
+  const playResolved = useRadio((s) => s.playResolvedDeepLinkEpisode);
+  const dismiss = useRadio((s) => s.dismissDeepLink);
+
+  if (!target) return null;
+
+  const formatSec = (ms?: number) => {
+    if (!ms || ms <= 0) return "";
+    const total = Math.floor(ms / 1000);
+    const h = Math.floor(total / 3600);
+    const mins = Math.floor((total % 3600) / 60);
+    const secs = total % 60;
+    return h > 0
+      ? `${h}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`
+      : `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  };
+
+  if (resolvedEpisode) {
+    const startLabel = formatSec(resolvedEpisode.startAtMs);
+    return (
+      <Modal title={resolvedEpisode.title || m.deepLinkConfirmTitle()} onClose={dismiss}>
+        <div className="space-y-3 text-sm">
+          {resolvedEpisode.feedTitle && (
+            <p className="text-xs text-neutral-500 dark:text-neutral-400">{resolvedEpisode.feedTitle}</p>
+          )}
+          <p className="break-all rounded-lg bg-neutral-100 px-2.5 py-1.5 font-mono text-xs text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
+            {resolvedEpisode.url}
+          </p>
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={dismiss}
+              className="rounded-lg px-3 py-1.5 text-sm text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+            >
+              {m.cancel()}
+            </button>
+            <button
+              type="button"
+              onClick={() => void playResolved()}
+              className="rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-sm font-medium text-white"
+            >
+              {startLabel ? m.deepLinkPlayAtTime(startLabel) : m.deepLinkPlayEpisode()}
+            </button>
+          </div>
+        </div>
+      </Modal>
+    );
+  }
+
+  const host = target.host || "";
+  const description =
+    target.kind === "custom_station_confirm"
+      ? m.deepLinkConfirmCustomStation(target.customName || host, host)
+      : target.kind === "podcast_show_confirm"
+        ? m.deepLinkConfirmPodcastShow(host)
+        : m.deepLinkConfirmPodcastEpisode(host);
+
+  return (
+    <Modal title={m.deepLinkConfirmTitle()} onClose={dismiss}>
+      <div className="space-y-3 text-sm">
+        <p>{description}</p>
+        {host && (
+          <p className="rounded-lg bg-neutral-100 px-2.5 py-1.5 font-mono text-xs text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
+            {m.deepLinkConfirmHost(host)}
+          </p>
+        )}
+        <div className="flex flex-wrap justify-end gap-2 pt-1">
+          <button
+            type="button"
+            onClick={dismiss}
+            className="rounded-lg px-3 py-1.5 text-sm text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+          >
+            {m.cancel()}
+          </button>
+          {target.kind === "custom_station_confirm" ? (
+            <>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void confirmDeepLink("play")}
+                className="rounded-lg border border-neutral-300 px-3 py-1.5 text-sm font-medium hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:hover:bg-neutral-800"
+              >
+                {m.deepLinkPlayOnce()}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void confirmDeepLink("save")}
+                className="rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-sm font-medium text-white disabled:opacity-50"
+              >
+                {m.deepLinkSaveAndPlay()}
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void confirmDeepLink("play")}
+              className="rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-sm font-medium text-white disabled:opacity-50"
+            >
+              {busy ? m.loading() : m.deepLinkPreview()}
+            </button>
+          )}
+        </div>
+      </div>
+    </Modal>
+  );
+}
