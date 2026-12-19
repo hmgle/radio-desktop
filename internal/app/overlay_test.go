@@ -30,6 +30,24 @@ func (f *fakeOverlayWin) Bounds() mygo.Rectangle            { return f.bounds }
 func (f *fakeOverlayWin) SetBounds(r mygo.Rectangle)        { f.bounds = r }
 func (f *fakeOverlayWin) SetIgnoreMouseEvents(v bool)       { f.ignoreMouse = v }
 func (f *fakeOverlayWin) SetInputRegion(r []mygo.Rectangle) { f.inputRegions = r }
+
+// acceptsMouseAt mirrors MyGo v0.11.1 window.go semantics: SetIgnoreMouseEvents(true)
+// wins over SetInputRegion; otherwise nil inputRegions accepts the full window,
+// empty slice accepts nothing, and non-empty slices accept points inside rects.
+func (f *fakeOverlayWin) acceptsMouseAt(x, y int) bool {
+	if f.ignoreMouse {
+		return false
+	}
+	if f.inputRegions == nil {
+		return true
+	}
+	for _, r := range f.inputRegions {
+		if x >= r.X && x < r.X+r.Width && y >= r.Y && y < r.Y+r.Height {
+			return true
+		}
+	}
+	return false
+}
 func (f *fakeOverlayWin) EmitFrame(fr CaptionFrame) error {
 	if f.emitErr != nil {
 		return f.emitErr
@@ -77,12 +95,31 @@ func TestCaptionOverlayControllerLifecycleLockClampAndEmitAfterClose(t *testing.
 		t.Fatalf("unexpected broadcast: %+v", broadcasts)
 	}
 
-	// Locking sets ignoreMouse + unlock-handle input region.
-	ctrl.SetInputRegion(OverlayRect{X: 10, Y: 12, Width: 80, Height: 28})
+	// Locking before unlock rect is reported makes the whole overlay click-through.
 	ctrl.Sync(true, true)
-	if !created[0].ignoreMouse || len(created[0].inputRegions) != 1 || created[0].inputRegions[0].Width != 80 {
-		t.Fatalf("expected click-through with input region, got ignore=%v regions=%+v", created[0].ignoreMouse, created[0].inputRegions)
+	if created[0].ignoreMouse {
+		t.Fatal("locked overlay must not set full-window ignoreMouse, which overrides SetInputRegion")
 	}
+	if created[0].acceptsMouseAt(20, 20) || created[0].acceptsMouseAt(300, 50) {
+		t.Fatal("locked overlay without unlock rect should pass through all clicks")
+	}
+
+	// Reporting unlock handle rect keeps ONLY the unlock handle clickable while
+	// clicks outside pass through to underlying apps.
+	ctrl.SetInputRegion(OverlayRect{X: 10, Y: 12, Width: 80, Height: 28})
+	if !created[0].acceptsMouseAt(20, 20) {
+		t.Fatal("expected unlock handle region to remain clickable while locked")
+	}
+	if created[0].acceptsMouseAt(300, 50) {
+		t.Fatal("expected area outside unlock handle to pass clicks through while locked")
+	}
+
+	// Unlocking restores full-window mouse interaction.
+	ctrl.Sync(true, false)
+	if !created[0].acceptsMouseAt(300, 50) {
+		t.Fatal("expected unlocked overlay to accept mouse events everywhere")
+	}
+	ctrl.Sync(true, true)
 
 	// Disconnected monitor moves overlay back into visible display work area.
 	created[0].bounds = mygo.Rectangle{X: 3000, Y: 200, Width: 600, Height: 100}

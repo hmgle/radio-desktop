@@ -247,10 +247,18 @@ func (c *CaptionOverlayController) applyLockLocked() {
 	if c.win == nil || c.win.IsDestroyed() {
 		return
 	}
-	c.win.SetIgnoreMouseEvents(c.locked)
-	if c.locked && c.unlockRect != nil && c.unlockRect.Width > 0 && c.unlockRect.Height > 0 {
-		r := *c.unlockRect
-		c.win.SetInputRegion([]mygo.Rectangle{{X: r.X, Y: r.Y, Width: r.Width, Height: r.Height}})
+	// In MyGo v0.11.1, SetIgnoreMouseEvents(true) overrides SetInputRegion and
+	// would make the unlock handle click-through too. Keep ignoreMouse=false and
+	// drive click-through solely via SetInputRegion (empty slice = full
+	// click-through until the unlock handle reports its rect; nil = full window).
+	c.win.SetIgnoreMouseEvents(false)
+	if c.locked {
+		if c.unlockRect != nil && c.unlockRect.Width > 0 && c.unlockRect.Height > 0 {
+			r := *c.unlockRect
+			c.win.SetInputRegion([]mygo.Rectangle{{X: r.X, Y: r.Y, Width: r.Width, Height: r.Height}})
+		} else {
+			c.win.SetInputRegion([]mygo.Rectangle{})
+		}
 	} else {
 		c.win.SetInputRegion(nil)
 	}
