@@ -35,12 +35,15 @@ export function buildCaptionFrame(params: {
   loading: boolean;
   error: string;
   job: PodcastSubtitleState | null;
+  index?: SubtitleIndex;
 }): CaptionFrame {
+  const index = params.index ?? new SubtitleIndex(params.cues);
   const snap = deriveCaptionSnapshot(params.cues, params.positionMs, {
     episodeId: params.episodeId,
     loading: params.loading,
     error: params.error,
     job: params.job,
+    index,
   });
   return {
     seq: params.seq,
@@ -53,7 +56,7 @@ export function buildCaptionFrame(params: {
       rate: Number.isFinite(params.rate) && params.rate > 0 ? params.rate : 1,
       playing: params.playing,
     },
-    cues: sliceLookaheadCues(params.cues, params.positionMs),
+    cues: sliceLookaheadCues(params.cues, params.positionMs, index),
   };
 }
 
@@ -79,6 +82,16 @@ export function CaptionPublisher() {
   useEffect(() => {
     if (!overlayOpen) return;
 
+    let cachedCues: PodcastTranscriptCue[] | null = null;
+    let cachedIndex: SubtitleIndex | undefined;
+    const getIndex = (cues: PodcastTranscriptCue[]) => {
+      if (cues !== cachedCues) {
+        cachedCues = cues;
+        cachedIndex = new SubtitleIndex(cues);
+      }
+      return cachedIndex!;
+    };
+
     const publish = () => {
       const r = useRadio.getState();
       const pt = usePlaybackTime.getState();
@@ -99,6 +112,7 @@ export function CaptionPublisher() {
         loading: episodeId !== "" && pod.transcriptEpisodeId === episodeId && pod.transcriptLoading,
         error: episodeId !== "" && pod.transcriptEpisodeId === episodeId ? pod.transcriptError : "",
         job: pod.subtitleJob,
+        index: getIndex(cues),
       });
       void Service.publishCaptionFrame?.(frame)?.catch(() => {});
     };
@@ -127,10 +141,12 @@ export function CaptionPublisher() {
 
     const unsubTime = usePlaybackTime.subscribe((t) => {
       const rateChanged = t.playbackRate !== lastRate;
+      const timeChanged = t.currentTime !== lastTimeSec;
       const jumped = Math.abs(t.currentTime - lastTimeSec) > 1.5;
+      const pausedSeek = timeChanged && useRadio.getState().playState !== "playing";
       lastRate = t.playbackRate;
       lastTimeSec = t.currentTime;
-      if (rateChanged || jumped) {
+      if (rateChanged || jumped || pausedSeek) {
         publish();
       }
     });
