@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.7.0 — 2026-12-19
+
+### 后台控制：本地 IPC、CLI（`ctl` / `radioctl`）与 stdio MCP（#8）
+
+- **用户私有本地 IPC 与无焦点后台控制**：新增 `radio-desktop ctl`（支持通过 `radioctl` 软链接调用），在主程序入口最前端直接分发，不触碰 GUI 或单实例锁，也不改变窗口可见性与键盘焦点。底层在 Linux/macOS 使用权限受限的 Unix Domain Socket（`0700` 目录、`0600` 套接字，并校验 peer UID），Windows 使用本地回环与 `0600` token 文件鉴权。
+- **播放控制、状态流与本地库操作**：支持 `status` / `status --follow --json`（NDJSON 状态流，状态去重推送，适配 awesome WM / Wayland 状态栏）、`play` / `pause` / `toggle` / `stop`、`seek ±N` / `seek-to`、`rate`（`0.5–3.0`，与界面 `[` / `]` 快捷键一致持久化 `podcastSpeed`，直播电台直接拒绝且不改动设置）、`stations search|play`、`favorites list|add|remove`、`episodes search`、`queue list|add|play-next|move|remove` 与 `transcript`（严格只读已有缓存字幕，不触发 ASR）。播放切换与控制命令支持 `expectedSessionId` 与 `--if-idle` 防竞态保护。
+- **MCP over stdio（`radio-desktop mcp`）**：默认只读，暴露 `get_playback`、`search_stations`、`list_favorites`、`search_episodes`、`list_queue` 与 `get_transcript`，输出中省略私有流地址与本地文件路径；可通过 `--allow-playback`（仅暴露幂等播放控制，刻意不提供 `toggle`）与 `--allow-library-writes` 按需授权。
+
+### 深链与分享链接（`radiodesktop://`）（#6）
+
+- **全平台自定义协议注册与解析**：在打包配置中声明 `radiodesktop://` 协议，支持打开目录电台（`station/<uuid>`）、自定义电台（`station/custom`）、播客节目（`podcast/show`）与带可选时间戳的播客单集（`podcast/episode`，支持 `t=754`、`12m34s`、`00:12:34`），冷启动深链自动让位于恢复播放逻辑。
+- **应用内分享与安全防护**：在「正在播放」与播客节目页新增「复制链接」「复制当前时间链接」「复制分享文本」操作；严格拦截本机/私网地址以防 SSRF，未订阅外部播客源与自定义流链接在发起网络请求或播放前展示目标主机供用户显式确认，并针对连续打开与确认竞态确保过期结果失效。
+
+### 桌面悬浮字幕与沉浸模式（Zen Mode）（#7）
+
+- **窗口内沉浸模式（Zen Mode）**：播放播客时可通过快捷键 `Z`、**视图 → 沉浸模式** 或字幕条进入大字号自动跟随全窗口字幕视图，支持点击句段跳转、双击/`F` 全屏、`Esc` 逐层退出以及可选「保持屏幕常亮」，切回直播电台时自动清理按键监听与由沉浸模式进入的全屏状态。
+- **独立置顶桌面悬浮字幕**：支持从字幕条、托盘菜单、**视图 → 桌面字幕**、**设置 → 字幕**或可选全局快捷键手动开关并记忆状态（可见性、锁定态、位置与样式）；复用本地字幕管线与高频发布优化（缓存 `SubtitleIndex`、处理暂停态小幅跳转），悬停可拖拽缩放与控制播放，锁定后通过精确点击区域实现鼠标穿透并保留可点击的解锁把手（同时支持托盘、菜单与快捷键解锁）。
+
+### 升级前请注意
+
+- 从 `0.6.5` 或 `0.6.6` 升级时数据库结构保持 v5 不变；从 `0.6.4` 及更早版本升级时，首次启动仍会自动将本地数据库升级至 v5，**旧版无法打开升级后的数据库**。如需保留回退能力，请在升级前完全退出应用，按[备份说明](https://github.com/hmgle/radio-desktop/blob/v0.7.0/docs/user-guide.zh-CN.md)备份整个数据目录。
+
+**Before upgrading** — Upgrading from `0.6.5` or `0.6.6` keeps the existing schema v5 database unchanged. Upgrading from `0.6.4` or earlier migrates the local database to schema v5 on first launch, which older versions cannot open; quit the app and [back up the entire data directory](https://github.com/hmgle/radio-desktop/blob/v0.7.0/docs/user-guide.md) beforehand to preserve downgrade capability.
+
+### 验证范围
+
+- Windows 安装程序未签名，macOS 未配置 Developer ID 签名与公证；macOS 与 Windows 实机安装、桌面悬浮字幕在多窗口管理器/Wayland（`wlr-layer-shell`/混成器与鼠标穿透点击区域）及全局快捷键下的实机表现、操作系统级 `radiodesktop://` URL 分发、原生 WebView 实机音频播放与跨版本应用内更新尚未实机验证。
+
 ## 0.6.6 — 2026-12-16
 
 ### 响应式播客字幕面板与滚动跟随优化

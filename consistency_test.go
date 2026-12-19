@@ -33,6 +33,7 @@ func TestAppVersionAndMyGoConsistency(t *testing.T) {
 		{"internal/directory/directory.go", regexp.MustCompile(`"radio-desktop/` + regexp.QuoteMeta(cfg.Version) + `"`)},
 		{"internal/network/resource.go", regexp.MustCompile(`"radio-desktop/` + regexp.QuoteMeta(cfg.Version) + `"`)},
 		{"internal/podcast/feed.go", regexp.MustCompile(`"radio-desktop/` + regexp.QuoteMeta(cfg.Version) + `"`)},
+		{"internal/control/mcp.go", regexp.MustCompile(`"version":\s*"` + regexp.QuoteMeta(cfg.Version) + `"`)},
 		{"src/hls-loader.ts", regexp.MustCompile(`"radio-desktop/` + regexp.QuoteMeta(cfg.Version) + `"`)},
 		{"src/stream-format.ts", regexp.MustCompile(`"radio-desktop/` + regexp.QuoteMeta(cfg.Version) + `"`)},
 	}

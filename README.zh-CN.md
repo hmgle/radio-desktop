@@ -18,7 +18,9 @@ Radio Desktop 是 [radio-cli](https://github.com/hmgle/radio-cli) 的 GUI 姊妹
 - **内置播客与本地实时字幕**：支持 Apple Podcasts 分类聚合搜索（按最佳结果、节目、频道、单集分区展示，支持横向滚轮/箭头翻页与频道下钻）、19 个分类榜单、地区切换与随机发现；支持 RSS/Atom（流式解析超大源）、Apple 链接或播客官网自动发现并预览订阅；提供收件箱、继续收听、稍后收听、历史与队列视图；支持离线断点续传下载、章节、时间戳书签、VTT/SRT 同步字幕（支持 RSS、本地导入/导出，以及应用内按需一键安装的原生 `sherpa-onnx` + Silero VAD 渐进式实时语音字幕，无需 Python/`uv`，内置 MP3、AAC-LC 等常见格式的解码器，配悬浮字幕条与全文搜索）、0.5x–3.0x 倍速、按节目跳过片头片尾与自动清理、本集结束休眠以及 OPML 2.0 导入导出。
 - **个人收藏**：收藏、最近播放、自定义电台及直接播放流链接；收藏和历史中保留已下架电台。
 - **曲目信息**：显示电台提供的 ICY 曲名、封面和电台详情；切流重置旧信息，暂停断开元数据连接。
-- **桌面集成**：托盘、媒体播放/暂停键、Now Playing；可用性取决于系统与桌面环境。
+- **桌面集成、后台控制与 MCP**：支持系统托盘、媒体播放/暂停键与 Now Playing；支持通过 `radio-desktop ctl` / `radioctl` 在后台不抢占焦点地控制播放、订阅 NDJSON 状态流及查询本地库，并通过 `radio-desktop mcp` 为 AI Agent 提供默认只读（可按需开启播放/库写入）的 stdio MCP 工具。
+- **深链与分享链接**：支持注册、打开与复制 `radiodesktop://` 电台、自定义流、播客节目与带时间戳的单集链接，内置私网/本机 SSRF 拦截与未知外部源主机确认。
+- **桌面悬浮字幕与沉浸模式**：复用本地字幕管线提供窗口内大字号沉浸模式（Zen Mode，快捷键 `Z`、全屏与可选屏幕常亮）以及独立置顶桌面悬浮字幕窗口（手动开关并记忆状态、样式定制、鼠标穿透锁定与可选全局快捷键）。
 - **收听体验**：音量记忆、淡入淡出、启动恢复、睡眠定时器。
 - **网络代理**：自动跟随系统、手动 HTTP/HTTPS/SOCKS5 代理或直连，覆盖目录、播放、封面和曲目信息；应用更改后重启生效。
 - **个性设置**：中英文界面、浅色/深色/跟随系统主题、键盘导航与可关闭的播放动效。
@@ -41,9 +43,9 @@ MP3、AAC、HLS 的支持取决于系统 WebView 和编解码器。HLS 优先使
 
 每个版本随附对应源码、签名更新清单（`update-*.json`）/差分包及 `SHA256SUMS`。将校验文件与需要的安装包下载到同一目录：Linux 可运行 `sha256sum --ignore-missing --check SHA256SUMS`；macOS 使用 `shasum -a 256 <文件>`；Windows 使用 `Get-FileHash <文件> -Algorithm SHA256`，后两者需与校验文件中的对应条目比较。可写目录安装（macOS `.app`、Windows 每用户安装、Linux `install.sh` 用户目录安装）支持通过应用菜单「检查更新…」或「设置 → 软件更新」进行签名应用内自动更新；系统包管理器安装（`.deb` / `.rpm`）继续通过包管理器更新。
 
-**macOS 首次启动**　将 `radio-desktop.app` 拖入「应用程序」。未使用 Developer ID 签名、未经 Apple 公证的版本（包括 0.6.6）首次打开时，可能提示「Apple 无法检查其是否包含恶意软件」。仅在信任来源且 DMG 校验值一致时，才按 [Apple 的说明](https://support.apple.com/zh-cn/102445)，在尝试打开后前往「系统设置 → 隐私与安全性 → 仍要打开」。如果校验值不符，或系统明确报告恶意软件或文件损坏，请停止安装。也可按下文从源码构建。
+**macOS 首次启动**　将 `radio-desktop.app` 拖入「应用程序」。未使用 Developer ID 签名、未经 Apple 公证的版本（包括 0.7.0）首次打开时，可能提示「Apple 无法检查其是否包含恶意软件」。仅在信任来源且 DMG 校验值一致时，才按 [Apple 的说明](https://support.apple.com/zh-cn/102445)，在尝试打开后前往「系统设置 → 隐私与安全性 → 仍要打开」。如果校验值不符，或系统明确报告恶意软件或文件损坏，请停止安装。也可按下文从源码构建。
 
-Linux 用户目录安装（支持应用内自动更新）需同时下载 `install.sh` 和对应 tarball，审阅脚本后运行 `sh ./install.sh ./radio-desktop-0.6.6-linux-amd64.tar.gz`。Debian/Ubuntu 用户可运行 `sudo apt install ./radio-desktop_0.6.6_amd64.deb`，Fedora/RHEL 系发行版可运行 `sudo dnf install ./radio-desktop-0.6.6-1.x86_64.rpm`。
+Linux 用户目录安装（支持应用内自动更新）需同时下载 `install.sh` 和对应 tarball，审阅脚本后运行 `sh ./install.sh ./radio-desktop-0.7.0-linux-amd64.tar.gz`。Debian/Ubuntu 用户可运行 `sudo apt install ./radio-desktop_0.7.0_amd64.deb`，Fedora/RHEL 系发行版可运行 `sudo dnf install ./radio-desktop-0.7.0-1.x86_64.rpm`。
 
 安装 **Go 1.27.3 或更新版本**及 **Bun 1.4.2**（与 CI 一致），在项目检出目录执行：
 
