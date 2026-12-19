@@ -2,8 +2,10 @@ import { create } from "zustand";
 
 export interface Notice {
   id: number;
+  kind?: "error" | "info";
   error: string;
   retry?: () => unknown;
+  actionLabel?: string;
   background: boolean;
 }
 
@@ -15,10 +17,22 @@ export const useNotifications = create<{
 let sequence = 0;
 
 export function notifyError(error: unknown, retry?: () => unknown, priority: "action" | "background" = "action") {
-  const notice = { id: ++sequence, error: String(error), retry, background: priority === "background" };
+  const notice: Notice = { id: ++sequence, kind: "error", error: String(error), retry, background: priority === "background" };
   useNotifications.setState((s) => notice.background && s.notice && !s.notice.background
     ? { pendingBackground: notice }
     : { notice });
+}
+
+export function notifyInfo(message: string, action?: () => unknown, actionLabel?: string) {
+  const notice: Notice = {
+    id: ++sequence,
+    kind: "info",
+    error: message,
+    retry: action,
+    actionLabel,
+    background: false,
+  };
+  useNotifications.setState({ notice });
 }
 
 export function dismissNotice(id: number) {

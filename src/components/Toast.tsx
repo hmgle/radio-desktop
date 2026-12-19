@@ -11,7 +11,7 @@ export function Toast({ modal = false }: { modal?: boolean }) {
   // details are collapsed. Polite delivery avoids interrupting other speech.
   return <>
     <span role="status" aria-atomic="true" className="sr-only">
-      {visible ? `${m.actionFailed()} ${errorText(visible.error)}` : ""}
+      {visible ? (visible.kind === "info" ? visible.error : `${m.actionFailed()} ${errorText(visible.error)}`) : ""}
     </span>
     {visible && <Message key={visible.id} notice={visible} modal={modal} />}
   </>;
@@ -46,7 +46,8 @@ function Message({ notice, modal }: { notice: Notice; modal: boolean }) {
     return () => clearTimeout(timer);
   }, [notice.id, hovered, focused, expanded]);
 
-  return <div ref={root} className={`${modal ? "my-3 w-full shrink-0" : "fixed bottom-20 right-4 z-[60] w-96 max-w-[calc(100vw-2rem)]"} max-h-[35vh] overflow-y-auto rounded-xl border border-red-300 bg-white p-3 text-sm shadow-lg dark:border-red-900 dark:bg-neutral-900`}
+  const isInfo = notice.kind === "info";
+  return <div ref={root} className={`${modal ? "my-3 w-full shrink-0" : "fixed bottom-20 right-4 z-[60] w-96 max-w-[calc(100vw-2rem)]"} max-h-[35vh] overflow-y-auto rounded-xl border ${isInfo ? "border-neutral-200 dark:border-neutral-700" : "border-red-300 dark:border-red-900"} bg-white p-3 text-sm shadow-lg dark:bg-neutral-900`}
     onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
     onFocus={(e) => {
       if (e.relatedTarget instanceof HTMLElement && !e.currentTarget.contains(e.relatedTarget)) {
@@ -55,16 +56,20 @@ function Message({ notice, modal }: { notice: Notice; modal: boolean }) {
       setFocused(true);
     }} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setFocused(false); }}>
     <div className="flex items-center gap-3">
-      <p className="flex-1 text-red-700 dark:text-red-400">{m.actionFailed()}</p>
-      {notice.retry && <button type="button" className="text-[var(--accent)] hover:underline" onClick={() => {
+      <p className={`flex-1 ${isInfo ? "text-neutral-800 dark:text-neutral-100" : "text-red-700 dark:text-red-400"}`}>
+        {isInfo ? notice.error : m.actionFailed()}
+      </p>
+      {notice.retry && <button type="button" className="shrink-0 text-[var(--accent)] hover:underline" onClick={() => {
         dismissNotice(notice.id);
         void Promise.resolve().then(notice.retry).catch((error) => notifyError(error, notice.retry));
-      }}>{m.retry()}</button>}
+      }}>{notice.actionLabel ?? m.retry()}</button>}
       <button type="button" aria-label={m.dismissMessage()} onClick={() => dismissNotice(notice.id)} className="rounded p-1 hover:bg-neutral-100 dark:hover:bg-neutral-800">×</button>
     </div>
-    <details className="mt-1 text-xs" onToggle={(e) => setExpanded(e.currentTarget.open)}>
-      <summary className="cursor-pointer">{m.errorDetails()}</summary>
-      <p className="mt-2 whitespace-pre-wrap break-words">{errorText(notice.error)}</p>
-    </details>
+    {!isInfo && (
+      <details className="mt-1 text-xs" onToggle={(e) => setExpanded(e.currentTarget.open)}>
+        <summary className="cursor-pointer">{m.errorDetails()}</summary>
+        <p className="mt-2 whitespace-pre-wrap break-words">{errorText(notice.error)}</p>
+      </details>
+    )}
   </div>;
 }

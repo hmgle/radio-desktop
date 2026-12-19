@@ -5340,3 +5340,219 @@ func StorageManageButton() string { return In(i18n.Locale()).StorageManageButton
 func (msgs Messages) StorageManageButton() string {
 	return Catalog.Format(msgs.locale, "storageManageButton", nil)
 }
+
+// DeepLinkInvalid says "Invalid or unsupported Radio Desktop link."
+// in the language the app shows.
+func DeepLinkInvalid() string { return In(i18n.Locale()).DeepLinkInvalid() }
+
+// DeepLinkInvalid says "Invalid or unsupported Radio Desktop link."
+// in the language of msgs.
+func (msgs Messages) DeepLinkInvalid() string {
+	return Catalog.Format(msgs.locale, "deepLinkInvalid", nil)
+}
+
+// DeepLinkBlockedHost says "Blocked link pointing to a local or private network address."
+// in the language the app shows.
+func DeepLinkBlockedHost() string { return In(i18n.Locale()).DeepLinkBlockedHost() }
+
+// DeepLinkBlockedHost says "Blocked link pointing to a local or private network address."
+// in the language of msgs.
+func (msgs Messages) DeepLinkBlockedHost() string {
+	return Catalog.Format(msgs.locale, "deepLinkBlockedHost", nil)
+}
+
+// DeepLinkStationDelisted says "This station has been delisted from the directory."
+// in the language the app shows.
+func DeepLinkStationDelisted() string { return In(i18n.Locale()).DeepLinkStationDelisted() }
+
+// DeepLinkStationDelisted says "This station has been delisted from the directory."
+// in the language of msgs.
+func (msgs Messages) DeepLinkStationDelisted() string {
+	return Catalog.Format(msgs.locale, "deepLinkStationDelisted", nil)
+}
+
+// DeepLinkConfirmTitle says "Open external link?"
+// in the language the app shows.
+func DeepLinkConfirmTitle() string { return In(i18n.Locale()).DeepLinkConfirmTitle() }
+
+// DeepLinkConfirmTitle says "Open external link?"
+// in the language of msgs.
+func (msgs Messages) DeepLinkConfirmTitle() string {
+	return Catalog.Format(msgs.locale, "deepLinkConfirmTitle", nil)
+}
+
+// DeepLinkConfirmHost says "Host: {host}"
+// in the language the app shows.
+func DeepLinkConfirmHost(host string) string { return In(i18n.Locale()).DeepLinkConfirmHost(host) }
+
+// DeepLinkConfirmHost says "Host: {host}"
+// in the language of msgs.
+func (msgs Messages) DeepLinkConfirmHost(host string) string {
+	return Catalog.Format(msgs.locale, "deepLinkConfirmHost", map[string]any{"host": host})
+}
+
+// DeepLinkConfirmCustomStation says "Open or save custom radio station \"{name}\" from {host}?"
+// in the language the app shows.
+func DeepLinkConfirmCustomStation(name string, host string) string {
+	return In(i18n.Locale()).DeepLinkConfirmCustomStation(name, host)
+}
+
+// DeepLinkConfirmCustomStation says "Open or save custom radio station \"{name}\" from {host}?"
+// in the language of msgs.
+func (msgs Messages) DeepLinkConfirmCustomStation(name string, host string) string {
+	return Catalog.Format(msgs.locale, "deepLinkConfirmCustomStation", map[string]any{"name": name, "host": host})
+}
+
+// DeepLinkConfirmPodcastShow says "Fetch and preview podcast feed from {host}?"
+// in the language the app shows.
+func DeepLinkConfirmPodcastShow(host string) string {
+	return In(i18n.Locale()).DeepLinkConfirmPodcastShow(host)
+}
+
+// DeepLinkConfirmPodcastShow says "Fetch and preview podcast feed from {host}?"
+// in the language of msgs.
+func (msgs Messages) DeepLinkConfirmPodcastShow(host string) string {
+	return Catalog.Format(msgs.locale, "deepLinkConfirmPodcastShow", map[string]any{"host": host})
+}
+
+// DeepLinkConfirmPodcastEpisode says "Fetch episode from unsubscribed podcast feed on {host}?"
+// in the language the app shows.
+func DeepLinkConfirmPodcastEpisode(host string) string {
+	return In(i18n.Locale()).DeepLinkConfirmPodcastEpisode(host)
+}
+
+// DeepLinkConfirmPodcastEpisode says "Fetch episode from unsubscribed podcast feed on {host}?"
+// in the language of msgs.
+func (msgs Messages) DeepLinkConfirmPodcastEpisode(host string) string {
+	return Catalog.Format(msgs.locale, "deepLinkConfirmPodcastEpisode", map[string]any{"host": host})
+}
+
+// DeepLinkPlayOnce says "Play once"
+// in the language the app shows.
+func DeepLinkPlayOnce() string { return In(i18n.Locale()).DeepLinkPlayOnce() }
+
+// DeepLinkPlayOnce says "Play once"
+// in the language of msgs.
+func (msgs Messages) DeepLinkPlayOnce() string {
+	return Catalog.Format(msgs.locale, "deepLinkPlayOnce", nil)
+}
+
+// DeepLinkSaveAndPlay says "Save & play"
+// in the language the app shows.
+func DeepLinkSaveAndPlay() string { return In(i18n.Locale()).DeepLinkSaveAndPlay() }
+
+// DeepLinkSaveAndPlay says "Save & play"
+// in the language of msgs.
+func (msgs Messages) DeepLinkSaveAndPlay() string {
+	return Catalog.Format(msgs.locale, "deepLinkSaveAndPlay", nil)
+}
+
+// DeepLinkPreview says "Fetch preview"
+// in the language the app shows.
+func DeepLinkPreview() string { return In(i18n.Locale()).DeepLinkPreview() }
+
+// DeepLinkPreview says "Fetch preview"
+// in the language of msgs.
+func (msgs Messages) DeepLinkPreview() string {
+	return Catalog.Format(msgs.locale, "deepLinkPreview", nil)
+}
+
+// DeepLinkPlayEpisode says "Play episode"
+// in the language the app shows.
+func DeepLinkPlayEpisode() string { return In(i18n.Locale()).DeepLinkPlayEpisode() }
+
+// DeepLinkPlayEpisode says "Play episode"
+// in the language of msgs.
+func (msgs Messages) DeepLinkPlayEpisode() string {
+	return Catalog.Format(msgs.locale, "deepLinkPlayEpisode", nil)
+}
+
+// DeepLinkPlayAtTime says "Play from {time}"
+// in the language the app shows.
+func DeepLinkPlayAtTime(time_ string) string { return In(i18n.Locale()).DeepLinkPlayAtTime(time_) }
+
+// DeepLinkPlayAtTime says "Play from {time}"
+// in the language of msgs.
+func (msgs Messages) DeepLinkPlayAtTime(time_ string) string {
+	return Catalog.Format(msgs.locale, "deepLinkPlayAtTime", map[string]any{"time": time_})
+}
+
+// DeepLinkStartedAt says "Started at {time}"
+// in the language the app shows.
+func DeepLinkStartedAt(time_ string) string { return In(i18n.Locale()).DeepLinkStartedAt(time_) }
+
+// DeepLinkStartedAt says "Started at {time}"
+// in the language of msgs.
+func (msgs Messages) DeepLinkStartedAt(time_ string) string {
+	return Catalog.Format(msgs.locale, "deepLinkStartedAt", map[string]any{"time": time_})
+}
+
+// DeepLinkResumeFrom says "Resume from {time}"
+// in the language the app shows.
+func DeepLinkResumeFrom(time_ string) string { return In(i18n.Locale()).DeepLinkResumeFrom(time_) }
+
+// DeepLinkResumeFrom says "Resume from {time}"
+// in the language of msgs.
+func (msgs Messages) DeepLinkResumeFrom(time_ string) string {
+	return Catalog.Format(msgs.locale, "deepLinkResumeFrom", map[string]any{"time": time_})
+}
+
+// ShareCopyLink says "Copy link"
+// in the language the app shows.
+func ShareCopyLink() string { return In(i18n.Locale()).ShareCopyLink() }
+
+// ShareCopyLink says "Copy link"
+// in the language of msgs.
+func (msgs Messages) ShareCopyLink() string {
+	return Catalog.Format(msgs.locale, "shareCopyLink", nil)
+}
+
+// ShareCopyLinkAtTime says "Copy link at {time}"
+// in the language the app shows.
+func ShareCopyLinkAtTime(time_ string) string { return In(i18n.Locale()).ShareCopyLinkAtTime(time_) }
+
+// ShareCopyLinkAtTime says "Copy link at {time}"
+// in the language of msgs.
+func (msgs Messages) ShareCopyLinkAtTime(time_ string) string {
+	return Catalog.Format(msgs.locale, "shareCopyLinkAtTime", map[string]any{"time": time_})
+}
+
+// ShareCopyAsText says "Copy as text"
+// in the language the app shows.
+func ShareCopyAsText() string { return In(i18n.Locale()).ShareCopyAsText() }
+
+// ShareCopyAsText says "Copy as text"
+// in the language of msgs.
+func (msgs Messages) ShareCopyAsText() string {
+	return Catalog.Format(msgs.locale, "shareCopyAsText", nil)
+}
+
+// ShareLinkCopied says "Share link copied to clipboard."
+// in the language the app shows.
+func ShareLinkCopied() string { return In(i18n.Locale()).ShareLinkCopied() }
+
+// ShareLinkCopied says "Share link copied to clipboard."
+// in the language of msgs.
+func (msgs Messages) ShareLinkCopied() string {
+	return Catalog.Format(msgs.locale, "shareLinkCopied", nil)
+}
+
+// ShareTextCopied says "Share text copied to clipboard."
+// in the language the app shows.
+func ShareTextCopied() string { return In(i18n.Locale()).ShareTextCopied() }
+
+// ShareTextCopied says "Share text copied to clipboard."
+// in the language of msgs.
+func (msgs Messages) ShareTextCopied() string {
+	return Catalog.Format(msgs.locale, "shareTextCopied", nil)
+}
+
+// PodcastEpisodeNotFound says "Could not find the requested episode in this feed."
+// in the language the app shows.
+func PodcastEpisodeNotFound() string { return In(i18n.Locale()).PodcastEpisodeNotFound() }
+
+// PodcastEpisodeNotFound says "Could not find the requested episode in this feed."
+// in the language of msgs.
+func (msgs Messages) PodcastEpisodeNotFound() string {
+	return Catalog.Format(msgs.locale, "podcastEpisodeNotFound", nil)
+}

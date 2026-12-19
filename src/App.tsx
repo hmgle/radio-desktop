@@ -10,7 +10,7 @@ import { FilterBar } from "./components/FilterBar";
 import { StationList } from "./components/StationList";
 import { PlayerBar } from "./components/PlayerBar";
 import { PodcastSubtitleBar } from "./components/podcast/PodcastSubtitleBar";
-import { AddStationDialog, PlayURLDialog } from "./components/Dialogs";
+import { AddStationDialog, DeepLinkConfirmDialog, PlayURLDialog } from "./components/Dialogs";
 import { NowPlayingLayer } from "./components/NowPlayingLayer";
 import { TitleBar } from "./components/TitleBar";
 import { Toast } from "./components/Toast";
@@ -191,6 +191,7 @@ export default function App() {
       {dialog === "add-podcast" && <AddPodcastDialog onClose={() => openDialog(null)} />}
       <PodcastPreviewDialog />
       <PodcastShowSettingsDialog />
+      <DeepLinkConfirmDialog />
     </div>
   );
 }

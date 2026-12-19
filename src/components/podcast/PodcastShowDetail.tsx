@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { messages as m } from "../../locales";
 import { errorText } from "../../i18n";
 import { usePodcast, type PodcastSortKey, type PodcastStatusFilter } from "../../stores/podcast";
+import { notifyInfo } from "../../notifications";
+import { buildPodcastShowShareLink, buildPodcastShowShareText, copyToClipboard } from "../../utils/shareLink";
 import { useVirtualList } from "../../hooks/useVirtualList";
 import { BatchSelectBar, EPISODE_ROW_STRIDE, EpisodeRow, PodcastIcon } from "./EpisodeRow";
 
@@ -89,6 +91,32 @@ export function PodcastShowDetail() {
             >
               {m.podcastShowSettings()}
             </button>
+            {feed?.url && (
+              <>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (await copyToClipboard(buildPodcastShowShareLink(feed.url))) {
+                      notifyInfo(m.shareLinkCopied());
+                    }
+                  }}
+                  className="rounded-lg border border-neutral-300 px-2.5 py-1 text-xs hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                >
+                  {m.shareCopyLink()}
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (await copyToClipboard(buildPodcastShowShareText(feed))) {
+                      notifyInfo(m.shareTextCopied());
+                    }
+                  }}
+                  className="rounded-lg border border-neutral-300 px-2.5 py-1 text-xs hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                >
+                  {m.shareCopyAsText()}
+                </button>
+              </>
+            )}
             {!confirmUnsub ? (
               <button
                 type="button"

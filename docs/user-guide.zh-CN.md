@@ -150,3 +150,15 @@ macOS 使用 Cmd，Linux 和 Windows 使用 Ctrl。
 | 目录更新被拒绝 | 新目录数量骤降超过 25% 时保留旧目录，请稍后重试。 |
 
 反馈问题请附系统、架构、应用版本、复现步骤与错误详情。分享前移除令牌、私有流地址和个人信息，详见[贡献指南](../CONTRIBUTING.md)（英文）。
+
+## 深链与分享链接（`radiodesktop://`）
+
+打包版本会自动注册 `radiodesktop://` 自定义协议，支持从笔记、浏览器或聊天工具直接打开电台、播客节目或带时间戳的播客单集：
+
+- **目录电台**：`radiodesktop://station/<stationuuid>`
+- **自定义电台**（播放/保存前弹出确认）：`radiodesktop://station/custom?name=<名称>&url=<http/https地址>`
+- **播客节目**：`radiodesktop://podcast/show?feed=<RSS地址>[&fallback=<Apple链接>]`
+- **播客单集（可选时间戳）**：`radiodesktop://podcast/episode?feed=<RSS地址>&guid=<guid>[&t=754]`（无 GUID 时回退为 `&enclosure=<音频地址>`；支持 `754`、`12m34s`、`00:12:34`）
+
+可在“正在播放”详情页与播客节目页使用“复制链接”、“复制当前时间链接”和“复制分享文本”。出于安全考虑，指向本机或内网地址的外部链接会被自动拦截；未订阅的外部播客源与自定义流地址会先展示目标主机供用户确认后再发起请求或播放。
+

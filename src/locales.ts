@@ -2103,6 +2103,90 @@ export interface Messages {
    * `Storage settings`
    */
   storageManageButton(): string;
+  /**
+   * `Invalid or unsupported Radio Desktop link.`
+   */
+  deepLinkInvalid(): string;
+  /**
+   * `Blocked link pointing to a local or private network address.`
+   */
+  deepLinkBlockedHost(): string;
+  /**
+   * `This station has been delisted from the directory.`
+   */
+  deepLinkStationDelisted(): string;
+  /**
+   * `Open external link?`
+   */
+  deepLinkConfirmTitle(): string;
+  /**
+   * `Host: {host}`
+   */
+  deepLinkConfirmHost(host: string): string;
+  /**
+   * `Open or save custom radio station "{name}" from {host}?`
+   */
+  deepLinkConfirmCustomStation(name: string, host: string): string;
+  /**
+   * `Fetch and preview podcast feed from {host}?`
+   */
+  deepLinkConfirmPodcastShow(host: string): string;
+  /**
+   * `Fetch episode from unsubscribed podcast feed on {host}?`
+   */
+  deepLinkConfirmPodcastEpisode(host: string): string;
+  /**
+   * `Play once`
+   */
+  deepLinkPlayOnce(): string;
+  /**
+   * `Save & play`
+   */
+  deepLinkSaveAndPlay(): string;
+  /**
+   * `Fetch preview`
+   */
+  deepLinkPreview(): string;
+  /**
+   * `Play episode`
+   */
+  deepLinkPlayEpisode(): string;
+  /**
+   * `Play from {time}`
+   */
+  deepLinkPlayAtTime(time: string): string;
+  /**
+   * `Started at {time}`
+   */
+  deepLinkStartedAt(time: string): string;
+  /**
+   * `Resume from {time}`
+   */
+  deepLinkResumeFrom(time: string): string;
+  /**
+   * `Copy link`
+   */
+  shareCopyLink(): string;
+  /**
+   * `Copy link at {time}`
+   */
+  shareCopyLinkAtTime(time: string): string;
+  /**
+   * `Copy as text`
+   */
+  shareCopyAsText(): string;
+  /**
+   * `Share link copied to clipboard.`
+   */
+  shareLinkCopied(): string;
+  /**
+   * `Share text copied to clipboard.`
+   */
+  shareTextCopied(): string;
+  /**
+   * `Could not find the requested episode in this feed.`
+   */
+  podcastEpisodeNotFound(): string;
 }
 
 const catalog = createCatalog<Messages>({
@@ -2638,6 +2722,27 @@ const catalog = createCatalog<Messages>({
     "storageCleanupDoneWithSkipped": ["count", "size", "skipped"],
     "storageCleanupNothing": [],
     "storageManageButton": [],
+    "deepLinkInvalid": [],
+    "deepLinkBlockedHost": [],
+    "deepLinkStationDelisted": [],
+    "deepLinkConfirmTitle": [],
+    "deepLinkConfirmHost": ["host"],
+    "deepLinkConfirmCustomStation": ["name", "host"],
+    "deepLinkConfirmPodcastShow": ["host"],
+    "deepLinkConfirmPodcastEpisode": ["host"],
+    "deepLinkPlayOnce": [],
+    "deepLinkSaveAndPlay": [],
+    "deepLinkPreview": [],
+    "deepLinkPlayEpisode": [],
+    "deepLinkPlayAtTime": ["time"],
+    "deepLinkStartedAt": ["time"],
+    "deepLinkResumeFrom": ["time"],
+    "shareCopyLink": [],
+    "shareCopyLinkAtTime": ["time"],
+    "shareCopyAsText": [],
+    "shareLinkCopied": [],
+    "shareTextCopied": [],
+    "podcastEpisodeNotFound": [],
   },
   messages: {
     "en": {
@@ -3166,6 +3271,27 @@ const catalog = createCatalog<Messages>({
       "storageCleanupDoneWithSkipped": "Cleaned {count, number} items, freed {size} ({skipped, number} active items kept).",
       "storageCleanupNothing": "Nothing to clean up.",
       "storageManageButton": "Storage settings",
+      "deepLinkInvalid": "Invalid or unsupported Radio Desktop link.",
+      "deepLinkBlockedHost": "Blocked link pointing to a local or private network address.",
+      "deepLinkStationDelisted": "This station has been delisted from the directory.",
+      "deepLinkConfirmTitle": "Open external link?",
+      "deepLinkConfirmHost": "Host: {host}",
+      "deepLinkConfirmCustomStation": "Open or save custom radio station \"{name}\" from {host}?",
+      "deepLinkConfirmPodcastShow": "Fetch and preview podcast feed from {host}?",
+      "deepLinkConfirmPodcastEpisode": "Fetch episode from unsubscribed podcast feed on {host}?",
+      "deepLinkPlayOnce": "Play once",
+      "deepLinkSaveAndPlay": "Save & play",
+      "deepLinkPreview": "Fetch preview",
+      "deepLinkPlayEpisode": "Play episode",
+      "deepLinkPlayAtTime": "Play from {time}",
+      "deepLinkStartedAt": "Started at {time}",
+      "deepLinkResumeFrom": "Resume from {time}",
+      "shareCopyLink": "Copy link",
+      "shareCopyLinkAtTime": "Copy link at {time}",
+      "shareCopyAsText": "Copy as text",
+      "shareLinkCopied": "Share link copied to clipboard.",
+      "shareTextCopied": "Share text copied to clipboard.",
+      "podcastEpisodeNotFound": "Could not find the requested episode in this feed.",
     },
     "zh-CN": {
       "errorDetails": "错误详情",
@@ -3693,6 +3819,27 @@ const catalog = createCatalog<Messages>({
       "storageCleanupDoneWithSkipped": "已清理 {count, number} 项，释放 {size}（保留 {skipped, number} 项活动内容）。",
       "storageCleanupNothing": "当前没有可清理的内容。",
       "storageManageButton": "存储治理",
+      "deepLinkInvalid": "无效或不支持的 Radio Desktop 链接。",
+      "deepLinkBlockedHost": "已拦截指向本地或内网地址的外部链接。",
+      "deepLinkStationDelisted": "该电台已从目录中下架。",
+      "deepLinkConfirmTitle": "打开外部链接？",
+      "deepLinkConfirmHost": "主机：{host}",
+      "deepLinkConfirmCustomStation": "是否从 {host} 播放或保存自定义电台「{name}」？",
+      "deepLinkConfirmPodcastShow": "是否从 {host} 获取并预览未订阅的播客节目？",
+      "deepLinkConfirmPodcastEpisode": "是否从 {host} 获取未订阅播客的单集预览？",
+      "deepLinkPlayOnce": "仅播放一次",
+      "deepLinkSaveAndPlay": "保存并播放",
+      "deepLinkPreview": "获取预览",
+      "deepLinkPlayEpisode": "播放单集",
+      "deepLinkPlayAtTime": "从 {time} 开始播放",
+      "deepLinkStartedAt": "已从 {time} 开始播放",
+      "deepLinkResumeFrom": "回到 {time}",
+      "shareCopyLink": "复制链接",
+      "shareCopyLinkAtTime": "复制当前时间链接（{time}）",
+      "shareCopyAsText": "复制分享文本",
+      "shareLinkCopied": "已复制分享链接。",
+      "shareTextCopied": "已复制分享文本。",
+      "podcastEpisodeNotFound": "未在该播客订阅源中找到目标单集。",
     },
   },
 });
