@@ -16,8 +16,8 @@
 
 - **网络电台与本地目录**：同步 [Radio Browser](https://www.radio-browser.info/) 目录到本地 SQLite，离线快速按名称、国家/地区、语言、标签、码率筛选或随机抽样（单次最多 50 台）；支持收藏、最近播放（保留已下架电台）、自定义电台、直链试听以及实时 ICY 曲名与封面。
 - **播客与离线收听**：支持 Apple Podcasts 分类搜索、19 个分类榜单与随机发现；支持 RSS/Atom（可流畅解析大型订阅源，直连受限时自动改用 Apple 目录）、Apple 链接或官网订阅；提供收件箱、继续收听、稍后收听、最近收听与队列；支持断点续传下载与本地离线播放、离线存储上限与一键清理，以及 0.5x–3.0x 倍速、章节、书签、按节目独立设置和 OPML 2.0 导入导出。
-- **实时字幕、沉浸模式与桌面字幕**：支持 RSS 源自带字幕、本地 `.vtt`/`.srt` 导入导出，以及通过独立原生 `sherpa-onnx` + Silero VAD 进程按需运行的本地语音转写（内置 MP3、AAC-LC 等常见格式解码，无需 Python 或 `uv`）；提供悬浮实时字幕条（`C`）、窗口内大字号沉浸模式（`Z`，支持全屏与可选屏幕常亮）以及可置顶、支持鼠标穿透的独立桌面字幕窗口。
-- **桌面集成、分享链接与后台控制**：支持系统托盘、媒体键、Now Playing、睡眠定时（含本集结束停止）及 `radiodesktop://` 分享链接（自动拦截本机或内网地址，打开未知来源链接前会先显示域名供确认）。在 **Linux 与 macOS** 上可通过 `radio-desktop ctl` / `radioctl` 在后台控制播放、订阅状态流与搜索本地内容（不打断当前窗口焦点），也可通过 `radio-desktop mcp` 搭配内置 [Agent Skills](docs/agent-skills.zh-CN.md)（`skills/radio-desktop-*`）接入 AI 助手。（*Windows 暂不支持本地命令行/MCP 控制。*）
+- **实时字幕、沉浸模式与桌面字幕**：支持 RSS 源自带字幕、本地 `.vtt`/`.srt` 导入导出，以及通过独立原生 `sherpa-onnx` + Silero VAD Worker 按需运行的本地语音转写（内置 MP3、AAC-LC 等常见格式解码，无需 Python 或 `uv`）；提供悬浮实时字幕条（`C`）、窗口内大字号沉浸模式（`Z`，支持全屏与可选屏幕常亮）以及可置顶、支持鼠标穿透的独立桌面字幕窗口。
+- **桌面集成、分享链接与后台控制**：支持系统托盘、媒体键、Now Playing、睡眠定时（含本集结束停止）及 `radiodesktop://` 分享链接（自动拦截本机或内网地址，打开未知来源链接前会先显示域名供确认）。在 **Linux 与 macOS** 上可通过 `radio-desktop ctl` / `radioctl` 在后台控制播放、订阅 NDJSON 状态流与搜索本地内容（不打断当前窗口焦点），也可通过 `radio-desktop mcp` 搭配内置 [Agent Skills](docs/agent-skills.zh-CN.md)（`skills/radio-desktop-*`）接入 AI Agent。（*Windows 暂不支持本地 CLI / MCP 控制。*）
 - **网络代理、更新与个性设置**：支持自动跟随系统、手动 HTTP/HTTPS/SOCKS5 代理或直连（覆盖目录、播放、封面与曲目信息，应用后重启生效）；中英文界面、浅色/深色/跟随系统主题、键盘导航，以及面向可写目录安装的签名应用内更新。
 
 MP3、AAC、HLS 的支持取决于系统 WebView 和编解码器。HLS 优先使用系统支持，否则尝试内置 hls.js；手动代理与直连模式在支持时优先使用 hls.js。部分电台可能失效或有地区限制。代理配置与平台限制见[网络代理说明](docs/user-guide.zh-CN.md#网络代理)。
@@ -63,7 +63,7 @@ MP3、AAC、HLS 的支持取决于系统 WebView 和编解码器。HLS 优先使
 ## 文档导航
 
 - [用户指南](docs/user-guide.zh-CN.md)（[English](docs/user-guide.md)）— 电台、播客、首次本地转写、[HE-AAC/Opus/HLS 转写 FFmpeg 配置](docs/user-guide.zh-CN.md#为播客转写配置-ffmpeg)、沉浸模式与桌面字幕、分享链接、快捷键、离线存储与备份、网络代理及常见问题。
-- [Agent Skills 使用指南](docs/agent-skills.zh-CN.md)（[English](docs/agent-skills.md)）— 通过 `radio-desktop mcp`、`radio-desktop ctl` 与内置 [Agent Skills](skills/README.md) 接入 AI 助手（Linux / macOS）。
+- [Agent Skills 使用指南](docs/agent-skills.zh-CN.md)（[English](docs/agent-skills.md)）— 通过 `radio-desktop mcp`、`radio-desktop ctl` 与内置 [Agent Skills](skills/README.md) 接入 AI Agent（Linux / macOS）。
 - [开发与架构指南](docs/development.md)（英文）— 详细[专题架构图](docs/development.md#architecture)、[模块地图](docs/development.md#source-map)、检查命令与打包说明。
 - [更新日志](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md)（英文）
 
@@ -75,7 +75,7 @@ flowchart LR
   Overlay["桌面悬浮字幕\n（独立窗口）"]
   Service["Go 应用服务\n目录 · 播客 · 网络 · ICY · 本地控制"]
   Storage[("本地数据\nSQLite · 离线音频 · 字幕缓存 · 模型")]
-  Worker["独立语音进程\n(sherpa-onnx + Silero VAD)"]
+  Worker["独立语音 Worker\n(sherpa-onnx + Silero VAD)"]
   Net["外部网络服务\nRadio Browser · 音频流 · RSS / Apple · 更新"]
   Desktop["桌面与系统集成\n托盘 · 媒体键 · Now Playing · radiodesktop://"]
   Control["后台控制（Linux / macOS）\nctl / radioctl · mcp · Agent Skills"]
@@ -87,7 +87,7 @@ flowchart LR
   Service <--> Worker
   Service <--> Net
   Service <--> Desktop
-  Control -->|本机私有通信| Service
+  Control -->|本地 Unix Socket IPC| Service
 ```
 
 电台目录、收藏、历史、播客元数据与偏好保存在本地 SQLite（`radio.db`），离线播客音频、字幕缓存与可选语音模型则分目录存放于磁盘。缓存浏览与**已下载播客单集**支持离线使用；收听直播电台、未下载播客、同步目录及上报点击（目录电台开始播放时向 Radio Browser 上报一次）需要网络连接。隐私与备份见[网络与本地数据](docs/user-guide.zh-CN.md#网络与本地数据)，播放网络路径、转写字幕流程及后台控制与链接打开的专题图见[开发指南架构章节](docs/development.md#architecture)。

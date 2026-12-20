@@ -62,7 +62,7 @@
 | --- | --- | --- | --- | --- |
 | macOS | 支持 | 支持 | 支持 | 弹出时不抢占当前应用焦点（`ShowInactive`） |
 | Windows 10/11 | 支持 | 支持 | 支持 | 置顶分层 WebView2 窗口 |
-| Linux X11 | 支持 | 需桌面合成器 | 支持 | 未开启合成器（Compositor）时可在设置中选择「纯色」背景板 |
+| Linux X11 | 支持 | 需 Compositor | 支持 | 未开启 Compositor（窗口合成器）时可在设置中选择「纯色」背景板 |
 | Linux Wayland（wlroots/KDE） | 支持（`wlr-layer-shell`） | 支持 | 支持 | 建议安装 `libgtk-layer-shell0` |
 | Linux Wayland（GNOME） | 受限 | 支持 | 支持 | GNOME Mutter 限制普通应用自主置顶与定位 |
 
@@ -79,13 +79,13 @@
 
 出于安全考虑，指向本机或局域网地址的外部链接会被自动拦截；未订阅的外部播客源与自定义流地址会先显示目标域名供你确认，再发起请求或播放。
 
-## 后台控制（命令行、MCP 与 Agent Skills）
+## 后台控制（CLI、MCP 与 Agent Skills）
 
-当 Radio Desktop 正在运行时（即使最小化或隐藏在托盘中），你可以通过命令行在后台控制播放、查看状态、搜索本地内容，或通过 MCP 接入 AI 助手，整个过程不会弹出窗口，也不会打断你当前的键盘输入焦点。
+当 Radio Desktop 正在运行时（即使最小化或隐藏在托盘中），你可以通过 CLI 在后台控制播放、查看状态、搜索本地内容，或通过 MCP 接入 AI Agent，整个过程不会弹出窗口，也不会打断你当前的键盘输入焦点。
 
-> **平台支持说明**：本地后台控制（`radio-desktop ctl` / `radioctl` 与 `radio-desktop mcp`）目前支持 **Linux 与 macOS**，使用当前用户私有的本机 Unix 套接字通信（`0700` 目录、`0600` 套接字）。**Windows 暂不支持此功能**，调用会返回 `unsupported`。
+> **平台支持说明**：本地后台控制（`radio-desktop ctl` / `radioctl` 与 `radio-desktop mcp`）目前支持 **Linux 与 macOS**，使用当前用户私有的 Unix Domain Socket（`0700` 目录、`0600` 权限）。**Windows 暂不支持此功能**，调用会返回 `unsupported`。
 
-### 命令行（`radio-desktop ctl` / `radioctl`）
+### CLI（`radio-desktop ctl` / `radioctl`）
 
 `radio-desktop ctl`（或指向 `radio-desktop` 的 `radioctl` 软链接）会直接执行并返回，不会启动新窗口：
 
@@ -135,7 +135,7 @@ awful.key({ modkey }, "p",     function() awful.spawn({"radio-desktop", "ctl", "
 
 - **默认只读**：提供播放状态查询、本地电台与播客搜索、收藏/队列读取与缓存字幕读取（不会输出私有流地址与本地文件路径，也不会自动触发语音转写）。
 - **权限边界**：MCP 权限参数只约束 MCP 服务本身；同一系统用户下具备终端执行权限的程序仍可直接运行 `radio-desktop ctl`。
-- **Agent Skills（`skills/`）**：安装官方 [Agent Skills](../skills/README.md)（`npx skills add hmgle/radio-desktop`），为 AI 助手提供避免误打断播放、按节目名分页查找单集、如实说明字幕覆盖情况等使用规范。完整权限档位与场景示例见 [Agent Skills 使用指南](agent-skills.zh-CN.md)。
+- **Agent Skills（`skills/`）**：安装官方 [Agent Skills](../skills/README.md)（`npx skills add hmgle/radio-desktop`），为 AI Agent 提供避免误打断播放、按节目名分页查找单集、如实说明字幕覆盖情况等使用规范。完整权限档位与场景示例见 [Agent Skills 使用指南](agent-skills.zh-CN.md)。
 
 ## 收藏、历史、睡眠定时与设置
 
@@ -259,7 +259,7 @@ macOS 使用 Cmd，Linux 和 Windows 使用 Ctrl。在输入框或交互控件�
 | 播客能播放，但转写提示 FFmpeg 不可用 | 查看错误详情。若出现 `SBR (HE-AAC)`，请[为播客转写配置 FFmpeg](#为播客转写配置-ffmpeg)。 |
 | 已下载单集无法离线播放 | 前往「设置 → 存储空间与缓存」确认文件未被上限规则清理或移走，必要时在「播客 → 下载」重新下载。 |
 | 按 `C` 或 `Z` 没有反应 | 确认当前加载的是已订阅或已加入收听库的播客单集（非直播电台、非未订阅临时试听），焦点不在输入框内且设置页已关闭。 |
-| Linux 下桌面悬浮字幕不透明或无法置顶 | 未开启合成器（Compositor）的 X11 请将背景板设为「纯色」；GNOME Wayland 受 Mutter 策略限制；wlroots/KDE Wayland 需安装 `libgtk-layer-shell0`。 |
+| Linux 下桌面悬浮字幕不透明或无法置顶 | 未开启 Compositor（窗口合成器）的 X11 请将背景板设为「纯色」；GNOME Wayland 受 Mutter 策略限制；wlroots/KDE Wayland 需安装 `libgtk-layer-shell0`。 |
 | Windows 下 `ctl` 或 `mcp` 返回 `unsupported` | 本地后台控制目前仅支持 Linux 与 macOS，Windows 暂不支持。 |
 | Linux 无法启动 | 安装 WebKitGTK 4.1、GTK 3 和 libpulse，在图形会话中从终端启动查看错误。 |
 | Linux 无法播放 MP3/AAC | 检查发行版的 GStreamer 编解码插件，通常涉及 plugins-good、plugins-bad、libav，名称和可用性因发行版而异。 |
