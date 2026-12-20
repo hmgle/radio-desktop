@@ -1150,3 +1150,55 @@ func TestPublicSubscriptionRefreshAndIdentity(t *testing.T) {
 		t.Fatal(dup, err)
 	}
 }
+
+func TestPublicResubscribeByAppleIDKeepsSettings(t *testing.T) {
+	for _, byAlias := range []bool{false, true} {
+		t.Run(fmt.Sprintf("alias=%v", byAlias), func(t *testing.T) {
+			st := testStore(t)
+			us := "https://podcasts.apple.com/us/podcast/show/id123"
+			cn := "https://podcasts.apple.com/cn/podcast/id123"
+			original := model.PodcastFeed{URL: us, Title: "Show"}
+			var aliases []string
+			if byAlias {
+				original.URL = "https://example.test/old"
+				aliases = []string{us}
+			}
+			old, err := st.SubscribePodcastWithAliases(model.PodcastPreview{Feed: original}, original.URL, aliases...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := model.PodcastShowSettings{Sort: "oldest", Speed: 1.75, SkipIntro: 23}
+			if _, err := st.SavePodcastShowSettings(old.ID, cfg); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.UnsubscribePodcast(old.ID); err != nil {
+				t.Fatal(err)
+			}
+			seed := model.PodcastFeed{URL: cn, Title: "Show"}
+			if byAlias {
+				seed.URL = "https://example.test/changed"
+			}
+			resumed, action, err := st.SubscribePublicFeed(seed, cn)
+			if err != nil || action != "resubscribed" || resumed.ID != old.ID || !resumed.PublicOnly || !resumed.InitialSyncPending {
+				t.Fatalf("resubscribe: %+v %s %v", resumed, action, err)
+			}
+			if got, err := st.PodcastShowSettings(resumed.ID); err != nil || got != cfg {
+				t.Fatal(got, err)
+			}
+			if got, err := st.SubscribedFeed(t.Context(), old.ID); err != nil || got.Sort != cfg.Sort {
+				t.Fatal(got, err)
+			}
+			again, action, err := st.SubscribePublicFeed(model.PodcastFeed{URL: "https://itunes.apple.com/podcast?id=123"})
+			if err != nil || action != "already_subscribed" || again.ID != old.ID || again.Revision != resumed.Revision {
+				t.Fatal(again, action, err)
+			}
+			other, action, err := st.SubscribePublicFeed(model.PodcastFeed{URL: "https://example.test/podcast/id123"})
+			if err != nil || other.ID == old.ID || action != "subscribed" {
+				t.Fatal(other, action, err)
+			}
+			if _, _, err := st.SubscribePublicFeed(model.PodcastFeed{URL: other.URL}, "https://podcasts.apple.com/gb/podcast/id123"); !errors.Is(err, ErrPodcastURLConflict) {
+				t.Fatal(err)
+			}
+		})
+	}
+}

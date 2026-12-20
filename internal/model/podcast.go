@@ -3,8 +3,36 @@ package model
 import (
 	"errors"
 	"math"
+	"net/url"
 	"os"
+	"strings"
 )
+
+// ApplePodcastID identifies the same show across storefronts and URL slugs.
+// Both directory matching and subscription writes use this identity.
+func ApplePodcastID(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "podcasts.apple.com", "itunes.apple.com":
+	default:
+		return ""
+	}
+	var id string
+	for seg := range strings.SplitSeq(u.Path, "/") {
+		if suffix, ok := strings.CutPrefix(seg, "id"); ok && suffix != "" && strings.Trim(suffix, "0123456789") == "" {
+			id = suffix
+		}
+	}
+	if id == "" {
+		if q := u.Query().Get("id"); strings.Trim(q, "0123456789") == "" {
+			id = q
+		}
+	}
+	return id
+}
 
 // PodcastTranscriptRef references a timed transcript linked from an RSS/Atom feed.
 type PodcastTranscriptRef struct {

@@ -314,6 +314,45 @@ func (s *Store) SubscribePublicFeed(seed model.PodcastFeed, aliases ...string) (
 	return feed, action, err
 }
 
+// appleFeedOwnerTx includes inactive feeds so resubscribing in a different
+// storefront keeps the ID that owns show settings, progress and downloads.
+// Resolve inside the write transaction and reject ambiguous legacy aliases.
+func appleFeedOwnerTx(tx *sql.Tx, candidates []string) (string, error) {
+	ids := make(map[string]bool)
+	for _, raw := range candidates {
+		if id := model.ApplePodcastID(raw); id != "" {
+			ids[id] = true
+		}
+	}
+	if len(ids) == 0 {
+		return "", nil
+	}
+	rows, err := tx.Query(`
+		SELECT id, url FROM podcast_feeds WHERE url LIKE '%apple.com%'
+		UNION ALL
+		SELECT feed_id, url FROM podcast_aliases WHERE url LIKE '%apple.com%'
+	`)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var owner string
+	for rows.Next() {
+		var feedID, raw string
+		if err := rows.Scan(&feedID, &raw); err != nil {
+			return "", err
+		}
+		if !ids[model.ApplePodcastID(raw)] {
+			continue
+		}
+		if owner != "" && owner != feedID {
+			return "", ErrPodcastURLConflict
+		}
+		owner = feedID
+	}
+	return owner, rows.Err()
+}
+
 func (s *Store) subscribePodcast(preview model.PodcastPreview, requestedURL string, action *string, extraAliases ...string) (model.PodcastFeed, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -350,15 +389,23 @@ func (s *Store) subscribePodcast(preview model.PodcastPreview, requestedURL stri
 			}
 		}
 	}
-	if action != nil && preview.Feed.ID != "" {
-		if ok && preview.Feed.ID != existing.ID {
-			return model.PodcastFeed{}, ErrPodcastURLConflict
-		}
-		existing, err = getPodcastFeedTx(tx, preview.Feed.ID)
+	if action != nil {
+		owner, err := appleFeedOwnerTx(tx, candidates)
 		if err != nil {
 			return model.PodcastFeed{}, err
 		}
-		ok = true
+		if owner != "" {
+			if ok && owner != existing.ID {
+				return model.PodcastFeed{}, ErrPodcastURLConflict
+			}
+			if !ok {
+				existing, err = getPodcastFeedTx(tx, owner)
+				if err != nil {
+					return model.PodcastFeed{}, err
+				}
+				ok = true
+			}
+		}
 	}
 	feed := preview.Feed
 	if action != nil && ok {

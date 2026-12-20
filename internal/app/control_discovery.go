@@ -334,16 +334,7 @@ func (s *Service) subscribePreview(ctx context.Context, e discoveryEntry) (any, 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	// Apple IDs are region independent even when no URL matches exactly.
-	subscribed, err := s.store.SubscribedPodcastURLMap()
-	if err != nil {
-		return nil, discoveryError(err)
-	}
-	candidates := []model.PodcastDirectoryItem{{CollectionViewURL: e.apple}}
-	podcast.AnnotateDirectoryItems(candidates, subscribed)
-	seed := *e.seed
-	seed.ID = candidates[0].LocalFeedID
-	feed, action, err := s.store.SubscribePublicFeed(seed, e.rss, e.apple)
+	feed, action, err := s.store.SubscribePublicFeed(*e.seed, e.rss, e.apple)
 	if err != nil {
 		return nil, discoveryError(err)
 	}
