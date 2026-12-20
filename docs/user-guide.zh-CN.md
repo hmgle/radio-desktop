@@ -209,6 +209,16 @@ Linux 下系统 MPRIS 媒体键（如 `playerctl`）继续可用；由于 MyGo �
 - **按需授权**：传入 `--allow-playback` 开启显式幂等播放控制（`play` / `pause` / `stop` / `seek_relative` / `seek_to` / `set_rate` / `play_station`，刻意不暴露 `toggle`）；传入 `--allow-library-writes` 开启收藏与队列修改。支持 `expectedSessionId` 与 `ifIdle` 防误操作保护。
 - **信任边界**：上述权限开关仅约束 MCP 桥接层；同 OS 用户下具备 shell 权限的进程仍可通过当前用户私有的本地 IPC 套接字（`0700` 目录、`0600` 套接字）直接调用 `radio-desktop ctl`。
 
+### Agent Skills（`skills/`）
+
+为了在 `radio-desktop ctl` 与 `radio-desktop mcp` 之上补齐**行为规范与发现层**，仓库内置了官方 [Agent Skills](../skills/README.md) 套件（`radio-desktop-control`、`radio-desktop-transcript`、`radio-desktop-library`）：
+
+```sh
+npx skills add hmgle/radio-desktop
+```
+
+这套 Skills 会约束 AI Agent 优先使用 MCP（无 MCP 时回退 CLI）、严守 `permission_denied` 权限边界、在控制播放时携带 `expectedSessionId` / `ifIdle` 防误打断，并如实报告播客字幕覆盖率。详见 [Agent Skills 使用指南](agent-skills.zh-CN.md)，包含权限档位配置与多种应用场景示例（如零打断回溯刚才所讲内容、搜索并总结指定播客字幕、通勤时长预算排队列、写代码时对照播客观点、外语精听跟读卡片等）。
+
 ## 深链与分享链接（`radiodesktop://`）
 
 打包版本会自动注册 `radiodesktop://` 自定义协议，支持从笔记、浏览器或聊天工具直接打开电台、播客节目或带时间戳的播客单集：

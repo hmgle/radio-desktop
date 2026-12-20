@@ -20,7 +20,7 @@ Browse stations around the world, find a favorite, and keep listening from the s
 - **Built-in podcasts & live subtitles.** Discover shows, channels, and episodes via categorized Apple Podcasts search (Top Results, Shows, Channels, and Episodes with horizontal scrollable shelves), 19 regional category charts, or random picks; subscribe via RSS/Atom (with streaming parsing for large feeds), Apple URLs, or podcast homepages; organize episodes across Inbox, Continue, Saved, History, and Queue; download episodes for offline Range playback; use chapters, timestamped bookmarks, timed VTT/SRT subtitles (RSS, local import/export, or optional on-device progressive ASR via an in-app native `sherpa-onnx` + Silero VAD worker that decodes common formats such as MP3 and AAC-LC without Python or `uv`, plus a floating live subtitle bar and searchable transcript panel), playback speed (0.5x–3.0x), per-show skip/cleanup settings, sleep at end of episode, and OPML 2.0 import/export.
 - **Your own collection.** Favorites, recently played stations, custom stations, and quick playback of a stream URL. Delisted favorites and history remain accessible.
 - **Live track information.** ICY titles and artwork when supplied by the broadcaster, plus an expanded station details view. Metadata follows stream changes and disconnects while paused.
-- **Desktop controls, CLI & MCP.** System tray, media play/pause keys, and Now Playing integration where supported; control playback, subscribe to NDJSON status updates, and query your local library in the background via `radio-desktop ctl` / `radioctl` without stealing window focus; expose read-only (or opt-in playback/library) tools to AI agents over stdio with `radio-desktop mcp`.
+- **Desktop controls, CLI, MCP & Agent Skills.** System tray, media play/pause keys, and Now Playing integration where supported; control playback, subscribe to NDJSON status updates, and query your local library in the background via `radio-desktop ctl` / `radioctl` without stealing window focus; expose read-only (or opt-in playback/library) tools to AI agents over stdio with `radio-desktop mcp`, paired with built-in [Agent Skills](docs/agent-skills.md) (`skills/radio-desktop-*`) for safe playback guards, podcast transcript summaries, and library curation.
 - **Deep links & shareable links.** Open and copy `radiodesktop://` links for radio stations, custom streams, podcast shows, and timestamped podcast episodes, with private-network SSRF guards and explicit host confirmation for unknown external sources.
 - **Desktop captions & Zen mode.** View synced podcast transcripts in a distraction-free in-app Zen mode (`Z` / fullscreen / optional keep-display-awake) or an always-on-top desktop caption overlay with remembered visibility, style presets, click-through lock, and optional global shortcuts.
 - **Comfortable listening.** Volume memory, playback fades, startup restore options, and a sleep timer.
@@ -85,6 +85,8 @@ Output goes into `build/<platform>-<architecture>/`. macOS builds produce an `.a
 See the [user guide](docs/user-guide.md) ([中文](docs/user-guide.zh-CN.md)) for shortcuts, backup instructions, network behavior, and troubleshooting.
 
 For local transcription of HE-AAC, Opus, or HLS episodes, see [when to configure FFmpeg](docs/user-guide.md#ffmpeg-for-podcast-transcription).
+
+To connect Radio Desktop to AI agents via MCP, CLI, and built-in [Agent Skills](skills/README.md), see the [Agent Skills guide](docs/agent-skills.md) ([中文](docs/agent-skills.zh-CN.md)).
 
 ## How it works
 

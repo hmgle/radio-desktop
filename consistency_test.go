@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -80,16 +81,31 @@ func TestPublicDocsDoNotCiteIgnoredDocs(t *testing.T) {
 	forbidden := []string{
 		"docs/internal/",
 		"docs/handoff-",
+		"AGENTS.md",
 	}
 	publicDocs := []string{
 		"README.md",
 		"README.zh-CN.md",
 		"CONTRIBUTING.md",
 		"CHANGELOG.md",
+		"docs/agent-skills.md",
+		"docs/agent-skills.zh-CN.md",
 		"docs/development.md",
 		"docs/user-guide.md",
 		"docs/user-guide.zh-CN.md",
 		"docs/images/README.md",
+	}
+	err := filepath.WalkDir("skills", func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if !d.IsDir() && strings.HasSuffix(path, ".md") {
+			publicDocs = append(publicDocs, filepath.ToSlash(path))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk skills: %v", err)
 	}
 	for _, rel := range publicDocs {
 		data, err := os.ReadFile(filepath.FromSlash(rel))
@@ -101,6 +117,173 @@ func TestPublicDocsDoNotCiteIgnoredDocs(t *testing.T) {
 			if strings.Contains(text, needle) {
 				t.Errorf("public document %s references internal path %q", rel, needle)
 			}
+		}
+	}
+}
+
+func TestAgentSkillsStructureAndControlCoverage(t *testing.T) {
+	entries, err := os.ReadDir("skills")
+	if err != nil {
+		t.Fatalf("read skills directory: %v", err)
+	}
+
+	nameRe := regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	mdLinkRe := regexp.MustCompile(`\]\(([^)\s]+)\)`)
+
+	var skillCount int
+	var allSkillDocs strings.Builder
+
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		skillDir := entry.Name()
+		skillPath := filepath.Join("skills", skillDir, "SKILL.md")
+		data, err := os.ReadFile(skillPath)
+		if err != nil {
+			t.Fatalf("skill directory %q missing SKILL.md: %v", skillDir, err)
+		}
+		skillCount++
+
+		text := string(data)
+		if !strings.HasPrefix(text, "---\n") {
+			t.Errorf("%s must begin with YAML frontmatter", skillPath)
+			continue
+		}
+		rest := text[len("---\n"):]
+		endIdx := strings.Index(rest, "\n---\n")
+		if endIdx < 0 {
+			t.Errorf("%s has unterminated YAML frontmatter", skillPath)
+			continue
+		}
+		frontmatter := rest[:endIdx]
+
+		var fmName, fmDesc string
+		lines := strings.Split(frontmatter, "\n")
+		for i := 0; i < len(lines); i++ {
+			line := lines[i]
+			if v, ok := strings.CutPrefix(line, "name:"); ok {
+				fmName = strings.TrimSpace(v)
+			} else if v, ok := strings.CutPrefix(line, "description:"); ok {
+				val := strings.TrimSpace(v)
+				if val == ">" || val == ">-" || val == "|" || val == "|-" {
+					var parts []string
+					for i+1 < len(lines) && (strings.HasPrefix(lines[i+1], " ") || strings.HasPrefix(lines[i+1], "\t")) {
+						i++
+						parts = append(parts, strings.TrimSpace(lines[i]))
+					}
+					fmDesc = strings.TrimSpace(strings.Join(parts, " "))
+				} else {
+					fmDesc = strings.Trim(val, `"'`)
+				}
+			}
+		}
+
+		if fmName == "" {
+			t.Errorf("%s frontmatter missing name", skillPath)
+		} else if fmName != skillDir {
+			t.Errorf("%s frontmatter name %q does not match directory %q", skillPath, fmName, skillDir)
+		} else if !nameRe.MatchString(fmName) {
+			t.Errorf("%s frontmatter name %q must be lowercase hyphenated", skillPath, fmName)
+		}
+		if fmDesc == "" {
+			t.Errorf("%s frontmatter missing description", skillPath)
+		}
+	}
+
+	if skillCount == 0 {
+		t.Fatal("expected at least one skill directory under skills/")
+	}
+
+	// Verify all local links inside skills/**/*.md and main user docs resolve.
+	docPaths := []string{
+		"README.md",
+		"README.zh-CN.md",
+		"docs/user-guide.md",
+		"docs/user-guide.zh-CN.md",
+		"docs/agent-skills.md",
+		"docs/agent-skills.zh-CN.md",
+	}
+	err = filepath.WalkDir("skills", func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if !d.IsDir() && strings.HasSuffix(path, ".md") {
+			docPaths = append(docPaths, path)
+			content, readErr := os.ReadFile(path)
+			if readErr != nil {
+				return readErr
+			}
+			allSkillDocs.Write(content)
+			allSkillDocs.WriteByte('\n')
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk skills: %v", err)
+	}
+
+	for _, docPath := range docPaths {
+		data, err := os.ReadFile(docPath)
+		if err != nil {
+			t.Fatalf("read %s: %v", docPath, err)
+		}
+		baseDir := filepath.Dir(docPath)
+		for _, match := range mdLinkRe.FindAllStringSubmatch(string(data), -1) {
+			raw := match[1]
+			if strings.HasPrefix(raw, "#") || strings.Contains(raw, "://") || strings.HasPrefix(raw, "mailto:") {
+				continue
+			}
+			cleanPath := raw
+			if idx := strings.IndexByte(cleanPath, '#'); idx >= 0 {
+				cleanPath = cleanPath[:idx]
+			}
+			if cleanPath == "" {
+				continue
+			}
+			target := filepath.Join(baseDir, filepath.FromSlash(cleanPath))
+			if _, statErr := os.Stat(target); statErr != nil {
+				t.Errorf("%s has broken local link %q (resolved %s): %v", docPath, raw, target, statErr)
+			}
+		}
+	}
+
+	// Ensure every MCP tool defined in internal/control/mcp.go is documented in skills/.
+	mcpSrc, err := os.ReadFile("internal/control/mcp.go")
+	if err != nil {
+		t.Fatalf("read internal/control/mcp.go: %v", err)
+	}
+	mcpToolRe := regexp.MustCompile(`(?m)^\s*Name:\s*"([a-z0-9_]+)",`)
+	mcpMatches := mcpToolRe.FindAllStringSubmatch(string(mcpSrc), -1)
+	if len(mcpMatches) == 0 {
+		t.Fatal("no MCP tools found in internal/control/mcp.go")
+	}
+	skillCorpus := allSkillDocs.String()
+	for _, m := range mcpMatches {
+		toolName := m[1]
+		if !strings.Contains(skillCorpus, "`"+toolName+"`") {
+			t.Errorf("MCP tool %q from internal/control/mcp.go is not documented in skills/", toolName)
+		}
+	}
+
+	// Ensure every stable protocol error code is documented in skills/radio-desktop-control/references/protocol-and-errors.md.
+	protoSrc, err := os.ReadFile("internal/control/protocol.go")
+	if err != nil {
+		t.Fatalf("read internal/control/protocol.go: %v", err)
+	}
+	protoErrRe := regexp.MustCompile(`(?m)^\s*Code[A-Za-z]+\s*=\s*"([a-z0-9_]+)"`)
+	protoMatches := protoErrRe.FindAllStringSubmatch(string(protoSrc), -1)
+	if len(protoMatches) == 0 {
+		t.Fatal("no error codes found in internal/control/protocol.go")
+	}
+	errRef, err := os.ReadFile("skills/radio-desktop-control/references/protocol-and-errors.md")
+	if err != nil {
+		t.Fatalf("read protocol-and-errors.md: %v", err)
+	}
+	for _, m := range protoMatches {
+		code := m[1]
+		if !strings.Contains(string(errRef), "`"+code+"`") {
+			t.Errorf("protocol error code %q from internal/control/protocol.go is not documented in protocol-and-errors.md", code)
 		}
 	}
 }

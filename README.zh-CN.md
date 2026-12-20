@@ -18,7 +18,7 @@ Radio Desktop 是 [radio-cli](https://github.com/hmgle/radio-cli) 的 GUI 姊妹
 - **内置播客与本地实时字幕**：支持 Apple Podcasts 分类聚合搜索（按最佳结果、节目、频道、单集分区展示，支持横向滚轮/箭头翻页与频道下钻）、19 个分类榜单、地区切换与随机发现；支持 RSS/Atom（流式解析超大源）、Apple 链接或播客官网自动发现并预览订阅；提供收件箱、继续收听、稍后收听、历史与队列视图；支持离线断点续传下载、章节、时间戳书签、VTT/SRT 同步字幕（支持 RSS、本地导入/导出，以及应用内按需一键安装的原生 `sherpa-onnx` + Silero VAD 渐进式实时语音字幕，无需 Python/`uv`，内置 MP3、AAC-LC 等常见格式的解码器，配悬浮字幕条与全文搜索）、0.5x–3.0x 倍速、按节目跳过片头片尾与自动清理、本集结束休眠以及 OPML 2.0 导入导出。
 - **个人收藏**：收藏、最近播放、自定义电台及直接播放流链接；收藏和历史中保留已下架电台。
 - **曲目信息**：显示电台提供的 ICY 曲名、封面和电台详情；切流重置旧信息，暂停断开元数据连接。
-- **桌面集成、后台控制与 MCP**：支持系统托盘、媒体播放/暂停键与 Now Playing；支持通过 `radio-desktop ctl` / `radioctl` 在后台不抢占焦点地控制播放、订阅 NDJSON 状态流及查询本地库，并通过 `radio-desktop mcp` 为 AI Agent 提供默认只读（可按需开启播放/库写入）的 stdio MCP 工具。
+- **桌面集成、后台控制、MCP 与 Agent Skills**：支持系统托盘、媒体播放/暂停键与 Now Playing；支持通过 `radio-desktop ctl` / `radioctl` 在后台不抢占焦点地控制播放、订阅 NDJSON 状态流及查询本地库，并通过 `radio-desktop mcp` 为 AI Agent 提供默认只读（可按需开启播放/库写入）的 stdio MCP 工具，配套仓库内置的 [Agent Skills](docs/agent-skills.zh-CN.md)（`skills/radio-desktop-*`）补齐安全行为规范、播客字幕总结与库编排能力。
 - **深链与分享链接**：支持注册、打开与复制 `radiodesktop://` 电台、自定义流、播客节目与带时间戳的单集链接，内置私网/本机 SSRF 拦截与未知外部源主机确认。
 - **桌面悬浮字幕与沉浸模式**：复用本地字幕管线提供窗口内大字号沉浸模式（Zen Mode，快捷键 `Z`、全屏与可选屏幕常亮）以及独立置顶桌面悬浮字幕窗口（手动开关并记忆状态、样式定制、鼠标穿透锁定与可选全局快捷键）。
 - **收听体验**：音量记忆、淡入淡出、启动恢复、睡眠定时器。
@@ -83,6 +83,8 @@ bun run build
 [用户指南](docs/user-guide.zh-CN.md)介绍快捷键、备份、网络行为与故障排查，也提供[英文版](docs/user-guide.md)。
 
 如需在本地转写 HE-AAC、Opus 或 HLS 格式的单集，请参阅[为播客转写配置 FFmpeg](docs/user-guide.zh-CN.md#为播客转写配置-ffmpeg)。
+
+如需通过 MCP、CLI 与内置 [Agent Skills](skills/README.md) 将 Radio Desktop 接入 AI Agent，请参阅 [Agent Skills 使用指南](docs/agent-skills.zh-CN.md)（[English](docs/agent-skills.md)）。
 
 ## 架构
 

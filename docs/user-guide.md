@@ -219,6 +219,16 @@ Configure your MCP client to spawn `radio-desktop mcp`:
 - **Opt-in permissions**: pass `--allow-playback` for explicit idempotent playback tools (`play`, `pause`, `stop`, `seek_relative`, `seek_to`, `set_rate`, `play_station`; `toggle` is intentionally omitted) and `--allow-library-writes` for favorites/queue edits. Use `expectedSessionId` and `ifIdle` to avoid interrupting manual playback.
 - **Trust boundary**: these flags govern the MCP bridge only; any process running as the same OS user with shell access can still invoke `radio-desktop ctl` directly over the user-private local IPC socket (`0700` dir, `0600` socket).
 
+### Agent Skills (`skills/`)
+
+To add the **behavior and discovery layer** on top of `radio-desktop ctl` and `radio-desktop mcp`, this repository ships a suite of official [Agent Skills](../skills/README.md) (`radio-desktop-control`, `radio-desktop-transcript`, and `radio-desktop-library`):
+
+```sh
+npx skills add hmgle/radio-desktop
+```
+
+They teach AI agents to prefer MCP with CLI fallback, never bypass MCP `permission_denied`, guard playback changes with `expectedSessionId` / `ifIdle`, and report podcast transcript coverage honestly. See the [Agent Skills guide](agent-skills.md) for permission profiles and real-world workflows (such as recapping the last 90 seconds, summarizing a subscribed episode's transcript, time-budgeted queue curation, coding-while-listening comparisons, and language shadowing).
+
 ## Deep links and shareable links (`radiodesktop://`)
 
 Packaged builds register the `radiodesktop://` custom URL scheme so you can bookmark, share, or open stations and podcast episodes directly from other apps:
