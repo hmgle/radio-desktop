@@ -121,6 +121,62 @@ func TestPublicDocsDoNotCiteIgnoredDocs(t *testing.T) {
 	}
 }
 
+// parseSkillFrontmatterSubset extracts `name` and `description` from the minimal
+// SKILL.md frontmatter subset used in this repo (single-line values or indented
+// block scalars `>` / `>-` / `|` / `|-`), normalizing CRLF for Windows checkouts.
+// It intentionally avoids adding a third-party YAML parser dependency to go.mod
+// and is not a full YAML 1.2 validator.
+func parseSkillFrontmatterSubset(raw string) (name, desc string, ok bool) {
+	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+	if len(lines) < 3 || strings.TrimSpace(lines[0]) != "---" {
+		return "", "", false
+	}
+	endLine := -1
+	for i := 1; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i]) == "---" {
+			endLine = i
+			break
+		}
+	}
+	if endLine < 0 {
+		return "", "", false
+	}
+	fmLines := lines[1:endLine]
+	for i := 0; i < len(fmLines); i++ {
+		line := fmLines[i]
+		if v, found := strings.CutPrefix(line, "name:"); found {
+			name = strings.Trim(strings.TrimSpace(v), `"'`)
+		} else if v, found := strings.CutPrefix(line, "description:"); found {
+			val := strings.TrimSpace(v)
+			if val == ">" || val == ">-" || val == "|" || val == "|-" {
+				var parts []string
+				for i+1 < len(fmLines) && (strings.HasPrefix(fmLines[i+1], " ") || strings.HasPrefix(fmLines[i+1], "\t")) {
+					i++
+					parts = append(parts, strings.TrimSpace(fmLines[i]))
+				}
+				desc = strings.TrimSpace(strings.Join(parts, " "))
+			} else {
+				desc = strings.Trim(val, `"'`)
+			}
+		}
+	}
+	return name, desc, true
+}
+
+func TestParseSkillFrontmatterSubsetCRLF(t *testing.T) {
+	crlf := "---\r\nname: sample-skill\r\ndescription: >-\r\n  First line\r\n  second line.\r\n---\r\n# Body\r\n"
+	name, desc, ok := parseSkillFrontmatterSubset(crlf)
+	if !ok || name != "sample-skill" || desc != "First line second line." {
+		t.Fatalf("unexpected CRLF parse result: ok=%v name=%q desc=%q", ok, name, desc)
+	}
+	eofClose := "---\nname: eof-skill\ndescription: \"One line\"\n---"
+	name, desc, ok = parseSkillFrontmatterSubset(eofClose)
+	if !ok || name != "eof-skill" || desc != "One line" {
+		t.Fatalf("unexpected EOF-closed parse result: ok=%v name=%q desc=%q", ok, name, desc)
+	}
+}
+
 func TestAgentSkillsStructureAndControlCoverage(t *testing.T) {
 	entries, err := os.ReadDir("skills")
 	if err != nil {
@@ -145,38 +201,10 @@ func TestAgentSkillsStructureAndControlCoverage(t *testing.T) {
 		}
 		skillCount++
 
-		text := string(data)
-		if !strings.HasPrefix(text, "---\n") {
-			t.Errorf("%s must begin with YAML frontmatter", skillPath)
+		fmName, fmDesc, ok := parseSkillFrontmatterSubset(string(data))
+		if !ok {
+			t.Errorf("%s must begin with a delimited frontmatter block (--- ... ---)", skillPath)
 			continue
-		}
-		rest := text[len("---\n"):]
-		endIdx := strings.Index(rest, "\n---\n")
-		if endIdx < 0 {
-			t.Errorf("%s has unterminated YAML frontmatter", skillPath)
-			continue
-		}
-		frontmatter := rest[:endIdx]
-
-		var fmName, fmDesc string
-		lines := strings.Split(frontmatter, "\n")
-		for i := 0; i < len(lines); i++ {
-			line := lines[i]
-			if v, ok := strings.CutPrefix(line, "name:"); ok {
-				fmName = strings.TrimSpace(v)
-			} else if v, ok := strings.CutPrefix(line, "description:"); ok {
-				val := strings.TrimSpace(v)
-				if val == ">" || val == ">-" || val == "|" || val == "|-" {
-					var parts []string
-					for i+1 < len(lines) && (strings.HasPrefix(lines[i+1], " ") || strings.HasPrefix(lines[i+1], "\t")) {
-						i++
-						parts = append(parts, strings.TrimSpace(lines[i]))
-					}
-					fmDesc = strings.TrimSpace(strings.Join(parts, " "))
-				} else {
-					fmDesc = strings.Trim(val, `"'`)
-				}
-			}
 		}
 
 		if fmName == "" {
