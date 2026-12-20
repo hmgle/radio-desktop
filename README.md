@@ -2,7 +2,7 @@
   <img src="resources/icon.svg" width="104" alt="Radio Desktop logo">
 </p>
 <h1 align="center">Radio Desktop</h1>
-<p align="center">Internet radio and podcasts, at home on your desktop.</p>
+<p align="center">Internet radio, podcasts, offline audio, and live captions on your desktop.</p>
 <p align="center">
   <a href="LICENSE"><img alt="License: GPL v3" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
   <img alt="Platforms: macOS, Linux and Windows" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey">
@@ -10,22 +10,17 @@
 </p>
 <p align="center">English · <a href="README.zh-CN.md">简体中文</a></p>
 
-Browse stations around the world, find a favorite, and keep listening from the system tray. Radio Desktop is the GUI sibling of [radio-cli](https://github.com/hmgle/radio-cli), built with Go, React, and [MyGo](https://github.com/egoist/mygo). It uses your system WebView for audio: no external player, mpv, or FFmpeg installation is required for everyday listening.
+Browse global radio stations, follow and download podcasts for offline listening, read synced on-device captions or Zen mode transcripts, and control playback from the tray, deep links, CLI, or MCP. Radio Desktop is the GUI sibling of [radio-cli](https://github.com/hmgle/radio-cli), built with Go, React, and [MyGo](https://github.com/egoist/mygo). Everyday listening uses your system WebView for audio—no external player, mpv, or FFmpeg installation is required.
 
 ![Radio Desktop station browser in the light theme on Linux](docs/images/stations-light.png)
 
 ## Features
 
-- **A local radio catalog.** Search the [Radio Browser](https://www.radio-browser.info/) directory by station name, country, language, or tag. Filter by bitrate and sort by popularity, votes, name, bitrate, or randomly (one sample of up to 50, replaced with Shuffle). A small initial catalog is followed by a full background sync.
-- **Built-in podcasts & live subtitles.** Discover shows, channels, and episodes via categorized Apple Podcasts search (Top Results, Shows, Channels, and Episodes with horizontal scrollable shelves), 19 regional category charts, or random picks; subscribe via RSS/Atom (with streaming parsing for large feeds), Apple URLs, or podcast homepages; organize episodes across Inbox, Continue, Saved, History, and Queue; download episodes for offline Range playback; use chapters, timestamped bookmarks, timed VTT/SRT subtitles (RSS, local import/export, or optional on-device progressive ASR via an in-app native `sherpa-onnx` + Silero VAD worker that decodes common formats such as MP3 and AAC-LC without Python or `uv`, plus a floating live subtitle bar and searchable transcript panel), playback speed (0.5x–3.0x), per-show skip/cleanup settings, sleep at end of episode, and OPML 2.0 import/export.
-- **Your own collection.** Favorites, recently played stations, custom stations, and quick playback of a stream URL. Delisted favorites and history remain accessible.
-- **Live track information.** ICY titles and artwork when supplied by the broadcaster, plus an expanded station details view. Metadata follows stream changes and disconnects while paused.
-- **Desktop controls, CLI, MCP & Agent Skills.** System tray, media play/pause keys, and Now Playing integration where supported; control playback, subscribe to NDJSON status updates, and query your local library in the background via `radio-desktop ctl` / `radioctl` without stealing window focus; expose read-only (or opt-in playback/library) tools to AI agents over stdio with `radio-desktop mcp`, paired with built-in [Agent Skills](docs/agent-skills.md) (`skills/radio-desktop-*`) for safe playback guards, podcast transcript summaries, and library curation.
-- **Deep links & shareable links.** Open and copy `radiodesktop://` links for radio stations, custom streams, podcast shows, and timestamped podcast episodes, with private-network SSRF guards and explicit host confirmation for unknown external sources.
-- **Desktop captions & Zen mode.** View synced podcast transcripts in a distraction-free in-app Zen mode (`Z` / fullscreen / optional keep-display-awake) or an always-on-top desktop caption overlay with remembered visibility, style presets, click-through lock, and optional global shortcuts.
-- **Comfortable listening.** Volume memory, playback fades, startup restore options, and a sleep timer.
-- **Network proxy settings.** Automatic system proxy, a manual HTTP/HTTPS/SOCKS5 proxy, or direct connections for the catalog, playback, artwork, and track information. Restart after applying a change.
-- **Make it yours.** English and Simplified Chinese, light/dark/system themes, keyboard navigation, and optional playback animations.
+- **Internet radio & local catalog.** Sync the [Radio Browser](https://www.radio-browser.info/) directory into local SQLite for fast offline search and filtering by name, country, language, tag, bitrate, or random 50-station shuffle. Keep favorites, listening history (preserving delisted stations), custom stations, direct stream URL previews, and live ICY track titles and artwork.
+- **Podcasts & offline listening.** Discover shows, channels, and episodes via categorized Apple Podcasts search, 19 regional charts, or random picks; subscribe via RSS/Atom (streaming parser with Apple directory fallback), Apple URLs, or podcast homepages; organize across Inbox, Continue, Saved, History, and Queue; download episodes with HTTP Range resume for offline local playback, storage quotas, and one-click cleanup; use 0.5x–3.0x speed, chapters, timestamped bookmarks, per-show rules, and OPML 2.0 import/export.
+- **Live subtitles, Zen mode & desktop captions.** Follow RSS `<podcast:transcript>`, imported `.vtt`/`.srt` files, or optional on-device progressive transcription via an isolated native `sherpa-onnx` + Silero VAD worker (decoding common formats like MP3 and AAC-LC without Python or `uv`). Read captions in the floating live bar (`C`), distraction-free in-app Zen mode (`Z` with fullscreen and optional keep-display-awake), or an independent always-on-top click-through desktop caption overlay.
+- **Desktop, deep links & background control.** Integrate with the system tray, media keys, Now Playing, sleep timer (including End of episode), and `radiodesktop://` shareable deep links (with private-network SSRF guards and unknown-host confirmation). On **Linux and macOS**, control playback, stream NDJSON status, query your library without stealing focus via `radio-desktop ctl` / `radioctl`, and connect AI agents via stdio `radio-desktop mcp` paired with built-in [Agent Skills](docs/agent-skills.md) (`skills/radio-desktop-*`). *(Windows local control IPC transport is not yet supported.)*
+- **Network proxies, updates & customization.** Automatic system proxy, manual HTTP/HTTPS/SOCKS5 proxy, or direct mode across catalog, playback, artwork, and metadata (restart after changing); English and Simplified Chinese UI; light/dark/system themes; keyboard navigation; and Ed25519-signed in-app updates for writable installs.
 
 MP3, AAC, and HLS playback depends on the system WebView and installed codecs. HLS uses native support when available, with bundled hls.js as a fallback; Manual and Direct proxy modes prefer hls.js when supported. Some stations may be unavailable or restricted in your region. See [network proxies](docs/user-guide.md#network-proxies) for configuration and platform limits.
 
@@ -79,30 +74,40 @@ Output goes into `build/<platform>-<architecture>/`. macOS builds produce an `.a
 
 1. Wait for the initial catalog, or select **Update catalog** in the sidebar.
 2. Search or filter the list, then click a station to play. Use the heart to save a favorite.
-3. Open **Play URL** to try a direct MP3/AAC/HLS stream, **Add station** to save one, or switch to **Podcasts** in the sidebar to discover, subscribe, queue, and download shows.
-4. Open **Settings** to choose a language, theme, startup behavior, and close behavior. Closing the window hides it to the tray by default; use **Quit** in the tray or app menu to exit.
+3. Open **Play URL** to try a direct MP3/AAC/HLS stream, **Add station** to save one, or switch to **Podcasts** in the sidebar to discover, subscribe, queue, download, and caption shows.
+4. Open **Settings** to choose a language, theme, startup/close behavior, subtitles, storage cap, and proxy. Closing the window hides it to the tray by default; use **Quit** in the tray or app menu to exit.
 
-See the [user guide](docs/user-guide.md) ([中文](docs/user-guide.zh-CN.md)) for shortcuts, backup instructions, network behavior, and troubleshooting.
+## Documentation
 
-For local transcription of HE-AAC, Opus, or HLS episodes, see [when to configure FFmpeg](docs/user-guide.md#ffmpeg-for-podcast-transcription).
-
-To connect Radio Desktop to AI agents via MCP, CLI, and built-in [Agent Skills](skills/README.md), see the [Agent Skills guide](docs/agent-skills.md) ([中文](docs/agent-skills.zh-CN.md)).
+- [User guide](docs/user-guide.md) ([简体中文](docs/user-guide.zh-CN.md)) — radio, podcasts, first-time transcription setup, [FFmpeg for HE-AAC/Opus/HLS](docs/user-guide.md#ffmpeg-for-podcast-transcription), Zen mode & desktop captions, deep links, shortcuts, offline storage/backup, network proxies, and troubleshooting.
+- [Agent Skills guide](docs/agent-skills.md) ([简体中文](docs/agent-skills.zh-CN.md)) — connecting AI agents via `radio-desktop mcp`, `radio-desktop ctl`, and built-in [Agent Skills](skills/README.md) (Linux and macOS).
+- [Development guide](docs/development.md) — detailed [architecture diagrams](docs/development.md#architecture), [source map](docs/development.md#source-map), checks, and packaging.
+- [Changelog](CHANGELOG.md) (Chinese) · [Contributing](CONTRIBUTING.md)
 
 ## How it works
 
 ```mermaid
 flowchart LR
-  UI[React interface] <-->|Typed MyGo IPC| Service[Go application service]
-  UI --> Player[WebView audio / hls.js]
-  Service <--> DB[(Local SQLite catalog and preferences)]
-  Service <--> Directory[Radio Browser API]
-  Service --> ICY[ICY metadata connection]
-  Player --> Streams[Station streams]
-  ICY --> Streams
-  Service --> Desktop[Tray / media controls / Now Playing]
+  MainUI["Main Window\nReact / Zustand + WebView Audio / hls.js"]
+  Overlay["Desktop Caption Overlay\n(independent window)"]
+  Service["Go Application Service\nCatalog · Podcasts · Network · ICY · Control"]
+  Storage[("Local Data\nSQLite v5 · Offline Audio · Cache · Models")]
+  Worker["Isolated Speech Worker\n(sherpa-onnx + Silero VAD)"]
+  Net["External Services\nRadio Browser · Streams · RSS / Apple · Updates"]
+  Desktop["OS Integration\nTray · Media Keys · Now Playing · radiodesktop://"]
+  Control["Background Control (Linux / macOS)\nctl / radioctl · mcp · Agent Skills"]
+
+  MainUI <-->|MyGo IPC / Control Bridge / Fetch & Range| Service
+  MainUI -->|Direct WebView Audio| Net
+  Service -->|Caption frames| Overlay
+  Service <--> Storage
+  Service <--> Worker
+  Service <--> Net
+  Service <--> Desktop
+  Control -->|Per-user Unix IPC| Service
 ```
 
-Search, favorites, and history are stored locally. Listening needs an internet connection; Radio Browser receives a station click report when a directory station starts playing. Stream and artwork providers receive the requests needed for playback. See [network and local data](docs/user-guide.md#network-and-local-data).
+Catalog data, favorites, history, podcast metadata, and preferences live locally in SQLite v5 (`radio.db`), while offline podcast audio, cached transcripts, and optional speech models are stored as separate files. Cached browsing and **downloaded podcast episodes** work offline; live radio streams, un-downloaded podcasts, directory sync, and click reports (sent to Radio Browser when a directory station starts playing) require an internet connection. See [network and local data](docs/user-guide.md#network-and-local-data) for privacy and backup details, and the [architecture guide](docs/development.md#architecture) for detailed media/network, transcription/caption, and control/deep-link flows.
 
 ## Contributing
 
