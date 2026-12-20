@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"sync/atomic"
+	"time"
 )
 
 // Client sends versioned JSON requests over a Transport to the running
@@ -26,9 +27,14 @@ func NewClient(transport Transport) *Client {
 	}
 }
 
+// Leave time for the server to encode and send a structured timeout response.
+func clientTimeout(method string) time.Duration {
+	return methodTimeout(method) + 2*time.Second
+}
+
 // Call executes one RPC request and unmarshals the server's data payload into out (if non-nil).
 func (c *Client) Call(ctx context.Context, method string, params any, out any) (Response, error) {
-	ctx, cancel := context.WithTimeout(ctx, methodTimeout(method))
+	ctx, cancel := context.WithTimeout(ctx, clientTimeout(method))
 	defer cancel()
 	conn, err := c.transport.Dial(ctx)
 	if err != nil {

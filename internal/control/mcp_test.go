@@ -252,8 +252,17 @@ func TestMCPDownloadPermissionIsolation(t *testing.T) {
 }
 
 func TestCapabilitiesAndMethodBudgets(t *testing.T) {
-	if methodTimeout("status") != 5*time.Second || methodTimeout("podcasts.preview") != 65*time.Second || methodTimeout("podcasts.search") != 30*time.Second {
-		t.Fatal("incorrect RPC deadlines")
+	for method, seconds := range map[string]time.Duration{
+		"status": 5, "transcript.search": 20, "podcasts.search": 30,
+		"podcasts.preview": 65, "podcasts.subscribe": 65,
+	} {
+		want := seconds * time.Second
+		if got := methodTimeout(method); got != want {
+			t.Errorf("%s server timeout = %v, want %v", method, got, want)
+		}
+		if got := clientTimeout(method); got != want+2*time.Second {
+			t.Errorf("%s client timeout = %v, want %v", method, got, want+2*time.Second)
+		}
 	}
 	tr := newTestTransport(t, "caps.sock")
 	srv := NewServer(tr, newFakeBackend(), nil)
