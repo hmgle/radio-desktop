@@ -1,0 +1,35 @@
+package control
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestPodcastCommands(t *testing.T) {
+	tr := newTestTransport(t, "cli.sock")
+	srv := NewServer(tr, newFakeBackend(), func(ctx context.Context, method string, p json.RawMessage) (any, bool, error) {
+		return map[string]any{"method": method, "params": p}, true, nil
+	})
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	for _, tc := range []struct{ args, want string }{
+		{"capabilities", "appVersion"}, {"feeds list news --limit 2", "feeds.list"}, {"feeds get show", "feedId"},
+		{"episodes search test --feed-id f --view history --downloaded-only --status played", "episodes.query"},
+		{"episodes search test", "episodes.search"}, {"episodes get id", "episodes.get"},
+		{"episodes play a --session-id 5 --if-idle --start-at-ms 0", `"startAtMs":0`},
+		{"podcasts search --country=US test --limit 3", "podcasts.search"}, {"podcasts preview opaque", "candidateId"},
+		{"podcasts subscribe token", "previewId"}, {"transcripts search hello --episode-id a --episode-id b --scope recent --max-episodes 9", `"episodeIds":["a","b"]`},
+		{"episodes play a --from-start --start-at-ms 20", ""}, {"episodes search --view unknown", ""}, {"podcasts preview --url https://private.test", ""}, {"transcripts search", ""}, {"episodes get", ""},
+	} {
+		var buf bytes.Buffer
+		code := RunCLI(append(strings.Fields(tc.args), "--json"), CLIOptions{Transport: tr, Stdout: &buf, Stderr: &buf})
+		if !json.Valid(buf.Bytes()) || strings.Contains(buf.String(), "private.test") || tc.want == "" && code != 2 || tc.want != "" && (code != 0 || !strings.Contains(buf.String(), tc.want)) {
+			t.Fatalf("%s: %d %s", tc.args, code, buf.String())
+		}
+	}
+}

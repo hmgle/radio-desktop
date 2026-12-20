@@ -86,8 +86,8 @@ func RunCLI(args []string, opts CLIOptions) int {
 		return runStations(ctx, client, rest, stdout, stderr, jsonOut)
 	case "favorites":
 		return runFavorites(ctx, client, rest, stdout, stderr, jsonOut)
-	case "episodes":
-		return runEpisodes(ctx, client, rest, stdout, stderr, jsonOut)
+	case "capabilities", "feeds", "podcasts", "episodes", "transcripts":
+		return runPodcastCommand(ctx, client, cleaned, stdout, stderr, jsonOut)
 	case "queue":
 		return runQueue(ctx, client, rest, stdout, stderr, jsonOut)
 	case "downloads":
@@ -501,31 +501,6 @@ func runFavorites(ctx context.Context, client *Client, args []string, stdout, st
 	}
 }
 
-func runEpisodes(ctx context.Context, client *Client, args []string, stdout, stderr io.Writer, jsonOut bool) int {
-	if len(args) == 0 || args[0] != "search" {
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "episodes requires subcommand: search"), 2)
-	}
-	limit, offset, pos, err := parsePaginationFlags(args[1:])
-	if err != nil {
-		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
-	}
-	var page EpisodePage
-	if _, err := client.Call(ctx, "episodes.search", SearchParams{
-		Query:  strings.Join(pos, " "),
-		Limit:  limit,
-		Offset: offset,
-	}, &page); err != nil {
-		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
-	}
-	if jsonOut {
-		return writeJSON(stdout, page)
-	}
-	for _, ep := range page.Items {
-		fmt.Fprintf(stdout, "%s\t%s\t%s\n", ep.ID, ep.FeedTitle, ep.Title)
-	}
-	return 0
-}
-
 func runQueue(ctx context.Context, client *Client, args []string, stdout, stderr io.Writer, jsonOut bool) int {
 	if len(args) == 0 {
 		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "queue requires a subcommand: list | add | play-next | move | remove"), 2)
@@ -842,7 +817,18 @@ Library & query commands (read-only queries run in Go without waking the WebView
   stations play <uuid> [--if-idle] [--session-id ID]
   favorites list [--limit N] [--offset N]
   favorites add|remove <uuid>
-  episodes search <query> [--limit N] [--offset N]
+  capabilities
+  feeds list [query] [--limit N] [--offset N]
+  feeds get <feed_id>
+  episodes search [query] [--feed-id ID] [--view all|inbox|continue|history|saved]
+                  [--status all|unplayed|progress|played] [--downloaded-only] [--limit N] [--offset N]
+  episodes get <episode_id>
+  episodes play <episode_id> [--start-at-ms N | --from-start] [--if-idle] [--session-id ID]
+  transcripts search <query> [--feed-id ID] [--episode-id ID ...] [--scope all|queue|recent]
+                     [--max-episodes N] [--limit N] [--offset N]
+  podcasts search <query> [--country CC] [--limit N]   Send search terms to Apple
+  podcasts preview <candidate_id>                     Fetch public feed evidence
+  podcasts subscribe <preview_id>                     Save subscription and start sync
   queue list [--limit N] [--offset N]
   queue add|play-next|remove <episode_id>
   queue move <episode_id> <index>
@@ -852,7 +838,7 @@ Library & query commands (read-only queries run in Go without waking the WebView
   transcript [episode_id] [--from TIME] [--to TIME] [--around TIME] [--window TIME] [--limit N] [--offset N]
 
 MCP stdio bridge:
-  radio-desktop mcp [--allow-playback] [--allow-library-writes] [--allow-downloads]
+  radio-desktop mcp [--allow-playback] [--allow-library-writes] [--allow-downloads] [--allow-discovery] [--allow-subscriptions]
 
 Global flags:
   --json                                   Emit machine-readable JSON on stdout
