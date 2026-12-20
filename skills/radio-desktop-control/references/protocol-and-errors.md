@@ -121,12 +121,12 @@ features. MCP `get_capabilities` also reports bridge permissions.
 | `feed_transcript_missing` | No supported RSS captions | Check speech readiness if local transcription is authorized. |
 | `feed_transcript_failed` | Fetch, parse or cache failed | Report the failure. Avoid automatic CPU-intensive retries. |
 | `busy_transcribing` | A transcription or caption import is in progress | Wait for on-device transcription to finish before enqueuing, pausing, or cancelling its download; do not spin in a tight retry loop. |
-| `not_ready` | Main WebView is still loading or reloading | Retry once after a short delay or report temporary unavailability. |
+| `not_ready` | Playback frontend or speech resources unavailable | Check `speech_doctor` for ASR failures. Retry playback after the frontend loads. |
 | `not_found` | Station UUID, episode ID, or active subscribed episode missing (including `ephemeral:` unsubscribed auditions) | Re-query with `search_stations` / `search_episodes` / `get_playback`; for `ephemeral:` auditions, note that transcripts and queue require subscribing first. |
 | `invalid_argument` | Malformed offset, rate outside `0.5..3.0`, or missing field | Fix parameter format (e.g. signed offset, ms integers) and retry. |
 | `invalid_time_range` | Transcript `from >= to` or negative bounds | Correct time bounds so `0 <= fromMs < toMs`. |
 | `version_mismatch` | CLI/MCP binary protocol differs from running desktop app | Check for multiple installations. Align the client and app, then restart after updating. |
-| `timeout` | Frontend did not reply within timeout | Re-check `get_playback` before retrying; **never** blindly retry `seek_relative`. |
+| `timeout` | Operation exceeded its deadline | Check `get_transcription_status` before repeating ASR requests.  Re-check `get_playback` before retrying; **never** blindly retry `seek_relative`. |
 | `internal_error` | Backend, storage or Apple directory failure | Report the safe message. For directory request failures, check the desktop network and proxy settings. Directory redirects are rejected. |
 
 ## Local IPC Transport Details

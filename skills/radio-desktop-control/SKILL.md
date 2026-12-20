@@ -45,13 +45,13 @@ binary on failure, scan disks, inspect processes, or launch the GUI.
    `radio-desktop` MCP server is connected.
 2. **Use `--json` for CLI fallback.**
 3. **Respect MCP permission tiers uniformly.** In default read-only mode,
-   `tools/list` **hides** unauthorized playback, library-write, and download
+   `tools/list` **hides** unauthorized playback, library-write, transcription and download
    control tools, and calling a restricted tool directly returns
    `permission_denied`. When a supported mutating tool is **absent from
    `tools/list`** on a connected `radio-desktop` MCP server or returns
    **`permission_denied`**, do **not** bypass the MCP permission tier by
    shelling out to `radio-desktop ctl` / `radioctl`. Report which flag is
-   required (`--allow-playback`, `--allow-library-writes`, or
+   required (`--allow-playback`, `--allow-library-writes`, `--allow-transcription`, or
    `--allow-downloads`) and let the user decide. (For downloads, if even
    default read-only `list_downloads`/`get_download` are absent from
    `tools/list` or the running app returns `unsupported`, the build predates
@@ -212,7 +212,7 @@ Quick checks when commands fail:
   server supports the feature (for downloads, default read-only
   `list_downloads`/`get_download` must be present; if absent, advise upgrading
   Radio Desktop rather than adding `--allow-downloads`). Otherwise explain the
-  exact flag needed (`--allow-playback`, `--allow-library-writes`, or
+  exact flag needed (`--allow-playback`, `--allow-library-writes`, `--allow-transcription`, or
   `--allow-downloads`) without bypassing via `ctl`.
 - `not_ready`: Frontend WebView is still initializing or reloading; wait briefly
   and re-check `get_playback`.

@@ -191,3 +191,16 @@ When the user asks for "good", "clean", or "high-bitrate" stations:
 2. Prefer exact tag/country/language matches over loose substring hits.
 3. Surface existing `favorite: true` matches clearly so the user knows which
    stations are already in their collection.
+
+## Local share links and captions
+
+Pass the full `radiodesktop://` URI as `link` to `resolve_link` or use
+`ctl resolve "$link" --json`. Check `matched` and `kind` (`station`,
+`custom_station`, `podcast_show`, `podcast_episode`). Only local station
+or subscribed podcast matches provide target IDs. An unmatched episode
+may still have a local `feedId`. An episode timestamp appears as `startAtMs`.
+No URLs are returned and resolution never initiates playback or network I/O.
+
+`get_episode` includes `transcriptCoverage` (`none`, `partial`, `complete`,
+`unreadable`), optional `transcriptSource` and `hasFeedTranscript` for supported
+RSS VTT/SRT references. Only explicit acquisition can fetch or generate text.

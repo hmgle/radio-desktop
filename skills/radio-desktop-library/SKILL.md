@@ -48,7 +48,12 @@ binary on failure, scan disks, inspect processes, or launch the GUI.
    connected server. Local reads include `search_stations`, `list_favorites`,
    `list_feeds`, `get_feed`, `search_episodes`, `get_episode`,
    `search_transcripts`, `get_transcript`, `list_queue`, `list_downloads` and
-   `get_download`. For CLI fallback, request `--json`.
+   `get_download` and `resolve_link`. For CLI fallback, request `--json`.
+   For a `radiodesktop://` link, call `resolve_link` with `link` first. Use
+   matched IDs locally. Never open the link or fetch RSS to identify an
+   episode. Check `get_episode` for caption coverage and feed availability.
+   Delegate missing captions to the transcript workflow. Never set up an
+   external ASR environment or download models without explicit user approval.
 2. **Check app support and MCP permissions separately.** In `get_capabilities`,
    look for the operation in `capabilities` and check its flag in `permissions`.
    MCP hides disabled tools from `tools/list` and rejects direct calls with
@@ -62,6 +67,8 @@ binary on failure, scan disks, inspect processes, or launch the GUI.
    - `--allow-library-writes` (`libraryWrites`) enables `add_favorite`,
      `remove_favorite`, `queue_add`, `queue_play_next`, `queue_move` and
      `queue_remove`.
+   - `--allow-transcription` (`transcription`) independently permits fetching
+     feed captions and starting or cancelling on-device ASR.
    - `--allow-downloads` (`downloads`) separately enables `download_enqueue`,
      `download_pause` and `download_cancel`. Downloads can transfer data,
      write to disk and evict files under the storage quota.
