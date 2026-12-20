@@ -474,6 +474,8 @@ const (
 
 func methodTimeout(method string) time.Duration {
 	switch method {
+	case "speech.doctor":
+		return 90 * time.Second
 	case "transcript.search":
 		return 20 * time.Second
 	case "podcasts.search":

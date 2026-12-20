@@ -372,6 +372,7 @@ func (b *serviceControlBackend) Capabilities() []string {
 		"podcasts.subscribe",
 		"queue",
 		"downloads",
+		"speech.doctor", "speech.models", "transcription.status",
 		"transcript.read",
 		"transcript.search",
 	}
@@ -776,6 +777,9 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 				HasMore: offset+len(items) < total,
 			}, true, nil
 
+		case "speech.doctor", "speech.models", "transcription.status":
+			out, err := s.controlTranscription(ctx, method, rawParams)
+			return out, true, err
 		case "transcript.search":
 			var p control.TranscriptSearchParams
 			if err := control.DecodeParams(rawParams, &p); err != nil {
@@ -801,9 +805,9 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 					return nil, true, control.NewError(control.CodeNotFound, "no active subscribed podcast episode")
 				}
 			}
-			ep, err := s.store.GetPodcastEpisode(epID)
+			ep, err := s.subscribedEpisode(ctx, epID)
 			if err != nil {
-				return nil, true, control.NewError(control.CodeNotFound, "episode not found")
+				return nil, true, err
 			}
 			fromMs, toMs := p.FromMs, p.ToMs
 			if fromMs == nil && toMs == nil && (p.AroundMs != nil || p.WindowMs != nil) {
@@ -834,6 +838,20 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 					return nil, true, control.NewError(control.CodeInvalidTimeRange, "invalid transcript time range (from must be < to and >= 0)")
 				}
 				return nil, true, control.NewError(control.CodeInternalError, "cannot read cached transcript")
+			}
+			for i := range page.Items {
+				page.Items[i].Text = redactText(page.Items[i].Text)
+			}
+			if page.Source != nil {
+				switch *page.Source {
+				case "feed", "import", "local-asr":
+				default:
+					if page.Coverage == "partial" {
+						*page.Source = "local-asr"
+					} else {
+						page.Source = nil
+					}
+				}
 			}
 			return page, true, nil
 

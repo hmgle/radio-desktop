@@ -138,10 +138,11 @@ func (s *Service) controlLibrary(ctx context.Context, method string, raw json.Ra
 			return nil, err
 		}
 		out := control.EpisodeDetail{
-			EpisodeSummary:    toEpisodeSummary(ep, cfg, s.GetSettings()),
-			Description:       safeText(ep.Description, 8192),
-			Chapters:          []control.Chapter{},
-			HasRemoteChapters: ep.ChaptersURL != "",
+			TranscriptAvailability: s.transcriptAvailability(ep.PodcastEpisode),
+			EpisodeSummary:         toEpisodeSummary(ep, cfg, s.GetSettings()),
+			Description:            safeText(ep.Description, 8192),
+			Chapters:               []control.Chapter{},
+			HasRemoteChapters:      ep.ChaptersURL != "",
 		}
 		for _, ch := range ep.Chapters {
 			if len(out.Chapters) >= 100 {

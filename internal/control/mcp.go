@@ -554,7 +554,7 @@ func (m *mcpServer) serve(ctx context.Context, stdin io.Reader, stdout io.Writer
 		}
 		if req.Method == "tools/call" && json.Unmarshal(req.Params, &call) == nil {
 			switch call.Name {
-			case "search_podcasts", "preview_podcast", "subscribe_podcast", "search_transcripts":
+			case "search_podcasts", "preview_podcast", "subscribe_podcast", "search_transcripts", "speech_doctor":
 				select {
 				case slots <- struct{}{}:
 					wg.Go(func() {
@@ -686,8 +686,14 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 		}}, nil)
 	case "get_playback":
 		rpcMethod = "status"
-	case "resolve_link", "search_transcripts", "play_episode", "search_podcasts", "preview_podcast", "subscribe_podcast", "list_feeds", "get_feed", "get_episode", "search_episodes":
+	case "speech_doctor", "list_speech_models", "get_transcription_status", "resolve_link", "search_transcripts", "play_episode", "search_podcasts", "preview_podcast", "subscribe_podcast", "list_feeds", "get_feed", "get_episode", "search_episodes":
 		switch name {
+		case "speech_doctor":
+			rpcMethod, rpcParams = "speech.doctor", &struct{}{}
+		case "list_speech_models":
+			rpcMethod, rpcParams = "speech.models", &struct{}{}
+		case "get_transcription_status":
+			rpcMethod, rpcParams = "transcription.status", &EpisodeParams{}
 		case "resolve_link":
 			rpcMethod, rpcParams = "links.resolve", &LinkParams{}
 		case "search_transcripts":
@@ -711,6 +717,9 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 		}
 		if err := DecodeParams(rawArgs, rpcParams); err != nil {
 			return mcpToolResult(nil, toAPIError(err))
+		}
+		if p, ok := rpcParams.(*EpisodeParams); ok && strings.TrimSpace(p.EpisodeID) == "" {
+			return mcpToolResult(nil, NewError(CodeInvalidArgument, "episodeId required"))
 		}
 		// omitempty would otherwise turn an explicitly empty ID list into an unscoped scan.
 		if p, ok := rpcParams.(*TranscriptSearchParams); ok && p.EpisodeIDs != nil && len(p.EpisodeIDs) == 0 {

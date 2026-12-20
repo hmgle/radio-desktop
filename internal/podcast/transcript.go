@@ -522,13 +522,29 @@ func (c *Client) LoadFeedTranscript(ctx context.Context, dataDir string, ep mode
 	return c.fetchFeedTranscript(ctx, dataDir, ep)
 }
 
+// HasFeedTranscript reports whether the episode advertises a supported format.
+func HasFeedTranscript(ep model.PodcastEpisode) bool {
+	for _, ref := range ep.Transcripts {
+		if supportedTranscriptMIME(ref.Mime) {
+			return true
+		}
+	}
+	return false
+}
+
+func supportedTranscriptMIME(raw string) bool {
+	mime, _, _ := strings.Cut(raw, ";")
+	switch strings.ToLower(strings.TrimSpace(mime)) {
+	case "text/vtt", "application/x-subrip", "text/srt":
+		return true
+	}
+	return false
+}
+
 func (c *Client) fetchFeedTranscript(ctx context.Context, dataDir string, ep model.PodcastEpisode) (TranscriptResult, error) {
 	var lastErr error
 	for _, ref := range ep.Transcripts {
-		mimeType := strings.ToLower(strings.TrimSpace(strings.Split(ref.Mime, ";")[0]))
-		switch mimeType {
-		case "text/vtt", "application/x-subrip", "text/srt":
-		default:
+		if !supportedTranscriptMIME(ref.Mime) {
 			continue
 		}
 		u, err := ValidateURL(ref.URL, nil)

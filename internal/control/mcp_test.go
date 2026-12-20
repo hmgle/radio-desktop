@@ -253,7 +253,7 @@ func TestMCPDownloadPermissionIsolation(t *testing.T) {
 
 func TestCapabilitiesAndMethodBudgets(t *testing.T) {
 	for method, seconds := range map[string]time.Duration{
-		"status": 5, "transcript.search": 20, "podcasts.search": 30,
+		"speech.doctor": 90, "status": 5, "transcript.search": 20, "podcasts.search": 30,
 		"podcasts.preview": 65, "podcasts.subscribe": 65,
 	} {
 		want := seconds * time.Second
@@ -384,6 +384,36 @@ func TestResolveLinkTool(t *testing.T) {
 		raw, _ := json.Marshal(resps[i].Result)
 		if !strings.Contains(string(raw), want) || strings.Contains(string(raw), "secret") {
 			t.Fatal(string(raw))
+		}
+	}
+}
+
+func TestMCPSpeechQueries(t *testing.T) {
+	tr := newTestTransport(t, "speech.sock")
+	srv := NewServer(tr, newFakeBackend(), func(_ context.Context, method string, raw json.RawMessage) (any, bool, error) {
+		return map[string]any{"method": method, "params": raw}, true, nil
+	})
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	m := mcpServer{client: NewClient(tr)}
+	for name, method := range map[string]string{"speech_doctor": "speech.doctor", "list_speech_models": "speech.models", "get_transcription_status": "transcription.status"} {
+		tool, ok := m.findTool(name)
+		if !ok || tool.Tier != "readonly" || tool.InputSchema["additionalProperties"] != false {
+			t.Fatal(tool)
+		}
+		var raw json.RawMessage
+		if method == "transcription.status" {
+			raw = []byte(`{"episodeId":"ep"}`)
+		}
+		b, _ := json.Marshal(m.invokeTool(t.Context(), name, raw))
+		if !strings.Contains(string(b), method) {
+			t.Fatal(string(b))
+		}
+		b, _ = json.Marshal(m.invokeTool(t.Context(), name, []byte(`{"url":"secret"}`)))
+		if !strings.Contains(string(b), CodeInvalidArgument) || strings.Contains(string(b), "secret") {
+			t.Fatal(string(b))
 		}
 	}
 }
