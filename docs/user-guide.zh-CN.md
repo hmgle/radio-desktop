@@ -217,7 +217,7 @@ Linux 下系统 MPRIS 媒体键（如 `playerctl`）继续可用；由于 MyGo �
 npx skills add hmgle/radio-desktop
 ```
 
-这套 Skills 会约束 AI Agent 优先使用 MCP（无 MCP 时回退 CLI）、严守 `permission_denied` 权限边界、在控制播放时携带 `expectedSessionId` / `ifIdle` 防误打断，并如实报告播客字幕覆盖率。详见 [Agent Skills 使用指南](agent-skills.zh-CN.md)，包含权限档位配置与多种应用场景示例（如零打断回溯刚才所讲内容、搜索并总结指定播客字幕、通勤时长预算排队列、写代码时对照播客观点、外语精听跟读卡片等）。
+这套 Skills 会约束 AI Agent 优先使用 MCP（无 MCP 时回退 CLI）、严守 MCP 隐藏工具与 `permission_denied` 权限边界（不私自跨 CLI 写入）、在控制播放时做好 `expectedSessionId` / `ifIdle` / `paused` / `connecting` 防护、正确应对 `episodes search` 仅匹配单集标题的限制，并如实报告播客字幕覆盖率。详见 [Agent Skills 使用指南](agent-skills.zh-CN.md)，包含权限档位配置与多种应用场景示例（如零打断回溯刚才所讲内容、按节目名查找并总结播客字幕、按倍速换算通勤时长排队列、写代码时对照播客观点、外语精听跟读卡片等）。
 
 ## 深链与分享链接（`radiodesktop://`）
 

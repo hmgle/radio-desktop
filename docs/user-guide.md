@@ -227,7 +227,7 @@ To add the **behavior and discovery layer** on top of `radio-desktop ctl` and `r
 npx skills add hmgle/radio-desktop
 ```
 
-They teach AI agents to prefer MCP with CLI fallback, never bypass MCP `permission_denied`, guard playback changes with `expectedSessionId` / `ifIdle`, and report podcast transcript coverage honestly. See the [Agent Skills guide](agent-skills.md) for permission profiles and real-world workflows (such as recapping the last 90 seconds, summarizing a subscribed episode's transcript, time-budgeted queue curation, coding-while-listening comparisons, and language shadowing).
+They teach AI agents to prefer MCP with CLI fallback, respect hidden or `permission_denied` MCP tiers without bypassing via `ctl`, guard playback changes against `paused` / `connecting` / stale sessions, handle `episodes search` title-only limits via show-name pagination, and report podcast transcript coverage honestly. See the [Agent Skills guide](agent-skills.md) for permission profiles and real-world workflows (such as recapping the last 90 seconds, finding a show by name and summarizing its transcript, speed-aware queue curation, coding-while-listening comparisons, and language shadowing).
 
 ## Deep links and shareable links (`radiodesktop://`)
 

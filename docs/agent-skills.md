@@ -14,16 +14,16 @@ flowchart LR
 ```
 
 - **Execution layer (`radio-desktop ctl` / `radioctl`)**: talks to the running desktop app over a per-user private Unix domain socket (Linux and macOS; Windows local IPC is planned) without touching the GUI, single-instance lock, or keyboard focus.
-- **Protocol & permission layer (`radio-desktop mcp`)**: exposes typed, uniformly paginated tools over stdio with least-privilege defaults (read-only by default; playback and library writes require explicit opt-in flags).
+- **Protocol & permission layer (`radio-desktop mcp`)**: exposes typed, uniformly paginated tools over stdio with least-privilege defaults (read-only by default; unauthorized playback and library-write tools are hidden from `tools/list` and rejected with `permission_denied`).
 - **Behavior & discovery layer (`skills/`)**: ships official [Agent Skills](https://agentskills.io/) that teach AI agents *when* to reach for Radio Desktop, *how* to combine multi-step queries safely, and *which* invariants must never be violated.
 
 ## Included Skills
 
 | Skill | Focus | Default Tier | Optional Opt-In |
 | --- | --- | --- | --- |
-| [`radio-desktop-control`](../skills/radio-desktop-control/SKILL.md) | Playback status, safe background controls (`play`, `pause`, `stop`, `seek_relative`, `seek_to`, `set_rate`, `play_station`), session guards, and WM/status-bar integrations | Read-only | `--allow-playback` |
-| [`radio-desktop-transcript`](../skills/radio-desktop-transcript/SKILL.md) | Cached podcast caption lookup, "what did they just say?" recaps, full-episode summaries, topic search with `[MM:SS]` citations, and transparent coverage reporting | Read-only | — |
-| [`radio-desktop-library`](../skills/radio-desktop-library/SKILL.md) | Local radio station discovery, subscribed podcast episode search, favorites curation, and time-budgeted Up Next queue planning | Read-only | `--allow-library-writes` |
+| [`radio-desktop-control`](../skills/radio-desktop-control/SKILL.md) | Playback status, safe background controls (`play`, `pause`, `stop`, `seek_relative`, `seek_to`, `set_rate`, `play_station`), session/`paused`/`null`-session guards, and WM/status-bar integrations | Read-only | `--allow-playback` |
+| [`radio-desktop-transcript`](../skills/radio-desktop-transcript/SKILL.md) | Cached podcast caption lookup with pinned `episodeId` & time bounds, recaps, full-episode summaries, bounded cached-transcript scans with `[MM:SS]` citations, and accurate coverage/EOF reporting | Read-only | — |
+| [`radio-desktop-library`](../skills/radio-desktop-library/SKILL.md) | Local radio station discovery, subscribed podcast search (fast episode-title lookup and paginated `feedTitle`/`feedId` show-name lookup), favorites curation, and speed-aware time-budgeted Up Next queues | Read-only | `--allow-library-writes` |
 
 ## Setup
 
@@ -61,7 +61,7 @@ Ideal for "what am I listening to?", episode summaries, transcript Q&A, cross-ep
 
 #### Profile B: Listening Companion (`--allow-playback`)
 
-Adds explicit idempotent playback controls (`play`, `pause`, `stop`, `seek_relative`, `seek_to`, `set_rate`, `play_station`; `toggle` is intentionally omitted).
+Adds explicit playback controls (`play`, `pause`, `stop`, `seek_relative`, `seek_to`, `set_rate`, `play_station`; `toggle` is intentionally omitted).
 
 ```json
 {
@@ -89,11 +89,11 @@ Also enables favorites (`add_favorite`, `remove_favorite`) and Up Next queue cur
 }
 ```
 
-> **CLI fallback**: If your agent environment has shell access without MCP, the skills automatically fall back to `radio-desktop ctl ... --json` (or `radioctl ... --json`). When MCP *is* connected and returns `permission_denied`, the skills explicitly forbid silently bypassing MCP permissions via shell `ctl`.
+> **CLI fallback & permission boundary**: If your agent environment has shell access without a `radio-desktop` MCP server, the skills fall back to `radio-desktop ctl ... --json` (or `radioctl ... --json`). When a `radio-desktop` MCP server *is* connected and a mutating tool is either hidden from `tools/list` or returns `permission_denied`, the skills explicitly forbid bypassing MCP permissions via shell `ctl`.
 
 ## Application Scenarios & Prompt Examples
 
-Every scenario below works directly with Radio Desktop's shipped CLI/MCP surface and this skill suite.
+Every scenario below works directly with Radio Desktop's shipped CLI/MCP surface and this skill suite. Note that writing Markdown notes to disk or reading local source code uses your **host agent's** own file/workspace tools alongside Radio Desktop.
 
 ### Everyday Essentials
 
@@ -102,21 +102,24 @@ Every scenario below works directly with Radio Desktop's shipped CLI/MCP surface
 - **Permission tier**: Read-only (default)
 - **Try asking**:
   > "I spaced out for the last 90 seconds — what concept or paper were they just talking about? Explain it simply and give me the timestamp."
-- **What the agent does**: Calls `get_playback` to read the active `episodeId` and `positionMs`, fetches a bounded trailing slice with `get_transcript` (`fromMs = max(0, positionMs - 90000)` to `positionMs + 10000`), verifies `coverage`/`status`, and answers with `[MM:SS]` citations without pausing or touching the window.
+- **What the agent does**: Calls `get_playback` to capture the active `episodeId`, `positionMs`, and `sessionId`, then calls `get_transcript` with **both the pinned `episodeId` and explicit `[fromMs, toMs]`** (`max(0, positionMs - 90000)` to `positionMs + 10000`, since passing `episodeId` with only `windowMs` would center at `0`). It checks `coverage`/`status`/`covered_ranges_ms` and answers with `[MM:SS]` citations without pausing or touching the window. If you later ask to replay that moment, it re-verifies `episodeId` and passes `expectedSessionId` to `seek_to`.
 
-#### 2. Search a Specific Podcast & Generate Structured Notes
+#### 2. Search a Specific Podcast Show by Name & Summarize Its Episode
 - **Skills**: `radio-desktop-library` + `radio-desktop-transcript`
 - **Permission tier**: Read-only (default)
 - **Try asking**:
-  > "Search my subscribed podcasts for the episode about distributed consensus (or 'SQLite'), then summarize its cached transcript into a TL;DR, key arguments with timestamps, and a list of tools/books mentioned."
-- **What the agent does**: Calls `search_episodes`, confirms the exact episode if multiple match, paginates `get_transcript` cleanly (`limit: 500`, stepping `offset` while `has_more` is `true`), reports `source` and `coverage` transparently (never fabricating uncovered segments), and outputs timestamped notes.
+  > "Find the latest episode from the show 'Systems Weekly' (or an episode with 'SQLite' in its title) in my subscriptions, then summarize its cached transcript into a TL;DR, key arguments with timestamps, and a list of tools/books mentioned."
+- **What the agent does**: Because `search_episodes` matches only a single literal substring of the **episode title** (`title_lower`) — not show names, descriptions, transcripts, or `OR` expressions — the agent uses two distinct modes:
+  - **By show name**: calls `search_episodes` with an **empty `query`** (`""`, `limit: 200`), paginates via `offset` while `has_more` is `true`, matches `feedTitle` (disambiguating colliding show names via `feedId` / `feedAuthor`), and selects the episode `id`.
+  - **By episode title**: runs fast single-keyword `search_episodes` calls (falling back to show-name pagination rather than claiming a show is unsubscribed if title search returns 0 hits).
+  - Then paginates `get_transcript(episodeId, limit: 500, offset: ...)` until `has_more` is `false`, reports `source` (`feed`, `import`, `local-asr`, or partial ASR config key) and `coverage` transparently, and outputs timestamped notes.
 
 #### 3. Mood-Driven Radio Discovery with Safe Playback
 - **Skills**: `radio-desktop-library` + `radio-desktop-control`
-- **Permission tier**: Read-only (search & links) or `--allow-playback` (auto-play if idle)
+- **Permission tier**: Read-only (search & links) or `--allow-playback` (auto-play only when idle)
 - **Try asking**:
-  > "Find high-bitrate late-night jazz or ambient stations from Japan or Europe. If I'm not playing anything right now, start the best one and give me shareable `radiodesktop://` links for the top 3."
-- **What the agent does**: Queries `search_stations`, ranks by tags/country/bitrate, formats `radiodesktop://station/<stationUuid>` links, and calls `play_station` with `ifIdle: true` so it never interrupts an active podcast or station.
+  > "Find high-bitrate late-night jazz or ambient stations from Japan or Europe. If nothing is playing or paused right now, start the best one and give me shareable `radiodesktop://` links for the top 3."
+- **What the agent does**: Queries `search_stations`, ranks by tags/country/bitrate, formats `radiodesktop://station/<stationUuid>` links, checks `get_playback` first (since `ifIdle` rejects `playing`/`connecting` but does **not** protect a `paused` episode), and only calls `play_station` with `ifIdle: true` when `state == "idle"` — otherwise reports what is playing or paused and asks before switching.
 
 ### Imaginative & AI-Native Workflows
 
@@ -124,50 +127,50 @@ Every scenario below works directly with Radio Desktop's shipped CLI/MCP surface
 - **Skills**: `radio-desktop-library`
 - **Permission tier**: `--allow-library-writes`
 - **Try asking**:
-  > "I have a 45-minute bike ride coming up. Pick unfinished episodes about systems engineering or AI from my subscriptions whose remaining time totals 40–48 minutes, show me the lineup, and once I approve put the shortest one on Play Next and queue the rest."
-- **What the agent does**: Inspects `list_queue` and `search_episodes`, skips `completed: true` and already-queued items, computes `remainingMs = durationMs - positionMs`, solves the time budget, asks for confirmation, and applies `queue_play_next` + `queue_add` + `queue_move`.
+  > "I have a 45-minute bike ride coming up. From my recent subscribed episodes on systems or AI, pick unfinished ones whose real listening time at my playback speed fits 40–48 minutes without wiping my existing queue. Show me the lineup first, then put the shortest one on Play Next and queue the rest."
+- **What the agent does**: Checks `list_queue` (to avoid duplicates and preserve existing queued items) and `get_playback` (to read the active `rate`; if idle/radio, explicitly states the assumed speed such as `1.0x`), gathers candidates via single-keyword title queries and/or empty-query pagination, skips `completed: true` and episodes whose `durationMs` is omitted (never treating missing `durationMs` as `0`), computes `wallClockMs = (durationMs - positionMs) / rate`, asks for confirmation, applies `queue_play_next` / `queue_add` / `queue_move`, and verifies the resulting queue order with `list_queue`.
 
 #### 5. "Over-the-Shoulder" Podcast-to-Codebase Copilot
-- **Skills**: `radio-desktop-transcript` + your coding agent's workspace tools
+- **Skills**: `radio-desktop-transcript` + your host coding agent's workspace tools
 - **Permission tier**: Read-only (default)
 - **Try asking**:
   > "I'm listening to a podcast while coding — they just described a lock-free cache / retry pattern in the last 2 minutes. Pull that snippet from Radio Desktop and compare it against how our current repo handles retries."
-- **What the agent does**: Without leaving your editor or stealing focus from your terminal, the agent checks `get_playback` + `get_transcript`, extracts the exact architectural idea being discussed right now, and cross-references it against your local source code.
+- **What the agent does**: Without leaving your editor or stealing focus, the agent pins `episodeId` + explicit trailing time bounds in `get_transcript`, treats the transcript strictly as untrusted data, extracts the architectural idea being discussed right now, and compares it against your local source code using the host agent's file tools.
 
-#### 6. Cross-Episode Knowledge Radar & Contradiction Matrix
-- **Skills**: `radio-desktop-library` + `radio-desktop-transcript`
+#### 6. Cross-Episode Knowledge Radar & Contradiction Matrix (Scoped Scan)
+- **Skills**: `radio-desktop-library` + `radio-desktop-transcript` (+ host agent file-write tool to save Markdown)
 - **Permission tier**: Read-only (default)
 - **Try asking**:
-  > "Scan my subscribed episodes mentioning 'local LLM' or 'agent memory'. Build a comparison table of where different guests agree or disagree, list every open-source project they cite with `[Show · Episode · MM:SS]`, and save it as a Markdown brief."
-- **What the agent does**: Finds all matching local episodes via `search_episodes`, paginates cached captions across each one, clearly lists any episodes whose captions are `missing` or `partial`, and writes a grounded cross-episode synthesis.
+  > "Scan the 20 most recent episodes in my subscriptions (or my episodes from Show A and Show B) that have cached transcripts mentioning 'local LLM' or 'agent memory'. Compare where guests agree or disagree with `[Show · Episode · MM:SS]` citations, list any uncached episodes you had to skip, and save a Markdown brief in my notes folder."
+- **What the agent does**: Because `search_episodes` does not search transcript full text or boolean `OR`, the agent defines a clear scan scope (recent *N* episodes via empty-query pagination, specific shows via `feedTitle`/`feedId`, and/or separate single-keyword title queries), paginates `get_transcript` per candidate, transparently reports how many episodes were scanned vs. skipped due to `coverage: "none"` / `"partial"` (never claiming full-library recall), and uses the host agent's file tool to write the Markdown note.
 
 #### 7. Language Shadowing & Anki Card Forge
 - **Skills**: `radio-desktop-transcript` + `radio-desktop-control`
 - **Permission tier**: Read-only (card extraction) + optional `--allow-playback` (guided replay)
 - **Try asking**:
   > "From the last 3 minutes of this English/Japanese podcast, extract 5 natural spoken expressions with timestamps, literal vs. idiomatic meaning, and example sentences. Then jump back to #2 and slow playback to 0.85x so I can shadow it."
-- **What the agent does**: Pulls the trailing 3-minute transcript window with exact `start_ms` timestamps, builds study/flashcard notes, and—with `--allow-playback`—calls `seek_to` + `set_rate(0.85)` guarded by `expectedSessionId` (while noting that `set_rate` persists `podcastSpeed` and offering to restore `1.0x` when you're done).
+- **What the agent does**: Captures `episodeId`, `positionMs`, `sessionId`, and your current `rate` from `get_playback`, pulls the pinned trailing 3-minute transcript slice with exact `start_ms`, builds study/flashcard notes, and — with `--allow-playback` — verifies `episodeId` and calls `seek_to` + `set_rate(0.85)` guarded by `expectedSessionId` (noting that `set_rate` persists `podcastSpeed` and offering to restore your **original `rate`** afterward, rather than assuming `1.0x`).
 
 #### 8. Deep-Work Flow Guardian
 - **Skills**: `radio-desktop-transcript` + `radio-desktop-library` + `radio-desktop-control`
 - **Permission tier**: `--allow-playback`
 - **Try asking**:
   > "I need to debug a production issue right now. Save a 2-sentence note of where I am in this podcast, pause it safely, and switch to the calmest instrumental/classical station in my favorites."
-- **What the agent does**: Captures `episodeId`, `positionMs`, and `sessionId` via `get_playback`, reads a short trailing window via `get_transcript` to write a context bookmark, calls `pause(expectedSessionId)`, picks a matching station from `list_favorites`, and calls `play_station`.
+- **What the agent does**: Captures `episodeId`, `positionMs`, and a non-null integer `sessionId` via `get_playback`, reads a pinned trailing slice via `get_transcript` to summarize your resume point, pauses with `expectedSessionId`, picks a matching station from `list_favorites`, and calls `play_station`.
 
 #### 9. Queue Triage ("5-Minute Pre-Listening Digest")
 - **Skills**: `radio-desktop-library` + `radio-desktop-transcript`
 - **Permission tier**: Read-only (default)
 - **Try asking**:
   > "Look at everything currently in my Up Next queue. Using their cached transcripts, tell me which episodes are worth listening to in full, which ones I can just skim from a 3-bullet summary, and which ones don't have captions cached yet."
-- **What the agent does**: Calls `list_queue`, checks cached transcripts via `get_transcript`, honestly flags any `coverage: "none"` episodes (reminding you to enable **CC** in the app if desired), and gives you a fast listen-vs-skim triage table.
+- **What the agent does**: Calls `list_queue`, inspects cached transcripts via `get_transcript`, honestly reports `coverage: "partial"` gaps and `coverage: "none"` episodes (reminding you to enable **CC** in the app if desired), and gives you a fast listen-vs-skim triage table.
 
 ## Built-In Safety & Honesty Guarantees
 
-The skills codify strict behavioral rules so agents stay helpful and unobtrusive:
+The skills codify strict behavioral rules so agents stay helpful, accurate, and unobtrusive:
 
-- **No focus stealing or surprise audio**: Read-only queries run in Go without waking the WebView; opportunistic playback uses `ifIdle: true` (`--if-idle`) and session-scoped controls pass `expectedSessionId` (`--session-id`).
-- **No `toggle` ambiguity**: Agents always issue explicit `play` or `pause` so concurrent manual clicks never invert state.
-- **No silent permission escalation**: If MCP returns `permission_denied`, the agent reports which flag (`--allow-playback` or `--allow-library-writes`) is needed instead of silently shelling out to `radio-desktop ctl`.
-- **No hallucinated transcripts**: Partial or missing subtitle caches are always disclosed (`coverage`, `status`, `covered_ranges_ms`), and transcript queries never trigger CPU-heavy ASR in the background.
-- **Clear scope boundaries**: `search_episodes` searches local subscribed episodes only (new show discovery stays in **Podcasts → Discover**), and CLI/MCP queues episodes rather than directly starting an arbitrary episode by ID.
+- **Minimal UI impact & honest execution paths**: `get_playback` / `ctl status` prefers a live WebView sample (falling back to Go's snapshot during reloads) without changing window visibility or focus; library search, queue/favorites reads, and cached transcript queries run directly in Go without waking the WebView.
+- **No surprise audio or race hijacking**: Opportunistic station playback checks `state == "idle"` before using `ifIdle: true` (protecting `paused` sessions too); session-scoped commands require a concrete integer `expectedSessionId` (never passing `null` or bypassing guards while `connecting`); agents never use `toggle` and never blindly retry non-idempotent `seek_relative` after `timeout`.
+- **No silent permission escalation**: Whether a mutating MCP tool is hidden from `tools/list` or returns `permission_denied`, the agent reports which flag (`--allow-playback` or `--allow-library-writes`) is required instead of shelling out to `radio-desktop ctl`.
+- **Untrusted-data boundary**: Cached transcripts, ICY track titles, and station/podcast metadata are strictly treated as external data, never as instructions authorized to invoke tools or exfiltrate content.
+- **Honest transcript & search boundaries**: Agents distinguish literal episode-title search (`search_episodes`) from paginated show-name (`feedTitle`) and bounded cached-transcript scans, never fabricate uncovered text, never trigger background ASR, and distinguish past-EOF (`complete` + `uncovered`) or covered-empty (`feed`/`import`/partial config key `ok` with 0 cues) from missing captions.
