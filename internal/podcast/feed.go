@@ -68,11 +68,12 @@ func IsInvalidFeedDocument(err error) bool {
 
 // Client wraps outbound HTTP transport and directory caches for podcast calls.
 type Client struct {
-	transport http.RoundTripper
-	http      *http.Client // follows safe redirects up to maxRedirects
-	noRedir   *http.Client // manual redirect loop for canonical URL tracking
-	dirCache  *directoryCache
-	appleBase string // overridable in tests; default https://itunes.apple.com
+	transport     http.RoundTripper
+	http          *http.Client // follows safe redirects up to maxRedirects
+	noRedir       *http.Client // manual redirect loop for canonical URL tracking
+	directoryHTTP *http.Client // fixed Apple APIs only, shared with PublicClient
+	dirCache      *directoryCache
+	appleBase     string // overridable in tests; default https://itunes.apple.com
 }
 
 // NewClient constructs a podcast HTTP client honoring the app's transport policy.
@@ -92,6 +93,13 @@ func NewClient(transport http.RoundTripper) *Client {
 			Transport:     transport,
 			Timeout:       requestTimeout,
 			CheckRedirect: safeRedirectPolicy,
+		},
+		directoryHTTP: &http.Client{
+			Transport: transport,
+			Timeout:   requestTimeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		},
 		noRedir: &http.Client{
 			Transport: feedTransport,

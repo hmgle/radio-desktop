@@ -12,7 +12,7 @@ import (
 )
 
 // PublicClient shares directory throttling and the configured proxy policy.
-// Every HTTP hop, including HTML candidates, redirects and feed migrations,
+// Every external feed hop, including HTML candidates, redirects and feed migrations,
 // goes through the same destination check. GUI-only feeds retain LAN support.
 func (c *Client) PublicClient() *Client {
 	if _, ok := c.transport.(*publicTransport); ok {
@@ -20,6 +20,7 @@ func (c *Client) PublicClient() *Client {
 	}
 	base, _ := c.transport.(*http.Transport)
 	pc := NewClient(&publicTransport{base: base, lookup: net.DefaultResolver.LookupNetIP})
+	pc.directoryHTTP = c.directoryHTTP
 	pc.dirCache = c.dirCache
 	pc.appleBase = c.appleBase
 	return pc
