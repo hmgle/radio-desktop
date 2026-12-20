@@ -109,7 +109,11 @@ features. MCP `get_capabilities` also reports bridge permissions.
 | `permission_denied` | MCP tool requires an opt-in flag | Stop and report the needed MCP flag; do not bypass via `ctl`. (If even default read-only `list_downloads`/`get_download` are absent from `tools/list`, advise upgrading Radio Desktop instead of adding `--allow-downloads`.) |
 | `stale_session` | Playback changed or stopped since `sessionId` was read | Re-read `get_playback` and report the change before acting. |
 | `busy_playing` | `ifIdle` was set while playback is `playing` or `connecting` | Respect active listening; tell the user what is playing and ask. |
-| `busy_transcribing` | Target episode is currently being transcribed locally (`OpTranscription`) | Wait for on-device transcription to finish before enqueuing, pausing, or cancelling its download; do not spin in a tight retry loop. |
+| `busy_downloading` | An audio download holds the episode | Wait for it to finish before requesting ASR. |
+| `transcript_unreadable` | Cannot inspect the existing cache safely | Report the problem and preserve the cache. |
+| `feed_transcript_missing` | No supported RSS captions | Check speech readiness if local transcription is authorized. |
+| `feed_transcript_failed` | Fetch, parse or cache failed | Report the failure. Avoid automatic CPU-intensive retries. |
+| `busy_transcribing` | A transcription or caption import is in progress | Wait for on-device transcription to finish before enqueuing, pausing, or cancelling its download; do not spin in a tight retry loop. |
 | `not_ready` | Main WebView is still loading or reloading | Retry once after a short delay or report temporary unavailability. |
 | `not_found` | Station UUID, episode ID, or active subscribed episode missing (including `ephemeral:` unsubscribed auditions) | Re-query with `search_stations` / `search_episodes` / `get_playback`; for `ephemeral:` auditions, note that transcripts and queue require subscribing first. |
 | `invalid_argument` | Malformed offset, rate outside `0.5..3.0`, or missing field | Fix parameter format (e.g. signed offset, ms integers) and retry. |

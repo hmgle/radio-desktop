@@ -41,3 +41,9 @@ type TranscriptionStatus struct {
 	CueCount       int    `json:"cueCount"`
 	ErrorCode      string `json:"errorCode,omitempty"`
 }
+
+type TranscriptionResult struct {
+	EpisodeID string `json:"episodeId"`
+	Action    string `json:"action"`
+	Changed   bool   `json:"changed"`
+}

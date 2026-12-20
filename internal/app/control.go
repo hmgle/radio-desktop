@@ -372,7 +372,12 @@ func (b *serviceControlBackend) Capabilities() []string {
 		"podcasts.subscribe",
 		"queue",
 		"downloads",
-		"speech.doctor", "speech.models", "transcription.status",
+		"speech.doctor",
+		"speech.models",
+		"transcription.status",
+		"transcription.fetch",
+		"transcription.start",
+		"transcription.cancel",
 		"transcript.read",
 		"transcript.search",
 	}
@@ -777,7 +782,7 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 				HasMore: offset+len(items) < total,
 			}, true, nil
 
-		case "speech.doctor", "speech.models", "transcription.status":
+		case "speech.doctor", "speech.models", "transcription.status", "transcription.start", "transcription.cancel", "transcription.fetch":
 			out, err := s.controlTranscription(ctx, method, rawParams)
 			return out, true, err
 		case "transcript.search":

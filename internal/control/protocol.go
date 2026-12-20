@@ -21,21 +21,25 @@ const MaxMessageBytes = 1 << 20 // 1 MiB
 
 // Stable machine-readable error codes shared by IPC, CLI, and MCP.
 const (
-	CodeNotRunning       = "not_running"
-	CodeVersionMismatch  = "version_mismatch"
-	CodeNotReady         = "not_ready"
-	CodeUnsupported      = "unsupported"
-	CodeStaleSession     = "stale_session"
-	CodeBusyPlaying      = "busy_playing"
-	CodeBusyTranscribing = "busy_transcribing"
-	CodeInvalidArgument  = "invalid_argument"
-	CodeInvalidTimeRange = "invalid_time_range"
-	CodeNotFound         = "not_found"
-	CodeTimeout          = "timeout"
-	CodePermissionDenied = "permission_denied"
-	CodeInternalError    = "internal_error"
-	CodeFeedConflict     = "feed_conflict"
-	CodeResponseTooLarge = "response_too_large"
+	CodeNotRunning            = "not_running"
+	CodeVersionMismatch       = "version_mismatch"
+	CodeNotReady              = "not_ready"
+	CodeUnsupported           = "unsupported"
+	CodeStaleSession          = "stale_session"
+	CodeBusyPlaying           = "busy_playing"
+	CodeFeedTranscriptMissing = "feed_transcript_missing"
+	CodeFeedTranscriptFailed  = "feed_transcript_failed"
+	CodeTranscriptUnreadable  = "transcript_unreadable"
+	CodeBusyDownloading       = "busy_downloading"
+	CodeBusyTranscribing      = "busy_transcribing"
+	CodeInvalidArgument       = "invalid_argument"
+	CodeInvalidTimeRange      = "invalid_time_range"
+	CodeNotFound              = "not_found"
+	CodeTimeout               = "timeout"
+	CodePermissionDenied      = "permission_denied"
+	CodeInternalError         = "internal_error"
+	CodeFeedConflict          = "feed_conflict"
+	CodeResponseTooLarge      = "response_too_large"
 )
 
 // APIError is a structured protocol error returned across IPC, CLI, and MCP.
@@ -474,7 +478,7 @@ const (
 
 func methodTimeout(method string) time.Duration {
 	switch method {
-	case "speech.doctor":
+	case "speech.doctor", "transcription.start", "transcription.fetch":
 		return 90 * time.Second
 	case "transcript.search":
 		return 20 * time.Second

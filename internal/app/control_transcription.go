@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	"radio-desktop/internal/control"
 	"radio-desktop/internal/model"
@@ -91,5 +92,89 @@ func (s *Service) controlTranscription(ctx context.Context, method string, raw j
 	if err != nil {
 		return nil, err
 	}
-	return s.transcriptionStatus(ep.PodcastEpisode), nil
+	if method == "transcription.status" {
+		return s.transcriptionStatus(ep.PodcastEpisode), nil
+	}
+	return s.changeTranscription(ctx, method, ep)
+}
+
+func (s *Service) changeTranscription(ctx context.Context, method string, ep model.PodcastEpisodeDetail) (control.TranscriptionResult, error) {
+	out := control.TranscriptionResult{EpisodeID: ep.ID}
+	if method == "transcription.cancel" {
+		changed, err := s.cancelTranscription(ep.ID)
+		if err != nil {
+			return out, transcriptionError(err)
+		}
+		out.Action = "not_running"
+		if changed {
+			out.Action = "cancel_requested"
+			out.Changed = true
+		}
+		return out, nil
+	}
+
+	// Reserve before checking the cache so concurrent requests cannot both
+	// report creating it. Feed captions share the import slot, not the CPU.
+	if method == "transcription.fetch" {
+		coord := s.ensureEpisodeCoordinator()
+		if err := coord.TryAcquire(ep.ID, podcast.OpImport); err != nil {
+			return out, transcriptionError(err)
+		}
+		defer coord.Release(ep.ID, podcast.OpImport)
+	}
+	switch s.transcriptAvailability(ep.PodcastEpisode).TranscriptCoverage {
+	case "complete":
+		out.Action = "already_complete"
+		return out, nil
+	case "unreadable":
+		return out, transcriptionError(errUnreadableTranscript)
+	}
+	switch method {
+	case "transcription.fetch":
+		_, err := s.ensurePodcastClient().LoadFeedTranscript(ctx, s.podcastDataDir(), ep.PodcastEpisode)
+		if err != nil {
+			if ctx.Err() != nil {
+				return out, ctx.Err()
+			}
+			if errors.Is(err, podcast.ErrSubtitleMissing) {
+				return out, control.NewError(control.CodeFeedTranscriptMissing, "no supported feed captions")
+			}
+			return out, control.NewError(control.CodeFeedTranscriptFailed, "cannot fetch or cache feed captions")
+		}
+		out.Action = "fetched"
+		out.Changed = true
+	case "transcription.start":
+		_, err := s.startTranscription(ctx, ep, 0, true)
+		switch {
+		case errors.Is(err, errAlreadyComplete):
+			out.Action = "already_complete"
+		case errors.Is(err, errAlreadyTranscribing):
+			out.Action = "already_transcribing"
+		case err != nil:
+			return out, transcriptionError(err)
+		default:
+			out.Action = "started"
+			out.Changed = true
+		}
+	}
+	return out, nil
+}
+
+func transcriptionError(err error) error {
+	switch {
+	case errors.Is(err, podcast.ErrSubtitleDownloadBusy):
+		return control.NewError(control.CodeBusyDownloading, "episode download is busy")
+	case errors.Is(err, podcast.ErrSubtitleBusy):
+		return control.NewError(control.CodeBusyTranscribing, "transcription or caption import is busy")
+	case errors.Is(err, errUnreadableTranscript):
+		return control.NewError(control.CodeTranscriptUnreadable, "cannot safely read the caption cache")
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled), errors.Is(err, speech.ErrTimeout):
+		return control.NewError(control.CodeTimeout, "transcription preflight interrupted")
+	case errors.Is(err, speech.ErrPlatform):
+		return control.NewError(control.CodeUnsupported, "local speech recognition is unavailable on this platform")
+	case errors.Is(err, speech.ErrModel), errors.Is(err, speech.ErrRuntime), errors.Is(err, speech.ErrIntegrity), errors.Is(err, speech.ErrBusy), errors.Is(err, speech.ErrSettings):
+		return control.NewError(control.CodeNotReady, "check speech readiness and desktop settings")
+	default:
+		return control.NewError(control.CodeInternalError, "cannot start transcription")
+	}
 }
