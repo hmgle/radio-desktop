@@ -532,6 +532,7 @@ func (s *Store) RefreshMergePodcast(old model.PodcastFeed, preview *model.Podcas
 			feed.Website = current.Website
 		}
 	}
+	feed.PublicOnly = current.PublicOnly
 	feed.ID = old.ID
 	feed.Subscribed = true
 	feed.InitialSyncPending = false

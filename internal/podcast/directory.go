@@ -295,16 +295,23 @@ func (c *Client) SearchGrouped(ctx context.Context, query, country string, limit
 		}
 		return model.PodcastSearchResult{}, epErr
 	}
+	var warnings []string
+	if showErr != nil {
+		warnings = append(warnings, "shows_unavailable")
+	}
+	if epErr != nil {
+		warnings = append(warnings, "episodes_unavailable")
+	}
 	channels := buildChannels(shows, query)
 	topResults := buildTopResults(query, shows, channels, episodes)
 
 	return model.PodcastSearchResult{
 		Query:      query,
 		Country:    cc,
-		TopResults: topResults,
-		Shows:      shows,
-		Channels:   channels,
-		Episodes:   episodes,
+		TopResults: topResults, Warnings: warnings,
+		Shows:    shows,
+		Channels: channels,
+		Episodes: episodes,
 	}, nil
 }
 
@@ -405,6 +412,9 @@ func (c *Client) FetchAppleOrRSS(ctx context.Context, appleURL string, maxEpisod
 // RefreshFeed refreshes a subscribed feed, preserving Apple Podcasts fallback
 // capability when a feed is anchored on an Apple URL or has an Apple alias.
 func (c *Client) RefreshFeed(ctx context.Context, feed model.PodcastFeed) (*model.PodcastPreview, bool, error) {
+	if feed.PublicOnly {
+		c = c.PublicClient()
+	}
 	appleURL := ""
 	if IsApplePodcastURL(feed.URL) {
 		appleURL = feed.URL

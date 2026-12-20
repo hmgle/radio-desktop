@@ -73,6 +73,7 @@ func (s PodcastShowSettings) Validate() error {
 
 // PodcastFeed represents a public RSS/Atom podcast subscription.
 type PodcastFeed struct {
+	PublicOnly         bool     `json:"publicOnly,omitempty"`
 	ID                 string   `json:"id"`
 	URL                string   `json:"url"`
 	Title              string   `json:"title"`
@@ -334,6 +335,7 @@ type PodcastTopResult struct {
 // PodcastSearchResult groups Apple Podcasts discovery search results into
 // Apple Podcasts-style sections: Top Results, Shows, Channels, and Episodes.
 type PodcastSearchResult struct {
+	Warnings   []string                  `json:"warnings,omitempty"`
 	Query      string                    `json:"query"`
 	Country    string                    `json:"country"`
 	TopResults []PodcastTopResult        `json:"topResults"`
