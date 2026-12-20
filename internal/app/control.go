@@ -880,30 +880,24 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 				return nil, true, control.NewError(control.CodeInvalidArgument, fmt.Sprintf("invalid download state %q", p.State))
 			}
 			limit, offset := clampControlPage(p.Limit, p.Offset, 50, 200)
-			all, err := s.store.ListPodcastDownloads()
+			page, err := s.store.QueryPodcastDownloads(ctx, stateFilter, limit, offset)
 			if err != nil {
-				return nil, true, control.NewError(control.CodeInternalError, control.SanitizeDownloadError(err.Error()))
-			}
-			filtered := make([]control.DownloadSummary, 0, len(all))
-			for _, ep := range all {
-				summary := toDownloadSummaryFromDetail(ep)
-				if stateFilter != "" && summary.State != stateFilter {
-					continue
+				code := control.CodeInternalError
+				if errors.Is(err, context.DeadlineExceeded) {
+					code = control.CodeTimeout
 				}
-				filtered = append(filtered, summary)
+				return nil, true, control.NewError(code, control.SanitizeDownloadError(err.Error()))
 			}
-			total := len(filtered)
-			items := []control.DownloadSummary{}
-			if offset < total {
-				end := min(offset+limit, total)
-				items = filtered[offset:end]
+			items := make([]control.DownloadSummary, len(page.Items))
+			for i, ep := range page.Items {
+				items[i] = toDownloadSummaryFromDetail(ep)
 			}
 			return control.DownloadPage{
 				Items:   items,
-				Total:   total,
-				Offset:  offset,
+				Total:   page.Total,
+				Offset:  page.Offset,
 				Limit:   limit,
-				HasMore: offset+len(items) < total,
+				HasMore: page.HasMore,
 			}, true, nil
 
 		case "downloads.status":

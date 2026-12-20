@@ -322,6 +322,8 @@ func SanitizeDownloadError(raw string) string {
 		return "local storage cleanup failed"
 	case strings.Contains(lower, "deadline exceeded") || strings.Contains(lower, "i/o timeout") || strings.Contains(lower, "timed out") || strings.Contains(lower, "timeout"):
 		return "download timed out"
+	case strings.Contains(lower, "context canceled"):
+		return "request canceled"
 	case strings.Contains(lower, "tls:") || strings.Contains(lower, "x509:") || strings.Contains(lower, "certificate"):
 		return "TLS connection failed"
 	case strings.Contains(lower, "redirect"):

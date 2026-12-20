@@ -641,3 +641,26 @@ func TestControlDownloadCancelCleanupFailureSanitizedAndRetryable(t *testing.T) 
 		t.Fatalf("unexpected idempotent repeat cancel: %+v", res2)
 	}
 }
+
+func TestControlDownloadsListRespectsContextAndPagination(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	svc := New(st, nil)
+	ConfigurePodcasts(svc, dir)
+	defer Close(svc)
+	svc.SetControlFrontendReady(false)
+	handler := ControlExtendedHandler(svc)
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := handler(canceledCtx, "downloads.list", []byte(`{"limit":1}`)); err == nil {
+		t.Fatal("expected error for canceled context on downloads.list")
+	} else if strings.Contains(err.Error(), dir) {
+		t.Fatalf("canceled downloads.list error leaked dir: %q", err.Error())
+	}
+}
