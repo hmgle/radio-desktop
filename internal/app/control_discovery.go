@@ -87,6 +87,8 @@ func discoveryError(err error) error {
 		return control.NewError(control.CodeRateLimited, "directory rate limited")
 	case errors.Is(err, podcast.ErrNoPublicFeed):
 		return control.NewError(control.CodeNoPublicFeed, "no public feed available")
+	case errors.Is(err, podcast.ErrPublicTarget):
+		return control.NewError(control.CodeInvalidFeed, "podcast destination blocked by public feed policy")
 	case errors.Is(err, podcast.ErrInvalidURL), errors.Is(err, podcast.ErrInvalidFeed), errors.Is(err, podcast.ErrLimit):
 		return control.NewError(control.CodeInvalidFeed, "invalid or oversized feed")
 	case errors.Is(err, store.ErrPodcastURLConflict):
@@ -241,7 +243,7 @@ func (s *Service) previewCandidate(ctx context.Context, e discoveryEntry) (any, 
 			out.RSSStatus = "ok"
 		} else {
 			out.RSSStatus = "unreachable"
-			if errors.Is(err, podcast.ErrInvalidFeed) || errors.Is(err, podcast.ErrInvalidURL) || errors.Is(err, podcast.ErrLimit) {
+			if errors.Is(err, podcast.ErrPublicTarget) || errors.Is(err, podcast.ErrInvalidFeed) || errors.Is(err, podcast.ErrInvalidURL) || errors.Is(err, podcast.ErrLimit) {
 				out.RSSStatus = "invalid"
 			}
 		}

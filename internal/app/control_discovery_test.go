@@ -20,6 +20,8 @@ func TestDiscoveryEvidenceAndSubscription(t *testing.T) {
 		switch r.URL.Path {
 		case "/rss":
 			body = `<rss version="2.0"><channel><title>Story</title><description>Visit https://private.test/secret</description><item><title>Episode</title><guid>secret</guid><pubDate>Mon, 01 Jan 2024 00:00:00 GMT</pubDate><enclosure url="https://private.test/audio" type="audio/mpeg"/></item></channel></rss>`
+		case "/blocked":
+			return nil, podcast.ErrPublicTarget
 		case "/bad":
 			status = 502
 		case "/lookup":
@@ -76,6 +78,10 @@ func TestDiscoveryEvidenceAndSubscription(t *testing.T) {
 	if fallback.Source != "apple_lookup" || fallback.RSSStatus != "unreachable" || !fallback.AlreadySubscribed || fallback.EpisodesCap != 200 {
 		t.Fatal(fallback)
 	}
+	blocked := s.discovery.put(discoveryEntry{rss: "https://private.test/blocked", apple: "https://podcasts.apple.com/us/podcast/id123"})
+	if got := call("podcasts.preview", control.CandidateParams{CandidateID: blocked}).(control.PreviewResult); got.RSSStatus != "invalid" || got.Source != "apple_lookup" {
+		t.Fatal(got)
+	}
 	s.discovery.entries[id] = discoveryEntry{expires: time.Now().Add(-time.Second)}
 	if _, err := s.discovery.get(id, false); control.ErrorCode(err) != control.CodeExpiredToken {
 		t.Fatal(err)
@@ -85,5 +91,13 @@ func TestDiscoveryEvidenceAndSubscription(t *testing.T) {
 	}
 	if len(s.discovery.entries) > 512 {
 		t.Fatal("cache not bounded")
+	}
+}
+
+func TestBlockedDiscoveryTarget(t *testing.T) {
+	s := agentService(t)
+	blocked := discoveryEntry{rss: "http://127.0.0.1/private"}
+	if _, err := s.previewCandidate(t.Context(), blocked); control.ErrorCode(err) != control.CodeInvalidFeed || strings.Contains(err.Error(), "private") {
+		t.Fatal(err)
 	}
 }

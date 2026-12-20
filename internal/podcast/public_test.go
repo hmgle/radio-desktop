@@ -33,7 +33,7 @@ func TestPublicTransportChecksEveryDestination(t *testing.T) {
 	}
 	addr = netip.MustParseAddr("10.0.0.1")
 	dial = ""
-	if _, err := rt.RoundTrip(req); !errors.Is(err, errPublicTarget) || dial != "" {
+	if _, err := rt.RoundTrip(req); !errors.Is(err, ErrPublicTarget) || dial != "" {
 		t.Fatal(err, dial)
 	}
 }
@@ -72,17 +72,17 @@ func TestPublicClientRechecksRedirectDiscoveryAndRefresh(t *testing.T) {
 		}
 		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
 	}
-	if _, _, err := c.FetchPreview(t.Context(), "http://public.example/redirect", 8); !errors.Is(err, errPublicTarget) {
+	if _, _, err := c.FetchPreview(t.Context(), "http://public.example/redirect", 8); !errors.Is(err, ErrPublicTarget) {
 		t.Fatal(err)
 	}
 	urls, err := c.Discover(t.Context(), "http://public.example/html")
 	if err != nil || len(urls) != 1 {
 		t.Fatal(err, urls)
 	}
-	if _, _, err := c.FetchPreview(t.Context(), urls[0], 8); !errors.Is(err, errPublicTarget) {
+	if _, _, err := c.FetchPreview(t.Context(), urls[0], 8); !errors.Is(err, ErrPublicTarget) {
 		t.Fatal(err)
 	}
-	if _, _, err := c.RefreshFeed(t.Context(), model.PodcastFeed{URL: "http://public.example/migration", PublicOnly: true}); !errors.Is(err, errPublicTarget) {
+	if _, _, err := c.RefreshFeed(t.Context(), model.PodcastFeed{URL: "http://public.example/migration", PublicOnly: true}); !errors.Is(err, ErrPublicTarget) {
 		t.Fatal(err)
 	}
 	if requests.Load() != 3 {
@@ -107,5 +107,61 @@ func TestPublicClientUsesConfiguredProxy(t *testing.T) {
 	}
 	if _, _, err := c.FetchPreview(t.Context(), "https://public.example/rss", 8); err == nil || dial != "proxy.example:8888" {
 		t.Fatal(err, dial)
+	}
+}
+
+func TestPublicDirectFallbackUsesOnlyValidatedAddresses(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "show.example:8080" {
+			t.Errorf("Host = %q", r.Host)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	var attempts []string
+	base := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		attempts = append(attempts, addr)
+		if addr != "8.8.8.8:8080" {
+			return nil, errors.New("no route")
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+	}}
+	rt := NewClient(base).PublicClient().transport.(*publicTransport)
+	ips := []netip.Addr{netip.MustParseAddr("2606:4700:4700::1111"), netip.MustParseAddr("8.8.8.8")}
+	lookups := 0
+	rt.lookup = func(context.Context, string, string) ([]netip.Addr, error) { lookups++; return ips, nil }
+	req, _ := http.NewRequestWithContext(t.Context(), "GET", "http://show.example:8080/feed", nil)
+	resp, err := rt.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if lookups != 1 || len(attempts) != 2 || attempts[0] != "[2606:4700:4700::1111]:8080" {
+		t.Fatal(lookups, attempts)
+	}
+	ips = append(ips, netip.MustParseAddr("127.0.0.1"))
+	if _, err := rt.RoundTrip(req); !errors.Is(err, ErrPublicTarget) || len(attempts) != 2 {
+		t.Fatal(err, attempts)
+	}
+}
+
+func TestPublicProxyPrefersValidatedIPv4(t *testing.T) {
+	var connects atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		connects.Add(1)
+		if r.Method != "CONNECT" || r.Host != "8.8.8.8:443" {
+			t.Errorf("%s %s", r.Method, r.Host)
+		}
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+	u, _ := url.Parse(proxy.URL)
+	rt := NewClient(&http.Transport{Proxy: http.ProxyURL(u)}).PublicClient().transport.(*publicTransport)
+	rt.lookup = func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("2606:4700:4700::1111"), netip.MustParseAddr("8.8.8.8")}, nil
+	}
+	req, _ := http.NewRequestWithContext(t.Context(), "GET", "https://show.example/rss", nil)
+	if _, err := rt.RoundTrip(req); err == nil || connects.Load() != 1 {
+		t.Fatal(err, connects.Load())
 	}
 }

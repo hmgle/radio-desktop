@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"time"
 )
 
 // PublicClient shares directory throttling and the configured proxy policy.
@@ -29,7 +30,8 @@ type publicTransport struct {
 	lookup func(context.Context, string, string) ([]netip.Addr, error)
 }
 
-var errPublicTarget = errors.New("public podcast destination required")
+// ErrPublicTarget indicates that the public-only destination policy refused a request.
+var ErrPublicTarget = errors.New("public podcast destination required")
 var excludedNetworks = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
 	netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"),
@@ -58,34 +60,39 @@ func publicAddress(ip netip.Addr) bool {
 func (p *publicTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	u, err := ValidateURL(req.URL.String(), nil)
 	if err != nil || p.base == nil {
-		return nil, errPublicTarget
+		return nil, ErrPublicTarget
 	}
 	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
 	if host == "" || host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
-		return nil, errPublicTarget
+		return nil, ErrPublicTarget
 	}
 	ips, err := p.lookup(req.Context(), "ip", host)
-	if err != nil || len(ips) == 0 {
-		return nil, errPublicTarget
+	if err != nil {
+		return nil, err
+	}
+	if len(ips) == 0 {
+		return nil, errors.New("no podcast addresses resolved")
 	}
 	for _, ip := range ips {
 		if !publicAddress(ip) {
-			return nil, errPublicTarget
+			return nil, ErrPublicTarget
 		}
 	}
 
 	// Resolve proxy selection against the original URL. Pin the transport target
 	// (also the CONNECT/SOCKS destination) while retaining TLS and HTTP identity.
 	tr := p.base.Clone()
+	proxied := false
 	if tr.Proxy != nil {
 		proxy, err := tr.Proxy(req)
 		if err != nil {
-			return nil, errPublicTarget
+			return nil, err
 		}
+		proxied = proxy != nil
 		tr.Proxy = http.ProxyURL(proxy)
 		// HTTP forward proxies can route using the unpinned Host header.
 		if proxy != nil && (proxy.Scheme == "http" || proxy.Scheme == "https") && u.Scheme == "http" {
-			return nil, errPublicTarget
+			return nil, ErrPublicTarget
 		}
 	}
 	tr.DisableKeepAlives = true
@@ -94,7 +101,53 @@ func (p *publicTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		tr.TLSClientConfig = &tls.Config{}
 	}
 	tr.TLSClientConfig.ServerName = host
+	if !proxied {
+		// Keep the hostname for HTTP and TLS. Only the dialer sees IP literals.
+		dial := tr.DialContext
+		if dial == nil {
+			dial = (&net.Dialer{}).DialContext
+		}
+		tr.DialTLSContext = nil
+		tr.DialTLS = nil
+		tr.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+			_, port, err := net.SplitHostPort(address)
+			if err != nil {
+				return nil, err
+			}
+			// Transport may detach the dial from the request's cancellation.
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			stop := context.AfterFunc(req.Context(), cancel)
+			defer stop()
+			for i, ip := range ips {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				target := net.JoinHostPort(ip.Unmap().String(), port)
+				if i == len(ips)-1 {
+					return dial(ctx, network, target)
+				}
+				// A blackholed route must leave time for the next address.
+				attempt, finish := context.WithTimeout(ctx, 2*time.Second)
+				conn, err := dial(attempt, network, target)
+				finish()
+				if err == nil {
+					return conn, nil
+				}
+			}
+			return nil, ErrPublicTarget
+		}
+		return tr.RoundTrip(req)
+	}
+	// The proxy resolves no destination names. Prefer IPv4 for tunnels
+	// when both families are available, without replaying HTTP requests.
 	dst := ips[0].Unmap().String()
+	for _, ip := range ips {
+		if ip.Unmap().Is4() {
+			dst = ip.Unmap().String()
+			break
+		}
+	}
 	if u.Port() != "" {
 		dst = net.JoinHostPort(dst, u.Port())
 	} else if strings.Contains(dst, ":") {
