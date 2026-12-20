@@ -43,8 +43,11 @@ var excludedNetworks = []netip.Prefix{
 }
 
 func publicAddress(ip netip.Addr) bool {
+	if ip.Zone() != "" {
+		return false
+	}
 	ip = ip.Unmap()
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.Zone() != "" {
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() {
 		return false
 	}
 	if ip.Is6() && ip.As16()[0]&0xe0 != 0x20 {
@@ -67,9 +70,14 @@ func (p *publicTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if host == "" || host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
 		return nil, ErrPublicTarget
 	}
-	ips, err := p.lookup(req.Context(), "ip", host)
-	if err != nil {
-		return nil, err
+	var ips []netip.Addr
+	if ip, parseErr := netip.ParseAddr(host); parseErr == nil {
+		ips = []netip.Addr{ip}
+	} else {
+		ips, err = p.lookup(req.Context(), "ip", host)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if len(ips) == 0 {
 		return nil, errors.New("no podcast addresses resolved")

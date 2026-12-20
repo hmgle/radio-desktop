@@ -101,3 +101,54 @@ func TestBlockedDiscoveryTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPublicDiscoveryAndGUIShareDirectory(t *testing.T) {
+	s := agentService(t)
+	tr := &http.Transport{}
+	tr.RegisterProtocol("https", roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "itunes.apple.com" {
+			t.Errorf("unexpected external request %s", r.URL)
+		}
+		var body string
+		switch r.URL.Path {
+		case "/search":
+			body = `{"results":[{"collectionId":123,"collectionName":"Story","trackName":"Chapter","feedUrl":"https://198.18.0.98/private"}]}`
+		case "/lookup":
+			body = `{"results":[{"kind":"podcast","collectionName":"Story"},{"kind":"podcast-episode","trackName":"Chapter","episodeUrl":"https://example.org/audio"}]}`
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	}))
+	s.podcastClient = podcast.NewClient(tr)
+	h := ControlExtendedHandler(s)
+	ctx := t.Context()
+	got, handled, err := h(ctx, "podcasts.search", []byte(`{"query":"评书","country":"CN","limit":20}`))
+	if !handled || err != nil {
+		t.Fatal(handled, err)
+	}
+	res := got.(control.DirectoryResult)
+	gui, err := s.PodcastSearchGrouped(ctx, "评书", "CN", 20)
+	if err != nil || len(gui.Shows) != 1 || len(gui.Episodes) != 1 || len(res.Shows) != 1 || len(res.Episodes) != 1 ||
+		res.Shows[0].Title != gui.Shows[0].CollectionName || res.Episodes[0].Title != gui.Episodes[0].TrackName || res.PartialFailure {
+		t.Fatal(gui, res, err)
+	}
+	raw, _ := json.Marshal(control.CandidateParams{CandidateID: res.Shows[0].CandidateID})
+	got, _, err = h(ctx, "podcasts.preview", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview := got.(control.PreviewResult)
+	if !preview.Subscribable || preview.PreviewID == "" || preview.Source != "apple_lookup" || preview.RSSStatus != "invalid" {
+		t.Fatal(preview)
+	}
+	raw, _ = json.Marshal(control.PreviewParams{PreviewID: preview.PreviewID})
+	got, _, err = h(ctx, "podcasts.subscribe", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := s.store.GetPodcastFeed(got.(control.SubscriptionResult).FeedID)
+	if err != nil || !f.InitialSyncPending || !f.PublicOnly || f.URL != podcast.DirectoryShowURL("123", "CN") {
+		t.Fatal(f, err)
+	}
+}

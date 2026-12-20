@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1687,5 +1690,50 @@ func TestDownloadCancelStagingCleanupFailureRetryAndNoResume(t *testing.T) {
 	got, err := os.ReadFile(DownloadPath(dlDir, ep.ID))
 	if err != nil || string(got) != string(audio) {
 		t.Fatalf("final audio corrupted after cancel+re-download: len=%d err=%v", len(got), err)
+	}
+}
+
+func TestManagerPublicOnlyAppleFallback(t *testing.T) {
+	const rss = "https://[fc00::1]/rss"
+	apple := DirectoryShowURL("123", "US")
+	for _, primary := range []string{apple, rss} {
+		t.Run(primary, func(t *testing.T) {
+			st := testPodcastStore(t)
+			feed, _, err := st.SubscribePublicFeed(model.PodcastFeed{URL: primary, Title: "Seed"}, apple, rss)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tr := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+				t.Error("unexpected feed dial")
+				return nil, errors.New("dial")
+			}}
+			tr.RegisterProtocol("https", roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Host != "itunes.apple.com" || req.URL.Path != "/lookup" || req.URL.Query().Get("id") != "123" {
+					t.Errorf("unexpected request %s", req.URL)
+				}
+				body := `{"results":[{"kind":"podcast","collectionName":"Story","feedUrl":"` + rss + `"},{"kind":"podcast-episode","trackName":"Chapter","episodeUrl":"https://example.org/episode"}]}`
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+			}))
+			synced := make(chan struct{}, 1)
+			mgr := NewManager(ManagerConfig{
+				Store: st, Client: NewClient(tr), DataDir: t.TempDir(),
+				RefreshHours: func() int { return 0 },
+				OnChanged: func(reason string) {
+					if reason == "feeds" {
+						select {
+						case synced <- struct{}{}:
+						default:
+						}
+					}
+				},
+			})
+			mgr.Start(t.Context())
+			defer mgr.Close()
+			waitSignal(t, synced, "public initial sync")
+			updated, err := st.SubscribedFeed(t.Context(), feed.ID)
+			if err != nil || !updated.PublicOnly || updated.InitialSyncPending || updated.Error != "" || updated.EpisodeCount != 1 || updated.URL != primary || updated.Title != "Story" {
+				t.Fatal(updated, err)
+			}
+		})
 	}
 }
