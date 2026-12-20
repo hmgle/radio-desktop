@@ -106,12 +106,12 @@ func (s *Store) listPodcastFeeds(ctx context.Context, query, id string) ([]model
 			FROM podcast_episodes e
 			LEFT JOIN podcast_progress p ON p.episode_id = e.id
 			WHERE (? = '' OR e.feed_id = ?)
- GROUP BY e.feed_id
+			GROUP BY e.feed_id
 		) u ON u.feed_id = f.id
 		LEFT JOIN meta m ON m.key = 'podcast_settings:' || f.id
 		WHERE f.subscribed = 1 AND (? = '' OR f.id = ?)
- ORDER BY f.id
- `, id, id, id, id)
+		ORDER BY f.id
+	`, id, id, id, id)
 	if err != nil {
 		return nil, err
 	}
@@ -1069,8 +1069,10 @@ func (s *Store) queryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQ
 	clauses := []string{}
 	args := []any{}
 	from := "FROM podcast_episodes e JOIN podcast_feeds f ON f.id = e.feed_id"
-	if subscribed {
+	if subscribed || view == "inbox" {
 		clauses = append(clauses, "f.subscribed = 1")
+	}
+	if subscribed {
 		if len(ids) > 0 {
 			raw, err := json.Marshal(ids)
 			if err != nil {
@@ -1087,7 +1089,6 @@ func (s *Store) queryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQ
 	case "saved":
 		from += " JOIN podcast_saved sv ON sv.episode_id = e.id"
 	case "inbox":
-		clauses = append(clauses, "f.subscribed = 1")
 		from += " JOIN podcast_inbox ib ON ib.episode_id = e.id"
 	case "continue":
 		clauses = append(clauses, "p.completed = 0 AND p.position_ms > 0")
@@ -1096,7 +1097,7 @@ func (s *Store) queryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQ
 		from += ` JOIN (SELECT episode_id, MAX(played_at) AS played_at
 			FROM podcast_history GROUP BY episode_id) h ON h.episode_id = e.id`
 	default:
-		if q.FeedID == "" {
+		if !subscribed && q.FeedID == "" {
 			clauses = append(clauses, "f.subscribed = 1")
 		}
 	}
@@ -1114,15 +1115,14 @@ func (s *Store) queryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQ
 	}
 
 	var feedTitle string
-	if q.FeedID != "" && subscribed {
-		clauses = append(clauses, "e.feed_id = ?")
-		args = append(args, q.FeedID)
-	} else if q.FeedID != "" {
-		feed, err := getPodcastFeedTx(tx, q.FeedID)
-		if err != nil {
-			return model.PodcastEpisodePage{}, err
+	if q.FeedID != "" {
+		if !subscribed {
+			feed, err := getPodcastFeedTx(tx, q.FeedID)
+			if err != nil {
+				return model.PodcastEpisodePage{}, err
+			}
+			feedTitle = feed.Title
 		}
-		feedTitle = feed.Title
 		clauses = append(clauses, "e.feed_id = ?")
 		args = append(args, q.FeedID)
 	}

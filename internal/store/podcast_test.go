@@ -1105,3 +1105,48 @@ func TestQueryPodcastDownloadsPaginationOrderingStatAvoidanceAndContext(t *testi
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }
+
+func TestPublicSubscriptionRefreshAndIdentity(t *testing.T) {
+	st := testStore(t)
+	seed := model.PodcastFeed{Title: "Test", URL: "https://example.test/rss"}
+	f, action, err := st.SubscribePublicFeed(seed, "https://example.test/alias")
+	if err != nil || action != "subscribed" || !f.PublicOnly || !f.InitialSyncPending {
+		t.Fatal(f, action, err)
+	}
+	preview := model.PodcastPreview{Feed: seed, Episodes: []model.PodcastEpisode{{GUID: "g", Title: "Story", URL: "https://example.test/mp3"}}}
+	if _, err := st.RefreshMergePodcast(f, &preview); err != nil {
+		t.Fatal(err)
+	}
+	live, err := st.SubscribedFeed(t.Context(), f.ID)
+	if err != nil || !live.PublicOnly || live.InitialSyncPending || live.EpisodeCount != 1 || live.UnplayedCount != 1 {
+		t.Fatal(live, err)
+	}
+	again, action, err := st.SubscribePublicFeed(seed)
+	if err != nil || action != "already_subscribed" || again.Revision != live.Revision {
+		t.Fatal(again, action, err)
+	}
+	for _, tc := range []struct {
+		exclude, guid, url string
+		want               bool
+	}{
+		{"", "g", "", true}, {"", "", "https://example.test/mp3", true}, {f.ID, "g", "", false}, {"", "other", "", false},
+	} {
+		got, err := st.HasSimilarSubscribedEpisode(t.Context(), tc.exclude, tc.guid, tc.url)
+		if err != nil || got != tc.want {
+			t.Fatal(tc, got, err)
+		}
+	}
+	other := model.PodcastFeed{Title: "Other", URL: "https://example.test/other"}
+	if _, _, err := st.SubscribePublicFeed(other); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.SubscribePublicFeed(other, "https://example.test/alias"); !errors.Is(err, ErrPodcastURLConflict) {
+		t.Fatal(err)
+	}
+	if err := st.UnsubscribePodcast(f.ID); err != nil {
+		t.Fatal(err)
+	}
+	if dup, err := st.HasSimilarSubscribedEpisode(t.Context(), "", "g", ""); err != nil || dup {
+		t.Fatal(dup, err)
+	}
+}
