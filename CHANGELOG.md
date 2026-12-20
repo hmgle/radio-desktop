@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Agent Skills 套件与双语文档
+
+- **官方 Agent Skills（`skills/`）**：新增 `radio-desktop-control`、`radio-desktop-transcript` 与 `radio-desktop-library` 三个内置 Skill 及其参考规范，在 `radio-desktop ctl` 与 `radio-desktop mcp` 之上补齐权限隔离、会话防竞态、单集搜索分页及字幕覆盖率诚实报告等行为约束。
+- **双语指南与一致性测试**：新增中英文 Agent Skills 使用指南（`docs/agent-skills.md` / `docs/agent-skills.zh-CN.md`），并同步更新 README、用户指南与开发架构文档。
+
 ## 0.7.0 — 2026-12-19
 
 ### 后台控制：本地 IPC、CLI（`ctl` / `radioctl`）与 stdio MCP（#8）
@@ -10,7 +17,7 @@
 
 ### 深链与分享链接（`radiodesktop://`）（#6）
 
-- **全平台自定义协议注册与解析**：在打包配置中声明 `radiodesktop://` 协议，支持打开目录电台（`station/<uuid>`）、自定义电台（`station/custom`）、播客节目（`podcast/show`）与带可选时间戳的播客单集（`podcast/episode`，支持 `t=754`、`12m34s`、`00:12:34`），冷启动深链自动让位于恢复播放逻辑。
+- **全平台自定义协议注册与解析**：在打包配置中声明 `radiodesktop://` 协议，支持打开目录电台（`station/<uuid>`）、自定义电台（`station/custom`）、播客节目（`podcast/show`）与带可选时间戳的播客单集（`podcast/episode`，支持 `t=754`、`12m34s`、`00:12:34`），冷启动深链优先于启动恢复播放逻辑（先消费深链，无冷启动深链时再按设置恢复上次播放）。
 - **应用内分享与安全防护**：在「正在播放」与播客节目页新增「复制链接」「复制当前时间链接」「复制分享文本」操作；严格拦截本机/私网地址以防 SSRF，未订阅外部播客源与自定义流链接在发起网络请求或播放前展示目标主机供用户显式确认，并针对连续打开与确认竞态确保过期结果失效。
 
 ### 桌面悬浮字幕与沉浸模式（Zen Mode）（#7）
