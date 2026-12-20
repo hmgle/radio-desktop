@@ -2,11 +2,15 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 func TestAppVersionAndMyGoConsistency(t *testing.T) {
@@ -80,16 +84,31 @@ func TestPublicDocsDoNotCiteIgnoredDocs(t *testing.T) {
 	forbidden := []string{
 		"docs/internal/",
 		"docs/handoff-",
+		"AGENTS.md",
 	}
 	publicDocs := []string{
 		"README.md",
 		"README.zh-CN.md",
 		"CONTRIBUTING.md",
 		"CHANGELOG.md",
+		"docs/agent-skills.md",
+		"docs/agent-skills.zh-CN.md",
 		"docs/development.md",
 		"docs/user-guide.md",
 		"docs/user-guide.zh-CN.md",
 		"docs/images/README.md",
+	}
+	err := filepath.WalkDir("skills", func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if !d.IsDir() && strings.HasSuffix(path, ".md") {
+			publicDocs = append(publicDocs, filepath.ToSlash(path))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk skills: %v", err)
 	}
 	for _, rel := range publicDocs {
 		data, err := os.ReadFile(filepath.FromSlash(rel))
@@ -101,6 +120,452 @@ func TestPublicDocsDoNotCiteIgnoredDocs(t *testing.T) {
 			if strings.Contains(text, needle) {
 				t.Errorf("public document %s references internal path %q", rel, needle)
 			}
+		}
+	}
+}
+
+// parseSkillFrontmatterSubset extracts `name` and `description` from the minimal
+// SKILL.md frontmatter subset used in this repo (single-line values or indented
+// block scalars `>` / `>-` / `|` / `|-`), normalizing CRLF for Windows checkouts.
+// It intentionally avoids adding a third-party YAML parser dependency to go.mod
+// and is not a full YAML 1.2 validator.
+func parseSkillFrontmatterSubset(raw string) (name, desc string, ok bool) {
+	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+	if len(lines) < 3 || strings.TrimSpace(lines[0]) != "---" {
+		return "", "", false
+	}
+	endLine := -1
+	for i := 1; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i]) == "---" {
+			endLine = i
+			break
+		}
+	}
+	if endLine < 0 {
+		return "", "", false
+	}
+	fmLines := lines[1:endLine]
+	for i := 0; i < len(fmLines); i++ {
+		line := fmLines[i]
+		if v, found := strings.CutPrefix(line, "name:"); found {
+			name = strings.Trim(strings.TrimSpace(v), `"'`)
+		} else if v, found := strings.CutPrefix(line, "description:"); found {
+			val := strings.TrimSpace(v)
+			if val == ">" || val == ">-" || val == "|" || val == "|-" {
+				var parts []string
+				for i+1 < len(fmLines) && (strings.HasPrefix(fmLines[i+1], " ") || strings.HasPrefix(fmLines[i+1], "\t")) {
+					i++
+					parts = append(parts, strings.TrimSpace(fmLines[i]))
+				}
+				desc = strings.TrimSpace(strings.Join(parts, " "))
+			} else {
+				desc = strings.Trim(val, `"'`)
+			}
+		}
+	}
+	return name, desc, true
+}
+
+func TestParseSkillFrontmatterSubsetCRLF(t *testing.T) {
+	crlf := "---\r\nname: sample-skill\r\ndescription: >-\r\n  First line\r\n  second line.\r\n---\r\n# Body\r\n"
+	name, desc, ok := parseSkillFrontmatterSubset(crlf)
+	if !ok || name != "sample-skill" || desc != "First line second line." {
+		t.Fatalf("unexpected CRLF parse result: ok=%v name=%q desc=%q", ok, name, desc)
+	}
+	eofClose := "---\nname: eof-skill\ndescription: \"One line\"\n---"
+	name, desc, ok = parseSkillFrontmatterSubset(eofClose)
+	if !ok || name != "eof-skill" || desc != "One line" {
+		t.Fatalf("unexpected EOF-closed parse result: ok=%v name=%q desc=%q", ok, name, desc)
+	}
+}
+
+func TestAgentSkillsStructureAndControlCoverage(t *testing.T) {
+	entries, err := os.ReadDir("skills")
+	if err != nil {
+		t.Fatalf("read skills directory: %v", err)
+	}
+
+	nameRe := regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+	var skillCount int
+	var allSkillDocs strings.Builder
+
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		skillDir := entry.Name()
+		skillRoot := filepath.Join("skills", skillDir)
+		skillPath := filepath.Join(skillRoot, "SKILL.md")
+		data, err := os.ReadFile(skillPath)
+		if err != nil {
+			t.Fatalf("skill directory %q missing SKILL.md: %v", skillDir, err)
+		}
+		skillCount++
+
+		fmName, fmDesc, ok := parseSkillFrontmatterSubset(string(data))
+		if !ok {
+			t.Errorf("%s must begin with a delimited frontmatter block (--- ... ---)", skillPath)
+			continue
+		}
+
+		if fmName == "" {
+			t.Errorf("%s frontmatter missing name", skillPath)
+		} else if fmName != skillDir {
+			t.Errorf("%s frontmatter name %q does not match directory %q", skillPath, fmName, skillDir)
+		} else if !nameRe.MatchString(fmName) {
+			t.Errorf("%s frontmatter name %q must be lowercase hyphenated", skillPath, fmName)
+		}
+		if fmDesc == "" {
+			t.Errorf("%s frontmatter missing description", skillPath)
+		}
+
+		// Collect Markdown docs inside each skill directory (excluding skills/README.md)
+		// so MCP tool coverage guarantees every tool is documented in an actual skill.
+		err = filepath.WalkDir(skillRoot, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if !d.IsDir() && strings.HasSuffix(path, ".md") {
+				content, readErr := os.ReadFile(path)
+				if readErr != nil {
+					return readErr
+				}
+				allSkillDocs.Write(content)
+				allSkillDocs.WriteByte('\n')
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", skillRoot, err)
+		}
+	}
+
+	if skillCount == 0 {
+		t.Fatal("expected at least one skill directory under skills/")
+	}
+
+	// Ensure every MCP tool defined in internal/control/mcp.go is documented in skills/.
+	mcpSrc, err := os.ReadFile("internal/control/mcp.go")
+	if err != nil {
+		t.Fatalf("read internal/control/mcp.go: %v", err)
+	}
+	mcpToolRe := regexp.MustCompile(`(?m)^\s*Name:\s*"([a-z0-9_]+)",`)
+	mcpMatches := mcpToolRe.FindAllStringSubmatch(string(mcpSrc), -1)
+	if len(mcpMatches) == 0 {
+		t.Fatal("no MCP tools found in internal/control/mcp.go")
+	}
+	skillCorpus := allSkillDocs.String()
+	for _, m := range mcpMatches {
+		toolName := m[1]
+		if !strings.Contains(skillCorpus, "`"+toolName+"`") {
+			t.Errorf("MCP tool %q from internal/control/mcp.go is not documented in skills/", toolName)
+		}
+	}
+
+	// Ensure every stable protocol error code is documented in skills/radio-desktop-control/references/protocol-and-errors.md.
+	protoSrc, err := os.ReadFile("internal/control/protocol.go")
+	if err != nil {
+		t.Fatalf("read internal/control/protocol.go: %v", err)
+	}
+	protoErrRe := regexp.MustCompile(`(?m)^\s*Code[A-Za-z]+\s*=\s*"([a-z0-9_]+)"`)
+	protoMatches := protoErrRe.FindAllStringSubmatch(string(protoSrc), -1)
+	if len(protoMatches) == 0 {
+		t.Fatal("no error codes found in internal/control/protocol.go")
+	}
+	errRef, err := os.ReadFile("skills/radio-desktop-control/references/protocol-and-errors.md")
+	if err != nil {
+		t.Fatalf("read protocol-and-errors.md: %v", err)
+	}
+	for _, m := range protoMatches {
+		code := m[1]
+		if !strings.Contains(string(errRef), "`"+code+"`") {
+			t.Errorf("protocol error code %q from internal/control/protocol.go is not documented in protocol-and-errors.md", code)
+		}
+	}
+}
+
+var (
+	mdInlineLinkRe       = regexp.MustCompile(`\[([^\]]+)\]\([^)]+\)`)
+	mdHTMLTagRe          = regexp.MustCompile(`<[^>]+>`)
+	mdHeadingRe          = regexp.MustCompile(`^#{1,6}\s+(.*)$`)
+	mdHTMLRefRe          = regexp.MustCompile(`(?:href|src)="([^"]+)"`)
+	devStoreMapRowRe     = regexp.MustCompile("(?m)^\\|\\s*`internal/store`\\s*\\|([^|\\n]+)\\|")
+	schemaVersionTokenRe = regexp.MustCompile(`(?i)\b(?:sqlite|schema)\s+v(\d+)\b`)
+	radioDBLineRe        = regexp.MustCompile("(?m)^-\\s*`radio\\.db`[^\\n]+$")
+)
+
+func checkDevelopmentSchemaVersion(devDoc, wantVersion string) error {
+	row := devStoreMapRowRe.FindStringSubmatch(devDoc)
+	if row == nil {
+		return fmt.Errorf("docs/development.md missing `internal/store` row in Source map")
+	}
+	rowTokens := schemaVersionTokenRe.FindAllStringSubmatch(row[1], -1)
+	if len(rowTokens) == 0 {
+		return fmt.Errorf("docs/development.md `internal/store` row must declare `schema v%s`", wantVersion)
+	}
+	for _, m := range rowTokens {
+		if m[1] != wantVersion {
+			return fmt.Errorf("docs/development.md `internal/store` row declares v%s, want v%s", m[1], wantVersion)
+		}
+	}
+	for _, m := range schemaVersionTokenRe.FindAllStringSubmatch(devDoc, -1) {
+		if m[1] != wantVersion {
+			return fmt.Errorf("docs/development.md contains stale/mismatched schema reference %q, want v%s", m[0], wantVersion)
+		}
+	}
+	return nil
+}
+
+func checkUserGuideRadioDBSchemaVersion(guidePath, guideDoc, wantVersion string) error {
+	line := radioDBLineRe.FindString(guideDoc)
+	if line == "" {
+		return fmt.Errorf("%s missing `- `radio.db` ...` description line", guidePath)
+	}
+	tokens := schemaVersionTokenRe.FindAllStringSubmatch(line, -1)
+	if len(tokens) == 0 {
+		return fmt.Errorf("%s `radio.db` line must declare `schema v%s`", guidePath, wantVersion)
+	}
+	for _, m := range tokens {
+		if m[1] != wantVersion {
+			return fmt.Errorf("%s `radio.db` line declares %q, want v%s", guidePath, m[0], wantVersion)
+		}
+	}
+	return nil
+}
+
+func TestSchemaVersionCheckRejectsStaleAndPrefixMismatch(t *testing.T) {
+	valid := "| `internal/store` | SQLite (`schema v5`) catalog |\n"
+	if err := checkDevelopmentSchemaVersion(valid, "5"); err != nil {
+		t.Fatalf("expected valid doc to pass, got: %v", err)
+	}
+	for name, sample := range map[string]string{
+		"prefix_v50":  "| `internal/store` | SQLite (`schema v50`) catalog |\n",
+		"stale_v4":    "| `internal/store` | SQLite v4 catalog |\n",
+		"mixed_v4_v5": "Uses SQLite v4 elsewhere.\n| `internal/store` | SQLite (`schema v5`) catalog |\n",
+		"missing_row": "SQLite schema v5\n",
+		"missing_ver": "| `internal/store` | SQLite catalog |\n",
+	} {
+		if err := checkDevelopmentSchemaVersion(sample, "5"); err == nil {
+			t.Errorf("case %s: expected error, got nil", name)
+		}
+	}
+	if err := checkUserGuideRadioDBSchemaVersion("guide.md", "- `radio.db`: SQLite **schema v5** database\n", "5"); err != nil {
+		t.Fatalf("expected valid guide line to pass, got: %v", err)
+	}
+	if err := checkUserGuideRadioDBSchemaVersion("guide.md", "- `radio.db`: SQLite **schema v50** database\n", "5"); err == nil {
+		t.Errorf("expected prefix mismatch v50 in guide line to fail")
+	}
+}
+
+// githubHeadingSlugs extracts GitHub-style heading anchors from a Markdown file,
+// skipping fenced code blocks and tracking duplicate heading suffixes (-1, -2, ...).
+func githubHeadingSlugs(markdown string) map[string]bool {
+	slugs := make(map[string]bool)
+	counts := make(map[string]int)
+	inFence := false
+	fenceChar := byte(0)
+
+	for _, rawLine := range strings.Split(strings.ReplaceAll(markdown, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			ch := trimmed[0]
+			if !inFence {
+				inFence = true
+				fenceChar = ch
+			} else if ch == fenceChar {
+				inFence = false
+				fenceChar = 0
+			}
+			continue
+		}
+		if inFence {
+			continue
+		}
+		m := mdHeadingRe.FindStringSubmatch(trimmed)
+		if m == nil {
+			continue
+		}
+		heading := strings.TrimSpace(strings.TrimRight(m[1], "# \t"))
+		heading = mdInlineLinkRe.ReplaceAllString(heading, "$1")
+		heading = mdHTMLTagRe.ReplaceAllString(heading, "")
+		heading = strings.ReplaceAll(heading, "`", "")
+
+		var b strings.Builder
+		for _, r := range strings.ToLower(heading) {
+			switch {
+			case unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsNumber(r) || r == '-' || r == '_':
+				b.WriteRune(r)
+			case r == ' ':
+				b.WriteByte('-')
+			}
+		}
+		base := b.String()
+		if base == "" {
+			continue
+		}
+		if n := counts[base]; n > 0 {
+			slugs[fmt.Sprintf("%s-%d", base, n)] = true
+		} else {
+			slugs[base] = true
+		}
+		counts[base]++
+	}
+	return slugs
+}
+
+// stripMarkdownFencedCodeBlocks removes fenced code blocks (``` or ~~~)
+// so link/anchor checks ignore example snippets inside code fences.
+func stripMarkdownFencedCodeBlocks(markdown string) string {
+	var out strings.Builder
+	inFence := false
+	fenceChar := byte(0)
+
+	for _, rawLine := range strings.Split(strings.ReplaceAll(markdown, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			ch := trimmed[0]
+			if !inFence {
+				inFence = true
+				fenceChar = ch
+			} else if ch == fenceChar {
+				inFence = false
+				fenceChar = 0
+			}
+			continue
+		}
+		if inFence {
+			continue
+		}
+		out.WriteString(rawLine)
+		out.WriteByte('\n')
+	}
+	return out.String()
+}
+
+func TestStripMarkdownFencedCodeBlocks(t *testing.T) {
+	md := "Real [link](README.md)\n```md\nFake [broken](does-not-exist.md)\n<img src=\"missing.png\">\n```\nAfter [ok](LICENSE)\n"
+	stripped := stripMarkdownFencedCodeBlocks(md)
+	if strings.Contains(stripped, "does-not-exist.md") || strings.Contains(stripped, "missing.png") {
+		t.Fatalf("fenced block content was not stripped: %q", stripped)
+	}
+	if !strings.Contains(stripped, "README.md") || !strings.Contains(stripped, "LICENSE") {
+		t.Fatalf("prose links were stripped unexpectedly: %q", stripped)
+	}
+}
+
+func TestPublicDocsLinksAnchorsAndSchemaVersion(t *testing.T) {
+	docPaths := []string{
+		"README.md",
+		"README.zh-CN.md",
+		"CONTRIBUTING.md",
+		"docs/development.md",
+		"docs/user-guide.md",
+		"docs/user-guide.zh-CN.md",
+		"docs/agent-skills.md",
+		"docs/agent-skills.zh-CN.md",
+		"docs/images/README.md",
+	}
+	err := filepath.WalkDir("skills", func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if !d.IsDir() && strings.HasSuffix(path, ".md") {
+			docPaths = append(docPaths, filepath.ToSlash(path))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk skills: %v", err)
+	}
+
+	mdLinkRe := regexp.MustCompile(`\]\(([^)\s]+)\)`)
+	slugCache := make(map[string]map[string]bool)
+	loadSlugs := func(path string) (map[string]bool, error) {
+		if s, ok := slugCache[path]; ok {
+			return s, nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		s := githubHeadingSlugs(string(data))
+		slugCache[path] = s
+		return s, nil
+	}
+
+	for _, docPath := range docPaths {
+		data, err := os.ReadFile(filepath.FromSlash(docPath))
+		if err != nil {
+			t.Fatalf("read %s: %v", docPath, err)
+		}
+		content := stripMarkdownFencedCodeBlocks(string(data))
+		baseDir := filepath.Dir(filepath.FromSlash(docPath))
+
+		var refs []string
+		for _, m := range mdLinkRe.FindAllStringSubmatch(content, -1) {
+			refs = append(refs, m[1])
+		}
+		for _, m := range mdHTMLRefRe.FindAllStringSubmatch(content, -1) {
+			refs = append(refs, m[1])
+		}
+
+		for _, raw := range refs {
+			if strings.Contains(raw, "://") || strings.HasPrefix(raw, "mailto:") {
+				continue
+			}
+			filePart, frag, hasFrag := strings.Cut(raw, "#")
+			target := filepath.FromSlash(docPath)
+			if filePart != "" {
+				target = filepath.Join(baseDir, filepath.FromSlash(filePart))
+				if _, statErr := os.Stat(target); statErr != nil {
+					t.Errorf("%s has broken local link %q (resolved %s): %v", docPath, raw, target, statErr)
+					continue
+				}
+			}
+			if hasFrag && frag != "" && strings.HasSuffix(target, ".md") {
+				decoded, decErr := url.PathUnescape(frag)
+				if decErr == nil {
+					frag = decoded
+				}
+				slugs, slugErr := loadSlugs(target)
+				if slugErr != nil {
+					t.Errorf("%s failed reading link target %s: %v", docPath, target, slugErr)
+					continue
+				}
+				if !slugs[strings.ToLower(frag)] {
+					t.Errorf("%s has broken heading anchor %q (target %s)", docPath, raw, target)
+				}
+			}
+		}
+	}
+
+	// Keep current SQLite schema version aligned with internal/store/store.go.
+	storeSrc, err := os.ReadFile("internal/store/store.go")
+	if err != nil {
+		t.Fatalf("read internal/store/store.go: %v", err)
+	}
+	schemaRe := regexp.MustCompile(`(?m)^\s*const\s+currentSchemaVersion\s*=\s*(\d+)`)
+	sm := schemaRe.FindSubmatch(storeSrc)
+	if sm == nil {
+		t.Fatal("currentSchemaVersion not found in internal/store/store.go")
+	}
+	wantVersion := string(sm[1])
+	devDoc, err := os.ReadFile("docs/development.md")
+	if err != nil {
+		t.Fatalf("read docs/development.md: %v", err)
+	}
+	if err := checkDevelopmentSchemaVersion(string(devDoc), wantVersion); err != nil {
+		t.Error(err)
+	}
+	for _, guidePath := range []string{"docs/user-guide.md", "docs/user-guide.zh-CN.md"} {
+		guideDoc, err := os.ReadFile(guidePath)
+		if err != nil {
+			t.Fatalf("read %s: %v", guidePath, err)
+		}
+		if err := checkUserGuideRadioDBSchemaVersion(guidePath, string(guideDoc), wantVersion); err != nil {
+			t.Error(err)
 		}
 	}
 }
