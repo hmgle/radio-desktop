@@ -119,14 +119,14 @@ func (s *Service) RespondControlRequest(resp ControlFrontendResponse) {
 		delete(b.pending, resp.RequestID)
 	}
 	b.mu.Unlock()
+	if ok && entry.broadcast && resp.OK && resp.Status != nil {
+		s.broadcastControlStatus(*resp.Status)
+	}
 	if ok {
 		select {
 		case entry.ch <- resp:
 		default:
 		}
-	}
-	if ok && entry.broadcast && resp.OK && resp.Status != nil {
-		s.broadcastControlStatus(*resp.Status)
 	}
 }
 
