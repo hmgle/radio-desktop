@@ -21,7 +21,7 @@ func boundedText(s string, n int) string {
 	for n > 0 && !utf8.RuneStart(s[n]) {
 		n--
 	}
-	return s[:n]
+	return strings.Clone(s[:n])
 }
 
 var privateText = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://|(?:^|[\s(])(?:/|~/|[a-z]:\\)|(?:token|signature|sig|password|api[_-]?key)=)[^\s]*`)
@@ -109,5 +109,20 @@ func (s *Service) controlLibrary(ctx context.Context, method string, raw json.Ra
 			out.Chapters = append(out.Chapters, control.Chapter{Title: safeText(ch.Title, 256), PositionMs: ch.PositionMs})
 		}
 		return out, nil
+	}
+}
+
+// Untitled podcast episodes may use their private media URL as a title.
+func sanitizePodcastStatus(st *control.PlaybackStatus) {
+	if st.MediaKind == nil || *st.MediaKind != "podcast" {
+		return
+	}
+	if st.Title != nil {
+		title := safeText(*st.Title, 384)
+		st.Title = &title
+	}
+	if st.ShowTitle != nil {
+		title := safeText(*st.ShowTitle, 256)
+		st.ShowTitle = &title
 	}
 }

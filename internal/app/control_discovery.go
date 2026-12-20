@@ -86,7 +86,7 @@ func discoveryError(err error) error {
 	case errors.Is(err, podcast.ErrInvalidURL), errors.Is(err, podcast.ErrInvalidFeed), errors.Is(err, podcast.ErrLimit):
 		return control.NewError(control.CodeInvalidFeed, "invalid or oversized feed")
 	case errors.Is(err, store.ErrPodcastURLConflict):
-		return control.NewError("feed_conflict", "subscription identities conflict")
+		return control.NewError(control.CodeFeedConflict, "subscription identities conflict")
 	default:
 		return control.NewError(control.CodeInternalError, "podcast request failed")
 	}
@@ -185,7 +185,7 @@ func validDiscoveryURL(raw string) string {
 		return ""
 	}
 	if u, err := podcast.ValidateURL(raw, nil); err == nil {
-		return u.String()
+		return strings.Clone(u.String())
 	}
 	return ""
 }

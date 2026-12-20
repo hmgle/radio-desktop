@@ -320,6 +320,11 @@ func (s *Server) dispatch(ctx context.Context, req rawRequest) Response {
 }
 
 func (s *Server) okResponse(id string, data any) Response {
+	// MCP returns both structured data and an escaped text copy. Budget the
+	// actual encoded size so unusually large metadata never breaks framing.
+	if raw, err := json.Marshal(data); err != nil || len(raw) > MaxMessageBytes*3/10 {
+		return s.errorResponse(id, NewError(CodeResponseTooLarge, "response exceeds budget, reduce the requested page size"))
+	}
 	return Response{
 		ID:              id,
 		ProtocolVersion: ProtocolVersion,

@@ -60,7 +60,7 @@ func RunCLI(args []string, opts CLIOptions) int {
 		var err error
 		tr, err = ResolveDefaultTransport(id, stderr)
 		if err != nil {
-			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInternalError, err.Error()), 1)
+			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInternalError, "cannot initialize control transport"), 1)
 		}
 	}
 	client := NewClient(tr)

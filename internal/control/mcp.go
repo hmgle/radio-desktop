@@ -16,22 +16,23 @@ const mcpProtocolVersion = "2025-11-25"
 
 // MCPOptions configures the stdio MCP server bridge (injectable for tests).
 type MCPOptions struct {
-	Transport                          Transport
-	Stdin                              io.Reader
-	Stdout                             io.Writer
-	Stderr                             io.Writer
-	Identity                           Identity
-	AllowPlayback                      bool
-	AllowLibraryWrites                 bool
-	AllowDownloads                     bool
-	AllowDiscovery, AllowSubscriptions bool
+	Transport          Transport
+	Stdin              io.Reader
+	Stdout             io.Writer
+	Stderr             io.Writer
+	Identity           Identity
+	AllowPlayback      bool
+	AllowLibraryWrites bool
+	AllowDownloads     bool
+	AllowDiscovery     bool
+	AllowSubscriptions bool
 }
 
 type mcpToolDef struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
 	InputSchema map[string]any `json:"inputSchema"`
-	Tier        string         `json:"-"` // "readonly" | "playback" | "write" | "download"
+	Tier        string         `json:"-"`
 }
 
 type jsonRPCRequest struct {
@@ -116,7 +117,9 @@ and public feed previews. --allow-subscriptions enables writes by preview ID.
 		client:             NewClient(tr),
 		allowPlayback:      opts.AllowPlayback,
 		allowLibraryWrites: opts.AllowLibraryWrites,
-		allowDownloads:     opts.AllowDownloads, allowDiscovery: opts.AllowDiscovery, allowSubscriptions: opts.AllowSubscriptions,
+		allowDownloads:     opts.AllowDownloads,
+		allowDiscovery:     opts.AllowDiscovery,
+		allowSubscriptions: opts.AllowSubscriptions,
 	}
 	if err := srv.serve(context.Background(), stdin, stdout); err != nil {
 		fmt.Fprintf(stderr, "radio-desktop mcp: %v\n", err)
@@ -126,11 +129,12 @@ and public feed previews. --allow-subscriptions enables writes by preview ID.
 }
 
 type mcpServer struct {
-	client                             *Client
-	allowPlayback                      bool
-	allowLibraryWrites                 bool
-	allowDownloads                     bool
-	allowDiscovery, allowSubscriptions bool
+	client             *Client
+	allowPlayback      bool
+	allowLibraryWrites bool
+	allowDownloads     bool
+	allowDiscovery     bool
+	allowSubscriptions bool
 }
 
 func (m *mcpServer) allTools() []mcpToolDef {
@@ -636,7 +640,7 @@ func mcpToolResult(data any, apiErr *APIError) map[string]any {
 func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.RawMessage) map[string]any {
 	tool, ok := m.findTool(name)
 	if !ok {
-		return mcpToolResult(nil, NewError(CodeUnsupported, fmt.Sprintf("unknown tool %q", name)))
+		return mcpToolResult(nil, NewError(CodeUnsupported, "unknown tool"))
 	}
 	if !m.isTierPermitted(tool.Tier) {
 		flag := "--allow-playback"
@@ -715,7 +719,6 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 			rpcMethod = "stations.search"
 		case "list_favorites":
 			rpcMethod = "favorites.list"
-
 		case "list_queue":
 			rpcMethod = "queue.list"
 		}

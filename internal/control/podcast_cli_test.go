@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPodcastCommands(t *testing.T) {
@@ -31,5 +32,32 @@ func TestPodcastCommands(t *testing.T) {
 		if !json.Valid(buf.Bytes()) || strings.Contains(buf.String(), "private.test") || tc.want == "" && code != 2 || tc.want != "" && (code != 0 || !strings.Contains(buf.String(), tc.want)) {
 			t.Fatalf("%s: %d %s", tc.args, code, buf.String())
 		}
+	}
+}
+
+func TestControlResponseBudgetAndCancellation(t *testing.T) {
+	tr := newTestTransport(t, "budget.sock")
+	srv := NewServer(tr, newFakeBackend(), func(ctx context.Context, method string, p json.RawMessage) (any, bool, error) {
+		if method == "podcasts.preview" {
+			select {
+			case <-ctx.Done():
+			case <-time.After(2 * time.Second):
+			}
+			return nil, true, nil
+		}
+		return strings.Repeat("x", MaxMessageBytes/2), true, nil
+	})
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	client := NewClient(tr)
+	if _, err := client.Call(t.Context(), "feeds.list", nil, nil); ErrorCode(err) != CodeResponseTooLarge {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := client.Call(ctx, "podcasts.preview", nil, nil); ErrorCode(err) != CodeTimeout {
+		t.Fatal(err)
 	}
 }

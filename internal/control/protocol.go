@@ -34,6 +34,8 @@ const (
 	CodeTimeout          = "timeout"
 	CodePermissionDenied = "permission_denied"
 	CodeInternalError    = "internal_error"
+	CodeFeedConflict     = "feed_conflict"
+	CodeResponseTooLarge = "response_too_large"
 )
 
 // APIError is a structured protocol error returned across IPC, CLI, and MCP.

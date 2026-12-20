@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"sync/atomic"
 )
 
@@ -15,8 +16,7 @@ import (
 // (like the MCP stdio bridge) automatically survive desktop restarts.
 type Client struct {
 	transport Transport
-
-	seq atomic.Uint64
+	seq       atomic.Uint64
 }
 
 // NewClient creates a local control client.
@@ -51,16 +51,16 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) (
 	enc := json.NewEncoder(conn)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(req); err != nil {
-		return Response{}, NewError(CodeNotRunning, fmt.Sprintf("failed writing to Radio Desktop IPC: %v", err))
+		return Response{}, NewError(CodeNotRunning, "failed writing to Radio Desktop IPC")
 	}
 
 	reader := bufio.NewReaderSize(conn, 8192)
 	line, err := readBoundedLine(reader, MaxMessageBytes)
 	if err != nil {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || errors.Is(err, os.ErrDeadlineExceeded) {
 			return Response{}, NewError(CodeTimeout, "timed out waiting for Radio Desktop reply")
 		}
-		return Response{}, NewError(CodeNotRunning, fmt.Sprintf("Radio Desktop closed the IPC connection: %v", err))
+		return Response{}, NewError(CodeNotRunning, "Radio Desktop closed the IPC connection")
 	}
 	var envelope struct {
 		ID              string          `json:"id"`
@@ -72,7 +72,7 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) (
 		Error           *APIError       `json:"error"`
 	}
 	if err := json.Unmarshal(line, &envelope); err != nil {
-		return Response{}, NewError(CodeInternalError, fmt.Sprintf("invalid reply from Radio Desktop: %v", err))
+		return Response{}, NewError(CodeInternalError, "invalid reply from Radio Desktop")
 	}
 	resp := Response{
 		ID:              envelope.ID,
@@ -96,7 +96,7 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) (
 	}
 	if out != nil && len(envelope.Data) > 0 && string(envelope.Data) != "null" {
 		if err := json.Unmarshal(envelope.Data, out); err != nil {
-			return resp, NewError(CodeInternalError, fmt.Sprintf("failed decoding reply: %v", err))
+			return resp, NewError(CodeInternalError, "failed decoding reply")
 		}
 	}
 	return resp, nil
@@ -123,7 +123,7 @@ func (c *Client) FollowStatus(ctx context.Context, onStatus func(PlaybackStatus)
 	enc := json.NewEncoder(conn)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(req); err != nil {
-		return NewError(CodeNotRunning, fmt.Sprintf("failed writing follow request: %v", err))
+		return NewError(CodeNotRunning, "failed writing follow request")
 	}
 
 	reader := bufio.NewReaderSize(conn, 8192)
@@ -133,7 +133,7 @@ func (c *Client) FollowStatus(ctx context.Context, onStatus func(PlaybackStatus)
 			if ctx.Err() != nil || errors.Is(err, io.EOF) {
 				return nil
 			}
-			return NewError(CodeNotRunning, fmt.Sprintf("follow stream ended: %v", err))
+			return NewError(CodeNotRunning, "follow stream ended")
 		}
 		if len(line) == 0 {
 			continue
@@ -145,7 +145,7 @@ func (c *Client) FollowStatus(ctx context.Context, onStatus func(PlaybackStatus)
 			Error           *APIError      `json:"error"`
 		}
 		if err := json.Unmarshal(line, &envelope); err != nil {
-			return NewError(CodeInternalError, fmt.Sprintf("invalid follow frame: %v", err))
+			return NewError(CodeInternalError, "invalid follow frame")
 		}
 		if envelope.ProtocolVersion != 0 && envelope.ProtocolVersion != ProtocolVersion {
 			return NewError(CodeVersionMismatch, "protocol version mismatch; restart Radio Desktop to finish updating")

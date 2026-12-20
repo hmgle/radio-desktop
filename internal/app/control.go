@@ -114,6 +114,11 @@ func (s *Service) SetControlFrontendReady(ready bool) {
 // Read-only status samples do not broadcast to follow subscribers so polling
 // never causes duplicate frames or multi-subscriber amplification.
 func (s *Service) RespondControlRequest(resp ControlFrontendResponse) {
+	if resp.Status != nil {
+		st := *resp.Status
+		sanitizePodcastStatus(&st)
+		resp.Status = &st
+	}
 	b := s.ensureControl()
 	b.mu.Lock()
 	entry, ok := b.pending[resp.RequestID]
@@ -154,7 +159,7 @@ func (s *Service) callFrontendControl(ctx context.Context, req ControlFrontendRe
 		b.mu.Lock()
 		delete(b.pending, req.RequestID)
 		b.mu.Unlock()
-		return ControlFrontendResponse{}, control.NewError(control.CodeNotReady, fmt.Sprintf("failed dispatching control request: %v", err))
+		return ControlFrontendResponse{}, control.NewError(control.CodeNotReady, "failed dispatching control request")
 	}
 
 	select {
@@ -328,6 +333,7 @@ func (s *Service) backendStatusSnapshot() control.PlaybackStatus {
 			CanPlay: true,
 		}
 	}
+	sanitizePodcastStatus(&st)
 	return st
 }
 
@@ -472,6 +478,9 @@ func publicEpisodeTitle(ep model.PodcastEpisode, dlURL string) string {
 	if matchesFallbackEnclosureURL(title, ep.URL) || matchesFallbackEnclosureURL(title, dlURL) {
 		return ""
 	}
+	if strings.ContainsAny(title, "?&") || strings.HasPrefix(title, "http://") || strings.HasPrefix(title, "https://") {
+		return safeText(title, 384)
+	}
 	return title
 }
 
@@ -506,8 +515,8 @@ func (s *Service) toEpisodeSummary(ep model.PodcastEpisodeDetail) control.Episod
 		ID:               ep.ID,
 		FeedID:           ep.FeedID,
 		Title:            boundedText(publicEpisodeTitle(ep.PodcastEpisode, ""), 384),
-		FeedTitle:        boundedText(ep.FeedTitle, 256),
-		FeedAuthor:       boundedText(ep.FeedAuthor, 192),
+		FeedTitle:        safeText(ep.FeedTitle, 256),
+		FeedAuthor:       safeText(ep.FeedAuthor, 192),
 		Published:        safeText(ep.Published, 64),
 		DurationMs:       ep.EffectiveDurationMs(),
 		PositionMs:       ep.PositionMs,
@@ -574,9 +583,9 @@ func mapDownloadControlError(s *Service, epID string, err error) error {
 	}
 	if errors.Is(err, store.ErrPodcastNotFound) {
 		if _, gerr := s.store.GetPodcastEpisode(epID); gerr != nil {
-			return control.NewError(control.CodeNotFound, fmt.Sprintf("episode %s not found", epID))
+			return control.NewError(control.CodeNotFound, "episode not found")
 		}
-		return control.NewError(control.CodeNotFound, fmt.Sprintf("no active download found for episode %s", epID))
+		return control.NewError(control.CodeNotFound, "no active download found")
 	}
 	if errors.Is(err, podcast.ErrInvalidURL) {
 		return control.NewError(control.CodeInvalidArgument, "episode media URL is invalid")
@@ -737,7 +746,7 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 			}
 			ep, err := s.store.GetPodcastEpisode(epID)
 			if err != nil {
-				return nil, true, control.NewError(control.CodeNotFound, fmt.Sprintf("episode %s not found", epID))
+				return nil, true, control.NewError(control.CodeNotFound, "episode not found")
 			}
 			fromMs, toMs := p.FromMs, p.ToMs
 			if fromMs == nil && toMs == nil && (p.AroundMs != nil || p.WindowMs != nil) {
@@ -767,7 +776,7 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 				if errors.Is(err, podcast.ErrInvalidTimeRange) {
 					return nil, true, control.NewError(control.CodeInvalidTimeRange, "invalid transcript time range (from must be < to and >= 0)")
 				}
-				return nil, true, control.NewError(control.CodeInternalError, err.Error())
+				return nil, true, control.NewError(control.CodeInternalError, "cannot read cached transcript")
 			}
 			return page, true, nil
 
@@ -799,7 +808,7 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 			if _, ok, err := s.store.GetStation(uuid); err != nil {
 				return nil, true, err
 			} else if !ok {
-				return nil, true, control.NewError(control.CodeNotFound, fmt.Sprintf("station %s not found", uuid))
+				return nil, true, control.NewError(control.CodeNotFound, "station not found")
 			}
 			resp, err := s.callFrontendControl(ctx, ControlFrontendRequest{
 				Method:            "stations.play",
@@ -828,7 +837,7 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 			if _, ok, err := s.store.GetStation(uuid); err != nil {
 				return nil, true, err
 			} else if !ok {
-				return nil, true, control.NewError(control.CodeNotFound, fmt.Sprintf("station %s not found", uuid))
+				return nil, true, control.NewError(control.CodeNotFound, "station not found")
 			}
 			wantFav := method == "favorites.add"
 			if _, err := s.callFrontendControl(ctx, ControlFrontendRequest{
@@ -861,7 +870,7 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 				return nil, true, control.NewError(control.CodeInvalidArgument, "episodeId is required")
 			}
 			if _, err := s.store.GetPodcastEpisode(epID); err != nil {
-				return nil, true, control.NewError(control.CodeNotFound, fmt.Sprintf("episode %s not found", epID))
+				return nil, true, control.NewError(control.CodeNotFound, "episode not found")
 			}
 			if method == "queue.move" && (p.ToIndex == nil || *p.ToIndex < 0) {
 				return nil, true, control.NewError(control.CodeInvalidArgument, "non-negative toIndex is required for queue.move")
@@ -913,7 +922,7 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 			}
 			stateFilter := strings.TrimSpace(p.State)
 			if !control.IsValidDownloadStateFilter(stateFilter) {
-				return nil, true, control.NewError(control.CodeInvalidArgument, fmt.Sprintf("invalid download state %q", p.State))
+				return nil, true, control.NewError(control.CodeInvalidArgument, "invalid download state")
 			}
 			limit, offset := clampControlPage(p.Limit, p.Offset, 50, 200)
 			page, err := s.store.QueryPodcastDownloads(ctx, stateFilter, limit, offset)
@@ -1000,7 +1009,7 @@ func decodeOptionalJSON(raw json.RawMessage, dst any) error {
 		return nil
 	}
 	if err := json.Unmarshal(raw, dst); err != nil {
-		return control.NewError(control.CodeInvalidArgument, fmt.Sprintf("invalid params: %v", err))
+		return control.NewError(control.CodeInvalidArgument, "invalid params")
 	}
 	return nil
 }
