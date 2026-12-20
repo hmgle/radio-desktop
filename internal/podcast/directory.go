@@ -147,13 +147,7 @@ func (c *Client) appleJSON(ctx context.Context, endpoint string, params url.Valu
 		c.dirCache.mu.Unlock()
 	}
 
-	reqURL := strings.TrimRight(c.appleBase, "/") + "/" + endpoint + "?" + params.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
-	if err != nil {
-		return nil, ErrInvalidURL
-	}
-	req.Header.Set("User-Agent", userAgent)
-	resp, err := c.http.Do(req)
+	resp, err := c.directoryGet(ctx, key)
 	if err != nil {
 		return nil, err
 	}
@@ -168,15 +162,15 @@ func (c *Client) appleJSON(ctx context.Context, endpoint string, params url.Valu
 		c.dirCache.mu.Unlock()
 		return nil, ErrRateLimited
 	}
-	data, err := readBoundedBody(resp, maxFeedBytes)
+	data, err := readDirectoryBody(resp)
 	if err != nil {
 		return nil, err
 	}
 	var payload struct {
 		Results []map[string]any `json:"results"`
 	}
-	if err := decodeJSON(data, &payload); err != nil {
-		return nil, err
+	if err := decodeJSON(data, &payload); err != nil || payload.Results == nil {
+		return nil, ErrDirectoryResponse
 	}
 	c.dirCache.mu.Lock()
 	if len(c.dirCache.apple) >= 100 {
@@ -1030,10 +1024,9 @@ func (c *Client) Charts(ctx context.Context, country, category string, limit int
 	if genreID != "" {
 		genrePart = "/genre=" + genreID
 	}
-	chartURL := fmt.Sprintf("%s/%s/rss/toppodcasts/limit=100%s/json",
-		strings.TrimRight(c.appleBase, "/"), strings.ToLower(cc), genrePart)
+	chartPath := fmt.Sprintf("%s/rss/toppodcasts/limit=100%s/json", strings.ToLower(cc), genrePart)
 
-	rows, err := c.fetchChart(ctx, chartURL, cc)
+	rows, err := c.fetchChart(ctx, chartPath, cc)
 	if err != nil {
 		return model.PodcastChartResult{}, err
 	}
@@ -1057,13 +1050,13 @@ func (c *Client) Charts(ctx context.Context, country, category string, limit int
 	}, nil
 }
 
-func (c *Client) fetchChart(ctx context.Context, chartURL, country string) ([]model.PodcastDirectoryItem, error) {
+func (c *Client) fetchChart(ctx context.Context, chartPath, country string) ([]model.PodcastDirectoryItem, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	now := time.Now()
 	c.dirCache.mu.Lock()
-	if entry, ok := c.dirCache.charts[chartURL]; ok && now.Sub(entry.at) < directoryCacheTTL {
+	if entry, ok := c.dirCache.charts[chartPath]; ok && now.Sub(entry.at) < directoryCacheTTL {
 		rows := entry.data
 		c.dirCache.mu.Unlock()
 		return rows, nil
@@ -1074,12 +1067,7 @@ func (c *Client) fetchChart(ctx context.Context, chartURL, country string) ([]mo
 	}
 	c.dirCache.mu.Unlock()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, chartURL, nil)
-	if err != nil {
-		return nil, ErrInvalidURL
-	}
-	req.Header.Set("User-Agent", userAgent)
-	resp, err := c.http.Do(req)
+	resp, err := c.directoryGet(ctx, chartPath)
 	if err != nil {
 		return nil, err
 	}
@@ -1094,19 +1082,19 @@ func (c *Client) fetchChart(ctx context.Context, chartURL, country string) ([]mo
 		c.dirCache.mu.Unlock()
 		return nil, ErrRateLimited
 	}
-	data, err := readBoundedBody(resp, maxFeedBytes)
+	data, err := readDirectoryBody(resp)
 	if err != nil {
 		return nil, err
 	}
 	rows, err := parseChartJSON(data, country)
 	if err != nil {
-		return nil, err
+		return nil, ErrDirectoryResponse
 	}
 	c.dirCache.mu.Lock()
 	if len(c.dirCache.charts) >= 32 {
 		c.dirCache.charts = make(map[string]cacheEntry[[]model.PodcastDirectoryItem])
 	}
-	c.dirCache.charts[chartURL] = cacheEntry[[]model.PodcastDirectoryItem]{at: time.Now(), data: rows}
+	c.dirCache.charts[chartPath] = cacheEntry[[]model.PodcastDirectoryItem]{at: time.Now(), data: rows}
 	c.dirCache.mu.Unlock()
 	return rows, nil
 }

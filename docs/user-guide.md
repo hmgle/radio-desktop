@@ -288,6 +288,10 @@ In Automatic mode, Go requests read `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` 
 
 Manual and Direct modes support ordinary audio, standard HLS playlists and their segments, keys, and artwork. Identified HLS streams prefer hls.js when supported, otherwise using native HLS; both follow the selected network mode. Some advanced playlists require hls.js and a compatible system decoder. Unsupported streams fail without bypassing the specified proxy. In Automatic mode, system proxy changes may be cached for about five seconds; reconnect existing streams. If only some stations fail, check proxy rules, exit region, and broadcaster region restrictions.
 
+**Podcast discovery with Fake-IP DNS.** Apple Podcasts search and lookup use the desktop app's network settings and reject redirects. CLI and MCP previews and subscriptions also check each external feed destination locally, even with an HTTP or SOCKS proxy. If any address is private or in a reserved range such as `198.18.0.0/15`, the app blocks that feed request. A show with an Apple ID may still preview and sync through Apple Lookup, with up to 200 episodes and potentially less metadata.
+
+For full RSS access, configure DNS to return real public addresses for the feed host and any redirect, discovery or migration targets. With Mihomo, check the active `fake-ip-filter` mode. Switching to SOCKS5H alone leaves local address checks in place. Plain HTTP feeds cannot use an HTTP or HTTPS forward proxy in this mode. Feeds added manually in the desktop app still support local networks.
+
 ## Troubleshooting
 
 | Symptom | What to try |

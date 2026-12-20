@@ -66,27 +66,39 @@ func TestPublicClientRechecksRedirectDiscoveryAndRefresh(t *testing.T) {
 		},
 	}
 	c := NewClient(base).PublicClient()
-	c.transport.(*publicTransport).lookup = func(_ context.Context, _, host string) ([]netip.Addr, error) {
-		if host == "public.example" {
-			return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
-		}
-		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
-	}
-	if _, _, err := c.FetchPreview(t.Context(), "http://public.example/redirect", 8); !errors.Is(err, ErrPublicTarget) {
-		t.Fatal(err)
-	}
-	urls, err := c.Discover(t.Context(), "http://public.example/html")
-	if err != nil || len(urls) != 1 {
-		t.Fatal(err, urls)
-	}
-	if _, _, err := c.FetchPreview(t.Context(), urls[0], 8); !errors.Is(err, ErrPublicTarget) {
-		t.Fatal(err)
-	}
-	if _, _, err := c.RefreshFeed(t.Context(), model.PodcastFeed{URL: "http://public.example/migration", PublicOnly: true}); !errors.Is(err, ErrPublicTarget) {
-		t.Fatal(err)
-	}
-	if requests.Load() != 3 {
-		t.Fatal(requests.Load())
+	for _, blocked := range []string{"127.0.0.1", "198.18.0.98", "fc00::5"} {
+		t.Run(blocked, func(t *testing.T) {
+			before := requests.Load()
+			c.transport.(*publicTransport).lookup = func(_ context.Context, _, host string) ([]netip.Addr, error) {
+				if host == "public.example" {
+					return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
+				}
+				return []netip.Addr{netip.MustParseAddr(blocked)}, nil
+			}
+			if _, _, err := c.FetchPreview(t.Context(), "http://public.example/redirect", 8); !errors.Is(err, ErrPublicTarget) {
+				t.Fatal(err)
+			}
+			preview, _, err := c.FetchPreviewWithDiscovery(t.Context(), "http://public.example/html", 8)
+			if err != nil || len(preview.CandidateURLs) != 1 {
+				t.Fatal(err, preview)
+			}
+			if _, _, err := c.FetchPreview(t.Context(), preview.CandidateURLs[0], 8); !errors.Is(err, ErrPublicTarget) {
+				t.Fatal(err)
+			}
+			urls, err := c.Discover(t.Context(), "http://public.example/html")
+			if err != nil || len(urls) != 1 {
+				t.Fatal(err, urls)
+			}
+			if _, _, err := c.FetchPreview(t.Context(), urls[0], 8); !errors.Is(err, ErrPublicTarget) {
+				t.Fatal(err)
+			}
+			if _, _, err := c.RefreshFeed(t.Context(), model.PodcastFeed{URL: "http://public.example/migration", PublicOnly: true}); !errors.Is(err, ErrPublicTarget) {
+				t.Fatal(err)
+			}
+			if requests.Load()-before != 4 {
+				t.Fatal(requests.Load())
+			}
+		})
 	}
 }
 
@@ -163,5 +175,103 @@ func TestPublicProxyPrefersValidatedIPv4(t *testing.T) {
 	req, _ := http.NewRequestWithContext(t.Context(), "GET", "https://show.example/rss", nil)
 	if _, err := rt.RoundTrip(req); err == nil || connects.Load() != 1 {
 		t.Fatal(err, connects.Load())
+	}
+}
+
+func TestPublicFeedLiteralsSkipResolver(t *testing.T) {
+	var dial string
+	rt := NewClient(&http.Transport{
+		DialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
+			dial = addr
+			return nil, errors.New("test dial")
+		},
+	}).PublicClient().transport.(*publicTransport)
+	rt.lookup = func(context.Context, string, string) ([]netip.Addr, error) {
+		t.Fatal("resolver called for IP literal")
+		return nil, nil
+	}
+	for _, host := range []string{
+		"198.18.0.0", "198.18.0.98", "198.19.255.255", "[::ffff:198.18.0.98]",
+		"[fc00::1]", "[fc00:3fff::1]", "[fd00::1]", "[::ffff:192.168.1.1]",
+		"127.0.0.1", "[::1]", "10.0.0.1", "172.16.0.1", "192.168.1.1",
+		"[fe80::1%25en0]", "169.254.1.1", "100.64.0.1", "0.0.0.0", "[::]", "224.0.0.1",
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), "GET", "https://"+host+"/feed", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rt.RoundTrip(req); !errors.Is(err, ErrPublicTarget) || dial != "" {
+			t.Fatalf("%s: err=%v dial=%q", host, err, dial)
+		}
+	}
+	for _, host := range []string{"8.8.8.8", "[2606:4700:4700::1111]", "198.17.255.255", "198.20.0.0"} {
+		req, err := http.NewRequestWithContext(t.Context(), "GET", "https://"+host+":8443/feed", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rt.RoundTrip(req); err == nil || dial != host+":8443" {
+			t.Fatalf("%s: err=%v dial=%q", host, err, dial)
+		}
+	}
+}
+
+func TestPublicFeedRejectsMixedAnswersBeforeProxySelection(t *testing.T) {
+	rt := NewClient(&http.Transport{
+		Proxy: func(*http.Request) (*url.URL, error) { t.Fatal("proxy selected"); return nil, nil },
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			t.Error("unexpected dial")
+			return nil, errors.New("dial")
+		},
+	}).PublicClient().transport.(*publicTransport)
+	for _, pair := range [][2]string{
+		{"8.8.8.8", "fc00::1"}, {"198.18.0.98", "2606:4700:4700::1111"},
+		{"8.8.8.8", "::ffff:198.19.1.1"}, {"8.8.8.8", "10.0.0.1"},
+	} {
+		rt.lookup = func(context.Context, string, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr(pair[0]), netip.MustParseAddr(pair[1])}, nil
+		}
+		req, _ := http.NewRequestWithContext(t.Context(), "GET", "https://feed.example/rss", nil)
+		if _, err := rt.RoundTrip(req); !errors.Is(err, ErrPublicTarget) {
+			t.Fatal(pair, err)
+		}
+	}
+}
+
+func TestPublicRefreshRechecksDNSAfterPreview(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.Header.Get("If-None-Match") == `"v1"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"v1"`)
+		w.Write([]byte(`<rss><channel><title>Story</title><item><title>One</title><enclosure url="https://example.org/one.mp3" type="audio/mpeg"/></item></channel></rss>`))
+	}))
+	defer srv.Close()
+	c := NewClient(&http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr != "8.8.8.8:80" {
+			t.Errorf("unexpected dial %s", addr)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+	}}).PublicClient()
+	ip := netip.MustParseAddr("8.8.8.8")
+	c.transport.(*publicTransport).lookup = func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{ip}, nil
+	}
+	ctx := t.Context()
+	preview, _, err := c.FetchPreview(ctx, "http://rss.example/feed", 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := preview.Feed
+	f.PublicOnly = true
+	ip = netip.MustParseAddr("198.18.0.98")
+	if _, _, err := c.RefreshFeed(ctx, f); !errors.Is(err, ErrPublicTarget) || hits.Load() != 1 {
+		t.Fatal(err, hits.Load())
+	}
+	ip = netip.MustParseAddr("8.8.8.8")
+	if _, notModified, err := c.RefreshFeed(ctx, f); err != nil || !notModified || hits.Load() != 2 {
+		t.Fatal(err, notModified, hits.Load())
 	}
 }
