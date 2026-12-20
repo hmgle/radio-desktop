@@ -84,9 +84,21 @@ Note:
 
 ## Stable Error Codes & Recovery
 
+Shell errors precede IPC. For `command not found`, check the installation path.
+For a non-executable file or an OS execution denial, report the path and the
+restriction. Do not change permissions, launch the GUI, or try another client
+after execution. Pre-v0.7.0 builds may open the GUI even for `ctl --help`.
+
+Only a client response can report `not_running`. Check the running app, OS user,
+sandbox access and matching `XDG_RUNTIME_DIR` or temp directories. A development
+GUI can use a separate `.dev` identity. Check intentional overrides below
+without changing them. Different releases can share a protocol version. Where
+available, `ctl capabilities --json` reports the running app's version and
+features. MCP `get_capabilities` also reports bridge permissions.
+
 | Code | Meaning | Agent Recovery |
 | --- | --- | --- |
-| `not_running` | App is not running or lacks local IPC | Inform the user to open Radio Desktop (v0.7.0+). |
+| `not_running` | Local IPC unreachable | Check the instance and environment above. Ask the user to open v0.7.0+ if needed. |
 | `unsupported` | Platform lacks IPC (Windows), radio rejects seek/rate, or running app predates the requested capability (e.g. `downloads.*`) | Do not retry. Explain the platform/media-kind limit, or ask the user to upgrade and restart the running Radio Desktop app so it matches the CLI/MCP binary. |
 | `rate_limited` | Directory or query slots busy | Wait before retrying a read. |
 | `expired_token` | Invalid, evicted or expired candidate or preview | Repeat search or preview and verify the same target. |
@@ -102,7 +114,7 @@ Note:
 | `not_found` | Station UUID, episode ID, or active subscribed episode missing (including `ephemeral:` unsubscribed auditions) | Re-query with `search_stations` / `search_episodes` / `get_playback`; for `ephemeral:` auditions, note that transcripts and queue require subscribing first. |
 | `invalid_argument` | Malformed offset, rate outside `0.5..3.0`, or missing field | Fix parameter format (e.g. signed offset, ms integers) and retry. |
 | `invalid_time_range` | Transcript `from >= to` or negative bounds | Correct time bounds so `0 <= fromMs < toMs`. |
-| `version_mismatch` | CLI/MCP binary protocol differs from running desktop app | Ask the user to restart Radio Desktop so binary and app match. |
+| `version_mismatch` | CLI/MCP binary protocol differs from running desktop app | Check for multiple installations. Align the client and app, then restart after updating. |
 | `timeout` | Frontend did not reply within timeout | Re-check `get_playback` before retrying; **never** blindly retry `seek_relative`. |
 | `internal_error` | Unexpected backend or storage failure | Surface error message cleanly to the user. |
 

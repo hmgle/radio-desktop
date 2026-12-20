@@ -85,6 +85,21 @@
 
 > **平台支持说明**：本地后台控制（`radio-desktop ctl` / `radioctl` 与 `radio-desktop mcp`）目前支持 **Linux 与 macOS**，使用当前用户私有的 Unix Domain Socket（`0700` 目录、`0600` 权限）。**Windows 暂不支持此功能**，调用会返回 `unsupported`。
 
+在 Linux 和 macOS 上，打开**设置 → 本地控制与 AI 接入**，即可复制当前安装的播放状态查询命令或只读 MCP 配置。移动应用后，请重新打开应用并复制更新后的配置。
+
+下方 MCP 示例使用 macOS 的标准安装路径。请将 `command` 设为可执行文件的实际绝对路径。图形客户端的 `PATH` 可能与终端不同。用户级安装请将 `USER` 换成用户名，或填写实际的主目录路径。不要依赖 JSON 客户端展开 `~` 或 `$HOME`。
+
+| 安装方式 | 可执行文件 |
+| --- | --- |
+| macOS 系统应用目录 | `/Applications/radio-desktop.app/Contents/MacOS/radio-desktop` |
+| macOS 用户应用目录 | `/Users/USER/Applications/radio-desktop.app/Contents/MacOS/radio-desktop` |
+| Linux `install.sh` | `/home/USER/.local/radio-desktop.app/radio-desktop` |
+| Linux DEB 或 RPM | `/opt/radio-desktop/radio-desktop` |
+
+新版 Linux 系统包（`.deb` 和 `.rpm`）会创建 `/usr/bin/radio-desktop` 软链接。配套的 `install.sh` 会创建 `~/.local/bin/radio-desktop` 软链接，且不会覆盖已有的同名文件。旧版安装（包括 v0.7.0–v0.7.3）可能没有该链接。若使用 `install.sh` 安装，请检查 `~/.local/bin` 是否在 `PATH` 中。
+
+若终端找不到 `radio-desktop`，请将 CLI 示例中的命令名替换为带引号的可执行文件路径，例如 `"/Applications/radio-desktop.app/Contents/MacOS/radio-desktop" ctl status --json`。手动创建的 `radioctl` 软链接可直接接 `status --json`。
+
 ### CLI（`radio-desktop ctl` / `radioctl`）
 
 `radio-desktop ctl`（或指向 `radio-desktop` 的 `radioctl` 软链接）会直接执行并返回，不会启动新窗口：
@@ -117,6 +132,8 @@ radio-desktop ctl transcript --around 90s --window 60s --json
 
 #### 窗口管理器示例（awesome WM / Wayland）
 
+若窗口管理器或状态栏找不到命令，请将参数数组中的 `"radio-desktop"` 替换为上表中的实际绝对路径。
+
 ```lua
 -- awesome WM 快捷键绑定（不抢占焦点）
 awful.key({ modkey }, "Left",  function() awful.spawn({"radio-desktop", "ctl", "seek", "-15s"}, false) end),
@@ -134,7 +151,7 @@ awful.key({ modkey }, "p",     function() awful.spawn({"radio-desktop", "ctl", "
 {
   "mcpServers": {
     "radio-desktop": {
-      "command": "radio-desktop",
+      "command": "/Applications/radio-desktop.app/Contents/MacOS/radio-desktop",
       "args": ["mcp"]
     }
   }

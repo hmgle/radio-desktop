@@ -19,14 +19,31 @@ a live WebView sample for exact audio clock accuracy (falling back to Go's
 snapshot while the frontend reloads), while read-only library/search/transcript
 queries run directly in Go without waking the WebView.
 
+## CLI fallback
+
+Use CLI only when Radio Desktop MCP is unconfigured and shell execution is allowed.
+If configured but unable to start, report the problem and suggest an absolute
+`command` path. Never bypass restricted tools or `permission_denied` via CLI.
+
+In one shell call, resolve first, then run the requested command once. Check
+the user-specified trusted absolute path, then trusted PATH entries (`command -v radio-desktop`,
+then `command -v radioctl`), then the current platform's defaults in order:
+
+- macOS: `/Applications/radio-desktop.app/Contents/MacOS/radio-desktop`, `$HOME/Applications/radio-desktop.app/Contents/MacOS/radio-desktop`
+- Linux: `$HOME/.local/radio-desktop.app/radio-desktop`, `/opt/radio-desktop/radio-desktop`
+
+Require a trusted executable file (`-f` and `-x`). Reject relative paths and
+current-directory PATH hits. If none qualifies, stop and ask for the install path.
+In all examples use `"$bin" ctl` or, for `radioctl`, `"$bin"` alone (preserve
+the symlink name in `argv[0]`). Never chain clients with `||`, retry another
+binary on failure, scan disks, inspect processes, or launch the GUI.
+
 ## Channel Selection & Trust Boundary
 
 1. **Prefer MCP tools** (`get_playback`, `play`, `pause`, `stop`,
    `seek_relative`, `seek_to`, `set_rate`, `play_episode`, `play_station`) whenever the
    `radio-desktop` MCP server is connected.
-2. **Fall back to CLI** (`radio-desktop ctl <cmd> --json` or
-   `radioctl <cmd> --json`) only when no `radio-desktop` MCP server is
-   configured and shell execution is available.
+2. **Use `--json` for CLI fallback.**
 3. **Respect MCP permission tiers uniformly.** In default read-only mode,
    `tools/list` **hides** unauthorized playback, library-write, and download
    control tools, and calling a restricted tool directly returns
@@ -180,8 +197,13 @@ recovery table.
 
 Quick checks when commands fail:
 
-- `not_running`: Radio Desktop is not open (or is older than v0.7.0). Ask the
-  user to launch Radio Desktop instead of launching GUI apps silently.
+- Shell `command not found` means lookup failed. For a non-executable file or
+  OS denial, report the path and execution problem. Neither is an IPC response.
+- `not_running`: IPC is unreachable. Check that v0.7.0+ is running under the
+  same user. Sandboxing, different `XDG_RUNTIME_DIR` or temp directories, and
+  the development GUI's `.dev` identity can separate client and app.
+- `version_mismatch`: IPC protocols differ. Check for multiple installations,
+  align the client and app, and ask the user to restart after updating.
 - `unsupported` on IPC connect or download calls: Local control IPC currently
   supports Linux and macOS only (Windows is not yet implemented), or the
   running desktop app predates the requested capability (upgrade/restart Radio

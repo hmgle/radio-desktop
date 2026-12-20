@@ -20,6 +20,7 @@
     }
   },
   "linux": {
+    "command": "radio-desktop",
     "depends": [
       "libpulse0"
     ],

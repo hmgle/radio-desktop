@@ -784,6 +784,50 @@ export interface Messages {
    */
   proxyDirectHint(): string;
   /**
+   * `Local control and AI access`
+   */
+  localControlGroup(): string;
+  /**
+   * `Playback status`
+   */
+  localControlCLI(): string;
+  /**
+   * `Run this command in a terminal to see what’s playing in Radio Desktop.`
+   */
+  localControlCLIHint(): string;
+  /**
+   * `Read-only MCP server`
+   */
+  localControlMCP(): string;
+  /**
+   * `Add this JSON to your AI client’s MCP settings. Keep Radio Desktop running so the client can read playback, library and cached transcripts.`
+   */
+  localControlMCPHint(): string;
+  /**
+   * `Copy CLI command`
+   */
+  copyCLICommand(): string;
+  /**
+   * `Copy MCP configuration`
+   */
+  copyMCPConfig(): string;
+  /**
+   * `CLI command copied.`
+   */
+  cliCommandCopied(): string;
+  /**
+   * `MCP configuration copied.`
+   */
+  mcpConfigCopied(): string;
+  /**
+   * `Could not access the clipboard. Select the text below to copy it manually.`
+   */
+  localControlCopyFailed(): string;
+  /**
+   * `Could not get the app’s executable path. Reopen Radio Desktop and try again.`
+   */
+  localControlSetupFailed(): string;
+  /**
    * `Software updates`
    */
   updatesGroup(): string;
@@ -2524,6 +2568,17 @@ const catalog = createCatalog<Messages>({
     "proxyScope": [],
     "proxyRestart": [],
     "proxyDirectHint": [],
+    "localControlGroup": [],
+    "localControlCLI": [],
+    "localControlCLIHint": [],
+    "localControlMCP": [],
+    "localControlMCPHint": [],
+    "copyCLICommand": [],
+    "copyMCPConfig": [],
+    "cliCommandCopied": [],
+    "mcpConfigCopied": [],
+    "localControlCopyFailed": [],
+    "localControlSetupFailed": [],
     "updatesGroup": [],
     "appVersion": ["version"],
     "checkForUpdates": [],
@@ -3106,6 +3161,17 @@ const catalog = createCatalog<Messages>({
       "proxyScope": "Applies to the catalog, playback, images, track information and updates. Automatic follows system settings and proxy environment variables.",
       "proxyRestart": "Fully quit and reopen the app after applying changes.",
       "proxyDirectHint": "Ignores application proxy settings; system routing still applies.",
+      "localControlGroup": "Local control and AI access",
+      "localControlCLI": "Playback status",
+      "localControlCLIHint": "Run this command in a terminal to see what’s playing in Radio Desktop.",
+      "localControlMCP": "Read-only MCP server",
+      "localControlMCPHint": "Add this JSON to your AI client’s MCP settings. Keep Radio Desktop running so the client can read playback, library and cached transcripts.",
+      "copyCLICommand": "Copy CLI command",
+      "copyMCPConfig": "Copy MCP configuration",
+      "cliCommandCopied": "CLI command copied.",
+      "mcpConfigCopied": "MCP configuration copied.",
+      "localControlCopyFailed": "Could not access the clipboard. Select the text below to copy it manually.",
+      "localControlSetupFailed": "Could not get the app’s executable path. Reopen Radio Desktop and try again.",
       "updatesGroup": "Software updates",
       "appVersion": "Radio Desktop {version}",
       "checkForUpdates": "Check for updates…",
@@ -3687,6 +3753,17 @@ const catalog = createCatalog<Messages>({
       "proxyScope": "适用于目录、播放、图片、曲目信息和软件更新。自动模式遵循系统设置及代理环境变量。",
       "proxyRestart": "应用更改后，请完全退出并重新打开应用。",
       "proxyDirectHint": "忽略应用层代理设置；系统路由仍然有效。",
+      "localControlGroup": "本地控制与 AI 接入",
+      "localControlCLI": "播放状态",
+      "localControlCLIHint": "在终端运行这条命令，查看 Radio Desktop 正在播放的内容。",
+      "localControlMCP": "只读 MCP 服务",
+      "localControlMCPHint": "将这段 JSON 添加到 AI 客户端的 MCP 设置中。保持 Radio Desktop 运行，客户端即可读取播放状态、媒体库和已缓存的字幕。",
+      "copyCLICommand": "复制 CLI 命令",
+      "copyMCPConfig": "复制 MCP 配置",
+      "cliCommandCopied": "已复制 CLI 命令。",
+      "mcpConfigCopied": "已复制 MCP 配置。",
+      "localControlCopyFailed": "无法访问剪贴板，请选中下方文本手动复制。",
+      "localControlSetupFailed": "无法获取应用的可执行文件路径，请重新打开 Radio Desktop 后再试。",
       "updatesGroup": "软件更新",
       "appVersion": "Radio Desktop {version}",
       "checkForUpdates": "检查更新…",

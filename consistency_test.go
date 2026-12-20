@@ -579,3 +579,49 @@ func TestPublicDocsLinksAnchorsAndSchemaVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestStandaloneSkillsResolveCLI(t *testing.T) {
+	var shared string
+	for _, name := range []string{"control", "library", "transcript"} {
+		path := "skills/radio-desktop-" + name + "/SKILL.md"
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, after, found := strings.Cut(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n## CLI fallback\n")
+		if !found {
+			t.Errorf("%s lacks inline CLI fallback", path)
+			continue
+		}
+		section, _, _ := strings.Cut(after, "\n## ")
+		rule := strings.Join(strings.Fields(section), " ")
+		if shared != "" && rule != shared {
+			t.Errorf("%s CLI fallback differs from the other skills", path)
+		}
+		shared = rule
+		for _, constraint := range []string{
+			"only when Radio Desktop MCP is unconfigured and shell execution is allowed",
+			"unable to start", "absolute `command` path", "Never bypass restricted tools or `permission_denied`",
+			"one shell call", "run the requested command once", "`-f` and `-x`",
+			"Reject relative paths and current-directory PATH hits", "ask for the install path",
+			"`\"$bin\" ctl`", "for `radioctl`, `\"$bin\"` alone", "symlink name in `argv[0]`",
+			"Never chain clients with `||`", "scan disks", "inspect processes", "launch the GUI",
+		} {
+			if !strings.Contains(rule, constraint) {
+				t.Errorf("%s missing %q", path, constraint)
+			}
+		}
+		for _, candidate := range []string{
+			"user-specified trusted absolute path", "command -v radio-desktop", "command -v radioctl",
+			"`/Applications/radio-desktop.app/Contents/MacOS/radio-desktop`",
+			"`$HOME/Applications/radio-desktop.app/Contents/MacOS/radio-desktop`",
+			"`$HOME/.local/radio-desktop.app/radio-desktop`", "`/opt/radio-desktop/radio-desktop`",
+		} {
+			_, rule, found = strings.Cut(rule, candidate)
+			if !found {
+				t.Errorf("%s missing or out of order: %s", path, candidate)
+				break
+			}
+		}
+	}
+}

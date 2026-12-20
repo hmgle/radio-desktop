@@ -85,6 +85,33 @@ While Radio Desktop is running (even minimized or hidden in the tray), you can c
 
 > **Platform availability:** Local control IPC (`radio-desktop ctl` / `radioctl` and `radio-desktop mcp`) is supported on **Linux and macOS** over a per-user private Unix domain socket (`0700` directory, `0600` socket). **Windows local control transport is not yet supported** and returns `unsupported`.
 
+On Linux and macOS, open **Settings → Local control and AI access** to copy
+a playback status command or read-only MCP configuration for this installation.
+If you move the app, copy the updated configuration after reopening it.
+
+The MCP examples use the standard macOS installation. Set MCP `command` to the
+actual absolute executable path. GUI clients may have a different `PATH` from
+your terminal. Replace `USER` with your account name or use your actual home
+directory. Do not rely on expansion of `~` or `$HOME` in JSON.
+
+| Installation | Executable |
+| --- | --- |
+| macOS, Applications | `/Applications/radio-desktop.app/Contents/MacOS/radio-desktop` |
+| macOS, user | `/Users/USER/Applications/radio-desktop.app/Contents/MacOS/radio-desktop` |
+| Linux, `install.sh` | `/home/USER/.local/radio-desktop.app/radio-desktop` |
+| Linux, DEB or RPM | `/opt/radio-desktop/radio-desktop` |
+
+Newer Linux packages (`.deb` and `.rpm`) create a symlink at
+`/usr/bin/radio-desktop`. The matching `install.sh` creates one at
+`~/.local/bin/radio-desktop` unless another file already occupies that name.
+Older installations (including v0.7.0–v0.7.3) may lack the link.
+If you installed with `install.sh`, check that `~/.local/bin` is on your `PATH`.
+
+For CLI examples, replace `radio-desktop` with the quoted executable path if
+the command is unavailable. For example, run
+`"/Applications/radio-desktop.app/Contents/MacOS/radio-desktop" ctl status --json`.
+A manually created `radioctl` symlink takes `status --json` directly.
+
 ### CLI (`radio-desktop ctl` / `radioctl`)
 
 `radio-desktop ctl` (or a `radioctl` symlink pointing to the `radio-desktop` binary) dispatches immediately at process startup without touching the GUI or single-instance lock:
@@ -117,6 +144,9 @@ Consistent with the in-app `[` / `]` speed shortcuts, `ctl rate` updates and per
 
 #### Window manager examples (awesome WM / Wayland)
 
+If your window manager or status bar cannot find the command, replace
+`"radio-desktop"` in the argument array with the actual absolute path above.
+
 ```lua
 -- awesome WM keybindings (no focus change)
 awful.key({ modkey }, "Left",  function() awful.spawn({"radio-desktop", "ctl", "seek", "-15s"}, false) end),
@@ -134,7 +164,7 @@ Configure your MCP client to spawn `radio-desktop mcp` (read-only by default; pa
 {
   "mcpServers": {
     "radio-desktop": {
-      "command": "radio-desktop",
+      "command": "/Applications/radio-desktop.app/Contents/MacOS/radio-desktop",
       "args": ["mcp"]
     }
   }

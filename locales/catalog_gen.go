@@ -1987,6 +1987,116 @@ func (msgs Messages) ProxyDirectHint() string {
 	return Catalog.Format(msgs.locale, "proxyDirectHint", nil)
 }
 
+// LocalControlGroup says "Local control and AI access"
+// in the language the app shows.
+func LocalControlGroup() string { return In(i18n.Locale()).LocalControlGroup() }
+
+// LocalControlGroup says "Local control and AI access"
+// in the language of msgs.
+func (msgs Messages) LocalControlGroup() string {
+	return Catalog.Format(msgs.locale, "localControlGroup", nil)
+}
+
+// LocalControlCLI says "Playback status"
+// in the language the app shows.
+func LocalControlCLI() string { return In(i18n.Locale()).LocalControlCLI() }
+
+// LocalControlCLI says "Playback status"
+// in the language of msgs.
+func (msgs Messages) LocalControlCLI() string {
+	return Catalog.Format(msgs.locale, "localControlCLI", nil)
+}
+
+// LocalControlCLIHint says "Run this command in a terminal to see what’s playing in Radio Desktop."
+// in the language the app shows.
+func LocalControlCLIHint() string { return In(i18n.Locale()).LocalControlCLIHint() }
+
+// LocalControlCLIHint says "Run this command in a terminal to see what’s playing in Radio Desktop."
+// in the language of msgs.
+func (msgs Messages) LocalControlCLIHint() string {
+	return Catalog.Format(msgs.locale, "localControlCLIHint", nil)
+}
+
+// LocalControlMCP says "Read-only MCP server"
+// in the language the app shows.
+func LocalControlMCP() string { return In(i18n.Locale()).LocalControlMCP() }
+
+// LocalControlMCP says "Read-only MCP server"
+// in the language of msgs.
+func (msgs Messages) LocalControlMCP() string {
+	return Catalog.Format(msgs.locale, "localControlMCP", nil)
+}
+
+// LocalControlMCPHint says "Add this JSON to your AI client’s MCP settings. Keep Radio Desktop running so the client can read playback, library…"
+// in the language the app shows.
+func LocalControlMCPHint() string { return In(i18n.Locale()).LocalControlMCPHint() }
+
+// LocalControlMCPHint says "Add this JSON to your AI client’s MCP settings. Keep Radio Desktop running so the client can read playback, library…"
+// in the language of msgs.
+func (msgs Messages) LocalControlMCPHint() string {
+	return Catalog.Format(msgs.locale, "localControlMCPHint", nil)
+}
+
+// CopyCLICommand says "Copy CLI command"
+// in the language the app shows.
+func CopyCLICommand() string { return In(i18n.Locale()).CopyCLICommand() }
+
+// CopyCLICommand says "Copy CLI command"
+// in the language of msgs.
+func (msgs Messages) CopyCLICommand() string {
+	return Catalog.Format(msgs.locale, "copyCLICommand", nil)
+}
+
+// CopyMCPConfig says "Copy MCP configuration"
+// in the language the app shows.
+func CopyMCPConfig() string { return In(i18n.Locale()).CopyMCPConfig() }
+
+// CopyMCPConfig says "Copy MCP configuration"
+// in the language of msgs.
+func (msgs Messages) CopyMCPConfig() string {
+	return Catalog.Format(msgs.locale, "copyMCPConfig", nil)
+}
+
+// CliCommandCopied says "CLI command copied."
+// in the language the app shows.
+func CliCommandCopied() string { return In(i18n.Locale()).CliCommandCopied() }
+
+// CliCommandCopied says "CLI command copied."
+// in the language of msgs.
+func (msgs Messages) CliCommandCopied() string {
+	return Catalog.Format(msgs.locale, "cliCommandCopied", nil)
+}
+
+// McpConfigCopied says "MCP configuration copied."
+// in the language the app shows.
+func McpConfigCopied() string { return In(i18n.Locale()).McpConfigCopied() }
+
+// McpConfigCopied says "MCP configuration copied."
+// in the language of msgs.
+func (msgs Messages) McpConfigCopied() string {
+	return Catalog.Format(msgs.locale, "mcpConfigCopied", nil)
+}
+
+// LocalControlCopyFailed says "Could not access the clipboard. Select the text below to copy it manually."
+// in the language the app shows.
+func LocalControlCopyFailed() string { return In(i18n.Locale()).LocalControlCopyFailed() }
+
+// LocalControlCopyFailed says "Could not access the clipboard. Select the text below to copy it manually."
+// in the language of msgs.
+func (msgs Messages) LocalControlCopyFailed() string {
+	return Catalog.Format(msgs.locale, "localControlCopyFailed", nil)
+}
+
+// LocalControlSetupFailed says "Could not get the app’s executable path. Reopen Radio Desktop and try again."
+// in the language the app shows.
+func LocalControlSetupFailed() string { return In(i18n.Locale()).LocalControlSetupFailed() }
+
+// LocalControlSetupFailed says "Could not get the app’s executable path. Reopen Radio Desktop and try again."
+// in the language of msgs.
+func (msgs Messages) LocalControlSetupFailed() string {
+	return Catalog.Format(msgs.locale, "localControlSetupFailed", nil)
+}
+
 // UpdatesGroup says "Software updates"
 // in the language the app shows.
 func UpdatesGroup() string { return In(i18n.Locale()).UpdatesGroup() }

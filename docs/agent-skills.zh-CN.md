@@ -44,6 +44,21 @@ cp -r skills/radio-desktop-* ~/.agents/skills/
 
 保持 Radio Desktop 在后台运行（Linux / macOS；基础本地控制需 v0.7.0+，播客离线下载查询与 `--allow-downloads` 需使用包含下载控制能力的应用与 CLI/MCP 构建），然后按需求选择权限档位：
 
+在 Linux 和 macOS 上，打开**设置 → 本地控制与 AI 接入**，即可复制当前安装的播放状态查询命令或只读 MCP 配置。移动应用后，请重新打开应用并复制更新后的配置。
+
+下方 MCP 示例使用 macOS 的标准安装路径。请将 `command` 设为可执行文件的实际绝对路径。图形客户端的 `PATH` 可能与终端不同。用户级安装请将 `USER` 换成用户名，或填写实际的主目录路径。不要依赖 JSON 客户端展开 `~` 或 `$HOME`。
+
+| 安装方式 | 可执行文件 |
+| --- | --- |
+| macOS 系统应用目录 | `/Applications/radio-desktop.app/Contents/MacOS/radio-desktop` |
+| macOS 用户应用目录 | `/Users/USER/Applications/radio-desktop.app/Contents/MacOS/radio-desktop` |
+| Linux `install.sh` | `/home/USER/.local/radio-desktop.app/radio-desktop` |
+| Linux DEB 或 RPM | `/opt/radio-desktop/radio-desktop` |
+
+新版 Linux 系统包（`.deb` 和 `.rpm`）会创建 `/usr/bin/radio-desktop` 软链接。配套的 `install.sh` 会创建 `~/.local/bin/radio-desktop` 软链接，且不会覆盖已有的同名文件。旧版安装（包括 v0.7.0–v0.7.3）可能没有该链接。若使用 `install.sh` 安装，请检查 `~/.local/bin` 是否在 `PATH` 中。
+
+若终端找不到 `radio-desktop`，请将 CLI 示例中的命令名替换为带引号的可执行文件路径，例如 `"/Applications/radio-desktop.app/Contents/MacOS/radio-desktop" ctl status --json`。手动创建的 `radioctl` 软链接可直接接 `status --json`。
+
 #### 档位 A：只读模式（默认，推荐起步）
 
 适合查询当前播放内容、总结播客字幕、检索台词、限定范围跨单集整理笔记与搜索本地内容，零风险改动播放状态或队列。
@@ -52,7 +67,7 @@ cp -r skills/radio-desktop-* ~/.agents/skills/
 {
   "mcpServers": {
     "radio-desktop": {
-      "command": "radio-desktop",
+      "command": "/Applications/radio-desktop.app/Contents/MacOS/radio-desktop",
       "args": ["mcp"]
     }
   }
@@ -67,7 +82,7 @@ cp -r skills/radio-desktop-* ~/.agents/skills/
 {
   "mcpServers": {
     "radio-desktop": {
-      "command": "radio-desktop",
+      "command": "/Applications/radio-desktop.app/Contents/MacOS/radio-desktop",
       "args": ["mcp", "--allow-playback"]
     }
   }
@@ -82,7 +97,7 @@ cp -r skills/radio-desktop-* ~/.agents/skills/
 {
   "mcpServers": {
     "radio-desktop": {
-      "command": "radio-desktop",
+      "command": "/Applications/radio-desktop.app/Contents/MacOS/radio-desktop",
       "args": ["mcp", "--allow-playback", "--allow-library-writes"]
     }
   }
@@ -97,7 +112,7 @@ cp -r skills/radio-desktop-* ~/.agents/skills/
 {
   "mcpServers": {
     "radio-desktop": {
-      "command": "radio-desktop",
+      "command": "/Applications/radio-desktop.app/Contents/MacOS/radio-desktop",
       "args": ["mcp", "--allow-downloads"]
     }
   }
@@ -118,7 +133,7 @@ Agent 先查本地节目，再按书名、别名、简繁体和演播者分别�
 
 只有你明确要求订阅，Agent 才会提交 `previewId`。两类凭据由运行中的应用保管，最长有效十分钟，重启或缓存淘汰后需重新核验。遇到超时先查订阅，成功后用 `get_feed(feedId)` 核对 `initialSyncPending` 与本地集数。
 
-> **CLI 备用与权限边界**：如果运行环境未配置 `radio-desktop` MCP 服务但具备终端权限，这套 Skills 会改用 `radio-desktop ctl ... --json`（或 `radioctl ... --json`）。但当 `radio-desktop` MCP 已连接、而受限工具在 `tools/list` 中缺失或返回 `permission_denied` 时，规范明确禁止 Agent 悄悄绕过 MCP 去执行 `ctl`。
+> **CLI 备用与权限边界**：如果运行环境未配置 `radio-desktop` MCP 服务但具备终端权限，这套 Skills 会改用 `radio-desktop ctl ... --json`（或 `radioctl ... --json`）。但当 `radio-desktop` MCP 已连接、而受限工具在 `tools/list` 中缺失或返回 `permission_denied` 时，规范明确禁止 Agent 悄悄绕过 MCP 去执行 `ctl`。若已配置的 MCP 无法启动，请先修正绝对路径，勿自动切换到 CLI。
 
 ## 应用场景与提示词示例
 

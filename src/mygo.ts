@@ -114,6 +114,12 @@ export interface Facet {
   count: number;
 }
 
+/** LocalControlSetup contains copyable examples for this installation. */
+export interface LocalControlSetup {
+  cliCommand: string;
+  mcpConfig: string;
+}
+
 export interface Meta {
   name: string;
   genre: string;
@@ -802,6 +808,8 @@ export const Service = {
   getCaptionOverlayFrame: bind<[], CaptionFrame>("Service.GetCaptionOverlayFrame", () => []),
   /** GetCaptionOverlayState returns the current open/locked overlay state. */
   getCaptionOverlayState: bind<[], OverlayStateEvent>("Service.GetCaptionOverlayState", () => []),
+  /** GetLocalControlSetup returns nil on platforms without local control. */
+  getLocalControlSetup: bind<[], LocalControlSetup | null>("Service.GetLocalControlSetup", () => []),
   /**
    * GetPlayInfo returns a station with its candidate URLs without starting
    * playback — used to arm the last session's station on startup.

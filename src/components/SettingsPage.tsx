@@ -4,6 +4,7 @@ import { ErrorDetails } from "./ErrorDetails";
 import { ProxySettings } from "./ProxySettings";
 import { StorageSettings } from "./StorageSettings";
 import { SubtitleSettings } from "./SubtitleSettings";
+import { LocalControlSettings } from "./LocalControlSettings";
 import { UpdateSettings } from "./UpdateSettings";
 import { useState, type ReactNode } from "react";
 import { messages as m } from "../locales";
@@ -269,6 +270,8 @@ export function SettingsPage() {
             </SettingsRow>
           </SettingsGroup>
         </fieldset>
+
+        <LocalControlSettings />
 
         <UpdateSettings />
 
