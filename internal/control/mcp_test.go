@@ -268,3 +268,19 @@ func TestCapabilitiesAndMethodBudgets(t *testing.T) {
 		}
 	}
 }
+
+func TestFilteredSearchRejectsOldDesktop(t *testing.T) {
+	tr := newTestTransport(t, "old.sock")
+	srv := NewServer(tr, newFakeBackend(), func(_ context.Context, method string, _ json.RawMessage) (any, bool, error) {
+		return []string{"unfiltered"}, method == "episodes.search", nil
+	})
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	out := runMCPExchange(t, tr, nil, []string{`{"id":1,"method":"tools/call","params":{"name":"search_episodes","arguments":{"feedId":"f"}}}`})
+	b, _ := json.Marshal(out[0].Result)
+	if !strings.Contains(string(b), "unsupported") || strings.Contains(string(b), "unfiltered") {
+		t.Fatal(string(b))
+	}
+}

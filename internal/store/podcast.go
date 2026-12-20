@@ -73,6 +73,25 @@ func (s *Store) SavePodcastShowSettings(feedID string, cfg model.PodcastShowSett
 
 // ListPodcastFeeds returns all subscribed podcast feeds with unplayed counts.
 func (s *Store) ListPodcastFeeds(ctx context.Context, query string) ([]model.PodcastFeed, error) {
+	return s.listPodcastFeeds(ctx, query, "")
+}
+
+// SubscribedFeed returns live counts even when initial sync has no episodes.
+func (s *Store) SubscribedFeed(ctx context.Context, id string) (model.PodcastFeed, error) {
+	if id == "" {
+		return model.PodcastFeed{}, ErrPodcastNotFound
+	}
+	feeds, err := s.listPodcastFeeds(ctx, "", id)
+	if err != nil {
+		return model.PodcastFeed{}, err
+	}
+	if len(feeds) == 0 {
+		return model.PodcastFeed{}, ErrPodcastNotFound
+	}
+	return feeds[0], nil
+}
+
+func (s *Store) listPodcastFeeds(ctx context.Context, query, id string) ([]model.PodcastFeed, error) {
 	q := strings.ToLower(strings.TrimSpace(query))
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT f.json,
@@ -86,12 +105,13 @@ func (s *Store) ListPodcastFeeds(ctx context.Context, query string) ([]model.Pod
 			       SUM(CASE WHEN COALESCE(p.completed, 0) = 0 THEN 1 ELSE 0 END) AS unplayed
 			FROM podcast_episodes e
 			LEFT JOIN podcast_progress p ON p.episode_id = e.id
-			GROUP BY e.feed_id
+			WHERE (? = '' OR e.feed_id = ?)
+ GROUP BY e.feed_id
 		) u ON u.feed_id = f.id
 		LEFT JOIN meta m ON m.key = 'podcast_settings:' || f.id
-		WHERE f.subscribed = 1
-		ORDER BY f.id
-	`)
+		WHERE f.subscribed = 1 AND (? = '' OR f.id = ?)
+ ORDER BY f.id
+ `, id, id, id, id)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +144,7 @@ func (s *Store) ListPodcastFeeds(ctx context.Context, query string) ([]model.Pod
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if len(feeds) > 0 {
+	if id == "" && len(feeds) > 0 {
 		aliasRows, aerr := s.db.QueryContext(ctx, `
 			SELECT a.feed_id, a.url
 			FROM podcast_aliases a
@@ -988,6 +1008,16 @@ func (s *Store) FindPodcastEpisodeID(feedID, guid, audioURL string) (string, boo
 
 // QueryPodcastLibrary runs a consistent paginated query across podcast collections.
 func (s *Store) QueryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQuery) (model.PodcastEpisodePage, error) {
+	return s.queryPodcastLibrary(ctx, q, false, nil)
+}
+
+// QuerySubscribedEpisodes enforces the subscription boundary inside the
+// same snapshot used for filtering, counting and pagination.
+func (s *Store) QuerySubscribedEpisodes(ctx context.Context, q model.PodcastLibraryQuery, ids []string) (model.PodcastEpisodePage, error) {
+	return s.queryPodcastLibrary(ctx, q, true, ids)
+}
+
+func (s *Store) queryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQuery, subscribed bool, ids []string) (model.PodcastEpisodePage, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return model.PodcastEpisodePage{}, err
@@ -1001,6 +1031,20 @@ func (s *Store) QueryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQ
 	clauses := []string{}
 	args := []any{}
 	from := "FROM podcast_episodes e JOIN podcast_feeds f ON f.id = e.feed_id"
+	if subscribed {
+		clauses = append(clauses, "f.subscribed = 1")
+		if len(ids) > 0 {
+			raw, err := json.Marshal(ids)
+			if err != nil {
+				return model.PodcastEpisodePage{}, err
+			}
+			clauses = append(clauses, "e.id IN (SELECT value FROM json_each(?))")
+			args = append(args, string(raw))
+		}
+		if view == "queue" {
+			from += " JOIN podcast_queue pq ON pq.episode_id = e.id"
+		}
+	}
 	switch view {
 	case "saved":
 		from += " JOIN podcast_saved sv ON sv.episode_id = e.id"
@@ -1032,7 +1076,10 @@ func (s *Store) QueryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQ
 	}
 
 	var feedTitle string
-	if q.FeedID != "" {
+	if q.FeedID != "" && subscribed {
+		clauses = append(clauses, "e.feed_id = ?")
+		args = append(args, q.FeedID)
+	} else if q.FeedID != "" {
 		feed, err := getPodcastFeedTx(tx, q.FeedID)
 		if err != nil {
 			return model.PodcastEpisodePage{}, err
@@ -1075,6 +1122,9 @@ func (s *Store) QueryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQ
 		}
 	}
 
+	if subscribed && view == "queue" {
+		orderBy = "ORDER BY pq.position ASC"
+	}
 	limit := q.Limit
 	if limit <= 0 {
 		limit = 100
@@ -1130,7 +1180,7 @@ func (s *Store) QueryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQ
 	} else {
 		countFrom := from
 		if view == "all" && q.Status == "" {
-			if q.FeedID != "" {
+			if q.FeedID != "" && !subscribed {
 				countFrom = "FROM podcast_episodes e"
 			} else {
 				countFrom = "FROM podcast_episodes e JOIN podcast_feeds f ON f.id = e.feed_id"

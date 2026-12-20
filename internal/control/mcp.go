@@ -129,7 +129,7 @@ type mcpServer struct {
 }
 
 func (m *mcpServer) allTools() []mcpToolDef {
-	return []mcpToolDef{
+	return append(podcastTools(), []mcpToolDef{
 		{Name: "get_capabilities", Description: "Inspect running app capabilities and this MCP server's enabled permissions.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}, Tier: "readonly"},
 		// Read-only tier (default)
 		{
@@ -160,20 +160,6 @@ func (m *mcpServer) allTools() []mcpToolDef {
 				"properties": map[string]any{
 					"query":  map[string]any{"type": "string"},
 					"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
-					"offset": map[string]any{"type": "integer", "minimum": 0, "default": 0},
-				},
-				"additionalProperties": false,
-			},
-			Tier: "readonly",
-		},
-		{
-			Name:        "search_episodes",
-			Description: "Search local subscribed podcast episodes with bounded pagination (offline SQLite only).",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"query":  map[string]any{"type": "string"},
-					"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 20},
 					"offset": map[string]any{"type": "integer", "minimum": 0, "default": 0},
 				},
 				"additionalProperties": false,
@@ -462,7 +448,7 @@ func (m *mcpServer) allTools() []mcpToolDef {
 			},
 			Tier: "download",
 		},
-	}
+	}...)
 }
 
 func (m *mcpServer) isTierPermitted(tier string) bool {
@@ -669,7 +655,27 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 		}{hello, map[string]bool{"playback": m.allowPlayback, "downloads": m.allowDownloads, "libraryWrites": m.allowLibraryWrites, "discovery": m.allowDiscovery, "subscriptions": m.allowSubscriptions}}, nil)
 	case "get_playback":
 		rpcMethod = "status"
-	case "search_stations", "list_favorites", "search_episodes", "list_queue":
+	case "list_feeds", "get_feed", "get_episode", "search_episodes":
+		switch name {
+		case "list_feeds":
+			rpcMethod, rpcParams = "feeds.list", &SearchParams{}
+		case "get_feed":
+			rpcMethod, rpcParams = "feeds.get", &FeedParams{}
+		case "get_episode":
+			rpcMethod, rpcParams = "episodes.get", &EpisodeParams{}
+		case "search_episodes":
+			rpcParams = &EpisodeSearchParams{}
+		}
+		if err := DecodeParams(rawArgs, rpcParams); err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		if p, ok := rpcParams.(*EpisodeSearchParams); ok {
+			if err := p.Validate(); err != nil {
+				return mcpToolResult(nil, toAPIError(err))
+			}
+			rpcMethod = p.Method()
+		}
+	case "search_stations", "list_favorites", "list_queue":
 		var p SearchParams
 		if len(rawArgs) > 0 && string(rawArgs) != "null" {
 			if err := json.Unmarshal(rawArgs, &p); err != nil {
@@ -682,8 +688,7 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 			rpcMethod = "stations.search"
 		case "list_favorites":
 			rpcMethod = "favorites.list"
-		case "search_episodes":
-			rpcMethod = "episodes.search"
+
 		case "list_queue":
 			rpcMethod = "queue.list"
 		}

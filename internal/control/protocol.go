@@ -175,19 +175,22 @@ type StationPage struct {
 // EpisodeSummary is the allowlisted public episode metadata returned by CLI/MCP.
 // Enclosure URLs and local file paths are intentionally omitted.
 type EpisodeSummary struct {
-	ID               string `json:"id"`
-	FeedID           string `json:"feedId"`
-	Title            string `json:"title"`
-	FeedTitle        string `json:"feedTitle,omitempty"`
-	FeedAuthor       string `json:"feedAuthor,omitempty"`
-	Published        string `json:"published,omitempty"`
-	DurationMs       int64  `json:"durationMs,omitempty"`
-	PositionMs       int64  `json:"positionMs"`
-	Completed        bool   `json:"completed"`
-	Saved            bool   `json:"saved"`
-	Queued           bool   `json:"queued"`
-	DownloadState    string `json:"downloadState,omitempty"`
-	OfflineAvailable bool   `json:"offlineAvailable,omitempty"`
+	EffectiveRate    float64 `json:"effectiveRate"`
+	EffectiveStartMs int64   `json:"effectiveStartMs"`
+	SkipIntroSec     int     `json:"skipIntroSec"`
+	ID               string  `json:"id"`
+	FeedID           string  `json:"feedId"`
+	Title            string  `json:"title"`
+	FeedTitle        string  `json:"feedTitle,omitempty"`
+	FeedAuthor       string  `json:"feedAuthor,omitempty"`
+	Published        string  `json:"published,omitempty"`
+	DurationMs       int64   `json:"durationMs,omitempty"`
+	PositionMs       int64   `json:"positionMs"`
+	Completed        bool    `json:"completed"`
+	Saved            bool    `json:"saved"`
+	Queued           bool    `json:"queued"`
+	DownloadState    string  `json:"downloadState,omitempty"`
+	OfflineAvailable bool    `json:"offlineAvailable,omitempty"`
 }
 
 // EpisodePage is a uniformly paginated list of local episodes.

@@ -1,0 +1,85 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"radio-desktop/internal/control"
+	"radio-desktop/internal/model"
+	"radio-desktop/internal/store"
+)
+
+func agentService(t *testing.T) *Service {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New(st, nil)
+	ConfigurePodcasts(s, dir)
+	t.Cleanup(func() { Close(s); st.Close() })
+	return s
+}
+func TestAgentLocalLibrary(t *testing.T) {
+	s := agentService(t)
+	remote := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("remote chapter requested") }))
+	defer remote.Close()
+	f, err := s.store.SubscribePodcast(model.PodcastPreview{Feed: model.PodcastFeed{URL: "https://private.test/feed", Title: "Story", Author: "Host"}, Episodes: []model.PodcastEpisode{{Title: "First", URL: "https://private.test/audio", GUID: "secret", Description: "note https://private.test/?token=secret /home/secret", ChaptersURL: remote.URL, Chapters: []model.PodcastChapter{{Title: "intro"}}}}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.SavePodcastShowSettings(f.ID, model.PodcastShowSettings{Speed: 1.5, SkipIntro: 10}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.SubscribePodcast(model.PodcastPreview{Feed: model.PodcastFeed{URL: "https://private.test/empty", Title: "Empty", InitialSyncPending: true}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	h := ControlExtendedHandler(s)
+	call := func(method string, p any) any {
+		t.Helper()
+		raw, _ := json.Marshal(p)
+		v, ok, err := h(t.Context(), method, raw)
+		if !ok || err != nil {
+			t.Fatalf("%s: %v", method, err)
+		}
+		b, _ := json.Marshal(v)
+		if strings.Contains(string(b), "private.test") || strings.Contains(string(b), "secret") {
+			t.Fatalf("leaked: %s", b)
+		}
+		return v
+	}
+	page := call("feeds.list", control.SearchParams{Limit: 1}).(control.FeedPage)
+	if page.Total != 2 || !page.HasMore || !page.Items[0].InitialSyncPending {
+		t.Fatal(page)
+	}
+	if got := call("feeds.get", control.FeedParams{FeedID: f.ID}).(control.FeedSummary); got.EpisodeCount != 1 || got.UnplayedCount != 1 {
+		t.Fatal(got)
+	}
+	ep := call("episodes.query", control.EpisodeSearchParams{FeedID: f.ID}).(control.EpisodePage).Items[0]
+	d := call("episodes.get", control.EpisodeParams{EpisodeID: ep.ID}).(control.EpisodeDetail)
+	if d.EffectiveRate != 1.5 || d.EffectiveStartMs != 10000 || len(d.Chapters) != 1 || !d.HasRemoteChapters {
+		t.Fatal(d)
+	}
+	if err := s.store.SavePodcastEpisode(ep.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.UnsubscribePodcast(f.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, view := range []string{"all", "history", "inbox", "saved", "continue"} {
+		if got := call("episodes.query", control.EpisodeSearchParams{View: view, FeedID: f.ID}).(control.EpisodePage); got.Total != 0 {
+			t.Fatal(got)
+		}
+	}
+	for _, args := range []string{`{"status":"bad"}`, `{"feedKey":"x"}`, `{"feedId":null}`} {
+		if _, _, err := h(context.Background(), "episodes.query", []byte(args)); control.ErrorCode(err) != control.CodeInvalidArgument {
+			t.Fatal(args, err)
+		}
+	}
+}

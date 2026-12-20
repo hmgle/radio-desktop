@@ -352,7 +352,7 @@ func (b *serviceControlBackend) Capabilities() []string {
 		"stations.search",
 		"stations.play",
 		"favorites",
-		"episodes.search",
+		"episodes.search", "episodes.query", "episodes.get", "feeds.list", "feeds.get",
 		"queue",
 		"downloads",
 		"transcript.read",
@@ -497,14 +497,16 @@ func matchesFallbackEnclosureURL(title, rawURL string) bool {
 		tu.Path == eu.Path
 }
 
-func toEpisodeSummary(ep model.PodcastEpisodeDetail) control.EpisodeSummary {
-	return control.EpisodeSummary{
+func (s *Service) toEpisodeSummary(ep model.PodcastEpisodeDetail) control.EpisodeSummary {
+	cfg, _ := s.store.PodcastShowSettings(ep.FeedID)
+	rate, start, _ := playbackDefaults(ep, cfg, s.GetSettings(), false, nil)
+	return control.EpisodeSummary{EffectiveRate: rate, EffectiveStartMs: start, SkipIntroSec: cfg.SkipIntro,
 		ID:               ep.ID,
 		FeedID:           ep.FeedID,
-		Title:            publicEpisodeTitle(ep.PodcastEpisode, ""),
-		FeedTitle:        ep.FeedTitle,
-		FeedAuthor:       ep.FeedAuthor,
-		Published:        ep.Published,
+		Title:            boundedText(publicEpisodeTitle(ep.PodcastEpisode, ""), 384),
+		FeedTitle:        boundedText(ep.FeedTitle, 256),
+		FeedAuthor:       boundedText(ep.FeedAuthor, 192),
+		Published:        safeText(ep.Published, 64),
 		DurationMs:       ep.EffectiveDurationMs(),
 		PositionMs:       ep.PositionMs,
 		Completed:        ep.Completed,
@@ -642,25 +644,31 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 				HasMore: offset+len(items) < res.Total,
 			}, true, nil
 
-		case "episodes.search":
-			var p control.SearchParams
-			if err := decodeOptionalJSON(rawParams, &p); err != nil {
+		case "feeds.list", "feeds.get", "episodes.get":
+			data, err := s.controlLibrary(ctx, method, rawParams)
+			return data, true, err
+		case "episodes.search", "episodes.query":
+			var p control.EpisodeSearchParams
+			if err := control.DecodeParams(rawParams, &p); err != nil {
 				return nil, true, err
 			}
 			limit, offset := clampControlPage(p.Limit, p.Offset, 20, 200)
-			res, err := s.store.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{
-				View:   "all",
+			if err := p.Validate(); err != nil {
+				return nil, true, err
+			}
+			res, err := s.store.QuerySubscribedEpisodes(ctx, model.PodcastLibraryQuery{
+				FeedID: p.FeedID, View: p.View, Status: p.Status, DownloadedOnly: p.DownloadedOnly,
 				Query:  strings.TrimSpace(p.Query),
 				Sort:   "newest",
 				Limit:  limit,
 				Offset: offset,
-			})
+			}, nil)
 			if err != nil {
 				return nil, true, err
 			}
 			items := make([]control.EpisodeSummary, len(res.Items))
 			for i, ep := range res.Items {
-				items[i] = toEpisodeSummary(ep)
+				items[i] = s.toEpisodeSummary(ep)
 			}
 			return control.EpisodePage{
 				Items:   items,
@@ -686,7 +694,7 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 				end := min(offset+limit, total)
 				items = make([]control.EpisodeSummary, end-offset)
 				for i, ep := range all[offset:end] {
-					items[i] = toEpisodeSummary(ep)
+					items[i] = s.toEpisodeSummary(ep)
 				}
 			}
 			return control.EpisodePage{

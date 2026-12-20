@@ -1,0 +1,113 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"radio-desktop/internal/control"
+	"radio-desktop/internal/model"
+	"radio-desktop/internal/store"
+)
+
+// Limit UTF-8 bytes, leaving space for JSON escaping and the MCP text copy.
+func boundedText(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+var privateText = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://|(?:^|[\s(])(?:/|~/|[a-z]:\\)|(?:token|signature|sig|password|api[_-]?key)=)[^\s]*`)
+
+func safeText(s string, n int) string {
+	return boundedText(privateText.ReplaceAllString(s, " [redacted]"), n)
+}
+func feedSummary(f model.PodcastFeed) control.FeedSummary {
+	out := control.FeedSummary{ID: f.ID, Title: safeText(f.Title, 384), Author: safeText(f.Author, 256), EpisodeCount: f.EpisodeCount, UnplayedCount: f.UnplayedCount, Subscribed: f.Subscribed, RefreshedAt: safeText(f.RefreshedAt, 64), InitialSyncPending: f.InitialSyncPending}
+	if f.Error != "" {
+		out.Error = "refresh_failed"
+	}
+	return out
+}
+func invalid(msg string) error { return control.NewError(control.CodeInvalidArgument, msg) }
+func (s *Service) controlFeed(ctx context.Context, id string) (control.FeedSummary, error) {
+	if strings.TrimSpace(id) == "" {
+		return control.FeedSummary{}, invalid("feedId is required")
+	}
+	f, err := s.store.SubscribedFeed(ctx, id)
+	if errors.Is(err, store.ErrPodcastNotFound) {
+		return control.FeedSummary{}, control.NewError(control.CodeNotFound, "subscription not found")
+	}
+	if err != nil {
+		return control.FeedSummary{}, err
+	}
+	return feedSummary(f), nil
+}
+func (s *Service) subscribedEpisode(ctx context.Context, id string) (model.PodcastEpisodeDetail, error) {
+	if strings.TrimSpace(id) == "" {
+		return model.PodcastEpisodeDetail{}, invalid("episodeId is required")
+	}
+	page, err := s.store.QuerySubscribedEpisodes(ctx, model.PodcastLibraryQuery{Limit: 1}, []string{id})
+	if err != nil {
+		return model.PodcastEpisodeDetail{}, err
+	}
+	if len(page.Items) == 0 {
+		return model.PodcastEpisodeDetail{}, control.NewError(control.CodeNotFound, "subscribed episode not found")
+	}
+	return page.Items[0], nil
+}
+func (s *Service) controlLibrary(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+	switch method {
+	case "feeds.list":
+		var p control.SearchParams
+		if err := control.DecodeParams(raw, &p); err != nil {
+			return nil, err
+		}
+		limit, offset := clampControlPage(p.Limit, p.Offset, 50, 200)
+		feeds, err := s.store.ListPodcastFeeds(ctx, p.Query)
+		if err != nil {
+			return nil, err
+		}
+		start := min(len(feeds), offset)
+		end := min(len(feeds), start+limit)
+		out := control.FeedPage{PageMeta: control.PageMeta{Limit: limit, Offset: offset, Total: len(feeds), HasMore: end < len(feeds)}, Items: []control.FeedSummary{}}
+		for _, f := range feeds[start:end] {
+			out.Items = append(out.Items, feedSummary(f))
+		}
+		return out, nil
+	case "feeds.get":
+		var p control.FeedParams
+		if err := control.DecodeParams(raw, &p); err != nil {
+			return nil, err
+		}
+		return s.controlFeed(ctx, p.FeedID)
+	default:
+		var p control.EpisodeParams
+		if err := control.DecodeParams(raw, &p); err != nil {
+			return nil, err
+		}
+		ep, err := s.subscribedEpisode(ctx, p.EpisodeID)
+		if err != nil {
+			return nil, err
+		}
+		out := control.EpisodeDetail{EpisodeSummary: s.toEpisodeSummary(ep), Description: safeText(ep.Description, 8192), Chapters: []control.Chapter{}, HasRemoteChapters: ep.ChaptersURL != ""}
+		out.Title = safeText(out.Title, 384)
+		out.FeedTitle = safeText(out.FeedTitle, 256)
+		out.FeedAuthor = safeText(out.FeedAuthor, 192)
+		for _, ch := range ep.Chapters {
+			if len(out.Chapters) >= 100 {
+				out.ChaptersTruncated = true
+				break
+			}
+			out.Chapters = append(out.Chapters, control.Chapter{Title: safeText(ch.Title, 256), PositionMs: ch.PositionMs})
+		}
+		return out, nil
+	}
+}
