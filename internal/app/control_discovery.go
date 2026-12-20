@@ -85,6 +85,12 @@ func discoveryError(err error) error {
 		return control.NewError(control.CodeTimeout, "podcast request timed out")
 	case errors.Is(err, podcast.ErrRateLimited):
 		return control.NewError(control.CodeRateLimited, "directory rate limited")
+	case errors.Is(err, podcast.ErrDirectoryRedirect):
+		return control.NewError(control.CodeInternalError, podcast.ErrDirectoryRedirect.Error())
+	case errors.Is(err, podcast.ErrDirectoryRequest):
+		return control.NewError(control.CodeInternalError, "podcast directory request failed. Check network and proxy settings")
+	case errors.Is(err, podcast.ErrDirectoryResponse):
+		return control.NewError(control.CodeInternalError, podcast.ErrDirectoryResponse.Error())
 	case errors.Is(err, podcast.ErrNoPublicFeed):
 		return control.NewError(control.CodeNoPublicFeed, "no public feed available")
 	case errors.Is(err, podcast.ErrPublicTarget):

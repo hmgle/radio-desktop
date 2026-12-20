@@ -1548,12 +1548,31 @@ func (m *Manager) fetchAndMerge(ctx context.Context, id string) (model.PodcastRe
 		result.NewEpisodes, err = m.store.RefreshMergePodcast(feed, preview)
 	}
 	if err != nil {
-		result.Error = err.Error()
+		if feed.PublicOnly {
+			result.Error = publicRefreshError(err)
+		} else {
+			result.Error = err.Error()
+		}
 		_ = m.store.RecordPodcastRefreshError(feed, result.Error)
 	} else {
 		result.OK = true
 	}
 	return result, feed.Revision, nil
+}
+
+// Only persist known summaries. Wrapped HTTP and storage errors may contain
+// private URLs, resolved addresses or proxy details.
+func publicRefreshError(err error) string {
+	for _, known := range []error{
+		context.Canceled, context.DeadlineExceeded, ErrRateLimited,
+		ErrDirectoryRedirect, ErrDirectoryRequest, ErrDirectoryResponse,
+		ErrPublicTarget, ErrInvalidURL, ErrInvalidFeed, ErrLimit, ErrNoPublicFeed,
+	} {
+		if errors.Is(err, known) {
+			return known.Error()
+		}
+	}
+	return "podcast refresh failed"
 }
 
 func shouldRecoverInitialSync(f model.PodcastFeed) bool {

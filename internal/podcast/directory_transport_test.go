@@ -139,3 +139,23 @@ func TestDirectoryRejectsRedirects(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectoryInvalidResponses(t *testing.T) {
+	for _, tc := range []struct {
+		body   string
+		length int64
+	}{
+		{"{", 1},
+		{`{"feed":{},"results":[]}`, maxFeedBytes + 1},
+	} {
+		c := NewClient(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, ContentLength: tc.length, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+		})).PublicClient()
+		if _, err := c.Discover(t.Context(), DirectoryShowURL("123", "US")); err != ErrDirectoryResponse {
+			t.Fatal(err)
+		}
+		if _, err := c.Charts(t.Context(), "US", "", 10, false, nil); err != ErrDirectoryResponse {
+			t.Fatal(err)
+		}
+	}
+}

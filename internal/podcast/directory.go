@@ -162,15 +162,15 @@ func (c *Client) appleJSON(ctx context.Context, endpoint string, params url.Valu
 		c.dirCache.mu.Unlock()
 		return nil, ErrRateLimited
 	}
-	data, err := readBoundedBody(resp, maxFeedBytes)
+	data, err := readDirectoryBody(resp)
 	if err != nil {
 		return nil, err
 	}
 	var payload struct {
 		Results []map[string]any `json:"results"`
 	}
-	if err := decodeJSON(data, &payload); err != nil {
-		return nil, err
+	if err := decodeJSON(data, &payload); err != nil || payload.Results == nil {
+		return nil, ErrDirectoryResponse
 	}
 	c.dirCache.mu.Lock()
 	if len(c.dirCache.apple) >= 100 {
@@ -1082,13 +1082,13 @@ func (c *Client) fetchChart(ctx context.Context, chartPath, country string) ([]m
 		c.dirCache.mu.Unlock()
 		return nil, ErrRateLimited
 	}
-	data, err := readBoundedBody(resp, maxFeedBytes)
+	data, err := readDirectoryBody(resp)
 	if err != nil {
 		return nil, err
 	}
 	rows, err := parseChartJSON(data, country)
 	if err != nil {
-		return nil, err
+		return nil, ErrDirectoryResponse
 	}
 	c.dirCache.mu.Lock()
 	if len(c.dirCache.charts) >= 32 {

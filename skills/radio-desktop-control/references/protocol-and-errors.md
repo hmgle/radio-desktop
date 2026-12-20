@@ -90,7 +90,7 @@ Note:
 | `unsupported` | Platform lacks IPC (Windows), radio rejects seek/rate, or running app predates the requested capability (e.g. `downloads.*`) | Do not retry. Explain the platform/media-kind limit, or ask the user to upgrade and restart the running Radio Desktop app so it matches the CLI/MCP binary. |
 | `rate_limited` | Directory or query slots busy | Wait before retrying a read. |
 | `expired_token` | Invalid, evicted or expired candidate or preview | Repeat search or preview and verify the same target. |
-| `invalid_feed` | Invalid or oversized source | Report the failed verification. |
+| `invalid_feed` | Invalid, oversized or blocked public feed | Report the failed verification. For policy blocks, check whether DNS returns real public addresses for every feed hop, even with a proxy. |
 | `no_public_feed` | No usable public source | Report the directory lead only. |
 | `feed_conflict` | Aliases point to different feeds | Stop and inspect the subscriptions. |
 | `response_too_large` | Reply exceeds the encoded budget | Request a smaller page. |
@@ -104,7 +104,7 @@ Note:
 | `invalid_time_range` | Transcript `from >= to` or negative bounds | Correct time bounds so `0 <= fromMs < toMs`. |
 | `version_mismatch` | CLI/MCP binary protocol differs from running desktop app | Ask the user to restart Radio Desktop so binary and app match. |
 | `timeout` | Frontend did not reply within timeout | Re-check `get_playback` before retrying; **never** blindly retry `seek_relative`. |
-| `internal_error` | Unexpected backend or storage failure | Surface error message cleanly to the user. |
+| `internal_error` | Backend, storage or Apple directory failure | Report the safe message. For directory request failures, check the desktop network and proxy settings. Directory redirects are rejected. |
 
 ## Local IPC Transport Details
 

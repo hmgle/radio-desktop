@@ -1737,3 +1737,48 @@ func TestManagerPublicOnlyAppleFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestManagerRefreshErrorPrivacy(t *testing.T) {
+	const feedURL = "http://198.18.0.98/private?token=secret"
+	for _, public := range []bool{true, false} {
+		t.Run(fmt.Sprintf("public=%t", public), func(t *testing.T) {
+			st := testPodcastStore(t)
+			seed := model.PodcastFeed{URL: feedURL, Title: "Story"}
+			var feed model.PodcastFeed
+			var err error
+			if public {
+				feed, _, err = st.SubscribePublicFeed(seed)
+			} else {
+				feed, err = st.SubscribePodcast(model.PodcastPreview{Feed: seed}, feedURL)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			tr := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+				if public {
+					t.Error("public request reached dialer")
+				}
+				return nil, errors.New("test network failure")
+			}}
+			mgr := NewManager(ManagerConfig{Store: st, Client: NewClient(tr), DataDir: t.TempDir()})
+			result, err := mgr.RefreshFeeds(t.Context(), feed.ID)
+			if err != nil || len(result) != 1 || result[0].OK {
+				t.Fatal(result, err)
+			}
+			updated, err := st.GetPodcastFeed(feed.ID)
+			if err != nil || updated.Failures != 1 || updated.Error != result[0].Error {
+				t.Fatal(updated, err)
+			}
+			if public {
+				if !updated.InitialSyncPending || updated.Error != ErrPublicTarget.Error() {
+					t.Fatal(updated)
+				}
+			} else if !strings.Contains(updated.Error, "test network failure") {
+				t.Fatalf("GUI refresh error lost: %s", updated.Error)
+			}
+		})
+	}
+	if got := publicRefreshError(errors.New("dial 10.1.2.3:443 via private.example")); got != "podcast refresh failed" {
+		t.Fatal(got)
+	}
+}

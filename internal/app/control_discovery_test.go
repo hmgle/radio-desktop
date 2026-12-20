@@ -1,7 +1,9 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -150,5 +152,42 @@ func TestPublicDiscoveryAndGUIShareDirectory(t *testing.T) {
 	f, err := s.store.GetPodcastFeed(got.(control.SubscriptionResult).FeedID)
 	if err != nil || !f.InitialSyncPending || !f.PublicOnly || f.URL != podcast.DirectoryShowURL("123", "CN") {
 		t.Fatal(f, err)
+	}
+}
+
+func TestDirectoryErrorsDoNotBecomeFeedErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		status        int
+		body          string
+		failure       error
+		code, message string
+	}{
+		{"redirect", 302, "", nil, control.CodeInternalError, "directory redirect rejected"},
+		{"network", 0, "", errors.New("dial 10.1.2.3 via private.proxy"), control.CodeInternalError, "directory request failed"},
+		{"http", 503, "", nil, control.CodeInternalError, "directory request failed"},
+		{"json", 200, "{", nil, control.CodeInternalError, "invalid podcast directory response"},
+		{"schema", 200, `{"other":[]}`, nil, control.CodeInternalError, "invalid podcast directory response"},
+		{"rate", 429, "", nil, control.CodeRateLimited, "rate limited"},
+		{"timeout", 0, "", context.DeadlineExceeded, control.CodeTimeout, "timed out"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := agentService(t)
+			s.podcastClient = podcast.NewClient(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if tc.failure != nil {
+					return nil, tc.failure
+				}
+				return &http.Response{StatusCode: tc.status, Request: req, Header: http.Header{"Location": {"https://10.1.2.3/private"}}, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+			}))
+			_, err := s.searchDirectory(t.Context(), "secret", "US", 10)
+			if err == nil || control.ErrorCode(err) != tc.code || !strings.Contains(err.Error(), tc.message) {
+				t.Fatal(err)
+			}
+			for _, private := range []string{"secret", "private", "10.1.2.3", "https://"} {
+				if strings.Contains(err.Error(), private) {
+					t.Fatal(err)
+				}
+			}
+		})
 	}
 }
