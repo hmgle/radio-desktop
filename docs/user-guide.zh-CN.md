@@ -1,28 +1,20 @@
 # 用户指南
 
-[English](user-guide.md) · [返回首页](../README.zh-CN.md)
+[English](user-guide.md) · [Agent Skills 使用指南](agent-skills.zh-CN.md) · [返回首页](../README.zh-CN.md)
 
-## 浏览与播放
+## 浏览与收听（电台）
 
-首次启动先获取热门电台，再后台同步 Radio Browser 完整目录；电台数量会随目录变化。下载失败时点击「更新目录」。缓存完成后可以离线浏览，播放仍需要网络。
+首次启动先获取热门电台，再后台同步 Radio Browser 完整目录；电台数量会随目录变化。下载失败时点击「更新目录」。缓存完成后，本地电台目录与播客资料库均支持离线浏览；收听直播电台与未下载的播客单集仍需要网络，已离线下载的播客单集可离线播放。
 
 搜索支持名称、国家/地区、语言和标签，可叠加国家/地区、语言、标签和最低码率筛选。下拉框内也能搜索候选项。使用「重置」或「清空搜索和筛选」解除限制，滚动列表可继续加载。
 
-随机排序一次展示最多 50 台匹配电台，点击「换一批」重新抽样，不支持继续翻页。
-「最近播放」始终按播放时间排序。
+随机排序一次展示最多 50 台匹配电台，点击「换一批」重新抽样，不支持继续翻页。「最近播放」始终按播放时间排序。
 
-国家/地区下拉框支持代码、目录原名或简体中文名称的前缀，包括单个汉字。例如，输入
-`中` 可找到本地目录中已有的中国、中非共和国等项，输入 `中国` 可进一步缩小范围。
-也支持常用简称 `香港`、`澳门` 及其单字前缀 `香`、`澳`，候选仍显示完整名称。
-选择候选后按对应地区代码筛选电台。中英文界面均支持中文名称匹配；中文界面的候选
-和已选筛选按钮显示中文名称及代码，例如 `中国 (CN)`，切换语言时同步更新。英文界面
-使用目录原名，中文界面遇到无法识别的代码也回退到目录原名。电台数和已保存的电台
-元数据保持原值。语言、标签下拉框按目录值前缀匹配。
+国家/地区下拉框支持代码、目录原名或简体中文名称的前缀，包括单个汉字。例如，输入 `中` 可找到本地目录中已有的中国、中非共和国等项，输入 `中国` 可进一步缩小范围。也支持常用简称 `香港`、`澳门` 及其单字前缀 `香`、`澳`，候选仍显示完整名称。选择候选后按对应地区代码筛选电台。中英文界面均支持中文名称匹配；中文界面的候选和已选筛选按钮显示中文名称及代码，例如 `中国 (CN)`，切换语言时同步更新。英文界面使用目录原名，中文界面遇到无法识别的代码也回退到目录原名。电台数和已保存的电台元数据保持原值。语言、标签下拉框按目录值前缀匹配。
 
 点击电台播放，底栏可播放/暂停、停止、收藏和调整音量。点击封面或电台信息展开详情。曲名、封面取决于广播方是否提供兼容元数据，缺少封面不代表播放失败。
 
-切流或重连时立即清除上一首曲名和封面，先显示电台默认名称与图标；新曲目信息就绪后短暂淡入，系统启用减少动态效果时直接显示。
-暂停时同时断开元数据连接，恢复播放时重新建立。
+切流或重连时立即清除上一首曲名和封面，先显示电台默认名称与图标；新曲目信息就绪后短暂淡入，系统启用减少动态效果时直接显示。暂停时同时断开元数据连接，恢复播放时重新建立。
 
 「播放链接」临时试听 HTTP(S) 音频或 HLS 直链，不会保存到「我的电台」。不要填写电台网站页面。「添加电台」保存名称、流地址和可选主页。临时链接不能直接收藏，请先保存为自定义电台。删除自定义电台会移除该条目。
 
@@ -32,8 +24,21 @@
 
 - **发现与订阅**：支持 Apple Podcasts 分类聚合搜索（按 **最佳结果**、**节目**、**频道** 与 **单集** 分区展示；前三类支持鼠标滚轮或两侧箭头横向滚动与展开查看全部，点击频道可查看该出品方的全部公开节目）、切换地区、浏览 19 个分类榜单与「随便看看」。未订阅节目卡片支持点击 **+** 一键快捷订阅；无需订阅即可在搜索结果中直接播放单集，或点进未订阅节目详情页浏览与试听任意单集（试听支持进度条拖动、快进/快退、倍速、睡眠定时器、节目说明与章节，不记入本地历史与进度；搜索结果中已订阅节目的单集在身份可靠匹配时会优先关联本地单集播放）。当节目直连 RSS 受限或不可用时，浏览、预览、订阅与刷新会自动回退至 Apple Podcasts 公开目录（明确标注目录 200 集上限）。点击「添加播客」可输入 RSS 2.0/Atom 地址、Apple Podcasts 链接或播客官网（自动发现单源 RSS）预览试听后订阅；支持 OPML 2.0 导入与导出。
 - **资料库与队列**：在「收件箱」（支持忽略）、「继续收听」、「稍后收听」、「历史」和「全部单集」中管理单集，支持筛选与批量标记已播/未播；可将单集加入队列或设为「下一首播放」，开启自动续播后播完自动衔接下一集。
-- **播放、章节、书签与实时字幕**：支持拖动进度、快退/快进、0.5x–3.0x 倍速与按节目独立配置（倍速、排序、跳过片头片尾、完播阈值、自动下载与自动清理）。点击底栏展开单集详情，可查看节目说明、章节（Podcasting 2.0 JSON / Podlove）、时间戳书签，以及可搜索的同步 **字幕**（支持 RSS `<podcast:transcript>`、本地 `.vtt`/`.srt` 导入与导出，以及在「设置 → 字幕与语音识别」按需配置的本地渐进式语音转写）。播放栏提供 **CC** 按钮显示悬浮实时字幕条并随时发起/停止转写。应用可按需下载本地语音识别引擎和模型，无需安装 Python 或 `uv`。
-- **离线下载**：支持 HTTP Range 断点续传与纯 Go 音频校验，已下载单集优先通过本地签名回环服务离线播放；退订时保留本地收听进度、书签和已下载音频。
+- **播放、章节与书签**：支持拖动进度、快退/快进、0.5x–3.0x 倍速与按节目独立配置（倍速、排序、跳过片头片尾、完播阈值、自动下载与自动清理）。点击底栏展开单集详情，可查看节目说明、章节（Podcasting 2.0 JSON / Podlove）、时间戳书签与可搜索的同步 **字幕**。
+- **离线下载**：支持 HTTP Range 断点续传与纯 Go 音频校验，已下载单集优先通过本地签名回环 Range 服务离线播放（本地文件缺失时自动回退远端地址）；退订时保留本地收听进度、书签和已下载音频。
+
+## 字幕、本地转写、沉浸模式与桌面字幕
+
+播客字幕采用本地优先管线，支持 RSS `<podcast:transcript>`、本地 `.vtt`/`.srt` 导入导出以及可选的本地渐进式语音识别。实时字幕条、沉浸模式与桌面悬浮字幕适用于已订阅/资料库中的播客单集（不适用于未订阅临时试听）。
+
+### 首次配置本地语音转写
+
+日常收听及使用 RSS/导入字幕无需额外下载。如需在本地生成字幕（无需安装 Python 或 `uv`）：
+
+1. 打开「设置 → 字幕与语音识别」（或播放无字幕单集时从 **CC** 实时字幕条中的提示入口跳转）。
+2. 查看环境自检卡片：核对当前平台、原生 `sherpa-onnx 2.0.1` 运行时状态、内置纯 Go 解码器（MP3、AAC-LC/M4A、WAV、Ogg Vorbis、FLAC）以及可选 FFmpeg 状态。
+3. 选择语音模型（默认多语种 `sensevoice-small-int8`、粤语专用 `sensevoice-small-yue-int8` 或多语种 `qwen3-asr-0.6b-int8`；`silero-vad` 会自动随附下载），点击「一键准备运行时与模型」（或分别安装运行时与模型）。下载支持断点续传、SHA-256 校验，并可在「高级路径与下载镜像」配置自定义镜像源。
+4. 回到播客单集，通过播放栏 **CC** 字幕条或单集详情「字幕」页发起转写。识别在独立隔离的语音工作进程中按 15 秒滑动窗口渐进执行，优先识别当前播放位置与跳转目标，并通过 `.partial.json` 断点日志支持中断续传。
 
 ### 为播客转写配置 FFmpeg
 
@@ -45,33 +50,100 @@
 2. 打开「设置 → 字幕与语音识别 → 高级路径与下载镜像」。在「ffmpeg 可执行文件」中填写实际的完整文件路径，例如 `C:\ffmpeg\bin\ffmpeg.exe`，然后点击「应用」。如果应用已能通过 `PATH` 找到 FFmpeg，保留默认值 `ffmpeg` 即可。
 3. 点击「重新检测」。确认 FFmpeg 显示「可选 · 已就绪」后，回到该单集重新发起转写。若仍提示 `executable file not found`，请核对路径是否包含可执行文件名。
 
-## 收藏、历史与设置
+### 实时字幕条、沉浸模式与桌面字幕
 
-最新目录中已下架的电台仍保留在收藏和历史中，并显示「已下架」徽标，仍可尝试播放、
-取消收藏。在「最近播放」点击 × 可删除该电台的全部播放记录，不会停止当前播放。
-下架台仍可按语言和标签筛选；国家/地区、语言和标签的计数按当前列表统计。
+- **实时字幕条**：点击播放栏 **CC** 按钮（或在播放非临时播客时按 `C`）在底栏上方显示悬浮实时字幕条，可随时发起/取消本地转写，或一键跳转完整字幕、沉浸模式与桌面字幕。
+- **沉浸模式（Zen Mode）**：播放非临时播客时按 `Z`、点击菜单 **视图 → 沉浸模式** 或字幕条中的「沉浸模式」，在主窗口内进入大字号自动跟随字幕视图。点击任意句段即可跳转；按 `F` 或双击背景切换系统全屏；按 `Esc` 先退出全屏再退出沉浸模式；可选开启「保持屏幕常亮」（仅在播放中生效）。
+- **桌面悬浮字幕**：可通过字幕条、托盘菜单、**视图 → 桌面字幕**、**设置 → 字幕与语音识别** 或自定义全局快捷键手动开关并记忆状态（可见性、锁定态、位置、字号、透明度、背景板与显示行数）。未锁定时悬停可拖动位置、调整字号/透明度与控制播放；锁定后进入鼠标穿透模式（仅保留右上角小解锁把手，也可通过托盘、菜单或快捷键解锁）。
+
+#### 平台说明（桌面悬浮字幕）
+
+| 平台 | 窗口置顶 | 透明背景 | 鼠标穿透 | 说明 |
+| --- | --- | --- | --- | --- |
+| macOS | 支持 | 支持 | 支持 | 使用 `ShowInactive` 不抢占焦点 |
+| Windows 10/11 | 支持 | 支持 | 支持 | Topmost 分层 WebView2 窗口 |
+| Linux X11 | 支持 | 需混成器 | 支持 | 无混成器时可在设置中选择「纯色」背景板 |
+| Linux Wayland（wlroots/KDE） | 支持（`wlr-layer-shell`） | 支持 | 支持 | 建议安装 `libgtk-layer-shell0` |
+| Linux Wayland（GNOME） | 受限 | 支持 | 支持 | GNOME Mutter 限制客户端自主置顶与定位 |
+
+## 深链与分享链接（`radiodesktop://`）
+
+打包版本会自动注册 `radiodesktop://` 自定义协议，支持从笔记、浏览器或聊天工具直接打开电台、播客节目或带时间戳的播客单集：
+
+- **目录电台**：`radiodesktop://station/<stationuuid>`
+- **自定义电台**（播放/保存前弹出确认）：`radiodesktop://station/custom?name=<名称>&url=<http/https地址>`
+- **播客节目**：`radiodesktop://podcast/show?feed=<RSS地址>[&fallback=<Apple链接>]`
+- **播客单集（可选时间戳）**：`radiodesktop://podcast/episode?feed=<RSS地址>&guid=<guid>[&t=754]`（无 GUID 时回退为 `&enclosure=<音频地址>`；支持 `754`、`12m34s`、`00:12:34`）
+
+可在「正在播放」详情页与播客节目页使用「复制链接」「复制当前时间链接」和「复制分享文本」。通过 `radiodesktop://` 链接冷启动 Radio Desktop 时，应用会先消费冷启动深链，**优先于启动恢复播放逻辑**，避免先闪播上次会话。
+
+出于安全考虑，指向本机或内网地址的外部链接会被自动拦截；未订阅的外部播客源与自定义流地址会先展示目标主机供用户确认后再发起请求或播放。
+
+## 后台控制（CLI、MCP 与 Agent Skills）
+
+当 Radio Desktop 正在运行时（即使最小化或隐藏在托盘中），你可以通过本地 IPC 在后台控制播放、查看状态、检索本地库，或通过 stdio MCP 接入 AI Agent，整个过程不改变窗口可见性，也不会抢占键盘焦点。
+
+> **平台支持说明**：本地控制 IPC（`radio-desktop ctl` / `radioctl` 与 `radio-desktop mcp`）目前支持 **Linux 与 macOS**，底层使用用户私有的 Unix Domain Socket（`0700` 目录、`0600` 套接字）。**Windows 本地控制传输尚未实现**，调用会返回 `unsupported`。
+
+### 命令行（`radio-desktop ctl` / `radioctl`）
+
+`radio-desktop ctl`（或指向 `radio-desktop` 的 `radioctl` 软链接）会在主程序入口最前端直接分发，不触碰 GUI 与单实例锁：
+
+```sh
+radio-desktop ctl status --json
+radio-desktop ctl status --follow --json       # NDJSON 状态流，适合状态栏组件
+radio-desktop ctl toggle                       # 也支持 play / pause / stop
+radio-desktop ctl seek -15s                    # 播客相对跳转（必须带 + / - 符号）
+radio-desktop ctl seek +30s
+radio-desktop ctl seek-to 01:30                # 播客绝对定位
+radio-desktop ctl rate 1.25                    # 0.5–3.0；与界面 [ / ] 一致，持久化 podcastSpeed
+radio-desktop ctl stations search "jazz" --limit 10 --json
+radio-desktop ctl stations play <station_uuid> --if-idle
+radio-desktop ctl favorites list --json        # 也支持 favorites add|remove <uuid>
+radio-desktop ctl episodes search "science" --json
+radio-desktop ctl queue list --json            # 也支持 queue add|play-next|move|remove
+radio-desktop ctl transcript --around 90s --window 60s --json
+```
+
+与界面内 `[` / `]` 倍速快捷键一致，`ctl rate` 会更新并持久化保存的 `podcastSpeed` 默认倍速。直播电台播放时会直接拒绝 `seek`、`seek-to` 与 `rate`，且不会修改任何设置。
+
+#### 窗口管理器示例（awesome WM / Wayland）
+
+```lua
+-- awesome WM 快捷键绑定（不抢占焦点）
+awful.key({ modkey }, "Left",  function() awful.spawn({"radio-desktop", "ctl", "seek", "-15s"}, false) end),
+awful.key({ modkey }, "Right", function() awful.spawn({"radio-desktop", "ctl", "seek", "+15s"}, false) end),
+awful.key({ modkey }, "p",     function() awful.spawn({"radio-desktop", "ctl", "toggle"}, false) end),
+```
+
+状态栏可通过 `awful.spawn.with_line_callback({"radio-desktop", "ctl", "status", "--follow", "--json"}, ...)` 订阅状态变更，无需定时轮询。Linux 下系统 MPRIS 媒体键（如 `playerctl`）继续可用；由于 MyGo 的 MPRIS `Rate` 属性为只读，调整倍速请使用 `ctl rate`。
+
+### MCP stdio 服务与 Agent Skills
+
+在 MCP 客户端中配置 `radio-desktop mcp`（默认严格只读；仅在需要时追加 `--allow-playback` 和/或 `--allow-library-writes`）：
+
+```json
+{
+  "mcpServers": {
+    "radio-desktop": {
+      "command": "radio-desktop",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+- **默认只读**：暴露播放状态查询、本地电台与播客检索、收藏/队列读取与缓存字幕读取（输出中省略私有流地址与本地文件路径，不触发本地 ASR）。
+- **信任边界**：MCP 权限参数仅约束 MCP 桥接层；同 OS 用户下具备 shell 权限的进程仍可通过当前用户私有的本地 IPC 套接字直接调用 `radio-desktop ctl`。
+- **Agent Skills（`skills/`）**：安装官方 [Agent Skills](../skills/README.md)（`npx skills add hmgle/radio-desktop`），为 AI Agent 提供播放防竞态、按节目名分页检索与字幕覆盖率诚实报告等行为规范。完整权限档位、协议约束与应用场景见 [Agent Skills 使用指南](agent-skills.zh-CN.md)。
+
+## 收藏、历史、睡眠定时与设置
+
+最新目录中已下架的电台仍保留在收藏和历史中，并显示「已下架」徽标，仍可尝试播放、取消收藏。在「最近播放」点击 × 可删除该电台的全部播放记录，不会停止当前播放。下架台仍可按语言和标签筛选；国家/地区、语言和标签的计数按当前列表统计。
 
 点击列表或播放器中的爱心切换收藏。「最近播放」最多保留 1000 条收听记录。「设置 → 清除播放历史」经确认后删除历史，不影响收藏、自定义电台和当前播放。
 
-操作失败时显示消息条，4 秒后自动消失，可查看错误详情，适用时提供重试。
-鼠标悬停、键盘聚焦或展开详情时保留消息，也可手动关闭，不影响播放或当前对话框。
-自动目录同步失败会等当前操作的消息关闭后再提示。
-
-设置保存在本地；网络代理在完全退出并重新打开应用后生效，其余设置即时生效：
-
-| 设置 | 行为 |
-| --- | --- |
-| 界面语言 | 跟随系统、英文、简体中文，同时更新菜单和托盘 |
-| 主题 | 跟随系统、浅色、深色 |
-| 播放动效 | 默认开启；关闭可降低 CPU 占用 |
-| 启动行为 | 全新开始、恢复选择（默认）、恢复并播放；始终记忆音量 |
-| 更新间隔 | 启动时检查目录年龄，默认 7 天；0 禁用自动更新，首次目录下载除外 |
-| 关闭窗口 | 隐藏并继续播放（默认），或退出 |
-| 网络代理 | 自动（默认）、手动代理、直连；应用更改后重启生效 |
-| 播客 | 默认地区、自动刷新间隔、默认倍速、队列自动续播、下载目录以及 OPML 导入导出 |
-| 字幕与语音识别 | 应用内按需安装原生 `sherpa-onnx` 引擎与模型、配置 FFmpeg 路径、模型与语言、线程数、最大 VAD 分段时长（2–8 秒）、自定义镜像源、实时字幕条开关，以及字幕字号（12–24 px）与跨平台字体预设（系统默认 / 衬线体 / 等宽体） |
-| 存储空间与缓存 | 直观展示离线播客音频、语音模型与引擎、字幕缓存的实际磁盘占用；支持设置离线音频缓存总上限（超出时自动按时间清理最旧的已播完单集，永不静默删除未播完单集），以及按规则一键清理已播完单集、未完成缓存、字幕缓存（含确认）与清空全部离线音频（始终保护正在播放与正在转写的任务） |
-| 软件更新 | 手动检查更新、开关每日后台自动检查与自动下载安装（适用于可写目录安装） |
+操作失败时显示消息条，4 秒后自动消失，可查看错误详情，适用时提供重试。鼠标悬停、键盘聚焦或展开详情时保留消息，也可手动关闭，不影响播放或当前对话框。自动目录同步失败会等当前操作的消息关闭后再提示。
 
 睡眠定时器到期停止播放，切台后仍有效；播放播客期间还可选择「本集结束」（优先于队列自动续播）。退出应用后重置。
 
@@ -79,41 +151,84 @@
 
 系统唤醒或网络恢复后，正在播放或连接的电台会按原有退避和候选地址限制重试。恢复信号不会自动拉起已暂停、停止或失败的播放；重试耗尽后请点击播放手动重试。系统已联网不代表目标电台一定可达。
 
+设置保存在本地；网络代理在完全退出并重新打开应用后生效，其余设置即时生效：
+
+| 设置 | 行为 |
+| --- | --- |
+| 界面语言 | 跟随系统、英文、简体中文，同时更新菜单和托盘 |
+| 关闭窗口 | 隐藏并继续播放（默认），或退出 |
+| 外观模式 | 跟随系统、浅色、深色 |
+| 播放动效 | 默认开启；关闭可降低 CPU 占用 |
+| 睡眠定时与启动行为 | 倒计时或本集结束休眠；启动时全新开始、恢复选择（默认）或恢复并播放（始终记忆音量；冷启动深链优先） |
+| 播客 | 默认地区、默认倍速、队列自动续播、自动刷新间隔以及 OPML 2.0 导入导出 |
+| 字幕与语音识别 | 应用内按需安装原生 `sherpa-onnx` 引擎与模型、可选 FFmpeg 路径、模型与语言、线程数、最大 VAD 分段时长（2–8 秒）、自定义镜像源、实时字幕条开关、字幕字号（12–24 px）与字体预设（系统默认 / 衬线体 / 等宽体），以及桌面悬浮字幕与沉浸模式外观、屏幕常亮和可选全局快捷键 |
+| 存储空间与缓存 | 直观展示离线播客音频、语音模型与引擎、字幕缓存的实际磁盘占用；支持设置离线音频缓存总上限（超出时自动按时间清理最旧的已播完单集，永不静默删除未播完单集），以及按规则一键清理已播完单集、未完成缓存、字幕缓存（含确认）与清空全部离线音频（始终保护正在播放与正在转写的任务） |
+| 网络代理 | 自动（默认）、手动代理、直连；应用更改后重启生效 |
+| 目录与数据 | 清除播放历史、启动时目录更新间隔（默认 7 天；0 禁用自动更新，首次下载除外）与手动更新目录 |
+| 软件更新 | 手动检查更新、开关每日后台自动检查与自动下载安装（适用于可写目录安装） |
+
 ## 快捷键
 
-macOS 使用 Cmd，Linux 和 Windows 使用 Ctrl。
+macOS 使用 Cmd，Linux 和 Windows 使用 Ctrl。在表单输入框或交互控件中输入时，常规快捷键不会触发。
+
+### 主窗口
 
 | 快捷键 | 操作 |
 | --- | --- |
-| 空格 | 在电台页面、非交互控件中播放/暂停 |
-| ↑ / ↓、Enter | 选择电台、播放所选电台 |
+| 空格 | 在非交互控件中播放/暂停（设置页与正在播放详情关闭时） |
+| ↑ / ↓、Home / End、Enter | 在电台列表中选择电台并播放选中项 |
 | Cmd/Ctrl+F | 聚焦当前页面搜索框（自动关闭详情或设置） |
 | Alt+← / Alt+→ | 播客快退或快进 |
-| `[` / `]` | 播客倍速减 / 加 0.25x |
+| `[` / `]` | 播客倍速减 / 加 0.25x（非交互控件中） |
+| C | 切换播客实时字幕条（仅播放非临时播客、非交互控件且设置页关闭时） |
+| Z | 切换沉浸模式（仅播放非临时播客、非交互控件且设置页关闭时） |
 | Cmd/Ctrl+N | 添加自定义电台 |
 | Cmd/Ctrl+L | 播放链接 |
 | Cmd/Ctrl+, | 打开设置 |
-| Esc | 关闭对话框、电台详情或设置 |
+| Esc | 关闭对话框、电台/单集详情或设置 |
 
-筛选下拉框支持方向键、Home/End、Enter 和 Esc。系统或桌面环境可能拦截部分快捷键。
+### 沉浸模式（Zen Mode）内
+
+仅在播放播客并打开沉浸模式时生效：
+
+| 快捷键 | 操作 |
+| --- | --- |
+| 空格 | 播放 / 暂停（非输入控件中） |
+| ← / → | 快退 / 快进（非输入控件中） |
+| ↑ / ↓ | 暂停字幕自动跟随（非输入控件中） |
+| F 或双击背景 | 切换系统全屏（非输入控件与按钮区域） |
+| Esc | 先退出系统全屏，再退出沉浸模式 |
+
+筛选下拉框支持方向键、Home/End、Enter 和 Esc。桌面悬浮字幕的全局开关与锁定快捷键可在「设置 → 字幕与语音识别」中按需配置。系统或桌面环境可能拦截部分快捷键。
 
 ## 网络与本地数据
 
-无需注册 Radio Desktop 账号。目录、收藏、自定义电台、历史、音量与偏好保存在 SQLite 数据库 `radio.db`：
+### 离线存储与备份
 
-| 系统 | 默认目录 |
+无需注册 Radio Desktop 账号。本地数据按 SQLite 数据库与大文件目录分开存放，默认位于用户数据目录：
+
+| 系统 | 默认数据目录 |
 | --- | --- |
 | macOS | `~/Library/Application Support/radio-desktop/` |
 | Linux | `${XDG_CONFIG_HOME:-~/.config}/radio-desktop/` |
 | Windows | `%APPDATA%\radio-desktop\` |
 
-**升级到 0.6.5 及更新版本**后首次启动会自动将数据库升级至 v5。0.6.4 及更早版本无法打开升级后的数据库。如需保留回退能力，请在升级前备份数据目录。恢复旧备份会丢失备份之后的更改。
+目录结构说明：
 
-备份或恢复前，先**完全退出应用**，再复制整个目录，包括可能残留的 `radio.db-wal`、`radio.db-shm`（以及按需备份 `podcasts/` 离线音频子目录）。隐藏窗口不等于退出。播客订阅列表也可通过 OPML 2.0 导入导出。
+- `radio.db`（以及可能残留的 `radio.db-wal`、`radio.db-shm`）：SQLite **schema v5** 数据库，保存电台目录、收藏、自定义电台、播放历史、播客订阅/进度/队列/书签、音量与偏好设置。
+- `podcasts/`：默认的离线播客音频目录（下载中临时文件位于 `.staging/*.part`）。如果你在保存的偏好配置中设置了自定义下载目录（`podcastDownloadDir`），离线音频会存放在该自定义路径下——**请记得将该目录单独一并备份**。
+- `podcasts/transcripts/`：缓存的 RSS、导入及本地转写字幕（`.json` 与 `.partial.json` 断点日志）。
+- `speech/`：按需安装的原生 `sherpa-onnx` 运行时与语音模型（如需减小备份体积可排除，之后可重新下载）。
 
-网络请求包括 Radio Browser 服务器发现与目录下载、目录电台成功起播后的点击上报、音频流、适用时的额外 ICY 元数据连接、台标和曲目封面、浏览播客发现时的 Apple Podcasts 搜索/榜单请求、播客 RSS/Atom 刷新与音频/章节/字幕下载，以及（启用自动更新或手动检查更新时的）GitHub Releases 更新检查与下载。hls.js 加载的 HLS 资源通过 Go 后端获取。服务方可看到 IP 和相应请求，缓存电台目录与本地播客资料库均支持离线浏览。部分音频流使用未加密的 HTTP。
+**升级到 0.6.5 及更新版本**后首次启动会自动将 `radio.db` 升级至 v5。0.6.4 及更早版本无法打开升级后的数据库。如需保留回退能力，请在升级前备份数据目录。恢复旧备份会丢失备份之后的更改。
 
-目录由 Radio Browser 社区维护，电台可用性、信息准确性和广播内容权利由相关提供方负责。
+备份或恢复前，先**完全退出应用**（隐藏窗口到托盘不等于退出），再复制整个数据目录——包括可能残留的 `radio.db-wal`、`radio.db-shm`，以及你单独指定的自定义播客下载目录（如有）。播客订阅列表也可通过 OPML 2.0 导入导出。
+
+### 网络请求与隐私
+
+网络请求包括 Radio Browser 服务器发现与目录下载、目录电台成功起播后的点击上报、音频流、适用时的额外 ICY 元数据连接、台标和曲目封面、浏览播客发现时的 Apple Podcasts 搜索/榜单请求、播客 RSS/Atom 刷新与音频/章节/字幕下载、按需触发的本地语音运行时/模型下载，以及（启用自动更新或手动检查更新时的）GitHub Releases 更新检查与下载。hls.js 加载的 HLS 资源通过 Go 后端获取。
+
+上述服务方可看到你的 IP 地址和相应请求。缓存电台目录与本地播客资料库支持离线浏览，已下载的播客单集支持离线播放。部分音频流使用未加密的 HTTP。目录由 Radio Browser 社区维护，电台可用性、信息准确性和广播内容权利由相关提供方负责。
 
 可写目录安装（macOS `.app`、Windows 每用户安装以及通过 `install.sh` 安装在 `~/.local/` 下的 Linux 应用）可通过应用菜单「检查更新…」或「设置 → 软件更新」直接检查并安装经过 Ed25519 签名校验的更新（遵循应用内网络代理设置）。系统包管理器安装（如 `/opt` 下的 Linux `.deb` 或 `.rpm`）不支持应用内自更新，请继续通过包管理器更新，或先完全退出后从 [GitHub Releases](https://github.com/hmgle/radio-desktop/releases/latest) 下载同平台、同架构的新版安装包安装。正常升级保留上述数据目录，必要时请先备份。
 
@@ -142,6 +257,10 @@ macOS 使用 Cmd，Linux 和 Windows 使用 Ctrl。
 | 大量电台无法播放 | 检查音量、输出设备、网络与 WebView 编解码器；确认使用音频直链。 |
 | HLS 失败 | 需要原生 HLS，或 MediaSource 与兼容解码器；hls.js 无法补足缺失的系统解码器。 |
 | 播客能播放，但转写提示 FFmpeg 不可用 | 查看错误详情。若出现 `SBR (HE-AAC)`，请[为播客转写配置 FFmpeg](#为播客转写配置-ffmpeg)。 |
+| 已下载单集无法离线播放 | 前往「设置 → 存储空间与缓存」确认文件未被上限规则清理或移走，必要时在「播客 → 下载」重新下载。 |
+| 按 `C` 或 `Z` 没有反应 | 确认当前加载的是已订阅/资料库播客单集（非直播电台、非未订阅临时试听），焦点不在输入框内且设置页已关闭。 |
+| Linux 下桌面悬浮字幕不透明或无法置顶 | 无混成器的 X11 请将背景板设为「纯色」；GNOME Wayland 受 Mutter 策略限制；wlroots/KDE Wayland 需安装 `libgtk-layer-shell0`。 |
+| Windows 下 `ctl` 或 `mcp` 返回 `unsupported` | 本地控制 IPC 目前仅支持 Linux 与 macOS，Windows 本地控制传输尚未实现。 |
 | Linux 无法启动 | 安装 WebKitGTK 4.1、GTK 3 和 libpulse，在图形会话中从终端启动查看错误。 |
 | Linux 无法播放 MP3/AAC | 检查发行版的 GStreamer 编解码插件，通常涉及 plugins-good、plugins-bad、libav，名称和可用性因发行版而异。 |
 | 关闭窗口仍有声音 | 默认为隐藏到托盘，请选择退出或修改关闭行为。 |
@@ -150,100 +269,3 @@ macOS 使用 Cmd，Linux 和 Windows 使用 Ctrl。
 | 目录更新被拒绝 | 新目录数量骤降超过 25% 时保留旧目录，请稍后重试。 |
 
 反馈问题请附系统、架构、应用版本、复现步骤与错误详情。分享前移除令牌、私有流地址和个人信息，详见[贡献指南](../CONTRIBUTING.md)（英文）。
-
-## 后台控制（CLI 与 MCP）
-
-当 Radio Desktop 正在运行时（即使最小化或隐藏在托盘中），你可以通过本地 IPC 在后台控制播放、查看状态、检索本地库，或通过 stdio MCP 接入 AI Agent，整个过程不改变窗口可见性，也不会抢占键盘焦点。
-
-### 命令行（`radio-desktop ctl` / `radioctl`）
-
-`radio-desktop ctl`（或指向 `radio-desktop` 的 `radioctl` 软链接）会在主程序入口最前端直接分发，不触碰 GUI 与单实例锁：
-
-```sh
-radio-desktop ctl status --json
-radio-desktop ctl status --follow --json       # NDJSON 状态流，适合状态栏组件
-radio-desktop ctl toggle                       # 也支持 play / pause / stop
-radio-desktop ctl seek -15s                    # 播客相对跳转（必须带 + / - 符号）
-radio-desktop ctl seek +30s
-radio-desktop ctl seek-to 01:30                # 播客绝对定位
-radio-desktop ctl rate 1.25                    # 0.5–3.0；与界面 [ / ] 一致，持久化 podcastSpeed
-radio-desktop ctl stations search "jazz" --limit 10 --json
-radio-desktop ctl stations play <station_uuid> --if-idle
-radio-desktop ctl favorites list --json        # 也支持 favorites add|remove <uuid>
-radio-desktop ctl episodes search "science" --json
-radio-desktop ctl queue list --json            # 也支持 queue add|play-next|move|remove
-radio-desktop ctl transcript --around 90s --window 60s --json
-```
-
-> **关于 `ctl rate` 持久化**：与界面内 `[` / `]` 倍速快捷键一致，`ctl rate` 会更新并持久化保存的 `podcastSpeed` 默认倍速。直播电台播放时会直接拒绝 `seek`、`seek-to` 与 `rate`，且不会修改任何设置。
-
-#### 窗口管理器示例（awesome WM / Wayland）
-
-```lua
--- awesome WM 快捷键绑定（不抢占焦点）
-awful.key({ modkey }, "Left",  function() awful.spawn({"radio-desktop", "ctl", "seek", "-15s"}, false) end),
-awful.key({ modkey }, "Right", function() awful.spawn({"radio-desktop", "ctl", "seek", "+15s"}, false) end),
-awful.key({ modkey }, "p",     function() awful.spawn({"radio-desktop", "ctl", "toggle"}, false) end),
-```
-
-状态栏可通过 `awful.spawn.with_line_callback({"radio-desktop", "ctl", "status", "--follow", "--json"}, ...)` 订阅状态变更，无需定时轮询。
-
-Linux 下系统 MPRIS 媒体键（如 `playerctl`）继续可用；由于 MyGo 的 MPRIS `Rate` 属性为只读，调整倍速请使用 `ctl rate`。
-
-### MCP stdio 服务（`radio-desktop mcp`）
-
-在 MCP 客户端中配置：
-
-```json
-{
-  "mcpServers": {
-    "radio-desktop": {
-      "command": "radio-desktop",
-      "args": ["mcp"]
-    }
-  }
-}
-```
-
-- **默认只读**：仅暴露 `get_playback`、`search_stations`、`list_favorites`、`search_episodes`、`list_queue`、`get_transcript`（严格只读已有缓存字幕，不触发离线语音识别、不修改播放进度），且响应中省略私有流地址与本地文件路径。
-- **按需授权**：传入 `--allow-playback` 开启显式播放控制（`play` / `pause` / `stop` / `seek_relative` / `seek_to` / `set_rate` / `play_station`，刻意不暴露 `toggle`）；传入 `--allow-library-writes` 开启收藏与队列修改。支持 `expectedSessionId` 与 `ifIdle` 防误操作保护。
-- **信任边界**：上述权限开关仅约束 MCP 桥接层；同 OS 用户下具备 shell 权限的进程仍可通过当前用户私有的本地 IPC 套接字（`0700` 目录、`0600` 套接字）直接调用 `radio-desktop ctl`。
-
-### Agent Skills（`skills/`）
-
-为了在 `radio-desktop ctl` 与 `radio-desktop mcp` 之上补齐**行为规范与发现层**，仓库内置了官方 [Agent Skills](../skills/README.md) 套件（`radio-desktop-control`、`radio-desktop-transcript`、`radio-desktop-library`）：
-
-```sh
-npx skills add hmgle/radio-desktop
-```
-
-这套 Skills 会约束 AI Agent 优先使用 MCP（无 MCP 时回退 CLI）、严守 MCP 隐藏工具与 `permission_denied` 权限边界（不私自跨 CLI 写入）、在控制播放时做好 `expectedSessionId` / `ifIdle` / `paused` / `connecting` 防护、正确应对 `episodes search` 仅匹配单集标题的限制，并如实报告播客字幕覆盖率。详见 [Agent Skills 使用指南](agent-skills.zh-CN.md)，包含权限档位配置与多种应用场景示例（如零打断回溯刚才所讲内容、按节目名查找并总结播客字幕、按倍速换算通勤时长排队列、写代码时对照播客观点、外语精听跟读卡片等）。
-
-## 深链与分享链接（`radiodesktop://`）
-
-打包版本会自动注册 `radiodesktop://` 自定义协议，支持从笔记、浏览器或聊天工具直接打开电台、播客节目或带时间戳的播客单集：
-
-- **目录电台**：`radiodesktop://station/<stationuuid>`
-- **自定义电台**（播放/保存前弹出确认）：`radiodesktop://station/custom?name=<名称>&url=<http/https地址>`
-- **播客节目**：`radiodesktop://podcast/show?feed=<RSS地址>[&fallback=<Apple链接>]`
-- **播客单集（可选时间戳）**：`radiodesktop://podcast/episode?feed=<RSS地址>&guid=<guid>[&t=754]`（无 GUID 时回退为 `&enclosure=<音频地址>`；支持 `754`、`12m34s`、`00:12:34`）
-
-可在“正在播放”详情页与播客节目页使用“复制链接”、“复制当前时间链接”和“复制分享文本”。出于安全考虑，指向本机或内网地址的外部链接会被自动拦截；未订阅的外部播客源与自定义流地址会先展示目标主机供用户确认后再发起请求或播放。
-
-## 桌面悬浮字幕与沉浸模式（播客）
-
-两种模式均直接复用现有本地字幕管线（RSS `<podcast:transcript>`、导入 VTT/SRT 与本地分段语音转写）：
-
-- **沉浸模式（Zen Mode）**：播放播客时按 `Z`、点击菜单 **视图 → 沉浸模式** 或字幕条中的「沉浸模式」，进入大字号自动跟随全窗口字幕视图。点击任意句段即可跳转；按 `F` 或双击切换系统全屏；按 `Esc` 先退出全屏再退出沉浸模式；可选开启“保持屏幕常亮”。
-- **桌面悬浮字幕**：可通过字幕条、托盘菜单、**视图 → 桌面字幕**、**设置 → 字幕**或自定义全局快捷键手动开关并记忆状态。未锁定时悬停可拖动位置、调整字号/透明度与控制播放；锁定后进入鼠标穿透模式（仅保留右上角小解锁把手，也可通过托盘、菜单或快捷键解锁）。
-
-### 平台说明（桌面悬浮字幕）
-
-| 平台 | 窗口置顶 | 透明背景 | 鼠标穿透 | 说明 |
-| --- | --- | --- | --- | --- |
-| macOS | 支持 | 支持 | 支持 | 使用 `ShowInactive` 不抢占焦点 |
-| Windows 10/11 | 支持 | 支持 | 支持 | Topmost 分层 WebView2 窗口 |
-| Linux X11 | 支持 | 需混成器 | 支持 | 无混成器时可在设置中选择「纯色」背景板 |
-| Linux Wayland（wlroots/KDE） | 支持（layer-shell） | 支持 | 支持 | 建议安装 `libgtk-layer-shell0` |
-| Linux Wayland（GNOME） | 受限 | 支持 | 支持 | GNOME Mutter 限制客户端自主置顶与定位 |
-
