@@ -122,7 +122,7 @@ func (r *relay) request(req *http.Request, target *url.URL, kind resourceKind) (
 			upstream.Header.Set(key, value)
 		}
 	}
-	upstream.Header.Set("User-Agent", "radio-desktop/0.7.3")
+	upstream.Header.Set("User-Agent", "radio-desktop/0.7.4")
 	upstream.Header.Set("Accept-Encoding", "identity")
 	return r.client.Do(upstream)
 }

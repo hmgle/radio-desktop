@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.7.4 — 2026-12-20
+
+### CLI 路径解析与配置辅助、Linux 命令软链接与 Fake-IP 播客目录兼容
+
+- **Fake-IP DNS 下的 Apple 播客目录搜索与公共源边界隔离**：
+  - 将固定信任的 Apple Podcasts 目录接口（`Search`、`SearchGrouped`、`Lookup`、`Discover` Apple 路径、`FetchAppleShow` 与 `Charts`）隔离至专用目录客户端（继承应用代理、TLS 校验、目录缓存与限流，并禁止 3xx 重定向），解决 Mihomo / Clash 等 Fake-IP DNS（如 `198.18.0.0/15`、`fc00::/18`）环境下 CLI/MCP `podcasts search` 被误判为 `invalid_feed` 的问题，并统一 GUI、CLI 与 MCP 的目录搜索行为。
+  - 保留外部 RSS 源、HTML 源发现、重定向与迁移的逐跳公网目标校验与 IP 固定（新增 IP 字面量直检、IPv6 zone 前置检查），避免盲目放宽保留网段引入 SSRF 风险；具备 Apple 身份的播客在 Fake-IP 环境下可通过 Apple Lookup 自动降级预览、订阅与有限后台同步（最多 200 集）。
+  - 区分目录故障（`ErrDirectoryRedirect` / `ErrDirectoryRequest` / `ErrDirectoryResponse`，映射为 `internal_error`）与公共 Feed 策略拒绝（`invalid_feed`），对 `PublicOnly` 后台刷新错误写入数据库前做安全摘要处理（隐藏私密 URL、解析地址与代理信息），同步更新技能参考文档与双语用户指南。
+- **Agent Skills 首次定位规范、应用内配置复制与 Linux 命令软链接**：
+  - 在 `skills/radio-desktop-control`、`skills/radio-desktop-library` 与 `skills/radio-desktop-transcript` 内联统一的 CLI 二进制解析顺序与单次调用规范（先解析后执行一次，覆盖 `PATH`、macOS `.app` 及 Linux 默认安装路径，明确禁止 `||` 串联、扫盘、查进程与静默启 GUI，统一 MCP fallback 边界），并补充 `TestStandaloneSkillsResolveCLI` 一致性测试。
+  - Linux 打包配置启用 `linux.command: "radio-desktop"`：`.deb` / `.rpm` 自动创建 `/usr/bin/radio-desktop` 软链接，`install.sh` 自动维护 `~/.local/bin/radio-desktop`（保留已有同名文件）。
+  - 在 Linux 与 macOS 的「设置 → 本地控制与 AI 接入」新增一键复制当前安装路径对应的 CLI 播放状态查询命令（POSIX 安全转义）与只读 MCP 配置（`command` 在前、关闭 HTML 转义，剪贴板不可用时提供只读手动复制回退），Windows 自动隐藏该分组；同步更新 `skills/README.md` 与中英文 Skills/用户指南。
+
+### 升级前请注意
+
+- 从 `0.6.5`–`0.7.3` 升级时数据库结构保持 v5 不变；从 `0.6.4` 及更早版本升级时，首次启动仍会自动将本地数据库升级至 v5，**旧版无法打开升级后的数据库**。如需保留回退能力，请在升级前完全退出应用，按[备份说明](https://github.com/hmgle/radio-desktop/blob/v0.7.4/docs/user-guide.zh-CN.md)备份整个数据目录。
+
+**Before upgrading** — Upgrading from `0.6.5`–`0.7.3` keeps the existing schema v5 database unchanged. Upgrading from `0.6.4` or earlier migrates the local database to schema v5 on first launch, which older versions cannot open; quit the app and [back up the entire data directory](https://github.com/hmgle/radio-desktop/blob/v0.7.4/docs/user-guide.md) beforehand to preserve downgrade capability.
+
+### 验证范围
+
+- 后端完成 Go 全量单元测试（含音频隔离、并发竞态 `-race`、Fake-IP 目录分流与重定向拦截、公共源 IP 字面量与代理目标校验、Skills/文档一致性校验与 Windows 交叉编译校验）、生成文件与第三方许可声明校验、Linux `.deb`/`.rpm`/`PKGBUILD`/`install.sh` 命令软链接核验、发布脚本校验及前端类型检查/单元测试/生产构建；Windows 本地控制传输暂未实现，Windows 安装程序未签名，macOS 未配置 Developer ID 签名与公证，macOS + Mihomo Fake-IP 实机验收、Windows 实机安装、原生 WebView 实机视觉/音频播放与跨版本应用内更新仍需实机验证。
+
 ## 0.7.3 — 2026-12-20
 
 ### 播客发现、证据核验、两段式订阅与高频 CLI / MCP 工作流增强

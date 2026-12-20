@@ -39,11 +39,11 @@ Screenshots show the Linux desktop application; native controls vary by platform
 For everyday use, download a prebuilt package from [GitHub Releases](https://github.com/hmgle/radio-desktop/releases/latest) — **no Go, Bun, or developer tools are needed**. Prebuilt packages cover **macOS (Apple Silicon & Intel)**, **Linux x86_64**, and **Windows x64**; other architectures can [build from source](#build-from-source-optional).
 
 - **macOS:** Download `radio-desktop-<version>-arm64.dmg` (Apple Silicon) or `radio-desktop-<version>-amd64.dmg` (Intel) and drag `radio-desktop.app` to **Applications**.
-  - **First launch:** For releases without Developer ID signing and Apple notarization (including 0.7.3), Gatekeeper may say “Apple cannot check it for malicious software.” Only if you trust the source and the DMG checksum matches, follow [Apple’s instructions](https://support.apple.com/en-us/102445) under **System Settings → Privacy & Security → Open Anyway** after the first launch attempt. If the checksum differs or macOS reports malware or damage, stop.
+  - **First launch:** For releases without Developer ID signing and Apple notarization (including 0.7.4), Gatekeeper may say “Apple cannot check it for malicious software.” Only if you trust the source and the DMG checksum matches, follow [Apple’s instructions](https://support.apple.com/en-us/102445) under **System Settings → Privacy & Security → Open Anyway** after the first launch attempt. If the checksum differs or macOS reports malware or damage, stop.
 - **Linux (x86_64):**
-  - **Debian / Ubuntu (`.deb`):** `sudo apt install ./radio-desktop_0.7.3_amd64.deb` (updates via your package manager; dependencies are installed automatically).
-  - **Fedora / RHEL (`.rpm`):** `sudo dnf install ./radio-desktop-0.7.3-1.x86_64.rpm` (updates via your package manager; dependencies are installed automatically).
-  - **User-level install (supports in-app updates):** Download both `install.sh` and the matching tarball, review the script, then run `sh ./install.sh ./radio-desktop-0.7.3-linux-amd64.tar.gz`. Make sure the runtime libraries are installed first:
+  - **Debian / Ubuntu (`.deb`):** `sudo apt install ./radio-desktop_0.7.4_amd64.deb` (updates via your package manager; dependencies are installed automatically).
+  - **Fedora / RHEL (`.rpm`):** `sudo dnf install ./radio-desktop-0.7.4-1.x86_64.rpm` (updates via your package manager; dependencies are installed automatically).
+  - **User-level install (supports in-app updates):** Download both `install.sh` and the matching tarball, review the script, then run `sh ./install.sh ./radio-desktop-0.7.4-linux-amd64.tar.gz`. Make sure the runtime libraries are installed first:
     ```sh
     # Debian / Ubuntu
     sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libpulse0
