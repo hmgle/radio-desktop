@@ -318,6 +318,8 @@ func SanitizeDownloadError(raw string) string {
 		return "local storage is read-only"
 	case strings.Contains(lower, "no such file or directory") || strings.Contains(lower, "cannot find the file") || strings.Contains(lower, "cannot find the path"):
 		return "local storage file missing"
+	case strings.Contains(lower, "directory not empty") || strings.Contains(lower, "is a directory") || strings.Contains(lower, "not empty"):
+		return "local storage cleanup failed"
 	case strings.Contains(lower, "deadline exceeded") || strings.Contains(lower, "i/o timeout") || strings.Contains(lower, "timed out") || strings.Contains(lower, "timeout"):
 		return "download timed out"
 	case strings.Contains(lower, "tls:") || strings.Contains(lower, "x509:") || strings.Contains(lower, "certificate"):

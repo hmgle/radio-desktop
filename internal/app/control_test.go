@@ -550,3 +550,94 @@ func TestControlRedactsURLFallbackEpisodeTitlesFromParseFeed(t *testing.T) {
 		}
 	}
 }
+
+func TestControlDownloadCancelCleanupFailureSanitizedAndRetryable(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	feed, err := st.SubscribePodcast(model.PodcastPreview{
+		Feed: model.PodcastFeed{URL: "https://dl.example/rss.xml", Title: "Show"},
+		Episodes: []model.PodcastEpisode{
+			{GUID: "g1", Title: "Ep 1", URL: "https://dl.example/ep1.mp3", Bytes: 2048},
+		},
+	}, "https://dl.example/rss.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := st.QueryPodcastLibrary(context.Background(), model.PodcastLibraryQuery{View: "all", FeedID: feed.ID, Limit: 5})
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("QueryPodcastLibrary: len=%d err=%v", len(page.Items), err)
+	}
+	ep := page.Items[0]
+
+	svc := New(st, nil)
+	ConfigurePodcasts(svc, dir)
+	defer Close(svc)
+	svc.SetControlFrontendReady(false)
+	handler := ControlExtendedHandler(svc)
+
+	// Enqueue then pause so a download row exists.
+	if _, _, err := handler(context.Background(), "downloads.enqueue", []byte(`{"episodeId":"`+ep.ID+`"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := handler(context.Background(), "downloads.pause", []byte(`{"episodeId":"`+ep.ID+`"}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	dlDir := svc.podcastMgr.DownloadDir()
+	partPath := filepath.Join(dlDir, ".staging", ep.ID+".part")
+	if err := os.MkdirAll(partPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(partPath, "lock"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// First and second cancel fail with sanitized error (no local path disclosed).
+	for attempt := 1; attempt <= 2; attempt++ {
+		_, _, err := handler(context.Background(), "downloads.cancel", []byte(`{"episodeId":"`+ep.ID+`"}`))
+		if err == nil {
+			t.Fatalf("attempt %d: expected cancel error while non-empty staging dir exists", attempt)
+		}
+		if control.ErrorCode(err) != control.CodeInternalError {
+			t.Fatalf("attempt %d: expected internal_error, got %v", attempt, err)
+		}
+		for _, bad := range []string{dir, dlDir, ".staging", ".part", "lock"} {
+			if strings.Contains(err.Error(), bad) {
+				t.Fatalf("attempt %d: cancel error leaked path token %q in %q", attempt, bad, err.Error())
+			}
+		}
+	}
+
+	// Replace non-empty dir with residual file -> retry cancel succeeds and removes it.
+	if err := os.RemoveAll(partPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(partPath, []byte("residual"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resData, _, err := handler(context.Background(), "downloads.cancel", []byte(`{"episodeId":"`+ep.ID+`"}`))
+	if err != nil {
+		t.Fatalf("retry cancel after recovery failed: %v", err)
+	}
+	res := resData.(control.DownloadMutationResult)
+	if res.Action != "cancelled" || !res.Changed || res.Download.State != "cancelled" {
+		t.Fatalf("unexpected retry cancel result: %+v", res)
+	}
+	if _, statErr := os.Stat(partPath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected residual .part removed, statErr=%v", statErr)
+	}
+
+	// Final repeat cancel is idempotent already_cancelled.
+	res2Data, _, err := handler(context.Background(), "downloads.cancel", []byte(`{"episodeId":"`+ep.ID+`"}`))
+	if err != nil {
+		t.Fatalf("idempotent repeat cancel failed: %v", err)
+	}
+	if res2 := res2Data.(control.DownloadMutationResult); res2.Action != "already_cancelled" || res2.Changed {
+		t.Fatalf("unexpected idempotent repeat cancel: %+v", res2)
+	}
+}

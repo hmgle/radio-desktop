@@ -1128,6 +1128,31 @@ func (m *Manager) RemoveDownload(episodeID string) error {
 	return nil
 }
 
+func removePartialFilesStrict(paths []string) (removedAny bool, firstErr error) {
+	for _, p := range paths {
+		if _, statErr := os.Stat(p); statErr != nil {
+			if os.IsNotExist(statErr) {
+				continue
+			}
+			if firstErr == nil {
+				firstErr = statErr
+			}
+			continue
+		}
+		if err := os.Remove(p); err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		removedAny = true
+	}
+	return removedAny, firstErr
+}
+
 func (m *Manager) transitionDownloadWithOutcome(episodeID, targetState string, removeStaging bool) (DownloadMutationOutcome, error) {
 	if err := m.acquireDownloadOp(episodeID); err != nil {
 		return DownloadMutationOutcome{}, err
@@ -1162,7 +1187,45 @@ func (m *Manager) transitionDownloadWithOutcome(episodeID, targetState string, r
 		}, nil
 	}
 	if dl.State == targetState {
+		if !removeStaging {
+			m.dlStateMu.Unlock()
+			return DownloadMutationOutcome{
+				Download: dl,
+				Action:   "already_" + targetState,
+				Changed:  false,
+			}, nil
+		}
+		_, partialPaths := downloadFilePaths(dlDir, dl)
+		removedAny, rmErr := removePartialFilesStrict(partialPaths)
+		if dl.Bytes != 0 || dl.ETag != "" || dl.Modified != "" {
+			dl.Bytes = 0
+			dl.ETag = ""
+			dl.Modified = ""
+			if err := m.store.SavePodcastDownload(dl); err != nil {
+				m.dlStateMu.Unlock()
+				return DownloadMutationOutcome{}, err
+			}
+		}
 		m.dlStateMu.Unlock()
+		if rmErr != nil {
+			if removedAny {
+				m.emitChanged("downloads")
+			}
+			return DownloadMutationOutcome{
+				Download: dl,
+				Action:   "already_" + targetState,
+				Changed:  removedAny,
+			}, rmErr
+		}
+		if removedAny {
+			m.emitProgress(dl)
+			m.emitChanged("downloads")
+			return DownloadMutationOutcome{
+				Download: dl,
+				Action:   targetState,
+				Changed:  true,
+			}, nil
+		}
 		return DownloadMutationOutcome{
 			Download: dl,
 			Action:   "already_" + targetState,
@@ -1183,16 +1246,19 @@ func (m *Manager) transitionDownloadWithOutcome(episodeID, targetState string, r
 	dl.Generation++
 	if removeStaging {
 		dl.Bytes = 0
-		_, partialPaths := downloadFilePaths(dlDir, dl)
-		for _, p := range partialPaths {
-			_ = os.Remove(p)
-		}
+		dl.ETag = ""
+		dl.Modified = ""
 	}
 	if err := m.store.SavePodcastDownload(dl); err != nil {
 		m.dlStateMu.Unlock()
 		return DownloadMutationOutcome{}, err
 	}
 	cancel := m.activeCancel(episodeID)
+	var rmErr error
+	if removeStaging {
+		_, partialPaths := downloadFilePaths(dlDir, dl)
+		_, rmErr = removePartialFilesStrict(partialPaths)
+	}
 	m.dlStateMu.Unlock()
 
 	if cancel != nil {
@@ -1200,6 +1266,13 @@ func (m *Manager) transitionDownloadWithOutcome(episodeID, targetState string, r
 	}
 	m.emitProgress(dl)
 	m.emitChanged("downloads")
+	if rmErr != nil {
+		return DownloadMutationOutcome{
+			Download: dl,
+			Action:   targetState,
+			Changed:  true,
+		}, rmErr
+	}
 	return DownloadMutationOutcome{
 		Download: dl,
 		Action:   targetState,

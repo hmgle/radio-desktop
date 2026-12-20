@@ -1538,3 +1538,135 @@ func TestDownloadEnqueueIdempotencyAndConcurrency(t *testing.T) {
 		t.Fatalf("expected ErrSubtitleBusy on cancel during transcription, got %v", err)
 	}
 }
+
+func TestDownloadCancelStagingCleanupFailureRetryAndNoResume(t *testing.T) {
+	audio := append([]byte("ID3\x03\x00\x00\x00\x00\x00\x00"), make([]byte, 256)...)
+	st, err := store.Open(filepath.Join(t.TempDir(), "cancel-retry.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	feed, err := st.SubscribePodcast(model.PodcastPreview{
+		Feed: model.PodcastFeed{URL: "https://dl.example/rss.xml", Title: "Show"},
+		Episodes: []model.PodcastEpisode{
+			{GUID: "g1", Title: "Ep 1", URL: "https://dl.example/ep1.mp3", Bytes: int64(len(audio))},
+		},
+	}, "https://dl.example/rss.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := st.QueryPodcastLibrary(context.Background(), model.PodcastLibraryQuery{View: "all", FeedID: feed.ID, Limit: 5})
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("query episodes: len=%d err=%v", len(page.Items), err)
+	}
+	ep := page.Items[0]
+
+	var sawRangeHeader atomic.Bool
+	dataDir := t.TempDir()
+	mgr := NewManager(ManagerConfig{
+		Store:   st,
+		DataDir: dataDir,
+		Client: NewClient(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.Header.Get("Range") != "" || req.Header.Get("If-Range") != "" {
+				sawRangeHeader.Store(true)
+			}
+			rec := httptest.NewRecorder()
+			rec.Header().Set("Content-Type", "audio/mpeg")
+			rec.Header().Set("Content-Length", fmt.Sprintf("%d", len(audio)))
+			rec.WriteHeader(http.StatusOK)
+			_, _ = rec.Write(audio)
+			return rec.Result(), nil
+		})),
+	})
+
+	dlDir := mgr.DownloadDir()
+	partPath := stagingPath(dlDir, ep.ID)
+	// Simulate an unremovable staging entry using a non-empty directory at partPath.
+	if err := os.MkdirAll(partPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(partPath, "blocker"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed paused download with strong ETag/Last-Modified validators.
+	if err := st.SavePodcastDownload(model.PodcastDownload{
+		EpisodeID:  ep.ID,
+		State:      model.DownloadPaused,
+		URL:        ep.URL,
+		Media:      ep.Media(),
+		Bytes:      64,
+		TotalBytes: int64(len(audio)),
+		ETag:       `"strong-etag"`,
+		Modified:   "Wed, 21 Oct 2015 07:28:00 GMT",
+		Generation: 2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. First cancel must stop/transition DB to cancelled, clear validators, AND return cleanup error.
+	res1, err := mgr.CancelDownloadWithOutcome(ep.ID)
+	if err == nil {
+		t.Fatalf("expected error when staging path cannot be removed, got nil (res=%+v)", res1)
+	}
+	cur, found, gerr := st.GetPodcastDownload(ep.ID)
+	if gerr != nil || !found {
+		t.Fatalf("get download after failed cancel: found=%v err=%v", found, gerr)
+	}
+	if cur.State != model.DownloadCancelled || cur.Bytes != 0 || cur.ETag != "" || cur.Modified != "" {
+		t.Fatalf("cancel must persist cancelled state and clear resume validators: %+v", cur)
+	}
+
+	// 2. Repeat cancel while blocker directory still exists must STILL fail (not falsely succeed as already_cancelled).
+	if res2, err := mgr.CancelDownloadWithOutcome(ep.ID); err == nil {
+		t.Fatalf("repeat cancel while staging still unremovable must return error, got nil (res=%+v)", res2)
+	}
+
+	// 3. Replace non-empty directory with a residual .part file -> retry cancel cleans it up!
+	if err := os.RemoveAll(partPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(partPath, []byte("residual-stale-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res3, err := mgr.CancelDownloadWithOutcome(ep.ID)
+	if err != nil {
+		t.Fatalf("retry cancel after recovery failed: %v", err)
+	}
+	if res3.Action != model.DownloadCancelled || !res3.Changed {
+		t.Fatalf("retry cancel removing residual file should report cancelled/changed: %+v", res3)
+	}
+	if _, statErr := os.Stat(partPath); !os.IsNotExist(statErr) {
+		t.Fatalf("residual .part file should be removed, stat err=%v", statErr)
+	}
+
+	// 4. Subsequent cancel with nothing left on disk is cleanly idempotent.
+	res4, err := mgr.CancelDownloadWithOutcome(ep.ID)
+	if err != nil || res4.Action != "already_cancelled" || res4.Changed {
+		t.Fatalf("idempotent cancel after cleanup unexpected: %+v err=%v", res4, err)
+	}
+
+	// 5. Even if a residual .part reappears before re-enqueue, cleared validators prevent Range resume.
+	if err := os.WriteFile(partPath, []byte("corrupt-residual-prefix"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	q, err := mgr.EnqueueDownload(ep.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, ok, err := st.ClaimPodcastDownload(q)
+	if err != nil || !ok {
+		t.Fatalf("ClaimPodcastDownload: ok=%v err=%v", ok, err)
+	}
+	if err := mgr.downloadOne(context.Background(), claimed); err != nil {
+		t.Fatalf("re-download after cancel failed: %v", err)
+	}
+	if sawRangeHeader.Load() {
+		t.Fatal("re-download after cancel must not send Range/If-Range resume headers")
+	}
+	got, err := os.ReadFile(DownloadPath(dlDir, ep.ID))
+	if err != nil || string(got) != string(audio) {
+		t.Fatalf("final audio corrupted after cancel+re-download: len=%d err=%v", len(got), err)
+	}
+}
