@@ -126,6 +126,10 @@ radio-desktop ctl feeds get <feed_id> --json
 radio-desktop ctl queue list --json            # 也支持 queue add|play-next|move|remove
 radio-desktop ctl downloads list --json        # 也支持 downloads status|add|pause|cancel <episode_id>
 radio-desktop ctl transcript --around 90s --window 60s --json
+radio-desktop ctl resolve "$link" --json
+radio-desktop ctl transcription status <episode_id> --json
+radio-desktop ctl speech doctor --json
+radio-desktop ctl speech models --json
 ```
 
 与界面内 `[` / `]` 倍速快捷键一致，`ctl rate` 会更新并保存默认播客倍速（`podcastSpeed`）。播放直播电台时会直接拒绝 `seek`、`seek-to` 与 `rate`，且不会修改任何设置。
@@ -145,7 +149,7 @@ awful.key({ modkey }, "p",     function() awful.spawn({"radio-desktop", "ctl", "
 
 ### MCP 服务与 Agent Skills
 
-在 MCP 客户端中配置 `radio-desktop mcp`（默认仅允许读取；仅在需要时追加 `--allow-playback`、`--allow-library-writes` 和/或 `--allow-downloads`）：
+在 MCP 客户端中配置 `radio-desktop mcp`（默认仅允许读取；仅在需要时追加 `--allow-playback`、`--allow-library-writes`、`--allow-transcription` 或 `--allow-downloads`）：
 
 ```json
 {
@@ -159,6 +163,7 @@ awful.key({ modkey }, "p",     function() awful.spawn({"radio-desktop", "ctl", "
 ```
 
 - **默认只读**：提供播放状态查询、本地电台与播客搜索、收藏/队列/下载状态读取与缓存字幕读取（不会输出私有流/音频地址与本地文件路径，也不会自动触发语音转写）。
+- **分享链接和转写**（`--allow-transcription`）。`resolve_link` 默认只在本地匹配电台、已订阅节目或单集，并解析单集时间戳。查看缓存、转写进度和模型状态无需授权。开启此参数后可获取 RSS 字幕、启动或取消本地转写。CLI 对应 `ctl transcription fetch ID`、`start ID` 和 `cancel ID`。先取节目自带字幕，再按需启动可能联网读取音频的转写。转写从零开始，不改变收听进度，已有完整缓存会保留。模型安装和删除仍在设置中完成。
 - **独立下载授权（`--allow-downloads`）**：按需开放幂等的播客单集下载入队、暂停与取消，不与 `--allow-library-writes` 混用（删除已完成离线文件仍在 GUI 中操作）。需要运行中的 Radio Desktop 应用与 CLI/MCP 构建均包含播客下载控制能力（v0.7.0–v0.7.1 等旧版本不支持 `downloads` 与 `--allow-downloads`）。
 - **外部发现与订阅**。`--allow-discovery` 允许将搜索词发送给 Apple 和访问候选播客源。`--allow-subscriptions` 仅允许按已核验的预览凭据订阅。确认授权后才订阅，再按节目 ID 查询后台同步状态。`--allow-playback` 可用 `play_episode` 起播已订阅单集。
 - **权限边界**：MCP 权限参数只约束 MCP 服务本身；同一系统用户下具备终端执行权限的程序仍可直接运行 `radio-desktop ctl`。
