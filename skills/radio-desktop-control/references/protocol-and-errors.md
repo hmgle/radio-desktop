@@ -31,8 +31,10 @@ Note:
   alias `sessionId`.
 - `ifIdle` rejects `playing` and `connecting` (`busy_playing`), but does **not**
   treat `paused` as busy. Check `state` before opportunistic switching.
-- `sessionId` is `null` while `idle`, while `connecting` (pending playback), or
-  when armed before playback starts. Never pass `null` as `expectedSessionId`.
+- `sessionId` can be `null` while `idle`, during pending playback handoff, or
+  when armed before a session ID is assigned (`state == "connecting"` may still
+  carry a non-null integer `sessionId` once playback starts — check the actual
+  field). Never pass `null` as `expectedSessionId`.
 
 ## `PlaybackStatus` Shape
 

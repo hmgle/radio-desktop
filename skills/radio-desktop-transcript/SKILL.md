@@ -35,18 +35,25 @@ never steal window focus.
    - `complete` + `uncovered`: occurs when `fromMs` is at or past the episode
      end (EOF). Report that the requested time is past the end of the episode —
      do **not** tell the user captions are missing or need re-transcription.
-   - `complete` or `partial` + `ok` with `items: []`: a covered window with no
+   - `complete` or `partial` + `ok` with `total == 0`: a covered window with no
      cues for `source: "feed"`, `source: "import"`, or a partial ASR checkpoint
      whose `source` is a speech config key (`<model>:<lang>:<maxSeg>:clip1`).
-     Do **not** treat this as missing cache.
-   - `partial` + `ok`: returned whenever at least one cue overlaps the request,
-     **even if only part of the requested window is inside `covered_ranges_ms`**.
-     Always compare the requested range against `covered_ranges_ms` and disclose
-     any uncovered intervals.
-   - `none` + `missing` or `partial` + `uncovered`: clearly report that captions
-     are not cached for that episode or interval, and note that the user can
-     open the episode in Radio Desktop and enable **CC** (on-device
-     transcription) or import a `.vtt`/`.srt` file.
+     Do **not** treat this as missing cache. (If `status == "ok"`, `items: []`,
+     and `total > 0`, your `offset >= total` — re-check pagination rather than
+     treating the window as empty.)
+   - `partial` + `ok` (`total > 0`): returned whenever at least one cue
+     overlaps the request, **even if only part of the requested window is
+     inside `covered_ranges_ms`**. Always compare the requested range against
+     `covered_ranges_ms` and disclose any uncovered intervals.
+   - `partial` + `uncovered`: occurs when `total == 0` and the requested window
+     is past the episode end (EOF) or not fully covered by `covered_ranges_ms`
+     (including partially covered windows with 0 cues in the covered portion).
+     Check `covered_ranges_ms` and episode duration first: if past EOF, report
+     that instead of suggesting transcription; otherwise report the uncovered
+     gap alongside cached ranges and mention **CC** or `.vtt`/`.srt` import.
+   - `none` + `missing`: clearly report that no captions are cached for that
+     episode, and note that the user can open the episode in Radio Desktop and
+     enable **CC** (on-device transcription) or import a `.vtt`/`.srt` file.
    - `no_speech`: local ASR (`source: "local-asr"`) covered the range and
      detected no speech (e.g., intro music or silence).
 4. **Always cite timestamps.** Format cue `start_ms` values as `[MM:SS]` (or

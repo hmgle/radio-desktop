@@ -216,7 +216,7 @@ Configure your MCP client to spawn `radio-desktop mcp`:
 ```
 
 - **Read-only by default**: exposes `get_playback`, `search_stations`, `list_favorites`, `search_episodes`, `list_queue`, and `get_transcript` (strictly read-only over cached captions; never triggers ASR or alters progress). Private stream URLs and local paths are omitted.
-- **Opt-in permissions**: pass `--allow-playback` for explicit idempotent playback tools (`play`, `pause`, `stop`, `seek_relative`, `seek_to`, `set_rate`, `play_station`; `toggle` is intentionally omitted) and `--allow-library-writes` for favorites/queue edits. Use `expectedSessionId` and `ifIdle` to avoid interrupting manual playback.
+- **Opt-in permissions**: pass `--allow-playback` for explicit playback tools (`play`, `pause`, `stop`, `seek_relative`, `seek_to`, `set_rate`, `play_station`; `toggle` is intentionally omitted) and `--allow-library-writes` for favorites/queue edits. Use `expectedSessionId` and `ifIdle` to avoid interrupting manual playback.
 - **Trust boundary**: these flags govern the MCP bridge only; any process running as the same OS user with shell access can still invoke `radio-desktop ctl` directly over the user-private local IPC socket (`0700` dir, `0600` socket).
 
 ### Agent Skills (`skills/`)

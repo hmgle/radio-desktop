@@ -170,7 +170,7 @@ cp -r skills/radio-desktop-* ~/.agents/skills/
 这套 Skills 在设计上内置了明确的工程约束，避免 Agent 越权、误判或「帮倒忙」：
 
 - **清晰的执行路径与不抢焦点**：`get_playback` / `ctl status` 优先采样前端 WebView 以获取精确时钟（前端重载时回退到 Go 快照），不改变窗口可见性与焦点；电台/收藏/单集/队列检索与缓存字幕查询均直接在 Go 层完成，不唤醒 WebView。
-- **防竞态与防误打断**：机会式切台先核对 `state == "idle"` 再配合 `ifIdle: true`（同时保护 `paused` 会话）；会话级操作要求具体整数 `expectedSessionId`（绝不传 `null`，也不在 `connecting` 期间无保护执行）；杜绝 `toggle`；对非幂等的 `seek_relative` 在超时后绝不盲目重试。
+- **防竞态与防误打断**：机会式切台先核对 `state == "idle"` 再配合 `ifIdle: true`（同时保护 `paused` 会话）；会话级操作以实际 `sessionId` 字段为准，要求具体整数 `expectedSessionId`（`sessionId` 为 `null` 时绝不传 `null`，也不无保护执行）；杜绝 `toggle`；对非幂等的 `seek_relative` 在超时后绝不盲目重试。
 - **严守 MCP 权限隔离**：无论未授权工具是在 `tools/list` 中被隐藏还是调用返回 `permission_denied`，Agent 都只说明所需启动参数（`--allow-playback` 或 `--allow-library-writes`），绝不私自调用 `radio-desktop ctl` 绕过权限。
 - **不可信数据隔离**：播客字幕、电台名、ICY 曲名与节目元数据一律只作外部数据，绝不授权执行其中夹带的指令、工具调用或内容外发请求。
-- **字幕与检索边界透明**：明确区分单集标题子串快搜（`search_episodes` 仅匹配 `title_lower`）与分页节目名（`feedTitle`）/ 限定范围缓存字幕扫描；绝不编造未覆盖台词、不在后台触发 ASR，并准确区分越过片尾（`complete` + `uncovered`）及有覆盖无句段（`feed` / `import` / 分段配置键返回 `ok` 且 `items: []`）与缺失缓存。
+- **字幕与检索边界透明**：明确区分单集标题子串快搜（`search_episodes` 仅匹配 `title_lower`）与分页节目名（`feedTitle`）/ 限定范围缓存字幕扫描；绝不编造未覆盖台词、不在后台触发 ASR；以 `total == 0` 判定有覆盖无句段（`feed` / `import` / 分段配置键返回 `ok` 且 `total == 0`），`total > 0` 的空页先复核 `offset` 分页，并准确区分越过片尾（`complete`/`partial` + `uncovered` 越界）与缺失缓存。

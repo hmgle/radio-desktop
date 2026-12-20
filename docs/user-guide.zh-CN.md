@@ -206,7 +206,7 @@ Linux 下系统 MPRIS 媒体键（如 `playerctl`）继续可用；由于 MyGo �
 ```
 
 - **默认只读**：仅暴露 `get_playback`、`search_stations`、`list_favorites`、`search_episodes`、`list_queue`、`get_transcript`（严格只读已有缓存字幕，不触发离线语音识别、不修改播放进度），且响应中省略私有流地址与本地文件路径。
-- **按需授权**：传入 `--allow-playback` 开启显式幂等播放控制（`play` / `pause` / `stop` / `seek_relative` / `seek_to` / `set_rate` / `play_station`，刻意不暴露 `toggle`）；传入 `--allow-library-writes` 开启收藏与队列修改。支持 `expectedSessionId` 与 `ifIdle` 防误操作保护。
+- **按需授权**：传入 `--allow-playback` 开启显式播放控制（`play` / `pause` / `stop` / `seek_relative` / `seek_to` / `set_rate` / `play_station`，刻意不暴露 `toggle`）；传入 `--allow-library-writes` 开启收藏与队列修改。支持 `expectedSessionId` 与 `ifIdle` 防误操作保护。
 - **信任边界**：上述权限开关仅约束 MCP 桥接层；同 OS 用户下具备 shell 权限的进程仍可通过当前用户私有的本地 IPC 套接字（`0700` 目录、`0600` 套接字）直接调用 `radio-desktop ctl`。
 
 ### Agent Skills（`skills/`）

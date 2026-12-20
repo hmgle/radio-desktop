@@ -27,7 +27,7 @@
   "items": [
     { "start_ms": 12400, "end_ms": 16800, "text": "..." }
   ],
-  "total": 42,
+  "total": 1,
   "offset": 0,
   "limit": 100,
   "has_more": false
@@ -45,16 +45,20 @@ Actual `source` values emitted by Radio Desktop:
 
 ## `coverage` × `status` Decision Matrix
 
+Note: `status` is decided from `total` (all cues matching `[fromMs, toMs]`), not
+`len(items)`. If `status == "ok"` with `items: []` and `total > 0`, your
+`offset >= total` — adjust pagination instead of treating the window as empty.
+
 | `coverage` | `status` | Meaning | Required Agent Behavior |
 | --- | --- | --- | --- |
-| `complete` | `ok` (`items` non-empty) | Full episode captions cached with matching cues | Summarize/search normally with `[MM:SS]` citations. |
-| `complete` | `ok` (`items` empty) | Covered window for `source: "feed"` or `"import"` containing 0 cues (e.g., music/gap) | Report that the full transcript is cached and has no caption lines in that interval (do **not** claim missing cache). |
+| `complete` | `ok` (`total > 0`) | Full episode captions cached with matching cues | Summarize/search normally with `[MM:SS]` citations (if `items` is empty, re-check `offset < total`). |
+| `complete` | `ok` (`total == 0`) | Covered window for `source: "feed"` or `"import"` containing 0 cues (e.g., music/gap) | Report that the full transcript is cached and has no caption lines in that interval (do **not** claim missing cache). |
 | `complete` | `no_speech` | `source: "local-asr"` covered the window and detected no speech | Report silence / music / no speech detected. |
 | `complete` | `uncovered` | Requested `fromMs >= endMs` (past EOF of the cached transcript) | Report that the requested timestamp is past the end of the episode; do **not** suggest re-transcribing. |
-| `partial` | `ok` (`items` non-empty) | At least one cue matched, **even if only part of the requested window is covered** | Answer from returned cues **and** compare `[requested_from_ms, requested_to_ms]` against `covered_ranges_ms` to disclose any uncovered sub-ranges. |
-| `partial` | `ok` (`items` empty) | Requested window is fully covered by a partial checkpoint whose `source` is a speech config key (not literal `"local-asr"`), with 0 cues | Report no cues detected in that covered interval (not a cache miss), and note overall `coverage` is `partial`. |
+| `partial` | `ok` (`total > 0`) | At least one cue matched, **even if only part of the requested window is covered** | Answer from returned cues (re-checking `offset < total` if `items` is empty) **and** compare `[requested_from_ms, requested_to_ms]` against `covered_ranges_ms` to disclose any uncovered sub-ranges. |
+| `partial` | `ok` (`total == 0`) | Requested window is fully covered by a partial checkpoint whose `source` is a speech config key (not literal `"local-asr"`), with 0 cues | Report no cues detected in that covered interval (not a cache miss), and note overall `coverage` is `partial`. |
 | `partial` | `no_speech` | Requested window is fully covered with literal `source: "local-asr"` and 0 cues | Report silence / no speech detected in that covered interval, and note overall `coverage` is `partial`. |
-| `partial` | `uncovered` | Requested window is not covered by `covered_ranges_ms` (or is past `endMs`) | Check `covered_ranges_ms`: if past episode end, say so; otherwise report the uncovered gap and list which ranges *are* cached. |
+| `partial` | `uncovered` | `total == 0` and requested window is past `endMs` or not fully covered by `covered_ranges_ms` (may be completely uncovered or only partially covered with 0 cues) | Check `covered_ranges_ms` and episode duration first: if past EOF, report past-EOF without suggesting transcription; otherwise report the uncovered gap alongside cached ranges and mention **CC** or `.vtt`/`.srt` import. |
 | `none` | `missing` | No cached transcript exists for this episode | Inform the user clearly; suggest opening the episode in Radio Desktop and enabling **CC** / local transcription or importing `.vtt`/`.srt`. |
 
 ## Structured Output Templates

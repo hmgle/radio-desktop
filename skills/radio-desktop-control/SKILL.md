@@ -53,12 +53,14 @@ Follow these rules on every playback interaction:
    - Pass integer `expectedSessionId` (CLI: `--session-id <id>`) on `pause`,
      `stop`, `seek_relative`, `seek_to`, `set_rate`, `play`, and `play_station`
      whenever acting on an observed session.
-   - `sessionId` is `null` while `state == "idle"`, while `state == "connecting"`
-     (pending playback), or when armed before playback starts. **Never pass
+   - `sessionId` can be `null` (for example while `state == "idle"`, during
+     pending playback handoff, or when armed before a session ID is assigned;
+     note that `state == "connecting"` does not always imply `sessionId == null`
+     — check the actual `sessionId` field). **Never pass
      `expectedSessionId: null`**, and **never silently run an unguarded
-     session-scoped mutation** while `state == "connecting"` / `sessionId == null`:
-     wait briefly and re-read `get_playback` until a concrete integer
-     `sessionId` exists (or report that playback is still connecting / idle).
+     session-scoped mutation** when `sessionId == null`: wait briefly and
+     re-read `get_playback` until a concrete integer `sessionId` is present (or
+     report that no active session ID is available yet).
    - If the player returns `stale_session`, **stop and re-read status**; do not
      blindly retry on the user's newly started item.
 4. **Protect active AND paused listening when starting or switching playback.**
@@ -111,8 +113,8 @@ Follow these rules on every playback interaction:
 ### 2. Rewind, Skip, or Jump to a Timestamp (Podcasts)
 
 1. Call `get_playback` to verify `mediaKind == "podcast"`, capture `episodeId`,
-   `sessionId`, and `positionMs`. If `sessionId == null` (e.g., `connecting`),
-   wait briefly and re-check before seeking.
+   `sessionId`, and `positionMs`. If `sessionId == null`, wait briefly and
+   re-check before seeking.
 2. When jumping back to a moment found via transcript, verify `episodeId` still
    matches the target episode before issuing the seek.
 3. Choose the right seek primitive:
@@ -137,8 +139,8 @@ Follow these rules on every playback interaction:
      `connecting`, or `paused`, report the current item and ask first.
    - Explicit replacement ("switch to X now"): if `sessionId` is a non-null
      integer, pass `expectedSessionId` so a concurrent manual switch is not
-     overwritten; if `state == "connecting"` (`sessionId == null`), wait
-     briefly and re-check or ask before interrupting.
+     overwritten; if `sessionId == null` while playback is starting or
+     non-idle, wait briefly and re-check or ask before interrupting.
 3. Call `play_station` (CLI: `radio-desktop ctl stations play <uuid> ...`).
 4. Playback starts asynchronously (`accepted: true`); re-check `get_playback`
    once after a short beat if you need to confirm stream connection.
