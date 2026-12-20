@@ -1,11 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.7.1 — 2026-12-20
 
-### Agent Skills 套件与双语文档
+### Agent Skills 套件、双语文档重构与一致性测试
 
-- **官方 Agent Skills（`skills/`）**：新增 `radio-desktop-control`、`radio-desktop-transcript` 与 `radio-desktop-library` 三个内置 Skill 及其参考规范，在 `radio-desktop ctl` 与 `radio-desktop mcp` 之上补齐权限隔离、会话防竞态、单集搜索分页及字幕覆盖率诚实报告等行为约束。
-- **双语指南与一致性测试**：新增中英文 Agent Skills 使用指南（`docs/agent-skills.md` / `docs/agent-skills.zh-CN.md`），并同步更新 README、用户指南与开发架构文档。
+- **官方 Agent Skills（`skills/`）**：新增 `radio-desktop-control`、`radio-desktop-transcript` 与 `radio-desktop-library` 三个内置 Skill 及其协议/契约参考文档，支持通过 `npx skills add hmgle/radio-desktop` 安装；在 `radio-desktop ctl` 与 `radio-desktop mcp` 之上明确权限隔离、会话防竞态（含 `paused` 与 `sessionId: null` 保护）、未订阅临时试听（`ephemeral:`）与自定义电台（`custom-`）边界、按节目名分页检索以及字幕 `coverage × status` 诚实报告规范。
+- **双语指南、架构文档与界面截图刷新**：新增中英文 Agent Skills 使用指南（`docs/agent-skills.md` / `docs/agent-skills.zh-CN.md`），重构中英文 README 与用户指南（将预编译包安装与可选源码构建清晰分离），在 `docs/development.md` 补充专题架构图与完整模块地图，并刷新 6 张中英文桌面界面截图（含播客收听库与实时字幕条）。
+- **自动化文档校验与发布说明链接修复**：扩展 `consistency_test.go` 自动校验 Skill 结构、19 个 MCP 工具与 12 个协议错误码覆盖、公共文档本地链接/标题锚点（跳过代码块）及 SQLite schema 版本对齐；同步修正 `.github/workflows/release.yml` 中 macOS 首次启动提示指向 README 的章节锚点。
+
+### 升级前请注意
+
+- 从 `0.6.5`–`0.7.0` 升级时数据库结构保持 v5 不变；从 `0.6.4` 及更早版本升级时，首次启动仍会自动将本地数据库升级至 v5，**旧版无法打开升级后的数据库**。如需保留回退能力，请在升级前完全退出应用，按[备份说明](https://github.com/hmgle/radio-desktop/blob/v0.7.1/docs/user-guide.zh-CN.md)备份整个数据目录。
+
+**Before upgrading** — Upgrading from `0.6.5`–`0.7.0` keeps the existing schema v5 database unchanged. Upgrading from `0.6.4` or earlier migrates the local database to schema v5 on first launch, which older versions cannot open; quit the app and [back up the entire data directory](https://github.com/hmgle/radio-desktop/blob/v0.7.1/docs/user-guide.md) beforehand to preserve downgrade capability.
+
+### 验证范围
+
+- 本版本仅更新版本号/User-Agent、Agent Skills 套件、双语文档、截图、一致性测试与发布工作流锚点，未修改核心运行时行为；Windows 安装程序未签名，macOS 未配置 Developer ID 签名与公证，macOS 与 Windows 实机安装、桌面悬浮字幕在多窗口管理器/Wayland 下的实机表现、原生 WebView 实机音频播放与跨版本应用内更新仍需实机验证。
 
 ## 0.7.0 — 2026-12-19
 
