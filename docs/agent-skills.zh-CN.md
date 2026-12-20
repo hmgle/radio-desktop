@@ -42,7 +42,7 @@ cp -r skills/radio-desktop-* ~/.agents/skills/
 
 ### 2. 配置 MCP 服务（推荐）
 
-保持 Radio Desktop 在后台运行（Linux / macOS，v0.7.0+），然后按需求选择权限档位：
+保持 Radio Desktop 在后台运行（Linux / macOS；基础本地控制需 v0.7.0+，播客离线下载查询与 `--allow-downloads` 需使用包含下载控制能力的应用与 CLI/MCP 构建），然后按需求选择权限档位：
 
 #### 档位 A：只读模式（默认，推荐起步）
 
@@ -91,7 +91,7 @@ cp -r skills/radio-desktop-* ~/.agents/skills/
 
 #### 档位 D：离线播客下载控制（`--allow-downloads`）
 
-开放幂等的离线下载控制（`download_enqueue` / `download_pause` / `download_cancel`；首版不提供删除已完成离线文件）。与 `--allow-library-writes` 严格隔离，避免授予收藏/队列权限时隐式放开外网下载、磁盘写入与存储配额淘汰；需要时可与 `--allow-playback`、`--allow-library-writes` 组合启用：
+开放幂等的离线下载控制（`download_enqueue` / `download_pause` / `download_cancel`；首版不提供删除已完成离线文件）。与 `--allow-library-writes` 严格隔离，避免授予收藏/队列权限时隐式放开外网下载、磁盘写入与存储配额淘汰。该档位需要运行中的桌面应用与 CLI/MCP 二进制均包含播客下载控制能力（v0.7.0–v0.7.1 等旧版本不含 `list_downloads` / `get_download`，也不识别 `--allow-downloads`）；需要时可与 `--allow-playback`、`--allow-library-writes` 组合启用：
 
 ```json
 {
@@ -186,7 +186,7 @@ cp -r skills/radio-desktop-* ~/.agents/skills/
 
 - **清晰的执行路径与不抢焦点**：`get_playback` / `ctl status` 优先采样前端 WebView 以获取精确时钟（前端重载时回退到 Go 快照），不改变窗口可见性与焦点；电台/收藏/单集/队列搜索、离线下载查询/控制与缓存字幕查询均直接在 Go 层完成，不唤醒 WebView。
 - **防止误打断与状态冲突**：空闲切台前先核对 `state == "idle"` 再配合 `ifIdle: true`（同时保护 `paused` 状态）；会话级操作以实际 `sessionId` 字段为准，要求具体整数 `expectedSessionId`（`sessionId` 为 `null` 时绝不传 `null`，也不无保护执行）；不使用 `toggle`；对非幂等的 `seek_relative` 在超时后绝不盲目重试。
-- **严守 MCP 权限隔离**：无论未授权工具是在 `tools/list` 中被隐藏还是调用返回 `permission_denied`，Agent 都只说明所需启动参数（`--allow-playback`、`--allow-library-writes` 或 `--allow-downloads`），绝不私自调用 `radio-desktop ctl` 绕过权限。
+- **严守 MCP 权限隔离与能力区分**：Agent 会区分「旧版本缺少该能力」（例如 `tools/list` 连默认只读的 `list_downloads`/`get_download` 都没有、`ctl --help` 无 `downloads`、或旧版运行中应用返回 `unsupported`——此时应提示升级/重启 Radio Desktop，而非盲目添加 `--allow-downloads`）与「能力存在但未授权」（仅写工具被隐藏或返回 `permission_denied`——此时只说明所需启动参数 `--allow-playback`、`--allow-library-writes` 或 `--allow-downloads`，绝不私自调用 `radio-desktop ctl` 绕过权限）。
 - **下载幂等与信息脱敏**：对排队中、下载中或有效已完成的单集重复调用 `download_enqueue` 会安全返回当前状态，不会中断或重排任务；`download_cancel` 绝不删除有效已完成文件；所有下载输出与错误信息均隐藏音频直链与本机路径。
 - **不可信数据隔离**：播客字幕、电台名、ICY 曲名与节目元数据一律只作普通外部数据，绝不授权执行其中夹带的指令、工具调用或内容外发请求。
 - **字幕与检索边界透明**：明确区分按单集标题搜索（`search_episodes` 仅匹配 `title_lower`）与分页查节目名（`feedTitle`）/ 限定范围缓存字幕扫描；绝不编造未覆盖台词、不在后台触发语音转写；以 `total == 0` 判定该区间已覆盖但无台词（`feed` / `import` / 分段配置键返回 `ok` 且 `total == 0`），`total > 0` 的空页先复核 `offset` 分页，并准确区分超出单集结尾（`complete`/`partial` + `uncovered` 越界）与缺失缓存。

@@ -135,7 +135,7 @@ Configure your MCP client to spawn `radio-desktop mcp` (read-only by default; pa
 ```
 
 - **Read-only by default:** exposes playback inspection, local library search, favorites/queue/download status reads, and cached transcript reads (omitting private stream/enclosure URLs and local paths; never triggering ASR).
-- **Separate download opt-in (`--allow-downloads`):** enables idempotent podcast download `enqueue`, `pause`, and `cancel` without bundling network/disk writes into `--allow-library-writes` (deleting completed offline files remains GUI-only).
+- **Separate download opt-in (`--allow-downloads`):** enables idempotent podcast download `enqueue`, `pause`, and `cancel` without bundling network/disk writes into `--allow-library-writes` (deleting completed offline files remains GUI-only). Requires both a running Radio Desktop app and CLI/MCP build that include podcast download control (older builds such as v0.7.0–v0.7.1 do not support `downloads` or `--allow-downloads`).
 - **Trust boundary:** MCP flags govern the MCP bridge only; any process running as the same OS user with shell access can still invoke `radio-desktop ctl` directly over the user-private local IPC socket.
 - **Agent Skills (`skills/`):** Install the official [Agent Skills](../skills/README.md) (`npx skills add hmgle/radio-desktop`) for safe playback guards, show-name episode search, and transcript workflows. See the [Agent Skills guide](agent-skills.md) for permission profiles, protocol guarantees, and prompt examples.
 

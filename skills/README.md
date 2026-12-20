@@ -36,7 +36,7 @@ Pair with the MCP server in your client configuration (read-only by default; una
 }
 ```
 
-Pass `--allow-playback`, `--allow-library-writes`, and/or `--allow-downloads` in `args` only when you want the agent to control playback, edit favorites/queue, or enqueue/pause/cancel offline podcast downloads.
+Pass `--allow-playback`, `--allow-library-writes`, and/or `--allow-downloads` in `args` only when you want the agent to control playback, edit favorites/queue, or enqueue/pause/cancel offline podcast downloads. Podcast download inspection and `--allow-downloads` require a Radio Desktop app and CLI/MCP build that includes download control (older builds such as v0.7.0–v0.7.1 do not recognize `--allow-downloads`).
 
 ## Full Documentation & Use-Case Examples
 
