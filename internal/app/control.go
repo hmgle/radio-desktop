@@ -621,6 +621,27 @@ func mapDownloadControlError(s *Service, epID string, err error) error {
 	return control.NewError(control.CodeInternalError, control.SanitizeDownloadError(err.Error()))
 }
 
+// Keep guard failures actionable without forwarding arbitrary frontend data.
+func episodePlaybackError(err error) error {
+	code := control.ErrorCode(err)
+	switch code {
+	case control.CodeBusyPlaying:
+		return control.NewError(code, "playback is already active")
+	case control.CodeStaleSession:
+		return control.NewError(code, "playback session changed, check status before retrying")
+	case control.CodeNotReady:
+		return control.NewError(code, "Radio Desktop frontend is not ready")
+	case control.CodeNotRunning:
+		return control.NewError(code, "Radio Desktop is shutting down")
+	case control.CodeTimeout:
+		return control.NewError(code, "timed out waiting for frontend reply")
+	case control.CodeInvalidArgument:
+		return control.NewError(code, "invalid episode or start position")
+	default:
+		return control.NewError(control.CodeInternalError, "episode playback request failed")
+	}
+}
+
 // ControlExtendedHandler serves read-only library/search/transcript queries
 // directly in Go (zero WebView round-trip, uniformly bounded) and routes
 // mutating playback/favorite/queue commands through the frontend store.
@@ -821,7 +842,7 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 			}
 			resp, err := s.callFrontendControl(ctx, ControlFrontendRequest{Method: method, EpisodeID: p.EpisodeID, StartAtMs: p.StartAtMs, FromStart: p.FromStart, ExpectedSessionID: p.ExpectedSessionID, IfIdle: p.IfIdle})
 			if err != nil {
-				return nil, true, control.NewError(control.ErrorCode(err), "episode playback request failed")
+				return nil, true, episodePlaybackError(err)
 			}
 			return control.PlaybackCommandResult{Accepted: resp.Accepted, RequestID: resp.RequestID, Status: resp.Status}, true, nil
 		case "stations.play":

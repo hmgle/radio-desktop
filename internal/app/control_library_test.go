@@ -111,6 +111,29 @@ func TestControlPlaySubscribedEpisode(t *testing.T) {
 	if _, ok, err := h(t.Context(), "episodes.play", raw); !ok || err != nil {
 		t.Fatal(err)
 	}
+	for _, tc := range []struct{ frontend, code, hint string }{
+		{control.CodeBusyPlaying, control.CodeBusyPlaying, "already active"},
+		{control.CodeStaleSession, control.CodeStaleSession, "session changed"},
+		{control.CodeInvalidArgument, control.CodeInvalidArgument, "start position"},
+		{control.CodeTimeout, control.CodeTimeout, "timed out"},
+		{control.CodeNotRunning, control.CodeNotRunning, "shutting down"},
+		{"secret-code", control.CodeInternalError, "request failed"},
+	} {
+		s.ensureControl().dispatchFn = func(req ControlFrontendRequest) error {
+			s.RespondControlRequest(ControlFrontendResponse{
+				RequestID: req.RequestID, ErrorCode: tc.frontend, ErrorMessage: "file:///secret",
+			})
+			return nil
+		}
+		_, _, err := h(t.Context(), "episodes.play", raw)
+		if control.ErrorCode(err) != tc.code || !strings.Contains(err.Error(), tc.hint) || strings.Contains(err.Error(), "secret") {
+			t.Errorf("%s: %v (%s)", tc.frontend, err, control.ErrorCode(err))
+		}
+	}
+	s.SetControlFrontendReady(false)
+	if _, _, err := h(t.Context(), "episodes.play", raw); control.ErrorCode(err) != control.CodeNotReady || !strings.Contains(err.Error(), "not ready") {
+		t.Fatal(err)
+	}
 	if err := s.store.UnsubscribePodcast(f.ID); err != nil {
 		t.Fatal(err)
 	}
