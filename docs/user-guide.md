@@ -100,7 +100,14 @@ radio-desktop ctl rate 1.25                    # 0.5–3.0; persists podcastSpee
 radio-desktop ctl stations search "jazz" --limit 10 --json
 radio-desktop ctl stations play <station_uuid> --if-idle
 radio-desktop ctl favorites list --json        # also: favorites add|remove <uuid>
+radio-desktop ctl capabilities --json
+radio-desktop ctl feeds list "science" --json
 radio-desktop ctl episodes search "science" --json
+radio-desktop ctl transcripts search "science" --scope queue --json
+radio-desktop ctl podcasts search "science" --country US --json
+radio-desktop ctl podcasts preview <candidate_id> --json
+radio-desktop ctl podcasts subscribe <preview_id> --json
+radio-desktop ctl feeds get <feed_id> --json
 radio-desktop ctl queue list --json            # also: queue add|play-next|move|remove
 radio-desktop ctl downloads list --json        # also: downloads status|add|pause|cancel <episode_id>
 radio-desktop ctl transcript --around 90s --window 60s --json
@@ -136,6 +143,7 @@ Configure your MCP client to spawn `radio-desktop mcp` (read-only by default; pa
 
 - **Read-only by default:** exposes playback inspection, local library search, favorites/queue/download status reads, and cached transcript reads (omitting private stream/enclosure URLs and local paths; never triggering ASR).
 - **Separate download opt-in (`--allow-downloads`):** enables idempotent podcast download `enqueue`, `pause`, and `cancel` without bundling network/disk writes into `--allow-library-writes` (deleting completed offline files remains GUI-only). Requires both a running Radio Desktop app and CLI/MCP build that include podcast download control (older builds such as v0.7.0–v0.7.1 do not support `downloads` or `--allow-downloads`).
+- **Discovery and subscriptions**. `--allow-discovery` sends search terms to Apple and permits feed preview. `--allow-subscriptions` enables subscribing by preview ID. Approve the show before subscribing and check sync by feed ID afterward. `--allow-playback` includes `play_episode` for subscribed episodes.
 - **Trust boundary:** MCP flags govern the MCP bridge only; any process running as the same OS user with shell access can still invoke `radio-desktop ctl` directly over the user-private local IPC socket.
 - **Agent Skills (`skills/`):** Install the official [Agent Skills](../skills/README.md) (`npx skills add hmgle/radio-desktop`) for safe playback guards, show-name episode search, and transcript workflows. See the [Agent Skills guide](agent-skills.md) for permission profiles, protocol guarantees, and prompt examples.
 

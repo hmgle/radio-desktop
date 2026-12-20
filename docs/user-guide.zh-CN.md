@@ -100,7 +100,14 @@ radio-desktop ctl rate 1.25                    # 0.5–3.0；与界面 [ / ] 一
 radio-desktop ctl stations search "jazz" --limit 10 --json
 radio-desktop ctl stations play <station_uuid> --if-idle
 radio-desktop ctl favorites list --json        # 也支持 favorites add|remove <uuid>
+radio-desktop ctl capabilities --json
+radio-desktop ctl feeds list "science" --json
 radio-desktop ctl episodes search "science" --json
+radio-desktop ctl transcripts search "science" --scope queue --json
+radio-desktop ctl podcasts search "science" --country US --json
+radio-desktop ctl podcasts preview <candidate_id> --json
+radio-desktop ctl podcasts subscribe <preview_id> --json
+radio-desktop ctl feeds get <feed_id> --json
 radio-desktop ctl queue list --json            # 也支持 queue add|play-next|move|remove
 radio-desktop ctl downloads list --json        # 也支持 downloads status|add|pause|cancel <episode_id>
 radio-desktop ctl transcript --around 90s --window 60s --json
@@ -136,6 +143,7 @@ awful.key({ modkey }, "p",     function() awful.spawn({"radio-desktop", "ctl", "
 
 - **默认只读**：提供播放状态查询、本地电台与播客搜索、收藏/队列/下载状态读取与缓存字幕读取（不会输出私有流/音频地址与本地文件路径，也不会自动触发语音转写）。
 - **独立下载授权（`--allow-downloads`）**：按需开放幂等的播客单集下载入队、暂停与取消，不与 `--allow-library-writes` 混用（删除已完成离线文件仍在 GUI 中操作）。需要运行中的 Radio Desktop 应用与 CLI/MCP 构建均包含播客下载控制能力（v0.7.0–v0.7.1 等旧版本不支持 `downloads` 与 `--allow-downloads`）。
+- **外部发现与订阅**。`--allow-discovery` 允许将搜索词发送给 Apple 和访问候选播客源。`--allow-subscriptions` 仅允许按已核验的预览凭据订阅。确认授权后才订阅，再按节目 ID 查询后台同步状态。`--allow-playback` 可用 `play_episode` 起播已订阅单集。
 - **权限边界**：MCP 权限参数只约束 MCP 服务本身；同一系统用户下具备终端执行权限的程序仍可直接运行 `radio-desktop ctl`。
 - **Agent Skills（`skills/`）**：安装官方 [Agent Skills](../skills/README.md)（`npx skills add hmgle/radio-desktop`），为 AI Agent 提供避免误打断播放、按节目名分页查找单集、如实说明字幕覆盖情况等使用规范。完整权限档位与场景示例见 [Agent Skills 使用指南](agent-skills.zh-CN.md)。
 

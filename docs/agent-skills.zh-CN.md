@@ -23,7 +23,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | [`radio-desktop-control`](../skills/radio-desktop-control/SKILL.md) | 查询播放状态、携带 `expectedSessionId` 与 `ifIdle` 安全控制播放/暂停/停止/跳转/倍速/切台（含 `paused` 与 `sessionId: null` 保护），以及窗口管理器与状态栏集成 | 只读 | `--allow-playback` |
 | [`radio-desktop-transcript`](../skills/radio-desktop-transcript/SKILL.md) | 固定 `episodeId` 与明确时间范围回看缓存字幕、整理整集摘要、按限定范围搜索缓存字幕并附带 `[MM:SS]` 时间戳，准确区分字幕缺口与超出片尾 | 只读 | — |
-| [`radio-desktop-library`](../skills/radio-desktop-library/SKILL.md) | 搜索本地电台、查找已订阅播客（按单集标题搜索或空 `query` 分页按 `feedTitle`/`feedId` 查节目名）、整理收藏、按倍速换算实际时长的待播队列管理，以及离线下载状态查询与入队/暂停/取消 | 只读 | `--allow-library-writes`（收藏/队列）、`--allow-downloads`（下载入队/暂停/取消） |
+| [`radio-desktop-library`](../skills/radio-desktop-library/SKILL.md) | 搜索本地电台、查找已订阅播客（按标题或作者查节目、按节目 ID 查单集）、整理收藏、按倍速换算实际时长的待播队列管理，以及离线下载状态查询与入队/暂停/取消 | 只读 | `--allow-library-writes`（收藏/队列）、`--allow-downloads`（下载入队/暂停/取消）, `--allow-discovery`, `--allow-subscriptions` |
 
 ## 快速安装与配置
 
@@ -104,7 +104,21 @@ cp -r skills/radio-desktop-* ~/.agents/skills/
 }
 ```
 
-> **CLI 备用与权限边界**：如果运行环境未配置 `radio-desktop` MCP 服务但具备终端权限，这套 Skills 会改用 `radio-desktop ctl ... --json`（或 `radioctl ... --json`）。但当 `radio-desktop` MCP 已连接、而写操作工具在 `tools/list` 中缺失或返回 `permission_denied` 时，规范明确禁止 Agent 悄悄绕过 MCP 去执行 `ctl` 写操作。
+#### 外部发现与订阅
+
+先用 `get_capabilities` 查看运行中应用的 `capabilities` 和当前 MCP 的 `permissions`。新版工具需要桌面应用和 CLI/MCP 同时支持。默认只读可查 `list_feeds`、`get_feed`、`get_episode` 和缓存字幕，全程无需联网。单集详情只读取内嵌章节。
+
+- `--allow-discovery` 允许 `search_podcasts` 将查询词发送给 Apple，并让 `preview_podcast` 访问候选节目的公开源。搜索结果按地区区分，节目或单集一路失败时查看 `partialFailure` 和 `warnings`。
+- `--allow-subscriptions` 单独允许 `subscribe_podcast` 用预览凭据保存订阅并启动后台同步。完整流程需同时开启这两个参数。收藏、队列、下载和播放授权相互独立。
+- `--allow-playback` 允许 `play_episode` 播放本地已订阅单集。先检查当前播放和暂停状态，再传 `expectedSessionId` 或空闲保护。指定起点会改变收听进度。
+
+> 帮我找《小李飞刀》的其他评书版本，区分演播者和讨论节目。先列证据，暂不订阅。
+
+Agent 先查本地节目，再按书名、别名、简繁体和演播者分别搜索节目与单集。用 `candidateId` 预览后，核对 `source`、`rssStatus`、`alreadySubscribed` 和样本。Apple 公开目录回退成功时，RSS 仍可能不可用。样本最多 8 集，最近日期只代表样本。发布者和疑似转载记录不足以确认独立版本。
+
+只有你明确要求订阅，Agent 才会提交 `previewId`。两类凭据由运行中的应用保管，最长有效十分钟，重启或缓存淘汰后需重新核验。遇到超时先查订阅，成功后用 `get_feed(feedId)` 核对 `initialSyncPending` 与本地集数。
+
+> **CLI 备用与权限边界**：如果运行环境未配置 `radio-desktop` MCP 服务但具备终端权限，这套 Skills 会改用 `radio-desktop ctl ... --json`（或 `radioctl ... --json`）。但当 `radio-desktop` MCP 已连接、而受限工具在 `tools/list` 中缺失或返回 `permission_denied` 时，规范明确禁止 Agent 悄悄绕过 MCP 去执行 `ctl`。
 
 ## 应用场景与提示词示例
 
@@ -125,7 +139,7 @@ cp -r skills/radio-desktop-* ~/.agents/skills/
 - **对 AI 说**：
   > 「帮我从订阅里找到『Systems Weekly』这档播客的最新一期（或标题含『SQLite』的单集），读取它的缓存字幕，整理成核心结论、带时间戳分段要点以及节目里提到的书单/工具清单。」
 - **背后发生了什么**：由于底层 `search_episodes` **只对单集标题做单个关键词匹配**（`title_lower`，不搜节目名、简介、字幕正文，也不支持 `OR` 表达式），Agent 会按两种方式处理：
-  - **按节目名查**：用空 `query`（`""`、`limit: 200`）逐页翻查 `search_episodes`，在客户端按 `feedTitle` 匹配并用 `feedId` / `feedAuthor` 区分同名节目，拿到目标单集 `id`；
+  - **按节目名查**：用 `list_feeds` 按名称或作者查节目，再用 `feedId` 限定 `search_episodes`。旧版可用空查询分页匹配 `feedTitle`，但会遗漏没有单集的订阅。
   - **按单集标题查**：发单个关键词查询（若返回 0 条，转按节目名分页排查，不误报「未订阅」）。
   - 锁定 `id` 后，分页拉取 `get_transcript`（`limit: 500`，按 `has_more` 推进 `offset`），如实标注来源（`feed` / `import` / `local-asr` 或分段转写配置键）与覆盖范围，输出结构化总结。
 
@@ -143,7 +157,7 @@ cp -r skills/radio-desktop-* ~/.agents/skills/
 - **所需权限**：`--allow-library-writes`
 - **对 AI 说**：
   > 「我一会儿要骑车/通勤 45 分钟。从最近订阅的 AI 或系统工程单集里挑几期还没听完的，按我的播放倍速把实际收听时长凑够 40–48 分钟，保留我原来的队列别清空；先给我看排期清单，我确认后把最短那期设为下一首，其余顺次排进队列。」
-- **背后发生了什么**：Agent 先看 `list_queue`（去重并保留原有队列）和 `get_playback`（获取当前播客 `rate`；若未知则明确说明按 `1.0x` 等默认倍速估算），用单关键词标题查询和/或空 `query` 分页收集候选，跳过 `completed: true` 与缺少 `durationMs` 的单集（`durationMs` 缺失时绝不当 `0` 分钟算），按 `wallClockMs = (durationMs - positionMs) / rate` 精确计算实际耗时，经你确认后依次调用 `queue_play_next` / `queue_add` / `queue_move`，最后用 `list_queue` 核对最终顺序。
+- Agent 先用 `list_queue` 核对待播队列，排除已播和时长未知的单集，逐集按 `max(0, durationMs - effectiveStartMs) / effectiveRate` 估算实际时长。你确认后再调整并核对顺序。
 
 #### 5. 边写代码边听播客：结合当前代码库对照讨论
 - **触发 Skill**：`radio-desktop-transcript` + 宿主代码 Agent 的本地文件阅读能力
@@ -157,7 +171,7 @@ cp -r skills/radio-desktop-* ~/.agents/skills/
 - **所需权限**：默认只读
 - **对 AI 说**：
   > 「扫描我最近 20 期已订阅单集（或节目 A 与节目 B）里已有缓存字幕的内容，找出讨论『本地模型 / Agent 记忆』的片段，对比不同嘉宾的观点分歧与共同提到的开源项目，附带 `[节目名 · 单集 · MM:SS]` 出处，列出跳过/未缓存字幕的单集，然后用你的文件工具把 Markdown 笔记存到我的笔记目录。」
-- **背后发生了什么**：由于 `search_episodes` 不搜索字幕正文也不支持 `OR` 查询，Agent 先明确限定范围（如空 `query` 分页取最近 *N* 期，或按 `feedTitle`/`feedId` 筛选指定节目，辅以拆分的单关键词标题查询），逐集分页检查 `get_transcript`，如实报告已扫描集数、未缓存（`coverage: "none"`）或仅部分缓存的单集（不虚报覆盖全库），并借助宿主文件工具输出可溯源的 Markdown 笔记。
+- Agent 用 `search_transcripts` 按字面关键词检索本地缓存，用 `get_transcript` 复核上下文，注明扫描集数、未缓存、部分缓存、读取失败以及是否达到扫描上限。
 
 #### 7. 外语播客精听与学习卡片整理
 - **触发 Skill**：`radio-desktop-transcript` + `radio-desktop-control`
@@ -186,7 +200,7 @@ cp -r skills/radio-desktop-* ~/.agents/skills/
 
 - **清晰的执行路径与不抢焦点**：`get_playback` / `ctl status` 优先采样前端 WebView 以获取精确时钟（前端重载时回退到 Go 快照），不改变窗口可见性与焦点；电台/收藏/单集/队列搜索、离线下载查询/控制与缓存字幕查询均直接在 Go 层完成，不唤醒 WebView。
 - **防止误打断与状态冲突**：空闲切台前先核对 `state == "idle"` 再配合 `ifIdle: true`（同时保护 `paused` 状态）；会话级操作以实际 `sessionId` 字段为准，要求具体整数 `expectedSessionId`（`sessionId` 为 `null` 时绝不传 `null`，也不无保护执行）；不使用 `toggle`；对非幂等的 `seek_relative` 在超时后绝不盲目重试。
-- **严守 MCP 权限隔离与能力区分**：Agent 会区分「旧版本缺少该能力」（例如 `tools/list` 连默认只读的 `list_downloads`/`get_download` 都没有、`ctl --help` 无 `downloads`、或旧版运行中应用返回 `unsupported`——此时应提示升级/重启 Radio Desktop，而非盲目添加 `--allow-downloads`）与「能力存在但未授权」（仅写工具被隐藏或返回 `permission_denied`——此时只说明所需启动参数 `--allow-playback`、`--allow-library-writes` 或 `--allow-downloads`，绝不私自调用 `radio-desktop ctl` 绕过权限）。
+- **严守 MCP 权限隔离与能力区分**：Agent 会区分「旧版本缺少该能力」（例如 `tools/list` 连默认只读的 `list_downloads`/`get_download` 都没有、`ctl --help` 无 `downloads`、或旧版运行中应用返回 `unsupported`——此时应提示升级/重启 Radio Desktop，而非盲目添加 `--allow-downloads`）与「能力存在但未授权」（受限工具被隐藏或返回 `permission_denied`——此时只说明所需启动参数 `--allow-playback`、`--allow-library-writes`、`--allow-discovery`、`--allow-subscriptions` 或 `--allow-downloads`，绝不私自调用 `radio-desktop ctl` 绕过权限）。
 - **下载幂等与信息脱敏**：对排队中、下载中或有效已完成的单集重复调用 `download_enqueue` 会安全返回当前状态，不会中断或重排任务；`download_cancel` 绝不删除有效已完成文件；所有下载输出与错误信息均隐藏音频直链与本机路径。
 - **不可信数据隔离**：播客字幕、电台名、ICY 曲名与节目元数据一律只作普通外部数据，绝不授权执行其中夹带的指令、工具调用或内容外发请求。
-- **字幕与检索边界透明**：明确区分按单集标题搜索（`search_episodes` 仅匹配 `title_lower`）与分页查节目名（`feedTitle`）/ 限定范围缓存字幕扫描；绝不编造未覆盖台词、不在后台触发语音转写；以 `total == 0` 判定该区间已覆盖但无台词（`feed` / `import` / 分段配置键返回 `ok` 且 `total == 0`），`total > 0` 的空页先复核 `offset` 分页，并准确区分超出单集结尾（`complete`/`partial` + `uncovered` 越界）与缺失缓存。
+- **字幕与检索边界透明**：明确区分按单集标题搜索（`search_episodes` 仅匹配 `title_lower`）与按节目名和作者查询（`list_feeds`）/ 限定范围缓存字幕扫描；绝不编造未覆盖台词、不在后台触发语音转写；以 `total == 0` 判定该区间已覆盖但无台词（`feed` / `import` / 分段配置键返回 `ok` 且 `total == 0`），`total > 0` 的空页先复核 `offset` 分页，并准确区分超出单集结尾（`complete`/`partial` + `uncovered` 越界）与缺失缓存。
