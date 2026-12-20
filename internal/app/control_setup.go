@@ -42,13 +42,24 @@ func localControlSetup(path string, lookupErr error) (*LocalControlSetup, error)
 	if mode, _ := control.ShouldDispatch([]string{path}); mode != control.DispatchCTL {
 		command += " ctl"
 	}
-	config, err := json.MarshalIndent(map[string]any{
-		"mcpServers": map[string]any{
-			"radio-desktop": map[string]any{"command": path, "args": []string{"mcp"}},
+
+	type mcpServer struct {
+		Command string   `json:"command"`
+		Args    []string `json:"args"`
+	}
+	var config strings.Builder
+	enc := json.NewEncoder(&config)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(map[string]map[string]mcpServer{
+		"mcpServers": {
+			"radio-desktop": {Command: path, Args: []string{"mcp"}},
 		},
-	}, "", "  ")
-	if err != nil {
+	}); err != nil {
 		return nil, err
 	}
-	return &LocalControlSetup{CLICommand: command + " status --json", MCPConfig: string(config)}, nil
+	return &LocalControlSetup{
+		CLICommand: command + " status --json",
+		MCPConfig:  strings.TrimSuffix(config.String(), "\n"),
+	}, nil
 }

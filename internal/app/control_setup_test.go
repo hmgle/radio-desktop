@@ -44,6 +44,12 @@ func checkMCPConfig(t *testing.T, config, path string) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("unexpected MCP config: %s", config)
 	}
+	if strings.Index(config, `"command":`) > strings.Index(config, `"args":`) {
+		t.Errorf("expected command before args: %s", config)
+	}
+	if strings.HasSuffix(config, "\n") {
+		t.Error("unexpected trailing newline in MCP config")
+	}
 }
 
 func TestLocalControlSetupQuoting(t *testing.T) {
@@ -52,7 +58,7 @@ func TestLocalControlSetupQuoting(t *testing.T) {
 	}
 	t.Setenv("RADIO_DESKTOP_CONTROL_SOCKET", "/private/test.sock")
 	dir := t.TempDir()
-	for _, name := range []string{`播客 ' "$HOME" $(echo oops); & \ radio-desktop`, "radioctl"} {
+	for _, name := range []string{`播客 ' "$HOME" $(echo oops); <Tools & Apps> \ radio-desktop`, "radioctl"} {
 		path := filepath.Join(dir, name)
 		if err := os.WriteFile(path, nil, 0700); err != nil {
 			t.Fatal(err)
@@ -62,6 +68,9 @@ func TestLocalControlSetupQuoting(t *testing.T) {
 			t.Fatal(err)
 		}
 		checkMCPConfig(t, setup.MCPConfig, path)
+		if strings.Contains(name, "&") && !strings.Contains(setup.MCPConfig, "<Tools & Apps>") {
+			t.Errorf("HTML-escaped executable path: %s", setup.MCPConfig)
+		}
 		// Parse the command with a real shell without launching the application.
 		out, err := exec.Command("sh", "-c", "set -- "+setup.CLICommand+`; printf '%s\n' "$@"`).Output()
 		want := path + "\nctl\nstatus\n--json\n"
