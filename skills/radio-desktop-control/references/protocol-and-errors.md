@@ -4,14 +4,20 @@
 
 | Tier | Startup Flag | Exposed MCP Tools |
 | --- | --- | --- |
-| Read-only (default) | *(none)* | `get_playback`, `search_stations`, `list_favorites`, `search_episodes`, `list_queue`, `get_transcript` |
+| Read-only (default) | *(none)* | `get_playback`, `search_stations`, `list_favorites`, `search_episodes`, `list_queue`, `list_downloads`, `get_download`, `get_transcript` |
 | Playback | `--allow-playback` | `play`, `pause`, `stop`, `seek_relative`, `seek_to`, `set_rate`, `play_station` |
 | Library writes | `--allow-library-writes` | `add_favorite`, `remove_favorite`, `queue_add`, `queue_play_next`, `queue_move`, `queue_remove` |
+| Downloads | `--allow-downloads` | `download_enqueue`, `download_pause`, `download_cancel` |
 
 - `tools/list` only returns tools enabled for the active tier (unauthorized
   tools are hidden, and direct calls return `permission_denied`).
-- MCP deliberately omits `toggle`. All read-only tools omit private stream URLs
-  and local filesystem paths.
+- `--allow-downloads` is kept separate from `--allow-library-writes` so
+  favorites/queue permissions do not implicitly grant network transfers, disk
+  writes, or storage quota eviction. Deleting completed offline files is not
+  exposed via CLI/MCP.
+- MCP deliberately omits `toggle`. All read-only and download tools omit
+  private stream/enclosure URLs and local filesystem paths (including inside
+  error text).
 
 ## CLI ↔ MCP Command Mapping
 
@@ -73,9 +79,10 @@ Note:
 | --- | --- | --- |
 | `not_running` | App is not running or lacks local IPC | Inform the user to open Radio Desktop (v0.7.0+). |
 | `unsupported` | Platform lacks IPC (Windows), or radio rejects seek/rate | Do not retry. Explain the platform or media-kind limitation. |
-| `permission_denied` | MCP tool requires `--allow-playback` or `--allow-library-writes` | Stop and report the needed MCP flag; do not bypass via `ctl`. |
+| `permission_denied` | MCP tool requires `--allow-playback`, `--allow-library-writes`, or `--allow-downloads` | Stop and report the needed MCP flag; do not bypass via `ctl`. |
 | `stale_session` | Playback changed or stopped since `sessionId` was read | Re-read `get_playback` and report the change before acting. |
 | `busy_playing` | `ifIdle` was set while playback is `playing` or `connecting` | Respect active listening; tell the user what is playing and ask. |
+| `busy_transcribing` | Target episode is currently being transcribed locally (`OpTranscription`) | Wait for on-device transcription to finish before enqueuing, pausing, or cancelling its download; do not spin in a tight retry loop. |
 | `not_ready` | Main WebView is still loading or reloading | Retry once after a short delay or report temporary unavailability. |
 | `not_found` | Station UUID, episode ID, or active subscribed episode missing (including `ephemeral:` unsubscribed auditions) | Re-query with `search_stations` / `search_episodes` / `get_playback`; for `ephemeral:` auditions, note that transcripts and queue require subscribing first. |
 | `invalid_argument` | Malformed offset, rate outside `0.5..3.0`, or missing field | Fix parameter format (e.g. signed offset, ms integers) and retry. |

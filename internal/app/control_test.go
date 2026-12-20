@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	"radio-desktop/internal/control"
 	"radio-desktop/internal/model"
+	"radio-desktop/internal/podcast"
 	"radio-desktop/internal/store"
 )
 
@@ -178,5 +180,235 @@ func TestControlExtendedHandlerReadOnlyOffWebViewAndBounded(t *testing.T) {
 	qPage := qData.(control.EpisodePage)
 	if qPage.Total != 0 || len(qPage.Items) != 0 || qPage.HasMore {
 		t.Fatalf("unexpected empty queue page: %+v", qPage)
+	}
+}
+
+func TestControlExtendedHandlerDownloadsIdempotencyBusyStaleAndSanitization(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	secretFeedURL := "https://secret-feed.example/rss.xml?key=feedsecret"
+	secretAudio1 := "https://secret-cdn.example/private/ep17.mp3?token=tok17"
+	secretAudio2 := "https://secret-cdn.example/private/ep18.mp3?token=tok18"
+	secretAudio3 := "https://secret-cdn.example/private/ep19.mp3?token=tok19"
+
+	feed, err := st.SubscribePodcast(model.PodcastPreview{
+		Feed: model.PodcastFeed{URL: secretFeedURL, Title: "九叔公"},
+		Episodes: []model.PodcastEpisode{
+			{GUID: "g17", Title: "張悅楷-17小李飞刀", URL: secretAudio1, Bytes: 4096},
+			{GUID: "g18", Title: "張悅楷-18小李飞刀", URL: secretAudio2, Bytes: 4096},
+			{GUID: "g19", Title: "張悅楷-19小李飞刀", URL: secretAudio3, Bytes: 4096},
+		},
+	}, secretFeedURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	epPage, err := st.QueryPodcastLibrary(context.Background(), model.PodcastLibraryQuery{View: "all", FeedID: feed.ID, Limit: 10})
+	if err != nil || len(epPage.Items) != 3 {
+		t.Fatalf("seed episodes: len=%d err=%v", len(epPage.Items), err)
+	}
+	epByGUID := map[string]model.PodcastEpisodeDetail{}
+	for _, it := range epPage.Items {
+		epByGUID[it.GUID] = it
+	}
+	ep17 := epByGUID["g17"]
+	ep18 := epByGUID["g18"]
+	ep19 := epByGUID["g19"]
+
+	svc := New(st, nil)
+	ConfigurePodcasts(svc, dir)
+	defer Close(svc)
+	// Frontend deliberately NOT ready: downloads control runs directly in Go.
+	svc.SetControlFrontendReady(false)
+	handler := ControlExtendedHandler(svc)
+
+	assertNoLeaks := func(label string, v any) {
+		t.Helper()
+		raw, _ := json.Marshal(v)
+		s := string(raw)
+		for _, needle := range []string{"secret-feed.example", "secret-cdn.example", "tok17", "tok18", "tok19", "feedsecret", dir, ".staging", ".audio", ".part", "/home/alice"} {
+			if strings.Contains(s, needle) {
+				t.Fatalf("%s leaked sensitive substring %q in payload: %s", label, needle, s)
+			}
+		}
+	}
+
+	// 1. Never-downloaded episode reports state="none", offlineAvailable=false; missing episode returns not_found.
+	statusData, handled, err := handler(context.Background(), "downloads.status", []byte(`{"episodeId":"`+ep17.ID+`"}`))
+	if !handled || err != nil {
+		t.Fatalf("downloads.status failed: handled=%v err=%v", handled, err)
+	}
+	st17 := statusData.(control.DownloadSummary)
+	if st17.State != "none" || st17.OfflineAvailable {
+		t.Fatalf("unexpected initial status: %+v", st17)
+	}
+	assertNoLeaks("initial status", st17)
+
+	if _, _, err := handler(context.Background(), "downloads.status", []byte(`{"episodeId":"does-not-exist"}`)); control.ErrorCode(err) != control.CodeNotFound {
+		t.Fatalf("expected not_found for missing episode, got %v", err)
+	}
+
+	// 2. Enqueue is idempotent when already queued; pause and cancel are idempotent.
+	enq1Data, _, err := handler(context.Background(), "downloads.enqueue", []byte(`{"episodeId":"`+ep17.ID+`"}`))
+	if err != nil {
+		t.Fatalf("first enqueue failed: %v", err)
+	}
+	enq1 := enq1Data.(control.DownloadMutationResult)
+	if enq1.Action != "enqueued" || !enq1.Changed || enq1.Download.State != "queued" {
+		t.Fatalf("unexpected first enqueue: %+v", enq1)
+	}
+	assertNoLeaks("first enqueue", enq1)
+
+	enq2Data, _, err := handler(context.Background(), "downloads.enqueue", []byte(`{"episodeId":"`+ep17.ID+`"}`))
+	if err != nil {
+		t.Fatalf("repeat enqueue failed: %v", err)
+	}
+	enq2 := enq2Data.(control.DownloadMutationResult)
+	if enq2.Action != "already_queued" || enq2.Changed || enq2.Download.State != "queued" {
+		t.Fatalf("repeat enqueue while queued must be idempotent: %+v", enq2)
+	}
+
+	// 3. Simulate active downloading state -> repeat enqueue returns already_downloading without restarting.
+	cur17, _, _ := st.GetPodcastDownload(ep17.ID)
+	claimed17, ok, err := st.ClaimPodcastDownload(cur17)
+	if err != nil || !ok {
+		t.Fatalf("ClaimPodcastDownload: ok=%v err=%v", ok, err)
+	}
+	enqActiveData, _, err := handler(context.Background(), "downloads.enqueue", []byte(`{"episodeId":"`+ep17.ID+`"}`))
+	if err != nil {
+		t.Fatalf("enqueue while downloading failed: %v", err)
+	}
+	enqActive := enqActiveData.(control.DownloadMutationResult)
+	if enqActive.Action != "already_downloading" || enqActive.Changed || enqActive.Download.State != "downloading" {
+		t.Fatalf("enqueue while downloading must be idempotent: %+v", enqActive)
+	}
+	afterActive, _, _ := st.GetPodcastDownload(ep17.ID)
+	if afterActive.Generation != claimed17.Generation || afterActive.State != model.DownloadDownloading {
+		t.Fatalf("enqueue while downloading mutated state: got=%+v want gen=%d", afterActive, claimed17.Generation)
+	}
+
+	// 4. Pause & cancel transitions on ep17.
+	pauseData, _, err := handler(context.Background(), "downloads.pause", []byte(`{"episodeId":"`+ep17.ID+`"}`))
+	if err != nil {
+		t.Fatalf("pause failed: %v", err)
+	}
+	if p := pauseData.(control.DownloadMutationResult); p.Action != "paused" || !p.Changed || p.Download.State != "paused" {
+		t.Fatalf("unexpected pause result: %+v", p)
+	}
+	cancelData, _, err := handler(context.Background(), "downloads.cancel", []byte(`{"episodeId":"`+ep17.ID+`"}`))
+	if err != nil {
+		t.Fatalf("cancel failed: %v", err)
+	}
+	if c := cancelData.(control.DownloadMutationResult); c.Action != "cancelled" || !c.Changed || c.Download.State != "cancelled" {
+		t.Fatalf("unexpected cancel result: %+v", c)
+	}
+
+	// 5. Valid completed file on ep18: enqueue/pause/cancel report already_complete & preserve file;
+	// deleting the file turns status into stale and allows re-enqueue.
+	dlDir := svc.podcastMgr.DownloadDir()
+	if err := os.MkdirAll(dlDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ep18Path := podcast.DownloadPath(dlDir, ep18.ID)
+	if err := os.WriteFile(ep18Path, []byte("ID3\x03\x00\x00\x00\x00\x00\x00audio-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SavePodcastDownload(model.PodcastDownload{
+		EpisodeID:  ep18.ID,
+		State:      model.DownloadComplete,
+		URL:        ep18.URL,
+		Media:      ep18.Media(),
+		Bytes:      21,
+		TotalBytes: 21,
+		Path:       ep18Path,
+		Generation: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []string{"downloads.enqueue", "downloads.pause", "downloads.cancel"} {
+		resData, _, err := handler(context.Background(), m, []byte(`{"episodeId":"`+ep18.ID+`"}`))
+		if err != nil {
+			t.Fatalf("%s on valid complete failed: %v", m, err)
+		}
+		res := resData.(control.DownloadMutationResult)
+		if res.Action != "already_complete" || res.Changed || !res.Download.OfflineAvailable || res.Download.State != "complete" {
+			t.Fatalf("%s on valid complete unexpected: %+v", m, res)
+		}
+		assertNoLeaks(m+" complete", res)
+	}
+	if _, err := os.Stat(ep18Path); err != nil {
+		t.Fatalf("completed file was unexpectedly removed: %v", err)
+	}
+
+	// Remove file on disk -> status and episodes.search report stale; enqueue re-queues it.
+	if err := os.Remove(ep18Path); err != nil {
+		t.Fatal(err)
+	}
+	staleData, _, err := handler(context.Background(), "downloads.status", []byte(`{"episodeId":"`+ep18.ID+`"}`))
+	if err != nil {
+		t.Fatalf("stale status failed: %v", err)
+	}
+	staleSum := staleData.(control.DownloadSummary)
+	if staleSum.State != "stale" || staleSum.OfflineAvailable {
+		t.Fatalf("expected stale status after deleting file, got %+v", staleSum)
+	}
+	searchData, _, err := handler(context.Background(), "episodes.search", []byte(`{"query":"18小李飞刀"}`))
+	if err != nil {
+		t.Fatalf("episodes.search failed: %v", err)
+	}
+	searchPage := searchData.(control.EpisodePage)
+	if len(searchPage.Items) != 1 || searchPage.Items[0].DownloadState != "stale" || searchPage.Items[0].OfflineAvailable {
+		t.Fatalf("episodes.search should expose stale downloadState: %+v", searchPage)
+	}
+	assertNoLeaks("episodes.search", searchPage)
+
+	requeueData, _, err := handler(context.Background(), "downloads.enqueue", []byte(`{"episodeId":"`+ep18.ID+`"}`))
+	if err != nil {
+		t.Fatalf("re-enqueue stale failed: %v", err)
+	}
+	if rq := requeueData.(control.DownloadMutationResult); rq.Action != "enqueued" || !rq.Changed || rq.Download.State != "queued" {
+		t.Fatalf("expected stale file re-enqueue, got %+v", rq)
+	}
+
+	// 6. Seed failed download with raw URL & local path in dl.Error -> list & status must sanitize it.
+	if err := st.SavePodcastDownload(model.PodcastDownload{
+		EpisodeID:  ep19.ID,
+		State:      model.DownloadFailed,
+		URL:        ep19.URL,
+		Media:      ep19.Media(),
+		Path:       filepath.Join(dlDir, "ep19.audio"),
+		Error:      `Get "` + secretAudio3 + `": open /home/alice/.local/share/radio-desktop/podcasts/.staging/ep19.part: permission denied`,
+		Generation: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	listData, _, err := handler(context.Background(), "downloads.list", []byte(`{"state":"failed","limit":10,"offset":0}`))
+	if err != nil {
+		t.Fatalf("downloads.list failed: %v", err)
+	}
+	listPage := listData.(control.DownloadPage)
+	if listPage.Total != 1 || len(listPage.Items) != 1 || listPage.Items[0].EpisodeID != ep19.ID {
+		t.Fatalf("unexpected failed downloads.list: %+v", listPage)
+	}
+	if listPage.Items[0].Error != "local storage permission denied" {
+		t.Fatalf("expected sanitized error message, got %q", listPage.Items[0].Error)
+	}
+	assertNoLeaks("downloads.list failed", listPage)
+
+	// 7. Transcription busy returns busy_transcribing without leaking paths or URLs.
+	if err := svc.ensureEpisodeCoordinator().TryAcquire(ep19.ID, podcast.OpTranscription); err != nil {
+		t.Fatal(err)
+	}
+	defer svc.ensureEpisodeCoordinator().Release(ep19.ID, podcast.OpTranscription)
+	for _, m := range []string{"downloads.enqueue", "downloads.pause", "downloads.cancel"} {
+		_, _, err := handler(context.Background(), m, []byte(`{"episodeId":"`+ep19.ID+`"}`))
+		if control.ErrorCode(err) != control.CodeBusyTranscribing {
+			t.Fatalf("%s during transcription: expected %s, got %v", m, control.CodeBusyTranscribing, err)
+		}
+		assertNoLeaks(m+" busy_transcribing", err.Error())
 	}
 }

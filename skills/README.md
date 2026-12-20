@@ -8,7 +8,7 @@ Official [Agent Skills](https://agentskills.io/) for **Radio Desktop**, providin
 | --- | --- | --- | --- |
 | [`radio-desktop-control`](./radio-desktop-control/SKILL.md) | Inspect playback status, safely control play/pause/stop/seek/rate/stations with `expectedSessionId` & `ifIdle` guards (including `paused` and `sessionId: null` safety), and respect MCP permission boundaries | Read-only (`get_playback`) | `--allow-playback` |
 | [`radio-desktop-transcript`](./radio-desktop-transcript/SKILL.md) | Read cached podcast captions, recap recent speech with pinned `episodeId` & time bounds, summarize episodes, run bounded cached-transcript scans with `[MM:SS]` citations, and report coverage/EOF honestly | Read-only (`get_playback`, `search_episodes`, `get_transcript`) | — |
-| [`radio-desktop-library`](./radio-desktop-library/SKILL.md) | Search local radio stations, search subscribed podcasts by title or paginated `feedTitle`/`feedId`, curate favorites, and build speed-aware time-budgeted Up Next queues | Read-only (`search_stations`, `list_favorites`, `search_episodes`, `list_queue`) | `--allow-library-writes` |
+| [`radio-desktop-library`](./radio-desktop-library/SKILL.md) | Search local radio stations, search subscribed podcasts by title or paginated `feedTitle`/`feedId`, curate favorites, build speed-aware time-budgeted Up Next queues, and inspect or control offline podcast downloads | Read-only (`search_stations`, `list_favorites`, `search_episodes`, `list_queue`, `list_downloads`, `get_download`) | `--allow-library-writes` (favorites/queue), `--allow-downloads` (enqueue/pause/cancel) |
 
 ## Installation
 
@@ -36,7 +36,7 @@ Pair with the MCP server in your client configuration (read-only by default; una
 }
 ```
 
-Pass `--allow-playback` and/or `--allow-library-writes` in `args` only when you want the agent to control playback or edit favorites/queue.
+Pass `--allow-playback`, `--allow-library-writes`, and/or `--allow-downloads` in `args` only when you want the agent to control playback, edit favorites/queue, or enqueue/pause/cancel offline podcast downloads.
 
 ## Full Documentation & Use-Case Examples
 

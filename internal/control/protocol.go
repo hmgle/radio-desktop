@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +27,7 @@ const (
 	CodeUnsupported      = "unsupported"
 	CodeStaleSession     = "stale_session"
 	CodeBusyPlaying      = "busy_playing"
+	CodeBusyTranscribing = "busy_transcribing"
 	CodeInvalidArgument  = "invalid_argument"
 	CodeInvalidTimeRange = "invalid_time_range"
 	CodeNotFound         = "not_found"
@@ -173,17 +175,19 @@ type StationPage struct {
 // EpisodeSummary is the allowlisted public episode metadata returned by CLI/MCP.
 // Enclosure URLs and local file paths are intentionally omitted.
 type EpisodeSummary struct {
-	ID         string `json:"id"`
-	FeedID     string `json:"feedId"`
-	Title      string `json:"title"`
-	FeedTitle  string `json:"feedTitle,omitempty"`
-	FeedAuthor string `json:"feedAuthor,omitempty"`
-	Published  string `json:"published,omitempty"`
-	DurationMs int64  `json:"durationMs,omitempty"`
-	PositionMs int64  `json:"positionMs"`
-	Completed  bool   `json:"completed"`
-	Saved      bool   `json:"saved"`
-	Queued     bool   `json:"queued"`
+	ID               string `json:"id"`
+	FeedID           string `json:"feedId"`
+	Title            string `json:"title"`
+	FeedTitle        string `json:"feedTitle,omitempty"`
+	FeedAuthor       string `json:"feedAuthor,omitempty"`
+	Published        string `json:"published,omitempty"`
+	DurationMs       int64  `json:"durationMs,omitempty"`
+	PositionMs       int64  `json:"positionMs"`
+	Completed        bool   `json:"completed"`
+	Saved            bool   `json:"saved"`
+	Queued           bool   `json:"queued"`
+	DownloadState    string `json:"downloadState,omitempty"`
+	OfflineAvailable bool   `json:"offlineAvailable,omitempty"`
 }
 
 // EpisodePage is a uniformly paginated list of local episodes.
@@ -224,6 +228,107 @@ type QueueMutationResult struct {
 	EpisodeID string `json:"episodeId"`
 	Action    string `json:"action"`
 	Total     int    `json:"total"`
+}
+
+// DownloadSummary is the allowlisted public offline download state returned by
+// CLI/MCP. Enclosure URLs and local filesystem paths are intentionally omitted,
+// and Error is sanitized so it never discloses URLs or local paths.
+type DownloadSummary struct {
+	EpisodeID        string `json:"episodeId"`
+	FeedID           string `json:"feedId,omitempty"`
+	Title            string `json:"title,omitempty"`
+	FeedTitle        string `json:"feedTitle,omitempty"`
+	State            string `json:"state"` // none | queued | downloading | paused | cancelled | failed | complete | stale
+	Bytes            int64  `json:"bytes"`
+	TotalBytes       int64  `json:"totalBytes,omitempty"`
+	BytesPerSecond   int64  `json:"bytesPerSecond,omitempty"`
+	OfflineAvailable bool   `json:"offlineAvailable"`
+	Error            string `json:"error,omitempty"`
+}
+
+// DownloadPage is a uniformly paginated list of podcast downloads.
+type DownloadPage struct {
+	Items   []DownloadSummary `json:"items"`
+	Total   int               `json:"total"`
+	Offset  int               `json:"offset"`
+	Limit   int               `json:"limit"`
+	HasMore bool              `json:"has_more"`
+}
+
+// DownloadListParams configures paginated download listing queries.
+type DownloadListParams struct {
+	State  string `json:"state,omitempty"`
+	Limit  int    `json:"limit,omitempty"`
+	Offset int    `json:"offset,omitempty"`
+}
+
+// DownloadEpisodeParams identifies a subscribed podcast episode for download
+// status lookup or mutation.
+type DownloadEpisodeParams struct {
+	EpisodeID string `json:"episodeId"`
+}
+
+// DownloadMutationResult reports the outcome of an idempotent download action.
+type DownloadMutationResult struct {
+	EpisodeID string          `json:"episodeId"`
+	Action    string          `json:"action"` // enqueued | already_queued | already_downloading | already_complete | paused | already_paused | cancelled | already_cancelled | noop
+	Changed   bool            `json:"changed"`
+	Download  DownloadSummary `json:"download"`
+}
+
+// IsValidDownloadStateFilter reports whether state is a valid downloads.list
+// state filter (empty string means all non-removed downloads).
+func IsValidDownloadStateFilter(state string) bool {
+	switch strings.TrimSpace(state) {
+	case "", "queued", "downloading", "paused", "cancelled", "failed", "complete", "stale":
+		return true
+	default:
+		return false
+	}
+}
+
+var httpStatusCodeRe = regexp.MustCompile(`(?i)(?:radio:podcastHTTP\s*:\s*|\bHTTP\s*[: ]+)(\d{3})\b`)
+
+// SanitizeDownloadError maps an internal download or storage error string into
+// a safe public summary that never leaks remote URLs, query parameters,
+// hostnames, or local filesystem paths.
+func SanitizeDownloadError(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	lower := strings.ToLower(s)
+	if m := httpStatusCodeRe.FindStringSubmatch(s); len(m) == 2 {
+		return "HTTP " + m[1]
+	}
+	switch {
+	case strings.Contains(lower, "podcastinsufficientspace") || strings.Contains(lower, "no space left on device") || strings.Contains(lower, "disk full"):
+		return "insufficient disk space"
+	case strings.Contains(lower, "podcaststoragelimitexceeded"):
+		return "podcast storage limit exceeded"
+	case strings.Contains(lower, "podcastinvalidaudio"):
+		return "downloaded file is not valid audio"
+	case strings.Contains(lower, "podcastinvalidurl"):
+		return "invalid episode media URL"
+	case strings.Contains(lower, "podcastsubtitlebusy"):
+		return "episode transcription is in progress"
+	case strings.Contains(lower, "permission denied") || strings.Contains(lower, "access is denied"):
+		return "local storage permission denied"
+	case strings.Contains(lower, "read-only file system"):
+		return "local storage is read-only"
+	case strings.Contains(lower, "no such file or directory") || strings.Contains(lower, "cannot find the file") || strings.Contains(lower, "cannot find the path"):
+		return "local storage file missing"
+	case strings.Contains(lower, "deadline exceeded") || strings.Contains(lower, "i/o timeout") || strings.Contains(lower, "timed out") || strings.Contains(lower, "timeout"):
+		return "download timed out"
+	case strings.Contains(lower, "tls:") || strings.Contains(lower, "x509:") || strings.Contains(lower, "certificate"):
+		return "TLS connection failed"
+	case strings.Contains(lower, "redirect"):
+		return "invalid redirect"
+	case strings.Contains(lower, "no such host") || strings.Contains(lower, "lookup ") || strings.Contains(lower, "dial tcp") || strings.Contains(lower, "connection refused") || strings.Contains(lower, "connection reset") || strings.Contains(lower, "broken pipe") || strings.Contains(lower, "unexpected eof") || strings.Contains(lower, "eof"):
+		return "network transfer failed"
+	default:
+		return "download failed"
+	}
 }
 
 // TranscriptQueryParams requests a bounded, strictly read-only slice over

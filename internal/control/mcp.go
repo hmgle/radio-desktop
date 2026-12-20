@@ -22,13 +22,14 @@ type MCPOptions struct {
 	Identity           Identity
 	AllowPlayback      bool
 	AllowLibraryWrites bool
+	AllowDownloads     bool
 }
 
 type mcpToolDef struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
 	InputSchema map[string]any `json:"inputSchema"`
-	Tier        string         `json:"-"` // "readonly" | "playback" | "write"
+	Tier        string         `json:"-"` // "readonly" | "playback" | "write" | "download"
 }
 
 type jsonRPCRequest struct {
@@ -72,13 +73,16 @@ func RunMCP(args []string, opts MCPOptions) int {
 			opts.AllowPlayback = true
 		case "--allow-library-writes":
 			opts.AllowLibraryWrites = true
+		case "--allow-downloads":
+			opts.AllowDownloads = true
 		case "-h", "--help":
-			fmt.Fprint(stderr, `Usage: radio-desktop mcp [--allow-playback] [--allow-library-writes]
+			fmt.Fprint(stderr, `Usage: radio-desktop mcp [--allow-playback] [--allow-library-writes] [--allow-downloads]
 
 Runs an MCP stdio server backed by Radio Desktop's local control IPC.
 By default only read-only tools are exposed. Pass --allow-playback to enable
-explicit playback controls (no toggle) and --allow-library-writes to enable
-favorites and queue edits.
+explicit playback controls (no toggle), --allow-library-writes to enable
+favorites and queue edits, and --allow-downloads to enable podcast download
+enqueue, pause, and cancel actions.
 `)
 			return 0
 		default:
@@ -105,6 +109,7 @@ favorites and queue edits.
 		client:             NewClient(tr),
 		allowPlayback:      opts.AllowPlayback,
 		allowLibraryWrites: opts.AllowLibraryWrites,
+		allowDownloads:     opts.AllowDownloads,
 	}
 	if err := srv.serve(context.Background(), stdin, stdout); err != nil {
 		fmt.Fprintf(stderr, "radio-desktop mcp: %v\n", err)
@@ -117,6 +122,7 @@ type mcpServer struct {
 	client             *Client
 	allowPlayback      bool
 	allowLibraryWrites bool
+	allowDownloads     bool
 }
 
 func (m *mcpServer) allTools() []mcpToolDef {
@@ -179,6 +185,37 @@ func (m *mcpServer) allTools() []mcpToolDef {
 					"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
 					"offset": map[string]any{"type": "integer", "minimum": 0, "default": 0},
 				},
+				"additionalProperties": false,
+			},
+			Tier: "readonly",
+		},
+		{
+			Name:        "list_downloads",
+			Description: "List podcast offline downloads with bounded pagination and optional state filter (omits enclosure URLs and local file paths).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"state": map[string]any{
+						"type":        "string",
+						"enum":        []string{"queued", "downloading", "paused", "cancelled", "failed", "complete", "stale"},
+						"description": "Optional download state filter",
+					},
+					"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
+					"offset": map[string]any{"type": "integer", "minimum": 0, "default": 0},
+				},
+				"additionalProperties": false,
+			},
+			Tier: "readonly",
+		},
+		{
+			Name:        "get_download",
+			Description: "Get offline download status and progress for one subscribed podcast episode by episodeId (omits enclosure URLs and local file paths).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"episodeId": map[string]any{"type": "string"},
+				},
+				"required":             []string{"episodeId"},
 				"additionalProperties": false,
 			},
 			Tier: "readonly",
@@ -380,6 +417,47 @@ func (m *mcpServer) allTools() []mcpToolDef {
 			},
 			Tier: "write",
 		},
+
+		// Download control tier (--allow-downloads; separate from --allow-library-writes because downloads initiate network transfers, disk writes, and quota enforcement)
+		{
+			Name:        "download_enqueue",
+			Description: "Idempotently enqueue a subscribed podcast episode for offline download (or resume paused/failed/cancelled/stale downloads). Returns already_queued, already_downloading, or already_complete without restarting active or valid completed downloads.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"episodeId": map[string]any{"type": "string"},
+				},
+				"required":             []string{"episodeId"},
+				"additionalProperties": false,
+			},
+			Tier: "download",
+		},
+		{
+			Name:        "download_pause",
+			Description: "Pause a queued or active podcast episode download while keeping partial staging data. Leaves already-complete or already-paused downloads unchanged.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"episodeId": map[string]any{"type": "string"},
+				},
+				"required":             []string{"episodeId"},
+				"additionalProperties": false,
+			},
+			Tier: "download",
+		},
+		{
+			Name:        "download_cancel",
+			Description: "Cancel an incomplete podcast episode download and discard partial staging data. Never deletes valid completed offline audio files.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"episodeId": map[string]any{"type": "string"},
+				},
+				"required":             []string{"episodeId"},
+				"additionalProperties": false,
+			},
+			Tier: "download",
+		},
 	}
 }
 
@@ -391,6 +469,8 @@ func (m *mcpServer) isTierPermitted(tier string) bool {
 		return m.allowPlayback
 	case "write":
 		return m.allowLibraryWrites
+	case "download":
+		return m.allowDownloads
 	default:
 		return false
 	}
@@ -528,8 +608,11 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 	}
 	if !m.isTierPermitted(tool.Tier) {
 		flag := "--allow-playback"
-		if tool.Tier == "write" {
+		switch tool.Tier {
+		case "write":
 			flag = "--allow-library-writes"
+		case "download":
+			flag = "--allow-downloads"
 		}
 		return mcpToolResult(nil, NewError(CodePermissionDenied, fmt.Sprintf("tool %q requires %s", name, flag)))
 	}
@@ -627,6 +710,39 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 			return mcpToolResult(nil, NewError(CodeInvalidArgument, err.Error()))
 		}
 		rpcMethod = strings.Replace(name, "_", ".", 1)
+		rpcParams = p
+	case "list_downloads":
+		var p DownloadListParams
+		if len(rawArgs) > 0 && string(rawArgs) != "null" {
+			if err := json.Unmarshal(rawArgs, &p); err != nil {
+				return mcpToolResult(nil, NewError(CodeInvalidArgument, err.Error()))
+			}
+		}
+		if !IsValidDownloadStateFilter(p.State) {
+			return mcpToolResult(nil, NewError(CodeInvalidArgument, fmt.Sprintf("invalid state %q (expected queued|downloading|paused|cancelled|failed|complete|stale)", p.State)))
+		}
+		rpcMethod = "downloads.list"
+		rpcParams = p
+	case "get_download", "download_enqueue", "download_pause", "download_cancel":
+		var p DownloadEpisodeParams
+		if len(rawArgs) > 0 && string(rawArgs) != "null" {
+			if err := json.Unmarshal(rawArgs, &p); err != nil {
+				return mcpToolResult(nil, NewError(CodeInvalidArgument, err.Error()))
+			}
+		}
+		if strings.TrimSpace(p.EpisodeID) == "" {
+			return mcpToolResult(nil, NewError(CodeInvalidArgument, "episodeId is required"))
+		}
+		switch name {
+		case "get_download":
+			rpcMethod = "downloads.status"
+		case "download_enqueue":
+			rpcMethod = "downloads.enqueue"
+		case "download_pause":
+			rpcMethod = "downloads.pause"
+		case "download_cancel":
+			rpcMethod = "downloads.cancel"
+		}
 		rpcParams = p
 	default:
 		return mcpToolResult(nil, NewError(CodeUnsupported, name))

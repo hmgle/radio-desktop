@@ -353,6 +353,7 @@ func (b *serviceControlBackend) Capabilities() []string {
 		"favorites",
 		"episodes.search",
 		"queue",
+		"downloads",
 		"transcript.read",
 	}
 }
@@ -462,18 +463,85 @@ func toStationSummary(st model.Station) control.StationSummary {
 
 func toEpisodeSummary(ep model.PodcastEpisodeDetail) control.EpisodeSummary {
 	return control.EpisodeSummary{
-		ID:         ep.ID,
-		FeedID:     ep.FeedID,
-		Title:      ep.Title,
-		FeedTitle:  ep.FeedTitle,
-		FeedAuthor: ep.FeedAuthor,
-		Published:  ep.Published,
-		DurationMs: ep.EffectiveDurationMs(),
-		PositionMs: ep.PositionMs,
-		Completed:  ep.Completed,
-		Saved:      ep.Saved,
-		Queued:     ep.Queued,
+		ID:               ep.ID,
+		FeedID:           ep.FeedID,
+		Title:            ep.Title,
+		FeedTitle:        ep.FeedTitle,
+		FeedAuthor:       ep.FeedAuthor,
+		Published:        ep.Published,
+		DurationMs:       ep.EffectiveDurationMs(),
+		PositionMs:       ep.PositionMs,
+		Completed:        ep.Completed,
+		Saved:            ep.Saved,
+		Queued:           ep.Queued,
+		DownloadState:    ep.DownloadState,
+		OfflineAvailable: ep.OfflineAvailable,
 	}
+}
+
+func toDownloadSummaryFromDetail(ep model.PodcastEpisodeDetail) control.DownloadSummary {
+	state := ep.DownloadState
+	if state == "" || state == model.DownloadRemoved {
+		state = "none"
+	}
+	return control.DownloadSummary{
+		EpisodeID:        ep.ID,
+		FeedID:           ep.FeedID,
+		Title:            ep.Title,
+		FeedTitle:        ep.FeedTitle,
+		State:            state,
+		Bytes:            ep.DownloadBytes,
+		TotalBytes:       ep.DownloadTotalBytes,
+		BytesPerSecond:   ep.DownloadSpeed,
+		OfflineAvailable: ep.OfflineAvailable,
+		Error:            control.SanitizeDownloadError(ep.DownloadError),
+	}
+}
+
+func toDownloadSummaryFromRecord(ep model.PodcastEpisodeDetail, dl model.PodcastDownload) control.DownloadSummary {
+	state := dl.State
+	offlineAvailable := false
+	switch state {
+	case "", model.DownloadRemoved:
+		state = "none"
+	case model.DownloadComplete:
+		if dl.OfflinePath(ep.PodcastEpisode) != "" {
+			offlineAvailable = true
+		} else {
+			state = model.DownloadStale
+		}
+	}
+	return control.DownloadSummary{
+		EpisodeID:        ep.ID,
+		FeedID:           ep.FeedID,
+		Title:            ep.Title,
+		FeedTitle:        ep.FeedTitle,
+		State:            state,
+		Bytes:            dl.Bytes,
+		TotalBytes:       dl.TotalBytes,
+		BytesPerSecond:   dl.BytesPerSecond,
+		OfflineAvailable: offlineAvailable,
+		Error:            control.SanitizeDownloadError(dl.Error),
+	}
+}
+
+func mapDownloadControlError(s *Service, epID string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, podcast.ErrSubtitleBusy) {
+		return control.NewError(control.CodeBusyTranscribing, "episode is currently being transcribed; wait for transcription to finish before modifying downloads")
+	}
+	if errors.Is(err, store.ErrPodcastNotFound) {
+		if _, gerr := s.store.GetPodcastEpisode(epID); gerr != nil {
+			return control.NewError(control.CodeNotFound, fmt.Sprintf("episode %s not found", epID))
+		}
+		return control.NewError(control.CodeNotFound, fmt.Sprintf("no active download found for episode %s", epID))
+	}
+	if errors.Is(err, podcast.ErrInvalidURL) {
+		return control.NewError(control.CodeInvalidArgument, "episode media URL is invalid")
+	}
+	return control.NewError(control.CodeInternalError, control.SanitizeDownloadError(err.Error()))
 }
 
 // ControlExtendedHandler serves read-only library/search/transcript queries
@@ -764,6 +832,95 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 				EpisodeID: epID,
 				Action:    strings.TrimPrefix(method, "queue."),
 				Total:     len(q),
+			}, true, nil
+
+		case "downloads.list":
+			var p control.DownloadListParams
+			if err := decodeOptionalJSON(rawParams, &p); err != nil {
+				return nil, true, err
+			}
+			stateFilter := strings.TrimSpace(p.State)
+			if !control.IsValidDownloadStateFilter(stateFilter) {
+				return nil, true, control.NewError(control.CodeInvalidArgument, fmt.Sprintf("invalid download state %q", p.State))
+			}
+			limit, offset := clampControlPage(p.Limit, p.Offset, 50, 200)
+			all, err := s.store.ListPodcastDownloads()
+			if err != nil {
+				return nil, true, control.NewError(control.CodeInternalError, control.SanitizeDownloadError(err.Error()))
+			}
+			filtered := make([]control.DownloadSummary, 0, len(all))
+			for _, ep := range all {
+				summary := toDownloadSummaryFromDetail(ep)
+				if stateFilter != "" && summary.State != stateFilter {
+					continue
+				}
+				filtered = append(filtered, summary)
+			}
+			total := len(filtered)
+			items := []control.DownloadSummary{}
+			if offset < total {
+				end := min(offset+limit, total)
+				items = filtered[offset:end]
+			}
+			return control.DownloadPage{
+				Items:   items,
+				Total:   total,
+				Offset:  offset,
+				Limit:   limit,
+				HasMore: offset+len(items) < total,
+			}, true, nil
+
+		case "downloads.status":
+			var p control.DownloadEpisodeParams
+			if err := decodeOptionalJSON(rawParams, &p); err != nil {
+				return nil, true, err
+			}
+			epID := strings.TrimSpace(p.EpisodeID)
+			if epID == "" {
+				return nil, true, control.NewError(control.CodeInvalidArgument, "episodeId is required")
+			}
+			ep, err := s.store.GetPodcastEpisode(epID)
+			if err != nil {
+				return nil, true, mapDownloadControlError(s, epID, err)
+			}
+			return toDownloadSummaryFromDetail(ep), true, nil
+
+		case "downloads.enqueue", "downloads.pause", "downloads.cancel":
+			var p control.DownloadEpisodeParams
+			if err := decodeOptionalJSON(rawParams, &p); err != nil {
+				return nil, true, err
+			}
+			epID := strings.TrimSpace(p.EpisodeID)
+			if epID == "" {
+				return nil, true, control.NewError(control.CodeInvalidArgument, "episodeId is required")
+			}
+			if s.podcastMgr == nil {
+				return nil, true, control.NewError(control.CodeNotReady, "podcast download manager is not ready")
+			}
+			var (
+				outcome podcast.DownloadMutationOutcome
+				err     error
+			)
+			switch method {
+			case "downloads.enqueue":
+				outcome, err = s.podcastMgr.EnqueueDownloadWithOutcome(epID)
+			case "downloads.pause":
+				outcome, err = s.podcastMgr.PauseDownloadWithOutcome(epID)
+			case "downloads.cancel":
+				outcome, err = s.podcastMgr.CancelDownloadWithOutcome(epID)
+			}
+			if err != nil {
+				return nil, true, mapDownloadControlError(s, epID, err)
+			}
+			ep, err := s.store.GetPodcastEpisode(epID)
+			if err != nil {
+				return nil, true, mapDownloadControlError(s, epID, err)
+			}
+			return control.DownloadMutationResult{
+				EpisodeID: epID,
+				Action:    outcome.Action,
+				Changed:   outcome.Changed,
+				Download:  toDownloadSummaryFromRecord(ep, outcome.Download),
 			}, true, nil
 
 		default:

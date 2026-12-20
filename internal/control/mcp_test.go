@@ -2,6 +2,7 @@ package control
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -116,5 +117,134 @@ func TestMCPPermissionsNoToggleAndReconnect(t *testing.T) {
 	rawUp, _ := json.Marshal(respsUp[0].Result)
 	if strings.Contains(string(rawUp), `"isError":true`) || !strings.Contains(string(rawUp), `"Episode One"`) {
 		t.Fatalf("expected clean reconnect after restart, got %s", string(rawUp))
+	}
+}
+
+func TestMCPDownloadPermissionIsolation(t *testing.T) {
+	tr := newTestTransport(t, "mcp-dl.sock")
+	ext := func(_ context.Context, method string, params json.RawMessage) (any, bool, error) {
+		switch method {
+		case "downloads.list":
+			return DownloadPage{Items: []DownloadSummary{}, Total: 0, Offset: 0, Limit: 50}, true, nil
+		case "downloads.status":
+			return DownloadSummary{EpisodeID: "ep-17", State: "none", OfflineAvailable: false}, true, nil
+		case "downloads.enqueue":
+			return DownloadMutationResult{
+				EpisodeID: "ep-17",
+				Action:    "enqueued",
+				Changed:   true,
+				Download:  DownloadSummary{EpisodeID: "ep-17", State: "queued"},
+			}, true, nil
+		case "downloads.pause":
+			return DownloadMutationResult{
+				EpisodeID: "ep-17",
+				Action:    "paused",
+				Changed:   true,
+				Download:  DownloadSummary{EpisodeID: "ep-17", State: "paused"},
+			}, true, nil
+		case "downloads.cancel":
+			return DownloadMutationResult{
+				EpisodeID: "ep-17",
+				Action:    "cancelled",
+				Changed:   true,
+				Download:  DownloadSummary{EpisodeID: "ep-17", State: "cancelled"},
+			}, true, nil
+		default:
+			return nil, false, nil
+		}
+	}
+	srv := NewServer(tr, newFakeBackend(), ext)
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	// 1. Default read-only mode: exposes list_downloads + get_download, hides & rejects download mutations.
+	resps := runMCPExchange(t, tr, nil, []string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_downloads","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_download","arguments":{"episodeId":"ep-17"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"download_enqueue","arguments":{"episodeId":"ep-17"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"download_pause","arguments":{"episodeId":"ep-17"}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"download_cancel","arguments":{"episodeId":"ep-17"}}}`,
+	})
+	rawTools, _ := json.Marshal(resps[0].Result)
+	for _, want := range []string{`"list_downloads"`, `"get_download"`} {
+		if !strings.Contains(string(rawTools), want) {
+			t.Fatalf("read-only tools/list missing %s: %s", want, string(rawTools))
+		}
+	}
+	for _, hidden := range []string{`"download_enqueue"`, `"download_pause"`, `"download_cancel"`, `"download_remove"`} {
+		if strings.Contains(string(rawTools), hidden) {
+			t.Fatalf("read-only tools/list leaked %s: %s", hidden, string(rawTools))
+		}
+	}
+	for _, idx := range []int{1, 2} {
+		raw, _ := json.Marshal(resps[idx].Result)
+		if strings.Contains(string(raw), `"isError":true`) {
+			t.Fatalf("read-only download query[%d] failed: %s", idx, string(raw))
+		}
+	}
+	for _, idx := range []int{3, 4, 5} {
+		raw, _ := json.Marshal(resps[idx].Result)
+		if !strings.Contains(string(raw), `"isError":true`) || !strings.Contains(string(raw), CodePermissionDenied) || !strings.Contains(string(raw), "--allow-downloads") {
+			t.Fatalf("default mode mutation[%d] must require --allow-downloads, got %s", idx, string(raw))
+		}
+	}
+
+	// 2. --allow-library-writes MUST NOT unlock download mutations (strict separation).
+	resps = runMCPExchange(t, tr, []string{"--allow-library-writes"}, []string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"download_enqueue","arguments":{"episodeId":"ep-17"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"download_pause","arguments":{"episodeId":"ep-17"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"download_cancel","arguments":{"episodeId":"ep-17"}}}`,
+	})
+	rawTools, _ = json.Marshal(resps[0].Result)
+	if !strings.Contains(string(rawTools), `"queue_add"`) {
+		t.Fatalf("--allow-library-writes missing queue_add: %s", string(rawTools))
+	}
+	for _, hidden := range []string{`"download_enqueue"`, `"download_pause"`, `"download_cancel"`} {
+		if strings.Contains(string(rawTools), hidden) {
+			t.Fatalf("--allow-library-writes must not expose %s: %s", hidden, string(rawTools))
+		}
+	}
+	for _, idx := range []int{1, 2, 3} {
+		raw, _ := json.Marshal(resps[idx].Result)
+		if !strings.Contains(string(raw), `"isError":true`) || !strings.Contains(string(raw), CodePermissionDenied) || !strings.Contains(string(raw), "--allow-downloads") {
+			t.Fatalf("--allow-library-writes must deny download mutation[%d] with --allow-downloads, got %s", idx, string(raw))
+		}
+	}
+
+	// 3. --allow-downloads ONLY unlocks download_enqueue/pause/cancel (not library writes, not playback, no remove).
+	resps = runMCPExchange(t, tr, []string{"--allow-downloads"}, []string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"download_enqueue","arguments":{"episodeId":"ep-17"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"download_pause","arguments":{"episodeId":"ep-17"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"download_cancel","arguments":{"episodeId":"ep-17"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"queue_add","arguments":{"episodeId":"ep-17"}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"pause","arguments":{}}}`,
+	})
+	rawTools, _ = json.Marshal(resps[0].Result)
+	for _, want := range []string{`"download_enqueue"`, `"download_pause"`, `"download_cancel"`} {
+		if !strings.Contains(string(rawTools), want) {
+			t.Fatalf("--allow-downloads missing %s: %s", want, string(rawTools))
+		}
+	}
+	for _, hidden := range []string{`"queue_add"`, `"add_favorite"`, `"play"`, `"download_remove"`} {
+		if strings.Contains(string(rawTools), hidden) {
+			t.Fatalf("--allow-downloads leaked %s: %s", hidden, string(rawTools))
+		}
+	}
+	for _, idx := range []int{1, 2, 3} {
+		raw, _ := json.Marshal(resps[idx].Result)
+		if strings.Contains(string(raw), `"isError":true`) {
+			t.Fatalf("--allow-downloads call[%d] failed: %s", idx, string(raw))
+		}
+	}
+	for _, idx := range []int{4, 5} {
+		raw, _ := json.Marshal(resps[idx].Result)
+		if !strings.Contains(string(raw), `"isError":true`) || !strings.Contains(string(raw), CodePermissionDenied) {
+			t.Fatalf("--allow-downloads must deny non-download mutation[%d], got %s", idx, string(raw))
+		}
 	}
 }
