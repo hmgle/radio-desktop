@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"sync/atomic"
-	"time"
 )
 
 // Client sends versioned JSON requests over a Transport to the running
@@ -16,32 +15,28 @@ import (
 // (like the MCP stdio bridge) automatically survive desktop restarts.
 type Client struct {
 	transport Transport
-	timeout   time.Duration
-	seq       atomic.Uint64
+
+	seq atomic.Uint64
 }
 
 // NewClient creates a local control client.
 func NewClient(transport Transport) *Client {
 	return &Client{
 		transport: transport,
-		timeout:   5 * time.Second,
 	}
 }
 
 // Call executes one RPC request and unmarshals the server's data payload into out (if non-nil).
 func (c *Client) Call(ctx context.Context, method string, params any, out any) (Response, error) {
-	if c.timeout > 0 {
-		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, c.timeout)
-			defer cancel()
-		}
-	}
+	ctx, cancel := context.WithTimeout(ctx, methodTimeout(method))
+	defer cancel()
 	conn, err := c.transport.Dial(ctx)
 	if err != nil {
 		return Response{}, err
 	}
 	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)

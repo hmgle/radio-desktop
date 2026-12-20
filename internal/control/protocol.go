@@ -459,3 +459,21 @@ func isPlainNumber(s string) bool {
 	}
 	return digits > 0
 }
+
+const (
+	CodeRateLimited  = "rate_limited"
+	CodeInvalidFeed  = "invalid_feed"
+	CodeNoPublicFeed = "no_public_feed"
+	CodeExpiredToken = "expired_token"
+)
+
+func methodTimeout(method string) time.Duration {
+	switch method {
+	case "podcasts.search":
+		return 30 * time.Second
+	case "podcasts.preview", "podcasts.subscribe":
+		return 65 * time.Second
+	default:
+		return 5 * time.Second
+	}
+}

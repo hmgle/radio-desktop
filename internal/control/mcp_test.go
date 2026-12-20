@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 func runMCPExchange(t *testing.T, tr Transport, args []string, requests []string) []jsonRPCResponse {
@@ -245,6 +246,25 @@ func TestMCPDownloadPermissionIsolation(t *testing.T) {
 		raw, _ := json.Marshal(resps[idx].Result)
 		if !strings.Contains(string(raw), `"isError":true`) || !strings.Contains(string(raw), CodePermissionDenied) {
 			t.Fatalf("--allow-downloads must deny non-download mutation[%d], got %s", idx, string(raw))
+		}
+	}
+}
+
+func TestCapabilitiesAndMethodBudgets(t *testing.T) {
+	if methodTimeout("status") != 5*time.Second || methodTimeout("podcasts.preview") != 65*time.Second || methodTimeout("podcasts.search") != 30*time.Second {
+		t.Fatal("incorrect RPC deadlines")
+	}
+	tr := newTestTransport(t, "caps.sock")
+	srv := NewServer(tr, newFakeBackend(), nil)
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	out := runMCPExchange(t, tr, []string{"--allow-playback"}, []string{`{"id":1,"method":"tools/call","params":{"name":"get_capabilities"}}`})
+	b, _ := json.Marshal(out[0].Result)
+	for _, want := range []string{`"permissions":`, `"playback":true`, `"discovery":false`, `"subscriptions":false`, `"capabilities":[`, `"protocolVersion":1`} {
+		if !strings.Contains(string(b), want) {
+			t.Fatalf("missing %s in %s", want, b)
 		}
 	}
 }

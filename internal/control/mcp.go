@@ -9,20 +9,22 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 )
 
 const mcpProtocolVersion = "2025-11-25"
 
 // MCPOptions configures the stdio MCP server bridge (injectable for tests).
 type MCPOptions struct {
-	Transport          Transport
-	Stdin              io.Reader
-	Stdout             io.Writer
-	Stderr             io.Writer
-	Identity           Identity
-	AllowPlayback      bool
-	AllowLibraryWrites bool
-	AllowDownloads     bool
+	Transport                          Transport
+	Stdin                              io.Reader
+	Stdout                             io.Writer
+	Stderr                             io.Writer
+	Identity                           Identity
+	AllowPlayback                      bool
+	AllowLibraryWrites                 bool
+	AllowDownloads                     bool
+	AllowDiscovery, AllowSubscriptions bool
 }
 
 type mcpToolDef struct {
@@ -109,7 +111,7 @@ enqueue, pause, and cancel actions.
 		client:             NewClient(tr),
 		allowPlayback:      opts.AllowPlayback,
 		allowLibraryWrites: opts.AllowLibraryWrites,
-		allowDownloads:     opts.AllowDownloads,
+		allowDownloads:     opts.AllowDownloads, allowDiscovery: opts.AllowDiscovery, allowSubscriptions: opts.AllowSubscriptions,
 	}
 	if err := srv.serve(context.Background(), stdin, stdout); err != nil {
 		fmt.Fprintf(stderr, "radio-desktop mcp: %v\n", err)
@@ -119,14 +121,16 @@ enqueue, pause, and cancel actions.
 }
 
 type mcpServer struct {
-	client             *Client
-	allowPlayback      bool
-	allowLibraryWrites bool
-	allowDownloads     bool
+	client                             *Client
+	allowPlayback                      bool
+	allowLibraryWrites                 bool
+	allowDownloads                     bool
+	allowDiscovery, allowSubscriptions bool
 }
 
 func (m *mcpServer) allTools() []mcpToolDef {
 	return []mcpToolDef{
+		{Name: "get_capabilities", Description: "Inspect running app capabilities and this MCP server's enabled permissions.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}, Tier: "readonly"},
 		// Read-only tier (default)
 		{
 			Name:        "get_playback",
@@ -500,12 +504,28 @@ func (m *mcpServer) serve(ctx context.Context, stdin io.Reader, stdout io.Writer
 	reader := bufio.NewReaderSize(stdin, 64*1024)
 	enc := json.NewEncoder(stdout)
 	enc.SetEscapeHTML(false)
+	// Keep local commands ordered. Slow queries have a separate bounded lane
+	// so saturation never puts playback commands behind a network request.
+	slots := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var writeErr error
+	write := func(resp jsonRPCResponse) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if writeErr == nil {
+			writeErr = enc.Encode(resp)
+		}
+		return writeErr
+	}
+	defer wg.Wait()
 
 	for {
 		line, err := readBoundedLine(reader, MaxMessageBytes)
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				return nil
+				wg.Wait()
+				return writeErr
 			}
 			return err
 		}
@@ -515,7 +535,7 @@ func (m *mcpServer) serve(ctx context.Context, stdin io.Reader, stdout io.Writer
 		}
 		var req jsonRPCRequest
 		if err := json.Unmarshal([]byte(trimmed), &req); err != nil {
-			_ = enc.Encode(jsonRPCResponse{
+			_ = write(jsonRPCResponse{
 				JSONRPC: "2.0",
 				Error:   &jsonRPCError{Code: -32700, Message: "parse error"},
 			})
@@ -525,8 +545,25 @@ func (m *mcpServer) serve(ctx context.Context, stdin io.Reader, stdout io.Writer
 		if len(req.ID) == 0 || string(req.ID) == "null" {
 			continue
 		}
+		var call struct {
+			Name string `json:"name"`
+		}
+		if req.Method == "tools/call" && json.Unmarshal(req.Params, &call) == nil {
+			switch call.Name {
+			case "search_podcasts", "preview_podcast", "subscribe_podcast", "search_transcripts":
+				select {
+				case slots <- struct{}{}:
+					wg.Go(func() { defer func() { <-slots }(); _ = write(m.handleRequest(ctx, req)) })
+				default:
+					if err := write(jsonRPCResponse{JSONRPC: "2.0", ID: req.ID, Result: mcpToolResult(nil, NewError(CodeRateLimited, "too many pending queries"))}); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+		}
 		resp := m.handleRequest(ctx, req)
-		if err := enc.Encode(resp); err != nil {
+		if err := write(resp); err != nil {
 			return err
 		}
 	}
@@ -621,6 +658,15 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 	var rpcParams any
 
 	switch name {
+	case "get_capabilities":
+		var hello HelloResult
+		if _, err := m.client.Call(ctx, "hello", nil, &hello); err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		return mcpToolResult(struct {
+			HelloResult
+			Permissions map[string]bool `json:"permissions"`
+		}{hello, map[string]bool{"playback": m.allowPlayback, "downloads": m.allowDownloads, "libraryWrites": m.allowLibraryWrites, "discovery": m.allowDiscovery, "subscriptions": m.allowSubscriptions}}, nil)
 	case "get_playback":
 		rpcMethod = "status"
 	case "search_stations", "list_favorites", "search_episodes", "list_queue":

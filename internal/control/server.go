@@ -201,7 +201,7 @@ func (s *Server) serveConn(ctx context.Context, conn net.Conn) {
 			return
 		}
 
-		callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		callCtx, cancel := context.WithTimeout(ctx, methodTimeout(req.Method))
 		resp := s.dispatch(callCtx, req)
 		cancel()
 		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
@@ -355,7 +355,7 @@ func toAPIError(err error) *APIError {
 	if errors.Is(err, context.Canceled) {
 		return NewError(CodeTimeout, "request canceled")
 	}
-	return NewError(CodeInternalError, err.Error())
+	return NewError(CodeInternalError, "Radio Desktop operation failed")
 }
 
 func ptrEqual[T comparable](a, b *T) bool {
