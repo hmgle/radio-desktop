@@ -7,6 +7,8 @@ description: >-
   or structured notes of an episode, searches for where a topic or quote was
   mentioned, builds study notes or language-shadowing cards, or cross-references
   podcast discussions against code or notes.
+license: GPL-3.0-only
+compatibility: Requires Radio Desktop v0.7.0+ running on Linux or macOS with MCP or CLI access.
 ---
 
 # Radio Desktop Transcript
@@ -77,7 +79,14 @@ Choose the right resolution mode:
   1. Call `get_playback` first.
   2. Verify `mediaKind == "podcast"` and `episodeId != null`. (Live radio has
      no podcast transcript cache.)
-  3. Capture `episodeId`, `positionMs`, `durationMs`, `rate`, and `sessionId`.
+  3. Check for unsubscribed ephemeral auditions: if `episodeId` starts with
+     `ephemeral:` (or `get_transcript` returns `not_found` for the active
+     podcast episode), the user is auditioning an unsubscribed episode that is
+     not in the local SQLite library. It has no local transcript cache and
+     cannot enable **CC** until the user subscribes to the show in Radio
+     Desktop — report that clearly instead of claiming a missing cache or
+     database error.
+  4. Capture `episodeId`, `positionMs`, `durationMs`, `rate`, and `sessionId`.
 - **Fast episode-title lookup (user gave words from the episode title):**
   1. Call `search_episodes` with one concise literal substring (never `A OR B`;
      run separate queries for alternate keywords) and `limit: 20`.

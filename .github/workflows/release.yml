@@ -73,9 +73,9 @@ jobs:
           if [[ "$SIGN_MACOS" == false ]]; then
             cat >> "$notes" <<'EOF'
 
-          > **macOS** 此版本没有 Developer ID 签名和 Apple 公证，首次打开时可能被系统拦截。请先核对 `SHA256SUMS`，再参阅[安装说明](https://github.com/hmgle/radio-desktop/blob/main/README.zh-CN.md#安装与启动)。
+          > **macOS** 此版本没有 Developer ID 签名和 Apple 公证，首次打开时可能被系统拦截。请先核对 `SHA256SUMS`，再参阅[安装说明](https://github.com/hmgle/radio-desktop/blob/main/README.zh-CN.md#安装)。
           >
-          > **macOS** This release lacks Developer ID signing and Apple notarization. Gatekeeper may block first launch. Verify `SHA256SUMS` and see the [installation instructions](https://github.com/hmgle/radio-desktop#get-started).
+          > **macOS** This release lacks Developer ID signing and Apple notarization. Gatekeeper may block first launch. Verify `SHA256SUMS` and see the [installation instructions](https://github.com/hmgle/radio-desktop#install).
           EOF
           fi
       - uses: actions/download-artifact@v7

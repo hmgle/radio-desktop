@@ -77,7 +77,7 @@ Note:
 | `stale_session` | Playback changed or stopped since `sessionId` was read | Re-read `get_playback` and report the change before acting. |
 | `busy_playing` | `ifIdle` was set while playback is `playing` or `connecting` | Respect active listening; tell the user what is playing and ask. |
 | `not_ready` | Main WebView is still loading or reloading | Retry once after a short delay or report temporary unavailability. |
-| `not_found` | Station UUID, episode ID, or active podcast episode missing | Re-query with `search_stations` / `search_episodes` / `get_playback`. |
+| `not_found` | Station UUID, episode ID, or active subscribed episode missing (including `ephemeral:` unsubscribed auditions) | Re-query with `search_stations` / `search_episodes` / `get_playback`; for `ephemeral:` auditions, note that transcripts and queue require subscribing first. |
 | `invalid_argument` | Malformed offset, rate outside `0.5..3.0`, or missing field | Fix parameter format (e.g. signed offset, ms integers) and retry. |
 | `invalid_time_range` | Transcript `from >= to` or negative bounds | Correct time bounds so `0 <= fromMs < toMs`. |
 | `version_mismatch` | CLI/MCP binary protocol differs from running desktop app | Ask the user to restart Radio Desktop so binary and app match. |

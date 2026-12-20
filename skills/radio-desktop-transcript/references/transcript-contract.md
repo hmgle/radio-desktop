@@ -4,7 +4,7 @@
 
 | Parameter (MCP) | CLI Flag (`radio-desktop ctl transcript [episode_id]`) | Constraints & Notes |
 | --- | --- | --- |
-| `episodeId` | Positional `[episode_id]` | Defaults to active subscribed episode. **If set, backend does NOT read current `positionMs`**, so also pass `fromMs`/`toMs` or `aroundMs` when querying near a timestamp. |
+| `episodeId` | Positional `[episode_id]` | Defaults to active subscribed episode. Ephemeral unsubscribed auditions (`ephemeral:<hex>`) are not stored in SQLite and return `not_found`. **If set, backend does NOT read current `positionMs`**, so also pass `fromMs`/`toMs` or `aroundMs` when querying near a timestamp. |
 | `fromMs` | `--from <TIME>` | `>= 0`; CLI accepts `90s`, `01:30`, `01:02:03.5`, or seconds |
 | `toMs` | `--to <TIME>` | Must satisfy `fromMs < toMs` (else `invalid_time_range`) |
 | `aroundMs` | `--around <TIME>` | Ignored if `fromMs` or `toMs` is set; defaults to `positionMs` **only when `episodeId` is omitted** (otherwise `0`) |
@@ -18,7 +18,7 @@
 {
   "id": "ep-123",
   "kind": "podcast",
-  "source": "whisper-tiny:auto:5:clip1",
+  "source": "sensevoice-small-int8:auto:5:clip1",
   "coverage": "partial",
   "status": "ok",
   "requested_from_ms": 0,

@@ -7,6 +7,8 @@ description: >-
   mood, country, language, or bitrate, search subscribed podcasts by show name
   or episode title, check unfinished episodes, build a time-budgeted listening
   queue, or manage favorites and Up Next.
+license: GPL-3.0-only
+compatibility: Requires Radio Desktop v0.7.0+ running on Linux or macOS with MCP or CLI access.
 ---
 
 # Radio Desktop Library

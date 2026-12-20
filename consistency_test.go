@@ -187,7 +187,6 @@ func TestAgentSkillsStructureAndControlCoverage(t *testing.T) {
 	}
 
 	nameRe := regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
-	mdLinkRe := regexp.MustCompile(`\]\(([^)\s]+)\)`)
 
 	var skillCount int
 	var allSkillDocs strings.Builder
@@ -197,7 +196,8 @@ func TestAgentSkillsStructureAndControlCoverage(t *testing.T) {
 			continue
 		}
 		skillDir := entry.Name()
-		skillPath := filepath.Join("skills", skillDir, "SKILL.md")
+		skillRoot := filepath.Join("skills", skillDir)
+		skillPath := filepath.Join(skillRoot, "SKILL.md")
 		data, err := os.ReadFile(skillPath)
 		if err != nil {
 			t.Fatalf("skill directory %q missing SKILL.md: %v", skillDir, err)
@@ -220,63 +220,30 @@ func TestAgentSkillsStructureAndControlCoverage(t *testing.T) {
 		if fmDesc == "" {
 			t.Errorf("%s frontmatter missing description", skillPath)
 		}
+
+		// Collect Markdown docs inside each skill directory (excluding skills/README.md)
+		// so MCP tool coverage guarantees every tool is documented in an actual skill.
+		err = filepath.WalkDir(skillRoot, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if !d.IsDir() && strings.HasSuffix(path, ".md") {
+				content, readErr := os.ReadFile(path)
+				if readErr != nil {
+					return readErr
+				}
+				allSkillDocs.Write(content)
+				allSkillDocs.WriteByte('\n')
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", skillRoot, err)
+		}
 	}
 
 	if skillCount == 0 {
 		t.Fatal("expected at least one skill directory under skills/")
-	}
-
-	// Verify all local links inside skills/**/*.md and main user docs resolve.
-	docPaths := []string{
-		"README.md",
-		"README.zh-CN.md",
-		"docs/user-guide.md",
-		"docs/user-guide.zh-CN.md",
-		"docs/agent-skills.md",
-		"docs/agent-skills.zh-CN.md",
-	}
-	err = filepath.WalkDir("skills", func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if !d.IsDir() && strings.HasSuffix(path, ".md") {
-			docPaths = append(docPaths, path)
-			content, readErr := os.ReadFile(path)
-			if readErr != nil {
-				return readErr
-			}
-			allSkillDocs.Write(content)
-			allSkillDocs.WriteByte('\n')
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("walk skills: %v", err)
-	}
-
-	for _, docPath := range docPaths {
-		data, err := os.ReadFile(docPath)
-		if err != nil {
-			t.Fatalf("read %s: %v", docPath, err)
-		}
-		baseDir := filepath.Dir(docPath)
-		for _, match := range mdLinkRe.FindAllStringSubmatch(string(data), -1) {
-			raw := match[1]
-			if strings.HasPrefix(raw, "#") || strings.Contains(raw, "://") || strings.HasPrefix(raw, "mailto:") {
-				continue
-			}
-			cleanPath := raw
-			if idx := strings.IndexByte(cleanPath, '#'); idx >= 0 {
-				cleanPath = cleanPath[:idx]
-			}
-			if cleanPath == "" {
-				continue
-			}
-			target := filepath.Join(baseDir, filepath.FromSlash(cleanPath))
-			if _, statErr := os.Stat(target); statErr != nil {
-				t.Errorf("%s has broken local link %q (resolved %s): %v", docPath, raw, target, statErr)
-			}
-		}
 	}
 
 	// Ensure every MCP tool defined in internal/control/mcp.go is documented in skills/.
@@ -448,6 +415,46 @@ func githubHeadingSlugs(markdown string) map[string]bool {
 	return slugs
 }
 
+// stripMarkdownFencedCodeBlocks removes fenced code blocks (``` or ~~~)
+// so link/anchor checks ignore example snippets inside code fences.
+func stripMarkdownFencedCodeBlocks(markdown string) string {
+	var out strings.Builder
+	inFence := false
+	fenceChar := byte(0)
+
+	for _, rawLine := range strings.Split(strings.ReplaceAll(markdown, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			ch := trimmed[0]
+			if !inFence {
+				inFence = true
+				fenceChar = ch
+			} else if ch == fenceChar {
+				inFence = false
+				fenceChar = 0
+			}
+			continue
+		}
+		if inFence {
+			continue
+		}
+		out.WriteString(rawLine)
+		out.WriteByte('\n')
+	}
+	return out.String()
+}
+
+func TestStripMarkdownFencedCodeBlocks(t *testing.T) {
+	md := "Real [link](README.md)\n```md\nFake [broken](does-not-exist.md)\n<img src=\"missing.png\">\n```\nAfter [ok](LICENSE)\n"
+	stripped := stripMarkdownFencedCodeBlocks(md)
+	if strings.Contains(stripped, "does-not-exist.md") || strings.Contains(stripped, "missing.png") {
+		t.Fatalf("fenced block content was not stripped: %q", stripped)
+	}
+	if !strings.Contains(stripped, "README.md") || !strings.Contains(stripped, "LICENSE") {
+		t.Fatalf("prose links were stripped unexpectedly: %q", stripped)
+	}
+}
+
 func TestPublicDocsLinksAnchorsAndSchemaVersion(t *testing.T) {
 	docPaths := []string{
 		"README.md",
@@ -493,7 +500,7 @@ func TestPublicDocsLinksAnchorsAndSchemaVersion(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", docPath, err)
 		}
-		content := string(data)
+		content := stripMarkdownFencedCodeBlocks(string(data))
 		baseDir := filepath.Dir(filepath.FromSlash(docPath))
 
 		var refs []string

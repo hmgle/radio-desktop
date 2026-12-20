@@ -7,6 +7,8 @@ description: >-
   playing, wants to play, pause, stop, rewind, skip, seek to a timestamp, adjust
   podcast playback speed, switch to a radio station, or wire Radio Desktop into
   desktop status bars and window-manager shortcuts.
+license: GPL-3.0-only
+compatibility: Requires Radio Desktop v0.7.0+ running on Linux or macOS with MCP or CLI access.
 ---
 
 # Radio Desktop Control
@@ -103,7 +105,8 @@ Follow these rules on every playback interaction:
    - `idle`: state that nothing is currently playing.
    - `radio`: station/track `title`, `showTitle`, `state`, and `stationUuid`
      (optionally include a clickable `radiodesktop://station/<stationUuid>` link
-     for directory stations).
+     for directory stations only — skip `stationUuid` values prefixed with
+     `custom-`, which are local custom stations).
    - `podcast`: episode `title`, `showTitle`, formatted `positionMs` /
      `durationMs`, `rate`, and `state`.
 3. If `source` is `"backend_snapshot"`, mention that the snapshot came from the

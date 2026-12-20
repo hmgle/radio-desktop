@@ -1,6 +1,6 @@
 # Screenshots
 
-Captured on 2026-12-20 from the Linux desktop build (version 0.7.0, `feat/agent-skills` branch), using a 1200 × 820 window (`1198 × 818` content area) and the light theme. Each README shows three views in its own language:
+Captured on 2026-12-20 from the Linux desktop build (version 0.7.0), using a 1200 × 820 window (`1198 × 818` content area) and the light theme. Each README shows three views in its own language:
 
 | View | English | Simplified Chinese |
 | --- | --- | --- |
