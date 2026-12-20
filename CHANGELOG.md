@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.7.5 — 2026-12-20
+
+### CLI / MCP 本地语音转写控制、分享链接本地解析与独立转写权限
+
+- **本地语音环境诊断、模型状态与异步播客转写控制（`--allow-transcription`）**：
+  - 新增默认只读接口 `speech_doctor`（CLI：`radio-desktop ctl speech doctor`）、`list_speech_models`（CLI：`speech models`）和 `get_transcription_status`（CLI：`transcription status <episode_id>`），并在 `episodes.get` 与任务状态中返回脱敏字幕可用性摘要（`transcriptCoverage`、`transcriptSource`、`hasFeedTranscript`），不泄露本地文件路径、媒体直链或原始诊断错误。
+  - 新增独立 MCP 权限档 `--allow-transcription`，开放 `fetch_feed_transcript`（CLI：`transcription fetch <episode_id>`，显式拉取并缓存订阅源官方 VTT/SRT 字幕，失败后不会自动启动高 CPU 本地 ASR）、`start_transcription`（CLI：`transcription start <episode_id>`，从 0 毫秒起异步启动并复用已有本地模型、运行环境与断点，不修改播放状态、播放进度或窗口焦点）及 `cancel_transcription`（CLI：`transcription cancel <episode_id>`）；模型安装与删除继续保持仅 GUI 可操作。
+  - 保持 `get_transcript` 与 `search_transcripts` 严格离线只读，并补齐已订阅单集校验、字幕文本脱敏与部分缓存来源归一化；启动与拉取前实施双检缓存保护与并发协调（与导入、下载互斥，已有完整缓存幂等返回 `already_complete`，同集在途返回 `already_transcribing`，损坏缓存拒绝覆盖并返回 `transcript_unreadable`，他集/下载冲突分别返回 `busy_transcribing` / `busy_downloading`），并将预检、诊断与 RSS 字幕获取配置为 90 秒超时与 MCP 慢查询车道，确保后台任务不受短连接断开影响且不阻塞播放控制。
+- **纯本地分享链接解析（`resolve_link` / `ctl resolve`）**：
+  - 新增默认只读 `resolve_link`（CLI：`radio-desktop ctl resolve <radiodesktop://...>`），复用既有 URI 解析器与本地 SQLite 匹配已订阅播客单集、节目、电台、自定义电台及可选 `?t=` 时间戳，全程零网络请求、不回显敏感流或音频地址，避免 AI Agent 为定位已订阅节目额外请求远程 RSS。
+- **Agent Skills 与双语文档更新**：
+  - 同步更新 `capabilities`、`skills/radio-desktop-transcript`、`skills/radio-desktop-library`、`skills/radio-desktop-control` 及其参考文档、中英文 Agent Skills 与用户指南，明确播客链接解析 → 查缓存 → 优先拉取官方字幕 → 授权后复用应用原生 ASR 的完整工作流，并明确禁止未经用户单独授权自行下载外部模型、音频或搭建独立转写环境。
+
+### 升级前请注意
+
+- 从 `0.6.5`–`0.7.4` 升级时数据库结构保持 v5 不变；从 `0.6.4` 及更早版本升级时，首次启动仍会自动将本地数据库升级至 v5，**旧版无法打开升级后的数据库**。如需保留回退能力，请在升级前完全退出应用，按[备份说明](https://github.com/hmgle/radio-desktop/blob/v0.7.5/docs/user-guide.zh-CN.md)备份整个数据目录。
+
+**Before upgrading** — Upgrading from `0.6.5`–`0.7.4` keeps the existing schema v5 database unchanged. Upgrading from `0.6.4` or earlier migrates the local database to schema v5 on first launch, which older versions cannot open; quit the app and [back up the entire data directory](https://github.com/hmgle/radio-desktop/blob/v0.7.5/docs/user-guide.md) beforehand to preserve downgrade capability.
+
+### 验证范围
+
+- 后端完成 Go 全量单元测试（含音频隔离、并发竞态 `-race`、Unix socket 跨客户端完整链路集成测试、权限与脱敏校验、Skills/公开文档一致性校验与 Windows 交叉编译校验）、生成文件与第三方许可声明校验、发布脚本校验及前端类型检查/单元测试/生产构建；Windows 本地控制传输暂未实现，Windows 安装程序未签名，macOS 未配置 Developer ID 签名与公证，macOS Intel 真机使用已安装 SenseVoice 模型端到端转写长音频、Windows 实机安装、原生 WebView 实机音频播放与跨版本应用内更新仍需实机验证。
+
 ## 0.7.4 — 2026-12-20
 
 ### CLI 路径解析与配置辅助、Linux 命令软链接与 Fake-IP 播客目录兼容
