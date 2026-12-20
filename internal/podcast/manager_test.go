@@ -1647,6 +1647,19 @@ func TestDownloadCancelStagingCleanupFailureRetryAndNoResume(t *testing.T) {
 		t.Fatalf("idempotent cancel after cleanup unexpected: %+v err=%v", res4, err)
 	}
 
+	// 4b. Dangling symlink at .part must be removed (not skipped as missing by os.Stat).
+	danglingTarget := filepath.Join(t.TempDir(), "does-not-exist.part")
+	if err := os.Symlink(danglingTarget, partPath); err != nil {
+		t.Fatalf("create dangling symlink: %v", err)
+	}
+	resLink, err := mgr.CancelDownloadWithOutcome(ep.ID)
+	if err != nil || resLink.Action != model.DownloadCancelled || !resLink.Changed {
+		t.Fatalf("cancel on dangling symlink .part failed: %+v err=%v", resLink, err)
+	}
+	if _, lerr := os.Lstat(partPath); !os.IsNotExist(lerr) {
+		t.Fatalf("dangling symlink .part was left behind, Lstat err=%v", lerr)
+	}
+
 	// 5. Even if a residual .part reappears before re-enqueue, cleared validators prevent Range resume.
 	if err := os.WriteFile(partPath, []byte("corrupt-residual-prefix"), 0o600); err != nil {
 		t.Fatal(err)

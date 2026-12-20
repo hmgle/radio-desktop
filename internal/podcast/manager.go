@@ -1130,15 +1130,6 @@ func (m *Manager) RemoveDownload(episodeID string) error {
 
 func removePartialFilesStrict(paths []string) (removedAny bool, firstErr error) {
 	for _, p := range paths {
-		if _, statErr := os.Stat(p); statErr != nil {
-			if os.IsNotExist(statErr) {
-				continue
-			}
-			if firstErr == nil {
-				firstErr = statErr
-			}
-			continue
-		}
 		if err := os.Remove(p); err != nil {
 			if os.IsNotExist(err) {
 				continue
