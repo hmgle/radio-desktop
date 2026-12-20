@@ -93,7 +93,7 @@ flowchart LR
   MainUI["Main Window\nReact / Zustand + WebView Audio / hls.js"]
   Overlay["Desktop Caption Overlay\n(independent window)"]
   Service["Go Application Service\nCatalog · Podcasts · Network · ICY · Control"]
-  Storage[("Local Data\nSQLite v5 · Offline Audio · Cache · Models")]
+  Storage[("Local Data\nSQLite · Offline Audio · Cache · Models")]
   Worker["Isolated Speech Worker\n(sherpa-onnx + Silero VAD)"]
   Net["External Services\nRadio Browser · Streams · RSS / Apple · Updates"]
   Desktop["OS Integration\nTray · Media Keys · Now Playing · radiodesktop://"]
@@ -109,7 +109,7 @@ flowchart LR
   Control -->|Per-user Unix IPC| Service
 ```
 
-Catalog data, favorites, history, podcast metadata, and preferences live locally in SQLite v5 (`radio.db`), while offline podcast audio, cached transcripts, and optional speech models are stored as separate files. Cached browsing and **downloaded podcast episodes** work offline; live radio streams, un-downloaded podcasts, directory sync, and click reports (sent to Radio Browser when a directory station starts playing) require an internet connection. See [network and local data](docs/user-guide.md#network-and-local-data) for privacy and backup details, and the [architecture guide](docs/development.md#architecture) for detailed media/network, transcription/caption, and control/deep-link flows.
+Catalog data, favorites, history, podcast metadata, and preferences live locally in SQLite (`radio.db`), while offline podcast audio, cached transcripts, and optional speech models are stored as separate files. Cached browsing and **downloaded podcast episodes** work offline; live radio streams, un-downloaded podcasts, directory sync, and click reports (sent to Radio Browser when a directory station starts playing) require an internet connection. See [network and local data](docs/user-guide.md#network-and-local-data) for privacy and backup details, and the [architecture guide](docs/development.md#architecture) for detailed media/network, transcription/caption, and control/deep-link flows.
 
 ## Contributing
 

@@ -91,7 +91,7 @@ flowchart LR
   MainUI["主窗口\nReact / Zustand + WebView Audio / hls.js"]
   Overlay["桌面悬浮字幕\n（独立窗口）"]
   Service["Go 应用服务\n目录 · 播客 · 网络 · ICY · 本地控制"]
-  Storage[("本地数据\nSQLite v5 · 离线音频 · 字幕缓存 · 模型")]
+  Storage[("本地数据\nSQLite · 离线音频 · 字幕缓存 · 模型")]
   Worker["独立语音 Worker\n(sherpa-onnx + Silero VAD)"]
   Net["外部网络服务\nRadio Browser · 音频流 · RSS / Apple · 更新"]
   Desktop["桌面与系统集成\n托盘 · 媒体键 · Now Playing · radiodesktop://"]
@@ -107,7 +107,7 @@ flowchart LR
   Control -->|用户私有 Unix IPC| Service
 ```
 
-电台目录、收藏、历史、播客元数据与偏好保存在本地 SQLite v5（`radio.db`），离线播客音频、字幕缓存与可选语音模型则分目录存放于磁盘。缓存浏览与**已下载播客单集**支持离线使用；收听直播电台、未下载播客、同步目录及上报点击（目录电台起播时向 Radio Browser 上报一次）需要网络连接。隐私与备份见[网络与本地数据](docs/user-guide.zh-CN.md#网络与本地数据)，播放网络路径、转写字幕管线及外部控制与深链专题图见[开发指南架构章节](docs/development.md#architecture)。
+电台目录、收藏、历史、播客元数据与偏好保存在本地 SQLite（`radio.db`），离线播客音频、字幕缓存与可选语音模型则分目录存放于磁盘。缓存浏览与**已下载播客单集**支持离线使用；收听直播电台、未下载播客、同步目录及上报点击（目录电台起播时向 Radio Browser 上报一次）需要网络连接。隐私与备份见[网络与本地数据](docs/user-guide.zh-CN.md#网络与本地数据)，播放网络路径、转写字幕管线及外部控制与深链专题图见[开发指南架构章节](docs/development.md#architecture)。
 
 ## 参与贡献
 
