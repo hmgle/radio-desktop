@@ -18,7 +18,7 @@
 {
   "id": "ep-123",
   "kind": "podcast",
-  "source": "sensevoice-small-int8:auto:5:clip1",
+  "source": "local-asr",
   "coverage": "partial",
   "status": "ok",
   "requested_from_ms": 0,
@@ -38,9 +38,7 @@ Actual `source` values emitted by Radio Desktop:
 - Complete cache (`coverage == "complete"`): `"feed"` (RSS `<podcast:transcript>`),
   `"import"` (user-imported `.vtt`/`.srt` — note `"import"`, not `"imported"`),
   or `"local-asr"` (finished on-device transcription).
-- Partial checkpoint (`coverage == "partial"`): typically a speech config key
-  from `SpeechConfig.SourceKey()` such as `"<model>:<language>:<maxSegmentSecs>:clip1"`
-  (falls back to `"local-asr"` only if empty).
+- Partial checkpoints use `"local-asr"`. Older desktops may return a speech configuration key.
 - Missing cache (`coverage == "none"`): `null`.
 
 ## `coverage` × `status` Decision Matrix
@@ -56,10 +54,37 @@ Note: `status` is decided from `total` (all cues matching `[fromMs, toMs]`), not
 | `complete` | `no_speech` | `source: "local-asr"` covered the window and detected no speech | Report silence / music / no speech detected. |
 | `complete` | `uncovered` | Requested `fromMs >= endMs` (past EOF of the cached transcript) | Report that the requested timestamp is past the end of the episode; do **not** suggest re-transcribing. |
 | `partial` | `ok` (`total > 0`) | At least one cue matched, **even if only part of the requested window is covered** | Answer from returned cues (re-checking `offset < total` if `items` is empty) **and** compare `[requested_from_ms, requested_to_ms]` against `covered_ranges_ms` to disclose any uncovered sub-ranges. |
-| `partial` | `ok` (`total == 0`) | Requested window is fully covered by a partial checkpoint whose `source` is a speech config key (not literal `"local-asr"`), with 0 cues | Report no cues detected in that covered interval (not a cache miss), and note overall `coverage` is `partial`. |
+| `partial` | `ok` (`total == 0`) | Requested window is fully covered by a partial ASR checkpoint with zero matching cues | Report no cues detected in that covered interval (not a cache miss), and note overall `coverage` is `partial`. |
 | `partial` | `no_speech` | Requested window is fully covered with literal `source: "local-asr"` and 0 cues | Report silence / no speech detected in that covered interval, and note overall `coverage` is `partial`. |
 | `partial` | `uncovered` | `total == 0` and requested window is past `endMs` or not fully covered by `covered_ranges_ms` (may be completely uncovered or only partially covered with 0 cues) | Check `covered_ranges_ms` and episode duration first: if past EOF, report past-EOF without suggesting transcription; otherwise report the uncovered gap alongside cached ranges and mention **CC** or `.vtt`/`.srt` import. |
-| `none` | `missing` | No cached transcript exists for this episode | Inform the user clearly; suggest opening the episode in Radio Desktop and enabling **CC** / local transcription or importing `.vtt`/`.srt`. |
+| `none` | `missing` | No cached transcript exists for this episode | Check for feed captions and authorized ASR before suggesting in-app CC or import. |
+
+## Caption acquisition and progress
+
+Use `get_capabilities` or `ctl capabilities --json` to check app support.
+The MCP response also includes `permissions.transcription`. All episode tools
+below take only `episodeId`. Model management stays in desktop settings.
+
+| MCP | CLI after `ctl` | App capability | Effect |
+| --- | --- | --- | --- |
+| `resolve_link` | `resolve "$link" --json` | `links.resolve` | Local lookup by `link` |
+| `speech_doctor` | `speech doctor --json` | `speech.doctor` | Check `ready`, `modelId`, `modelOk`, `platformSupported`, `runtimeOk`, `runtimeUnchecked` and optional `ffmpegOk` |
+| `list_speech_models` | `speech models --json` | `speech.models` | Selectable models in `items`. `present` includes shared VAD files. Check readiness separately. |
+| `get_transcription_status` | `transcription status ID --json` | `transcription.status` | Local coverage, supported feed caption flag and latest job progress |
+| `fetch_feed_transcript` | `transcription fetch ID --json` | `transcription.fetch` | Fetch VTT/SRT and cache it. No ASR fallback. |
+| `start_transcription` | `transcription start ID --json` | `transcription.start` | Async ASR, no playback changes |
+| `cancel_transcription` | `transcription cancel ID --json` | `transcription.cancel` | Request cancellation for this episode |
+
+The final three require `--allow-transcription`. Inspect `action` and `changed`.
+`fetched`, `started` and `cancel_requested` indicate a change. `already_complete`,
+`already_transcribing` and `not_running` leave the episode unchanged.
+`busy_transcribing` or `busy_downloading` means wait. Do not cancel unrelated work.
+
+The desktop tracks one job. Its `status` can be `idle`, `preparing`, `loading`,
+`generating`, `done`, `failed` or `cancelled`. `busyElsewhere` signals a different
+active episode. Job position is independent of playback progress. Even a
+successful silent job may have no captions. Use `transcriptCoverage` for the
+persisted result and `get_transcript` for time ranges and text.
 
 ## Structured Output Templates
 

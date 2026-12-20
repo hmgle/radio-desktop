@@ -1476,11 +1476,8 @@ func (s *Service) PodcastDeleteBookmark(bookmarkID string) error {
 
 // PodcastLoadTranscript returns cached or RSS-linked timed WebVTT/SRT captions.
 func (s *Service) PodcastLoadTranscript(ctx context.Context, episodeID string) ([]model.PodcastTranscriptCue, error) {
-	ep, err := s.store.GetPodcastEpisode(episodeID)
-	if err != nil {
-		return nil, err
-	}
-	return s.ensurePodcastClient().LoadTranscript(ctx, s.podcastDataDir(), ep.PodcastEpisode)
+	snap, err := s.PodcastLoadTranscriptDetailed(ctx, episodeID)
+	return snap.Cues, err
 }
 
 // PodcastImportTranscriptDialog opens a native file picker for a UTF-8 .vtt/.srt

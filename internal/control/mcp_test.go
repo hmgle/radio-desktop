@@ -253,7 +253,7 @@ func TestMCPDownloadPermissionIsolation(t *testing.T) {
 
 func TestCapabilitiesAndMethodBudgets(t *testing.T) {
 	for method, seconds := range map[string]time.Duration{
-		"status": 5, "transcript.search": 20, "podcasts.search": 30,
+		"transcription.start": 90, "transcription.fetch": 90, "transcription.cancel": 5, "transcription.status": 5, "speech.doctor": 90, "status": 5, "transcript.search": 20, "podcasts.search": 30,
 		"podcasts.preview": 65, "podcasts.subscribe": 65,
 	} {
 		want := seconds * time.Second
@@ -311,11 +311,16 @@ func TestDiscoveryPermissionsAndResponsivePlayback(t *testing.T) {
 			}
 		}
 	}
+	testSlowTool(t, "--allow-discovery", "search_podcasts", "podcasts.search", `{"query":"story"}`)
+}
+
+func testSlowTool(t *testing.T, flag, name, methodName, args string) {
+	t.Helper()
 	tr := newTestTransport(t, "slow.sock")
 	started, release := make(chan struct{}), make(chan struct{})
 	srv := NewServer(tr, newFakeBackend(), func(ctx context.Context, method string, _ json.RawMessage) (any, bool, error) {
 		deadline, _ := ctx.Deadline()
-		if method != "podcasts.search" || time.Until(deadline) < 20*time.Second {
+		if method != methodName || time.Until(deadline) < 20*time.Second {
 			t.Error("wrong deadline or method", method)
 		}
 		close(started)
@@ -335,13 +340,13 @@ func TestDiscoveryPermissionsAndResponsivePlayback(t *testing.T) {
 	defer recv.Close()
 	done := make(chan int, 1)
 	go func() {
-		done <- RunMCP([]string{"--allow-discovery"}, MCPOptions{Transport: tr, Stdin: in, Stdout: out})
+		done <- RunMCP([]string{flag}, MCPOptions{Transport: tr, Stdin: in, Stdout: out})
 	}()
-	io.WriteString(send, `{"id":1,"method":"tools/call","params":{"name":"search_podcasts","arguments":{"query":"story"}}}`+"\n")
+	io.WriteString(send, `{"id":1,"method":"tools/call","params":{"name":"`+name+`","arguments":`+args+`}}`+"\n")
 	select {
 	case <-started:
 	case <-time.After(time.Second):
-		t.Fatal("search not started")
+		t.Fatal(name, "not started")
 	}
 	go func() {
 		io.WriteString(send, `{"id":2,"method":"tools/call","params":{"name":"get_playback"}}`+"\n")
@@ -361,5 +366,129 @@ func TestDiscoveryPermissionsAndResponsivePlayback(t *testing.T) {
 	}
 	if code := <-done; code != 0 {
 		t.Fatal(code)
+	}
+}
+
+func TestResolveLinkTool(t *testing.T) {
+	tr := newTestTransport(t, "link.sock")
+	srv := NewServer(tr, newFakeBackend(), func(_ context.Context, method string, raw json.RawMessage) (any, bool, error) {
+		if method != "links.resolve" || string(raw) != `{"link":"radiodesktop://station/example"}` {
+			t.Errorf("%s %s", method, raw)
+		}
+		return LinkMatch{Kind: "station"}, true, nil
+	})
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	resps := runMCPExchange(t, tr, nil, []string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"resolve_link","arguments":{"link":"radiodesktop://station/example"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"resolve_link","arguments":{"url":"secret"}}}`,
+	})
+	for i, want := range []string{`"matched":false`, CodeInvalidArgument} {
+		raw, _ := json.Marshal(resps[i].Result)
+		if !strings.Contains(string(raw), want) || strings.Contains(string(raw), "secret") {
+			t.Fatal(string(raw))
+		}
+	}
+}
+
+func TestMCPSpeechQueries(t *testing.T) {
+	tr := newTestTransport(t, "speech.sock")
+	srv := NewServer(tr, newFakeBackend(), func(_ context.Context, method string, raw json.RawMessage) (any, bool, error) {
+		return map[string]any{"method": method, "params": raw}, true, nil
+	})
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	m := mcpServer{client: NewClient(tr)}
+	for name, method := range map[string]string{"speech_doctor": "speech.doctor", "list_speech_models": "speech.models", "get_transcription_status": "transcription.status"} {
+		tool, ok := m.findTool(name)
+		if !ok || tool.Tier != "readonly" || tool.InputSchema["additionalProperties"] != false {
+			t.Fatal(tool)
+		}
+		var raw json.RawMessage
+		if method == "transcription.status" {
+			raw = []byte(`{"episodeId":"ep"}`)
+		}
+		b, _ := json.Marshal(m.invokeTool(t.Context(), name, raw))
+		if !strings.Contains(string(b), method) {
+			t.Fatal(string(b))
+		}
+		b, _ = json.Marshal(m.invokeTool(t.Context(), name, []byte(`{"url":"secret"}`)))
+		if !strings.Contains(string(b), CodeInvalidArgument) || strings.Contains(string(b), "secret") {
+			t.Fatal(string(b))
+		}
+	}
+}
+
+func TestTranscriptionPermissionAndSchema(t *testing.T) {
+	tr := newTestTransport(t, "jobs.sock")
+	srv := NewServer(tr, newFakeBackend(), func(ctx context.Context, method string, raw json.RawMessage) (any, bool, error) {
+		if string(raw) != `{"episodeId":"id"}` {
+			t.Errorf("unexpected args %s", raw)
+		}
+		return map[string]any{"method": method}, true, nil
+	})
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	others := []string{"--allow-playback", "--allow-library-writes", "--allow-downloads", "--allow-discovery", "--allow-subscriptions"}
+	for _, flags := range [][]string{nil, others, {"--allow-transcription"}} {
+		allowed := len(flags) == 1
+		out := runMCPExchange(t, tr, flags, []string{`{"id":1,"method":"tools/list"}`, `{"id":2,"method":"tools/call","params":{"name":"get_capabilities"}}`})
+		list, _ := json.Marshal(out[0].Result)
+		caps, _ := json.Marshal(out[1].Result)
+		if strings.Contains(string(caps), `"transcription":true`) != allowed || !strings.Contains(string(caps), `"transcription":`) {
+			t.Fatal(string(caps))
+		}
+		for _, name := range []string{"speech_doctor", "list_speech_models", "resolve_link", "get_transcription_status"} {
+			if !strings.Contains(string(list), `"name":"`+name+`"`) {
+				t.Fatal(name)
+			}
+		}
+		if strings.Contains(string(list), "install_model") || strings.Contains(string(list), "remove_model") || allowed && strings.Contains(string(list), "download_enqueue") {
+			t.Fatal(string(list))
+		}
+		for name, method := range map[string]string{"start_transcription": "transcription.start", "cancel_transcription": "transcription.cancel", "fetch_feed_transcript": "transcription.fetch"} {
+			if strings.Contains(string(list), `"name":"`+name+`"`) != allowed {
+				t.Fatal(name, flags)
+			}
+			tool, ok := (&mcpServer{}).findTool(name)
+			schema, _ := json.Marshal(tool.InputSchema)
+			if !ok || tool.Tier != "transcription" || string(schema) != `{"additionalProperties":false,"properties":{"episodeId":{"minLength":1,"type":"string"}},"required":["episodeId"],"type":"object"}` {
+				t.Fatal(name, string(schema))
+			}
+			for _, args := range []string{`{"episodeId":"id"}`, `{}`, `{"episodeId":null}`, `{"episodeId":"id","model":"secret"}`} {
+				resp := runMCPExchange(t, tr, flags, []string{`{"id":1,"method":"tools/call","params":{"name":"` + name + `","arguments":` + args + `}}`})
+				raw, _ := json.Marshal(resp[0].Result)
+				want := method
+				if !allowed {
+					want = CodePermissionDenied
+					if !strings.Contains(string(raw), "--allow-transcription") {
+						t.Fatal(string(raw))
+					}
+				} else if args != `{"episodeId":"id"}` {
+					want = CodeInvalidArgument
+				}
+				if !strings.Contains(string(raw), want) || strings.Contains(string(raw), "secret") {
+					t.Fatal(flags, name, string(raw))
+				}
+			}
+		}
+	}
+}
+
+func TestSlowSpeechToolsKeepPlaybackResponsive(t *testing.T) {
+	for name, method := range map[string]string{"speech_doctor": "speech.doctor", "start_transcription": "transcription.start", "fetch_feed_transcript": "transcription.fetch"} {
+		t.Run(name, func(t *testing.T) {
+			args := `{"episodeId":"id"}`
+			if name == "speech_doctor" {
+				args = `{}`
+			}
+			testSlowTool(t, "--allow-transcription", name, method, args)
+		})
 	}
 }

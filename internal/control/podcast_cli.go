@@ -19,6 +19,12 @@ func parsePodcastArgs(args []string) (string, any, error) {
 	if len(args) < 2 {
 		return "", nil, bad
 	}
+	if args[0] == "resolve" {
+		if len(args) != 2 || strings.TrimSpace(args[1]) == "" || strings.HasPrefix(args[1], "-") {
+			return "", nil, bad
+		}
+		return "links.resolve", LinkParams{Link: args[1]}, nil
+	}
 	method := args[0] + "." + args[1]
 	fs := flag.NewFlagSet(method, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -29,6 +35,11 @@ func parsePodcastArgs(args []string) (string, any, error) {
 	var directory DirectoryParams
 	var one bool
 	switch method {
+	case "speech.doctor", "speech.models":
+		if len(args) != 2 {
+			return "", nil, bad
+		}
+		return method, nil, nil
 	case "feeds.list", "episodes.search", "transcripts.search":
 		fs.IntVar(&search.Limit, "limit", 0, "")
 		fs.IntVar(&search.Offset, "offset", 0, "")
@@ -67,7 +78,7 @@ func parsePodcastArgs(args []string) (string, any, error) {
 			play.ExpectedSessionID = &n
 			return err
 		})
-	case "feeds.get", "episodes.get", "podcasts.preview", "podcasts.subscribe":
+	case "transcription.start", "transcription.fetch", "transcription.cancel", "transcription.status", "feeds.get", "episodes.get", "podcasts.preview", "podcasts.subscribe":
 		one = true
 	default:
 		return "", nil, bad
@@ -116,7 +127,7 @@ func parsePodcastArgs(args []string) (string, any, error) {
 		return method, search, nil
 	case "feeds.get":
 		return method, FeedParams{FeedID: q}, nil
-	case "episodes.get":
+	case "transcription.start", "transcription.fetch", "transcription.cancel", "transcription.status", "episodes.get":
 		return method, EpisodeParams{EpisodeID: q}, nil
 	case "podcasts.preview":
 		return method, CandidateParams{CandidateID: q}, nil

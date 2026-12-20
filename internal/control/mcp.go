@@ -23,6 +23,7 @@ type MCPOptions struct {
 	Identity           Identity
 	AllowPlayback      bool
 	AllowLibraryWrites bool
+	AllowTranscription bool
 	AllowDownloads     bool
 	AllowDiscovery     bool
 	AllowSubscriptions bool
@@ -80,10 +81,12 @@ func RunMCP(args []string, opts MCPOptions) int {
 			opts.AllowDiscovery = true
 		case "--allow-subscriptions":
 			opts.AllowSubscriptions = true
+		case "--allow-transcription":
+			opts.AllowTranscription = true
 		case "--allow-downloads":
 			opts.AllowDownloads = true
 		case "-h", "--help":
-			fmt.Fprint(stderr, `Usage: radio-desktop mcp [--allow-playback] [--allow-library-writes] [--allow-downloads] [--allow-discovery] [--allow-subscriptions]
+			fmt.Fprint(stderr, `Usage: radio-desktop mcp [--allow-playback] [--allow-library-writes] [--allow-downloads] [--allow-transcription] [--allow-discovery] [--allow-subscriptions]
 
 Runs an MCP stdio server backed by Radio Desktop's local control IPC.
 By default only read-only tools are exposed. Pass --allow-playback to enable
@@ -91,6 +94,8 @@ explicit playback controls (no toggle), --allow-library-writes to enable
 favorites and queue edits, and --allow-downloads to enable podcast download
 enqueue, pause, and cancel actions. --allow-discovery enables Apple search
 and public feed previews. --allow-subscriptions enables writes by preview ID.
+--allow-transcription permits fetching feed captions and starting or cancelling
+local ASR. Model installation and removal remain in the desktop app.
 `)
 			return 0
 		default:
@@ -117,6 +122,7 @@ and public feed previews. --allow-subscriptions enables writes by preview ID.
 		client:             NewClient(tr),
 		allowPlayback:      opts.AllowPlayback,
 		allowLibraryWrites: opts.AllowLibraryWrites,
+		allowTranscription: opts.AllowTranscription,
 		allowDownloads:     opts.AllowDownloads,
 		allowDiscovery:     opts.AllowDiscovery,
 		allowSubscriptions: opts.AllowSubscriptions,
@@ -132,6 +138,7 @@ type mcpServer struct {
 	client             *Client
 	allowPlayback      bool
 	allowLibraryWrites bool
+	allowTranscription bool
 	allowDownloads     bool
 	allowDiscovery     bool
 	allowSubscriptions bool
@@ -477,6 +484,8 @@ func (m *mcpServer) isTierPermitted(tier string) bool {
 		return m.allowDiscovery
 	case "subscriptions":
 		return m.allowSubscriptions
+	case "transcription":
+		return m.allowTranscription
 	case "download":
 		return m.allowDownloads
 	default:
@@ -554,7 +563,8 @@ func (m *mcpServer) serve(ctx context.Context, stdin io.Reader, stdout io.Writer
 		}
 		if req.Method == "tools/call" && json.Unmarshal(req.Params, &call) == nil {
 			switch call.Name {
-			case "search_podcasts", "preview_podcast", "subscribe_podcast", "search_transcripts":
+			case "search_podcasts", "preview_podcast", "subscribe_podcast", "search_transcripts",
+				"speech_doctor", "start_transcription", "fetch_feed_transcript":
 				select {
 				case slots <- struct{}{}:
 					wg.Go(func() {
@@ -659,6 +669,8 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 			flag = "--allow-subscriptions"
 		case "write":
 			flag = "--allow-library-writes"
+		case "transcription":
+			flag = "--allow-transcription"
 		case "download":
 			flag = "--allow-downloads"
 		}
@@ -679,6 +691,7 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 			Permissions map[string]bool `json:"permissions"`
 		}{hello, map[string]bool{
 			"playback":      m.allowPlayback,
+			"transcription": m.allowTranscription,
 			"downloads":     m.allowDownloads,
 			"libraryWrites": m.allowLibraryWrites,
 			"discovery":     m.allowDiscovery,
@@ -686,8 +699,25 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 		}}, nil)
 	case "get_playback":
 		rpcMethod = "status"
-	case "search_transcripts", "play_episode", "search_podcasts", "preview_podcast", "subscribe_podcast", "list_feeds", "get_feed", "get_episode", "search_episodes":
+	case "speech_doctor", "list_speech_models", "get_transcription_status",
+		"start_transcription", "cancel_transcription", "fetch_feed_transcript",
+		"resolve_link", "search_transcripts", "play_episode", "search_podcasts",
+		"preview_podcast", "subscribe_podcast", "list_feeds", "get_feed", "get_episode", "search_episodes":
 		switch name {
+		case "speech_doctor":
+			rpcMethod, rpcParams = "speech.doctor", &struct{}{}
+		case "list_speech_models":
+			rpcMethod, rpcParams = "speech.models", &struct{}{}
+		case "start_transcription":
+			rpcMethod, rpcParams = "transcription.start", &EpisodeParams{}
+		case "cancel_transcription":
+			rpcMethod, rpcParams = "transcription.cancel", &EpisodeParams{}
+		case "fetch_feed_transcript":
+			rpcMethod, rpcParams = "transcription.fetch", &EpisodeParams{}
+		case "get_transcription_status":
+			rpcMethod, rpcParams = "transcription.status", &EpisodeParams{}
+		case "resolve_link":
+			rpcMethod, rpcParams = "links.resolve", &LinkParams{}
 		case "search_transcripts":
 			rpcMethod, rpcParams = "transcript.search", &TranscriptSearchParams{}
 		case "play_episode":
@@ -709,6 +739,9 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 		}
 		if err := DecodeParams(rawArgs, rpcParams); err != nil {
 			return mcpToolResult(nil, toAPIError(err))
+		}
+		if p, ok := rpcParams.(*EpisodeParams); ok && strings.TrimSpace(p.EpisodeID) == "" {
+			return mcpToolResult(nil, NewError(CodeInvalidArgument, "episodeId required"))
 		}
 		// omitempty would otherwise turn an explicitly empty ID list into an unscoped scan.
 		if p, ok := rpcParams.(*TranscriptSearchParams); ok && p.EpisodeIDs != nil && len(p.EpisodeIDs) == 0 {

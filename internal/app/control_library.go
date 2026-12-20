@@ -138,10 +138,11 @@ func (s *Service) controlLibrary(ctx context.Context, method string, raw json.Ra
 			return nil, err
 		}
 		out := control.EpisodeDetail{
-			EpisodeSummary:    toEpisodeSummary(ep, cfg, s.GetSettings()),
-			Description:       safeText(ep.Description, 8192),
-			Chapters:          []control.Chapter{},
-			HasRemoteChapters: ep.ChaptersURL != "",
+			TranscriptAvailability: s.transcriptAvailability(ep.PodcastEpisode),
+			EpisodeSummary:         toEpisodeSummary(ep, cfg, s.GetSettings()),
+			Description:            safeText(ep.Description, 8192),
+			Chapters:               []control.Chapter{},
+			HasRemoteChapters:      ep.ChaptersURL != "",
 		}
 		for _, ch := range ep.Chapters {
 			if len(out.Chapters) >= 100 {
@@ -167,4 +168,38 @@ func sanitizePodcastStatus(st *control.PlaybackStatus) {
 		title := safeText(*st.ShowTitle, 256)
 		st.ShowTitle = &title
 	}
+}
+
+// Keep resolution separate from ResolveDeepLink, which may contact the
+// station directory and populate the catalog on a miss.
+func (s *Service) resolveLocalLink(raw string) (control.LinkMatch, error) {
+	p, err := ParseDeepLink(raw)
+	if err != nil {
+		return control.LinkMatch{}, invalid("invalid or blocked Radio Desktop link")
+	}
+	out := control.LinkMatch{Kind: p.Kind, StartAtMs: p.StartAtMs}
+	switch p.Kind {
+	case "station", "custom_station":
+		var st model.Station
+		if p.Kind == "station" {
+			st, out.Matched, err = s.store.GetStation(p.StationUUID)
+		} else {
+			st, out.Matched, err = s.store.FindStationByStreamURL(p.CustomURL)
+		}
+		if out.Matched {
+			out.StationUUID = st.StationUUID
+		}
+	case "podcast_show", "podcast_episode":
+		if feed, ok := s.findSubscribedFeed(p.FeedURL, p.FallbackURL); ok {
+			out.FeedID = feed.ID
+			out.Matched = true
+			if p.Kind == "podcast_episode" {
+				out.EpisodeID, out.Matched, err = s.store.FindPodcastEpisodeID(feed.ID, p.GUID, p.Enclosure)
+			}
+		}
+	}
+	if err != nil {
+		return control.LinkMatch{}, control.NewError(control.CodeInternalError, "cannot resolve local link")
+	}
+	return out, nil
 }

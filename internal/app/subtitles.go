@@ -428,6 +428,13 @@ func (s *Service) loadTranscriptSnapshot(ctx context.Context, episodeID string, 
 			Job:       job,
 		}, nil
 	}
+	// Feed captions write the same cache as imports and ASR. Reserve it
+	// through the fetch so a late response cannot race a new transcription.
+	coord := s.ensureEpisodeCoordinator()
+	if err := coord.TryAcquire(ep.ID, podcast.OpImport); err != nil {
+		return PodcastTranscriptSnapshot{}, err
+	}
+	defer coord.Release(ep.ID, podcast.OpImport)
 	var res podcast.TranscriptResult
 	if preferFeed {
 		res, err = s.ensurePodcastClient().LoadFeedTranscript(ctx, s.podcastDataDir(), ep.PodcastEpisode)
@@ -436,16 +443,6 @@ func (s *Service) loadTranscriptSnapshot(ctx context.Context, episodeID string, 
 	}
 	if err != nil {
 		return PodcastTranscriptSnapshot{EpisodeID: episodeID, Job: ctrl.getState()}, err
-	}
-	// If transcription for this episode started while RSS was loading, prefer the live snapshot.
-	if inFlight, job, ok := ctrl.getInFlightSnapshot(episodeID); ok {
-		return PodcastTranscriptSnapshot{
-			EpisodeID: episodeID,
-			Cues:      inFlight,
-			Source:    "partial",
-			Complete:  false,
-			Job:       job,
-		}, nil
 	}
 	// Read job state AFTER the potentially slow network fetch so late responses
 	// do not report a stale pre-fetch status.
@@ -460,6 +457,17 @@ func (s *Service) loadTranscriptSnapshot(ctx context.Context, episodeID string, 
 
 // PodcastStartTranscription launches progressive seekable ASR for episodeID.
 func (s *Service) PodcastStartTranscription(episodeID string, startPositionMs int64) (PodcastSubtitleState, error) {
+	return s.startTranscription(s.ctx, episodeID, startPositionMs, false)
+}
+
+var (
+	errAlreadyTranscribing  = errors.New("already transcribing")
+	errAlreadyComplete      = errors.New("already complete")
+	errUnreadableTranscript = errors.New("unreadable transcript")
+)
+
+// Only the interactive UI may explicitly regenerate a complete transcript.
+func (s *Service) startTranscription(ctx context.Context, episodeID string, startPositionMs int64, protectComplete bool) (PodcastSubtitleState, error) {
 	if !s.beginJob() {
 		return PodcastSubtitleState{}, context.Canceled
 	}
@@ -470,7 +478,14 @@ func (s *Service) PodcastStartTranscription(episodeID string, startPositionMs in
 		}
 	}()
 
-	ep, err := s.store.GetPodcastEpisode(episodeID)
+	var ep model.PodcastEpisodeDetail
+	var err error
+	if protectComplete {
+		// Refresh membership and media identity after the initial disk read.
+		ep, err = s.subscribedEpisode(ctx, episodeID)
+	} else {
+		ep, err = s.store.GetPodcastEpisode(episodeID)
+	}
 	if err != nil {
 		return PodcastSubtitleState{}, err
 	}
@@ -485,9 +500,18 @@ func (s *Service) PodcastStartTranscription(episodeID string, startPositionMs in
 	ctrl.mu.Lock()
 	if ctrl.active {
 		st := ctrl.state
+		err := podcast.ErrSubtitleBusy
+		if protectComplete && ctrl.episodeID == ep.ID {
+			err = errAlreadyTranscribing
+		}
 		ctrl.mu.Unlock()
 		jobCancel()
-		return st, podcast.ErrSubtitleBusy
+		return st, err
+	}
+	if err := coord.TryAcquire(ep.ID, podcast.OpTranscription); err != nil {
+		ctrl.mu.Unlock()
+		jobCancel()
+		return PodcastSubtitleState{}, err
 	}
 	ctrl.active = true
 	ctrl.preparing = true
@@ -497,6 +521,7 @@ func (s *Service) PodcastStartTranscription(episodeID string, startPositionMs in
 	ctrl.mu.Unlock()
 
 	releaseSlot := func() {
+		coord.Release(ep.ID, podcast.OpTranscription)
 		ctrl.mu.Lock()
 		ctrl.active = false
 		ctrl.preparing = false
@@ -509,9 +534,18 @@ func (s *Service) PodcastStartTranscription(episodeID string, startPositionMs in
 		jobCancel()
 	}
 
-	if err := coord.TryAcquire(ep.ID, podcast.OpTranscription); err != nil {
-		releaseSlot()
-		return PodcastSubtitleState{}, err
+	// An import, feed fetch or earlier job could have finished since the
+	// initial control query. Recheck while holding the episode reservation.
+	if protectComplete {
+		cache, found, err := podcast.CachedSearchCues(s.podcastDataDir(), ep.PodcastEpisode)
+		if err != nil {
+			releaseSlot()
+			return PodcastSubtitleState{}, errUnreadableTranscript
+		}
+		if found && cache.Complete {
+			releaseSlot()
+			return PodcastSubtitleState{}, errAlreadyComplete
+		}
 	}
 
 	cfg := s.speechConfig()
@@ -522,8 +556,17 @@ func (s *Service) PodcastStartTranscription(episodeID string, startPositionMs in
 			return mgr.CheckAvailable(ctx, c)
 		}
 	}
-	if err := checkFn(jobCtx, cfg); err != nil {
-		coord.Release(ep.ID, podcast.OpTranscription)
+	// Honor the caller deadline during preflight only. The accepted job
+	// belongs to the desktop and survives IPC request teardown.
+	stop := context.AfterFunc(ctx, jobCancel)
+	err = checkFn(jobCtx, cfg)
+	stop()
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	} else if jobCtx.Err() != nil {
+		err = jobCtx.Err()
+	}
+	if err != nil {
 		releaseSlot()
 		return PodcastSubtitleState{}, err
 	}
@@ -713,22 +756,28 @@ func (s *Service) PodcastStartTranscription(episodeID string, startPositionMs in
 // PodcastCancelTranscription cancels the active podcast transcription job.
 // If episodeID is non-empty, only cancels when it matches the active job.
 func (s *Service) PodcastCancelTranscription(episodeID string) error {
+	_, err := s.cancelTranscription(episodeID)
+	return err
+}
+
+func (s *Service) cancelTranscription(episodeID string) (bool, error) {
 	ctrl := s.ensureSubtitles()
 	ctrl.mu.Lock()
 	if !ctrl.active {
 		ctrl.mu.Unlock()
-		return nil
+		return false, nil
 	}
 	if episodeID != "" && ctrl.episodeID != episodeID {
 		ctrl.mu.Unlock()
-		return podcast.ErrSubtitleBusy
+		return false, podcast.ErrSubtitleBusy
 	}
 	cancel := ctrl.cancel
+	ctrl.cancel = nil
 	ctrl.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
-	return nil
+	return cancel != nil, nil
 }
 
 // PodcastSubtitleFollow updates the prioritized playback timestamp for the

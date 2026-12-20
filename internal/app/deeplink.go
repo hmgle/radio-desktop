@@ -372,7 +372,7 @@ func parseDeepLinkTimestampSeconds(raw string) (int64, bool) {
 		var err error
 		if len(parts) == 2 {
 			m, err = strconv.ParseInt(parts[0], 10, 64)
-			if err != nil || m < 0 {
+			if err != nil || m < 0 || m > 365*24*60 {
 				return 0, false
 			}
 			sec, err = strconv.ParseInt(parts[1], 10, 64)
@@ -393,7 +393,8 @@ func parseDeepLinkTimestampSeconds(raw string) (int64, bool) {
 				return 0, false
 			}
 		}
-		return h*3600 + m*60 + sec, true
+		total := h*3600 + m*60 + sec
+		return total, total <= 365*24*3600
 	}
 	if d, err := time.ParseDuration(s); err == nil && d >= 0 && d <= 365*24*time.Hour {
 		return int64(d / time.Second), true
