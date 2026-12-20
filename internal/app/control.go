@@ -508,9 +508,28 @@ func matchesFallbackEnclosureURL(title, rawURL string) bool {
 		tu.Path == eu.Path
 }
 
-func (s *Service) toEpisodeSummary(ep model.PodcastEpisodeDetail) control.EpisodeSummary {
-	cfg, _ := s.store.PodcastShowSettings(ep.FeedID)
-	rate, start, _ := playbackDefaults(ep, cfg, s.GetSettings(), false, nil)
+// Use a consistent global rate and one settings read per show on a page.
+func (s *Service) episodeSummaries(episodes []model.PodcastEpisodeDetail) ([]control.EpisodeSummary, error) {
+	global := s.GetSettings()
+	shows := make(map[string]model.PodcastShowSettings)
+	items := make([]control.EpisodeSummary, len(episodes))
+	for i, ep := range episodes {
+		cfg, ok := shows[ep.FeedID]
+		if !ok {
+			var err error
+			cfg, err = s.store.PodcastShowSettings(ep.FeedID)
+			if err != nil {
+				return nil, err
+			}
+			shows[ep.FeedID] = cfg
+		}
+		items[i] = toEpisodeSummary(ep, cfg, global)
+	}
+	return items, nil
+}
+
+func toEpisodeSummary(ep model.PodcastEpisodeDetail, cfg model.PodcastShowSettings, global Settings) control.EpisodeSummary {
+	rate, start, _ := playbackDefaults(ep, cfg, global, false, nil)
 	return control.EpisodeSummary{EffectiveRate: rate, EffectiveStartMs: start, SkipIntroSec: cfg.SkipIntro,
 		ID:               ep.ID,
 		FeedID:           ep.FeedID,
@@ -680,9 +699,9 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 			if err != nil {
 				return nil, true, err
 			}
-			items := make([]control.EpisodeSummary, len(res.Items))
-			for i, ep := range res.Items {
-				items[i] = s.toEpisodeSummary(ep)
+			items, err := s.episodeSummaries(res.Items)
+			if err != nil {
+				return nil, true, err
 			}
 			return control.EpisodePage{
 				Items:   items,
@@ -706,9 +725,9 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 			items := []control.EpisodeSummary{}
 			if offset < total {
 				end := min(offset+limit, total)
-				items = make([]control.EpisodeSummary, end-offset)
-				for i, ep := range all[offset:end] {
-					items[i] = s.toEpisodeSummary(ep)
+				items, err = s.episodeSummaries(all[offset:end])
+				if err != nil {
+					return nil, true, err
 				}
 			}
 			return control.EpisodePage{

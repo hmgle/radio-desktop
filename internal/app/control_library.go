@@ -97,7 +97,11 @@ func (s *Service) controlLibrary(ctx context.Context, method string, raw json.Ra
 		if err != nil {
 			return nil, err
 		}
-		out := control.EpisodeDetail{EpisodeSummary: s.toEpisodeSummary(ep), Description: safeText(ep.Description, 8192), Chapters: []control.Chapter{}, HasRemoteChapters: ep.ChaptersURL != ""}
+		cfg, err := s.store.PodcastShowSettings(ep.FeedID)
+		if err != nil {
+			return nil, err
+		}
+		out := control.EpisodeDetail{EpisodeSummary: toEpisodeSummary(ep, cfg, s.GetSettings()), Description: safeText(ep.Description, 8192), Chapters: []control.Chapter{}, HasRemoteChapters: ep.ChaptersURL != ""}
 		out.Title = safeText(out.Title, 384)
 		out.FeedTitle = safeText(out.FeedTitle, 256)
 		out.FeedAuthor = safeText(out.FeedAuthor, 192)
