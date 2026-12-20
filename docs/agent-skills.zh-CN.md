@@ -53,6 +53,8 @@ cp -r skills/radio-desktop-* ~/.agents/skills/
 | Linux `install.sh` | `/home/USER/.local/radio-desktop.app/radio-desktop` |
 | Linux DEB 或 RPM | `/opt/radio-desktop/radio-desktop` |
 
+用当前源码构建的 Linux 系统包会创建 `/usr/bin/radio-desktop` 软链接。配套的 `install.sh` 会创建 `~/.local/bin/radio-desktop` 软链接，保留已有的同名其他文件。旧安装可能没有该链接，且 `~/.local/bin` 可能不在 `PATH` 中。
+
 若终端找不到 `radio-desktop`，请将 CLI 示例中的命令名替换为带引号的可执行文件路径，例如 `"/Applications/radio-desktop.app/Contents/MacOS/radio-desktop" ctl status --json`。手动创建的 `radioctl` 软链接可直接接 `status --json`。
 
 #### 档位 A：只读模式（默认，推荐起步）

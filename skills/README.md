@@ -41,6 +41,11 @@ directory. Do not rely on expansion of `~` or `$HOME` in JSON.
 | Linux, `install.sh` | `/home/USER/.local/radio-desktop.app/radio-desktop` |
 | Linux, DEB or RPM | `/opt/radio-desktop/radio-desktop` |
 
+Linux packages built from this revision link `/usr/bin/radio-desktop` to the
+app. The matching `install.sh` links `~/.local/bin/radio-desktop` unless another
+file already occupies that name. Older installs may lack the link, and
+`~/.local/bin` may be outside your `PATH`.
+
 For CLI examples, replace `radio-desktop` with the quoted executable path if
 the command is unavailable. For example, run
 `"/Applications/radio-desktop.app/Contents/MacOS/radio-desktop" ctl status --json`.
