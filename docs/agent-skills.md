@@ -44,6 +44,23 @@ cp -r skills/radio-desktop-* ~/.agents/skills/
 
 Keep Radio Desktop running in the background (v0.7.0+ on Linux or macOS for core local control; podcast download inspection and `--allow-downloads` require a Radio Desktop app and CLI/MCP build that includes download control), then choose the permission profile that matches how much autonomy you want to grant your agent:
 
+The MCP examples use the standard macOS installation. Set MCP `command` to the
+actual absolute executable path. GUI clients may have a different `PATH` from
+your terminal. Replace `USER` with your account name or use your actual home
+directory. Do not rely on expansion of `~` or `$HOME` in JSON.
+
+| Installation | Executable |
+| --- | --- |
+| macOS, Applications | `/Applications/radio-desktop.app/Contents/MacOS/radio-desktop` |
+| macOS, user | `/Users/USER/Applications/radio-desktop.app/Contents/MacOS/radio-desktop` |
+| Linux, `install.sh` | `/home/USER/.local/radio-desktop.app/radio-desktop` |
+| Linux, DEB or RPM | `/opt/radio-desktop/radio-desktop` |
+
+For CLI examples, replace `radio-desktop` with the quoted executable path if
+the command is unavailable. For example, run
+`"/Applications/radio-desktop.app/Contents/MacOS/radio-desktop" ctl status --json`.
+A manually created `radioctl` symlink takes `status --json` directly.
+
 #### Profile A: Read-Only Companion (Default, Recommended Start)
 
 Ideal for "what am I listening to?", episode summaries, transcript Q&A, cross-episode research, and library search with zero risk of altering playback or playlists.
@@ -52,7 +69,7 @@ Ideal for "what am I listening to?", episode summaries, transcript Q&A, cross-ep
 {
   "mcpServers": {
     "radio-desktop": {
-      "command": "radio-desktop",
+      "command": "/Applications/radio-desktop.app/Contents/MacOS/radio-desktop",
       "args": ["mcp"]
     }
   }
@@ -67,7 +84,7 @@ Adds explicit playback controls (`play`, `pause`, `stop`, `seek_relative`, `seek
 {
   "mcpServers": {
     "radio-desktop": {
-      "command": "radio-desktop",
+      "command": "/Applications/radio-desktop.app/Contents/MacOS/radio-desktop",
       "args": ["mcp", "--allow-playback"]
     }
   }
@@ -82,7 +99,7 @@ Also enables favorites (`add_favorite`, `remove_favorite`) and Up Next queue cur
 {
   "mcpServers": {
     "radio-desktop": {
-      "command": "radio-desktop",
+      "command": "/Applications/radio-desktop.app/Contents/MacOS/radio-desktop",
       "args": ["mcp", "--allow-playback", "--allow-library-writes"]
     }
   }
@@ -97,7 +114,7 @@ Adds idempotent offline download controls (`download_enqueue`, `download_pause`,
 {
   "mcpServers": {
     "radio-desktop": {
-      "command": "radio-desktop",
+      "command": "/Applications/radio-desktop.app/Contents/MacOS/radio-desktop",
       "args": ["mcp", "--allow-downloads"]
     }
   }
@@ -118,7 +135,7 @@ The agent checks subscriptions and searches show and episode titles using altern
 
 Only after explicit approval does the agent submit a `previewId`. Both token types live in the running app for at most ten minutes and expire on restart or eviction. After a timeout inspect subscriptions before retrying. Use `get_feed(feedId)` to verify `initialSyncPending` and local counts.
 
-> **CLI fallback & permission boundary**: If your agent environment has shell access without a `radio-desktop` MCP server, the skills fall back to `radio-desktop ctl ... --json` (or `radioctl ... --json`). When a `radio-desktop` MCP server *is* connected and a restricted tool is either hidden from `tools/list` or returns `permission_denied`, the skills explicitly forbid bypassing MCP permissions via shell `ctl`.
+> **CLI fallback & permission boundary**: If your agent environment allows shell execution and has no `radio-desktop` MCP server configured, the skills fall back to `radio-desktop ctl ... --json` (or `radioctl ... --json`). When a `radio-desktop` MCP server *is* connected and a restricted tool is either hidden from `tools/list` or returns `permission_denied`, the skills explicitly forbid bypassing MCP permissions via shell `ctl`. If a configured server fails to start, check its absolute path instead of falling back to CLI.
 
 ## Application Scenarios & Prompt Examples
 

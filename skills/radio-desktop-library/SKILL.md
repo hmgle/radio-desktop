@@ -23,14 +23,32 @@ Discover radio stations and subscribed podcast episodes from Radio Desktop's
 local SQLite library (read-only queries execute directly in Go with zero
 WebView side effects), and curate favorites or the podcast Up Next queue safely.
 
+## CLI fallback
+
+Use CLI only when Radio Desktop MCP is unconfigured and shell execution is allowed.
+If configured but unable to start, report the problem and suggest an absolute
+`command` path. Never bypass restricted tools or `permission_denied` via CLI.
+
+In one shell call, resolve first, then run the requested command once. Check
+the user-specified trusted absolute path, then trusted PATH entries (`command -v radio-desktop`,
+then `command -v radioctl`), then the current platform's defaults in order:
+
+- macOS: `/Applications/radio-desktop.app/Contents/MacOS/radio-desktop`, `$HOME/Applications/radio-desktop.app/Contents/MacOS/radio-desktop`
+- Linux: `$HOME/.local/radio-desktop.app/radio-desktop`, `/opt/radio-desktop/radio-desktop`
+
+Require a trusted executable file (`-f` and `-x`). Reject relative paths and
+current-directory PATH hits. If none qualifies, stop and ask for the install path.
+In all examples use `"$bin" ctl` or, for `radioctl`, `"$bin"` alone (preserve
+the symlink name in `argv[0]`). Never chain clients with `||`, retry another
+binary on failure, scan disks, inspect processes, or launch the GUI.
+
 ## Channel Selection, Trust Boundary & Scope Limits
 
 1. **Prefer MCP tools.** Use `get_capabilities` to check the running app and
    connected server. Local reads include `search_stations`, `list_favorites`,
    `list_feeds`, `get_feed`, `search_episodes`, `get_episode`,
    `search_transcripts`, `get_transcript`, `list_queue`, `list_downloads` and
-   `get_download`. Fall back to `radio-desktop ctl ... --json` only when no
-   Radio Desktop MCP server is connected.
+   `get_download`. For CLI fallback, request `--json`.
 2. **Check app support and MCP permissions separately.** In `get_capabilities`,
    look for the operation in `capabilities` and check its flag in `permissions`.
    MCP hides disabled tools from `tools/list` and rejects direct calls with

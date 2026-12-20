@@ -29,13 +29,30 @@ mkdir -p ~/.agents/skills
 cp -r skills/radio-desktop-* ~/.agents/skills/
 ```
 
+The MCP examples use the standard macOS installation. Set MCP `command` to the
+actual absolute executable path. GUI clients may have a different `PATH` from
+your terminal. Replace `USER` with your account name or use your actual home
+directory. Do not rely on expansion of `~` or `$HOME` in JSON.
+
+| Installation | Executable |
+| --- | --- |
+| macOS, Applications | `/Applications/radio-desktop.app/Contents/MacOS/radio-desktop` |
+| macOS, user | `/Users/USER/Applications/radio-desktop.app/Contents/MacOS/radio-desktop` |
+| Linux, `install.sh` | `/home/USER/.local/radio-desktop.app/radio-desktop` |
+| Linux, DEB or RPM | `/opt/radio-desktop/radio-desktop` |
+
+For CLI examples, replace `radio-desktop` with the quoted executable path if
+the command is unavailable. For example, run
+`"/Applications/radio-desktop.app/Contents/MacOS/radio-desktop" ctl status --json`.
+A manually created `radioctl` symlink takes `status --json` directly.
+
 Pair with the MCP server in your client configuration (read-only by default; unauthorized tools are hidden from `tools/list` and rejected with `permission_denied`):
 
 ```json
 {
   "mcpServers": {
     "radio-desktop": {
-      "command": "radio-desktop",
+      "command": "/Applications/radio-desktop.app/Contents/MacOS/radio-desktop",
       "args": ["mcp"]
     }
   }
