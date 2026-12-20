@@ -883,7 +883,7 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 			page, err := s.store.QueryPodcastDownloads(ctx, stateFilter, limit, offset)
 			if err != nil {
 				code := control.CodeInternalError
-				if errors.Is(err, context.DeadlineExceeded) {
+				if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 					code = control.CodeTimeout
 				}
 				return nil, true, control.NewError(code, control.SanitizeDownloadError(err.Error()))

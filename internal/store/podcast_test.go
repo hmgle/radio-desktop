@@ -1089,7 +1089,16 @@ func TestQueryPodcastDownloadsPaginationOrderingStatAvoidanceAndContext(t *testi
 		}
 	}
 
-	// 6. Canceled context aborts cleanly.
+	// 6. Filtering by removed always returns an empty page (contract excludes removed).
+	rmPage, err := st.QueryPodcastDownloads(context.Background(), model.DownloadRemoved, 10, 0)
+	if err != nil {
+		t.Fatalf("QueryPodcastDownloads(removed): %v", err)
+	}
+	if rmPage.Total != 0 || len(rmPage.Items) != 0 || rmPage.HasMore {
+		t.Fatalf("removed filter must return empty page, got %+v", rmPage)
+	}
+
+	// 7. Canceled context aborts cleanly.
 	canceledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := st.QueryPodcastDownloads(canceledCtx, "", 10, 0); !errors.Is(err, context.Canceled) {

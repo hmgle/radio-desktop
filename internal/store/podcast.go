@@ -1899,6 +1899,9 @@ func (s *Store) QueryPodcastDownloads(ctx context.Context, stateFilter string, l
 		offset = 0
 	}
 	stateFilter = strings.TrimSpace(stateFilter)
+	if stateFilter == model.DownloadRemoved {
+		return model.PodcastEpisodePage{Items: []model.PodcastEpisodeDetail{}, Total: 0, Offset: offset}, nil
+	}
 
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -1918,6 +1921,13 @@ func (s *Store) QueryPodcastDownloads(ctx context.Context, stateFilter string, l
 			END,
 			d.enqueued_at DESC,
 			d.episode_id ASC`
+	const completeMediaMatchSQL = `d.state = 'complete'
+		AND d.file_path != ''
+		AND d.download_url != ''
+		AND d.download_url = e.enclosure_url
+		AND d.media_url = e.enclosure_url
+		AND d.media_bytes = e.enclosure_bytes
+		AND d.media_duration_ms = e.enclosure_duration_ms`
 
 	var (
 		total   int
@@ -1929,87 +1939,30 @@ func (s *Store) QueryPodcastDownloads(ctx context.Context, stateFilter string, l
 	)
 
 	switch stateFilter {
-	case model.DownloadComplete:
-		rows, err := tx.QueryContext(ctx, `
-			SELECT d.episode_id, d.file_path
-			FROM podcast_downloads d
-			JOIN podcast_episodes e ON e.id = d.episode_id
-			JOIN podcast_feeds f ON f.id = e.feed_id
-			WHERE d.state = 'complete'
-			  AND d.file_path != ''
-			  AND d.download_url != ''
-			  AND d.download_url = e.enclosure_url
-			  AND d.media_url = e.enclosure_url
-			  AND d.media_bytes = e.enclosure_bytes
-			  AND d.media_duration_ms = e.enclosure_duration_ms
-			ORDER BY d.enqueued_at DESC, d.episode_id ASC
-		`)
-		if err != nil {
-			return model.PodcastEpisodePage{}, err
-		}
-		checker = newOfflineFileChecker(s.statFile)
-		pageIDs := make([]string, 0, limit)
-		for rows.Next() {
-			if err := ctx.Err(); err != nil {
-				rows.Close()
-				return model.PodcastEpisodePage{}, err
-			}
-			var id, path string
-			if err := rows.Scan(&id, &path); err != nil {
-				rows.Close()
-				return model.PodcastEpisodePage{}, err
-			}
-			if !checker.valid(path) {
-				continue
-			}
-			if total >= offset && len(pageIDs) < limit {
-				pageIDs = append(pageIDs, id)
-			}
-			total++
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return model.PodcastEpisodePage{}, err
-		}
-		rows.Close()
-		if len(pageIDs) == 0 {
-			return model.PodcastEpisodePage{Items: []model.PodcastEpisodeDetail{}, Total: total, Offset: offset}, nil
-		}
-		ids, err := json.Marshal(pageIDs)
-		if err != nil {
-			return model.PodcastEpisodePage{}, err
-		}
-		from = `FROM json_each(?) page
-			CROSS JOIN podcast_episodes e ON e.id = page.value
-			JOIN podcast_feeds f ON f.id = e.feed_id
-			LEFT JOIN podcast_progress p ON p.episode_id = e.id
-			JOIN podcast_downloads d ON d.episode_id = e.id`
-		orderBy = "ORDER BY page.key"
-		args = []any{string(ids)}
-
-	case model.DownloadStale:
-		rows, err := tx.QueryContext(ctx, `
-			SELECT d.episode_id, d.state, d.file_path,
-			       CASE WHEN d.state = 'complete'
-			             AND d.file_path != ''
-			             AND d.download_url != ''
-			             AND d.download_url = e.enclosure_url
-			             AND d.media_url = e.enclosure_url
-			             AND d.media_bytes = e.enclosure_bytes
-			             AND d.media_duration_ms = e.enclosure_duration_ms
-			            THEN 1 ELSE 0 END AS media_ok
-			FROM podcast_downloads d
-			JOIN podcast_episodes e ON e.id = d.episode_id
-			JOIN podcast_feeds f ON f.id = e.feed_id
-			WHERE d.state IN ('complete', 'stale')
-			ORDER BY
+	case model.DownloadComplete, model.DownloadStale:
+		wantComplete := stateFilter == model.DownloadComplete
+		candidateWhere := "WHERE d.state IN ('complete', 'stale')"
+		candidateOrder := `ORDER BY
 				CASE d.state
 					WHEN 'complete' THEN 4
 					ELSE 5
 				END,
 				d.enqueued_at DESC,
-				d.episode_id ASC
-		`)
+				d.episode_id ASC`
+		if wantComplete {
+			candidateWhere = "WHERE " + completeMediaMatchSQL
+			candidateOrder = "ORDER BY d.enqueued_at DESC, d.episode_id ASC"
+		}
+		candidateSQL := fmt.Sprintf(`
+			SELECT d.episode_id, d.state, d.file_path,
+			       CASE WHEN %s THEN 1 ELSE 0 END AS media_ok
+			FROM podcast_downloads d
+			JOIN podcast_episodes e ON e.id = d.episode_id
+			JOIN podcast_feeds f ON f.id = e.feed_id
+			%s
+			%s
+		`, completeMediaMatchSQL, candidateWhere, candidateOrder)
+		rows, err := tx.QueryContext(ctx, candidateSQL)
 		if err != nil {
 			return model.PodcastEpisodePage{}, err
 		}
@@ -2026,7 +1979,9 @@ func (s *Store) QueryPodcastDownloads(ctx context.Context, stateFilter string, l
 				rows.Close()
 				return model.PodcastEpisodePage{}, err
 			}
-			if state == model.DownloadComplete && mediaOK != 0 && checker.valid(path) {
+			// Only stat files on disk for complete rows whose media columns match.
+			isValidComplete := state == model.DownloadComplete && mediaOK != 0 && checker.valid(path)
+			if isValidComplete != wantComplete {
 				continue
 			}
 			if total >= offset && len(pageIDs) < limit {

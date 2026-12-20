@@ -660,7 +660,12 @@ func TestControlDownloadsListRespectsContextAndPagination(t *testing.T) {
 	cancel()
 	if _, _, err := handler(canceledCtx, "downloads.list", []byte(`{"limit":1}`)); err == nil {
 		t.Fatal("expected error for canceled context on downloads.list")
-	} else if strings.Contains(err.Error(), dir) {
-		t.Fatalf("canceled downloads.list error leaked dir: %q", err.Error())
+	} else {
+		if control.ErrorCode(err) != control.CodeTimeout {
+			t.Fatalf("canceled downloads.list error code = %q, want %q (err=%v)", control.ErrorCode(err), control.CodeTimeout, err)
+		}
+		if strings.Contains(err.Error(), dir) {
+			t.Fatalf("canceled downloads.list error leaked dir: %q", err.Error())
+		}
 	}
 }
