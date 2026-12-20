@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -410,5 +411,142 @@ func TestControlExtendedHandlerDownloadsIdempotencyBusyStaleAndSanitization(t *t
 			t.Fatalf("%s during transcription: expected %s, got %v", m, control.CodeBusyTranscribing, err)
 		}
 		assertNoLeaks(m+" busy_transcribing", err.Error())
+	}
+}
+
+func TestControlRedactsURLFallbackEpisodeTitlesFromParseFeed(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	signedAudioURL := "https://signed-cdn.example/private/untitled.mp3?sig=secret999&exp=123456"
+	normalTitle := "Episode 2: Talking about https://example.org"
+	rss := `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Private Feed</title>
+    <item>
+      <guid>untitled-1</guid>
+      <enclosure url="https://signed-cdn.example/private/untitled.mp3?sig=secret999&amp;exp=123456" length="2048" type="audio/mpeg" />
+    </item>
+    <item>
+      <guid>normal-2</guid>
+      <title>` + normalTitle + `</title>
+      <enclosure url="https://signed-cdn.example/private/normal.mp3?sig=other888" length="2048" type="audio/mpeg" />
+    </item>
+  </channel>
+</rss>`
+
+	feedURL := "https://signed-cdn.example/feed.xml?feedkey=hidden"
+	parsedFeedURL, err := url.Parse(feedURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := podcast.ParseFeed([]byte(rss), parsedFeedURL)
+	if err != nil {
+		t.Fatalf("ParseFeed: %v", err)
+	}
+	if len(preview.Episodes) != 2 || preview.Episodes[0].Title != signedAudioURL {
+		t.Fatalf("expected ParseFeed fallback title=URL for untitled item, got %+v", preview.Episodes)
+	}
+	feed, err := st.SubscribePodcast(preview, feedURL)
+	if err != nil {
+		t.Fatalf("SubscribePodcast: %v", err)
+	}
+	page, err := st.QueryPodcastLibrary(context.Background(), model.PodcastLibraryQuery{View: "all", FeedID: feed.ID, Limit: 10})
+	if err != nil || len(page.Items) != 2 {
+		t.Fatalf("QueryPodcastLibrary: len=%d err=%v", len(page.Items), err)
+	}
+	var untitledID, normalID string
+	for _, it := range page.Items {
+		if it.GUID == "untitled-1" {
+			untitledID = it.ID
+		} else if it.GUID == "normal-2" {
+			normalID = it.ID
+		}
+	}
+	if err := st.PodcastQueueAdd(untitledID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PodcastQueueAdd(normalID); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := New(st, nil)
+	ConfigurePodcasts(svc, dir)
+	defer Close(svc)
+	svc.SetControlFrontendReady(false)
+	handler := ControlExtendedHandler(svc)
+
+	assertNoSignedURL := func(label string, payload any) {
+		t.Helper()
+		raw, _ := json.Marshal(payload)
+		s := string(raw)
+		for _, bad := range []string{"signed-cdn.example", "secret999", "other888", "feedkey=hidden"} {
+			if strings.Contains(s, bad) {
+				t.Fatalf("%s leaked %q in %s", label, bad, s)
+			}
+		}
+	}
+
+	// episodes.search & queue.list
+	for _, method := range []string{"episodes.search", "queue.list"} {
+		data, _, err := handler(context.Background(), method, []byte(`{"limit":10}`))
+		if err != nil {
+			t.Fatalf("%s: %v", method, err)
+		}
+		assertNoSignedURL(method, data)
+		epPage := data.(control.EpisodePage)
+		var sawUntitled, sawNormal bool
+		for _, it := range epPage.Items {
+			if it.ID == untitledID {
+				sawUntitled = true
+				if it.Title != "" {
+					t.Fatalf("%s untitled episode Title = %q, want empty", method, it.Title)
+				}
+			}
+			if it.ID == normalID {
+				sawNormal = true
+				if it.Title != normalTitle {
+					t.Fatalf("%s normal episode Title = %q, want %q", method, it.Title, normalTitle)
+				}
+			}
+		}
+		if !sawUntitled || !sawNormal {
+			t.Fatalf("%s missing expected episodes: %+v", method, epPage.Items)
+		}
+	}
+
+	// downloads.status / enqueue / list / pause / cancel
+	for _, call := range []struct {
+		method string
+		params string
+	}{
+		{"downloads.status", `{"episodeId":"` + untitledID + `"}`},
+		{"downloads.enqueue", `{"episodeId":"` + untitledID + `"}`},
+		{"downloads.enqueue", `{"episodeId":"` + normalID + `"}`},
+		{"downloads.list", `{"limit":10}`},
+		{"downloads.pause", `{"episodeId":"` + untitledID + `"}`},
+		{"downloads.cancel", `{"episodeId":"` + untitledID + `"}`},
+	} {
+		data, _, err := handler(context.Background(), call.method, []byte(call.params))
+		if err != nil {
+			t.Fatalf("%s: %v", call.method, err)
+		}
+		assertNoSignedURL(call.method, data)
+		if call.method == "downloads.list" {
+			dlPage := data.(control.DownloadPage)
+			for _, it := range dlPage.Items {
+				if it.EpisodeID == untitledID && it.Title != "" {
+					t.Fatalf("downloads.list untitled Title = %q, want empty", it.Title)
+				}
+				if it.EpisodeID == normalID && it.Title != normalTitle {
+					t.Fatalf("downloads.list normal Title = %q, want %q", it.Title, normalTitle)
+				}
+			}
+		}
 	}
 }

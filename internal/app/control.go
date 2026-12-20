@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -461,11 +462,46 @@ func toStationSummary(st model.Station) control.StationSummary {
 	}
 }
 
+func publicEpisodeTitle(ep model.PodcastEpisode, dlURL string) string {
+	title := strings.TrimSpace(ep.Title)
+	if title == "" {
+		return ""
+	}
+	if matchesFallbackEnclosureURL(title, ep.URL) || matchesFallbackEnclosureURL(title, dlURL) {
+		return ""
+	}
+	return title
+}
+
+func matchesFallbackEnclosureURL(title, rawURL string) bool {
+	u := strings.TrimSpace(rawURL)
+	if u == "" {
+		return false
+	}
+	if title == u {
+		return true
+	}
+	if strings.ContainsAny(title, " \t\r\n") {
+		return false
+	}
+	tu, err1 := url.Parse(title)
+	eu, err2 := url.Parse(u)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	if (tu.Scheme != "http" && tu.Scheme != "https") || tu.Host == "" {
+		return false
+	}
+	return strings.EqualFold(tu.Scheme, eu.Scheme) &&
+		strings.EqualFold(tu.Host, eu.Host) &&
+		tu.Path == eu.Path
+}
+
 func toEpisodeSummary(ep model.PodcastEpisodeDetail) control.EpisodeSummary {
 	return control.EpisodeSummary{
 		ID:               ep.ID,
 		FeedID:           ep.FeedID,
-		Title:            ep.Title,
+		Title:            publicEpisodeTitle(ep.PodcastEpisode, ""),
 		FeedTitle:        ep.FeedTitle,
 		FeedAuthor:       ep.FeedAuthor,
 		Published:        ep.Published,
@@ -487,7 +523,7 @@ func toDownloadSummaryFromDetail(ep model.PodcastEpisodeDetail) control.Download
 	return control.DownloadSummary{
 		EpisodeID:        ep.ID,
 		FeedID:           ep.FeedID,
-		Title:            ep.Title,
+		Title:            publicEpisodeTitle(ep.PodcastEpisode, ""),
 		FeedTitle:        ep.FeedTitle,
 		State:            state,
 		Bytes:            ep.DownloadBytes,
@@ -514,7 +550,7 @@ func toDownloadSummaryFromRecord(ep model.PodcastEpisodeDetail, dl model.Podcast
 	return control.DownloadSummary{
 		EpisodeID:        ep.ID,
 		FeedID:           ep.FeedID,
-		Title:            ep.Title,
+		Title:            publicEpisodeTitle(ep.PodcastEpisode, dl.URL),
 		FeedTitle:        ep.FeedTitle,
 		State:            state,
 		Bytes:            dl.Bytes,
