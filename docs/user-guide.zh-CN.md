@@ -96,7 +96,7 @@
 | Linux `install.sh` | `/home/USER/.local/radio-desktop.app/radio-desktop` |
 | Linux DEB 或 RPM | `/opt/radio-desktop/radio-desktop` |
 
-用当前源码构建的 Linux 系统包会创建 `/usr/bin/radio-desktop` 软链接。配套的 `install.sh` 会创建 `~/.local/bin/radio-desktop` 软链接，保留已有的同名其他文件。旧安装可能没有该链接，且 `~/.local/bin` 可能不在 `PATH` 中。
+新版 Linux 系统包（`.deb` 和 `.rpm`）会创建 `/usr/bin/radio-desktop` 软链接。配套的 `install.sh` 会创建 `~/.local/bin/radio-desktop` 软链接，且不会覆盖已有的同名文件。旧版安装（包括 v0.7.0–v0.7.3）可能没有该链接。若使用 `install.sh` 安装，请检查 `~/.local/bin` 是否在 `PATH` 中。
 
 若终端找不到 `radio-desktop`，请将 CLI 示例中的命令名替换为带引号的可执行文件路径，例如 `"/Applications/radio-desktop.app/Contents/MacOS/radio-desktop" ctl status --json`。手动创建的 `radioctl` 软链接可直接接 `status --json`。
 

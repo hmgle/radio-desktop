@@ -45,10 +45,11 @@ directory. Do not rely on expansion of `~` or `$HOME` in JSON.
 | Linux, `install.sh` | `/home/USER/.local/radio-desktop.app/radio-desktop` |
 | Linux, DEB or RPM | `/opt/radio-desktop/radio-desktop` |
 
-Linux packages built from this revision link `/usr/bin/radio-desktop` to the
-app. The matching `install.sh` links `~/.local/bin/radio-desktop` unless another
-file already occupies that name. Older installs may lack the link, and
-`~/.local/bin` may be outside your `PATH`.
+Newer Linux packages (`.deb` and `.rpm`) create a symlink at
+`/usr/bin/radio-desktop`. The matching `install.sh` creates one at
+`~/.local/bin/radio-desktop` unless another file already occupies that name.
+Older installations (including v0.7.0–v0.7.3) may lack the link.
+If you installed with `install.sh`, check that `~/.local/bin` is on your `PATH`.
 
 For CLI examples, replace `radio-desktop` with the quoted executable path if
 the command is unavailable. For example, run
