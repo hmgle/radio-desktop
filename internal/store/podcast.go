@@ -73,6 +73,25 @@ func (s *Store) SavePodcastShowSettings(feedID string, cfg model.PodcastShowSett
 
 // ListPodcastFeeds returns all subscribed podcast feeds with unplayed counts.
 func (s *Store) ListPodcastFeeds(ctx context.Context, query string) ([]model.PodcastFeed, error) {
+	return s.listPodcastFeeds(ctx, query, "")
+}
+
+// SubscribedFeed returns live counts even when initial sync has no episodes.
+func (s *Store) SubscribedFeed(ctx context.Context, id string) (model.PodcastFeed, error) {
+	if id == "" {
+		return model.PodcastFeed{}, ErrPodcastNotFound
+	}
+	feeds, err := s.listPodcastFeeds(ctx, "", id)
+	if err != nil {
+		return model.PodcastFeed{}, err
+	}
+	if len(feeds) == 0 {
+		return model.PodcastFeed{}, ErrPodcastNotFound
+	}
+	return feeds[0], nil
+}
+
+func (s *Store) listPodcastFeeds(ctx context.Context, query, id string) ([]model.PodcastFeed, error) {
 	q := strings.ToLower(strings.TrimSpace(query))
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT f.json,
@@ -86,12 +105,13 @@ func (s *Store) ListPodcastFeeds(ctx context.Context, query string) ([]model.Pod
 			       SUM(CASE WHEN COALESCE(p.completed, 0) = 0 THEN 1 ELSE 0 END) AS unplayed
 			FROM podcast_episodes e
 			LEFT JOIN podcast_progress p ON p.episode_id = e.id
+			WHERE (? = '' OR e.feed_id = ?)
 			GROUP BY e.feed_id
 		) u ON u.feed_id = f.id
 		LEFT JOIN meta m ON m.key = 'podcast_settings:' || f.id
-		WHERE f.subscribed = 1
+		WHERE f.subscribed = 1 AND (? = '' OR f.id = ?)
 		ORDER BY f.id
-	`)
+	`, id, id, id, id)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +144,7 @@ func (s *Store) ListPodcastFeeds(ctx context.Context, query string) ([]model.Pod
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if len(feeds) > 0 {
+	if id == "" && len(feeds) > 0 {
 		aliasRows, aerr := s.db.QueryContext(ctx, `
 			SELECT a.feed_id, a.url
 			FROM podcast_aliases a
@@ -281,6 +301,59 @@ func (s *Store) SubscribePodcast(preview model.PodcastPreview, requestedURL stri
 // any additional alias URLs (such as an upstream RSS feedUrl alongside an Apple
 // Podcasts canonical URL) for deduplication and directory matching.
 func (s *Store) SubscribePodcastWithAliases(preview model.PodcastPreview, requestedURL string, extraAliases ...string) (model.PodcastFeed, error) {
+	return s.subscribePodcast(preview, requestedURL, nil, extraAliases...)
+}
+
+// SubscribePublicFeed atomically checks aliases and persists the approved
+// metadata seed. The manager fetches full episodes after commit.
+func (s *Store) SubscribePublicFeed(seed model.PodcastFeed, aliases ...string) (model.PodcastFeed, string, error) {
+	seed.InitialSyncPending = true
+	seed.PublicOnly = true
+	action := "subscribed"
+	feed, err := s.subscribePodcast(model.PodcastPreview{Feed: seed}, seed.URL, &action, aliases...)
+	return feed, action, err
+}
+
+// appleFeedOwnerTx includes inactive feeds so resubscribing in a different
+// storefront keeps the ID that owns show settings, progress and downloads.
+// Resolve inside the write transaction and reject ambiguous legacy aliases.
+func appleFeedOwnerTx(tx *sql.Tx, candidates []string) (string, error) {
+	ids := make(map[string]bool)
+	for _, raw := range candidates {
+		if id := model.ApplePodcastID(raw); id != "" {
+			ids[id] = true
+		}
+	}
+	if len(ids) == 0 {
+		return "", nil
+	}
+	rows, err := tx.Query(`
+		SELECT id, url FROM podcast_feeds WHERE url LIKE '%apple.com%'
+		UNION ALL
+		SELECT feed_id, url FROM podcast_aliases WHERE url LIKE '%apple.com%'
+	`)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var owner string
+	for rows.Next() {
+		var feedID, raw string
+		if err := rows.Scan(&feedID, &raw); err != nil {
+			return "", err
+		}
+		if !ids[model.ApplePodcastID(raw)] {
+			continue
+		}
+		if owner != "" && owner != feedID {
+			return "", ErrPodcastURLConflict
+		}
+		owner = feedID
+	}
+	return owner, rows.Err()
+}
+
+func (s *Store) subscribePodcast(preview model.PodcastPreview, requestedURL string, action *string, extraAliases ...string) (model.PodcastFeed, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return model.PodcastFeed{}, err
@@ -302,17 +375,48 @@ func (s *Store) SubscribePodcastWithAliases(preview model.PodcastPreview, reques
 		if cand == "" {
 			continue
 		}
-		existing, ok, err = podcastFeedByURLTx(tx, cand)
+		found, match, err := podcastFeedByURLTx(tx, cand)
 		if err != nil {
 			return model.PodcastFeed{}, err
 		}
-		if ok {
-			break
+		if match {
+			if ok && existing.ID != found.ID {
+				return model.PodcastFeed{}, ErrPodcastURLConflict
+			}
+			existing, ok = found, true
+			if action == nil {
+				break
+			}
 		}
 	}
-
+	if action != nil {
+		owner, err := appleFeedOwnerTx(tx, candidates)
+		if err != nil {
+			return model.PodcastFeed{}, err
+		}
+		if owner != "" {
+			if ok && owner != existing.ID {
+				return model.PodcastFeed{}, ErrPodcastURLConflict
+			}
+			if !ok {
+				existing, err = getPodcastFeedTx(tx, owner)
+				if err != nil {
+					return model.PodcastFeed{}, err
+				}
+				ok = true
+			}
+		}
+	}
 	feed := preview.Feed
+	if action != nil && ok {
+		if existing.Subscribed {
+			*action = "already_subscribed"
+			return existing, nil
+		}
+		*action = "resubscribed"
+	}
 	if ok {
+		feed.PublicOnly = feed.PublicOnly || existing.PublicOnly
 		feed.ID = existing.ID
 		feed.Revision = existing.Revision + 1
 		if feed.Title == "" {
@@ -512,6 +616,7 @@ func (s *Store) RefreshMergePodcast(old model.PodcastFeed, preview *model.Podcas
 			feed.Website = current.Website
 		}
 	}
+	feed.PublicOnly = current.PublicOnly
 	feed.ID = old.ID
 	feed.Subscribed = true
 	feed.InitialSyncPending = false
@@ -988,6 +1093,16 @@ func (s *Store) FindPodcastEpisodeID(feedID, guid, audioURL string) (string, boo
 
 // QueryPodcastLibrary runs a consistent paginated query across podcast collections.
 func (s *Store) QueryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQuery) (model.PodcastEpisodePage, error) {
+	return s.queryPodcastLibrary(ctx, q, false, nil)
+}
+
+// QuerySubscribedEpisodes enforces the subscription boundary inside the
+// same snapshot used for filtering, counting and pagination.
+func (s *Store) QuerySubscribedEpisodes(ctx context.Context, q model.PodcastLibraryQuery, ids []string) (model.PodcastEpisodePage, error) {
+	return s.queryPodcastLibrary(ctx, q, true, ids)
+}
+
+func (s *Store) queryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQuery, subscribed bool, ids []string) (model.PodcastEpisodePage, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return model.PodcastEpisodePage{}, err
@@ -1001,11 +1116,26 @@ func (s *Store) QueryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQ
 	clauses := []string{}
 	args := []any{}
 	from := "FROM podcast_episodes e JOIN podcast_feeds f ON f.id = e.feed_id"
+	if subscribed || view == "inbox" {
+		clauses = append(clauses, "f.subscribed = 1")
+	}
+	if subscribed {
+		if len(ids) > 0 {
+			raw, err := json.Marshal(ids)
+			if err != nil {
+				return model.PodcastEpisodePage{}, err
+			}
+			clauses = append(clauses, "e.id IN (SELECT value FROM json_each(?))")
+			args = append(args, string(raw))
+		}
+		if view == "queue" {
+			from += " JOIN podcast_queue pq ON pq.episode_id = e.id"
+		}
+	}
 	switch view {
 	case "saved":
 		from += " JOIN podcast_saved sv ON sv.episode_id = e.id"
 	case "inbox":
-		clauses = append(clauses, "f.subscribed = 1")
 		from += " JOIN podcast_inbox ib ON ib.episode_id = e.id"
 	case "continue":
 		clauses = append(clauses, "p.completed = 0 AND p.position_ms > 0")
@@ -1014,7 +1144,7 @@ func (s *Store) QueryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQ
 		from += ` JOIN (SELECT episode_id, MAX(played_at) AS played_at
 			FROM podcast_history GROUP BY episode_id) h ON h.episode_id = e.id`
 	default:
-		if q.FeedID == "" {
+		if !subscribed && q.FeedID == "" {
 			clauses = append(clauses, "f.subscribed = 1")
 		}
 	}
@@ -1033,11 +1163,13 @@ func (s *Store) QueryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQ
 
 	var feedTitle string
 	if q.FeedID != "" {
-		feed, err := getPodcastFeedTx(tx, q.FeedID)
-		if err != nil {
-			return model.PodcastEpisodePage{}, err
+		if !subscribed {
+			feed, err := getPodcastFeedTx(tx, q.FeedID)
+			if err != nil {
+				return model.PodcastEpisodePage{}, err
+			}
+			feedTitle = feed.Title
 		}
-		feedTitle = feed.Title
 		clauses = append(clauses, "e.feed_id = ?")
 		args = append(args, q.FeedID)
 	}
@@ -1075,6 +1207,9 @@ func (s *Store) QueryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQ
 		}
 	}
 
+	if subscribed && view == "queue" {
+		orderBy = "ORDER BY pq.position ASC"
+	}
 	limit := q.Limit
 	if limit <= 0 {
 		limit = 100
@@ -1130,7 +1265,7 @@ func (s *Store) QueryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQ
 	} else {
 		countFrom := from
 		if view == "all" && q.Status == "" {
-			if q.FeedID != "" {
+			if q.FeedID != "" && !subscribed {
 				countFrom = "FROM podcast_episodes e"
 			} else {
 				countFrom = "FROM podcast_episodes e JOIN podcast_feeds f ON f.id = e.feed_id"
@@ -2191,4 +2326,15 @@ func (s *Store) ScheduledPodcastDownloads() ([]model.PodcastDownload, error) {
 		}
 	}
 	return out, rows.Err()
+}
+
+// HasSimilarSubscribedEpisode reports weak evidence only. Neither an enclosure
+// nor a GUID shared across shows establishes recording identity.
+func (s *Store) HasSimilarSubscribedEpisode(ctx context.Context, excludeFeed, guid, media string) (bool, error) {
+	var found bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM podcast_episodes e JOIN podcast_feeds f ON f.id=e.feed_id
+ WHERE f.subscribed=1 AND f.id<>? AND
+ ((?<>'' AND e.identity=?) OR (?<>'' AND e.enclosure_url=?)))`, excludeFeed, guid, "guid:"+guid, media, media).Scan(&found)
+	return found, err
 }

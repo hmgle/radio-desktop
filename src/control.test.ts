@@ -189,6 +189,20 @@ describe("frontend control IPC handler", () => {
     expect(updateSettingsMock).not.toHaveBeenCalled();
   });
 
+  it("guards episode starts and passes an explicit timestamp to the normal player", async () => {
+    const { useRadio, handleControlRequest } = await import("./store");
+    const playPodcastEpisode = vi.fn().mockResolvedValue(undefined);
+    useRadio.setState({ mediaKind: "podcast", episode: sampleEpisode, playState: "playing", sessionId: 10, playPodcastEpisode });
+    const req = { requestId: "ep", method: "episodes.play", episodeId: "next", startAtMs: 1234 };
+    expect((await handleControlRequest({ ...req, ifIdle: true })).errorCode).toBe("busy_playing");
+    expect((await handleControlRequest({ ...req, expectedSessionId: 9 })).errorCode).toBe("stale_session");
+    expect((await handleControlRequest({ ...req, fromStart: true })).errorCode).toBe("invalid_argument");
+    expect(playPodcastEpisode).not.toHaveBeenCalled();
+    useRadio.setState({ playState: "paused" });
+    expect((await handleControlRequest({ ...req, expectedSessionId: 10 })).accepted).toBe(true);
+    expect(playPodcastEpisode).toHaveBeenCalledWith("next", { startAtMs: 1234 });
+  });
+
   it("enforces expectedSessionId and ifIdle guards", async () => {
     const { useRadio, handleControlRequest } = await import("./store");
     useRadio.setState({

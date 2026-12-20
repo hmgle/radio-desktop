@@ -507,16 +507,7 @@ func parseApplePodcastURL(u *url.URL) (id, country string) {
 		return "", ""
 	}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
-	for _, seg := range parts {
-		if after, ok := strings.CutPrefix(seg, "id"); ok && after != "" && isASCIIAllDigits(after) {
-			id = after
-		}
-	}
-	if id == "" {
-		if qid := u.Query().Get("id"); qid != "" && isASCIIAllDigits(qid) {
-			id = qid
-		}
-	}
+	id = model.ApplePodcastID(u.String())
 	if len(parts) > 0 && len(parts[0]) == 2 && isASCIIAlpha(parts[0]) {
 		country = strings.ToLower(parts[0])
 	}
@@ -533,11 +524,7 @@ func canonicalApplePodcastURL(id, country string) string {
 // ApplePodcastIDKey returns a region- and slug-independent identity key
 // ("apple-id:<digits>") for Apple Podcasts URLs, or "" for other URLs.
 func ApplePodcastIDKey(raw string) string {
-	u, err := ValidateURL(raw, nil)
-	if err != nil || !IsApplePodcastURL(u.String()) {
-		return ""
-	}
-	id, _ := parseApplePodcastURL(u)
+	id := model.ApplePodcastID(raw)
 	if id == "" {
 		return ""
 	}

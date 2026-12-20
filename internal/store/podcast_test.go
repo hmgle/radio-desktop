@@ -1105,3 +1105,100 @@ func TestQueryPodcastDownloadsPaginationOrderingStatAvoidanceAndContext(t *testi
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }
+
+func TestPublicSubscriptionRefreshAndIdentity(t *testing.T) {
+	st := testStore(t)
+	seed := model.PodcastFeed{Title: "Test", URL: "https://example.test/rss"}
+	f, action, err := st.SubscribePublicFeed(seed, "https://example.test/alias")
+	if err != nil || action != "subscribed" || !f.PublicOnly || !f.InitialSyncPending {
+		t.Fatal(f, action, err)
+	}
+	preview := model.PodcastPreview{Feed: seed, Episodes: []model.PodcastEpisode{{GUID: "g", Title: "Story", URL: "https://example.test/mp3"}}}
+	if _, err := st.RefreshMergePodcast(f, &preview); err != nil {
+		t.Fatal(err)
+	}
+	live, err := st.SubscribedFeed(t.Context(), f.ID)
+	if err != nil || !live.PublicOnly || live.InitialSyncPending || live.EpisodeCount != 1 || live.UnplayedCount != 1 {
+		t.Fatal(live, err)
+	}
+	again, action, err := st.SubscribePublicFeed(seed)
+	if err != nil || action != "already_subscribed" || again.Revision != live.Revision {
+		t.Fatal(again, action, err)
+	}
+	for _, tc := range []struct {
+		exclude, guid, url string
+		want               bool
+	}{
+		{"", "g", "", true}, {"", "", "https://example.test/mp3", true}, {f.ID, "g", "", false}, {"", "other", "", false},
+	} {
+		got, err := st.HasSimilarSubscribedEpisode(t.Context(), tc.exclude, tc.guid, tc.url)
+		if err != nil || got != tc.want {
+			t.Fatal(tc, got, err)
+		}
+	}
+	other := model.PodcastFeed{Title: "Other", URL: "https://example.test/other"}
+	if _, _, err := st.SubscribePublicFeed(other); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.SubscribePublicFeed(other, "https://example.test/alias"); !errors.Is(err, ErrPodcastURLConflict) {
+		t.Fatal(err)
+	}
+	if err := st.UnsubscribePodcast(f.ID); err != nil {
+		t.Fatal(err)
+	}
+	if dup, err := st.HasSimilarSubscribedEpisode(t.Context(), "", "g", ""); err != nil || dup {
+		t.Fatal(dup, err)
+	}
+}
+
+func TestPublicResubscribeByAppleIDKeepsSettings(t *testing.T) {
+	for _, byAlias := range []bool{false, true} {
+		t.Run(fmt.Sprintf("alias=%v", byAlias), func(t *testing.T) {
+			st := testStore(t)
+			us := "https://podcasts.apple.com/us/podcast/show/id123"
+			cn := "https://podcasts.apple.com/cn/podcast/id123"
+			original := model.PodcastFeed{URL: us, Title: "Show"}
+			var aliases []string
+			if byAlias {
+				original.URL = "https://example.test/old"
+				aliases = []string{us}
+			}
+			old, err := st.SubscribePodcastWithAliases(model.PodcastPreview{Feed: original}, original.URL, aliases...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := model.PodcastShowSettings{Sort: "oldest", Speed: 1.75, SkipIntro: 23}
+			if _, err := st.SavePodcastShowSettings(old.ID, cfg); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.UnsubscribePodcast(old.ID); err != nil {
+				t.Fatal(err)
+			}
+			seed := model.PodcastFeed{URL: cn, Title: "Show"}
+			if byAlias {
+				seed.URL = "https://example.test/changed"
+			}
+			resumed, action, err := st.SubscribePublicFeed(seed, cn)
+			if err != nil || action != "resubscribed" || resumed.ID != old.ID || !resumed.PublicOnly || !resumed.InitialSyncPending {
+				t.Fatalf("resubscribe: %+v %s %v", resumed, action, err)
+			}
+			if got, err := st.PodcastShowSettings(resumed.ID); err != nil || got != cfg {
+				t.Fatal(got, err)
+			}
+			if got, err := st.SubscribedFeed(t.Context(), old.ID); err != nil || got.Sort != cfg.Sort {
+				t.Fatal(got, err)
+			}
+			again, action, err := st.SubscribePublicFeed(model.PodcastFeed{URL: "https://itunes.apple.com/podcast?id=123"})
+			if err != nil || action != "already_subscribed" || again.ID != old.ID || again.Revision != resumed.Revision {
+				t.Fatal(again, action, err)
+			}
+			other, action, err := st.SubscribePublicFeed(model.PodcastFeed{URL: "https://example.test/podcast/id123"})
+			if err != nil || other.ID == old.ID || action != "subscribed" {
+				t.Fatal(other, action, err)
+			}
+			if _, _, err := st.SubscribePublicFeed(model.PodcastFeed{URL: other.URL}, "https://podcasts.apple.com/gb/podcast/id123"); !errors.Is(err, ErrPodcastURLConflict) {
+				t.Fatal(err)
+			}
+		})
+	}
+}

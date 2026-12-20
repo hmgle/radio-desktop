@@ -453,7 +453,7 @@ func TestSearchGroupedDoesNotMaskErrorAsEmptySuccess(t *testing.T) {
 		if err != nil {
 			t.Fatalf("expected graceful degradation with non-empty episodes, got err=%v", err)
 		}
-		if len(res.Episodes) != 1 || len(res.TopResults) != 1 {
+		if len(res.Episodes) != 1 || len(res.TopResults) != 1 || len(res.Warnings) != 1 || res.Warnings[0] != "shows_unavailable" {
 			t.Fatalf("unexpected degraded result: %+v", res)
 		}
 	})

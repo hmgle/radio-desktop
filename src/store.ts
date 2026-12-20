@@ -697,6 +697,15 @@ export async function handleControlRequest(req: ControlFrontendRequest): Promise
       s.setPodcastRate(rate);
       return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
     }
+    case "episodes.play": {
+      const id = req.episodeId?.trim();
+      if (!id || (req.startAtMs !== undefined && (req.fromStart || !Number.isSafeInteger(req.startAtMs) || req.startAtMs < 0))) {
+        return { requestId: req.requestId, ok: false, errorCode: "invalid_argument", errorMessage: "Invalid episode or start position" };
+      }
+      activeControlRequestId = req.requestId;
+      void s.playPodcastEpisode(id, { fromStart: req.fromStart, startAtMs: req.startAtMs });
+      return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
+    }
     case "stations.play": {
       const uuid = (req.stationUuid ?? "").trim();
       if (!uuid) {

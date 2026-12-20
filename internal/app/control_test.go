@@ -423,7 +423,7 @@ func TestControlRedactsURLFallbackEpisodeTitlesFromParseFeed(t *testing.T) {
 	defer st.Close()
 
 	signedAudioURL := "https://signed-cdn.example/private/untitled.mp3?sig=secret999&exp=123456"
-	normalTitle := "Episode 2: Talking about https://example.org"
+	normalTitle := "Episode 2: Talking about [redacted]"
 	rss := `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0">
   <channel>
@@ -434,7 +434,7 @@ func TestControlRedactsURLFallbackEpisodeTitlesFromParseFeed(t *testing.T) {
     </item>
     <item>
       <guid>normal-2</guid>
-      <title>` + normalTitle + `</title>
+      <title>Episode 2: Talking about https://example.org</title>
       <enclosure url="https://signed-cdn.example/private/normal.mp3?sig=other888" length="2048" type="audio/mpeg" />
     </item>
   </channel>

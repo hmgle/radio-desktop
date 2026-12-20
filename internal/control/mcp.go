@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 )
 
 const mcpProtocolVersion = "2025-11-25"
@@ -23,13 +24,15 @@ type MCPOptions struct {
 	AllowPlayback      bool
 	AllowLibraryWrites bool
 	AllowDownloads     bool
+	AllowDiscovery     bool
+	AllowSubscriptions bool
 }
 
 type mcpToolDef struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
 	InputSchema map[string]any `json:"inputSchema"`
-	Tier        string         `json:"-"` // "readonly" | "playback" | "write" | "download"
+	Tier        string         `json:"-"`
 }
 
 type jsonRPCRequest struct {
@@ -73,16 +76,21 @@ func RunMCP(args []string, opts MCPOptions) int {
 			opts.AllowPlayback = true
 		case "--allow-library-writes":
 			opts.AllowLibraryWrites = true
+		case "--allow-discovery":
+			opts.AllowDiscovery = true
+		case "--allow-subscriptions":
+			opts.AllowSubscriptions = true
 		case "--allow-downloads":
 			opts.AllowDownloads = true
 		case "-h", "--help":
-			fmt.Fprint(stderr, `Usage: radio-desktop mcp [--allow-playback] [--allow-library-writes] [--allow-downloads]
+			fmt.Fprint(stderr, `Usage: radio-desktop mcp [--allow-playback] [--allow-library-writes] [--allow-downloads] [--allow-discovery] [--allow-subscriptions]
 
 Runs an MCP stdio server backed by Radio Desktop's local control IPC.
 By default only read-only tools are exposed. Pass --allow-playback to enable
 explicit playback controls (no toggle), --allow-library-writes to enable
 favorites and queue edits, and --allow-downloads to enable podcast download
-enqueue, pause, and cancel actions.
+enqueue, pause, and cancel actions. --allow-discovery enables Apple search
+and public feed previews. --allow-subscriptions enables writes by preview ID.
 `)
 			return 0
 		default:
@@ -110,6 +118,8 @@ enqueue, pause, and cancel actions.
 		allowPlayback:      opts.AllowPlayback,
 		allowLibraryWrites: opts.AllowLibraryWrites,
 		allowDownloads:     opts.AllowDownloads,
+		allowDiscovery:     opts.AllowDiscovery,
+		allowSubscriptions: opts.AllowSubscriptions,
 	}
 	if err := srv.serve(context.Background(), stdin, stdout); err != nil {
 		fmt.Fprintf(stderr, "radio-desktop mcp: %v\n", err)
@@ -123,10 +133,18 @@ type mcpServer struct {
 	allowPlayback      bool
 	allowLibraryWrites bool
 	allowDownloads     bool
+	allowDiscovery     bool
+	allowSubscriptions bool
 }
 
 func (m *mcpServer) allTools() []mcpToolDef {
-	return []mcpToolDef{
+	return append(podcastTools(), []mcpToolDef{
+		{
+			Name:        "get_capabilities",
+			Description: "Inspect running app capabilities and this MCP server's enabled permissions.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
+			Tier:        "readonly",
+		},
 		// Read-only tier (default)
 		{
 			Name:        "get_playback",
@@ -156,20 +174,6 @@ func (m *mcpServer) allTools() []mcpToolDef {
 				"properties": map[string]any{
 					"query":  map[string]any{"type": "string"},
 					"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
-					"offset": map[string]any{"type": "integer", "minimum": 0, "default": 0},
-				},
-				"additionalProperties": false,
-			},
-			Tier: "readonly",
-		},
-		{
-			Name:        "search_episodes",
-			Description: "Search local subscribed podcast episodes with bounded pagination (offline SQLite only).",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"query":  map[string]any{"type": "string"},
-					"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 20},
 					"offset": map[string]any{"type": "integer", "minimum": 0, "default": 0},
 				},
 				"additionalProperties": false,
@@ -458,7 +462,7 @@ func (m *mcpServer) allTools() []mcpToolDef {
 			},
 			Tier: "download",
 		},
-	}
+	}...)
 }
 
 func (m *mcpServer) isTierPermitted(tier string) bool {
@@ -469,6 +473,10 @@ func (m *mcpServer) isTierPermitted(tier string) bool {
 		return m.allowPlayback
 	case "write":
 		return m.allowLibraryWrites
+	case "discovery":
+		return m.allowDiscovery
+	case "subscriptions":
+		return m.allowSubscriptions
 	case "download":
 		return m.allowDownloads
 	default:
@@ -500,12 +508,28 @@ func (m *mcpServer) serve(ctx context.Context, stdin io.Reader, stdout io.Writer
 	reader := bufio.NewReaderSize(stdin, 64*1024)
 	enc := json.NewEncoder(stdout)
 	enc.SetEscapeHTML(false)
+	// Keep local commands ordered. Slow queries have a separate bounded lane
+	// so saturation never puts playback commands behind a network request.
+	slots := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var writeErr error
+	write := func(resp jsonRPCResponse) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if writeErr == nil {
+			writeErr = enc.Encode(resp)
+		}
+		return writeErr
+	}
+	defer wg.Wait()
 
 	for {
 		line, err := readBoundedLine(reader, MaxMessageBytes)
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				return nil
+				wg.Wait()
+				return writeErr
 			}
 			return err
 		}
@@ -515,7 +539,7 @@ func (m *mcpServer) serve(ctx context.Context, stdin io.Reader, stdout io.Writer
 		}
 		var req jsonRPCRequest
 		if err := json.Unmarshal([]byte(trimmed), &req); err != nil {
-			_ = enc.Encode(jsonRPCResponse{
+			_ = write(jsonRPCResponse{
 				JSONRPC: "2.0",
 				Error:   &jsonRPCError{Code: -32700, Message: "parse error"},
 			})
@@ -525,8 +549,28 @@ func (m *mcpServer) serve(ctx context.Context, stdin io.Reader, stdout io.Writer
 		if len(req.ID) == 0 || string(req.ID) == "null" {
 			continue
 		}
+		var call struct {
+			Name string `json:"name"`
+		}
+		if req.Method == "tools/call" && json.Unmarshal(req.Params, &call) == nil {
+			switch call.Name {
+			case "search_podcasts", "preview_podcast", "subscribe_podcast", "search_transcripts":
+				select {
+				case slots <- struct{}{}:
+					wg.Go(func() {
+						defer func() { <-slots }()
+						_ = write(m.handleRequest(ctx, req))
+					})
+				default:
+					if err := write(jsonRPCResponse{JSONRPC: "2.0", ID: req.ID, Result: mcpToolResult(nil, NewError(CodeRateLimited, "too many pending queries"))}); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+		}
 		resp := m.handleRequest(ctx, req)
-		if err := enc.Encode(resp); err != nil {
+		if err := write(resp); err != nil {
 			return err
 		}
 	}
@@ -604,11 +648,15 @@ func mcpToolResult(data any, apiErr *APIError) map[string]any {
 func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.RawMessage) map[string]any {
 	tool, ok := m.findTool(name)
 	if !ok {
-		return mcpToolResult(nil, NewError(CodeUnsupported, fmt.Sprintf("unknown tool %q", name)))
+		return mcpToolResult(nil, NewError(CodeUnsupported, "unknown tool"))
 	}
 	if !m.isTierPermitted(tool.Tier) {
 		flag := "--allow-playback"
 		switch tool.Tier {
+		case "discovery":
+			flag = "--allow-discovery"
+		case "subscriptions":
+			flag = "--allow-subscriptions"
 		case "write":
 			flag = "--allow-library-writes"
 		case "download":
@@ -621,9 +669,58 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 	var rpcParams any
 
 	switch name {
+	case "get_capabilities":
+		var hello HelloResult
+		if _, err := m.client.Call(ctx, "hello", nil, &hello); err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		return mcpToolResult(struct {
+			HelloResult
+			Permissions map[string]bool `json:"permissions"`
+		}{hello, map[string]bool{
+			"playback":      m.allowPlayback,
+			"downloads":     m.allowDownloads,
+			"libraryWrites": m.allowLibraryWrites,
+			"discovery":     m.allowDiscovery,
+			"subscriptions": m.allowSubscriptions,
+		}}, nil)
 	case "get_playback":
 		rpcMethod = "status"
-	case "search_stations", "list_favorites", "search_episodes", "list_queue":
+	case "search_transcripts", "play_episode", "search_podcasts", "preview_podcast", "subscribe_podcast", "list_feeds", "get_feed", "get_episode", "search_episodes":
+		switch name {
+		case "search_transcripts":
+			rpcMethod, rpcParams = "transcript.search", &TranscriptSearchParams{}
+		case "play_episode":
+			rpcMethod, rpcParams = "episodes.play", &PlayEpisodeParams{}
+		case "search_podcasts":
+			rpcMethod, rpcParams = "podcasts.search", &DirectoryParams{}
+		case "preview_podcast":
+			rpcMethod, rpcParams = "podcasts.preview", &CandidateParams{}
+		case "subscribe_podcast":
+			rpcMethod, rpcParams = "podcasts.subscribe", &PreviewParams{}
+		case "list_feeds":
+			rpcMethod, rpcParams = "feeds.list", &SearchParams{}
+		case "get_feed":
+			rpcMethod, rpcParams = "feeds.get", &FeedParams{}
+		case "get_episode":
+			rpcMethod, rpcParams = "episodes.get", &EpisodeParams{}
+		case "search_episodes":
+			rpcParams = &EpisodeSearchParams{}
+		}
+		if err := DecodeParams(rawArgs, rpcParams); err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		// omitempty would otherwise turn an explicitly empty ID list into an unscoped scan.
+		if p, ok := rpcParams.(*TranscriptSearchParams); ok && p.EpisodeIDs != nil && len(p.EpisodeIDs) == 0 {
+			return mcpToolResult(nil, NewError(CodeInvalidArgument, "episodeIds must not be empty"))
+		}
+		if p, ok := rpcParams.(*EpisodeSearchParams); ok {
+			if err := p.Validate(); err != nil {
+				return mcpToolResult(nil, toAPIError(err))
+			}
+			rpcMethod = p.Method()
+		}
+	case "search_stations", "list_favorites", "list_queue":
 		var p SearchParams
 		if len(rawArgs) > 0 && string(rawArgs) != "null" {
 			if err := json.Unmarshal(rawArgs, &p); err != nil {
@@ -636,8 +733,6 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 			rpcMethod = "stations.search"
 		case "list_favorites":
 			rpcMethod = "favorites.list"
-		case "search_episodes":
-			rpcMethod = "episodes.search"
 		case "list_queue":
 			rpcMethod = "queue.list"
 		}

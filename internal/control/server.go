@@ -201,7 +201,7 @@ func (s *Server) serveConn(ctx context.Context, conn net.Conn) {
 			return
 		}
 
-		callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		callCtx, cancel := context.WithTimeout(ctx, methodTimeout(req.Method))
 		resp := s.dispatch(callCtx, req)
 		cancel()
 		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
@@ -320,6 +320,11 @@ func (s *Server) dispatch(ctx context.Context, req rawRequest) Response {
 }
 
 func (s *Server) okResponse(id string, data any) Response {
+	// MCP returns both structured data and an escaped text copy. Budget the
+	// actual encoded size so unusually large metadata never breaks framing.
+	if raw, err := json.Marshal(data); err != nil || len(raw) > MaxMessageBytes*3/10 {
+		return s.errorResponse(id, NewError(CodeResponseTooLarge, "response exceeds budget, reduce the requested page size"))
+	}
 	return Response{
 		ID:              id,
 		ProtocolVersion: ProtocolVersion,
@@ -355,7 +360,7 @@ func toAPIError(err error) *APIError {
 	if errors.Is(err, context.Canceled) {
 		return NewError(CodeTimeout, "request canceled")
 	}
-	return NewError(CodeInternalError, err.Error())
+	return NewError(CodeInternalError, "Radio Desktop operation failed")
 }
 
 func ptrEqual[T comparable](a, b *T) bool {

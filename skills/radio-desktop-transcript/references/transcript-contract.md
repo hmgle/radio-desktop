@@ -82,3 +82,18 @@ Note: `status` is decided from `total` (all cues matching `[fromMs, toMs]`), not
 - **Original Line**: Verbatim caption
 - **Expression & Nuance**: Meaning, tone, and usage note
 - **Practice Tip**: Optional offer to jump to `start_ms` (verifying `episodeId` + `expectedSessionId`) and slow playback, remembering the user's original `rate` so it can be restored afterward (`set_rate` persists `podcastSpeed`).
+
+## Cached keyword search
+
+`search_transcripts` maps to `transcripts search QUERY [--scope all|queue|recent]
+[--feed-id ID] [--episode-id ID ...] [--max-episodes N] [--limit N] [--offset N] --json`.
+Repeat `--episode-id` for individual IDs. Filters intersect within subscriptions.
+Search is case-insensitive and literal within each cue. The scan covers up to
+25 episodes by default (maximum 200), in publication, queue or listening
+history order. Hit pages default to 20 (maximum 100).
+
+`total` counts matching cues within the scan. `has_more` refers to hits.
+`truncated` refers to episodes beyond the scan. Report `scannedEpisodes`,
+`matchedEpisodes`, `uncachedEpisodes`, `partialEpisodes` and `unreadableEpisodes`.
+Hit timestamps use `startMs` and `endMs`. Check surrounding context before
+quoting a bounded snippet.

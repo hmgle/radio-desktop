@@ -915,16 +915,7 @@ func clampStartMs(ms int64, durationMs int64) int64 {
 	return ms
 }
 
-func (s *Service) buildPodcastPlayInfo(episodeID string, fromStart bool, overrideStartMs *int64) (PodcastPlayInfo, string, error) {
-	ep, err := s.store.GetPodcastEpisode(episodeID)
-	if err != nil {
-		return PodcastPlayInfo{}, "", err
-	}
-	showSettings, err := s.store.PodcastShowSettings(ep.FeedID)
-	if err != nil {
-		return PodcastPlayInfo{}, "", err
-	}
-	global := s.GetSettings()
+func playbackDefaults(ep model.PodcastEpisodeDetail, showSettings model.PodcastShowSettings, global Settings, fromStart bool, overrideStartMs *int64) (float64, int64, *int64) {
 	rate := global.PodcastSpeed
 	if showSettings.Speed > 0 {
 		rate = showSettings.Speed
@@ -932,15 +923,6 @@ func (s *Service) buildPodcastPlayInfo(episodeID string, fromStart bool, overrid
 	if !model.ValidPodcastSpeed(rate) {
 		rate = 1.0
 	}
-	skipBack := showSettings.SkipBack
-	if skipBack <= 0 {
-		skipBack = 15
-	}
-	skipForward := showSettings.SkipForward
-	if skipForward <= 0 {
-		skipForward = 15
-	}
-
 	var startMs int64
 	var prevPos *int64
 	if overrideStartMs != nil {
@@ -957,6 +939,29 @@ func (s *Service) buildPodcastPlayInfo(episodeID string, fromStart bool, overrid
 		startMs = ep.PositionMs
 	} else if showSettings.SkipIntro > 0 {
 		startMs = int64(showSettings.SkipIntro) * 1000
+	}
+
+	return rate, startMs, prevPos
+}
+
+func (s *Service) buildPodcastPlayInfo(episodeID string, fromStart bool, overrideStartMs *int64) (PodcastPlayInfo, string, error) {
+	ep, err := s.store.GetPodcastEpisode(episodeID)
+	if err != nil {
+		return PodcastPlayInfo{}, "", err
+	}
+	showSettings, err := s.store.PodcastShowSettings(ep.FeedID)
+	if err != nil {
+		return PodcastPlayInfo{}, "", err
+	}
+	global := s.GetSettings()
+	rate, startMs, prevPos := playbackDefaults(ep, showSettings, global, fromStart, overrideStartMs)
+	skipBack := showSettings.SkipBack
+	if skipBack <= 0 {
+		skipBack = 15
+	}
+	skipForward := showSettings.SkipForward
+	if skipForward <= 0 {
+		skipForward = 15
 	}
 
 	// Prefer verified local offline audio via loopback Range server when available.

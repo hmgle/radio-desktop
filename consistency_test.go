@@ -256,11 +256,21 @@ func TestAgentSkillsStructureAndControlCoverage(t *testing.T) {
 	if len(mcpMatches) == 0 {
 		t.Fatal("no MCP tools found in internal/control/mcp.go")
 	}
+	// Podcast tools use a shared schema builder in a separate file.
+	podcastSrc, err := os.ReadFile("internal/control/podcasts.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	podcastMatches := regexp.MustCompile(`(?m)^\s*tool\("([a-z0-9_]+)",`).FindAllStringSubmatch(string(podcastSrc), -1)
+	if len(podcastMatches) == 0 {
+		t.Fatal("no podcast tools found")
+	}
+	mcpMatches = append(mcpMatches, podcastMatches...)
 	skillCorpus := allSkillDocs.String()
 	for _, m := range mcpMatches {
 		toolName := m[1]
 		if !strings.Contains(skillCorpus, "`"+toolName+"`") {
-			t.Errorf("MCP tool %q from internal/control/mcp.go is not documented in skills/", toolName)
+			t.Errorf("MCP tool %q from internal/control is not documented in skills/", toolName)
 		}
 	}
 

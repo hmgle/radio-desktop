@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"strings"
 	"testing"
+	"time"
 )
 
 func runMCPExchange(t *testing.T, tr Transport, args []string, requests []string) []jsonRPCResponse {
@@ -246,5 +248,118 @@ func TestMCPDownloadPermissionIsolation(t *testing.T) {
 		if !strings.Contains(string(raw), `"isError":true`) || !strings.Contains(string(raw), CodePermissionDenied) {
 			t.Fatalf("--allow-downloads must deny non-download mutation[%d], got %s", idx, string(raw))
 		}
+	}
+}
+
+func TestCapabilitiesAndMethodBudgets(t *testing.T) {
+	for method, seconds := range map[string]time.Duration{
+		"status": 5, "transcript.search": 20, "podcasts.search": 30,
+		"podcasts.preview": 65, "podcasts.subscribe": 65,
+	} {
+		want := seconds * time.Second
+		if got := methodTimeout(method); got != want {
+			t.Errorf("%s server timeout = %v, want %v", method, got, want)
+		}
+		if got := clientTimeout(method); got != want+2*time.Second {
+			t.Errorf("%s client timeout = %v, want %v", method, got, want+2*time.Second)
+		}
+	}
+	tr := newTestTransport(t, "caps.sock")
+	srv := NewServer(tr, newFakeBackend(), nil)
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	out := runMCPExchange(t, tr, []string{"--allow-playback"}, []string{`{"id":1,"method":"tools/call","params":{"name":"get_capabilities"}}`})
+	b, _ := json.Marshal(out[0].Result)
+	for _, want := range []string{`"permissions":`, `"playback":true`, `"discovery":false`, `"subscriptions":false`, `"capabilities":[`, `"protocolVersion":1`} {
+		if !strings.Contains(string(b), want) {
+			t.Fatalf("missing %s in %s", want, b)
+		}
+	}
+}
+
+func TestFilteredSearchRejectsOldDesktop(t *testing.T) {
+	tr := newTestTransport(t, "old.sock")
+	srv := NewServer(tr, newFakeBackend(), func(_ context.Context, method string, _ json.RawMessage) (any, bool, error) {
+		return []string{"unfiltered"}, method == "episodes.search", nil
+	})
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	out := runMCPExchange(t, tr, nil, []string{`{"id":1,"method":"tools/call","params":{"name":"search_episodes","arguments":{"feedId":"f"}}}`})
+	b, _ := json.Marshal(out[0].Result)
+	if !strings.Contains(string(b), "unsupported") || strings.Contains(string(b), "unfiltered") {
+		t.Fatal(string(b))
+	}
+}
+
+func TestDiscoveryPermissionsAndResponsivePlayback(t *testing.T) {
+	for _, mode := range []string{"discovery", "subscriptions", "write", "download", "readonly"} {
+		m := mcpServer{allowDiscovery: mode == "discovery", allowSubscriptions: mode == "subscriptions", allowLibraryWrites: mode == "write", allowDownloads: mode == "download"}
+		for _, name := range []string{"search_podcasts", "preview_podcast", "subscribe_podcast"} {
+			tool, _ := m.findTool(name)
+			if m.isTierPermitted(tool.Tier) != (tool.Tier == mode) {
+				t.Fatal(mode, name)
+			}
+			if mode != tool.Tier {
+				b, _ := json.Marshal(m.invokeTool(t.Context(), name, nil))
+				if !strings.Contains(string(b), CodePermissionDenied) {
+					t.Fatal(string(b))
+				}
+			}
+		}
+	}
+	tr := newTestTransport(t, "slow.sock")
+	started, release := make(chan struct{}), make(chan struct{})
+	srv := NewServer(tr, newFakeBackend(), func(ctx context.Context, method string, _ json.RawMessage) (any, bool, error) {
+		deadline, _ := ctx.Deadline()
+		if method != "podcasts.search" || time.Until(deadline) < 20*time.Second {
+			t.Error("wrong deadline or method", method)
+		}
+		close(started)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return "done", true, nil
+	})
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	in, send := io.Pipe()
+	recv, out := io.Pipe()
+	defer send.Close()
+	defer recv.Close()
+	done := make(chan int, 1)
+	go func() {
+		done <- RunMCP([]string{"--allow-discovery"}, MCPOptions{Transport: tr, Stdin: in, Stdout: out})
+	}()
+	io.WriteString(send, `{"id":1,"method":"tools/call","params":{"name":"search_podcasts","arguments":{"query":"story"}}}`+"\n")
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("search not started")
+	}
+	go func() {
+		io.WriteString(send, `{"id":2,"method":"tools/call","params":{"name":"get_playback"}}`+"\n")
+		send.Close()
+	}()
+	timer := time.AfterFunc(2*time.Second, func() { close(release) })
+	dec := json.NewDecoder(recv)
+	var resp jsonRPCResponse
+	if err := dec.Decode(&resp); err != nil || string(resp.ID) != "2" {
+		t.Fatal(err, string(resp.ID))
+	}
+	if timer.Stop() {
+		close(release)
+	}
+	if err := dec.Decode(&resp); err != nil || string(resp.ID) != "1" {
+		t.Fatal(err, string(resp.ID))
+	}
+	if code := <-done; code != 0 {
+		t.Fatal(code)
 	}
 }

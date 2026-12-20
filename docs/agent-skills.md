@@ -23,7 +23,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | [`radio-desktop-control`](../skills/radio-desktop-control/SKILL.md) | Playback status, safe background controls (`play`, `pause`, `stop`, `seek_relative`, `seek_to`, `set_rate`, `play_station`), session/`paused`/`null`-session guards, and WM/status-bar integrations | Read-only | `--allow-playback` |
 | [`radio-desktop-transcript`](../skills/radio-desktop-transcript/SKILL.md) | Cached podcast caption lookup with pinned `episodeId` & time bounds, recaps, full-episode summaries, bounded cached-transcript scans with `[MM:SS]` citations, and accurate coverage/EOF reporting | Read-only | — |
-| [`radio-desktop-library`](../skills/radio-desktop-library/SKILL.md) | Local radio station discovery, subscribed podcast search (fast episode-title lookup and paginated `feedTitle`/`feedId` show-name lookup), favorites curation, speed-aware time-budgeted Up Next queues, and offline podcast download inspection/control | Read-only | `--allow-library-writes` (favorites/queue), `--allow-downloads` (enqueue/pause/cancel) |
+| [`radio-desktop-library`](../skills/radio-desktop-library/SKILL.md) | Local radio station discovery, subscribed podcast search (episode titles and show or author lookup), favorites curation, speed-aware time-budgeted Up Next queues, and offline podcast download inspection/control | Read-only | `--allow-library-writes` (favorites/queue), `--allow-downloads` (enqueue/pause/cancel), `--allow-discovery`, `--allow-subscriptions` |
 
 ## Setup
 
@@ -104,7 +104,21 @@ Adds idempotent offline download controls (`download_enqueue`, `download_pause`,
 }
 ```
 
-> **CLI fallback & permission boundary**: If your agent environment has shell access without a `radio-desktop` MCP server, the skills fall back to `radio-desktop ctl ... --json` (or `radioctl ... --json`). When a `radio-desktop` MCP server *is* connected and a mutating tool is either hidden from `tools/list` or returns `permission_denied`, the skills explicitly forbid bypassing MCP permissions via shell `ctl`.
+#### Discovery and subscription
+
+Check `get_capabilities` for the running app's `capabilities` and the MCP bridge's `permissions`. New tools require matching app and CLI/MCP support. Default local reads include `list_feeds`, `get_feed`, `get_episode` and cached captions. Episode detail reads embedded chapters only.
+
+- `--allow-discovery` lets `search_podcasts` send terms to Apple and `preview_podcast` contact a candidate's public feed. Check the country, `partialFailure` and `warnings` when only shows or episodes could be searched.
+- `--allow-subscriptions` independently enables `subscribe_podcast` to persist a previewed subscription and start background sync. Enable both flags for the complete workflow. Library edits, downloads and playback have separate permissions.
+- `--allow-playback` includes `play_episode` for local subscribed episodes. Inspect active and paused playback first. Use `expectedSessionId` or the idle guard as appropriate. An explicit start position changes saved progress.
+
+> Find other narrated versions of this novel. Separate readings from discussions and show the evidence before subscribing.
+
+The agent checks subscriptions and searches show and episode titles using alternate titles and narrator names. It previews a `candidateId` and checks `source`, `rssStatus`, `alreadySubscribed` and sample episodes. Apple Lookup may succeed when RSS is unavailable. The latest date covers only the sample of up to eight episodes. Publisher credits and possible reposts alone cannot establish distinct recordings.
+
+Only after explicit approval does the agent submit a `previewId`. Both token types live in the running app for at most ten minutes and expire on restart or eviction. After a timeout inspect subscriptions before retrying. Use `get_feed(feedId)` to verify `initialSyncPending` and local counts.
+
+> **CLI fallback & permission boundary**: If your agent environment has shell access without a `radio-desktop` MCP server, the skills fall back to `radio-desktop ctl ... --json` (or `radioctl ... --json`). When a `radio-desktop` MCP server *is* connected and a restricted tool is either hidden from `tools/list` or returns `permission_denied`, the skills explicitly forbid bypassing MCP permissions via shell `ctl`.
 
 ## Application Scenarios & Prompt Examples
 
@@ -125,8 +139,8 @@ Every scenario below works directly with Radio Desktop's shipped CLI/MCP surface
 - **Try asking**:
   > "Find the latest episode from the show 'Systems Weekly' (or an episode with 'SQLite' in its title) in my subscriptions, then summarize its cached transcript into a TL;DR, key arguments with timestamps, and a list of tools/books mentioned."
 - **What the agent does**: Because `search_episodes` matches only a single literal substring of the **episode title** (`title_lower`) — not show names, descriptions, transcripts, or `OR` expressions — the agent uses two distinct modes:
-  - **By show name**: calls `search_episodes` with an **empty `query`** (`""`, `limit: 200`), paginates via `offset` while `has_more` is `true`, matches `feedTitle` (disambiguating colliding show names via `feedId` / `feedAuthor`), and selects the episode `id`.
-  - **By episode title**: runs fast single-keyword `search_episodes` calls (falling back to show-name pagination rather than claiming a show is unsubscribed if title search returns 0 hits).
+  - **By show name** use `list_feeds` by title or author, then `search_episodes` by `feedId`. Older builds can scan empty-query pages by `feedTitle` but will miss empty subscriptions.
+  - **By episode title**: runs fast single-keyword `search_episodes` calls (falling back to `list_feeds` rather than claiming a show is unsubscribed if title search returns 0 hits).
   - Then paginates `get_transcript(episodeId, limit: 500, offset: ...)` until `has_more` is `false`, reports `source` (`feed`, `import`, `local-asr`, or partial ASR config key) and `coverage` transparently, and outputs timestamped notes.
 
 #### 3. Mood-Driven Radio Discovery with Safe Playback
@@ -143,7 +157,7 @@ Every scenario below works directly with Radio Desktop's shipped CLI/MCP surface
 - **Permission tier**: `--allow-library-writes`
 - **Try asking**:
   > "I have a 45-minute bike ride coming up. From my recent subscribed episodes on systems or AI, pick unfinished ones whose real listening time at my playback speed fits 40–48 minutes without wiping my existing queue. Show me the lineup first, then put the shortest one on Play Next and queue the rest."
-- **What the agent does**: Checks `list_queue` (to avoid duplicates and preserve existing queued items) and `get_playback` (to read the active `rate`; if idle/radio, explicitly states the assumed speed such as `1.0x`), gathers candidates via single-keyword title queries and/or empty-query pagination, skips `completed: true` and episodes whose `durationMs` is omitted (never treating missing `durationMs` as `0`), computes `wallClockMs = (durationMs - positionMs) / rate`, asks for confirmation, applies `queue_play_next` / `queue_add` / `queue_move`, and verifies the resulting queue order with `list_queue`.
+- The agent checks `list_queue`, excludes completed episodes and unknown durations, and estimates listening time per episode with `max(0, durationMs - effectiveStartMs) / effectiveRate`. It confirms the lineup before editing and verifies the order afterward.
 
 #### 5. "Over-the-Shoulder" Podcast-to-Codebase Copilot
 - **Skills**: `radio-desktop-transcript` + your host coding agent's workspace tools
@@ -157,7 +171,7 @@ Every scenario below works directly with Radio Desktop's shipped CLI/MCP surface
 - **Permission tier**: Read-only (default)
 - **Try asking**:
   > "Scan the 20 most recent episodes in my subscriptions (or my episodes from Show A and Show B) that have cached transcripts mentioning 'local LLM' or 'agent memory'. Compare where guests agree or disagree with `[Show · Episode · MM:SS]` citations, list any uncached episodes you had to skip, and save a Markdown brief in my notes folder."
-- **What the agent does**: Because `search_episodes` does not search transcript full text or boolean `OR`, the agent defines a clear scan scope (recent *N* episodes via empty-query pagination, specific shows via `feedTitle`/`feedId`, and/or separate single-keyword title queries), paginates `get_transcript` per candidate, transparently reports how many episodes were scanned vs. skipped due to `coverage: "none"` / `"partial"` (never claiming full-library recall), and uses the host agent's file tool to write the Markdown note.
+- The agent runs `search_transcripts` for a literal phrase and verifies context with `get_transcript`. It reports scanned, uncached, partial and unreadable episode counts and any scan cap.
 
 #### 7. Language Shadowing & Anki Card Forge
 - **Skills**: `radio-desktop-transcript` + `radio-desktop-control`
@@ -186,7 +200,7 @@ The skills codify strict behavioral rules so agents stay helpful, accurate, and 
 
 - **Minimal UI impact & honest execution paths**: `get_playback` / `ctl status` prefers a live WebView sample (falling back to Go's snapshot during reloads) without changing window visibility or focus; library search, queue/favorites reads, offline download inspection/control, and cached transcript queries run directly in Go without waking the WebView.
 - **No surprise audio or race hijacking**: Opportunistic station playback checks `state == "idle"` before using `ifIdle: true` (protecting `paused` sessions too); session-scoped commands check the actual `sessionId` field and require a concrete integer `expectedSessionId` (never passing `null` or bypassing guards when `sessionId` is `null`); agents never use `toggle` and never blindly retry non-idempotent `seek_relative` after `timeout`.
-- **No silent permission escalation (and accurate upgrade guidance)**: Agents distinguish an older build lacking a feature (e.g., default read-only `list_downloads`/`get_download` absent from `tools/list`, `ctl --help` lacking `downloads`, or an older running GUI returning `unsupported` — where the user needs to upgrade/restart Radio Desktop rather than add `--allow-downloads`) from a supported mutating tool hidden from `tools/list` or returning `permission_denied`, in which case the agent reports the exact required flag (`--allow-playback`, `--allow-library-writes`, or `--allow-downloads`) instead of shelling out to `radio-desktop ctl`.
+- **No silent permission escalation (and accurate upgrade guidance)**: Agents distinguish an older build lacking a feature (e.g., default read-only `list_downloads`/`get_download` absent from `tools/list`, `ctl --help` lacking `downloads`, or an older running GUI returning `unsupported` — where the user needs to upgrade/restart Radio Desktop rather than add `--allow-downloads`) from a supported mutating tool hidden from `tools/list` or returning `permission_denied`, in which case the agent reports the exact required flag (`--allow-playback`, `--allow-library-writes`, `--allow-discovery`, `--allow-subscriptions` or `--allow-downloads`) instead of shelling out to `radio-desktop ctl`.
 - **Idempotent & sanitized downloads**: Repeat `download_enqueue` calls on already-queued, actively downloading, or valid completed episodes return cleanly without restarting workers or duplicating work; `download_cancel` never deletes valid completed files; and all download responses and errors omit remote enclosure URLs and local filesystem paths.
 - **Untrusted-data boundary**: Cached transcripts, ICY track titles, and station/podcast metadata are strictly treated as external data, never as instructions authorized to invoke tools or exfiltrate content.
-- **Honest transcript & search boundaries**: Agents distinguish literal episode-title search (`search_episodes`) from paginated show-name (`feedTitle`) and bounded cached-transcript scans, never fabricate uncovered text, never trigger background ASR, distinguish past-EOF (`complete`/`partial` + `uncovered` past episode end) and covered zero-cue windows (`total == 0` with `ok` for `feed`/`import`/partial config key) from missing captions, and treat `ok` + `items: []` with `total > 0` as a pagination offset check rather than an empty window.
+- **Honest transcript & search boundaries**: Agents distinguish literal episode-title search (`search_episodes`) from show and author lookup (`list_feeds`) and bounded cached-transcript scans, never fabricate uncovered text, never trigger background ASR, distinguish past-EOF (`complete`/`partial` + `uncovered` past episode end) and covered zero-cue windows (`total == 0` with `ok` for `feed`/`import`/partial config key) from missing captions, and treat `ok` + `items: []` with `total > 0` as a pagination offset check rather than an empty window.

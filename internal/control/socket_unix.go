@@ -237,32 +237,31 @@ func (t *UnixTransport) Listen() (net.Listener, func(), error) {
 func (t *UnixTransport) Dial(ctx context.Context) (net.Conn, error) {
 	if err := verifyOwnedPrivateDir(t.dir); err != nil {
 		if os.IsNotExist(err) {
-			return nil, notRunningError(t.path)
+			return nil, notRunningError()
 		}
-		return nil, NewError(CodeNotRunning, err.Error())
+		return nil, NewError(CodeNotRunning, "cannot connect to private control socket")
 	}
 	if err := verifySafeSocketPath(t.path); err != nil {
-		return nil, NewError(CodeNotRunning, err.Error())
+		return nil, NewError(CodeNotRunning, "cannot connect to private control socket")
 	}
 	if _, err := os.Lstat(t.path); err != nil {
 		if os.IsNotExist(err) {
-			return nil, notRunningError(t.path)
+			return nil, notRunningError()
 		}
-		return nil, NewError(CodeNotRunning, err.Error())
+		return nil, NewError(CodeNotRunning, "cannot connect to private control socket")
 	}
 	var d net.Dialer
 	d.Timeout = 2 * time.Second
 	conn, err := d.DialContext(ctx, "unix", t.path)
 	if err != nil {
-		return nil, notRunningError(t.path)
+		return nil, notRunningError()
 	}
 	return conn, nil
 }
 
-func notRunningError(path string) *APIError {
+func notRunningError() *APIError {
 	return &APIError{
 		Code:    CodeNotRunning,
 		Message: "Radio Desktop is not running (or the running version does not yet support local control IPC)",
-		Params:  map[string]any{"socket": path},
 	}
 }

@@ -6,9 +6,15 @@ Official [Agent Skills](https://agentskills.io/) for **Radio Desktop**, providin
 
 | Skill | Purpose | Default MCP Tier | Optional Opt-In |
 | --- | --- | --- | --- |
-| [`radio-desktop-control`](./radio-desktop-control/SKILL.md) | Inspect playback status, safely control play/pause/stop/seek/rate/stations with `expectedSessionId` & `ifIdle` guards (including `paused` and `sessionId: null` safety), and respect MCP permission boundaries | Read-only (`get_playback`) | `--allow-playback` |
-| [`radio-desktop-transcript`](./radio-desktop-transcript/SKILL.md) | Read cached podcast captions, recap recent speech with pinned `episodeId` & time bounds, summarize episodes, run bounded cached-transcript scans with `[MM:SS]` citations, and report coverage/EOF honestly | Read-only (`get_playback`, `search_episodes`, `get_transcript`) | — |
-| [`radio-desktop-library`](./radio-desktop-library/SKILL.md) | Search local radio stations, search subscribed podcasts by title or paginated `feedTitle`/`feedId`, curate favorites, build speed-aware time-budgeted Up Next queues, and inspect or control offline podcast downloads | Read-only (`search_stations`, `list_favorites`, `search_episodes`, `list_queue`, `list_downloads`, `get_download`) | `--allow-library-writes` (favorites/queue), `--allow-downloads` (enqueue/pause/cancel) |
+| [`radio-desktop-control`](./radio-desktop-control/SKILL.md) | Inspect playback status, safely control play/pause/stop/seek/rate/stations/subscribed episodes with `expectedSessionId` & `ifIdle` guards (including `paused` and `sessionId: null` safety), and respect MCP permission boundaries | Read-only (`get_playback`) | `--allow-playback` |
+| [`radio-desktop-transcript`](./radio-desktop-transcript/SKILL.md) | Read cached podcast captions, recap recent speech with pinned `episodeId` & time bounds, summarize episodes, run bounded cached-transcript scans with `[MM:SS]` citations, and report coverage/EOF honestly | Read-only (`get_playback`, `search_episodes`, `search_transcripts`, `get_transcript`) | — |
+| [`radio-desktop-library`](./radio-desktop-library/SKILL.md) | Search local radio stations, find subscriptions by title or author, verify directory candidates, curate favorites, build speed-aware time-budgeted Up Next queues, and inspect or control offline podcast downloads | Read-only (`list_feeds`, `get_feed`, `get_episode`, `search_stations`, `list_favorites`, `search_episodes`, `list_queue`, `list_downloads`, `get_download`) | `--allow-library-writes` (favorites/queue), `--allow-downloads` (enqueue/pause/cancel), `--allow-discovery` (online search/preview), `--allow-subscriptions` (subscribe) |
+
+Use `get_capabilities` to check the running app and enabled MCP permissions.
+Directory searches send terms to Apple. Previewing a candidate may contact
+a third-party feed. Subscriptions persist locally and can refresh in the
+background. Add both `--allow-discovery` and `--allow-subscriptions` for
+the full search → review → approved subscription workflow.
 
 ## Installation
 

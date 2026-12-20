@@ -37,6 +37,8 @@ export interface ControlFrontendRequest {
   rate?: number;
   stationUuid?: string;
   episodeId?: string;
+  startAtMs?: number;
+  fromStart?: boolean;
   toIndex?: number;
 }
 
@@ -349,6 +351,7 @@ export interface PodcastEpisodePage {
 }
 
 export interface PodcastFeed {
+  publicOnly?: boolean;
   id: string;
   url: string;
   title: string;
@@ -426,6 +429,7 @@ export interface PodcastRefreshResult {
 }
 
 export interface PodcastSearchResult {
+  warnings?: string[];
   query: string;
   country: string;
   topResults: PodcastTopResult[];

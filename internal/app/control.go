@@ -31,6 +31,8 @@ type ControlFrontendRequest struct {
 	Rate              *float64 `json:"rate,omitempty"`
 	StationUUID       string   `json:"stationUuid,omitempty"`
 	EpisodeID         string   `json:"episodeId,omitempty"`
+	StartAtMs         *int64   `json:"startAtMs,omitempty"`
+	FromStart         bool     `json:"fromStart,omitempty"`
 	ToIndex           *int     `json:"toIndex,omitempty"`
 }
 
@@ -112,6 +114,11 @@ func (s *Service) SetControlFrontendReady(ready bool) {
 // Read-only status samples do not broadcast to follow subscribers so polling
 // never causes duplicate frames or multi-subscriber amplification.
 func (s *Service) RespondControlRequest(resp ControlFrontendResponse) {
+	if resp.Status != nil {
+		st := *resp.Status
+		sanitizePodcastStatus(&st)
+		resp.Status = &st
+	}
 	b := s.ensureControl()
 	b.mu.Lock()
 	entry, ok := b.pending[resp.RequestID]
@@ -152,7 +159,7 @@ func (s *Service) callFrontendControl(ctx context.Context, req ControlFrontendRe
 		b.mu.Lock()
 		delete(b.pending, req.RequestID)
 		b.mu.Unlock()
-		return ControlFrontendResponse{}, control.NewError(control.CodeNotReady, fmt.Sprintf("failed dispatching control request: %v", err))
+		return ControlFrontendResponse{}, control.NewError(control.CodeNotReady, "failed dispatching control request")
 	}
 
 	select {
@@ -326,6 +333,7 @@ func (s *Service) backendStatusSnapshot() control.PlaybackStatus {
 			CanPlay: true,
 		}
 	}
+	sanitizePodcastStatus(&st)
 	return st
 }
 
@@ -351,11 +359,20 @@ func (b *serviceControlBackend) Capabilities() []string {
 		"guards.ifIdle",
 		"stations.search",
 		"stations.play",
+		"episodes.play",
 		"favorites",
 		"episodes.search",
+		"episodes.query",
+		"episodes.get",
+		"feeds.list",
+		"feeds.get",
+		"podcasts.search",
+		"podcasts.preview",
+		"podcasts.subscribe",
 		"queue",
 		"downloads",
 		"transcript.read",
+		"transcript.search",
 	}
 }
 
@@ -470,7 +487,7 @@ func publicEpisodeTitle(ep model.PodcastEpisode, dlURL string) string {
 	if matchesFallbackEnclosureURL(title, ep.URL) || matchesFallbackEnclosureURL(title, dlURL) {
 		return ""
 	}
-	return title
+	return safeText(title, 384)
 }
 
 func matchesFallbackEnclosureURL(title, rawURL string) bool {
@@ -497,14 +514,38 @@ func matchesFallbackEnclosureURL(title, rawURL string) bool {
 		tu.Path == eu.Path
 }
 
-func toEpisodeSummary(ep model.PodcastEpisodeDetail) control.EpisodeSummary {
+// Use a consistent global rate and one settings read per show on a page.
+func (s *Service) episodeSummaries(episodes []model.PodcastEpisodeDetail) ([]control.EpisodeSummary, error) {
+	global := s.GetSettings()
+	shows := make(map[string]model.PodcastShowSettings)
+	items := make([]control.EpisodeSummary, len(episodes))
+	for i, ep := range episodes {
+		cfg, ok := shows[ep.FeedID]
+		if !ok {
+			var err error
+			cfg, err = s.store.PodcastShowSettings(ep.FeedID)
+			if err != nil {
+				return nil, err
+			}
+			shows[ep.FeedID] = cfg
+		}
+		items[i] = toEpisodeSummary(ep, cfg, global)
+	}
+	return items, nil
+}
+
+func toEpisodeSummary(ep model.PodcastEpisodeDetail, cfg model.PodcastShowSettings, global Settings) control.EpisodeSummary {
+	rate, start, _ := playbackDefaults(ep, cfg, global, false, nil)
 	return control.EpisodeSummary{
+		EffectiveRate:    rate,
+		EffectiveStartMs: start,
+		SkipIntroSec:     cfg.SkipIntro,
 		ID:               ep.ID,
 		FeedID:           ep.FeedID,
 		Title:            publicEpisodeTitle(ep.PodcastEpisode, ""),
-		FeedTitle:        ep.FeedTitle,
-		FeedAuthor:       ep.FeedAuthor,
-		Published:        ep.Published,
+		FeedTitle:        safeText(ep.FeedTitle, 256),
+		FeedAuthor:       safeText(ep.FeedAuthor, 192),
+		Published:        safeText(ep.Published, 64),
 		DurationMs:       ep.EffectiveDurationMs(),
 		PositionMs:       ep.PositionMs,
 		Completed:        ep.Completed,
@@ -570,14 +611,35 @@ func mapDownloadControlError(s *Service, epID string, err error) error {
 	}
 	if errors.Is(err, store.ErrPodcastNotFound) {
 		if _, gerr := s.store.GetPodcastEpisode(epID); gerr != nil {
-			return control.NewError(control.CodeNotFound, fmt.Sprintf("episode %s not found", epID))
+			return control.NewError(control.CodeNotFound, "episode not found")
 		}
-		return control.NewError(control.CodeNotFound, fmt.Sprintf("no active download found for episode %s", epID))
+		return control.NewError(control.CodeNotFound, "no active download found")
 	}
 	if errors.Is(err, podcast.ErrInvalidURL) {
 		return control.NewError(control.CodeInvalidArgument, "episode media URL is invalid")
 	}
 	return control.NewError(control.CodeInternalError, control.SanitizeDownloadError(err.Error()))
+}
+
+// Keep guard failures actionable without forwarding arbitrary frontend data.
+func episodePlaybackError(err error) error {
+	code := control.ErrorCode(err)
+	switch code {
+	case control.CodeBusyPlaying:
+		return control.NewError(code, "playback is already active")
+	case control.CodeStaleSession:
+		return control.NewError(code, "playback session changed, check status before retrying")
+	case control.CodeNotReady:
+		return control.NewError(code, "Radio Desktop frontend is not ready")
+	case control.CodeNotRunning:
+		return control.NewError(code, "Radio Desktop is shutting down")
+	case control.CodeTimeout:
+		return control.NewError(code, "timed out waiting for frontend reply")
+	case control.CodeInvalidArgument:
+		return control.NewError(code, "invalid episode or start position")
+	default:
+		return control.NewError(control.CodeInternalError, "episode playback request failed")
+	}
 }
 
 // ControlExtendedHandler serves read-only library/search/transcript queries
@@ -642,25 +704,34 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 				HasMore: offset+len(items) < res.Total,
 			}, true, nil
 
-		case "episodes.search":
-			var p control.SearchParams
-			if err := decodeOptionalJSON(rawParams, &p); err != nil {
+		case "podcasts.search", "podcasts.preview", "podcasts.subscribe":
+			data, err := s.controlDiscovery(ctx, method, rawParams)
+			return data, true, err
+		case "feeds.list", "feeds.get", "episodes.get":
+			data, err := s.controlLibrary(ctx, method, rawParams)
+			return data, true, err
+		case "episodes.search", "episodes.query":
+			var p control.EpisodeSearchParams
+			if err := control.DecodeParams(rawParams, &p); err != nil {
 				return nil, true, err
 			}
 			limit, offset := clampControlPage(p.Limit, p.Offset, 20, 200)
-			res, err := s.store.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{
-				View:   "all",
+			if err := p.Validate(); err != nil {
+				return nil, true, err
+			}
+			res, err := s.store.QuerySubscribedEpisodes(ctx, model.PodcastLibraryQuery{
+				FeedID: p.FeedID, View: p.View, Status: p.Status, DownloadedOnly: p.DownloadedOnly,
 				Query:  strings.TrimSpace(p.Query),
 				Sort:   "newest",
 				Limit:  limit,
 				Offset: offset,
-			})
+			}, nil)
 			if err != nil {
 				return nil, true, err
 			}
-			items := make([]control.EpisodeSummary, len(res.Items))
-			for i, ep := range res.Items {
-				items[i] = toEpisodeSummary(ep)
+			items, err := s.episodeSummaries(res.Items)
+			if err != nil {
+				return nil, true, err
 			}
 			return control.EpisodePage{
 				Items:   items,
@@ -684,9 +755,9 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 			items := []control.EpisodeSummary{}
 			if offset < total {
 				end := min(offset+limit, total)
-				items = make([]control.EpisodeSummary, end-offset)
-				for i, ep := range all[offset:end] {
-					items[i] = toEpisodeSummary(ep)
+				items, err = s.episodeSummaries(all[offset:end])
+				if err != nil {
+					return nil, true, err
 				}
 			}
 			return control.EpisodePage{
@@ -697,6 +768,13 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 				HasMore: offset+len(items) < total,
 			}, true, nil
 
+		case "transcript.search":
+			var p control.TranscriptSearchParams
+			if err := control.DecodeParams(rawParams, &p); err != nil {
+				return nil, true, err
+			}
+			out, err := s.searchTranscripts(ctx, p)
+			return out, true, err
 		case "transcript.get":
 			var p control.TranscriptQueryParams
 			if err := decodeOptionalJSON(rawParams, &p); err != nil {
@@ -717,7 +795,7 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 			}
 			ep, err := s.store.GetPodcastEpisode(epID)
 			if err != nil {
-				return nil, true, control.NewError(control.CodeNotFound, fmt.Sprintf("episode %s not found", epID))
+				return nil, true, control.NewError(control.CodeNotFound, "episode not found")
 			}
 			fromMs, toMs := p.FromMs, p.ToMs
 			if fromMs == nil && toMs == nil && (p.AroundMs != nil || p.WindowMs != nil) {
@@ -747,10 +825,26 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 				if errors.Is(err, podcast.ErrInvalidTimeRange) {
 					return nil, true, control.NewError(control.CodeInvalidTimeRange, "invalid transcript time range (from must be < to and >= 0)")
 				}
-				return nil, true, control.NewError(control.CodeInternalError, err.Error())
+				return nil, true, control.NewError(control.CodeInternalError, "cannot read cached transcript")
 			}
 			return page, true, nil
 
+		case "episodes.play":
+			var p control.PlayEpisodeParams
+			if err := control.DecodeParams(rawParams, &p); err != nil {
+				return nil, true, err
+			}
+			if err := p.Validate(); err != nil {
+				return nil, true, err
+			}
+			if _, err := s.subscribedEpisode(ctx, p.EpisodeID); err != nil {
+				return nil, true, err
+			}
+			resp, err := s.callFrontendControl(ctx, ControlFrontendRequest{Method: method, EpisodeID: p.EpisodeID, StartAtMs: p.StartAtMs, FromStart: p.FromStart, ExpectedSessionID: p.ExpectedSessionID, IfIdle: p.IfIdle})
+			if err != nil {
+				return nil, true, episodePlaybackError(err)
+			}
+			return control.PlaybackCommandResult{Accepted: resp.Accepted, RequestID: resp.RequestID, Status: resp.Status}, true, nil
 		case "stations.play":
 			var p control.PlaybackCommandParams
 			if err := decodeOptionalJSON(rawParams, &p); err != nil {
@@ -763,7 +857,7 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 			if _, ok, err := s.store.GetStation(uuid); err != nil {
 				return nil, true, err
 			} else if !ok {
-				return nil, true, control.NewError(control.CodeNotFound, fmt.Sprintf("station %s not found", uuid))
+				return nil, true, control.NewError(control.CodeNotFound, "station not found")
 			}
 			resp, err := s.callFrontendControl(ctx, ControlFrontendRequest{
 				Method:            "stations.play",
@@ -792,7 +886,7 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 			if _, ok, err := s.store.GetStation(uuid); err != nil {
 				return nil, true, err
 			} else if !ok {
-				return nil, true, control.NewError(control.CodeNotFound, fmt.Sprintf("station %s not found", uuid))
+				return nil, true, control.NewError(control.CodeNotFound, "station not found")
 			}
 			wantFav := method == "favorites.add"
 			if _, err := s.callFrontendControl(ctx, ControlFrontendRequest{
@@ -825,7 +919,7 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 				return nil, true, control.NewError(control.CodeInvalidArgument, "episodeId is required")
 			}
 			if _, err := s.store.GetPodcastEpisode(epID); err != nil {
-				return nil, true, control.NewError(control.CodeNotFound, fmt.Sprintf("episode %s not found", epID))
+				return nil, true, control.NewError(control.CodeNotFound, "episode not found")
 			}
 			if method == "queue.move" && (p.ToIndex == nil || *p.ToIndex < 0) {
 				return nil, true, control.NewError(control.CodeInvalidArgument, "non-negative toIndex is required for queue.move")
@@ -877,7 +971,7 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 			}
 			stateFilter := strings.TrimSpace(p.State)
 			if !control.IsValidDownloadStateFilter(stateFilter) {
-				return nil, true, control.NewError(control.CodeInvalidArgument, fmt.Sprintf("invalid download state %q", p.State))
+				return nil, true, control.NewError(control.CodeInvalidArgument, "invalid download state")
 			}
 			limit, offset := clampControlPage(p.Limit, p.Offset, 50, 200)
 			page, err := s.store.QueryPodcastDownloads(ctx, stateFilter, limit, offset)
@@ -964,7 +1058,7 @@ func decodeOptionalJSON(raw json.RawMessage, dst any) error {
 		return nil
 	}
 	if err := json.Unmarshal(raw, dst); err != nil {
-		return control.NewError(control.CodeInvalidArgument, fmt.Sprintf("invalid params: %v", err))
+		return control.NewError(control.CodeInvalidArgument, "invalid params")
 	}
 	return nil
 }
