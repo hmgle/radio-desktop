@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"radio-desktop/internal/control"
 	"radio-desktop/internal/model"
@@ -25,7 +27,8 @@ func TestSearchTranscriptCoverage(t *testing.T) {
 	}
 	ep := page.Items[0]
 	path := filepath.Join(t.TempDir(), "cue.vtt")
-	if err := os.WriteFile(path, []byte("WEBVTT\n\n00:00.000 --> 00:01.000\nHello world\n"), 0600); err != nil {
+	cue := "https://private.example/secret " + strings.Repeat("İ界", 500) + " Hello world " + strings.Repeat("好", 400)
+	if err := os.WriteFile(path, []byte("WEBVTT\n\n00:00.000 --> 00:01.000\n"+cue+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := podcast.ImportTranscript(s.dataDir, ep.PodcastEpisode, path); err != nil {
@@ -41,6 +44,14 @@ func TestSearchTranscriptCoverage(t *testing.T) {
 	out, err := s.searchTranscripts(t.Context(), p)
 	if err != nil || out.ScannedEpisodes != 3 || out.PartialEpisodes != 1 || out.UncachedEpisodes != 1 || out.MatchedEpisodes != 2 || out.Total != 2 || !out.HasMore || out.Items[0].Source != "import" {
 		t.Fatal(out, err)
+	}
+	if text := out.Items[0].Text; !strings.Contains(text, "Hello world") || !utf8.ValidString(text) || len(text) > 768 || strings.Contains(text, "secret") {
+		t.Errorf("unexpected excerpt: %.80s", text)
+	}
+	hidden := p
+	hidden.Query = "secret"
+	if got, err := s.searchTranscripts(t.Context(), hidden); err != nil || got.Total != 0 {
+		t.Errorf("redacted text was searchable: total=%d err=%v", got.Total, err)
 	}
 	p.MaxEpisodes = 1
 	if out, err = s.searchTranscripts(t.Context(), p); err != nil || !out.Truncated || out.Total != 1 {

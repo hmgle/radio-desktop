@@ -28,6 +28,9 @@ func boundedText(s string, n int) string {
 var privateText = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://|(?:token|signature|sig|password|api[_-]?key)=)\S*|(?:^|[\s(])(?:/|~/|[a-z]:\\)[^\s)]\S*`)
 
 func redactText(s string) string {
+	if !strings.ContainsAny(s, "/:=") {
+		return s
+	}
 	return privateText.ReplaceAllStringFunc(s, func(match string) string {
 		// Only path matches consume the preceding delimiter.
 		prefix := ""
