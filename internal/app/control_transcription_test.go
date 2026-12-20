@@ -102,6 +102,9 @@ func TestControlCaptionAvailability(t *testing.T) {
 	if err := s.store.UnsubscribePodcast(ep.FeedID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.startTranscription(t.Context(), ep.ID, 0, true); control.ErrorCode(err) != control.CodeNotFound {
+		t.Fatal(err)
+	}
 	for _, method := range []string{"transcript.get", "transcription.status", "transcription.start", "transcription.cancel", "transcription.fetch", "episodes.get"} {
 		if _, _, err := h(t.Context(), method, raw); control.ErrorCode(err) != control.CodeNotFound {
 			t.Fatal(method, err)
@@ -282,7 +285,7 @@ func TestControlProtectsCaptions(t *testing.T) {
 				t.Fatal(v)
 			}
 		}
-		if _, err := s.startTranscription(t.Context(), ep, 0, true); !errors.Is(err, errAlreadyComplete) {
+		if _, err := s.startTranscription(t.Context(), ep.ID, 0, true); !errors.Is(err, errAlreadyComplete) {
 			t.Fatal(err)
 		}
 		after, _ := os.ReadFile(base + ".json")

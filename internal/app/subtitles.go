@@ -457,11 +457,7 @@ func (s *Service) loadTranscriptSnapshot(ctx context.Context, episodeID string, 
 
 // PodcastStartTranscription launches progressive seekable ASR for episodeID.
 func (s *Service) PodcastStartTranscription(episodeID string, startPositionMs int64) (PodcastSubtitleState, error) {
-	ep, err := s.store.GetPodcastEpisode(episodeID)
-	if err != nil {
-		return PodcastSubtitleState{}, err
-	}
-	return s.startTranscription(s.ctx, ep, startPositionMs, false)
+	return s.startTranscription(s.ctx, episodeID, startPositionMs, false)
 }
 
 var (
@@ -471,7 +467,7 @@ var (
 )
 
 // Only the interactive UI may explicitly regenerate a complete transcript.
-func (s *Service) startTranscription(ctx context.Context, ep model.PodcastEpisodeDetail, startPositionMs int64, protectComplete bool) (PodcastSubtitleState, error) {
+func (s *Service) startTranscription(ctx context.Context, episodeID string, startPositionMs int64, protectComplete bool) (PodcastSubtitleState, error) {
 	if !s.beginJob() {
 		return PodcastSubtitleState{}, context.Canceled
 	}
@@ -481,6 +477,18 @@ func (s *Service) startTranscription(ctx context.Context, ep model.PodcastEpisod
 			s.workers.Done()
 		}
 	}()
+
+	var ep model.PodcastEpisodeDetail
+	var err error
+	if protectComplete {
+		// Refresh membership and media identity after the initial disk read.
+		ep, err = s.subscribedEpisode(ctx, episodeID)
+	} else {
+		ep, err = s.store.GetPodcastEpisode(episodeID)
+	}
+	if err != nil {
+		return PodcastSubtitleState{}, err
+	}
 
 	ctrl := s.ensureSubtitles()
 	coord := s.ensureEpisodeCoordinator()
@@ -551,7 +559,7 @@ func (s *Service) startTranscription(ctx context.Context, ep model.PodcastEpisod
 	// Honor the caller deadline during preflight only. The accepted job
 	// belongs to the desktop and survives IPC request teardown.
 	stop := context.AfterFunc(ctx, jobCancel)
-	err := checkFn(jobCtx, cfg)
+	err = checkFn(jobCtx, cfg)
 	stop()
 	if ctx.Err() != nil {
 		err = ctx.Err()

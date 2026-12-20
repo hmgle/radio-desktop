@@ -39,16 +39,25 @@ func (s *Service) transcriptAvailability(ep model.PodcastEpisode) control.Transc
 }
 
 func (s *Service) transcriptionStatus(ep model.PodcastEpisode) control.TranscriptionStatus {
-	out := control.TranscriptionStatus{EpisodeID: ep.ID, Status: "idle", TranscriptAvailability: s.transcriptAvailability(ep)}
+	// Snapshot the job before reading disk. A terminal state is published
+	// after the final cache write, so "done" cannot accompany a stale read
+	// from just before that write. Keep disk I/O outside the controller lock.
 	ctrl := s.ensureSubtitles()
 	ctrl.mu.Lock()
-	defer ctrl.mu.Unlock()
-	out.BusyElsewhere = ctrl.active && ctrl.episodeID != ep.ID
-	if ctrl.preparing && ctrl.episodeID == ep.ID {
+	st := ctrl.state
+	preparing := ctrl.preparing && ctrl.episodeID == ep.ID
+	busyElsewhere := ctrl.active && ctrl.episodeID != ep.ID
+	ctrl.mu.Unlock()
+
+	out := control.TranscriptionStatus{
+		EpisodeID: ep.ID, Status: "idle", BusyElsewhere: busyElsewhere,
+		TranscriptAvailability: s.transcriptAvailability(ep),
+	}
+	if preparing {
 		out.Status = "preparing"
 		return out
 	}
-	if st := ctrl.state; st.EpisodeID == ep.ID {
+	if st.EpisodeID == ep.ID {
 		out.Status = st.Status
 		out.PositionMs = st.PositionMs
 		out.CoveredWindows = st.CoveredWindows
@@ -144,7 +153,7 @@ func (s *Service) changeTranscription(ctx context.Context, method string, ep mod
 		out.Action = "fetched"
 		out.Changed = true
 	case "transcription.start":
-		_, err := s.startTranscription(ctx, ep, 0, true)
+		_, err := s.startTranscription(ctx, ep.ID, 0, true)
 		switch {
 		case errors.Is(err, errAlreadyComplete):
 			out.Action = "already_complete"
@@ -162,6 +171,8 @@ func (s *Service) changeTranscription(ctx context.Context, method string, ep mod
 
 func transcriptionError(err error) error {
 	switch {
+	case control.ErrorCode(err) == control.CodeNotFound:
+		return control.NewError(control.CodeNotFound, "subscribed episode not found")
 	case errors.Is(err, podcast.ErrSubtitleDownloadBusy):
 		return control.NewError(control.CodeBusyDownloading, "episode download is busy")
 	case errors.Is(err, podcast.ErrSubtitleBusy):
