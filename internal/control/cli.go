@@ -819,6 +819,8 @@ Library & query commands (read-only queries run in Go without waking the WebView
   favorites add|remove <uuid>
   capabilities
   speech doctor|models                     Check local ASR readiness or list selectable models
+  transcription fetch <episode_id>         Fetch and cache RSS captions without starting ASR
+  transcription start|cancel <episode_id>  Start local ASR from zero or request cancellation
   transcription status <episode_id>        Inspect job progress and local caption coverage
   resolve <radiodesktop://...>             Match a share link locally without network access
   feeds list [query] [--limit N] [--offset N]
@@ -841,7 +843,7 @@ Library & query commands (read-only queries run in Go without waking the WebView
   transcript [episode_id] [--from TIME] [--to TIME] [--around TIME] [--window TIME] [--limit N] [--offset N]
 
 MCP stdio bridge:
-  radio-desktop mcp [--allow-playback] [--allow-library-writes] [--allow-downloads] [--allow-discovery] [--allow-subscriptions]
+  radio-desktop mcp [--allow-playback] [--allow-library-writes] [--allow-downloads] [--allow-transcription] [--allow-discovery] [--allow-subscriptions]
 
 Global flags:
   --json                                   Emit machine-readable JSON on stdout

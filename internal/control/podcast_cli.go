@@ -78,7 +78,7 @@ func parsePodcastArgs(args []string) (string, any, error) {
 			play.ExpectedSessionID = &n
 			return err
 		})
-	case "transcription.status", "feeds.get", "episodes.get", "podcasts.preview", "podcasts.subscribe":
+	case "transcription.start", "transcription.fetch", "transcription.cancel", "transcription.status", "feeds.get", "episodes.get", "podcasts.preview", "podcasts.subscribe":
 		one = true
 	default:
 		return "", nil, bad
@@ -127,7 +127,7 @@ func parsePodcastArgs(args []string) (string, any, error) {
 		return method, search, nil
 	case "feeds.get":
 		return method, FeedParams{FeedID: q}, nil
-	case "transcription.status", "episodes.get":
+	case "transcription.start", "transcription.fetch", "transcription.cancel", "transcription.status", "episodes.get":
 		return method, EpisodeParams{EpisodeID: q}, nil
 	case "podcasts.preview":
 		return method, CandidateParams{CandidateID: q}, nil

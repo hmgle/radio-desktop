@@ -4,11 +4,12 @@
 
 | Tier | Startup Flag | Exposed MCP Tools |
 | --- | --- | --- |
-| Read-only (default) | *(none)* | `get_playback`, `search_stations`, `list_favorites`, `search_episodes`, `list_queue`, `list_downloads`, `get_download`, `get_transcript`, `search_transcripts`, `get_capabilities`, `list_feeds`, `get_feed`, `get_episode` |
+| Read-only (default) | *(none)* | `get_playback`, `search_stations`, `list_favorites`, `search_episodes`, `list_queue`, `list_downloads`, `get_download`, `get_transcript`, `search_transcripts`, `get_capabilities`, `list_feeds`, `get_feed`, `get_episode`, `resolve_link`, `speech_doctor`, `list_speech_models`, `get_transcription_status` |
 | Playback | `--allow-playback` | `play`, `pause`, `stop`, `seek_relative`, `seek_to`, `set_rate`, `play_station`, `play_episode` |
 | Library writes | `--allow-library-writes` | `add_favorite`, `remove_favorite`, `queue_add`, `queue_play_next`, `queue_move`, `queue_remove` |
 | Public search and feed preview | `--allow-discovery` | `search_podcasts`, `preview_podcast` |
 | Subscribe by reviewed preview | `--allow-subscriptions` | `subscribe_podcast` |
+| Transcription | `--allow-transcription` | `fetch_feed_transcript`, `start_transcription`, `cancel_transcription` |
 | Downloads | `--allow-downloads` | `download_enqueue`, `download_pause`, `download_cancel` |
 
 - `tools/list` only returns tools enabled for the active tier (unauthorized
@@ -31,6 +32,12 @@
 | Action | MCP Tool & Key Arguments | Idempotent? | CLI Equivalent (`radio-desktop ctl` or `radioctl`) |
 | --- | --- | --- | --- |
 | Capability check | `get_capabilities` | Local | `capabilities --json` (app only) |
+| Resolve a share link locally | `resolve_link` with `link` | Read-only | `resolve 'radiodesktop://...' --json` |
+| Inspect ASR | `speech_doctor` and `list_speech_models` | Read-only | `speech doctor --json`, `speech models --json` |
+| Inspect captions and job | `get_transcription_status` with `episodeId` | Read-only | `transcription status ID --json` |
+| Fetch RSS captions | `fetch_feed_transcript` with `episodeId` | Protects complete cache | `transcription fetch ID --json` |
+| Start local ASR | `start_transcription` with `episodeId` | Async, skips complete or active episodes | `transcription start ID --json` |
+| Cancel matching ASR | `cancel_transcription` with `episodeId` | Yes | `transcription cancel ID --json` |
 | Play episode | `play_episode` with `episodeId` and optional start and session guards | Async start | `episodes play ID [--start-at-ms N or --from-start] [--session-id ID] [--if-idle] --json` |
 | Current playback | `get_playback {}` | Read-only (prefers WebView, Go fallback) | `status --json` (or `status --follow --json`) |
 | Play / resume | `play {expectedSessionId?, ifIdle?}` | Yes | `play [--session-id ID] [--if-idle] --json` |

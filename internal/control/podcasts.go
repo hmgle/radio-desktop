@@ -132,6 +132,9 @@ func podcastTools() []mcpToolDef {
 	return []mcpToolDef{
 		tool("speech_doctor", "Check local ASR platform, runtime, FFmpeg and selected model readiness. Does not install anything.", "readonly", map[string]any{}),
 		tool("list_speech_models", "List selectable local ASR models. Presence includes shared VAD files.", "readonly", map[string]any{}),
+		tool("fetch_feed_transcript", "Fetch and cache RSS VTT/SRT for one subscription before considering ASR. Protects complete captions.", "transcription", map[string]any{"episodeId": str}, "episodeId"),
+		tool("start_transcription", "Start asynchronous on-device ASR from zero. May stream audio and consume significant CPU. Check feed captions and user consent first.", "transcription", map[string]any{"episodeId": str}, "episodeId"),
+		tool("cancel_transcription", "Request cancellation of local ASR for this subscribed episode only. Check status for completion.", "transcription", map[string]any{"episodeId": str}, "episodeId"),
 		tool("get_transcription_status", "Inspect a subscribed episode’s ASR progress, cache coverage and feed caption availability offline.", "readonly", map[string]any{"episodeId": str}, "episodeId"),
 		tool("resolve_link", "Match a radiodesktop:// share link against the local library only. Never fetches or plays media.", "readonly", map[string]any{"link": str}, "link"),
 		tool("search_transcripts",
