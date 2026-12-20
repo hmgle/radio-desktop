@@ -4,9 +4,11 @@
 
 | Tier | Startup Flag | Exposed MCP Tools |
 | --- | --- | --- |
-| Read-only (default) | *(none)* | `get_playback`, `search_stations`, `list_favorites`, `search_episodes`, `list_queue`, `list_downloads`, `get_download`, `get_transcript` |
-| Playback | `--allow-playback` | `play`, `pause`, `stop`, `seek_relative`, `seek_to`, `set_rate`, `play_station` |
+| Read-only (default) | *(none)* | `get_playback`, `search_stations`, `list_favorites`, `search_episodes`, `list_queue`, `list_downloads`, `get_download`, `get_transcript`, `search_transcripts`, `get_capabilities`, `list_feeds`, `get_feed`, `get_episode` |
+| Playback | `--allow-playback` | `play`, `pause`, `stop`, `seek_relative`, `seek_to`, `set_rate`, `play_station`, `play_episode` |
 | Library writes | `--allow-library-writes` | `add_favorite`, `remove_favorite`, `queue_add`, `queue_play_next`, `queue_move`, `queue_remove` |
+| Public search and feed preview | `--allow-discovery` | `search_podcasts`, `preview_podcast` |
+| Subscribe by reviewed preview | `--allow-subscriptions` | `subscribe_podcast` |
 | Downloads | `--allow-downloads` | `download_enqueue`, `download_pause`, `download_cancel` |
 
 - `tools/list` only returns tools enabled for the active tier (unauthorized
@@ -28,6 +30,8 @@
 
 | Action | MCP Tool & Key Arguments | Idempotent? | CLI Equivalent (`radio-desktop ctl` or `radioctl`) |
 | --- | --- | --- | --- |
+| Capability check | `get_capabilities` | Local | `capabilities --json` (app only) |
+| Play episode | `play_episode` with `episodeId` and optional start and session guards | Async start | `episodes play ID [--start-at-ms N or --from-start] [--session-id ID] [--if-idle] --json` |
 | Current playback | `get_playback {}` | Read-only (prefers WebView, Go fallback) | `status --json` (or `status --follow --json`) |
 | Play / resume | `play {expectedSessionId?, ifIdle?}` | Yes | `play [--session-id ID] [--if-idle] --json` |
 | Pause | `pause {expectedSessionId?}` | Yes | `pause [--session-id ID] --json` |
@@ -84,7 +88,13 @@ Note:
 | --- | --- | --- |
 | `not_running` | App is not running or lacks local IPC | Inform the user to open Radio Desktop (v0.7.0+). |
 | `unsupported` | Platform lacks IPC (Windows), radio rejects seek/rate, or running app predates the requested capability (e.g. `downloads.*`) | Do not retry. Explain the platform/media-kind limit, or ask the user to upgrade and restart the running Radio Desktop app so it matches the CLI/MCP binary. |
-| `permission_denied` | MCP tool requires `--allow-playback`, `--allow-library-writes`, or `--allow-downloads` | Stop and report the needed MCP flag; do not bypass via `ctl`. (If even default read-only `list_downloads`/`get_download` are absent from `tools/list`, advise upgrading Radio Desktop instead of adding `--allow-downloads`.) |
+| `rate_limited` | Directory or query slots busy | Wait before retrying a read. |
+| `expired_token` | Invalid, evicted or expired candidate or preview | Repeat search or preview and verify the same target. |
+| `invalid_feed` | Invalid or oversized source | Report the failed verification. |
+| `no_public_feed` | No usable public source | Report the directory lead only. |
+| `feed_conflict` | Aliases point to different feeds | Stop and inspect the subscriptions. |
+| `response_too_large` | Reply exceeds the encoded budget | Request a smaller page. |
+| `permission_denied` | MCP tool requires an opt-in flag | Stop and report the needed MCP flag; do not bypass via `ctl`. (If even default read-only `list_downloads`/`get_download` are absent from `tools/list`, advise upgrading Radio Desktop instead of adding `--allow-downloads`.) |
 | `stale_session` | Playback changed or stopped since `sessionId` was read | Re-read `get_playback` and report the change before acting. |
 | `busy_playing` | `ifIdle` was set while playback is `playing` or `connecting` | Respect active listening; tell the user what is playing and ask. |
 | `busy_transcribing` | Target episode is currently being transcribed locally (`OpTranscription`) | Wait for on-device transcription to finish before enqueuing, pausing, or cancelling its download; do not spin in a tight retry loop. |

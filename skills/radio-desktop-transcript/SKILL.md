@@ -21,7 +21,7 @@ never steal window focus.
 
 ## Core Invariants
 
-1. **Read-only by default.** Prefer MCP `get_playback`, `search_episodes`, and
+1. **Read-only by default.** Prefer MCP `get_playback`, `search_episodes`, `search_transcripts` and
    `get_transcript` (CLI fallback: `radio-desktop ctl status --json`,
    `episodes search ... --json`, `transcript ... --json`). Everything in this
    workflow works under Radio Desktop's default read-only MCP tier.
@@ -94,11 +94,9 @@ Choose the right resolution mode:
      check by show name below.
 - **Named show lookup (user named a podcast show, e.g. "summarize the latest
   episode of Show X"):**
-  1. Call `search_episodes` with an **empty `query`** (`""`) and `limit: 200`,
-     paginating via `offset` while `has_more == true` (bounded to a sensible
-     scan cap if the library is huge; state if capped).
-  2. Match candidates by `feedTitle` (disambiguating colliding show names by
-     `feedId` / `feedAuthor`), then pick the target episode's `id`.
+  1. Find the show using `list_feeds`, then pass its ID to `search_episodes`.
+  2. On older builds, match `feedTitle` and `feedId` on bounded empty-query
+     pages and disclose the scan cap.
   3. If multiple episodes match, list top candidates (`feedTitle`, `title`,
      `published`, duration) and ask the user to choose unless unambiguous.
 
@@ -134,17 +132,15 @@ Choose the right resolution mode:
 
 ### 3. Topic Search Across Episodes (Bounded Cached-Transcript Scan)
 
-Because `search_episodes` does not search spoken transcript text:
-
-1. Define an explicit scan scope first — e.g., queued episodes (`list_queue`),
-   specific show(s) found via empty-query `feedTitle` scan, or the most recent
-   *N* subscribed episodes (`search_episodes(query: "", limit: N)`), optionally
-   combined with separate single-keyword title queries.
-2. Paginate `get_transcript` per candidate episode to locate matches.
-3. Always report the **scan scope and gaps**: how many episodes were scanned,
-   how many had `coverage: "none"` or `"partial"` (uncached / partially cached),
-   and never claim exhaustive recall across the entire library when pages or
-   uncached episodes were not scanned.
+1. Prefer `search_transcripts` with a literal keyword. Bound the scan with
+   `maxEpisodes` and the requested feed, episode IDs or scope. `recent` means
+   listening history. `all` starts with newest subscribed episodes.
+2. Page hits using `offset` and `has_more`. Pin each hit's `episodeId` and
+   `startMs` when fetching context via `get_transcript`. On older builds
+   page cached cues per episode instead.
+3. Report scanned, matched, uncached, partially cached and unreadable episode
+   counts. If `truncated` is true, further episodes were outside the scan.
+   Zero hits do not establish absence from uncached or unscanned audio.
 
 ## Verification & Reference
 
