@@ -83,3 +83,35 @@ func TestAgentLocalLibrary(t *testing.T) {
 		}
 	}
 }
+
+func TestControlPlaySubscribedEpisode(t *testing.T) {
+	s := agentService(t)
+	f, err := s.store.SubscribePodcast(model.PodcastPreview{Feed: model.PodcastFeed{URL: "https://example.org/show", Title: "show"}, Episodes: []model.PodcastEpisode{{Title: "one", URL: "https://example.org/mp3"}}}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := s.store.QuerySubscribedEpisodes(t.Context(), model.PodcastLibraryQuery{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := page.Items[0].ID
+	h := ControlExtendedHandler(s)
+	s.SetControlFrontendReady(true)
+	s.ensureControl().dispatchFn = func(req ControlFrontendRequest) error {
+		if !req.IfIdle || *req.StartAtMs != 321 || req.EpisodeID != id || *req.ExpectedSessionID != 7 {
+			t.Fatal(req)
+		}
+		s.RespondControlRequest(ControlFrontendResponse{RequestID: req.RequestID, OK: true, Accepted: true})
+		return nil
+	}
+	raw := []byte(`{"episodeId":"` + id + `","ifIdle":true,"expectedSessionId":7,"startAtMs":321}`)
+	if _, ok, err := h(t.Context(), "episodes.play", raw); !ok || err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.UnsubscribePodcast(f.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h(t.Context(), "episodes.play", raw); control.ErrorCode(err) != control.CodeNotFound {
+		t.Fatal(err)
+	}
+}

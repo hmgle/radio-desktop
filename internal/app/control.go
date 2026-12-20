@@ -31,6 +31,8 @@ type ControlFrontendRequest struct {
 	Rate              *float64 `json:"rate,omitempty"`
 	StationUUID       string   `json:"stationUuid,omitempty"`
 	EpisodeID         string   `json:"episodeId,omitempty"`
+	StartAtMs         *int64   `json:"startAtMs,omitempty"`
+	FromStart         bool     `json:"fromStart,omitempty"`
 	ToIndex           *int     `json:"toIndex,omitempty"`
 }
 
@@ -350,7 +352,7 @@ func (b *serviceControlBackend) Capabilities() []string {
 		"guards.session",
 		"guards.ifIdle",
 		"stations.search",
-		"stations.play",
+		"stations.play", "episodes.play",
 		"favorites",
 		"episodes.search", "podcasts.search", "podcasts.preview", "podcasts.subscribe", "episodes.query", "episodes.get", "feeds.list", "feeds.get",
 		"queue",
@@ -762,6 +764,22 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 			}
 			return page, true, nil
 
+		case "episodes.play":
+			var p control.PlayEpisodeParams
+			if err := control.DecodeParams(rawParams, &p); err != nil {
+				return nil, true, err
+			}
+			if err := p.Validate(); err != nil {
+				return nil, true, err
+			}
+			if _, err := s.subscribedEpisode(ctx, p.EpisodeID); err != nil {
+				return nil, true, err
+			}
+			resp, err := s.callFrontendControl(ctx, ControlFrontendRequest{Method: method, EpisodeID: p.EpisodeID, StartAtMs: p.StartAtMs, FromStart: p.FromStart, ExpectedSessionID: p.ExpectedSessionID, IfIdle: p.IfIdle})
+			if err != nil {
+				return nil, true, control.NewError(control.ErrorCode(err), "episode playback request failed")
+			}
+			return control.PlaybackCommandResult{Accepted: resp.Accepted, RequestID: resp.RequestID, Status: resp.Status}, true, nil
 		case "stations.play":
 			var p control.PlaybackCommandParams
 			if err := decodeOptionalJSON(rawParams, &p); err != nil {
