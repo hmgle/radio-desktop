@@ -32,43 +32,26 @@ MP3、AAC、HLS 的支持取决于系统 WebView 和编解码器。HLS 优先使
 截图来自 Linux 桌面应用，原生窗口控件因平台而异。见[截图说明](docs/images/README.md)。
 </details>
 
-## 安装与启动
+## 安装
 
-从 [GitHub Releases](https://github.com/hmgle/radio-desktop/releases/latest) 下载对应平台的安装包。macOS 提供磁盘映像，Linux 提供 `.deb`、`.rpm`，或 tarball 与单独的 `install.sh`，Windows x64 提供未签名的 `.exe` 安装包与 `install.ps1`。源码构建方法如下。
+日常使用直接从 [GitHub Releases](https://github.com/hmgle/radio-desktop/releases/latest) 下载对应平台的预编译安装包即可，**无需安装 Go、Bun 或任何开发工具**。预编译包支持 **macOS（Apple Silicon 与 Intel）**、**Linux x86_64** 和 **Windows x64**；其他架构可[从源码构建](#从源码构建可选)。
 
-预编译安装包支持 **Linux x86_64**、**macOS Apple Silicon（arm64）与 Intel（x86_64）** 和 **Windows x64**。macOS 用户按芯片选择：Apple Silicon 下载 `radio-desktop-<版本>-arm64.dmg`，Intel 下载 `radio-desktop-<版本>-amd64.dmg`。其他架构可从源码构建。Windows 运行 `radio-desktop-setup-<版本>-amd64.exe`，图形界面播放和安装仍需实机验证。
+- **macOS**：Apple Silicon 下载 `radio-desktop-<版本>-arm64.dmg`，Intel 下载 `radio-desktop-<版本>-amd64.dmg`，将 `radio-desktop.app` 拖入「应用程序」。
+  - **首次启动**：未使用 Developer ID 签名、未经 Apple 公证的版本（包括 0.7.0）首次打开时，可能提示「Apple 无法检查其是否包含恶意软件」。仅在信任来源且 DMG 校验值一致时，才按 [Apple 的说明](https://support.apple.com/zh-cn/102445)，在尝试打开后前往「系统设置 → 隐私与安全性 → 仍要打开」。如果校验值不符，或系统明确报告恶意软件或文件损坏，请停止安装。
+- **Linux（x86_64）**：
+  - **Debian / Ubuntu（`.deb`）**：`sudo apt install ./radio-desktop_0.7.0_amd64.deb`（通过系统包管理器更新，运行依赖会自动安装）。
+  - **Fedora / RHEL 系（`.rpm`）**：`sudo dnf install ./radio-desktop-0.7.0-1.x86_64.rpm`（通过系统包管理器更新，运行依赖会自动安装）。
+  - **用户目录安装（支持应用内自动更新）**：同时下载 `install.sh` 和对应 tarball，审阅脚本后运行 `sh ./install.sh ./radio-desktop-0.7.0-linux-amd64.tar.gz`。使用 tarball 安装时，请先确认系统已安装运行库：
+    ```sh
+    # Debian / Ubuntu
+    sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libpulse0
+    # Fedora
+    sudo dnf install webkit2gtk4.1 gtk3 pulseaudio-libs
+    ```
+- **Windows（x64）**：运行未签名的 `radio-desktop-setup-<版本>-amd64.exe` 安装包（或使用 `install.ps1`）。Windows 图形界面播放和安装仍需实机验证。
+  - **运行依赖**：Windows 需要 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Evergreen Runtime）；安装包不内置，若系统缺失请先安装。
 
-每个版本随附对应源码、签名更新清单（`update-*.json`）/差分包及 `SHA256SUMS`。将校验文件与需要的安装包下载到同一目录：Linux 可运行 `sha256sum --ignore-missing --check SHA256SUMS`；macOS 使用 `shasum -a 256 <文件>`；Windows 使用 `Get-FileHash <文件> -Algorithm SHA256`，后两者需与校验文件中的对应条目比较。可写目录安装（macOS `.app`、Windows 每用户安装、Linux `install.sh` 用户目录安装）支持通过应用菜单「检查更新…」或「设置 → 软件更新」进行签名应用内自动更新；系统包管理器安装（`.deb` / `.rpm`）继续通过包管理器更新。
-
-**macOS 首次启动**　将 `radio-desktop.app` 拖入「应用程序」。未使用 Developer ID 签名、未经 Apple 公证的版本（包括 0.7.0）首次打开时，可能提示「Apple 无法检查其是否包含恶意软件」。仅在信任来源且 DMG 校验值一致时，才按 [Apple 的说明](https://support.apple.com/zh-cn/102445)，在尝试打开后前往「系统设置 → 隐私与安全性 → 仍要打开」。如果校验值不符，或系统明确报告恶意软件或文件损坏，请停止安装。也可按下文从源码构建。
-
-Linux 用户目录安装（支持应用内自动更新）需同时下载 `install.sh` 和对应 tarball，审阅脚本后运行 `sh ./install.sh ./radio-desktop-0.7.0-linux-amd64.tar.gz`。Debian/Ubuntu 用户可运行 `sudo apt install ./radio-desktop_0.7.0_amd64.deb`，Fedora/RHEL 系发行版可运行 `sudo dnf install ./radio-desktop-0.7.0-1.x86_64.rpm`。
-
-安装 **Go 1.27.3 或更新版本**及 **Bun 1.4.2**（与 CI 一致），在项目检出目录执行：
-
-```sh
-bun install --frozen-lockfile
-bun run dev
-```
-
-Windows 需要 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)；若缺失，请安装 Evergreen Runtime。应用安装包不内置此运行库。
-
-macOS 需要 Xcode Command Line Tools（`xcode-select --install`）。Linux 先安装运行库：
-
-```sh
-# Debian / Ubuntu
-sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libpulse0
-# Fedora
-sudo dnf install webkit2gtk4.1 gtk3 pulseaudio-libs
-```
-
-生成桌面安装包：
-
-```sh
-bun run build
-```
-
-产物位于 `build/<平台>-<架构>/`。macOS 生成 `.app` 和 `.dmg`，Linux 生成可执行文件、`.deb`、`.rpm`、tarball、`PKGBUILD` 和单独的 `install.sh`，Windows 生成可执行文件和 NSIS `.exe` 安装包（配置 `MYGO_UPDATER_PRIVATE_KEY` 时还会生成签名更新清单、差分包与 `install.ps1`）；Windows 未安装 NSIS 时，MyGo 会自动下载。建议在目标系统构建。详见[开发指南](docs/development.md)（英文）。
+**文件校验与更新**　每个版本随附 `SHA256SUMS`、对应源码、签名更新清单（`update-*.json`）与差分包。将校验文件与安装包放到同一目录核对后再安装：Linux 运行 `sha256sum --ignore-missing --check SHA256SUMS`；macOS 使用 `shasum -a 256 <文件>`；Windows 使用 `Get-FileHash <文件> -Algorithm SHA256`。可写目录安装（macOS `.app`、Windows 每用户安装、Linux `install.sh` 用户目录安装）支持通过应用菜单「检查更新…」或「设置 → 软件更新」进行签名应用内自动更新；`.deb` / `.rpm` 继续通过系统包管理器更新。
 
 ## 开始收听
 
@@ -108,6 +91,28 @@ flowchart LR
 ```
 
 电台目录、收藏、历史、播客元数据与偏好保存在本地 SQLite（`radio.db`），离线播客音频、字幕缓存与可选语音模型则分目录存放于磁盘。缓存浏览与**已下载播客单集**支持离线使用；收听直播电台、未下载播客、同步目录及上报点击（目录电台开始播放时向 Radio Browser 上报一次）需要网络连接。隐私与备份见[网络与本地数据](docs/user-guide.zh-CN.md#网络与本地数据)，播放网络路径、转写字幕流程及后台控制与链接打开的专题图见[开发指南架构章节](docs/development.md#architecture)。
+
+## 从源码构建（可选）
+
+仅在参与开发、从源码运行或为其他架构自行打包时需要以下工具。
+
+- **构建工具**：**Go 1.27.3 或更新版本**与 **Bun 1.4.2**（与 CI 一致）。
+- **平台环境**：macOS 需要 Xcode Command Line Tools（`xcode-select --install`）；Linux 需先安装上方列出的 WebKitGTK / GTK 3 / libpulse 运行库；Windows 需要 WebView2 Runtime（打包时若未安装 NSIS，MyGo 会自动下载）。
+
+在项目检出目录执行：
+
+```sh
+bun install --frozen-lockfile
+bun run dev
+```
+
+生成桌面安装包：
+
+```sh
+bun run build
+```
+
+产物位于 `build/<平台>-<架构>/`。macOS 生成 `.app` 和 `.dmg`，Linux 生成可执行文件、`.deb`、`.rpm`、tarball、`PKGBUILD` 和单独的 `install.sh`，Windows 生成可执行文件和 NSIS `.exe` 安装包（配置 `MYGO_UPDATER_PRIVATE_KEY` 时还会生成签名更新清单、差分包与 `install.ps1`）。建议在目标系统构建，详见[开发指南](docs/development.md)（英文）。
 
 ## 参与贡献
 

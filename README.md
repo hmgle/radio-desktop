@@ -34,43 +34,26 @@ MP3, AAC, and HLS playback depends on the system WebView and installed codecs. H
 Screenshots show the Linux desktop application; native controls vary by platform. See [screenshot notes](docs/images/README.md).
 </details>
 
-## Get started
+## Install
 
-Download a package for your platform from [GitHub Releases](https://github.com/hmgle/radio-desktop/releases/latest). macOS packages are disk images. Linux offers `.deb`, `.rpm`, or a tarball plus a separate `install.sh`; Windows x64 offers unsigned `.exe` installers and `install.ps1`. To build from source, follow the steps below.
+For everyday use, download a prebuilt package from [GitHub Releases](https://github.com/hmgle/radio-desktop/releases/latest) — **no Go, Bun, or developer tools are needed**. Prebuilt packages cover **macOS (Apple Silicon & Intel)**, **Linux x86_64**, and **Windows x64**; other architectures can [build from source](#build-from-source-optional).
 
-Prebuilt packages support **Linux x86_64**, **macOS Apple Silicon (arm64) and Intel (x86_64)**, and **Windows x64**. On macOS, choose `radio-desktop-<version>-arm64.dmg` for Apple Silicon or `radio-desktop-<version>-amd64.dmg` for Intel. Other architectures can build from source. On Windows, run `radio-desktop-setup-<version>-amd64.exe`. Windows GUI playback and installation still need validation on a real machine.
+- **macOS:** Download `radio-desktop-<version>-arm64.dmg` (Apple Silicon) or `radio-desktop-<version>-amd64.dmg` (Intel) and drag `radio-desktop.app` to **Applications**.
+  - **First launch:** For releases without Developer ID signing and Apple notarization (including 0.7.0), Gatekeeper may say “Apple cannot check it for malicious software.” Only if you trust the source and the DMG checksum matches, follow [Apple’s instructions](https://support.apple.com/en-us/102445) under **System Settings → Privacy & Security → Open Anyway** after the first launch attempt. If the checksum differs or macOS reports malware or damage, stop.
+- **Linux (x86_64):**
+  - **Debian / Ubuntu (`.deb`):** `sudo apt install ./radio-desktop_0.7.0_amd64.deb` (updates via your package manager; dependencies are installed automatically).
+  - **Fedora / RHEL (`.rpm`):** `sudo dnf install ./radio-desktop-0.7.0-1.x86_64.rpm` (updates via your package manager; dependencies are installed automatically).
+  - **User-level install (supports in-app updates):** Download both `install.sh` and the matching tarball, review the script, then run `sh ./install.sh ./radio-desktop-0.7.0-linux-amd64.tar.gz`. Make sure the runtime libraries are installed first:
+    ```sh
+    # Debian / Ubuntu
+    sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libpulse0
+    # Fedora
+    sudo dnf install webkit2gtk4.1 gtk3 pulseaudio-libs
+    ```
+- **Windows (x64):** Run the unsigned `radio-desktop-setup-<version>-amd64.exe` installer (or use `install.ps1`). Windows GUI playback and installation still need validation on a real machine.
+  - **Runtime requirement:** Windows requires the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) (Evergreen Runtime). The app installer does not bundle it.
 
-Each release includes a matching source archive, signed update manifests (`update-*.json`) and deltas, and `SHA256SUMS`. Download the checksum file and the packages you need into one directory, then verify the matching entries before installation (`sha256sum --ignore-missing --check SHA256SUMS` on Linux, or `shasum -a 256 <file>` on macOS). On Windows, compare `Get-FileHash <file> -Algorithm SHA256` with the corresponding checksum. Writable installations (macOS app bundles, Windows per-user installs, and Linux `install.sh` user installs) support signed in-app updates via **Check for Updates…** or **Settings → Software updates**; system package installs (`.deb` / `.rpm`) update via your package manager.
-
-**First launch on macOS.** Drag `radio-desktop.app` to Applications. For releases without Developer ID signing and Apple notarization (including 0.7.0), Gatekeeper may say “Apple cannot check it for malicious software.” Only if you trust the source and the DMG checksum matches, follow [Apple’s instructions](https://support.apple.com/en-us/102445) under **System Settings → Privacy & Security → Open Anyway** after the first launch attempt. If the checksum differs or macOS reports malware or damage, stop. You can also build from source below.
-
-For a Linux user-level installation (supports in-app updates), download both `install.sh` and the matching tarball, review the script, then run `sh ./install.sh ./radio-desktop-0.7.0-linux-amd64.tar.gz`. Debian/Ubuntu users can install the `.deb` with `sudo apt install ./radio-desktop_0.7.0_amd64.deb`, and Fedora/RHEL-based distributions can install the `.rpm` with `sudo dnf install ./radio-desktop-0.7.0-1.x86_64.rpm`.
-
-Build from source using **Go 1.27.3 or newer** and **Bun 1.4.2** (the version used in CI):
-
-```sh
-bun install --frozen-lockfile
-bun run dev
-```
-
-Windows requires the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/); install the Evergreen Runtime if it is missing. The app installer does not bundle it.
-
-Run these commands from a checkout of this repository. On macOS, install Xcode Command Line Tools (`xcode-select --install`). On Linux, install the runtime libraries first:
-
-```sh
-# Debian / Ubuntu
-sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libpulse0
-# Fedora
-sudo dnf install webkit2gtk4.1 gtk3 pulseaudio-libs
-```
-
-To produce a desktop package:
-
-```sh
-bun run build
-```
-
-Output goes into `build/<platform>-<architecture>/`. macOS builds produce an `.app` and `.dmg`; Linux builds produce an executable, `.deb`, `.rpm`, tarball, `PKGBUILD`, and a separate `install.sh`; Windows builds produce an executable and an NSIS `.exe` installer (plus `install.ps1` and signed update manifests/archives when `MYGO_UPDATER_PRIVATE_KEY` is provided). MyGo downloads NSIS on Windows if it is not installed. Build on the target OS for the simplest setup. See the [development guide](docs/development.md) for checks and packaging details.
+**Checksum verification & updates.** Each release includes `SHA256SUMS`, a matching source archive, and signed update manifests (`update-*.json`) and deltas. Put `SHA256SUMS` and your downloaded package in the same directory and verify before installing (`sha256sum --ignore-missing --check SHA256SUMS` on Linux, `shasum -a 256 <file>` on macOS, or `Get-FileHash <file> -Algorithm SHA256` on Windows). Writable installations (macOS `.app`, Windows per-user installs, and Linux `install.sh` user installs) support signed in-app updates via **Check for Updates…** or **Settings → Software updates**; system package installs (`.deb` / `.rpm`) update through your package manager.
 
 ## Start listening
 
@@ -110,6 +93,28 @@ flowchart LR
 ```
 
 Catalog data, favorites, history, podcast metadata, and preferences live locally in SQLite (`radio.db`), while offline podcast audio, cached transcripts, and optional speech models are stored as separate files. Cached browsing and **downloaded podcast episodes** work offline; live radio streams, un-downloaded podcasts, directory sync, and click reports (sent to Radio Browser when a directory station starts playing) require an internet connection. See [network and local data](docs/user-guide.md#network-and-local-data) for privacy and backup details, and the [architecture guide](docs/development.md#architecture) for detailed media/network, transcription/caption, and control/deep-link flows.
+
+## Build from source (optional)
+
+Only needed if you want to develop, run from a checkout, or package for another architecture.
+
+- **Build tools:** **Go 1.27.3 or newer** and **Bun 1.4.2** (matching CI).
+- **Platform prerequisites:** Xcode Command Line Tools on macOS (`xcode-select --install`), the WebKitGTK / GTK 3 / libpulse runtime libraries listed above on Linux, and WebView2 Runtime on Windows (MyGo downloads NSIS automatically when packaging on Windows).
+
+From a checkout of this repository:
+
+```sh
+bun install --frozen-lockfile
+bun run dev
+```
+
+To build a desktop package:
+
+```sh
+bun run build
+```
+
+Output goes into `build/<platform>-<architecture>/`. macOS builds produce an `.app` and `.dmg`; Linux builds produce an executable, `.deb`, `.rpm`, tarball, `PKGBUILD`, and a separate `install.sh`; Windows builds produce an executable and an NSIS `.exe` installer (plus `install.ps1` and signed update manifests/archives when `MYGO_UPDATER_PRIVATE_KEY` is provided). Build on the target OS for the simplest setup. See the [development guide](docs/development.md) for checks and packaging details.
 
 ## Contributing
 
