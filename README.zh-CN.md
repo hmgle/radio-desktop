@@ -23,7 +23,9 @@
 MP3、AAC、HLS 的支持取决于系统 WebView 和编解码器。HLS 优先使用系统支持，否则尝试内置 hls.js；手动代理与直连模式在支持时优先使用 hls.js。部分电台可能失效或有地区限制。代理配置与平台限制见[网络代理说明](docs/user-guide.zh-CN.md#网络代理)。
 
 <details>
-<summary>设置界面</summary>
+<summary>更多截图：播客与实时字幕、设置界面</summary>
+
+![Linux 中文播客收听库、离线播放与实时字幕条](docs/images/podcasts-zh-CN.png)
 
 ![Linux 中文设置界面](docs/images/settings-zh-CN.png)
 

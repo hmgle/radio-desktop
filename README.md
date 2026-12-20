@@ -25,7 +25,9 @@ Browse global radio stations, follow and download podcasts for offline listening
 MP3, AAC, and HLS playback depends on the system WebView and installed codecs. HLS uses native support when available, with bundled hls.js as a fallback; Manual and Direct proxy modes prefer hls.js when supported. Some stations may be unavailable or restricted in your region. See [network proxies](docs/user-guide.md#network-proxies) for configuration and platform limits.
 
 <details>
-<summary>Settings</summary>
+<summary>More screenshots: Podcasts & live subtitles, Settings</summary>
+
+![Radio Desktop podcast library with offline audio and live subtitle bar in English on Linux](docs/images/podcasts-light.png)
 
 ![Radio Desktop settings in English on Linux](docs/images/settings.png)
 
