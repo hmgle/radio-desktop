@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.7.3 — 2026-12-20
+
+### 播客发现、证据核验、两段式订阅与高频 CLI / MCP 工作流增强
+
+- **协议能力协商、慢查询隔离与响应脱敏**：
+  - 新增只读 `get_capabilities`（CLI：`radio-desktop ctl capabilities --json`），统一报告运行中桌面端能力（`capabilities`）、协议版本与当前 MCP 启用的权限档位，避免新旧版本参数静默降级；带筛选参数的单集查询走独立 `episodes.query` 方法，旧版本明确返回 `unsupported`。
+  - 引入分方法 RPC 超时（默认 5 秒、字幕检索 20 秒、目录搜索 30 秒、预览/订阅 65 秒，客户端额外预留 2 秒接收结构化错误帧）、MCP 有界并发慢查询车道（避免联网发现与字幕检索阻塞播放控制）、单帧编码体积预算（`response_too_large`）以及全链路错误与自由文本脱敏（隐藏私网/本机路径与 URL 凭据，保留普通斜杠分隔符）。
+- **本地播客订阅检索、单集详情与缓存字幕关键词搜索（默认只读）**：
+  - 新增 `list_feeds` / `get_feed`（CLI：`feeds list` / `feeds get`），支持按节目名或作者分页查找已订阅节目并查看首次同步状态（`initialSyncPending`）、错误类别与本地集数；增强 `search_episodes` 支持 `feedId`、`view`（`all | inbox | continue | history | saved`）、`status` 与 `downloadedOnly` 筛选，严格限定在已订阅范围内并在 `EpisodeSummary` 中提供按节目独立偏好计算的 `effectiveRate`、`effectiveStartMs` 与 `skipIntroSec`。
+  - 新增 `get_episode`（CLI：`episodes get`），返回长度受控且脱敏的节目简介及仅限内嵌/本地的章节列表（默认只读绝不发起远程章节 HTTP 请求，以 `hasRemoteChapters` 标示远端引用）。
+  - 新增 `search_transcripts`（CLI：`transcripts search`），在已缓存本地字幕中执行严格只读、先脱敏再匹配的字面量关键词检索，返回带时间戳的命中上下文与完整扫描覆盖统计（`scannedEpisodes` / `matchedEpisodes` / `uncachedEpisodes` / `partialEpisodes` / `unreadableEpisodes` / `truncated`）。
+- **受控播客发现、核验预览与两段式订阅（`--allow-discovery` / `--allow-subscriptions`）**：
+  - 保持默认只读为纯离线本地查询；新增独立 `--allow-discovery` 权限档开放 `search_podcasts`（覆盖节目与单集，显式报告 `country`、`partialFailure` 与 `warnings`）和 `preview_podcast`，新增独立 `--allow-subscriptions` 权限档开放 `subscribe_podcast`。
+  - 通过后端托管的短期不透明令牌（`candidateId → previewId`）衔接发现、预览与订阅，全程不向 Agent 暴露原始 RSS/音频直链；公共源抓取对直连多 IP 回退、重定向、HTML 源发现、源迁移及新订阅后续刷新统一施加公网目标约束并兼容代理配置。
+  - `preview_podcast` 明确区分 `source`（`rss` / `apple_lookup` / `directory_only`）、`rssStatus`、`subscribable`、`episodesTruncated`、`alreadySubscribed` 与脱敏跨源疑似重复提示；`subscribe_podcast` 保持幂等（返回 `subscribed` / `resubscribed` / `already_subscribed`，不无条件抬高已订阅源 `revision`，跨地区 Apple 商店退订重订在事务内复用原 `feedId` 保留节目偏好）。
+- **受保护单集起播、Agent Skills 与双语文档同步**：
+  - `--allow-playback` 新增 `play_episode`（CLI：`episodes play`），复用前端会话/空闲护栏（`expectedSessionId`、`ifIdle`）与正常播放流程，支持可选 `startAtMs` / `fromStart` 并返回安全静态护栏提示。
+  - 同步更新 `skills/radio-desktop-library`、`skills/radio-desktop-control`、`skills/radio-desktop-transcript` 及其参考文档、一致性测试与中英文用户/Skills 指南，补充外部发现与证据核验规范及新权限档说明。
+
+### 升级前请注意
+
+- 从 `0.6.5`–`0.7.2` 升级时数据库结构保持 v5 不变；从 `0.6.4` 及更早版本升级时，首次启动仍会自动将本地数据库升级至 v5，**旧版无法打开升级后的数据库**。如需保留回退能力，请在升级前完全退出应用，按[备份说明](https://github.com/hmgle/radio-desktop/blob/v0.7.3/docs/user-guide.zh-CN.md)备份整个数据目录。
+
+**Before upgrading** — Upgrading from `0.6.5`–`0.7.2` keeps the existing schema v5 database unchanged. Upgrading from `0.6.4` or earlier migrates the local database to schema v5 on first launch, which older versions cannot open; quit the app and [back up the entire data directory](https://github.com/hmgle/radio-desktop/blob/v0.7.3/docs/user-guide.md) beforehand to preserve downgrade capability.
+
+### 验证范围
+
+- 后端完成 Go 全量单元测试（含并发竞态 `-race`、IPC/MCP 权限隔离、双栈与公网目标约束、跨地区订阅幂等、字幕检索覆盖率、URL/路径脱敏、音频隔离及 Windows 交叉编译校验）、Skills 与公开文档一致性校验、发布脚本校验及前端类型检查/单元测试/生产构建；外部 Apple 目录、RSS 重定向与代理路由通过本地受控测试验证，未执行真实外部网络实测；Windows 本地控制传输暂未实现，Windows 安装程序未签名，macOS 未配置 Developer ID 签名与公证，macOS 与 Windows 实机安装、原生 WebView 实机音频播放与跨版本应用内更新仍需实机验证。
+
 ## 0.7.2 — 2026-12-20
 
 ### 播客离线下载 CLI / MCP 控制入口与独立权限隔离

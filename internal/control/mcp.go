@@ -589,7 +589,7 @@ func (m *mcpServer) handleRequest(ctx context.Context, req jsonRPCRequest) jsonR
 				},
 				"serverInfo": map[string]any{
 					"name":    "radio-desktop",
-					"version": "0.7.2",
+					"version": "0.7.3",
 				},
 			},
 		}

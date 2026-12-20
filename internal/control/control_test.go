@@ -81,7 +81,7 @@ func newFakeBackend() *fakeBackend {
 	return &fakeBackend{posMs: 60_000, rate: 1.0, state: "playing", session: 42}
 }
 
-func (f *fakeBackend) AppVersion() string     { return "0.7.2" }
+func (f *fakeBackend) AppVersion() string     { return "0.7.3" }
 func (f *fakeBackend) Capabilities() []string { return []string{"playback", "status.follow"} }
 
 func (f *fakeBackend) snapshotLocked() PlaybackStatus {
