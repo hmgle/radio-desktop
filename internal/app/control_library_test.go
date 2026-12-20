@@ -30,7 +30,7 @@ func TestAgentLocalLibrary(t *testing.T) {
 	s := agentService(t)
 	remote := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("remote chapter requested") }))
 	defer remote.Close()
-	f, err := s.store.SubscribePodcast(model.PodcastPreview{Feed: model.PodcastFeed{URL: "https://private.test/feed", Title: "Story", Author: "Host"}, Episodes: []model.PodcastEpisode{{Title: "First", URL: "https://private.test/audio", GUID: "secret", Description: "note https://private.test/?token=secret /home/secret", ChaptersURL: remote.URL, Chapters: []model.PodcastChapter{{Title: "intro"}}}}}, "")
+	f, err := s.store.SubscribePodcast(model.PodcastPreview{Feed: model.PodcastFeed{URL: "https://private.test/feed", Title: "Story", Author: "Host"}, Episodes: []model.PodcastEpisode{{Title: "First (file:///home/secret) AI / Systems", URL: "https://private.test/audio", GUID: "secret", Description: "note https://private.test/?token=secret /home/secret", ChaptersURL: remote.URL, Chapters: []model.PodcastChapter{{Title: "intro"}}}}}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,6 +63,9 @@ func TestAgentLocalLibrary(t *testing.T) {
 	}
 	ep := call("episodes.query", control.EpisodeSearchParams{FeedID: f.ID}).(control.EpisodePage).Items[0]
 	d := call("episodes.get", control.EpisodeParams{EpisodeID: ep.ID}).(control.EpisodeDetail)
+	if ep.Title != "First ([redacted]) AI / Systems" || d.Title != ep.Title {
+		t.Fatal(ep.Title, d.Title)
+	}
 	if d.EffectiveRate != 1.5 || d.EffectiveStartMs != 10000 || len(d.Chapters) != 1 || !d.HasRemoteChapters {
 		t.Fatal(d)
 	}
@@ -113,5 +116,22 @@ func TestControlPlaySubscribedEpisode(t *testing.T) {
 	}
 	if _, _, err := h(t.Context(), "episodes.play", raw); control.ErrorCode(err) != control.CodeNotFound {
 		t.Fatal(err)
+	}
+}
+
+func TestSafeTextAndEpisodeTitles(t *testing.T) {
+	for input, want := range map[string]string{
+		"AI / Systems": "AI / Systems", "第1回 / 上": "第1回 / 上", "24 / 7": "24 / 7", "Why Go? A / B": "Why Go? A / B",
+		"HTTP://private.test/path": "[redacted]", "file:///tmp/secret": "[redacted]",
+		"/home/secret": "[redacted]", "here (/foo) end": "here ([redacted]) end",
+		"keep\t~/secret here": "keep\t[redacted] here", `Open C:\Users\secret`: "Open [redacted]",
+		"Listen (https://example.test/p?token=secret)": "Listen ([redacted])",
+	} {
+		if got := safeText(input, 384); got != want {
+			t.Errorf("safeText(%q)=%q want %q", input, got, want)
+		}
+		if got := publicEpisodeTitle(model.PodcastEpisode{Title: input}, ""); got != want {
+			t.Errorf("title %q=%q want %q", input, got, want)
+		}
 	}
 }

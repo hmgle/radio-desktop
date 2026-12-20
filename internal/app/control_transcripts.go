@@ -81,7 +81,7 @@ func (s *Service) searchTranscripts(ctx context.Context, p control.TranscriptSea
 				EpisodeID:    ep.ID,
 				FeedID:       ep.FeedID,
 				FeedTitle:    safeText(ep.FeedTitle, 192),
-				EpisodeTitle: safeText(publicEpisodeTitle(ep.PodcastEpisode, ""), 256),
+				EpisodeTitle: boundedText(publicEpisodeTitle(ep.PodcastEpisode, ""), 256),
 				StartMs:      cue.StartMs,
 				EndMs:        cue.EndMs,
 				Text:         boundedText(text, 768),

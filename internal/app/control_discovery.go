@@ -293,7 +293,7 @@ func (s *Service) previewCandidate(ctx context.Context, e discoveryEntry) (any, 
 			break
 		}
 		sample := control.SampleEpisode{
-			Title:      safeText(publicEpisodeTitle(ep, ""), 384),
+			Title:      publicEpisodeTitle(ep, ""),
 			Published:  safeText(ep.Published, 64),
 			DurationMs: ep.DurationMs,
 		}

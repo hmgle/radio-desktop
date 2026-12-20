@@ -487,10 +487,7 @@ func publicEpisodeTitle(ep model.PodcastEpisode, dlURL string) string {
 	if matchesFallbackEnclosureURL(title, ep.URL) || matchesFallbackEnclosureURL(title, dlURL) {
 		return ""
 	}
-	if strings.ContainsAny(title, "?&") || strings.HasPrefix(title, "http://") || strings.HasPrefix(title, "https://") {
-		return safeText(title, 384)
-	}
-	return title
+	return safeText(title, 384)
 }
 
 func matchesFallbackEnclosureURL(title, rawURL string) bool {
@@ -545,7 +542,7 @@ func toEpisodeSummary(ep model.PodcastEpisodeDetail, cfg model.PodcastShowSettin
 		SkipIntroSec:     cfg.SkipIntro,
 		ID:               ep.ID,
 		FeedID:           ep.FeedID,
-		Title:            boundedText(publicEpisodeTitle(ep.PodcastEpisode, ""), 384),
+		Title:            publicEpisodeTitle(ep.PodcastEpisode, ""),
 		FeedTitle:        safeText(ep.FeedTitle, 256),
 		FeedAuthor:       safeText(ep.FeedAuthor, 192),
 		Published:        safeText(ep.Published, 64),

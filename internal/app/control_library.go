@@ -24,10 +24,23 @@ func boundedText(s string, n int) string {
 	return strings.Clone(s[:n])
 }
 
-var privateText = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://|(?:^|[\s(])(?:/|~/|[a-z]:\\)|(?:token|signature|sig|password|api[_-]?key)=)[^\s]*`)
+// Require a path segment so a standalone slash remains a separator.
+var privateText = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://|(?:token|signature|sig|password|api[_-]?key)=)\S*|(?:^|[\s(])(?:/|~/|[a-z]:\\)[^\s)]\S*`)
+
+func redactText(s string) string {
+	return privateText.ReplaceAllStringFunc(s, func(match string) string {
+		// Only path matches consume the preceding delimiter.
+		prefix := ""
+		if strings.ContainsAny(match[:1], " \t\n\r\f(") {
+			prefix = match[:1]
+		}
+		suffix := match[len(strings.TrimRight(match, ")")):]
+		return prefix + "[redacted]" + suffix
+	})
+}
 
 func safeText(s string, n int) string {
-	return boundedText(privateText.ReplaceAllString(s, " [redacted]"), n)
+	return boundedText(redactText(s), n)
 }
 
 func feedSummary(f model.PodcastFeed) control.FeedSummary {
@@ -127,9 +140,6 @@ func (s *Service) controlLibrary(ctx context.Context, method string, raw json.Ra
 			Chapters:          []control.Chapter{},
 			HasRemoteChapters: ep.ChaptersURL != "",
 		}
-		out.Title = safeText(out.Title, 384)
-		out.FeedTitle = safeText(out.FeedTitle, 256)
-		out.FeedAuthor = safeText(out.FeedAuthor, 192)
 		for _, ch := range ep.Chapters {
 			if len(out.Chapters) >= 100 {
 				out.ChaptersTruncated = true
