@@ -248,83 +248,78 @@ The README contains a high-level system overview. The focused diagrams below tra
 Live radio and podcast playback share the main window's WebView `<audio>` element (`src/player.ts`), but audio and metadata traverse distinct network paths depending on proxy mode, stream format, and offline availability:
 
 ```mermaid
-flowchart LR
-  UI["Main Window\nReact + Zustand (src/store.ts)"] <-->|MyGo IPC| Svc["Go Service\n(internal/app)"]
-  UI --> Player["WebView Audio\n(src/player.ts)"]
+flowchart TB
+  UI["Main Window\n(React / Zustand)"] <-->|MyGo IPC| Svc["Go Application Service"]
+  UI --> Player["WebView Audio"]
 
-  Player -->|Auto mode direct| Upstream["Station & Podcast Streams"]
-  Player -->|"hls.js + RadioHlsLoader\n(@mygo-plugins/fetch)"| Transport["Go HTTP Transport\n(internal/network)"]
-  Player -->|Manual / Direct proxy| Relay["Signed Loopback HTTP / HLS Relay\n(internal/network/relay.go)"]
-  Player -->|Downloaded episodes| LocalFS["Authenticated Loopback Range Server\n(internal/network/localfile.go)"]
+  Player -->|Auto mode| Upstream["Upstream Streams & Feeds"]
+  Player -->|"hls.js\n(MyGo Fetch)"| Transport["Go HTTP Transport"]
+  Player -->|"Manual / Direct"| Relay["Signed Loopback\nHTTP / HLS Relay"]
+  Player -->|Offline| LocalFS["Loopback\nRange Server"]
 
   Relay --> Transport
-  Svc --> ICY["ICY Metadata Sidecar\n(internal/icy)"]
-  Svc --> DirPod["Directory / Podcast / Updater\n(directory, podcast, mygo.Updater)"]
-  ICY --> Transport
-  DirPod --> Transport
+  Svc --> GoJobs["ICY · Directory\nPodcast · Updater"]
+  GoJobs --> Transport
   Transport --> Upstream
-  LocalFS --> Disk[("Offline Podcast Audio\npodcasts/ or custom dir")]
+  LocalFS --> Disk[("Offline Audio")]
 ```
 
-- **Direct vs. proxied media**: In Automatic proxy mode, ordinary HTTP(S) audio and native HLS streams load directly through the system WebView. In Manual or Direct mode, `internal/network` signs loopback relay URLs (`MediaURL` / `StreamURL` / `ResourceURL`) so WebView audio, native HLS, and artwork strictly follow the configured Go transport without direct fallback.
+- **Direct vs. proxied media**: In Automatic proxy mode, ordinary HTTP(S) audio and native HLS streams load directly through the system WebView (`src/player.ts`). In Manual or Direct mode, `internal/network` (`relay.go`) signs loopback relay URLs (`MediaURL` / `StreamURL` / `ResourceURL`) so WebView audio, native HLS, and artwork strictly follow the configured Go `network.Transport` without direct fallback.
 - **hls.js path**: `RadioHlsLoader` (`src/hls-loader.ts`) routes playlists, byte ranges, and keys through `@mygo-plugins/fetch`, which uses the same Go `network.Transport` and avoids browser CORS limits.
-- **Offline playback**: Completed podcast downloads (`internal/app/podcast.go`) are served over an HMAC-authenticated loopback HTTP Range server (`internal/network/localfile.go`) verified inside the resolved download root, with the remote URL retained as fallback.
-- **Live metadata**: `internal/icy` opens a separate Go connection for live radio streams only (skipped for HLS, reset on candidate switch, closed immediately when paused).
+- **Offline playback**: Completed podcast downloads (`internal/app/podcast.go`) are served over an HMAC-authenticated loopback HTTP Range server (`internal/network/localfile.go`) verified inside the resolved download root (`podcasts/` or custom `podcastDownloadDir`), with the remote URL retained as fallback.
+- **Live metadata & outbound Go jobs**: `internal/icy` opens a separate Go connection for live radio streams only (skipped for HLS, reset on candidate switch, closed immediately when paused). `internal/directory`, `internal/podcast`, and `mygo.Updater` share `network.Transport`.
 
 ### Podcasts, transcription, and captions
 
-Structured metadata lives in SQLite v5 (`radio.db`), while large media files, cached transcripts, and speech artifacts are stored separately on disk and processed outside the GUI process:
+Structured metadata lives in SQLite (`radio.db`, application database schema v5), while large media files, cached transcripts, and speech artifacts are stored separately on disk. Window scheduling, audio decoding, caching, and events run in the Go main process, while VAD/ASR inference runs in an isolated worker process:
 
 ```mermaid
-flowchart LR
-  subgraph Data["Local Storage (User Data Dir)"]
-    DB[("SQLite v5 (radio.db)\nCatalog, podcasts, queue, prefs")]
-    Audio[("Offline Audio\npodcasts/ or custom dir")]
-    TCache[("Transcript Cache\npodcasts/transcripts/*.json")]
-    Models[("Speech Runtime & Models\nspeech/")]
-  end
+flowchart TB
+  Feeds["RSS / Atom & Apple Podcasts"] <--> GoPod["Go Main Process\nPodcast Engine · Window Scheduler\nAudio Decode (pure-Go / optional FFmpeg)\nCache & Subtitle Events"]
 
-  Feeds["RSS / Atom & Apple Podcasts"] <--> Pod["Podcast Engine\n(internal/podcast)"]
-  Pod <--> DB
-  Pod <--> Audio
-  Pod <--> TCache
+  GoPod <--> Storage[("Local Storage\nSQLite (radio.db)\nOffline Audio · Transcript Cache")]
 
-  Pod <-->|"Progressive 15s windows\n(pure-Go decode / optional FFmpeg)"| Worker["Isolated Speech Worker\n(--speech-worker / radio-speech-worker)\nsherpa-onnx + Silero VAD"]
-  Models --> Worker
+  GoPod -->|"stdin JSONL\n(temp .pcm + clip)"| Worker["Isolated Speech Worker\nsherpa-onnx + Silero VAD"]
+  Models[("Speech Runtime\n& Models")] --> Worker
+  Worker -->|"stdout JSONL\n(ready / segment / done)"| GoPod
 
-  Pod -->|Subtitle events| MainWin["Main Window\nLive Bar, Now Playing, Zen Mode"]
-  MainWin -->|"CaptionPublisher\n(src/utils/captionPublisher.ts)"| OverlayGo["Go Overlay Controller\n(internal/app/overlay.go)"]
-  OverlayGo -->|EventCaptionFrame| OverlayWin["Desktop Caption Overlay\n(overlay.html / src/overlay)"]
+  GoPod -->|Subtitle events| MainWin["Main Window\nLive Bar · Now Playing · Zen Mode"]
+  MainWin -->|CaptionFrame| OverlayGo["Go Overlay Controller"]
+  OverlayGo -->|EventCaptionFrame| OverlayWin["Desktop Caption Overlay"]
 ```
 
-- **Storage separation**: `radio.db` stores the Radio Browser catalog (with FTS5 trigram search), favorites, history, podcast feeds/episodes/aliases/bookmarks/queue, and preferences. Downloaded audio defaults to `podcasts/` (or a custom `podcastDownloadDir` if configured via settings), transcript caches live under `podcasts/transcripts/`, and the native `sherpa-onnx` runtime plus downloaded models live under `speech/`.
-- **Isolated speech worker**: Local ASR runs in a separate worker subprocess (`--speech-worker` on Linux/Windows/dev, or the separately signed `cmd/radio-speech-worker` helper on packaged macOS builds) so native library issues never crash the GUI.
-- **In-app Zen vs. desktop overlay**: The live subtitle bar, full transcript panel, and Zen Mode (`src/components/ZenMode.tsx`) render inside the main window. The desktop caption overlay is an independent frameless transparent always-on-top window (`src/overlay/OverlayApp.tsx`); `src/utils/captionPublisher.ts` publishes `CaptionFrame` snapshots only while the overlay is open, and `internal/app/overlay.go` forwards them exclusively to the overlay window (which interpolates cue timing locally and reports its unlock-handle input region when locked for click-through).
+- **Storage separation**: `radio.db` (schema v5) stores the Radio Browser catalog (with FTS5 trigram search), favorites, history, podcast feeds/episodes/aliases/bookmarks/queue, and preferences. Downloaded audio defaults to `podcasts/` (or a custom `podcastDownloadDir` if configured via settings), transcript caches live under `podcasts/transcripts/`, and the native `sherpa-onnx` runtime plus downloaded models live under `speech/`.
+- **Process boundary & worker IPC**: The Go main process (`internal/podcast/progressive.go`, `internal/speech/chunks.go`) manages 15-second progressive window scheduling (advancing forward from the playback window before backfilling earlier gaps), decodes each window into a temporary 16 kHz mono float32le `.pcm` file under `speech/tmp/` (built-in pure-Go decoder with optional external FFmpeg subprocess fallback), merges cues, persists `.partial.json`/`.json` caches, and emits subtitle events. The isolated speech worker (`internal/speech/native_worker.go`, launched via `--speech-worker` or the signed macOS `cmd/radio-speech-worker` helper) loads SHA-256-verified `sherpa-onnx` + Silero VAD libraries and talks to Go over **stdin/stdout JSONL**—reading `{path, clip_start_ms, clip_end_ms}` requests, decoding that temporary `.pcm` file for VAD/ASR, and emitting `ready` / `segment` / `done` JSONL events so native library faults never crash the GUI.
+- **In-app Zen vs. desktop overlay**: The live subtitle bar (`PodcastSubtitleBar`), full transcript panel, and Zen Mode (`src/components/ZenMode.tsx`) render inside the main window. The desktop caption overlay is an independent frameless transparent always-on-top window (`overlay.html` / `src/overlay/OverlayApp.tsx`); `src/utils/captionPublisher.ts` publishes `CaptionFrame` snapshots only while the overlay is open, and `internal/app/overlay.go` forwards them exclusively to the overlay window (which interpolates cue timing locally and reports its unlock-handle input region when locked for click-through).
 
 ### Background control, MCP, Agent Skills, and deep links
 
 Non-GUI entry points are dispatched at process startup before initializing single-instance locks or WebViews, while external URLs enter through the OS scheme handler:
 
 ```mermaid
-flowchart LR
-  Agent["AI Agent\n(guided by skills/radio-desktop-*)"] --> MCP["radio-desktop mcp\n(stdio MCP bridge)"]
+flowchart TB
+  Agent["AI Agent + Agent Skills"] --> MCP["radio-desktop mcp (stdio)"]
   Agent -. CLI fallback .-> CLI["radio-desktop ctl / radioctl"]
   WM["Shell / WM / Status Bar"] --> CLI
 
-  CLI -->|"Unix Socket 0700/0600\n(Linux & macOS)"| CtlSrv["Control Server\n(internal/control/server.go)"]
-  MCP -->|"Unix Socket 0700/0600\n(Linux & macOS)"| CtlSrv
+  CLI & MCP -->|"Unix IPC 0700/0600\n(Linux & macOS)"| CtlSrv["Go Control Server"]
 
-  CtlSrv -->|Library & cached transcripts| GoSvc["Go Service + SQLite v5\n(internal/app/control.go)"]
-  CtlSrv -->|Playback & live status| Bridge["EventControlRequest /\nRespondControlRequest"]
-  Bridge <--> MainUI["Main Window\nReact/Zustand + WebView Audio"]
+  CtlSrv -->|"Read queries\n(search / list / cached transcript)"| GoDirect["Go Service + SQLite / Cache"]
+  CtlSrv -->|"Playback · live status\nFavorites / Queue writes (frontend-first)"| Bridge["Frontend Control Bridge"]
+  Bridge <--> MainUI["Main Window\nReact / Zustand + WebView Audio"]
+  Bridge -. "CodeNotReady / reload fallback\n(writes & status snapshot only)" .-> GoDirect
 
-  OS["OS URL Handler\nradiodesktop://"] -->|OnOpenURL| DL["Deep Link Queue & SSRF Guard\n(internal/app/deeplink.go)"]
-  DL -->|Cold-start first,\nbefore auto-resume| MainUI
+  OS["OS URL Handler (radiodesktop://)"] --> DL["Deep Link Queue & SSRF Guard"]
+  DL -->|Cold-start before auto-resume| MainUI
 ```
 
 - **Early dispatch (`main.go`)**: `dispatchEarly` intercepts `--speech-worker`, `ctl` / `radioctl`, and `mcp` before `RequestSingleInstanceLock()`, audio isolation, SQLite open, or WebView creation.
 - **Platform transport**: `ctl` and `mcp` share the same per-user Unix domain socket (`internal/control/socket_unix.go`) on Linux and macOS. On Windows, `internal/control/socket_other.go` currently returns `unsupported` until a native transport is added.
-- **Execution split (`internal/app/control.go`)**: Station/episode search, favorites/queue reads and writes, and cached transcript queries run directly in Go without waking the WebView. Playback commands (`play`, `pause`, `stop`, `seek`, `rate`, `stations play`) and live status samples bridge to the main window's React/Zustand store and WebView `<audio>` (falling back to Go's status snapshot if the WebView is reloading).
+- **Execution paths (`internal/app/control.go`, `src/store.ts`)**:
+  - **Read-only queries** (`stations.search`, `favorites.list`, `episodes.search`, `queue.list`, `transcript`): execute directly in Go against SQLite and the transcript cache without waking the WebView.
+  - **Favorites & queue writes** (`favorites.add|remove`, `queue.add|play_next|move|remove`): validated in Go, then bridged **frontend-first** (`EventControlRequest`) so React/Zustand strictly reconciles UI state; **only `CodeNotReady`** (frontend unmounted/reloading) falls back to mutating the Go store directly, while all other errors return as-is.
+  - **Playback commands** (`play`, `pause`, `toggle`, `stop`, `seek`, `seek_to`, `rate`, `stations.play`): bridged to the main window's React/Zustand store and WebView `<audio>` via `EventControlRequest` / `RespondControlRequest` (no Go-side fallback).
+  - **Status sampling** (`status`): prefers a live frontend sample (exact audio clock and `connecting` state, 1.5 s timeout) and falls back to Go's `backendStatusSnapshot()` when the WebView is reloading.
 - **Agent Skills**: `skills/radio-desktop-*` are prompt/workflow guidance files for AI agents layered on top of MCP and CLI — see the [Agent Skills guide](agent-skills.md) for permission tiers, guard semantics, and workflows.
 - **Deep links (`internal/app/deeplink.go`)**: `mygo.App.OnOpenURL` enqueues validated `radiodesktop://` links into a bounded pull queue. On startup, `src/store.ts` drains cold-start deep links **before** auto-resume so a launched link takes precedence over restoring the previous session. Private/loopback hosts are blocked, and unknown external feeds or custom stream URLs require explicit user confirmation showing the target host.
 
@@ -345,7 +340,7 @@ Station rows and podcast episode rows use memoization, uniform fixed heights, an
 | `internal/podcast` | RSS/Atom stream parser, Apple Podcasts directory, OPML 2.0, chapters/transcripts, progressive transcription, offline download manager, refresh scheduler |
 | `internal/speech` | Isolated native `sherpa-onnx` + Silero VAD worker runtime, SHA-256-verified runtime and model downloads, built-in pure-Go audio window decoding with optional FFmpeg fallback, worker protocol |
 | `internal/network` | Proxy routing, signed HTTP/HLS relay, authenticated loopback Range file server |
-| `internal/store` | SQLite v5 catalog (with FTS5 trigram search), podcast tables and media columns, queries, favorites, history, preferences |
+| `internal/store` | SQLite (`schema v5`) catalog (with FTS5 trigram search), podcast tables and media columns, queries, favorites, history, preferences |
 | `internal/icy` | ICY track title/artwork parsing and reconnects |
 | `internal/audio` | Linux application volume isolation |
 | `src/` | Main window React UI, split Zustand stores (`store.ts`, `stores/podcast.ts`, `stores/playbackTime.ts`, `settings.ts`), live/VOD WebView `<audio>` player (`player.ts`), `RadioHlsLoader` (`hls-loader.ts`), Zen Mode, `CaptionPublisher` (`utils/captionPublisher.ts`), share links |

@@ -320,11 +320,77 @@ func TestAgentSkillsStructureAndControlCoverage(t *testing.T) {
 }
 
 var (
-	mdInlineLinkRe = regexp.MustCompile(`\[([^\]]+)\]\([^)]+\)`)
-	mdHTMLTagRe    = regexp.MustCompile(`<[^>]+>`)
-	mdHeadingRe    = regexp.MustCompile(`^#{1,6}\s+(.*)$`)
-	mdHTMLRefRe    = regexp.MustCompile(`(?:href|src)="([^"]+)"`)
+	mdInlineLinkRe       = regexp.MustCompile(`\[([^\]]+)\]\([^)]+\)`)
+	mdHTMLTagRe          = regexp.MustCompile(`<[^>]+>`)
+	mdHeadingRe          = regexp.MustCompile(`^#{1,6}\s+(.*)$`)
+	mdHTMLRefRe          = regexp.MustCompile(`(?:href|src)="([^"]+)"`)
+	devStoreMapRowRe     = regexp.MustCompile("(?m)^\\|\\s*`internal/store`\\s*\\|([^|\\n]+)\\|")
+	schemaVersionTokenRe = regexp.MustCompile(`(?i)\b(?:sqlite|schema)\s+v(\d+)\b`)
+	radioDBLineRe        = regexp.MustCompile("(?m)^-\\s*`radio\\.db`[^\\n]+$")
 )
+
+func checkDevelopmentSchemaVersion(devDoc, wantVersion string) error {
+	row := devStoreMapRowRe.FindStringSubmatch(devDoc)
+	if row == nil {
+		return fmt.Errorf("docs/development.md missing `internal/store` row in Source map")
+	}
+	rowTokens := schemaVersionTokenRe.FindAllStringSubmatch(row[1], -1)
+	if len(rowTokens) == 0 {
+		return fmt.Errorf("docs/development.md `internal/store` row must declare `schema v%s`", wantVersion)
+	}
+	for _, m := range rowTokens {
+		if m[1] != wantVersion {
+			return fmt.Errorf("docs/development.md `internal/store` row declares v%s, want v%s", m[1], wantVersion)
+		}
+	}
+	for _, m := range schemaVersionTokenRe.FindAllStringSubmatch(devDoc, -1) {
+		if m[1] != wantVersion {
+			return fmt.Errorf("docs/development.md contains stale/mismatched schema reference %q, want v%s", m[0], wantVersion)
+		}
+	}
+	return nil
+}
+
+func checkUserGuideRadioDBSchemaVersion(guidePath, guideDoc, wantVersion string) error {
+	line := radioDBLineRe.FindString(guideDoc)
+	if line == "" {
+		return fmt.Errorf("%s missing `- `radio.db` ...` description line", guidePath)
+	}
+	tokens := schemaVersionTokenRe.FindAllStringSubmatch(line, -1)
+	if len(tokens) == 0 {
+		return fmt.Errorf("%s `radio.db` line must declare `schema v%s`", guidePath, wantVersion)
+	}
+	for _, m := range tokens {
+		if m[1] != wantVersion {
+			return fmt.Errorf("%s `radio.db` line declares %q, want v%s", guidePath, m[0], wantVersion)
+		}
+	}
+	return nil
+}
+
+func TestSchemaVersionCheckRejectsStaleAndPrefixMismatch(t *testing.T) {
+	valid := "| `internal/store` | SQLite (`schema v5`) catalog |\n"
+	if err := checkDevelopmentSchemaVersion(valid, "5"); err != nil {
+		t.Fatalf("expected valid doc to pass, got: %v", err)
+	}
+	for name, sample := range map[string]string{
+		"prefix_v50":  "| `internal/store` | SQLite (`schema v50`) catalog |\n",
+		"stale_v4":    "| `internal/store` | SQLite v4 catalog |\n",
+		"mixed_v4_v5": "Uses SQLite v4 elsewhere.\n| `internal/store` | SQLite (`schema v5`) catalog |\n",
+		"missing_row": "SQLite schema v5\n",
+		"missing_ver": "| `internal/store` | SQLite catalog |\n",
+	} {
+		if err := checkDevelopmentSchemaVersion(sample, "5"); err == nil {
+			t.Errorf("case %s: expected error, got nil", name)
+		}
+	}
+	if err := checkUserGuideRadioDBSchemaVersion("guide.md", "- `radio.db`: SQLite **schema v5** database\n", "5"); err != nil {
+		t.Fatalf("expected valid guide line to pass, got: %v", err)
+	}
+	if err := checkUserGuideRadioDBSchemaVersion("guide.md", "- `radio.db`: SQLite **schema v50** database\n", "5"); err == nil {
+		t.Errorf("expected prefix mismatch v50 in guide line to fail")
+	}
+}
 
 // githubHeadingSlugs extracts GitHub-style heading anchors from a Markdown file,
 // skipping fenced code blocks and tracking duplicate heading suffixes (-1, -2, ...).
@@ -468,7 +534,7 @@ func TestPublicDocsLinksAnchorsAndSchemaVersion(t *testing.T) {
 		}
 	}
 
-	// Keep SQLite schema version in docs/development.md aligned with internal/store/store.go.
+	// Keep current SQLite schema version aligned with internal/store/store.go.
 	storeSrc, err := os.ReadFile("internal/store/store.go")
 	if err != nil {
 		t.Fatalf("read internal/store/store.go: %v", err)
@@ -478,12 +544,21 @@ func TestPublicDocsLinksAnchorsAndSchemaVersion(t *testing.T) {
 	if sm == nil {
 		t.Fatal("currentSchemaVersion not found in internal/store/store.go")
 	}
-	wantSchema := "SQLite v" + string(sm[1])
+	wantVersion := string(sm[1])
 	devDoc, err := os.ReadFile("docs/development.md")
 	if err != nil {
 		t.Fatalf("read docs/development.md: %v", err)
 	}
-	if !strings.Contains(string(devDoc), wantSchema) {
-		t.Errorf("docs/development.md should document %q to match internal/store/store.go", wantSchema)
+	if err := checkDevelopmentSchemaVersion(string(devDoc), wantVersion); err != nil {
+		t.Error(err)
+	}
+	for _, guidePath := range []string{"docs/user-guide.md", "docs/user-guide.zh-CN.md"} {
+		guideDoc, err := os.ReadFile(guidePath)
+		if err != nil {
+			t.Fatalf("read %s: %v", guidePath, err)
+		}
+		if err := checkUserGuideRadioDBSchemaVersion(guidePath, string(guideDoc), wantVersion); err != nil {
+			t.Error(err)
+		}
 	}
 }
