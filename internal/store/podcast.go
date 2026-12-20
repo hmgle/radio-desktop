@@ -1880,6 +1880,194 @@ func (s *Store) ListPodcastDownloads() ([]model.PodcastEpisodeDetail, error) {
 	return out, rows.Err()
 }
 
+// QueryPodcastDownloads returns a bounded, context-aware page of non-removed
+// podcast downloads ordered identically to ListPodcastDownloads.
+//
+// Ordinary state filters and unfiltered queries count, sort, and paginate
+// directly in SQLite and decode/stat only the requested page. Filtering by
+// "complete" or "stale" evaluates disk availability and media match over
+// candidate IDs/paths first so Total and HasMore are exact while still decoding
+// full episode details only for the requested page.
+func (s *Store) QueryPodcastDownloads(ctx context.Context, stateFilter string, limit, offset int) (model.PodcastEpisodePage, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	stateFilter = strings.TrimSpace(stateFilter)
+	if stateFilter == model.DownloadRemoved {
+		return model.PodcastEpisodePage{Items: []model.PodcastEpisodeDetail{}, Total: 0, Offset: offset}, nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return model.PodcastEpisodePage{}, err
+	}
+	defer tx.Rollback()
+
+	const defaultOrder = `
+		ORDER BY
+			CASE d.state
+				WHEN 'downloading' THEN 0
+				WHEN 'queued' THEN 1
+				WHEN 'paused' THEN 2
+				WHEN 'failed' THEN 3
+				WHEN 'complete' THEN 4
+				ELSE 5
+			END,
+			d.enqueued_at DESC,
+			d.episode_id ASC`
+	const completeMediaMatchSQL = `d.state = 'complete'
+		AND d.file_path != ''
+		AND d.download_url != ''
+		AND d.download_url = e.enclosure_url
+		AND d.media_url = e.enclosure_url
+		AND d.media_bytes = e.enclosure_bytes
+		AND d.media_duration_ms = e.enclosure_duration_ms`
+
+	var (
+		total   int
+		checker *offlineFileChecker
+		from    string
+		where   string
+		orderBy string
+		args    []any
+	)
+
+	switch stateFilter {
+	case model.DownloadComplete, model.DownloadStale:
+		wantComplete := stateFilter == model.DownloadComplete
+		candidateWhere := "WHERE d.state IN ('complete', 'stale')"
+		candidateOrder := `ORDER BY
+				CASE d.state
+					WHEN 'complete' THEN 4
+					ELSE 5
+				END,
+				d.enqueued_at DESC,
+				d.episode_id ASC`
+		if wantComplete {
+			candidateWhere = "WHERE " + completeMediaMatchSQL
+			candidateOrder = "ORDER BY d.enqueued_at DESC, d.episode_id ASC"
+		}
+		candidateSQL := fmt.Sprintf(`
+			SELECT d.episode_id, d.state, d.file_path,
+			       CASE WHEN %s THEN 1 ELSE 0 END AS media_ok
+			FROM podcast_downloads d
+			JOIN podcast_episodes e ON e.id = d.episode_id
+			JOIN podcast_feeds f ON f.id = e.feed_id
+			%s
+			%s
+		`, completeMediaMatchSQL, candidateWhere, candidateOrder)
+		rows, err := tx.QueryContext(ctx, candidateSQL)
+		if err != nil {
+			return model.PodcastEpisodePage{}, err
+		}
+		checker = newOfflineFileChecker(s.statFile)
+		pageIDs := make([]string, 0, limit)
+		for rows.Next() {
+			if err := ctx.Err(); err != nil {
+				rows.Close()
+				return model.PodcastEpisodePage{}, err
+			}
+			var id, state, path string
+			var mediaOK int
+			if err := rows.Scan(&id, &state, &path, &mediaOK); err != nil {
+				rows.Close()
+				return model.PodcastEpisodePage{}, err
+			}
+			// Only stat files on disk for complete rows whose media columns match.
+			isValidComplete := state == model.DownloadComplete && mediaOK != 0 && checker.valid(path)
+			if isValidComplete != wantComplete {
+				continue
+			}
+			if total >= offset && len(pageIDs) < limit {
+				pageIDs = append(pageIDs, id)
+			}
+			total++
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return model.PodcastEpisodePage{}, err
+		}
+		rows.Close()
+		if len(pageIDs) == 0 {
+			return model.PodcastEpisodePage{Items: []model.PodcastEpisodeDetail{}, Total: total, Offset: offset}, nil
+		}
+		ids, err := json.Marshal(pageIDs)
+		if err != nil {
+			return model.PodcastEpisodePage{}, err
+		}
+		from = `FROM json_each(?) page
+			CROSS JOIN podcast_episodes e ON e.id = page.value
+			JOIN podcast_feeds f ON f.id = e.feed_id
+			LEFT JOIN podcast_progress p ON p.episode_id = e.id
+			JOIN podcast_downloads d ON d.episode_id = e.id`
+		orderBy = "ORDER BY page.key"
+		args = []any{string(ids)}
+
+	default:
+		from = `FROM podcast_downloads d
+			JOIN podcast_episodes e ON e.id = d.episode_id
+			JOIN podcast_feeds f ON f.id = e.feed_id
+			LEFT JOIN podcast_progress p ON p.episode_id = e.id`
+		countFrom := `FROM podcast_downloads d
+			JOIN podcast_episodes e ON e.id = d.episode_id
+			JOIN podcast_feeds f ON f.id = e.feed_id`
+		if stateFilter == "" {
+			where = "WHERE d.state != 'removed'"
+		} else {
+			where = "WHERE d.state = ?"
+			args = append(args, stateFilter)
+		}
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) "+countFrom+" "+where, args...).Scan(&total); err != nil {
+			return model.PodcastEpisodePage{}, err
+		}
+		if offset >= total {
+			return model.PodcastEpisodePage{Items: []model.PodcastEpisodeDetail{}, Total: total, Offset: offset}, nil
+		}
+		checker = newOfflineFileChecker(s.statFile)
+		orderBy = defaultOrder + " LIMIT ? OFFSET ?"
+		args = append(args, limit, offset)
+	}
+
+	sqlStr := fmt.Sprintf(`
+		SELECT e.json, f.json, p.position_ms, p.duration_ms, p.completed,
+		       EXISTS(SELECT 1 FROM podcast_saved s WHERE s.episode_id = e.id),
+		       EXISTS(SELECT 1 FROM podcast_queue q WHERE q.episode_id = e.id),
+		       EXISTS(SELECT 1 FROM podcast_inbox i WHERE i.episode_id = e.id),
+		       d.json
+		%s %s %s
+	`, from, where, orderBy)
+	rows, err := tx.QueryContext(ctx, sqlStr, args...)
+	if err != nil {
+		return model.PodcastEpisodePage{}, err
+	}
+	defer rows.Close()
+
+	items := make([]model.PodcastEpisodeDetail, 0, min(limit, total))
+	feedCache := make(map[string]feedMeta)
+	for rows.Next() {
+		d, err := scanEpisodeRow(rows, feedCache, checker)
+		if err != nil {
+			return model.PodcastEpisodePage{}, err
+		}
+		items = append(items, d)
+	}
+	if err := rows.Err(); err != nil {
+		return model.PodcastEpisodePage{}, err
+	}
+	return model.PodcastEpisodePage{
+		Items:   items,
+		Total:   total,
+		Offset:  offset,
+		HasMore: offset+len(items) < total,
+	}, nil
+}
+
 // ListRawPodcastDownloads returns raw download records (excluding removed).
 func (s *Store) ListRawPodcastDownloads() ([]model.PodcastDownload, error) {
 	rows, err := s.db.Query("SELECT json FROM podcast_downloads WHERE state != 'removed' ORDER BY enqueued_at ASC, episode_id ASC")

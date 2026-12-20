@@ -317,3 +317,163 @@ func TestFollowDeduplicatesIdenticalSnapshots(t *testing.T) {
 		t.Fatalf("unexpected frame states: %+v", frames)
 	}
 }
+
+func TestSanitizeDownloadErrorRedactsURLsAndPaths(t *testing.T) {
+	cases := []struct {
+		raw       string
+		want      string
+		forbidden []string
+	}{
+		{"", "", nil},
+		{"radio:podcastHTTP: 404", "HTTP 404", []string{"radio:"}},
+		{`Get "https://secret.example/feed/ep.mp3?token=xyz": dial tcp 1.2.3.4:443: no such host`, "network transfer failed", []string{"secret.example", "token=xyz", "1.2.3.4", "https://"}},
+		{`Get "https://secret.example/ep.mp3": context deadline exceeded (Client.Timeout)`, "download timed out", []string{"secret.example", "https://"}},
+		{`Get "https://secret.example/ep.mp3": tls: failed to verify certificate: x509: unknown authority`, "TLS connection failed", []string{"secret.example", "https://"}},
+		{`open /home/alice/.local/share/radio-desktop/podcasts/.staging/ep1.part: permission denied`, "local storage permission denied", []string{"/home/alice", ".staging", "ep1.part"}},
+		{`rename C:\Users\alice\podcasts\ep1.part C:\Users\alice\podcasts\ep1.audio: no such file or directory`, "local storage file missing", []string{"C:\\Users", "alice", ".audio", ".part"}},
+		{"radio:podcastInsufficientSpace", "insufficient disk space", nil},
+		{"radio:podcastStorageLimitExceeded", "podcast storage limit exceeded", nil},
+		{"radio:podcastInvalidAudio", "downloaded file is not valid audio", nil},
+		{"radio:podcastInvalidURL", "invalid episode media URL", nil},
+		{"radio:podcastSubtitleBusy", "episode transcription is in progress", nil},
+		{`unexpected failure touching /var/private/secret.db and https://cdn.internal/a?k=1`, "download failed", []string{"/var/private", "secret.db", "cdn.internal", "k=1"}},
+	}
+	for _, tc := range cases {
+		got := SanitizeDownloadError(tc.raw)
+		if got != tc.want {
+			t.Errorf("SanitizeDownloadError(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+		for _, bad := range tc.forbidden {
+			if strings.Contains(got, bad) {
+				t.Errorf("SanitizeDownloadError(%q) leaked %q in %q", tc.raw, bad, got)
+			}
+		}
+	}
+}
+
+func TestCLIDownloadsCommandsAndValidation(t *testing.T) {
+	tr := newTestTransport(t, "ctl-dl.sock")
+	var lastMethod string
+	var lastParams json.RawMessage
+	ext := func(_ context.Context, method string, params json.RawMessage) (any, bool, error) {
+		lastMethod = method
+		lastParams = append([]byte(nil), params...)
+		switch method {
+		case "downloads.list":
+			return DownloadPage{
+				Items: []DownloadSummary{{
+					EpisodeID:        "ep-17",
+					FeedID:           "feed-1",
+					Title:            "Ep 17",
+					FeedTitle:        "Show",
+					State:            "downloading",
+					Bytes:            512,
+					TotalBytes:       1024,
+					BytesPerSecond:   128,
+					OfflineAvailable: false,
+				}},
+				Total:   1,
+				Offset:  0,
+				Limit:   10,
+				HasMore: false,
+			}, true, nil
+		case "downloads.status":
+			return DownloadSummary{
+				EpisodeID:        "ep-17",
+				Title:            "Ep 17",
+				State:            "complete",
+				Bytes:            1024,
+				TotalBytes:       1024,
+				OfflineAvailable: true,
+			}, true, nil
+		case "downloads.enqueue":
+			return DownloadMutationResult{
+				EpisodeID: "ep-17",
+				Action:    "enqueued",
+				Changed:   true,
+				Download:  DownloadSummary{EpisodeID: "ep-17", State: "queued"},
+			}, true, nil
+		case "downloads.pause":
+			return DownloadMutationResult{
+				EpisodeID: "ep-17",
+				Action:    "paused",
+				Changed:   true,
+				Download:  DownloadSummary{EpisodeID: "ep-17", State: "paused"},
+			}, true, nil
+		case "downloads.cancel":
+			return DownloadMutationResult{
+				EpisodeID: "ep-17",
+				Action:    "cancelled",
+				Changed:   true,
+				Download:  DownloadSummary{EpisodeID: "ep-17", State: "cancelled"},
+			}, true, nil
+		default:
+			return nil, false, nil
+		}
+	}
+	srv := NewServer(tr, newFakeBackend(), ext)
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	run := func(args ...string) (int, string, string) {
+		var out, errBuf bytes.Buffer
+		code := RunCLI(args, CLIOptions{Transport: tr, Stdout: &out, Stderr: &errBuf})
+		return code, out.String(), errBuf.String()
+	}
+
+	// Help documents downloads and --allow-downloads.
+	code, out, _ := run("--help")
+	if code != 0 || !strings.Contains(out, "downloads list") || !strings.Contains(out, "--allow-downloads") {
+		t.Fatalf("help missing downloads/--allow-downloads: code=%d out=%s", code, out)
+	}
+
+	// list with --state, --limit, --offset
+	code, out, errOut := run("downloads", "list", "--state", "downloading", "--limit", "10", "--offset", "0", "--json")
+	if code != 0 || lastMethod != "downloads.list" || !strings.Contains(out, `"ep-17"`) {
+		t.Fatalf("downloads list failed: code=%d method=%s out=%s err=%s", code, lastMethod, out, errOut)
+	}
+	if !strings.Contains(string(lastParams), `"state":"downloading"`) {
+		t.Fatalf("expected state filter in params, got %s", string(lastParams))
+	}
+
+	// status
+	code, out, errOut = run("downloads", "status", "ep-17", "--json")
+	if code != 0 || lastMethod != "downloads.status" || !strings.Contains(out, `"offlineAvailable":true`) {
+		t.Fatalf("downloads status failed: code=%d method=%s out=%s err=%s", code, lastMethod, out, errOut)
+	}
+
+	// add -> downloads.enqueue
+	code, out, errOut = run("downloads", "add", "ep-17", "--json")
+	if code != 0 || lastMethod != "downloads.enqueue" || !strings.Contains(out, `"action":"enqueued"`) {
+		t.Fatalf("downloads add failed: code=%d method=%s out=%s err=%s", code, lastMethod, out, errOut)
+	}
+
+	// pause
+	code, out, errOut = run("downloads", "pause", "ep-17", "--json")
+	if code != 0 || lastMethod != "downloads.pause" || !strings.Contains(out, `"action":"paused"`) {
+		t.Fatalf("downloads pause failed: code=%d method=%s out=%s err=%s", code, lastMethod, out, errOut)
+	}
+
+	// cancel
+	code, out, errOut = run("downloads", "cancel", "ep-17", "--json")
+	if code != 0 || lastMethod != "downloads.cancel" || !strings.Contains(out, `"action":"cancelled"`) {
+		t.Fatalf("downloads cancel failed: code=%d method=%s out=%s err=%s", code, lastMethod, out, errOut)
+	}
+
+	// Usage validation errors (exit code 2), including no remove subcommand in v1.
+	for _, bad := range [][]string{
+		{"downloads"},
+		{"downloads", "list", "--state", "bogus"},
+		{"downloads", "list", "extra-arg"},
+		{"downloads", "status"},
+		{"downloads", "add"},
+		{"downloads", "remove", "ep-17"},
+	} {
+		code, _, _ := run(bad...)
+		if code != 2 {
+			t.Errorf("RunCLI(%v) = %d, want exit code 2", bad, code)
+		}
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -927,5 +928,180 @@ func TestOfflineFileCheckerKeepsLiteralParentPath(t *testing.T) {
 	check.valid(prefix + "missing2")
 	if !check.valid(filepath.Join(dir, "ok.mp3")) {
 		t.Fatal("missing symlink parent hid a valid file in the literal directory")
+	}
+}
+
+func TestQueryPodcastDownloadsPaginationOrderingStatAvoidanceAndContext(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "downloads.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	feed, err := st.SubscribePodcast(model.PodcastPreview{
+		Feed: model.PodcastFeed{URL: "https://dl.example/rss.xml", Title: "Show"},
+		Episodes: []model.PodcastEpisode{
+			{GUID: "g-dl", Title: "Downloading", URL: "https://dl.example/dl.mp3", Bytes: 1000},
+			{GUID: "g-q1", Title: "Queued 1", URL: "https://dl.example/q1.mp3", Bytes: 1000},
+			{GUID: "g-q2", Title: "Queued 2", URL: "https://dl.example/q2.mp3", Bytes: 1000},
+			{GUID: "g-ok1", Title: "Complete 1", URL: "https://dl.example/ok1.mp3", Bytes: 1000},
+			{GUID: "g-ok2", Title: "Complete 2", URL: "https://dl.example/ok2.mp3", Bytes: 1000},
+			{GUID: "g-miss", Title: "Stale Missing", URL: "https://dl.example/miss.mp3", Bytes: 1000},
+			{GUID: "g-mismatch", Title: "Stale Mismatch", URL: "https://dl.example/mis.mp3", Bytes: 1000},
+			{GUID: "g-explicit-stale", Title: "Explicit Stale", URL: "https://dl.example/es.mp3", Bytes: 1000},
+			{GUID: "g-removed", Title: "Removed", URL: "https://dl.example/rm.mp3", Bytes: 1000},
+		},
+	}, "https://dl.example/rss.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	allEps, err := st.QueryPodcastLibrary(context.Background(), model.PodcastLibraryQuery{View: "all", FeedID: feed.ID, Limit: 20})
+	if err != nil || len(allEps.Items) != 9 {
+		t.Fatalf("seed episodes: len=%d err=%v", len(allEps.Items), err)
+	}
+	epByGUID := map[string]model.PodcastEpisodeDetail{}
+	for _, it := range allEps.Items {
+		epByGUID[it.GUID] = it
+	}
+
+	ok1Path := filepath.Join(dir, "ok1.audio")
+	ok2Path := filepath.Join(dir, "ok2.audio")
+	if err := os.WriteFile(ok1Path, []byte("audio-1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ok2Path, []byte("audio-2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missPath := filepath.Join(dir, "missing.audio")
+
+	save := func(guid string, dl model.PodcastDownload) {
+		t.Helper()
+		ep := epByGUID[guid]
+		dl.EpisodeID = ep.ID
+		if dl.URL == "" {
+			dl.URL = ep.URL
+			dl.Media = ep.Media()
+		}
+		if err := st.SavePodcastDownload(dl); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	save("g-dl", model.PodcastDownload{State: model.DownloadDownloading, EnqueuedAt: "2026-01-01T00:00:01Z"})
+	save("g-q1", model.PodcastDownload{State: model.DownloadQueued, EnqueuedAt: "2026-01-01T00:00:03Z"})
+	save("g-q2", model.PodcastDownload{State: model.DownloadQueued, EnqueuedAt: "2026-01-01T00:00:02Z"})
+	save("g-ok1", model.PodcastDownload{State: model.DownloadComplete, Path: ok1Path, EnqueuedAt: "2026-01-01T00:00:05Z"})
+	save("g-ok2", model.PodcastDownload{State: model.DownloadComplete, Path: ok2Path, EnqueuedAt: "2026-01-01T00:00:04Z"})
+	save("g-miss", model.PodcastDownload{State: model.DownloadComplete, Path: missPath, EnqueuedAt: "2026-01-01T00:00:06Z"})
+	save("g-mismatch", model.PodcastDownload{
+		State:      model.DownloadComplete,
+		URL:        "https://dl.example/old.mp3",
+		Media:      model.PodcastEpisodeMedia{URL: "https://dl.example/old.mp3", Bytes: 1000},
+		Path:       ok1Path,
+		EnqueuedAt: "2026-01-01T00:00:07Z",
+	})
+	save("g-explicit-stale", model.PodcastDownload{State: model.DownloadStale, EnqueuedAt: "2026-01-01T00:00:08Z"})
+	save("g-removed", model.PodcastDownload{State: model.DownloadRemoved, EnqueuedAt: "2026-01-01T00:00:09Z"})
+
+	var statCalls int
+	st.statFile = func(p string) (os.FileInfo, error) {
+		statCalls++
+		return os.Stat(p)
+	}
+
+	// 1. Ordinary state filter (--state queued --limit 1) must do ZERO file stats and exact Total.
+	statCalls = 0
+	qPage, err := st.QueryPodcastDownloads(context.Background(), model.DownloadQueued, 1, 0)
+	if err != nil {
+		t.Fatalf("QueryPodcastDownloads(queued): %v", err)
+	}
+	if statCalls != 0 {
+		t.Fatalf("queued filter should not stat any complete files, got %d stat calls", statCalls)
+	}
+	if qPage.Total != 2 || len(qPage.Items) != 1 || !qPage.HasMore || qPage.Items[0].GUID != "g-q1" {
+		t.Fatalf("unexpected queued page 0: %+v", qPage)
+	}
+
+	// 2. Unfiltered first page containing only non-complete rows must also do ZERO file stats.
+	statCalls = 0
+	headPage, err := st.QueryPodcastDownloads(context.Background(), "", 3, 0)
+	if err != nil {
+		t.Fatalf("QueryPodcastDownloads(unfiltered head): %v", err)
+	}
+	if statCalls != 0 {
+		t.Fatalf("unfiltered head page of downloading+queued should do 0 stats, got %d", statCalls)
+	}
+	if headPage.Total != 8 || len(headPage.Items) != 3 || !headPage.HasMore {
+		t.Fatalf("unexpected unfiltered head page: total=%d len=%d hasMore=%v", headPage.Total, len(headPage.Items), headPage.HasMore)
+	}
+	if headPage.Items[0].GUID != "g-dl" || headPage.Items[1].GUID != "g-q1" || headPage.Items[2].GUID != "g-q2" {
+		t.Fatalf("unexpected unfiltered head order: %s, %s, %s", headPage.Items[0].GUID, headPage.Items[1].GUID, headPage.Items[2].GUID)
+	}
+
+	// 3. Unfiltered full order matches ListPodcastDownloads exactly (excluding removed).
+	fullList, err := st.ListPodcastDownloads()
+	if err != nil {
+		t.Fatalf("ListPodcastDownloads: %v", err)
+	}
+	fullQuery, err := st.QueryPodcastDownloads(context.Background(), "", 50, 0)
+	if err != nil {
+		t.Fatalf("QueryPodcastDownloads(all): %v", err)
+	}
+	if fullQuery.Total != len(fullList) || len(fullQuery.Items) != len(fullList) {
+		t.Fatalf("unfiltered count mismatch: query=%d/%d list=%d", len(fullQuery.Items), fullQuery.Total, len(fullList))
+	}
+	for i := range fullList {
+		if fullQuery.Items[i].ID != fullList[i].ID || fullQuery.Items[i].DownloadState != fullList[i].DownloadState {
+			t.Fatalf("order/state mismatch at %d: query=(%s,%s) list=(%s,%s)", i, fullQuery.Items[i].ID, fullQuery.Items[i].DownloadState, fullList[i].ID, fullList[i].DownloadState)
+		}
+	}
+
+	// 4. Complete filter evaluates actual disk availability & media match with exact Total/HasMore.
+	cPage1, err := st.QueryPodcastDownloads(context.Background(), model.DownloadComplete, 1, 0)
+	if err != nil {
+		t.Fatalf("QueryPodcastDownloads(complete, page 1): %v", err)
+	}
+	if cPage1.Total != 2 || len(cPage1.Items) != 1 || !cPage1.HasMore || cPage1.Items[0].GUID != "g-ok1" || !cPage1.Items[0].OfflineAvailable {
+		t.Fatalf("unexpected complete page 1: %+v", cPage1)
+	}
+	cPage2, err := st.QueryPodcastDownloads(context.Background(), model.DownloadComplete, 1, 1)
+	if err != nil {
+		t.Fatalf("QueryPodcastDownloads(complete, page 2): %v", err)
+	}
+	if cPage2.Total != 2 || len(cPage2.Items) != 1 || cPage2.HasMore || cPage2.Items[0].GUID != "g-ok2" || !cPage2.Items[0].OfflineAvailable {
+		t.Fatalf("unexpected complete page 2: %+v", cPage2)
+	}
+
+	// 5. Stale filter matches media-mismatched complete, missing-file complete, and explicit stale in exact order.
+	sPage, err := st.QueryPodcastDownloads(context.Background(), model.DownloadStale, 10, 0)
+	if err != nil {
+		t.Fatalf("QueryPodcastDownloads(stale): %v", err)
+	}
+	if sPage.Total != 3 || len(sPage.Items) != 3 || sPage.HasMore {
+		t.Fatalf("unexpected stale page: total=%d len=%d hasMore=%v", sPage.Total, len(sPage.Items), sPage.HasMore)
+	}
+	wantStaleGUIDs := []string{"g-mismatch", "g-miss", "g-explicit-stale"}
+	for i, want := range wantStaleGUIDs {
+		if sPage.Items[i].GUID != want || sPage.Items[i].DownloadState != model.DownloadStale || sPage.Items[i].OfflineAvailable {
+			t.Fatalf("stale item[%d] = (%s, state=%s, offline=%v), want (%s, stale, false)",
+				i, sPage.Items[i].GUID, sPage.Items[i].DownloadState, sPage.Items[i].OfflineAvailable, want)
+		}
+	}
+
+	// 6. Filtering by removed always returns an empty page (contract excludes removed).
+	rmPage, err := st.QueryPodcastDownloads(context.Background(), model.DownloadRemoved, 10, 0)
+	if err != nil {
+		t.Fatalf("QueryPodcastDownloads(removed): %v", err)
+	}
+	if rmPage.Total != 0 || len(rmPage.Items) != 0 || rmPage.HasMore {
+		t.Fatalf("removed filter must return empty page, got %+v", rmPage)
+	}
+
+	// 7. Canceled context aborts cleanly.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := st.QueryPodcastDownloads(canceledCtx, "", 10, 0); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }

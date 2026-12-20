@@ -90,6 +90,8 @@ func RunCLI(args []string, opts CLIOptions) int {
 		return runEpisodes(ctx, client, rest, stdout, stderr, jsonOut)
 	case "queue":
 		return runQueue(ctx, client, rest, stdout, stderr, jsonOut)
+	case "downloads":
+		return runDownloads(ctx, client, rest, stdout, stderr, jsonOut)
 	case "transcript":
 		return runTranscript(ctx, client, rest, stdout, stderr, jsonOut)
 	default:
@@ -699,6 +701,128 @@ func runTranscript(ctx context.Context, client *Client, args []string, stdout, s
 	return 0
 }
 
+func runDownloads(ctx context.Context, client *Client, args []string, stdout, stderr io.Writer, jsonOut bool) int {
+	if len(args) == 0 {
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "downloads requires a subcommand: list | status | add | pause | cancel"), 2)
+	}
+	sub, rest := args[0], args[1:]
+	switch sub {
+	case "list":
+		var p DownloadListParams
+		for i := 0; i < len(rest); i++ {
+			a := rest[i]
+			switch {
+			case a == "--state":
+				if i+1 >= len(rest) {
+					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "--state requires a value"), 2)
+				}
+				i++
+				p.State = strings.TrimSpace(rest[i])
+			case strings.HasPrefix(a, "--state="):
+				p.State = strings.TrimSpace(strings.TrimPrefix(a, "--state="))
+			case a == "--limit":
+				if i+1 >= len(rest) {
+					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "--limit requires a value"), 2)
+				}
+				i++
+				v, perr := strconv.Atoi(rest[i])
+				if perr != nil || v <= 0 {
+					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --limit %q", rest[i])), 2)
+				}
+				p.Limit = v
+			case strings.HasPrefix(a, "--limit="):
+				raw := strings.TrimPrefix(a, "--limit=")
+				v, perr := strconv.Atoi(raw)
+				if perr != nil || v <= 0 {
+					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --limit %q", raw)), 2)
+				}
+				p.Limit = v
+			case a == "--offset":
+				if i+1 >= len(rest) {
+					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "--offset requires a value"), 2)
+				}
+				i++
+				v, perr := strconv.Atoi(rest[i])
+				if perr != nil || v < 0 {
+					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --offset %q", rest[i])), 2)
+				}
+				p.Offset = v
+			case strings.HasPrefix(a, "--offset="):
+				raw := strings.TrimPrefix(a, "--offset=")
+				v, perr := strconv.Atoi(raw)
+				if perr != nil || v < 0 {
+					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --offset %q", raw)), 2)
+				}
+				p.Offset = v
+			case strings.HasPrefix(a, "--"):
+				return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown flag %q", a)), 2)
+			default:
+				return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "downloads list takes no positional arguments"), 2)
+			}
+		}
+		if !IsValidDownloadStateFilter(p.State) {
+			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --state %q (expected queued|downloading|paused|cancelled|failed|complete|stale)", p.State)), 2)
+		}
+		var page DownloadPage
+		if _, err := client.Call(ctx, "downloads.list", p, &page); err != nil {
+			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
+		}
+		if jsonOut {
+			return writeJSON(stdout, page)
+		}
+		for _, dl := range page.Items {
+			fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\t%s\n", dl.EpisodeID, dl.State, formatDownloadProgress(dl), dl.FeedTitle, dl.Title)
+		}
+		return 0
+	case "status":
+		if len(rest) != 1 || strings.HasPrefix(rest[0], "--") {
+			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "downloads status requires <episode_id>"), 2)
+		}
+		var dl DownloadSummary
+		if _, err := client.Call(ctx, "downloads.status", DownloadEpisodeParams{EpisodeID: rest[0]}, &dl); err != nil {
+			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
+		}
+		if jsonOut {
+			return writeJSON(stdout, dl)
+		}
+		if dl.Error != "" {
+			fmt.Fprintf(stdout, "%s\t%s\t%s\terror=%s\n", dl.EpisodeID, dl.State, formatDownloadProgress(dl), dl.Error)
+		} else {
+			fmt.Fprintf(stdout, "%s\t%s\t%s\n", dl.EpisodeID, dl.State, formatDownloadProgress(dl))
+		}
+		return 0
+	case "add", "pause", "cancel":
+		if len(rest) != 1 || strings.HasPrefix(rest[0], "--") {
+			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("downloads %s requires <episode_id>", sub)), 2)
+		}
+		method := "downloads." + sub
+		if sub == "add" {
+			method = "downloads.enqueue"
+		}
+		var res DownloadMutationResult
+		if _, err := client.Call(ctx, method, DownloadEpisodeParams{EpisodeID: rest[0]}, &res); err != nil {
+			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
+		}
+		if jsonOut {
+			return writeJSON(stdout, res)
+		}
+		fmt.Fprintf(stdout, "%s %s (state=%s)\n", res.Action, res.EpisodeID, res.Download.State)
+		return 0
+	default:
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown downloads subcommand %q", sub)), 2)
+	}
+}
+
+func formatDownloadProgress(dl DownloadSummary) string {
+	if dl.TotalBytes > 0 {
+		return fmt.Sprintf("%d/%d", dl.Bytes, dl.TotalBytes)
+	}
+	if dl.Bytes > 0 {
+		return fmt.Sprintf("%dB", dl.Bytes)
+	}
+	return "-"
+}
+
 func printCLIHelp(w io.Writer) {
 	fmt.Fprint(w, `Usage: radio-desktop ctl <command> [args] [--json]
        radioctl <command> [args] [--json]
@@ -722,10 +846,13 @@ Library & query commands (read-only queries run in Go without waking the WebView
   queue list [--limit N] [--offset N]
   queue add|play-next|remove <episode_id>
   queue move <episode_id> <index>
+  downloads list [--state STATE] [--limit N] [--offset N]
+  downloads status <episode_id>
+  downloads add|pause|cancel <episode_id>
   transcript [episode_id] [--from TIME] [--to TIME] [--around TIME] [--window TIME] [--limit N] [--offset N]
 
 MCP stdio bridge:
-  radio-desktop mcp [--allow-playback] [--allow-library-writes]
+  radio-desktop mcp [--allow-playback] [--allow-library-writes] [--allow-downloads]
 
 Global flags:
   --json                                   Emit machine-readable JSON on stdout

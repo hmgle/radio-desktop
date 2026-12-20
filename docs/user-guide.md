@@ -102,6 +102,7 @@ radio-desktop ctl stations play <station_uuid> --if-idle
 radio-desktop ctl favorites list --json        # also: favorites add|remove <uuid>
 radio-desktop ctl episodes search "science" --json
 radio-desktop ctl queue list --json            # also: queue add|play-next|move|remove
+radio-desktop ctl downloads list --json        # also: downloads status|add|pause|cancel <episode_id>
 radio-desktop ctl transcript --around 90s --window 60s --json
 ```
 
@@ -120,7 +121,7 @@ Status bar widgets can subscribe with `awful.spawn.with_line_callback({"radio-de
 
 ### MCP over stdio & Agent Skills
 
-Configure your MCP client to spawn `radio-desktop mcp` (read-only by default; pass `--allow-playback` and/or `--allow-library-writes` only when needed):
+Configure your MCP client to spawn `radio-desktop mcp` (read-only by default; pass `--allow-playback`, `--allow-library-writes`, and/or `--allow-downloads` only when needed):
 
 ```json
 {
@@ -133,7 +134,8 @@ Configure your MCP client to spawn `radio-desktop mcp` (read-only by default; pa
 }
 ```
 
-- **Read-only by default:** exposes playback inspection, local library search, favorites/queue reads, and cached transcript reads (omitting private stream URLs and local paths; never triggering ASR).
+- **Read-only by default:** exposes playback inspection, local library search, favorites/queue/download status reads, and cached transcript reads (omitting private stream/enclosure URLs and local paths; never triggering ASR).
+- **Separate download opt-in (`--allow-downloads`):** enables idempotent podcast download `enqueue`, `pause`, and `cancel` without bundling network/disk writes into `--allow-library-writes` (deleting completed offline files remains GUI-only). Requires both a running Radio Desktop app and CLI/MCP build that include podcast download control (older builds such as v0.7.0–v0.7.1 do not support `downloads` or `--allow-downloads`).
 - **Trust boundary:** MCP flags govern the MCP bridge only; any process running as the same OS user with shell access can still invoke `radio-desktop ctl` directly over the user-private local IPC socket.
 - **Agent Skills (`skills/`):** Install the official [Agent Skills](../skills/README.md) (`npx skills add hmgle/radio-desktop`) for safe playback guards, show-name episode search, and transcript workflows. See the [Agent Skills guide](agent-skills.md) for permission profiles, protocol guarantees, and prompt examples.
 

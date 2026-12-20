@@ -14,10 +14,17 @@
 | Insert play next | `queue_play_next {episodeId}` | `queue play-next <episode_id> --json` |
 | Reorder queue | `queue_move {episodeId, toIndex}` | `queue move <episode_id> <index> --json` |
 | Remove from queue | `queue_remove {episodeId}` | `queue remove <episode_id> --json` |
+| List downloads | `list_downloads {state?, limit?, offset?}` | `downloads list [--state STATE] [--limit N] [--offset N] --json` |
+| Get download status | `get_download {episodeId}` | `downloads status <episode_id> --json` |
+| Enqueue / resume download | `download_enqueue {episodeId}` *(requires `--allow-downloads`)* | `downloads add <episode_id> --json` |
+| Pause download | `download_pause {episodeId}` *(requires `--allow-downloads`)* | `downloads pause <episode_id> --json` |
+| Cancel incomplete download | `download_cancel {episodeId}` *(requires `--allow-downloads`)* | `downloads cancel <episode_id> --json` |
 
 Pagination bounds:
 - `search_stations`, `search_episodes`: default `limit: 20`, max `200`.
-- `list_favorites`, `list_queue`: default `limit: 50`, max `200`.
+- `list_favorites`, `list_queue`, `list_downloads`: default `limit: 50`, max `200`.
+- `list_downloads` optional `state` filter accepts: `queued`, `downloading`,
+  `paused`, `cancelled`, `failed`, `complete`, `stale`.
 - All list/search responses include `items`, `total`, `offset`, `limit`,
   `has_more`.
 - Note on `episodes search`: `query` matches only `instr(e.title_lower, lower(trim(query))) > 0`
@@ -60,15 +67,66 @@ Shareable deep link for non-custom directory stations:
   "positionMs": 600000,
   "completed": false,
   "saved": true,
-  "queued": false
+  "queued": false,
+  "downloadState": "complete",
+  "offlineAvailable": true
 }
 ```
 
 Notes:
 - `durationMs` uses `omitempty` and is **absent** when unknown — never coerce
   an omitted `durationMs` into `0` remaining time.
+- `downloadState` (`queued | downloading | paused | cancelled | failed | complete | stale`)
+  and `offlineAvailable` use `omitempty` and are omitted when not downloaded.
 - Enclosure URLs, RSS feed URLs, and local audio file paths are intentionally
   omitted.
+
+### `DownloadSummary`
+
+```json
+{
+  "episodeId": "ep-42",
+  "feedId": "feed-7",
+  "title": "Designing Reliable Background Agents",
+  "feedTitle": "Systems Weekly",
+  "state": "downloading",
+  "bytes": 12582912,
+  "totalBytes": 33554432,
+  "bytesPerSecond": 524288,
+  "offlineAvailable": false
+}
+```
+
+Notes:
+- `state`: `"none" | "queued" | "downloading" | "paused" | "cancelled" | "failed" | "complete" | "stale"`.
+  - `"none"` is returned by `get_download` for an existing subscribed episode
+    that has no active or completed download record.
+  - `"stale"` means a previously completed file is missing on disk or no longer
+    matches the episode's current enclosure (`offlineAvailable: false`); calling
+    `download_enqueue` re-queues it cleanly.
+- `error` (when present on failed downloads) is sanitized and never contains
+  remote URLs, query parameters, hostnames, or local filesystem paths.
+
+### `DownloadMutationResult`
+
+```json
+{
+  "episodeId": "ep-42",
+  "action": "enqueued",
+  "changed": true,
+  "download": {
+    "episodeId": "ep-42",
+    "feedId": "feed-7",
+    "title": "Designing Reliable Background Agents",
+    "feedTitle": "Systems Weekly",
+    "state": "queued",
+    "bytes": 0,
+    "offlineAvailable": false
+  }
+}
+```
+
+- `action`: `"enqueued" | "already_queued" | "already_downloading" | "already_complete" | "paused" | "already_paused" | "cancelled" | "already_cancelled" | "noop"`.
 
 ## Curation Recipes
 
