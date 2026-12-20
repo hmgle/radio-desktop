@@ -363,3 +363,27 @@ func TestDiscoveryPermissionsAndResponsivePlayback(t *testing.T) {
 		t.Fatal(code)
 	}
 }
+
+func TestResolveLinkTool(t *testing.T) {
+	tr := newTestTransport(t, "link.sock")
+	srv := NewServer(tr, newFakeBackend(), func(_ context.Context, method string, raw json.RawMessage) (any, bool, error) {
+		if method != "links.resolve" || string(raw) != `{"link":"radiodesktop://station/example"}` {
+			t.Errorf("%s %s", method, raw)
+		}
+		return LinkMatch{Kind: "station"}, true, nil
+	})
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	resps := runMCPExchange(t, tr, nil, []string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"resolve_link","arguments":{"link":"radiodesktop://station/example"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"resolve_link","arguments":{"url":"secret"}}}`,
+	})
+	for i, want := range []string{`"matched":false`, CodeInvalidArgument} {
+		raw, _ := json.Marshal(resps[i].Result)
+		if !strings.Contains(string(raw), want) || strings.Contains(string(raw), "secret") {
+			t.Fatal(string(raw))
+		}
+	}
+}

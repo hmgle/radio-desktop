@@ -23,6 +23,19 @@ func (p EpisodeSearchParams) Method() string {
 	return "episodes.search"
 }
 
+type LinkParams struct {
+	Link string `json:"link"`
+}
+
+type LinkMatch struct {
+	Kind        string `json:"kind"`
+	Matched     bool   `json:"matched"`
+	FeedID      string `json:"feedId,omitempty"`
+	EpisodeID   string `json:"episodeId,omitempty"`
+	StationUUID string `json:"stationUuid,omitempty"`
+	StartAtMs   *int64 `json:"startAtMs,omitempty"`
+}
+
 type FeedParams struct {
 	FeedID string `json:"feedId"`
 }
@@ -116,6 +129,7 @@ func podcastTools() []mcpToolDef {
 	transcripts["episodeIds"] = map[string]any{"type": "array", "items": str, "minItems": 1, "maxItems": 200}
 	transcripts["maxEpisodes"] = map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 25}
 	return []mcpToolDef{
+		tool("resolve_link", "Match a radiodesktop:// share link against the local library only. Never fetches or plays media.", "readonly", map[string]any{"link": str}, "link"),
 		tool("search_transcripts",
 			"Search literal text in cached subscribed captions only. Report coverage and truncation.", "readonly", transcripts, "query"),
 		tool("play_episode",

@@ -19,6 +19,12 @@ func parsePodcastArgs(args []string) (string, any, error) {
 	if len(args) < 2 {
 		return "", nil, bad
 	}
+	if args[0] == "resolve" {
+		if len(args) != 2 || strings.TrimSpace(args[1]) == "" || strings.HasPrefix(args[1], "-") {
+			return "", nil, bad
+		}
+		return "links.resolve", LinkParams{Link: args[1]}, nil
+	}
 	method := args[0] + "." + args[1]
 	fs := flag.NewFlagSet(method, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)

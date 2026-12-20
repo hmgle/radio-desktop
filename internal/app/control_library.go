@@ -168,3 +168,37 @@ func sanitizePodcastStatus(st *control.PlaybackStatus) {
 		st.ShowTitle = &title
 	}
 }
+
+// Keep resolution separate from ResolveDeepLink, which may contact the
+// station directory and populate the catalog on a miss.
+func (s *Service) resolveLocalLink(raw string) (control.LinkMatch, error) {
+	p, err := ParseDeepLink(raw)
+	if err != nil {
+		return control.LinkMatch{}, invalid("invalid or blocked Radio Desktop link")
+	}
+	out := control.LinkMatch{Kind: p.Kind, StartAtMs: p.StartAtMs}
+	switch p.Kind {
+	case "station", "custom_station":
+		var st model.Station
+		if p.Kind == "station" {
+			st, out.Matched, err = s.store.GetStation(p.StationUUID)
+		} else {
+			st, out.Matched, err = s.store.FindStationByStreamURL(p.CustomURL)
+		}
+		if out.Matched {
+			out.StationUUID = st.StationUUID
+		}
+	case "podcast_show", "podcast_episode":
+		if feed, ok := s.findSubscribedFeed(p.FeedURL, p.FallbackURL); ok {
+			out.FeedID = feed.ID
+			out.Matched = true
+			if p.Kind == "podcast_episode" {
+				out.EpisodeID, out.Matched, err = s.store.FindPodcastEpisodeID(feed.ID, p.GUID, p.Enclosure)
+			}
+		}
+	}
+	if err != nil {
+		return control.LinkMatch{}, control.NewError(control.CodeInternalError, "cannot resolve local link")
+	}
+	return out, nil
+}

@@ -357,6 +357,7 @@ func (b *serviceControlBackend) Capabilities() []string {
 		"status.follow",
 		"guards.session",
 		"guards.ifIdle",
+		"links.resolve",
 		"stations.search",
 		"stations.play",
 		"episodes.play",
@@ -648,6 +649,13 @@ func episodePlaybackError(err error) error {
 func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 	return func(ctx context.Context, method string, rawParams json.RawMessage) (any, bool, error) {
 		switch method {
+		case "links.resolve":
+			var p control.LinkParams
+			if err := control.DecodeParams(rawParams, &p); err != nil {
+				return nil, true, err
+			}
+			out, err := s.resolveLocalLink(p.Link)
+			return out, true, err
 		case "stations.search":
 			var p control.SearchParams
 			if err := decodeOptionalJSON(rawParams, &p); err != nil {

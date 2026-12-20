@@ -686,8 +686,10 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 		}}, nil)
 	case "get_playback":
 		rpcMethod = "status"
-	case "search_transcripts", "play_episode", "search_podcasts", "preview_podcast", "subscribe_podcast", "list_feeds", "get_feed", "get_episode", "search_episodes":
+	case "resolve_link", "search_transcripts", "play_episode", "search_podcasts", "preview_podcast", "subscribe_podcast", "list_feeds", "get_feed", "get_episode", "search_episodes":
 		switch name {
+		case "resolve_link":
+			rpcMethod, rpcParams = "links.resolve", &LinkParams{}
 		case "search_transcripts":
 			rpcMethod, rpcParams = "transcript.search", &TranscriptSearchParams{}
 		case "play_episode":

@@ -19,6 +19,7 @@ func TestPodcastCommands(t *testing.T) {
 	}
 	defer srv.Close()
 	for _, tc := range []struct{ args, want string }{
+		{"resolve radiodesktop://station/id", "links.resolve"}, {"resolve", ""}, {"resolve link extra", ""},
 		{"capabilities", "appVersion"}, {"feeds list news --limit 2", "feeds.list"}, {"feeds get show", "feedId"},
 		{"episodes search test --feed-id f --view history --downloaded-only --status played", "episodes.query"},
 		{"episodes search test", "episodes.search"}, {"episodes get id", "episodes.get"},
