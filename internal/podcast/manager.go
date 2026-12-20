@@ -946,30 +946,75 @@ func (m *Manager) emitProgress(dl model.PodcastDownload) {
 
 // ---- Download Controls ----
 
+// DownloadMutationOutcome reports the resulting download record and whether an
+// idempotent download mutation changed state.
+type DownloadMutationOutcome struct {
+	Download model.PodcastDownload
+	Action   string
+	Changed  bool
+}
+
 // EnqueueDownload queues an episode for offline download (or resumes a paused/failed one).
 func (m *Manager) EnqueueDownload(episodeID string) (model.PodcastDownload, error) {
+	res, err := m.EnqueueDownloadWithOutcome(episodeID)
+	return res.Download, err
+}
+
+// EnqueueDownloadWithOutcome idempotently queues an episode for offline
+// download (or resumes a paused/failed/cancelled/stale download). Repeat calls
+// while already queued, actively downloading, or validly complete on disk
+// return immediately without cancelling workers or mutating queue order.
+func (m *Manager) EnqueueDownloadWithOutcome(episodeID string) (DownloadMutationOutcome, error) {
 	if err := m.acquireDownloadOp(episodeID); err != nil {
-		return model.PodcastDownload{}, err
+		return DownloadMutationOutcome{}, err
 	}
 	defer m.releaseDownloadOp(episodeID)
 	ep, err := m.store.GetPodcastEpisode(episodeID)
 	if err != nil {
-		return model.PodcastDownload{}, err
+		return DownloadMutationOutcome{}, err
 	}
 
 	m.dlStateMu.Lock()
 	existing, found, err := m.store.GetPodcastDownload(episodeID)
 	if err != nil {
 		m.dlStateMu.Unlock()
-		return model.PodcastDownload{}, err
+		return DownloadMutationOutcome{}, err
 	}
-	if found && existing.OfflinePath(ep.PodcastEpisode) != "" {
-		m.dlStateMu.Unlock()
-		return existing, nil
+	if found {
+		if existing.OfflinePath(ep.PodcastEpisode) != "" {
+			m.dlStateMu.Unlock()
+			return DownloadMutationOutcome{
+				Download: existing,
+				Action:   "already_complete",
+				Changed:  false,
+			}, nil
+		}
+		if existing.State == model.DownloadDownloading {
+			m.dlStateMu.Unlock()
+			return DownloadMutationOutcome{
+				Download: existing,
+				Action:   "already_downloading",
+				Changed:  false,
+			}, nil
+		}
+		if existing.State == model.DownloadQueued {
+			m.dlStateMu.Unlock()
+			m.Wake()
+			return DownloadMutationOutcome{
+				Download: existing,
+				Action:   "already_queued",
+				Changed:  false,
+			}, nil
+		}
 	}
 	dl := existing
 	if !found {
 		dl = model.PodcastDownload{EpisodeID: episodeID}
+	} else if existing.State == model.DownloadComplete {
+		// Previous complete file is missing or stale; reset progress counters
+		// while preserving Path so downloadOne can clean up any stale old file.
+		dl.Bytes = 0
+		dl.TotalBytes = 0
 	}
 	dl.State = model.DownloadQueued
 	dl.Error = ""
@@ -980,7 +1025,7 @@ func (m *Manager) EnqueueDownload(episodeID string) (model.PodcastDownload, erro
 	dl.Generation++
 	if err := m.store.SavePodcastDownload(dl); err != nil {
 		m.dlStateMu.Unlock()
-		return model.PodcastDownload{}, err
+		return DownloadMutationOutcome{}, err
 	}
 	cancel := m.activeCancel(episodeID)
 	m.dlStateMu.Unlock()
@@ -991,17 +1036,36 @@ func (m *Manager) EnqueueDownload(episodeID string) (model.PodcastDownload, erro
 	m.emitProgress(dl)
 	m.emitChanged("downloads")
 	m.Wake()
-	return dl, nil
+	return DownloadMutationOutcome{
+		Download: dl,
+		Action:   "enqueued",
+		Changed:  true,
+	}, nil
 }
 
 // PauseDownload pauses a queued or active download, keeping any .part staging file.
 func (m *Manager) PauseDownload(episodeID string) (model.PodcastDownload, error) {
-	return m.transitionDownload(episodeID, model.DownloadPaused, false)
+	res, err := m.PauseDownloadWithOutcome(episodeID)
+	return res.Download, err
+}
+
+// PauseDownloadWithOutcome idempotently pauses a queued or active download,
+// keeping any .part staging file and leaving already-complete or already-paused
+// downloads unchanged.
+func (m *Manager) PauseDownloadWithOutcome(episodeID string) (DownloadMutationOutcome, error) {
+	return m.transitionDownloadWithOutcome(episodeID, model.DownloadPaused, false)
 }
 
 // CancelDownload cancels a queued/active download and removes its .part staging file.
 func (m *Manager) CancelDownload(episodeID string) (model.PodcastDownload, error) {
-	return m.transitionDownload(episodeID, model.DownloadCancelled, true)
+	res, err := m.CancelDownloadWithOutcome(episodeID)
+	return res.Download, err
+}
+
+// CancelDownloadWithOutcome idempotently cancels an incomplete download and
+// removes its .part staging file. Valid completed downloads are never deleted.
+func (m *Manager) CancelDownloadWithOutcome(episodeID string) (DownloadMutationOutcome, error) {
+	return m.transitionDownloadWithOutcome(episodeID, model.DownloadCancelled, true)
 }
 
 // RemoveDownload removes both the downloaded audio file and any staging file.
@@ -1064,26 +1128,54 @@ func (m *Manager) RemoveDownload(episodeID string) error {
 	return nil
 }
 
-func (m *Manager) transitionDownload(episodeID, targetState string, removeStaging bool) (model.PodcastDownload, error) {
+func (m *Manager) transitionDownloadWithOutcome(episodeID, targetState string, removeStaging bool) (DownloadMutationOutcome, error) {
 	if err := m.acquireDownloadOp(episodeID); err != nil {
-		return model.PodcastDownload{}, err
+		return DownloadMutationOutcome{}, err
 	}
 	defer m.releaseDownloadOp(episodeID)
+	ep, err := m.store.GetPodcastEpisode(episodeID)
+	if err != nil {
+		return DownloadMutationOutcome{}, err
+	}
 	dlDir := m.downloadDir()
 
 	m.dlStateMu.Lock()
 	dl, found, err := m.store.GetPodcastDownload(episodeID)
 	if err != nil {
 		m.dlStateMu.Unlock()
-		return model.PodcastDownload{}, err
+		return DownloadMutationOutcome{}, err
 	}
-	if !found {
+	if !found || dl.State == model.DownloadRemoved {
 		m.dlStateMu.Unlock()
-		return model.PodcastDownload{}, store.ErrPodcastNotFound
+		return DownloadMutationOutcome{}, store.ErrPodcastNotFound
 	}
 	if dl.State == model.DownloadComplete {
+		action := "noop"
+		if dl.OfflinePath(ep.PodcastEpisode) != "" {
+			action = "already_complete"
+		}
 		m.dlStateMu.Unlock()
-		return dl, nil
+		return DownloadMutationOutcome{
+			Download: dl,
+			Action:   action,
+			Changed:  false,
+		}, nil
+	}
+	if dl.State == targetState {
+		m.dlStateMu.Unlock()
+		return DownloadMutationOutcome{
+			Download: dl,
+			Action:   "already_" + targetState,
+			Changed:  false,
+		}, nil
+	}
+	if targetState == model.DownloadPaused && dl.State != model.DownloadQueued && dl.State != model.DownloadDownloading {
+		m.dlStateMu.Unlock()
+		return DownloadMutationOutcome{
+			Download: dl,
+			Action:   "noop",
+			Changed:  false,
+		}, nil
 	}
 	dl.State = targetState
 	dl.RetryAt = ""
@@ -1098,7 +1190,7 @@ func (m *Manager) transitionDownload(episodeID, targetState string, removeStagin
 	}
 	if err := m.store.SavePodcastDownload(dl); err != nil {
 		m.dlStateMu.Unlock()
-		return model.PodcastDownload{}, err
+		return DownloadMutationOutcome{}, err
 	}
 	cancel := m.activeCancel(episodeID)
 	m.dlStateMu.Unlock()
@@ -1108,7 +1200,11 @@ func (m *Manager) transitionDownload(episodeID, targetState string, removeStagin
 	}
 	m.emitProgress(dl)
 	m.emitChanged("downloads")
-	return dl, nil
+	return DownloadMutationOutcome{
+		Download: dl,
+		Action:   targetState,
+		Changed:  true,
+	}, nil
 }
 
 func (m *Manager) activeCancel(episodeID string) context.CancelFunc {

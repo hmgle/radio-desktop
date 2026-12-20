@@ -1316,3 +1316,225 @@ func TestDownloadOpenFailurePreservesPreviousETag(t *testing.T) {
 		t.Fatalf("final file corrupted: got=%q want=%q err=%v", string(got), string(newData), err)
 	}
 }
+
+func TestDownloadEnqueueIdempotencyAndConcurrency(t *testing.T) {
+	audio := append([]byte("ID3\x03\x00\x00\x00\x00\x00\x00"), make([]byte, 256)...)
+	st, err := store.Open(filepath.Join(t.TempDir(), "idempotent.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	feed, err := st.SubscribePodcast(model.PodcastPreview{
+		Feed: model.PodcastFeed{URL: "https://dl.example/rss.xml", Title: "Show"},
+		Episodes: []model.PodcastEpisode{
+			{GUID: "g1", Title: "Ep 1", URL: "https://dl.example/ep1.mp3", Bytes: int64(len(audio))},
+			{GUID: "g2", Title: "Ep 2", URL: "https://dl.example/ep2.mp3", Bytes: int64(len(audio))},
+		},
+	}, "https://dl.example/rss.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := st.QueryPodcastLibrary(context.Background(), model.PodcastLibraryQuery{View: "all", FeedID: feed.ID, Limit: 10})
+	if err != nil || len(page.Items) != 2 {
+		t.Fatalf("query episodes: len=%d err=%v", len(page.Items), err)
+	}
+	var ep1, ep2 model.PodcastEpisodeDetail
+	for _, it := range page.Items {
+		if it.GUID == "g1" {
+			ep1 = it
+		} else {
+			ep2 = it
+		}
+	}
+
+	startedCh := make(chan struct{}, 2)
+	releaseCh := make(chan struct{})
+	var reqCount atomic.Int32
+	doneCh := make(chan string, 4)
+
+	coord := NewEpisodeCoordinator()
+	dataDir := t.TempDir()
+	mgr := NewManager(ManagerConfig{
+		Store:       st,
+		Coordinator: coord,
+		Client: NewClient(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			reqCount.Add(1)
+			select {
+			case startedCh <- struct{}{}:
+			default:
+			}
+			select {
+			case <-releaseCh:
+			case <-req.Context().Done():
+				return nil, req.Context().Err()
+			}
+			rec := httptest.NewRecorder()
+			rec.Header().Set("Content-Type", "audio/mpeg")
+			rec.Header().Set("Content-Length", fmt.Sprintf("%d", len(audio)))
+			rec.WriteHeader(http.StatusOK)
+			_, _ = rec.Write(audio)
+			return rec.Result(), nil
+		})),
+		DataDir: dataDir,
+		OnProgress: func(ev DownloadProgressEvent) {
+			if ev.State == model.DownloadComplete {
+				select {
+				case doneCh <- ev.EpisodeID:
+				default:
+				}
+			}
+		},
+	})
+
+	// 1. Concurrent enqueue on fresh ep2 (scheduler not started yet): exactly 1 enqueued, rest already_queued.
+	const workers = 8
+	outcomes := make([]DownloadMutationOutcome, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			outcomes[idx], errs[idx] = mgr.EnqueueDownloadWithOutcome(ep2.ID)
+		}(i)
+	}
+	wg.Wait()
+	enqueuedCount := 0
+	alreadyQueuedCount := 0
+	var firstGen int64
+	var firstEnqueuedAt string
+	for i := 0; i < workers; i++ {
+		if errs[i] != nil {
+			t.Fatalf("worker %d err: %v", i, errs[i])
+		}
+		switch outcomes[i].Action {
+		case "enqueued":
+			if !outcomes[i].Changed {
+				t.Fatalf("enqueued must have Changed=true: %+v", outcomes[i])
+			}
+			enqueuedCount++
+			firstGen = outcomes[i].Download.Generation
+			firstEnqueuedAt = outcomes[i].Download.EnqueuedAt
+		case "already_queued":
+			if outcomes[i].Changed {
+				t.Fatalf("already_queued must have Changed=false: %+v", outcomes[i])
+			}
+			alreadyQueuedCount++
+		default:
+			t.Fatalf("unexpected action %q", outcomes[i].Action)
+		}
+	}
+	if enqueuedCount != 1 || alreadyQueuedCount != workers-1 {
+		t.Fatalf("concurrent enqueue counts: enqueued=%d already_queued=%d", enqueuedCount, alreadyQueuedCount)
+	}
+	// Verify generation and EnqueuedAt stayed untouched across repeat enqueues.
+	cur2, found, err := st.GetPodcastDownload(ep2.ID)
+	if err != nil || !found || cur2.Generation != firstGen || cur2.EnqueuedAt != firstEnqueuedAt {
+		t.Fatalf("repeat enqueue mutated queued row: got=%+v want gen=%d enqueuedAt=%s", cur2, firstGen, firstEnqueuedAt)
+	}
+
+	// Pause & cancel idempotency on queued ep2.
+	p1, err := mgr.PauseDownloadWithOutcome(ep2.ID)
+	if err != nil || p1.Action != "paused" || !p1.Changed {
+		t.Fatalf("first pause: %+v err=%v", p1, err)
+	}
+	p2, err := mgr.PauseDownloadWithOutcome(ep2.ID)
+	if err != nil || p2.Action != "already_paused" || p2.Changed || p2.Download.Generation != p1.Download.Generation {
+		t.Fatalf("repeat pause must be idempotent: %+v err=%v", p2, err)
+	}
+	c1, err := mgr.CancelDownloadWithOutcome(ep2.ID)
+	if err != nil || c1.Action != "cancelled" || !c1.Changed {
+		t.Fatalf("first cancel: %+v err=%v", c1, err)
+	}
+	c2, err := mgr.CancelDownloadWithOutcome(ep2.ID)
+	if err != nil || c2.Action != "already_cancelled" || c2.Changed || c2.Download.Generation != c1.Download.Generation {
+		t.Fatalf("repeat cancel must be idempotent: %+v err=%v", c2, err)
+	}
+	p3, err := mgr.PauseDownloadWithOutcome(ep2.ID)
+	if err != nil || p3.Action != "noop" || p3.Changed || p3.Download.State != model.DownloadCancelled {
+		t.Fatalf("pause on cancelled must be noop: %+v err=%v", p3, err)
+	}
+
+	// 2. Start scheduler and enqueue ep1; repeat enqueue while actively downloading must NOT restart or cancel it.
+	mgr.Start(context.Background())
+	defer mgr.Close()
+
+	r1, err := mgr.EnqueueDownloadWithOutcome(ep1.ID)
+	if err != nil || r1.Action != "enqueued" || !r1.Changed {
+		t.Fatalf("enqueue ep1: %+v err=%v", r1, err)
+	}
+	select {
+	case <-startedCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for ep1 download worker to start")
+	}
+
+	rWhileActive, err := mgr.EnqueueDownloadWithOutcome(ep1.ID)
+	if err != nil || rWhileActive.Action != "already_downloading" || rWhileActive.Changed {
+		t.Fatalf("repeat enqueue while downloading: %+v err=%v", rWhileActive, err)
+	}
+
+	close(releaseCh)
+	select {
+	case id := <-doneCh:
+		if id != ep1.ID {
+			t.Fatalf("unexpected completed episode %q", id)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for ep1 download to complete")
+	}
+	if reqCount.Load() != 1 {
+		t.Fatalf("active download was restarted: HTTP requests = %d, want 1", reqCount.Load())
+	}
+
+	// 3. Repeat enqueue / pause / cancel after valid completion must preserve completed file.
+	rComplete, err := mgr.EnqueueDownloadWithOutcome(ep1.ID)
+	if err != nil || rComplete.Action != "already_complete" || rComplete.Changed {
+		t.Fatalf("repeat enqueue after complete: %+v err=%v", rComplete, err)
+	}
+	pComplete, err := mgr.PauseDownloadWithOutcome(ep1.ID)
+	if err != nil || pComplete.Action != "already_complete" || pComplete.Changed {
+		t.Fatalf("pause after complete: %+v err=%v", pComplete, err)
+	}
+	cComplete, err := mgr.CancelDownloadWithOutcome(ep1.ID)
+	if err != nil || cComplete.Action != "already_complete" || cComplete.Changed {
+		t.Fatalf("cancel after complete: %+v err=%v", cComplete, err)
+	}
+	finalPath := DownloadPath(mgr.DownloadDir(), ep1.ID)
+	if _, err := os.Stat(finalPath); err != nil {
+		t.Fatalf("completed audio file must not be deleted by cancel: %v", err)
+	}
+
+	// 4. Delete completed file from disk -> enqueue detects missing/stale file and re-downloads.
+	if err := os.Remove(finalPath); err != nil {
+		t.Fatal(err)
+	}
+	rStale, err := mgr.EnqueueDownloadWithOutcome(ep1.ID)
+	if err != nil || rStale.Action != "enqueued" || !rStale.Changed || rStale.Download.Bytes != 0 {
+		t.Fatalf("enqueue after missing file must re-queue with reset bytes: %+v err=%v", rStale, err)
+	}
+	select {
+	case <-doneCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for stale file re-download")
+	}
+	if _, err := os.Stat(finalPath); err != nil {
+		t.Fatalf("expected re-downloaded audio file on disk: %v", err)
+	}
+
+	// 5. Transcription busy rejects download mutations with ErrSubtitleBusy.
+	if err := coord.TryAcquire(ep2.ID, OpTranscription); err != nil {
+		t.Fatal(err)
+	}
+	defer coord.Release(ep2.ID, OpTranscription)
+	if _, err := mgr.EnqueueDownloadWithOutcome(ep2.ID); !errors.Is(err, ErrSubtitleBusy) {
+		t.Fatalf("expected ErrSubtitleBusy on enqueue during transcription, got %v", err)
+	}
+	if _, err := mgr.PauseDownloadWithOutcome(ep2.ID); !errors.Is(err, ErrSubtitleBusy) {
+		t.Fatalf("expected ErrSubtitleBusy on pause during transcription, got %v", err)
+	}
+	if _, err := mgr.CancelDownloadWithOutcome(ep2.ID); !errors.Is(err, ErrSubtitleBusy) {
+		t.Fatalf("expected ErrSubtitleBusy on cancel during transcription, got %v", err)
+	}
+}
