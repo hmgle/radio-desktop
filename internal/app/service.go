@@ -108,6 +108,7 @@ type Service struct {
 
 	dataDir       string
 	podcastClient *podcast.Client
+	discovery     discoveryState
 	podcastMgr    *podcast.Manager
 	podcastCoord  *podcast.EpisodeCoordinator
 	speechMgr     *speech.Manager

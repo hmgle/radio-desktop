@@ -352,7 +352,7 @@ func (b *serviceControlBackend) Capabilities() []string {
 		"stations.search",
 		"stations.play",
 		"favorites",
-		"episodes.search", "episodes.query", "episodes.get", "feeds.list", "feeds.get",
+		"episodes.search", "podcasts.search", "podcasts.preview", "podcasts.subscribe", "episodes.query", "episodes.get", "feeds.list", "feeds.get",
 		"queue",
 		"downloads",
 		"transcript.read",
@@ -644,6 +644,9 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 				HasMore: offset+len(items) < res.Total,
 			}, true, nil
 
+		case "podcasts.search", "podcasts.preview", "podcasts.subscribe":
+			data, err := s.controlDiscovery(ctx, method, rawParams)
+			return data, true, err
 		case "feeds.list", "feeds.get", "episodes.get":
 			data, err := s.controlLibrary(ctx, method, rawParams)
 			return data, true, err

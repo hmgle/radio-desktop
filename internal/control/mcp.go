@@ -75,16 +75,21 @@ func RunMCP(args []string, opts MCPOptions) int {
 			opts.AllowPlayback = true
 		case "--allow-library-writes":
 			opts.AllowLibraryWrites = true
+		case "--allow-discovery":
+			opts.AllowDiscovery = true
+		case "--allow-subscriptions":
+			opts.AllowSubscriptions = true
 		case "--allow-downloads":
 			opts.AllowDownloads = true
 		case "-h", "--help":
-			fmt.Fprint(stderr, `Usage: radio-desktop mcp [--allow-playback] [--allow-library-writes] [--allow-downloads]
+			fmt.Fprint(stderr, `Usage: radio-desktop mcp [--allow-playback] [--allow-library-writes] [--allow-downloads] [--allow-discovery] [--allow-subscriptions]
 
 Runs an MCP stdio server backed by Radio Desktop's local control IPC.
 By default only read-only tools are exposed. Pass --allow-playback to enable
 explicit playback controls (no toggle), --allow-library-writes to enable
 favorites and queue edits, and --allow-downloads to enable podcast download
-enqueue, pause, and cancel actions.
+enqueue, pause, and cancel actions. --allow-discovery enables Apple search
+and public feed previews. --allow-subscriptions enables writes by preview ID.
 `)
 			return 0
 		default:
@@ -459,6 +464,10 @@ func (m *mcpServer) isTierPermitted(tier string) bool {
 		return m.allowPlayback
 	case "write":
 		return m.allowLibraryWrites
+	case "discovery":
+		return m.allowDiscovery
+	case "subscriptions":
+		return m.allowSubscriptions
 	case "download":
 		return m.allowDownloads
 	default:
@@ -632,6 +641,10 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 	if !m.isTierPermitted(tool.Tier) {
 		flag := "--allow-playback"
 		switch tool.Tier {
+		case "discovery":
+			flag = "--allow-discovery"
+		case "subscriptions":
+			flag = "--allow-subscriptions"
 		case "write":
 			flag = "--allow-library-writes"
 		case "download":
@@ -655,8 +668,14 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 		}{hello, map[string]bool{"playback": m.allowPlayback, "downloads": m.allowDownloads, "libraryWrites": m.allowLibraryWrites, "discovery": m.allowDiscovery, "subscriptions": m.allowSubscriptions}}, nil)
 	case "get_playback":
 		rpcMethod = "status"
-	case "list_feeds", "get_feed", "get_episode", "search_episodes":
+	case "search_podcasts", "preview_podcast", "subscribe_podcast", "list_feeds", "get_feed", "get_episode", "search_episodes":
 		switch name {
+		case "search_podcasts":
+			rpcMethod, rpcParams = "podcasts.search", &DirectoryParams{}
+		case "preview_podcast":
+			rpcMethod, rpcParams = "podcasts.preview", &CandidateParams{}
+		case "subscribe_podcast":
+			rpcMethod, rpcParams = "podcasts.subscribe", &PreviewParams{}
 		case "list_feeds":
 			rpcMethod, rpcParams = "feeds.list", &SearchParams{}
 		case "get_feed":

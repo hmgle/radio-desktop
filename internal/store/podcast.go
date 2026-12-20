@@ -301,6 +301,20 @@ func (s *Store) SubscribePodcast(preview model.PodcastPreview, requestedURL stri
 // any additional alias URLs (such as an upstream RSS feedUrl alongside an Apple
 // Podcasts canonical URL) for deduplication and directory matching.
 func (s *Store) SubscribePodcastWithAliases(preview model.PodcastPreview, requestedURL string, extraAliases ...string) (model.PodcastFeed, error) {
+	return s.subscribePodcast(preview, requestedURL, nil, extraAliases...)
+}
+
+// SubscribePublicFeed atomically checks aliases and persists the approved
+// metadata seed. The manager fetches full episodes after commit.
+func (s *Store) SubscribePublicFeed(seed model.PodcastFeed, aliases ...string) (model.PodcastFeed, string, error) {
+	seed.InitialSyncPending = true
+	seed.PublicOnly = true
+	action := "subscribed"
+	feed, err := s.subscribePodcast(model.PodcastPreview{Feed: seed}, seed.URL, &action, aliases...)
+	return feed, action, err
+}
+
+func (s *Store) subscribePodcast(preview model.PodcastPreview, requestedURL string, action *string, extraAliases ...string) (model.PodcastFeed, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return model.PodcastFeed{}, err
@@ -322,17 +336,40 @@ func (s *Store) SubscribePodcastWithAliases(preview model.PodcastPreview, reques
 		if cand == "" {
 			continue
 		}
-		existing, ok, err = podcastFeedByURLTx(tx, cand)
+		found, match, err := podcastFeedByURLTx(tx, cand)
 		if err != nil {
 			return model.PodcastFeed{}, err
 		}
-		if ok {
-			break
+		if match {
+			if ok && existing.ID != found.ID {
+				return model.PodcastFeed{}, ErrPodcastURLConflict
+			}
+			existing, ok = found, true
+			if action == nil {
+				break
+			}
 		}
 	}
-
+	if action != nil && preview.Feed.ID != "" {
+		if ok && preview.Feed.ID != existing.ID {
+			return model.PodcastFeed{}, ErrPodcastURLConflict
+		}
+		existing, err = getPodcastFeedTx(tx, preview.Feed.ID)
+		if err != nil {
+			return model.PodcastFeed{}, err
+		}
+		ok = true
+	}
 	feed := preview.Feed
+	if action != nil && ok {
+		if existing.Subscribed {
+			*action = "already_subscribed"
+			return existing, nil
+		}
+		*action = "resubscribed"
+	}
 	if ok {
+		feed.PublicOnly = feed.PublicOnly || existing.PublicOnly
 		feed.ID = existing.ID
 		feed.Revision = existing.Revision + 1
 		if feed.Title == "" {
@@ -2242,4 +2279,15 @@ func (s *Store) ScheduledPodcastDownloads() ([]model.PodcastDownload, error) {
 		}
 	}
 	return out, rows.Err()
+}
+
+// HasSimilarSubscribedEpisode reports weak evidence only. Neither an enclosure
+// nor a GUID shared across shows establishes recording identity.
+func (s *Store) HasSimilarSubscribedEpisode(ctx context.Context, excludeFeed, guid, media string) (bool, error) {
+	var found bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM podcast_episodes e JOIN podcast_feeds f ON f.id=e.feed_id
+ WHERE f.subscribed=1 AND f.id<>? AND
+ ((?<>'' AND e.identity=?) OR (?<>'' AND e.enclosure_url=?)))`, excludeFeed, guid, "guid:"+guid, media, media).Scan(&found)
+	return found, err
 }

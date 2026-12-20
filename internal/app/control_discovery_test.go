@@ -1,0 +1,89 @@
+package app
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"radio-desktop/internal/control"
+	"radio-desktop/internal/podcast"
+)
+
+func TestDiscoveryEvidenceAndSubscription(t *testing.T) {
+	s := agentService(t)
+	s.discovery.client = podcast.NewClient(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		status := 200
+		body := `{"results":[{"collectionId":123,"collectionName":"Story","trackName":"Chapter 1","feedUrl":"https://private.test/rss","episodeUrl":"https://private.test/audio"}]}`
+		switch r.URL.Path {
+		case "/rss":
+			body = `<rss version="2.0"><channel><title>Story</title><description>Visit https://private.test/secret</description><item><title>Episode</title><guid>secret</guid><pubDate>Mon, 01 Jan 2024 00:00:00 GMT</pubDate><enclosure url="https://private.test/audio" type="audio/mpeg"/></item></channel></rss>`
+		case "/bad":
+			status = 502
+		case "/lookup":
+			body = `{"results":[{"wrapperType":"track","collectionName":"Story","trackCount":300},{"wrapperType":"podcastEpisode","trackName":"One","episodeUrl":"https://private.test/a.mp3"}]}`
+		}
+		return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	}))
+	h := ControlExtendedHandler(s)
+	call := func(method string, p any) any {
+		t.Helper()
+		raw, _ := json.Marshal(p)
+		v, handled, err := h(t.Context(), method, raw)
+		if !handled || err != nil {
+			t.Fatalf("%s: %v", method, err)
+		}
+		b, _ := json.Marshal(v)
+		if strings.Contains(string(b), "private.test") || strings.Contains(string(b), "secret") {
+			t.Fatalf("leaked: %s", b)
+		}
+		return v
+	}
+	res := call("podcasts.search", control.DirectoryParams{Query: "story", Country: "us"}).(control.DirectoryResult)
+	if res.Country != "US" || len(res.Shows) != 1 || len(res.Episodes) != 1 || res.Shows[0].CandidateID != res.Episodes[0].Show.CandidateID {
+		t.Fatal(res)
+	}
+	id := res.Shows[0].CandidateID
+	if _, _, err := h(t.Context(), "podcasts.subscribe", []byte(`{"previewId":"`+id+`"}`)); control.ErrorCode(err) != control.CodeExpiredToken {
+		t.Fatal(err)
+	}
+	p := call("podcasts.preview", control.CandidateParams{CandidateID: id}).(control.PreviewResult)
+	if p.Source != "rss" || p.RSSStatus != "ok" || p.PreviewID == "" || p.SampleEpisodeCount != 1 || p.LatestPublished == "" {
+		t.Fatal(p)
+	}
+	args := control.PreviewParams{PreviewID: p.PreviewID}
+	first := call("podcasts.subscribe", args).(control.SubscriptionResult)
+	if first.Action != "subscribed" || !first.InitialSyncPending || !first.Changed {
+		t.Fatal(first)
+	}
+	before, _ := s.store.GetPodcastFeed(first.FeedID)
+	second := call("podcasts.subscribe", args).(control.SubscriptionResult)
+	after, _ := s.store.GetPodcastFeed(first.FeedID)
+	if second.Action != "already_subscribed" || second.Changed || before.Revision != after.Revision || !after.PublicOnly {
+		t.Fatal(second)
+	}
+	if err := s.store.UnsubscribePodcast(first.FeedID); err != nil {
+		t.Fatal(err)
+	}
+	third := call("podcasts.subscribe", args).(control.SubscriptionResult)
+	if third.Action != "resubscribed" || !third.Changed || third.FeedID != first.FeedID {
+		t.Fatal(third)
+	}
+	bad := s.discovery.put(discoveryEntry{rss: "https://private.test/bad", apple: "https://podcasts.apple.com/us/podcast/id123"})
+	fallback := call("podcasts.preview", control.CandidateParams{CandidateID: bad}).(control.PreviewResult)
+	if fallback.Source != "apple_lookup" || fallback.RSSStatus != "unreachable" || !fallback.AlreadySubscribed || fallback.EpisodesCap != 200 {
+		t.Fatal(fallback)
+	}
+	s.discovery.entries[id] = discoveryEntry{expires: time.Now().Add(-time.Second)}
+	if _, err := s.discovery.get(id, false); control.ErrorCode(err) != control.CodeExpiredToken {
+		t.Fatal(err)
+	}
+	for range 550 {
+		s.discovery.put(discoveryEntry{})
+	}
+	if len(s.discovery.entries) > 512 {
+		t.Fatal("cache not bounded")
+	}
+}
