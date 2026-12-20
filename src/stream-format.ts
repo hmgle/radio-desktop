@@ -8,7 +8,7 @@ export function isHlsURL(url: string) {
  * format. GET works with radio servers that do not implement HEAD. Cancel
  * the body immediately so an endless audio stream is never downloaded. */
 export async function probeHls(url: string, signal: AbortSignal) {
-  const response = await nativeFetch(url, { signal, headers: { "User-Agent": "radio-desktop/0.7.1" } });
+  const response = await nativeFetch(url, { signal, headers: { "User-Agent": "radio-desktop/0.7.2" } });
   try {
     if (!response.ok) return false;
     const type = response.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();

@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.7.2 — 2026-12-20
+
+### 播客离线下载 CLI / MCP 控制入口与独立权限隔离
+
+- **CLI 离线下载命令（`radio-desktop ctl downloads`）**：新增 `downloads list [--state STATE] [--limit N] [--offset N]`、`downloads status <episode_id>`、`downloads add|pause|cancel <episode_id>`，并在 `episodes search` / `queue list` 的 `EpisodeSummary` 中补充 `downloadState` 与 `offlineAvailable` 字段；所有只读与控制请求直接在 Go 层执行并通过既有事件同步 UI，不唤醒或抢占窗口焦点。首版刻意不开放删除已完成离线音频文件命令。
+- **MCP 独立下载权限档（`--allow-downloads`）**：默认只读档新增 `list_downloads` 与 `get_download`；下载写操作（`download_enqueue`、`download_pause`、`download_cancel`）归入独立 `--allow-downloads` 权限档，与 `--allow-library-writes`（收藏/待播队列）严格隔离，避免升级后隐式授予联网下载、本地磁盘写入与配额淘汰权限；未授权工具在 `tools/list` 隐藏且直接调用返回 `permission_denied`。
+- **幂等并发保护、安全脱敏与 SQLite 分页优化**：
+  - 对排队中（`queued`）、下载中（`downloading`）与磁盘文件有效的已完成（`complete`）单集重复入队返回清晰无副作用状态（`already_queued` / `already_downloading` / `already_complete`），避免竞态或重启在途任务；检测文件缺失/失效（`stale`）并允许重新入队；与本地转写冲突时返回明确错误码 `busy_transcribing`；`cancel` 停止在途下载、保护已完成成品、清空续传校验器并严格清理 staging（含悬空符号链接），清理失败时如实报错且恢复后可重试。
+  - 统一剥离下载响应、错误文本及无标题单集 URL 回退标题（`ep.Title == ep.URL`）中的音频直链、签名参数与本地文件路径；`downloads.list` 改用上下文感知的 SQLite 分页查询（`QueryPodcastDownloads`），普通筛选与无筛选仅解码当前页、`complete`/`stale` 精确核验磁盘文件并复用 `timeout` 取消语义。
+- **Agent Skills 与双语文档同步**：更新 `skills/radio-desktop-library`、`skills/radio-desktop-control`、协议错误参考及中英文指南，覆盖下载工作流、`--allow-downloads` 权限边界，以及区分「旧版缺少能力需升级/重启」与「权限未开需加开关」的诊断规范。
+
+### 升级前请注意
+
+- 从 `0.6.5`–`0.7.1` 升级时数据库结构保持 v5 不变；从 `0.6.4` 及更早版本升级时，首次启动仍会自动将本地数据库升级至 v5，**旧版无法打开升级后的数据库**。如需保留回退能力，请在升级前完全退出应用，按[备份说明](https://github.com/hmgle/radio-desktop/blob/v0.7.2/docs/user-guide.zh-CN.md)备份整个数据目录。
+
+**Before upgrading** — Upgrading from `0.6.5`–`0.7.1` keeps the existing schema v5 database unchanged. Upgrading from `0.6.4` or earlier migrates the local database to schema v5 on first launch, which older versions cannot open; quit the app and [back up the entire data directory](https://github.com/hmgle/radio-desktop/blob/v0.7.2/docs/user-guide.md) beforehand to preserve downgrade capability.
+
+### 验证范围
+
+- 后端完成 Go 单元测试（含并发竞态 `-race`、IPC/MCP 权限隔离、URL/路径脱敏、分页性能、悬空符号链接清理及 Windows 交叉编译校验）、Skills 与公开文档一致性校验及前端类型检查/单元测试/生产构建；Windows 本地控制传输暂未实现，Windows 安装程序未签名，macOS 未配置 Developer ID 签名与公证，macOS 与 Windows 实机安装、原生 WebView 实机音频播放与跨版本应用内更新仍需实机验证。
+
 ## 0.7.1 — 2026-12-20
 
 ### Agent Skills 套件、双语文档重构与一致性测试
