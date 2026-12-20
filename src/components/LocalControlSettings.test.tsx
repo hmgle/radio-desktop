@@ -64,7 +64,9 @@ it("offers the requested text for manual copying if both clipboard APIs fail", a
   render(<LocalControlSettings />);
   fireEvent.click(await screen.findByRole("button", { name: "Copy MCP configuration" }));
   expect((await screen.findByRole("alert")).textContent).toContain("clipboard");
-  expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(setup.mcpConfig);
+  const text = screen.getByRole("textbox") as HTMLTextAreaElement;
+  expect(text.value).toBe(setup.mcpConfig);
+  expect(text.getAttribute("spellcheck")).toBe("false");
   fireEvent.click(screen.getByRole("button", { name: "Copy CLI command" }));
   await screen.findByText("CLI command copied.");
   expect(screen.queryByRole("textbox")).toBeNull();

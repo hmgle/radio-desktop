@@ -30,7 +30,7 @@ export function LocalControlSettings() {
   if (failed) {
     return (
       <SettingsGroup title={m.localControlGroup()}>
-        <p role="alert" className="px-4 py-3 text-sm text-red-600">{m.localControlSetupFailed()}</p>
+        <p role="alert" className="px-4 py-3 text-sm text-red-600 dark:text-red-400">{m.localControlSetupFailed()}</p>
       </SettingsGroup>
     );
   }
@@ -59,12 +59,15 @@ export function LocalControlSettings() {
       {result && (
         <div className="px-4 py-3 text-sm">
           {result.copied ? (
-            <p role="status">{result.field === "cliCommand" ? m.cliCommandCopied() : m.mcpConfigCopied()}</p>
+            <p role="status" className="text-neutral-600 dark:text-neutral-300">
+              {result.field === "cliCommand" ? m.cliCommandCopied() : m.mcpConfigCopied()}
+            </p>
           ) : (
             <>
-              <p role="alert">{m.localControlCopyFailed()}</p>
+              <p role="alert" className="text-red-600 dark:text-red-400">{m.localControlCopyFailed()}</p>
               <textarea
                 readOnly
+                spellCheck={false}
                 aria-label={result.field === "cliCommand" ? m.copyCLICommand() : m.copyMCPConfig()}
                 className={`${settingsControl} mt-2 w-full font-mono`}
                 rows={result.field === "cliCommand" ? 2 : 8}
