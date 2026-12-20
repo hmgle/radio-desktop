@@ -44,6 +44,10 @@ cp -r skills/radio-desktop-* ~/.agents/skills/
 
 Keep Radio Desktop running in the background (v0.7.0+ on Linux or macOS for core local control; podcast download inspection and `--allow-downloads` require a Radio Desktop app and CLI/MCP build that includes download control), then choose the permission profile that matches how much autonomy you want to grant your agent:
 
+On Linux and macOS, open **Settings → Local control and AI access** to copy
+a playback status command or read-only MCP configuration for this installation.
+If you move the app, copy the updated configuration after reopening it.
+
 The MCP examples use the standard macOS installation. Set MCP `command` to the
 actual absolute executable path. GUI clients may have a different `PATH` from
 your terminal. Replace `USER` with your account name or use your actual home

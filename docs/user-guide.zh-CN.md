@@ -85,6 +85,8 @@
 
 > **平台支持说明**：本地后台控制（`radio-desktop ctl` / `radioctl` 与 `radio-desktop mcp`）目前支持 **Linux 与 macOS**，使用当前用户私有的 Unix Domain Socket（`0700` 目录、`0600` 权限）。**Windows 暂不支持此功能**，调用会返回 `unsupported`。
 
+在 Linux 和 macOS 上，打开**设置 → 本地控制与 AI 接入**，即可复制当前安装的播放状态查询命令或只读 MCP 配置。移动应用后，请重新打开应用并复制更新后的配置。
+
 下方 MCP 示例使用 macOS 的标准安装路径。请将 `command` 设为可执行文件的实际绝对路径。图形客户端的 `PATH` 可能与终端不同。用户级安装请将 `USER` 换成用户名，或填写实际的主目录路径。不要依赖 JSON 客户端展开 `~` 或 `$HOME`。
 
 | 安装方式 | 可执行文件 |

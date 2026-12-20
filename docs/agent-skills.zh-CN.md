@@ -44,6 +44,8 @@ cp -r skills/radio-desktop-* ~/.agents/skills/
 
 保持 Radio Desktop 在后台运行（Linux / macOS；基础本地控制需 v0.7.0+，播客离线下载查询与 `--allow-downloads` 需使用包含下载控制能力的应用与 CLI/MCP 构建），然后按需求选择权限档位：
 
+在 Linux 和 macOS 上，打开**设置 → 本地控制与 AI 接入**，即可复制当前安装的播放状态查询命令或只读 MCP 配置。移动应用后，请重新打开应用并复制更新后的配置。
+
 下方 MCP 示例使用 macOS 的标准安装路径。请将 `command` 设为可执行文件的实际绝对路径。图形客户端的 `PATH` 可能与终端不同。用户级安装请将 `USER` 换成用户名，或填写实际的主目录路径。不要依赖 JSON 客户端展开 `~` 或 `$HOME`。
 
 | 安装方式 | 可执行文件 |

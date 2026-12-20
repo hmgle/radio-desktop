@@ -85,6 +85,10 @@ While Radio Desktop is running (even minimized or hidden in the tray), you can c
 
 > **Platform availability:** Local control IPC (`radio-desktop ctl` / `radioctl` and `radio-desktop mcp`) is supported on **Linux and macOS** over a per-user private Unix domain socket (`0700` directory, `0600` socket). **Windows local control transport is not yet supported** and returns `unsupported`.
 
+On Linux and macOS, open **Settings → Local control and AI access** to copy
+a playback status command or read-only MCP configuration for this installation.
+If you move the app, copy the updated configuration after reopening it.
+
 The MCP examples use the standard macOS installation. Set MCP `command` to the
 actual absolute executable path. GUI clients may have a different `PATH` from
 your terminal. Replace `USER` with your account name or use your actual home
