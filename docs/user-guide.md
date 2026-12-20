@@ -35,10 +35,10 @@ Podcast captions follow a local-first pipeline supporting RSS `<podcast:transcri
 
 Everyday listening and RSS/imported subtitles need no extra downloads. To generate transcripts on-device without Python or `uv`:
 
-1. Open **Settings → Subtitles & Speech Recognition** (or click the setup prompt in the **CC** subtitle bar when an episode has no captions).
+1. Open **Settings → Subtitles & Speech Recognition** (if you trigger transcription from the **CC** subtitle bar before the runtime or model is ready, the bar also shows a **Configure speech recognition…** button when a speech setup error occurs).
 2. Check the environment card: it shows your platform, the native `sherpa-onnx 2.0.1` runtime status, the built-in pure-Go decoder (MP3, AAC-LC/M4A, WAV, Ogg Vorbis, FLAC), and optional FFmpeg status.
-3. Choose a speech model (`sensevoice-small-int8` multilingual default, `sensevoice-small-yue-int8` Cantonese, or `qwen3-asr-0.6b-int8` multilingual; `silero-vad` is downloaded automatically alongside the model) and click **One-click prepare** (or install the runtime and model separately). Downloads are resumable, verified with SHA-256, and support a custom mirror URL under **Advanced paths & mirror**.
-4. Return to your podcast episode and start transcription from the **CC** subtitle bar or the episode's **Subtitles** tab. Recognition runs in an isolated worker process in 15-second progressive windows centered on your current playback position (or jump target), saving `.partial.json` checkpoints so interrupted jobs can resume later.
+3. Choose a speech model (`sensevoice-small-int8` multilingual default, `sensevoice-small-yue-int8` Cantonese, or `qwen3-asr-0.6b-int8` multilingual; `silero-vad` is downloaded automatically alongside the model) and click **Prepare runtime & model** (or install the runtime and model separately). Downloads are resumable, verified with SHA-256, and support a custom mirror URL under **Advanced paths & mirror**.
+4. Return to your podcast episode and start transcription from the **CC** subtitle bar or the episode's **Subtitles** tab. The main Go process decodes audio in 15-second progressive windows (built-in pure-Go decoder or optional FFmpeg fallback) starting from the window containing your current playback position (or jump target) and moving forward to the end before backfilling earlier uncovered gaps, sends PCM chunks to an isolated speech worker for VAD/ASR, and saves `.partial.json` checkpoints so interrupted jobs can resume later.
 
 ### FFmpeg for podcast transcription
 
