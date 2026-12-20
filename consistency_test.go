@@ -2,12 +2,15 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 func TestAppVersionAndMyGoConsistency(t *testing.T) {
@@ -313,5 +316,174 @@ func TestAgentSkillsStructureAndControlCoverage(t *testing.T) {
 		if !strings.Contains(string(errRef), "`"+code+"`") {
 			t.Errorf("protocol error code %q from internal/control/protocol.go is not documented in protocol-and-errors.md", code)
 		}
+	}
+}
+
+var (
+	mdInlineLinkRe = regexp.MustCompile(`\[([^\]]+)\]\([^)]+\)`)
+	mdHTMLTagRe    = regexp.MustCompile(`<[^>]+>`)
+	mdHeadingRe    = regexp.MustCompile(`^#{1,6}\s+(.*)$`)
+	mdHTMLRefRe    = regexp.MustCompile(`(?:href|src)="([^"]+)"`)
+)
+
+// githubHeadingSlugs extracts GitHub-style heading anchors from a Markdown file,
+// skipping fenced code blocks and tracking duplicate heading suffixes (-1, -2, ...).
+func githubHeadingSlugs(markdown string) map[string]bool {
+	slugs := make(map[string]bool)
+	counts := make(map[string]int)
+	inFence := false
+	fenceChar := byte(0)
+
+	for _, rawLine := range strings.Split(strings.ReplaceAll(markdown, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			ch := trimmed[0]
+			if !inFence {
+				inFence = true
+				fenceChar = ch
+			} else if ch == fenceChar {
+				inFence = false
+				fenceChar = 0
+			}
+			continue
+		}
+		if inFence {
+			continue
+		}
+		m := mdHeadingRe.FindStringSubmatch(trimmed)
+		if m == nil {
+			continue
+		}
+		heading := strings.TrimSpace(strings.TrimRight(m[1], "# \t"))
+		heading = mdInlineLinkRe.ReplaceAllString(heading, "$1")
+		heading = mdHTMLTagRe.ReplaceAllString(heading, "")
+		heading = strings.ReplaceAll(heading, "`", "")
+
+		var b strings.Builder
+		for _, r := range strings.ToLower(heading) {
+			switch {
+			case unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsNumber(r) || r == '-' || r == '_':
+				b.WriteRune(r)
+			case r == ' ':
+				b.WriteByte('-')
+			}
+		}
+		base := b.String()
+		if base == "" {
+			continue
+		}
+		if n := counts[base]; n > 0 {
+			slugs[fmt.Sprintf("%s-%d", base, n)] = true
+		} else {
+			slugs[base] = true
+		}
+		counts[base]++
+	}
+	return slugs
+}
+
+func TestPublicDocsLinksAnchorsAndSchemaVersion(t *testing.T) {
+	docPaths := []string{
+		"README.md",
+		"README.zh-CN.md",
+		"CONTRIBUTING.md",
+		"docs/development.md",
+		"docs/user-guide.md",
+		"docs/user-guide.zh-CN.md",
+		"docs/agent-skills.md",
+		"docs/agent-skills.zh-CN.md",
+		"docs/images/README.md",
+	}
+	err := filepath.WalkDir("skills", func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if !d.IsDir() && strings.HasSuffix(path, ".md") {
+			docPaths = append(docPaths, filepath.ToSlash(path))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk skills: %v", err)
+	}
+
+	mdLinkRe := regexp.MustCompile(`\]\(([^)\s]+)\)`)
+	slugCache := make(map[string]map[string]bool)
+	loadSlugs := func(path string) (map[string]bool, error) {
+		if s, ok := slugCache[path]; ok {
+			return s, nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		s := githubHeadingSlugs(string(data))
+		slugCache[path] = s
+		return s, nil
+	}
+
+	for _, docPath := range docPaths {
+		data, err := os.ReadFile(filepath.FromSlash(docPath))
+		if err != nil {
+			t.Fatalf("read %s: %v", docPath, err)
+		}
+		content := string(data)
+		baseDir := filepath.Dir(filepath.FromSlash(docPath))
+
+		var refs []string
+		for _, m := range mdLinkRe.FindAllStringSubmatch(content, -1) {
+			refs = append(refs, m[1])
+		}
+		for _, m := range mdHTMLRefRe.FindAllStringSubmatch(content, -1) {
+			refs = append(refs, m[1])
+		}
+
+		for _, raw := range refs {
+			if strings.Contains(raw, "://") || strings.HasPrefix(raw, "mailto:") {
+				continue
+			}
+			filePart, frag, hasFrag := strings.Cut(raw, "#")
+			target := filepath.FromSlash(docPath)
+			if filePart != "" {
+				target = filepath.Join(baseDir, filepath.FromSlash(filePart))
+				if _, statErr := os.Stat(target); statErr != nil {
+					t.Errorf("%s has broken local link %q (resolved %s): %v", docPath, raw, target, statErr)
+					continue
+				}
+			}
+			if hasFrag && frag != "" && strings.HasSuffix(target, ".md") {
+				decoded, decErr := url.PathUnescape(frag)
+				if decErr == nil {
+					frag = decoded
+				}
+				slugs, slugErr := loadSlugs(target)
+				if slugErr != nil {
+					t.Errorf("%s failed reading link target %s: %v", docPath, target, slugErr)
+					continue
+				}
+				if !slugs[strings.ToLower(frag)] {
+					t.Errorf("%s has broken heading anchor %q (target %s)", docPath, raw, target)
+				}
+			}
+		}
+	}
+
+	// Keep SQLite schema version in docs/development.md aligned with internal/store/store.go.
+	storeSrc, err := os.ReadFile("internal/store/store.go")
+	if err != nil {
+		t.Fatalf("read internal/store/store.go: %v", err)
+	}
+	schemaRe := regexp.MustCompile(`(?m)^\s*const\s+currentSchemaVersion\s*=\s*(\d+)`)
+	sm := schemaRe.FindSubmatch(storeSrc)
+	if sm == nil {
+		t.Fatal("currentSchemaVersion not found in internal/store/store.go")
+	}
+	wantSchema := "SQLite v" + string(sm[1])
+	devDoc, err := os.ReadFile("docs/development.md")
+	if err != nil {
+		t.Fatalf("read docs/development.md: %v", err)
+	}
+	if !strings.Contains(string(devDoc), wantSchema) {
+		t.Errorf("docs/development.md should document %q to match internal/store/store.go", wantSchema)
 	}
 }
