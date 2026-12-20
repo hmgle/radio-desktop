@@ -23,6 +23,7 @@ type discoveryEntry struct {
 	title, author string
 	seed          *model.PodcastFeed
 }
+
 type discoveryState struct {
 	mu      sync.Mutex
 	entries map[string]discoveryEntry
@@ -54,6 +55,7 @@ func (d *discoveryState) put(e discoveryEntry) string {
 	d.entries[id] = e
 	return id
 }
+
 func (d *discoveryState) get(id string, preview bool) (discoveryEntry, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -66,6 +68,7 @@ func (d *discoveryState) get(id string, preview bool) (discoveryEntry, error) {
 	}
 	return e, nil
 }
+
 func (s *Service) publicPodcasts() *podcast.Client {
 	d := &s.discovery
 	d.mu.Lock()
@@ -75,6 +78,7 @@ func (s *Service) publicPodcasts() *podcast.Client {
 	}
 	return d.client
 }
+
 func discoveryError(err error) error {
 	switch {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
@@ -146,7 +150,13 @@ func (s *Service) searchDirectory(ctx context.Context, q, country string, limit 
 	if err != nil {
 		return nil, discoveryError(err)
 	}
-	out := control.DirectoryResult{Country: res.Country, PartialFailure: len(res.Warnings) > 0, Warnings: append([]string{}, res.Warnings...), Shows: []control.DirectoryShow{}, Episodes: []control.DirectoryEpisode{}}
+	out := control.DirectoryResult{
+		Country:        res.Country,
+		PartialFailure: len(res.Warnings) > 0,
+		Warnings:       append([]string{}, res.Warnings...),
+		Shows:          []control.DirectoryShow{},
+		Episodes:       []control.DirectoryEpisode{},
+	}
 	seen := map[string]control.DirectoryShow{}
 	show := func(id, rss, view, title, author string) control.DirectoryShow {
 		apple := podcast.DirectoryShowURL(id, country)
@@ -176,10 +186,19 @@ func (s *Service) searchDirectory(ctx context.Context, q, country string, limit 
 	}
 	for _, v := range res.Episodes[:min(limit, len(res.Episodes))] {
 		item := show(v.CollectionID, v.FeedURL, v.CollectionViewURL, v.CollectionName, "")
-		out.Episodes = append(out.Episodes, control.DirectoryEpisode{Show: item, Description: safeText(v.Description, 768), SampleEpisode: control.SampleEpisode{Title: safeText(v.TrackName, 384), Published: safeText(v.Published, 64), DurationMs: v.DurationMs}})
+		out.Episodes = append(out.Episodes, control.DirectoryEpisode{
+			Show:        item,
+			Description: safeText(v.Description, 768),
+			SampleEpisode: control.SampleEpisode{
+				Title:      safeText(v.TrackName, 384),
+				Published:  safeText(v.Published, 64),
+				DurationMs: v.DurationMs,
+			},
+		})
 	}
 	return out, nil
 }
+
 func validDiscoveryURL(raw string) string {
 	if len(raw) > 4096 {
 		return ""
@@ -271,7 +290,11 @@ func (s *Service) previewCandidate(ctx context.Context, e discoveryEntry) (any, 
 			out.EpisodesTruncated = true
 			break
 		}
-		sample := control.SampleEpisode{Title: safeText(publicEpisodeTitle(ep, ""), 384), Published: safeText(ep.Published, 64), DurationMs: ep.DurationMs}
+		sample := control.SampleEpisode{
+			Title:      safeText(publicEpisodeTitle(ep, ""), 384),
+			Published:  safeText(ep.Published, 64),
+			DurationMs: ep.DurationMs,
+		}
 		if t, err := time.Parse(time.RFC3339, ep.Published); err == nil && t.After(latest) {
 			latest = t
 			out.LatestPublished = sample.Published
@@ -293,7 +316,14 @@ func (s *Service) previewCandidate(ctx context.Context, e discoveryEntry) (any, 
 	}
 	out.SampleEpisodeCount = len(out.Episodes)
 	// Bind to the resolved feed and retain only the seed needed for first sync.
-	e.seed = &model.PodcastFeed{URL: f.URL, Title: boundedText(f.Title, 1024), Author: boundedText(f.Author, 512), Description: boundedText(f.Description, 4096), Image: validDiscoveryURL(f.Image), Website: validDiscoveryURL(f.Website)}
+	e.seed = &model.PodcastFeed{
+		URL:         f.URL,
+		Title:       boundedText(f.Title, 1024),
+		Author:      boundedText(f.Author, 512),
+		Description: boundedText(f.Description, 4096),
+		Image:       validDiscoveryURL(f.Image),
+		Website:     validDiscoveryURL(f.Website),
+	}
 	out.PreviewID = s.discovery.put(e)
 	return out, nil
 }
@@ -323,5 +353,12 @@ func (s *Service) subscribePreview(ctx context.Context, e discoveryEntry) (any, 
 	if err != nil {
 		return nil, err
 	}
-	return control.SubscriptionResult{Action: action, Changed: changed, FeedID: feed.ID, Subscribed: summary.Subscribed, InitialSyncPending: summary.InitialSyncPending, Feed: summary}, nil
+	return control.SubscriptionResult{
+		Action:             action,
+		Changed:            changed,
+		FeedID:             feed.ID,
+		Subscribed:         summary.Subscribed,
+		InitialSyncPending: summary.InitialSyncPending,
+		Feed:               summary,
+	}, nil
 }

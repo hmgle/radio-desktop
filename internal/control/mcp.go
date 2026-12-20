@@ -139,7 +139,12 @@ type mcpServer struct {
 
 func (m *mcpServer) allTools() []mcpToolDef {
 	return append(podcastTools(), []mcpToolDef{
-		{Name: "get_capabilities", Description: "Inspect running app capabilities and this MCP server's enabled permissions.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}, Tier: "readonly"},
+		{
+			Name:        "get_capabilities",
+			Description: "Inspect running app capabilities and this MCP server's enabled permissions.",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
+			Tier:        "readonly",
+		},
 		// Read-only tier (default)
 		{
 			Name:        "get_playback",
@@ -552,7 +557,10 @@ func (m *mcpServer) serve(ctx context.Context, stdin io.Reader, stdout io.Writer
 			case "search_podcasts", "preview_podcast", "subscribe_podcast", "search_transcripts":
 				select {
 				case slots <- struct{}{}:
-					wg.Go(func() { defer func() { <-slots }(); _ = write(m.handleRequest(ctx, req)) })
+					wg.Go(func() {
+						defer func() { <-slots }()
+						_ = write(m.handleRequest(ctx, req))
+					})
 				default:
 					if err := write(jsonRPCResponse{JSONRPC: "2.0", ID: req.ID, Result: mcpToolResult(nil, NewError(CodeRateLimited, "too many pending queries"))}); err != nil {
 						return err
@@ -669,7 +677,13 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 		return mcpToolResult(struct {
 			HelloResult
 			Permissions map[string]bool `json:"permissions"`
-		}{hello, map[string]bool{"playback": m.allowPlayback, "downloads": m.allowDownloads, "libraryWrites": m.allowLibraryWrites, "discovery": m.allowDiscovery, "subscriptions": m.allowSubscriptions}}, nil)
+		}{hello, map[string]bool{
+			"playback":      m.allowPlayback,
+			"downloads":     m.allowDownloads,
+			"libraryWrites": m.allowLibraryWrites,
+			"discovery":     m.allowDiscovery,
+			"subscriptions": m.allowSubscriptions,
+		}}, nil)
 	case "get_playback":
 		rpcMethod = "status"
 	case "search_transcripts", "play_episode", "search_podcasts", "preview_podcast", "subscribe_podcast", "list_feeds", "get_feed", "get_episode", "search_episodes":

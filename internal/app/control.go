@@ -358,12 +358,21 @@ func (b *serviceControlBackend) Capabilities() []string {
 		"guards.session",
 		"guards.ifIdle",
 		"stations.search",
-		"stations.play", "episodes.play",
+		"stations.play",
+		"episodes.play",
 		"favorites",
-		"episodes.search", "podcasts.search", "podcasts.preview", "podcasts.subscribe", "episodes.query", "episodes.get", "feeds.list", "feeds.get",
+		"episodes.search",
+		"episodes.query",
+		"episodes.get",
+		"feeds.list",
+		"feeds.get",
+		"podcasts.search",
+		"podcasts.preview",
+		"podcasts.subscribe",
 		"queue",
 		"downloads",
-		"transcript.read", "transcript.search",
+		"transcript.read",
+		"transcript.search",
 	}
 }
 
@@ -530,7 +539,10 @@ func (s *Service) episodeSummaries(episodes []model.PodcastEpisodeDetail) ([]con
 
 func toEpisodeSummary(ep model.PodcastEpisodeDetail, cfg model.PodcastShowSettings, global Settings) control.EpisodeSummary {
 	rate, start, _ := playbackDefaults(ep, cfg, global, false, nil)
-	return control.EpisodeSummary{EffectiveRate: rate, EffectiveStartMs: start, SkipIntroSec: cfg.SkipIntro,
+	return control.EpisodeSummary{
+		EffectiveRate:    rate,
+		EffectiveStartMs: start,
+		SkipIntroSec:     cfg.SkipIntro,
 		ID:               ep.ID,
 		FeedID:           ep.FeedID,
 		Title:            boundedText(publicEpisodeTitle(ep.PodcastEpisode, ""), 384),

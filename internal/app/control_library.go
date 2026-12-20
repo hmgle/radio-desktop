@@ -29,14 +29,26 @@ var privateText = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*://|(?:^|[\s(])(?:
 func safeText(s string, n int) string {
 	return boundedText(privateText.ReplaceAllString(s, " [redacted]"), n)
 }
+
 func feedSummary(f model.PodcastFeed) control.FeedSummary {
-	out := control.FeedSummary{ID: f.ID, Title: safeText(f.Title, 384), Author: safeText(f.Author, 256), EpisodeCount: f.EpisodeCount, UnplayedCount: f.UnplayedCount, Subscribed: f.Subscribed, RefreshedAt: safeText(f.RefreshedAt, 64), InitialSyncPending: f.InitialSyncPending}
+	out := control.FeedSummary{
+		ID:                 f.ID,
+		Title:              safeText(f.Title, 384),
+		Author:             safeText(f.Author, 256),
+		EpisodeCount:       f.EpisodeCount,
+		UnplayedCount:      f.UnplayedCount,
+		Subscribed:         f.Subscribed,
+		RefreshedAt:        safeText(f.RefreshedAt, 64),
+		InitialSyncPending: f.InitialSyncPending,
+	}
 	if f.Error != "" {
 		out.Error = "refresh_failed"
 	}
 	return out
 }
+
 func invalid(msg string) error { return control.NewError(control.CodeInvalidArgument, msg) }
+
 func (s *Service) controlFeed(ctx context.Context, id string) (control.FeedSummary, error) {
 	if strings.TrimSpace(id) == "" {
 		return control.FeedSummary{}, invalid("feedId is required")
@@ -50,6 +62,7 @@ func (s *Service) controlFeed(ctx context.Context, id string) (control.FeedSumma
 	}
 	return feedSummary(f), nil
 }
+
 func (s *Service) subscribedEpisode(ctx context.Context, id string) (model.PodcastEpisodeDetail, error) {
 	if strings.TrimSpace(id) == "" {
 		return model.PodcastEpisodeDetail{}, invalid("episodeId is required")
@@ -63,6 +76,7 @@ func (s *Service) subscribedEpisode(ctx context.Context, id string) (model.Podca
 	}
 	return page.Items[0], nil
 }
+
 func (s *Service) controlLibrary(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	switch method {
 	case "feeds.list":
@@ -77,7 +91,13 @@ func (s *Service) controlLibrary(ctx context.Context, method string, raw json.Ra
 		}
 		start := min(len(feeds), offset)
 		end := min(len(feeds), start+limit)
-		out := control.FeedPage{PageMeta: control.PageMeta{Limit: limit, Offset: offset, Total: len(feeds), HasMore: end < len(feeds)}, Items: []control.FeedSummary{}}
+		out := control.FeedPage{
+			PageMeta: control.PageMeta{Limit: limit,
+				Offset:  offset,
+				Total:   len(feeds),
+				HasMore: end < len(feeds)},
+			Items: []control.FeedSummary{},
+		}
 		for _, f := range feeds[start:end] {
 			out.Items = append(out.Items, feedSummary(f))
 		}
@@ -101,7 +121,12 @@ func (s *Service) controlLibrary(ctx context.Context, method string, raw json.Ra
 		if err != nil {
 			return nil, err
 		}
-		out := control.EpisodeDetail{EpisodeSummary: toEpisodeSummary(ep, cfg, s.GetSettings()), Description: safeText(ep.Description, 8192), Chapters: []control.Chapter{}, HasRemoteChapters: ep.ChaptersURL != ""}
+		out := control.EpisodeDetail{
+			EpisodeSummary:    toEpisodeSummary(ep, cfg, s.GetSettings()),
+			Description:       safeText(ep.Description, 8192),
+			Chapters:          []control.Chapter{},
+			HasRemoteChapters: ep.ChaptersURL != "",
+		}
 		out.Title = safeText(out.Title, 384)
 		out.FeedTitle = safeText(out.FeedTitle, 256)
 		out.FeedAuthor = safeText(out.FeedAuthor, 192)

@@ -77,7 +77,16 @@ func (s *Service) searchTranscripts(ctx context.Context, p control.TranscriptSea
 				start := max(0, utf8.RuneCountInString(lower[:i])-60)
 				text = string([]rune(text)[start:])
 			}
-			out.Items = append(out.Items, control.TranscriptHit{EpisodeID: ep.ID, FeedID: ep.FeedID, FeedTitle: safeText(ep.FeedTitle, 192), EpisodeTitle: safeText(publicEpisodeTitle(ep.PodcastEpisode, ""), 256), StartMs: cue.StartMs, EndMs: cue.EndMs, Text: boundedText(text, 768), Source: snapshot.Source})
+			out.Items = append(out.Items, control.TranscriptHit{
+				EpisodeID:    ep.ID,
+				FeedID:       ep.FeedID,
+				FeedTitle:    safeText(ep.FeedTitle, 192),
+				EpisodeTitle: safeText(publicEpisodeTitle(ep.PodcastEpisode, ""), 256),
+				StartMs:      cue.StartMs,
+				EndMs:        cue.EndMs,
+				Text:         boundedText(text, 768),
+				Source:       snapshot.Source,
+			})
 		}
 	}
 	out.HasMore = out.Offset+len(out.Items) < out.Total
