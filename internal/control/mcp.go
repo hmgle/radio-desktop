@@ -668,8 +668,10 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 		}{hello, map[string]bool{"playback": m.allowPlayback, "downloads": m.allowDownloads, "libraryWrites": m.allowLibraryWrites, "discovery": m.allowDiscovery, "subscriptions": m.allowSubscriptions}}, nil)
 	case "get_playback":
 		rpcMethod = "status"
-	case "play_episode", "search_podcasts", "preview_podcast", "subscribe_podcast", "list_feeds", "get_feed", "get_episode", "search_episodes":
+	case "search_transcripts", "play_episode", "search_podcasts", "preview_podcast", "subscribe_podcast", "list_feeds", "get_feed", "get_episode", "search_episodes":
 		switch name {
+		case "search_transcripts":
+			rpcMethod, rpcParams = "transcript.search", &TranscriptSearchParams{}
 		case "play_episode":
 			rpcMethod, rpcParams = "episodes.play", &PlayEpisodeParams{}
 		case "search_podcasts":
@@ -689,6 +691,10 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 		}
 		if err := DecodeParams(rawArgs, rpcParams); err != nil {
 			return mcpToolResult(nil, toAPIError(err))
+		}
+		// omitempty would otherwise turn an explicitly empty ID list into an unscoped scan.
+		if p, ok := rpcParams.(*TranscriptSearchParams); ok && p.EpisodeIDs != nil && len(p.EpisodeIDs) == 0 {
+			return mcpToolResult(nil, NewError(CodeInvalidArgument, "episodeIds must not be empty"))
 		}
 		if p, ok := rpcParams.(*EpisodeSearchParams); ok {
 			if err := p.Validate(); err != nil {

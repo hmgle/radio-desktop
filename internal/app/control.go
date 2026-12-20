@@ -357,7 +357,7 @@ func (b *serviceControlBackend) Capabilities() []string {
 		"episodes.search", "podcasts.search", "podcasts.preview", "podcasts.subscribe", "episodes.query", "episodes.get", "feeds.list", "feeds.get",
 		"queue",
 		"downloads",
-		"transcript.read",
+		"transcript.read", "transcript.search",
 	}
 }
 
@@ -710,6 +710,13 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 				HasMore: offset+len(items) < total,
 			}, true, nil
 
+		case "transcript.search":
+			var p control.TranscriptSearchParams
+			if err := control.DecodeParams(rawParams, &p); err != nil {
+				return nil, true, err
+			}
+			out, err := s.searchTranscripts(ctx, p)
+			return out, true, err
 		case "transcript.get":
 			var p control.TranscriptQueryParams
 			if err := decodeOptionalJSON(rawParams, &p); err != nil {

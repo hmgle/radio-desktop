@@ -308,3 +308,26 @@ func readPartialTranscriptStrict(dataDir string, ep model.PodcastEpisode) (*part
 	}
 	return &pt, true, nil
 }
+
+// CachedSearchCues reads the same media-bound snapshots as QueryCachedTranscript
+// once per episode, without paging through and re-parsing the entire file.
+func CachedSearchCues(dir string, ep model.PodcastEpisode) (TranscriptResult, bool, error) {
+	cache, ok, err := readCachedTranscriptStrict(dir, ep)
+	if err != nil {
+		return TranscriptResult{}, false, err
+	}
+	if ok {
+		source := normalizeTranscriptSource(cache.Source)
+		switch source {
+		case "import", "local-asr":
+		default:
+			source = "feed"
+		}
+		return TranscriptResult{Cues: cache.Segments, Source: source, Complete: true}, true, nil
+	}
+	partial, ok, err := readPartialTranscriptStrict(dir, ep)
+	if err != nil || !ok {
+		return TranscriptResult{}, false, err
+	}
+	return TranscriptResult{Cues: partial.Segments, Source: "local-asr"}, true, nil
+}
