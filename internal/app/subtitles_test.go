@@ -794,6 +794,7 @@ func TestInvariantC7_DoneStateReadableRestartableAndFinalResetOrdered(t *testing
 		snapOnDoneErr  error
 		startOnDoneErr error
 	)
+	ep1HookDone := make(chan struct{})
 	ep2Done := make(chan struct{}, 1)
 
 	svc.subtitleCuesHook = func(ev PodcastSubtitleCuesEvent) {
@@ -830,6 +831,7 @@ func TestInvariantC7_DoneStateReadableRestartableAndFinalResetOrdered(t *testing
 			startOnDoneErr = startErr
 			ep2Started = startErr == nil
 			mu.Unlock()
+			close(ep1HookDone)
 		} else if st.EpisodeID == ep2.ID && st.Status == "done" {
 			select {
 			case ep2Done <- struct{}{}:
@@ -856,6 +858,11 @@ func TestInvariantC7_DoneStateReadableRestartableAndFinalResetOrdered(t *testing
 
 	if _, err := svc.PodcastStartTranscription(ep1.ID, 0); err != nil {
 		t.Fatalf("start ep1: %v", err)
+	}
+	select {
+	case <-ep1HookDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for ep1 done hook")
 	}
 	select {
 	case <-ep2Done:
