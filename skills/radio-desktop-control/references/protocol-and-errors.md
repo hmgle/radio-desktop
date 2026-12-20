@@ -8,24 +8,31 @@
 | Playback | `--allow-playback` | `play`, `pause`, `stop`, `seek_relative`, `seek_to`, `set_rate`, `play_station` |
 | Library writes | `--allow-library-writes` | `add_favorite`, `remove_favorite`, `queue_add`, `queue_play_next`, `queue_move`, `queue_remove` |
 
-MCP deliberately omits `toggle`. All read-only tools omit private stream URLs
-and local filesystem paths.
+- `tools/list` only returns tools enabled for the active tier (unauthorized
+  tools are hidden, and direct calls return `permission_denied`).
+- MCP deliberately omits `toggle`. All read-only tools omit private stream URLs
+  and local filesystem paths.
 
 ## CLI ↔ MCP Command Mapping
 
-| Action | MCP Tool & Key Arguments | CLI Equivalent (`radio-desktop ctl` or `radioctl`) |
-| --- | --- | --- |
-| Current playback | `get_playback {}` | `status --json` (or `status --follow --json` for NDJSON stream) |
-| Play / resume | `play {expectedSessionId?, ifIdle?}` | `play [--session-id ID] [--if-idle] --json` |
-| Pause | `pause {expectedSessionId?}` | `pause [--session-id ID] --json` |
-| Stop | `stop {expectedSessionId?}` | `stop [--session-id ID] --json` |
-| Relative seek | `seek_relative {deltaMs, expectedSessionId?}` | `seek <+15s\|-15s> [--session-id ID] --json` |
-| Absolute seek | `seek_to {positionMs, expectedSessionId?}` | `seek-to <90s\|01:30> [--session-id ID] --json` |
-| Playback speed | `set_rate {rate, expectedSessionId?}` | `rate <0.5..3.0> [--session-id ID] --json` |
-| Play station | `play_station {stationUuid, expectedSessionId?, ifIdle?}` | `stations play <uuid> [--session-id ID] [--if-idle] --json` |
+| Action | MCP Tool & Key Arguments | Idempotent? | CLI Equivalent (`radio-desktop ctl` or `radioctl`) |
+| --- | --- | --- | --- |
+| Current playback | `get_playback {}` | Read-only (prefers WebView, Go fallback) | `status --json` (or `status --follow --json`) |
+| Play / resume | `play {expectedSessionId?, ifIdle?}` | Yes | `play [--session-id ID] [--if-idle] --json` |
+| Pause | `pause {expectedSessionId?}` | Yes | `pause [--session-id ID] --json` |
+| Stop | `stop {expectedSessionId?}` | Yes | `stop [--session-id ID] --json` |
+| Relative seek | `seek_relative {deltaMs, expectedSessionId?}` | **No** (relative delta) | `seek <+15s\|-15s> [--session-id ID] --json` |
+| Absolute seek | `seek_to {positionMs, expectedSessionId?}` | Yes | `seek-to <90s\|01:30> [--session-id ID] --json` |
+| Playback speed | `set_rate {rate, expectedSessionId?}` | Yes (persists `podcastSpeed`) | `rate <0.5..3.0> [--session-id ID] --json` |
+| Play station | `play_station {stationUuid, expectedSessionId?, ifIdle?}` | Async start | `stations play <uuid> [--session-id ID] [--if-idle] --json` |
 
-Note: `seek_relative` and `seek_to` in MCP accept either `expectedSessionId` or
-the alias `sessionId`.
+Note:
+- `seek_relative` and `seek_to` in MCP accept either `expectedSessionId` or the
+  alias `sessionId`.
+- `ifIdle` rejects `playing` and `connecting` (`busy_playing`), but does **not**
+  treat `paused` as busy. Check `state` before opportunistic switching.
+- `sessionId` is `null` while `idle`, while `connecting` (pending playback), or
+  when armed before playback starts. Never pass `null` as `expectedSessionId`.
 
 ## `PlaybackStatus` Shape
 
@@ -55,8 +62,8 @@ the alias `sessionId`.
 ```
 
 - `state`: `"idle" | "ready" | "connecting" | "playing" | "paused" | "failed"`.
-- `source`: `"frontend"` (live audio clock) or `"backend_snapshot"` (fallback
-  snapshot while WebView reloads).
+- `source`: `"frontend"` (live WebView audio clock, preferred) or
+  `"backend_snapshot"` (Go fallback while WebView reloads or times out).
 
 ## Stable Error Codes & Recovery
 
@@ -66,13 +73,13 @@ the alias `sessionId`.
 | `unsupported` | Platform lacks IPC (Windows), or radio rejects seek/rate | Do not retry. Explain the platform or media-kind limitation. |
 | `permission_denied` | MCP tool requires `--allow-playback` or `--allow-library-writes` | Stop and report the needed MCP flag; do not bypass via `ctl`. |
 | `stale_session` | Playback changed or stopped since `sessionId` was read | Re-read `get_playback` and report the change before acting. |
-| `busy_playing` | `ifIdle` was set while playback is active or connecting | Respect active listening; tell the user what is playing and ask. |
+| `busy_playing` | `ifIdle` was set while playback is `playing` or `connecting` | Respect active listening; tell the user what is playing and ask. |
 | `not_ready` | Main WebView is still loading or reloading | Retry once after a short delay or report temporary unavailability. |
 | `not_found` | Station UUID, episode ID, or active podcast episode missing | Re-query with `search_stations` / `search_episodes` / `get_playback`. |
 | `invalid_argument` | Malformed offset, rate outside `0.5..3.0`, or missing field | Fix parameter format (e.g. signed offset, ms integers) and retry. |
 | `invalid_time_range` | Transcript `from >= to` or negative bounds | Correct time bounds so `0 <= fromMs < toMs`. |
 | `version_mismatch` | CLI/MCP binary protocol differs from running desktop app | Ask the user to restart Radio Desktop so binary and app match. |
-| `timeout` | Frontend did not reply within timeout | Re-check `get_playback` before retrying any mutating action. |
+| `timeout` | Frontend did not reply within timeout | Re-check `get_playback` before retrying; **never** blindly retry `seek_relative`. |
 | `internal_error` | Unexpected backend or storage failure | Surface error message cleanly to the user. |
 
 ## Local IPC Transport Details

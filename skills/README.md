@@ -6,9 +6,9 @@ Official [Agent Skills](https://agentskills.io/) for **Radio Desktop**, providin
 
 | Skill | Purpose | Default MCP Tier | Optional Opt-In |
 | --- | --- | --- | --- |
-| [`radio-desktop-control`](./radio-desktop-control/SKILL.md) | Inspect playback status, safely control play/pause/stop/seek/rate/stations with `expectedSessionId` & `ifIdle` guards, and respect MCP permission boundaries | Read-only (`get_playback`) | `--allow-playback` |
-| [`radio-desktop-transcript`](./radio-desktop-transcript/SKILL.md) | Read cached podcast captions, recap recent speech, summarize episodes, search topics with `[MM:SS]` citations, and report coverage gaps honestly | Read-only (`get_playback`, `search_episodes`, `get_transcript`) | — |
-| [`radio-desktop-library`](./radio-desktop-library/SKILL.md) | Search local radio stations and subscribed podcast episodes, curate favorites, and build time-budgeted Up Next queues | Read-only (`search_stations`, `list_favorites`, `search_episodes`, `list_queue`) | `--allow-library-writes` |
+| [`radio-desktop-control`](./radio-desktop-control/SKILL.md) | Inspect playback status, safely control play/pause/stop/seek/rate/stations with `expectedSessionId` & `ifIdle` guards (including `paused` and `sessionId: null` safety), and respect MCP permission boundaries | Read-only (`get_playback`) | `--allow-playback` |
+| [`radio-desktop-transcript`](./radio-desktop-transcript/SKILL.md) | Read cached podcast captions, recap recent speech with pinned `episodeId` & time bounds, summarize episodes, run bounded cached-transcript scans with `[MM:SS]` citations, and report coverage/EOF honestly | Read-only (`get_playback`, `search_episodes`, `get_transcript`) | — |
+| [`radio-desktop-library`](./radio-desktop-library/SKILL.md) | Search local radio stations, search subscribed podcasts by title or paginated `feedTitle`/`feedId`, curate favorites, and build speed-aware time-budgeted Up Next queues | Read-only (`search_stations`, `list_favorites`, `search_episodes`, `list_queue`) | `--allow-library-writes` |
 
 ## Installation
 
@@ -23,7 +23,7 @@ mkdir -p ~/.agents/skills
 cp -r skills/radio-desktop-* ~/.agents/skills/
 ```
 
-Pair with the MCP server in your client configuration (read-only by default):
+Pair with the MCP server in your client configuration (read-only by default; unauthorized tools are hidden from `tools/list` and rejected with `permission_denied`):
 
 ```json
 {

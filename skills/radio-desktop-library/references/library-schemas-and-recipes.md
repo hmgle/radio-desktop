@@ -8,7 +8,7 @@
 | List favorites | `list_favorites {query?, limit?, offset?}` | `favorites list [query] [--limit N] [--offset N] --json` |
 | Add favorite | `add_favorite {stationUuid}` | `favorites add <uuid> --json` |
 | Remove favorite | `remove_favorite {stationUuid}` | `favorites remove <uuid> --json` |
-| Search episodes | `search_episodes {query?, limit?, offset?}` | `episodes search <query> [--limit N] [--offset N] --json` |
+| Search episodes | `search_episodes {query?, limit?, offset?}` | `episodes search [query] [--limit N] [--offset N] --json` |
 | List queue | `list_queue {limit?, offset?}` | `queue list [--limit N] [--offset N] --json` |
 | Append to queue | `queue_add {episodeId}` | `queue add <episode_id> --json` |
 | Insert play next | `queue_play_next {episodeId}` | `queue play-next <episode_id> --json` |
@@ -20,6 +20,9 @@ Pagination bounds:
 - `list_favorites`, `list_queue`: default `limit: 50`, max `200`.
 - All list/search responses include `items`, `total`, `offset`, `limit`,
   `has_more`.
+- Note on `episodes search`: `query` matches only `instr(e.title_lower, lower(trim(query))) > 0`
+  over subscribed feeds (newest first). Pass empty `query` (`""`) to paginate
+  and filter locally by `feedTitle` / `feedId`.
 
 ## Allowlisted Object Shapes
 
@@ -61,18 +64,35 @@ Shareable deep link for non-custom directory stations:
 }
 ```
 
-Note: Enclosure URLs, RSS feed URLs, and local audio file paths are
-intentionally omitted.
+Notes:
+- `durationMs` uses `omitempty` and is **absent** when unknown — never coerce
+  an omitted `durationMs` into `0` remaining time.
+- Enclosure URLs, RSS feed URLs, and local audio file paths are intentionally
+  omitted.
 
 ## Curation Recipes
 
+### Show-Name Lookup Recipe
+1. Call `search_episodes` with `query: ""`, `limit: 200`, `offset: 0`, advancing
+   `offset += len(items)` while `has_more == true` (up to an explicit scan cap
+   if the library is large).
+2. Filter items where `feedTitle` matches the requested show name, grouping by
+   `feedId` (+ `feedAuthor`) to disambiguate similar show titles.
+3. If capped before `has_more == false`, tell the user how many episodes were
+   scanned (`offset / total`).
+
 ### Time-Budget Queue Formula
-- Filter out `completed == true` (unless requested) and episodes already in
-  `list_queue` (or account for them explicitly).
-- Compute `remainingMs = max(0, durationMs - positionMs)`. Skip episodes with
-  `durationMs == 0` unless duration does not matter (flag them as "unknown
-  duration").
+- Exclude `completed == true` (unless asked to re-listen) and episodes with
+  missing/`<= 0` `durationMs` (list unknown-duration items separately).
+- Account for existing `list_queue` items (avoid duplicates; keep existing
+  items preserved unless the user asked to clear or reorder them).
+- Compute remaining media time `remainingMs = max(0, durationMs - positionMs)`
+  and real wall-clock time `wallClockMs = remainingMs / rate`.
+- If `rate` is unknown (no active podcast in `get_playback`), explicitly state
+  the assumed playback speed (e.g., `1.0x`) or ask the user.
 - Target `[budget * 0.85, budget * 1.1]` unless the user asked for a strict cap.
+- After applying `queue_play_next` / `queue_add` / `queue_move`, call
+  `list_queue` to verify the final order and report what remains queued.
 
 ### High-Quality Station Ranking Heuristic
 When the user asks for "good", "clean", or "high-bitrate" stations:
