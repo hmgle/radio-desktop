@@ -204,20 +204,25 @@ export const ZenTranscript = memo(function ZenTranscript({
     }
   });
 
-  function readAt(position: number) {
+  function readAt(position: number | "end") {
     const list = listRef.current!;
     if (smoothTarget.current !== null) {
       smoothTarget.current = null;
       const current = list.scrollTop;
       list.scrollTop = current;
     }
-    const y = clamp(position);
-    if (y > 0 && maxTop - y <= 1) {
+    // Explicit End also pins a partial transcript before it overflows.
+    if (position === "end" || (position > 0 && maxTop - position <= 1)) {
       setReading("end");
     } else {
+      const y = clamp(position);
       const i = table.findFirstVisibleIndex(y - padding);
       setReading({ key: keys[i]!, index: i, offset: y - padding - table.offsetOf(i) });
     }
+  }
+
+  function pauseFollow() {
+    if (!reading) readAt(listRef.current!.scrollTop);
   }
 
   function onScroll() {
@@ -245,7 +250,7 @@ export const ZenTranscript = memo(function ZenTranscript({
     if (!list.contains(document.activeElement)) list.focus({ preventScroll: true });
     const step = e.key.startsWith("Page") ? height * 0.9 : 40;
     if (e.key === "Home") readAt(0);
-    else if (e.key === "End") readAt(maxTop);
+    else if (e.key === "End") readAt("end");
     else readAt(list.scrollTop + (e.key.endsWith("Up") ? -step : step));
   });
   useEffect(() => {
@@ -264,13 +269,13 @@ export const ZenTranscript = memo(function ZenTranscript({
         ref={listRef}
         tabIndex={0}
         onScroll={onScroll}
-        onWheel={(e) => readAt(e.currentTarget.scrollTop)}
-        onTouchMove={(e) => readAt(e.currentTarget.scrollTop)}
+        onWheel={pauseFollow}
+        onTouchMove={pauseFollow}
         onPointerDown={(e) => {
           const list = e.currentTarget;
           if (e.target !== list) return;
           const x = e.clientX - list.getBoundingClientRect().left - list.clientLeft;
-          if (x < 0 || x >= list.clientWidth) readAt(list.scrollTop);
+          if (x < 0 || x >= list.clientWidth) pauseFollow();
         }}
         className="relative z-10 min-h-0 flex-1 overflow-y-auto px-6 sm:px-14"
         style={{ fontFamily: fontStack, overflowAnchor: "none" }}

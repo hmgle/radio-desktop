@@ -339,6 +339,17 @@ describe("ZenMode", () => {
     expect(list.scrollTop).toBeLessThan(page - 350);
   });
 
+  it("remembers End when a partial transcript still fits in the viewport", () => {
+    usePodcast.setState({ transcript: [line(0)] });
+    render(<ZenMode />);
+    const list = screen.getByText("Line 0").closest<HTMLElement>('[tabindex="0"]')!;
+    fireEvent.keyDown(list, { key: "End" });
+    expect(list.scrollTop).toBe(0);
+    act(() => usePodcast.setState({ transcript: Array.from({ length: 301 }, (_, i) => line(i)) }));
+    expect(list.scrollTop).toBeGreaterThan(10000);
+    expect(screen.getByText("Line 300")).toBeTruthy();
+  });
+
   it("pins End across appends and resizing, then resets follow on episode change", () => {
     const { list, size, resize, bottom } = renderTranscript();
     fireEvent.keyDown(list, { key: "End" });
