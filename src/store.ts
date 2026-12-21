@@ -433,6 +433,8 @@ async function setStationFavoriteStrict(uuid: string, desired: boolean): Promise
 function applySleepTimer(timer: SleepTimer) {
   const s = useRadio.getState();
   if (timer.generation < s.sleepTimer.generation) return;
+  // Once a generation has expired, never regress back to its stale non-expired reply.
+  if (timer.generation === s.sleepTimer.generation && s.sleepTimer.expired && !timer.expired) return;
   const newlyExpired = timer.expired && !(s.sleepTimer.generation === timer.generation && s.sleepTimer.expired);
   useRadio.setState({ sleepTimer: timer });
   if (newlyExpired) s.handleUICommand("stop");
@@ -570,14 +572,18 @@ async function startPodcastPlayback(
     const startEventGen = episodeEventGen;
     const loadMarks = new Map<string, boolean>();
     loadingMarks = loadMarks;
-    const loading = playbackQueue
-      ? playbackQueue.catch(() => null).then(() => (seq === playSeq ? load() : null))
-      : load();
-    playbackQueue = loading;
-    const clear = () => { if (playbackQueue === loading) playbackQueue = null; };
-    void loading.then(clear, clear);
-    const info = (await loading) as PodcastPlayInfo | null;
-    if (loadingMarks === loadMarks) loadingMarks = null;
+    let info: PodcastPlayInfo | null;
+    try {
+      const loading = playbackQueue
+        ? playbackQueue.catch(() => null).then(() => (seq === playSeq ? load() : null))
+        : load();
+      playbackQueue = loading;
+      const clear = () => { if (playbackQueue === loading) playbackQueue = null; };
+      void loading.then(clear, clear);
+      info = (await loading) as PodcastPlayInfo | null;
+    } finally {
+      if (loadingMarks === loadMarks) loadingMarks = null;
+    }
     if (!info) return;
     if (seq !== playSeq) {
       void Service.reportPlaybackState("idle", info.sessionId).catch(() => {});
@@ -1152,6 +1158,7 @@ export const useRadio = create<RadioState>((set, get) => ({
           icyName: "",
           artworkUrl: "",
           playbackError: "",
+          zenOpen: false,
           podcastQueueMode: false,
           podcastExplicitNextIds: [],
           podcastSourceUrl: "",
@@ -1171,8 +1178,13 @@ export const useRadio = create<RadioState>((set, get) => ({
     sourceSave = sourceSave
       .then(() => Service.setLastSource(source))
       .catch((e) => notifyError(e, () => get().setSource(get().source)));
-    set({ source, settingsOpen: false });
     if (isPodcastSource(source)) {
+      if (searchTimer !== null) clearTimeout(searchTimer);
+      searchTimer = null;
+      searchSeq++;
+      searchAbort?.abort();
+      searchAbort = null;
+      set({ source, settingsOpen: false, loading: false, loadingMore: false });
       const pod = usePodcast.getState();
       if (source === "podcast-subscriptions") void pod.loadFeeds();
       else if (source === "podcast-discover") {
@@ -1185,6 +1197,7 @@ export const useRadio = create<RadioState>((set, get) => ({
       else if (source === "podcast-downloads") void pod.loadDownloads();
       return;
     }
+    set({ source, settingsOpen: false });
     void get().refresh();
   },
 
@@ -1253,6 +1266,7 @@ export const useRadio = create<RadioState>((set, get) => ({
   loadMore: async () => {
     const s = get();
     if (isPodcastSource(s.source) || s.loading || s.loadingMore || s.items.length >= s.total || (s.sort === "random" && s.source !== "history")) return;
+    searchAbort?.abort();
     const controller = new AbortController();
     searchAbort = controller;
     const seq = searchSeq;

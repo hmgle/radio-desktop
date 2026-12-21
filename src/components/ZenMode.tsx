@@ -8,7 +8,7 @@ import { useSettings } from "../settings";
 import { useRadio } from "../store";
 import { usePlaybackTime } from "../stores/playbackTime";
 import { usePodcast } from "../stores/podcast";
-import { normalizeSubtitleFontFamily, SUBTITLE_FONT_STACKS, SubtitleIndex } from "../utils/subtitles";
+import { getSubtitleIndex, normalizeSubtitleFontFamily, SUBTITLE_FONT_STACKS } from "../utils/subtitles";
 import { formatTimeSec } from "./podcast/format";
 
 const CHROME_IDLE_MS = 3000;
@@ -70,19 +70,31 @@ function ZenScrubber({
   const { currentTime, duration } = usePlaybackTime(
     useShallow((s) => ({ currentTime: s.currentTime, duration: s.duration })),
   );
+  const [dragging, setDragging] = useState<number | null>(null);
   const maxDur = duration > 0 ? duration : Math.max(currentTime, (episodeDurationMs || 0) / 1000, 1);
+  const shown = dragging !== null ? dragging : Math.min(maxDur, currentTime);
+
+  const commit = (val: number) => {
+    setDragging(null);
+    seekPodcast(val);
+  };
 
   return (
     <div className="flex items-center gap-3 text-xs tabular-nums text-white/70">
-      <span>{formatTimeSec(currentTime)}</span>
+      <span>{formatTimeSec(shown)}</span>
       <input
         type="range"
         aria-label={m.podcastEpisodeDetails()}
         min={0}
         max={maxDur}
         step={1}
-        value={Math.min(maxDur, currentTime)}
-        onChange={(e) => seekPodcast(Number(e.target.value))}
+        value={shown}
+        onChange={(e) => setDragging(Number(e.target.value))}
+        onPointerUp={(e) => commit(Number((e.target as HTMLInputElement).value))}
+        onKeyUp={(e) => commit(Number((e.target as HTMLInputElement).value))}
+        onBlur={() => {
+          if (dragging !== null) commit(dragging);
+        }}
         className="h-1.5 flex-1 cursor-pointer accent-[var(--accent)]"
       />
       <span>{duration > 0 ? formatTimeSec(duration) : "--:--"}</span>
@@ -147,7 +159,7 @@ export function ZenMode() {
     }
   }, [episodeId]);
 
-  const index = useMemo(() => new SubtitleIndex(cues), [cues]);
+  const index = useMemo(() => getSubtitleIndex(cues), [cues]);
   // Subscribe only to a primitive cue-transition key so per-second timeupdate
   // ticks inside the same cue never trigger ZenMode re-renders.
   const cueKey = usePlaybackTime((s) => {
@@ -410,21 +422,29 @@ export function ZenMode() {
       >
         <div className="mx-auto flex max-w-3xl flex-col gap-4">
           {cues.length > 0 ? (
-            cues.map((cue, idx) => {
-              const isCurrent = activeSet.has(idx) || (activeIndices.length === 0 && idx === anchorIndex);
-              return (
-                <ZenCueRow
-                  key={`${cue.startMs}-${idx}`}
-                  cue={cue}
-                  isCurrent={isCurrent}
-                  isFocus={idx === focusIdx}
-                  showTimestamps={showTimestamps}
-                  fontSizePx={isCurrent ? basePx : inactivePx}
-                  onSelect={handleSelectCue}
-                  focusRef={activeRowRef}
-                />
-              );
-            })
+            (() => {
+              // Window huge transcripts (>240 cues) around the active focus cue
+              // so multi-hour podcasts never mount 3,000+ unvirtualized buttons.
+              const WINDOW_HALF = 80;
+              const startIdx = cues.length > 240 ? Math.max(0, (focusIdx >= 0 ? focusIdx : 0) - WINDOW_HALF) : 0;
+              const endIdx = cues.length > 240 ? Math.min(cues.length, startIdx + WINDOW_HALF * 2) : cues.length;
+              return cues.slice(startIdx, endIdx).map((cue, rel) => {
+                const idx = startIdx + rel;
+                const isCurrent = activeSet.has(idx) || (activeIndices.length === 0 && idx === anchorIndex);
+                return (
+                  <ZenCueRow
+                    key={`${cue.startMs}-${idx}`}
+                    cue={cue}
+                    isCurrent={isCurrent}
+                    isFocus={idx === focusIdx}
+                    showTimestamps={showTimestamps}
+                    fontSizePx={isCurrent ? basePx : inactivePx}
+                    onSelect={handleSelectCue}
+                    focusRef={activeRowRef}
+                  />
+                );
+              });
+            })()
           ) : (
             <div className="flex flex-col items-center justify-center gap-3 py-16 text-center text-white/75">
               <p className="text-lg">

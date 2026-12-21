@@ -324,7 +324,7 @@ let downloadsSeq = 0;
 let storageSeq = 0;
 let storageInFlight: Promise<void> | null = null;
 let storageFollowUp = false;
-let pendingIncremental: { seq: number; episodeId: string; cues: PodcastTranscriptCue[] } | null = null;
+let pendingIncremental: { seq: number; episodeId: string; cues: PodcastTranscriptCue[]; complete: boolean } | null = null;
 
 interface SubscriptionMutation {
   seq: number;
@@ -589,44 +589,84 @@ function replaySubMutationsOnPreview(
   };
 }
 
-function applySubMutationsToItem<T extends { feedUrl?: string; collectionViewUrl?: string; localFeedId?: string }>(
-  item: T,
-  startSeq: number,
-): T {
-  let localFeedId = item.localFeedId;
+interface CompiledSubMutations {
+  byKey: Map<string, string | null>; // canonical URL key -> latest feedId (or null if unsubscribed)
+  unsubscribedFeedIds: Set<string>;
+}
+
+/**
+ * Compiles subMutations after startSeq ONCE into O(1) lookup tables instead of
+ * re-parsing URLs for every item × every mutation (O(M + N) vs O(M × N × new URL())).
+ */
+function compileSubMutations(startSeq: number): CompiledSubMutations | null {
+  let byKey: Map<string, string | null> | null = null;
+  let unsubscribedFeedIds: Set<string> | null = null;
   for (const m of subMutations) {
     if (m.seq <= startSeq) continue;
+    if (!byKey) {
+      byKey = new Map();
+      unsubscribedFeedIds = new Set();
+    }
+    const keys = expandPodcastUrlKeys(m.urls);
     if (m.kind === "subscribe") {
-      if (matchesAnyURL(item, m.urls)) {
-        localFeedId = m.feedId;
-      }
-    } else if (localFeedId === m.feedId || matchesAnyURL(item, m.urls)) {
-      localFeedId = undefined;
+      unsubscribedFeedIds!.delete(m.feedId);
+      for (const k of keys) byKey.set(k, m.feedId);
+    } else {
+      unsubscribedFeedIds!.add(m.feedId);
+      for (const k of keys) byKey.set(k, null);
+    }
+  }
+  return byKey ? { byKey, unsubscribedFeedIds: unsubscribedFeedIds! } : null;
+}
+
+function applyCompiledSubMutations<T extends { feedUrl?: string; collectionViewUrl?: string; localFeedId?: string }>(
+  item: T,
+  compiled: CompiledSubMutations | null,
+): T {
+  if (!compiled) return item;
+  let localFeedId = item.localFeedId;
+  if (localFeedId && compiled.unsubscribedFeedIds.has(localFeedId)) {
+    localFeedId = undefined;
+  }
+  for (const k of expandPodcastUrlKeys([item.feedUrl, item.collectionViewUrl])) {
+    const mapped = compiled.byKey.get(k);
+    if (mapped !== undefined) {
+      localFeedId = mapped ?? undefined;
     }
   }
   return localFeedId === item.localFeedId ? item : { ...item, localFeedId };
 }
 
 function replaySubMutationsOnShows(items: PodcastDirectoryItem[], startSeq: number): PodcastDirectoryItem[] {
-  return items.map((it) => applySubMutationsToItem(it, startSeq));
+  const compiled = compileSubMutations(startSeq);
+  if (!compiled) return items;
+  return items.map((it) => applyCompiledSubMutations(it, compiled));
 }
 
-function replaySubMutationsOnChannel(ch: PodcastDirectoryChannel, startSeq: number): PodcastDirectoryChannel {
+function replaySubMutationsOnChannel(
+  ch: PodcastDirectoryChannel,
+  startSeq: number,
+  compiled?: CompiledSubMutations | null,
+): PodcastDirectoryChannel {
   if (!ch.shows || ch.shows.length === 0) return ch;
-  return { ...ch, shows: ch.shows.map((it) => applySubMutationsToItem(it, startSeq)) };
+  const c = compiled === undefined ? compileSubMutations(startSeq) : compiled;
+  if (!c) return ch;
+  return { ...ch, shows: ch.shows.map((it) => applyCompiledSubMutations(it, c)) };
 }
 
 function replaySubMutationsOnSearch(search: PodcastSearchResult, startSeq: number): PodcastSearchResult {
+  const compiled = compileSubMutations(startSeq);
+  if (!compiled) return search;
   return {
     ...search,
-    shows: search.shows.map((it) => applySubMutationsToItem(it, startSeq)),
-    channels: search.channels.map((ch) => replaySubMutationsOnChannel(ch, startSeq)),
-    episodes: search.episodes.map((ep) => applySubMutationsToItem(ep, startSeq)),
+    shows: search.shows.map((it) => applyCompiledSubMutations(it, compiled)),
+    channels: search.channels.map((ch) => replaySubMutationsOnChannel(ch, startSeq, compiled)),
+    episodes: search.episodes.map((ep) => applyCompiledSubMutations(ep, compiled)),
     topResults: search.topResults.map((tr) => ({
       ...tr,
-      show: tr.show ? applySubMutationsToItem(tr.show, startSeq) : tr.show,
-      channel: tr.channel ? replaySubMutationsOnChannel(tr.channel, startSeq) : tr.channel,
-      episode: tr.episode ? applySubMutationsToItem(tr.episode, startSeq) : tr.episode,
+      show: tr.show ? applyCompiledSubMutations(tr.show, compiled) : tr.show,
+      channel: tr.channel ? replaySubMutationsOnChannel(tr.channel, startSeq, compiled) : tr.channel,
+      episode: tr.episode ? applyCompiledSubMutations(tr.episode, compiled) : tr.episode,
     })),
   };
 }
@@ -871,12 +911,14 @@ function mergeSpeechTask(
 }
 
 function patchEpisodeDownload(items: PodcastEpisodeDetail[], ev: DownloadProgressEvent): PodcastEpisodeDetail[] {
-  let changed = false;
-  const next = items.map((ep) => {
-    if (ep.id !== ev.episodeId) return ep;
-    changed = true;
-    const removed = ev.state === "removed";
-    return {
+  const idx = items.findIndex((ep) => ep.id === ev.episodeId);
+  if (idx < 0) return items;
+  const next = items.slice();
+  const removed = ev.state === "removed";
+  for (let i = idx; i < next.length; i++) {
+    const ep = next[i]!;
+    if (ep.id !== ev.episodeId) continue;
+    next[i] = {
       ...ep,
       downloadState: removed ? undefined : ev.state,
       downloadBytes: removed ? 0 : ev.bytes,
@@ -885,8 +927,8 @@ function patchEpisodeDownload(items: PodcastEpisodeDetail[], ev: DownloadProgres
       downloadError: removed ? "" : (ev.error ?? ""),
       offlineAvailable: ev.state === "complete",
     };
-  });
-  return changed ? next : items;
+  }
+  return next;
 }
 
 function applyUnsubscribe(feedId: string) {
@@ -1101,6 +1143,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
         const incoming = ev.cues ?? [];
         if (pendingIncremental && pendingIncremental.episodeId === ev.episodeId) {
           pendingIncremental.cues = mergeSortedCues(pendingIncremental.cues, incoming);
+          if (ev.complete) pendingIncremental.complete = true;
         }
         return {
           transcript: mergeSortedCues(s.transcript, incoming),
@@ -1586,6 +1629,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
         activeChannelLoading: false,
         activeChannelError: "",
         browseShowUrl: "",
+        browseShowFallbackUrl: "",
         browseShowData: null,
         browseShowLoading: false,
         browseShowLoadingAll: false,
@@ -2152,7 +2196,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     const ctrl = new AbortController();
     transcriptAbort = ctrl;
     const seq = ++transcriptSeq;
-    pendingIncremental = { seq, episodeId, cues: [] };
+    pendingIncremental = { seq, episodeId, cues: [], complete: false };
     set((s) => ({
       transcriptEpisodeId: episodeId,
       transcriptLoading: true,
@@ -2171,14 +2215,16 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       if (loader) {
         const snap = await callWithSignal(loader, ctrl.signal, episodeId);
         if (ctrl.signal.aborted || seq !== transcriptSeq || get().transcriptEpisodeId !== episodeId) return;
-        const extras = pendingIncremental && pendingIncremental.seq === seq ? pendingIncremental.cues : [];
+        const inc = pendingIncremental && pendingIncremental.seq === seq ? pendingIncremental : null;
+        const extras = inc ? inc.cues : [];
+        const incComplete = inc ? inc.complete : false;
         pendingIncremental = null;
         const baseCues = snap.cues ?? [];
         const mergedCues = extras.length > 0 ? mergeSortedCues(baseCues, extras) : baseCues;
         set((s) => ({
           transcript: mergedCues,
           transcriptSource: snap.source ?? "",
-          transcriptComplete: Boolean(snap.complete) && extras.length === 0,
+          transcriptComplete: Boolean(incComplete || (snap.complete && extras.length === 0)),
           transcriptLoading: false,
           transcriptError: "",
           subtitleJob: mergeSubtitleJob(s.subtitleJob, snap.job ?? null),
@@ -2186,12 +2232,14 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       } else {
         const transcript = await callWithSignal(Service.podcastLoadTranscript, ctrl.signal, episodeId);
         if (ctrl.signal.aborted || seq !== transcriptSeq || get().transcriptEpisodeId !== episodeId) return;
-        const extras = pendingIncremental && pendingIncremental.seq === seq ? pendingIncremental.cues : [];
+        const inc = pendingIncremental && pendingIncremental.seq === seq ? pendingIncremental : null;
+        const extras = inc ? inc.cues : [];
+        const incComplete = inc ? inc.complete : false;
         pendingIncremental = null;
         set({
           transcript: extras.length > 0 ? mergeSortedCues(transcript, extras) : transcript,
           transcriptSource: transcript.length > 0 ? "feed" : "",
-          transcriptComplete: transcript.length > 0 && extras.length === 0,
+          transcriptComplete: Boolean(incComplete || (transcript.length > 0 && extras.length === 0)),
           transcriptLoading: false,
         });
       }

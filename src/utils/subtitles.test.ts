@@ -170,3 +170,25 @@ describe("subtitle typography helpers", () => {
     });
   });
 });
+
+describe("SubtitleIndex interval cache parity", () => {
+  it("matches exact active/anchor results across forward, backward, and overlapping queries", () => {
+    const cues = [
+      { startMs: 1000, endMs: 5000, text: "A" },
+      { startMs: 2000, endMs: 3000, text: "B" },
+      { startMs: 4000, endMs: 6000, text: "C" },
+      { startMs: 8000, endMs: 9000, text: "D" },
+    ];
+    const idx = new SubtitleIndex(cues);
+    const probes = [0, 999, 1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 5000, 5500, 6000, 7000, 8000, 8500, 9000, 10000];
+    // Test forward sweep, backward sweep, and interleaved jumps.
+    for (const seq of [probes, [...probes].reverse(), [2500, 2600, 1200, 4500, 4600, 2100, 8100, 8200, 0]]) {
+      for (const t of seq) {
+        const expectedActive = cues.flatMap((c, i) => (c.startMs <= t && t < c.endMs ? [i] : []));
+        let expectedAnchor = -1;
+        for (let i = 0; i < cues.length; i++) if (cues[i]!.startMs <= t) expectedAnchor = i;
+        expect(idx.query(t)).toEqual({ activeIndices: expectedActive, anchorIndex: expectedAnchor });
+      }
+    }
+  });
+});

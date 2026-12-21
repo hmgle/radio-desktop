@@ -92,8 +92,10 @@ class RadioPlayer {
   // attachedGen tracks which playback generation currently owns audio events so
   // late events from an outgoing stream during fade-out can never hijack a new play.
   private attachedGen = 0;
+  private fadingOut = false;
   private mode: PlaybackMode = "live";
   private info: PlayInfo | null = null;
+  private activeSourceInfo: PlayInfo | null = null;
   private vodInfo: VodPlayInfo | null = null;
 
   // VOD timeline state
@@ -264,6 +266,9 @@ class RadioPlayer {
     a.addEventListener("ended", () => {
       if (this.attachedGen !== this.gen) return;
       if (this.mode === "vod") {
+        // Ignore EOF arriving while fading out to paused/idle so a paused VOD
+        // never auto-completes or advances the queue.
+        if (this.lastState !== "playing") return;
         this.finishVod(this.gen);
         return;
       }
@@ -276,30 +281,37 @@ class RadioPlayer {
     });
   }
 
+  private resetSessionFields(mode: PlaybackMode, clearHlsFallback: boolean) {
+    this.fadingOut = false;
+    this.mode = mode;
+    this.vodResumeSec = 0;
+    this.vodMeasuredDurationSec = 0;
+    this.pendingSeekSec = null;
+    this.seeking = false;
+    this.seekStartedAt = 0;
+    this.candIdx = 0;
+    this.candidateFails = 0;
+    this.reconnects = [];
+    this.reported = false;
+    this.error = "";
+    if (clearHlsFallback) this.hlsFallback.clear();
+  }
+
   /** Starts playing a live radio station from its candidate list. */
   play(info: PlayInfo) {
     const prevState = this.lastState;
     const prevLevel = this.level;
     this.gen++;
     this.clearTimer();
-    this.mode = "live";
+    if (this.info) this.reportSource(-1);
+    this.resetSessionFields("live", true);
     this.info = info;
     this.vodInfo = null;
-    this.vodResumeSec = 0;
-    this.vodMeasuredDurationSec = 0;
-    this.pendingSeekSec = null;
     this.playbackRate = 1.0;
-    this.seeking = false;
-    this.seekStartedAt = 0;
-    this.hlsFallback.clear();
-    this.error = "";
-    this.candIdx = 0;
-    this.candidateFails = 0;
-    this.reconnects = [];
-    this.reported = false;
-    this.reportSource(-1);
     if ((prevState === "playing" || prevState === "connecting") && prevLevel > 0) {
+      this.fadingOut = true;
       this.fade(0, FADE_OUT_MS, () => {
+        this.fadingOut = false;
         if (this.mode === "live" && this.info === info) this.loadCurrent("connecting");
       });
     } else {
@@ -312,18 +324,9 @@ class RadioPlayer {
     this.gen++;
     this.clearTimer();
     this.releaseSource();
-    this.mode = "live";
+    this.resetSessionFields("live", false);
     this.info = { station, candidates, sessionId: 0 };
     this.vodInfo = null;
-    this.vodResumeSec = 0;
-    this.vodMeasuredDurationSec = 0;
-    this.seeking = false;
-    this.seekStartedAt = 0;
-    this.candIdx = 0;
-    this.candidateFails = 0;
-    this.reconnects = [];
-    this.reported = false;
-    this.error = "";
     this.fadeGen++;
     this.level = 1;
     this.applyVolume();
@@ -337,27 +340,20 @@ class RadioPlayer {
     this.gen++;
     this.clearTimer();
     if (this.info) this.reportSource(-1);
-    this.mode = "vod";
+    this.resetSessionFields("vod", true);
     this.info = null;
     this.vodInfo = info;
     this.vodResumeSec = Math.max(0, info.startMs / 1000);
-    this.vodMeasuredDurationSec = 0;
     this.pendingSeekSec = this.vodResumeSec > 0 ? this.vodResumeSec : null;
     this.playbackRate = clampRate(info.rate);
-    this.seeking = false;
-    this.seekStartedAt = 0;
     this.vodCompletedNearEnd = false;
     this.lastPlaybackTimeSec = this.vodResumeSec;
     this.userJustSeeked = false;
-    this.hlsFallback.clear();
-    this.error = "";
-    this.candIdx = 0;
-    this.candidateFails = 0;
-    this.reconnects = [];
-    this.reported = false;
     this.emitTime();
     if ((prevState === "playing" || prevState === "connecting") && prevLevel > 0) {
+      this.fadingOut = true;
       this.fade(0, VOD_FADE_OUT_MS, () => {
+        this.fadingOut = false;
         if (this.mode === "vod" && this.vodInfo === info) this.loadCurrent("connecting");
       });
     } else {
@@ -370,20 +366,13 @@ class RadioPlayer {
     this.gen++;
     this.clearTimer();
     this.releaseSource();
-    this.mode = "vod";
+    this.resetSessionFields("vod", false);
     this.info = null;
     this.vodInfo = info;
     this.vodResumeSec = Math.max(0, info.startMs / 1000);
-    this.vodMeasuredDurationSec = 0;
     this.pendingSeekSec = this.vodResumeSec > 0 ? this.vodResumeSec : null;
     this.playbackRate = clampRate(info.rate);
-    this.seeking = false;
-    this.seekStartedAt = 0;
     this.vodCompletedNearEnd = false;
-    this.candIdx = 0;
-    this.candidateFails = 0;
-    this.reconnects = [];
-    this.error = "";
     this.fadeGen++;
     this.level = 1;
     this.applyVolume();
@@ -392,6 +381,11 @@ class RadioPlayer {
   }
 
   toggle() {
+    if (this.fadingOut) {
+      this.fadingOut = false;
+      this.stop();
+      return;
+    }
     switch (this.state) {
       case "playing":
         this.emit("paused");
@@ -744,7 +738,16 @@ class RadioPlayer {
   }
 
   private reportSource(candidate: number) {
-    if (this.info?.sessionId) this.onSource?.(this.info.sessionId, ++this.sourceID, candidate, this.info.station);
+    if (candidate < 0) {
+      const prev = this.activeSourceInfo;
+      this.activeSourceInfo = null;
+      if (prev?.sessionId) this.onSource?.(prev.sessionId, ++this.sourceID, -1, prev.station);
+      return;
+    }
+    if (this.info?.sessionId) {
+      this.activeSourceInfo = this.info;
+      this.onSource?.(this.info.sessionId, ++this.sourceID, candidate, this.info.station);
+    }
   }
 
   private releaseSource() {

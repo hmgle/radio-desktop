@@ -7,7 +7,7 @@ import { useRadio } from "../store";
 export function EqBars({ className = "", compact = false }: { className?: string; compact?: boolean }) {
   const ref = useRef<HTMLSpanElement>(null);
   const enabled = useSettings((s) => s.ready && s.value.playbackAnimations);
-  const obscured = useRadio((s) => s.nowPlayingOpen || s.dialog !== null);
+  const obscured = useRadio((s) => s.nowPlayingOpen || s.zenOpen || s.dialog !== null);
   useEffect(() => {
     const element = ref.current;
     if (!enabled || !element || (obscured && !element.closest('[role="dialog"]'))) return;

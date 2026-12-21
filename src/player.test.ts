@@ -700,3 +700,35 @@ it("preserves measured audio duration on finishVod even when episode lacks RSS d
   expect(durInCallback).toBe(100);
   expect(playerApi.durationSec()).toBe(100);
 });
+
+it("does not trigger finishVod when audio ends during pause fade-out", () => {
+  const ep = {
+    id: "ep-pause-eof", feedId: "f1", title: "Pause EOF", description: "", url: "https://example.test/vod.mp3",
+    positionMs: 0, durationMs: 100_000, completed: false, sourceOrder: 0,
+    feedTitle: "Show", feedAuthor: "Host", feedImage: "", saved: false, queued: false, inInbox: false, offlineAvailable: false,
+  };
+  const endedSpy = vi.fn();
+  playerApi.onVodEnded = endedSpy;
+  playerApi.playVod({ sessionId: 4, episode: ep, candidates: ["https://example.test/vod.mp3"], rate: 1, startMs: 0, skipIntroSec: 0, skipOutroSec: 0, completionSec: 0 });
+  audio.duration = 100;
+  audio.readyState = 4;
+  audio.dispatch("loadedmetadata");
+  audio.dispatch("playing");
+  playerApi.toggle(); // emits "paused" immediately while fading out
+  audio.currentTime = 100;
+  audio.dispatch("ended"); // EOF during 100ms pause fade must be ignored
+  expect(endedSpy).not.toHaveBeenCalled();
+  expect(playerApi.state).toBe("paused");
+});
+
+it("attributes source teardown to outgoing session when switching radio stations", () => {
+  const onSource = vi.fn();
+  playerApi.onSource = onSource;
+  playerApi.play({ ...info(["https://a/1"]), sessionId: 10 });
+  audio.dispatch("playing");
+  onSource.mockClear();
+  playerApi.play({ ...info(["https://b/1"]), sessionId: 20 });
+  // Teardown (-1) must be attributed to outgoing session 10, never incoming session 20.
+  expect(onSource.mock.calls.some((c) => c[0] === 10 && c[2] === -1)).toBe(true);
+  expect(onSource.mock.calls.some((c) => c[0] === 20 && c[2] === -1)).toBe(false);
+});

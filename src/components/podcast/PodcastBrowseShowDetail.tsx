@@ -67,17 +67,13 @@ export function PodcastBrowseShowDetail() {
     }));
   }, [data?.episodes]);
 
-  const episodes = useMemo(() => {
+  // Pre-sort once per (indexedEpisodes, sort) with a cached Intl.Collator;
+  // subsequent search keystrokes only filter (preserving sort order in O(N)).
+  const sortedEpisodes = useMemo(() => {
     if (indexedEpisodes.length === 0) return [];
-    const needle = query.trim().toLowerCase();
-    const filtered = needle
-      ? indexedEpisodes.filter(
-          (item) => item.titleLower.includes(needle) || item.descLower.includes(needle),
-        )
-      : [...indexedEpisodes];
-
+    const copy = [...indexedEpisodes];
     if (sort === "newest") {
-      filtered.sort((a, b) => {
+      copy.sort((a, b) => {
         const cmp = compareIndexedPublished(b, a);
         if (cmp !== 0) return cmp;
         if (a.ep.published && !b.ep.published) return -1;
@@ -85,7 +81,7 @@ export function PodcastBrowseShowDetail() {
         return (a.ep.sourceOrder ?? 0) - (b.ep.sourceOrder ?? 0);
       });
     } else if (sort === "oldest") {
-      filtered.sort((a, b) => {
+      copy.sort((a, b) => {
         const cmp = compareIndexedPublished(a, b);
         if (cmp !== 0) return cmp;
         if (a.ep.published && !b.ep.published) return -1;
@@ -93,10 +89,25 @@ export function PodcastBrowseShowDetail() {
         return (b.ep.sourceOrder ?? 0) - (a.ep.sourceOrder ?? 0);
       });
     } else if (sort === "title") {
-      filtered.sort((a, b) => a.ep.title.localeCompare(b.ep.title));
+      const collator = new Intl.Collator(undefined, { sensitivity: "base" });
+      copy.sort((a, b) => collator.compare(a.ep.title, b.ep.title));
     }
-    return filtered.map((item) => item.ep);
-  }, [indexedEpisodes, query, sort]);
+    return copy;
+  }, [indexedEpisodes, sort]);
+
+  const episodes = useMemo(() => {
+    if (sortedEpisodes.length === 0) return [];
+    const needle = query.trim().toLowerCase();
+    if (!needle) return sortedEpisodes.map((item) => item.ep);
+    const out: typeof sortedEpisodes[number]["ep"][] = [];
+    for (let i = 0; i < sortedEpisodes.length; i++) {
+      const item = sortedEpisodes[i]!;
+      if (item.titleLower.includes(needle) || item.descLower.includes(needle)) {
+        out.push(item.ep);
+      }
+    }
+    return out;
+  }, [sortedEpisodes, query]);
 
   const virtual = useVirtualList(listRef, episodes.length, BROWSE_ROW_STRIDE);
 

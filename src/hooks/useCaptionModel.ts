@@ -3,7 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 import type { PodcastSubtitleState, PodcastTranscriptCue } from "../mygo";
 import { usePlaybackTime } from "../stores/playbackTime";
 import { usePodcast } from "../stores/podcast";
-import { SubtitleIndex } from "../utils/subtitles";
+import { getSubtitleIndex, type SubtitleIndex } from "../utils/subtitles";
 
 export const EMPTY_CAPTION_CUES: PodcastTranscriptCue[] = [];
 
@@ -67,7 +67,7 @@ export function deriveCaptionSnapshot(
       ? Math.min(100, Math.round((jobForThis.coveredWindows / jobForThis.totalWindows) * 100))
       : undefined;
 
-  const idx = opts.index ?? new SubtitleIndex(cues);
+  const idx = opts.index ?? getSubtitleIndex(cues);
   const { activeIndices, anchorIndex } = idx.query(positionMs);
 
   let primaryText = "";
@@ -117,7 +117,6 @@ export function deriveCaptionSnapshot(
 
 export function useCaptionModel(episodeId: string, opts: { autoLoad?: boolean } = {}) {
   const { autoLoad = false } = opts;
-  const currentTime = usePlaybackTime((s) => s.currentTime);
   const { cues, loading, error, job } = usePodcast(
     useShallow((s) => ({
       cues: s.transcriptEpisodeId === episodeId ? s.transcript : EMPTY_CAPTION_CUES,
@@ -135,11 +134,19 @@ export function useCaptionModel(episodeId: string, opts: { autoLoad?: boolean } 
     }
   }, [autoLoad, episodeId]);
 
-  const index = useMemo(() => new SubtitleIndex(cues), [cues]);
-  const snapshot = useMemo(
-    () => deriveCaptionSnapshot(cues, currentTime * 1000, { episodeId, loading, error, job, index }),
-    [cues, currentTime, episodeId, loading, error, job, index],
-  );
+  const index = useMemo(() => getSubtitleIndex(cues), [cues]);
+  // Subscribe to derived active cue signature rather than raw 4-10Hz currentTime
+  // so PodcastSubtitleBar only re-renders on actual cue transitions.
+  const cueSig = usePlaybackTime((s) => {
+    if (!episodeId || cues.length === 0) return "";
+    const { activeIndices, anchorIndex } = index.query(s.currentTime * 1000);
+    return `${activeIndices.join(",")}|${anchorIndex}`;
+  });
+  const snapshot = useMemo(() => {
+    const posMs = usePlaybackTime.getState().currentTime * 1000;
+    return deriveCaptionSnapshot(cues, posMs, { episodeId, loading, error, job, index });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cues, cueSig, episodeId, loading, error, job, index]);
 
   return {
     cues,

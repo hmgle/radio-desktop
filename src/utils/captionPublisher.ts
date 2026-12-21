@@ -4,7 +4,7 @@ import { Service, events, type CaptionFrame, type PodcastSubtitleState, type Pod
 import { useRadio } from "../store";
 import { usePlaybackTime } from "../stores/playbackTime";
 import { usePodcast } from "../stores/podcast";
-import { SubtitleIndex } from "./subtitles";
+import { getSubtitleIndex, type SubtitleIndex } from "./subtitles";
 
 const LOOKAHEAD_BEFORE = 2;
 const LOOKAHEAD_AFTER = 8;
@@ -16,7 +16,7 @@ export function sliceLookaheadCues(
   index?: SubtitleIndex,
 ): PodcastTranscriptCue[] {
   if (cues.length === 0) return [];
-  const idx = index ?? new SubtitleIndex(cues);
+  const idx = index ?? getSubtitleIndex(cues);
   const { activeIndices, anchorIndex } = idx.query(positionMs);
   const pivot = activeIndices.length > 0 ? activeIndices[0]! : anchorIndex >= 0 ? anchorIndex : 0;
   const start = Math.max(0, pivot - LOOKAHEAD_BEFORE);
@@ -37,7 +37,7 @@ export function buildCaptionFrame(params: {
   job: PodcastSubtitleState | null;
   index?: SubtitleIndex;
 }): CaptionFrame {
-  const index = params.index ?? new SubtitleIndex(params.cues);
+  const index = params.index ?? getSubtitleIndex(params.cues);
   const snap = deriveCaptionSnapshot(params.cues, params.positionMs, {
     episodeId: params.episodeId,
     loading: params.loading,
@@ -82,23 +82,17 @@ export function CaptionPublisher() {
   useEffect(() => {
     if (!overlayOpen) return;
 
-    let cachedCues: PodcastTranscriptCue[] | null = null;
-    let cachedIndex: SubtitleIndex | undefined;
-    const getIndex = (cues: PodcastTranscriptCue[]) => {
-      if (cues !== cachedCues) {
-        cachedCues = cues;
-        cachedIndex = new SubtitleIndex(cues);
-      }
-      return cachedIndex!;
-    };
-
+    let lastLoadedEpisodeId = "";
     const publish = () => {
       const r = useRadio.getState();
       const pt = usePlaybackTime.getState();
       const pod = usePodcast.getState();
       const episodeId = r.mediaKind === "podcast" && r.episode && !r.podcastEphemeral ? r.episode.id : "";
-      if (episodeId && pod.transcriptEpisodeId !== episodeId && !pod.transcriptLoading) {
+      if (episodeId && pod.transcriptEpisodeId !== episodeId && !pod.transcriptLoading && lastLoadedEpisodeId !== episodeId) {
+        lastLoadedEpisodeId = episodeId;
         void pod.loadTranscript(episodeId);
+      } else if (!episodeId) {
+        lastLoadedEpisodeId = "";
       }
       const cues = episodeId && pod.transcriptEpisodeId === episodeId ? pod.transcript : [];
       const frame = buildCaptionFrame({
@@ -112,7 +106,7 @@ export function CaptionPublisher() {
         loading: episodeId !== "" && pod.transcriptEpisodeId === episodeId && pod.transcriptLoading,
         error: episodeId !== "" && pod.transcriptEpisodeId === episodeId ? pod.transcriptError : "",
         job: pod.subtitleJob,
-        index: getIndex(cues),
+        index: getSubtitleIndex(cues),
       });
       void Service.publishCaptionFrame?.(frame)?.catch(() => {});
     };
@@ -120,23 +114,54 @@ export function CaptionPublisher() {
     publish();
 
     let lastEpisodeId = useRadio.getState().episode?.id ?? "";
+    let lastEpisodeTitle = useRadio.getState().episode?.title ?? "";
+    let lastEphemeral = useRadio.getState().podcastEphemeral;
     let lastPlayState = useRadio.getState().playState;
     let lastMediaKind = useRadio.getState().mediaKind;
     let lastRate = usePlaybackTime.getState().playbackRate;
     let lastTimeSec = usePlaybackTime.getState().currentTime;
 
+    const initPod = usePodcast.getState();
+    let lastTranscript = initPod.transcript;
+    let lastTranscriptEp = initPod.transcriptEpisodeId;
+    let lastTranscriptLoading = initPod.transcriptLoading;
+    let lastTranscriptError = initPod.transcriptError;
+    let lastSubtitleJob = initPod.subtitleJob;
+
     const unsubRadio = useRadio.subscribe((s) => {
       const epId = s.episode?.id ?? "";
-      if (epId !== lastEpisodeId || s.playState !== lastPlayState || s.mediaKind !== lastMediaKind) {
+      const epTitle = s.episode?.title ?? "";
+      if (
+        epId !== lastEpisodeId ||
+        epTitle !== lastEpisodeTitle ||
+        s.podcastEphemeral !== lastEphemeral ||
+        s.playState !== lastPlayState ||
+        s.mediaKind !== lastMediaKind
+      ) {
         lastEpisodeId = epId;
+        lastEpisodeTitle = epTitle;
+        lastEphemeral = s.podcastEphemeral;
         lastPlayState = s.playState;
         lastMediaKind = s.mediaKind;
         publish();
       }
     });
 
-    const unsubPod = usePodcast.subscribe(() => {
-      publish();
+    const unsubPod = usePodcast.subscribe((p) => {
+      if (
+        p.transcript !== lastTranscript ||
+        p.transcriptEpisodeId !== lastTranscriptEp ||
+        p.transcriptLoading !== lastTranscriptLoading ||
+        p.transcriptError !== lastTranscriptError ||
+        p.subtitleJob !== lastSubtitleJob
+      ) {
+        lastTranscript = p.transcript;
+        lastTranscriptEp = p.transcriptEpisodeId;
+        lastTranscriptLoading = p.transcriptLoading;
+        lastTranscriptError = p.transcriptError;
+        lastSubtitleJob = p.subtitleJob;
+        publish();
+      }
     });
 
     const unsubTime = usePlaybackTime.subscribe((t) => {

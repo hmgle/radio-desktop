@@ -52,6 +52,11 @@ export class SubtitleIndex {
   private readonly cues: PodcastTranscriptCue[];
   private readonly maxEnd: Float64Array;
   private readonly leaves: number;
+  // O(1) interval cache for consecutive monotonic playback ticks within the same cue window.
+  private cacheValid = false;
+  private cacheLo = 0;
+  private cacheHi = 0;
+  private cacheResult: CueLookupResult = { activeIndices: [], anchorIndex: -1 };
 
   constructor(cues: PodcastTranscriptCue[]) {
     this.cues = cues;
@@ -110,13 +115,54 @@ export class SubtitleIndex {
     if (this.cues.length === 0) {
       return { activeIndices: [], anchorIndex: -1 };
     }
+    if (this.cacheValid && positionMs >= this.cacheLo && positionMs < this.cacheHi) {
+      return this.cacheResult;
+    }
     const upper = this.upperBound(positionMs);
     const activeIndices: number[] = [];
     if (upper > 0) {
       this.collect(1, 0, this.leaves, upper, positionMs, activeIndices);
     }
-    return { activeIndices, anchorIndex: upper - 1 };
+    const anchorIndex = upper - 1;
+    // Compute exact validity bounds [lo, hi) for this result:
+    // - lo: max(startMs of anchor/active, endMs of any ended cue <= positionMs is bounded by positionMs itself when empty)
+    // - hi: min(next cue's startMs, min endMs among activeIndices)
+    let lo = anchorIndex >= 0 ? this.cues[anchorIndex]!.startMs : -Infinity;
+    if (activeIndices.length === 0) {
+      lo = positionMs;
+    } else if (lo < positionMs) {
+      // Safe lower bound: no cue can start or end inside [positionMs, hi), and
+      // backward queries < lo miss and recompute accurately.
+      lo = positionMs;
+    }
+    let hi = upper < this.cues.length ? this.cues[upper]!.startMs : Infinity;
+    for (let i = 0; i < activeIndices.length; i++) {
+      const endMs = this.cues[activeIndices[i]!]!.endMs;
+      if (endMs < hi) hi = endMs;
+    }
+    const result: CueLookupResult = { activeIndices, anchorIndex };
+    if (lo < hi) {
+      this.cacheValid = true;
+      this.cacheLo = lo;
+      this.cacheHi = hi;
+      this.cacheResult = result;
+    } else {
+      this.cacheValid = false;
+    }
+    return result;
   }
+}
+
+const subtitleIndexCache = new WeakMap<PodcastTranscriptCue[], SubtitleIndex>();
+
+/** Returns a shared cached SubtitleIndex for the given immutable cue array. */
+export function getSubtitleIndex(cues: PodcastTranscriptCue[]): SubtitleIndex {
+  let idx = subtitleIndexCache.get(cues);
+  if (!idx) {
+    idx = new SubtitleIndex(cues);
+    subtitleIndexCache.set(cues, idx);
+  }
+  return idx;
 }
 
 function compareCueTime(a: PodcastTranscriptCue, b: PodcastTranscriptCue): number {

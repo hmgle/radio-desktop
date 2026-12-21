@@ -6,10 +6,10 @@ import { Service, type PodcastBookmark, type PodcastChapter, type PodcastTranscr
 import { useSettings } from "../settings";
 import {
   clampSubtitleFontSize,
+  getSubtitleIndex,
   isSpeechSetupError,
   SUBTITLE_FONT_SIZE_MAX,
   SUBTITLE_FONT_SIZE_MIN,
-  SubtitleIndex,
   subtitleTextStyle,
 } from "../utils/subtitles";
 import { estimateSubtitleCueHeight, VirtualHeightIndex } from "../utils/virtualHeightIndex";
@@ -647,17 +647,19 @@ function EpisodeDetails() {
 function ChaptersPanel({ episodeId }: { episodeId: string }) {
   const chapters = usePodcast((s) => (s.chaptersEpisodeId === episodeId ? s.chapters : EMPTY_CHAPTERS));
   const loading = usePodcast((s) => s.chaptersEpisodeId === episodeId && s.chaptersLoading);
-  const currentTime = usePlaybackTime((s) => s.currentTime);
   const seekPodcast = useRadio((s) => s.seekPodcast);
+  // Derive activeIdx inside selector so playback ticks only re-render on chapter boundaries.
+  const activeIdx = usePlaybackTime((s) => {
+    const curMs = s.currentTime * 1000;
+    let idx = -1;
+    for (let i = 0; i < chapters.length; i++) {
+      if (chapters[i]!.positionMs <= curMs) idx = i;
+    }
+    return idx;
+  });
 
   if (loading) return <p className="text-xs text-neutral-500">{m.loading()}</p>;
   if (chapters.length === 0) return <p className="text-xs text-neutral-500">{m.podcastNoChapters()}</p>;
-
-  const curMs = currentTime * 1000;
-  let activeIdx = -1;
-  for (let i = 0; i < chapters.length; i++) {
-    if (chapters[i]!.positionMs <= curMs) activeIdx = i;
-  }
 
   return (
     <div className="space-y-1">
@@ -684,13 +686,14 @@ function ChaptersPanel({ episodeId }: { episodeId: string }) {
 
 function BookmarksPanel({ episodeId }: { episodeId: string }) {
   const bookmarks = usePodcast((s) => (s.bookmarksEpisodeId === episodeId ? s.bookmarks : EMPTY_BOOKMARKS));
-  const currentTime = usePlaybackTime((s) => s.currentTime);
+  const currentSec = usePlaybackTime((s) => Math.floor(Math.max(0, s.currentTime)));
   const seekPodcast = useRadio((s) => s.seekPodcast);
   const [note, setNote] = useState("");
 
   const add = async (e: React.FormEvent) => {
     e.preventDefault();
-    await usePodcast.getState().addBookmark(episodeId, Math.round(currentTime * 1000), note);
+    const posMs = Math.round(usePlaybackTime.getState().currentTime * 1000);
+    await usePodcast.getState().addBookmark(episodeId, posMs, note);
     setNote("");
   };
 
@@ -705,7 +708,7 @@ function BookmarksPanel({ episodeId }: { episodeId: string }) {
           className="h-8 min-w-0 flex-1 rounded-lg border border-neutral-300 bg-white px-2.5 text-xs outline-none focus:border-[var(--accent)] dark:border-neutral-700 dark:bg-neutral-800"
         />
         <button type="submit" className="h-8 rounded-lg bg-[var(--accent)] px-3 text-xs font-medium text-white">
-          {m.podcastAddBookmark()} ({formatTimeSec(currentTime)})
+          {m.podcastAddBookmark()} ({formatTimeSec(currentSec)})
         </button>
       </form>
 
@@ -874,7 +877,7 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
   const prevPrimaryIdxRef = useRef<number>(-1);
   const rowResizeObserverRef = useRef<ResizeObserver | null>(null);
 
-  const index = useMemo(() => new SubtitleIndex(cues), [cues]);
+  const index = useMemo(() => getSubtitleIndex(cues), [cues]);
   const stableKeys = useMemo(() => buildStableCueKeys(cues), [cues]);
 
   // Subscribe to a derived active-cue signature rather than raw currentTime so
@@ -1312,7 +1315,6 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
     trimmedSearch,
     primaryVisibleIdx,
     centerCue,
-    activeSig,
     needsFollowJump,
     effectiveViewportHeight,
   ]);
@@ -1752,11 +1754,9 @@ function EpisodeShareButtons({
   episode: import("../mygo").PodcastEpisodeDetail;
   subscriptionUrl: string;
 }) {
-  const currentTime = usePlaybackTime((s) => s.currentTime);
+  const sec = usePlaybackTime((s) => Math.floor(Math.max(0, s.currentTime)));
   const feedUrl = usePodcast((s) => s.feeds.find((f) => f.id === episode.feedId)?.url) || subscriptionUrl;
   if (!feedUrl) return null;
-
-  const sec = Math.floor(Math.max(0, currentTime));
   const copyLink = async (withTime: boolean) => {
     const uri = buildPodcastEpisodeShareLink({
       feedUrl,

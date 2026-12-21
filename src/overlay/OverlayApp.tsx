@@ -8,7 +8,7 @@ import {
   type OverlayStateEvent,
   type Settings,
 } from "../mygo";
-import { normalizeSubtitleFontFamily, SUBTITLE_FONT_STACKS, SubtitleIndex } from "../utils/subtitles";
+import { getSubtitleIndex, normalizeSubtitleFontFamily, SUBTITLE_FONT_STACKS } from "../utils/subtitles";
 import { extrapolatePositionMs, nextCueBoundaryDelayMs, resolveOverlayCue } from "./clock";
 
 interface TimedFrame {
@@ -44,9 +44,20 @@ export function OverlayApp() {
 
   // Subscribe exclusively to captionFrame, overlayState, and settingsChanged.
   useEffect(() => {
-    const offFrame = events.captionFrame.on((frame) => {
-      setTimed({ frame, receivedAt: performance.now() });
-    });
+    const applyFrame = (frame: CaptionFrame) => {
+      setTimed((prev) => {
+        if (
+          frame.seq > 0 &&
+          prev.frame.seq > 0 &&
+          frame.episodeId === prev.frame.episodeId &&
+          frame.seq <= prev.frame.seq
+        ) {
+          return prev;
+        }
+        return { frame, receivedAt: performance.now() };
+      });
+    };
+    const offFrame = events.captionFrame.on(applyFrame);
     const offState = events.overlayState.on((st) => {
       setOverlayState(st);
     });
@@ -58,7 +69,7 @@ export function OverlayApp() {
     void Service.getCaptionOverlayFrame()
       .then((frame) => {
         if (frame && frame.seq > 0) {
-          setTimed({ frame, receivedAt: performance.now() });
+          applyFrame(frame);
         }
       })
       .catch(() => {});
@@ -70,7 +81,7 @@ export function OverlayApp() {
   }, []);
 
   const cues = timed.frame.cues ?? [];
-  const index = useMemo(() => new SubtitleIndex(cues), [cues]);
+  const index = useMemo(() => getSubtitleIndex(cues), [cues]);
   const posMs = useMemo(
     () => extrapolatePositionMs(timed.frame.clock, timed.receivedAt, performance.now()),
     // Re-evaluate only on new frame or scheduled cue-boundary tick.
