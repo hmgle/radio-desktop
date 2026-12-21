@@ -75,20 +75,33 @@ type EpisodeDetail struct {
 	HasRemoteChapters bool      `json:"hasRemoteChapters"`
 }
 
-// DecodeParams rejects unknown keys and null (including null guards).
+// DecodeParams rejects unknown or duplicate keys and null (including null guards).
 func DecodeParams(raw json.RawMessage, dst any) error {
 	if len(raw) == 0 {
 		raw = []byte("{}")
 	}
 	bad := NewError(CodeInvalidArgument, "invalid or unknown argument")
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+	// Inspect each member before decoding. A map would silently discard an
+	// earlier null or conflicting value when the same key appears twice.
+	members := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := members.Token(); err != nil || tok != json.Delim('{') {
 		return bad
 	}
-	for _, value := range fields {
-		if string(value) == "null" {
+	seen := map[string]bool{}
+	for members.More() {
+		tok, err := members.Token()
+		key, ok := tok.(string)
+		if err != nil || !ok || seen[key] {
 			return bad
 		}
+		seen[key] = true
+		var value json.RawMessage
+		if members.Decode(&value) != nil || string(value) == "null" {
+			return bad
+		}
+	}
+	if !json.Valid(raw) {
+		return bad
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()

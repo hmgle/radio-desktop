@@ -216,3 +216,26 @@ func TestFeedMaintenanceValidation(t *testing.T) {
 		t.Fatal("refresh must use slow lane")
 	}
 }
+
+func TestMaintenanceRejectsInvalidArgumentsBeforeDial(t *testing.T) {
+	m := mcpServer{}
+	for _, method := range []string{"settings.get", "settings.update", "feeds.refresh", "feeds.unsubscribe", "feeds.settings.get", "feeds.settings.update", "downloads.stats", "downloads.remove"} {
+		spec := methods[method]
+		if spec.capability != method || spec.slow != (method == "feeds.refresh" || method == "downloads.stats" || method == "downloads.remove") {
+			t.Fatal(method, spec)
+		}
+		for _, raw := range []string{`null`, `{"unknown":true}`, `{"feedId":null}`, `{"episodeId":null}`, `{"patch":null}`} {
+			if got := m.invokeTool(t.Context(), spec.tool, []byte(raw)); got["isError"] != true {
+				t.Fatal(method, raw, got)
+			}
+		}
+	}
+	for _, patch := range []string{`{"language":null,"language":"en"}`, `{"language":"en","language":"system"}`, `{"language":"en"} {}`, `{"Language":"en"}`, `{}`, `null`} {
+		if _, _, err := parsePodcastArgs([]string{"settings", "update", "--patch", patch}); err == nil {
+			t.Fatal(patch)
+		}
+	}
+	if _, _, err := parsePodcastArgs([]string{"settings", "update", "--patch", `{"language":"en"}`, "--patch", `{"language":"en"}`}); err == nil {
+		t.Fatal("duplicate --patch")
+	}
+}
