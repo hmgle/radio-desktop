@@ -40,12 +40,18 @@ func RunCLI(args []string, opts CLIOptions) int {
 
 	jsonOut := false
 	cleaned := make([]string, 0, len(args))
-	for _, a := range args {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
 		if a == "--json" {
 			jsonOut = true
 			continue
 		}
 		cleaned = append(cleaned, a)
+		// A separate note value is literal, even if it looks like a global flag.
+		if cleaned[0] == "bookmarks" && (a == "--note" || a == "-note") && i+1 < len(args) {
+			i++
+			cleaned = append(cleaned, args[i])
+		}
 	}
 	if len(cleaned) == 0 {
 		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "missing command"), 2)
@@ -86,7 +92,7 @@ func RunCLI(args []string, opts CLIOptions) int {
 		return runStations(ctx, client, rest, stdout, stderr, jsonOut)
 	case "favorites":
 		return runFavorites(ctx, client, rest, stdout, stderr, jsonOut)
-	case "speech", "transcription", "resolve", "capabilities", "feeds", "podcasts", "episodes", "transcripts":
+	case "bookmarks", "speech", "transcription", "resolve", "capabilities", "feeds", "podcasts", "episodes", "transcripts":
 		return runPodcastCommand(ctx, client, cleaned, stdout, stderr, jsonOut)
 	case "queue":
 		return runQueue(ctx, client, rest, stdout, stderr, jsonOut)
@@ -818,6 +824,10 @@ Library & query commands (read-only queries run in Go without waking the WebView
   favorites list [--limit N] [--offset N]
   favorites add|remove <uuid>
   capabilities
+  bookmarks list <episode_id> [--limit N] [--offset N]
+  bookmarks add <episode_id> --at <seconds|duration|MM:SS|HH:MM:SS> [--note TEXT] [--allow-duplicate]
+  bookmarks edit <bookmark_id> --note TEXT  Replace the full note (empty clears it)
+  bookmarks delete <bookmark_id>
   speech doctor|models                     Check local ASR readiness or list selectable models
   transcription fetch <episode_id>         Fetch and cache RSS captions without starting ASR
   transcription start|cancel <episode_id>  Start local ASR from zero or request cancellation

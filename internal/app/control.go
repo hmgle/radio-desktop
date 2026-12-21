@@ -627,6 +627,9 @@ func episodePlaybackError(err error) error {
 func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 	return func(ctx context.Context, method string, rawParams json.RawMessage) (any, bool, error) {
 		switch method {
+		case "bookmarks.list", "bookmarks.add", "bookmarks.edit", "bookmarks.delete":
+			out, err := s.controlBookmarks(ctx, method, rawParams)
+			return out, true, err
 		case "links.resolve":
 			var p control.LinkParams
 			if err := control.DecodeParams(rawParams, &p); err != nil {

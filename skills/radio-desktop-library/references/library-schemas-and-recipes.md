@@ -12,6 +12,10 @@
 | Inspect subscription | `get_feed` | `feeds get ID --json` |
 | Search episodes | `search_episodes` | `episodes search [query] [--feed-id ID] [--view VIEW] [--status STATUS] [--downloaded-only] [--limit N] [--offset N] --json` |
 | Notes and embedded chapters | `get_episode` | `episodes get ID --json` |
+| Read personal bookmarks | `list_bookmarks` {episodeId, limit?, offset?} | `bookmarks list EPISODE_ID [--limit N] [--offset N] --json` |
+| Bookmark a timestamp | `add_bookmark` {episodeId, positionMs, note?, allowDuplicate?} | `bookmarks add EPISODE_ID --at 12:30 [--note TEXT] [--allow-duplicate] --json` |
+| Replace a note | `edit_bookmark` {bookmarkId, note} | `bookmarks edit BOOKMARK_ID --note TEXT --json` |
+| Delete a bookmark | `delete_bookmark` {bookmarkId} | `bookmarks delete BOOKMARK_ID --json` |
 | Apple directory | `search_podcasts` | `podcasts search QUERY [--country CC] [--limit N] --json` |
 | Public preview | `preview_podcast` | `podcasts preview CANDIDATE_ID --json` |
 | Save subscription | `subscribe_podcast` | `podcasts subscribe PREVIEW_ID --json` |

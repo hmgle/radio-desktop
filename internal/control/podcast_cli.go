@@ -19,6 +19,9 @@ func parsePodcastArgs(args []string) (string, any, error) {
 	if len(args) < 2 {
 		return "", nil, bad
 	}
+	if args[0] == "bookmarks" {
+		return parseBookmarkCommand(args)
+	}
 	if args[0] == "resolve" {
 		if len(args) != 2 || strings.TrimSpace(args[1]) == "" || strings.HasPrefix(args[1], "-") {
 			return "", nil, bad

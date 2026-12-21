@@ -1,6 +1,7 @@
 package control
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -22,7 +23,8 @@ func (p methodProbe) Dial(context.Context) (net.Conn, error) {
 	go func() {
 		defer server.Close()
 		var req Request
-		if json.NewDecoder(server).Decode(&req) == nil {
+		line, err := readBoundedLine(bufio.NewReader(server), MaxMessageBytes)
+		if err == nil && json.Unmarshal(line, &req) == nil {
 			p.calls <- req
 			_ = json.NewEncoder(server).Encode(Response{OK: true, Data: struct{}{}})
 		}
@@ -93,6 +95,10 @@ func TestClientMethodCoverage(t *testing.T) {
 		"playback.seek":        {"seek +5s", `{"deltaMs":5000}`, "playback"},
 		"playback.seek_to":     {"seek-to 3", `{"positionMs":3000}`, "playback"},
 		"playback.rate":        {"rate 2", `{"rate":2}`, "playback"},
+		"bookmarks.list":       {"bookmarks list id", `{"episodeId":"id"}`, "readonly"},
+		"bookmarks.add":        {"bookmarks add id --at 0", `{"episodeId":"id","positionMs":0}`, "write"},
+		"bookmarks.edit":       {"bookmarks edit id --note hello", `{"bookmarkId":"id","note":"hello"}`, "write"},
+		"bookmarks.delete":     {"bookmarks delete id", `{"bookmarkId":"id"}`, "write"},
 		"links.resolve":        {"resolve link", `{"link":"link"}`, "readonly"},
 		"stations.search":      {"stations search jazz", `{"query":"jazz"}`, "readonly"},
 		"stations.play":        {"stations play id", `{"stationUuid":"id"}`, "playback"},

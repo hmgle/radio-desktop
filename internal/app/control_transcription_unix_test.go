@@ -37,20 +37,7 @@ func TestShareLinkToTranscriptOverIPC(t *testing.T) {
 		t.Error("unexpected ASR preflight")
 		return speech.ErrModel
 	}
-	dir, err := os.MkdirTemp("/tmp", "rdc-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
-	tr, err := control.NewUnixTransport(filepath.Join(dir, "test.sock"), io.Discard)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := control.NewServer(tr, ControlBackend(s), ControlExtendedHandler(s))
-	if err := server.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer server.Close()
+	tr := serveTestDesktop(t, s)
 	cli := func(want string, args ...string) {
 		t.Helper()
 		var buf bytes.Buffer
@@ -86,4 +73,23 @@ func TestShareLinkToTranscriptOverIPC(t *testing.T) {
 	if requests.Load() != 1 {
 		t.Fatal(requests.Load())
 	}
+}
+
+func serveTestDesktop(t *testing.T, s *Service) control.Transport {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "rdc-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	tr, err := control.NewUnixTransport(filepath.Join(dir, "test.sock"), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := control.NewServer(tr, ControlBackend(s), ControlExtendedHandler(s))
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(server.Close)
+	return tr
 }

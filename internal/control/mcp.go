@@ -89,10 +89,11 @@ func RunMCP(args []string, opts MCPOptions) int {
 			fmt.Fprint(stderr, `Usage: radio-desktop mcp [--allow-playback] [--allow-library-writes] [--allow-downloads] [--allow-transcription] [--allow-discovery] [--allow-subscriptions]
 
 Runs an MCP stdio server backed by Radio Desktop's local control IPC.
-By default only read-only tools are exposed. Pass --allow-playback to enable
-explicit playback controls (no toggle), --allow-library-writes to enable
-favorites and queue edits, and --allow-downloads to enable podcast download
-enqueue, pause, and cancel actions. --allow-discovery enables Apple search
+By default only read-only tools are exposed, including personal bookmarks
+with redacted, bounded notes. --allow-playback enables playback controls
+(no toggle). --allow-library-writes enables favorites and queue edits plus
+bookmark creation, editing and deletion. --allow-downloads enables podcast
+download enqueue, pause and cancel. --allow-discovery enables Apple search
 and public feed previews. --allow-subscriptions enables writes by preview ID.
 --allow-transcription permits fetching feed captions and starting or cancelling
 local ASR. Model installation and removal remain in the desktop app.
@@ -676,6 +677,12 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 			"discovery":     m.allowDiscovery,
 			"subscriptions": m.allowSubscriptions,
 		}}, nil)
+	case "list_bookmarks", "add_bookmark", "edit_bookmark", "delete_bookmark":
+		p, err := DecodeBookmarkRequest(rpcMethod, rawArgs)
+		if err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		rpcParams = p
 	case "get_playback": // No parameters.
 
 	case "speech_doctor", "list_speech_models", "get_transcription_status",

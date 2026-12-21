@@ -115,6 +115,9 @@ func podcastTools() []mcpToolDef {
 		}
 		return mcpToolDef{Name: name, Description: desc, InputSchema: schema}
 	}
+	bookmarks := page(maxBookmarkPage)
+	bookmarks["episodeId"] = str
+	note := map[string]any{"type": "string", "maxLength": maxNoteRunes}
 	feeds := page(200)
 	feeds["query"] = map[string]any{"type": "string"}
 	episodes := page(200)
@@ -130,6 +133,12 @@ func podcastTools() []mcpToolDef {
 	transcripts["episodeIds"] = map[string]any{"type": "array", "items": str, "minItems": 1, "maxItems": 200}
 	transcripts["maxEpisodes"] = map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 25}
 	return []mcpToolDef{
+		tool("list_bookmarks", "Read personal bookmarks on a subscribed episode. Never write notes back when noteRedacted or noteTruncated is true.", bookmarks, "episodeId"),
+		tool("add_bookmark", "Bookmark a subscribed episode without seeking. Reuses an identical timestamp and trimmed note unless allowDuplicate is true.", map[string]any{
+			"episodeId": str, "positionMs": map[string]any{"type": "integer", "minimum": 0, "maximum": maxBookmarkPositionMs}, "note": note, "allowDuplicate": boolean,
+		}, "episodeId", "positionMs"),
+		tool("edit_bookmark", "Replace the entire note with user-provided text. An empty string clears it. Never copy incomplete notes.", map[string]any{"bookmarkId": str, "note": note}, "bookmarkId", "note"),
+		tool("delete_bookmark", "Delete one bookmark by ID on a subscribed episode.", map[string]any{"bookmarkId": str}, "bookmarkId"),
 		tool("speech_doctor", "Check local ASR platform, runtime, FFmpeg and selected model readiness. Does not install anything.", map[string]any{}),
 		tool("list_speech_models", "List selectable local ASR models. Presence includes shared VAD files.", map[string]any{}),
 		tool("fetch_feed_transcript", "Fetch and cache RSS VTT/SRT for one subscription before considering ASR. Protects complete captions.", map[string]any{"episodeId": str}, "episodeId"),
