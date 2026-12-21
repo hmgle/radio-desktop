@@ -13,6 +13,8 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/netproxy"
+
+	"radio-desktop/internal/buildinfo"
 )
 
 // EventMediaCommand carries a media-key or menu action to the frontend:
@@ -347,7 +349,7 @@ func fetchArtworkWithClient(parent context.Context, rawURL string, client *http.
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("User-Agent", buildinfo.UserAgent())
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err

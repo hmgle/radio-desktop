@@ -149,9 +149,10 @@ jobs:
           hdiutil attach "${images[0]}" -readonly -nobrowse -mountpoint "$mountpoint"
           trap 'hdiutil detach "$mountpoint"' EXIT
           cmp "build/darwin-$arch/$binary" "$mountpoint/$binary"
-          # Manual source_ref builds can target tags from before mygo.config.ts.
-          config=mygo.base.json
-          if [[ -f mygo.json ]]; then config=mygo.json; fi
+          # Manual source_ref builds can target older config locations.
+          config=internal/buildinfo/mygo.base.json
+          if [[ ! -f "$config" ]]; then config=mygo.base.json; fi
+          if [[ ! -f "$config" ]]; then config=mygo.json; fi
           version=$(jq -r .version "$config")
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$mountpoint/radio-desktop.app/Contents/Info.plist")" = "$version"
           codesign --verify --deep --strict "$mountpoint/radio-desktop.app"

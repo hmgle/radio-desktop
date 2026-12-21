@@ -37,11 +37,11 @@ MP3、AAC、HLS 的支持取决于系统 WebView 和编解码器。HLS 优先使
 日常使用直接从 [GitHub Releases](https://github.com/hmgle/radio-desktop/releases/latest) 下载对应平台的预编译安装包即可，**无需安装 Go、Bun 或任何开发工具**。预编译包支持 **macOS（Apple Silicon 与 Intel）**、**Linux x86_64** 和 **Windows x64**；其他架构可[从源码构建](#从源码构建可选)。
 
 - **macOS**：Apple Silicon 下载 `radio-desktop-<版本>-arm64.dmg`，Intel 下载 `radio-desktop-<版本>-amd64.dmg`，将 `radio-desktop.app` 拖入「应用程序」。
-  - **首次启动**：未使用 Developer ID 签名、未经 Apple 公证的版本（包括 0.7.5）首次打开时，可能提示「Apple 无法检查其是否包含恶意软件」。仅在信任来源且 DMG 校验值一致时，才按 [Apple 的说明](https://support.apple.com/zh-cn/102445)，在尝试打开后前往「系统设置 → 隐私与安全性 → 仍要打开」。如果校验值不符，或系统明确报告恶意软件或文件损坏，请停止安装。
-- **Linux（x86_64）**：
-  - **Debian / Ubuntu（`.deb`）**：`sudo apt install ./radio-desktop_0.7.5_amd64.deb`（通过系统包管理器更新，运行依赖会自动安装）。
-  - **Fedora / RHEL 系（`.rpm`）**：`sudo dnf install ./radio-desktop-0.7.5-1.x86_64.rpm`（通过系统包管理器更新，运行依赖会自动安装）。
-  - **用户目录安装（支持应用内自动更新）**：同时下载 `install.sh` 和对应 tarball，审阅脚本后运行 `sh ./install.sh ./radio-desktop-0.7.5-linux-amd64.tar.gz`。使用 tarball 安装时，请先确认系统已安装运行库：
+  - **首次启动**：未使用 Developer ID 签名、未经 Apple 公证的版本首次打开时，可能提示「Apple 无法检查其是否包含恶意软件」。仅在信任来源且 DMG 校验值一致时，才按 [Apple 的说明](https://support.apple.com/zh-cn/102445)，在尝试打开后前往「系统设置 → 隐私与安全性 → 仍要打开」。如果校验值不符，或系统明确报告恶意软件或文件损坏，请停止安装。
+- **Linux（x86_64）**：运行以下命令前，将 shell 变量 `version` 设为下载的版本号，去掉开头的 `v`。
+  - **Debian / Ubuntu（`.deb`）**：`sudo apt install ./radio-desktop_${version}_amd64.deb`（通过系统包管理器更新，运行依赖会自动安装）。
+  - **Fedora / RHEL 系（`.rpm`）**：`sudo dnf install ./radio-desktop-${version}-1.x86_64.rpm`（通过系统包管理器更新，运行依赖会自动安装）。
+  - **用户目录安装（支持应用内自动更新）**：同时下载 `install.sh` 和对应 tarball，审阅脚本后运行 `sh ./install.sh ./radio-desktop-${version}-linux-amd64.tar.gz`。使用 tarball 安装时，请先确认系统已安装运行库：
     ```sh
     # Debian / Ubuntu
     sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libpulse0

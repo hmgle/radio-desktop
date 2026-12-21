@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/netproxy"
 
+	"radio-desktop/internal/buildinfo"
 	"radio-desktop/internal/model"
 	"radio-desktop/internal/podcast"
 	"radio-desktop/internal/speech"
@@ -224,7 +225,7 @@ func (s *Service) speechConfig() speech.Config {
 		MaxSegmentSecs: st.SubtitleMaxSegmentSecs,
 		ModelMirror:    st.SubtitleModelMirror,
 		FfmpegPath:     st.SubtitleFfmpegPath,
-		UserAgent:      userAgent,
+		UserAgent:      buildinfo.UserAgent(),
 		Transport:      transport,
 		ProxyMode:      proxyMode,
 		ProxyURL:       proxyURL,

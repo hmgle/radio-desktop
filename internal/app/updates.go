@@ -4,6 +4,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+
+	"radio-desktop/internal/buildinfo"
 )
 
 // UpdateState describes the app's self-update capability, preferences, and
@@ -104,11 +106,11 @@ func (s *Service) GetUpdateState() UpdateState {
 	installed := s.updateInstalled
 	s.updaterMu.Unlock()
 	if u == nil {
-		return UpdateState{Version: appVersion}
+		return UpdateState{Version: buildinfo.Version()}
 	}
 	version := u.Version()
 	if version == "" {
-		version = appVersion
+		version = buildinfo.Version()
 	}
 	var lastCheckAt int64
 	if last := u.LastCheck(); !last.IsZero() {

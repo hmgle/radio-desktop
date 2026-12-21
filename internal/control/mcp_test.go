@@ -11,6 +11,8 @@ import (
 	"testing"
 	"testing/iotest"
 	"time"
+
+	"radio-desktop/internal/buildinfo"
 )
 
 func runMCPExchange(t *testing.T, tr Transport, args []string, requests []string) []jsonRPCResponse {
@@ -134,6 +136,12 @@ func TestMCPDefaultToolsNoToggleAndReconnect(t *testing.T) {
 	})
 	if len(resps) != 5 {
 		t.Fatalf("expected 5 responses (notification skipped), got %d", len(resps))
+	}
+
+	initResult := resps[0].Result.(map[string]any)
+	server := initResult["serverInfo"].(map[string]any)
+	if got := server["version"]; got != buildinfo.Version() {
+		t.Fatalf("MCP version = %v, want %s", got, buildinfo.Version())
 	}
 
 	rawTools, _ := json.Marshal(resps[1].Result)

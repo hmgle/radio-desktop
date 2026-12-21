@@ -20,6 +20,7 @@ import (
 
 	"github.com/egoist/mygo/netproxy"
 
+	"radio-desktop/internal/buildinfo"
 	"radio-desktop/internal/model"
 )
 
@@ -62,7 +63,7 @@ func New(opts Options) *Client {
 		opts.ServersURL = defaultServersURL
 	}
 	if opts.UserAgent == "" {
-		opts.UserAgent = "radio-desktop/0.7.5"
+		opts.UserAgent = buildinfo.UserAgent()
 	}
 	if opts.Transport == nil {
 		opts.Transport = netproxy.Transport()

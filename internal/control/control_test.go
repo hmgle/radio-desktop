@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"radio-desktop/internal/buildinfo"
 )
 
 func TestShouldDispatch(t *testing.T) {
@@ -91,7 +93,7 @@ func newFakeBackend() *fakeBackend {
 	return &fakeBackend{posMs: 60_000, rate: 1.0, volume: 80, state: "playing", session: 42}
 }
 
-func (f *fakeBackend) AppVersion() string     { return "0.7.5" }
+func (f *fakeBackend) AppVersion() string     { return buildinfo.Version() }
 func (f *fakeBackend) Capabilities() []string { return []string{"playback", "status.follow"} }
 
 func (f *fakeBackend) snapshotLocked() PlaybackStatus {

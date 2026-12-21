@@ -90,11 +90,11 @@ Output is placed under `build/<platform>-<architecture>/`. Cross builds require 
 | macOS | `.app`, `.dmg` |
 | Linux | Executable, `.desktop`, `.deb`, `.rpm`, tarball, separate user-level `install.sh`, and `PKGBUILD` |
 
-To install a locally built Debian/Ubuntu package, use `sudo apt install ./build/linux-amd64/radio-desktop_0.7.5_amd64.deb`. For the tarball, review the separate script and run `sh ./build/linux-amd64/install.sh ./build/linux-amd64/radio-desktop-0.7.5-linux-amd64.tar.gz`. Release downloads provide `install.sh` as its own asset; it is not inside the tarball. Use the matching architecture. macOS users can copy the app from the disk image to Applications. Local macOS builds use an ad hoc app signature by default. Gatekeeper can block downloaded copies.
+Set `version` to the version of your local build with `version=$(bun -p 'require("./internal/buildinfo/mygo.base.json").version')`. To install a locally built Debian/Ubuntu package, use `sudo apt install ./build/linux-amd64/radio-desktop_${version}_amd64.deb`. For the tarball, review the separate script and run `sh ./build/linux-amd64/install.sh ./build/linux-amd64/radio-desktop-${version}-linux-amd64.tar.gz`. Release downloads provide `install.sh` as its own asset; it is not inside the tarball. Use the matching architecture. macOS users can copy the app from the disk image to Applications. Local macOS builds use an ad hoc app signature by default. Gatekeeper can block downloaded copies.
 
 Windows installers install for the current user under `%LOCALAPPDATA%\Programs`, create a Start menu shortcut, and provide an uninstaller in Settings > Apps. Run `bun run build` on Windows to build the installer; when cross-compiling from Linux, install NSIS (`makensis`) first. Windows installation, tray behavior, media controls, and MP3/AAC/HLS playback still need a real-machine smoke test.
 
-`mygo.base.json` controls the app version, identifier, packaging, extra resources, and Linux dependencies. `package.json` declares the SPDX license. Packages include `LICENSE` and `THIRD_PARTY_NOTICES.md`; the frontend also embeds the Twemoji attribution in `third-party-notices.txt`.
+`internal/buildinfo/mygo.base.json` controls the app version, identifier, packaging, extra resources, and Linux dependencies. `package.json` declares the SPDX license. Packages include `LICENSE` and `THIRD_PARTY_NOTICES.md`; the frontend also embeds the Twemoji attribution in `third-party-notices.txt`.
 
 After updating dependencies, run `bun install --frozen-lockfile`, `go mod download`, and `uv run --no-project tools/update-notices.py` to refresh bundled license texts. Review the result for newly added components.
 
@@ -104,7 +104,7 @@ When distributing binaries, provide the corresponding source for that exact vers
 
 - **Checks** runs formatting, Go vet, MyGo vet, backend tests, generated binding checks, frontend tests, and the web build on pushes and pull requests. Live network/audio playback tests are opt-in locally.
 - **Desktop packages** runs on manual dispatch, with Linux x86_64, macOS Apple Silicon and Intel, and Windows x64 builds and downloadable workflow artifacts. Both macOS architectures and Windows run the backend tests on native runners. macOS jobs verify the disk image, executable architecture, source commit and app signature. The Windows job requires an NSIS installer before uploading. When `MYGO_UPDATER_PRIVATE_KEY` is present, builds also sign update archives, generate deltas from prior signed releases, and emit `update-*.json` manifests and `install.ps1`/`install.sh`. It uses read-only repository permissions and does not publish releases. The optional manual `source_ref` input builds an existing tag or commit with the current workflow; artifact names include the checked-out source commit.
-- **Release draft** runs on `v*` tags. The tag must equal `v` plus the version in `mygo.base.json`, and `CHANGELOG.md` must have a nonempty section for that version (plain or bracketed headings, with optional dates). It runs Checks and all four package builds (requiring `MYGO_UPDATER_PRIVATE_KEY` and all four `update-*.json` manifests) before creating a draft containing the version's changelog notes, installers (`.dmg`, `.deb`, `.rpm`, `-setup-*.exe`), signed update archives/manifests/deltas, `install.sh`, `install.ps1`, the matching source archive, and `SHA256SUMS`. Tags containing a prerelease suffix create prerelease drafts. Reruns can replace draft assets, but refuse to change a published release. Update manifests use Ed25519 independently of macOS code signing. Windows installers remain unsigned.
+- **Release draft** runs on `v*` tags. The tag must equal `v` plus the version in `internal/buildinfo/mygo.base.json`, and `CHANGELOG.md` must have a nonempty section for that version (plain or bracketed headings, with optional dates). It runs Checks and all four package builds (requiring `MYGO_UPDATER_PRIVATE_KEY` and all four `update-*.json` manifests) before creating a draft containing the version's changelog notes, installers (`.dmg`, `.deb`, `.rpm`, `-setup-*.exe`), signed update archives/manifests/deltas, `install.sh`, `install.ps1`, the matching source archive, and `SHA256SUMS`. Tags containing a prerelease suffix create prerelease drafts. Reruns can replace draft assets, but refuse to change a published release. Update manifests use Ed25519 independently of macOS code signing. Windows installers remain unsigned.
 - **Desktop smoke test** is a separate manual Linux workflow using Xvfb and a private D-Bus session. It exercises real native menus and WebView persistence without adding a graphical runtime to ordinary Checks.
 
 ### macOS signing and notarization
@@ -125,16 +125,17 @@ With none of these secrets, the draft includes a first-launch warning. Partial c
 
 ## Release a version
 
-Update `mygo.base.json`, the application and directory User-Agent strings, and the version section in `CHANGELOG.md`. Keep both READMEs and user guides aligned with download formats and behavior. Run the checks above and validate release metadata before committing and tagging:
+Set `version` in `internal/buildinfo/mygo.base.json` and add the matching section to `CHANGELOG.md`. The Go binaries, WebView requests and packages use this version at build time. Keep both READMEs and user guides aligned with download formats and behavior. Run the checks above and validate release metadata before committing and tagging:
 
 ```sh
-go run ./tools/release -tag v0.7.5 -notes /tmp/radio-release-notes.md
-git tag -a v0.7.5 -m "Radio Desktop v0.7.5"
+tag="v$(bun -p 'require("./internal/buildinfo/mygo.base.json").version')"
+go run ./tools/release -tag "$tag" -notes /tmp/radio-release-notes.md
+git tag -a "$tag" -m "Radio Desktop $tag"
 ```
 
 Push the reviewed commit and tag to the GitHub remote. The release workflow builds Linux x86_64, macOS Apple Silicon (arm64) and Intel (amd64), and Windows x64 from the same commit. Wait for it to finish, run the manual Desktop smoke test for that tag, and download the draft's assets. Check the SHA256 entries, package versions and architectures, bundled licenses, source contents, and platform runtime requirements before publishing. The source archive is generated with `git archive` from the tagged commit and includes tracked build inputs and lockfiles. It is covered by the same checksum file as the installers.
 
-Publish the reviewed draft from GitHub or with `gh release edit v0.7.5 --draft=false --latest`. Record validation limits in the release notes, particularly unsigned macOS/Windows installers (Gatekeeper/SmartScreen) and any platform installation, auto-update, or playback checks that were not run. A newer package preserves the normal user-data directory, and writable installations can update in-app from published signed releases.
+Publish the reviewed draft from GitHub or with `gh release edit "$tag" --draft=false --latest`. Record validation limits in the release notes, particularly unsigned macOS/Windows installers (Gatekeeper/SmartScreen) and any platform installation, auto-update, or playback checks that were not run. A newer package preserves the normal user-data directory, and writable installations can update in-app from published signed releases.
 
 ### Documentation maintenance
 
@@ -217,6 +218,7 @@ See `internal/control/methods.go` for the authoritative RPC/capability/MCP/timeo
 | `main.go` | Early CLI/MCP/worker dispatch, single-instance lock, lifecycle, native menus, tray, global shortcuts, system media integration |
 | `cmd/radio-speech-worker/` | Isolated macOS helper binary for Hardened Runtime `sherpa-onnx` library loading |
 | `internal/app` | Bound application service, preferences, playback sessions, podcasts, live subtitles, caption overlay, storage governance, control bridge, deep links, updates, power/sleep/recovery |
+| `internal/buildinfo` | Shared package version and HTTP User-Agent from the embedded MyGo configuration |
 | `internal/control` | User-private local IPC server/client, `ctl`/`radioctl` CLI, stdio MCP bridge, JSON protocol and error codes |
 | `internal/model` | Shared station, podcast, download, transcript, and storage summary types |
 | `internal/directory` | Radio Browser discovery, failover, bootstrap, catalog synchronization |

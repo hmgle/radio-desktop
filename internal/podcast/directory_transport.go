@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+
+	"radio-desktop/internal/buildinfo"
 )
 
 var (
@@ -22,7 +24,7 @@ func (c *Client) directoryGet(ctx context.Context, path string) (*http.Response,
 	if err != nil {
 		return nil, ErrDirectoryRequest
 	}
-	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("User-Agent", buildinfo.UserAgent())
 	resp, err := c.directoryHTTP.Do(req)
 	if err != nil {
 		return nil, directoryRequestError(err)

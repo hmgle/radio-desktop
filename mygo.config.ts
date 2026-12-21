@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import base from "./mygo.base.json" with { type: "json" };
+import base from "./internal/buildinfo/mygo.base.json" with { type: "json" };
 
 // Let MyGo staple the app before it goes into the DMG and the update archive.
 const identity = process.env.MACOS_SIGNING_IDENTITY;

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"radio-desktop/internal/buildinfo"
 	"radio-desktop/internal/store"
 )
 
@@ -51,7 +52,7 @@ func TestUpdaterStateAndLifecycle(t *testing.T) {
 
 	// Without a configured updater, GetUpdateState returns the fallback version and disabled state.
 	initial := svc.GetUpdateState()
-	if initial.Version != appVersion || initial.Enabled || initial.Installed {
+	if initial.Version != buildinfo.Version() || initial.Enabled || initial.Installed {
 		t.Fatalf("unexpected default update state: %+v", initial)
 	}
 

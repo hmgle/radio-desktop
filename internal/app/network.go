@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"time"
 
+	"radio-desktop/internal/buildinfo"
 	"radio-desktop/internal/directory"
 	"radio-desktop/internal/network"
 )
@@ -19,7 +20,7 @@ func StartNetwork(s *Service) (*network.Session, error) {
 	}
 	s.network = n
 	s.networkCfg = cfg
-	s.dir = directory.New(directory.Options{UserAgent: userAgent, Transport: n.Transport})
+	s.dir = directory.New(directory.Options{UserAgent: buildinfo.UserAgent(), Transport: n.Transport})
 	s.np.httpClient = &http.Client{Transport: n.Transport, Timeout: 10 * time.Second}
 	return n, nil
 }

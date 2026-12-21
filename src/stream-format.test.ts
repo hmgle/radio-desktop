@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetch as nativeFetch } from "@mygo-plugins/fetch";
+import { version } from "../internal/buildinfo/mygo.base.json";
 import { isHlsURL, probeHls } from "./stream-format";
 
 vi.mock("@mygo-plugins/fetch", () => ({ fetch: vi.fn() }));
@@ -31,7 +32,10 @@ describe("stream format probe", () => {
     vi.mocked(nativeFetch).mockResolvedValue(response);
     const controller = new AbortController();
     expect(await probeHls("https://a/unknown", controller.signal)).toBe(expected);
-    expect(nativeFetch).toHaveBeenCalledWith("https://a/unknown", expect.objectContaining({ signal: controller.signal }));
+    expect(nativeFetch).toHaveBeenCalledWith("https://a/unknown", expect.objectContaining({
+      signal: controller.signal,
+      headers: { "User-Agent": `radio-desktop/${version}` },
+    }));
     expect(cancel).toHaveBeenCalledOnce();
     expect(response.bodyUsed).toBe(true);
   });

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"radio-desktop/internal/buildinfo"
 	"radio-desktop/internal/model"
 )
 
@@ -277,7 +278,7 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("User-Agent", userAgent)
+		req.Header.Set("User-Agent", buildinfo.UserAgent())
 		req.Header.Set("Accept-Encoding", "identity")
 		if rangeOffset > 0 {
 			req.Header.Set("Range", fmt.Sprintf("bytes=%d-", rangeOffset))

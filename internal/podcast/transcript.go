@@ -17,6 +17,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"radio-desktop/internal/buildinfo"
 	"radio-desktop/internal/model"
 )
 
@@ -557,7 +558,7 @@ func (c *Client) fetchFeedTranscript(ctx context.Context, dataDir string, ep mod
 			lastErr = ErrInvalidURL
 			continue
 		}
-		req.Header.Set("User-Agent", userAgent)
+		req.Header.Set("User-Agent", buildinfo.UserAgent())
 		resp, err := c.http.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {

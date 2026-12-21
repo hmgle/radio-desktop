@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/netproxy"
 
+	"radio-desktop/internal/buildinfo"
 	"radio-desktop/internal/directory"
 	"radio-desktop/internal/icy"
 	"radio-desktop/internal/model"
@@ -26,12 +27,8 @@ import (
 	"radio-desktop/internal/store"
 )
 
-const (
-	// defaultVolume matches radio-cli's default.
-	defaultVolume = 80
-	appVersion    = "0.7.5"
-	userAgent     = "radio-desktop/" + appVersion
-)
+// defaultVolume matches radio-cli's default.
+const defaultVolume = 80
 
 // Events pushed to the frontend. Subscribe with the generated client.
 var (
@@ -833,7 +830,7 @@ func (s *Service) startSidecarLocked() {
 	if s.network != nil {
 		transport = s.network.Transport
 	}
-	s.sidecar = icy.StartWithContext(s.ctx, s.selected.Candidates[s.candidate], userAgent, func(m icy.Meta) {
+	s.sidecar = icy.StartWithContext(s.ctx, s.selected.Candidates[s.candidate], buildinfo.UserAgent(), func(m icy.Meta) {
 		s.applySidecarMeta(epoch, sessionID, sourceID, m)
 	}, transport)
 }

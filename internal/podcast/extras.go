@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sort"
 
+	"radio-desktop/internal/buildinfo"
 	"radio-desktop/internal/model"
 )
 
@@ -46,7 +47,7 @@ func (c *Client) fetchJSONChapters(ctx context.Context, rawURL string) ([]model.
 	if err != nil {
 		return nil, ErrInvalidURL
 	}
-	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("User-Agent", buildinfo.UserAgent())
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, err

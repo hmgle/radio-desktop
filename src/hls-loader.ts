@@ -1,4 +1,5 @@
 import { fetch as nativeFetch } from "@mygo-plugins/fetch";
+import { USER_AGENT } from "./user-agent";
 import { BaseLoader, type LoaderResponse } from "hls.js";
 
 /** Use MyGo's streaming HTTP client for every HLS resource, including
@@ -16,7 +17,7 @@ export class RadioHlsLoader extends BaseLoader {
     stats.aborted = false;
     stats.loading.first = stats.loaded = 0;
     const headers = new Headers(context.headers);
-    headers.set("User-Agent", "radio-desktop/0.7.5");
+    headers.set("User-Agent", USER_AGENT);
     if (context.rangeEnd && context.rangeEnd > (context.rangeStart ?? 0)) {
       headers.set("Range", `bytes=${context.rangeStart ?? 0}-${context.rangeEnd - 1}`);
     }

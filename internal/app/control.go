@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"radio-desktop/internal/buildinfo"
 	"radio-desktop/internal/control"
 	"radio-desktop/internal/model"
 	"radio-desktop/internal/podcast"
@@ -353,7 +354,7 @@ type serviceControlBackend struct {
 }
 
 func (b *serviceControlBackend) AppVersion() string {
-	return appVersion
+	return buildinfo.Version()
 }
 
 func (b *serviceControlBackend) Capabilities() []string {

@@ -2,31 +2,24 @@
 package main
 
 import (
-	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
 	"os"
 	"strings"
+
+	"radio-desktop/internal/buildinfo"
 )
 
 func main() {
 	tag := flag.String("tag", "", "release tag, v followed by mygo.base.json version")
 	notesPath := flag.String("notes", "", "output Markdown file")
 	flag.Parse()
-	config, err := os.ReadFile("mygo.base.json")
-	if err != nil {
-		log.Fatal(err)
-	}
-	var cfg struct{ Version string }
-	if err := json.Unmarshal(config, &cfg); err != nil {
-		log.Fatal(err)
-	}
 	changelog, err := os.ReadFile("CHANGELOG.md")
 	if err != nil {
 		log.Fatal(err)
 	}
-	notes, err := releaseNotes(cfg.Version, *tag, string(changelog))
+	notes, err := releaseNotes(buildinfo.Version(), *tag, string(changelog))
 	if err != nil {
 		log.Fatal(err)
 	}

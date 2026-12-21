@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LoaderContextType, type LoaderCallbacks, type LoaderConfiguration, type LoaderContext } from "hls.js";
 import { fetch as nativeFetch } from "@mygo-plugins/fetch";
+import { version } from "../internal/buildinfo/mygo.base.json";
 import { RadioHlsLoader } from "./hls-loader";
 
 vi.mock("@mygo-plugins/fetch", () => ({ fetch: vi.fn() }));
@@ -32,7 +33,9 @@ describe("HLS native HTTP loader", () => {
     loader.load({ ...context, rangeStart: 0, rangeEnd: 0 }, config, cb);
     await vi.advanceTimersByTimeAsync(0);
     expect(cb.onSuccess).toHaveBeenCalledWith(expect.objectContaining({ url: response.url, data: "#EXTM3U\n#中文\naudio/live.m3u8" }), loader.stats, expect.objectContaining(context), response);
-    expect(new Headers(vi.mocked(nativeFetch).mock.calls[0]![1]!.headers).has("Range")).toBe(false);
+    const headers = new Headers(vi.mocked(nativeFetch).mock.calls[0]![1]!.headers);
+    expect(headers.has("Range")).toBe(false);
+    expect(headers.get("User-Agent")).toBe(`radio-desktop/${version}`);
     expect(loader.stats.loaded).toBe(new TextEncoder().encode("#EXTM3U\n#中文\naudio/live.m3u8").byteLength);
     expect(loader.getCacheAge()).toBe(5);
     await vi.advanceTimersByTimeAsync(3000);

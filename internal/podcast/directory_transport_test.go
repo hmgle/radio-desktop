@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"radio-desktop/internal/buildinfo"
 )
 
 func TestPublicDirectoryWithFakeDNS(t *testing.T) {
@@ -84,7 +86,7 @@ func TestPublicDirectoryCustomTransport(t *testing.T) {
 	calls := 0
 	c := NewClient(roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		calls++
-		if r.URL.Scheme != "https" || r.URL.Host != "itunes.apple.com" || r.URL.Path != "/lookup" || r.Header.Get("User-Agent") != userAgent {
+		if r.URL.Scheme != "https" || r.URL.Host != "itunes.apple.com" || r.URL.Path != "/lookup" || r.Header.Get("User-Agent") != buildinfo.UserAgent() {
 			t.Errorf("unexpected directory request %v", r)
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"results":[]}`))}, nil

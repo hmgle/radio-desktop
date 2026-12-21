@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"radio-desktop/internal/buildinfo"
 )
 
 type resourceKind string
@@ -124,7 +126,7 @@ func (r *relay) request(req *http.Request, target *url.URL, kind resourceKind) (
 			upstream.Header.Set(key, value)
 		}
 	}
-	upstream.Header.Set("User-Agent", "radio-desktop/0.7.5")
+	upstream.Header.Set("User-Agent", buildinfo.UserAgent())
 	upstream.Header.Set("Accept-Encoding", "identity")
 	return r.client.Do(upstream)
 }

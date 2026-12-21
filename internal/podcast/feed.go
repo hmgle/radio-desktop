@@ -24,11 +24,11 @@ import (
 	"github.com/egoist/mygo/netproxy"
 	"golang.org/x/net/html"
 
+	"radio-desktop/internal/buildinfo"
 	"radio-desktop/internal/model"
 )
 
 const (
-	userAgent                 = "radio-desktop/0.7.5"
 	maxFeedBytes              = 10 << 20 // 10 MiB for metadata, directory JSON, chapters, and OPML
 	maxRSSFeedBytes           = 50 << 20 // 50 MiB decompressed RSS/Atom safety cap (stream-parsed)
 	maxDiscoverHTMLBytes      = 4 << 20  // 4 MiB for HTML <head> feed auto-discovery
@@ -368,7 +368,7 @@ func (c *Client) fetch(ctx context.Context, rawURL string, old *model.PodcastFee
 		if err != nil {
 			return nil, false, ErrInvalidURL
 		}
-		req.Header.Set("User-Agent", userAgent)
+		req.Header.Set("User-Agent", buildinfo.UserAgent())
 		req.Header.Set("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.1")
 		if old != nil && old.URL == curStr {
 			if old.ETag != "" {
@@ -481,7 +481,7 @@ func (c *Client) Discover(ctx context.Context, rawURL string) ([]string, error) 
 	if err != nil {
 		return nil, ErrInvalidURL
 	}
-	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("User-Agent", buildinfo.UserAgent())
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, err
