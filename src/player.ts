@@ -1,6 +1,6 @@
-import type { PlayInfo, PodcastEpisodeDetail, Station } from "./mygo";
+import type { PlaybackFallback, PlayInfo, PodcastEpisodeDetail, Station } from "./mygo";
 import { Service } from "./mygo";
-import { isHlsURL, probeHls } from "./stream-format";
+import { isHlsURL, mediaOrigin, relayLoadURL } from "./stream-format";
 
 export type PlayState =
   | "idle" // nothing selected
@@ -16,6 +16,7 @@ export interface VodPlayInfo {
   sessionId: number;
   episode: PodcastEpisodeDetail;
   candidates: string[];
+  offline?: boolean;
   startMs: number;
   rate: number;
   skipIntroSec: number;
@@ -51,7 +52,7 @@ const FADE_OUT_MS = 180;
 const FADE_IN_MS = 260;
 const VOD_FADE_OUT_MS = 100;
 const STALL_MS = 20_000;
-const HLS_PROBE_MS = 5000;
+const FALLBACK_MS = 5000;
 const MEDIA_ERROR_LABELS: Record<number, string> = {
   1: "radio:errorAborted",
   2: "radio:errorNetwork",
@@ -84,6 +85,16 @@ function bufferedEndFor(audio: HTMLAudioElement): number {
   } catch {
     return 0;
   }
+}
+
+interface CandidateRoute {
+  original: string;
+  native: string;
+  kind: "remote" | "relay" | "offline";
+  probed: boolean;
+  played: boolean;
+  hls: boolean;
+  diagnostic: string;
 }
 
 class RadioPlayer {
@@ -125,8 +136,8 @@ class RadioPlayer {
   private sourceTimer: ReturnType<typeof setTimeout> | null = null;
   private buffering = false;
   private hls: { destroy(): void; stopLoad?: () => void } | null = null;
-  private hlsFallback = new Map<string, boolean>();
-  private hlsProbe: AbortController | null = null;
+  private routes: CandidateRoute[] = [];
+  private fallbackRequest: AbortController | null = null;
   private loadID = 0;
   private error = "";
   private sourceID = 0;
@@ -145,6 +156,11 @@ class RadioPlayer {
     a.addEventListener("playing", () => {
       if (this.attachedGen !== this.gen) return;
       if (!this.hasTarget() || (this.lastState !== "connecting" && this.lastState !== "playing")) return;
+      const route = this.routes[this.candIdx];
+      if (route) {
+        route.played = true;
+        route.diagnostic = "";
+      }
       this.buffering = false;
       this.seeking = false;
       this.seekStartedAt = 0;
@@ -243,24 +259,7 @@ class RadioPlayer {
     a.addEventListener("error", () => {
       if (this.attachedGen !== this.gen) return;
       const err = a.error;
-      console.warn(`audio error code=${err?.code ?? "?"} on ${a.currentSrc}`, err?.message);
-      if (!err || this.timer !== null || (this.lastState !== "playing" && this.lastState !== "connecting")) return;
-      if (this.mode === "vod" && Number.isFinite(a.currentTime) && a.currentTime > 0) {
-        this.vodResumeSec = a.currentTime;
-      }
-      this.error = MEDIA_ERROR_LABELS[err.code] || "radio:errorLoad";
-      const candidates = this.currentCandidates();
-      const url = candidates[this.candIdx];
-      const relayed = this.mode === "live" && url && this.info?.nativeCandidates?.[this.candIdx] && this.info.nativeCandidates[this.candIdx] !== url;
-      if ((err.code === 4 || (err.code === 2 && relayed)) && url && !this.hls && !this.hlsFallback.has(url)) {
-        this.hlsFallback.set(url, false);
-        if (this.hasHlsHint(url) || isHlsURL(a.currentSrc)) {
-          this.hlsFallback.set(url, true);
-          this.loadCurrent("connecting");
-        } else void this.probeHlsFallback(url);
-        return;
-      }
-      this.onStreamEnded(this.gen);
+      if (err) this.mediaFailed(err.code);
     });
 
     a.addEventListener("ended", () => {
@@ -281,7 +280,7 @@ class RadioPlayer {
     });
   }
 
-  private resetSessionFields(mode: PlaybackMode, clearHlsFallback: boolean) {
+  private resetSessionFields(mode: PlaybackMode) {
     this.fadingOut = false;
     this.mode = mode;
     this.vodResumeSec = 0;
@@ -294,7 +293,8 @@ class RadioPlayer {
     this.reconnects = [];
     this.reported = false;
     this.error = "";
-    if (clearHlsFallback) this.hlsFallback.clear();
+    this.routes = [];
+    this.cancelFallback();
   }
 
   /** Starts playing a live radio station from its candidate list. */
@@ -304,7 +304,7 @@ class RadioPlayer {
     this.gen++;
     this.clearTimer();
     if (this.info) this.reportSource(-1);
-    this.resetSessionFields("live", true);
+    this.resetSessionFields("live");
     this.info = info;
     this.vodInfo = null;
     this.playbackRate = 1.0;
@@ -324,7 +324,7 @@ class RadioPlayer {
     this.gen++;
     this.clearTimer();
     this.releaseSource();
-    this.resetSessionFields("live", false);
+    this.resetSessionFields("live");
     this.info = { station, candidates, sessionId: 0 };
     this.vodInfo = null;
     this.fadeGen++;
@@ -340,7 +340,7 @@ class RadioPlayer {
     this.gen++;
     this.clearTimer();
     if (this.info) this.reportSource(-1);
-    this.resetSessionFields("vod", true);
+    this.resetSessionFields("vod");
     this.info = null;
     this.vodInfo = info;
     this.vodResumeSec = Math.max(0, info.startMs / 1000);
@@ -366,7 +366,7 @@ class RadioPlayer {
     this.gen++;
     this.clearTimer();
     this.releaseSource();
-    this.resetSessionFields("vod", false);
+    this.resetSessionFields("vod");
     this.info = null;
     this.vodInfo = info;
     this.vodResumeSec = Math.max(0, info.startMs / 1000);
@@ -388,6 +388,7 @@ class RadioPlayer {
     }
     switch (this.state) {
       case "playing":
+        this.cancelFallback();
         this.emit("paused");
         this.fade(0, this.mode === "vod" ? VOD_FADE_OUT_MS : FADE_OUT_MS, () => {
           this.audio.pause();
@@ -501,6 +502,7 @@ class RadioPlayer {
     this.info = null;
     this.vodInfo = null;
     this.mode = "live";
+    this.routes = [];
     this.vodResumeSec = 0;
     this.vodMeasuredDurationSec = 0;
     this.pendingSeekSec = null;
@@ -628,8 +630,8 @@ class RadioPlayer {
   private loadCurrent(next: PlayState) {
     const myGen = this.gen;
     const candidates = this.currentCandidates();
-    const url = candidates[this.candIdx];
-    if (!url) {
+    const candidate = candidates[this.candIdx];
+    if (!candidate) {
       this.error = "radio:errorNoURL";
       this.emit("failed");
       return;
@@ -647,12 +649,19 @@ class RadioPlayer {
     this.applyVolume();
     this.applyPlaybackRate();
     if (this.mode === "vod" && this.vodResumeSec > 0) {
-      this.pendingSeekSec = this.vodResumeSec;
+      this.pendingSeekSec ??= this.vodResumeSec;
     }
 
-    const nativeURL = this.mode === "live" ? (this.info?.nativeCandidates?.[this.candIdx] ?? url) : url;
-    const preferHlsLoader = this.hasHlsHint(url) && nativeURL !== url;
-    if (this.hlsFallback.get(url) || (this.hasHlsHint(url) && (preferHlsLoader || !this.audio.canPlayType("application/vnd.apple.mpegurl")))) {
+    const route = this.routes[this.candIdx] ??= this.initialRoute(candidate);
+    const url = route.original;
+    if (!route.native) {
+      this.error = "radio:errorNoURL";
+      this.handleFailure(myGen, true);
+      return;
+    }
+    const nativeURL = route.kind === "relay" ? relayLoadURL(route.native, this.sessionID(), loadID) : route.native;
+    const preferHlsLoader = this.hasHlsHint(url) && route.kind === "relay";
+    if (route.hls || (this.hasHlsHint(url) && (preferHlsLoader || !this.audio.canPlayType("application/vnd.apple.mpegurl")))) {
       this.sourceTimer = setTimeout(() => {
         this.sourceTimer = null;
         if (loadID !== this.loadID || myGen !== this.gen) return;
@@ -661,7 +670,7 @@ class RadioPlayer {
       }, STALL_MS);
       void import("./hls").then(({ attachHls, supportsHls }) => {
         if (loadID !== this.loadID || myGen !== this.gen) return;
-        if (preferHlsLoader && !this.hlsFallback.get(url) && !supportsHls() && this.audio.canPlayType("application/vnd.apple.mpegurl")) {
+        if (preferHlsLoader && !route.hls && !supportsHls() && this.audio.canPlayType("application/vnd.apple.mpegurl")) {
           this.audio.src = nativeURL;
           this.clearSourceTimer();
           this.startAudio(myGen, loadID);
@@ -694,26 +703,99 @@ class RadioPlayer {
     return (this.mode === "live" && this.info?.station.hls === 1) || isHlsURL(url);
   }
 
-  private async probeHlsFallback(url: string) {
+  private sessionID() {
+    return this.vodInfo?.sessionId ?? this.info?.sessionId ?? 0;
+  }
+
+  private initialRoute(candidate: string): CandidateRoute {
+    const offline = this.vodInfo?.offline && this.candIdx === 0;
+    const original = offline ? candidate : this.vodInfo?.episode.url || candidate;
+    const native = this.info?.nativeCandidates?.[this.candIdx] ?? candidate;
+    return {
+      original, native, kind: offline ? "offline" : native === original ? "remote" : "relay",
+      probed: false, played: false, hls: false, diagnostic: "",
+    };
+  }
+
+  private mediaFailed(code: number) {
+    const route = this.routes[this.candIdx];
+    if (!route || this.fallbackRequest || this.timer !== null ||
+        (this.lastState !== "playing" && this.lastState !== "connecting")) return;
+    console.warn(`audio error code=${code} on ${mediaOrigin(this.audio.currentSrc)}`);
+    if (this.vodInfo && this.pendingSeekSec === null && Number.isFinite(this.audio.currentTime) && this.audio.currentTime > 0) {
+      this.vodResumeSec = this.audio.currentTime;
+    }
+    this.error = route.diagnostic || MEDIA_ERROR_LABELS[code] || "radio:errorLoad";
+    if (!this.hls && !route.hls && route.kind !== "offline" && (code === 4 || (code === 2 && !route.played))) {
+      if (route.kind === "relay") {
+        void this.resolveFallback(route);
+        return;
+      }
+      if (!route.probed) {
+        if (this.hasHlsHint(route.original) || isHlsURL(this.audio.currentSrc)) {
+          route.hls = true;
+          this.loadCurrent("connecting");
+        } else {
+          void this.resolveFallback(route);
+        }
+        return;
+      }
+    }
+    this.onStreamEnded(this.gen);
+  }
+
+  private cancelFallback() {
+    this.fallbackRequest?.abort();
+    this.fallbackRequest = null;
+  }
+
+  private async resolveFallback(route: CandidateRoute) {
     const myGen = this.gen;
-    const loadID = ++this.loadID;
-    this.clearWatchdog();
-    const controller = this.hlsProbe = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), HLS_PROBE_MS);
-    let hls = false;
+    const candidate = this.candIdx;
+    const failedLoad = this.loadID;
+    // Detach the failed load (including its ICY sidecar) before waiting.
+    // Late element events must not overwrite a seek made during the RPC.
+    this.releaseSource();
+    const loadID = this.loadID;
+    const controller = this.fallbackRequest = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), FALLBACK_MS);
+    let result: PlaybackFallback;
     try {
-      hls = await probeHls(url, controller.signal);
+      const options = { signal: controller.signal };
+      result = route.kind === "relay"
+        ? await Service.playbackRelayFailure.with(options)(this.sessionID(), candidate, failedLoad)
+        : await Service.resolvePlaybackFallback.with(options)(this.sessionID(), candidate);
     } catch {
-      // Failed probes keep the original media error and normal retry path.
+      result = { kind: "network-error" };
     } finally {
       clearTimeout(timeout);
     }
-    if (myGen !== this.gen || loadID !== this.loadID || this.hlsProbe !== controller) return;
-    this.hlsProbe = null;
-    if (hls) {
-      this.hlsFallback.set(url, true);
+    if (myGen !== this.gen || loadID !== this.loadID || this.fallbackRequest !== controller ||
+        candidate !== this.candIdx || this.routes[candidate] !== route) return;
+    this.fallbackRequest = null;
+    if (controller.signal.aborted) result = { kind: "network-error" };
+    if (this.lastState !== "connecting" && this.lastState !== "playing") return;
+    route.probed = true;
+    if (result.kind === "hls" || (!result.kind && this.hasHlsHint(route.original))) {
+      route.hls = true;
       this.loadCurrent("connecting");
-    } else this.onStreamEnded(myGen);
+      return;
+    }
+    if (result.kind === "media" && result.relayUrl && route.kind === "remote") {
+      route.kind = "relay";
+      route.native = result.relayUrl;
+      this.loadCurrent("connecting");
+      return;
+    }
+    if (result.kind === "http-error" && result.status) {
+      route.diagnostic = `radio:errorHttp: ${result.status}`;
+    } else if (result.kind === "non-media") {
+      route.diagnostic = "radio:errorNonMedia";
+    } else if (result.kind === "network-error" && !route.diagnostic) {
+      route.diagnostic = "radio:errorNetwork";
+    }
+    this.error = route.diagnostic || this.error;
+    this.handleFailure(myGen, result.kind === "http-error" && [401, 403, 404].includes(result.status ?? 0));
   }
 
   private startAudio(myGen: number, loadID: number) {
@@ -723,12 +805,14 @@ class RadioPlayer {
       p.catch((e: unknown) => {
         if (myGen !== this.gen || loadID !== this.loadID) return;
         const name = e instanceof Error ? e.name : "";
-        console.warn(`audio play rejected: ${name}`, e);
+        console.warn(`audio play rejected: ${name}`);
         if (name === "NotAllowedError") {
           this.clearTimer();
           this.releaseSource();
           this.error = "radio:errorBlocked";
           this.emit("failed");
+        } else if (name === "NotSupportedError" && !this.audio.error) {
+          this.mediaFailed(4);
         } else if (!this.audio.error) {
           this.error = String(e);
           this.onStreamEnded(myGen);
@@ -758,8 +842,7 @@ class RadioPlayer {
     this.loadID++;
     this.clearWatchdog();
     this.clearSourceTimer();
-    this.hlsProbe?.abort();
-    this.hlsProbe = null;
+    this.cancelFallback();
     this.hls?.destroy();
     this.hls = null;
     this.audio.removeAttribute("src");
@@ -774,7 +857,7 @@ class RadioPlayer {
     this.handleFailure(myGen);
   }
 
-  private handleFailure(myGen: number) {
+  private handleFailure(myGen: number, skipCandidate = false) {
     if (myGen !== this.gen) return;
     this.fadeGen++;
     this.clearWatchdog();
@@ -785,8 +868,9 @@ class RadioPlayer {
       this.candidateFails = ATTEMPTS_PER_CANDIDATE;
       this.reconnects = [];
     }
+    this.error = this.routes[this.candIdx]?.diagnostic || this.error;
     this.candidateFails++;
-    if (this.candidateFails >= ATTEMPTS_PER_CANDIDATE) {
+    if (skipCandidate || this.candidateFails >= ATTEMPTS_PER_CANDIDATE) {
       this.candIdx++;
       this.candidateFails = 0;
       const candidates = this.currentCandidates();
@@ -795,9 +879,10 @@ class RadioPlayer {
         this.emit("failed");
         return;
       }
+      this.error = "";
     }
     this.reconnects.push(now);
-    const delay = BACKOFF_MS[Math.min(this.reconnects.length - 1, BACKOFF_MS.length - 1)] ?? 7000;
+    const delay = skipCandidate ? 0 : BACKOFF_MS[Math.min(this.reconnects.length - 1, BACKOFF_MS.length - 1)] ?? 7000;
     this.emit("connecting");
     this.clearTimer();
     this.timer = setTimeout(() => {
