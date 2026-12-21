@@ -19,10 +19,14 @@ import (
 	"unicode/utf8"
 )
 
+type loopbackServer struct {
+	secret [32]byte
+	base   string
+	server *http.Server
+}
+
 type relay struct {
-	secret       [32]byte
-	base         string
-	server       *http.Server
+	loopbackServer
 	client       *http.Client
 	typesMu      sync.Mutex
 	types        map[string]*resourceType
@@ -37,19 +41,19 @@ var relayCopyPool = sync.Pool{
 	},
 }
 
-func startLoopbackServer(handler http.Handler) (string, [32]byte, *http.Server, error) {
-	var secret [32]byte
+// Initialize the handler's loopback state before Serve can dispatch a request.
+func (s *loopbackServer) start(handler http.Handler) error {
+	if _, err := rand.Read(s.secret[:]); err != nil {
+		return err
+	}
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
-		return "", secret, nil, err
+		return err
 	}
-	if _, err := rand.Read(secret[:]); err != nil {
-		l.Close()
-		return "", secret, nil, err
-	}
-	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
-	go srv.Serve(l)
-	return "http://" + l.Addr().String(), secret, srv, nil
+	s.base = "http://" + l.Addr().String()
+	s.server = &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
+	go s.server.Serve(l)
+	return nil
 }
 
 func hmacSign(secret *[32]byte, parts ...string) []byte {
@@ -85,11 +89,9 @@ func newRelay(t *http.Transport) (*relay, error) {
 		types:        make(map[string]*resourceType),
 		probeTimeout: defaultProbeTimeout,
 	}
-	base, secret, srv, err := startLoopbackServer(r)
-	if err != nil {
+	if err := r.start(r); err != nil {
 		return nil, err
 	}
-	r.base, r.secret, r.server = base, secret, srv
 	return r, nil
 }
 

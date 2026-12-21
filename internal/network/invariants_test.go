@@ -68,7 +68,8 @@ func TestInvariantC11_BOMPeekErrorDoesNotClassifyAsBinary(t *testing.T) {
 }
 
 func TestInvariantN1_HLSQuotedURIAndEXTINFTitleNotRejected(t *testing.T) {
-	r := &relay{base: "http://127.0.0.1:9999"}
+	r := &relay{}
+	r.base = "http://127.0.0.1:9999"
 	base, _ := url.Parse("https://cdn.example/live/master.m3u8")
 	playlist := "#EXTM3U\n" +
 		"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Track URI=1\",URI=\"audio.m3u8\"\n" +

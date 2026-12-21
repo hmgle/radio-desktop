@@ -14,18 +14,14 @@ import (
 // using http.ServeContent so WebView <audio> elements get reliable HTTP Range
 // seeking across macOS, Linux, and Windows in all proxy modes.
 type localFileServer struct {
-	secret [32]byte
-	base   string
-	server *http.Server
+	loopbackServer
 }
 
 func newLocalFileServer() (*localFileServer, error) {
 	s := &localFileServer{}
-	base, secret, srv, err := startLoopbackServer(s)
-	if err != nil {
+	if err := s.start(s); err != nil {
 		return nil, err
 	}
-	s.base, s.secret, s.server = base, secret, srv
 	return s, nil
 }
 
