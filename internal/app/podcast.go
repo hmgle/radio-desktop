@@ -1481,21 +1481,21 @@ func (s *Service) PodcastListBookmarks(episodeID string) ([]model.PodcastBookmar
 
 // PodcastAddBookmark creates a timestamped bookmark on an episode.
 func (s *Service) PodcastAddBookmark(episodeID string, positionMs int64, note string) (model.PodcastBookmark, error) {
-	result, err := s.store.CreateBookmark(s.ctx, episodeID, positionMs, note, store.BookmarkOptions{IncludeUnsubscribed: true, AllowDuplicate: true})
+	result, err := s.store.CreateBookmark(s.ctx, episodeID, positionMs, note, store.BookmarkOptions{AllowDuplicate: true})
 	s.notifyBookmarkChange(result)
 	return result.Bookmark, err
 }
 
 // PodcastEditBookmark updates a bookmark's note.
 func (s *Service) PodcastEditBookmark(bookmarkID, note string) error {
-	result, err := s.store.EditBookmark(s.ctx, bookmarkID, note, store.BookmarkOptions{IncludeUnsubscribed: true})
+	result, err := s.store.EditBookmark(s.ctx, bookmarkID, note)
 	s.notifyBookmarkChange(result)
 	return err
 }
 
 // PodcastDeleteBookmark removes a bookmark.
 func (s *Service) PodcastDeleteBookmark(bookmarkID string) error {
-	result, err := s.store.DeleteBookmark(s.ctx, bookmarkID, store.BookmarkOptions{IncludeUnsubscribed: true})
+	result, err := s.store.DeleteBookmark(s.ctx, bookmarkID)
 	s.notifyBookmarkChange(result)
 	return err
 }

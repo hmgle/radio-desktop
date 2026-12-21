@@ -190,7 +190,7 @@ func TestPodcastSubscribeRefreshInboxAndProgress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.EditBookmark(ctx, bm.Bookmark.ID, "Updated quote", BookmarkOptions{}); err != nil {
+	if _, err := st.EditBookmark(ctx, bm.Bookmark.ID, "Updated quote"); err != nil {
 		t.Fatal(err)
 	}
 	bms, err := st.ListPodcastBookmarks(ep2.ID)

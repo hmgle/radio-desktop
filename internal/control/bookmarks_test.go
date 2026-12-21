@@ -68,7 +68,7 @@ func TestBookmarkSchemaAndValidation(t *testing.T) {
 		t.Fatal(required)
 	}
 	for name, cases := range map[string][]string{
-		"list_bookmarks":  {`{"episodeId":"id","limit":41}`, `{"episodeId":"id","offset":-1}`, `{"episodeId":"id","limit":null}`},
+		"list_bookmarks":  {`{"episodeId":"id","limit":21}`, `{"episodeId":"id","offset":-1}`, `{"episodeId":"id","limit":null}`},
 		"add_bookmark":    {`{"episodeId":"id"}`, `{"episodeId":"id","positionMs":null}`, `{"episodeId":"id","positionMs":-1}`, `{"episodeId":"id","positionMs":31536000001}`, `{"episodeId":"id","positionMs":1,"note":null}`, `{"episodeId":"id","positionMs":1,"allowDuplicate":1}`, `{"episodeId":"id","positionMs":1,"note":"` + strings.Repeat("字", 2049) + `"}`},
 		"edit_bookmark":   {`{"bookmarkId":"id"}`, `{"bookmarkId":"id","note":null}`, `{"bookmarkId":"id","note":"` + strings.Repeat("a", 2049) + `"}`},
 		"delete_bookmark": {`{"bookmarkId":" "}`, `{"bookmarkId":"id","episodeId":"id"}`},

@@ -19,6 +19,9 @@ const ProtocolVersion = 1
 // MaxMessageBytes bounds one line-delimited JSON IPC frame.
 const MaxMessageBytes = 1 << 20 // 1 MiB
 
+// MaxResponseDataBytes leaves space for MCP's structured and escaped text copies.
+const MaxResponseDataBytes = MaxMessageBytes * 3 / 10
+
 // Stable machine-readable error codes shared by IPC, CLI, and MCP.
 const (
 	CodeNotRunning            = "not_running"

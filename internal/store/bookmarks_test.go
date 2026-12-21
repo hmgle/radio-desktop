@@ -83,21 +83,21 @@ func TestBookmarkConcurrentCreationAndPaging(t *testing.T) {
 		t.Fatal(all, err)
 	}
 	for i, want := range all {
-		rows, total, err := s.SubscribedBookmarks(ctx, ep.ID, 1, i)
+		rows, total, err := s.BookmarkPage(ctx, ep.ID, 1, i)
 		if err != nil || len(rows) != 1 || total != 5 || rows[0] != want {
 			t.Fatal(rows, total, err)
 		}
 	}
-	if got, err := s.EditBookmark(ctx, id, " 笔记 ", BookmarkOptions{}); err != nil || got.Changed {
+	if got, err := s.EditBookmark(ctx, id, " 笔记 "); err != nil || got.Changed {
 		t.Fatal(got, err)
 	}
-	if got, err := s.EditBookmark(ctx, id, "", BookmarkOptions{}); err != nil || !got.Changed || got.Bookmark.Note != "" {
+	if got, err := s.EditBookmark(ctx, id, ""); err != nil || !got.Changed || got.Bookmark.Note != "" {
 		t.Fatal(got, err)
 	}
-	if got, err := s.DeleteBookmark(ctx, id, BookmarkOptions{}); err != nil || !got.Changed || got.Bookmark.EpisodeID != ep.ID {
+	if got, err := s.DeleteBookmark(ctx, id); err != nil || !got.Changed || got.Bookmark.EpisodeID != ep.ID {
 		t.Fatal(got, err)
 	}
-	if _, err := s.DeleteBookmark(ctx, id, BookmarkOptions{}); !errors.Is(err, ErrPodcastNotFound) {
+	if _, err := s.DeleteBookmark(ctx, id); !errors.Is(err, ErrPodcastNotFound) {
 		t.Fatal(err)
 	}
 }
@@ -124,7 +124,7 @@ func TestBookmarkDurationAndRollback(t *testing.T) {
 		BEGIN SELECT RAISE(ABORT, 'failed edit'); END`); err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.EditBookmark(ctx, b.Bookmark.ID, "replacement", BookmarkOptions{})
+	got, err := s.EditBookmark(ctx, b.Bookmark.ID, "replacement")
 	if err == nil || got.Changed {
 		t.Fatal(got, err)
 	}
@@ -133,53 +133,38 @@ func TestBookmarkDurationAndRollback(t *testing.T) {
 	}
 }
 
-func TestBookmarkWritersRecheckSubscription(t *testing.T) {
+func TestLocalBookmarksAfterUnsubscribe(t *testing.T) {
 	s, ep := bookmarkFixture(t)
 	ctx := t.Context()
-	opts := BookmarkOptions{}
-	b, err := s.CreateBookmark(ctx, ep.ID, 1, "retained", opts)
+	b, err := s.CreateBookmark(ctx, ep.ID, 1, "retained", BookmarkOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Hold the writer reservation while the other requests arrive. They
-	// must check membership after this transaction releases the lock.
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
+	if err = s.UnsubscribePodcast(ep.FeedID); err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback()
-	f, err := getPodcastFeedTx(tx, ep.FeedID)
-	if err != nil {
+	again, err := s.CreateBookmark(ctx, ep.ID, 1, "retained", BookmarkOptions{})
+	if err != nil || again.Changed || again.Bookmark != b.Bookmark {
+		t.Fatal(again, err)
+	}
+	if edited, err := s.EditBookmark(ctx, b.Bookmark.ID, "new"); err != nil || !edited.Changed {
+		t.Fatal(edited, err)
+	}
+	other, err := s.CreateBookmark(ctx, ep.ID, 2, "another", BookmarkOptions{})
+	if err != nil || !other.Changed {
+		t.Fatal(other, err)
+	}
+	if _, err := s.DeleteBookmark(ctx, b.Bookmark.ID); err != nil {
 		t.Fatal(err)
 	}
-	f.Subscribed = false
-	if err := writePodcastFeedTx(tx, f); err != nil {
+	rows, total, err := s.BookmarkPage(ctx, ep.ID, 10, 0)
+	if err != nil || total != 1 || len(rows) != 1 || rows[0] != other.Bookmark {
+		t.Fatal(rows, total, err)
+	}
+	if _, _, err = s.BookmarkPage(ctx, "missing", 10, 0); !errors.Is(err, ErrPodcastNotFound) {
 		t.Fatal(err)
 	}
-	ready := make(chan struct{}, 3)
-	done := make(chan error, 3)
-	for _, op := range []func() (BookmarkChange, error){
-		func() (BookmarkChange, error) { return s.CreateBookmark(ctx, ep.ID, 1, "retained", opts) },
-		func() (BookmarkChange, error) { return s.EditBookmark(ctx, b.Bookmark.ID, "changed", opts) },
-		func() (BookmarkChange, error) { return s.DeleteBookmark(ctx, b.Bookmark.ID, opts) },
-	} {
-		go func() { ready <- struct{}{}; _, err := op(); done <- err }()
-	}
-	for range 3 {
-		<-ready
-	}
-	if err := tx.Commit(); err != nil {
+	if _, err = s.CreateBookmark(ctx, "missing", 0, "", BookmarkOptions{}); !errors.Is(err, ErrPodcastNotFound) {
 		t.Fatal(err)
-	}
-	for range 3 {
-		if err := <-done; !errors.Is(err, ErrPodcastNotFound) {
-			t.Fatal(err)
-		}
-	}
-	if _, _, err := s.SubscribedBookmarks(ctx, ep.ID, 10, 0); !errors.Is(err, ErrPodcastNotFound) {
-		t.Fatal(err)
-	}
-	if rows, err := s.ListPodcastBookmarks(ep.ID); err != nil || len(rows) != 1 || rows[0] != b.Bookmark {
-		t.Fatal(rows, err)
 	}
 }

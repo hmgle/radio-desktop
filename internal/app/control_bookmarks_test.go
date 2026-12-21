@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"radio-desktop/internal/control"
 	"radio-desktop/internal/model"
@@ -22,7 +21,6 @@ func bookmarkCall(t *testing.T, s *Service, verb string, params map[string]any, 
 	if !handled || code == "" && err != nil || code != "" && (err == nil || control.ErrorCode(err) != code) {
 		t.Fatalf("%s: %v %v", verb, got, err)
 	}
-	checkPublicResult(t, got)
 	if err != nil {
 		checkPublicResult(t, err.Error())
 		if got != nil {
@@ -45,7 +43,7 @@ func TestControlBookmarks(t *testing.T) {
 	type args = map[string]any
 	list := args{"episodeId": ep.ID}
 	page := bookmarkCall(t, s, "list", list, "").(control.BookmarkPage)
-	if page.Items == nil || page.Total != 0 || page.Limit != 25 {
+	if page.Items == nil || page.Total != 0 || page.Limit != control.MaxBookmarkPage {
 		t.Fatal(page)
 	}
 	for _, p := range []args{
@@ -57,7 +55,7 @@ func TestControlBookmarks(t *testing.T) {
 	add := args{"episodeId": ep.ID, "positionMs": 0, "note": "  " + note + "\n"}
 	result := bookmarkCall(t, s, "add", add, "").(control.BookmarkResult)
 	b := result.Bookmark
-	if !result.Changed || result.Action != "added" || events != 1 || b == nil || b.ID == "" || b.EpisodeID != ep.ID || !b.NoteRedacted || !b.NoteTruncated || !utf8.ValidString(b.Note) || len(b.Note) > 1024 {
+	if !result.Changed || result.Action != "added" || events != 1 || b == nil || b.ID == "" || b.EpisodeID != ep.ID || b.Note != note {
 		t.Fatal(result, events)
 	}
 	dbRows, err := s.PodcastListBookmarks(ep.ID)
@@ -79,7 +77,7 @@ func TestControlBookmarks(t *testing.T) {
 	bookmarkCall(t, s, "edit", args{"bookmarkId": b.ID, "note": strings.Repeat("书", 2049)}, control.CodeInvalidArgument)
 	edit["note"] = ""
 	clear := bookmarkCall(t, s, "edit", edit, "").(control.BookmarkResult)
-	if !clear.Changed || clear.Action != "edited" || clear.Bookmark.Note != "" || clear.Bookmark.NoteRedacted || clear.Bookmark.NoteTruncated || events != 2 {
+	if !clear.Changed || clear.Action != "edited" || clear.Bookmark.Note != "" || events != 2 {
 		t.Fatal(clear, events)
 	}
 	add["positionMs"] = 10000
@@ -90,7 +88,7 @@ func TestControlBookmarks(t *testing.T) {
 		t.Fatal(extra, events)
 	}
 	page = bookmarkCall(t, s, "list", args{"episodeId": ep.ID, "limit": 1, "offset": 1}, "").(control.BookmarkPage)
-	if page.Total != 3 || !page.HasMore || page.Offset != 1 || len(page.Items) != 1 || !page.Items[0].NoteRedacted || !page.Items[0].NoteTruncated {
+	if page.Total != 3 || !page.HasMore || page.Offset != 1 || len(page.Items) != 1 || page.Items[0].Note != note {
 		t.Fatal(page)
 	}
 	remove := args{"bookmarkId": extra.Bookmark.ID}
@@ -111,12 +109,8 @@ func TestControlBookmarks(t *testing.T) {
 	}
 	edit["note"] = "replacement"
 	bookmarkCall(t, s, "edit", edit, control.CodeInternalError)
-	if err = s.store.UnsubscribePodcast(ep.FeedID); err != nil {
-		t.Fatal(err)
-	}
-	for verb, p := range map[string]args{"list": list, "add": add, "edit": edit, "delete": {"bookmarkId": b.ID}} {
-		bookmarkCall(t, s, verb, p, control.CodeNotFound)
-	}
+	bookmarkCall(t, s, "list", args{"episodeId": "missing"}, control.CodeNotFound)
+	bookmarkCall(t, s, "add", args{"episodeId": "missing", "positionMs": 0}, control.CodeNotFound)
 	dbRows, err = s.PodcastListBookmarks(ep.ID)
 	if err != nil || len(dbRows) != 2 || dbRows[0].Note != "" || events != 5 {
 		t.Fatal(err, events, dbRows)
@@ -125,14 +119,34 @@ func TestControlBookmarks(t *testing.T) {
 
 func TestBookmarkPageEncodingBudget(t *testing.T) {
 	s, _, eps := setupPodcastTestService(t, []model.PodcastEpisode{{Title: "One", URL: "https://example.com/one"}})
-	for i := range 40 {
-		if _, err := s.PodcastAddBookmark(eps[0].ID, int64(i), strings.Repeat("<", 1024)); err != nil {
+	for i := range control.MaxBookmarkPage {
+		if _, err := s.PodcastAddBookmark(eps[0].ID, int64(i), strings.Repeat("<", 2048)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	page := bookmarkCall(t, s, "list", map[string]any{"episodeId": eps[0].ID, "limit": 40}, "").(control.BookmarkPage)
+	page := bookmarkCall(t, s, "list", map[string]any{"episodeId": eps[0].ID, "limit": control.MaxBookmarkPage}, "").(control.BookmarkPage)
 	raw, err := json.Marshal(page)
-	if err != nil || len(page.Items) != 40 || len(raw) > control.MaxMessageBytes*3/10 {
+	if err != nil || len(page.Items) != control.MaxBookmarkPage || len(raw) > control.MaxResponseDataBytes {
 		t.Fatal(len(raw), err)
 	}
+}
+
+func TestLargeDesktopBookmarksPageBetweenNotes(t *testing.T) {
+	s, _, eps := setupPodcastTestService(t, []model.PodcastEpisode{{Title: "One", URL: "https://example.com/one"}})
+	note := strings.Repeat("x", control.MaxResponseDataBytes/2)
+	for i := range 2 {
+		if _, err := s.PodcastAddBookmark(eps[0].ID, int64(i), note); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for offset := range 2 {
+		page := bookmarkCall(t, s, "list", map[string]any{"episodeId": eps[0].ID, "offset": offset}, "").(control.BookmarkPage)
+		if page.Total != 2 || offset == 0 && page.Limit != 1 || page.HasMore != (offset == 0) || len(page.Items) != 1 || page.Items[0].Note != note || page.Items[0].PositionMs != int64(offset) {
+			t.Fatal(page.PageMeta)
+		}
+	}
+	if _, err := s.PodcastAddBookmark(eps[0].ID, 2, strings.Repeat("x", control.MaxResponseDataBytes)); err != nil {
+		t.Fatal(err)
+	}
+	bookmarkCall(t, s, "list", map[string]any{"episodeId": eps[0].ID, "offset": 2}, control.CodeResponseTooLarge)
 }

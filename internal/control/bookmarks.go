@@ -10,16 +10,14 @@ const (
 	maxNoteRunes          = 2048
 	maxBookmarkPositionMs = 365 * 24 * 60 * 60 * 1000
 	// Leave room for six-byte JSON escapes and the MCP text copy.
-	maxBookmarkPage = 40
+	MaxBookmarkPage = 20
 )
 
 type Bookmark struct {
-	ID            string `json:"id"`
-	EpisodeID     string `json:"episodeId"`
-	PositionMs    int64  `json:"positionMs"`
-	Note          string `json:"note"`
-	NoteRedacted  bool   `json:"noteRedacted"`
-	NoteTruncated bool   `json:"noteTruncated"`
+	ID         string `json:"id"`
+	EpisodeID  string `json:"episodeId"`
+	PositionMs int64  `json:"positionMs"`
+	Note       string `json:"note"`
 }
 
 type BookmarkPage struct {
@@ -59,7 +57,7 @@ type BookmarkRequest interface {
 }
 
 func (p BookmarkListParams) Validate() error {
-	if strings.TrimSpace(p.EpisodeID) == "" || p.Limit != nil && (*p.Limit < 1 || *p.Limit > maxBookmarkPage) || p.Offset < 0 {
+	if strings.TrimSpace(p.EpisodeID) == "" || p.Limit != nil && (*p.Limit < 1 || *p.Limit > MaxBookmarkPage) || p.Offset < 0 {
 		return invalidArgument("episodeId and valid pagination required")
 	}
 	return nil

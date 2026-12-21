@@ -20,6 +20,17 @@ func TestBookmarkClientsOverIPC(t *testing.T) {
 	if err := s.store.SavePodcastProgress(ep.ID, ep.Media(), 48000, 100000, false); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.store.UnsubscribePodcast(ep.FeedID); err != nil {
+		t.Fatal(err)
+	}
+	checkWire := func(raw []byte) {
+		t.Helper()
+		for _, field := range []string{"https://example.org/secret", "noteRedacted", "noteTruncated", "[redacted]"} {
+			if bytes.Contains(raw, []byte(field)) {
+				t.Fatal("unexpected field", field)
+			}
+		}
+	}
 	s.mu.Lock()
 	s.currentEpisodeID, s.sessionID, s.playbackState = ep.ID, 12, "playing"
 	s.mu.Unlock()
@@ -38,7 +49,7 @@ func TestBookmarkClientsOverIPC(t *testing.T) {
 			t.Fatal(code, buf.String())
 		}
 		raw := json.RawMessage(buf.Bytes())
-		checkPublicResult(t, raw)
+		checkWire(raw)
 		return raw
 	}
 	type args = map[string]any
@@ -52,7 +63,7 @@ func TestBookmarkClientsOverIPC(t *testing.T) {
 		if code != 0 || !json.Valid(out.Bytes()) || !strings.Contains(out.String(), want) {
 			t.Fatal(name, code, out.String())
 		}
-		checkPublicResult(t, json.RawMessage(out.Bytes()))
+		checkWire(out.Bytes())
 	}
 	mcp("get_capabilities", args{}, `"bookmarks.delete"`)
 	list := args{"episodeId": ep.ID}
@@ -65,9 +76,11 @@ func TestBookmarkClientsOverIPC(t *testing.T) {
 	id := result.Bookmark.ID
 	mcp("list_bookmarks", list, `"note":"--json"`)
 	mcp("add_bookmark", add, `"action":"already_exists"`)
-	edit := args{"bookmarkId": id, "note": "重点 https://example.org/secret"}
-	mcp("edit_bookmark", edit, `"noteRedacted":true`)
-	if raw := cli("list", ep.ID); !bytes.Contains(raw, []byte("重点 [redacted]")) {
+	note := "重点 https://notes.example/one /Users/me/notes " + strings.Repeat("字", 600)
+	edit := args{"bookmarkId": id, "note": note}
+	mcp("edit_bookmark", edit, note)
+	mcp("list_bookmarks", list, note)
+	if raw := cli("list", ep.ID); !bytes.Contains(raw, []byte(note)) {
 		t.Fatal(string(raw))
 	}
 	cli("edit", id, "--note", "")
