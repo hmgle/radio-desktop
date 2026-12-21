@@ -39,6 +39,7 @@ type typeObservation struct {
 	state          *resourceType
 	revision       uint64
 	binaryVerified bool
+	nonMediaProbe  bool
 	done           bool
 }
 
@@ -178,6 +179,11 @@ func (r *relay) open(req *http.Request, target *url.URL, kind resourceKind, iden
 		return r.requestDetected(req, target, kind, observation)
 	}
 	kind, resp, err := r.probe(req, target, time.Until(deadline))
+	// Keep the prefix diagnostic even if a subsequent Range response has
+	// just two bytes. A binary representation need not be playable audio.
+	if err == nil && kind == resourceBinary {
+		observation.nonMediaProbe = !probedAudio(resp)
+	}
 	if err == nil && kind == resourceBinary && cacheableBinaryResponse(resp) {
 		// Binary streams need not end. The successful full response and
 		// prefix probe establish their type before concurrent ranges start.
@@ -218,6 +224,9 @@ func (r *relay) requestDetected(req *http.Request, target *url.URL, kind resourc
 }
 
 func cacheableBinaryResponse(resp *http.Response) bool {
+	if body, ok := resp.Body.(*probeBody); ok && errorPagePrefix(body.prefix) {
+		return false
+	}
 	typeName := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
 	// A successful HTML/JSON/text error page is not evidence of binary
 	// media. Unrecognized types stay eligible for a later bounded probe.

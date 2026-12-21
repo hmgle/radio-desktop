@@ -274,3 +274,29 @@ func TestRelayFailureBelongsToOneLoad(t *testing.T) {
 		t.Fatal("stale failure")
 	}
 }
+
+func TestRelayRetainsDisguisedErrorDiagnosticAcrossShortRange(t *testing.T) {
+	var ready atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "audio/mpeg")
+		body := "<html>refused</html>"
+		if ready.Load() {
+			body = recoveredPlaylist
+		}
+		http.ServeContent(w, r, "file", time.Time{}, strings.NewReader(body))
+	}))
+	defer srv.Close()
+	s := session(t, "direct", "")
+	signed := s.MediaURL(srv.URL)
+	route := s.relay.base + "/play/1/2" + strings.TrimPrefix(signed, s.relay.base)
+	if code, body := readResponse(t, route, http.Header{"Range": {"bytes=0-1"}}); code != 206 || body != "<h" {
+		t.Fatalf("%d %q", code, body)
+	}
+	if got := s.RelayFailure(srv.URL, 1, 2); got.Kind != "non-media" {
+		t.Fatal(got)
+	}
+	ready.Store(true)
+	if code, body := readResponse(t, signed, nil); code != 200 || !strings.Contains(body, s.relay.base) {
+		t.Fatalf("disguised error polluted cache: %d %q", code, body)
+	}
+}

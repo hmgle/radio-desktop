@@ -101,17 +101,21 @@ func (s *Session) ResolvePlaybackFallback(ctx context.Context, raw string) Playb
 		// Only ServeHTTP can commit a playlist after validating and rewriting it.
 		return PlaybackFallback{Kind: "hls"}
 	}
-	body, ok := resp.Body.(*probeBody)
-	if kind != resourceBinary || !ok || !audioResponse(resp, body.prefix) {
+	if kind != resourceBinary || !probedAudio(resp) {
 		return PlaybackFallback{Kind: "non-media"}
 	}
 	obs.finish(resourceBinary)
 	return PlaybackFallback{Kind: "media", RelayURL: r.typedURL(raw, resourceUnknown)}
 }
 
-func audioResponse(resp *http.Response, prefix []byte) bool {
+func errorPagePrefix(prefix []byte) bool {
 	head := bytes.TrimSpace(bytes.TrimPrefix(prefix, []byte{0xef, 0xbb, 0xbf}))
-	if len(head) == 0 || bytes.ContainsAny(head[:1], "<[{") || bytes.HasPrefix(head, []byte("#EXTM3U")) {
+	return len(head) == 0 || bytes.ContainsAny(head[:1], "<[{") || bytes.HasPrefix(head, []byte("#EXTM3U"))
+}
+
+func probedAudio(resp *http.Response) bool {
+	body, ok := resp.Body.(*probeBody)
+	if !ok || errorPagePrefix(body.prefix) {
 		return false
 	}
 	mime := strings.ToLower(strings.TrimSpace(strings.SplitN(resp.Header.Get("Content-Type"), ";", 2)[0]))
@@ -119,7 +123,7 @@ func audioResponse(resp *http.Response, prefix []byte) bool {
 	case "application/ogg", "application/mp4":
 		return true
 	case "", "binary/octet-stream", "application/octet-stream":
-		return media.LooksLikeAudioHeader(prefix)
+		return media.LooksLikeAudioHeader(body.prefix)
 	default:
 		return strings.HasPrefix(mime, "audio/") && !strings.Contains(mime, "mpegurl")
 	}

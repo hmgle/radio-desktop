@@ -275,7 +275,9 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		record(PlaybackFallback{Kind: "http-error", Status: resp.StatusCode})
 	} else if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent {
 		mime := strings.ToLower(resp.Header.Get("Content-Type"))
-		if strings.HasPrefix(mime, "text/") || strings.HasPrefix(mime, "application/json") || strings.HasPrefix(mime, "application/xml") {
+		if (observation != nil && observation.nonMediaProbe) || strings.HasPrefix(mime, "text/") ||
+			strings.HasPrefix(mime, "image/") || strings.HasPrefix(mime, "video/") ||
+			strings.HasPrefix(mime, "application/json") || strings.HasPrefix(mime, "application/xml") {
 			record(PlaybackFallback{Kind: "non-media"})
 		}
 	}
