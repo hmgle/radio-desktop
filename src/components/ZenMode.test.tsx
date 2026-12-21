@@ -128,6 +128,44 @@ describe("ZenMode", () => {
     expect(screen.getByRole("button", { name: "Back to current" })).toBeTruthy();
   });
 
+  it("keeps both ends of a long transcript selectable from the middle", () => {
+    usePlaybackTime.setState({ currentTime: 150, duration: 301 });
+    usePodcast.setState({
+      transcript: Array.from({ length: 301 }, (_, i) => ({
+        startMs: i * 1000, endMs: (i + 1) * 1000, text: `Line ${i}`,
+      })),
+    });
+    render(<ZenMode />);
+    fireEvent.keyDown(window, { key: "End" });
+    expect(screen.getByRole("button", { name: "Back to current" })).toBeTruthy();
+    fireEvent.click(screen.getByText("Line 300"));
+    fireEvent.click(screen.getByText("Line 0"));
+    expect(seekSpy.mock.calls).toEqual([[300], [0]]);
+  });
+
+  it("discards cancelled drags and seeks only on a completed drag or keyboard change", () => {
+    render(<ZenMode />);
+    const slider = screen.getByRole("slider") as HTMLInputElement;
+    fireEvent.pointerDown(slider, { pointerId: 1, button: 0 });
+    fireEvent.change(slider, { target: { value: "24" } });
+    expect(slider.value).toBe("24");
+    fireEvent.pointerCancel(slider, { pointerId: 1 });
+    expect(slider.value).toBe("2");
+    fireEvent.keyUp(slider, { key: "Tab" });
+    expect(seekSpy).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(slider, { pointerId: 2, button: 0 });
+    fireEvent.change(slider, { target: { value: "25" } });
+    fireEvent.change(slider, { target: { value: "26" } });
+    fireEvent.pointerUp(slider, { pointerId: 2 });
+    fireEvent.keyDown(slider, { key: "ArrowRight" });
+    fireEvent.change(slider, { target: { value: "27" } });
+    fireEvent.keyUp(slider, { key: "ArrowRight" });
+    fireEvent.blur(slider);
+    expect(skipSpy).not.toHaveBeenCalled();
+    expect(seekSpy.mock.calls).toEqual([[26], [27]]);
+  });
+
   it("toggles full screen on F and leaves full screen before exiting Zen on Esc", () => {
     render(<ZenMode />);
     fireEvent.keyDown(window, { key: "f" });

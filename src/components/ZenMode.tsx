@@ -74,9 +74,10 @@ function ZenScrubber({
   const maxDur = duration > 0 ? duration : Math.max(currentTime, (episodeDurationMs || 0) / 1000, 1);
   const shown = dragging !== null ? dragging : Math.min(maxDur, currentTime);
 
-  const commit = (val: number) => {
+  const pointer = useRef<number | null>(null);
+  const cancelDrag = () => {
+    pointer.current = null;
     setDragging(null);
-    seekPodcast(val);
   };
 
   return (
@@ -89,12 +90,24 @@ function ZenScrubber({
         max={maxDur}
         step={1}
         value={shown}
-        onChange={(e) => setDragging(Number(e.target.value))}
-        onPointerUp={(e) => commit(Number((e.target as HTMLInputElement).value))}
-        onKeyUp={(e) => commit(Number((e.target as HTMLInputElement).value))}
-        onBlur={() => {
-          if (dragging !== null) commit(dragging);
+        onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          pointer.current = e.pointerId;
+          e.currentTarget.setPointerCapture?.(e.pointerId);
         }}
+        onChange={(e) => {
+          const value = e.currentTarget.valueAsNumber;
+          if (pointer.current === null) seekPodcast(value);
+          else setDragging(value);
+        }}
+        onPointerUp={(e) => {
+          if (pointer.current !== e.pointerId) return;
+          if (dragging !== null) seekPodcast(dragging);
+          cancelDrag();
+        }}
+        onPointerCancel={cancelDrag}
+        onLostPointerCapture={cancelDrag}
+        onBlur={cancelDrag}
         className="h-1.5 flex-1 cursor-pointer accent-[var(--accent)]"
       />
       <span>{duration > 0 ? formatTimeSec(duration) : "--:--"}</span>
@@ -290,7 +303,7 @@ export function ZenMode() {
       const target = e.target as HTMLElement | null;
       if (target?.closest?.("input, textarea, select")) return;
 
-      if (e.code === "Space") {
+      if (e.code === "Space" && !target?.closest?.("button")) {
         e.preventDefault();
         e.stopPropagation();
         togglePlay();
@@ -300,7 +313,7 @@ export function ZenMode() {
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
         skipPodcast(skipForward);
-      } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      } else if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(e.key)) {
         setAutoFollow(false);
       } else if (e.key.toLowerCase() === "f" && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
@@ -422,29 +435,21 @@ export function ZenMode() {
       >
         <div className="mx-auto flex max-w-3xl flex-col gap-4">
           {cues.length > 0 ? (
-            (() => {
-              // Window huge transcripts (>240 cues) around the active focus cue
-              // so multi-hour podcasts never mount 3,000+ unvirtualized buttons.
-              const WINDOW_HALF = 80;
-              const startIdx = cues.length > 240 ? Math.max(0, (focusIdx >= 0 ? focusIdx : 0) - WINDOW_HALF) : 0;
-              const endIdx = cues.length > 240 ? Math.min(cues.length, startIdx + WINDOW_HALF * 2) : cues.length;
-              return cues.slice(startIdx, endIdx).map((cue, rel) => {
-                const idx = startIdx + rel;
-                const isCurrent = activeSet.has(idx) || (activeIndices.length === 0 && idx === anchorIndex);
-                return (
-                  <ZenCueRow
-                    key={`${cue.startMs}-${idx}`}
-                    cue={cue}
-                    isCurrent={isCurrent}
-                    isFocus={idx === focusIdx}
-                    showTimestamps={showTimestamps}
-                    fontSizePx={isCurrent ? basePx : inactivePx}
-                    onSelect={handleSelectCue}
-                    focusRef={activeRowRef}
-                  />
-                );
-              });
-            })()
+            cues.map((cue, idx) => {
+              const isCurrent = activeSet.has(idx) || (activeIndices.length === 0 && idx === anchorIndex);
+              return (
+                <ZenCueRow
+                  key={`${cue.startMs}-${idx}`}
+                  cue={cue}
+                  isCurrent={isCurrent}
+                  isFocus={idx === focusIdx}
+                  showTimestamps={showTimestamps}
+                  fontSizePx={isCurrent ? basePx : inactivePx}
+                  onSelect={handleSelectCue}
+                  focusRef={activeRowRef}
+                />
+              );
+            })
           ) : (
             <div className="flex flex-col items-center justify-center gap-3 py-16 text-center text-white/75">
               <p className="text-lg">
@@ -495,7 +500,7 @@ export function ZenMode() {
           chromeVisible ? "opacity-100" : "pointer-events-none opacity-0"
         }`}
       >
-        <ZenScrubber episodeDurationMs={episode.durationMs} seekPodcast={seekPodcast} />
+        <ZenScrubber key={episode.id} episodeDurationMs={episode.durationMs} seekPodcast={seekPodcast} />
         <div className="mt-3 flex items-center justify-center gap-4">
           <button
             type="button"
