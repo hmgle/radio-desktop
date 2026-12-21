@@ -103,6 +103,14 @@ Agent 通过 `resolve_link` 在本地匹配 `radiodesktop://` 链接，不会为
 - 用 `get_download_stats` 查看磁盘占用及已播可回收空间。用 `download_remove` 和 `episodeId` 删除已完成文件。无已完成记录时返回 `changed: false`。未完成任务用 `download_cancel`。遇到 `busy_playing`、`busy_transcribing` 或 `busy_downloading` 时报告冲突。
 - `get_settings` 返回全部偏好，包括代理和路径。用 `update_settings` 提交如 `{"patch":{"proxyMode":"direct"}}` 的局部修改。检查 `changedFields`、`restartRequired` 和 `restartRequiredFields`。代理变更需要重启应用。两种设置更新均拒绝空对象、未知字段和 `null`。
 
+#### 电台目录、历史和试听
+
+- 用 `get_catalog_status` 核对保存的选择和目录状态，用 `get_playback` 检查实时播放。`sync_catalog` 异步启动，重复调用会合并，检查 `started` 和 `syncing`。
+- `list_station_countries`, `list_station_languages`, `list_station_tags` 按 `source` 和 `prefix` 筛选，用 `limit`、`offset` 翻页。`get_station` 接受 `stationUuid`，详情包含可能私有的原始流地址。
+- `add_custom_station` 接受 `name`、`url` 和可选的 `homepage`，每次创建新电台。`remove_custom_station` 删除电台及其收藏和历史，正在播放的流会继续播放。`remove_station_history` 删除指定电台的收听记录，`clear_station_history` 清空电台历史，返回删除条数 `removed`。
+- 用 `list_podcast_categories` 选分类，`get_podcast_charts` 查榜，`list_channel_shows` 查 `artistId` 下的节目，或用 `discover_podcast` 从公网网页或源地址查找 `feedUrl`。用 `candidateId` 预览。
+- 用 `play_url` 临时播放电台。用 `play_transient_episode` 试听搜索或预览中的 `playbackId`，也可以传 `url` 和单集元数据。可指定 `startAtMs`。匹配已订阅单集会自动转为本地播放。两者都支持 `ifIdle` 和 `expectedSessionId`，注意 `ifIdle` 允许替换已暂停的会话。
+
 #### 外部发现与订阅
 
 用 `list_feeds`、`get_feed`、`get_episode` 检查本地内容。单集详情只读取内嵌章节。
@@ -115,7 +123,7 @@ Agent 通过 `resolve_link` 在本地匹配 `radiodesktop://` 链接，不会为
 
 Agent 先查本地节目，再按书名、别名、简繁体和演播者分别搜索节目与单集。用 `candidateId` 预览后，核对 `source`、`rssStatus`、`alreadySubscribed` 和样本。Apple 公开目录回退成功时，RSS 仍可能不可用。样本最多 8 集，最近日期只代表样本。发布者和疑似转载记录不足以确认独立版本。
 
-只有你明确要求订阅，Agent 才会提交 `previewId`。两类凭据由运行中的应用保管，最长有效十分钟，重启或缓存淘汰后需重新核验。遇到超时先查订阅，成功后用 `get_feed(feedId)` 核对 `initialSyncPending` 与本地集数。
+只有你明确要求订阅，Agent 才会提交 `previewId`。三类凭据由运行中的应用保管，最长有效十分钟，重启或缓存淘汰后需重新核验。遇到超时先查订阅，成功后用 `get_feed(feedId)` 核对 `initialSyncPending` 与本地集数。
 
 > 宿主提供终端时，也可使用 `radio-desktop ctl ... --json` 或 `radioctl ... --json`。如 MCP 启动失败，检查配置中的可执行文件绝对路径。
 

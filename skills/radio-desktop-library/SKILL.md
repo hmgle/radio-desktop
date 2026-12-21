@@ -77,15 +77,32 @@ binary on failure, scan disks, inspect processes, or launch the GUI.
    - For requested playback, hand the local episode ID to `radio-desktop-control`.
    - CLI/MCP download control supports **inspecting status/progress**,
      **idempotent enqueue/resume**, **pause**, and **cancel** (incomplete
-     staging only). Deleting completed offline audio files (`remove`) and
-     unsubscribing or forcing a refresh remain GUI-only.
+     staging only). Use `download_remove` for completed audio,
+     `unsubscribe_feed` to unsubscribe and `refresh_feeds` to refresh.
    - Media summaries and download errors omit enclosure URLs and local audio
      paths. Bookmark notes preserve the user's own text in full.
 5. **Always bound pagination.** Use sensible `limit` values (`10`–`20` for
    targeted search, `50` for favorites/queue, up to `200` when scanning for a
    show name) and inspect `total` and `has_more` before fetching more pages.
 
+## Radio catalog and history
+
+Check `get_catalog_status` for the saved selection. Trigger `sync_catalog` once
+and check `syncing` and `lastSyncAt` for progress. Browse `list_station_countries`,
+`list_station_languages` and `list_station_tags` by source and prefix. Fetch
+`get_station` for a specific UUID. Its raw stream URLs may contain secrets.
+`add_custom_station` always creates a new UUID. `remove_custom_station`
+also removes the station's favorite and history. Audio continues if active.
+For radio plays only, use `remove_station_history` with a station UUID
+or `clear_station_history` for all stations. Report the `removed` play count.
+
 ## Discover, verify and subscribe
+
+Use `list_podcast_categories` and `get_podcast_charts` for regional charts,
+`list_channel_shows` for a numeric `artistId`, or `discover_podcast` for a public
+page or feed. Each path can supply `items[].candidateId` for preview.
+To audition an episode, pass its `playbackId` to `play_transient_episode`.
+Subscription uses a separate `previewId`.
 
 1. Check `get_capabilities` for app support. Local misses
    cannot rule out external shows or subscriptions with zero episodes or pending sync.

@@ -636,6 +636,31 @@ func TestMaintenanceGuideCoverage(t *testing.T) {
 			}
 			required := []string{"refresh_feeds", "unsubscribe_feed", "get_feed_settings", "update_feed_settings", "get_download_stats", "download_remove", "get_settings", "update_settings", "changedFields", "restartRequired", "restartRequiredFields"}
 			required = append(required, "get_speech_task", "cancel_speech_task", "setup_speech_runtime", "prepare_speech_model", "install_speech_model", "verify_speech_model", "remove_speech_model", "taskId", "errorCode")
+			for _, pair := range []struct{ rpc, tool string }{
+				{"catalog.status", "get_catalog_status"},
+				{"catalog.sync", "sync_catalog"},
+				{"stations.get", "get_station"},
+				{"stations.countries", "list_station_countries"},
+				{"stations.languages", "list_station_languages"},
+				{"stations.tags", "list_station_tags"},
+				{"stations.custom.add", "add_custom_station"},
+				{"stations.custom.remove", "remove_custom_station"},
+				{"history.remove", "remove_station_history"},
+				{"history.clear", "clear_station_history"},
+				{"podcasts.categories", "list_podcast_categories"},
+				{"podcasts.charts", "get_podcast_charts"},
+				{"podcasts.channel_shows", "list_channel_shows"},
+				{"podcasts.discover", "discover_podcast"},
+				{"stations.play_url", "play_url"},
+				{"episodes.play_transient", "play_transient_episode"},
+			} {
+				required = append(required, pair.tool)
+				if guide == "user-guide" {
+					cmd := strings.ReplaceAll(strings.ReplaceAll(pair.rpc, ".", " "), "_", "-")
+					required = append(required, "radio-desktop ctl "+cmd, pair.rpc)
+				}
+			}
+			required = append(required, "playbackId", "candidateId", "artistId")
 			if guide == "user-guide" {
 				for _, cmd := range []string{"feeds refresh", "feeds unsubscribe", "feeds settings get", "feeds settings update", "downloads stats", "downloads remove", "settings get", "settings update", "speech task status", "speech task cancel", "speech runtime setup", "speech model prepare", "speech model install", "speech model verify", "speech model remove"} {
 					required = append(required, "radio-desktop ctl "+cmd)

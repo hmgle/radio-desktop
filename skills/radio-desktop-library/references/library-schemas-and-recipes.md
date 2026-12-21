@@ -4,6 +4,20 @@
 
 | Action | MCP Tool & Arguments | CLI Equivalent (`radio-desktop ctl` / `radioctl`) |
 | --- | --- | --- |
+| Catalog and startup state | `get_catalog_status` | `catalog status --json` |
+| Start background sync | `sync_catalog` | `catalog sync --json` |
+| Station detail | `get_station` | `stations get UUID --json` |
+| Countries | `list_station_countries` | `stations countries --prefix de --source all --json` |
+| Languages | `list_station_languages` | `stations languages --source favorites --json` |
+| Tags | `list_station_tags` | `stations tags --limit 20 --offset 0 --json` |
+| Add custom station | `add_custom_station` | `stations custom add "Studio" https://radio.example/live --homepage https://radio.example --json` |
+| Remove custom station | `remove_custom_station` | `stations custom remove UUID --json` |
+| Remove plays of one station | `remove_station_history` | `history remove UUID --json` |
+| Clear all radio plays | `clear_station_history` | `history clear --json` |
+| Local categories | `list_podcast_categories` | `podcasts categories --json` |
+| Chart sample | `get_podcast_charts` | `podcasts charts --country US --category arts --limit 10 --random --json` |
+| Channel shows | `list_channel_shows` | `podcasts channel-shows ARTIST_ID --country US --limit 10 --json` |
+| Find public feeds | `discover_podcast` | `podcasts discover https://show.example/ --json` |
 | Search stations | `search_stations {query?, limit?, offset?}` | `stations search <query> [--limit N] [--offset N] --json` |
 | List favorites | `list_favorites {query?, limit?, offset?}` | `favorites list [query] [--limit N] [--offset N] --json` |
 | Add favorite | `add_favorite {stationUuid}` | `favorites add <uuid> --json` |
@@ -52,6 +66,21 @@ Pagination bounds:
   and filter locally by `feedTitle` / `feedId`.
 
 ## Allowlisted Object Shapes
+
+### Radio catalog and podcast directory
+
+- Station lookup, custom removal and single-station history removal take
+  `stationUuid`. Custom creation takes `name`, `url` and optional `homepage`.
+  Lookup and creation include `url`, `urlResolved`, `homepage` and `inactive`.
+  Missing custom entries return `not_found`. History edits return `changed`
+  and `removed`, which counts individual plays.
+- Facets take `prefix`, `source` (all, favorites, history or custom), `limit`
+  (1–200, default 50) and `offset`. Read `items[].value`, `label`, optional
+  `labelZh`, `count` and the page's `has_more`.
+- Charts take `country`, `category` ID or slug, `random` and `limit` (default 25).
+  Channel shows take `artistId`, `country` and `limit` (default 50). Both cap
+  the page at 100. Feed discovery takes `url`. Check `truncated` for results
+  clipped at 100 candidates or the response size budget.
 
 ### `StationSummary`
 

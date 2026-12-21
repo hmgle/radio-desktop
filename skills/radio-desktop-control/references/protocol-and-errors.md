@@ -8,6 +8,10 @@ Legacy `--allow-*` flags have no effect. Older configurations also get all tools
 
 | Operation | Tools |
 | --- | --- |
+| Radio catalog | `get_catalog_status`, `sync_catalog`, `get_station`, `list_station_countries`, `list_station_languages`, `list_station_tags` |
+| Radio library | `add_custom_station`, `remove_custom_station`, `remove_station_history`, `clear_station_history` |
+| Podcast discovery | `list_podcast_categories`, `get_podcast_charts`, `list_channel_shows`, `discover_podcast` |
+| Temporary playback | `play_url`, `play_transient_episode` |
 | App preferences | `get_settings`, `update_settings` |
 | Queries | `get_playback`, `get_sleep_timer`, `search_stations`, `list_favorites`, `search_episodes`, `list_queue`, `list_bookmarks`, `list_downloads`, `get_download`, `get_transcript`, `search_transcripts`, `get_capabilities`, `list_feeds`, `get_feed`, `get_episode`, `resolve_link`, `speech_doctor`, `list_speech_models`, `get_transcription_status` |
 | Playback | `play`, `pause`, `stop`, `seek_relative`, `seek_to`, `set_rate`, `set_volume`, `set_muted`, `set_sleep_timer`, `cancel_sleep_timer`, `play_station`, `play_episode` |
@@ -28,6 +32,8 @@ omit private media URLs and filesystem paths.
 
 | Action | MCP Tool & Key Arguments | Idempotent? | CLI Equivalent (`radio-desktop ctl` or `radioctl`) |
 | --- | --- | --- | --- |
+| Temporary stream | `play_url` with `url` | No | `stations play-url URL --if-idle --json` |
+| Podcast sample | `play_transient_episode` with `playbackId` or `url` | No | `episodes play-transient --playback-id ID --start-at-ms 0 --json` |
 | Read app preferences | `get_settings` | Read-only | `settings get --json` |
 | Patch app preferences | `update_settings` with `patch` | Yes | `settings update --patch '{"appearance":"dark"}' --json` |
 | Capability check | `get_capabilities` | Local | `capabilities --json` (app only) |
@@ -61,6 +67,18 @@ Note:
   when armed before a session ID is assigned (`state == "connecting"` may still
   carry a non-null integer `sessionId` once playback starts — check the actual
   field). Never pass `null` as `expectedSessionId`.
+
+## Temporary playback arguments
+
+Both commands take `expectedSessionId` and `ifIdle`. Only episodes accept
+`startAtMs` (nonnegative integer including zero). Use either `playbackId`
+with these options or `url` with optional metadata. Supported fields include
+`title`, `feedTitle`, `feedAuthor`, `feedImage`, `feedUrl`, `subscriptionUrl`,
+`localFeedId`, `guid`, `published`, `description`, `website`, `mime`, `bytes`,
+`durationMs`, `chapters` (objects with `positionMs` and optional `title`)
+and `chaptersUrl`. CLI metadata flags use kebab case, such as `--feed-url`,
+`--local-feed-id`, `--duration-ms` and `--chapters` with a JSON array.
+An expired or wrong token returns `expired_token`. Search or preview again.
 
 ## `PlaybackStatus` Shape
 

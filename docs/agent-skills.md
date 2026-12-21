@@ -115,6 +115,14 @@ Inspect readiness, available models and progress with `speech_doctor`, `list_spe
 - Check disk usage and reclaimable played audio with `get_download_stats`. Use `download_remove` with `episodeId` for completed files. With no completed record it returns `changed: false`. Use `download_cancel` for incomplete transfers. Report `busy_playing`, `busy_transcribing` or `busy_downloading` conflicts.
 - `get_settings` returns all preferences including proxy and path values. Call `update_settings` with e.g. `{"patch":{"proxyMode":"direct"}}`. Check `changedFields`, `restartRequired` and `restartRequiredFields`. Proxy changes require restarting the app. Both patch tools reject empty objects, unknown fields and `null`.
 
+#### Radio catalog, history and auditions
+
+- Read saved selections and sync state with `get_catalog_status`. Check live playback with `get_playback`. `sync_catalog` starts a background job and coalesces repeats. Inspect `started` and `syncing`.
+- Filter `list_station_countries`, `list_station_languages`, `list_station_tags` by `source` and `prefix`. Page with `limit` and `offset`. `get_station` takes `stationUuid` and includes potentially private original stream URLs.
+- `add_custom_station` takes `name`, `url` and optional `homepage`. Each call creates a new station. `remove_custom_station` deletes its favorite and history as well. Active audio continues. `remove_station_history` deletes the specified station's plays. `clear_station_history` clears radio history. Check `removed` for the number of plays.
+- Pick a category with `list_podcast_categories`, browse `get_podcast_charts`, use `list_channel_shows` with an `artistId`, or use `discover_podcast` to find `feedUrl` values from a public website or feed. Preview a `candidateId`.
+- Use `play_url` for temporary radio. Call `play_transient_episode` with a search or preview `playbackId`, or an audio `url` and episode metadata. Supply `startAtMs` for a specific position. A subscribed match plays the local episode. Both tools accept `ifIdle` and `expectedSessionId`. A paused session can still be replaced with `ifIdle`.
+
 #### Discovery and subscription
 
 Inspect local feeds, episodes and embedded chapters using `list_feeds`, `get_feed` and `get_episode`.
@@ -127,7 +135,7 @@ Inspect local feeds, episodes and embedded chapters using `list_feeds`, `get_fee
 
 The agent checks subscriptions and searches show and episode titles using alternate titles and narrator names. It previews a `candidateId` and checks `source`, `rssStatus`, `alreadySubscribed` and sample episodes. Apple Lookup may succeed when RSS is unavailable. The latest date covers only the sample of up to eight episodes. Publisher credits and possible reposts alone cannot establish distinct recordings.
 
-For a subscription request the agent submits a `previewId`. Both token types live in the running app for at most ten minutes and expire on restart or eviction. After a timeout inspect subscriptions before retrying. Use `get_feed(feedId)` to verify `initialSyncPending` and local counts.
+For a subscription request the agent submits a `previewId`. All three token types live in the running app for at most ten minutes and expire on restart or eviction. After a timeout inspect subscriptions before retrying. Use `get_feed(feedId)` to verify `initialSyncPending` and local counts.
 
 > If the host provides a shell, you can also use `radio-desktop ctl ... --json` or `radioctl ... --json`. For MCP startup failures, check the absolute executable path.
 

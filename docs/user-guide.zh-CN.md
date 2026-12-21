@@ -166,6 +166,37 @@ awful.key({ modkey }, "p",     function() awful.spawn({"radio-desktop", "ctl", "
 
 状态栏可通过 `awful.spawn.with_line_callback({"radio-desktop", "ctl", "status", "--follow", "--json"}, ...)` 实时接收状态变化，无需定时轮询。Linux 下系统 MPRIS 媒体键（如 `playerctl`）继续可用；由于 MyGo 的 MPRIS 倍速属性为只读，调整倍速请使用 `ctl rate`。
 
+### 电台目录、播客发现与临时播放
+
+下表中的命令会直接操作运行中的桌面应用。请把 UUID 和各类 ID 替换为实际值。删除和清空命令会立即生效。
+
+| CLI 示例 | MCP 工具 | IPC 方法 |
+| --- | --- | --- |
+| `radio-desktop ctl catalog status --json` | `get_catalog_status` | `catalog.status` |
+| `radio-desktop ctl catalog sync --json` | `sync_catalog` | `catalog.sync` |
+| `radio-desktop ctl stations get UUID --json` | `get_station` | `stations.get` |
+| `radio-desktop ctl stations countries --prefix de --source all --json` | `list_station_countries` | `stations.countries` |
+| `radio-desktop ctl stations languages --source favorites --json` | `list_station_languages` | `stations.languages` |
+| `radio-desktop ctl stations tags --limit 20 --offset 0 --json` | `list_station_tags` | `stations.tags` |
+| `radio-desktop ctl stations custom add "Studio" https://radio.example/live --homepage https://radio.example --json` | `add_custom_station` | `stations.custom.add` |
+| `radio-desktop ctl stations custom remove UUID --json` | `remove_custom_station` | `stations.custom.remove` |
+| `radio-desktop ctl history remove UUID --json` | `remove_station_history` | `history.remove` |
+| `radio-desktop ctl history clear --json` | `clear_station_history` | `history.clear` |
+| `radio-desktop ctl podcasts categories --json` | `list_podcast_categories` | `podcasts.categories` |
+| `radio-desktop ctl podcasts charts --country US --category arts --limit 10 --random --json` | `get_podcast_charts` | `podcasts.charts` |
+| `radio-desktop ctl podcasts channel-shows ARTIST_ID --country US --limit 10 --json` | `list_channel_shows` | `podcasts.channel_shows` |
+| `radio-desktop ctl podcasts discover https://show.example/ --json` | `discover_podcast` | `podcasts.discover` |
+| `radio-desktop ctl stations play-url https://radio.example/live --if-idle --json` | `play_url` | `stations.play_url` |
+| `radio-desktop ctl episodes play-transient --playback-id PLAYBACK_ID --start-at-ms 30000 --if-idle --json` | `play_transient_episode` | `episodes.play_transient` |
+
+**目录与历史**。用 `catalog status` 查询目录大小、上次成功同步时间（Unix 秒，0 表示尚无记录）、同步状态以及保存的音量、列表、媒体类型、电台、单集和播客倍速。实时播放请用 `status`。`catalog sync` 立即返回，`started` 表示本次是否启动了新任务，`syncing` 表示当前是否在同步。重复触发会合并。
+
+国家、语言和标签均支持 `--prefix`、`--source all|favorites|history|custom`、`--limit`（默认 50，最多 200）和 `--offset`。按电台数降序排列，`has_more` 表示还有下一页。电台详情和新增结果含原始流地址，分享前请检查私有信息。每次新增都会生成新的 UUID。删除自定义电台会同时清理收藏、历史和对应的上次选择，正在播放的音频作为临时流继续播放。查询不存在的电台或删除非自定义电台返回 `not_found`。历史操作只影响电台，`removed` 是删除的播放记录数，重复执行返回 `changed: false`。
+
+**发现与试听**。分类在本地读取。榜单支持分类 ID 或英文短名，`--random` 从榜单中抽样。频道使用搜索结果中的数字字符串 `artistId`。榜单和频道的 `limit` 范围为 1–100，默认分别为 25 和 50。网页、Apple 节目页或 RSS/Atom 源可以用 `discover` 查找 `feedUrl`，请求沿用公网目的地校验，结果超过数量或大小限制时标明 `truncated`。将选中的 `items[].candidateId` 交给 `podcasts preview`，订阅使用返回的 `previewId`。
+
+搜索与预览的单集可带 `playbackId`。这些 ID 用途不同，最长有效十分钟，重启或缓存淘汰后失效。也可直接执行 `radio-desktop ctl episodes play-transient https://show.example/a.mp3 --feed-url https://show.example/feed --guid A --start-at-ms 0`。临时流不改上次电台，试听不保存订阅、历史或进度。匹配已订阅的本地单集时自动按本地单集播放并记录进度。两种起播均支持 `--session-id` 和 `--if-idle`，后者只拦截播放中和连接中。收到 `accepted` 后用 `status` 核实实际播放。
+
 ### MCP 服务与 Agent Skills
 
 在可信的 MCP 客户端中配置 `radio-desktop mcp`。**全部 MCP 工具默认开放**。旧配置升级后也能执行写操作，访问范围由操作系统用户和启动服务的宿主管理。

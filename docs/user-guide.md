@@ -179,6 +179,37 @@ awful.key({ modkey }, "p",     function() awful.spawn({"radio-desktop", "ctl", "
 
 Status bar widgets can subscribe with `awful.spawn.with_line_callback({"radio-desktop", "ctl", "status", "--follow", "--json"}, ...)` instead of polling. On Linux, MPRIS media keys remain supported (`playerctl`), while `rate` requires `ctl rate` because MyGo's MPRIS `Rate` property is read-only.
 
+### Radio catalog, podcast discovery and temporary playback
+
+These commands act on the running desktop. Replace the UUID and ID placeholders with returned values. Removal and clearing take effect immediately.
+
+| CLI example | MCP tool | IPC method |
+| --- | --- | --- |
+| `radio-desktop ctl catalog status --json` | `get_catalog_status` | `catalog.status` |
+| `radio-desktop ctl catalog sync --json` | `sync_catalog` | `catalog.sync` |
+| `radio-desktop ctl stations get UUID --json` | `get_station` | `stations.get` |
+| `radio-desktop ctl stations countries --prefix de --source all --json` | `list_station_countries` | `stations.countries` |
+| `radio-desktop ctl stations languages --source favorites --json` | `list_station_languages` | `stations.languages` |
+| `radio-desktop ctl stations tags --limit 20 --offset 0 --json` | `list_station_tags` | `stations.tags` |
+| `radio-desktop ctl stations custom add "Studio" https://radio.example/live --homepage https://radio.example --json` | `add_custom_station` | `stations.custom.add` |
+| `radio-desktop ctl stations custom remove UUID --json` | `remove_custom_station` | `stations.custom.remove` |
+| `radio-desktop ctl history remove UUID --json` | `remove_station_history` | `history.remove` |
+| `radio-desktop ctl history clear --json` | `clear_station_history` | `history.clear` |
+| `radio-desktop ctl podcasts categories --json` | `list_podcast_categories` | `podcasts.categories` |
+| `radio-desktop ctl podcasts charts --country US --category arts --limit 10 --random --json` | `get_podcast_charts` | `podcasts.charts` |
+| `radio-desktop ctl podcasts channel-shows ARTIST_ID --country US --limit 10 --json` | `list_channel_shows` | `podcasts.channel_shows` |
+| `radio-desktop ctl podcasts discover https://show.example/ --json` | `discover_podcast` | `podcasts.discover` |
+| `radio-desktop ctl stations play-url https://radio.example/live --if-idle --json` | `play_url` | `stations.play_url` |
+| `radio-desktop ctl episodes play-transient --playback-id PLAYBACK_ID --start-at-ms 30000 --if-idle --json` | `play_transient_episode` | `episodes.play_transient` |
+
+**Catalog and history.** Use `catalog status` for catalog size, last successful sync (Unix seconds, zero if unknown), sync state and saved volume, source, media kind, station, episode and podcast speed. Use `status` for live playback. `catalog sync` returns immediately. `started` identifies the request that launched the job. `syncing` reports current activity. Repeated calls join the running sync.
+
+Countries, languages and tags accept `--prefix`, `--source all|favorites|history|custom`, `--limit` (default 50, maximum 200) and `--offset`. Results are ordered by station count. Check `has_more` for another page. Station details and creation results include original stream URLs, which may be private. Each addition creates a new UUID. Removing a custom station clears its favorite, plays and matching startup selection. Active audio continues as a temporary stream. A missing station or removal of a directory station returns `not_found`. History commands affect radio only. `removed` counts plays and repeating an edit returns `changed: false`.
+
+**Discovery and listening.** Categories are local. Charts accept a category ID or slug. `--random` samples the chart. Use the numeric `artistId` string from search for a channel. Charts and channels accept limits of 1–100, defaulting to 25 and 50 respectively. Use `discover` with a website, Apple show or RSS/Atom URL to find `feedUrl` values. Requests follow the public feed policy. Check `truncated` for a count or size cutoff. Pass the chosen `items[].candidateId` to `podcasts preview`, then use the returned `previewId` for subscription.
+
+Search and preview episodes may include a `playbackId`. These IDs serve separate purposes and expire after ten minutes, eviction or restart. For direct audio try `radio-desktop ctl episodes play-transient https://show.example/a.mp3 --feed-url https://show.example/feed --guid A --start-at-ms 0`. Temporary streams preserve the last station. Auditions leave subscriptions, history and progress untouched. Matching a subscribed local episode starts ordinary local playback with progress tracking. Both commands accept `--session-id` and `--if-idle`. The latter blocks playing and connecting states only. Check `status` after `accepted` to verify playback.
+
 ### MCP over stdio & Agent Skills
 
 Configure a trusted MCP client to launch `radio-desktop mcp`. **All MCP tools are enabled by default**, including writes on upgraded installations. The OS user and the host launching the server control access.

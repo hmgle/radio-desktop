@@ -66,6 +66,15 @@ result, including any automatic subtitle language change. If `restartRequired`
 is true, identify the proxy changes in `restartRequiredFields` that require
 quitting and reopening the app. Those fields describe this update only.
 
+## Temporary listening
+
+Use `play_url` for an HTTP(S) stream without replacing the last station.
+Use `play_transient_episode` with a short-lived `playbackId` from search or
+preview, or supply a direct audio `url` and optional show identity. Matching
+a subscribed episode starts local playback and can change progress.
+Both commands use the same session and idle guards as library playback.
+Check `get_playback` after acceptance to confirm actual playback.
+
 ## Non-Interference Protocol
 
 Follow these rules on every playback interaction:
