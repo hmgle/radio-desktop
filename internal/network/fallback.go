@@ -88,7 +88,7 @@ func (s *Session) ResolvePlaybackFallback(ctx context.Context, raw string) Playb
 	case <-ctx.Done():
 		return failed
 	}
-	_, obs := state.observe()
+	_, obs := state.observe(nil) // This RPC always probes a fresh response.
 	defer obs.finish(resourceUnknown)
 	kind, resp, err := r.probe(req, target, r.probeTimeout)
 	if err != nil {

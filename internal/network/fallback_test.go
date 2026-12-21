@@ -493,3 +493,42 @@ func TestRelayPlaylistRewriteFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestRelayNonMediaOctetStreamRetriesAndRecovery(t *testing.T) {
+	var ready atomic.Bool
+	var probes atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "" {
+			probes.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		body := "temporary upstream error"
+		if ready.Load() {
+			body = "ID3stream"
+		}
+		http.ServeContent(w, r, "entry", time.Time{}, strings.NewReader(body))
+	}))
+	defer srv.Close()
+	s := session(t, "direct", "")
+	path := strings.TrimPrefix(s.MediaURL(srv.URL), s.relay.base)
+	for load := uint64(1); load <= 5; load++ {
+		wantBody, wantKind := "te", "non-media"
+		if load >= 4 {
+			ready.Store(true)
+			wantBody, wantKind = "ID", ""
+		}
+		route := fmt.Sprintf("%s/play/7/%d%s", s.relay.base, load, path)
+		for range 2 {
+			code, body := readResponse(t, route, http.Header{"Range": {"bytes=0-1"}})
+			if code != 206 || body != wantBody {
+				t.Fatalf("load %d: %d %q", load, code, body)
+			}
+			if got := s.RelayFailure(srv.URL, 7, load); got.Kind != wantKind {
+				t.Errorf("load %d: got %+v, want %q", load, got, wantKind)
+			}
+		}
+	}
+	if got := probes.Load(); got != 4 {
+		t.Fatalf("full probes = %d, want one per non-media load and one on recovery", got)
+	}
+}

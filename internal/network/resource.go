@@ -26,10 +26,11 @@ const (
 )
 
 type resourceType struct {
-	probe    chan struct{}
-	mu       sync.Mutex
-	kind     resourceKind
-	revision uint64
+	probe         chan struct{}
+	mu            sync.Mutex
+	kind          resourceKind
+	nonMediaProbe *playbackAttempt
+	revision      uint64
 }
 
 // An observation proposes a type for one response. Only a validated result
@@ -39,14 +40,27 @@ type typeObservation struct {
 	state          *resourceType
 	revision       uint64
 	binaryVerified bool
-	nonMediaProbe  bool
+	nonMediaProbe  *playbackAttempt
 	done           bool
 }
 
-func (s *resourceType) observe() (resourceKind, *typeObservation) {
+func (s *resourceType) observe(attempt *playbackAttempt) (resourceKind, *typeObservation) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.kind, &typeObservation{state: s, revision: s.revision, binaryVerified: s.kind == resourceBinary}
+	kind := s.kind
+	o := &typeObservation{state: s, revision: s.revision}
+	// A binary route may still be a text error served as octet-stream.
+	// Share that probe within the load, but recheck on the next playback
+	// attempt. Ordinary resource requests keep their binary cache.
+	if attempt != nil && s.nonMediaProbe != nil {
+		if attempt.load != 0 && *attempt != *s.nonMediaProbe {
+			kind = resourceUnknown
+		} else {
+			o.nonMediaProbe = s.nonMediaProbe
+		}
+	}
+	o.binaryVerified = kind == resourceBinary
+	return kind, o
 }
 
 func (o *typeObservation) publish(kind resourceKind) {
@@ -57,6 +71,10 @@ func (o *typeObservation) publish(kind resourceKind) {
 	defer o.state.mu.Unlock()
 	if o.revision == o.state.revision {
 		o.state.kind = kind
+		o.state.nonMediaProbe = nil
+		if kind == resourceBinary {
+			o.state.nonMediaProbe = o.nonMediaProbe
+		}
 		o.state.revision++
 		o.revision = o.state.revision
 	}
@@ -150,7 +168,7 @@ func (r *relay) request(req *http.Request, target *url.URL, kind resourceKind) (
 // request. Recognized media types are shared across methods, but an error
 // page cannot establish a lasting binary classification. Typed playlist
 // references never need a classification request.
-func (r *relay) open(req *http.Request, target *url.URL, kind resourceKind, identity string) (resourceKind, *http.Response, *typeObservation, error) {
+func (r *relay) open(req *http.Request, target *url.URL, kind resourceKind, identity string, attempt playbackAttempt) (resourceKind, *http.Response, *typeObservation, error) {
 	if kind != resourceUnknown {
 		resp, err := r.request(req, target, kind)
 		return kind, resp, nil, err
@@ -158,7 +176,7 @@ func (r *relay) open(req *http.Request, target *url.URL, kind resourceKind, iden
 	// Entries exist only for signed targets actually requested by a player.
 	// A failed probe is not cached, so a later attempt can recover.
 	state := r.resourceTypeFor(identity)
-	kind, observation := state.observe()
+	kind, observation := state.observe(&attempt)
 	if kind != resourceUnknown {
 		return r.requestDetected(req, target, kind, observation)
 	}
@@ -173,7 +191,7 @@ func (r *relay) open(req *http.Request, target *url.URL, kind resourceKind, iden
 		return resourceUnknown, nil, nil, errProbeTimeout
 	}
 	unlock := func() { <-state.probe }
-	kind, observation = state.observe()
+	kind, observation = state.observe(&attempt)
 	if kind != resourceUnknown {
 		unlock()
 		return r.requestDetected(req, target, kind, observation)
@@ -181,8 +199,8 @@ func (r *relay) open(req *http.Request, target *url.URL, kind resourceKind, iden
 	kind, resp, err := r.probe(req, target, time.Until(deadline))
 	// Keep the prefix diagnostic even if a subsequent Range response has
 	// just two bytes. A binary representation need not be playable audio.
-	if err == nil && kind == resourceBinary {
-		observation.nonMediaProbe = !probedAudio(resp)
+	if err == nil && kind == resourceBinary && !probedAudio(resp) {
+		observation.nonMediaProbe = &attempt
 	}
 	if err == nil && kind == resourceBinary && cacheableBinaryResponse(resp) {
 		// Binary streams need not end. The successful full response and

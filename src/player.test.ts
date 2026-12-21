@@ -862,6 +862,17 @@ describe("playback fallback", () => {
     expect(snapshots.at(-1)?.error).toBe(message);
   });
 
+  it("reports repeated non-media responses from three distinct relay loads", async () => {
+    diagnostic.mockResolvedValue({ kind: "non-media" });
+    playerApi.playVod({ ...vod, candidates: [relayUrl] });
+    for (const delay of [1000, 3000, 0]) {
+      fail();
+      await vi.advanceTimersByTimeAsync(delay);
+    }
+    expect(new Set(diagnostic.mock.calls.map(([, , load]) => load)).size).toBe(3);
+    expect(snapshots.at(-1)?.error).toBe("radio:errorNonMedia");
+  });
+
   it("reports the actual Range refusal after a successful audio probe and redacts both URLs", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {

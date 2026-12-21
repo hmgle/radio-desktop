@@ -210,7 +210,7 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			r.recordDiagnostic(attempt, req.Method, result)
 		}
 	}
-	kind, resp, observation, err := r.open(req, u, kind, parts[1])
+	kind, resp, observation, err := r.open(req, u, kind, parts[1], attempt)
 	// Every error and unsupported response leaves learned routes eligible
 	// for another probe. Successful paths finish the observation explicitly.
 	defer observation.finish(resourceUnknown)
@@ -277,7 +277,7 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		record(PlaybackFallback{Kind: "http-error", Status: resp.StatusCode})
 	} else if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent {
 		mime := strings.ToLower(resp.Header.Get("Content-Type"))
-		if (observation != nil && observation.nonMediaProbe) || strings.HasPrefix(mime, "text/") ||
+		if (observation != nil && observation.nonMediaProbe != nil) || strings.HasPrefix(mime, "text/") ||
 			strings.HasPrefix(mime, "image/") || strings.HasPrefix(mime, "video/") ||
 			strings.HasPrefix(mime, "application/json") || strings.HasPrefix(mime, "application/xml") {
 			record(PlaybackFallback{Kind: "non-media"})
