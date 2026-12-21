@@ -590,49 +590,36 @@ function replaySubMutationsOnPreview(
 }
 
 interface CompiledSubMutations {
-  byKey: Map<string, string | null>; // canonical URL key -> latest feedId (or null if unsubscribed)
-  unsubscribedFeedIds: Set<string>;
+  byKey: Map<string, SubscriptionMutation>;
+  unsubscribedAt: Map<string, number>;
 }
 
-/**
- * Compiles subMutations after startSeq ONCE into O(1) lookup tables instead of
- * re-parsing URLs for every item × every mutation (O(M + N) vs O(M × N × new URL())).
- */
 function compileSubMutations(startSeq: number): CompiledSubMutations | null {
-  let byKey: Map<string, string | null> | null = null;
-  let unsubscribedFeedIds: Set<string> | null = null;
+  if (startSeq === subMutationSeq) return null;
+  const byKey = new Map<string, SubscriptionMutation>();
+  const unsubscribedAt = new Map<string, number>();
   for (const m of subMutations) {
     if (m.seq <= startSeq) continue;
-    if (!byKey) {
-      byKey = new Map();
-      unsubscribedFeedIds = new Set();
-    }
-    const keys = expandPodcastUrlKeys(m.urls);
-    if (m.kind === "subscribe") {
-      unsubscribedFeedIds!.delete(m.feedId);
-      for (const k of keys) byKey.set(k, m.feedId);
-    } else {
-      unsubscribedFeedIds!.add(m.feedId);
-      for (const k of keys) byKey.set(k, null);
-    }
+    for (const key of m.urls) byKey.set(key, m);
+    if (m.kind === "unsubscribe") unsubscribedAt.set(m.feedId, m.seq);
   }
-  return byKey ? { byKey, unsubscribedFeedIds: unsubscribedFeedIds! } : null;
+  return { byKey, unsubscribedAt };
 }
 
 function applyCompiledSubMutations<T extends { feedUrl?: string; collectionViewUrl?: string; localFeedId?: string }>(
   item: T,
-  compiled: CompiledSubMutations | null,
+  compiled: CompiledSubMutations,
 ): T {
-  if (!compiled) return item;
-  let localFeedId = item.localFeedId;
-  if (localFeedId && compiled.unsubscribedFeedIds.has(localFeedId)) {
-    localFeedId = undefined;
+  // The last URL match replaces all earlier state. Only a later unsubscribe
+  // by ID can still clear it (or the initial ID if no URL matched).
+  let latest: SubscriptionMutation | undefined;
+  for (const key of expandPodcastUrlKeys([item.feedUrl, item.collectionViewUrl])) {
+    const match = compiled.byKey.get(key);
+    if (match && (!latest || match.seq > latest.seq)) latest = match;
   }
-  for (const k of expandPodcastUrlKeys([item.feedUrl, item.collectionViewUrl])) {
-    const mapped = compiled.byKey.get(k);
-    if (mapped !== undefined) {
-      localFeedId = mapped ?? undefined;
-    }
+  let localFeedId = latest ? (latest.kind === "subscribe" ? latest.feedId : undefined) : item.localFeedId;
+  if (localFeedId && (compiled.unsubscribedAt.get(localFeedId) ?? 0) > (latest?.seq ?? 0)) {
+    localFeedId = undefined;
   }
   return localFeedId === item.localFeedId ? item : { ...item, localFeedId };
 }
@@ -641,17 +628,6 @@ function replaySubMutationsOnShows(items: PodcastDirectoryItem[], startSeq: numb
   const compiled = compileSubMutations(startSeq);
   if (!compiled) return items;
   return items.map((it) => applyCompiledSubMutations(it, compiled));
-}
-
-function replaySubMutationsOnChannel(
-  ch: PodcastDirectoryChannel,
-  startSeq: number,
-  compiled?: CompiledSubMutations | null,
-): PodcastDirectoryChannel {
-  if (!ch.shows || ch.shows.length === 0) return ch;
-  const c = compiled === undefined ? compileSubMutations(startSeq) : compiled;
-  if (!c) return ch;
-  return { ...ch, shows: ch.shows.map((it) => applyCompiledSubMutations(it, c)) };
 }
 
 const EMPTY_BROWSE_STATE = {

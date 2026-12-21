@@ -597,6 +597,48 @@ describe("podcast store", () => {
     expect(usePodcast.getState().discoverItems[0]?.localFeedId).toBeUndefined();
   });
 
+  it("replays delayed search rows by mutation order across RSS, Apple and feed IDs", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+    let resolve!: (v: Awaited<ReturnType<typeof Service.podcastSearchGrouped>>) => void;
+    vi.mocked(Service.podcastSearchGrouped).mockImplementationOnce(() => new Promise((r) => { resolve = r; }));
+    vi.mocked(Service.podcastListFeeds).mockResolvedValue([]);
+    vi.mocked(Service.podcastLibrary).mockResolvedValue({ items: [], total: 0, offset: 0, hasMore: false });
+    vi.mocked(Service.podcastUnsubscribe).mockResolvedValue(undefined);
+    const subscribe = async (id: string, url: string) => {
+      vi.mocked(Service.podcastSubscribe).mockResolvedValueOnce({ ...sampleFeed, id, url });
+      await usePodcast.getState().confirmSubscribe(url);
+    };
+    const unsubscribe = async (id: string, url?: string) => {
+      usePodcast.setState({ feeds: url ? [{ ...sampleFeed, id, url }] : [] });
+      await usePodcast.getState().unsubscribeFeed(id);
+    };
+    const row = (id: number, localFeedId?: string) => ({
+      collectionId: String(id), collectionName: "Show", artistName: "Host", localFeedId,
+      feedUrl: `https://example.test/${id}.xml`,
+      collectionViewUrl: `https://podcasts.apple.com/us/podcast/id${id}`,
+    });
+    const a = row(1, "old"), b = row(2), c = row(3), d = row(4, "initial");
+    const pending = usePodcast.getState().searchDirectory("Show", "US");
+    await unsubscribe("old", a.collectionViewUrl);
+    await subscribe("new", a.feedUrl);
+    await subscribe("third", b.collectionViewUrl);
+    await unsubscribe("third", b.feedUrl);
+    await subscribe("fourth", c.collectionViewUrl);
+    await unsubscribe("fourth");
+    await unsubscribe("initial");
+    // Reusing an ID for a different URL must not restore an old association.
+    await subscribe("initial", row(5).feedUrl);
+    resolve({
+      query: "Show", country: "US", shows: [a, b, c, d, row(5)], episodes: [], channels: [],
+      topResults: [{ kind: "show", show: a }],
+    });
+    await pending;
+    const search = usePodcast.getState().discoverSearch;
+    expect(search?.shows.map((it) => it.localFeedId)).toEqual(["new", undefined, undefined, undefined, "initial"]);
+    expect(search?.topResults[0]?.show?.localFeedId).toBe("new");
+  });
+
   it("clears stale discover results when a subsequent search, region switch, or charts load fails", async () => {
     const { Service } = await import("../mygo");
     const { usePodcast } = await import("./podcast");
