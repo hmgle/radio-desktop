@@ -240,3 +240,32 @@ func TestFallbackRedirectCannotReenterRelay(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestRelayFailureBelongsToOneLoad(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/audio" || r.URL.RawQuery != "" {
+			t.Error("local correlation leaked")
+		}
+		if r.Header.Get("Range") != "" {
+			w.WriteHeader(403)
+			return
+		}
+		w.Header().Set("Content-Type", "audio/mpeg")
+		fmt.Fprint(w, "ID3stream")
+	}))
+	defer srv.Close()
+	s := session(t, "auto", "")
+	raw := srv.URL + "/audio"
+	url := s.ResolvePlaybackFallback(t.Context(), raw).RelayURL
+	base := s.fallbackRelay.base
+	route := base + "/play/2/4" + strings.TrimPrefix(url, base)
+	if code, _ := readResponse(t, route, http.Header{"Range": {"bytes=0-1"}}); code != 403 {
+		t.Fatal(code)
+	}
+	if got := s.RelayFailure(raw, 2, 4); got.Kind != "http-error" || got.Status != 403 {
+		t.Fatal(got)
+	}
+	if s.RelayFailure(raw, 3, 4).Kind != "" || s.RelayFailure(raw, 2, 5).Kind != "" || s.RelayFailure(raw+"2", 2, 4).Kind != "" {
+		t.Fatal("stale failure")
+	}
+}

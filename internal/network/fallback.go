@@ -124,3 +124,39 @@ func audioResponse(resp *http.Response, prefix []byte) bool {
 		return strings.HasPrefix(mime, "audio/") && !strings.Contains(mime, "mpegurl")
 	}
 }
+
+// A local path prefix correlates WebView errors with the GET that failed.
+// It never enters the signed target, upstream query or classification key.
+type playbackAttempt struct {
+	session, load uint64
+	target        string
+}
+
+func (r *relay) rememberFailure(attempt playbackAttempt, result PlaybackFallback) {
+	r.failuresMu.Lock()
+	defer r.failuresMu.Unlock()
+	if r.failures == nil {
+		r.failures = make(map[playbackAttempt]PlaybackFallback)
+	}
+	if len(r.failures) >= 16 {
+		clear(r.failures)
+	}
+	r.failures[attempt] = result
+}
+
+// RelayFailure only looks up observations from the specified load. Missing
+// data leaves the native error intact, with no extra request to the CDN.
+func (s *Session) RelayFailure(raw string, session, load uint64) PlaybackFallback {
+	s.localMu.Lock()
+	r := s.relay
+	if r == nil {
+		r = s.fallbackRelay
+	}
+	s.localMu.Unlock()
+	if r == nil {
+		return PlaybackFallback{}
+	}
+	r.failuresMu.Lock()
+	defer r.failuresMu.Unlock()
+	return r.failures[playbackAttempt{session, load, raw}]
+}

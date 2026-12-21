@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +33,8 @@ type relay struct {
 	types        map[string]*resourceType
 	typeWarning  sync.Once
 	probeTimeout time.Duration
+	failuresMu   sync.Mutex
+	failures     map[playbackAttempt]PlaybackFallback
 }
 
 var relayCopyPool = sync.Pool{
@@ -159,6 +162,15 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	parts := strings.Split(strings.TrimPrefix(req.URL.Path, "/"), "/")
+	var attempt playbackAttempt
+	if len(parts) == 6 && parts[0] == "play" {
+		session, e1 := strconv.ParseUint(parts[1], 10, 64)
+		load, e2 := strconv.ParseUint(parts[2], 10, 64)
+		if e1 == nil && e2 == nil && session != 0 && load != 0 {
+			attempt.session, attempt.load = session, load
+			parts = parts[3:]
+		}
+	}
 	if len(parts) != 3 {
 		http.NotFound(w, req)
 		return
@@ -192,6 +204,12 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "invalid HLS delivery directives", http.StatusBadRequest)
 		return
 	}
+	attempt.target = string(raw)
+	record := func(result PlaybackFallback) {
+		if attempt.load != 0 && req.Method == http.MethodGet && req.Context().Err() == nil {
+			r.rememberFailure(attempt, result)
+		}
+	}
 	kind, resp, observation, err := r.open(req, u, kind, parts[1])
 	// Every error and unsupported response leaves learned routes eligible
 	// for another probe. Successful paths finish the observation explicitly.
@@ -200,6 +218,7 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		// Publish the outcome before the client can observe the error and
 		// start a retry; deferred cleanup alone would leave a race window.
 		observation.finish(resourceUnknown)
+		record(PlaybackFallback{Kind: "network-error"})
 		http.Error(w, message, status)
 	}
 	if err != nil {
@@ -237,6 +256,7 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		// MIME, redirects, and a prefix are provisional until the complete
 		// supported representation has been read, validated, and rewritten.
 		observation.finish(resourcePlaylist)
+		record(PlaybackFallback{Kind: "hls"})
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 		w.Header().Set("ETag", fmt.Sprintf(`"%x"`, sha256.Sum256(data)))
 		http.ServeContent(w, req, "playlist.m3u8", time.Time{}, bytes.NewReader(data))
@@ -249,6 +269,14 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	for _, key := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"} {
 		if v := resp.Header.Get(key); v != "" {
 			w.Header().Set(key, v)
+		}
+	}
+	if resp.StatusCode >= 400 && resp.StatusCode != http.StatusRequestedRangeNotSatisfiable {
+		record(PlaybackFallback{Kind: "http-error", Status: resp.StatusCode})
+	} else if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent {
+		mime := strings.ToLower(resp.Header.Get("Content-Type"))
+		if strings.HasPrefix(mime, "text/") || strings.HasPrefix(mime, "application/json") || strings.HasPrefix(mime, "application/xml") {
+			record(PlaybackFallback{Kind: "non-media"})
 		}
 	}
 	w.WriteHeader(resp.StatusCode)
