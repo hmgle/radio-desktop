@@ -1025,6 +1025,25 @@ describe("podcast progress persistence and playback intent races", () => {
     expect(useRadio.getState().episode?.id).toBe("epF");
   });
 
+  it("preserves all refreshed download fields across a stale VOD snapshot", async () => {
+    const { Service } = await import("./mygo");
+    const { player } = await import("./player");
+    const { useRadio } = await import("./store");
+    vi.mocked(Service.getStatus).mockResolvedValue({
+      volume: 80, lastSource: "all", lastStationUUID: "", lastMediaKind: "radio", lastEpisodeId: "", podcastSpeed: 1, lastSyncAt: 0, catalogSize: 0, syncing: false,
+    });
+    vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
+    await useRadio.getState().init();
+    const original = makePodcastPlayInfo("ep-download", 70).episode;
+    const current = { ...original, offlineAvailable: true, downloadState: "complete",
+      downloadBytes: 100, downloadTotalBytes: 100, downloadSpeed: 0, downloadError: undefined };
+    useRadio.setState({ mediaKind: "podcast", episode: current, sessionId: 70 });
+    player.onSnapshot!({ mode: "vod", state: "paused", station: null, error: "",
+      episode: { ...original, offlineAvailable: false, downloadState: "failed",
+        downloadBytes: 10, downloadTotalBytes: 50, downloadSpeed: 5, downloadError: "stale" } });
+    expect(useRadio.getState().episode).toEqual(current);
+  });
+
   it("preserves updated saved and completed fields across player.onSnapshot updates", async () => {
     const { Service } = await import("./mygo");
     const { player } = await import("./player");

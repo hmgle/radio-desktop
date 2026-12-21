@@ -1680,6 +1680,12 @@ export const useRadio = create<RadioState>((set, get) => ({
                 completed: s.episode.completed,
                 positionMs: s.episode.positionMs,
                 queued: s.episode.queued,
+                offlineAvailable: s.episode.offlineAvailable,
+                downloadState: s.episode.downloadState,
+                downloadBytes: s.episode.downloadBytes,
+                downloadTotalBytes: s.episode.downloadTotalBytes,
+                downloadSpeed: s.episode.downloadSpeed,
+                downloadError: s.episode.downloadError,
                 inInbox: s.episode.inInbox,
               }
             : (snap.episode ?? s.episode);

@@ -10,6 +10,18 @@ import (
 	"strings"
 )
 
+func patchFlag(args []string) json.RawMessage {
+	if len(args) == 2 && args[0] == "--patch" {
+		return json.RawMessage(args[1])
+	}
+	if len(args) == 1 {
+		if value, ok := strings.CutPrefix(args[0], "--patch="); ok {
+			return json.RawMessage(value)
+		}
+	}
+	return nil
+}
+
 // Parse flags on either side of the query, matching the existing ctl syntax.
 func parsePodcastArgs(args []string) (string, any, error) {
 	bad := invalidArgument("invalid podcast command or arguments (see ctl --help)")
@@ -47,10 +59,10 @@ func parsePodcastArgs(args []string) (string, any, error) {
 		var p FeedMaintenanceParams
 		rest := args[2:]
 		if method == "feeds.settings.update" {
-			if len(rest) != 3 || rest[1] != "--patch" {
+			if len(rest) < 2 {
 				return "", nil, bad
 			}
-			rawPatch = json.RawMessage(rest[2])
+			rawPatch = patchFlag(rest[1:])
 			rest = rest[:1]
 		}
 		if len(rest) == 1 && !strings.HasPrefix(rest[0], "-") {
@@ -61,10 +73,7 @@ func parsePodcastArgs(args []string) (string, any, error) {
 		err := p.validate(method, rawPatch)
 		return method, p, err
 	case "settings.update":
-		if len(args) != 4 || args[2] != "--patch" {
-			return "", nil, bad
-		}
-		patch, err := decodeSettingsPatch(json.RawMessage(args[3]))
+		patch, err := decodeSettingsPatch(patchFlag(args[2:]))
 		return method, SettingsParams{Patch: patch}, err
 	case "downloads.remove":
 		if len(args) != 3 || strings.HasPrefix(args[2], "-") || strings.TrimSpace(args[2]) == "" {
