@@ -125,6 +125,11 @@ func TestFallbackClassification(t *testing.T) {
 		{"text/html", "<html>", "non-media"},
 		{"audio/mpeg", "\xef\xbb\xbf  <HTML>", "non-media"},
 		{"audio/mpeg", "<?xml><Error/>", "non-media"},
+		{"audio/mpeg", "<!DOCTYPE html>", "non-media"},
+		{"audio/mpeg", "<!DoCtY", "non-media"},
+		{"audio/mpeg", "<Error>denied</Error>", "non-media"},
+		{"audio/mpeg", "[{\"error\":true}]", "non-media"},
+		{"audio/mpeg", "{\"message", "non-media"},
 		{"audio/mpeg", "  {\"error\":42}", "non-media"},
 		{"audio/mpeg", "[]", "non-media"},
 		{"audio/mpeg", "", "non-media"},
@@ -298,5 +303,35 @@ func TestRelayRetainsDisguisedErrorDiagnosticAcrossShortRange(t *testing.T) {
 	ready.Store(true)
 	if code, body := readResponse(t, signed, nil); code != 200 || !strings.Contains(body, s.relay.base) {
 		t.Fatalf("disguised error polluted cache: %d %q", code, body)
+	}
+}
+
+func TestBinaryAudioPunctuationPrefix(t *testing.T) {
+	for _, first := range []byte{'<', '[', '{'} {
+		t.Run(string(first), func(t *testing.T) {
+			data := string(first) + "\x80\xff\x00\x98\x81\x04\x99"
+			var probes atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Range") == "" {
+					probes.Add(1)
+				}
+				w.Header().Set("Content-Type", "audio/mpeg")
+				http.ServeContent(w, r, "audio", time.Time{}, strings.NewReader(data))
+			}))
+			defer srv.Close()
+			auto := session(t, "auto", "")
+			if got := auto.ResolvePlaybackFallback(t.Context(), srv.URL); got.Kind != "media" {
+				t.Errorf("probe = %+v", got)
+			}
+			direct := session(t, "direct", "")
+			for range 2 {
+				if code, body := readResponse(t, direct.MediaURL(srv.URL), http.Header{"Range": {"bytes=0-1"}}); code != 206 || body != data[:2] {
+					t.Fatalf("%d %q", code, body)
+				}
+			}
+			if probes.Load() != 2 {
+				t.Errorf("got %d full GETs, want one per session", probes.Load())
+			}
+		})
 	}
 }

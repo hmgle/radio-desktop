@@ -96,12 +96,7 @@ func validateDownloadedAudio(path string, expectedSize int64, contentType string
 		return err
 	}
 	head := buf[:n]
-	trimmed := bytes.TrimSpace(head)
-	lowerHead := bytes.ToLower(trimmed)
-	if bytes.HasPrefix(lowerHead, []byte("<!doctype")) ||
-		bytes.HasPrefix(lowerHead, []byte("<html")) ||
-		bytes.HasPrefix(lowerHead, []byte("<?xml")) ||
-		bytes.HasPrefix(lowerHead, []byte("<error")) {
+	if media.LooksLikeErrorMarkup(head) {
 		return ErrInvalidAudio
 	}
 	if media.LooksLikeAudioHeader(head) {
@@ -111,6 +106,7 @@ func validateDownloadedAudio(path string, expectedSize int64, contentType string
 	if strings.HasPrefix(ct, "audio/") || ct == "application/ogg" || ct == "application/octet-stream" || ct == "binary/octet-stream" || ct == "" {
 		// Accept valid binary audio streams that lack a leading ID3/container tag
 		// (e.g. raw AAC/MP3 mid-frame) as long as they are not text/HTML/JSON.
+		trimmed := bytes.TrimSpace(head)
 		if !bytes.HasPrefix(trimmed, []byte("{")) && !bytes.HasPrefix(trimmed, []byte("[")) {
 			return nil
 		}

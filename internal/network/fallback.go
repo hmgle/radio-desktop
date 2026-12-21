@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 
 	"radio-desktop/internal/media"
 )
@@ -110,7 +111,22 @@ func (s *Session) ResolvePlaybackFallback(ctx context.Context, raw string) Playb
 
 func errorPagePrefix(prefix []byte) bool {
 	head := bytes.TrimSpace(bytes.TrimPrefix(prefix, []byte{0xef, 0xbb, 0xbf}))
-	return len(head) == 0 || bytes.ContainsAny(head[:1], "<[{") || bytes.HasPrefix(head, []byte("#EXTM3U"))
+	if len(head) == 0 || media.LooksLikeErrorMarkup(head) || bytes.HasPrefix(head, []byte("#EXTM3U")) {
+		return true
+	}
+	// Raw audio can start mid-frame with any byte. Reject a JSON opener
+	// only with a text prefix, allowing the peek to split a UTF-8 rune.
+	if len(head) < 2 || (head[0] != '{' && head[0] != '[') {
+		return false
+	}
+	for len(head) > 0 && utf8.FullRune(head) {
+		ch, size := utf8.DecodeRune(head)
+		if (ch == utf8.RuneError && size == 1) || (ch < 0x20 && ch != '\n' && ch != '\r' && ch != '\t') {
+			return false
+		}
+		head = head[size:]
+	}
+	return true
 }
 
 func probedAudio(resp *http.Response) bool {

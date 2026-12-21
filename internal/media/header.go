@@ -47,6 +47,20 @@ func ParseContentRange(header string) (ContentRange, bool) {
 	return ContentRange{Start: start, End: end, Total: total}, true
 }
 
+// LooksLikeErrorMarkup recognizes common HTML and XML error pages.
+// The relay may have only seven bytes buffered when a live stream starts.
+func LooksLikeErrorMarkup(head []byte) bool {
+	head = bytes.TrimSpace(bytes.TrimPrefix(head, []byte{0xef, 0xbb, 0xbf}))
+	if len(head) == 0 || head[0] != '<' {
+		return false
+	}
+	lower := bytes.ToLower(head[:min(7, len(head))])
+	return bytes.HasPrefix(lower, []byte("<!docty")) ||
+		bytes.HasPrefix(lower, []byte("<html")) ||
+		bytes.HasPrefix(lower, []byte("<?xml")) ||
+		bytes.HasPrefix(lower, []byte("<error"))
+}
+
 func LooksLikeAudioHeader(b []byte) bool {
 	if len(b) >= 3 && bytes.HasPrefix(b, []byte("ID3")) { // MP3 with ID3v2
 		return true
