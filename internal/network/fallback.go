@@ -145,23 +145,51 @@ func probedAudio(resp *http.Response) bool {
 	}
 }
 
-// A local path prefix correlates WebView errors with the GET that failed.
+// A local path prefix correlates WebView errors with one native audio load.
 // It never enters the signed target, upstream query or classification key.
 type playbackAttempt struct {
 	session, load uint64
 	target        string
 }
 
-func (r *relay) rememberFailure(attempt playbackAttempt, result PlaybackFallback) {
+// Judge success from headers without delaying or consuming a streaming GET.
+func usableMediaResponse(resp *http.Response, mime string) bool {
+	if resp.ContentLength == 0 {
+		return false
+	}
+	if resp.StatusCode == http.StatusOK || strings.HasPrefix(mime, "multipart/byteranges") {
+		return true
+	}
+	cr, ok := media.ParseContentRange(resp.Header.Get("Content-Range"))
+	return ok && (resp.ContentLength < 0 || cr.End-cr.Start+1 == resp.ContentLength)
+}
+
+type relayDiagnostic struct {
+	result  PlaybackFallback
+	fromGET bool
+}
+
+// HEAD failures are provisional. Remember even an empty GET result so a
+// concurrent HEAD finishing later cannot resurrect a cleared diagnostic.
+// A successful range must not erase another range's actual GET failure.
+func (r *relay) recordDiagnostic(attempt playbackAttempt, method string, result PlaybackFallback) {
+	fromGET := method == http.MethodGet
+	if !fromGET && result.Kind != "http-error" {
+		return
+	}
 	r.failuresMu.Lock()
 	defer r.failuresMu.Unlock()
-	if r.failures == nil {
-		r.failures = make(map[playbackAttempt]PlaybackFallback)
+	prev, exists := r.failures[attempt]
+	if prev.fromGET && (!fromGET || result.Kind == "") {
+		return
 	}
-	if len(r.failures) >= 16 {
+	if r.failures == nil {
+		r.failures = make(map[playbackAttempt]relayDiagnostic)
+	}
+	if !exists && len(r.failures) >= 16 {
 		clear(r.failures)
 	}
-	r.failures[attempt] = result
+	r.failures[attempt] = relayDiagnostic{result: result, fromGET: fromGET}
 }
 
 // RelayFailure only looks up observations from the specified load. Missing
@@ -178,5 +206,5 @@ func (s *Session) RelayFailure(raw string, session, load uint64) PlaybackFallbac
 	}
 	r.failuresMu.Lock()
 	defer r.failuresMu.Unlock()
-	return r.failures[playbackAttempt{session, load, raw}]
+	return r.failures[playbackAttempt{session, load, raw}].result
 }

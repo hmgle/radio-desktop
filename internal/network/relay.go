@@ -34,7 +34,7 @@ type relay struct {
 	typeWarning  sync.Once
 	probeTimeout time.Duration
 	failuresMu   sync.Mutex
-	failures     map[playbackAttempt]PlaybackFallback
+	failures     map[playbackAttempt]relayDiagnostic
 }
 
 var relayCopyPool = sync.Pool{
@@ -206,8 +206,8 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	attempt.target = string(raw)
 	record := func(result PlaybackFallback) {
-		if attempt.load != 0 && req.Method == http.MethodGet && req.Context().Err() == nil {
-			r.rememberFailure(attempt, result)
+		if attempt.load != 0 && req.Context().Err() == nil {
+			r.recordDiagnostic(attempt, req.Method, result)
 		}
 	}
 	kind, resp, observation, err := r.open(req, u, kind, parts[1])
@@ -279,6 +279,8 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			strings.HasPrefix(mime, "image/") || strings.HasPrefix(mime, "video/") ||
 			strings.HasPrefix(mime, "application/json") || strings.HasPrefix(mime, "application/xml") {
 			record(PlaybackFallback{Kind: "non-media"})
+		} else if attempt.load != 0 && req.Method == http.MethodGet && usableMediaResponse(resp, mime) {
+			record(PlaybackFallback{})
 		}
 	}
 	w.WriteHeader(resp.StatusCode)

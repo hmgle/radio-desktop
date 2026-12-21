@@ -272,6 +272,10 @@ func TestRelayFailureBelongsToOneLoad(t *testing.T) {
 	if code, _ := readResponse(t, route, http.Header{"Range": {"bytes=0-1"}}); code != 403 {
 		t.Fatal(code)
 	}
+	// A successful parallel GET must not erase a failed range.
+	if code, _ := readResponse(t, route, nil); code != 200 {
+		t.Fatal(code)
+	}
 	if got := s.RelayFailure(raw, 2, 4); got.Kind != "http-error" || got.Status != 403 {
 		t.Fatal(got)
 	}
@@ -333,5 +337,109 @@ func TestBinaryAudioPunctuationPrefix(t *testing.T) {
 				t.Errorf("got %d full GETs, want one per session", probes.Load())
 			}
 		})
+	}
+}
+
+func TestRelayHeadFailurePrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		head int
+		get  int
+		want int
+	}{
+		{"head only forbidden", 403, 0, 403},
+		{"head only missing", 404, 0, 404},
+		{"get overrides unsupported head", 405, 200, 0},
+		{"range overrides forbidden head", 403, 206, 0},
+		{"unsatisfied range is inconclusive", 403, 416, 403},
+		{"malformed range is inconclusive", 404, 206, 404},
+		{"get failure wins", 405, 503, 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodHead {
+					w.WriteHeader(tc.head)
+					return
+				}
+				if r.Header.Get("Range") != "" && tc.get == 206 && tc.want != 0 {
+					w.Header().Set("Content-Type", "audio/mpeg")
+					w.WriteHeader(206)
+					fmt.Fprint(w, "ID")
+					return
+				}
+				if r.Header.Get("Range") != "" && tc.get == 503 {
+					w.WriteHeader(503)
+					return
+				}
+				w.Header().Set("Content-Type", "audio/mpeg")
+				http.ServeContent(w, r, "audio", time.Time{}, strings.NewReader("ID3audio"))
+			}))
+			defer srv.Close()
+			s := session(t, "direct", "")
+			// Warm classification so the WebView HEAD reaches the origin as HEAD.
+			signed := s.ResolvePlaybackFallback(t.Context(), srv.URL).RelayURL
+			route := s.relay.base + "/play/2/4" + strings.TrimPrefix(signed, s.relay.base)
+			resp, err := http.Head(route)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != tc.head {
+				t.Fatalf("HEAD = %d", resp.StatusCode)
+			}
+			if got := s.RelayFailure(srv.URL, 2, 4); got.Kind != "http-error" || got.Status != tc.head {
+				t.Errorf("HEAD diagnostic = %+v", got)
+			}
+			if tc.get != 0 {
+				headers := http.Header{}
+				if tc.get != 200 {
+					headers.Set("Range", "bytes=0-1")
+				}
+				if tc.get == 416 {
+					headers.Set("Range", "bytes=100-")
+				}
+				if code, _ := readResponse(t, route, headers); code != tc.get {
+					t.Fatalf("GET = %d", code)
+				}
+			}
+			want := PlaybackFallback{}
+			if tc.want != 0 {
+				want = PlaybackFallback{Kind: "http-error", Status: tc.want}
+			}
+			if got := s.RelayFailure(srv.URL, 2, 4); got != want {
+				t.Fatalf("diagnostic = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestRelayLateHeadCannotOverwriteGet(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			close(entered)
+			<-release
+			w.WriteHeader(405)
+			return
+		}
+		w.Header().Set("Content-Type", "audio/mpeg")
+		fmt.Fprint(w, "ID3audio")
+	}))
+	defer srv.Close()
+	s := session(t, "direct", "")
+	signed := s.ResolvePlaybackFallback(t.Context(), srv.URL).RelayURL
+	route := s.relay.base + "/play/2/4" + strings.TrimPrefix(signed, s.relay.base)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.relay.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodHead, route, nil))
+	}()
+	<-entered
+	w := httptest.NewRecorder()
+	s.relay.ServeHTTP(w, httptest.NewRequest(http.MethodGet, route, nil))
+	close(release)
+	<-done
+	if got := s.RelayFailure(srv.URL, 2, 4); w.Code != 200 || got.Kind != "" {
+		t.Fatalf("GET = %d, diagnostic = %+v", w.Code, got)
 	}
 }
