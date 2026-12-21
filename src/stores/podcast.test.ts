@@ -8,7 +8,7 @@ vi.mock("../mygo", () => ({
     podcastRefresh: vi.fn(),
     podcastUnsubscribe: vi.fn(),
     podcastGetShowSettings: vi.fn(),
-    podcastUpdateShowSettings: vi.fn(),
+    podcastPatchShowSettings: vi.fn(),
     podcastMarkEpisodes: vi.fn(),
     podcastSaveEpisode: vi.fn(),
     podcastDismissInbox: vi.fn(),
@@ -45,6 +45,9 @@ vi.mock("../mygo", () => ({
     podcastExportOPMLDialog: vi.fn(),
   },
   events: {
+    podcastBookmarksChanged: { on: vi.fn() },
+    podcastUnsubscribed: { on: vi.fn() },
+    podcastShowSettingsChanged: { on: vi.fn() },
     podcastChanged: { on: vi.fn() },
     podcastDownloadProgress: { on: vi.fn() },
   },
@@ -167,7 +170,7 @@ describe("podcast store", () => {
     const cfgC = { ...cfgA, speed: 1.5 };
 
     vi.mocked(Service.podcastListFeeds).mockResolvedValue([sampleFeed, { ...sampleFeed, id: "f2", title: "Other Show" }]);
-    vi.mocked(Service.podcastUpdateShowSettings).mockResolvedValue(cfgA);
+    vi.mocked(Service.podcastPatchShowSettings).mockResolvedValue(cfgA);
     vi.mocked(Service.podcastUnsubscribe).mockResolvedValue(undefined);
     vi.mocked(Service.podcastLibrary).mockResolvedValue({ items: [], total: 0, offset: 0, hasMore: false });
 
@@ -243,6 +246,46 @@ describe("podcast store", () => {
     expect(usePodcast.getState().selectedEpisodeIds).toEqual([]);
   });
 
+  it("reloads only the notified bookmark owner and ignores late responses after switching", async () => {
+    const { Service, events } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+    usePodcast.getState().initListeners();
+    const changed = vi.mocked(events.podcastBookmarksChanged.on).mock.calls[0]![0];
+    const a = { id: "1", episodeId: "a", positionMs: 0, note: "A" };
+    const b = { ...a, id: "2", episodeId: "b", note: "B" };
+    const list = vi.mocked(Service.podcastListBookmarks);
+    list.mockResolvedValueOnce([]);
+    await usePodcast.getState().loadBookmarks("a");
+    changed({ episodeId: "b" });
+    expect(list).toHaveBeenCalledTimes(1);
+
+    // A local write receives the same event as an IPC write. Only reload once.
+    list.mockResolvedValueOnce([a]);
+    vi.mocked(Service.podcastAddBookmark).mockImplementationOnce(async () => {
+      changed({ episodeId: "a" });
+      return a;
+    });
+    await usePodcast.getState().addBookmark("a", 0, "A");
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(usePodcast.getState().bookmarks).toEqual([a]);
+
+    let finish!: (items: typeof a[]) => void;
+    list.mockImplementationOnce(() => new Promise((r) => { finish = r; }));
+    changed({ episodeId: "a" });
+    expect(list).toHaveBeenLastCalledWith("a");
+    list.mockResolvedValueOnce([b]);
+    await usePodcast.getState().loadBookmarks("b");
+    finish([a]);
+    await Promise.resolve();
+    expect(usePodcast.getState().bookmarks).toEqual([b]);
+    expect(usePodcast.getState().bookmarksEpisodeId).toBe("b");
+
+    list.mockResolvedValueOnce([]);
+    changed({ episodeId: "b" });
+    await vi.waitFor(() => expect(usePodcast.getState().bookmarks).toEqual([]));
+    expect(Service.podcastLibrary).not.toHaveBeenCalled();
+  });
+
   it("does not revert bookmarksEpisodeId when a pending addBookmark resolves after switching episodes", async () => {
     const { Service } = await import("../mygo");
     const { usePodcast } = await import("./podcast");
@@ -291,7 +334,7 @@ describe("podcast store", () => {
     const cfgB = { ...cfgA, speed: 2.0 };
     let resolveSaveA!: (cfg: typeof cfgA) => void;
     vi.mocked(Service.podcastGetShowSettings).mockResolvedValueOnce(cfgA).mockResolvedValueOnce(cfgB);
-    vi.mocked(Service.podcastUpdateShowSettings).mockImplementationOnce(() => new Promise((r) => { resolveSaveA = r; }));
+    vi.mocked(Service.podcastPatchShowSettings).mockImplementationOnce(() => new Promise((r) => { resolveSaveA = r; }));
 
     await usePodcast.getState().openShowSettings("feed-a");
     const saveTask = usePodcast.getState().saveShowSettings("feed-a", cfgA);
@@ -1233,6 +1276,44 @@ describe("podcast store", () => {
     } finally {
       delete (Service as unknown as Record<string, unknown>).podcastSubscribeWithSeed;
     }
+  });
+
+  it("keeps a newer external show patch when the opening read resolves last", async () => {
+    const { Service, events } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+    usePodcast.getState().initListeners();
+    const cfg = { speed: 1.3, sort: "", skipIntro: 0, skipOutro: 0, completionSeconds: 0,
+      skipBack: 0, skipForward: 0, autoDownload: false, autoCleanup: false };
+    let resolve!: (v: typeof cfg) => void;
+    vi.mocked(Service.podcastGetShowSettings)
+      .mockReturnValueOnce(new Promise((r) => { resolve = r; }))
+      .mockResolvedValueOnce({ ...cfg, speed: 2 });
+    const opening = usePodcast.getState().openShowSettings("f1");
+    await vi.mocked(events.podcastShowSettingsChanged.on).mock.calls.at(-1)![0]("f1");
+    resolve(cfg);
+    await opening;
+    expect(usePodcast.getState().showSettings?.speed).toBe(2);
+    vi.mocked(Service.podcastPatchShowSettings).mockResolvedValueOnce({ ...cfg, speed: 2, skipIntro: 15 });
+    await usePodcast.getState().saveShowSettings("f1", { skipIntro: 15 });
+    expect(Service.podcastPatchShowSettings).toHaveBeenCalledWith("f1", { skipIntro: 15 });
+  });
+
+  it("syncs external show preferences and clears an unsubscribed show and filters", async () => {
+    const { Service, events } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+    usePodcast.getState().initListeners();
+    usePodcast.setState({ feeds: [sampleFeed], selectedFeedId: "f1", libraryFeedId: "f1", showSettingsFeedId: "f1",
+      selectionScope: "show", selectedEpisodeIds: ["ep"], showTotal: 1 });
+    vi.mocked(Service.podcastLibrary).mockResolvedValue({ items: [], total: 0, offset: 0, hasMore: false });
+    vi.mocked(Service.podcastGetShowSettings).mockResolvedValue({
+      speed: 2, sort: "oldest", skipIntro: 1, skipOutro: 0, completionSeconds: 5,
+      skipBack: 0, skipForward: 0, autoDownload: false, autoCleanup: false,
+    });
+    await vi.mocked(events.podcastShowSettingsChanged.on).mock.calls.at(-1)![0]("f1");
+    expect(usePodcast.getState()).toMatchObject({ showSort: "oldest", showSettings: { speed: 2 } });
+    vi.mocked(events.podcastUnsubscribed.on).mock.calls.at(-1)![0]("f1");
+    expect(usePodcast.getState()).toMatchObject({ feeds: [], selectedFeedId: null, showTotal: 0,
+      libraryFeedId: "", showSettingsFeedId: null, showSettings: null, selectedEpisodeIds: [] });
   });
 
   it("reloads feeds and show episodes only once per podcastChanged('feeds') event", async () => {

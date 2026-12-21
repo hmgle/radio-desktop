@@ -2017,21 +2017,21 @@ func (msgs Messages) LocalControlCLIHint() string {
 	return Catalog.Format(msgs.locale, "localControlCLIHint", nil)
 }
 
-// LocalControlMCP says "Read-only MCP server"
+// LocalControlMCP says "MCP server"
 // in the language the app shows.
 func LocalControlMCP() string { return In(i18n.Locale()).LocalControlMCP() }
 
-// LocalControlMCP says "Read-only MCP server"
+// LocalControlMCP says "MCP server"
 // in the language of msgs.
 func (msgs Messages) LocalControlMCP() string {
 	return Catalog.Format(msgs.locale, "localControlMCP", nil)
 }
 
-// LocalControlMCPHint says "Add this JSON to your AI client’s MCP settings. Keep Radio Desktop running so the client can read playback, library…"
+// LocalControlMCPHint says "Add this JSON to a trusted AI client’s MCP settings. While Radio Desktop is running, all MCP tools are available by…"
 // in the language the app shows.
 func LocalControlMCPHint() string { return In(i18n.Locale()).LocalControlMCPHint() }
 
-// LocalControlMCPHint says "Add this JSON to your AI client’s MCP settings. Keep Radio Desktop running so the client can read playback, library…"
+// LocalControlMCPHint says "Add this JSON to a trusted AI client’s MCP settings. While Radio Desktop is running, all MCP tools are available by…"
 // in the language of msgs.
 func (msgs Messages) LocalControlMCPHint() string {
 	return Catalog.Format(msgs.locale, "localControlMCPHint", nil)

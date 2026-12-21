@@ -44,6 +44,7 @@ vi.mock("../mygo", () => ({
     speechGetTaskProgress: vi.fn(),
   },
   events: {
+    podcastBookmarksChanged: { on: vi.fn() },
     podcastChanged: { on: vi.fn() },
     podcastDownloadProgress: { on: vi.fn() },
     podcastSubtitleCues: {
@@ -434,6 +435,37 @@ describe("podcast subtitles async races & state transitions", () => {
     });
     await reload;
     expect(usePodcast.getState().transcript).toEqual([{ startMs: 0, endMs: 1000, text: "Fresh load" }]);
+  });
+
+  it.each(["done", "cancelled", "failed"])("refreshes speech resources on external %s and removal", async (stage) => {
+    vi.resetModules();
+    const { Service, events } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+    usePodcast.getState().initListeners();
+    const changed = vi.mocked(events.podcastChanged.on).mock.calls.at(-1)![0];
+    const running = { kind: "prepare", running: true, stage: "downloading", taskId: 1, revision: 2 };
+    const model = { id: "sensevoice-small-int8", present: true, bytes: 123, license: "", licenseUrl: "", languages: [] };
+    const doctor = { platform: "linux", platformSupported: true, ffmpegOk: true, runtimeOk: true,
+      modelId: model.id, modelOk: true, ready: true };
+    vi.mocked(Service.speechGetTaskProgress).mockResolvedValue(running);
+    vi.mocked(Service.speechListModels).mockResolvedValueOnce([model]).mockResolvedValueOnce([{ ...model, present: false }]);
+    vi.mocked(Service.speechDoctor).mockResolvedValueOnce(doctor).mockResolvedValueOnce({ ...doctor, modelOk: false, ready: false });
+    const loadStorageSummary = vi.fn().mockResolvedValue(undefined);
+    usePodcast.setState({ storageLoading: true, loadStorageSummary });
+    taskHandler?.(running);
+    expect(Service.speechDoctor).not.toHaveBeenCalled();
+    const terminal = { ...running, stage, running: false, revision: 3 };
+    taskHandler?.(terminal);
+    await vi.waitFor(() => expect(usePodcast.getState().speechDoctor?.ready).toBe(true));
+    expect(usePodcast.getState().speechModels[0]?.present).toBe(true);
+    taskHandler?.(running);
+    expect(usePodcast.getState().speechTask).toEqual(terminal);
+    changed("speech");
+    await vi.waitFor(() => expect(usePodcast.getState().speechDoctor?.ready).toBe(false));
+    expect(usePodcast.getState().speechModels[0]?.present).toBe(false);
+    expect(usePodcast.getState().speechTask).toEqual(terminal);
+    expect(loadStorageSummary).toHaveBeenCalledTimes(2);
+    expect(Service.speechDoctor).toHaveBeenCalledTimes(2);
   });
 
   it("keeps live speechTask progress when slow doctor or failing listModels finishes", async () => {

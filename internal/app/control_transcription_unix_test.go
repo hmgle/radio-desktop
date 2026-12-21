@@ -37,20 +37,7 @@ func TestShareLinkToTranscriptOverIPC(t *testing.T) {
 		t.Error("unexpected ASR preflight")
 		return speech.ErrModel
 	}
-	dir, err := os.MkdirTemp("/tmp", "rdc-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
-	tr, err := control.NewUnixTransport(filepath.Join(dir, "test.sock"), io.Discard)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := control.NewServer(tr, ControlBackend(s), ControlExtendedHandler(s))
-	if err := server.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer server.Close()
+	tr := serveTestDesktop(t, s)
 	cli := func(want string, args ...string) {
 		t.Helper()
 		var buf bytes.Buffer
@@ -65,25 +52,43 @@ func TestShareLinkToTranscriptOverIPC(t *testing.T) {
 	cli(`"hasFeedTranscript":true`, "episodes", "get", id)
 	cli(`"coverage":"none"`, "transcript", id)
 	cli(`"items":`, "speech", "models")
-	mcp := func(name, want string, flags ...string) {
+	mcp := func(name, want string) {
 		t.Helper()
 		var out bytes.Buffer
 		req := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + name + `","arguments":{"episodeId":"` + id + `"}}}` + "\n"
-		code := control.RunMCP(flags, control.MCPOptions{Transport: tr, Stdin: strings.NewReader(req), Stdout: &out, Stderr: &out})
+		code := control.RunMCP(nil, control.MCPOptions{Transport: tr, Stdin: strings.NewReader(req), Stdout: &out, Stderr: &out})
 		if code != 0 || !json.Valid(out.Bytes()) || !strings.Contains(out.String(), want) {
 			t.Fatalf("%s: %d %s", name, code, out.String())
 		}
 		checkPublicResult(t, json.RawMessage(out.Bytes()))
 	}
-	mcp("fetch_feed_transcript", control.CodePermissionDenied)
 	if requests.Load() != 0 {
-		t.Fatal("unapproved network access")
+		t.Fatal("unexpected network access during local reads")
 	}
-	mcp("fetch_feed_transcript", `"action":"fetched"`, "--allow-transcription")
+	mcp("fetch_feed_transcript", `"action":"fetched"`)
 	cli(`"transcriptSource":"feed"`, "transcription", "status", id)
 	cli(`"action":"already_complete"`, "transcription", "start", id)
 	mcp("get_transcript", "A short quote")
 	if requests.Load() != 1 {
 		t.Fatal(requests.Load())
 	}
+}
+
+func serveTestDesktop(t *testing.T, s *Service) control.Transport {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "rdc-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	tr, err := control.NewUnixTransport(filepath.Join(dir, "test.sock"), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := control.NewServer(tr, ControlBackend(s), ControlExtendedHandler(s))
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(server.Close)
+	return tr
 }

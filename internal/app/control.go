@@ -22,18 +22,22 @@ import (
 // ControlFrontendRequest is broadcast from Go to the main WebView to execute
 // a correlated playback or state-reconciling control action.
 type ControlFrontendRequest struct {
-	RequestID         string   `json:"requestId"`
-	Method            string   `json:"method"`
-	ExpectedSessionID *uint64  `json:"expectedSessionId,omitempty"`
-	IfIdle            bool     `json:"ifIdle,omitempty"`
-	DeltaMs           *int64   `json:"deltaMs,omitempty"`
-	PositionMs        *int64   `json:"positionMs,omitempty"`
-	Rate              *float64 `json:"rate,omitempty"`
-	StationUUID       string   `json:"stationUuid,omitempty"`
-	EpisodeID         string   `json:"episodeId,omitempty"`
-	StartAtMs         *int64   `json:"startAtMs,omitempty"`
-	FromStart         bool     `json:"fromStart,omitempty"`
-	ToIndex           *int     `json:"toIndex,omitempty"`
+	RequestID         string                         `json:"requestId"`
+	Method            string                         `json:"method"`
+	ExpectedSessionID *uint64                        `json:"expectedSessionId,omitempty"`
+	IfIdle            bool                           `json:"ifIdle,omitempty"`
+	DeltaMs           *int64                         `json:"deltaMs,omitempty"`
+	PositionMs        *int64                         `json:"positionMs,omitempty"`
+	Rate              *float64                       `json:"rate,omitempty"`
+	Volume            *int                           `json:"volume,omitempty"`
+	Muted             *bool                          `json:"muted,omitempty"`
+	URL               string                         `json:"url,omitempty"`
+	Transient         *model.PodcastTransientEpisode `json:"transient,omitempty"`
+	StationUUID       string                         `json:"stationUuid,omitempty"`
+	EpisodeID         string                         `json:"episodeId,omitempty"`
+	StartAtMs         *int64                         `json:"startAtMs,omitempty"`
+	FromStart         bool                           `json:"fromStart,omitempty"`
+	ToIndex           *int                           `json:"toIndex,omitempty"`
 }
 
 // ControlFrontendResponse is sent back from the main WebView via
@@ -352,35 +356,7 @@ func (b *serviceControlBackend) AppVersion() string {
 }
 
 func (b *serviceControlBackend) Capabilities() []string {
-	return []string{
-		"playback",
-		"status.follow",
-		"guards.session",
-		"guards.ifIdle",
-		"links.resolve",
-		"stations.search",
-		"stations.play",
-		"episodes.play",
-		"favorites",
-		"episodes.search",
-		"episodes.query",
-		"episodes.get",
-		"feeds.list",
-		"feeds.get",
-		"podcasts.search",
-		"podcasts.preview",
-		"podcasts.subscribe",
-		"queue",
-		"downloads",
-		"speech.doctor",
-		"speech.models",
-		"transcription.status",
-		"transcription.fetch",
-		"transcription.start",
-		"transcription.cancel",
-		"transcript.read",
-		"transcript.search",
-	}
+	return control.MethodCapabilities()
 }
 
 func (b *serviceControlBackend) Status(ctx context.Context) (control.PlaybackStatus, error) {
@@ -431,6 +407,14 @@ func (b *serviceControlBackend) PlaybackCommand(ctx context.Context, method stri
 			return control.PlaybackCommandResult{}, control.NewError(control.CodeInvalidArgument, "rate must be between 0.5 and 3.0")
 		}
 	}
+	if method == "playback.volume" {
+		if params.Volume == nil || *params.Volume < 0 || *params.Volume > 100 {
+			return control.PlaybackCommandResult{}, control.NewError(control.CodeInvalidArgument, "volume must be between 0 and 100")
+		}
+	}
+	if method == "playback.mute" && params.Muted == nil {
+		return control.PlaybackCommandResult{}, control.NewError(control.CodeInvalidArgument, "muted is required for playback.mute")
+	}
 	if method == "playback.seek" && params.DeltaMs == nil {
 		return control.PlaybackCommandResult{}, control.NewError(control.CodeInvalidArgument, "deltaMs is required for playback.seek")
 	}
@@ -445,6 +429,8 @@ func (b *serviceControlBackend) PlaybackCommand(ctx context.Context, method stri
 		DeltaMs:           params.DeltaMs,
 		PositionMs:        params.PositionMs,
 		Rate:              params.Rate,
+		Volume:            params.Volume,
+		Muted:             params.Muted,
 		StationUUID:       params.StationUUID,
 	}
 	resp, err := b.svc.callFrontendControl(ctx, req)
@@ -613,6 +599,12 @@ func mapDownloadControlError(s *Service, epID string, err error) error {
 	if err == nil {
 		return nil
 	}
+	if errors.Is(err, podcast.ErrPlaying) {
+		return control.NewError(control.CodeBusyPlaying, "episode is currently playing")
+	}
+	if errors.Is(err, podcast.ErrDownloading) {
+		return control.NewError(control.CodeBusyDownloading, "episode is queued or downloading")
+	}
 	if errors.Is(err, podcast.ErrSubtitleBusy) {
 		return control.NewError(control.CodeBusyTranscribing, "episode is currently being transcribed; wait for transcription to finish before modifying downloads")
 	}
@@ -643,9 +635,9 @@ func episodePlaybackError(err error) error {
 	case control.CodeTimeout:
 		return control.NewError(code, "timed out waiting for frontend reply")
 	case control.CodeInvalidArgument:
-		return control.NewError(code, "invalid episode or start position")
+		return control.NewError(code, "invalid playback request or start position")
 	default:
-		return control.NewError(control.CodeInternalError, "episode playback request failed")
+		return control.NewError(control.CodeInternalError, "playback request failed")
 	}
 }
 
@@ -655,12 +647,27 @@ func episodePlaybackError(err error) error {
 func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 	return func(ctx context.Context, method string, rawParams json.RawMessage) (any, bool, error) {
 		switch method {
+		case "bookmarks.list", "bookmarks.add", "bookmarks.edit", "bookmarks.delete":
+			out, err := s.controlBookmarks(ctx, method, rawParams)
+			return out, true, err
+		case "episodes.save", "episodes.mark", "episodes.dismiss_inbox":
+			out, err := s.controlLibraryOp(ctx, method, rawParams)
+			return out, true, err
+		case "queue.clear":
+			out, err := s.controlQueueClear(ctx, rawParams)
+			return out, true, err
+		case "sleep.get", "sleep.set", "sleep.cancel":
+			out, err := s.controlSleep(ctx, method, rawParams)
+			return out, true, err
 		case "links.resolve":
 			var p control.LinkParams
 			if err := control.DecodeParams(rawParams, &p); err != nil {
 				return nil, true, err
 			}
 			out, err := s.resolveLocalLink(p.Link)
+			return out, true, err
+		case "stations.get", "stations.countries", "stations.languages", "stations.tags", "stations.custom.add", "stations.custom.remove", "catalog.status", "catalog.sync", "history.remove", "history.clear":
+			out, err := s.controlRadio(ctx, method, rawParams)
 			return out, true, err
 		case "stations.search":
 			var p control.SearchParams
@@ -718,9 +725,20 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 				HasMore: offset+len(items) < res.Total,
 			}, true, nil
 
-		case "podcasts.search", "podcasts.preview", "podcasts.subscribe":
+		case "podcasts.categories", "podcasts.charts", "podcasts.channel_shows", "podcasts.discover", "podcasts.search", "podcasts.preview", "podcasts.subscribe":
 			data, err := s.controlDiscovery(ctx, method, rawParams)
 			return data, true, err
+		case "settings.get":
+			if err := control.DecodeParams(rawParams, &struct{}{}); err != nil {
+				return nil, true, err
+			}
+			return s.GetSettings(), true, nil
+		case "settings.update":
+			out, err := s.controlUpdateSettings(ctx, rawParams)
+			return out, true, err
+		case "feeds.refresh", "feeds.unsubscribe", "feeds.settings.get", "feeds.settings.update":
+			out, err := s.controlFeedMaintenance(ctx, method, rawParams)
+			return out, true, err
 		case "feeds.list", "feeds.get", "episodes.get":
 			data, err := s.controlLibrary(ctx, method, rawParams)
 			return data, true, err
@@ -782,6 +800,9 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 				HasMore: offset+len(items) < total,
 			}, true, nil
 
+		case "speech.task.status", "speech.task.cancel", "speech.runtime.setup", "speech.model.prepare", "speech.model.install", "speech.model.verify", "speech.model.remove":
+			out, err := s.controlSpeech(ctx, method, rawParams)
+			return out, true, err
 		case "speech.doctor", "speech.models", "transcription.status", "transcription.start", "transcription.cancel", "transcription.fetch":
 			out, err := s.controlTranscription(ctx, method, rawParams)
 			return out, true, err
@@ -860,6 +881,31 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 			}
 			return page, true, nil
 
+		case "stations.play_url", "episodes.play_transient":
+			p, err := control.DecodeTemporaryPlay(method, rawParams)
+			if err != nil {
+				return nil, true, err
+			}
+			req := ControlFrontendRequest{Method: method}
+			switch v := p.(type) {
+			case control.StreamParams:
+				req.URL, req.ExpectedSessionID, req.IfIdle = v.URL, v.ExpectedSessionID, v.IfIdle
+			case control.TransientParams:
+				req.Transient, req.ExpectedSessionID, req.IfIdle = &v.PodcastTransientEpisode, v.ExpectedSessionID, v.IfIdle
+			case control.PlaybackIDParams:
+				entry, err := s.discovery.get(v.PlaybackID, playbackToken)
+				if err != nil {
+					return nil, true, err
+				}
+				ep := *entry.episode
+				ep.StartAtMs = v.StartAtMs
+				req.Transient, req.ExpectedSessionID, req.IfIdle = &ep, v.ExpectedSessionID, v.IfIdle
+			}
+			resp, err := s.callFrontendControl(ctx, req)
+			if err != nil {
+				return nil, true, episodePlaybackError(err)
+			}
+			return control.PlaybackCommandResult{Accepted: resp.Accepted, RequestID: resp.RequestID, Status: resp.Status}, true, nil
 		case "episodes.play":
 			var p control.PlayEpisodeParams
 			if err := control.DecodeParams(rawParams, &p); err != nil {
@@ -995,6 +1041,26 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 				Total:     len(q),
 			}, true, nil
 
+		case "downloads.stats":
+			if err := control.DecodeParams(rawParams, &struct{}{}); err != nil {
+				return nil, true, err
+			}
+			if s.podcastMgr == nil {
+				return nil, true, control.NewError(control.CodeNotReady, "podcast download manager is not ready")
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, true, err
+			}
+			st, err := s.PodcastDownloadStats()
+			if err != nil {
+				return nil, true, control.NewError(control.CodeInternalError, "cannot read download statistics")
+			}
+			return map[string]any{
+				"downloads": st.Downloads, "bytes": st.Bytes, "availableBytes": st.AvailableBytes,
+				"completed": st.Completed, "completedBytes": st.CompletedBytes,
+				"active": st.Active, "activeBytes": st.ActiveBytes,
+				"playedReclaimable": st.PlayedReclaimable, "playedReclaimableBytes": st.PlayedReclaimableBytes,
+			}, true, nil
 		case "downloads.list":
 			var p control.DownloadListParams
 			if err := decodeOptionalJSON(rawParams, &p); err != nil {
@@ -1040,9 +1106,9 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 			}
 			return toDownloadSummaryFromDetail(ep), true, nil
 
-		case "downloads.enqueue", "downloads.pause", "downloads.cancel":
+		case "downloads.enqueue", "downloads.pause", "downloads.cancel", "downloads.remove":
 			var p control.DownloadEpisodeParams
-			if err := decodeOptionalJSON(rawParams, &p); err != nil {
+			if err := control.DecodeParams(rawParams, &p); err != nil {
 				return nil, true, err
 			}
 			epID := strings.TrimSpace(p.EpisodeID)
@@ -1057,6 +1123,14 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 				err     error
 			)
 			switch method {
+			case "downloads.remove":
+				if err := ctx.Err(); err != nil {
+					return nil, true, err
+				}
+				if _, err := s.store.GetPodcastEpisode(epID); err != nil {
+					return nil, true, mapDownloadControlError(s, epID, err)
+				}
+				outcome, err = s.podcastMgr.RemoveCompletedDownload(epID)
 			case "downloads.enqueue":
 				outcome, err = s.podcastMgr.EnqueueDownloadWithOutcome(epID)
 			case "downloads.pause":

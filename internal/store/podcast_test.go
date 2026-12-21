@@ -186,11 +186,11 @@ func TestPodcastSubscribeRefreshInboxAndProgress(t *testing.T) {
 	}
 
 	// Bookmarks CRUD.
-	bm, err := st.AddPodcastBookmark(ep2.ID, 42000, "Key quote")
+	bm, err := st.CreateBookmark(ctx, ep2.ID, 42000, "Key quote", BookmarkOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.UpdatePodcastBookmark(bm.ID, "Updated quote"); err != nil {
+	if _, err := st.EditBookmark(ctx, bm.Bookmark.ID, "Updated quote"); err != nil {
 		t.Fatal(err)
 	}
 	bms, err := st.ListPodcastBookmarks(ep2.ID)

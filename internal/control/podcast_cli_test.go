@@ -66,3 +66,22 @@ func TestControlResponseBudgetAndCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSettingsPatchFlagForms(t *testing.T) {
+	for _, prefix := range [][]string{{"settings", "update"}, {"feeds", "settings", "update", "id"}} {
+		patch := `{"appearance":"dark"}`
+		if prefix[0] == "feeds" {
+			patch = `{"speed":1.5}`
+		}
+		for _, suffix := range [][]string{{"--patch", patch}, {"--patch=" + patch}} {
+			if _, _, err := parsePodcastArgs(append(prefix, suffix...)); err != nil {
+				t.Fatal(prefix, suffix, err)
+			}
+		}
+		for _, suffix := range [][]string{{"--patch="}, {"--patch=" + patch, "--patch", patch}, {"--patch=" + patch, "--patch=" + patch}} {
+			if _, _, err := parsePodcastArgs(append(prefix, suffix...)); err == nil {
+				t.Fatal(prefix, suffix)
+			}
+		}
+	}
+}

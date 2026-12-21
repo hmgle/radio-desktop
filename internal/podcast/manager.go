@@ -68,7 +68,10 @@ type Manager struct {
 	// Serializes download control transitions (enqueue/pause/cancel/remove)
 	// against worker finalization (rename + CAS) without holding locks across
 	// network I/O or callbacks.
-	dlStateMu sync.Mutex
+	// Protect the gap between resolving local playback and publishing the
+	// active episode. Both this map and download transitions use dlStateMu.
+	startingPlayback map[string]int
+	dlStateMu        sync.Mutex
 
 	// Serializes storage budget reservations and quota evictions across
 	// concurrent downloads. Lock order: storageMu -> dlStateMu -> mu.
@@ -732,7 +735,7 @@ func matchesCleanupRule(u model.PodcastDownloadUsage, rule string) bool {
 	switch rule {
 	case "played":
 		return dl.State == model.DownloadComplete && u.Completed
-	case "quota_evict":
+	case "quota_evict", "auto_cleanup":
 		return dl.State == model.DownloadComplete && u.Completed && !u.InQueue
 	case "stale_partials":
 		return dl.State == model.DownloadPaused ||
@@ -780,7 +783,7 @@ func (m *Manager) removeDownloadIfMatching(episodeID string, expectedGen int64, 
 		m.dlStateMu.Unlock()
 		return false, 0, true, model.PodcastDownload{}, nil
 	}
-	if episodeID == m.activeEpisodeID() || m.isActive(episodeID) || m.isSubtitleBusy(episodeID) ||
+	if episodeID == m.activeEpisodeID() || m.startingPlayback[episodeID] > 0 || m.isActive(episodeID) || m.isSubtitleBusy(episodeID) ||
 		dl.State == model.DownloadQueued || dl.State == model.DownloadDownloading {
 		m.dlStateMu.Unlock()
 		return false, 0, true, model.PodcastDownload{}, nil
@@ -788,6 +791,18 @@ func (m *Manager) removeDownloadIfMatching(episodeID string, expectedGen int64, 
 	if !matchesCleanupRule(u, rule) {
 		m.dlStateMu.Unlock()
 		return false, 0, false, model.PodcastDownload{}, nil
+	}
+	if rule == "auto_cleanup" {
+		ep, eerr := m.store.GetPodcastEpisode(episodeID)
+		if eerr != nil {
+			m.dlStateMu.Unlock()
+			return false, 0, false, model.PodcastDownload{}, nil
+		}
+		cfg, serr := m.store.PodcastShowSettings(ep.FeedID)
+		if serr != nil || !cfg.AutoCleanup {
+			m.dlStateMu.Unlock()
+			return false, 0, false, model.PodcastDownload{}, serr
+		}
 	}
 
 	completePaths, partialPaths := downloadFilePaths(dlDir, dl)
@@ -829,15 +844,22 @@ func (m *Manager) removeDownloadIfMatching(episodeID string, expectedGen int64, 
 // DownloadStorageSummary inspects real disk usage and reclaimable counts for
 // offline podcast audio downloads.
 func (m *Manager) DownloadStorageSummary() (model.StorageSummary, error) {
+	_, summary, err := m.downloadUsage()
+	return summary, err
+}
+
+// downloadUsage derives both desktop views from the same disk scan.
+func (m *Manager) downloadUsage() (model.PodcastDownloadStats, model.StorageSummary, error) {
 	usage, err := m.store.ListPodcastDownloadUsage()
 	if err != nil {
-		return model.StorageSummary{}, err
+		return model.PodcastDownloadStats{}, model.StorageSummary{}, err
 	}
 	dlDir := m.downloadDir()
 	_ = os.MkdirAll(dlDir, 0o755)
 	avail, _ := availableDiskSpace(dlDir)
 	activeEp := m.activeEpisodeID()
 
+	stats := model.PodcastDownloadStats{Downloads: len(usage), Directory: dlDir, AvailableBytes: int64(avail)}
 	out := model.StorageSummary{
 		MaxStorageBytes: m.maxStorageBytes(),
 		AvailableBytes:  int64(avail),
@@ -864,6 +886,7 @@ func (m *Manager) DownloadStorageSummary() (model.StorageSummary, error) {
 			out.AudioPartialBytes += sz
 			if dl.State == model.DownloadDownloading || dl.State == model.DownloadQueued || m.isActive(dl.EpisodeID) {
 				out.AudioActiveCount++
+				stats.ActiveBytes += sz
 			} else if !isBusy && sz > 0 {
 				out.PartialReclaimCount++
 				out.PartialReclaimBytes += sz
@@ -871,7 +894,13 @@ func (m *Manager) DownloadStorageSummary() (model.StorageSummary, error) {
 		}
 	}
 	out.AudioBytes = out.AudioCompletedBytes + out.AudioPartialBytes
-	return out, nil
+	stats.Bytes = out.AudioBytes
+	stats.Completed = out.AudioCompletedCount
+	stats.CompletedBytes = out.AudioCompletedBytes
+	stats.Active = out.AudioActiveCount
+	stats.PlayedReclaimable = out.PlayedAudioCount
+	stats.PlayedReclaimableBytes = out.PlayedAudioBytes
+	return stats, out, nil
 }
 
 // CleanupDownloads executes a rule-based cleanup of offline podcast audio files.
@@ -1070,8 +1099,41 @@ func (m *Manager) CancelDownloadWithOutcome(episodeID string) (DownloadMutationO
 
 // RemoveDownload removes both the downloaded audio file and any staging file.
 func (m *Manager) RemoveDownload(episodeID string) error {
+	_, err := m.removeDownload(episodeID, false)
+	return err
+}
+
+var (
+	ErrPlaying     = errors.New("episode is currently playing")
+	ErrDownloading = errors.New("episode is queued or downloading")
+)
+
+// ReservePlayback protects an offline file until activeEpisodeID takes over.
+func (m *Manager) ReservePlayback(id string) func() {
+	m.dlStateMu.Lock()
+	if m.startingPlayback == nil {
+		m.startingPlayback = make(map[string]int)
+	}
+	m.startingPlayback[id]++
+	m.dlStateMu.Unlock()
+	return func() {
+		m.dlStateMu.Lock()
+		m.startingPlayback[id]--
+		if m.startingPlayback[id] == 0 {
+			delete(m.startingPlayback, id)
+		}
+		m.dlStateMu.Unlock()
+	}
+}
+
+// RemoveCompletedDownload never cancels work or discards paused staging data.
+func (m *Manager) RemoveCompletedDownload(episodeID string) (DownloadMutationOutcome, error) {
+	return m.removeDownload(episodeID, true)
+}
+
+func (m *Manager) removeDownload(episodeID string, completedOnly bool) (DownloadMutationOutcome, error) {
 	if err := m.acquireDownloadOp(episodeID); err != nil {
-		return err
+		return DownloadMutationOutcome{}, err
 	}
 	defer m.releaseDownloadOp(episodeID)
 	dlDir := m.downloadDir()
@@ -1080,11 +1142,21 @@ func (m *Manager) RemoveDownload(episodeID string) error {
 	dl, found, err := m.store.GetPodcastDownload(episodeID)
 	if err != nil {
 		m.dlStateMu.Unlock()
-		return err
+		return DownloadMutationOutcome{}, err
 	}
-	if !found {
+	if completedOnly {
+		if episodeID == m.activeEpisodeID() || m.startingPlayback[episodeID] > 0 {
+			m.dlStateMu.Unlock()
+			return DownloadMutationOutcome{}, ErrPlaying
+		}
+		if m.isActive(episodeID) || dl.State == model.DownloadQueued || dl.State == model.DownloadDownloading {
+			m.dlStateMu.Unlock()
+			return DownloadMutationOutcome{}, ErrDownloading
+		}
+	}
+	if !found || dl.State == model.DownloadRemoved || completedOnly && dl.State != model.DownloadComplete {
 		m.dlStateMu.Unlock()
-		return nil
+		return DownloadMutationOutcome{Download: dl, Action: "no_completed_download"}, nil
 	}
 	completePaths, partialPaths := downloadFilePaths(dlDir, dl)
 	allPaths := make([]string, 0, len(completePaths)+len(partialPaths))
@@ -1098,7 +1170,7 @@ func (m *Manager) RemoveDownload(episodeID string) error {
 	if cancel == nil {
 		if _, rmErr := removeFilesStrict(allPaths); rmErr != nil {
 			m.dlStateMu.Unlock()
-			return rmErr
+			return DownloadMutationOutcome{}, rmErr
 		}
 	} else {
 		for _, p := range allPaths {
@@ -1116,7 +1188,7 @@ func (m *Manager) RemoveDownload(episodeID string) error {
 	dl.Generation++
 	if err := m.store.SavePodcastDownload(dl); err != nil {
 		m.dlStateMu.Unlock()
-		return err
+		return DownloadMutationOutcome{}, err
 	}
 	m.dlStateMu.Unlock()
 
@@ -1125,7 +1197,7 @@ func (m *Manager) RemoveDownload(episodeID string) error {
 	}
 	m.emitProgress(dl)
 	m.emitChanged("downloads")
-	return nil
+	return DownloadMutationOutcome{Download: dl, Action: "removed", Changed: true}, nil
 }
 
 func removePartialFilesStrict(paths []string) (removedAny bool, firstErr error) {
@@ -1280,31 +1352,8 @@ func (m *Manager) activeCancel(episodeID string) context.CancelFunc {
 
 // DownloadStats summarizes offline download counts and disk usage.
 func (m *Manager) DownloadStats() (model.PodcastDownloadStats, error) {
-	rows, err := m.store.ListRawPodcastDownloads()
-	if err != nil {
-		return model.PodcastDownloadStats{}, err
-	}
-	dir := m.downloadDir()
-	_ = os.MkdirAll(dir, 0o755)
-	avail, _ := availableDiskSpace(dir)
-	stats := model.PodcastDownloadStats{
-		Downloads:      len(rows),
-		AvailableBytes: int64(avail),
-		Directory:      dir,
-	}
-	for _, d := range rows {
-		if d.State == model.DownloadComplete {
-			cSz := downloadCompleteBytes(dir, d)
-			pSz := downloadPartialBytes(dir, d)
-			stats.Bytes += cSz + pSz
-			if cSz > 0 {
-				stats.Completed++
-			}
-		} else {
-			stats.Bytes += downloadActualDiskBytes(dir, d)
-		}
-	}
-	return stats, nil
+	stats, _, err := m.downloadUsage()
+	return stats, err
 }
 
 // ---- Background Loops ----
@@ -1348,7 +1397,7 @@ func (m *Manager) scheduleTick() {
 			if item.EpisodeID == activeEp || m.isActive(item.EpisodeID) || m.isSubtitleBusy(item.EpisodeID) {
 				continue
 			}
-			removed, _, _, updated, err := m.removeDownloadIfMatching(item.EpisodeID, item.Generation, "quota_evict", nil)
+			removed, _, _, updated, err := m.removeDownloadIfMatching(item.EpisodeID, item.Generation, "auto_cleanup", nil)
 			if err != nil {
 				log.Printf("podcast auto-cleanup %s: %v", item.EpisodeID, err)
 			} else if removed {

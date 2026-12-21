@@ -35,6 +35,7 @@ vi.mock("../../mygo", () => ({
   },
   events: {
     settingsChanged: { on: vi.fn() },
+    podcastBookmarksChanged: { on: vi.fn() },
     podcastChanged: { on: vi.fn() },
     podcastDownloadProgress: { on: vi.fn() },
     podcastSubtitleCues: { on: vi.fn() },

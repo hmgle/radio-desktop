@@ -220,6 +220,33 @@ func TestInstallModelResumesAndFallsBackFromCorruptMirror(t *testing.T) {
 	if err := mgr.verifyModelFiles(context.Background(), dataDir, "test-model", false); err != nil {
 		t.Fatalf("verifyModelFiles: %v", err)
 	}
+	if err := mgr.VerifyModel(t.Context(), cfg, cfg.Model); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := acquireLock(RootDir(dataDir), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed, err := mgr.RemoveModelWithOutcome(cfg, cfg.Model)
+	lock.Unlock()
+	if changed || !errors.Is(err, ErrBusy) {
+		t.Fatal(changed, err)
+	}
+	if err := mgr.RemoveModel(cfg, VADModelID); !errors.Is(err, ErrModel) {
+		t.Fatal(err)
+	}
+	if changed, err := mgr.RemoveModelWithOutcome(cfg, cfg.Model); err != nil || !changed {
+		t.Fatal(changed, err)
+	}
+	if changed, err := mgr.RemoveModelWithOutcome(cfg, cfg.Model); err != nil || changed {
+		t.Fatal(changed, err)
+	}
+	if _, err := os.Stat(vadDest); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.VerifyModel(t.Context(), cfg, cfg.Model); !errors.Is(err, ErrIntegrity) {
+		t.Fatal(err)
+	}
 	if mirrorHits.Load() < 2 || canonicalHits.Load() < 2 {
 		t.Fatalf("expected mirror fallback to canonical, mirror=%d canonical=%d", mirrorHits.Load(), canonicalHits.Load())
 	}

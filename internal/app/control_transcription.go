@@ -183,7 +183,9 @@ func transcriptionError(err error) error {
 		return control.NewError(control.CodeTimeout, "transcription preflight interrupted")
 	case errors.Is(err, speech.ErrPlatform):
 		return control.NewError(control.CodeUnsupported, "local speech recognition is unavailable on this platform")
-	case errors.Is(err, speech.ErrModel), errors.Is(err, speech.ErrRuntime), errors.Is(err, speech.ErrIntegrity), errors.Is(err, speech.ErrBusy), errors.Is(err, speech.ErrSettings):
+	case errors.Is(err, speech.ErrBusy):
+		return control.NewError(control.CodeBusySpeech, "speech resources are busy")
+	case errors.Is(err, speech.ErrModel), errors.Is(err, speech.ErrRuntime), errors.Is(err, speech.ErrIntegrity), errors.Is(err, speech.ErrSettings):
 		return control.NewError(control.CodeNotReady, "check speech readiness and desktop settings")
 	default:
 		return control.NewError(control.CodeInternalError, "cannot start transcription")

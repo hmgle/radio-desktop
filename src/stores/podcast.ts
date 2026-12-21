@@ -18,6 +18,7 @@ import {
   type PodcastRefreshResult,
   type PodcastSearchResult,
   type PodcastShowSettings,
+  type PodcastShowSettingsPatch,
   type PodcastSubscribeSeed,
   type PodcastSubtitleCuesEvent,
   type PodcastSubtitleState,
@@ -88,25 +89,21 @@ async function runDownloadOp(fn: () => Promise<unknown>, get: () => PodcastState
   }
 }
 
-async function runSpeechOp(
-  fn: () => Promise<unknown>,
-  get: () => PodcastState,
-  opts: { ignoreCanceled?: boolean; refreshOnError?: boolean } = {},
-): Promise<boolean> {
-  const { ignoreCanceled = false, refreshOnError = true } = opts;
+// Task completion and removal events refresh every window, regardless of
+// which client initiated the change. Verification is a read and has no event.
+function refreshSpeechResources(st: PodcastState) {
+  void st.refreshSpeechStatus();
+  if (st.storageSummary !== null || st.storageLoading || storageInFlight !== null) {
+    void st.loadStorageSummary({ force: true });
+  }
+}
+
+async function runSpeechOp(fn: () => Promise<unknown>): Promise<boolean> {
   try {
     await fn();
-    await get().refreshSpeechStatus();
-    const st = get();
-    if (st.storageSummary !== null || st.storageLoading || storageInFlight !== null) {
-      void st.loadStorageSummary({ force: true });
-    }
     return true;
   } catch (e) {
-    if (refreshOnError) await get().refreshSpeechStatus();
-    if (!ignoreCanceled || !String(e).includes("context canceled")) {
-      notifyError(e);
-    }
+    if (!String(e).includes("context canceled")) notifyError(e);
     return false;
   }
 }
@@ -226,7 +223,7 @@ interface PodcastState {
   unsubscribeFeed: (feedId: string) => Promise<void>;
 
   openShowSettings: (feedId: string | null) => Promise<void>;
-  saveShowSettings: (feedId: string, cfg: PodcastShowSettings) => Promise<void>;
+  saveShowSettings: (feedId: string, cfg: PodcastShowSettingsPatch) => Promise<void>;
 
   setLibraryView: (view: PodcastLibraryView) => void;
   setLibraryFilter: (patch: Partial<Pick<PodcastState, "libraryFeedId" | "libraryQuery" | "libraryStatus" | "librarySort" | "libraryDownloadedOnly">>) => void;
@@ -263,7 +260,7 @@ interface PodcastState {
   queueRemove: (episodeId: string) => Promise<void>;
   queueMove: (episodeId: string, toIndex: number) => Promise<void>;
   mutateQueueStrict: (
-    action: "add" | "play_next" | "remove" | "move",
+    action: "add" | "play_next" | "remove" | "move" | "clear",
     episodeId: string,
     opts?: { afterEpisodeId?: string; toIndex?: number },
   ) => Promise<void>;
@@ -314,6 +311,7 @@ let previewSeq = 0;
 let browseSeq = 0;
 let feedsLoadSeq = 0;
 let showSettingsSeq = 0;
+let showSettingsReadSeq = 0;
 let chaptersSeq = 0;
 let bookmarksSeq = 0;
 let transcriptSeq = 0;
@@ -321,6 +319,7 @@ let speechDoctorSeq = 0;
 let speechModelsSeq = 0;
 let speechTaskSeq = 0;
 let queueSeq = 0;
+let queueClearGen = 0;
 let downloadsSeq = 0;
 let storageSeq = 0;
 let storageInFlight: Promise<void> | null = null;
@@ -890,6 +889,40 @@ function patchEpisodeDownload(items: PodcastEpisodeDetail[], ev: DownloadProgres
   return changed ? next : items;
 }
 
+function applyUnsubscribe(feedId: string) {
+  const before = usePodcast.getState();
+  if (before.selectedFeedId === feedId) showAbort?.abort();
+  if (before.showSettingsFeedId === feedId) void before.openShowSettings(null);
+  const removedFeed = before.feeds.find((f) => f.id === feedId);
+  const removedURLs = collectMatchingURLs(before, (it) => it.localFeedId === feedId);
+  if (removedFeed?.url) removedURLs.push(removedFeed.url);
+  if (removedFeed?.aliasUrls) removedURLs.push(...removedFeed.aliasUrls);
+  if (before.browseShowData?.feed.id === feedId) {
+    removedURLs.push(...browseShowUrlKeys(before));
+  }
+  recordSubMutation("unsubscribe", feedId, removedURLs);
+  usePodcast.setState((s) => ({
+    feeds: s.feeds.filter((f) => f.id !== feedId),
+    subscribedByUrlKey: removeFeedFromUrlMap(s.subscribedByUrlKey, feedId, removedURLs),
+    selectedFeedId: s.selectedFeedId === feedId ? null : s.selectedFeedId,
+    showEpisodes: s.selectedFeedId === feedId ? [] : s.showEpisodes,
+    showLoading: s.selectedFeedId === feedId ? false : s.showLoading,
+    showLoadingMore: s.selectedFeedId === feedId ? false : s.showLoadingMore,
+    showTotal: s.selectedFeedId === feedId ? 0 : s.showTotal,
+    selectedEpisodeIds: s.selectedFeedId === feedId && s.selectionScope === "show" ? [] : s.selectedEpisodeIds,
+    selectionScope: s.selectedFeedId === feedId && s.selectionScope === "show" ? null : s.selectionScope,
+    libraryFeedId: s.libraryFeedId === feedId ? "" : s.libraryFeedId,
+    discoverItems: clearShowListFeed(s.discoverItems, feedId),
+    discoverSearch: clearDiscoverSearchFeed(s.discoverSearch, feedId),
+    activeChannel: s.activeChannel ? clearChannelFeed(s.activeChannel, feedId) : null,
+    activeChannelShows: clearShowListFeed(s.activeChannelShows, feedId),
+    browseShowData:
+      s.browseShowData && s.browseShowData.feed.id === feedId
+        ? { ...s.browseShowData, feed: { ...s.browseShowData.feed, id: "", subscribed: false } }
+        : s.browseShowData,
+  }));
+}
+
 export const usePodcast = create<PodcastState>((set, get) => ({
   feeds: [],
   feedsQuery: "",
@@ -995,20 +1028,55 @@ export const usePodcast = create<PodcastState>((set, get) => ({
         queue: patchEpisodeDownload(s.queue, ev),
       }));
     });
+    // GUI writes and external clients share the same post-commit notification.
+    events.podcastBookmarksChanged.on(({ episodeId }) => {
+      if (get().bookmarksEpisodeId === episodeId) void get().loadBookmarks(episodeId);
+    });
+    events.podcastUnsubscribed?.on(applyUnsubscribe);
+    const settingsReads = new Map<string, symbol>();
+    events.podcastShowSettingsChanged?.on(async (feedId) => {
+      const s = get();
+      if (s.selectedFeedId !== feedId && s.showSettingsFeedId !== feedId) return;
+      const token = Symbol();
+      settingsReads.set(feedId, token);
+      const dialog = s.showSettingsFeedId === feedId ? ++showSettingsReadSeq : null;
+      try {
+        const cfg = await Service.podcastGetShowSettings(feedId);
+        if (settingsReads.get(feedId) !== token) return;
+        if (dialog === showSettingsReadSeq && get().showSettingsFeedId === feedId) set({ showSettings: cfg });
+        if (get().selectedFeedId === feedId) {
+          const sort = cfg.sort === "oldest" || cfg.sort === "title" ? cfg.sort : "newest";
+          if (sort !== get().showSort) get().setShowFilter({ showSort: sort });
+        }
+      } catch (e) {
+        notifyError(e);
+      } finally {
+        if (settingsReads.get(feedId) === token) settingsReads.delete(feedId);
+      }
+    });
     events.podcastChanged.on((reason: string) => {
       const s = get();
+      if (reason === "speech") {
+        refreshSpeechResources(s);
+        return;
+      }
+      const isQueueChange = reason === "queue" || reason === "queue_cleared";
+      if (reason === "queue_cleared") {
+        queueClearGen++;
+        storeHooks.onQueueCleared?.();
+      }
       const reloadFeeds = reason === "feeds" || reason === "settings" || reason === "episodes";
       const reloadShow =
         Boolean(s.selectedFeedId) &&
-        (reason === "feeds" || reason === "settings" || reason === "episodes" || reason === "queue" || reason === "downloads");
-      const reloadLibrary = reason === "episodes" || reason === "feeds" || reason === "queue" || reason === "downloads";
+        (reason === "feeds" || reason === "settings" || reason === "episodes" || isQueueChange || reason === "downloads");
+      const reloadLibrary = reason === "episodes" || reason === "feeds" || isQueueChange || reason === "downloads";
       if (reloadFeeds) void s.loadFeeds();
       if (reloadShow) void s.loadShowEpisodes("preserve");
       if (reloadLibrary) void s.loadLibrary("preserve");
-      if (reason === "queue") void s.loadQueue();
-      if (reason === "downloads") void s.loadDownloads();
+      if (isQueueChange || reason === "episodes" || reason === "downloads" || reason === "feeds") void s.loadQueue();
+      if (reason === "downloads" || reason === "storage") void s.loadDownloads();
       if (
-        (reason === "downloads" || reason === "episodes" || reason === "storage") &&
+        (reason === "downloads" || reason === "episodes" || reason === "storage" || isQueueChange) &&
         (s.storageSummary !== null || s.storageLoading || storageInFlight !== null)
       ) {
         void s.loadStorageSummary({ force: true });
@@ -1067,8 +1135,13 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       }
     });
     events.speechTaskProgress?.on((progress: TaskProgress) => {
+      const current = get().speechTask;
+      if (mergeSpeechTask(current, progress) !== progress) return;
       speechTaskSeq++;
-      set((s) => ({ speechTask: mergeSpeechTask(s.speechTask, progress) }));
+      set({ speechTask: progress });
+      if (!progress.running && ["done", "failed", "cancelled"].includes(progress.stage ?? "")) {
+        refreshSpeechResources(get());
+      }
     });
     void Service.podcastGetSubtitleState?.()
       .then((st) => {
@@ -1208,33 +1281,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   unsubscribeFeed: async (feedId) => {
     try {
       await Service.podcastUnsubscribe(feedId);
-      const before = get();
-      const removedFeed = before.feeds.find((f) => f.id === feedId);
-      const removedURLs = collectMatchingURLs(before, (it) => it.localFeedId === feedId);
-      if (removedFeed?.url) removedURLs.push(removedFeed.url);
-      if (removedFeed?.aliasUrls) removedURLs.push(...removedFeed.aliasUrls);
-      if (before.browseShowData?.feed.id === feedId) {
-        removedURLs.push(...browseShowUrlKeys(before));
-      }
-      recordSubMutation("unsubscribe", feedId, removedURLs);
-      set((s) => ({
-        feeds: s.feeds.filter((f) => f.id !== feedId),
-        subscribedByUrlKey: removeFeedFromUrlMap(s.subscribedByUrlKey, feedId, removedURLs),
-        selectedFeedId: s.selectedFeedId === feedId ? null : s.selectedFeedId,
-        showEpisodes: s.selectedFeedId === feedId ? [] : s.showEpisodes,
-        showTotal: s.selectedFeedId === feedId ? 0 : s.showTotal,
-        selectedEpisodeIds: s.selectedFeedId === feedId && s.selectionScope === "show" ? [] : s.selectedEpisodeIds,
-        selectionScope: s.selectedFeedId === feedId && s.selectionScope === "show" ? null : s.selectionScope,
-        libraryFeedId: s.libraryFeedId === feedId ? "" : s.libraryFeedId,
-        discoverItems: clearShowListFeed(s.discoverItems, feedId),
-        discoverSearch: clearDiscoverSearchFeed(s.discoverSearch, feedId),
-        activeChannel: s.activeChannel ? clearChannelFeed(s.activeChannel, feedId) : null,
-        activeChannelShows: clearShowListFeed(s.activeChannelShows, feedId),
-        browseShowData:
-          s.browseShowData && s.browseShowData.feed.id === feedId
-            ? { ...s.browseShowData, feed: { ...s.browseShowData.feed, id: "", subscribed: false } }
-            : s.browseShowData,
-      }));
+      applyUnsubscribe(feedId);
       await get().loadFeeds();
       void get().loadLibrary(true);
     } catch (e) {
@@ -1243,7 +1290,8 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   },
 
   openShowSettings: async (feedId) => {
-    const seq = ++showSettingsSeq;
+    showSettingsSeq++;
+    const seq = ++showSettingsReadSeq;
     if (!feedId) {
       set({ showSettingsFeedId: null, showSettings: null });
       return;
@@ -1253,10 +1301,10 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     set({ showSettingsFeedId: feedId, showSettings: null });
     try {
       const cfg = await Service.podcastGetShowSettings(feedId);
-      if (seq !== showSettingsSeq) return;
+      if (seq !== showSettingsReadSeq) return;
       set({ showSettings: cfg });
     } catch (e) {
-      if (seq !== showSettingsSeq) return;
+      if (seq !== showSettingsReadSeq) return;
       set({ showSettingsFeedId: null, showSettings: null });
       notifyError(e);
     }
@@ -1265,16 +1313,12 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   saveShowSettings: async (feedId, cfg) => {
     const seq = showSettingsSeq;
     try {
-      const saved = await Service.podcastUpdateShowSettings(feedId, cfg);
+      // Let the event refresh the sort from storage. This response may
+      // already have been superseded by a newer patch.
+      await Service.podcastPatchShowSettings(feedId, cfg);
       if (seq === showSettingsSeq) {
         showSettingsSeq++;
         set({ showSettings: null, showSettingsFeedId: null });
-      }
-      await get().loadFeeds();
-      if (get().selectedFeedId === feedId) {
-        const sort = (saved.sort === "oldest" || saved.sort === "title" ? saved.sort : "newest") as PodcastSortKey;
-        set({ showSort: sort });
-        void get().loadShowEpisodes("preserve");
       }
     } catch (e) {
       notifyError(e);
@@ -1904,8 +1948,11 @@ export const usePodcast = create<PodcastState>((set, get) => ({
         break;
       case "play_next": {
         const afterId = opts?.afterEpisodeId ?? "";
+        const clearGen = queueClearGen;
         await Service.podcastQueueNext(episodeId, afterId);
-        storeHooks.onQueueNext?.(episodeId, afterId);
+        if (clearGen === queueClearGen) {
+          storeHooks.onQueueNext?.(episodeId, afterId);
+        }
         break;
       }
       case "remove":
@@ -1915,6 +1962,21 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       case "move":
         await Service.podcastQueueMove(episodeId, opts?.toIndex ?? 0);
         break;
+      case "clear": {
+        const seq = ++queueSeq;
+        try {
+          await Service.podcastQueueClear();
+        } catch (err) {
+          if (seq === queueSeq) set({ queueLoading: false });
+          throw err;
+        }
+        queueClearGen++;
+        if (seq === queueSeq) {
+          storeHooks.onQueueCleared?.();
+          set({ queue: [], queueLoading: false });
+        }
+        return;
+      }
     }
     await get().loadQueue();
   },
@@ -1936,12 +1998,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   },
 
   queueClear: async () => {
-    await runWithError(async () => {
-      await Service.podcastQueueClear();
-      queueSeq++;
-      storeHooks.onQueueCleared?.();
-      set({ queue: [], queueLoading: false });
-    });
+    await runWithError(() => get().mutateQueueStrict("clear", ""));
   },
 
   loadDownloads: async () => {
@@ -2060,7 +2117,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   addBookmark: async (episodeId, positionMs, note) => {
     try {
       await Service.podcastAddBookmark(episodeId, Math.round(positionMs), note);
-      if (get().bookmarksEpisodeId === episodeId) {
+      if (!listenersWired && get().bookmarksEpisodeId === episodeId) {
         await get().loadBookmarks(episodeId);
       }
     } catch (e) {
@@ -2072,7 +2129,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     const epId = get().bookmarksEpisodeId;
     try {
       await Service.podcastEditBookmark(bookmarkId, note);
-      if (epId && get().bookmarksEpisodeId === epId) {
+      if (!listenersWired && epId && get().bookmarksEpisodeId === epId) {
         await get().loadBookmarks(epId);
       }
     } catch (e) {
@@ -2083,7 +2140,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   deleteBookmark: async (bookmarkId) => {
     try {
       await Service.podcastDeleteBookmark(bookmarkId);
-      set((s) => ({ bookmarks: s.bookmarks.filter((b) => b.id !== bookmarkId) }));
+      if (!listenersWired) set((s) => ({ bookmarks: s.bookmarks.filter((b) => b.id !== bookmarkId) }));
     } catch (e) {
       notifyError(e);
     }
@@ -2316,11 +2373,15 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     await Promise.allSettled([taskP, modelsP, doctorP]);
   },
 
-  prepareSpeech: (modelId = "") => runSpeechOp(() => Service.speechPrepare(modelId), get, { ignoreCanceled: true }),
-  setupSpeechRuntime: () => runSpeechOp(() => Service.speechSetupRuntime(), get, { ignoreCanceled: true }),
-  installSpeechModel: (modelId) => runSpeechOp(() => Service.speechInstallModel(modelId), get, { ignoreCanceled: true }),
-  verifySpeechModel: (modelId) => runSpeechOp(() => Service.speechVerifyModel(modelId), get),
-  removeSpeechModel: (modelId) => runSpeechOp(() => Service.speechRemoveModel(modelId), get, { refreshOnError: false }),
+  prepareSpeech: (modelId = "") => runSpeechOp(() => Service.speechPrepare(modelId)),
+  setupSpeechRuntime: () => runSpeechOp(() => Service.speechSetupRuntime()),
+  installSpeechModel: (modelId) => runSpeechOp(() => Service.speechInstallModel(modelId)),
+  verifySpeechModel: async (modelId) => {
+    const verified = await runSpeechOp(() => Service.speechVerifyModel(modelId));
+    await get().refreshSpeechStatus();
+    return verified;
+  },
+  removeSpeechModel: (modelId) => runSpeechOp(() => Service.speechRemoveModel(modelId)),
 
   cancelSpeechTask: () => {
     void Service.speechCancelTask().catch(() => {});

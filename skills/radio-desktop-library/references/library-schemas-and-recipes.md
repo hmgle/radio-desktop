@@ -4,14 +4,36 @@
 
 | Action | MCP Tool & Arguments | CLI Equivalent (`radio-desktop ctl` / `radioctl`) |
 | --- | --- | --- |
+| Catalog and startup state | `get_catalog_status` | `catalog status --json` |
+| Start background sync | `sync_catalog` | `catalog sync --json` |
+| Station detail | `get_station` | `stations get UUID --json` |
+| Countries | `list_station_countries` | `stations countries --prefix de --source all --json` |
+| Languages | `list_station_languages` | `stations languages --source favorites --json` |
+| Tags | `list_station_tags` | `stations tags --limit 20 --offset 0 --json` |
+| Add custom station | `add_custom_station` | `stations custom add "Studio" https://radio.example/live --homepage https://radio.example --json` |
+| Remove custom station | `remove_custom_station` | `stations custom remove UUID --json` |
+| Remove plays of one station | `remove_station_history` | `history remove UUID --json` |
+| Clear all radio plays | `clear_station_history` | `history clear --json` |
+| Local categories | `list_podcast_categories` | `podcasts categories --json` |
+| Chart sample | `get_podcast_charts` | `podcasts charts --country US --category arts --limit 10 --random --json` |
+| Channel shows | `list_channel_shows` | `podcasts channel-shows ARTIST_ID --country US --limit 10 --json` |
+| Find public feeds | `discover_podcast` | `podcasts discover https://show.example/ --json` |
 | Search stations | `search_stations {query?, limit?, offset?}` | `stations search <query> [--limit N] [--offset N] --json` |
 | List favorites | `list_favorites {query?, limit?, offset?}` | `favorites list [query] [--limit N] [--offset N] --json` |
 | Add favorite | `add_favorite {stationUuid}` | `favorites add <uuid> --json` |
 | Remove favorite | `remove_favorite {stationUuid}` | `favorites remove <uuid> --json` |
 | List shows | `list_feeds` | `feeds list [query] [--limit N] [--offset N] --json` |
+| Refresh one or all | `refresh_feeds` | `feeds refresh [ID] --json` |
+| Unsubscribe, retaining local data | `unsubscribe_feed` | `feeds unsubscribe ID --json` |
+| Read show preferences | `get_feed_settings` | `feeds settings get ID --json` |
+| Patch show preferences | `update_feed_settings` | `feeds settings update ID --patch '{"speed":1.5}' --json` |
 | Inspect subscription | `get_feed` | `feeds get ID --json` |
 | Search episodes | `search_episodes` | `episodes search [query] [--feed-id ID] [--view VIEW] [--status STATUS] [--downloaded-only] [--limit N] [--offset N] --json` |
 | Notes and embedded chapters | `get_episode` | `episodes get ID --json` |
+| Read personal bookmarks | `list_bookmarks` {episodeId, limit?, offset?} | `bookmarks list EPISODE_ID [--limit N] [--offset N] --json` |
+| Bookmark a timestamp | `add_bookmark` {episodeId, positionMs, note?, allowDuplicate?} | `bookmarks add EPISODE_ID --at 12:30 [--note TEXT] [--allow-duplicate] --json` |
+| Replace a note | `edit_bookmark` {bookmarkId, note} | `bookmarks edit BOOKMARK_ID --note TEXT --json` |
+| Delete a bookmark | `delete_bookmark` {bookmarkId} | `bookmarks delete BOOKMARK_ID --json` |
 | Apple directory | `search_podcasts` | `podcasts search QUERY [--country CC] [--limit N] --json` |
 | Public preview | `preview_podcast` | `podcasts preview CANDIDATE_ID --json` |
 | Save subscription | `subscribe_podcast` | `podcasts subscribe PREVIEW_ID --json` |
@@ -20,11 +42,17 @@
 | Insert play next | `queue_play_next {episodeId}` | `queue play-next <episode_id> --json` |
 | Reorder queue | `queue_move {episodeId, toIndex}` | `queue move <episode_id> <index> --json` |
 | Remove from queue | `queue_remove {episodeId}` | `queue remove <episode_id> --json` |
+| Clear queue | `queue_clear {}` | `queue clear --json` |
+| Save / unsave episode | `save_episode {episodeId, saved}` | `episodes save\|unsave <episode_id> --json` |
+| Mark played / unplayed | `mark_episodes {episodeIds, played}` | `episodes mark --played\|--unplayed <id> [id ...] --json` |
+| Dismiss from inbox | `dismiss_inbox {episodeIds}` | `episodes dismiss-inbox <id> [id ...] --json` |
 | List downloads | `list_downloads {state?, limit?, offset?}` | `downloads list [--state STATE] [--limit N] [--offset N] --json` |
 | Get download status | `get_download {episodeId}` | `downloads status <episode_id> --json` |
-| Enqueue / resume download | `download_enqueue {episodeId}` *(requires `--allow-downloads`)* | `downloads add <episode_id> --json` |
-| Pause download | `download_pause {episodeId}` *(requires `--allow-downloads`)* | `downloads pause <episode_id> --json` |
-| Cancel incomplete download | `download_cancel {episodeId}` *(requires `--allow-downloads`)* | `downloads cancel <episode_id> --json` |
+| Enqueue / resume download | `download_enqueue {episodeId}` | `downloads add <episode_id> --json` |
+| Pause download | `download_pause {episodeId}` | `downloads pause <episode_id> --json` |
+| Offline storage | `get_download_stats` | `downloads stats --json` |
+| Delete completed audio | `download_remove` | `downloads remove <episode_id> --json` |
+| Cancel incomplete download | `download_cancel {episodeId}` | `downloads cancel <episode_id> --json` |
 
 Pagination bounds:
 - `search_stations`, `search_episodes`: default `limit: 20`, max `200`.
@@ -38,6 +66,21 @@ Pagination bounds:
   and filter locally by `feedTitle` / `feedId`.
 
 ## Allowlisted Object Shapes
+
+### Radio catalog and podcast directory
+
+- Station lookup, custom removal and single-station history removal take
+  `stationUuid`. Custom creation takes `name`, `url` and optional `homepage`.
+  Lookup and creation include `url`, `urlResolved`, `homepage` and `inactive`.
+  Missing custom entries return `not_found`. History edits return `changed`
+  and `removed`, which counts individual plays.
+- Facets take `prefix`, `source` (all, favorites, history or custom), `limit`
+  (1–200, default 50) and `offset`. Read `items[].value`, `label`, optional
+  `labelZh`, `count` and the page's `has_more`.
+- Charts take `country`, `category` ID or slug, `random` and `limit` (default 25).
+  Channel shows take `artistId`, `country` and `limit` (default 50). Both cap
+  the page at 100. Feed discovery takes `url`. Check `truncated` for results
+  clipped at 100 candidates or the response size budget.
 
 ### `StationSummary`
 
@@ -89,6 +132,27 @@ Notes:
   and `offlineAvailable` use `omitempty` and are omitted when not downloaded.
 - Enclosure URLs, RSS feed URLs, and local audio file paths are intentionally
   omitted.
+
+### Personal bookmarks
+
+`bookmarks.list` returns `items`, `limit`, `offset`, `total` and `has_more`.
+Each item has `id`, `episodeId`, `positionMs` and the full stored `note`,
+including URLs and local paths. All local episodes are supported, including
+those retained after unsubscribing. Pages default to 20 items (maximum 20).
+Large notes can shorten a page. Advance by the number of returned items.
+An individual note exceeding the IPC response budget gives `response_too_large`.
+
+- `bookmarks.add` requires a timestamp. CLI bare numbers are seconds and MCP
+  uses integer milliseconds. The upper bound is 365 days or the known episode
+  duration, whichever is shorter. The result includes `bookmark`, `action`
+  (`added` or `already_exists`) and `changed`. Only opt into duplicates on request.
+- `bookmarks.edit` requires a complete replacement note and returns `edited`
+  or `unchanged`. An explicit empty string clears it. Input is limited to
+  2,048 Unicode code points before trimming. Quote free text as one CLI
+  argument, e.g.
+  `bookmarks edit BOOKMARK_ID --note '--json' --json`.
+- `bookmarks.delete` returns `deleted`, `changed`, `bookmarkId` and `episodeId`
+  without the deleted note. Missing targets return `not_found`.
 
 ### `DownloadSummary`
 
@@ -166,7 +230,7 @@ failed. Public feed checks can reject Fake-IP DNS answers even with a proxy.
 Apple fallback sync covers at most 200 episodes and may omit RSS metadata.
 For `directory_only` or `subscribable=false`, report the lead without subscribing.
 
-Subscribe only to an approved preview. Report `action` (`subscribed`,
+Subscribe using the selected preview ID. Report `action` (`subscribed`,
 `resubscribed` or `already_subscribed`) and `changed`. Check `initialSyncPending`
 and `error` via `get_feed`. On timeout inspect existing subscriptions first.
 

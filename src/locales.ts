@@ -796,11 +796,11 @@ export interface Messages {
    */
   localControlCLIHint(): string;
   /**
-   * `Read-only MCP server`
+   * `MCP server`
    */
   localControlMCP(): string;
   /**
-   * `Add this JSON to your AI client’s MCP settings. Keep Radio Desktop running so the client can read playback, library and cached transcripts.`
+   * `Add this JSON to a trusted AI client’s MCP settings. While Radio Desktop is running, all MCP tools are available by default, including playback, full bookmark notes, library edits, downloads and transcription.`
    */
   localControlMCPHint(): string;
   /**
@@ -3164,8 +3164,8 @@ const catalog = createCatalog<Messages>({
       "localControlGroup": "Local control and AI access",
       "localControlCLI": "Playback status",
       "localControlCLIHint": "Run this command in a terminal to see what’s playing in Radio Desktop.",
-      "localControlMCP": "Read-only MCP server",
-      "localControlMCPHint": "Add this JSON to your AI client’s MCP settings. Keep Radio Desktop running so the client can read playback, library and cached transcripts.",
+      "localControlMCP": "MCP server",
+      "localControlMCPHint": "Add this JSON to a trusted AI client’s MCP settings. While Radio Desktop is running, all MCP tools are available by default, including playback, full bookmark notes, library edits, downloads and transcription.",
       "copyCLICommand": "Copy CLI command",
       "copyMCPConfig": "Copy MCP configuration",
       "cliCommandCopied": "CLI command copied.",
@@ -3756,8 +3756,8 @@ const catalog = createCatalog<Messages>({
       "localControlGroup": "本地控制与 AI 接入",
       "localControlCLI": "播放状态",
       "localControlCLIHint": "在终端运行这条命令，查看 Radio Desktop 正在播放的内容。",
-      "localControlMCP": "只读 MCP 服务",
-      "localControlMCPHint": "将这段 JSON 添加到 AI 客户端的 MCP 设置中。保持 Radio Desktop 运行，客户端即可读取播放状态、媒体库和已缓存的字幕。",
+      "localControlMCP": "MCP 服务",
+      "localControlMCPHint": "将这段 JSON 添加到可信 AI 客户端的 MCP 设置。Radio Desktop 运行时，客户端默认可使用全部 MCP 工具，包括控制播放、读取完整书签备注、修改媒体库、下载和转写。",
       "copyCLICommand": "复制 CLI 命令",
       "copyMCPConfig": "复制 MCP 配置",
       "cliCommandCopied": "已复制 CLI 命令。",

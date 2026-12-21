@@ -16,24 +16,17 @@ const mcpProtocolVersion = "2025-11-25"
 
 // MCPOptions configures the stdio MCP server bridge (injectable for tests).
 type MCPOptions struct {
-	Transport          Transport
-	Stdin              io.Reader
-	Stdout             io.Writer
-	Stderr             io.Writer
-	Identity           Identity
-	AllowPlayback      bool
-	AllowLibraryWrites bool
-	AllowTranscription bool
-	AllowDownloads     bool
-	AllowDiscovery     bool
-	AllowSubscriptions bool
+	Transport Transport
+	Stdin     io.Reader
+	Stdout    io.Writer
+	Stderr    io.Writer
+	Identity  Identity
 }
 
 type mcpToolDef struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
 	InputSchema map[string]any `json:"inputSchema"`
-	Tier        string         `json:"-"`
 }
 
 type jsonRPCRequest struct {
@@ -73,29 +66,21 @@ func RunMCP(args []string, opts MCPOptions) int {
 
 	for _, a := range args {
 		switch a {
-		case "--allow-playback":
-			opts.AllowPlayback = true
-		case "--allow-library-writes":
-			opts.AllowLibraryWrites = true
-		case "--allow-discovery":
-			opts.AllowDiscovery = true
-		case "--allow-subscriptions":
-			opts.AllowSubscriptions = true
-		case "--allow-transcription":
-			opts.AllowTranscription = true
-		case "--allow-downloads":
-			opts.AllowDownloads = true
+		case "--allow-playback", "--allow-library-writes", "--allow-downloads",
+			"--allow-transcription", "--allow-discovery", "--allow-subscriptions":
+			// Deprecated. Accept existing host configurations silently.
+			continue
 		case "-h", "--help":
-			fmt.Fprint(stderr, `Usage: radio-desktop mcp [--allow-playback] [--allow-library-writes] [--allow-downloads] [--allow-transcription] [--allow-discovery] [--allow-subscriptions]
+			fmt.Fprint(stderr, `Usage: radio-desktop mcp
 
 Runs an MCP stdio server backed by Radio Desktop's local control IPC.
-By default only read-only tools are exposed. Pass --allow-playback to enable
-explicit playback controls (no toggle), --allow-library-writes to enable
-favorites and queue edits, and --allow-downloads to enable podcast download
-enqueue, pause, and cancel actions. --allow-discovery enables Apple search
-and public feed previews. --allow-subscriptions enables writes by preview ID.
---allow-transcription permits fetching feed captions and starting or cancelling
-local ASR. Model installation and removal remain in the desktop app.
+All MCP tools are enabled by default, including playback, library changes,
+downloads, transcription, subscriptions and application preferences (including
+proxy and paths). Configure access in the host that starts the server.
+
+Deprecated compatibility flags have no effect:
+  --allow-playback --allow-library-writes --allow-downloads
+  --allow-transcription --allow-discovery --allow-subscriptions
 `)
 			return 0
 		default:
@@ -118,15 +103,7 @@ local ASR. Model installation and removal remain in the desktop app.
 		}
 	}
 
-	srv := &mcpServer{
-		client:             NewClient(tr),
-		allowPlayback:      opts.AllowPlayback,
-		allowLibraryWrites: opts.AllowLibraryWrites,
-		allowTranscription: opts.AllowTranscription,
-		allowDownloads:     opts.AllowDownloads,
-		allowDiscovery:     opts.AllowDiscovery,
-		allowSubscriptions: opts.AllowSubscriptions,
-	}
+	srv := &mcpServer{client: NewClient(tr)}
 	if err := srv.serve(context.Background(), stdin, stdout); err != nil {
 		fmt.Fprintf(stderr, "radio-desktop mcp: %v\n", err)
 		return 1
@@ -135,29 +112,21 @@ local ASR. Model installation and removal remain in the desktop app.
 }
 
 type mcpServer struct {
-	client             *Client
-	allowPlayback      bool
-	allowLibraryWrites bool
-	allowTranscription bool
-	allowDownloads     bool
-	allowDiscovery     bool
-	allowSubscriptions bool
+	client *Client
 }
 
 func (m *mcpServer) allTools() []mcpToolDef {
 	return append(podcastTools(), []mcpToolDef{
 		{
 			Name:        "get_capabilities",
-			Description: "Inspect running app capabilities and this MCP server's enabled permissions.",
+			Description: "Inspect the running app’s capabilities. All MCP tools are enabled by default.",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
-			Tier:        "readonly",
 		},
-		// Read-only tier (default)
+		// Read-only tools
 		{
 			Name:        "get_playback",
 			Description: "Get current Radio Desktop playback status (media kind, title, state, positionMs, durationMs, rate, capabilities, sessionId).",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
-			Tier:        "readonly",
 		},
 		{
 			Name:        "search_stations",
@@ -171,7 +140,6 @@ func (m *mcpServer) allTools() []mcpToolDef {
 				},
 				"additionalProperties": false,
 			},
-			Tier: "readonly",
 		},
 		{
 			Name:        "list_favorites",
@@ -185,7 +153,6 @@ func (m *mcpServer) allTools() []mcpToolDef {
 				},
 				"additionalProperties": false,
 			},
-			Tier: "readonly",
 		},
 		{
 			Name:        "list_queue",
@@ -198,7 +165,6 @@ func (m *mcpServer) allTools() []mcpToolDef {
 				},
 				"additionalProperties": false,
 			},
-			Tier: "readonly",
 		},
 		{
 			Name:        "list_downloads",
@@ -216,7 +182,6 @@ func (m *mcpServer) allTools() []mcpToolDef {
 				},
 				"additionalProperties": false,
 			},
-			Tier: "readonly",
 		},
 		{
 			Name:        "get_download",
@@ -229,7 +194,6 @@ func (m *mcpServer) allTools() []mcpToolDef {
 				"required":             []string{"episodeId"},
 				"additionalProperties": false,
 			},
-			Tier: "readonly",
 		},
 		{
 			Name:        "get_transcript",
@@ -247,10 +211,9 @@ func (m *mcpServer) allTools() []mcpToolDef {
 				},
 				"additionalProperties": false,
 			},
-			Tier: "readonly",
 		},
 
-		// Playback tier (--allow-playback; explicit idempotent controls, no toggle)
+		// Playback tools
 		{
 			Name:        "play",
 			Description: "Start or resume playback idempotently. Supports expectedSessionId and ifIdle guards.",
@@ -262,7 +225,6 @@ func (m *mcpServer) allTools() []mcpToolDef {
 				},
 				"additionalProperties": false,
 			},
-			Tier: "playback",
 		},
 		{
 			Name:        "pause",
@@ -274,7 +236,6 @@ func (m *mcpServer) allTools() []mcpToolDef {
 				},
 				"additionalProperties": false,
 			},
-			Tier: "playback",
 		},
 		{
 			Name:        "stop",
@@ -286,7 +247,6 @@ func (m *mcpServer) allTools() []mcpToolDef {
 				},
 				"additionalProperties": false,
 			},
-			Tier: "playback",
 		},
 		{
 			Name:        "seek_relative",
@@ -301,7 +261,6 @@ func (m *mcpServer) allTools() []mcpToolDef {
 				"required":             []string{"deltaMs"},
 				"additionalProperties": false,
 			},
-			Tier: "playback",
 		},
 		{
 			Name:        "seek_to",
@@ -316,7 +275,6 @@ func (m *mcpServer) allTools() []mcpToolDef {
 				"required":             []string{"positionMs"},
 				"additionalProperties": false,
 			},
-			Tier: "playback",
 		},
 		{
 			Name:        "set_rate",
@@ -330,7 +288,32 @@ func (m *mcpServer) allTools() []mcpToolDef {
 				"required":             []string{"rate"},
 				"additionalProperties": false,
 			},
-			Tier: "playback",
+		},
+		{
+			Name:        "set_volume",
+			Description: "Set live playback volume (0 to 100). Persists volume preference and updates muted when volume is 0.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"volume":            map[string]any{"type": "integer", "minimum": 0, "maximum": 100},
+					"expectedSessionId": map[string]any{"type": "integer", "minimum": 0},
+				},
+				"required":             []string{"volume"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        "set_muted",
+			Description: "Explicitly mute or unmute live playback. Unmuting at volume 0 restores the previous non-zero volume.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"muted":             map[string]any{"type": "boolean"},
+					"expectedSessionId": map[string]any{"type": "integer", "minimum": 0},
+				},
+				"required":             []string{"muted"},
+				"additionalProperties": false,
+			},
 		},
 		{
 			Name:        "play_station",
@@ -345,10 +328,38 @@ func (m *mcpServer) allTools() []mcpToolDef {
 				"required":             []string{"stationUuid"},
 				"additionalProperties": false,
 			},
-			Tier: "playback",
+		},
+		{
+			Name:        "get_sleep_timer",
+			Description: "Get the current sleep timer state (mode: off|timer|end, deadlineMs, remainingMs, generation, expired).",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
+		},
+		{
+			Name:        "set_sleep_timer",
+			Description: "Set a countdown sleep timer (minutes: 1..1440) or stop at the end of the active podcast episode (endOfEpisode: true, optional expectedSessionId).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"minutes":           map[string]any{"type": "integer", "minimum": 1, "maximum": maxSleepTimerMinutes},
+					"endOfEpisode":      map[string]any{"type": "boolean"},
+					"expectedSessionId": map[string]any{"type": "integer", "minimum": 1},
+				},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        "cancel_sleep_timer",
+			Description: "Cancel the active sleep timer idempotently. Optionally guard with expectedGeneration from get_sleep_timer.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"expectedGeneration": map[string]any{"type": "integer", "minimum": 0},
+				},
+				"additionalProperties": false,
+			},
 		},
 
-		// Library write tier (--allow-library-writes)
+		// Library write tools
 		{
 			Name:        "add_favorite",
 			Description: "Add a station to favorites by stationUuid.",
@@ -360,7 +371,6 @@ func (m *mcpServer) allTools() []mcpToolDef {
 				"required":             []string{"stationUuid"},
 				"additionalProperties": false,
 			},
-			Tier: "write",
 		},
 		{
 			Name:        "remove_favorite",
@@ -373,7 +383,6 @@ func (m *mcpServer) allTools() []mcpToolDef {
 				"required":             []string{"stationUuid"},
 				"additionalProperties": false,
 			},
-			Tier: "write",
 		},
 		{
 			Name:        "queue_add",
@@ -386,7 +395,6 @@ func (m *mcpServer) allTools() []mcpToolDef {
 				"required":             []string{"episodeId"},
 				"additionalProperties": false,
 			},
-			Tier: "write",
 		},
 		{
 			Name:        "queue_play_next",
@@ -399,7 +407,6 @@ func (m *mcpServer) allTools() []mcpToolDef {
 				"required":             []string{"episodeId"},
 				"additionalProperties": false,
 			},
-			Tier: "write",
 		},
 		{
 			Name:        "queue_move",
@@ -413,7 +420,6 @@ func (m *mcpServer) allTools() []mcpToolDef {
 				"required":             []string{"episodeId", "toIndex"},
 				"additionalProperties": false,
 			},
-			Tier: "write",
 		},
 		{
 			Name:        "queue_remove",
@@ -426,10 +432,18 @@ func (m *mcpServer) allTools() []mcpToolDef {
 				"required":             []string{"episodeId"},
 				"additionalProperties": false,
 			},
-			Tier: "write",
+		},
+		{
+			Name:        "queue_clear",
+			Description: "Clear all episodes from the podcast Up Next queue. May allow completed downloads to become eligible for per-show auto-cleanup.",
+			InputSchema: map[string]any{
+				"type":                 "object",
+				"properties":           map[string]any{},
+				"additionalProperties": false,
+			},
 		},
 
-		// Download control tier (--allow-downloads; separate from --allow-library-writes because downloads initiate network transfers, disk writes, and quota enforcement)
+		// Download control tools
 		{
 			Name:        "download_enqueue",
 			Description: "Idempotently enqueue a subscribed podcast episode for offline download (or resume paused/failed/cancelled/stale downloads). Returns already_queued, already_downloading, or already_complete without restarting active or valid completed downloads.",
@@ -441,7 +455,6 @@ func (m *mcpServer) allTools() []mcpToolDef {
 				"required":             []string{"episodeId"},
 				"additionalProperties": false,
 			},
-			Tier: "download",
 		},
 		{
 			Name:        "download_pause",
@@ -454,7 +467,6 @@ func (m *mcpServer) allTools() []mcpToolDef {
 				"required":             []string{"episodeId"},
 				"additionalProperties": false,
 			},
-			Tier: "download",
 		},
 		{
 			Name:        "download_cancel",
@@ -467,50 +479,8 @@ func (m *mcpServer) allTools() []mcpToolDef {
 				"required":             []string{"episodeId"},
 				"additionalProperties": false,
 			},
-			Tier: "download",
 		},
 	}...)
-}
-
-func (m *mcpServer) isTierPermitted(tier string) bool {
-	switch tier {
-	case "readonly":
-		return true
-	case "playback":
-		return m.allowPlayback
-	case "write":
-		return m.allowLibraryWrites
-	case "discovery":
-		return m.allowDiscovery
-	case "subscriptions":
-		return m.allowSubscriptions
-	case "transcription":
-		return m.allowTranscription
-	case "download":
-		return m.allowDownloads
-	default:
-		return false
-	}
-}
-
-func (m *mcpServer) visibleTools() []mcpToolDef {
-	all := m.allTools()
-	out := make([]mcpToolDef, 0, len(all))
-	for _, t := range all {
-		if m.isTierPermitted(t.Tier) {
-			out = append(out, t)
-		}
-	}
-	return out
-}
-
-func (m *mcpServer) findTool(name string) (mcpToolDef, bool) {
-	for _, t := range m.allTools() {
-		if t.Name == name {
-			return t, true
-		}
-	}
-	return mcpToolDef{}, false
 }
 
 func (m *mcpServer) serve(ctx context.Context, stdin io.Reader, stdout io.Writer) error {
@@ -562,9 +532,8 @@ func (m *mcpServer) serve(ctx context.Context, stdin io.Reader, stdout io.Writer
 			Name string `json:"name"`
 		}
 		if req.Method == "tools/call" && json.Unmarshal(req.Params, &call) == nil {
-			switch call.Name {
-			case "search_podcasts", "preview_podcast", "subscribe_podcast", "search_transcripts",
-				"speech_doctor", "start_transcription", "fetch_feed_transcript":
+			spec := methods[toolMethods[call.Name]]
+			if spec.slow {
 				select {
 				case slots <- struct{}{}:
 					wg.Go(func() {
@@ -610,7 +579,7 @@ func (m *mcpServer) handleRequest(ctx context.Context, req jsonRPCRequest) jsonR
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result: map[string]any{
-				"tools": m.visibleTools(),
+				"tools": m.allTools(),
 			},
 		}
 	case "tools/call":
@@ -656,84 +625,125 @@ func mcpToolResult(data any, apiErr *APIError) map[string]any {
 }
 
 func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.RawMessage) map[string]any {
-	tool, ok := m.findTool(name)
+	rpcMethod, ok := toolMethods[name]
 	if !ok {
 		return mcpToolResult(nil, NewError(CodeUnsupported, "unknown tool"))
 	}
-	if !m.isTierPermitted(tool.Tier) {
-		flag := "--allow-playback"
-		switch tool.Tier {
-		case "discovery":
-			flag = "--allow-discovery"
-		case "subscriptions":
-			flag = "--allow-subscriptions"
-		case "write":
-			flag = "--allow-library-writes"
-		case "transcription":
-			flag = "--allow-transcription"
-		case "download":
-			flag = "--allow-downloads"
-		}
-		return mcpToolResult(nil, NewError(CodePermissionDenied, fmt.Sprintf("tool %q requires %s", name, flag)))
-	}
-
-	var rpcMethod string
 	var rpcParams any
 
 	switch name {
 	case "get_capabilities":
 		var hello HelloResult
-		if _, err := m.client.Call(ctx, "hello", nil, &hello); err != nil {
+		if _, err := m.client.Call(ctx, rpcMethod, nil, &hello); err != nil {
 			return mcpToolResult(nil, toAPIError(err))
 		}
 		return mcpToolResult(struct {
 			HelloResult
+			// Kept for clients that check these six legacy keys.
 			Permissions map[string]bool `json:"permissions"`
 		}{hello, map[string]bool{
-			"playback":      m.allowPlayback,
-			"transcription": m.allowTranscription,
-			"downloads":     m.allowDownloads,
-			"libraryWrites": m.allowLibraryWrites,
-			"discovery":     m.allowDiscovery,
-			"subscriptions": m.allowSubscriptions,
+			"playback":      true,
+			"transcription": true,
+			"downloads":     true,
+			"libraryWrites": true,
+			"discovery":     true,
+			"subscriptions": true,
 		}}, nil)
-	case "get_playback":
-		rpcMethod = "status"
+	case "list_podcast_categories", "get_podcast_charts", "list_channel_shows", "discover_podcast":
+		p, err := DecodeBrowseParams(rpcMethod, rawArgs)
+		if err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		rpcParams = p
+	case "play_url", "play_transient_episode":
+		p, err := DecodeTemporaryPlay(rpcMethod, rawArgs)
+		if err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		rpcParams = p
+	case "get_station", "list_station_countries", "list_station_languages", "list_station_tags", "get_catalog_status", "sync_catalog", "add_custom_station", "remove_custom_station", "remove_station_history", "clear_station_history":
+		p, err := DecodeRadioRequest(rpcMethod, rawArgs)
+		if err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		rpcParams = p
+	case "list_bookmarks", "add_bookmark", "edit_bookmark", "delete_bookmark":
+		p, err := DecodeBookmarkRequest(rpcMethod, rawArgs)
+		if err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		rpcParams = p
+	case "refresh_feeds", "unsubscribe_feed", "get_feed_settings", "update_feed_settings":
+		p, err := DecodeFeedMaintenance(rpcMethod, rawArgs)
+		if err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		rpcParams = p
+	case "save_episode", "mark_episodes", "dismiss_inbox":
+		p, err := DecodeLibraryOpRequest(rpcMethod, rawArgs)
+		if err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		rpcParams = p
+	case "update_settings":
+		p, err := DecodeSettingsUpdate(rawArgs)
+		if err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		rpcParams = p
+	case "download_remove":
+		var p EpisodeParams
+		if err := DecodeParams(rawArgs, &p); err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		if strings.TrimSpace(p.EpisodeID) == "" {
+			return mcpToolResult(nil, NewError(CodeInvalidArgument, "episodeId is required"))
+		}
+		rpcParams = p
+	case "queue_clear", "get_download_stats", "get_settings":
+		if err := DecodeParams(rawArgs, &struct{}{}); err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		rpcParams = &struct{}{}
+	case "get_sleep_timer", "set_sleep_timer", "cancel_sleep_timer":
+		p, err := DecodeSleepRequest(rpcMethod, rawArgs)
+		if err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		rpcParams = p
+	case "get_playback": // No parameters.
+
+	case "get_speech_task", "cancel_speech_task", "setup_speech_runtime", "prepare_speech_model", "install_speech_model", "verify_speech_model", "remove_speech_model":
+		p, err := DecodeSpeechParams(rpcMethod, rawArgs)
+		if err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		rpcParams = p
 	case "speech_doctor", "list_speech_models", "get_transcription_status",
 		"start_transcription", "cancel_transcription", "fetch_feed_transcript",
 		"resolve_link", "search_transcripts", "play_episode", "search_podcasts",
 		"preview_podcast", "subscribe_podcast", "list_feeds", "get_feed", "get_episode", "search_episodes":
 		switch name {
-		case "speech_doctor":
-			rpcMethod, rpcParams = "speech.doctor", &struct{}{}
-		case "list_speech_models":
-			rpcMethod, rpcParams = "speech.models", &struct{}{}
-		case "start_transcription":
-			rpcMethod, rpcParams = "transcription.start", &EpisodeParams{}
-		case "cancel_transcription":
-			rpcMethod, rpcParams = "transcription.cancel", &EpisodeParams{}
-		case "fetch_feed_transcript":
-			rpcMethod, rpcParams = "transcription.fetch", &EpisodeParams{}
-		case "get_transcription_status":
-			rpcMethod, rpcParams = "transcription.status", &EpisodeParams{}
+		case "speech_doctor", "list_speech_models":
+			rpcParams = &struct{}{}
+		case "start_transcription", "cancel_transcription", "fetch_feed_transcript", "get_transcription_status", "get_episode":
+			rpcParams = &EpisodeParams{}
 		case "resolve_link":
-			rpcMethod, rpcParams = "links.resolve", &LinkParams{}
+			rpcParams = &LinkParams{}
 		case "search_transcripts":
-			rpcMethod, rpcParams = "transcript.search", &TranscriptSearchParams{}
+			rpcParams = &TranscriptSearchParams{}
 		case "play_episode":
-			rpcMethod, rpcParams = "episodes.play", &PlayEpisodeParams{}
+			rpcParams = &PlayEpisodeParams{}
 		case "search_podcasts":
-			rpcMethod, rpcParams = "podcasts.search", &DirectoryParams{}
+			rpcParams = &DirectoryParams{}
 		case "preview_podcast":
-			rpcMethod, rpcParams = "podcasts.preview", &CandidateParams{}
+			rpcParams = &CandidateParams{}
 		case "subscribe_podcast":
-			rpcMethod, rpcParams = "podcasts.subscribe", &PreviewParams{}
+			rpcParams = &PreviewParams{}
 		case "list_feeds":
-			rpcMethod, rpcParams = "feeds.list", &SearchParams{}
+			rpcParams = &SearchParams{}
 		case "get_feed":
-			rpcMethod, rpcParams = "feeds.get", &FeedParams{}
-		case "get_episode":
-			rpcMethod, rpcParams = "episodes.get", &EpisodeParams{}
+			rpcParams = &FeedParams{}
 		case "search_episodes":
 			rpcParams = &EpisodeSearchParams{}
 		}
@@ -761,14 +771,6 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 			}
 		}
 		rpcParams = p
-		switch name {
-		case "search_stations":
-			rpcMethod = "stations.search"
-		case "list_favorites":
-			rpcMethod = "favorites.list"
-		case "list_queue":
-			rpcMethod = "queue.list"
-		}
 	case "get_transcript":
 		var p TranscriptQueryParams
 		if len(rawArgs) > 0 && string(rawArgs) != "null" {
@@ -776,7 +778,24 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 				return mcpToolResult(nil, NewError(CodeInvalidArgument, err.Error()))
 			}
 		}
-		rpcMethod = "transcript.get"
+		rpcParams = p
+	case "set_volume":
+		var p VolumeCommandParams
+		if err := DecodeParams(rawArgs, &p); err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		if p.Volume == nil || *p.Volume < 0 || *p.Volume > 100 {
+			return mcpToolResult(nil, NewError(CodeInvalidArgument, "volume must be an integer between 0 and 100"))
+		}
+		rpcParams = p
+	case "set_muted":
+		var p MuteCommandParams
+		if err := DecodeParams(rawArgs, &p); err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		if p.Muted == nil {
+			return mcpToolResult(nil, NewError(CodeInvalidArgument, "muted boolean is required"))
+		}
 		rpcParams = p
 	case "play", "pause", "stop", "seek_relative", "seek_to", "set_rate", "play_station":
 		var args struct {
@@ -805,31 +824,10 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 			Rate:              args.Rate,
 			StationUUID:       args.StationUUID,
 		}
-		switch name {
-		case "play":
-			rpcMethod = "playback.play"
-		case "pause":
-			rpcMethod = "playback.pause"
-		case "stop":
-			rpcMethod = "playback.stop"
-		case "seek_relative":
-			rpcMethod = "playback.seek"
-		case "seek_to":
-			rpcMethod = "playback.seek_to"
-		case "set_rate":
-			rpcMethod = "playback.rate"
-		case "play_station":
-			rpcMethod = "stations.play"
-		}
 	case "add_favorite", "remove_favorite":
 		var p FavoriteMutationParams
 		if err := json.Unmarshal(rawArgs, &p); err != nil {
 			return mcpToolResult(nil, NewError(CodeInvalidArgument, err.Error()))
-		}
-		if name == "add_favorite" {
-			rpcMethod = "favorites.add"
-		} else {
-			rpcMethod = "favorites.remove"
 		}
 		rpcParams = p
 	case "queue_add", "queue_play_next", "queue_move", "queue_remove":
@@ -837,7 +835,6 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 		if err := json.Unmarshal(rawArgs, &p); err != nil {
 			return mcpToolResult(nil, NewError(CodeInvalidArgument, err.Error()))
 		}
-		rpcMethod = strings.Replace(name, "_", ".", 1)
 		rpcParams = p
 	case "list_downloads":
 		var p DownloadListParams
@@ -849,7 +846,6 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 		if !IsValidDownloadStateFilter(p.State) {
 			return mcpToolResult(nil, NewError(CodeInvalidArgument, fmt.Sprintf("invalid state %q (expected queued|downloading|paused|cancelled|failed|complete|stale)", p.State)))
 		}
-		rpcMethod = "downloads.list"
 		rpcParams = p
 	case "get_download", "download_enqueue", "download_pause", "download_cancel":
 		var p DownloadEpisodeParams
@@ -860,16 +856,6 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 		}
 		if strings.TrimSpace(p.EpisodeID) == "" {
 			return mcpToolResult(nil, NewError(CodeInvalidArgument, "episodeId is required"))
-		}
-		switch name {
-		case "get_download":
-			rpcMethod = "downloads.status"
-		case "download_enqueue":
-			rpcMethod = "downloads.enqueue"
-		case "download_pause":
-			rpcMethod = "downloads.pause"
-		case "download_cancel":
-			rpcMethod = "downloads.cancel"
 		}
 		rpcParams = p
 	default:

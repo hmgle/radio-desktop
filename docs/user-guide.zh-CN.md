@@ -85,7 +85,7 @@
 
 > **平台支持说明**：本地后台控制（`radio-desktop ctl` / `radioctl` 与 `radio-desktop mcp`）目前支持 **Linux 与 macOS**，使用当前用户私有的 Unix Domain Socket（`0700` 目录、`0600` 权限）。**Windows 暂不支持此功能**，调用会返回 `unsupported`。
 
-在 Linux 和 macOS 上，打开**设置 → 本地控制与 AI 接入**，即可复制当前安装的播放状态查询命令或只读 MCP 配置。移动应用后，请重新打开应用并复制更新后的配置。
+在 Linux 和 macOS 上，打开**设置 → 本地控制与 AI 接入**，即可复制当前安装的播放状态查询命令或MCP 配置。移动应用后，请重新打开应用并复制更新后的配置。
 
 下方 MCP 示例使用 macOS 的标准安装路径。请将 `command` 设为可执行文件的实际绝对路径。图形客户端的 `PATH` 可能与终端不同。用户级安装请将 `USER` 换成用户名，或填写实际的主目录路径。不要依赖 JSON 客户端展开 `~` 或 `$HOME`。
 
@@ -118,18 +118,37 @@ radio-desktop ctl favorites list --json        # 也支持 favorites add|remove 
 radio-desktop ctl capabilities --json
 radio-desktop ctl feeds list "science" --json
 radio-desktop ctl episodes search "science" --json
+radio-desktop ctl episodes save <episode_id> --json    # 也支持 episodes unsave|mark|dismiss-inbox
+radio-desktop ctl volume 60                    # 0–100；也支持 mute、unmute
+radio-desktop ctl sleep set --minutes 25       # 也支持 sleep get、sleep set --end-of-episode、sleep cancel
 radio-desktop ctl transcripts search "science" --scope queue --json
 radio-desktop ctl podcasts search "science" --country US --json
 radio-desktop ctl podcasts preview <candidate_id> --json
 radio-desktop ctl podcasts subscribe <preview_id> --json
 radio-desktop ctl feeds get <feed_id> --json
-radio-desktop ctl queue list --json            # 也支持 queue add|play-next|move|remove
+radio-desktop ctl feeds refresh --json
+radio-desktop ctl feeds refresh <feed_id> --json
+radio-desktop ctl feeds settings get <feed_id> --json
+radio-desktop ctl feeds settings update <feed_id> --patch '{"speed":1.5,"skipIntro":15}' --json
+radio-desktop ctl feeds unsubscribe <feed_id> --json
+radio-desktop ctl downloads stats --json
+radio-desktop ctl downloads remove <episode_id> --json
+radio-desktop ctl settings get --json
+radio-desktop ctl settings update --patch '{"appearance":"dark"}' --json
+radio-desktop ctl queue list --json            # 也支持 queue add|play-next|move|remove|clear
 radio-desktop ctl downloads list --json        # 也支持 downloads status|add|pause|cancel <episode_id>
 radio-desktop ctl transcript --around 90s --window 60s --json
 radio-desktop ctl resolve "$link" --json
 radio-desktop ctl transcription status <episode_id> --json
 radio-desktop ctl speech doctor --json
 radio-desktop ctl speech models --json
+radio-desktop ctl speech model prepare --json
+radio-desktop ctl speech task status --json
+radio-desktop ctl speech task cancel --json
+radio-desktop ctl speech runtime setup --json
+radio-desktop ctl speech model install <model_id> --json
+radio-desktop ctl speech model verify <model_id> --json
+radio-desktop ctl speech model remove <model_id> --json
 ```
 
 与界面内 `[` / `]` 倍速快捷键一致，`ctl rate` 会更新并保存默认播客倍速（`podcastSpeed`）。播放直播电台时会直接拒绝 `seek`、`seek-to` 与 `rate`，且不会修改任何设置。
@@ -147,9 +166,40 @@ awful.key({ modkey }, "p",     function() awful.spawn({"radio-desktop", "ctl", "
 
 状态栏可通过 `awful.spawn.with_line_callback({"radio-desktop", "ctl", "status", "--follow", "--json"}, ...)` 实时接收状态变化，无需定时轮询。Linux 下系统 MPRIS 媒体键（如 `playerctl`）继续可用；由于 MyGo 的 MPRIS 倍速属性为只读，调整倍速请使用 `ctl rate`。
 
+### 电台目录、播客发现与临时播放
+
+下表中的命令会直接操作运行中的桌面应用。请把 UUID 和各类 ID 替换为实际值。删除和清空命令会立即生效。
+
+| CLI 示例 | MCP 工具 | IPC 方法 |
+| --- | --- | --- |
+| `radio-desktop ctl catalog status --json` | `get_catalog_status` | `catalog.status` |
+| `radio-desktop ctl catalog sync --json` | `sync_catalog` | `catalog.sync` |
+| `radio-desktop ctl stations get UUID --json` | `get_station` | `stations.get` |
+| `radio-desktop ctl stations countries --prefix de --source all --json` | `list_station_countries` | `stations.countries` |
+| `radio-desktop ctl stations languages --source favorites --json` | `list_station_languages` | `stations.languages` |
+| `radio-desktop ctl stations tags --limit 20 --offset 0 --json` | `list_station_tags` | `stations.tags` |
+| `radio-desktop ctl stations custom add "Studio" https://radio.example/live --homepage https://radio.example --json` | `add_custom_station` | `stations.custom.add` |
+| `radio-desktop ctl stations custom remove UUID --json` | `remove_custom_station` | `stations.custom.remove` |
+| `radio-desktop ctl history remove UUID --json` | `remove_station_history` | `history.remove` |
+| `radio-desktop ctl history clear --json` | `clear_station_history` | `history.clear` |
+| `radio-desktop ctl podcasts categories --json` | `list_podcast_categories` | `podcasts.categories` |
+| `radio-desktop ctl podcasts charts --country US --category arts --limit 10 --random --json` | `get_podcast_charts` | `podcasts.charts` |
+| `radio-desktop ctl podcasts channel-shows ARTIST_ID --country US --limit 10 --json` | `list_channel_shows` | `podcasts.channel_shows` |
+| `radio-desktop ctl podcasts discover https://show.example/ --json` | `discover_podcast` | `podcasts.discover` |
+| `radio-desktop ctl stations play-url https://radio.example/live --if-idle --json` | `play_url` | `stations.play_url` |
+| `radio-desktop ctl episodes play-transient --playback-id PLAYBACK_ID --start-at-ms 30000 --if-idle --json` | `play_transient_episode` | `episodes.play_transient` |
+
+**目录与历史**。用 `catalog status` 查询目录大小、上次成功同步时间（Unix 秒，0 表示尚无记录）、同步状态以及保存的音量、列表、媒体类型、电台、单集和播客倍速。实时播放请用 `status`。`catalog sync` 立即返回，`started` 表示本次是否启动了新任务，`syncing` 表示当前是否在同步。重复触发会合并。
+
+国家、语言和标签均支持 `--prefix`、`--source all|favorites|history|custom`、`--limit`（默认 50，最多 200）和 `--offset`。按电台数降序排列，`has_more` 表示还有下一页。电台详情和新增结果含原始流地址，分享前请检查私有信息。每次新增都会生成新的 UUID。删除自定义电台会同时清理收藏、历史和对应的上次选择，正在播放的音频作为临时流继续播放。查询不存在的电台或删除非自定义电台返回 `not_found`。历史操作只影响电台，`removed` 是删除的播放记录数，重复执行返回 `changed: false`。
+
+**发现与试听**。分类在本地读取。榜单支持分类 ID 或英文短名，`--random` 从榜单中抽样。频道使用搜索结果中的数字字符串 `artistId`。榜单和频道的 `limit` 范围为 1–100，默认分别为 25 和 50。网页、Apple 节目页或 RSS/Atom 源可以用 `discover` 查找 `feedUrl`，请求沿用公网目的地校验，结果超过数量或大小限制时标明 `truncated`。将选中的 `items[].candidateId` 交给 `podcasts preview`，订阅使用返回的 `previewId`。
+
+搜索与预览的单集可带 `playbackId`。这些 ID 用途不同，最长有效十分钟，重启或缓存淘汰后失效。也可直接执行 `radio-desktop ctl episodes play-transient https://show.example/a.mp3 --feed-url https://show.example/feed --guid A --start-at-ms 0`。临时流不改上次电台，试听不保存订阅、历史或进度。匹配已订阅的本地单集时自动按本地单集播放并记录进度。两种起播均支持 `--session-id` 和 `--if-idle`，后者只拦截播放中和连接中。收到 `accepted` 后用 `status` 核实实际播放。
+
 ### MCP 服务与 Agent Skills
 
-在 MCP 客户端中配置 `radio-desktop mcp`（默认仅允许读取；仅在需要时追加 `--allow-playback`、`--allow-library-writes`、`--allow-transcription` 或 `--allow-downloads`）：
+在可信的 MCP 客户端中配置 `radio-desktop mcp`。**全部 MCP 工具默认开放**。旧配置升级后也能执行写操作，访问范围由操作系统用户和启动服务的宿主管理。
 
 ```json
 {
@@ -162,12 +212,17 @@ awful.key({ modkey }, "p",     function() awful.spawn({"radio-desktop", "ctl", "
 }
 ```
 
-- **默认只读**：提供播放状态查询、本地电台与播客搜索、收藏/队列/下载状态读取与缓存字幕读取（不会输出私有流/音频地址与本地文件路径，也不会自动触发语音转写）。
-- **分享链接和转写**（`--allow-transcription`）。`resolve_link` 默认只在本地匹配电台、已订阅节目或单集，并解析单集时间戳。查看缓存、转写进度和模型状态无需授权。开启此参数后可获取 RSS 字幕、启动或取消本地转写。CLI 对应 `ctl transcription fetch ID`、`start ID` 和 `cancel ID`。先取节目自带字幕，再按需启动可能联网读取音频的转写。转写从零开始，不改变收听进度，已有完整缓存会保留。模型安装和删除仍在设置中完成。
-- **独立下载授权（`--allow-downloads`）**：按需开放幂等的播客单集下载入队、暂停与取消，不与 `--allow-library-writes` 混用（删除已完成离线文件仍在 GUI 中操作）。需要运行中的 Radio Desktop 应用与 CLI/MCP 构建均包含播客下载控制能力（v0.7.0–v0.7.1 等旧版本不支持 `downloads` 与 `--allow-downloads`）。
-- **外部发现与订阅**。`--allow-discovery` 允许将搜索词发送给 Apple 和访问候选播客源。`--allow-subscriptions` 仅允许按已核验的预览凭据订阅。确认授权后才订阅，再按节目 ID 查询后台同步状态。`--allow-playback` 可用 `play_episode` 起播已订阅单集。
-- **权限边界**：MCP 权限参数只约束 MCP 服务本身；同一系统用户下具备终端执行权限的程序仍可直接运行 `radio-desktop ctl`。
-- **Agent Skills（`skills/`）**：安装官方 [Agent Skills](../skills/README.md)（`npx skills add hmgle/radio-desktop`），为 AI Agent 提供避免误打断播放、按节目名分页查找单集、如实说明字幕覆盖情况等使用规范。完整权限档位与场景示例见 [Agent Skills 使用指南](agent-skills.zh-CN.md)。
+- **升级兼容**。旧版六个 `--allow-*` 启动参数仍可使用，但不再改变可用工具。新配置只需 `["mcp"]`。通过 `tools/list` 查看工具，通过 `get_capabilities` 核对运行中的应用支持哪些操作。
+- **播放与媒体库**。客户端可控制播放（含音量、静音和睡眠定时）、修改收藏、单集收藏/已播/收件箱状态和待播队列（含清空队列）、添加订阅，以及将离线下载入队、暂停或取消。取消任务会移除临时文件。
+- **订阅维护**。用 `refresh_feeds` 刷新一个或全部订阅，逐项检查 `ok`、`newEpisodes` 和 `error`。用 `get_feed_settings` 和 `update_feed_settings` 查询或局部修改节目设置。倍速和跳过时长在下次开始播放时使用。`unsubscribe_feed` 保留书签、进度和下载。重复取消返回 `not_found`。
+- **离线空间**。`get_download_stats` 汇总已完成、活跃及已播可回收的数量和字节数，不含目录路径。`download_remove` 删除指定单集的已完成下载，保留进度。播放、转写或下载期间会返回冲突。
+- **应用偏好**。`get_settings` 和 `update_settings` 可读写全部偏好，包括代理和本地路径。CLI 的 `--patch` 和 MCP 的 `patch` 使用非空 JSON 对象，省略的字段保持原值，模型切换可能联动语言。返回的 `changedFields` 列出实际变化。若 `restartRequired` 为真，请完全退出再打开应用，使 `restartRequiredFields` 中的代理变更生效。
+- **个人书签**。只要单集仍在本地库中，即使已取消订阅，也能查询、新增、修改和删除书签。客户端能读取完整备注，包括写入的网址和本地路径。用 `radio-desktop ctl bookmarks list EPISODE_ID --json` 查询，用 `radio-desktop ctl bookmarks add EPISODE_ID --at 12:30 --note "要点" --json` 添加。相同时间和去掉首尾空白后相同的备注默认复用书签，不影响播放。
+- **分享链接与字幕**。`resolve_link` 在本地解析分享链接。`get_transcript` 和 `search_transcripts` 只读缓存。可先用 `fetch_feed_transcript` 获取节目自带字幕，再按需用 `start_transcription`、`get_transcription_status` 和 `cancel_transcription` 管理原生转写。转写可能联网读取音频并持续占用 CPU。
+- **语音运行时和模型**。用 `list_speech_models` 查可用 ID。用 `prepare_speech_model` 一次准备运行时和模型，省略 `modelId` 默认使用当前选择。也可分开调用 `setup_speech_runtime` 和 `install_speech_model`。三者在后台下载，返回 `taskId`。用 `get_speech_task` 查询最新任务，核对 `stage` 和失败时的 `errorCode`。用 `cancel_speech_task` 请求取消当前维护任务，单集转写不受影响。
+- **校验与清理**。用 `verify_speech_model` 对指定模型和共享 VAD 进行本地 SHA-256 校验。`remove_speech_model` 删除指定模型和未完成下载，保留共享 `silero-vad`、字幕缓存和当前模型选择。删除选中模型后，需重装或切换模型才能继续转写。
+- **发现与订阅**。`search_podcasts` 会将搜索词发送至 Apple，`preview_podcast` 可能访问候选节目源。`subscribe_podcast` 使用预览 ID 保存订阅并启动后台同步。
+- **Agent Skills（`skills/`）**：安装官方 [Agent Skills](../skills/README.md)（`npx skills add hmgle/radio-desktop`），为 AI Agent 提供避免误打断播放、按节目名分页查找单集、如实说明字幕覆盖情况等使用规范。完整工具说明与场景示例见 [Agent Skills 使用指南](agent-skills.zh-CN.md)。
 
 ## 收藏、历史、睡眠定时与设置
 

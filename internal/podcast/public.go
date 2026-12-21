@@ -61,13 +61,32 @@ func publicAddress(ip netip.Addr) bool {
 	return true
 }
 
+// PublicCandidate screens untrusted links without fetching them or resolving
+// arbitrary names from a page. The transport still verifies DNS on every hop.
+func PublicCandidate(raw string) bool {
+	u, err := ValidateURL(raw, nil)
+	if err != nil {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if !publicHost(host) {
+		return false
+	}
+	ip, err := netip.ParseAddr(host)
+	return err != nil || publicAddress(ip)
+}
+
+func publicHost(host string) bool {
+	return host != "" && host != "localhost" && !strings.HasSuffix(host, ".local") && !strings.HasSuffix(host, ".internal")
+}
+
 func (p *publicTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	u, err := ValidateURL(req.URL.String(), nil)
 	if err != nil || p.base == nil {
 		return nil, ErrPublicTarget
 	}
 	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
-	if host == "" || host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+	if !publicHost(host) {
 		return nil, ErrPublicTarget
 	}
 	var ips []netip.Addr

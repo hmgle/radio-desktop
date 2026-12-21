@@ -637,9 +637,18 @@ func (s *Store) AddFavorite(uuid string) error {
 	if strings.TrimSpace(uuid) == "" {
 		return errors.New("store: station ID cannot be empty")
 	}
-	_, err := s.db.Exec("INSERT INTO favorites(uuid, created_at) VALUES(?, ?) ON CONFLICT(uuid) DO NOTHING",
-		uuid, time.Now().Unix())
-	return err
+	// A delayed GUI write must not recreate a favorite after custom removal.
+	res, err := s.db.Exec("INSERT INTO favorites(uuid, created_at) SELECT uuid, ?2 FROM stations WHERE uuid = ?1 ON CONFLICT(uuid) DO NOTHING", uuid, time.Now().Unix())
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n > 0 {
+		return err
+	}
+	if exists, err := s.IsFavorite(uuid); err != nil || exists {
+		return err
+	}
+	return errors.New("store: station not found")
 }
 
 // RemoveFavorite unmarks a station.
@@ -652,7 +661,7 @@ func (s *Store) RemoveFavorite(uuid string) error {
 
 // AddPlay records a play and trims history to the most recent 1000 rows.
 func (s *Store) AddPlay(uuid string) error {
-	if _, err := s.db.Exec("INSERT INTO history(uuid, played_at) VALUES(?, ?)", uuid, time.Now().Unix()); err != nil {
+	if _, err := s.db.Exec("INSERT INTO history(uuid, played_at) SELECT uuid, ?2 FROM stations WHERE uuid = ?1", uuid, time.Now().Unix()); err != nil {
 		return err
 	}
 	_, err := s.db.Exec(
@@ -662,14 +671,29 @@ func (s *Store) AddPlay(uuid string) error {
 
 // ClearHistory removes listening records without changing stations or favorites.
 func (s *Store) ClearHistory() error {
-	_, err := s.db.Exec("DELETE FROM history")
+	_, err := s.DeleteHistory(nil)
 	return err
 }
 
 // RemoveHistory removes every listening record for one station.
 func (s *Store) RemoveHistory(uuid string) error {
-	_, err := s.db.Exec("DELETE FROM history WHERE uuid = ?", uuid)
+	_, err := s.DeleteHistory(&uuid)
 	return err
+}
+
+// DeleteHistory counts individual plays, optionally restricted to a station.
+func (s *Store) DeleteHistory(uuid *string) (int64, error) {
+	query := "DELETE FROM history"
+	var args []any
+	if uuid != nil {
+		query += " WHERE uuid = ?"
+		args = append(args, *uuid)
+	}
+	res, err := s.db.Exec(query, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // ---- custom stations ----
@@ -827,6 +851,8 @@ func (s *Store) FindStationByStreamURL(rawURL string) (model.Station, bool, erro
 	return st, true, nil
 }
 
+var ErrCustomStationNotFound = errors.New("store: custom station not found")
+
 // RemoveCustomStation deletes a user-defined station. Catalog stations
 // cannot be removed this way.
 func (s *Store) RemoveCustomStation(uuid string) error {
@@ -840,7 +866,7 @@ func (s *Store) RemoveCustomStation(uuid string) error {
 	var oldSearch string
 	err = tx.QueryRow("SELECT rowid, search FROM stations WHERE uuid = ? AND custom = 1", uuid).Scan(&rowID, &oldSearch)
 	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("store: %s is not a custom station", uuid)
+		return ErrCustomStationNotFound
 	}
 	if err != nil {
 		return err
@@ -854,7 +880,7 @@ func (s *Store) RemoveCustomStation(uuid string) error {
 		return err
 	}
 	if n == 0 {
-		return fmt.Errorf("store: %s is not a custom station", uuid)
+		return ErrCustomStationNotFound
 	}
 	if _, err := tx.Exec("INSERT INTO stations_fts(stations_fts, rowid, search) VALUES('delete', ?, ?)", rowID, oldSearch); err != nil {
 		return err
@@ -863,6 +889,9 @@ func (s *Store) RemoveCustomStation(uuid string) error {
 		if _, err := tx.Exec("DELETE FROM "+table+" WHERE uuid = ?", uuid); err != nil {
 			return err
 		}
+	}
+	if _, err := tx.Exec("DELETE FROM meta WHERE key='pref_last_station' AND value=?", uuid); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -877,6 +906,10 @@ func (s *Store) Countries(prefix, source string, limit int) ([]Facet, error) {
 
 // CountriesContext lists country facets and stops when ctx is canceled.
 func (s *Store) CountriesContext(ctx context.Context, prefix, source string, limit int) ([]Facet, error) {
+	return s.CountriesPage(ctx, prefix, source, limit, 0)
+}
+
+func (s *Store) CountriesPage(ctx context.Context, prefix, source string, limit, offset int) ([]Facet, error) {
 	q := "SELECT country, MAX(countryname), COUNT(*) n FROM stations WHERE " + sourceCondition(source) + " AND country <> ''"
 	args := []any{}
 	if p := strings.TrimSpace(prefix); p != "" {
@@ -896,7 +929,7 @@ func (s *Store) CountriesContext(ctx context.Context, prefix, source string, lim
 		}
 		q += ")"
 	}
-	facets, err := s.queryFacets(ctx, q+" GROUP BY country ORDER BY n DESC, country", limit, args)
+	facets, err := s.queryFacets(ctx, q+" GROUP BY country ORDER BY n DESC, country", limit, offset, args)
 	for i := range facets {
 		facets[i].LabelZh = chineseCountryNames[facets[i].Value]
 	}
@@ -928,7 +961,11 @@ func (s *Store) Languages(prefix, source string, limit int) ([]Facet, error) {
 
 // LanguagesContext lists language facets and stops when ctx is canceled.
 func (s *Store) LanguagesContext(ctx context.Context, prefix, source string, limit int) ([]Facet, error) {
-	return s.tokenFacets(ctx, "station_lang", "lang", prefix, source, limit)
+	return s.LanguagesPage(ctx, prefix, source, limit, 0)
+}
+
+func (s *Store) LanguagesPage(ctx context.Context, prefix, source string, limit, offset int) ([]Facet, error) {
+	return s.tokenFacets(ctx, "station_lang", "lang", prefix, source, limit, offset)
 }
 
 // Tags lists tag facets from the tag junction table.
@@ -938,10 +975,14 @@ func (s *Store) Tags(prefix, source string, limit int) ([]Facet, error) {
 
 // TagsContext lists tag facets and stops when ctx is canceled.
 func (s *Store) TagsContext(ctx context.Context, prefix, source string, limit int) ([]Facet, error) {
-	return s.tokenFacets(ctx, "station_tag", "tag", prefix, source, limit)
+	return s.TagsPage(ctx, prefix, source, limit, 0)
 }
 
-func (s *Store) tokenFacets(ctx context.Context, table, column, prefix, source string, limit int) ([]Facet, error) {
+func (s *Store) TagsPage(ctx context.Context, prefix, source string, limit, offset int) ([]Facet, error) {
+	return s.tokenFacets(ctx, "station_tag", "tag", prefix, source, limit, offset)
+}
+
+func (s *Store) tokenFacets(ctx context.Context, table, column, prefix, source string, limit, offset int) ([]Facet, error) {
 	var q string
 	args := []any{}
 	if source == "" || source == "all" {
@@ -958,7 +999,7 @@ func (s *Store) tokenFacets(ctx context.Context, table, column, prefix, source s
 		q += " AND " + cond
 		args = append(args, pArgs...)
 	}
-	return s.queryFacets(ctx, q+" GROUP BY "+column+" ORDER BY n DESC, "+column, limit, args)
+	return s.queryFacets(ctx, q+" GROUP BY "+column+" ORDER BY n DESC, "+column, limit, offset, args)
 }
 
 // Saved lists derive archived facets from their station records. The shared
@@ -994,11 +1035,11 @@ func init() {
 	})
 }
 
-func (s *Store) queryFacets(ctx context.Context, query string, limit int, args []any) ([]Facet, error) {
+func (s *Store) queryFacets(ctx context.Context, query string, limit, offset int, args []any) ([]Facet, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 300
 	}
-	rows, err := s.db.QueryContext(ctx, query+" LIMIT ?", append(args, limit)...)
+	rows, err := s.db.QueryContext(ctx, query+" LIMIT ? OFFSET ?", append(args, limit, offset)...)
 	if err != nil {
 		return nil, err
 	}

@@ -19,10 +19,27 @@ import (
 	"radio-desktop/internal/model"
 	"radio-desktop/internal/podcast"
 	"radio-desktop/internal/speech"
+	"radio-desktop/internal/store"
 )
+
+// PodcastBookmarksChanged invalidates only the affected episode's notes.
+type PodcastBookmarksChanged struct {
+	EpisodeID string `json:"episodeId"`
+}
+
+// PodcastEpisodesMarked carries the exact episode IDs and played flag for an
+// explicit mark operation so active playback only reacts to its own episode.
+type PodcastEpisodesMarked struct {
+	EpisodeIDs []string `json:"episodeIds"`
+	Played     bool     `json:"played"`
+}
 
 // Events pushed to the frontend for podcast background activity.
 var (
+	EventPodcastUnsubscribed        = mygo.NewEvent[string]("podcastUnsubscribed")
+	EventPodcastShowSettingsChanged = mygo.NewEvent[string]("podcastShowSettingsChanged")
+	EventPodcastBookmarksChanged    = mygo.NewEvent[PodcastBookmarksChanged]("podcastBookmarksChanged")
+	EventPodcastEpisodesMarked      = mygo.NewEvent[PodcastEpisodesMarked]("podcastEpisodesMarked")
 	// EventPodcastChanged signals that feeds, episodes, queue, downloads, or settings changed.
 	EventPodcastChanged = mygo.NewEvent[string]("podcastChanged")
 	// EventPodcastDownloadProgress streams throttled download byte/state updates.
@@ -147,7 +164,8 @@ func (s *Service) defaultPodcastCountry() string {
 		return v.PodcastCountry
 	}
 	lang := v.Language
-	if lang == "system" || lang == "" {
+	// Locale may wait for the platform main loop before desktop startup.
+	if (lang == "system" || lang == "") && mygo.App.IsReady() {
 		lang = mygo.App.Locale()
 	}
 	if strings.HasPrefix(strings.ToLower(lang), "zh") {
@@ -814,6 +832,7 @@ func (s *Service) PodcastUnsubscribe(feedID string) error {
 	if err := s.store.UnsubscribePodcast(feedID); err != nil {
 		return err
 	}
+	_ = EventPodcastUnsubscribed.Broadcast(feedID)
 	_ = EventPodcastChanged.Broadcast("feeds")
 	return nil
 }
@@ -892,6 +911,7 @@ func (s *Service) PodcastMarkEpisodes(episodeIDs []string, played bool) (int, er
 		return 0, err
 	}
 	if n > 0 {
+		_ = EventPodcastEpisodesMarked.Broadcast(PodcastEpisodesMarked{EpisodeIDs: append([]string(nil), episodeIDs...), Played: played})
 		_ = EventPodcastChanged.Broadcast("episodes")
 		if s.podcastMgr != nil {
 			s.podcastMgr.Wake()
@@ -1044,7 +1064,7 @@ func (s *Service) activatePodcastSession(info *PodcastPlayInfo, rawFeedImage str
 	)
 	s.mu.Unlock()
 
-	s.clearSleepEnd()
+	s.clearSleepEndForSession(info.SessionID)
 	stopSidecar(sc)
 	s.np.announce()
 	s.powerChanged()
@@ -1066,6 +1086,10 @@ func (s *Service) PodcastPlayEpisodeAt(episodeID string, startAtMs int64) (Podca
 }
 
 func (s *Service) podcastPlayEpisodeInternal(episodeID string, fromStart bool, overrideStartMs *int64) (PodcastPlayInfo, error) {
+	if s.podcastMgr != nil {
+		release := s.podcastMgr.ReservePlayback(episodeID)
+		defer release()
+	}
 	info, rawFeedImage, err := s.buildPodcastPlayInfo(episodeID, fromStart, overrideStartMs)
 	if err != nil {
 		return PodcastPlayInfo{}, err
@@ -1294,11 +1318,25 @@ func (s *Service) PodcastUpdateShowSettings(feedID string, cfg model.PodcastShow
 	if err != nil {
 		return model.PodcastShowSettings{}, err
 	}
+	s.notifyShowSettings(feedID)
+	return saved, nil
+}
+
+// PodcastPatchShowSettings merges edits from the desktop and local clients.
+func (s *Service) PodcastPatchShowSettings(ctx context.Context, feedID string, patch model.PodcastShowSettingsPatch) (model.PodcastShowSettings, error) {
+	saved, err := s.store.PatchPodcastShowSettings(ctx, feedID, patch)
+	if err == nil {
+		s.notifyShowSettings(feedID)
+	}
+	return saved, err
+}
+
+func (s *Service) notifyShowSettings(feedID string) {
+	_ = EventPodcastShowSettingsChanged.Broadcast(feedID)
 	_ = EventPodcastChanged.Broadcast("settings")
 	if s.podcastMgr != nil {
 		s.podcastMgr.Wake()
 	}
-	return saved, nil
 }
 
 // ---- Queue ----
@@ -1356,7 +1394,10 @@ func (s *Service) PodcastQueueClear() error {
 	if err := s.store.PodcastQueueClear(); err != nil {
 		return err
 	}
-	_ = EventPodcastChanged.Broadcast("queue")
+	_ = EventPodcastChanged.Broadcast("queue_cleared")
+	if s.podcastMgr != nil {
+		s.podcastMgr.Wake()
+	}
 	return nil
 }
 
@@ -1454,6 +1495,19 @@ func (s *Service) PodcastChapters(ctx context.Context, episodeID string) ([]mode
 	return s.ensurePodcastClient().LoadChapters(ctx, ep.PodcastEpisode)
 }
 
+// Both desktop and control writes publish after commit. Do not broadcast
+// note text, failed writes, or idempotent retries.
+func (s *Service) notifyBookmarkChange(result store.BookmarkChange) {
+	if !result.Changed || s.ctx.Err() != nil {
+		return
+	}
+	ev := PodcastBookmarksChanged{EpisodeID: result.Bookmark.EpisodeID}
+	if s.bookmarkChangeHook != nil {
+		s.bookmarkChangeHook(ev)
+	}
+	_ = EventPodcastBookmarksChanged.Broadcast(ev)
+}
+
 // PodcastListBookmarks returns timestamped bookmarks for an episode.
 func (s *Service) PodcastListBookmarks(episodeID string) ([]model.PodcastBookmark, error) {
 	return s.store.ListPodcastBookmarks(episodeID)
@@ -1461,17 +1515,23 @@ func (s *Service) PodcastListBookmarks(episodeID string) ([]model.PodcastBookmar
 
 // PodcastAddBookmark creates a timestamped bookmark on an episode.
 func (s *Service) PodcastAddBookmark(episodeID string, positionMs int64, note string) (model.PodcastBookmark, error) {
-	return s.store.AddPodcastBookmark(episodeID, positionMs, note)
+	result, err := s.store.CreateBookmark(s.ctx, episodeID, positionMs, note, store.BookmarkOptions{AllowDuplicate: true})
+	s.notifyBookmarkChange(result)
+	return result.Bookmark, err
 }
 
 // PodcastEditBookmark updates a bookmark's note.
 func (s *Service) PodcastEditBookmark(bookmarkID, note string) error {
-	return s.store.UpdatePodcastBookmark(bookmarkID, note)
+	result, err := s.store.EditBookmark(s.ctx, bookmarkID, note)
+	s.notifyBookmarkChange(result)
+	return err
 }
 
 // PodcastDeleteBookmark removes a bookmark.
 func (s *Service) PodcastDeleteBookmark(bookmarkID string) error {
-	return s.store.DeletePodcastBookmark(bookmarkID)
+	result, err := s.store.DeleteBookmark(s.ctx, bookmarkID)
+	s.notifyBookmarkChange(result)
+	return err
 }
 
 // PodcastLoadTranscript returns cached or RSS-linked timed WebVTT/SRT captions.

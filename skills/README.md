@@ -4,17 +4,20 @@ Official [Agent Skills](https://agentskills.io/) for **Radio Desktop**, providin
 
 ## Included Skills
 
-| Skill | Purpose | Default MCP Tier | Optional Opt-In |
-| --- | --- | --- | --- |
-| [`radio-desktop-control`](./radio-desktop-control/SKILL.md) | Inspect playback status, safely control play/pause/stop/seek/rate/stations/subscribed episodes with `expectedSessionId` & `ifIdle` guards (including `paused` and `sessionId: null` safety), and respect MCP permission boundaries | Read-only (`get_playback`) | `--allow-playback` |
-| [`radio-desktop-transcript`](./radio-desktop-transcript/SKILL.md) | Read cached podcast captions, recap recent speech with pinned `episodeId` & time bounds, summarize episodes, run bounded cached-transcript scans with `[MM:SS]` citations, and report coverage/EOF honestly | Read-only (`get_playback`, `search_episodes`, `search_transcripts`, `get_transcript`, `resolve_link`, ASR checks and progress) | `--allow-transcription` (feed captions, ASR start/cancel) |
-| [`radio-desktop-library`](./radio-desktop-library/SKILL.md) | Search local radio stations, find subscriptions by title or author, verify directory candidates, curate favorites, build speed-aware time-budgeted Up Next queues, and inspect or control offline podcast downloads | Read-only (`list_feeds`, `get_feed`, `get_episode`, `search_stations`, `list_favorites`, `search_episodes`, `list_queue`, `list_downloads`, `get_download`) | `--allow-library-writes` (favorites/queue), `--allow-downloads` (enqueue/pause/cancel), `--allow-discovery` (online search/preview), `--allow-subscriptions` (subscribe) |
+| Skill | Purpose |
+| --- | --- |
+| [`radio-desktop-control`](./radio-desktop-control/SKILL.md) | Inspect playback, control stations and episodes, use session guards and integrate status bars. |
+| [`radio-desktop-transcript`](./radio-desktop-transcript/SKILL.md) | Read and search cached captions, fetch feed captions, manage speech models, use native ASR and cite timestamps. |
+| [`radio-desktop-library`](./radio-desktop-library/SKILL.md) | Search stations and podcasts, subscribe, edit favorites, bookmarks and queues, and manage offline downloads. |
 
-Use `get_capabilities` to check the running app and enabled MCP permissions.
-Directory searches send terms to Apple. Previewing a candidate may contact
-a third-party feed. Subscriptions persist locally and can refresh in the
-background. Add both `--allow-discovery` and `--allow-subscriptions` for
-the full search → review → approved subscription workflow.
+All MCP tools are enabled by default. The OS user and host determine access.
+Connect only trusted clients. Existing clients can make changes, initiate
+network requests and read complete personal bookmark notes, including URLs
+and paths. The six legacy `--allow-*` flags are silently ignored.
+
+Use `tools/list` and `get_capabilities` to check bridge and app support.
+Directory searches send terms to Apple. Previews may contact publishers.
+Subscriptions persist locally and can refresh in the background.
 
 ## Installation
 
@@ -30,7 +33,7 @@ cp -r skills/radio-desktop-* ~/.agents/skills/
 ```
 
 On Linux and macOS, open **Settings → Local control and AI access** to copy
-a playback status command or read-only MCP configuration for this installation.
+a playback status command or MCP configuration for this installation.
 If you move the app, copy the updated configuration after reopening it.
 
 The MCP examples use the standard macOS installation. Set MCP `command` to the
@@ -56,7 +59,7 @@ the command is unavailable. For example, run
 `"/Applications/radio-desktop.app/Contents/MacOS/radio-desktop" ctl status --json`.
 A manually created `radioctl` symlink takes `status --json` directly.
 
-Pair with the MCP server in your client configuration (read-only by default; unauthorized tools are hidden from `tools/list` and rejected with `permission_denied`):
+Use this configuration in the MCP host.
 
 ```json
 {
@@ -69,13 +72,9 @@ Pair with the MCP server in your client configuration (read-only by default; una
 }
 ```
 
-Pass `--allow-playback`, `--allow-library-writes`, and/or `--allow-downloads` in `args` only when you want the agent to control playback, edit favorites/queue, or enqueue/pause/cancel offline podcast downloads. Podcast download inspection and `--allow-downloads` require a Radio Desktop app and CLI/MCP build that includes download control (older builds such as v0.7.0–v0.7.1 do not recognize `--allow-downloads`).
-
-To enable publisher captions and on-device transcription on supported builds,
-add `--allow-transcription` to the MCP arguments. Cached reads and progress
-checks stay read-only. This permission excludes model management. Never
-download external models or set up a parallel ASR environment without
-explicit user authorization.
+Prefer cached and publisher captions before using on-device transcription.
+Use `prepare_speech_model` for native setup and `get_speech_task` for progress. Avoid installing a separate ASR
+environment or downloading external models unless specifically requested.
 
 ## Full Documentation & Use-Case Examples
 

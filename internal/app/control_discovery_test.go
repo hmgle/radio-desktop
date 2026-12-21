@@ -49,7 +49,20 @@ func TestDiscoveryEvidenceAndSubscription(t *testing.T) {
 	if res.Country != "US" || len(res.Shows) != 1 || len(res.Episodes) != 1 || res.Shows[0].CandidateID != res.Episodes[0].Show.CandidateID {
 		t.Fatal(res)
 	}
+	playbackID := res.Episodes[0].PlaybackID
+	if playbackID == "" {
+		t.Fatal("missing playback token")
+	}
+	if _, err := s.discovery.get(playbackID, candidateToken); control.ErrorCode(err) != control.CodeExpiredToken {
+		t.Fatal(err)
+	}
 	id := res.Shows[0].CandidateID
+	if _, _, err := h(t.Context(), "episodes.play_transient", []byte(`{"playbackId":"`+id+`"}`)); control.ErrorCode(err) != control.CodeExpiredToken {
+		t.Fatal(err)
+	}
+	if _, _, err := h(t.Context(), "episodes.play_transient", []byte(`{"playbackId":"`+playbackID+`"}`)); control.ErrorCode(err) != control.CodeNotReady {
+		t.Fatal(err)
+	}
 	if _, _, err := h(t.Context(), "podcasts.subscribe", []byte(`{"previewId":"`+id+`"}`)); control.ErrorCode(err) != control.CodeExpiredToken {
 		t.Fatal(err)
 	}
@@ -85,7 +98,7 @@ func TestDiscoveryEvidenceAndSubscription(t *testing.T) {
 		t.Fatal(got)
 	}
 	s.discovery.entries[id] = discoveryEntry{expires: time.Now().Add(-time.Second)}
-	if _, err := s.discovery.get(id, false); control.ErrorCode(err) != control.CodeExpiredToken {
+	if _, err := s.discovery.get(id, candidateToken); control.ErrorCode(err) != control.CodeExpiredToken {
 		t.Fatal(err)
 	}
 	for range 550 {
@@ -189,5 +202,27 @@ func TestDirectoryErrorsDoNotBecomeFeedErrors(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestBrowseErrors(t *testing.T) {
+	s := agentService(t)
+	h := ControlExtendedHandler(s)
+	for _, tc := range []struct{ method, raw string }{
+		{"podcasts.categories", `{"extra":1}`},
+		{"podcasts.charts", `{"limit":101}`},
+		{"podcasts.charts", `{"category":"bogus"}`},
+		{"podcasts.charts", `{"random":null}`},
+		{"podcasts.channel_shows", `{"artistId":"23","country":"USA"}`},
+		{"podcasts.channel_shows", `{"artistId":"a23"}`},
+		{"podcasts.discover", `{"url":"file:///private"}`},
+		{"podcasts.discover", `{"url":"https://name:secret@example.org"}`},
+	} {
+		if _, _, err := h(t.Context(), tc.method, []byte(tc.raw)); control.ErrorCode(err) != control.CodeInvalidArgument {
+			t.Fatal(tc, err)
+		}
+	}
+	if _, _, err := h(t.Context(), "podcasts.discover", []byte(`{"url":"http://127.0.0.1/secret"}`)); control.ErrorCode(err) != control.CodeInvalidFeed || strings.Contains(err.Error(), "secret") {
+		t.Fatal(err)
 	}
 }

@@ -81,9 +81,12 @@ vi.mock("./mygo", () => ({
       "playbackRecovery",
       "icyMeta",
       "syncProgress",
+      "radioLibraryChanged",
+      "syncStarted",
       "syncDone",
       "settingsChanged",
       "sleepTimerChanged",
+      "podcastBookmarksChanged",
       "podcastChanged",
       "podcastDownloadProgress",
     ].map((name) => [name, { on: vi.fn() }]),
@@ -160,6 +163,35 @@ describe("radio store", () => {
     const { player } = await import("./player");
     vi.mocked(events.playbackRecovery.on).mock.calls[0]![0]("resume");
     expect(player.recover).toHaveBeenCalledOnce();
+  });
+
+  it("refreshes external library edits and keeps a deleted playing stream detached", async () => {
+    const { Service, events } = await import("./mygo");
+    const { useRadio } = await import("./store");
+    const { player } = await import("./player");
+    vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "", lastMediaKind: "radio", lastEpisodeId: "", podcastSpeed: 1, lastSyncAt: 0, catalogSize: 0, syncing: false });
+    vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
+    vi.mocked(Service.reportPlaybackState).mockResolvedValue(undefined);
+    await useRadio.getState().init();
+    const change = vi.mocked(events.radioLibraryChanged.on).mock.calls[0]![0];
+    const station = { stationuuid: "custom-1", url: "https://radio.test", custom: true, favorite: true } as Station;
+    useRadio.setState({ source: "custom", station, sessionId: 12 });
+    change({ kind: "removed", stationUuid: station.stationuuid });
+    expect(Service.search).toHaveBeenLastCalledWith(expect.objectContaining({ source: "custom" }));
+    player.onSnapshot!({ mode: "live", station, state: "playing", error: "", episode: null });
+    expect(useRadio.getState().station).toMatchObject({ stationuuid: "", favorite: false, custom: false, url: station.url });
+    expect(useRadio.getState().sessionId).toBe(12);
+    useRadio.setState({ source: "history" });
+    change({ kind: "history" });
+    expect(Service.search).toHaveBeenLastCalledWith(expect.objectContaining({ source: "history" }));
+    const stale = deferred<Awaited<ReturnType<typeof Service.getStatus>>>();
+    vi.mocked(Service.getStatus).mockReturnValueOnce(stale.promise);
+    vi.mocked(events.syncDone.on).mock.calls[0]![0]({ error: "", total: 1, phase: "full", userRequested: false });
+    vi.mocked(events.syncStarted.on).mock.calls[0]![0](true);
+    stale.resolve({ ...useRadio.getState().status!, syncing: false, lastStationUUID: station.stationuuid });
+    await Promise.resolve();
+    expect(useRadio.getState().status?.lastStationUUID).toBe("");
+    expect(useRadio.getState().status?.syncing).toBe(true);
   });
 
   it("keeps automatic sync failures behind action notices after a coalesced manual request", async () => {
@@ -1022,6 +1054,25 @@ describe("podcast progress persistence and playback intent races", () => {
     });
     expect(Service.podcastQueueConsume).not.toHaveBeenCalled();
     expect(useRadio.getState().episode?.id).toBe("epF");
+  });
+
+  it("preserves all refreshed download fields across a stale VOD snapshot", async () => {
+    const { Service } = await import("./mygo");
+    const { player } = await import("./player");
+    const { useRadio } = await import("./store");
+    vi.mocked(Service.getStatus).mockResolvedValue({
+      volume: 80, lastSource: "all", lastStationUUID: "", lastMediaKind: "radio", lastEpisodeId: "", podcastSpeed: 1, lastSyncAt: 0, catalogSize: 0, syncing: false,
+    });
+    vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
+    await useRadio.getState().init();
+    const original = makePodcastPlayInfo("ep-download", 70).episode;
+    const current = { ...original, offlineAvailable: true, downloadState: "complete",
+      downloadBytes: 100, downloadTotalBytes: 100, downloadSpeed: 0, downloadError: undefined };
+    useRadio.setState({ mediaKind: "podcast", episode: current, sessionId: 70 });
+    player.onSnapshot!({ mode: "vod", state: "paused", station: null, error: "",
+      episode: { ...original, offlineAvailable: false, downloadState: "failed",
+        downloadBytes: 10, downloadTotalBytes: 50, downloadSpeed: 5, downloadError: "stale" } });
+    expect(useRadio.getState().episode).toEqual(current);
   });
 
   it("preserves updated saved and completed fields across player.onSnapshot updates", async () => {

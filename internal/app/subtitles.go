@@ -67,7 +67,10 @@ type subtitleController struct {
 	state        PodcastSubtitleState
 	inFlightCues []model.PodcastTranscriptCue
 
-	taskMu       sync.Mutex
+	// mu also covers resource reservations across ASR preflight and handoff.
+	removing     bool
+	verifying    int
+	taskErr      error
 	taskActive   bool
 	taskRevision uint64
 	taskCancel   context.CancelFunc
@@ -106,15 +109,8 @@ func (c *subtitleController) hasActiveWork() bool {
 		return false
 	}
 	c.mu.Lock()
-	sub := c.active
-	c.mu.Unlock()
-	if sub {
-		return true
-	}
-	c.taskMu.Lock()
-	task := c.taskActive
-	c.taskMu.Unlock()
-	return task
+	defer c.mu.Unlock()
+	return c.active || c.taskActive
 }
 
 func (c *subtitleController) getState() PodcastSubtitleState {
@@ -157,15 +153,12 @@ func (c *subtitleController) cancelAll() {
 		return
 	}
 	c.mu.Lock()
-	subCancel := c.cancel
+	subCancel, tCancel := c.cancel, c.taskCancel
 	c.mu.Unlock()
 	if subCancel != nil {
 		subCancel()
 	}
 
-	c.taskMu.Lock()
-	tCancel := c.taskCancel
-	c.taskMu.Unlock()
 	if tCancel != nil {
 		tCancel()
 	}
@@ -276,123 +269,197 @@ func (s *Service) SpeechListModels() ([]speech.ModelInfo, error) {
 
 // SpeechGetTaskProgress returns the latest runtime setup or model download progress.
 func (s *Service) SpeechGetTaskProgress() speech.TaskProgress {
-	ctrl := s.ensureSubtitles()
-	ctrl.taskMu.Lock()
-	defer ctrl.taskMu.Unlock()
-	return ctrl.taskState
+	p, _, _ := s.speechTaskSnapshot(false)
+	return p
 }
 
-func (s *Service) runSpeechTask(kind, modelID string, work func(ctx context.Context, emit func(speech.TaskProgress)) error) error {
-	if !s.beginJob() {
-		return context.Canceled
+// Called with c.mu held. Resource file locks remain the cross-process guard.
+func (c *subtitleController) speechWriteConflict() error {
+	if c.active {
+		return podcast.ErrSubtitleBusy
 	}
-	defer s.workers.Done()
-
-	ctrl := s.ensureSubtitles()
-	ctrl.taskMu.Lock()
-	if ctrl.taskActive {
-		ctrl.taskMu.Unlock()
+	if c.taskActive || c.removing || c.verifying > 0 {
 		return speech.ErrBusy
+	}
+	return nil
+}
+
+type speechWork func(context.Context, func(speech.TaskProgress)) error
+
+// Reserve and publish before returning to the caller. Desktop bindings wait
+// for completion, whereas control clients receive the accepted snapshot.
+func (s *Service) runSpeechTask(kind, modelID string, work speechWork, async bool) (speech.TaskProgress, error) {
+	if !s.beginJob() {
+		return speech.TaskProgress{}, context.Canceled
+	}
+	ctrl := s.ensureSubtitles()
+	ctrl.mu.Lock()
+	if err := ctrl.speechWriteConflict(); err != nil {
+		ctrl.mu.Unlock()
+		s.workers.Done()
+		return speech.TaskProgress{}, err
 	}
 	taskCtx, taskCancel := context.WithCancel(s.ctx)
 	ctrl.taskRevision++
-	initial := speech.TaskProgress{Revision: ctrl.taskRevision, Kind: kind, ModelID: modelID, Stage: "starting", Running: true}
+	initial := speech.TaskProgress{TaskID: ctrl.taskRevision, Revision: ctrl.taskRevision, Kind: kind, ModelID: modelID, Stage: "starting", Running: true}
 	ctrl.taskActive = true
 	ctrl.taskCancel = taskCancel
 	ctrl.taskState = initial
-	ctrl.taskMu.Unlock()
-
+	ctrl.taskErr = nil
+	ctrl.mu.Unlock()
 	s.powerChanged()
 	s.emitSpeechTask(initial)
-
-	emit := func(p speech.TaskProgress) {
-		ctrl.taskMu.Lock()
-		ctrl.taskRevision++
-		p.Revision = ctrl.taskRevision
-		ctrl.taskState = p
-		ctrl.taskMu.Unlock()
-		s.emitSpeechTask(p)
-	}
-
-	err := work(taskCtx, emit)
-
-	ctrl.taskMu.Lock()
-	ctrl.taskRevision++
-	final := ctrl.taskState
-	final.Revision = ctrl.taskRevision
-	final.Running = false
-	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			final.Stage = "cancelled"
-			final.Error = ""
-		} else {
-			final.Stage = "failed"
-			final.Error = err.Error()
+	run := func() error {
+		defer s.workers.Done()
+		emit := func(p speech.TaskProgress) {
+			ctrl.mu.Lock()
+			ctrl.taskRevision++
+			p.Revision = ctrl.taskRevision
+			p.TaskID = initial.TaskID
+			ctrl.taskState = p
+			ctrl.mu.Unlock()
+			s.emitSpeechTask(p)
 		}
-	} else {
-		final.Stage = "done"
-		final.Error = ""
-	}
-	ctrl.taskState = final
-	ctrl.taskActive = false
-	ctrl.taskCancel = nil
-	ctrl.taskMu.Unlock()
 
-	taskCancel()
-	s.powerChanged()
-	s.emitSpeechTask(final)
-	return err
+		err := work(taskCtx, emit)
+
+		ctrl.mu.Lock()
+		ctrl.taskRevision++
+		final := ctrl.taskState
+		final.Revision = ctrl.taskRevision
+		final.Running = false
+		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				final.Stage = "cancelled"
+				final.Error = ""
+			} else {
+				final.Stage = "failed"
+				final.Error = err.Error()
+			}
+		} else {
+			final.Stage = "done"
+			final.Error = ""
+		}
+		ctrl.taskState = final
+		ctrl.taskErr = err
+		ctrl.taskActive = false
+		ctrl.taskCancel = nil
+		ctrl.mu.Unlock()
+
+		taskCancel()
+		s.powerChanged()
+		s.emitSpeechTask(final)
+		return err
+	}
+	if async {
+		go run()
+		return initial, nil
+	}
+	return initial, run()
+}
+
+func (s *Service) startSpeechTask(kind, modelID string, async bool) (speech.TaskProgress, error) {
+	mgr := s.ensureSpeechManager()
+	cfg := s.speechConfig()
+	if kind == "prepare" && strings.TrimSpace(modelID) == "" {
+		modelID = cfg.Model
+	}
+	if kind != "setup" {
+		if err := speech.ValidateModel(modelID); err != nil {
+			return speech.TaskProgress{}, err
+		}
+	}
+	return s.runSpeechTask(kind, modelID, func(ctx context.Context, emit func(speech.TaskProgress)) error {
+		switch kind {
+		case "setup":
+			return mgr.SetupRuntime(ctx, cfg, emit)
+		case "prepare":
+			return mgr.PrepareAll(ctx, cfg, modelID, emit)
+		case "model-install":
+			return mgr.InstallModel(ctx, cfg, modelID, emit)
+		default:
+			return speech.ErrSettings
+		}
+	}, async)
 }
 
 // SpeechSetupRuntime downloads and verifies the native sherpa-onnx runtime.
 func (s *Service) SpeechSetupRuntime() error {
-	mgr := s.ensureSpeechManager()
-	cfg := s.speechConfig()
-	return s.runSpeechTask("setup", "", func(ctx context.Context, emit func(speech.TaskProgress)) error {
-		return mgr.SetupRuntime(ctx, cfg, emit)
-	})
+	_, err := s.startSpeechTask("setup", "", false)
+	return err
 }
 
 // SpeechPrepare downloads and verifies any missing native runtime and the selected model (+ silero-vad).
 func (s *Service) SpeechPrepare(modelID string) error {
-	mgr := s.ensureSpeechManager()
-	cfg := s.speechConfig()
-	if strings.TrimSpace(modelID) == "" {
-		modelID = cfg.Model
-	}
-	return s.runSpeechTask("prepare", modelID, func(ctx context.Context, emit func(speech.TaskProgress)) error {
-		return mgr.PrepareAll(ctx, cfg, modelID, emit)
-	})
+	_, err := s.startSpeechTask("prepare", modelID, false)
+	return err
 }
 
 // SpeechInstallModel downloads and verifies modelID plus silero-vad.
 func (s *Service) SpeechInstallModel(modelID string) error {
-	mgr := s.ensureSpeechManager()
-	cfg := s.speechConfig()
-	return s.runSpeechTask("model-install", modelID, func(ctx context.Context, emit func(speech.TaskProgress)) error {
-		return mgr.InstallModel(ctx, cfg, modelID, emit)
-	})
+	_, err := s.startSpeechTask("model-install", modelID, false)
+	return err
 }
 
 // SpeechVerifyModel runs full SHA-256 verification on modelID and silero-vad.
 func (s *Service) SpeechVerifyModel(ctx context.Context, modelID string) error {
+	ctrl := s.ensureSubtitles()
+	ctrl.mu.Lock()
+	if ctrl.taskActive || ctrl.removing {
+		ctrl.mu.Unlock()
+		return speech.ErrBusy
+	}
+	ctrl.verifying++
+	ctrl.mu.Unlock()
+	defer func() { ctrl.mu.Lock(); ctrl.verifying--; ctrl.mu.Unlock() }()
 	return s.ensureSpeechManager().VerifyModel(ctx, s.speechConfig(), modelID)
 }
 
 // SpeechRemoveModel deletes local files for modelID (retaining shared silero-vad).
 func (s *Service) SpeechRemoveModel(modelID string) error {
-	return s.ensureSpeechManager().RemoveModel(s.speechConfig(), modelID)
+	_, err := s.removeSpeechModel(modelID)
+	return err
+}
+
+func (s *Service) removeSpeechModel(modelID string) (bool, error) {
+	ctrl := s.ensureSubtitles()
+	ctrl.mu.Lock()
+	if err := ctrl.speechWriteConflict(); err != nil {
+		ctrl.mu.Unlock()
+		return false, err
+	}
+	ctrl.removing = true
+	ctrl.mu.Unlock()
+	changed, err := s.ensureSpeechManager().RemoveModelWithOutcome(s.speechConfig(), modelID)
+	ctrl.mu.Lock()
+	ctrl.removing = false
+	ctrl.mu.Unlock()
+	// Even a partial filesystem failure can change model presence.
+	if !errors.Is(err, speech.ErrBusy) && s.ctx.Err() == nil {
+		_ = EventPodcastChanged.Broadcast("speech")
+	}
+	return changed, err
 }
 
 // SpeechCancelTask cancels any running runtime setup or model download.
-func (s *Service) SpeechCancelTask() {
+func (s *Service) SpeechCancelTask() { s.speechTaskSnapshot(true) }
+
+// Capture the exact task targeted by cancellation. The worker owns the
+// terminal transition and keeps the reservation until cleanup finishes.
+func (s *Service) speechTaskSnapshot(cancel bool) (speech.TaskProgress, error, bool) {
 	ctrl := s.ensureSubtitles()
-	ctrl.taskMu.Lock()
-	cancel := ctrl.taskCancel
-	ctrl.taskMu.Unlock()
-	if cancel != nil {
-		cancel()
+	ctrl.mu.Lock()
+	p, err := ctrl.taskState, ctrl.taskErr
+	var stop context.CancelFunc
+	if cancel {
+		stop = ctrl.taskCancel
+		ctrl.taskCancel = nil
 	}
+	ctrl.mu.Unlock()
+	if stop != nil {
+		stop()
+	}
+	return p, err, stop != nil
 }
 
 // ---- Podcast Live Subtitles IPC ----
@@ -507,6 +574,11 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 		ctrl.mu.Unlock()
 		jobCancel()
 		return st, err
+	}
+	if ctrl.taskActive || ctrl.removing {
+		ctrl.mu.Unlock()
+		jobCancel()
+		return PodcastSubtitleState{}, speech.ErrBusy
 	}
 	if err := coord.TryAcquire(ep.ID, podcast.OpTranscription); err != nil {
 		ctrl.mu.Unlock()

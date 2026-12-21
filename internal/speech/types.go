@@ -144,6 +144,7 @@ type DoctorReport struct {
 
 // TaskProgress reports live progress for runtime setup, model installation, or combined preparation.
 type TaskProgress struct {
+	TaskID     uint64 `json:"taskId,omitempty"` // initial revision, stable across progress events
 	Revision   uint64 `json:"revision"`
 	Kind       string `json:"kind"` // "setup" | "model-install" | "prepare" | ""
 	ModelID    string `json:"modelId,omitempty"`

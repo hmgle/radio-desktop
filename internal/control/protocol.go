@@ -19,6 +19,9 @@ const ProtocolVersion = 1
 // MaxMessageBytes bounds one line-delimited JSON IPC frame.
 const MaxMessageBytes = 1 << 20 // 1 MiB
 
+// MaxResponseDataBytes leaves space for MCP's structured and escaped text copies.
+const MaxResponseDataBytes = MaxMessageBytes * 3 / 10
+
 // Stable machine-readable error codes shared by IPC, CLI, and MCP.
 const (
 	CodeNotRunning            = "not_running"
@@ -26,6 +29,9 @@ const (
 	CodeNotReady              = "not_ready"
 	CodeUnsupported           = "unsupported"
 	CodeStaleSession          = "stale_session"
+	CodeBusySpeech            = "busy_speech"
+	CodeIntegrityFailed       = "integrity_failed"
+	CodeInsufficientSpace     = "insufficient_space"
 	CodeBusyPlaying           = "busy_playing"
 	CodeFeedTranscriptMissing = "feed_transcript_missing"
 	CodeFeedTranscriptFailed  = "feed_transcript_failed"
@@ -36,7 +42,6 @@ const (
 	CodeInvalidTimeRange      = "invalid_time_range"
 	CodeNotFound              = "not_found"
 	CodeTimeout               = "timeout"
-	CodePermissionDenied      = "permission_denied"
 	CodeInternalError         = "internal_error"
 	CodeFeedConflict          = "feed_conflict"
 	CodeResponseTooLarge      = "response_too_large"
@@ -122,6 +127,8 @@ type PlaybackStatus struct {
 	PositionMs   *int64               `json:"positionMs"`
 	DurationMs   *int64               `json:"durationMs"`
 	Rate         *float64             `json:"rate"`
+	Volume       *int                 `json:"volume"`
+	Muted        *bool                `json:"muted"`
 	Capabilities PlaybackCapabilities `json:"capabilities"`
 	SessionID    *uint64              `json:"sessionId"`
 	RequestID    *string              `json:"requestId,omitempty"`
@@ -136,7 +143,21 @@ type PlaybackCommandParams struct {
 	DeltaMs           *int64   `json:"deltaMs,omitempty"`
 	PositionMs        *int64   `json:"positionMs,omitempty"`
 	Rate              *float64 `json:"rate,omitempty"`
+	Volume            *int     `json:"volume,omitempty"`
+	Muted             *bool    `json:"muted,omitempty"`
 	StationUUID       string   `json:"stationUuid,omitempty"`
+}
+
+// VolumeCommandParams is the strict payload for playback.volume / set_volume.
+type VolumeCommandParams struct {
+	Volume            *int    `json:"volume"`
+	ExpectedSessionID *uint64 `json:"expectedSessionId,omitempty"`
+}
+
+// MuteCommandParams is the strict payload for playback.mute / set_muted.
+type MuteCommandParams struct {
+	Muted             *bool   `json:"muted"`
+	ExpectedSessionID *uint64 `json:"expectedSessionId,omitempty"`
 }
 
 // PlaybackCommandResult reports the observed state or async acceptance of a playback action.
@@ -425,7 +446,7 @@ func parseColonTimestampMs(s string) (int64, error) {
 	var secStr string
 	if len(parts) == 2 {
 		m, err := strconv.ParseInt(parts[0], 10, 64)
-		if err != nil || m < 0 {
+		if err != nil || m < 0 || m > 365*24*60 {
 			return 0, errors.New("invalid minutes")
 		}
 		mins = m
@@ -448,6 +469,9 @@ func parseColonTimestampMs(s string) (int64, error) {
 		return 0, errors.New("invalid seconds")
 	}
 	totalSec := float64(hours*3600+mins*60) + sec
+	if totalSec > 365*24*3600 {
+		return 0, errors.New("out of range")
+	}
 	return int64(math.Round(totalSec * 1000)), nil
 }
 
@@ -475,18 +499,3 @@ const (
 	CodeNoPublicFeed = "no_public_feed"
 	CodeExpiredToken = "expired_token"
 )
-
-func methodTimeout(method string) time.Duration {
-	switch method {
-	case "speech.doctor", "transcription.start", "transcription.fetch":
-		return 90 * time.Second
-	case "transcript.search":
-		return 20 * time.Second
-	case "podcasts.search":
-		return 30 * time.Second
-	case "podcasts.preview", "podcasts.subscribe":
-		return 65 * time.Second
-	default:
-		return 5 * time.Second
-	}
-}

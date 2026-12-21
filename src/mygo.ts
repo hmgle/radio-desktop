@@ -35,6 +35,10 @@ export interface ControlFrontendRequest {
   deltaMs?: number;
   positionMs?: number;
   rate?: number;
+  volume?: number;
+  muted?: boolean;
+  url?: string;
+  transient?: PodcastTransientEpisode;
   stationUuid?: string;
   episodeId?: string;
   startAtMs?: number;
@@ -186,6 +190,8 @@ export interface PlaybackStatus {
   positionMs: number | null;
   durationMs: number | null;
   rate: number | null;
+  volume: number | null;
+  muted: boolean | null;
   capabilities: PlaybackCapabilities;
   sessionId: number | null;
   requestId?: string;
@@ -198,6 +204,11 @@ export interface PodcastBookmark {
   episodeId: string;
   positionMs: number;
   note: string;
+}
+
+/** PodcastBookmarksChanged invalidates only the affected episode's notes. */
+export interface PodcastBookmarksChanged {
+  episodeId: string;
 }
 
 export interface PodcastCategory {
@@ -281,6 +292,11 @@ export interface PodcastDownload {
 }
 
 export interface PodcastDownloadStats {
+  completedBytes?: number;
+  active?: number;
+  activeBytes?: number;
+  playedReclaimable?: number;
+  playedReclaimableBytes?: number;
   downloads: number;
   completed: number;
   bytes: number;
@@ -354,6 +370,15 @@ export interface PodcastEpisodePage {
   offset: number;
   hasMore: boolean;
   feedTitle?: string;
+}
+
+/**
+ * PodcastEpisodesMarked carries the exact episode IDs and played flag for an
+ * explicit mark operation so active playback only reacts to its own episode.
+ */
+export interface PodcastEpisodesMarked {
+  episodeIds: string[];
+  played: boolean;
 }
 
 export interface PodcastFeed {
@@ -456,6 +481,18 @@ export interface PodcastShowSettings {
   autoCleanup: boolean;
 }
 
+export interface PodcastShowSettingsPatch {
+  speed?: number;
+  sort?: string;
+  skipBack?: number;
+  skipForward?: number;
+  skipIntro?: number;
+  skipOutro?: number;
+  completionSeconds?: number;
+  autoDownload?: boolean;
+  autoCleanup?: boolean;
+}
+
 export interface PodcastSubscribeSeed {
   url: string;
   fallbackUrl?: string;
@@ -548,6 +585,11 @@ export interface Progress {
   accepted: number;
 }
 
+export interface RadioLibraryChange {
+  kind: string;
+  stationUuid?: string;
+}
+
 export interface SearchRequest {
   query: string;
   country: string;
@@ -606,10 +648,6 @@ export interface Settings {
   zenKeepAwake: boolean;
 }
 
-/**
- * SettingsPatch changes only supplied fields, avoiding lost updates when
- * different controls save in quick succession.
- */
 export interface SettingsPatch {
   language?: string;
   appearance?: string;
@@ -657,6 +695,15 @@ export interface SleepTimer {
   mode?: string;
   generation: number;
   expired: boolean;
+}
+
+/**
+ * SleepTimerConsumeResult reports whether an end-of-episode sleep timer was
+ * consumed for the finished podcast session.
+ */
+export interface SleepTimerConsumeResult {
+  timer: SleepTimer;
+  consumed: boolean;
 }
 
 export interface Station {
@@ -746,6 +793,7 @@ export interface SyncResult {
 }
 
 export interface TaskProgress {
+  taskId?: number;
   revision: number;
   kind: string;
   modelId?: string;
@@ -792,6 +840,12 @@ export const Service = {
   checkForUpdates: bind<[], void>("Service.CheckForUpdates", () => []),
   /** ClearHistory deletes listening records and preserves the current selection. */
   clearHistory: bind<[], void>("Service.ClearHistory", () => []),
+  /**
+   * ConsumeSleepTimerEnd authoritatively consumes an end-of-episode sleep timer
+   * for sessionID (including one just cleared by the session's idle report),
+   * without affecting newer countdowns or timers belonging to other sessions.
+   */
+  consumeSleepTimerEnd: bind<[number], SleepTimerConsumeResult>("Service.ConsumeSleepTimerEnd", (sessionID: number) => [sessionID]),
   /**
    * CopyText uses the native clipboard, including on webviews without the
    * browser Clipboard API.
@@ -937,6 +991,8 @@ export const Service = {
   podcastLoadTranscriptDetailed: bind<[string], PodcastTranscriptSnapshot>("Service.PodcastLoadTranscriptDetailed", (episodeID: string) => [episodeID]),
   /** PodcastMarkEpisodes marks one or more episodes played or unplayed. */
   podcastMarkEpisodes: bind<[string[], boolean], number>("Service.PodcastMarkEpisodes", (episodeIDs: string[], played: boolean) => [episodeIDs, played]),
+  /** PodcastPatchShowSettings merges edits from the desktop and local clients. */
+  podcastPatchShowSettings: bind<[string, PodcastShowSettingsPatch], PodcastShowSettings>("Service.PodcastPatchShowSettings", (feedID: string, patch: PodcastShowSettingsPatch) => [feedID, patch]),
   /**
    * PodcastPlayEpisode selects an episode session, updates OS Now Playing, records
    * history & last-played episode, and returns playback URLs and preferences.
@@ -1087,7 +1143,7 @@ export const Service = {
   setFullScreen: bind<[boolean], void>("Service.SetFullScreen", (on: boolean) => [on]),
   /** SetLastSource remembers the selected station list for startup restoration. */
   setLastSource: bind<[string], void>("Service.SetLastSource", (source: string) => [source]),
-  /** SetSleepTimer replaces the countdown. Zero cancels it. */
+  /** SetSleepTimer replaces the countdown (1..1440 minutes). Zero cancels it. */
   setSleepTimer: bind<[number], SleepTimer>("Service.SetSleepTimer", (minutes: number) => [minutes]),
   /**
    * SetSleepTimerEnd arms the sleep timer to stop playback at the end of the
@@ -1179,6 +1235,10 @@ export const events = {
   captionFrame: event<CaptionFrame>("captionFrame"),
   /** EventOverlayState notifies the main page and overlay of open/lock changes. */
   overlayState: event<OverlayStateEvent>("overlayState"),
+  podcastUnsubscribed: event<string>("podcastUnsubscribed"),
+  podcastShowSettingsChanged: event<string>("podcastShowSettingsChanged"),
+  podcastBookmarksChanged: event<PodcastBookmarksChanged>("podcastBookmarksChanged"),
+  podcastEpisodesMarked: event<PodcastEpisodesMarked>("podcastEpisodesMarked"),
   /** EventPodcastChanged signals that feeds, episodes, queue, downloads, or settings changed. */
   podcastChanged: event<string>("podcastChanged"),
   /** EventPodcastDownloadProgress streams throttled download byte/state updates. */
@@ -1190,6 +1250,8 @@ export const events = {
   playbackRecovery: event<string>("playbackRecovery"),
   /** EventICYMeta carries ICY name/genre/title of the playing stream. */
   icyMeta: event<PlaybackMeta>("icyMeta"),
+  syncStarted: event<boolean>("syncStarted"),
+  radioLibraryChanged: event<RadioLibraryChange>("radioLibraryChanged"),
   /** EventSyncProgress reports catalog sync page progress. */
   syncProgress: event<Progress>("syncProgress"),
   /** EventSyncDone fires when a sync finishes (Error == "" on success). */

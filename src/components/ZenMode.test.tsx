@@ -24,6 +24,7 @@ vi.mock("../mygo", () => ({
       "syncDone",
       "settingsChanged",
       "sleepTimerChanged",
+      "podcastBookmarksChanged",
       "podcastChanged",
       "podcastDownloadProgress",
       "podcastSubtitleCues",

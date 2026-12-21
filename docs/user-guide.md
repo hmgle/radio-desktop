@@ -86,7 +86,7 @@ While Radio Desktop is running (even minimized or hidden in the tray), you can c
 > **Platform availability:** Local control IPC (`radio-desktop ctl` / `radioctl` and `radio-desktop mcp`) is supported on **Linux and macOS** over a per-user private Unix domain socket (`0700` directory, `0600` socket). **Windows local control transport is not yet supported** and returns `unsupported`.
 
 On Linux and macOS, open **Settings → Local control and AI access** to copy
-a playback status command or read-only MCP configuration for this installation.
+a playback status command or MCP configuration for this installation.
 If you move the app, copy the updated configuration after reopening it.
 
 The MCP examples use the standard macOS installation. Set MCP `command` to the
@@ -124,24 +124,43 @@ radio-desktop ctl seek -15s                    # signed relative seek on podcast
 radio-desktop ctl seek +30s
 radio-desktop ctl seek-to 01:30                # absolute seek on podcasts
 radio-desktop ctl rate 1.25                    # 0.5–3.0; persists podcastSpeed (same as UI [ / ])
+radio-desktop ctl volume 60                    # 0–100; also: mute, unmute
+radio-desktop ctl sleep set --minutes 25       # also: sleep get, sleep set --end-of-episode, sleep cancel
 radio-desktop ctl stations search "jazz" --limit 10 --json
 radio-desktop ctl stations play <station_uuid> --if-idle
 radio-desktop ctl favorites list --json        # also: favorites add|remove <uuid>
 radio-desktop ctl capabilities --json
 radio-desktop ctl feeds list "science" --json
 radio-desktop ctl episodes search "science" --json
+radio-desktop ctl episodes save <episode_id> --json    # also: episodes unsave|mark|dismiss-inbox
 radio-desktop ctl transcripts search "science" --scope queue --json
 radio-desktop ctl podcasts search "science" --country US --json
 radio-desktop ctl podcasts preview <candidate_id> --json
 radio-desktop ctl podcasts subscribe <preview_id> --json
 radio-desktop ctl feeds get <feed_id> --json
-radio-desktop ctl queue list --json            # also: queue add|play-next|move|remove
+radio-desktop ctl feeds refresh --json
+radio-desktop ctl feeds refresh <feed_id> --json
+radio-desktop ctl feeds settings get <feed_id> --json
+radio-desktop ctl feeds settings update <feed_id> --patch '{"speed":1.5,"skipIntro":15}' --json
+radio-desktop ctl feeds unsubscribe <feed_id> --json
+radio-desktop ctl downloads stats --json
+radio-desktop ctl downloads remove <episode_id> --json
+radio-desktop ctl settings get --json
+radio-desktop ctl settings update --patch '{"appearance":"dark"}' --json
+radio-desktop ctl queue list --json            # also: queue add|play-next|move|remove|clear
 radio-desktop ctl downloads list --json        # also: downloads status|add|pause|cancel <episode_id>
 radio-desktop ctl transcript --around 90s --window 60s --json
 radio-desktop ctl resolve "$link" --json
 radio-desktop ctl transcription status <episode_id> --json
 radio-desktop ctl speech doctor --json
 radio-desktop ctl speech models --json
+radio-desktop ctl speech model prepare --json
+radio-desktop ctl speech task status --json
+radio-desktop ctl speech task cancel --json
+radio-desktop ctl speech runtime setup --json
+radio-desktop ctl speech model install <model_id> --json
+radio-desktop ctl speech model verify <model_id> --json
+radio-desktop ctl speech model remove <model_id> --json
 ```
 
 Consistent with the in-app `[` / `]` speed shortcuts, `ctl rate` updates and persists the saved `podcastSpeed` preference. Live radio rejects `seek`, `seek-to`, and `rate` without changing settings.
@@ -160,9 +179,40 @@ awful.key({ modkey }, "p",     function() awful.spawn({"radio-desktop", "ctl", "
 
 Status bar widgets can subscribe with `awful.spawn.with_line_callback({"radio-desktop", "ctl", "status", "--follow", "--json"}, ...)` instead of polling. On Linux, MPRIS media keys remain supported (`playerctl`), while `rate` requires `ctl rate` because MyGo's MPRIS `Rate` property is read-only.
 
+### Radio catalog, podcast discovery and temporary playback
+
+These commands act on the running desktop. Replace the UUID and ID placeholders with returned values. Removal and clearing take effect immediately.
+
+| CLI example | MCP tool | IPC method |
+| --- | --- | --- |
+| `radio-desktop ctl catalog status --json` | `get_catalog_status` | `catalog.status` |
+| `radio-desktop ctl catalog sync --json` | `sync_catalog` | `catalog.sync` |
+| `radio-desktop ctl stations get UUID --json` | `get_station` | `stations.get` |
+| `radio-desktop ctl stations countries --prefix de --source all --json` | `list_station_countries` | `stations.countries` |
+| `radio-desktop ctl stations languages --source favorites --json` | `list_station_languages` | `stations.languages` |
+| `radio-desktop ctl stations tags --limit 20 --offset 0 --json` | `list_station_tags` | `stations.tags` |
+| `radio-desktop ctl stations custom add "Studio" https://radio.example/live --homepage https://radio.example --json` | `add_custom_station` | `stations.custom.add` |
+| `radio-desktop ctl stations custom remove UUID --json` | `remove_custom_station` | `stations.custom.remove` |
+| `radio-desktop ctl history remove UUID --json` | `remove_station_history` | `history.remove` |
+| `radio-desktop ctl history clear --json` | `clear_station_history` | `history.clear` |
+| `radio-desktop ctl podcasts categories --json` | `list_podcast_categories` | `podcasts.categories` |
+| `radio-desktop ctl podcasts charts --country US --category arts --limit 10 --random --json` | `get_podcast_charts` | `podcasts.charts` |
+| `radio-desktop ctl podcasts channel-shows ARTIST_ID --country US --limit 10 --json` | `list_channel_shows` | `podcasts.channel_shows` |
+| `radio-desktop ctl podcasts discover https://show.example/ --json` | `discover_podcast` | `podcasts.discover` |
+| `radio-desktop ctl stations play-url https://radio.example/live --if-idle --json` | `play_url` | `stations.play_url` |
+| `radio-desktop ctl episodes play-transient --playback-id PLAYBACK_ID --start-at-ms 30000 --if-idle --json` | `play_transient_episode` | `episodes.play_transient` |
+
+**Catalog and history.** Use `catalog status` for catalog size, last successful sync (Unix seconds, zero if unknown), sync state and saved volume, source, media kind, station, episode and podcast speed. Use `status` for live playback. `catalog sync` returns immediately. `started` identifies the request that launched the job. `syncing` reports current activity. Repeated calls join the running sync.
+
+Countries, languages and tags accept `--prefix`, `--source all|favorites|history|custom`, `--limit` (default 50, maximum 200) and `--offset`. Results are ordered by station count. Check `has_more` for another page. Station details and creation results include original stream URLs, which may be private. Each addition creates a new UUID. Removing a custom station clears its favorite, plays and matching startup selection. Active audio continues as a temporary stream. A missing station or removal of a directory station returns `not_found`. History commands affect radio only. `removed` counts plays and repeating an edit returns `changed: false`.
+
+**Discovery and listening.** Categories are local. Charts accept a category ID or slug. `--random` samples the chart. Use the numeric `artistId` string from search for a channel. Charts and channels accept limits of 1–100, defaulting to 25 and 50 respectively. Use `discover` with a website, Apple show or RSS/Atom URL to find `feedUrl` values. Requests follow the public feed policy. Check `truncated` for a count or size cutoff. Pass the chosen `items[].candidateId` to `podcasts preview`, then use the returned `previewId` for subscription.
+
+Search and preview episodes may include a `playbackId`. These IDs serve separate purposes and expire after ten minutes, eviction or restart. For direct audio try `radio-desktop ctl episodes play-transient https://show.example/a.mp3 --feed-url https://show.example/feed --guid A --start-at-ms 0`. Temporary streams preserve the last station. Auditions leave subscriptions, history and progress untouched. Matching a subscribed local episode starts ordinary local playback with progress tracking. Both commands accept `--session-id` and `--if-idle`. The latter blocks playing and connecting states only. Check `status` after `accepted` to verify playback.
+
 ### MCP over stdio & Agent Skills
 
-Configure your MCP client to spawn `radio-desktop mcp` (read-only by default; pass `--allow-playback`, `--allow-library-writes`, `--allow-transcription` or `--allow-downloads` only when needed):
+Configure a trusted MCP client to launch `radio-desktop mcp`. **All MCP tools are enabled by default**, including writes on upgraded installations. The OS user and the host launching the server control access.
 
 ```json
 {
@@ -175,12 +225,17 @@ Configure your MCP client to spawn `radio-desktop mcp` (read-only by default; pa
 }
 ```
 
-- **Read-only by default:** exposes playback inspection, local library search, favorites/queue/download status reads, and cached transcript reads (omitting private stream/enclosure URLs and local paths; never triggering ASR).
-- **Share links and transcription** (`--allow-transcription`). Local `resolve_link` lookup for stations, subscribed shows and episodes, including episode timestamps, is available by default along with cache, job and model status. The flag enables RSS caption fetching and local ASR start/cancel. Try `ctl transcription fetch ID` for publisher captions first. Use `ctl transcription start ID` for native ASR and `ctl transcription cancel ID` to stop it. ASR may stream audio. It starts from zero, preserves playback progress and skips complete caches. Manage models in desktop settings.
-- **Separate download opt-in (`--allow-downloads`):** enables idempotent podcast download `enqueue`, `pause`, and `cancel` without bundling network/disk writes into `--allow-library-writes` (deleting completed offline files remains GUI-only). Requires both a running Radio Desktop app and CLI/MCP build that include podcast download control (older builds such as v0.7.0–v0.7.1 do not support `downloads` or `--allow-downloads`).
-- **Discovery and subscriptions**. `--allow-discovery` sends search terms to Apple and permits feed preview. `--allow-subscriptions` enables subscribing by preview ID. Approve the show before subscribing and check sync by feed ID afterward. `--allow-playback` includes `play_episode` for subscribed episodes.
-- **Trust boundary:** MCP flags govern the MCP bridge only; any process running as the same OS user with shell access can still invoke `radio-desktop ctl` directly over the user-private local IPC socket.
-- **Agent Skills (`skills/`):** Install the official [Agent Skills](../skills/README.md) (`npx skills add hmgle/radio-desktop`) for safe playback guards, show-name episode search, and transcript workflows. See the [Agent Skills guide](agent-skills.md) for permission profiles, protocol guarantees, and prompt examples.
+- **Upgrading**. The six legacy `--allow-*` flags are accepted silently and have no effect. New configurations need only `["mcp"]`. Use `tools/list` to see tools and `get_capabilities` to check support in the running desktop.
+- **Playback and library**. Clients can control playback (including volume, mute, and sleep timers), edit favorites, saved/played/inbox episode states and queues (including `queue_clear`), subscribe to shows and enqueue, pause or cancel downloads. Cancellation removes temporary files.
+- **Subscriptions**. Use `refresh_feeds` for one or all shows and check each item's `ok`, `newEpisodes` and `error`. Read and patch show preferences with `get_feed_settings` and `update_feed_settings`. Playback defaults apply on the next start. `unsubscribe_feed` keeps bookmarks, progress and downloads. A repeat returns `not_found`.
+- **Offline storage**. `get_download_stats` reports counts and bytes for completed, active and reclaimable played downloads without directory paths. `download_remove` deletes one completed download and keeps progress. Playback, transcription and active downloads block removal.
+- **App preferences**. `get_settings` and `update_settings` cover every preference, including proxy and local paths. Send a nonempty JSON object as CLI `--patch` or MCP `patch`. Omitted values stay unchanged except for automatic language selection when switching speech models. Check `changedFields` for actual changes. When `restartRequired` is true, quit and reopen the app to apply the proxy changes in `restartRequiredFields`.
+- **Personal bookmarks**. Clients can list, add, edit and delete bookmarks on any local episode, including episodes retained after unsubscribing. They receive the full note, including any URLs or local paths you wrote. Use `radio-desktop ctl bookmarks list EPISODE_ID --json` or `radio-desktop ctl bookmarks add EPISODE_ID --at 12:30 --note "Key idea" --json`. Adding a bookmark leaves playback untouched and reuses an identical timestamp and trimmed note by default.
+- **Links and captions**. `resolve_link` matches share links locally. `get_transcript` and `search_transcripts` only read cached captions. Try `fetch_feed_transcript` for publisher captions first. Use `start_transcription`, `get_transcription_status` and `cancel_transcription` for native ASR, which may stream audio and use substantial CPU.
+- **Speech runtime and models**. Find IDs with `list_speech_models`. Use `prepare_speech_model` for combined setup, omitting `modelId` to use the current selection. Alternatively use `setup_speech_runtime` and `install_speech_model` separately. All three start background downloads and return a `taskId`. Check the latest task with `get_speech_task`, including `stage` and any failure `errorCode`. Use `cancel_speech_task` to request cancellation of current maintenance. Episode transcription is separate.
+- **Verification and removal**. `verify_speech_model` checks local SHA-256 digests including shared VAD. `remove_speech_model` deletes the model and partial downloads, retaining shared `silero-vad`, transcript caches and the selected model preference. Reinstall or switch models before transcribing if you removed the selected model.
+- **Discovery and subscriptions**. `search_podcasts` sends queries to Apple. `preview_podcast` may contact a publisher feed. `subscribe_podcast` saves a subscription by preview ID and starts background sync.
+- **Agent Skills (`skills/`):** Install the official [Agent Skills](../skills/README.md) (`npx skills add hmgle/radio-desktop`) for safe playback guards, show-name episode search, and transcript workflows. See the [Agent Skills guide](agent-skills.md) for tool availability, protocol guarantees, and prompt examples.
 
 ## Favorites, history, sleep timer, and settings
 

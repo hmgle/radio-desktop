@@ -269,16 +269,17 @@ func (s *Server) handleFollow(ctx context.Context, conn net.Conn, enc *json.Enco
 			if err != nil {
 				continue
 			}
-			if snap.State == "playing" || snap.State == "connecting" {
-				if !send(snap) {
-					return
-				}
+			if !send(snap) {
+				return
 			}
 		}
 	}
 }
 
 func (s *Server) dispatch(ctx context.Context, req rawRequest) Response {
+	if _, ok := methods[req.Method]; !ok {
+		return s.errorResponse(req.ID, NewError(CodeUnsupported, "unsupported method"))
+	}
 	switch req.Method {
 	case "hello":
 		return s.okResponse(req.ID, HelloResult{
@@ -305,6 +306,38 @@ func (s *Server) dispatch(ctx context.Context, req rawRequest) Response {
 			return s.errorResponse(req.ID, toAPIError(err))
 		}
 		return s.okResponse(req.ID, res)
+	case "playback.volume":
+		var p VolumeCommandParams
+		if err := DecodeParams(req.Params, &p); err != nil {
+			return s.errorResponse(req.ID, toAPIError(err))
+		}
+		if p.Volume == nil || *p.Volume < 0 || *p.Volume > 100 {
+			return s.errorResponse(req.ID, NewError(CodeInvalidArgument, "volume must be between 0 and 100"))
+		}
+		res, err := s.backend.PlaybackCommand(ctx, req.Method, PlaybackCommandParams{
+			Volume:            p.Volume,
+			ExpectedSessionID: p.ExpectedSessionID,
+		})
+		if err != nil {
+			return s.errorResponse(req.ID, toAPIError(err))
+		}
+		return s.okResponse(req.ID, res)
+	case "playback.mute":
+		var p MuteCommandParams
+		if err := DecodeParams(req.Params, &p); err != nil {
+			return s.errorResponse(req.ID, toAPIError(err))
+		}
+		if p.Muted == nil {
+			return s.errorResponse(req.ID, NewError(CodeInvalidArgument, "muted boolean is required"))
+		}
+		res, err := s.backend.PlaybackCommand(ctx, req.Method, PlaybackCommandParams{
+			Muted:             p.Muted,
+			ExpectedSessionID: p.ExpectedSessionID,
+		})
+		if err != nil {
+			return s.errorResponse(req.ID, toAPIError(err))
+		}
+		return s.okResponse(req.ID, res)
 	default:
 		if s.extra != nil {
 			data, handled, err := s.extra(ctx, req.Method, req.Params)
@@ -322,7 +355,7 @@ func (s *Server) dispatch(ctx context.Context, req rawRequest) Response {
 func (s *Server) okResponse(id string, data any) Response {
 	// MCP returns both structured data and an escaped text copy. Budget the
 	// actual encoded size so unusually large metadata never breaks framing.
-	if raw, err := json.Marshal(data); err != nil || len(raw) > MaxMessageBytes*3/10 {
+	if raw, err := json.Marshal(data); err != nil || len(raw) > MaxResponseDataBytes {
 		return s.errorResponse(id, NewError(CodeResponseTooLarge, "response exceeds budget, reduce the requested page size"))
 	}
 	return Response{
@@ -381,6 +414,8 @@ func playbackStatusSemanticallyEqual(a, b PlaybackStatus) bool {
 		ptrEqual(a.PositionMs, b.PositionMs) &&
 		ptrEqual(a.DurationMs, b.DurationMs) &&
 		ptrEqual(a.Rate, b.Rate) &&
+		ptrEqual(a.Volume, b.Volume) &&
+		ptrEqual(a.Muted, b.Muted) &&
 		ptrEqual(a.SessionID, b.SessionID) &&
 		ptrEqual(a.RequestID, b.RequestID)
 }

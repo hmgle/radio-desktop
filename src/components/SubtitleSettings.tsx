@@ -90,6 +90,11 @@ export function SubtitleSettings() {
   }, [value.subtitleModel, value.subtitleFfmpegPath]);
 
   const taskRunning = Boolean(task?.running);
+  useEffect(() => {
+    if (taskRunning || !models.some((model) => model.id === verifiedId && model.present)) {
+      setVerifiedId("");
+    }
+  }, [models, taskRunning, verifiedId]);
   const transcribing = subtitleJob?.status === "loading" || subtitleJob?.status === "generating";
   const busy = taskRunning || transcribing;
   const platformSupported = doctor ? doctor.platformSupported : true;
@@ -410,7 +415,7 @@ export function SubtitleSettings() {
                           ↗
                         </button>
                       )}
-                      {verifiedId === model.id && (
+                      {model.present && verifiedId === model.id && (
                         <span className="text-emerald-600 dark:text-emerald-400">{m.subtitleModelVerified()}</span>
                       )}
                     </div>

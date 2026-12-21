@@ -40,12 +40,21 @@ func RunCLI(args []string, opts CLIOptions) int {
 
 	jsonOut := false
 	cleaned := make([]string, 0, len(args))
-	for _, a := range args {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
 		if a == "--json" {
+			if jsonOut {
+				return writeCLIError(stdout, stderr, true, NewError(CodeInvalidArgument, "duplicate --json"), 2)
+			}
 			jsonOut = true
 			continue
 		}
 		cleaned = append(cleaned, a)
+		// A separate note value is literal, even if it looks like a global flag.
+		if cleaned[0] == "bookmarks" && (a == "--note" || a == "-note") && i+1 < len(args) {
+			i++
+			cleaned = append(cleaned, args[i])
+		}
 	}
 	if len(cleaned) == 0 {
 		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "missing command"), 2)
@@ -80,17 +89,31 @@ func RunCLI(args []string, opts CLIOptions) int {
 		return runSeekAbsolute(ctx, client, rest, stdout, stderr, jsonOut)
 	case "rate":
 		return runRate(ctx, client, rest, stdout, stderr, jsonOut)
+	case "volume":
+		return runVolume(ctx, client, rest, stdout, stderr, jsonOut)
+	case "mute":
+		return runMute(ctx, client, true, rest, stdout, stderr, jsonOut)
+	case "unmute":
+		return runMute(ctx, client, false, rest, stdout, stderr, jsonOut)
+	case "sleep":
+		return runSleep(ctx, client, rest, stdout, stderr, jsonOut)
 	case "status":
 		return runStatus(ctx, client, rest, stdout, stderr, jsonOut)
 	case "stations":
+		if len(rest) > 0 && rest[0] != "play" && rest[0] != "search" {
+			return runPodcastCommand(ctx, client, cleaned, stdout, stderr, jsonOut)
+		}
 		return runStations(ctx, client, rest, stdout, stderr, jsonOut)
 	case "favorites":
 		return runFavorites(ctx, client, rest, stdout, stderr, jsonOut)
-	case "speech", "transcription", "resolve", "capabilities", "feeds", "podcasts", "episodes", "transcripts":
+	case "catalog", "history", "settings", "bookmarks", "speech", "transcription", "resolve", "capabilities", "feeds", "podcasts", "episodes", "transcripts":
 		return runPodcastCommand(ctx, client, cleaned, stdout, stderr, jsonOut)
 	case "queue":
 		return runQueue(ctx, client, rest, stdout, stderr, jsonOut)
 	case "downloads":
+		if len(rest) > 0 && (rest[0] == "stats" || rest[0] == "remove") {
+			return runPodcastCommand(ctx, client, cleaned, stdout, stderr, jsonOut)
+		}
 		return runDownloads(ctx, client, rest, stdout, stderr, jsonOut)
 	case "transcript":
 		return runTranscript(ctx, client, rest, stdout, stderr, jsonOut)
@@ -106,8 +129,14 @@ func parseGuardFlags(args []string) (PlaybackCommandParams, []string, error) {
 		a := args[i]
 		switch {
 		case a == "--if-idle":
+			if params.IfIdle {
+				return params, nil, NewError(CodeInvalidArgument, "duplicate --if-idle flag")
+			}
 			params.IfIdle = true
 		case a == "--session-id":
+			if params.ExpectedSessionID != nil {
+				return params, nil, NewError(CodeInvalidArgument, "duplicate --session-id flag")
+			}
 			if i+1 >= len(args) {
 				return params, nil, NewError(CodeInvalidArgument, "--session-id requires a value")
 			}
@@ -118,6 +147,9 @@ func parseGuardFlags(args []string) (PlaybackCommandParams, []string, error) {
 			}
 			params.ExpectedSessionID = &id
 		case strings.HasPrefix(a, "--session-id="):
+			if params.ExpectedSessionID != nil {
+				return params, nil, NewError(CodeInvalidArgument, "duplicate --session-id flag")
+			}
 			raw := strings.TrimPrefix(a, "--session-id=")
 			id, err := strconv.ParseUint(raw, 10, 64)
 			if err != nil {
@@ -261,6 +293,64 @@ func runRate(ctx context.Context, client *Client, args []string, stdout, stderr 
 	}
 	if res.Status != nil {
 		fmt.Fprintln(stdout, formatStatusLine(*res.Status))
+	}
+	return 0
+}
+
+func runVolume(ctx context.Context, client *Client, args []string, stdout, stderr io.Writer, jsonOut bool) int {
+	params, pos, err := parseGuardFlags(args)
+	if err != nil {
+		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
+	}
+	if params.IfIdle {
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "--if-idle is not valid for volume"), 2)
+	}
+	if len(pos) != 1 {
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "volume requires an integer level between 0 and 100"), 2)
+	}
+	v, err := strconv.Atoi(pos[0])
+	if err != nil || v < 0 || v > 100 {
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid volume %q (expected 0..100)", pos[0])), 2)
+	}
+	var res PlaybackCommandResult
+	if _, err := client.Call(ctx, "playback.volume", VolumeCommandParams{Volume: &v, ExpectedSessionID: params.ExpectedSessionID}, &res); err != nil {
+		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
+	}
+	if jsonOut {
+		return writeJSON(stdout, res)
+	}
+	if res.Status != nil && res.Status.Volume != nil && res.Status.Muted != nil {
+		fmt.Fprintf(stdout, "volume=%d muted=%t\n", *res.Status.Volume, *res.Status.Muted)
+	} else {
+		fmt.Fprintf(stdout, "volume=%d\n", v)
+	}
+	return 0
+}
+
+func runMute(ctx context.Context, client *Client, muted bool, args []string, stdout, stderr io.Writer, jsonOut bool) int {
+	params, pos, err := parseGuardFlags(args)
+	if err != nil {
+		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
+	}
+	if params.IfIdle {
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "--if-idle is not valid for mute/unmute"), 2)
+	}
+	if len(pos) > 0 {
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "mute/unmute takes no positional arguments"), 2)
+	}
+	var res PlaybackCommandResult
+	if _, err := client.Call(ctx, "playback.mute", MuteCommandParams{Muted: &muted, ExpectedSessionID: params.ExpectedSessionID}, &res); err != nil {
+		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
+	}
+	if jsonOut {
+		return writeJSON(stdout, res)
+	}
+	if res.Status != nil && res.Status.Volume != nil && res.Status.Muted != nil {
+		fmt.Fprintf(stdout, "volume=%d muted=%t\n", *res.Status.Volume, *res.Status.Muted)
+	} else if muted {
+		fmt.Fprintln(stdout, "muted")
+	} else {
+		fmt.Fprintln(stdout, "unmuted")
 	}
 	return 0
 }
@@ -503,7 +593,7 @@ func runFavorites(ctx context.Context, client *Client, args []string, stdout, st
 
 func runQueue(ctx context.Context, client *Client, args []string, stdout, stderr io.Writer, jsonOut bool) int {
 	if len(args) == 0 {
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "queue requires a subcommand: list | add | play-next | move | remove"), 2)
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "queue requires a subcommand: list | add | play-next | move | remove | clear"), 2)
 	}
 	sub, rest := args[0], args[1:]
 	switch sub {
@@ -556,6 +646,19 @@ func runQueue(ctx context.Context, client *Client, args []string, stdout, stderr
 			return writeJSON(stdout, res)
 		}
 		fmt.Fprintf(stdout, "moved %s to %d (queue=%d)\n", res.EpisodeID, idx, res.Total)
+		return 0
+	case "clear":
+		if len(rest) > 0 {
+			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "queue clear takes no arguments"), 2)
+		}
+		var res QueueClearResult
+		if _, err := client.Call(ctx, "queue.clear", struct{}{}, &res); err != nil {
+			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
+		}
+		if jsonOut {
+			return writeJSON(stdout, res)
+		}
+		fmt.Fprintf(stdout, "cleared %d (queue=%d)\n", res.Cleared, res.Total)
 		return 0
 	default:
 		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown queue subcommand %q", sub)), 2)
@@ -678,7 +781,7 @@ func runTranscript(ctx context.Context, client *Client, args []string, stdout, s
 
 func runDownloads(ctx context.Context, client *Client, args []string, stdout, stderr io.Writer, jsonOut bool) int {
 	if len(args) == 0 {
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "downloads requires a subcommand: list | status | add | pause | cancel"), 2)
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "downloads requires a subcommand: list | status | add | pause | cancel | stats | remove"), 2)
 	}
 	sub, rest := args[0], args[1:]
 	switch sub {
@@ -788,6 +891,148 @@ func runDownloads(ctx context.Context, client *Client, args []string, stdout, st
 	}
 }
 
+func runSleep(ctx context.Context, client *Client, args []string, stdout, stderr io.Writer, jsonOut bool) int {
+	if len(args) == 0 {
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "sleep requires a subcommand: get | set | cancel"), 2)
+	}
+	sub, rest := args[0], args[1:]
+	switch sub {
+	case "get":
+		if len(rest) > 0 {
+			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "sleep get takes no arguments"), 2)
+		}
+		var st SleepTimerStatus
+		if _, err := client.Call(ctx, "sleep.get", struct{}{}, &st); err != nil {
+			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
+		}
+		if jsonOut {
+			return writeJSON(stdout, st)
+		}
+		fmt.Fprintln(stdout, formatSleepStatusLine(st))
+		return 0
+	case "set":
+		var p SleepSetParams
+		for i := 0; i < len(rest); i++ {
+			a := rest[i]
+			switch {
+			case a == "--minutes" || strings.HasPrefix(a, "--minutes="):
+				if p.Minutes != nil {
+					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "duplicate --minutes flag"), 2)
+				}
+				raw := ""
+				if eq := strings.IndexByte(a, '='); eq >= 0 {
+					raw = a[eq+1:]
+				} else {
+					if i+1 >= len(rest) {
+						return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "--minutes requires a value"), 2)
+					}
+					i++
+					raw = rest[i]
+				}
+				v, err := strconv.Atoi(raw)
+				if err != nil {
+					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --minutes %q", raw)), 2)
+				}
+				p.Minutes = &v
+			case a == "--end-of-episode":
+				if p.EndOfEpisode {
+					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "duplicate --end-of-episode flag"), 2)
+				}
+				p.EndOfEpisode = true
+			case a == "--session-id" || strings.HasPrefix(a, "--session-id="):
+				if p.ExpectedSessionID != nil {
+					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "duplicate --session-id flag"), 2)
+				}
+				raw := ""
+				if eq := strings.IndexByte(a, '='); eq >= 0 {
+					raw = a[eq+1:]
+				} else {
+					if i+1 >= len(rest) {
+						return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "--session-id requires a value"), 2)
+					}
+					i++
+					raw = rest[i]
+				}
+				id, err := strconv.ParseUint(raw, 10, 64)
+				if err != nil {
+					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --session-id %q", raw)), 2)
+				}
+				p.ExpectedSessionID = &id
+			default:
+				return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown sleep set argument %q", a)), 2)
+			}
+		}
+		if err := p.Validate(); err != nil {
+			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
+		}
+		var res SleepMutationResult
+		if _, err := client.Call(ctx, "sleep.set", p, &res); err != nil {
+			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
+		}
+		if jsonOut {
+			return writeJSON(stdout, res)
+		}
+		fmt.Fprintln(stdout, formatSleepStatusLine(res.Timer))
+		return 0
+	case "cancel":
+		var p SleepCancelParams
+		for i := 0; i < len(rest); i++ {
+			a := rest[i]
+			switch {
+			case a == "--generation" || strings.HasPrefix(a, "--generation="):
+				if p.ExpectedGeneration != nil {
+					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "duplicate --generation flag"), 2)
+				}
+				raw := ""
+				if eq := strings.IndexByte(a, '='); eq >= 0 {
+					raw = a[eq+1:]
+				} else {
+					if i+1 >= len(rest) {
+						return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "--generation requires a value"), 2)
+					}
+					i++
+					raw = rest[i]
+				}
+				gen, err := strconv.ParseUint(raw, 10, 64)
+				if err != nil {
+					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --generation %q", raw)), 2)
+				}
+				p.ExpectedGeneration = &gen
+			default:
+				return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown sleep cancel argument %q", a)), 2)
+			}
+		}
+		var res SleepMutationResult
+		if _, err := client.Call(ctx, "sleep.cancel", p, &res); err != nil {
+			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
+		}
+		if jsonOut {
+			return writeJSON(stdout, res)
+		}
+		fmt.Fprintf(stdout, "%s (%s)\n", res.Action, formatSleepStatusLine(res.Timer))
+		return 0
+	default:
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown sleep subcommand %q", sub)), 2)
+	}
+}
+
+func formatSleepStatusLine(st SleepTimerStatus) string {
+	switch st.Mode {
+	case "timer":
+		if st.RemainingMs != nil {
+			return fmt.Sprintf("timer remaining=%s gen=%d", formatDurationShort(*st.RemainingMs), st.Generation)
+		}
+		return fmt.Sprintf("timer gen=%d", st.Generation)
+	case "end":
+		return fmt.Sprintf("end-of-episode gen=%d", st.Generation)
+	default:
+		if st.Expired {
+			return fmt.Sprintf("off (expired) gen=%d", st.Generation)
+		}
+		return fmt.Sprintf("off gen=%d", st.Generation)
+	}
+}
+
 func formatDownloadProgress(dl DownloadSummary) string {
 	if dl.TotalBytes > 0 {
 		return fmt.Sprintf("%d/%d", dl.Bytes, dl.TotalBytes)
@@ -810,40 +1055,82 @@ Playback commands:
   seek <+15s|-15s> [--session-id ID]       Relative seek on podcasts (signed offset required)
   seek-to <90s|01:30> [--session-id ID]    Absolute seek on podcasts
   rate <0.5..3.0> [--session-id ID]        Set podcast playback speed (persists podcastSpeed, matching UI [ / ])
+  volume <0..100> [--session-id ID]        Set live playback volume (persists volume preference)
+  mute [--session-id ID]                   Mute live playback
+  unmute [--session-id ID]                 Unmute live playback
+  sleep get                                Inspect current sleep timer
+  sleep set --minutes <1..1440>            Start or replace countdown sleep timer
+  sleep set --end-of-episode [--session-id ID]
+                                           Stop playback at the end of the active podcast episode
+  sleep cancel [--generation N]            Cancel the active sleep timer
   status [--follow] [--json]               Print current playback status (or stream NDJSON with --follow)
 
 Library & query commands (read-only queries run in Go without waking the WebView):
+  catalog status|sync                    Read persisted state or trigger background sync
+  stations get <uuid>
+  stations countries|languages|tags [--prefix TEXT] [--source all|favorites|history|custom] [--limit N] [--offset N]
+  stations custom add <name> <url> [--homepage URL]
+  stations custom remove <uuid>
+  history remove <uuid> | history clear
   stations search <query> [--limit N] [--offset N]
+  stations play-url <url> [--if-idle] [--session-id ID]
+  episodes play-transient <url> [--title TEXT] [--feed-url URL] [--guid GUID] [--start-at-ms N] [--if-idle] [--session-id ID]
+  episodes play-transient --playback-id ID [--start-at-ms N] [--if-idle] [--session-id ID]
   stations play <uuid> [--if-idle] [--session-id ID]
   favorites list [--limit N] [--offset N]
   favorites add|remove <uuid>
   capabilities
+  bookmarks list <episode_id> [--limit N] [--offset N]
+  bookmarks add <episode_id> --at <seconds|duration|MM:SS|HH:MM:SS> [--note TEXT] [--allow-duplicate]
+  bookmarks edit <bookmark_id> --note TEXT  Replace the full note (empty clears it)
+  bookmarks delete <bookmark_id>
+  speech task status|cancel               Inspect or cancel a runtime/model task
+  speech runtime setup                    Start native runtime setup
+  speech model prepare [model_id]         Start combined runtime and model setup
+  speech model install <model_id>         Start model and shared VAD installation
+  speech model verify|remove <model_id>   Verify or delete a model
   speech doctor|models                     Check local ASR readiness or list selectable models
   transcription fetch <episode_id>         Fetch and cache RSS captions without starting ASR
   transcription start|cancel <episode_id>  Start local ASR from zero or request cancellation
   transcription status <episode_id>        Inspect job progress and local caption coverage
   resolve <radiodesktop://...>             Match a share link locally without network access
   feeds list [query] [--limit N] [--offset N]
+  settings get
+  settings update --patch '{"appearance":"dark"}'
+  feeds refresh [feed_id]
+  feeds unsubscribe <feed_id>
+  feeds settings get <feed_id>
+  feeds settings update <feed_id> --patch '{"speed":1.5,"autoDownload":true}'
   feeds get <feed_id>
   episodes search [query] [--feed-id ID] [--view all|inbox|continue|history|saved]
                   [--status all|unplayed|progress|played] [--downloaded-only] [--limit N] [--offset N]
   episodes get <episode_id>
   episodes play <episode_id> [--start-at-ms N | --from-start] [--if-idle] [--session-id ID]
+  episodes save|unsave <episode_id>
+  episodes mark --played|--unplayed <episode_id> [episode_id ...]
+  episodes dismiss-inbox <episode_id> [episode_id ...]
   transcripts search <query> [--feed-id ID] [--episode-id ID ...] [--scope all|queue|recent]
                      [--max-episodes N] [--limit N] [--offset N]
+  podcasts categories
+  podcasts charts [--country CC] [--category ID_OR_SLUG] [--limit N] [--random]
+  podcasts channel-shows <artist_id> [--country CC] [--limit N]
+  podcasts discover <url>
   podcasts search <query> [--country CC] [--limit N]   Send search terms to Apple
   podcasts preview <candidate_id>                     Fetch public feed evidence
   podcasts subscribe <preview_id>                     Save subscription and start sync
   queue list [--limit N] [--offset N]
   queue add|play-next|remove <episode_id>
   queue move <episode_id> <index>
+  queue clear
+  downloads stats
+  downloads remove <episode_id>
   downloads list [--state STATE] [--limit N] [--offset N]
   downloads status <episode_id>
   downloads add|pause|cancel <episode_id>
   transcript [episode_id] [--from TIME] [--to TIME] [--around TIME] [--window TIME] [--limit N] [--offset N]
 
 MCP stdio bridge:
-  radio-desktop mcp [--allow-playback] [--allow-library-writes] [--allow-downloads] [--allow-transcription] [--allow-discovery] [--allow-subscriptions]
+  radio-desktop mcp                        All MCP tools are enabled by default
 
 Global flags:
   --json                                   Emit machine-readable JSON on stdout

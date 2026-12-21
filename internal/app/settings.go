@@ -53,49 +53,15 @@ type Settings struct {
 	ZenKeepAwake                 bool    `json:"zenKeepAwake"`
 }
 
-// SettingsPatch changes only supplied fields, avoiding lost updates when
-// different controls save in quick succession.
-type SettingsPatch struct {
-	Language                     *string  `json:"language,omitempty"`
-	Appearance                   *string  `json:"appearance,omitempty"`
-	Resume                       *string  `json:"resume,omitempty"`
-	AutoSyncDays                 *int     `json:"autoSyncDays,omitempty"`
-	CloseBehavior                *string  `json:"closeBehavior,omitempty"`
-	PlaybackAnimations           *bool    `json:"playbackAnimations,omitempty"`
-	ProxyMode                    *string  `json:"proxyMode,omitempty"`
-	ProxyURL                     *string  `json:"proxyURL,omitempty"`
-	PodcastCountry               *string  `json:"podcastCountry,omitempty"`
-	PodcastRefreshHours          *int     `json:"podcastRefreshHours,omitempty"`
-	PodcastSpeed                 *float64 `json:"podcastSpeed,omitempty"`
-	PodcastAutoNext              *bool    `json:"podcastAutoNext,omitempty"`
-	PodcastDownloadDir           *string  `json:"podcastDownloadDir,omitempty"`
-	PodcastMaxStorageMB          *int     `json:"podcastMaxStorageMB,omitempty"`
-	SubtitleModel                *string  `json:"subtitleModel,omitempty"`
-	SubtitleLanguage             *string  `json:"subtitleLanguage,omitempty"`
-	SubtitleThreads              *int     `json:"subtitleThreads,omitempty"`
-	SubtitleMaxSegmentSecs       *int     `json:"subtitleMaxSegmentSecs,omitempty"`
-	SubtitleModelMirror          *string  `json:"subtitleModelMirror,omitempty"`
-	SubtitleUvPath               *string  `json:"subtitleUvPath,omitempty"`
-	SubtitleFfmpegPath           *string  `json:"subtitleFfmpegPath,omitempty"`
-	SubtitleShowBar              *bool    `json:"subtitleShowBar,omitempty"`
-	SubtitleFontSize             *int     `json:"subtitleFontSize,omitempty"`
-	SubtitleFontFamily           *string  `json:"subtitleFontFamily,omitempty"`
-	CaptionOverlayEnabled        *bool    `json:"captionOverlayEnabled,omitempty"`
-	CaptionOverlayLocked         *bool    `json:"captionOverlayLocked,omitempty"`
-	CaptionOverlayFontSize       *int     `json:"captionOverlayFontSize,omitempty"`
-	CaptionOverlayOpacity        *int     `json:"captionOverlayOpacity,omitempty"`
-	CaptionOverlayBackground     *string  `json:"captionOverlayBackground,omitempty"`
-	CaptionOverlayLines          *string  `json:"captionOverlayLines,omitempty"`
-	CaptionOverlayToggleShortcut *string  `json:"captionOverlayToggleShortcut,omitempty"`
-	CaptionOverlayLockShortcut   *string  `json:"captionOverlayLockShortcut,omitempty"`
-	ZenFontScale                 *int     `json:"zenFontScale,omitempty"`
-	ZenKeepAwake                 *bool    `json:"zenKeepAwake,omitempty"`
-}
+// SettingsPatch is shared by the GUI and local control clients.
+type SettingsPatch = model.SettingsPatch
 
 type savedSettings struct {
 	Version int `json:"version"`
 	Settings
 }
+
+var errInvalidSettings = errors.New("radio:invalidSettings")
 
 var EventSettingsChanged = mygo.NewEvent[Settings]("settingsChanged")
 
@@ -164,6 +130,11 @@ func loadSettings(st *store.Store) Settings {
 }
 
 func (v Settings) validate() error {
+	for _, path := range []string{v.PodcastDownloadDir, v.SubtitleUvPath, v.SubtitleFfmpegPath} {
+		if strings.ContainsRune(path, 0) {
+			return errors.New("radio:invalidSettings")
+		}
+	}
 	if v.Language != "system" && v.Language != "en" && v.Language != "zh-CN" {
 		return errors.New("radio:invalidSettings")
 	}
@@ -245,7 +216,15 @@ func (s *Service) GetSettings() Settings {
 // UpdateSettings persists a validated patch before publishing it. Failed
 // writes leave the previous settings active.
 func (s *Service) UpdateSettings(p SettingsPatch) (Settings, error) {
+	_, next, err := s.updateSettings(p)
+	return next, err
+}
+
+// Capture both snapshots under the same lock so a concurrent GUI update
+// cannot appear in the delta reported to a control client.
+func (s *Service) updateSettings(p SettingsPatch) (Settings, Settings, error) {
 	s.settingsMu.Lock()
+	before := s.settings
 	locked := true
 	defer func() {
 		if locked {
@@ -372,24 +351,30 @@ func (s *Service) UpdateSettings(p SettingsPatch) (Settings, error) {
 		next.ZenKeepAwake = *p.ZenKeepAwake
 	}
 	if err := next.validate(); err != nil {
-		return s.settings, err
+		return before, before, errInvalidSettings
+	}
+	if next == before {
+		return before, next, nil
 	}
 	raw, err := json.Marshal(savedSettings{Version: 1, Settings: next})
 	if err != nil {
-		return s.settings, err
+		return before, before, err
 	}
 	if err = s.store.SetMeta("pref_settings", string(raw)); err != nil {
-		return s.settings, err
+		return before, before, err
 	}
 	s.settings = next
 	_ = EventSettingsChanged.Broadcast(next)
 	s.settingsMu.Unlock()
 	locked = false
-	if (p.PodcastMaxStorageMB != nil || p.PodcastDownloadDir != nil) && s.podcastMgr != nil {
-		s.podcastMgr.Wake()
+	if before.PodcastMaxStorageMB != next.PodcastMaxStorageMB || before.PodcastDownloadDir != next.PodcastDownloadDir {
+		if s.podcastMgr != nil {
+			s.podcastMgr.Wake()
+		}
+		_ = EventPodcastChanged.Broadcast("storage")
 	}
 	if s.OnSettingsChange != nil {
 		s.OnSettingsChange(next)
 	}
-	return next, nil
+	return before, next, nil
 }

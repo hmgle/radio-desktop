@@ -38,3 +38,19 @@ it("does not replace a settings event with a stale loading response", async () =
   await loading;
   expect(useSettings.getState().value.appearance).toBe("dark");
 });
+
+it("keeps a newer external update when a GUI save response arrives late", async () => {
+  const { Service, events } = await import("./mygo");
+  const { useSettings, defaultSettings } = await import("./settings");
+  vi.mocked(Service.getSettings).mockResolvedValue(defaultSettings);
+  await useSettings.getState().load();
+  let resolve!: (v: typeof defaultSettings) => void;
+  vi.mocked(Service.updateSettings).mockReturnValue(new Promise((r) => { resolve = r; }));
+  const saving = useSettings.getState().update({ appearance: "dark" });
+  await Promise.resolve();
+  const newer = { ...defaultSettings, appearance: "dark", language: "en" };
+  vi.mocked(events.settingsChanged.on).mock.calls[0]![0](newer);
+  resolve({ ...defaultSettings, appearance: "dark" });
+  await saving;
+  expect(useSettings.getState().value).toEqual(newer);
+});

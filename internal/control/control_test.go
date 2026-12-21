@@ -62,6 +62,14 @@ func TestParseOffsetsAndPositions(t *testing.T) {
 	if ms, err := ParsePositionMs("1:02:03.5"); err != nil || ms != 3723500 {
 		t.Fatalf("1:02:03.5 => %d, %v", ms, err)
 	}
+	for _, raw := range []string{"525600:01", "9223372036854775807:00", "8760:00:01"} {
+		if _, err := ParsePositionMs(raw); ErrorCode(err) != CodeInvalidArgument {
+			t.Errorf("accepted %s", raw)
+		}
+	}
+	if got, err := ParsePositionMs("525600:00"); err != nil || got != 365*24*3600000 {
+		t.Fatal(got, err)
+	}
 	if _, err := ParsePositionMs("-10s"); err == nil {
 		t.Fatal("expected negative position to be rejected")
 	}
@@ -71,6 +79,8 @@ type fakeBackend struct {
 	mu       sync.Mutex
 	posMs    int64
 	rate     float64
+	volume   int
+	muted    bool
 	state    string
 	session  uint64
 	subs     []chan PlaybackStatus
@@ -78,7 +88,7 @@ type fakeBackend struct {
 }
 
 func newFakeBackend() *fakeBackend {
-	return &fakeBackend{posMs: 60_000, rate: 1.0, state: "playing", session: 42}
+	return &fakeBackend{posMs: 60_000, rate: 1.0, volume: 80, state: "playing", session: 42}
 }
 
 func (f *fakeBackend) AppVersion() string     { return "0.7.5" }
@@ -91,6 +101,8 @@ func (f *fakeBackend) snapshotLocked() PlaybackStatus {
 	pos := f.posMs
 	dur := int64(180_000)
 	rate := f.rate
+	vol := f.volume
+	muted := f.muted
 	sid := f.session
 	return PlaybackStatus{
 		MediaKind:  &mk,
@@ -100,6 +112,8 @@ func (f *fakeBackend) snapshotLocked() PlaybackStatus {
 		PositionMs: &pos,
 		DurationMs: &dur,
 		Rate:       &rate,
+		Volume:     &vol,
+		Muted:      &muted,
 		Capabilities: PlaybackCapabilities{
 			CanPlay:    f.state != "playing",
 			CanPause:   f.state == "playing",
@@ -144,6 +158,14 @@ func (f *fakeBackend) PlaybackCommand(_ context.Context, method string, params P
 		f.posMs = *params.PositionMs
 	case "playback.rate":
 		f.rate = *params.Rate
+	case "playback.volume":
+		f.volume = *params.Volume
+		f.muted = f.volume == 0
+	case "playback.mute":
+		f.muted = *params.Muted
+		if !f.muted && f.volume == 0 {
+			f.volume = 80
+		}
 	case "playback.pause":
 		f.state = "paused"
 	case "playback.play":
@@ -423,10 +445,10 @@ func TestCLIDownloadsCommandsAndValidation(t *testing.T) {
 		return code, out.String(), errBuf.String()
 	}
 
-	// Help documents downloads and --allow-downloads.
+	// Help documents downloads and the MCP default.
 	code, out, _ := run("--help")
-	if code != 0 || !strings.Contains(out, "downloads list") || !strings.Contains(out, "--allow-downloads") {
-		t.Fatalf("help missing downloads/--allow-downloads: code=%d out=%s", code, out)
+	if code != 0 || !strings.Contains(out, "downloads list") || !strings.Contains(out, "All MCP tools are enabled by default") {
+		t.Fatalf("help missing downloads/MCP default: code=%d out=%s", code, out)
 	}
 
 	// list with --state, --limit, --offset
@@ -462,14 +484,17 @@ func TestCLIDownloadsCommandsAndValidation(t *testing.T) {
 		t.Fatalf("downloads cancel failed: code=%d method=%s out=%s err=%s", code, lastMethod, out, errOut)
 	}
 
-	// Usage validation errors (exit code 2), including no remove subcommand in v1.
+	// Usage validation errors (exit code 2).
 	for _, bad := range [][]string{
 		{"downloads"},
 		{"downloads", "list", "--state", "bogus"},
 		{"downloads", "list", "extra-arg"},
 		{"downloads", "status"},
 		{"downloads", "add"},
-		{"downloads", "remove", "ep-17"},
+		{"downloads", "remove"},
+		{"downloads", "remove", "ep-17", "ep-18"},
+		{"downloads", "stats", "extra"},
+		{"downloads", "stats", "--json", "--json"},
 	} {
 		code, _, _ := run(bad...)
 		if code != 2 {

@@ -150,6 +150,7 @@ interface RadioState {
   flushPodcastProgress: (completed?: boolean) => Promise<void>;
   togglePlay: () => void;
   setVolume: (v: number) => void;
+  setMuted: (muted: boolean) => void;
   toggleMute: () => void;
   flushVolume: () => Promise<void>;
   toggleFavorite: (station: Station) => Promise<void>;
@@ -179,6 +180,112 @@ let podcastSessionCompleted = false;
 let podcastSessionEnded = false;
 let pendingReadySeek: { episodeId: string; positionMs: number } | null = null;
 let lastNonZeroVolume = 80;
+let volumeTouched = false;
+let mutedTouched = false;
+let volumeDirty = false;
+let volumeSaveSeq = 0;
+let volumeSaveQueue: Promise<void> = Promise.resolve();
+let activeEpisodeRefreshSeq = 0;
+let episodeEventGen = 0;
+let podcastProgressEpoch = 0;
+let podcastProgressSuppressed = false;
+let loadingMarks: Map<string, boolean> | null = null;
+
+function persistVolumeStrict(): Promise<void> {
+  if (volumeTimer !== null) {
+    clearTimeout(volumeTimer);
+    volumeTimer = null;
+  }
+  const seq = ++volumeSaveSeq;
+  const target = useRadio.getState().volume;
+  const run = volumeSaveQueue
+    .catch(() => {})
+    .then(async () => {
+      await Service.setVolume(target);
+      if (seq === volumeSaveSeq) volumeDirty = false;
+    });
+  volumeSaveQueue = run;
+  return run;
+}
+
+function refreshActiveEpisode(epId: string, startSessionId: number): void {
+  if (typeof Service.podcastGetEpisode !== "function") return;
+  const seq = ++activeEpisodeRefreshSeq;
+  void Service.podcastGetEpisode(epId)
+    .then((fresh) => {
+      useRadio.setState((cur) => {
+        if (
+          seq !== activeEpisodeRefreshSeq ||
+          cur.mediaKind !== "podcast" ||
+          cur.episode?.id !== epId ||
+          cur.sessionId !== startSessionId ||
+          cur.podcastEphemeral
+        ) {
+          return cur;
+        }
+        if (
+          cur.episode.saved === fresh.saved &&
+          cur.episode.inInbox === fresh.inInbox &&
+          cur.episode.queued === fresh.queued &&
+          cur.episode.offlineAvailable === fresh.offlineAvailable &&
+          cur.episode.downloadState === fresh.downloadState &&
+          cur.episode.downloadBytes === fresh.downloadBytes &&
+          cur.episode.downloadTotalBytes === fresh.downloadTotalBytes &&
+          cur.episode.downloadSpeed === fresh.downloadSpeed &&
+          cur.episode.downloadError === fresh.downloadError
+        ) {
+          return cur;
+        }
+        return {
+          episode: {
+            ...cur.episode,
+            saved: fresh.saved,
+            inInbox: fresh.inInbox,
+            offlineAvailable: fresh.offlineAvailable,
+            downloadState: fresh.downloadState,
+            downloadBytes: fresh.downloadBytes,
+            downloadTotalBytes: fresh.downloadTotalBytes,
+            downloadSpeed: fresh.downloadSpeed,
+            downloadError: fresh.downloadError,
+            queued: fresh.queued,
+          },
+        };
+      });
+    })
+    .catch(() => {});
+}
+
+function applyExplicitEpisodeMark(episodeIds: string[], played: boolean): void {
+  if (loadingMarks) {
+    for (const id of episodeIds) {
+      loadingMarks.set(id, played);
+    }
+  }
+  const st = useRadio.getState();
+  if (st.mediaKind !== "podcast" || !st.episode || st.podcastEphemeral) return;
+  if (!episodeIds.includes(st.episode.id)) return;
+  podcastProgressEpoch++;
+  podcastSessionCompleted = played;
+  if (!played && st.playState !== "playing") {
+    podcastProgressSuppressed = true;
+  }
+  const activeEpId = st.episode.id;
+  const durMs = st.episode.observedDurationMs || st.episode.durationMs || 0;
+  const nextPosMs = played ? (durMs > 0 ? durMs : st.episode.positionMs) : 0;
+  useRadio.setState((cur) => {
+    if (cur.mediaKind !== "podcast" || !cur.episode || cur.episode.id !== activeEpId || cur.podcastEphemeral) {
+      return cur;
+    }
+    return {
+      episode: {
+        ...cur.episode,
+        completed: played,
+        positionMs: nextPosMs,
+      },
+    };
+  });
+}
+let catalogRevision = 0;
 let playbackRetry: { station: Station } | null = null;
 
 function reportPlayback(send: () => Promise<void>) {
@@ -206,9 +313,11 @@ function enqueuePodcastProgress(
   if (sessionId <= 0 || !episodeId) return podcastProgressQueue;
   const effectiveCompleted = completed || podcastSessionCompleted;
   if (effectiveCompleted) podcastSessionCompleted = true;
+  const epoch = podcastProgressEpoch;
   podcastProgressPending++;
   const next = podcastProgressQueue.then(async () => {
     try {
+      if (epoch !== podcastProgressEpoch) return;
       await Service.podcastReportProgress(sessionId, episodeId, posMs, durMs, effectiveCompleted, rate);
     } catch {
       // Best-effort periodic persistence.
@@ -245,7 +354,14 @@ const favoriteSaves = new Map<string, { queue: Promise<void>; confirmed: boolean
 type FavoriteRead = "search" | "playback";
 const favoriteReads = new Map<FavoriteRead, Map<string, boolean>>();
 
+// Deletions can arrive before a pending play/restore response.
+const removedDuringPlaybackRead = new Set<string>();
+function asTemporaryStream(station: Station): Station {
+  return { ...station, stationuuid: "", custom: false, favorite: false };
+}
+
 function trackFavoriteRead(read: FavoriteRead) {
+  if (read === "playback") removedDuringPlaybackRead.clear();
   const favorites = new Map<string, boolean>();
   for (const [uuid, save] of favoriteSaves) favorites.set(uuid, save.desired);
   favoriteReads.set(read, favorites);
@@ -257,6 +373,9 @@ function finishFavoriteRead(read: FavoriteRead, favorites: ReadonlyMap<string, b
 }
 
 function mergeFavorite(station: Station, favorites: ReadonlyMap<string, boolean>) {
+  if (favorites === favoriteReads.get("playback") && removedDuringPlaybackRead.has(station.stationuuid)) {
+    return asTemporaryStream(station);
+  }
   const favorite = favorites.get(station.stationuuid) ?? station.favorite;
   return station.favorite === favorite ? station : { ...station, favorite };
 }
@@ -448,6 +567,9 @@ async function startPodcastPlayback(
       if (seq !== playSeq) return;
     }
 
+    const startEventGen = episodeEventGen;
+    const loadMarks = new Map<string, boolean>();
+    loadingMarks = loadMarks;
     const loading = playbackQueue
       ? playbackQueue.catch(() => null).then(() => (seq === playSeq ? load() : null))
       : load();
@@ -455,6 +577,7 @@ async function startPodcastPlayback(
     const clear = () => { if (playbackQueue === loading) playbackQueue = null; };
     void loading.then(clear, clear);
     const info = (await loading) as PodcastPlayInfo | null;
+    if (loadingMarks === loadMarks) loadingMarks = null;
     if (!info) return;
     if (seq !== playSeq) {
       void Service.reportPlaybackState("idle", info.sessionId).catch(() => {});
@@ -463,8 +586,20 @@ async function startPodcastPlayback(
     pendingPlayback = false;
     activeControlRequestId = null;
     const ephemeral = Boolean(info.ephemeral);
-    podcastSessionCompleted = Boolean(info.episode.completed);
+    const markedDuringLoad = !ephemeral ? loadMarks.get(info.episode.id) : undefined;
+    const effectiveEpisode =
+      markedDuringLoad !== undefined
+        ? {
+            ...info.episode,
+            completed: markedDuringLoad,
+            positionMs: markedDuringLoad
+              ? (info.episode.observedDurationMs || info.episode.durationMs || info.episode.positionMs)
+              : 0,
+          }
+        : info.episode;
+    podcastSessionCompleted = Boolean(effectiveEpisode.completed);
     podcastSessionEnded = false;
+    podcastProgressSuppressed = false;
     const startMs =
       !fromStart && !explicitStart && !ephemeral && readySeek && readySeek.episodeId === info.episode.id
         ? readySeek.positionMs
@@ -473,7 +608,7 @@ async function startPodcastPlayback(
     useRadio.setState({
       mediaKind: "podcast",
       station: null,
-      episode: info.episode,
+      episode: effectiveEpisode,
       podcastShowSettings: info.showSettings,
       podcastOffline: info.offline,
       podcastEphemeral: ephemeral,
@@ -502,6 +637,9 @@ async function startPodcastPlayback(
       completionSec: info.showSettings.completionSeconds || 0,
     });
     startProgressTimer();
+    if (!ephemeral && episodeEventGen !== startEventGen) {
+      refreshActiveEpisode(info.episode.id, info.sessionId);
+    }
     if (!ephemeral && useSettings.getState().value.subtitleShowBar) {
       void usePodcast.getState().loadTranscript(info.episode.id);
     }
@@ -563,6 +701,8 @@ export function samplePlaybackStatus(): PlaybackStatus {
     positionMs,
     durationMs,
     rate,
+    volume: s.volume,
+    muted: s.muted,
     capabilities: {
       canPlay: effectiveState !== "playing" && effectiveState !== "connecting",
       canPause: effectiveState === "playing" || effectiveState === "connecting",
@@ -695,6 +835,61 @@ export async function handleControlRequest(req: ControlFrontendRequest): Promise
         };
       }
       s.setPodcastRate(rate);
+      return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
+    }
+    case "playback.volume": {
+      const vol = req.volume;
+      if (vol === undefined || !Number.isInteger(vol) || vol < 0 || vol > 100) {
+        return {
+          requestId: req.requestId,
+          ok: false,
+          errorCode: "invalid_argument",
+          errorMessage: "volume must be an integer between 0 and 100",
+        };
+      }
+      s.setVolume(vol);
+      try {
+        await persistVolumeStrict();
+      } catch (e) {
+        return { requestId: req.requestId, ok: false, errorCode: "internal_error", errorMessage: String(e) };
+      }
+      return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
+    }
+    case "playback.mute": {
+      const muted = req.muted;
+      if (typeof muted !== "boolean") {
+        return {
+          requestId: req.requestId,
+          ok: false,
+          errorCode: "invalid_argument",
+          errorMessage: "muted boolean is required",
+        };
+      }
+      s.setMuted(muted);
+      if (volumeDirty || volumeTimer !== null) {
+        try {
+          await persistVolumeStrict();
+        } catch (e) {
+          return { requestId: req.requestId, ok: false, errorCode: "internal_error", errorMessage: String(e) };
+        }
+      }
+      return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
+    }
+    case "stations.play_url": {
+      if (!req.url) {
+        return { requestId: req.requestId, ok: false, errorCode: "invalid_argument", errorMessage: "Stream URL required" };
+      }
+      activeControlRequestId = req.requestId;
+      void s.playURL(req.url).catch(() => {});
+      return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
+    }
+    case "episodes.play_transient": {
+      const episode = req.transient;
+      if (!episode?.url || (episode.startAtMs !== undefined && (!Number.isSafeInteger(episode.startAtMs) || episode.startAtMs < 0))) {
+        return { requestId: req.requestId, ok: false, errorCode: "invalid_argument", errorMessage: "Invalid episode or start position" };
+      }
+      activeControlRequestId = req.requestId;
+      void s.playTransientPodcastEpisode(episode);
       return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
     }
     case "episodes.play": {
@@ -932,7 +1127,7 @@ export const useRadio = create<RadioState>((set, get) => ({
         }
         break;
       case "stop":
-        if (canFlushPodcast(s) && s.episode) {
+        if (canFlushPodcast(s) && s.episode && !podcastProgressSuppressed) {
           const posMs = Math.max(0, Math.round(player.currentTimeSec() * 1000));
           const durMs = Math.max(0, Math.round(player.durationSec() * 1000));
           const rate = player.getPlaybackRate();
@@ -1282,6 +1477,7 @@ export const useRadio = create<RadioState>((set, get) => ({
   seekPodcast: (seconds) => {
     const s = get();
     if (s.mediaKind !== "podcast" || !s.episode) return;
+    podcastProgressSuppressed = false;
     player.seek(seconds);
     const targetMs = Math.max(0, Math.round(player.currentTimeSec() * 1000));
     if (!s.podcastEphemeral) {
@@ -1300,6 +1496,7 @@ export const useRadio = create<RadioState>((set, get) => ({
   skipPodcast: (deltaSeconds) => {
     const s = get();
     if (s.mediaKind !== "podcast" || !s.episode) return;
+    podcastProgressSuppressed = false;
     player.skipBy(deltaSeconds);
     const targetMs = Math.max(0, Math.round(player.currentTimeSec() * 1000));
     if (!s.podcastEphemeral) {
@@ -1327,7 +1524,7 @@ export const useRadio = create<RadioState>((set, get) => ({
 
   flushPodcastProgress: async (completed = false) => {
     const s = get();
-    if (!canFlushPodcast(s) || !s.episode) {
+    if (!canFlushPodcast(s) || !s.episode || (podcastProgressSuppressed && !completed)) {
       await podcastProgressQueue;
       return;
     }
@@ -1343,6 +1540,9 @@ export const useRadio = create<RadioState>((set, get) => ({
     if (s.playState === "connecting") {
       s.handleUICommand("stop");
       return;
+    }
+    if (s.mediaKind === "podcast" && s.playState === "paused") {
+      podcastProgressSuppressed = false;
     }
     if (s.playState === "idle" || s.playState === "failed" || s.playState === "ready") {
       if (s.mediaKind === "podcast" && s.episode) {
@@ -1365,6 +1565,9 @@ export const useRadio = create<RadioState>((set, get) => ({
   },
 
   setVolume: (volume) => {
+    volumeTouched = true;
+    mutedTouched = true;
+    volumeDirty = true;
     volume = Math.min(100, Math.max(0, Math.round(volume)));
     if (volume > 0) lastNonZeroVolume = volume;
     set({ volume, muted: volume === 0 });
@@ -1375,27 +1578,31 @@ export const useRadio = create<RadioState>((set, get) => ({
     volumeTimer = setTimeout(() => void get().flushVolume(), 500);
   },
 
-  toggleMute: () => {
+  setMuted: (muted) => {
+    mutedTouched = true;
     const s = get();
-    if (s.muted || s.volume === 0) {
-      if (s.volume === 0) {
-        s.setVolume(lastNonZeroVolume > 0 ? lastNonZeroVolume : 80);
-      } else {
-        set({ muted: false });
-        player.setMuted(false);
-      }
-    } else {
+    if (muted) {
       if (s.volume > 0) lastNonZeroVolume = s.volume;
       set({ muted: true });
       player.setMuted(true);
+      return;
+    }
+    if (s.volume === 0) {
+      s.setVolume(lastNonZeroVolume > 0 ? lastNonZeroVolume : 80);
+    } else {
+      set({ muted: false });
+      player.setMuted(false);
     }
   },
 
+  toggleMute: () => {
+    const s = get();
+    s.setMuted(!(s.muted || s.volume === 0));
+  },
+
   flushVolume: async () => {
-    if (volumeTimer === null) return;
-    clearTimeout(volumeTimer);
-    volumeTimer = null;
-    try { await Service.setVolume(get().volume); } catch (e) { notifyError(e, () => get().setVolume(get().volume)); }
+    if (volumeTimer === null && !volumeDirty) return;
+    try { await persistVolumeStrict(); } catch (e) { notifyError(e, () => get().setVolume(get().volume)); }
   },
 
   toggleFavorite: async (station) => {
@@ -1460,6 +1667,7 @@ export const useRadio = create<RadioState>((set, get) => ({
   },
 
   syncNow: () => {
+    catalogRevision++;
     set((s) => ({ syncProgress: null, status: s.status ? { ...s.status, syncing: true } : s.status }));
     Service.syncNow().catch((e) => {
       set((s) => ({ status: s.status ? { ...s.status, syncing: false } : s.status }));
@@ -1490,13 +1698,24 @@ export const useRadio = create<RadioState>((set, get) => ({
     player.onSnapshot = (snap) => {
       const s = get();
       if (snap.mode === "vod") {
+        if (snap.state === "playing") {
+          podcastProgressSuppressed = false;
+        }
         const nextEpisode =
           snap.episode && s.episode && snap.episode.id === s.episode.id
             ? {
                 ...snap.episode,
                 saved: s.episode.saved,
-                completed: s.episode.completed || snap.episode.completed,
+                completed: s.episode.completed,
                 positionMs: s.episode.positionMs,
+                queued: s.episode.queued,
+                offlineAvailable: s.episode.offlineAvailable,
+                downloadState: s.episode.downloadState,
+                downloadBytes: s.episode.downloadBytes,
+                downloadTotalBytes: s.episode.downloadTotalBytes,
+                downloadSpeed: s.episode.downloadSpeed,
+                downloadError: s.episode.downloadError,
+                inInbox: s.episode.inInbox,
               }
             : (snap.episode ?? s.episode);
         set({
@@ -1507,7 +1726,8 @@ export const useRadio = create<RadioState>((set, get) => ({
       } else {
         const current = s.station;
         const identity = snap.station?.stationuuid || snap.station?.url;
-        const sameStation = identity && identity === (current?.stationuuid || current?.url);
+        const sameStation = identity && (identity === (current?.stationuuid || current?.url)
+          || (current && !current.stationuuid && current.url === snap.station?.url));
         set({
           playState: snap.state,
           playbackError: snap.error,
@@ -1553,15 +1773,29 @@ export const useRadio = create<RadioState>((set, get) => ({
       }));
       void enqueuePodcastProgress(sessionId, ep.id, durMs, durMs, true, rate);
 
-      const sleepAtEnd = s.sleepTimer.mode === "end";
-      if (sleepAtEnd) {
-        void Service.setSleepTimer(0).then(applySleepTimer).catch(() => {});
-      }
+      const fallbackSleepAtEnd = s.sleepTimer.mode === "end";
+      const consumeSleepEnd = async (): Promise<boolean> => {
+        if (typeof Service.consumeSleepTimerEnd === "function") {
+          try {
+            const res = await Service.consumeSleepTimerEnd(sessionId);
+            applySleepTimer(res.timer);
+            return Boolean(res.consumed);
+          } catch {
+            return fallbackSleepAtEnd || get().sleepTimer.mode === "end";
+          }
+        }
+        if (fallbackSleepAtEnd) {
+          void Service.setSleepTimer(0).then(applySleepTimer).catch(() => {});
+        }
+        return fallbackSleepAtEnd;
+      };
       if (s.podcastEphemeral) {
+        void consumeSleepEnd();
         return;
       }
 
       const consumeAndAdvance = async () => {
+        const sleepAtEnd = await consumeSleepEnd();
         let nextId = "";
         if (s.podcastQueueMode) {
           try {
@@ -1616,10 +1850,39 @@ export const useRadio = create<RadioState>((set, get) => ({
     events.playbackRecovery.on(() => player.recover());
     events.sleepTimerChanged.on(applySleepTimer);
     void Service.getSleepTimer().then(applySleepTimer).catch(() => {});
+    events.podcastEpisodesMarked?.on((ev) => {
+      applyExplicitEpisodeMark(ev.episodeIds ?? [], Boolean(ev.played));
+    });
+    events.podcastChanged.on((reason: string) => {
+      if (reason !== "episodes" && reason !== "queue" && reason !== "queue_cleared" && reason !== "feeds" && reason !== "downloads") {
+        return;
+      }
+      episodeEventGen++;
+      const st = get();
+      if (st.mediaKind !== "podcast" || !st.episode || st.podcastEphemeral) return;
+      refreshActiveEpisode(st.episode.id, st.sessionId);
+    });
 
     events.icyMeta.on(applyMetadata);
+    events.radioLibraryChanged?.on(({ kind, stationUuid }) => {
+      if (kind === "removed" && stationUuid) {
+        catalogRevision++;
+        if (favoriteReads.has("playback")) removedDuringPlaybackRead.add(stationUuid);
+        if (playbackRetry?.station.stationuuid === stationUuid) playbackRetry = null;
+        set((s) => ({
+          station: s.station?.stationuuid === stationUuid ? asTemporaryStream(s.station) : s.station,
+          status: s.status?.lastStationUUID === stationUuid ? { ...s.status, lastStationUUID: "" } : s.status,
+        }));
+      }
+      if (kind !== "history" || get().source === "history") void get().refresh(true);
+    });
+    events.syncStarted?.on(() => {
+      catalogRevision++;
+      set((s) => ({ syncProgress: null, status: s.status ? { ...s.status, syncing: true } : s.status }));
+    });
     events.syncProgress.on((p: Progress) => set({ syncProgress: p }));
     events.syncDone.on((r: SyncResult) => {
+      const revision = ++catalogRevision;
       if (r.error) notifyError(r.error, () => get().syncNow(), r.userRequested ? "action" : "background");
       set((s) => ({
         syncProgress: null,
@@ -1629,7 +1892,9 @@ export const useRadio = create<RadioState>((set, get) => ({
       if (!r.error) {
         // Silent background refresh avoids wiping the current list mid-scroll.
         void get().refresh(true);
-        void Service.getStatus().then((status) => set({ status })).catch(() => {});
+        void Service.getStatus().then((status) => {
+          if (revision === catalogRevision) set({ status });
+        }).catch(() => {});
       }
     });
 
@@ -1653,17 +1918,31 @@ export const useRadio = create<RadioState>((set, get) => ({
     try {
       await useSettings.getState().load();
       const resume = useSettings.getState().value.resume;
-      const status = await Service.getStatus();
-      let volume = status.volume;
-      try {
-        const saved = localStorage.getItem(VOLUME_KEY);
-        if (saved !== null && /^\d+$/.test(saved) && Number(saved) <= 100) volume = Number(saved);
-      } catch { /* storage may be unavailable */ }
-      if (volume > 0) lastNonZeroVolume = volume;
-      set({ volume, muted: volume === 0, status });
-      player.setMuted(volume === 0);
-      player.setVolume(volume);
-      if (volume !== status.volume) void Service.setVolume(volume).catch(() => {});
+      const revision = catalogRevision;
+      let status = await Service.getStatus();
+      if (revision !== catalogRevision) status = await Service.getStatus();
+      if (!volumeTouched) {
+        let volume = status.volume;
+        try {
+          const saved = localStorage.getItem(VOLUME_KEY);
+          if (saved !== null && /^\d+$/.test(saved) && Number(saved) <= 100) volume = Number(saved);
+        } catch { /* storage may be unavailable */ }
+        if (volume > 0) lastNonZeroVolume = volume;
+        const nextMuted = mutedTouched ? get().muted : volume === 0;
+        if (!nextMuted && volume === 0) {
+          volume = lastNonZeroVolume > 0 ? lastNonZeroVolume : 80;
+          try { localStorage.setItem(VOLUME_KEY, String(volume)); } catch { /* storage may be unavailable */ }
+        }
+        set({ volume, muted: nextMuted, status });
+        player.setMuted(nextMuted);
+        player.setVolume(volume);
+        if (volume !== status.volume) {
+          volumeDirty = true;
+          void persistVolumeStrict().catch(() => {});
+        }
+      } else {
+        set({ status });
+      }
 
       const validSources: Source[] = [
         "all", "favorites", "history", "custom",
@@ -1715,7 +1994,7 @@ export const useRadio = create<RadioState>((set, get) => ({
           const favorites = trackFavoriteRead("playback");
           try {
             const info = await Service.getPlayInfo(status.lastStationUUID);
-            if (info.candidates.length > 0 && restore === restoreSeq) {
+            if (info.candidates.length > 0 && restore === restoreSeq && !removedDuringPlaybackRead.has(info.station.stationuuid)) {
               const station = mergeFavorite(info.station, favorites);
               if (resume === "play") await get().playStation(station);
               else {

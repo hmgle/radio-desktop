@@ -10,6 +10,18 @@ import (
 	"strings"
 )
 
+func patchFlag(args []string) json.RawMessage {
+	if len(args) == 2 && args[0] == "--patch" {
+		return json.RawMessage(args[1])
+	}
+	if len(args) == 1 {
+		if value, ok := strings.CutPrefix(args[0], "--patch="); ok {
+			return json.RawMessage(value)
+		}
+	}
+	return nil
+}
+
 // Parse flags on either side of the query, matching the existing ctl syntax.
 func parsePodcastArgs(args []string) (string, any, error) {
 	bad := invalidArgument("invalid podcast command or arguments (see ctl --help)")
@@ -19,6 +31,18 @@ func parsePodcastArgs(args []string) (string, any, error) {
 	if len(args) < 2 {
 		return "", nil, bad
 	}
+	if args[0] == "stations" && args[1] == "play-url" {
+		return parseTemporaryPlay("stations.play_url", args[2:])
+	}
+	if args[0] == "episodes" && args[1] == "play-transient" {
+		return parseTemporaryPlay("episodes.play_transient", args[2:])
+	}
+	if args[0] == "catalog" || args[0] == "history" || args[0] == "stations" {
+		return parseRadioArgs(args)
+	}
+	if args[0] == "bookmarks" {
+		return parseBookmarkCommand(args)
+	}
 	if args[0] == "resolve" {
 		if len(args) != 2 || strings.TrimSpace(args[1]) == "" || strings.HasPrefix(args[1], "-") {
 			return "", nil, bad
@@ -26,6 +50,34 @@ func parsePodcastArgs(args []string) (string, any, error) {
 		return "links.resolve", LinkParams{Link: args[1]}, nil
 	}
 	method := args[0] + "." + args[1]
+	switch method {
+	case "podcasts.categories", "podcasts.charts", "podcasts.channel-shows", "podcasts.discover":
+		return parseBrowseArgs(method, args[2:])
+	}
+	if args[0] == "speech" && len(args) >= 3 {
+		method += "." + args[2]
+		switch method {
+		case "speech.task.status", "speech.task.cancel", "speech.runtime.setup":
+			if len(args) != 3 {
+				return "", nil, bad
+			}
+			return method, struct{}{}, nil
+		case "speech.model.install", "speech.model.verify", "speech.model.remove", "speech.model.prepare":
+			var p SpeechModelParams
+			if len(args) == 4 {
+				p.ModelID = &args[3]
+			} else if len(args) != 3 {
+				return "", nil, bad
+			}
+			return method, p, p.validate(method)
+		default:
+			return "", nil, bad
+		}
+	}
+	if method == "feeds.settings" && len(args) >= 3 {
+		method += "." + args[2]
+		args = args[1:]
+	}
 	fs := flag.NewFlagSet(method, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var search SearchParams
@@ -35,7 +87,33 @@ func parsePodcastArgs(args []string) (string, any, error) {
 	var directory DirectoryParams
 	var one bool
 	switch method {
-	case "speech.doctor", "speech.models":
+	case "feeds.refresh", "feeds.unsubscribe", "feeds.settings.get", "feeds.settings.update":
+		var rawPatch json.RawMessage
+		var p FeedMaintenanceParams
+		rest := args[2:]
+		if method == "feeds.settings.update" {
+			if len(rest) < 2 {
+				return "", nil, bad
+			}
+			rawPatch = patchFlag(rest[1:])
+			rest = rest[:1]
+		}
+		if len(rest) == 1 && !strings.HasPrefix(rest[0], "-") {
+			p.FeedID = rest[0]
+		} else if len(rest) != 0 || method != "feeds.refresh" {
+			return "", nil, bad
+		}
+		err := p.validate(method, rawPatch)
+		return method, p, err
+	case "settings.update":
+		patch, err := decodeSettingsPatch(patchFlag(args[2:]))
+		return method, SettingsParams{Patch: patch}, err
+	case "downloads.remove":
+		if len(args) != 3 || strings.HasPrefix(args[2], "-") || strings.TrimSpace(args[2]) == "" {
+			return "", nil, bad
+		}
+		return method, EpisodeParams{EpisodeID: args[2]}, nil
+	case "settings.get", "downloads.stats", "speech.doctor", "speech.models":
 		if len(args) != 2 {
 			return "", nil, bad
 		}
@@ -78,6 +156,71 @@ func parsePodcastArgs(args []string) (string, any, error) {
 			play.ExpectedSessionID = &n
 			return err
 		})
+	case "episodes.save", "episodes.unsave":
+		one = true
+	case "episodes.mark":
+		var played, unplayed bool
+		var playedCount, unplayedCount int
+		fs.BoolFunc("played", "", func(raw string) error {
+			if playedCount > 0 {
+				return bad
+			}
+			v, err := strconv.ParseBool(raw)
+			if err != nil {
+				return bad
+			}
+			playedCount++
+			played = v
+			return nil
+		})
+		fs.BoolFunc("unplayed", "", func(raw string) error {
+			if unplayedCount > 0 {
+				return bad
+			}
+			v, err := strconv.ParseBool(raw)
+			if err != nil {
+				return bad
+			}
+			unplayedCount++
+			unplayed = v
+			return nil
+		})
+		var ids []string
+		for rest := args[2:]; len(rest) > 0; {
+			if rest[0] == "--" {
+				ids = append(ids, rest[1:]...)
+				break
+			}
+			if !strings.HasPrefix(rest[0], "--") {
+				ids = append(ids, rest[0])
+				rest = rest[1:]
+				continue
+			}
+			if err := fs.Parse(rest); err != nil {
+				return "", nil, bad
+			}
+			rest = fs.Args()
+		}
+		if played == unplayed {
+			return "", nil, invalidArgument("episodes mark requires exactly one of --played or --unplayed")
+		}
+		p := EpisodeMarkParams{EpisodeIDs: ids, Played: &played}
+		return "episodes.mark", p, p.Validate()
+	case "episodes.dismiss-inbox":
+		var ids []string
+		for rest := args[2:]; len(rest) > 0; {
+			if rest[0] == "--" {
+				ids = append(ids, rest[1:]...)
+				break
+			}
+			if strings.HasPrefix(rest[0], "--") {
+				return "", nil, bad
+			}
+			ids = append(ids, rest[0])
+			rest = rest[1:]
+		}
+		p := EpisodeDismissInboxParams{EpisodeIDs: ids}
+		return "episodes.dismiss_inbox", p, p.Validate()
 	case "transcription.start", "transcription.fetch", "transcription.cancel", "transcription.status", "feeds.get", "episodes.get", "podcasts.preview", "podcasts.subscribe":
 		one = true
 	default:
@@ -127,6 +270,10 @@ func parsePodcastArgs(args []string) (string, any, error) {
 		return method, search, nil
 	case "feeds.get":
 		return method, FeedParams{FeedID: q}, nil
+	case "episodes.save", "episodes.unsave":
+		saved := method == "episodes.save"
+		p := EpisodeSaveParams{EpisodeID: q, Saved: &saved}
+		return "episodes.save", p, p.Validate()
 	case "transcription.start", "transcription.fetch", "transcription.cancel", "transcription.status", "episodes.get":
 		return method, EpisodeParams{EpisodeID: q}, nil
 	case "podcasts.preview":

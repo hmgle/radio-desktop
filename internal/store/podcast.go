@@ -69,6 +69,46 @@ func (s *Store) SavePodcastShowSettings(feedID string, cfg model.PodcastShowSett
 	return cfg, nil
 }
 
+// PatchPodcastShowSettings serializes read-modify-write against other patches,
+// full saves and unsubscriptions using the store's immediate transactions.
+func (s *Store) PatchPodcastShowSettings(ctx context.Context, feedID string, patch model.PodcastShowSettingsPatch) (model.PodcastShowSettings, error) {
+	var cfg model.PodcastShowSettings
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return cfg, err
+	}
+	defer tx.Rollback()
+	feed, err := getPodcastFeedTx(tx, feedID)
+	if err != nil {
+		return cfg, err
+	}
+	if !feed.Subscribed {
+		return cfg, ErrPodcastNotFound
+	}
+	key := "podcast_settings:" + feedID
+	var raw string
+	err = tx.QueryRow("SELECT value FROM meta WHERE key = ?", key).Scan(&raw)
+	if err == nil {
+		if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+			return cfg, err
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return cfg, err
+	}
+	patch.Apply(&cfg)
+	if err := cfg.Validate(); err != nil {
+		return cfg, err
+	}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		return cfg, err
+	}
+	if _, err := tx.Exec("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, string(data)); err != nil {
+		return cfg, err
+	}
+	return cfg, tx.Commit()
+}
+
 // ---- feeds & subscriptions ----
 
 // ListPodcastFeeds returns all subscribed podcast feeds with unplayed counts.
@@ -570,6 +610,9 @@ func (s *Store) UnsubscribePodcast(feedID string) error {
 	feed, err := getPodcastFeedTx(tx, feedID)
 	if err != nil {
 		return err
+	}
+	if !feed.Subscribed {
+		return ErrPodcastNotFound
 	}
 	feed.Subscribed = false
 	feed.Revision++
@@ -1793,6 +1836,10 @@ func (s *Store) ListPodcastBookmarks(episodeID string) ([]model.PodcastBookmark,
 	if err != nil {
 		return nil, err
 	}
+	return scanBookmarks(rows)
+}
+
+func scanBookmarks(rows *sql.Rows) ([]model.PodcastBookmark, error) {
 	defer rows.Close()
 	out := make([]model.PodcastBookmark, 0)
 	for rows.Next() {
@@ -1803,52 +1850,6 @@ func (s *Store) ListPodcastBookmarks(episodeID string) ([]model.PodcastBookmark,
 		out = append(out, b)
 	}
 	return out, rows.Err()
-}
-
-// AddPodcastBookmark creates a new timestamped bookmark on an episode.
-func (s *Store) AddPodcastBookmark(episodeID string, positionMs int64, note string) (model.PodcastBookmark, error) {
-	if _, err := s.GetPodcastEpisode(episodeID); err != nil {
-		return model.PodcastBookmark{}, err
-	}
-	if positionMs < 0 {
-		positionMs = 0
-	}
-	b := model.PodcastBookmark{
-		ID:         uuid.NewString(),
-		EpisodeID:  episodeID,
-		PositionMs: positionMs,
-		Note:       strings.TrimSpace(note),
-	}
-	if _, err := s.db.Exec("INSERT INTO podcast_bookmarks(id, episode_id, position_ms, note) VALUES(?, ?, ?, ?)", b.ID, b.EpisodeID, b.PositionMs, b.Note); err != nil {
-		return model.PodcastBookmark{}, err
-	}
-	return b, nil
-}
-
-// UpdatePodcastBookmark edits a bookmark's note.
-func (s *Store) UpdatePodcastBookmark(bookmarkID, note string) error {
-	res, err := s.db.Exec("UPDATE podcast_bookmarks SET note = ? WHERE id = ?", strings.TrimSpace(note), bookmarkID)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrPodcastNotFound
-	}
-	return nil
-}
-
-// DeletePodcastBookmark deletes a bookmark by ID.
-func (s *Store) DeletePodcastBookmark(bookmarkID string) error {
-	res, err := s.db.Exec("DELETE FROM podcast_bookmarks WHERE id = ?", bookmarkID)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrPodcastNotFound
-	}
-	return nil
 }
 
 // ---- downloads ----

@@ -1966,3 +1966,41 @@ func TestPodcastDirectRSSTimeoutFallsBackToAppleWithoutDoubleFetch(t *testing.T)
 		t.Fatalf("expected Apple Lookup fallback during refresh, got %d hits", got)
 	}
 }
+
+func TestDesktopBookmarkNotifications(t *testing.T) {
+	s, _, episodes := setupPodcastTestService(t, []model.PodcastEpisode{{Title: "A", URL: "https://example.org/audio"}})
+	id := episodes[0].ID
+	var events []string
+	s.bookmarkChangeHook = func(ev PodcastBookmarksChanged) {
+		if ev.EpisodeID != id {
+			t.Fatal(ev)
+		}
+		rows, err := s.PodcastListBookmarks(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) == 0 {
+			events = append(events, "deleted")
+		} else {
+			events = append(events, rows[0].Note)
+		}
+	}
+	b, err := s.PodcastAddBookmark(id, 0, "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, note := range []string{" one ", "two"} {
+		if err := s.PodcastEditBookmark(b.ID, note); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.PodcastDeleteBookmark(b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PodcastDeleteBookmark(b.ID); err == nil {
+		t.Fatal("missing bookmark deleted")
+	}
+	if len(events) != 3 || events[0] != "one" || events[1] != "two" || events[2] != "deleted" {
+		t.Fatal(events)
+	}
+}

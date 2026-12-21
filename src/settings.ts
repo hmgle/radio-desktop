@@ -35,7 +35,7 @@ export const useSettings = create<SettingsState>((set) => ({
   load: async () => {
     if (!initialized) {
       initialized = true;
-      events.settingsChanged.on((value) => { revision++; set({ value, ready: true }); });
+      events.settingsChanged.on((value) => { revision++; set({ value, ready: true, error: "" }); });
     }
     const seq = revision;
     try {
@@ -51,9 +51,12 @@ export const useSettings = create<SettingsState>((set) => ({
     set({ saving: true, error: "" });
     const task = queue.then(async () => {
       try {
+        const seq = revision;
         const value = await Service.updateSettings(patch);
-        revision++;
-        set({ value, error: "" });
+        if (revision === seq) {
+          revision++;
+          set({ value, error: "" });
+        }
       } catch (e) {
         set({ error: String(e) });
         notifyError(e, () => useSettings.getState().update(patch));

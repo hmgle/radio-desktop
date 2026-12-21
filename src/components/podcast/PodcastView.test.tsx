@@ -71,6 +71,7 @@ vi.mock("../../mygo", () => ({
   Service: serviceMock,
   events: {
     sleepTimerChanged: { on: vi.fn(() => () => {}) },
+    podcastBookmarksChanged: { on: vi.fn(() => () => {}) },
     podcastChanged: { on: vi.fn(() => () => {}) },
     podcastDownloadProgress: { on: vi.fn(() => () => {}) },
   },

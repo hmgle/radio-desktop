@@ -36,7 +36,9 @@ const (
 // Events pushed to the frontend. Subscribe with the generated client.
 var (
 	// EventICYMeta carries ICY name/genre/title of the playing stream.
-	EventICYMeta = mygo.NewEvent[PlaybackMeta]("icyMeta")
+	EventICYMeta             = mygo.NewEvent[PlaybackMeta]("icyMeta")
+	EventSyncStarted         = mygo.NewEvent[bool]("syncStarted")
+	EventRadioLibraryChanged = mygo.NewEvent[RadioLibraryChange]("radioLibraryChanged")
 	// EventSyncProgress reports catalog sync page progress.
 	EventSyncProgress = mygo.NewEvent[directory.Progress]("syncProgress")
 	// EventSyncDone fires when a sync finishes (Error == "" on success).
@@ -120,6 +122,7 @@ type Service struct {
 	// Optional test hooks for deterministic concurrency & lifecycle tests.
 	subtitleCheckFn    func(ctx context.Context, cfg speech.Config) error
 	subtitleGenerateFn func(ctx context.Context, params podcast.ProgressiveParams) ([]model.PodcastTranscriptCue, error)
+	bookmarkChangeHook func(PodcastBookmarksChanged)
 	subtitleCuesHook   func(ev PodcastSubtitleCuesEvent)
 	subtitleStateHook  func(st PodcastSubtitleState)
 
@@ -141,9 +144,11 @@ type Service struct {
 	settingsMu       sync.Mutex
 	settings         Settings
 
-	sleepMu    sync.Mutex
-	sleepTimer *time.Timer
-	sleepState SleepTimer
+	sleepMu                   sync.Mutex
+	sleepTimer                *time.Timer
+	sleepState                SleepTimer
+	sleepEndSessionID         uint64
+	consumedSleepEndSessionID uint64
 
 	deepLinkMu sync.Mutex
 	deepLinks  []string
@@ -347,6 +352,11 @@ func (s *Service) isCurrentStation(uuid string) bool {
 
 // ---- custom stations ----
 
+type RadioLibraryChange struct {
+	Kind        string `json:"kind"`
+	StationUUID string `json:"stationUuid,omitempty"`
+}
+
 // AddCustomStation adds a user-defined station.
 func (s *Service) AddCustomStation(name, url, homepage string) (model.Station, error) {
 	name = strings.TrimSpace(name)
@@ -366,16 +376,34 @@ func (s *Service) AddCustomStation(name, url, homepage string) (model.Station, e
 		return model.Station{}, err
 	}
 	st.TagsList = st.TagList()
+	EventRadioLibraryChanged.Broadcast(RadioLibraryChange{Kind: "added", StationUUID: st.StationUUID})
 	return st, nil
 }
 
 // RemoveCustomStation deletes a user-defined station.
 func (s *Service) RemoveCustomStation(uuid string) error {
+	// Serialize deletion with selection and preference writes. Keep the stream
+	// running as a temporary URL, without a dangling library identity.
+	s.lastStationMu.Lock()
 	err := s.store.RemoveCustomStation(uuid)
-	if err == nil && s.isCurrentStation(uuid) {
+	if err != nil {
+		s.lastStationMu.Unlock()
+		return err
+	}
+	s.mu.Lock()
+	current := s.currentUUID == uuid
+	if current {
+		s.currentUUID = ""
+		st := &s.selected.Station
+		st.StationUUID, st.Custom, st.Favorite = "", false, false
+	}
+	s.mu.Unlock()
+	s.lastStationMu.Unlock()
+	if current {
 		s.uiChanged()
 	}
-	return err
+	EventRadioLibraryChanged.Broadcast(RadioLibraryChange{Kind: "removed", StationUUID: uuid})
+	return nil
 }
 
 // ---- playback ----
@@ -402,6 +430,19 @@ func (s *Service) playInfo(uuid string) (PlayInfo, error) {
 // The frontend reports its chosen candidate before ICY starts, then plays
 // Candidates in order.
 func (s *Service) PlayStation(uuid string) (PlayInfo, error) {
+	info, err := s.selectStation(uuid)
+	if err != nil {
+		return PlayInfo{}, err
+	}
+	s.np.announce()
+	s.powerChanged()
+	s.uiChanged()
+	return s.preparePlayInfo(info), nil
+}
+
+func (s *Service) selectStation(uuid string) (PlayInfo, error) {
+	s.lastStationMu.Lock()
+	defer s.lastStationMu.Unlock()
 	info, err := s.playInfo(uuid)
 	if err != nil {
 		return PlayInfo{}, err
@@ -412,26 +453,17 @@ func (s *Service) PlayStation(uuid string) (PlayInfo, error) {
 	if err := s.selectPlayback(&info); err != nil {
 		return PlayInfo{}, err
 	}
-	s.np.announce()
-	s.powerChanged()
-	s.uiChanged()
-	s.saveLastStation(info.SessionID, uuid)
-	return s.preparePlayInfo(info), nil
-}
-
-func (s *Service) saveLastStation(sessionID uint64, uuid string) {
-	s.lastStationMu.Lock()
-	defer s.lastStationMu.Unlock()
 	s.mu.Lock()
-	stale := s.sessionID != sessionID
+	stale := s.sessionID != info.SessionID
 	s.mu.Unlock()
 	if stale {
-		return
+		return info, nil
 	}
 	if err := s.store.SetMeta("pref_last_station", uuid); err != nil {
 		log.Printf("save last station: %v", err)
 	}
 	_ = s.store.SetMeta("pref_last_media_kind", "radio")
+	return info, nil
 }
 
 // PlayURL plays an arbitrary stream URL without adding it to the catalog.
@@ -553,6 +585,20 @@ func (s *Service) SetVolume(volume int) error {
 	return s.store.SetMeta("pref_volume", strconv.Itoa(volume))
 }
 
+// Match the writer lock so a status request cannot mix two selections.
+func (s *Service) lastSelection() (station, episode, kind string, err error) {
+	s.lastStationMu.Lock()
+	defer s.lastStationMu.Unlock()
+	if station, _, err = s.store.GetMeta("pref_last_station"); err != nil {
+		return
+	}
+	if episode, _, err = s.store.GetMeta("pref_last_episode"); err != nil {
+		return
+	}
+	kind, _, err = s.store.GetMeta("pref_last_media_kind")
+	return
+}
+
 // GetStatus returns the startup snapshot: volume, last station, sync state.
 func (s *Service) GetStatus() (Status, error) {
 	vol := defaultVolume
@@ -563,13 +609,17 @@ func (s *Service) GetStatus() (Status, error) {
 			vol = min(100, max(0, n))
 		}
 	}
-	lastUUID, _, _ := s.store.GetMeta("pref_last_station")
-	lastEpisodeID, _, _ := s.store.GetMeta("pref_last_episode")
-	lastMediaKind, _, _ := s.store.GetMeta("pref_last_media_kind")
+	lastUUID, lastEpisodeID, lastMediaKind, err := s.lastSelection()
+	if err != nil {
+		return Status{}, err
+	}
 	if lastMediaKind != "podcast" {
 		lastMediaKind = "radio"
 	}
-	lastSource, _, _ := s.store.GetMeta("pref_last_source")
+	lastSource, _, err := s.store.GetMeta("pref_last_source")
+	if err != nil {
+		return Status{}, err
+	}
 	if !validSource(lastSource) {
 		lastSource = "all"
 	}
@@ -577,7 +627,10 @@ func (s *Service) GetStatus() (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	lastSync, _ := s.lastSyncTime()
+	lastSync, err := s.lastSyncTime()
+	if err != nil {
+		return Status{}, err
+	}
 	var lastSyncAt int64
 	if !lastSync.IsZero() {
 		lastSyncAt = lastSync.Unix()
@@ -614,17 +667,18 @@ func broadcastSyncDone(result SyncResult) {
 	EventSyncDone.Broadcast(result)
 }
 
-func (s *Service) startSync(userRequested bool, done func(SyncResult)) {
+func (s *Service) startSync(userRequested bool, done func(SyncResult)) bool {
 	s.mu.Lock()
 	if s.syncing || s.closing {
 		s.mu.Unlock()
-		return
+		return false
 	}
 	s.syncing = true
 	s.workers.Add(1)
 	s.mu.Unlock()
 	s.powerChanged()
 
+	EventSyncStarted.Broadcast(userRequested)
 	publish := func(result SyncResult) {
 		result.UserRequested = userRequested
 		if s.ctx.Err() == nil {
@@ -643,6 +697,7 @@ func (s *Service) startSync(userRequested bool, done func(SyncResult)) {
 		s.powerChanged()
 		publish(result)
 	}()
+	return true
 }
 
 func (s *Service) sync(ctx context.Context, publish func(SyncResult)) SyncResult {
@@ -840,7 +895,15 @@ func shouldStartupSync(size int, last time.Time, days int, now time.Time) bool {
 }
 
 // ClearHistory deletes listening records and preserves the current selection.
-func (s *Service) ClearHistory() error { return s.store.ClearHistory() }
+func (s *Service) ClearHistory() error { _, err := s.deleteHistory(nil); return err }
 
 // RemoveHistory removes one station's listening records without changing playback.
-func (s *Service) RemoveHistory(uuid string) error { return s.store.RemoveHistory(uuid) }
+func (s *Service) RemoveHistory(uuid string) error { _, err := s.deleteHistory(&uuid); return err }
+
+func (s *Service) deleteHistory(uuid *string) (int64, error) {
+	n, err := s.store.DeleteHistory(uuid)
+	if err == nil && n > 0 {
+		EventRadioLibraryChanged.Broadcast(RadioLibraryChange{Kind: "history"})
+	}
+	return n, err
+}

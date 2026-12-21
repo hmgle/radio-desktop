@@ -771,20 +771,31 @@ func (m *Manager) VerifyModel(ctx context.Context, cfg Config, modelID string) e
 
 // RemoveModel deletes the local directory for modelID (retaining shared silero-vad).
 func (m *Manager) RemoveModel(cfg Config, modelID string) error {
-	cfg = cfg.normalized()
+	_, err := m.RemoveModelWithOutcome(cfg, modelID)
+	return err
+}
+
+// RemoveModelWithOutcome checks for a directory (including partial downloads)
+// and removes it under the same exclusive lock. Never accept a raw path or VAD ID.
+func (m *Manager) RemoveModelWithOutcome(cfg Config, modelID string) (bool, error) {
 	if _, err := m.required(modelID); err != nil {
-		return err
+		return false, err
 	}
 	lock, err := acquireLock(RootDir(cfg.DataDir), true)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer lock.Unlock()
 	dir := ModelDir(cfg.DataDir, modelID)
-	if err := os.RemoveAll(dir); err != nil {
-		return err
+	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
 	}
-	return nil
+	if err := os.RemoveAll(dir); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // CheckAvailable performs a fast pre-flight check (shared lock + native runtime + model presence).

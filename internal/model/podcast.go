@@ -76,6 +76,50 @@ type PodcastShowSettings struct {
 	AutoCleanup       bool    `json:"autoCleanup"`
 }
 
+// PodcastShowSettingsPatch distinguishes omitted fields from explicit zero values.
+type PodcastShowSettingsPatch struct {
+	Speed             *float64 `json:"speed,omitempty"`
+	Sort              *string  `json:"sort,omitempty"`
+	SkipBack          *int     `json:"skipBack,omitempty"`
+	SkipForward       *int     `json:"skipForward,omitempty"`
+	SkipIntro         *int     `json:"skipIntro,omitempty"`
+	SkipOutro         *int     `json:"skipOutro,omitempty"`
+	CompletionSeconds *int     `json:"completionSeconds,omitempty"`
+	AutoDownload      *bool    `json:"autoDownload,omitempty"`
+	AutoCleanup       *bool    `json:"autoCleanup,omitempty"`
+}
+
+// Apply merges only supplied values into the current show preferences.
+func (p PodcastShowSettingsPatch) Apply(cfg *PodcastShowSettings) {
+	if p.Speed != nil {
+		cfg.Speed = *p.Speed
+	}
+	if p.Sort != nil {
+		cfg.Sort = *p.Sort
+	}
+	if p.SkipBack != nil {
+		cfg.SkipBack = *p.SkipBack
+	}
+	if p.SkipForward != nil {
+		cfg.SkipForward = *p.SkipForward
+	}
+	if p.SkipIntro != nil {
+		cfg.SkipIntro = *p.SkipIntro
+	}
+	if p.SkipOutro != nil {
+		cfg.SkipOutro = *p.SkipOutro
+	}
+	if p.CompletionSeconds != nil {
+		cfg.CompletionSeconds = *p.CompletionSeconds
+	}
+	if p.AutoDownload != nil {
+		cfg.AutoDownload = *p.AutoDownload
+	}
+	if p.AutoCleanup != nil {
+		cfg.AutoCleanup = *p.AutoCleanup
+	}
+}
+
 // ValidPodcastSpeed reports whether rate is within [0.5, 3.0].
 func ValidPodcastSpeed(rate float64) bool {
 	return !math.IsNaN(rate) && !math.IsInf(rate, 0) && rate >= 0.5 && rate <= 3.0
@@ -403,11 +447,16 @@ type PodcastEpisodePage struct {
 
 // PodcastDownloadStats summarizes offline podcast storage usage.
 type PodcastDownloadStats struct {
-	Downloads      int    `json:"downloads"`
-	Completed      int    `json:"completed"`
-	Bytes          int64  `json:"bytes"`
-	AvailableBytes int64  `json:"availableBytes"`
-	Directory      string `json:"directory"`
+	CompletedBytes         int64  `json:"completedBytes,omitempty"`
+	Active                 int    `json:"active,omitempty"`
+	ActiveBytes            int64  `json:"activeBytes,omitempty"`
+	PlayedReclaimable      int    `json:"playedReclaimable,omitempty"`
+	PlayedReclaimableBytes int64  `json:"playedReclaimableBytes,omitempty"`
+	Downloads              int    `json:"downloads"`
+	Completed              int    `json:"completed"`
+	Bytes                  int64  `json:"bytes"`
+	AvailableBytes         int64  `json:"availableBytes"`
+	Directory              string `json:"directory"`
 }
 
 // PodcastDownloadUsage pairs a persisted download record with playback/queue state
