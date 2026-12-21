@@ -123,7 +123,7 @@ it("keeps focus inside the details and restores the player trigger on Escape", (
 it("shows playback failures and keeps the controls usable", () => {
   useRadio.setState({ playState: "failed", playbackError: "radio:errorNetwork" });
   render(<NowPlayingLayer />);
-  expect(screen.getByText(/Cannot connect to the station/)).toBeTruthy();
+  expect(screen.getByText(/Cannot connect to the audio source/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Play" }));
   expect(useRadio.getState().togglePlay).toHaveBeenCalledOnce();
   fireEvent.change(screen.getByRole("slider", { name: "Volume" }), { target: { value: "42" } });

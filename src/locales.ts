@@ -284,9 +284,17 @@ export interface Messages {
    */
   errorAborted(): string;
   /**
-   * `Cannot connect to the station. Retry or choose another station.`
+   * `Cannot connect to the audio source. Please retry.`
    */
   errorNetwork(): string;
+  /**
+   * `Audio server returned an HTTP error`
+   */
+  errorHttp(): string;
+  /**
+   * `The server did not return valid audio.`
+   */
+  errorNonMedia(): string;
   /**
    * `Cannot decode the audio. Retry or choose another station.`
    */
@@ -2444,6 +2452,8 @@ const catalog = createCatalog<Messages>({
     "clearFilter": [],
     "errorAborted": [],
     "errorNetwork": [],
+    "errorHttp": [],
+    "errorNonMedia": [],
     "errorDecode": [],
     "errorUnsupported": [],
     "errorLoad": [],
@@ -3036,7 +3046,9 @@ const catalog = createCatalog<Messages>({
       "noMatches": "No matches",
       "clearFilter": "Clear filter",
       "errorAborted": "Audio loading was aborted.",
-      "errorNetwork": "Cannot connect to the station. Retry or choose another station.",
+      "errorNetwork": "Cannot connect to the audio source. Please retry.",
+      "errorHttp": "Audio server returned an HTTP error",
+      "errorNonMedia": "The server did not return valid audio.",
       "errorDecode": "Cannot decode the audio. Retry or choose another station.",
       "errorUnsupported": "This audio format is not supported on your system.",
       "errorLoad": "Cannot load audio. Retry or choose another station.",
@@ -3628,9 +3640,11 @@ const catalog = createCatalog<Messages>({
       "noMatches": "无匹配项",
       "clearFilter": "清除筛选",
       "errorAborted": "音频加载已中止",
-      "errorNetwork": "电台网络连接失败，请重试或切换电台",
+      "errorNetwork": "音频网络连接失败，请重试",
+      "errorHttp": "音频服务器返回 HTTP 错误",
+      "errorNonMedia": "服务器未返回有效的音频内容",
       "errorDecode": "音频解码失败，请重试或切换电台",
-      "errorUnsupported": "当前系统不支持此电台的音频格式",
+      "errorUnsupported": "当前系统不支持此音频格式",
       "errorLoad": "音频加载失败，请重试或切换电台",
       "errorNoURL": "该电台没有可播放的地址",
       "errorHlsTimeout": "HLS 播放器初始化超时，请重试",
