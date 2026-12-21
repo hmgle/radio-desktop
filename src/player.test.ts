@@ -5,13 +5,22 @@
  * transition is pinned down.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fetch as nativeFetch } from "@mygo-plugins/fetch";
+import type { PlaybackFallback } from "./mygo";
+
+const { probe, diagnostic } = vi.hoisted(() => ({
+  probe: vi.fn<(session: number, candidate: number, signal: AbortSignal) => Promise<PlaybackFallback>>(),
+  diagnostic: vi.fn<(session: number, candidate: number, load: number) => Promise<PlaybackFallback>>(),
+}));
 
 vi.mock("./mygo", () => ({
-  Service: { reportStarted: vi.fn().mockResolvedValue(undefined) },
+  Service: {
+    reportStarted: vi.fn().mockResolvedValue(undefined),
+    resolvePlaybackFallback: { with: ({ signal }: { signal: AbortSignal }) =>
+      (session: number, candidate: number) => probe(session, candidate, signal) },
+    playbackRelayFailure: { with: () => diagnostic },
+  },
 }));
 vi.mock("./hls", () => ({ attachHls: vi.fn(() => ({ destroy: vi.fn() })), supportsHls: vi.fn(() => true) }));
-vi.mock("@mygo-plugins/fetch", () => ({ fetch: vi.fn() }));
 
 // The fake element: events fire by hand, play() resolves like a
 // well-behaved stream, and rAF runs its frame immediately so fades
@@ -71,7 +80,8 @@ beforeEach(async () => {
   const { attachHls, supportsHls } = await import("./hls");
   vi.mocked(attachHls).mockClear();
   vi.mocked(supportsHls).mockReset().mockReturnValue(true);
-  vi.mocked(nativeFetch).mockReset().mockImplementation(async () => new Response(null, { headers: { "Content-Type": "audio/ogg" } }));
+  probe.mockReset().mockResolvedValue({ kind: "network-error" });
+  diagnostic.mockReset().mockResolvedValue({ kind: "" });
   snapshots = [];
   fresh.onSnapshot = (s) => snapshots.push({ state: s.state, station: s.station?.name ?? null, error: s.error });
   playerApi = fresh;
@@ -102,7 +112,7 @@ describe("player state machine", () => {
     const original = "https://station.example/stream";
     const native = "http://127.0.0.1:12345/synthetic/media";
     playerApi.play({ ...info([original]), nativeCandidates: [native] });
-    expect(audio.src).toBe(native);
+    expect(audio.src).toBe(native.replace("/synthetic", "/play/1/1/synthetic"));
   });
 
   it("prefers the Go HLS loader for relayed HLS even when native HLS is available", async () => {
@@ -125,8 +135,34 @@ describe("player state machine", () => {
     playerApi.play({ ...info([original]), nativeCandidates: [native] });
     await vi.dynamicImportSettled();
     expect(attachHls).not.toHaveBeenCalled();
-    expect(audio.src).toBe(native);
+    expect(audio.src).toBe(native.replace("/synthetic", "/play/1/1/synthetic"));
     expect(audio.playCalls).toBe(1);
+  });
+
+  it.each(["direct URL", "relay", "probe"])("retries native HLS after a network error without MSE (%s)", async (source) => {
+    const { supportsHls, attachHls } = await import("./hls");
+    vi.mocked(supportsHls).mockReturnValue(false);
+    audio.canPlayType.mockReturnValue("probably");
+    const original = source === "probe" ? "https://a/live" : "https://a/live.m3u8";
+    const native = "http://127.0.0.1:12345/synthetic/playlist.m3u8";
+    probe.mockResolvedValue({ kind: "hls" });
+    diagnostic.mockResolvedValue({ kind: "hls" });
+    playerApi.play({ ...info([original]), nativeCandidates: [source === "relay" ? native : original] });
+    await vi.dynamicImportSettled();
+    for (const delay of [1000, 3000, 0]) {
+      audio.error = { code: 2, message: "network" };
+      audio.dispatch("error");
+      audio.error = null;
+      await vi.advanceTimersByTimeAsync(delay);
+      expect(attachHls).not.toHaveBeenCalled();
+      if (delay) {
+        if (source === "relay") expect(audio.src).toContain("/synthetic/playlist.m3u8");
+        else expect(audio.src).toBe(original);
+      }
+    }
+    expect(audio.playCalls).toBe(3);
+    expect(probe).toHaveBeenCalledTimes(source === "probe" ? 1 : 0);
+    expect(snapshots.at(-1)?.error).toBe("radio:errorNetwork");
   });
 
   it("keeps the native HLS preference for automatic network settings", async () => {
@@ -140,15 +176,16 @@ describe("player state machine", () => {
     expect(audio.src).toBe(original);
   });
 
-  it("retries relayed native HLS failures through the original HLS loader", async () => {
+  it.each([2, 4])("loads the original extensionless URL with hls.js when the relay cannot rewrite HLS (code %i)", async (code) => {
     const original = "https://station.example/extensionless";
-    vi.mocked(nativeFetch).mockResolvedValue(new Response(null, { headers: { "Content-Type": "application/vnd.apple.mpegurl" } }));
+    diagnostic.mockResolvedValue({ kind: "hls" });
     playerApi.play({ ...info([original]), nativeCandidates: ["http://127.0.0.1:12345/synthetic/media"] });
-    audio.error = { code: 2, message: "native playlist rejected" };
+    audio.error = { code, message: "relay rejected playlist rewrite" };
     audio.dispatch("error");
     await vi.advanceTimersByTimeAsync(0);
     const { attachHls } = await import("./hls");
-    expect(nativeFetch).toHaveBeenCalledWith(original, expect.anything());
+    expect(diagnostic).toHaveBeenCalledWith(1, 0, 1);
+    expect(probe).not.toHaveBeenCalled();
     expect(attachHls).toHaveBeenCalledWith(audio, original, expect.any(Function));
   });
 
@@ -283,7 +320,7 @@ describe("player state machine", () => {
     expect(audio.playCalls).toBe(1); // src reloaded, not resumed in place
   });
 
-  it("falling back retries with backoff, then the next candidate, then fails", () => {
+  it("falling back retries with backoff, then the next candidate, then fails", async () => {
     vi.useFakeTimers();
     playerApi.play(info(["https://a/1", "https://a/2"]));
 
@@ -292,7 +329,7 @@ describe("player state machine", () => {
       audio.error = { code: 2, message: "network" };
       audio.dispatch("error");
       audio.error = null;
-      vi.advanceTimersByTime(10_000);
+      await vi.advanceTimersByTimeAsync(10_000);
     }
     expect(audio.src).toBe("https://a/2");
 
@@ -301,7 +338,7 @@ describe("player state machine", () => {
       audio.error = { code: 2, message: "network" };
       audio.dispatch("error");
       audio.error = null;
-      vi.advanceTimersByTime(10_000);
+      await vi.advanceTimersByTimeAsync(10_000);
     }
     expect(states().slice(-1)).toEqual(["failed"]);
     playerApi.toggle();
@@ -380,6 +417,7 @@ describe("player state machine", () => {
     playerApi.play(info(["https://a/1"]));
     await vi.advanceTimersByTimeAsync(10_000);
     expect(audio.play).toHaveBeenCalledTimes(3);
+    expect(probe).toHaveBeenCalledOnce();
     expect(states().at(-1)).toBe("failed");
   });
 
@@ -420,7 +458,7 @@ describe("player state machine", () => {
 
   it("tries hls.js when native loading rejects an extensionless HLS URL", async () => {
     const { attachHls } = await import("./hls");
-    vi.mocked(nativeFetch).mockResolvedValue(new Response(null, { headers: { "Content-Type": "application/vnd.apple.mpegurl; charset=utf-8" } }));
+    probe.mockResolvedValue({ kind: "hls" });
     playerApi.play(info(["https://a/redirect"]));
     audio.error = { code: 4, message: "unsupported" };
     audio.dispatch("error");
@@ -438,35 +476,36 @@ describe("player state machine", () => {
     audio.error = null;
     await vi.advanceTimersByTimeAsync(0);
     expect(attachHls).toHaveBeenCalledWith(audio, "https://a/live.m3u8", expect.any(Function));
-    expect(nativeFetch).not.toHaveBeenCalled();
+    expect(probe).not.toHaveBeenCalled();
   });
 
   it.each(["ogg", "flac", "mp3"])("does not send unsupported %s audio to hls.js or repeat probes", async (extension) => {
     const { attachHls } = await import("./hls");
+    probe.mockResolvedValue({ kind: "media", relayUrl: "http://127.0.0.1:1234/token/encoded/media" });
     playerApi.play(info([`https://a/live.${extension}`]));
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       audio.error = { code: 4, message: "" };
       audio.dispatch("error");
       audio.error = null;
       await vi.advanceTimersByTimeAsync(10_000);
     }
     expect(attachHls).not.toHaveBeenCalled();
-    expect(nativeFetch).toHaveBeenCalledOnce();
+    expect(probe).toHaveBeenCalledOnce();
     expect(states().at(-1)).toBe("failed");
     expect(snapshots.at(-1)?.error).toBe("radio:errorUnsupported");
   });
 
   it("limits a stalled format probe and preserves the normal retry path", async () => {
     const { attachHls } = await import("./hls");
-    vi.mocked(nativeFetch).mockImplementation((_url, options) => new Promise((_resolve, reject) => {
-      options!.signal!.addEventListener("abort", () => reject(new DOMException("timeout", "AbortError")));
+    probe.mockImplementation((_session, _candidate, signal) => new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(new DOMException("timeout", "AbortError")));
     }));
     playerApi.play(info(["https://a/unknown"]));
     audio.error = { code: 4, message: "" };
     audio.dispatch("error");
     audio.error = null;
     await vi.advanceTimersByTimeAsync(5000);
-    expect(vi.mocked(nativeFetch).mock.calls[0]![1]!.signal!.aborted).toBe(true);
+    expect(probe.mock.calls[0]![2].aborted).toBe(true);
     await vi.advanceTimersByTimeAsync(1000);
     expect(audio.playCalls).toBe(2);
     expect(attachHls).not.toHaveBeenCalled();
@@ -475,15 +514,15 @@ describe("player state machine", () => {
 
   it("cancels a format probe on stop and ignores its late HLS response", async () => {
     const { attachHls } = await import("./hls");
-    let resolve!: (response: Response) => void;
-    vi.mocked(nativeFetch).mockImplementation(() => new Promise((done) => { resolve = done; }));
+    let resolve!: (response: PlaybackFallback) => void;
+    probe.mockImplementation(() => new Promise((done) => { resolve = done; }));
     playerApi.play(info(["https://a/unknown"]));
     audio.error = { code: 4, message: "" };
     audio.dispatch("error");
     audio.error = null;
     playerApi.stop();
-    expect(vi.mocked(nativeFetch).mock.calls[0]![1]!.signal!.aborted).toBe(true);
-    resolve(new Response(null, { headers: { "Content-Type": "application/x-mpegurl" } }));
+    expect(probe.mock.calls[0]![2].aborted).toBe(true);
+    resolve({ kind: "hls" });
     await vi.advanceTimersByTimeAsync(60_000);
     expect(attachHls).not.toHaveBeenCalled();
     expect(states().at(-1)).toBe("idle");
@@ -726,4 +765,208 @@ it("attributes source teardown to outgoing session when switching radio stations
   // Teardown (-1) must be attributed to outgoing session 10, never incoming session 20.
   expect(onSource.mock.calls.some((c) => c[0] === 10 && c[2] === -1)).toBe(true);
   expect(onSource.mock.calls.some((c) => c[0] === 20 && c[2] === -1)).toBe(false);
+});
+
+describe("playback fallback", () => {
+  const original = "https://pod.example/episode.mp3?secret=value";
+  const relayUrl = "http://127.0.0.1:1234/token/encoded/media";
+  const media = { kind: "media", relayUrl };
+  const vod = {
+    sessionId: 42, candidates: [original], startMs: 30000, rate: 1.5,
+    skipIntroSec: 0, skipOutroSec: 0, completionSec: 0,
+    episode: {
+      id: "ep", feedId: "feed", title: "Episode", description: "", url: original,
+      positionMs: 30000, durationMs: 600000, completed: false, sourceOrder: 0,
+      feedTitle: "Show", feedAuthor: "", feedImage: "", saved: false, queued: false, inInbox: false, offlineAvailable: false,
+    },
+  };
+
+  function fail(code = 4) {
+    audio.currentSrc = audio.src;
+    audio.error = { code, message: "private data" };
+    audio.dispatch("error");
+    audio.error = null;
+  }
+
+  it("keeps pending VOD seeks, rate and relay across retries without charging the switch", async () => {
+    probe.mockResolvedValue(media);
+    playerApi.playVod(vod);
+    audio.currentTime = 1;
+    fail();
+    fail();
+    audio.readyState = 1;
+    playerApi.seek(75);
+    audio.currentTime = 0;
+    audio.dispatch("timeupdate");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(probe).toHaveBeenCalledExactlyOnceWith(42, 0, expect.anything());
+    expect(audio.src).toMatch(/^http:\/\/127\.0\.0\.1:1234\/play\/42\/\d+\/token\/encoded\/media$/);
+    expect(playerApi.currentTimeSec()).toBe(75);
+    audio.readyState = 1;
+    audio.dispatch("loadedmetadata");
+    expect(audio.currentTime).toBe(75);
+    expect(audio.playbackRate).toBe(1.5);
+    for (let i = 0; i < 3; i++) {
+      expect(audio.src).toContain("/play/42/");
+      fail();
+      await vi.advanceTimersByTimeAsync(8000);
+    }
+    expect(diagnostic).toHaveBeenCalledTimes(3);
+    expect(probe).toHaveBeenCalledOnce();
+    expect(audio.playCalls).toBe(4);
+    expect(snapshots.at(-1)?.error).toBe("radio:errorUnsupported");
+  });
+
+  it.each([
+    [4, "radio:errorUnsupported"],
+    [2, "radio:errorNetwork"],
+    [3, "radio:errorDecode"],
+  ] as const)("drops a previous relay 503 when the next loads fail with native code %i", async (code, message) => {
+    diagnostic.mockResolvedValueOnce({ kind: "http-error", status: 503 });
+    playerApi.playVod({ ...vod, candidates: [relayUrl] });
+    fail();
+    await vi.advanceTimersByTimeAsync(1000);
+    fail(code);
+    await vi.advanceTimersByTimeAsync(3000);
+    fail(code);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(audio.playCalls).toBe(3);
+    expect(probe).not.toHaveBeenCalled();
+    expect(snapshots.at(-1)?.error).toBe(message);
+  });
+
+  it.each([401, 403, 404, 410])("skips a rejected candidate immediately on %i", async (status) => {
+    probe.mockResolvedValue({ kind: "http-error", status });
+    playerApi.play(info([original, "https://second/"]));
+    fail();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(audio.src).toBe("https://second/");
+    fail();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(audio.playCalls).toBe(2);
+    expect(snapshots.at(-1)?.error).toBe(`radio:errorHttp: ${status}`);
+  });
+
+  it.each([
+    [{ kind: "http-error", status: 503 }, "radio:errorHttp: 503"],
+    [{ kind: "non-media" }, "radio:errorNonMedia"],
+    [{ kind: "network-error" }, "radio:errorNetwork"],
+  ] as const)("keeps %o across later code 4 events", async (result, message) => {
+    probe.mockResolvedValue(result);
+    playerApi.playVod(vod);
+    for (let i = 0; i < 3; i++) {
+      fail();
+      await vi.advanceTimersByTimeAsync(8000);
+    }
+    expect(probe).toHaveBeenCalledOnce();
+    expect(snapshots.at(-1)?.error).toBe(message);
+  });
+
+  it("reports repeated non-media responses from three distinct relay loads", async () => {
+    diagnostic.mockResolvedValue({ kind: "non-media" });
+    playerApi.playVod({ ...vod, candidates: [relayUrl] });
+    for (const delay of [1000, 3000, 0]) {
+      fail();
+      await vi.advanceTimersByTimeAsync(delay);
+    }
+    expect(new Set(diagnostic.mock.calls.map(([, , load]) => load)).size).toBe(3);
+    expect(snapshots.at(-1)?.error).toBe("radio:errorNonMedia");
+  });
+
+  it("reports the actual Range refusal after a successful audio probe and redacts both URLs", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      probe.mockResolvedValue(media);
+      diagnostic.mockResolvedValue({ kind: "http-error", status: 403 });
+      playerApi.playVod(vod);
+      fail(2);
+      await vi.advanceTimersByTimeAsync(0);
+      const load = Number(new URL(audio.src).pathname.split("/")[3]);
+      fail();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(diagnostic).toHaveBeenCalledExactlyOnceWith(42, 0, load);
+      expect(snapshots.at(-1)?.error).toBe("radio:errorHttp: 403");
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/secret|token|encoded|private data/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("never probes a local file or an already relayed VOD", async () => {
+    const local = "http://127.0.0.1:9876/local/token/dir/file/mime";
+    playerApi.playVod({ ...vod, candidates: [local, relayUrl], offline: true });
+    for (let i = 0; i < 3; i++) {
+      expect(audio.src).toBe(local);
+      fail();
+      await vi.advanceTimersByTimeAsync(8000);
+    }
+    expect(diagnostic).not.toHaveBeenCalled();
+    expect(audio.src).toContain("/play/42/");
+    diagnostic.mockResolvedValue({ kind: "hls" });
+    fail();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(diagnostic).toHaveBeenCalledWith(42, 1, expect.any(Number));
+    expect(probe).not.toHaveBeenCalled();
+    const { attachHls } = await import("./hls");
+    expect(attachHls).toHaveBeenCalledWith(audio, original, expect.any(Function), { vod: true });
+  });
+
+  it("keeps live playback on the relay after a NotSupportedError without a media event", async () => {
+    probe.mockResolvedValue(media);
+    audio.play = vi.fn().mockRejectedValueOnce(new DOMException("unsupported", "NotSupportedError")).mockResolvedValue(undefined);
+    playerApi.play(info([original]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(audio.src).toContain("/play/1/");
+    audio.dispatch("playing");
+    fail(2);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(audio.src).toContain("/play/1/");
+    expect(probe).toHaveBeenCalledOnce();
+    expect(diagnostic).not.toHaveBeenCalled();
+  });
+
+  it("does not probe ordinary disconnects, including failed reconnects", async () => {
+    playerApi.play(info([original]));
+    audio.dispatch("playing");
+    fail(2);
+    await vi.advanceTimersByTimeAsync(1000);
+    fail(2);
+    expect(probe).not.toHaveBeenCalled();
+  });
+
+  it.each(["pause", "switch", "arm", "armVod", "recover"])("discards a late result after %s", async (action) => {
+    let resolve!: (value: PlaybackFallback) => void;
+    probe.mockImplementation(() => new Promise((done) => { resolve = done; }));
+    playerApi.playVod(vod);
+    audio.dispatch("playing");
+    fail();
+    if (action === "pause") playerApi.toggle();
+    if (action === "switch") playerApi.play(info(["https://new/"]));
+    if (action === "arm") playerApi.arm(info([]).station, [original]);
+    if (action === "armVod") playerApi.armVod(vod);
+    if (action === "recover") playerApi.recover();
+    expect(probe.mock.calls[0]![2].aborted).toBe(true);
+    resolve(media);
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(audio.src).not.toContain("127.0.0.1");
+    if (action === "pause") expect(playerApi.state).toBe("paused");
+    if (action === "switch") expect(audio.src).toBe("https://new/");
+    if (action.startsWith("arm")) expect(playerApi.state).toBe("ready");
+  });
+
+  it("drops learned routes on arm, armVod and a new play of the same source", async () => {
+    probe.mockResolvedValue(media);
+    for (const action of ["arm", "armVod", "play", "stop"]) {
+      playerApi.playVod(vod);
+      fail();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(audio.src).toContain("/play/42/");
+      if (action === "arm") playerApi.arm(info([]).station, [original]);
+      if (action === "armVod") playerApi.armVod(vod);
+      if (action === "stop") playerApi.stop();
+      if (action.startsWith("arm")) playerApi.toggle();
+      else playerApi.play(info([original]));
+      expect(audio.src).toBe(original);
+    }
+  });
 });

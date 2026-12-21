@@ -256,3 +256,39 @@ func TestResourceURLIdempotentForSignedArtwork(t *testing.T) {
 		t.Fatalf("expected tampered loopback URL not to pass signature check verbatim")
 	}
 }
+
+func TestUnsolicitedPartialResponseRequiresCompleteObject(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  int
+	}{
+		{"bytes 0-7/8", 200},
+		{"bytes 0-7/9", 502},
+		{"bytes 1-8/9", 502},
+		{"bytes 0-6/7", 502},
+		{"bytes 0-7/*", 502},
+		{"", 502},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				w.Header().Set("Content-Range", tc.value)
+				w.Header().Set("Content-Type", "audio/mpeg")
+				w.WriteHeader(206)
+				w.Write([]byte("ID3audio"))
+			}))
+			defer srv.Close()
+			raw := session(t, "direct", "").MediaURL(srv.URL)
+			for range 2 { // first probe and cached GET
+				resp, err := http.Get(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, err := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if err != nil || resp.StatusCode != tc.want || resp.Header.Get("Content-Range") != "" || (tc.want == 200 && string(data) != "ID3audio") {
+					t.Fatalf("response: %d %v %q %v", resp.StatusCode, resp.Header, data, err)
+				}
+			}
+		})
+	}
+}

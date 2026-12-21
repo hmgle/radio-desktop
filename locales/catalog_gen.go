@@ -735,14 +735,34 @@ func (msgs Messages) ErrorAborted() string {
 	return Catalog.Format(msgs.locale, "errorAborted", nil)
 }
 
-// ErrorNetwork says "Cannot connect to the station. Retry or choose another station."
+// ErrorNetwork says "Cannot connect to the audio source. Please retry."
 // in the language the app shows.
 func ErrorNetwork() string { return In(i18n.Locale()).ErrorNetwork() }
 
-// ErrorNetwork says "Cannot connect to the station. Retry or choose another station."
+// ErrorNetwork says "Cannot connect to the audio source. Please retry."
 // in the language of msgs.
 func (msgs Messages) ErrorNetwork() string {
 	return Catalog.Format(msgs.locale, "errorNetwork", nil)
+}
+
+// ErrorHttp says "Audio server returned an HTTP error"
+// in the language the app shows.
+func ErrorHttp() string { return In(i18n.Locale()).ErrorHttp() }
+
+// ErrorHttp says "Audio server returned an HTTP error"
+// in the language of msgs.
+func (msgs Messages) ErrorHttp() string {
+	return Catalog.Format(msgs.locale, "errorHttp", nil)
+}
+
+// ErrorNonMedia says "The server did not return valid audio."
+// in the language the app shows.
+func ErrorNonMedia() string { return In(i18n.Locale()).ErrorNonMedia() }
+
+// ErrorNonMedia says "The server did not return valid audio."
+// in the language of msgs.
+func (msgs Messages) ErrorNonMedia() string {
+	return Catalog.Format(msgs.locale, "errorNonMedia", nil)
 }
 
 // ErrorDecode says "Cannot decode the audio. Retry or choose another station."

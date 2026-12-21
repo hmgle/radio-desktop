@@ -1,21 +1,20 @@
-import { fetch as nativeFetch } from "@mygo-plugins/fetch";
-import { USER_AGENT } from "./user-agent";
-
 export function isHlsURL(url: string) {
-  return /\.m3u8?(?:$|[?#])/i.test(url);
+  return /\.m3u8?$/i.test(url.split(/[?#]/, 1)[0] ?? "");
 }
 
-/** Inspect response headers only after native playback rejects an unknown
- * format. GET works with radio servers that do not implement HEAD. Cancel
- * the body immediately so an endless audio stream is never downloaded. */
-export async function probeHls(url: string, signal: AbortSignal) {
-  const response = await nativeFetch(url, { signal, headers: { "User-Agent": USER_AGENT } });
+// Correlation stays local. The relay verifies the original signed path and
+// strips this prefix before interpreting any HLS delivery directives.
+export function relayLoadURL(url: string, session: number, load: number) {
+  const target = new URL(url);
+  if (target.protocol !== "http:" || target.hostname !== "127.0.0.1" || !session) return url;
+  target.pathname = `/play/${session}/${load}${target.pathname}`;
+  return target.href;
+}
+
+export function mediaOrigin(url: string) {
   try {
-    if (!response.ok) return false;
-    const type = response.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();
-    return isHlsURL(response.url) || type === "application/vnd.apple.mpegurl"
-      || type === "application/x-mpegurl" || type === "audio/mpegurl" || type === "audio/x-mpegurl";
-  } finally {
-    await response.body?.cancel();
+    return new URL(url).origin;
+  } catch {
+    return "unknown";
   }
 }

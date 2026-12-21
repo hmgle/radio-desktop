@@ -22,8 +22,10 @@ it("translates an existing error after the runtime changes language", () => {
   const runtime = { locale: "en" };
   vi.stubGlobal("mygo", runtime);
   expect(errorText("radio:errorBlocked")).toContain("Playback was blocked");
+  expect(errorText("radio:errorHttp: 403")).toBe("Audio server returned an HTTP error (403)");
   runtime.locale = "zh-CN";
   expect(errorText("radio:errorBlocked")).toContain("播放被系统阻止");
+  expect(errorText("radio:errorHttp: 403")).toBe("音频服务器返回 HTTP 错误 (403)");
   expect(errorText("Error: radio:syncShrink: diagnostic")).toContain("diagnostic");
   vi.unstubAllGlobals();
 });

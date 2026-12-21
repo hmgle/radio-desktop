@@ -9,11 +9,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
 	"radio-desktop/internal/buildinfo"
+	"radio-desktop/internal/media"
 	"radio-desktop/internal/model"
 )
 
@@ -71,46 +71,6 @@ func isStrongETag(etag string) bool {
 	return etag != "" && !strings.HasPrefix(etag, "W/")
 }
 
-type contentRange struct {
-	start int64
-	end   int64
-	total int64 // -1 when "*"
-}
-
-func parseContentRange(header string) (contentRange, bool) {
-	// RFC 9110 format: "bytes <start>-<end>/<total|*>"
-	header = strings.TrimSpace(header)
-	if len(header) < 6 || !strings.EqualFold(header[:6], "bytes ") {
-		return contentRange{}, false
-	}
-	rest := strings.TrimSpace(header[6:])
-	rangePart, totalPart, ok := strings.Cut(rest, "/")
-	if !ok {
-		return contentRange{}, false
-	}
-	startStr, endStr, ok := strings.Cut(strings.TrimSpace(rangePart), "-")
-	if !ok {
-		return contentRange{}, false
-	}
-	start, err1 := strconv.ParseInt(strings.TrimSpace(startStr), 10, 64)
-	end, err2 := strconv.ParseInt(strings.TrimSpace(endStr), 10, 64)
-	if err1 != nil || err2 != nil || start < 0 || end < start {
-		return contentRange{}, false
-	}
-	totalPart = strings.TrimSpace(totalPart)
-	var total int64
-	if totalPart == "*" {
-		total = -1
-	} else {
-		t, err := strconv.ParseInt(totalPart, 10, 64)
-		if err != nil || t <= 0 || end >= t {
-			return contentRange{}, false
-		}
-		total = t
-	}
-	return contentRange{start: start, end: end, total: total}, true
-}
-
 // validateDownloadedAudio performs pure-Go verification (no external ffprobe):
 // rejects empty files, HTML/XML error pages, and Content-Length mismatches,
 // and verifies common audio container headers or audio MIME types.
@@ -136,48 +96,22 @@ func validateDownloadedAudio(path string, expectedSize int64, contentType string
 		return err
 	}
 	head := buf[:n]
-	trimmed := bytes.TrimSpace(head)
-	lowerHead := bytes.ToLower(trimmed)
-	if bytes.HasPrefix(lowerHead, []byte("<!doctype")) ||
-		bytes.HasPrefix(lowerHead, []byte("<html")) ||
-		bytes.HasPrefix(lowerHead, []byte("<?xml")) ||
-		bytes.HasPrefix(lowerHead, []byte("<error")) {
+	if media.LooksLikeErrorMarkup(head) {
 		return ErrInvalidAudio
 	}
-	if looksLikeAudioHeader(head) {
+	if media.LooksLikeAudioHeader(head) {
 		return nil
 	}
 	ct := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
 	if strings.HasPrefix(ct, "audio/") || ct == "application/ogg" || ct == "application/octet-stream" || ct == "binary/octet-stream" || ct == "" {
 		// Accept valid binary audio streams that lack a leading ID3/container tag
 		// (e.g. raw AAC/MP3 mid-frame) as long as they are not text/HTML/JSON.
+		trimmed := bytes.TrimSpace(head)
 		if !bytes.HasPrefix(trimmed, []byte("{")) && !bytes.HasPrefix(trimmed, []byte("[")) {
 			return nil
 		}
 	}
 	return ErrInvalidAudio
-}
-
-func looksLikeAudioHeader(b []byte) bool {
-	if len(b) >= 3 && bytes.HasPrefix(b, []byte("ID3")) { // MP3 with ID3v2
-		return true
-	}
-	if len(b) >= 2 && b[0] == 0xff && (b[1]&0xe0) == 0xe0 { // MP3 / ADTS AAC frame sync
-		return true
-	}
-	if len(b) >= 4 && (bytes.HasPrefix(b, []byte("OggS")) || bytes.HasPrefix(b, []byte("fLaC")) || bytes.HasPrefix(b, []byte("RIFF"))) {
-		return true
-	}
-	if len(b) >= 8 && bytes.Equal(b[4:8], []byte("ftyp")) { // M4A / MP4 / 3GP
-		return true
-	}
-	if len(b) >= 4 && bytes.HasPrefix(b, []byte{0x1a, 0x45, 0xdf, 0xa3}) { // WebM / Matroska
-		return true
-	}
-	if len(b) >= 4 && bytes.HasPrefix(b, []byte("FORM")) { // AIFF
-		return true
-	}
-	return false
 }
 
 // downloadOne streams an episode enclosure into .staging/<id>.part, resumes
@@ -333,16 +267,16 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 	var totalBytes int64
 	var knownContentLength int64
 	if resuming {
-		cr, ok := parseContentRange(resp.Header.Get("Content-Range"))
-		if !ok || cr.start != offset || cr.total <= 0 || cr.end != cr.total-1 {
+		cr, ok := media.ParseContentRange(resp.Header.Get("Content-Range"))
+		if !ok || cr.Start != offset || cr.Total <= 0 || cr.End != cr.Total-1 {
 			return m.failDownload(dl, ErrInvalidAudio.Error(), false, 0)
 		}
-		expectedRangeLen := cr.end - cr.start + 1
+		expectedRangeLen := cr.End - cr.Start + 1
 		if resp.ContentLength >= 0 && resp.ContentLength != expectedRangeLen {
 			return m.failDownload(dl, ErrInvalidAudio.Error(), false, 0)
 		}
-		totalBytes = cr.total
-		knownContentLength = cr.total
+		totalBytes = cr.Total
+		knownContentLength = cr.Total
 	} else {
 		offset = 0
 		if resp.ContentLength > 0 {

@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -147,5 +148,76 @@ func TestInvalidProxyPatchPreservesOtherPreferences(t *testing.T) {
 	}
 	if s.GetSettings() != before || loadSettings(st) != before {
 		t.Fatal("invalid patch changed saved preferences")
+	}
+}
+
+func TestPlaybackFallbackSessionTargets(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "audio/mpeg")
+		w.Write([]byte("ID3stream"))
+	}))
+	defer srv.Close()
+	n, err := network.New(network.Config{Mode: "auto"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	s := &Service{network: n, sessionID: 7, selected: PlayInfo{Candidates: []string{srv.URL + "/one", srv.URL + "/two"}}}
+	check := func(id uint64, idx int, want string) {
+		t.Helper()
+		if raw := s.playbackTarget(id, idx); raw != want {
+			t.Fatalf("got %q want %q", raw, want)
+		}
+		got := s.ResolvePlaybackFallback(t.Context(), id, idx)
+		if (got.RelayURL != "") != (want != "") {
+			t.Fatal(got)
+		}
+	}
+	check(6, 0, "")
+	check(7, -1, "")
+	check(7, 2, "")
+	check(7, 1, srv.URL+"/two")
+	s.selected = PlayInfo{}
+	s.currentEpisodeMedia.URL = srv.URL + "/episode"
+	s.episodeRemoteIndex = 1
+	check(7, 0, "")
+	check(7, 1, srv.URL+"/episode")
+	s.episodeRemoteIndex = 0
+	s.currentEpisodeMedia = model.PodcastEpisodeMedia{}
+	s.transientEpisode = &model.PodcastEpisodeDetail{PodcastEpisode: model.PodcastEpisode{URL: srv.URL + "/transient"}}
+	check(7, 0, srv.URL+"/transient")
+	s.closing = true
+	check(7, 0, "")
+	if calls.Load() != 3 {
+		t.Fatal(calls.Load())
+	}
+}
+
+func TestFallbackDiscardsSupersededSession(t *testing.T) {
+	started, finish := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-finish
+		w.Header().Set("Content-Type", "audio/mpeg")
+		w.Write([]byte("ID3stream"))
+	}))
+	defer srv.Close()
+	n, err := network.New(network.Config{Mode: "auto"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	s := &Service{network: n, sessionID: 1, selected: PlayInfo{Candidates: []string{srv.URL}}}
+	done := make(chan network.PlaybackFallback)
+	go func() { done <- s.ResolvePlaybackFallback(t.Context(), 1, 0) }()
+	<-started
+	s.mu.Lock()
+	s.sessionID++
+	s.mu.Unlock()
+	close(finish)
+	if got := <-done; got.RelayURL != "" {
+		t.Fatal("stale session received signed URL")
 	}
 }

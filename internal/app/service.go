@@ -160,6 +160,7 @@ type Service struct {
 	currentUUID         string
 	currentEpisodeID    string
 	currentEpisodeMedia model.PodcastEpisodeMedia
+	episodeRemoteIndex  int
 	transientEpisode    *model.PodcastEpisodeDetail
 	stoppedPodcast      podcastSessionSnapshot
 	sidecar             *icy.Sidecar

@@ -2,6 +2,26 @@ import { fetch as nativeFetch } from "@mygo-plugins/fetch";
 import { USER_AGENT } from "./user-agent";
 import { BaseLoader, type LoaderResponse } from "hls.js";
 
+// A redirect or misleading playlist MIME can lead back to a whole episode.
+// Match the Go relay's playlist limit even for chunked or endless responses.
+async function playlistText(response: Response) {
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return text + decoder.decode();
+    bytes += value.byteLength;
+    if (bytes > 2 * 1024 * 1024) {
+      await reader.cancel();
+      throw new Error("HLS playlist too large");
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
 /** Use MyGo's streaming HTTP client for every HLS resource, including
  * playlists, byte ranges and encryption keys. Keep the upstream URL in
  * the response so relative paths resolve against the final redirect. */
@@ -39,7 +59,7 @@ export class RadioHlsLoader extends BaseLoader {
         this.requestTimeout = self.setTimeout(() => this.loadtimeout(),
           Math.max(0, maxLoadTimeMs - (stats.loading.first - stats.loading.start)));
         const data = context.responseType === "arraybuffer" ? await response.arrayBuffer()
-          : context.responseType === "json" ? await response.json() : await response.text();
+          : context.responseType === "json" ? await response.json() : await playlistText(response);
         if (!active()) return;
         self.clearTimeout(this.requestTimeout);
         stats.loading.end = performance.now();

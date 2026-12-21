@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"radio-desktop/internal/buildinfo"
+	"radio-desktop/internal/media"
 )
 
 type resourceKind string
@@ -25,10 +26,11 @@ const (
 )
 
 type resourceType struct {
-	probe    chan struct{}
-	mu       sync.Mutex
-	kind     resourceKind
-	revision uint64
+	probe         chan struct{}
+	mu            sync.Mutex
+	kind          resourceKind
+	nonMediaProbe *playbackAttempt
+	revision      uint64
 }
 
 // An observation proposes a type for one response. Only a validated result
@@ -38,13 +40,27 @@ type typeObservation struct {
 	state          *resourceType
 	revision       uint64
 	binaryVerified bool
+	nonMediaProbe  *playbackAttempt
 	done           bool
 }
 
-func (s *resourceType) observe() (resourceKind, *typeObservation) {
+func (s *resourceType) observe(attempt *playbackAttempt) (resourceKind, *typeObservation) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.kind, &typeObservation{state: s, revision: s.revision, binaryVerified: s.kind == resourceBinary}
+	kind := s.kind
+	o := &typeObservation{state: s, revision: s.revision}
+	// A binary route may still be a text error served as octet-stream.
+	// Share that probe within the load, but recheck on the next playback
+	// attempt. Ordinary resource requests keep their binary cache.
+	if attempt != nil && s.nonMediaProbe != nil {
+		if attempt.load != 0 && *attempt != *s.nonMediaProbe {
+			kind = resourceUnknown
+		} else {
+			o.nonMediaProbe = s.nonMediaProbe
+		}
+	}
+	o.binaryVerified = kind == resourceBinary
+	return kind, o
 }
 
 func (o *typeObservation) publish(kind resourceKind) {
@@ -55,6 +71,10 @@ func (o *typeObservation) publish(kind resourceKind) {
 	defer o.state.mu.Unlock()
 	if o.revision == o.state.revision {
 		o.state.kind = kind
+		o.state.nonMediaProbe = nil
+		if kind == resourceBinary {
+			o.state.nonMediaProbe = o.nonMediaProbe
+		}
 		o.state.revision++
 		o.revision = o.state.revision
 	}
@@ -128,14 +148,27 @@ func (r *relay) request(req *http.Request, target *url.URL, kind resourceKind) (
 	}
 	upstream.Header.Set("User-Agent", buildinfo.UserAgent())
 	upstream.Header.Set("Accept-Encoding", "identity")
-	return r.client.Do(upstream)
+	resp, err := r.client.Do(upstream)
+	if err != nil || resp.StatusCode != http.StatusPartialContent || upstream.Header.Get("Range") != "" {
+		return resp, err
+	}
+	// Some origins send a full representation as 206 even for an ordinary GET.
+	// Never treat a fragment as a complete playlist or the end of an episode.
+	cr, ok := media.ParseContentRange(resp.Header.Get("Content-Range"))
+	if !ok || cr.Start != 0 || cr.End != cr.Total-1 || cr.Total != resp.ContentLength || len(resp.Header.Values("Content-Range")) != 1 {
+		resp.Body.Close()
+		return nil, errors.New("incomplete unsolicited partial response")
+	}
+	resp.StatusCode, resp.Status = http.StatusOK, "200 OK"
+	resp.Header.Del("Content-Range")
+	return resp, nil
 }
 
 // open classifies an unknown signed target before issuing its HEAD or Range
 // request. Recognized media types are shared across methods, but an error
 // page cannot establish a lasting binary classification. Typed playlist
 // references never need a classification request.
-func (r *relay) open(req *http.Request, target *url.URL, kind resourceKind, identity string) (resourceKind, *http.Response, *typeObservation, error) {
+func (r *relay) open(req *http.Request, target *url.URL, kind resourceKind, identity string, attempt playbackAttempt) (resourceKind, *http.Response, *typeObservation, error) {
 	if kind != resourceUnknown {
 		resp, err := r.request(req, target, kind)
 		return kind, resp, nil, err
@@ -143,7 +176,7 @@ func (r *relay) open(req *http.Request, target *url.URL, kind resourceKind, iden
 	// Entries exist only for signed targets actually requested by a player.
 	// A failed probe is not cached, so a later attempt can recover.
 	state := r.resourceTypeFor(identity)
-	kind, observation := state.observe()
+	kind, observation := state.observe(&attempt)
 	if kind != resourceUnknown {
 		return r.requestDetected(req, target, kind, observation)
 	}
@@ -158,12 +191,17 @@ func (r *relay) open(req *http.Request, target *url.URL, kind resourceKind, iden
 		return resourceUnknown, nil, nil, errProbeTimeout
 	}
 	unlock := func() { <-state.probe }
-	kind, observation = state.observe()
+	kind, observation = state.observe(&attempt)
 	if kind != resourceUnknown {
 		unlock()
 		return r.requestDetected(req, target, kind, observation)
 	}
 	kind, resp, err := r.probe(req, target, time.Until(deadline))
+	// Keep the prefix diagnostic even if a subsequent Range response has
+	// just two bytes. A binary representation need not be playable audio.
+	if err == nil && kind == resourceBinary && !probedAudio(resp) {
+		observation.nonMediaProbe = &attempt
+	}
 	if err == nil && kind == resourceBinary && cacheableBinaryResponse(resp) {
 		// Binary streams need not end. The successful full response and
 		// prefix probe establish their type before concurrent ranges start.
@@ -203,8 +241,16 @@ func (r *relay) requestDetected(req *http.Request, target *url.URL, kind resourc
 	return resourcePlaylist, resp, observation, err
 }
 
+func responseMIME(resp *http.Response) string {
+	mime, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
+	return strings.ToLower(strings.TrimSpace(mime))
+}
+
 func cacheableBinaryResponse(resp *http.Response) bool {
-	typeName := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
+	if body, ok := resp.Body.(*probeBody); ok && errorPagePrefix(body.prefix) {
+		return false
+	}
+	typeName := responseMIME(resp)
 	// A successful HTML/JSON/text error page is not evidence of binary
 	// media. Unrecognized types stay eligible for a later bounded probe.
 	switch typeName {
@@ -247,22 +293,22 @@ func (r *relay) probe(req *http.Request, target *url.URL, timeout time.Duration)
 				resp.Body.Close()
 				return probeError(peekErr)
 			}
-			trimmed := prefix
 			if len(prefix) >= 3 && prefix[0] == 0xef && prefix[1] == 0xbb && prefix[2] == 0xbf {
-				bomPrefix, bomErr := body.Peek(10)
-				if bomErr != nil && bomErr != io.EOF {
-					resp.Body.Close()
-					return probeError(bomErr)
-				}
-				trimmed = bomPrefix[3:]
+				prefix, peekErr = body.Peek(10)
+				prefix = prefix[3:]
+			} else if body.Buffered() == 7 && string(prefix[4:]) == "fty" && needsAudioHeader(responseMIME(resp)) {
+				// A split M4A ftyp signature needs one more byte. Other live
+				// streams can start as soon as the HLS check completes.
+				prefix, peekErr = body.Peek(8)
 			}
-			if !strings.HasPrefix(string(trimmed), "#EXTM3U") {
+			if peekErr != nil && peekErr != io.EOF {
+				resp.Body.Close()
+				return probeError(peekErr)
+			}
+			if !strings.HasPrefix(string(prefix), "#EXTM3U") {
 				kind = resourceBinary
 			}
 		}
-	} else if resp.StatusCode == http.StatusPartialContent {
-		resp.Body.Close()
-		return probeError(errors.New("incomplete media type probe"))
 	}
 	stopTimer()
 	if ctx.Err() != nil {
@@ -276,7 +322,10 @@ func (r *relay) probe(req *http.Request, target *url.URL, timeout time.Duration)
 	}
 	// Stop only the probe deadline. The active response remains cancellable
 	// by the downstream request, with the prefix available for streaming.
-	resp.Body = &probeBody{Reader: body, Closer: resp.Body, cancel: cancel}
+	// Snapshot the bytes already available from the bounded peek. A live
+	// stream must not wait for a second read just to verify its MIME type.
+	prefix, _ := body.Peek(body.Buffered())
+	resp.Body = &probeBody{Reader: body, Closer: resp.Body, cancel: cancel, prefix: prefix}
 	return kind, resp, nil
 }
 
@@ -284,6 +333,7 @@ type probeBody struct {
 	io.Reader
 	io.Closer
 	cancel context.CancelFunc
+	prefix []byte
 }
 
 func (b *probeBody) Close() error {

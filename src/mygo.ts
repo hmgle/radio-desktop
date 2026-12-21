@@ -174,6 +174,12 @@ export interface PlaybackCapabilities {
   canSetRate: boolean;
 }
 
+export interface PlaybackFallback {
+  kind: string;
+  status?: number;
+  relayUrl?: string;
+}
+
 /** PlaybackMeta identifies the playback session that produced the metadata. */
 export interface PlaybackMeta {
   sessionId: number;
@@ -899,6 +905,8 @@ export const Service = {
   playStation: bind<[string], PlayInfo>("Service.PlayStation", (uuid: string) => [uuid]),
   /** PlayURL plays an arbitrary stream URL without adding it to the catalog. */
   playURL: bind<[string], PlayInfo>("Service.PlayURL", (url: string) => [url]),
+  /** PlaybackRelayFailure retrieves the current load's diagnostic without another GET. */
+  playbackRelayFailure: bind<[number, number, number], PlaybackFallback>("Service.PlaybackRelayFailure", (sessionID: number, candidate: number, loadID: number) => [sessionID, candidate, loadID]),
   /** PodcastAddBookmark creates a timestamped bookmark on an episode. */
   podcastAddBookmark: bind<[string, number, string], PodcastBookmark>("Service.PodcastAddBookmark", (episodeID: string, positionMs: number, note: string) => [episodeID, positionMs, note]),
   /**
@@ -1127,6 +1135,8 @@ export const Service = {
    * a confirmation target with Host populated BEFORE making any network fetch.
    */
   resolveDeepLink: bind<[string], DeepLinkTarget>("Service.ResolveDeepLink", (raw: string) => [raw]),
+  /** ResolvePlaybackFallback probes the selected upstream after native playback fails. */
+  resolvePlaybackFallback: bind<[number, number], PlaybackFallback>("Service.ResolvePlaybackFallback", (sessionID: number, candidate: number) => [sessionID, candidate]),
   /**
    * RespondControlRequest settles a pending frontend control request by RequestID.
    * Read-only status samples do not broadcast to follow subscribers so polling
