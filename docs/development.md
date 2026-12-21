@@ -5,7 +5,7 @@
 ## Prerequisites
 
 - Go 1.27.3 or newer (the minimum is recorded in `go.mod`).
-- Bun 1.4.2, matching CI, and Node.js 24 for the Node-based test environment.
+- Bun 1.5.0, matching CI, and Node.js 24 for the Node-based test environment.
 - Windows x64: Microsoft Edge [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Install the Evergreen Runtime if missing; it is not bundled with the app. MyGo downloads NSIS when needed for native Windows builds.
 - macOS: Xcode Command Line Tools. Linux: WebKitGTK 4.1, GTK 3, and libpulse runtime libraries; see the README for install commands.
 
