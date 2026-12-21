@@ -89,25 +89,21 @@ async function runDownloadOp(fn: () => Promise<unknown>, get: () => PodcastState
   }
 }
 
-async function runSpeechOp(
-  fn: () => Promise<unknown>,
-  get: () => PodcastState,
-  opts: { ignoreCanceled?: boolean; refreshOnError?: boolean } = {},
-): Promise<boolean> {
-  const { ignoreCanceled = false, refreshOnError = true } = opts;
+// Task completion and removal events refresh every window, regardless of
+// which client initiated the change. Verification is a read and has no event.
+function refreshSpeechResources(st: PodcastState) {
+  void st.refreshSpeechStatus();
+  if (st.storageSummary !== null || st.storageLoading || storageInFlight !== null) {
+    void st.loadStorageSummary({ force: true });
+  }
+}
+
+async function runSpeechOp(fn: () => Promise<unknown>): Promise<boolean> {
   try {
     await fn();
-    await get().refreshSpeechStatus();
-    const st = get();
-    if (st.storageSummary !== null || st.storageLoading || storageInFlight !== null) {
-      void st.loadStorageSummary({ force: true });
-    }
     return true;
   } catch (e) {
-    if (refreshOnError) await get().refreshSpeechStatus();
-    if (!ignoreCanceled || !String(e).includes("context canceled")) {
-      notifyError(e);
-    }
+    if (!String(e).includes("context canceled")) notifyError(e);
     return false;
   }
 }
@@ -1060,6 +1056,10 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     });
     events.podcastChanged.on((reason: string) => {
       const s = get();
+      if (reason === "speech") {
+        refreshSpeechResources(s);
+        return;
+      }
       const isQueueChange = reason === "queue" || reason === "queue_cleared";
       if (reason === "queue_cleared") {
         queueClearGen++;
@@ -1135,8 +1135,13 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       }
     });
     events.speechTaskProgress?.on((progress: TaskProgress) => {
+      const current = get().speechTask;
+      if (mergeSpeechTask(current, progress) !== progress) return;
       speechTaskSeq++;
-      set((s) => ({ speechTask: mergeSpeechTask(s.speechTask, progress) }));
+      set({ speechTask: progress });
+      if (!progress.running && ["done", "failed", "cancelled"].includes(progress.stage ?? "")) {
+        refreshSpeechResources(get());
+      }
     });
     void Service.podcastGetSubtitleState?.()
       .then((st) => {
@@ -2368,11 +2373,15 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     await Promise.allSettled([taskP, modelsP, doctorP]);
   },
 
-  prepareSpeech: (modelId = "") => runSpeechOp(() => Service.speechPrepare(modelId), get, { ignoreCanceled: true }),
-  setupSpeechRuntime: () => runSpeechOp(() => Service.speechSetupRuntime(), get, { ignoreCanceled: true }),
-  installSpeechModel: (modelId) => runSpeechOp(() => Service.speechInstallModel(modelId), get, { ignoreCanceled: true }),
-  verifySpeechModel: (modelId) => runSpeechOp(() => Service.speechVerifyModel(modelId), get),
-  removeSpeechModel: (modelId) => runSpeechOp(() => Service.speechRemoveModel(modelId), get, { refreshOnError: false }),
+  prepareSpeech: (modelId = "") => runSpeechOp(() => Service.speechPrepare(modelId)),
+  setupSpeechRuntime: () => runSpeechOp(() => Service.speechSetupRuntime()),
+  installSpeechModel: (modelId) => runSpeechOp(() => Service.speechInstallModel(modelId)),
+  verifySpeechModel: async (modelId) => {
+    const verified = await runSpeechOp(() => Service.speechVerifyModel(modelId));
+    await get().refreshSpeechStatus();
+    return verified;
+  },
+  removeSpeechModel: (modelId) => runSpeechOp(() => Service.speechRemoveModel(modelId)),
 
   cancelSpeechTask: () => {
     void Service.speechCancelTask().catch(() => {});
