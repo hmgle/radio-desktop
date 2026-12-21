@@ -176,11 +176,11 @@ describe("player state machine", () => {
     expect(audio.src).toBe(original);
   });
 
-  it("retries relayed native HLS failures through the original HLS loader", async () => {
+  it.each([2, 4])("loads the original extensionless URL with hls.js when the relay cannot rewrite HLS (code %i)", async (code) => {
     const original = "https://station.example/extensionless";
     diagnostic.mockResolvedValue({ kind: "hls" });
     playerApi.play({ ...info([original]), nativeCandidates: ["http://127.0.0.1:12345/synthetic/media"] });
-    audio.error = { code: 2, message: "native playlist rejected" };
+    audio.error = { code, message: "relay rejected playlist rewrite" };
     audio.dispatch("error");
     await vi.advanceTimersByTimeAsync(0);
     const { attachHls } = await import("./hls");

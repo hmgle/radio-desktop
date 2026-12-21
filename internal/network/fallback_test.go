@@ -457,3 +457,39 @@ func TestMediaRedirectSchemes(t *testing.T) {
 		}
 	}
 }
+
+func TestRelayPlaylistRewriteFallback(t *testing.T) {
+	const playlist = "#EXTM3U\n#EXT-X-DEFINE:NAME=\"path\",VALUE=\"jazz\"\n#EXT-X-STREAM-INF:BANDWIDTH=64000\n{$path}/index.m3u8\n"
+	for _, tc := range []struct{ name, method, body, want string }{
+		{"variable", http.MethodGet, playlist, "hls"},
+		{"variable HEAD", http.MethodHead, playlist, "hls"},
+		{"invalid", http.MethodGet, playlist + "\x00", "network-error"},
+		{"oversized", http.MethodGet, playlist + strings.Repeat("#", 2<<20), "network-error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Host != "station.invalid" || r.Method != "GET" || r.Header.Get("Range") != "" {
+					t.Errorf("unexpected upstream request: %v", r)
+				}
+				w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+				fmt.Fprint(w, tc.body)
+			}))
+			defer proxy.Close()
+			s := session(t, "manual", proxy.URL)
+			const original = "http://station.invalid/entry"
+			route := s.relay.base + "/play/2/4" + strings.TrimPrefix(s.MediaURL(original), s.relay.base)
+			req := httptest.NewRequest(tc.method, route, nil)
+			if tc.method == http.MethodGet {
+				req.Header.Set("Range", "bytes=0-1")
+			}
+			w := httptest.NewRecorder()
+			s.relay.ServeHTTP(w, req)
+			if w.Code != 502 || strings.Contains(w.Body.String(), "#EXTM3U") || strings.Contains(w.Body.String(), "{$path}") {
+				t.Fatalf("unsafe response %d: %.100q", w.Code, w.Body.String())
+			}
+			if got := s.RelayFailure(original, 2, 4); got.Kind != tc.want {
+				t.Fatalf("diagnostic = %+v, want %s", got, tc.want)
+			}
+		})
+	}
+}

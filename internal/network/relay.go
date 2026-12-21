@@ -214,11 +214,11 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// Every error and unsupported response leaves learned routes eligible
 	// for another probe. Successful paths finish the observation explicitly.
 	defer observation.finish(resourceUnknown)
-	fail := func(message string, status int) {
+	fail := func(message string, status int, diagnostic string) {
 		// Publish the outcome before the client can observe the error and
 		// start a retry; deferred cleanup alone would leave a race window.
 		observation.finish(resourceUnknown)
-		record(PlaybackFallback{Kind: "network-error"})
+		record(PlaybackFallback{Kind: diagnostic})
 		http.Error(w, message, status)
 	}
 	if err != nil {
@@ -226,7 +226,7 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		if errors.Is(err, errProbeTimeout) {
 			status = http.StatusGatewayTimeout
 		}
-		fail("media connection failed", status)
+		fail("media connection failed", status, "network-error")
 		return
 	}
 	defer resp.Body.Close()
@@ -234,23 +234,25 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 	if kind == resourcePlaylist && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		if resp.StatusCode != http.StatusOK {
-			fail("incomplete media playlist", http.StatusBadGateway)
+			fail("incomplete media playlist", http.StatusBadGateway, "network-error")
 			return
 		}
 		const maxPlaylist = 2 << 20
 		data, err := io.ReadAll(io.LimitReader(resp.Body, maxPlaylist+1))
 		if err != nil || req.Context().Err() != nil || len(data) > maxPlaylist {
-			fail("invalid media playlist", http.StatusBadGateway)
+			fail("invalid media playlist", http.StatusBadGateway, "network-error")
 			return
 		}
 		data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
 		if !validPlaylistText(data) {
-			fail("invalid media playlist", http.StatusBadGateway)
+			fail("invalid media playlist", http.StatusBadGateway, "network-error")
 			return
 		}
 		data, err = r.rewritePlaylist(data, resp.Request.URL)
 		if err != nil {
-			fail("unsupported media playlist", http.StatusBadGateway)
+			// The Go-backed hls.js loader can handle references such as
+			// playlist variables. Never serve the original text to native audio.
+			fail("unsupported media playlist", http.StatusBadGateway, "hls")
 			return
 		}
 		// MIME, redirects, and a prefix are provisional until the complete

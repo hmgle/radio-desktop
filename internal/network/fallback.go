@@ -177,7 +177,7 @@ type relayDiagnostic struct {
 // A successful range must not erase another range's actual GET failure.
 func (r *relay) recordDiagnostic(attempt playbackAttempt, method string, result PlaybackFallback) {
 	fromGET := method == http.MethodGet
-	if !fromGET && result.Kind != "http-error" {
+	if !fromGET && result.Kind != "http-error" && result.Kind != "hls" {
 		return
 	}
 	r.failuresMu.Lock()
