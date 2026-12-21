@@ -84,6 +84,7 @@ vi.mock("./mygo", () => ({
       "syncDone",
       "settingsChanged",
       "sleepTimerChanged",
+      "podcastBookmarksChanged",
       "podcastChanged",
       "podcastDownloadProgress",
     ].map((name) => [name, { on: vi.fn() }]),

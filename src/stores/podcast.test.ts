@@ -45,6 +45,7 @@ vi.mock("../mygo", () => ({
     podcastExportOPMLDialog: vi.fn(),
   },
   events: {
+    podcastBookmarksChanged: { on: vi.fn() },
     podcastChanged: { on: vi.fn() },
     podcastDownloadProgress: { on: vi.fn() },
   },
@@ -241,6 +242,46 @@ describe("podcast store", () => {
     // Changing filter clears selectedEpisodeIds so invisible items are never batch-marked.
     usePodcast.getState().setLibraryFilter({ libraryQuery: "narrow" });
     expect(usePodcast.getState().selectedEpisodeIds).toEqual([]);
+  });
+
+  it("reloads only the notified bookmark owner and ignores late responses after switching", async () => {
+    const { Service, events } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+    usePodcast.getState().initListeners();
+    const changed = vi.mocked(events.podcastBookmarksChanged.on).mock.calls[0]![0];
+    const a = { id: "1", episodeId: "a", positionMs: 0, note: "A" };
+    const b = { ...a, id: "2", episodeId: "b", note: "B" };
+    const list = vi.mocked(Service.podcastListBookmarks);
+    list.mockResolvedValueOnce([]);
+    await usePodcast.getState().loadBookmarks("a");
+    changed({ episodeId: "b" });
+    expect(list).toHaveBeenCalledTimes(1);
+
+    // A local write receives the same event as an IPC write. Only reload once.
+    list.mockResolvedValueOnce([a]);
+    vi.mocked(Service.podcastAddBookmark).mockImplementationOnce(async () => {
+      changed({ episodeId: "a" });
+      return a;
+    });
+    await usePodcast.getState().addBookmark("a", 0, "A");
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(usePodcast.getState().bookmarks).toEqual([a]);
+
+    let finish!: (items: typeof a[]) => void;
+    list.mockImplementationOnce(() => new Promise((r) => { finish = r; }));
+    changed({ episodeId: "a" });
+    expect(list).toHaveBeenLastCalledWith("a");
+    list.mockResolvedValueOnce([b]);
+    await usePodcast.getState().loadBookmarks("b");
+    finish([a]);
+    await Promise.resolve();
+    expect(usePodcast.getState().bookmarks).toEqual([b]);
+    expect(usePodcast.getState().bookmarksEpisodeId).toBe("b");
+
+    list.mockResolvedValueOnce([]);
+    changed({ episodeId: "b" });
+    await vi.waitFor(() => expect(usePodcast.getState().bookmarks).toEqual([]));
+    expect(Service.podcastLibrary).not.toHaveBeenCalled();
   });
 
   it("does not revert bookmarksEpisodeId when a pending addBookmark resolves after switching episodes", async () => {

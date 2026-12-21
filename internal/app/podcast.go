@@ -22,8 +22,14 @@ import (
 	"radio-desktop/internal/store"
 )
 
+// PodcastBookmarksChanged invalidates only the affected episode's notes.
+type PodcastBookmarksChanged struct {
+	EpisodeID string `json:"episodeId"`
+}
+
 // Events pushed to the frontend for podcast background activity.
 var (
+	EventPodcastBookmarksChanged = mygo.NewEvent[PodcastBookmarksChanged]("podcastBookmarksChanged")
 	// EventPodcastChanged signals that feeds, episodes, queue, downloads, or settings changed.
 	EventPodcastChanged = mygo.NewEvent[string]("podcastChanged")
 	// EventPodcastDownloadProgress streams throttled download byte/state updates.
@@ -1455,6 +1461,19 @@ func (s *Service) PodcastChapters(ctx context.Context, episodeID string) ([]mode
 	return s.ensurePodcastClient().LoadChapters(ctx, ep.PodcastEpisode)
 }
 
+// Both desktop and control writes publish after commit. Do not broadcast
+// note text, failed writes, or idempotent retries.
+func (s *Service) notifyBookmarkChange(result store.BookmarkChange) {
+	if !result.Changed || s.ctx.Err() != nil {
+		return
+	}
+	ev := PodcastBookmarksChanged{EpisodeID: result.Bookmark.EpisodeID}
+	if s.bookmarkChangeHook != nil {
+		s.bookmarkChangeHook(ev)
+	}
+	_ = EventPodcastBookmarksChanged.Broadcast(ev)
+}
+
 // PodcastListBookmarks returns timestamped bookmarks for an episode.
 func (s *Service) PodcastListBookmarks(episodeID string) ([]model.PodcastBookmark, error) {
 	return s.store.ListPodcastBookmarks(episodeID)
@@ -1463,18 +1482,21 @@ func (s *Service) PodcastListBookmarks(episodeID string) ([]model.PodcastBookmar
 // PodcastAddBookmark creates a timestamped bookmark on an episode.
 func (s *Service) PodcastAddBookmark(episodeID string, positionMs int64, note string) (model.PodcastBookmark, error) {
 	result, err := s.store.CreateBookmark(s.ctx, episodeID, positionMs, note, store.BookmarkOptions{IncludeUnsubscribed: true, AllowDuplicate: true})
+	s.notifyBookmarkChange(result)
 	return result.Bookmark, err
 }
 
 // PodcastEditBookmark updates a bookmark's note.
 func (s *Service) PodcastEditBookmark(bookmarkID, note string) error {
-	_, err := s.store.EditBookmark(s.ctx, bookmarkID, note, store.BookmarkOptions{IncludeUnsubscribed: true})
+	result, err := s.store.EditBookmark(s.ctx, bookmarkID, note, store.BookmarkOptions{IncludeUnsubscribed: true})
+	s.notifyBookmarkChange(result)
 	return err
 }
 
 // PodcastDeleteBookmark removes a bookmark.
 func (s *Service) PodcastDeleteBookmark(bookmarkID string) error {
-	_, err := s.store.DeleteBookmark(s.ctx, bookmarkID, store.BookmarkOptions{IncludeUnsubscribed: true})
+	result, err := s.store.DeleteBookmark(s.ctx, bookmarkID, store.BookmarkOptions{IncludeUnsubscribed: true})
+	s.notifyBookmarkChange(result)
 	return err
 }
 

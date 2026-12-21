@@ -995,6 +995,10 @@ export const usePodcast = create<PodcastState>((set, get) => ({
         queue: patchEpisodeDownload(s.queue, ev),
       }));
     });
+    // GUI writes and external clients share the same post-commit notification.
+    events.podcastBookmarksChanged.on(({ episodeId }) => {
+      if (get().bookmarksEpisodeId === episodeId) void get().loadBookmarks(episodeId);
+    });
     events.podcastChanged.on((reason: string) => {
       const s = get();
       const reloadFeeds = reason === "feeds" || reason === "settings" || reason === "episodes";
@@ -2060,7 +2064,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   addBookmark: async (episodeId, positionMs, note) => {
     try {
       await Service.podcastAddBookmark(episodeId, Math.round(positionMs), note);
-      if (get().bookmarksEpisodeId === episodeId) {
+      if (!listenersWired && get().bookmarksEpisodeId === episodeId) {
         await get().loadBookmarks(episodeId);
       }
     } catch (e) {
@@ -2072,7 +2076,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     const epId = get().bookmarksEpisodeId;
     try {
       await Service.podcastEditBookmark(bookmarkId, note);
-      if (epId && get().bookmarksEpisodeId === epId) {
+      if (!listenersWired && epId && get().bookmarksEpisodeId === epId) {
         await get().loadBookmarks(epId);
       }
     } catch (e) {
@@ -2083,7 +2087,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   deleteBookmark: async (bookmarkId) => {
     try {
       await Service.podcastDeleteBookmark(bookmarkId);
-      set((s) => ({ bookmarks: s.bookmarks.filter((b) => b.id !== bookmarkId) }));
+      if (!listenersWired) set((s) => ({ bookmarks: s.bookmarks.filter((b) => b.id !== bookmarkId) }));
     } catch (e) {
       notifyError(e);
     }

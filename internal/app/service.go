@@ -120,6 +120,7 @@ type Service struct {
 	// Optional test hooks for deterministic concurrency & lifecycle tests.
 	subtitleCheckFn    func(ctx context.Context, cfg speech.Config) error
 	subtitleGenerateFn func(ctx context.Context, params podcast.ProgressiveParams) ([]model.PodcastTranscriptCue, error)
+	bookmarkChangeHook func(PodcastBookmarksChanged)
 	subtitleCuesHook   func(ev PodcastSubtitleCuesEvent)
 	subtitleStateHook  func(st PodcastSubtitleState)
 

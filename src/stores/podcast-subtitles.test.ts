@@ -44,6 +44,7 @@ vi.mock("../mygo", () => ({
     speechGetTaskProgress: vi.fn(),
   },
   events: {
+    podcastBookmarksChanged: { on: vi.fn() },
     podcastChanged: { on: vi.fn() },
     podcastDownloadProgress: { on: vi.fn() },
     podcastSubtitleCues: {

@@ -200,6 +200,11 @@ export interface PodcastBookmark {
   note: string;
 }
 
+/** PodcastBookmarksChanged invalidates only the affected episode's notes. */
+export interface PodcastBookmarksChanged {
+  episodeId: string;
+}
+
 export interface PodcastCategory {
   id: string;
   slug: string;
@@ -1179,6 +1184,7 @@ export const events = {
   captionFrame: event<CaptionFrame>("captionFrame"),
   /** EventOverlayState notifies the main page and overlay of open/lock changes. */
   overlayState: event<OverlayStateEvent>("overlayState"),
+  podcastBookmarksChanged: event<PodcastBookmarksChanged>("podcastBookmarksChanged"),
   /** EventPodcastChanged signals that feeds, episodes, queue, downloads, or settings changed. */
   podcastChanged: event<string>("podcastChanged"),
   /** EventPodcastDownloadProgress streams throttled download byte/state updates. */
