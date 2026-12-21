@@ -1037,8 +1037,8 @@ export const Service = {
    * PodcastReportProgress persists playback position/completion guarded by the
    * session's media snapshot and updates OS Now Playing timeline.
    * Reports from superseded or zero sessions are dropped rather than bypassing
-   * the media snapshot guard; a single final report for the immediately stopped
-   * podcast session is still accepted using its captured media snapshot.
+   * the media snapshot guard. Final reports for the immediately stopped session
+   * are accepted using its captured media until another session starts.
    */
   podcastReportProgress: bind<[number, string, number, number, boolean, number], void>("Service.PodcastReportProgress", (sessionID: number, episodeID: string, positionMs: number, durationMs: number, completed: boolean, rate: number) => [sessionID, episodeID, positionMs, durationMs, completed, rate]),
   /** PodcastSaveEpisode toggles Saved / Listen Later state for an episode. */
