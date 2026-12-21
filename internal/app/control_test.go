@@ -679,6 +679,7 @@ func TestRegisteredApplicationHandlers(t *testing.T) {
 		"playback", "playback.volume", "playback.mute", "status.follow", "guards.session", "guards.ifIdle", "sleep",
 		"stations.get", "stations.countries", "stations.languages", "stations.tags", "catalog.status", "catalog.sync", "stations.custom.add", "stations.custom.remove", "history.remove", "history.clear",
 		"podcasts.categories", "podcasts.charts", "podcasts.channel_shows", "podcasts.discover",
+		"stations.play_url", "episodes.play_transient",
 		"links.resolve", "stations.search", "stations.play", "favorites",
 		"episodes.search", "episodes.query", "episodes.get", "episodes.play",
 		"episodes.save", "episodes.mark", "episodes.dismiss_inbox",

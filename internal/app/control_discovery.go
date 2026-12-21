@@ -16,8 +16,18 @@ import (
 )
 
 // Tokens live in the running app, so separate short-lived CLI clients can use
-// them. Never cache full feeds, directory responses, or audio URLs here.
+// them. Keep only bounded metadata for the requested action. Playback tokens
+// are distinct from preview and subscription credentials and never go to disk.
+type tokenKind int
+
+const (
+	candidateToken tokenKind = iota
+	previewToken
+	playbackToken
+)
+
 type discoveryEntry struct {
+	episode       *model.PodcastTransientEpisode
 	expires       time.Time
 	rss, apple    string
 	title, author string
@@ -56,14 +66,14 @@ func (d *discoveryState) put(e discoveryEntry) string {
 	return id
 }
 
-func (d *discoveryState) get(id string, preview bool) (discoveryEntry, error) {
+func (d *discoveryState) get(id string, kind tokenKind) (discoveryEntry, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if strings.TrimSpace(id) == "" {
 		return discoveryEntry{}, invalid("missing podcast token")
 	}
 	e, ok := d.entries[id]
-	if !ok || !e.expires.After(time.Now()) || (e.seed != nil) != preview {
+	if !ok || !e.expires.After(time.Now()) || (e.seed != nil) != (kind == previewToken) || (e.episode != nil) != (kind == playbackToken) {
 		return discoveryEntry{}, control.NewError(control.CodeExpiredToken, "invalid or expired podcast token")
 	}
 	return e, nil
@@ -137,7 +147,7 @@ func (s *Service) controlDiscovery(ctx context.Context, method string, raw json.
 		if err := control.DecodeParams(raw, &p); err != nil {
 			return nil, err
 		}
-		entry, err := s.discovery.get(p.CandidateID, false)
+		entry, err := s.discovery.get(p.CandidateID, candidateToken)
 		if err != nil {
 			return nil, err
 		}
@@ -147,7 +157,7 @@ func (s *Service) controlDiscovery(ctx context.Context, method string, raw json.
 		if err := control.DecodeParams(raw, &p); err != nil {
 			return nil, err
 		}
-		entry, err := s.discovery.get(p.PreviewID, true)
+		entry, err := s.discovery.get(p.PreviewID, previewToken)
 		if err != nil {
 			return nil, err
 		}
@@ -180,6 +190,13 @@ func (s *Service) searchDirectory(ctx context.Context, q, country string, limit 
 			Show:        item,
 			Description: safeText(v.Description, 768),
 			SampleEpisode: control.SampleEpisode{
+				PlaybackID: s.playbackToken(model.PodcastTransientEpisode{
+					URL: v.EpisodeURL, Title: v.TrackName, FeedTitle: item.Title,
+					FeedAuthor: item.Author, FeedURL: v.FeedURL, SubscriptionURL: podcast.DirectoryShowURL(v.CollectionID,
+						country), LocalFeedID: item.LocalFeedID, GUID: v.EpisodeGUID,
+					Published: v.Published, DurationMs: v.DurationMs, FeedImage: v.ArtworkURL,
+					Description: v.Description,
+				}),
 				Title:      safeText(v.TrackName, 384),
 				Published:  safeText(v.Published, 64),
 				DurationMs: v.DurationMs,
@@ -187,6 +204,27 @@ func (s *Service) searchDirectory(ctx context.Context, q, country string, limit 
 		})
 	}
 	return out, nil
+}
+
+func (s *Service) playbackToken(ep model.PodcastTransientEpisode) string {
+	ep.URL = validDiscoveryURL(ep.URL)
+	if ep.URL == "" || !podcast.PublicCandidate(ep.URL) {
+		return ""
+	}
+	ep.FeedURL = validDiscoveryURL(ep.FeedURL)
+	ep.SubscriptionURL = validDiscoveryURL(ep.SubscriptionURL)
+	ep.FeedImage = validDiscoveryURL(ep.FeedImage)
+	ep.Title = safeText(ep.Title, 384)
+	ep.FeedTitle = safeText(ep.FeedTitle, 384)
+	ep.FeedAuthor = safeText(ep.FeedAuthor, 256)
+	ep.Published = safeText(ep.Published, 64)
+	ep.Description = safeText(ep.Description, 768)
+	if len(ep.GUID) > 4096 {
+		ep.GUID = ""
+	} else {
+		ep.GUID = strings.Clone(ep.GUID)
+	}
+	return s.discovery.put(discoveryEntry{episode: &ep})
 }
 
 func validDiscoveryURL(raw string) string {
@@ -281,6 +319,12 @@ func (s *Service) previewCandidate(ctx context.Context, e discoveryEntry) (any, 
 			break
 		}
 		sample := control.SampleEpisode{
+			PlaybackID: s.playbackToken(model.PodcastTransientEpisode{
+				URL: ep.URL, Title: ep.Title, FeedTitle: f.Title,
+				FeedAuthor: f.Author, FeedURL: f.URL, LocalFeedID: out.LocalFeedID,
+				GUID: ep.GUID, Published: ep.Published, DurationMs: ep.DurationMs,
+				FeedImage: f.Image, Description: ep.Description,
+			}),
 			Title:      publicEpisodeTitle(ep, ""),
 			Published:  safeText(ep.Published, 64),
 			DurationMs: ep.DurationMs,

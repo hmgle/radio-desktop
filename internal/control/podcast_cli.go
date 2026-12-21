@@ -31,6 +31,12 @@ func parsePodcastArgs(args []string) (string, any, error) {
 	if len(args) < 2 {
 		return "", nil, bad
 	}
+	if args[0] == "stations" && args[1] == "play-url" {
+		return parseTemporaryPlay("stations.play_url", args[2:])
+	}
+	if args[0] == "episodes" && args[1] == "play-transient" {
+		return parseTemporaryPlay("episodes.play_transient", args[2:])
+	}
 	if args[0] == "catalog" || args[0] == "history" || args[0] == "stations" {
 		return parseRadioArgs(args)
 	}

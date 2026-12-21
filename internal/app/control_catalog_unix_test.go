@@ -8,13 +8,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
 	"radio-desktop/internal/control"
 	"radio-desktop/internal/directory"
 	"radio-desktop/internal/model"
 	"radio-desktop/internal/podcast"
-	"strings"
-	"testing"
-	"time"
 )
 
 type catalogClients struct {
@@ -154,5 +155,81 @@ func TestBrowseIPC(t *testing.T) {
 			t.Fatal(out)
 		}
 		c.check(c.cli("podcasts", "preview", res.Items[0].CandidateID), `"previewId"`, `"rssStatus":"ok"`)
+	}
+}
+
+func TestTemporaryPlaybackIPC(t *testing.T) {
+	s, _, eps := setupPodcastTestService(t, []model.PodcastEpisode{{Title: "Local", GUID: "first", URL: "https://shows.test/audio", DurationMs: 60000}})
+	s.discovery.client = browseClient(t)
+	st, err := s.AddCustomStation("Saved", "https://radio.test/saved", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.PlayStation(st.StationUUID); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		req  ControlFrontendRequest
+		info PodcastPlayInfo
+	}
+	calls := make(chan result, 1)
+	s.ensureControl().dispatchFn = func(req ControlFrontendRequest) error {
+		var info PodcastPlayInfo
+		var err error
+		if req.Method == "stations.play_url" {
+			_, err = s.PlayURL(req.URL)
+		} else if req.Transient != nil {
+			info, err = s.PodcastPlayTransient(*req.Transient)
+		} else {
+			t.Error("missing transient data")
+		}
+		if err != nil {
+			return err
+		}
+		calls <- result{req, info}
+		s.RespondControlRequest(ControlFrontendResponse{RequestID: req.RequestID, OK: true, Accepted: true})
+		return nil
+	}
+	s.SetControlFrontendReady(true)
+	c := catalogClients{t, serveTestDesktop(t, s)}
+	c.check(c.cli("stations", "play-url", "http://localhost:8000/live", "--if-idle", "--session-id=5"), `"accepted":true`)
+	req := (<-calls).req
+	if !req.IfIdle || req.ExpectedSessionID == nil || *req.ExpectedSessionID != 5 || req.URL != "http://localhost:8000/live" {
+		t.Fatal(req)
+	}
+	c.check(c.mcp("play_url", map[string]any{"url": "https://radio.test/other"}), `"accepted":true`)
+	<-calls
+	c.check(c.cli("episodes", "play-transient", "https://shows.test/sample", "--title", "Intro", "--start-at-ms", "500", "--duration-ms=90000", "--chapters", `[{"positionMs":0,"title":"A"}]`), `"accepted":true`)
+	play := <-calls
+	if !play.info.Ephemeral || play.info.StartMs != 500 || len(play.info.Episode.Chapters) != 1 {
+		t.Fatal(play)
+	}
+	status, err := s.GetStatus()
+	if err != nil || status.LastStationUUID != st.StationUUID || status.LastMediaKind != "radio" || status.LastEpisodeID != "" {
+		t.Fatal(status, err)
+	}
+	out := c.cli("podcasts", "discover", "https://shows.test/page")
+	var found struct{ Items []control.DirectoryShow }
+	if err = json.Unmarshal([]byte(out), &found); err != nil || len(found.Items) != 1 {
+		t.Fatal(out)
+	}
+	var preview control.PreviewResult
+	out = c.cli("podcasts", "preview", found.Items[0].CandidateID)
+	if err = json.Unmarshal([]byte(out), &preview); err != nil || len(preview.Episodes) != 1 || preview.Episodes[0].PlaybackID == "" || strings.Contains(out, "shows.test/audio") {
+		t.Fatal(out)
+	}
+	id := preview.Episodes[0].PlaybackID
+	c.check(c.mcp("play_transient_episode", map[string]any{"playbackId": id, "startAtMs": 1234, "ifIdle": true}), `"accepted":true`)
+	play = <-calls
+	if play.req.Transient.URL != "https://shows.test/audio" || !play.req.IfIdle || !play.info.Ephemeral || play.info.StartMs != 1234 {
+		t.Fatal(play)
+	}
+	c.check(c.cli("episodes", "play-transient", "--playback-id", id), `"accepted":true`)
+	if play = <-calls; play.req.Transient.StartAtMs != nil {
+		t.Fatal("playback token mutated")
+	}
+	c.check(c.mcp("play_transient_episode", map[string]any{"url": "https://shows.test/audio", "feedUrl": "https://example.test/feed.xml", "guid": "first", "startAtMs": 2345}), `"accepted":true`)
+	if play = <-calls; play.info.Ephemeral || play.info.Episode.ID != eps[0].ID || play.info.StartMs != 2345 {
+		t.Fatal(play)
 	}
 }

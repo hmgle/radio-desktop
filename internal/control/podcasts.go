@@ -150,7 +150,16 @@ func podcastTools() []mcpToolDef {
 	facets["source"] = enum("all", "history", "favorites", "custom")
 	stationKey := map[string]any{"stationUuid": str}
 	directoryLimit := map[string]any{"type": "integer", "minimum": 1, "maximum": 100}
+	session := map[string]any{"type": "integer", "minimum": 1, "maximum": 1<<53 - 1}
+	nonnegative := map[string]any{"type": "integer", "minimum": 0, "maximum": 1<<53 - 1}
+	temporary := map[string]any{"url": str, "playbackId": str, "ifIdle": boolean, "expectedSessionId": session, "startAtMs": nonnegative, "durationMs": nonnegative, "bytes": nonnegative,
+		"chapters": map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{"title": str, "positionMs": nonnegative}, "required": []string{"positionMs"}, "additionalProperties": false}}}
+	for _, key := range []string{"title", "feedTitle", "feedAuthor", "feedImage", "feedUrl", "subscriptionUrl", "localFeedId", "guid", "published", "description", "website", "mime", "chaptersUrl"} {
+		temporary[key] = str
+	}
 	return []mcpToolDef{
+		tool("play_url", "Play a temporary HTTP(S) radio stream without changing the saved station.", map[string]any{"url": str, "expectedSessionId": session, "ifIdle": boolean}, "url"),
+		tool("play_transient_episode", "Play a directory playbackId or a direct episode url with optional metadata. Only guards and startAtMs may accompany playbackId. A subscribed episode match plays locally.", temporary),
 		tool("get_station", "Get a station by UUID, including its original stream URLs.", stationKey, "stationUuid"),
 		tool("list_station_countries", "Page through radio countries by count.", facets),
 		tool("list_station_languages", "Page through radio languages by count.", facets),
@@ -282,6 +291,7 @@ type DirectoryShow struct {
 }
 
 type SampleEpisode struct {
+	PlaybackID        string `json:"playbackId,omitempty"`
 	Title             string `json:"title"`
 	DurationMs        int64  `json:"durationMs"`
 	Published         string `json:"published"`
@@ -341,10 +351,16 @@ func (p PlayEpisodeParams) Validate() error {
 	if strings.TrimSpace(p.EpisodeID) == "" {
 		return invalidArgument("episodeId required")
 	}
-	if p.StartAtMs != nil && (p.FromStart || *p.StartAtMs < 0 || *p.StartAtMs > 1<<53-1) {
+	if p.FromStart && p.StartAtMs != nil {
+		return invalidArgument("conflicting fromStart and startAtMs")
+	}
+	return validatePlayPosition(p.ExpectedSessionID, p.StartAtMs)
+}
+func validatePlayPosition(session *uint64, start *int64) error {
+	if start != nil && (*start < 0 || *start > 1<<53-1) {
 		return invalidArgument("invalid start position or conflicting fromStart")
 	}
-	if p.ExpectedSessionID != nil && (*p.ExpectedSessionID == 0 || *p.ExpectedSessionID > 1<<53-1) {
+	if session != nil && (*session == 0 || *session > 1<<53-1) {
 		return invalidArgument("invalid session id")
 	}
 	return nil

@@ -49,7 +49,20 @@ func TestDiscoveryEvidenceAndSubscription(t *testing.T) {
 	if res.Country != "US" || len(res.Shows) != 1 || len(res.Episodes) != 1 || res.Shows[0].CandidateID != res.Episodes[0].Show.CandidateID {
 		t.Fatal(res)
 	}
+	playbackID := res.Episodes[0].PlaybackID
+	if playbackID == "" {
+		t.Fatal("missing playback token")
+	}
+	if _, err := s.discovery.get(playbackID, candidateToken); control.ErrorCode(err) != control.CodeExpiredToken {
+		t.Fatal(err)
+	}
 	id := res.Shows[0].CandidateID
+	if _, _, err := h(t.Context(), "episodes.play_transient", []byte(`{"playbackId":"`+id+`"}`)); control.ErrorCode(err) != control.CodeExpiredToken {
+		t.Fatal(err)
+	}
+	if _, _, err := h(t.Context(), "episodes.play_transient", []byte(`{"playbackId":"`+playbackID+`"}`)); control.ErrorCode(err) != control.CodeNotReady {
+		t.Fatal(err)
+	}
 	if _, _, err := h(t.Context(), "podcasts.subscribe", []byte(`{"previewId":"`+id+`"}`)); control.ErrorCode(err) != control.CodeExpiredToken {
 		t.Fatal(err)
 	}
@@ -85,7 +98,7 @@ func TestDiscoveryEvidenceAndSubscription(t *testing.T) {
 		t.Fatal(got)
 	}
 	s.discovery.entries[id] = discoveryEntry{expires: time.Now().Add(-time.Second)}
-	if _, err := s.discovery.get(id, false); control.ErrorCode(err) != control.CodeExpiredToken {
+	if _, err := s.discovery.get(id, candidateToken); control.ErrorCode(err) != control.CodeExpiredToken {
 		t.Fatal(err)
 	}
 	for range 550 {

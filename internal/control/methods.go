@@ -62,6 +62,10 @@ var methods = map[string]methodSpec{
 	"podcasts.charts":        slow("podcasts.charts", "get_podcast_charts", 30*time.Second),
 	"podcasts.channel_shows": slow("podcasts.channel_shows", "list_channel_shows", 30*time.Second),
 	"podcasts.discover":      slow("podcasts.discover", "discover_podcast", 65*time.Second),
+
+	"stations.play_url":       local("stations.play_url", "play_url"),
+	"episodes.play_transient": local("episodes.play_transient", "play_transient_episode"),
+
 	"stations.search":        local("stations.search", "search_stations"),
 	"stations.play":          local("stations.play", "play_station"),
 	"favorites.list":         local("favorites", "list_favorites"),

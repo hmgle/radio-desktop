@@ -193,6 +193,29 @@ describe("frontend control IPC handler", () => {
     expect(updateSettingsMock).not.toHaveBeenCalled();
   });
 
+  it("guards temporary playback and forwards the exact episode and timestamp", async () => {
+    const { useRadio, handleControlRequest } = await import("./store");
+    const playURL = vi.fn().mockResolvedValue(undefined);
+    const playTransientPodcastEpisode = vi.fn().mockResolvedValue(undefined);
+    const transient = { url: "https://example.test/audio", feedTitle: "Show", title: "Sample", guid: "t", startAtMs: 0 };
+    useRadio.setState({ playState: "playing", sessionId: 12, playURL, playTransientPodcastEpisode });
+    const requests = [
+      { requestId: "r", method: "stations.play_url", url: "https://radio.test/live" },
+      { requestId: "p", method: "episodes.play_transient", transient },
+    ];
+    for (const req of requests) {
+      expect((await handleControlRequest({ ...req, ifIdle: true })).errorCode).toBe("busy_playing");
+      expect((await handleControlRequest({ ...req, expectedSessionId: 11 })).errorCode).toBe("stale_session");
+    }
+    expect(playURL).not.toHaveBeenCalled();
+    expect(playTransientPodcastEpisode).not.toHaveBeenCalled();
+    for (const req of requests) {
+      expect((await handleControlRequest({ ...req, expectedSessionId: 12 })).accepted).toBe(true);
+    }
+    expect(playURL).toHaveBeenCalledWith("https://radio.test/live");
+    expect(playTransientPodcastEpisode).toHaveBeenCalledWith(transient);
+  });
+
   it("guards episode starts and passes an explicit timestamp to the normal player", async () => {
     const { useRadio, handleControlRequest } = await import("./store");
     const playPodcastEpisode = vi.fn().mockResolvedValue(undefined);

@@ -121,6 +121,10 @@ func TestClientMethodCoverage(t *testing.T) {
 		"podcasts.charts":        {"podcasts charts --category arts --country us --limit 10 --random", `{"country":"us","category":"arts","limit":10,"random":true}`},
 		"podcasts.channel_shows": {"podcasts channel-shows 123 --limit 10", `{"artistId":"123","limit":10}`},
 		"podcasts.discover":      {"podcasts discover https://example.com", `{"url":"https://example.com"}`},
+
+		"stations.play_url":       {"stations play-url https://radio.test --if-idle --session-id 2", `{"url":"https://radio.test","ifIdle":true,"expectedSessionId":2}`},
+		"episodes.play_transient": {"episodes play-transient https://shows.test/a --start-at-ms 0 --title Audio", `{"url":"https://shows.test/a","startAtMs":0,"title":"Audio"}`},
+
 		"stations.search":        {"stations search jazz", `{"query":"jazz"}`},
 		"stations.play":          {"stations play id", `{"stationUuid":"id"}`},
 		"favorites.list":         {"favorites list", "{}"},

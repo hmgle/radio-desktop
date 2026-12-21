@@ -22,20 +22,22 @@ import (
 // ControlFrontendRequest is broadcast from Go to the main WebView to execute
 // a correlated playback or state-reconciling control action.
 type ControlFrontendRequest struct {
-	RequestID         string   `json:"requestId"`
-	Method            string   `json:"method"`
-	ExpectedSessionID *uint64  `json:"expectedSessionId,omitempty"`
-	IfIdle            bool     `json:"ifIdle,omitempty"`
-	DeltaMs           *int64   `json:"deltaMs,omitempty"`
-	PositionMs        *int64   `json:"positionMs,omitempty"`
-	Rate              *float64 `json:"rate,omitempty"`
-	Volume            *int     `json:"volume,omitempty"`
-	Muted             *bool    `json:"muted,omitempty"`
-	StationUUID       string   `json:"stationUuid,omitempty"`
-	EpisodeID         string   `json:"episodeId,omitempty"`
-	StartAtMs         *int64   `json:"startAtMs,omitempty"`
-	FromStart         bool     `json:"fromStart,omitempty"`
-	ToIndex           *int     `json:"toIndex,omitempty"`
+	RequestID         string                         `json:"requestId"`
+	Method            string                         `json:"method"`
+	ExpectedSessionID *uint64                        `json:"expectedSessionId,omitempty"`
+	IfIdle            bool                           `json:"ifIdle,omitempty"`
+	DeltaMs           *int64                         `json:"deltaMs,omitempty"`
+	PositionMs        *int64                         `json:"positionMs,omitempty"`
+	Rate              *float64                       `json:"rate,omitempty"`
+	Volume            *int                           `json:"volume,omitempty"`
+	Muted             *bool                          `json:"muted,omitempty"`
+	URL               string                         `json:"url,omitempty"`
+	Transient         *model.PodcastTransientEpisode `json:"transient,omitempty"`
+	StationUUID       string                         `json:"stationUuid,omitempty"`
+	EpisodeID         string                         `json:"episodeId,omitempty"`
+	StartAtMs         *int64                         `json:"startAtMs,omitempty"`
+	FromStart         bool                           `json:"fromStart,omitempty"`
+	ToIndex           *int                           `json:"toIndex,omitempty"`
 }
 
 // ControlFrontendResponse is sent back from the main WebView via
@@ -633,9 +635,9 @@ func episodePlaybackError(err error) error {
 	case control.CodeTimeout:
 		return control.NewError(code, "timed out waiting for frontend reply")
 	case control.CodeInvalidArgument:
-		return control.NewError(code, "invalid episode or start position")
+		return control.NewError(code, "invalid playback request or start position")
 	default:
-		return control.NewError(control.CodeInternalError, "episode playback request failed")
+		return control.NewError(control.CodeInternalError, "playback request failed")
 	}
 }
 
@@ -879,6 +881,31 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 			}
 			return page, true, nil
 
+		case "stations.play_url", "episodes.play_transient":
+			p, err := control.DecodeTemporaryPlay(method, rawParams)
+			if err != nil {
+				return nil, true, err
+			}
+			req := ControlFrontendRequest{Method: method}
+			switch v := p.(type) {
+			case control.StreamParams:
+				req.URL, req.ExpectedSessionID, req.IfIdle = v.URL, v.ExpectedSessionID, v.IfIdle
+			case control.TransientParams:
+				req.Transient, req.ExpectedSessionID, req.IfIdle = &v.PodcastTransientEpisode, v.ExpectedSessionID, v.IfIdle
+			case control.PlaybackIDParams:
+				entry, err := s.discovery.get(v.PlaybackID, playbackToken)
+				if err != nil {
+					return nil, true, err
+				}
+				ep := *entry.episode
+				ep.StartAtMs = v.StartAtMs
+				req.Transient, req.ExpectedSessionID, req.IfIdle = &ep, v.ExpectedSessionID, v.IfIdle
+			}
+			resp, err := s.callFrontendControl(ctx, req)
+			if err != nil {
+				return nil, true, episodePlaybackError(err)
+			}
+			return control.PlaybackCommandResult{Accepted: resp.Accepted, RequestID: resp.RequestID, Status: resp.Status}, true, nil
 		case "episodes.play":
 			var p control.PlayEpisodeParams
 			if err := control.DecodeParams(rawParams, &p); err != nil {

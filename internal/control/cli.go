@@ -1073,6 +1073,9 @@ Library & query commands (read-only queries run in Go without waking the WebView
   stations custom remove <uuid>
   history remove <uuid> | history clear
   stations search <query> [--limit N] [--offset N]
+  stations play-url <url> [--if-idle] [--session-id ID]
+  episodes play-transient <url> [--title TEXT] [--feed-url URL] [--guid GUID] [--start-at-ms N] [--if-idle] [--session-id ID]
+  episodes play-transient --playback-id ID [--start-at-ms N] [--if-idle] [--session-id ID]
   stations play <uuid> [--if-idle] [--session-id ID]
   favorites list [--limit N] [--offset N]
   favorites add|remove <uuid>

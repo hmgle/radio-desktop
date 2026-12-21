@@ -874,6 +874,23 @@ export async function handleControlRequest(req: ControlFrontendRequest): Promise
       }
       return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
     }
+    case "stations.play_url": {
+      if (!req.url) {
+        return { requestId: req.requestId, ok: false, errorCode: "invalid_argument", errorMessage: "Stream URL required" };
+      }
+      activeControlRequestId = req.requestId;
+      void s.playURL(req.url).catch(() => {});
+      return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
+    }
+    case "episodes.play_transient": {
+      const episode = req.transient;
+      if (!episode?.url || (episode.startAtMs !== undefined && (!Number.isSafeInteger(episode.startAtMs) || episode.startAtMs < 0))) {
+        return { requestId: req.requestId, ok: false, errorCode: "invalid_argument", errorMessage: "Invalid episode or start position" };
+      }
+      activeControlRequestId = req.requestId;
+      void s.playTransientPodcastEpisode(episode);
+      return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
+    }
     case "episodes.play": {
       const id = req.episodeId?.trim();
       if (!id || (req.startAtMs !== undefined && (req.fromStart || !Number.isSafeInteger(req.startAtMs) || req.startAtMs < 0))) {

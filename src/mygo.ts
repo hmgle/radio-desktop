@@ -37,6 +37,8 @@ export interface ControlFrontendRequest {
   rate?: number;
   volume?: number;
   muted?: boolean;
+  url?: string;
+  transient?: PodcastTransientEpisode;
   stationUuid?: string;
   episodeId?: string;
   startAtMs?: number;
