@@ -60,6 +60,55 @@ import { usePodcast } from "../stores/podcast";
 import { defaultSettings, useSettings } from "../settings";
 import { ZenMode } from "./ZenMode";
 
+function line(i: number) {
+  return { startMs: i * 1000, endMs: (i + 1) * 1000, text: `Line ${i}` };
+}
+
+function renderTranscript() {
+  usePlaybackTime.setState({ currentTime: 5000, duration: 10001 });
+  usePodcast.setState({ transcript: Array.from({ length: 10000 }, (_, i) => line(i + 1)) });
+  const size = { height: 480, width: 768 };
+  const heights = new Map<HTMLElement, number>();
+  let notify: (targets: HTMLElement[]) => void;
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: ResizeObserverCallback) {
+      notify = (targets) => callback(targets.map((target) => ({
+        target, contentRect: target.getBoundingClientRect(), borderBoxSize: [], contentBoxSize: [], devicePixelContentBoxSize: [],
+      })), this);
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return heights.get(this) ?? (parseFloat(this.style.fontSize) * (size.width < 500 ? 4 : 2) + this.childElementCount);
+  });
+  const { container } = render(<ZenMode />);
+  const list = container.querySelector<HTMLElement>('[tabindex="0"]')!;
+  const inner = list.firstElementChild as HTMLElement;
+  Object.defineProperty(list, "clientHeight", { get: () => size.height });
+  Object.defineProperty(inner, "clientWidth", { get: () => size.width });
+  const resize = (...targets: HTMLElement[]) => act(() => notify(targets));
+  const rows = () => Array.from(inner.querySelectorAll("button"));
+  const offset = (row: HTMLElement) => {
+    let y = parseFloat(inner.style.paddingTop) - list.scrollTop;
+    for (const button of rows()) {
+      if (button === row) return y;
+      y += button.offsetHeight + 16;
+    }
+    throw new Error("Anchor unmounted");
+  };
+  const centered = (text: string) => {
+    const row = screen.getByText(text).closest("button")!;
+    expect(Math.abs(offset(row) + (row.offsetHeight - size.height) / 2)).toBeLessThan(1);
+  };
+  const bottom = () => {
+    const last = rows().at(-1)!;
+    return offset(last) + last.offsetHeight + parseFloat(inner.style.paddingBottom) - size.height;
+  };
+  return { list, rows, offset, centered, bottom, heights, resize, size };
+}
+
 describe("ZenMode", () => {
   const seekSpy = vi.fn();
   const skipSpy = vi.fn();
@@ -114,6 +163,8 @@ describe("ZenMode", () => {
 
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it("renders active cue, seeks on line click, and shows Back to current on wheel", () => {
@@ -162,11 +213,149 @@ describe("ZenMode", () => {
       })),
     });
     render(<ZenMode />);
-    fireEvent.keyDown(window, { key: "End" });
+    const middle = screen.getByText("Line 150").closest("button")!;
+    const list = middle.closest<HTMLElement>('[tabindex="0"]')!;
+    const initial = list.scrollTop;
+    expect(initial).toBeGreaterThan(0);
+    expect(screen.queryByText("Line 0")).toBeNull();
+    expect(screen.queryByText("Line 300")).toBeNull();
+    middle.focus();
+    fireEvent.keyDown(middle, { key: "End" });
+    expect(list.scrollTop).toBeGreaterThan(initial);
+    expect(document.activeElement).toBe(list);
     expect(screen.getByRole("button", { name: "Back to current" })).toBeTruthy();
     fireEvent.click(screen.getByText("Line 300"));
+    fireEvent.keyDown(list, { key: "Home" });
+    expect(list.scrollTop).toBe(0);
+    expect(screen.queryByText("Line 300")).toBeNull();
     fireEvent.click(screen.getByText("Line 0"));
     expect(seekSpy.mock.calls).toEqual([[300], [0]]);
+  });
+
+  it("bounds the mounted window, follows distant playback and resumes from native scrolling", () => {
+    const { list, centered, rows } = renderTranscript();
+    const scrollTo = vi.fn();
+    list.scrollTo = scrollTo;
+    expect(rows().length).toBeLessThan(50);
+    expect(list.scrollTop).toBeGreaterThan(200_000);
+    centered("Line 5000");
+    act(() => usePlaybackTime.setState({ currentTime: 9050 }));
+    expect(screen.queryByText("Line 5000")).toBeNull();
+    centered("Line 9050");
+    expect(scrollTo).not.toHaveBeenCalled();
+    fireEvent.scroll(list);
+    expect(screen.queryByText("Back to current")).toBeNull();
+
+    // Native scrollbars may consume pointerdown without dispatching it to the page.
+    list.scrollTop = 20_000;
+    fireEvent.scroll(list);
+    expect(screen.queryByText("Line 9050")).toBeNull();
+    const before = list.scrollTop;
+    act(() => usePlaybackTime.setState({ currentTime: 6000 }));
+    expect(list.scrollTop).toBe(before);
+    fireEvent.click(screen.getByText("Back to current"));
+    centered("Line 6000");
+    expect(rows().length).toBeLessThan(50);
+  });
+
+  it("accepts smooth scroll frames, interrupts on touch and honors reduced motion", () => {
+    const { list, centered } = renderTranscript();
+    const scrollTo = vi.fn();
+    list.scrollTo = scrollTo;
+    act(() => usePlaybackTime.setState({ currentTime: 5001 }));
+    expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: "smooth" }));
+    const target = scrollTo.mock.calls[0]![0].top;
+    expect(Number.isInteger(target)).toBe(true);
+    for (const top of [target - 9, target - 1, target]) {
+      list.scrollTop = top;
+      fireEvent.scroll(list);
+    }
+    expect(screen.queryByText("Back to current")).toBeNull();
+    centered("Line 5001");
+    act(() => usePlaybackTime.setState({ currentTime: 5002 }));
+    fireEvent.touchMove(list);
+    act(() => usePlaybackTime.setState({ currentTime: 5003 }));
+    expect(list.scrollTop).toBe(target);
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    scrollTo.mockClear();
+    fireEvent.click(screen.getByText("Back to current"));
+    centered("Line 5003");
+    act(() => usePlaybackTime.setState({ currentTime: 5004 }));
+    centered("Line 5004");
+    expect(scrollTo).not.toHaveBeenCalled();
+  });
+
+  it("corrects asynchronous measurements and recenters overlapping cues after reflow", () => {
+    const { list, centered, resize, size, heights } = renderTranscript();
+    const row = screen.getByText("Line 5000").closest("button")!;
+    const above = row.previousElementSibling as HTMLElement;
+    const before = list.scrollTop;
+    heights.set(above, above.offsetHeight + 64);
+    heights.set(row, row.offsetHeight + 40);
+    resize(above, row);
+    expect(list.scrollTop).toBe(before + 84);
+    centered("Line 5000");
+
+    const transcript = usePodcast.getState().transcript.slice();
+    transcript.splice(5000, 0, { ...transcript[4999]!, text: "Overlapping" });
+    act(() => usePodcast.setState({ transcript }));
+    expect(list.querySelectorAll('[aria-current="true"]')).toHaveLength(2);
+    size.width = 440;
+    size.height = 710;
+    resize(list);
+    centered("Line 5000");
+    fireEvent.click(screen.getByText("Timestamps"));
+    expect(row.children.length).toBe(1);
+    centered("Line 5000");
+  });
+
+  it("holds the reading anchor through backfill, row resizing, font changes and playback", () => {
+    const { list, rows, offset, heights, resize } = renderTranscript();
+    fireEvent.wheel(list);
+    list.scrollTop = 12_000;
+    fireEvent.scroll(list);
+    const anchor = rows().find((row) => offset(row) + row.offsetHeight > 0)!;
+    anchor.focus();
+    const initial = offset(anchor);
+    const before = list.scrollTop;
+    const transcript = usePodcast.getState().transcript;
+    act(() => usePodcast.setState({ transcript: [line(0), ...transcript] }));
+    expect(list.scrollTop).toBeGreaterThan(before + 40);
+    expect(document.activeElement).toBe(anchor);
+    expect(Math.abs(offset(anchor) - initial)).toBeLessThan(1);
+    const above = anchor.previousElementSibling as HTMLElement;
+    heights.set(above, above.offsetHeight + 55);
+    resize(above);
+    expect(Math.abs(offset(anchor) - initial)).toBeLessThan(1);
+    act(() => useSettings.setState({
+      value: { ...defaultSettings, zenFontScale: 145, subtitleFontFamily: "mono" },
+    }));
+    expect(Math.abs(offset(anchor) - initial)).toBeLessThan(1);
+    act(() => usePlaybackTime.setState({ currentTime: 25 }));
+    expect(Math.abs(offset(anchor) - initial)).toBeLessThan(1);
+    fireEvent.keyDown(anchor, { key: "PageDown" });
+    const page = list.scrollTop;
+    fireEvent.keyDown(list, { key: "PageUp" });
+    expect(list.scrollTop).toBeLessThan(page - 350);
+  });
+
+  it("pins End across appends and resizing, then resets follow on episode change", () => {
+    const { list, size, resize, bottom } = renderTranscript();
+    fireEvent.keyDown(list, { key: "End" });
+    expect(Math.abs(bottom())).toBeLessThan(1);
+    const transcript = [...usePodcast.getState().transcript, line(10001)];
+    act(() => usePodcast.setState({ transcript }));
+    expect(screen.getByText("Line 10001")).toBeTruthy();
+    expect(Math.abs(bottom())).toBeLessThan(1);
+    size.height += 220;
+    resize(list);
+    expect(Math.abs(bottom())).toBeLessThan(1);
+    act(() => {
+      useRadio.setState({ episode: { ...useRadio.getState().episode!, id: "ep-2" } });
+      usePodcast.setState({ transcriptEpisodeId: "ep-2", transcript: transcript.slice() });
+    });
+    expect(screen.queryByText("Back to current")).toBeNull();
+    expect(screen.getByText("Line 5000").closest("button")!.getAttribute("aria-current")).toBe("true");
   });
 
   it("discards cancelled drags and seeks only on a completed drag or keyboard change", () => {

@@ -1,0 +1,316 @@
+import { memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { messages as m } from "../locales";
+import type { PodcastTranscriptCue } from "../mygo";
+import { buildStableCueKeys } from "../utils/subtitles";
+import { VirtualHeightIndex } from "../utils/virtualHeightIndex";
+import { formatTimeSec } from "./podcast/format";
+
+interface ZenCueRowProps {
+  cue: PodcastTranscriptCue;
+  isCurrent: boolean;
+  showTimestamps: boolean;
+  fontSizePx: number;
+  onSelect: (startMs: number) => void;
+  rowRef: React.RefCallback<HTMLButtonElement>;
+}
+
+const ZenCueRow = memo(function ZenCueRow({
+  cue,
+  isCurrent,
+  showTimestamps,
+  fontSizePx,
+  onSelect,
+  rowRef,
+}: ZenCueRowProps) {
+  return (
+    <button
+      ref={rowRef}
+      type="button"
+      aria-current={isCurrent ? "true" : undefined}
+      aria-live={isCurrent ? "polite" : undefined}
+      onClick={() => onSelect(cue.startMs)}
+      style={{ fontSize: `${fontSizePx}px` }}
+      className={`block w-full rounded-2xl px-4 py-2 text-left leading-snug transition-colors duration-200 motion-reduce:transition-none ${
+        isCurrent
+          ? "bg-white/10 font-semibold text-white"
+          : "text-white/45 hover:bg-white/5 hover:text-white/80"
+      }`}
+    >
+      {showTimestamps && (
+        <span className="mr-3 inline-block align-middle font-mono text-xs tabular-nums text-white/45">
+          {formatTimeSec(cue.startMs / 1000)}
+        </span>
+      )}
+      <span className="align-middle">{cue.text}</span>
+    </button>
+  );
+});
+
+const GAP = 16; // space-y-4
+const OVERSCAN = 12;
+
+function estimateHeight(cue: PodcastTranscriptCue, width: number, px: number, bold: boolean, timestamps: boolean) {
+  // The inline timestamp only consumes space on the first line. Match px-4,
+  // py-2 and leading-snug until a mounted button supplies its border box.
+  let advance = timestamps ? formatTimeSec(cue.startMs / 1000).length * 7.2 + 12 : 0;
+  for (let i = 0; i < cue.text.length; i++) {
+    advance += px * (cue.text.charCodeAt(i) >= 0x2e80 ? 1 : bold ? 0.58 : 0.53);
+  }
+  const lines = Math.max(1, Math.ceil(advance / Math.max(1, width - 32)));
+  return 16 + lines * px * 1.375;
+}
+
+interface ZenTranscriptProps {
+  cues: PodcastTranscriptCue[];
+  activeIndices: number[];
+  anchorIndex: number;
+  showTimestamps: boolean;
+  basePx: number;
+  fontStack: string;
+  seekPodcast: (seconds: number) => void;
+}
+
+type ReadingAnchor = "end" | { key: string; index: number; offset: number };
+
+export const ZenTranscript = memo(function ZenTranscript({
+  cues, activeIndices, anchorIndex, showTimestamps, basePx, fontStack, seekPodcast,
+}: ZenTranscriptProps) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const innerRef = useRef<HTMLDivElement>(null);
+  const [viewport, setViewport] = useState({ width: 768, height: 480, padding: window.innerHeight * 0.24 });
+  const { width, height, padding } = viewport;
+  const [reading, setReading] = useState<ReadingAnchor | null>(null);
+  const [, refresh] = useReducer((n) => n + 1, 0);
+  const focus = activeIndices[0] ?? anchorIndex;
+  const active = useMemo(() => new Set(activeIndices.length ? activeIndices : focus >= 0 ? [focus] : []),
+    [activeIndices, focus]);
+  const inactivePx = Math.max(15, Math.round(basePx * 0.68));
+  const keys = useMemo(() => buildStableCueKeys(cues), [cues]);
+  const indices = useMemo(() => new Map(keys.map((key, i) => [key, i])), [keys]);
+
+  // Keep normal-size measurements across streamed updates. Cue transitions
+  // patch only the old/new highlights and the mounted window, never rebuild.
+  const measured = useMemo(() => new Map<string, number>(), [width, basePx, fontStack, showTimestamps]);
+  const model = useMemo(() => {
+    const normal = (i: number) => measured.get(keys[i]!) ??
+      estimateHeight(cues[i]!, width, inactivePx, false, showTimestamps);
+    const table = new VirtualHeightIndex(cues.map((_, i) => normal(i)), GAP);
+    return { table, normal, highlights: new Set<number>() };
+  }, [cues, keys, width, inactivePx, measured, showTimestamps]);
+  const { table } = model;
+  const maxTop = Math.max(0, table.totalHeight() + padding * 2 - height);
+  const clamp = (top: number) => Math.min(maxTop, Math.max(0, top));
+  let top = 0;
+  if (reading === "end") {
+    top = maxTop;
+  } else if (reading) {
+    const i = indices.get(reading.key) ?? Math.min(reading.index, cues.length - 1);
+    top = clamp(padding + table.offsetOf(i) + reading.offset);
+  } else if (focus >= 0) {
+    top = clamp(padding + table.offsetOf(focus) + (table.heightOf(focus) - height) / 2);
+  }
+  const { start, end, paddingTop, paddingBottom } = table.computeRange(top - padding, height, OVERSCAN);
+
+  const observer = useRef<ResizeObserver | null>(null);
+  const rowRef = useCallback((row: HTMLButtonElement | null) => {
+    if (!row) return;
+    observer.current?.observe(row);
+    return () => {
+      if (document.activeElement === row) listRef.current?.focus({ preventScroll: true });
+      observer.current?.unobserve(row);
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const list = listRef.current!;
+    const inner = innerRef.current!;
+    const syncSize = () => {
+      const width = inner.clientWidth || 768;
+      const height = list.clientHeight || 480;
+      const padding = window.innerHeight * 0.24;
+      setViewport((v) => v.width === width && v.height === height && v.padding === padding
+        ? v : { width, height, padding });
+    };
+    syncSize();
+    window.addEventListener("resize", syncSize);
+    if (typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver((entries) => {
+        syncSize();
+        if (entries.some(({ target }) => target.parentElement === inner)) refresh();
+      });
+      observer.current = ro;
+      ro.observe(list);
+      ro.observe(inner);
+      for (const row of inner.children) ro.observe(row);
+    }
+    return () => {
+      window.removeEventListener("resize", syncSize);
+      observer.current?.disconnect();
+      observer.current = null;
+    };
+  }, []);
+
+  const lastTop = useRef(0);
+  const smoothTarget = useRef<number | null>(null);
+  const lastFocus = useRef<string | undefined>(undefined);
+  const focusKey = reading ? undefined : keys[focus];
+
+  useLayoutEffect(() => {
+    const list = listRef.current!;
+    const rows = innerRef.current!.children;
+    let changed = false;
+    const update = (i: number, h: number) => {
+      if (table.setHeight(i, h)) changed = true;
+    };
+    for (const i of model.highlights) {
+      if (!active.has(i)) update(i, model.normal(i));
+    }
+    for (const i of active) {
+      if (!model.highlights.has(i)) update(i, estimateHeight(cues[i]!, width, basePx, true, showTimestamps));
+    }
+    model.highlights = active;
+    for (let i = start; i < end; i++) {
+      const row = rows[i - start] as HTMLElement;
+      const h = row.getBoundingClientRect().height || row.offsetHeight;
+      if (!h) continue;
+      if (!active.has(i)) measured.set(keys[i]!, h);
+      update(i, h);
+    }
+    // Commit corrected spacers before scrolling, especially at the bottom
+    // where the browser clamps writes against the current scrollHeight.
+    if (changed) {
+      refresh();
+      return;
+    }
+
+    const moved = lastFocus.current !== focusKey;
+    lastFocus.current = focusKey;
+    // WebKit can report both integer neighbours of a fractional destination
+    // on consecutive animation frames. Give it a single integer target.
+    const target = reading === "end" && list.scrollHeight
+      ? Math.max(0, list.scrollHeight - list.clientHeight)
+      : Math.round(top);
+    if (smoothTarget.current === target) return;
+    const distance = Math.abs(list.scrollTop - target);
+    if (focusKey && moved && distance >= 1 && distance < Math.min(height, OVERSCAN * 48) &&
+        list.scrollTo && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      lastTop.current = list.scrollTop;
+      smoothTarget.current = target;
+      list.scrollTo({ top: target, behavior: "smooth" });
+    } else {
+      if (smoothTarget.current !== null || distance >= 0.5) list.scrollTop = target;
+      smoothTarget.current = null;
+      lastTop.current = list.scrollTop;
+    }
+  });
+
+  function readAt(position: number) {
+    const list = listRef.current!;
+    if (smoothTarget.current !== null) {
+      smoothTarget.current = null;
+      const current = list.scrollTop;
+      list.scrollTop = current;
+    }
+    const y = clamp(position);
+    if (y > 0 && maxTop - y <= 1) {
+      setReading("end");
+    } else {
+      const i = table.findFirstVisibleIndex(y - padding);
+      setReading({ key: keys[i]!, index: i, offset: y - padding - table.offsetOf(i) });
+    }
+  }
+
+  function onScroll() {
+    const list = listRef.current!;
+    const y = list.scrollTop;
+    const prev = lastTop.current;
+    lastTop.current = y;
+    const target = smoothTarget.current;
+    if (target !== null && y >= Math.min(prev, target) - 1 && y <= Math.max(prev, target) + 1) {
+      if (Math.abs(y - target) < 0.5) smoothTarget.current = null;
+      return;
+    }
+    // Native scrollbars can consume pointerdown. Ignore our own writes and
+    // geometry changes delivered before the container resize notification.
+    if (Math.abs(y - prev) < 0.5 || (list.clientHeight && list.clientHeight !== height) ||
+        (innerRef.current!.clientWidth && innerRef.current!.clientWidth !== width)) return;
+    readAt(y);
+  }
+
+  const navigate = useEffectEvent((e: KeyboardEvent) => {
+    if (!["Home", "End", "PageUp", "PageDown", "ArrowUp", "ArrowDown"].includes(e.key)) return;
+    if ((e.target as HTMLElement)?.closest?.("input, textarea, select")) return;
+    e.preventDefault();
+    const list = listRef.current!;
+    if (!list.contains(document.activeElement)) list.focus({ preventScroll: true });
+    const step = e.key.startsWith("Page") ? height * 0.9 : 40;
+    if (e.key === "Home") readAt(0);
+    else if (e.key === "End") readAt(maxTop);
+    else readAt(list.scrollTop + (e.key.endsWith("Up") ? -step : step));
+  });
+  useEffect(() => {
+    window.addEventListener("keydown", navigate, true);
+    return () => window.removeEventListener("keydown", navigate, true);
+  }, []);
+
+  const select = useCallback((startMs: number) => {
+    seekPodcast(startMs / 1000);
+    setReading(null);
+  }, [seekPodcast]);
+
+  return (
+    <>
+      <div
+        ref={listRef}
+        tabIndex={0}
+        onScroll={onScroll}
+        onWheel={(e) => readAt(e.currentTarget.scrollTop)}
+        onTouchMove={(e) => readAt(e.currentTarget.scrollTop)}
+        onPointerDown={(e) => {
+          const list = e.currentTarget;
+          if (e.target !== list) return;
+          const x = e.clientX - list.getBoundingClientRect().left - list.clientLeft;
+          if (x < 0 || x >= list.clientWidth) readAt(list.scrollTop);
+        }}
+        className="relative z-10 min-h-0 flex-1 overflow-y-auto px-6 sm:px-14"
+        style={{ fontFamily: fontStack, overflowAnchor: "none" }}
+      >
+        <div
+          ref={innerRef}
+          className="mx-auto max-w-3xl space-y-4"
+          style={{ paddingTop: padding + paddingTop, paddingBottom: padding + paddingBottom }}
+        >
+          {cues.slice(start, end).map((cue, offset) => {
+            const i = start + offset;
+            const current = active.has(i);
+            return (
+              <ZenCueRow
+                key={keys[i]}
+                cue={cue}
+                isCurrent={current}
+                showTimestamps={showTimestamps}
+                fontSizePx={current ? basePx : inactivePx}
+                onSelect={select}
+                rowRef={rowRef}
+              />
+            );
+          })}
+        </div>
+      </div>
+      {reading && (
+        <div className="pointer-events-none relative z-20 flex justify-center pb-2">
+          <button
+            type="button"
+            onClick={() => {
+              listRef.current?.focus({ preventScroll: true });
+              setReading(null);
+            }}
+            className="pointer-events-auto rounded-full bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-white shadow-lg"
+          >
+            {m.zenBackToCurrent()}
+          </button>
+        </div>
+      )}
+    </>
+  );
+});

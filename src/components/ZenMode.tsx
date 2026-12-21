@@ -1,60 +1,18 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { EMPTY_CAPTION_CUES } from "../hooks/useCaptionModel";
 import { errorText } from "../i18n";
 import { messages as m } from "../locales";
-import { Service, type PodcastTranscriptCue } from "../mygo";
+import { Service } from "../mygo";
 import { useSettings } from "../settings";
 import { useRadio } from "../store";
 import { usePlaybackTime } from "../stores/playbackTime";
 import { usePodcast } from "../stores/podcast";
-import { buildStableCueKeys, getSubtitleIndex, normalizeSubtitleFontFamily, SUBTITLE_FONT_STACKS } from "../utils/subtitles";
+import { getSubtitleIndex, normalizeSubtitleFontFamily, SUBTITLE_FONT_STACKS } from "../utils/subtitles";
+import { ZenTranscript } from "./ZenTranscript";
 import { formatTimeSec } from "./podcast/format";
 
 const CHROME_IDLE_MS = 3000;
-
-interface ZenCueRowProps {
-  cue: PodcastTranscriptCue;
-  isCurrent: boolean;
-  isFocus: boolean;
-  showTimestamps: boolean;
-  fontSizePx: number;
-  onSelect: (startMs: number) => void;
-  focusRef: React.RefObject<HTMLButtonElement | null>;
-}
-
-const ZenCueRow = memo(function ZenCueRow({
-  cue,
-  isCurrent,
-  isFocus,
-  showTimestamps,
-  fontSizePx,
-  onSelect,
-  focusRef,
-}: ZenCueRowProps) {
-  return (
-    <button
-      ref={isFocus ? focusRef : undefined}
-      type="button"
-      aria-current={isCurrent ? "true" : undefined}
-      aria-live={isCurrent ? "polite" : undefined}
-      onClick={() => onSelect(cue.startMs)}
-      style={{ fontSize: `${fontSizePx}px` }}
-      className={`block w-full rounded-2xl px-4 py-2 text-left leading-snug transition-colors duration-200 motion-reduce:transition-none ${
-        isCurrent
-          ? "bg-white/10 font-semibold text-white"
-          : "text-white/45 hover:bg-white/5 hover:text-white/80"
-      }`}
-    >
-      {showTimestamps && (
-        <span className="mr-3 inline-block align-middle font-mono text-xs tabular-nums text-white/45">
-          {formatTimeSec(cue.startMs / 1000)}
-        </span>
-      )}
-      <span className="align-middle">{cue.text}</span>
-    </button>
-  );
-});
 
 /**
  * Isolates high-frequency playback time updates to the scrubber bar so
@@ -172,7 +130,6 @@ export function ZenMode() {
     }
   }, [episodeId]);
 
-  const stableKeys = useMemo(() => buildStableCueKeys(cues), [cues]);
   const index = useMemo(() => getSubtitleIndex(cues), [cues]);
   // Subscribe only to a primitive cue-transition key so per-second timeupdate
   // ticks inside the same cue never trigger ZenMode re-renders.
@@ -198,18 +155,12 @@ export function ZenMode() {
       ? Math.min(100, Math.round((jobForThis.coveredWindows / jobForThis.totalWindows) * 100))
       : undefined;
 
-  const [autoFollow, setAutoFollow] = useState(true);
   const [showTimestamps, setShowTimestamps] = useState(true);
   const [chromeVisible, setChromeVisible] = useState(true);
   const [isFullScreen, setIsFullScreen] = useState(false);
 
-  const listRef = useRef<HTMLDivElement>(null);
-  const activeRowRef = useRef<HTMLButtonElement>(null);
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const enteredFullScreenRef = useRef(false);
-
-  const activeSet = useMemo(() => new Set(activeIndices), [activeIndices]);
-  const focusIdx = activeIndices.length > 0 ? activeIndices[0]! : anchorIndex;
 
   const bumpChrome = useCallback(() => {
     setChromeVisible(true);
@@ -229,7 +180,6 @@ export function ZenMode() {
   // Sync full-screen status when Zen opens; exit Zen-entered full screen when Zen closes or switches away.
   useEffect(() => {
     if (!zenVisible) {
-      setAutoFollow(true);
       setChromeVisible(true);
       if (enteredFullScreenRef.current) {
         enteredFullScreenRef.current = false;
@@ -277,23 +227,6 @@ export function ZenMode() {
     openZen(false);
   }, [isFullScreen, openZen, bumpChrome]);
 
-  // Smooth auto-follow active cue into visual center.
-  useEffect(() => {
-    if (!zenVisible || !autoFollow || focusIdx < 0) return;
-    const row = activeRowRef.current;
-    if (row && typeof row.scrollIntoView === "function") {
-      const reduced =
-        typeof window !== "undefined" &&
-        typeof window.matchMedia === "function" &&
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      const list = listRef.current!;
-      const box = row.getBoundingClientRect();
-      const distance = box.top + box.height / 2 - list.getBoundingClientRect().top - list.clientHeight / 2;
-      const smooth = !reduced && Math.abs(distance) < list.clientHeight;
-      row.scrollIntoView({ block: "center", behavior: smooth ? "smooth" : "instant" });
-    }
-  }, [zenVisible, autoFollow, focusIdx, showTimestamps, zenFontScale, fontFamily]);
-
   // Keyboard navigation active ONLY while Zen Mode is actually visible for a podcast.
   useEffect(() => {
     if (!zenVisible) return;
@@ -318,16 +251,6 @@ export function ZenMode() {
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
         skipPodcast(skipForward);
-      } else if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(e.key)) {
-        const list = listRef.current;
-        if (!list || !cues.length) return;
-        e.preventDefault();
-        setAutoFollow(false);
-        if (!list.contains(document.activeElement)) list.focus({ preventScroll: true });
-        const step = e.key.startsWith("Page") ? list.clientHeight * 0.9 : 40;
-        if (e.key === "Home") list.scrollTop = 0;
-        else if (e.key === "End") list.scrollTop = list.scrollHeight;
-        else list.scrollTop += e.key.endsWith("Up") ? -step : step;
       } else if (e.key.toLowerCase() === "f" && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         toggleFullScreen();
@@ -335,20 +258,11 @@ export function ZenMode() {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [zenVisible, cues.length, leaveZen, togglePlay, skipPodcast, skipBack, skipForward, toggleFullScreen, bumpChrome]);
-
-  const handleSelectCue = useCallback(
-    (startMs: number) => {
-      seekPodcast(startMs / 1000);
-      setAutoFollow(true);
-    },
-    [seekPodcast],
-  );
+  }, [zenVisible, leaveZen, togglePlay, skipPodcast, skipBack, skipForward, toggleFullScreen, bumpChrome]);
 
   if (!zenVisible || !episode) return null;
 
   const basePx = Math.round(28 * (zenFontScale / 100));
-  const inactivePx = Math.max(15, Math.round(basePx * 0.68));
   const fontStack = SUBTITLE_FONT_STACKS[normalizeSubtitleFontFamily(fontFamily)];
 
   return (
@@ -438,39 +352,20 @@ export function ZenMode() {
         </div>
       </header>
 
-      {/* Main scrolling transcript */}
-      <div
-        ref={listRef}
-        tabIndex={0}
-        onPointerDown={(event) => {
-          const list = event.currentTarget;
-          if (event.target !== list) return;
-          const x = event.clientX - list.getBoundingClientRect().left - list.clientLeft;
-          if (x < 0 || x >= list.clientWidth) setAutoFollow(false);
-        }}
-        onWheel={() => setAutoFollow(false)}
-        onTouchMove={() => setAutoFollow(false)}
-        className="relative z-10 flex-1 overflow-y-auto px-6 py-[24vh] sm:px-14"
-        style={{ fontFamily: fontStack }}
-      >
-        <div className="mx-auto max-w-3xl space-y-4">
-          {cues.length > 0 ? (
-            cues.map((cue, idx) => {
-              const isCurrent = activeSet.has(idx) || (activeIndices.length === 0 && idx === anchorIndex);
-              return (
-                <ZenCueRow
-                  key={stableKeys[idx]}
-                  cue={cue}
-                  isCurrent={isCurrent}
-                  isFocus={idx === focusIdx}
-                  showTimestamps={showTimestamps}
-                  fontSizePx={isCurrent ? basePx : inactivePx}
-                  onSelect={handleSelectCue}
-                  focusRef={activeRowRef}
-                />
-              );
-            })
-          ) : (
+      {cues.length > 0 ? (
+        <ZenTranscript
+          key={episode.id}
+          cues={cues}
+          activeIndices={activeIndices}
+          anchorIndex={anchorIndex}
+          showTimestamps={showTimestamps}
+          basePx={basePx}
+          fontStack={fontStack}
+          seekPodcast={seekPodcast}
+        />
+      ) : (
+        <div className="relative z-10 flex-1 overflow-y-auto px-6 py-[24vh] sm:px-14" style={{ fontFamily: fontStack }}>
+          <div className="mx-auto max-w-3xl">
             <div className="flex flex-col items-center justify-center gap-3 py-16 text-center text-white/75">
               <p className="text-lg">
                 {isLoadingModel
@@ -497,23 +392,7 @@ export function ZenMode() {
                 </button>
               )}
             </div>
-          )}
-        </div>
-      </div>
-
-      {/* Back to current pill */}
-      {!autoFollow && cues.length > 0 && (
-        <div className="pointer-events-none relative z-20 flex justify-center pb-2">
-          <button
-            type="button"
-            onClick={() => {
-              listRef.current?.focus({ preventScroll: true });
-              setAutoFollow(true);
-            }}
-            className="pointer-events-auto rounded-full bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-white shadow-lg"
-          >
-            {m.zenBackToCurrent()}
-          </button>
+          </div>
         </div>
       )}
 
