@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"radio-desktop/internal/buildinfo"
+	"radio-desktop/internal/media"
 )
 
 type resourceKind string
@@ -128,7 +129,20 @@ func (r *relay) request(req *http.Request, target *url.URL, kind resourceKind) (
 	}
 	upstream.Header.Set("User-Agent", buildinfo.UserAgent())
 	upstream.Header.Set("Accept-Encoding", "identity")
-	return r.client.Do(upstream)
+	resp, err := r.client.Do(upstream)
+	if err != nil || resp.StatusCode != http.StatusPartialContent || upstream.Header.Get("Range") != "" {
+		return resp, err
+	}
+	// Some origins send a full representation as 206 even for an ordinary GET.
+	// Never treat a fragment as a complete playlist or the end of an episode.
+	cr, ok := media.ParseContentRange(resp.Header.Get("Content-Range"))
+	if !ok || cr.Start != 0 || cr.End != cr.Total-1 || cr.Total != resp.ContentLength || len(resp.Header.Values("Content-Range")) != 1 {
+		resp.Body.Close()
+		return nil, errors.New("incomplete unsolicited partial response")
+	}
+	resp.StatusCode, resp.Status = http.StatusOK, "200 OK"
+	resp.Header.Del("Content-Range")
+	return resp, nil
 }
 
 // open classifies an unknown signed target before issuing its HEAD or Range
@@ -260,9 +274,6 @@ func (r *relay) probe(req *http.Request, target *url.URL, timeout time.Duration)
 				kind = resourceBinary
 			}
 		}
-	} else if resp.StatusCode == http.StatusPartialContent {
-		resp.Body.Close()
-		return probeError(errors.New("incomplete media type probe"))
 	}
 	stopTimer()
 	if ctx.Err() != nil {
