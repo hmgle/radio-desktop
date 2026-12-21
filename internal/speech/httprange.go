@@ -1046,20 +1046,22 @@ func looksLikeHLSPlaylist(b []byte) bool {
 
 // readBodyOnce reads once from an HTTP response body with both caller-context
 // cancellation and a per-read idle stall timeout watchdog.
-// A finished atomic latch guarantees that once body.Read returns normally, a
-// concurrently firing timeout or cancellation callback cannot close the live body.
+// Publish the winner and its reason together, before cancelling or closing
+// the request. Read can still return bytes without an error during abort.
 func readBodyOnce(ctx context.Context, body io.ReadCloser, reqCancel context.CancelFunc, p []byte) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	var finished atomic.Bool
-	var timedOut atomic.Bool
-	abort := func(isTimeout bool) {
-		if !finished.CompareAndSwap(false, true) {
+	const (
+		pending uint32 = iota
+		readDone
+		cancelled
+		timedOut
+	)
+	var outcome atomic.Uint32
+	abort := func(reason uint32) {
+		if !outcome.CompareAndSwap(pending, reason) {
 			return
-		}
-		if isTimeout {
-			timedOut.Store(true)
 		}
 		if reqCancel != nil {
 			reqCancel()
@@ -1068,27 +1070,22 @@ func readBodyOnce(ctx context.Context, body io.ReadCloser, reqCancel context.Can
 			_ = body.Close()
 		}
 	}
-	stopCtx := context.AfterFunc(ctx, func() { abort(false) })
+	stopCtx := context.AfterFunc(ctx, func() { abort(cancelled) })
 	var timer *time.Timer
 	if timeout := httpMediaReadTimeout; timeout > 0 {
-		timer = time.AfterFunc(timeout, func() { abort(true) })
+		timer = time.AfterFunc(timeout, func() { abort(timedOut) })
 	}
 	n, err := body.Read(p)
-	won := finished.CompareAndSwap(false, true)
+	outcome.CompareAndSwap(pending, readDone)
 	if timer != nil {
 		timer.Stop()
 	}
 	stopCtx()
-	if !won {
-		if ctx.Err() != nil {
-			return n, ctx.Err()
-		}
-		if timedOut.Load() {
-			return n, wrapMediaNetworkErr("media read timed out", ErrTimeout)
-		}
+	if err := ctx.Err(); err != nil {
+		return n, err
 	}
-	if ctx.Err() != nil {
-		return n, ctx.Err()
+	if outcome.Load() == timedOut {
+		return n, wrapMediaNetworkErr("media read timed out", ErrTimeout)
 	}
 	return n, err
 }

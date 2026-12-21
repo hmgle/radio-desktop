@@ -60,7 +60,6 @@ type remoteMP3Decoder struct {
 	cursorValid bool
 	cursorEOF   bool
 	pcmScratch  []byte
-	f32Scratch  []float32
 }
 
 func looksLikeMP3Probe(b []byte) bool {

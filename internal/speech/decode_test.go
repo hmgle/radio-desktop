@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -883,4 +885,33 @@ func TestProgressiveOverlapAndAccurateVBRNoTOCSeeking(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestReadBodyOnceTimeoutWithSuccessfulRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		body, writer := io.Pipe()
+		defer writer.Close()
+		// Let the timeout win, then deliver a successful read before Close.
+		cancel := func() { _, _ = writer.Write([]byte("x")) }
+		var buf [1]byte
+		n, err := readBodyOnce(t.Context(), body, cancel, buf[:])
+		if n != 1 || buf[0] != 'x' || !errors.Is(err, ErrTimeout) {
+			t.Fatalf("read = %d, %q, %v", n, buf, err)
+		}
+	})
+}
+
+func TestReadBodyOnceSuccessDisarmsWatchdogs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		body := io.NopCloser(strings.NewReader("ok"))
+		var aborted atomic.Bool
+		n, err := readBodyOnce(ctx, body, func() { aborted.Store(true) }, make([]byte, 2))
+		cancel()
+		time.Sleep(httpMediaReadTimeout + time.Second)
+		synctest.Wait()
+		if err != nil || n != 2 || aborted.Load() {
+			t.Fatalf("read = %d, %v, aborted = %v", n, err, aborted.Load())
+		}
+	})
 }
