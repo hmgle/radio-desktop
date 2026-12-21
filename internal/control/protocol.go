@@ -425,7 +425,7 @@ func parseColonTimestampMs(s string) (int64, error) {
 	var secStr string
 	if len(parts) == 2 {
 		m, err := strconv.ParseInt(parts[0], 10, 64)
-		if err != nil || m < 0 {
+		if err != nil || m < 0 || m > 365*24*60 {
 			return 0, errors.New("invalid minutes")
 		}
 		mins = m
@@ -448,6 +448,9 @@ func parseColonTimestampMs(s string) (int64, error) {
 		return 0, errors.New("invalid seconds")
 	}
 	totalSec := float64(hours*3600+mins*60) + sec
+	if totalSec > 365*24*3600 {
+		return 0, errors.New("out of range")
+	}
 	return int64(math.Round(totalSec * 1000)), nil
 }
 

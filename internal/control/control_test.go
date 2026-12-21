@@ -62,6 +62,14 @@ func TestParseOffsetsAndPositions(t *testing.T) {
 	if ms, err := ParsePositionMs("1:02:03.5"); err != nil || ms != 3723500 {
 		t.Fatalf("1:02:03.5 => %d, %v", ms, err)
 	}
+	for _, raw := range []string{"525600:01", "9223372036854775807:00", "8760:00:01"} {
+		if _, err := ParsePositionMs(raw); ErrorCode(err) != CodeInvalidArgument {
+			t.Errorf("accepted %s", raw)
+		}
+	}
+	if got, err := ParsePositionMs("525600:00"); err != nil || got != 365*24*3600000 {
+		t.Fatal(got, err)
+	}
 	if _, err := ParsePositionMs("-10s"); err == nil {
 		t.Fatal("expected negative position to be rejected")
 	}
