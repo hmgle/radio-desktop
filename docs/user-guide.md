@@ -124,18 +124,21 @@ radio-desktop ctl seek -15s                    # signed relative seek on podcast
 radio-desktop ctl seek +30s
 radio-desktop ctl seek-to 01:30                # absolute seek on podcasts
 radio-desktop ctl rate 1.25                    # 0.5–3.0; persists podcastSpeed (same as UI [ / ])
+radio-desktop ctl volume 60                    # 0–100; also: mute, unmute
+radio-desktop ctl sleep set --minutes 25       # also: sleep get, sleep set --end-of-episode, sleep cancel
 radio-desktop ctl stations search "jazz" --limit 10 --json
 radio-desktop ctl stations play <station_uuid> --if-idle
 radio-desktop ctl favorites list --json        # also: favorites add|remove <uuid>
 radio-desktop ctl capabilities --json
 radio-desktop ctl feeds list "science" --json
 radio-desktop ctl episodes search "science" --json
+radio-desktop ctl episodes save <episode_id> --json    # also: episodes unsave|mark|dismiss-inbox
 radio-desktop ctl transcripts search "science" --scope queue --json
 radio-desktop ctl podcasts search "science" --country US --json
 radio-desktop ctl podcasts preview <candidate_id> --json
 radio-desktop ctl podcasts subscribe <preview_id> --json
 radio-desktop ctl feeds get <feed_id> --json
-radio-desktop ctl queue list --json            # also: queue add|play-next|move|remove
+radio-desktop ctl queue list --json            # also: queue add|play-next|move|remove|clear
 radio-desktop ctl downloads list --json        # also: downloads status|add|pause|cancel <episode_id>
 radio-desktop ctl transcript --around 90s --window 60s --json
 radio-desktop ctl resolve "$link" --json
@@ -176,7 +179,7 @@ Configure a trusted MCP client to launch `radio-desktop mcp`. **All MCP tools ar
 ```
 
 - **Upgrading**. The six legacy `--allow-*` flags are accepted silently and have no effect. New configurations need only `["mcp"]`. Use `tools/list` to see tools and `get_capabilities` to check support in the running desktop.
-- **Playback and library**. Clients can control playback, edit favorites and queues, subscribe to shows and enqueue, pause or cancel downloads. Cancellation removes temporary files. Completed files are managed in the desktop app.
+- **Playback and library**. Clients can control playback (including volume, mute, and sleep timers), edit favorites, saved/played/inbox episode states and queues (including `queue_clear`), subscribe to shows and enqueue, pause or cancel downloads. Cancellation removes temporary files. Completed files are managed in the desktop app.
 - **Personal bookmarks**. Clients can list, add, edit and delete bookmarks on any local episode, including episodes retained after unsubscribing. They receive the full note, including any URLs or local paths you wrote. Use `radio-desktop ctl bookmarks list EPISODE_ID --json` or `radio-desktop ctl bookmarks add EPISODE_ID --at 12:30 --note "Key idea" --json`. Adding a bookmark leaves playback untouched and reuses an identical timestamp and trimmed note by default.
 - **Links and captions**. `resolve_link` matches share links locally. `get_transcript` and `search_transcripts` only read cached captions. Try `fetch_feed_transcript` for publisher captions first. Use `start_transcription`, `get_transcription_status` and `cancel_transcription` for native ASR, which may stream audio and use substantial CPU. Manage models in desktop settings.
 - **Discovery and subscriptions**. `search_podcasts` sends queries to Apple. `preview_podcast` may contact a publisher feed. `subscribe_podcast` saves a subscription by preview ID and starts background sync.

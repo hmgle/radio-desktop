@@ -21,9 +21,9 @@ flowchart LR
 
 | Skill | 适用范围 |
 | --- | --- |
-| [`radio-desktop-control`](../skills/radio-desktop-control/SKILL.md) | 查询播放状态、携带 `expectedSessionId` 与 `ifIdle` 安全控制播放/暂停/停止/跳转/倍速/切台（含 `paused` 与 `sessionId: null` 保护），以及窗口管理器与状态栏集成 |
+| [`radio-desktop-control`](../skills/radio-desktop-control/SKILL.md) | 查询播放状态、携带 `expectedSessionId` 与 `ifIdle` 安全控制播放/暂停/停止/跳转/倍速/音量/静音/睡眠定时/切台（含 `paused` 与 `sessionId: null` 保护），以及窗口管理器与状态栏集成 |
 | [`radio-desktop-transcript`](../skills/radio-desktop-transcript/SKILL.md) | 固定 `episodeId` 与明确时间范围回看缓存字幕、整理整集摘要、按限定范围搜索缓存字幕并附带 `[MM:SS]` 时间戳，准确区分字幕缺口与超出片尾 |
-| [`radio-desktop-library`](../skills/radio-desktop-library/SKILL.md) | 搜索本地电台、查找已订阅播客（按标题或作者查节目、按节目 ID 查单集）、管理书签和收藏、按倍速换算实际时长的待播队列管理，以及离线下载状态查询与入队/暂停/取消 |
+| [`radio-desktop-library`](../skills/radio-desktop-library/SKILL.md) | 搜索本地电台、查找已订阅播客（按标题或作者查节目、按节目 ID 查单集）、管理书签、单集收藏/已播/收件箱和收藏电台、按倍速换算实际时长的待播队列管理（含清空队列），以及离线下载状态查询与入队/暂停/取消 |
 
 ## 快速安装与配置
 

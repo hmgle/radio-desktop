@@ -24,6 +24,10 @@
 | Insert play next | `queue_play_next {episodeId}` | `queue play-next <episode_id> --json` |
 | Reorder queue | `queue_move {episodeId, toIndex}` | `queue move <episode_id> <index> --json` |
 | Remove from queue | `queue_remove {episodeId}` | `queue remove <episode_id> --json` |
+| Clear queue | `queue_clear {}` | `queue clear --json` |
+| Save / unsave episode | `save_episode {episodeId, saved}` | `episodes save\|unsave <episode_id> --json` |
+| Mark played / unplayed | `mark_episodes {episodeIds, played}` | `episodes mark --played\|--unplayed <id> [id ...] --json` |
+| Dismiss from inbox | `dismiss_inbox {episodeIds}` | `episodes dismiss-inbox <id> [id ...] --json` |
 | List downloads | `list_downloads {state?, limit?, offset?}` | `downloads list [--state STATE] [--limit N] [--offset N] --json` |
 | Get download status | `get_download {episodeId}` | `downloads status <episode_id> --json` |
 | Enqueue / resume download | `download_enqueue {episodeId}` | `downloads add <episode_id> --json` |

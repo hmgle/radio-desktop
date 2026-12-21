@@ -118,12 +118,15 @@ radio-desktop ctl favorites list --json        # 也支持 favorites add|remove 
 radio-desktop ctl capabilities --json
 radio-desktop ctl feeds list "science" --json
 radio-desktop ctl episodes search "science" --json
+radio-desktop ctl episodes save <episode_id> --json    # 也支持 episodes unsave|mark|dismiss-inbox
+radio-desktop ctl volume 60                    # 0–100；也支持 mute、unmute
+radio-desktop ctl sleep set --minutes 25       # 也支持 sleep get、sleep set --end-of-episode、sleep cancel
 radio-desktop ctl transcripts search "science" --scope queue --json
 radio-desktop ctl podcasts search "science" --country US --json
 radio-desktop ctl podcasts preview <candidate_id> --json
 radio-desktop ctl podcasts subscribe <preview_id> --json
 radio-desktop ctl feeds get <feed_id> --json
-radio-desktop ctl queue list --json            # 也支持 queue add|play-next|move|remove
+radio-desktop ctl queue list --json            # 也支持 queue add|play-next|move|remove|clear
 radio-desktop ctl downloads list --json        # 也支持 downloads status|add|pause|cancel <episode_id>
 radio-desktop ctl transcript --around 90s --window 60s --json
 radio-desktop ctl resolve "$link" --json
@@ -163,7 +166,7 @@ awful.key({ modkey }, "p",     function() awful.spawn({"radio-desktop", "ctl", "
 ```
 
 - **升级兼容**。旧版六个 `--allow-*` 启动参数仍可使用，但不再改变可用工具。新配置只需 `["mcp"]`。通过 `tools/list` 查看工具，通过 `get_capabilities` 核对运行中的应用支持哪些操作。
-- **播放与媒体库**。客户端可控制播放、修改收藏和待播队列、添加订阅，以及将离线下载入队、暂停或取消。取消任务会移除临时文件，已完成的离线文件仍在桌面端管理。
+- **播放与媒体库**。客户端可控制播放（含音量、静音和睡眠定时）、修改收藏、单集收藏/已播/收件箱状态和待播队列（含清空队列）、添加订阅，以及将离线下载入队、暂停或取消。取消任务会移除临时文件，已完成的离线文件仍在桌面端管理。
 - **个人书签**。只要单集仍在本地库中，即使已取消订阅，也能查询、新增、修改和删除书签。客户端能读取完整备注，包括写入的网址和本地路径。用 `radio-desktop ctl bookmarks list EPISODE_ID --json` 查询，用 `radio-desktop ctl bookmarks add EPISODE_ID --at 12:30 --note "要点" --json` 添加。相同时间和去掉首尾空白后相同的备注默认复用书签，不影响播放。
 - **分享链接与字幕**。`resolve_link` 在本地解析分享链接。`get_transcript` 和 `search_transcripts` 只读缓存。可先用 `fetch_feed_transcript` 获取节目自带字幕，再按需用 `start_transcription`、`get_transcription_status` 和 `cancel_transcription` 管理原生转写。转写可能联网读取音频并持续占用 CPU。模型由桌面设置管理。
 - **发现与订阅**。`search_podcasts` 会将搜索词发送至 Apple，`preview_podcast` 可能访问候选节目源。`subscribe_podcast` 使用预览 ID 保存订阅并启动后台同步。

@@ -21,9 +21,9 @@ flowchart LR
 
 | Skill | Focus |
 | --- | --- |
-| [`radio-desktop-control`](../skills/radio-desktop-control/SKILL.md) | Playback status, safe background controls (`play`, `pause`, `stop`, `seek_relative`, `seek_to`, `set_rate`, `play_station`), session/`paused`/`null`-session guards, and WM/status-bar integrations |
+| [`radio-desktop-control`](../skills/radio-desktop-control/SKILL.md) | Playback status, safe background controls (`play`, `pause`, `stop`, `seek_relative`, `seek_to`, `set_rate`, `set_volume`, `set_muted`, `get_sleep_timer`, `set_sleep_timer`, `cancel_sleep_timer`, `play_station`), session/`paused`/`null`-session guards, and WM/status-bar integrations |
 | [`radio-desktop-transcript`](../skills/radio-desktop-transcript/SKILL.md) | Cached podcast caption lookup with pinned `episodeId` & time bounds, recaps, full-episode summaries, bounded cached-transcript scans with `[MM:SS]` citations, and accurate coverage/EOF reporting |
-| [`radio-desktop-library`](../skills/radio-desktop-library/SKILL.md) | Local radio station discovery, subscribed podcast search (episode titles and show or author lookup), bookmarks and favorites, speed-aware time-budgeted Up Next queues, and offline podcast download inspection/control |
+| [`radio-desktop-library`](../skills/radio-desktop-library/SKILL.md) | Local radio station discovery, subscribed podcast search (episode titles and show or author lookup), bookmarks, saved/played/inbox episode management, favorites, speed-aware time-budgeted Up Next queues (including `queue_clear`), and offline podcast download inspection/control |
 
 ## Setup
 

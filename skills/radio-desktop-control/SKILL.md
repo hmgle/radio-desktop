@@ -41,8 +41,10 @@ binary on failure, scan disks, inspect processes, or launch the GUI.
 ## Channel Selection & Trust Boundary
 
 1. **Prefer MCP tools** (`get_playback`, `play`, `pause`, `stop`,
-   `seek_relative`, `seek_to`, `set_rate`, `play_episode`, `play_station`) whenever the
-   `radio-desktop` MCP server is connected.
+   `seek_relative`, `seek_to`, `set_rate`, `set_volume`, `set_muted`,
+   `get_sleep_timer`, `set_sleep_timer`, `cancel_sleep_timer`,
+   `play_episode`, `play_station`) whenever the `radio-desktop` MCP server is
+   connected.
 2. **Use `--json` for CLI fallback.**
 3. **Check feature support.** Use `tools/list` to inspect the bridge and
    `get_capabilities` to inspect the running desktop. Local reads and changes
@@ -106,10 +108,19 @@ Follow these rules on every playback interaction:
      Apply the same paused/session safeguards as station switching.
      An accepted start is asynchronous. Recheck status before any retry.
      If absent, check `get_capabilities` for `episodes.play`.
-7. **Be transparent about persistent speed changes.** `set_rate` / `ctl rate`
-   persists the user's saved `podcastSpeed` preference (matching UI `[` / `]`).
-   Only change rate when explicitly asked; record the observed `rate` beforehand
-   and offer to restore that exact previous rate when done.
+7. **Be transparent about persistent speed and volume changes.** `set_rate` /
+   `ctl rate` persists the user's saved `podcastSpeed` preference (matching UI
+   `[` / `]`). `set_volume` / `ctl volume` updates live WebView audio and
+   persists `volume` (`0` also sets `muted: true`); `set_muted` (`ctl mute` /
+   `ctl unmute`) toggles explicit mute without guessing (unmuting from `0`
+   restores the previous non-zero volume). Only change speed when explicitly
+   asked; record the observed `rate` beforehand and offer to restore it when
+   done.
+8. **Use explicit sleep timer controls.** Inspect `get_sleep_timer` before
+   modifying or cancelling. `set_sleep_timer` accepts either `minutes`
+   (`1..1440`) or `endOfEpisode: true` (with optional `expectedSessionId` during
+   active podcast playback). `cancel_sleep_timer` is idempotent (`already_off`
+   when inactive) and supports `expectedGeneration`.
 
 ## Common Workflows
 

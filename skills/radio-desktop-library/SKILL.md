@@ -170,8 +170,19 @@ When the user asks to assemble a queue for a commute, walk, or focus block:
   filter). Use `add_favorite` / `remove_favorite` only with verified
   `stationUuid` values. Check the resulting list after removal.
 - **Queue cleanup:** Inspect `list_queue`, identify completed or unwanted items,
-  apply the requested removals or moves, and verify
-  the resulting order with `list_queue`.
+  apply the requested removals, moves, or `queue_clear` (note that clearing
+  the queue may make completed downloads eligible for per-show auto-cleanup),
+  and verify the resulting order with `list_queue`.
+- **Saved episodes, played marks, and Inbox:**
+  - `save_episode` (`episodes save|unsave <episode_id>`) sets Saved / Listen
+    Later membership explicitly and idempotently.
+  - `mark_episodes` (`episodes mark --played|--unplayed <id> ...`) updates up
+    to 200 local episodes in one transaction and reports `updated` and any
+    `missingIds`. Marking played advances progress to known duration and may
+    trigger per-show download auto-cleanup; marking unplayed resets progress
+    to `0`.
+  - `dismiss_inbox` (`episodes dismiss-inbox <id> ...`) removes up to 200
+    episodes from the Inbox without altering playback progress.
 
 ### 5. Offline Podcast Downloads (Inspect, Enqueue, Pause, Cancel)
 
