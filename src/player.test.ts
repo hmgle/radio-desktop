@@ -791,7 +791,25 @@ describe("playback fallback", () => {
     expect(snapshots.at(-1)?.error).toBe("radio:errorUnsupported");
   });
 
-  it.each([401, 403, 404])("skips a rejected candidate immediately on %i", async (status) => {
+  it.each([
+    [4, "radio:errorUnsupported"],
+    [2, "radio:errorNetwork"],
+    [3, "radio:errorDecode"],
+  ] as const)("drops a previous relay 503 when the next loads fail with native code %i", async (code, message) => {
+    diagnostic.mockResolvedValueOnce({ kind: "http-error", status: 503 });
+    playerApi.playVod({ ...vod, candidates: [relayUrl] });
+    fail();
+    await vi.advanceTimersByTimeAsync(1000);
+    fail(code);
+    await vi.advanceTimersByTimeAsync(3000);
+    fail(code);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(audio.playCalls).toBe(3);
+    expect(probe).not.toHaveBeenCalled();
+    expect(snapshots.at(-1)?.error).toBe(message);
+  });
+
+  it.each([401, 403, 404, 410])("skips a rejected candidate immediately on %i", async (status) => {
     probe.mockResolvedValue({ kind: "http-error", status });
     playerApi.play(info([original, "https://second/"]));
     fail();

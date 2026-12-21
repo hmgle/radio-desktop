@@ -653,6 +653,12 @@ class RadioPlayer {
     }
 
     const route = this.routes[this.candIdx] ??= this.initialRoute(candidate);
+    // Relay diagnostics belong to one load. A direct candidate instead
+    // keeps its single probe result across subsequent native retries.
+    if (route.kind === "relay") {
+      route.diagnostic = "";
+      this.error = "";
+    }
     const url = route.original;
     if (!route.native) {
       this.error = "radio:errorNoURL";
@@ -795,7 +801,7 @@ class RadioPlayer {
       route.diagnostic = "radio:errorNetwork";
     }
     this.error = route.diagnostic || this.error;
-    this.handleFailure(myGen, result.kind === "http-error" && [401, 403, 404].includes(result.status ?? 0));
+    this.handleFailure(myGen, result.kind === "http-error" && [401, 403, 404, 410].includes(result.status ?? 0));
   }
 
   private startAudio(myGen: number, loadID: number) {
