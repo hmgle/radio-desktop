@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.8.0 — 2026-12-21
+
+### 完整开放 CLI / MCP 控制面、书签与全链路稳定性与性能重构
+
+- **默认开放完整 MCP 工具目录并统一 RPC 元数据**：
+  - `radio-desktop mcp` 默认启用全部已实现工具（由旧版逐档授权改为默认开放，历史 `--allow-*` 参数保留为兼容空操作）；集中维护 `internal/control/methods.go` 元数据与 `capabilities` 报告，强化参数校验（拒绝未知字段、重复参数、多余参数与 `null` 值）以及响应隐私脱敏（仅返回允许列表 DTO，不在只读控制响应中泄露本地路径）。
+- **播客单集书签与本地笔记**：
+  - 新增已订阅单集书签的增删改查 CLI / MCP 接口（基于事务校验订阅归属与时间戳边界），查询可返回所有本地单集的完整用户书签笔记，并在提交后自动刷新前端书签视图。
+- **播放、队列、睡眠定时与音量控制（P0）**：
+  - 新增单集收藏/取消收藏、已听标记（独立 `podcastEpisodesMarked` 同步事件并抑制停止时误回写）、收件箱忽略与待播队列清空控制；新增睡眠定时查询、倒计时、播完当前集与取消接口；新增音量与静音控制及状态快照同步。
+- **订阅维护、下载治理、应用设置、本地语音管理、电台维护与临时试听（P1）**：
+  - 播客侧新增订阅刷新、退订、单节目偏好读写（原子合并桌面端与控制端修改），以及离线下载统计与已完成文件清理。
+  - 应用设置新增 `get_settings` / `update_settings`（报告 `changedFields`、`restartRequired` 与 `restartRequiredFields`）。
+  - 本地语音新增运行环境安装与模型准备/安装/校验/删除及任务状态查询与取消（`get_speech_task` / `cancel_speech_task`），并在维护任务期间保护 ASR 与 worker 清理不冲突、不阻塞播放控制。
+  - 电台与发现侧新增目录状态与同步、电台详情与国家/语言/标签分面、自定义电台增删、收听历史编辑、播客分类/榜单/频道节目/公开源发现，以及带防护的临时流与播客样本试听（`play_url` / `play_transient_episode`）。
+- **不变量修复、并发安全与性能优化（`refactor/simplify-invariants-perf`）**：
+  - 存储与后端：新增由 SQLite 触发器校验的电台目录缓存并从一致快照延迟加载索引；串行化播客起播与进度更新、在锁外按序派发设置通知；修复网络回环初始化、HLS/ICY/NDJSON、语音 HTTP 读取超时/环形缓冲/MP3 扫描以及 MCP EOF 排空与 I/O 取消等竞态与不变量问题，并去重重复实现。
+  - 前端与桌面字幕：重做 Zen 模式可变高度字幕虚拟化滚动（保持阅读锚点、单句身份与短文本置底），修复跨单集字幕帧排序、播客订阅 `O(M+N)` 变更重放及多余 React 重渲染，收敛播放/转录/字幕状态不变量。
+  - 工程与构建：将包版本配置收口至 `internal/buildinfo/mygo.base.json`，Go、WebView 请求头、MCP 元数据与发布校验共用单一版本源；CI 与本地开发升级至 Bun `1.5.0` 并启用 `bun run lint` 与快速检查脚本，补充构建边界、API 面、MCP Schema 及只读响应无路径泄露守卫测试。
+
+### 升级前请注意
+
+- **MCP 权限默认行为变化**：自 `0.8.0` 起，`radio-desktop mcp` 默认开放全部工具，历史 `--allow-*` 标志仅作为兼容空操作接受，访问边界改为由操作系统用户与本机权限控制。
+- 从 `0.6.5`–`0.7.5` 升级时数据库结构保持 v5 不变；从 `0.6.4` 及更早版本升级时，首次启动仍会自动将本地数据库升级至 v5，**旧版无法打开升级后的数据库**。如需保留回退能力，请在升级前完全退出应用，按[备份说明](https://github.com/hmgle/radio-desktop/blob/v0.8.0/docs/user-guide.zh-CN.md)备份整个数据目录。
+
+**Before upgrading** — Starting with `0.8.0`, `radio-desktop mcp` enables all tools by default; legacy `--allow-*` flags are accepted as no-ops, and the OS user and host control access. Upgrading from `0.6.5`–`0.7.5` keeps the existing schema v5 database unchanged. Upgrading from `0.6.4` or earlier migrates the local database to schema v5 on first launch, which older versions cannot open; quit the app and [back up the entire data directory](https://github.com/hmgle/radio-desktop/blob/v0.8.0/docs/user-guide.md) beforehand to preserve downgrade capability.
+
+### 验证范围
+
+- 后端完成 Go 格式化、`go vet`、`mygo vet`、全量单元测试（含音频隔离与一致性/边界守卫测试）、生成代码与第三方许可声明校验、发布元数据校验，以及前端 `bun run lint`、`bun run typecheck`、`bun run test` 与 `bun run build:web`；Linux 桌面冒烟测试与四平台（Linux x86_64、macOS arm64/amd64、Windows x64）构建由 GitHub Actions 执行。Windows 本地控制传输暂未实现，Windows 安装程序未签名，macOS 未配置 Developer ID 签名与公证，macOS/Windows 实机安装、原生 WebView 实机音频播放与跨版本应用内更新仍需实机验证。
+
 ## 0.7.5 — 2026-12-20
 
 ### CLI / MCP 本地语音转写控制、分享链接本地解析与独立转写权限
