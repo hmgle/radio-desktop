@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -287,6 +290,42 @@ func TestFilteredSearchRejectsOldDesktop(t *testing.T) {
 	b, _ := json.Marshal(out[0].Result)
 	if !strings.Contains(string(b), "unsupported") || strings.Contains(string(b), "unfiltered") {
 		t.Fatal(string(b))
+	}
+}
+
+const slowRequest = `{"id":1,"method":"tools/call","params":{"name":"get_podcast_charts","arguments":{}}}` + "\n"
+
+func TestMCPEOFDrainsSlowRequest(t *testing.T) {
+	tr := methodProbe{calls: make(chan Request, 1)}
+	out := runMCPExchange(t, tr, nil, []string{slowRequest})
+	if len(out) != 1 {
+		t.Fatalf("expected one reply, got %v", out)
+	}
+	data, _ := json.Marshal(out[0].Result)
+	if !bytes.Contains(data, []byte(`"isError":false`)) {
+		t.Fatalf("request cancelled at EOF: %s", data)
+	}
+}
+
+type waitingTransport struct{ Transport }
+
+func (waitingTransport) Dial(ctx context.Context) (net.Conn, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestMCPInputErrorCancelsSlowRequest(t *testing.T) {
+	srv := &mcpServer{client: NewClient(waitingTransport{})}
+	in := io.MultiReader(strings.NewReader(slowRequest), iotest.ErrReader(io.ErrClosedPipe))
+	done := make(chan error, 1)
+	go func() { done <- srv.serve(t.Context(), in, io.Discard) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, io.ErrClosedPipe) {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("pending request was not cancelled")
 	}
 }
 

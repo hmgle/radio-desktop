@@ -103,10 +103,8 @@ Deprecated compatibility flags have no effect:
 		}
 	}
 
-	runCtx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	srv := &mcpServer{client: NewClient(tr)}
-	if err := srv.serve(runCtx, stdin, stdout); err != nil {
+	if err := srv.serve(context.Background(), stdin, stdout); err != nil {
 		fmt.Fprintf(stderr, "radio-desktop mcp: %v\n", err)
 		return 1
 	}
@@ -366,7 +364,7 @@ func (m *mcpServer) allTools() []mcpToolDef {
 	}...)
 }
 
-func (m *mcpServer) serve(ctx context.Context, stdin io.Reader, stdout io.Writer) error {
+func (m *mcpServer) serve(ctx context.Context, stdin io.Reader, stdout io.Writer) (retErr error) {
 	serveCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	reader := bufio.NewReaderSize(stdin, 64*1024)
@@ -383,20 +381,29 @@ func (m *mcpServer) serve(ctx context.Context, stdin io.Reader, stdout io.Writer
 		defer mu.Unlock()
 		if writeErr == nil {
 			writeErr = enc.Encode(resp)
+			if writeErr != nil {
+				cancel()
+			}
 		}
 		return writeErr
 	}
+	// A pipe can close stdin while still reading replies. Drain accepted
+	// requests on clean EOF, but interrupt outstanding IPC on failure.
 	defer func() {
-		cancel()
+		if retErr != nil {
+			cancel()
+		}
 		wg.Wait()
+		if retErr == nil {
+			retErr = writeErr
+		}
 	}()
 
 	for {
 		line, err := readBoundedLine(reader, MaxMessageBytes)
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				wg.Wait()
-				return writeErr
+				return nil
 			}
 			return err
 		}
@@ -406,10 +413,12 @@ func (m *mcpServer) serve(ctx context.Context, stdin io.Reader, stdout io.Writer
 		}
 		var req jsonRPCRequest
 		if err := json.Unmarshal([]byte(trimmed), &req); err != nil {
-			_ = write(jsonRPCResponse{
+			if err := write(jsonRPCResponse{
 				JSONRPC: "2.0",
 				Error:   &jsonRPCError{Code: -32700, Message: "parse error"},
-			})
+			}); err != nil {
+				return err
+			}
 			continue
 		}
 		// Notifications carry no id and expect no reply.
