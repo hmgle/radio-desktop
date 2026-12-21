@@ -5,6 +5,7 @@ import { useRadio } from "../store";
 import { usePlaybackTime } from "../stores/playbackTime";
 import { usePodcast } from "../stores/podcast";
 import { getSubtitleIndex, type SubtitleIndex } from "./subtitles";
+import { subscribeWithSnapshot } from "./subscribeWithSnapshot";
 
 const LOOKAHEAD_BEFORE = 2;
 const LOOKAHEAD_AFTER = 8;
@@ -25,6 +26,7 @@ export function sliceLookaheadCues(
 }
 
 export function buildCaptionFrame(params: {
+  publisherId: number;
   seq: number;
   episodeId: string;
   title: string;
@@ -46,6 +48,7 @@ export function buildCaptionFrame(params: {
     index,
   });
   return {
+    publisherId: params.publisherId,
     seq: params.seq,
     episodeId: params.episodeId,
     title: params.title,
@@ -67,20 +70,23 @@ export function buildCaptionFrame(params: {
  */
 export function CaptionPublisher() {
   const [overlayOpen, setOverlayOpen] = useState(false);
-  const seqRef = useRef(0);
+  const [publisherId, setPublisherId] = useState(0);
+  const seq = useRef(0);
 
   useEffect(() => {
-    const off = events.overlayState?.on((st) => setOverlayOpen(Boolean(st.open)));
-    void Service.getCaptionOverlayState?.()
-      .then((st) => setOverlayOpen(Boolean(st?.open)))
-      .catch(() => {});
+    let active = true;
+    void Service.nextCaptionPublisher().then((id) => {
+      if (active) setPublisherId(id);
+    }).catch(() => {});
+    const off = subscribeWithSnapshot(events.overlayState, Service.getCaptionOverlayState, (st) => setOverlayOpen(st.open));
     return () => {
-      off?.();
+      active = false;
+      off();
     };
   }, []);
 
   useEffect(() => {
-    if (!overlayOpen) return;
+    if (!overlayOpen || !publisherId) return;
 
     let lastLoadedEpisodeId = "";
     const publish = () => {
@@ -96,7 +102,8 @@ export function CaptionPublisher() {
       }
       const cues = episodeId && pod.transcriptEpisodeId === episodeId ? pod.transcript : [];
       const frame = buildCaptionFrame({
-        seq: ++seqRef.current,
+        publisherId,
+        seq: ++seq.current,
         episodeId,
         title: episodeId && r.episode ? r.episode.title : "",
         playing: r.playState === "playing",
@@ -189,7 +196,7 @@ export function CaptionPublisher() {
       unsubTime();
       window.clearInterval(timer);
     };
-  }, [overlayOpen]);
+  }, [overlayOpen, publisherId]);
 
   return null;
 }

@@ -176,6 +176,7 @@ type Service struct {
 	control             *controlBridge
 	zenKeepAwakeActive  bool
 	overlay             *CaptionOverlayController
+	captionPublisherID  uint64
 
 	// Sidecar callbacks never take mu: Stop waits for them outside mu, and
 	// metaEpoch drops late callbacks before Stop finishes.

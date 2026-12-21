@@ -13,6 +13,7 @@ export interface CaptionClock {
 
 /** CaptionFrame is pushed from the main window to the overlay window via Go. */
 export interface CaptionFrame {
+  publisherId: number;
   seq: number;
   episodeId: string;
   title: string;
@@ -886,6 +887,8 @@ export const Service = {
   isFullScreen: bind<[], boolean>("Service.IsFullScreen", () => []),
   /** Languages lists language facets for the filter dropdown. */
   languages: bind<[string, string], Facet[]>("Service.Languages", (prefix: string, source: string) => [prefix, source]),
+  /** NextCaptionPublisher allocates a new generation for each main page mount. */
+  nextCaptionPublisher: bind<[], number>("Service.NextCaptionPublisher", () => []),
   /** OpenHomepage opens station links in the default browser. */
   openHomepage: bind<[string], void>("Service.OpenHomepage", (rawURL: string) => [rawURL]),
   /**

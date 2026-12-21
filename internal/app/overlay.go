@@ -18,6 +18,7 @@ type CaptionClock struct {
 
 // CaptionFrame is pushed from the main window to the overlay window via Go.
 type CaptionFrame struct {
+	PublisherID uint64                       `json:"publisherId"`
 	Seq         uint64                       `json:"seq"`
 	EpisodeID   string                       `json:"episodeId"`
 	Title       string                       `json:"title"`
@@ -84,7 +85,6 @@ type CaptionOverlayController struct {
 	destroyed   bool
 	win         OverlayWindowHandle
 	lastFrame   CaptionFrame
-	hasFrame    bool
 	unlockRect  *OverlayRect
 	createWin   func(initialBounds mygo.Rectangle) OverlayWindowHandle
 	displaysFn  func() []mygo.Display
@@ -192,7 +192,7 @@ func (c *CaptionOverlayController) LastFrame() CaptionFrame {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.hasFrame {
+	if c.lastFrame.Seq == 0 {
 		return CaptionFrame{Status: "idle"}
 	}
 	return c.lastFrame
@@ -226,7 +226,7 @@ func (c *CaptionOverlayController) Sync(open, locked bool) {
 			c.win.ShowInactive()
 		}
 		c.applyLockLocked()
-		if c.hasFrame && c.win != nil && !c.win.IsDestroyed() {
+		if c.lastFrame.Seq != 0 && c.win != nil && !c.win.IsDestroyed() {
 			_ = c.win.EmitFrame(c.lastFrame)
 		}
 	} else {
@@ -304,8 +304,12 @@ func (c *CaptionOverlayController) PublishFrame(frame CaptionFrame) {
 		return
 	}
 	c.mu.Lock()
+	if frame.Seq == 0 || frame.PublisherID < c.lastFrame.PublisherID ||
+		(frame.PublisherID == c.lastFrame.PublisherID && frame.Seq <= c.lastFrame.Seq) {
+		c.mu.Unlock()
+		return
+	}
 	c.lastFrame = frame
-	c.hasFrame = true
 	if !c.open || c.destroyed || c.win == nil || c.win.IsDestroyed() {
 		c.mu.Unlock()
 		return
@@ -347,13 +351,22 @@ func ConfigureCaptionOverlay(s *Service, ctrl *CaptionOverlayController) {
 	s.mu.Unlock()
 }
 
+// NextCaptionPublisher allocates a new generation for each main page mount.
+func (s *Service) NextCaptionPublisher() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.captionPublisherID++
+	return s.captionPublisherID
+}
+
 // PublishCaptionFrame receives a frame from the main page and forwards it only
 // to the overlay window.
 func (s *Service) PublishCaptionFrame(frame CaptionFrame) {
 	s.mu.Lock()
 	ctrl := s.overlay
+	issued := frame.PublisherID > 0 && frame.PublisherID <= s.captionPublisherID
 	s.mu.Unlock()
-	if ctrl != nil {
+	if ctrl != nil && issued {
 		ctrl.PublishFrame(frame)
 	}
 }

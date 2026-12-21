@@ -179,3 +179,22 @@ func TestCaptionOverlaySettingsPersistenceAndShortcuts(t *testing.T) {
 		t.Fatalf("expected all shortcuts unregistered, got %+v", registered)
 	}
 }
+
+func TestCaptionPublisherOrderAcrossEpisodesAndRemounts(t *testing.T) {
+	win := &fakeOverlayWin{}
+	ctrl := &CaptionOverlayController{open: true, win: win}
+	s := &Service{overlay: ctrl}
+	first := s.NextCaptionPublisher()
+	s.PublishCaptionFrame(CaptionFrame{PublisherID: first, Seq: 101, EpisodeID: "B"})
+	s.PublishCaptionFrame(CaptionFrame{PublisherID: first, Seq: 100, EpisodeID: "A"})
+	if got := ctrl.LastFrame(); got.EpisodeID != "B" || len(win.frames) != 1 {
+		t.Fatalf("late frame replaced B: %+v", got)
+	}
+	second := s.NextCaptionPublisher()
+	s.PublishCaptionFrame(CaptionFrame{PublisherID: second, Seq: 1, EpisodeID: "C"})
+	s.PublishCaptionFrame(CaptionFrame{PublisherID: first, Seq: 102, EpisodeID: "B"})
+	s.PublishCaptionFrame(CaptionFrame{PublisherID: second, Seq: 1, EpisodeID: "duplicate"})
+	if got := ctrl.LastFrame(); got.EpisodeID != "C" || len(win.frames) != 2 {
+		t.Fatalf("late frame replaced C: %+v", got)
+	}
+}

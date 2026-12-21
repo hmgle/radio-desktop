@@ -4,6 +4,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CaptionFrame, PodcastTranscriptCue } from "../mygo";
 
+let publisherId = 0;
 const publishFrameMock = vi.fn<(frame: CaptionFrame) => Promise<void>>().mockResolvedValue(undefined);
 const getOverlayStateMock = vi.fn().mockResolvedValue({ open: true, locked: false });
 let overlayListener: ((st: { open: boolean; locked: boolean }) => void) | null = null;
@@ -17,6 +18,7 @@ vi.mock("../player", () => ({
 }));
 vi.mock("../mygo", () => ({
   Service: {
+    nextCaptionPublisher: async () => ++publisherId,
     publishCaptionFrame: (frame: CaptionFrame) => publishFrameMock(frame),
     getCaptionOverlayState: () => getOverlayStateMock(),
   },
@@ -62,6 +64,7 @@ describe("captionPublisher frame derivation and paused seek publishing", () => {
   it("builds consistent CaptionFrame reusing a supplied SubtitleIndex", () => {
     const idx = new SubtitleIndex(sampleCues);
     const frame = buildCaptionFrame({
+      publisherId: 1,
       seq: 3,
       episodeId: "ep-1",
       title: "Show Ep",
@@ -78,6 +81,22 @@ describe("captionPublisher frame derivation and paused seek publishing", () => {
     expect(frame.status).toBe("ready");
     expect(frame.clock).toEqual({ positionMs: 12345, rate: 1.5, playing: true });
     expect(frame.cues.length).toBeGreaterThan(0);
+  });
+
+  it("starts a newer generation on remount and ignores stale open-state reads", async () => {
+    let resolve!: (value: { open: boolean; locked: boolean }) => void;
+    getOverlayStateMock.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+    const first = render(createElement(CaptionPublisher));
+    await act(async () => { overlayListener?.({ open: false, locked: false }); });
+    await act(async () => { resolve({ open: true, locked: false }); });
+    expect(publishFrameMock).not.toHaveBeenCalled();
+    act(() => overlayListener?.({ open: true, locked: false }));
+    const before = publishFrameMock.mock.calls.at(-1)![0];
+    first.unmount();
+    await act(async () => { render(createElement(CaptionPublisher)); });
+    const after = publishFrameMock.mock.calls.at(-1)![0];
+    expect(after.publisherId).toBeGreaterThan(before.publisherId);
+    expect(after.seq).toBe(1);
   });
 
   it("publishes small paused seeks (<1.5s) across a cue boundary immediately", async () => {

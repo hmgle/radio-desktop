@@ -9,6 +9,7 @@ import {
   type Settings,
 } from "../mygo";
 import { getSubtitleIndex, normalizeSubtitleFontFamily, SUBTITLE_FONT_STACKS } from "../utils/subtitles";
+import { subscribeWithSnapshot } from "../utils/subscribeWithSnapshot";
 import { extrapolatePositionMs, nextCueBoundaryDelayMs, resolveOverlayCue } from "./clock";
 
 interface TimedFrame {
@@ -17,6 +18,7 @@ interface TimedFrame {
 }
 
 const EMPTY_FRAME: CaptionFrame = {
+  publisherId: 0,
   seq: 0,
   episodeId: "",
   title: "",
@@ -45,34 +47,20 @@ export function OverlayApp() {
   // Subscribe exclusively to captionFrame, overlayState, and settingsChanged.
   useEffect(() => {
     const applyFrame = (frame: CaptionFrame) => {
+      const receivedAt = performance.now();
       setTimed((prev) => {
         if (
-          frame.seq > 0 &&
-          prev.frame.seq > 0 &&
-          frame.episodeId === prev.frame.episodeId &&
-          frame.seq <= prev.frame.seq
-        ) {
-          return prev;
-        }
-        return { frame, receivedAt: performance.now() };
+          frame.seq === 0 ||
+          frame.publisherId < prev.frame.publisherId ||
+          (frame.publisherId === prev.frame.publisherId && frame.seq <= prev.frame.seq)
+        ) return prev;
+        return { frame, receivedAt };
       });
     };
     const offFrame = events.captionFrame.on(applyFrame);
-    const offState = events.overlayState.on((st) => {
-      setOverlayState(st);
-    });
-    const offSettings = events.settingsChanged.on((s) => {
-      setSettings(s);
-    });
-    void Service.getSettings().then(setSettings).catch(() => {});
-    void Service.getCaptionOverlayState().then(setOverlayState).catch(() => {});
-    void Service.getCaptionOverlayFrame()
-      .then((frame) => {
-        if (frame && frame.seq > 0) {
-          applyFrame(frame);
-        }
-      })
-      .catch(() => {});
+    const offState = subscribeWithSnapshot(events.overlayState, Service.getCaptionOverlayState, setOverlayState);
+    const offSettings = subscribeWithSnapshot(events.settingsChanged, Service.getSettings, setSettings);
+    void Service.getCaptionOverlayFrame().then(applyFrame).catch(() => {});
     return () => {
       offFrame();
       offState();
