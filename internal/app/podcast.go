@@ -36,8 +36,10 @@ type PodcastEpisodesMarked struct {
 
 // Events pushed to the frontend for podcast background activity.
 var (
-	EventPodcastBookmarksChanged = mygo.NewEvent[PodcastBookmarksChanged]("podcastBookmarksChanged")
-	EventPodcastEpisodesMarked   = mygo.NewEvent[PodcastEpisodesMarked]("podcastEpisodesMarked")
+	EventPodcastUnsubscribed        = mygo.NewEvent[string]("podcastUnsubscribed")
+	EventPodcastShowSettingsChanged = mygo.NewEvent[string]("podcastShowSettingsChanged")
+	EventPodcastBookmarksChanged    = mygo.NewEvent[PodcastBookmarksChanged]("podcastBookmarksChanged")
+	EventPodcastEpisodesMarked      = mygo.NewEvent[PodcastEpisodesMarked]("podcastEpisodesMarked")
 	// EventPodcastChanged signals that feeds, episodes, queue, downloads, or settings changed.
 	EventPodcastChanged = mygo.NewEvent[string]("podcastChanged")
 	// EventPodcastDownloadProgress streams throttled download byte/state updates.
@@ -829,6 +831,7 @@ func (s *Service) PodcastUnsubscribe(feedID string) error {
 	if err := s.store.UnsubscribePodcast(feedID); err != nil {
 		return err
 	}
+	_ = EventPodcastUnsubscribed.Broadcast(feedID)
 	_ = EventPodcastChanged.Broadcast("feeds")
 	return nil
 }
@@ -1310,11 +1313,16 @@ func (s *Service) PodcastUpdateShowSettings(feedID string, cfg model.PodcastShow
 	if err != nil {
 		return model.PodcastShowSettings{}, err
 	}
+	s.notifyShowSettings(feedID)
+	return saved, nil
+}
+
+func (s *Service) notifyShowSettings(feedID string) {
+	_ = EventPodcastShowSettingsChanged.Broadcast(feedID)
 	_ = EventPodcastChanged.Broadcast("settings")
 	if s.podcastMgr != nil {
 		s.podcastMgr.Wake()
 	}
-	return saved, nil
 }
 
 // ---- Queue ----

@@ -891,6 +891,40 @@ function patchEpisodeDownload(items: PodcastEpisodeDetail[], ev: DownloadProgres
   return changed ? next : items;
 }
 
+function applyUnsubscribe(feedId: string) {
+  const before = usePodcast.getState();
+  if (before.selectedFeedId === feedId) showAbort?.abort();
+  if (before.showSettingsFeedId === feedId) void before.openShowSettings(null);
+  const removedFeed = before.feeds.find((f) => f.id === feedId);
+  const removedURLs = collectMatchingURLs(before, (it) => it.localFeedId === feedId);
+  if (removedFeed?.url) removedURLs.push(removedFeed.url);
+  if (removedFeed?.aliasUrls) removedURLs.push(...removedFeed.aliasUrls);
+  if (before.browseShowData?.feed.id === feedId) {
+    removedURLs.push(...browseShowUrlKeys(before));
+  }
+  recordSubMutation("unsubscribe", feedId, removedURLs);
+  usePodcast.setState((s) => ({
+    feeds: s.feeds.filter((f) => f.id !== feedId),
+    subscribedByUrlKey: removeFeedFromUrlMap(s.subscribedByUrlKey, feedId, removedURLs),
+    selectedFeedId: s.selectedFeedId === feedId ? null : s.selectedFeedId,
+    showEpisodes: s.selectedFeedId === feedId ? [] : s.showEpisodes,
+    showLoading: s.selectedFeedId === feedId ? false : s.showLoading,
+    showLoadingMore: s.selectedFeedId === feedId ? false : s.showLoadingMore,
+    showTotal: s.selectedFeedId === feedId ? 0 : s.showTotal,
+    selectedEpisodeIds: s.selectedFeedId === feedId && s.selectionScope === "show" ? [] : s.selectedEpisodeIds,
+    selectionScope: s.selectedFeedId === feedId && s.selectionScope === "show" ? null : s.selectionScope,
+    libraryFeedId: s.libraryFeedId === feedId ? "" : s.libraryFeedId,
+    discoverItems: clearShowListFeed(s.discoverItems, feedId),
+    discoverSearch: clearDiscoverSearchFeed(s.discoverSearch, feedId),
+    activeChannel: s.activeChannel ? clearChannelFeed(s.activeChannel, feedId) : null,
+    activeChannelShows: clearShowListFeed(s.activeChannelShows, feedId),
+    browseShowData:
+      s.browseShowData && s.browseShowData.feed.id === feedId
+        ? { ...s.browseShowData, feed: { ...s.browseShowData.feed, id: "", subscribed: false } }
+        : s.browseShowData,
+  }));
+}
+
 export const usePodcast = create<PodcastState>((set, get) => ({
   feeds: [],
   feedsQuery: "",
@@ -999,6 +1033,28 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     // GUI writes and external clients share the same post-commit notification.
     events.podcastBookmarksChanged.on(({ episodeId }) => {
       if (get().bookmarksEpisodeId === episodeId) void get().loadBookmarks(episodeId);
+    });
+    events.podcastUnsubscribed?.on(applyUnsubscribe);
+    const settingsReads = new Map<string, symbol>();
+    events.podcastShowSettingsChanged?.on(async (feedId) => {
+      const s = get();
+      if (s.selectedFeedId !== feedId && s.showSettingsFeedId !== feedId) return;
+      const token = Symbol();
+      settingsReads.set(feedId, token);
+      const dialog = showSettingsSeq;
+      try {
+        const cfg = await Service.podcastGetShowSettings(feedId);
+        if (settingsReads.get(feedId) !== token) return;
+        if (dialog === showSettingsSeq && get().showSettingsFeedId === feedId) set({ showSettings: cfg });
+        if (get().selectedFeedId === feedId) {
+          const sort = cfg.sort === "oldest" || cfg.sort === "title" ? cfg.sort : "newest";
+          if (sort !== get().showSort) get().setShowFilter({ showSort: sort });
+        }
+      } catch (e) {
+        notifyError(e);
+      } finally {
+        if (settingsReads.get(feedId) === token) settingsReads.delete(feedId);
+      }
     });
     events.podcastChanged.on((reason: string) => {
       const s = get();
@@ -1218,33 +1274,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   unsubscribeFeed: async (feedId) => {
     try {
       await Service.podcastUnsubscribe(feedId);
-      const before = get();
-      const removedFeed = before.feeds.find((f) => f.id === feedId);
-      const removedURLs = collectMatchingURLs(before, (it) => it.localFeedId === feedId);
-      if (removedFeed?.url) removedURLs.push(removedFeed.url);
-      if (removedFeed?.aliasUrls) removedURLs.push(...removedFeed.aliasUrls);
-      if (before.browseShowData?.feed.id === feedId) {
-        removedURLs.push(...browseShowUrlKeys(before));
-      }
-      recordSubMutation("unsubscribe", feedId, removedURLs);
-      set((s) => ({
-        feeds: s.feeds.filter((f) => f.id !== feedId),
-        subscribedByUrlKey: removeFeedFromUrlMap(s.subscribedByUrlKey, feedId, removedURLs),
-        selectedFeedId: s.selectedFeedId === feedId ? null : s.selectedFeedId,
-        showEpisodes: s.selectedFeedId === feedId ? [] : s.showEpisodes,
-        showTotal: s.selectedFeedId === feedId ? 0 : s.showTotal,
-        selectedEpisodeIds: s.selectedFeedId === feedId && s.selectionScope === "show" ? [] : s.selectedEpisodeIds,
-        selectionScope: s.selectedFeedId === feedId && s.selectionScope === "show" ? null : s.selectionScope,
-        libraryFeedId: s.libraryFeedId === feedId ? "" : s.libraryFeedId,
-        discoverItems: clearShowListFeed(s.discoverItems, feedId),
-        discoverSearch: clearDiscoverSearchFeed(s.discoverSearch, feedId),
-        activeChannel: s.activeChannel ? clearChannelFeed(s.activeChannel, feedId) : null,
-        activeChannelShows: clearShowListFeed(s.activeChannelShows, feedId),
-        browseShowData:
-          s.browseShowData && s.browseShowData.feed.id === feedId
-            ? { ...s.browseShowData, feed: { ...s.browseShowData.feed, id: "", subscribed: false } }
-            : s.browseShowData,
-      }));
+      applyUnsubscribe(feedId);
       await get().loadFeeds();
       void get().loadLibrary(true);
     } catch (e) {

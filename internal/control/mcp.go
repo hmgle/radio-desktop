@@ -655,6 +655,12 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 			return mcpToolResult(nil, toAPIError(err))
 		}
 		rpcParams = p
+	case "refresh_feeds", "unsubscribe_feed", "get_feed_settings", "update_feed_settings":
+		p, err := DecodeFeedMaintenance(rpcMethod, rawArgs)
+		if err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		rpcParams = p
 	case "save_episode", "mark_episodes", "dismiss_inbox":
 		p, err := DecodeLibraryOpRequest(rpcMethod, rawArgs)
 		if err != nil {

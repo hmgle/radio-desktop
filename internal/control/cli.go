@@ -43,6 +43,9 @@ func RunCLI(args []string, opts CLIOptions) int {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--json" {
+			if jsonOut {
+				return writeCLIError(stdout, stderr, true, NewError(CodeInvalidArgument, "duplicate --json"), 2)
+			}
 			jsonOut = true
 			continue
 		}
@@ -1072,6 +1075,10 @@ Library & query commands (read-only queries run in Go without waking the WebView
   transcription status <episode_id>        Inspect job progress and local caption coverage
   resolve <radiodesktop://...>             Match a share link locally without network access
   feeds list [query] [--limit N] [--offset N]
+  feeds refresh [feed_id]
+  feeds unsubscribe <feed_id>
+  feeds settings get <feed_id>
+  feeds settings update <feed_id> --patch '{"speed":1.5,"autoDownload":true}'
   feeds get <feed_id>
   episodes search [query] [--feed-id ID] [--view all|inbox|continue|history|saved]
                   [--status all|unplayed|progress|played] [--downloaded-only] [--limit N] [--offset N]

@@ -717,6 +717,9 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 		case "podcasts.search", "podcasts.preview", "podcasts.subscribe":
 			data, err := s.controlDiscovery(ctx, method, rawParams)
 			return data, true, err
+		case "feeds.refresh", "feeds.unsubscribe", "feeds.settings.get", "feeds.settings.update":
+			out, err := s.controlFeedMaintenance(ctx, method, rawParams)
+			return out, true, err
 		case "feeds.list", "feeds.get", "episodes.get":
 			data, err := s.controlLibrary(ctx, method, rawParams)
 			return data, true, err

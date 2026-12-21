@@ -46,6 +46,8 @@ vi.mock("../mygo", () => ({
   },
   events: {
     podcastBookmarksChanged: { on: vi.fn() },
+    podcastUnsubscribed: { on: vi.fn() },
+    podcastShowSettingsChanged: { on: vi.fn() },
     podcastChanged: { on: vi.fn() },
     podcastDownloadProgress: { on: vi.fn() },
   },
@@ -1274,6 +1276,24 @@ describe("podcast store", () => {
     } finally {
       delete (Service as unknown as Record<string, unknown>).podcastSubscribeWithSeed;
     }
+  });
+
+  it("syncs external show preferences and clears an unsubscribed show and filters", async () => {
+    const { Service, events } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+    usePodcast.getState().initListeners();
+    usePodcast.setState({ feeds: [sampleFeed], selectedFeedId: "f1", libraryFeedId: "f1", showSettingsFeedId: "f1",
+      selectionScope: "show", selectedEpisodeIds: ["ep"], showTotal: 1 });
+    vi.mocked(Service.podcastLibrary).mockResolvedValue({ items: [], total: 0, offset: 0, hasMore: false });
+    vi.mocked(Service.podcastGetShowSettings).mockResolvedValue({
+      speed: 2, sort: "oldest", skipIntro: 1, skipOutro: 0, completionSeconds: 5,
+      skipBack: 0, skipForward: 0, autoDownload: false, autoCleanup: false,
+    });
+    await vi.mocked(events.podcastShowSettingsChanged.on).mock.calls.at(-1)![0]("f1");
+    expect(usePodcast.getState()).toMatchObject({ showSort: "oldest", showSettings: { speed: 2 } });
+    vi.mocked(events.podcastUnsubscribed.on).mock.calls.at(-1)![0]("f1");
+    expect(usePodcast.getState()).toMatchObject({ feeds: [], selectedFeedId: null, showTotal: 0,
+      libraryFeedId: "", showSettingsFeedId: null, showSettings: null, selectedEpisodeIds: [] });
   });
 
   it("reloads feeds and show episodes only once per podcastChanged('feeds') event", async () => {

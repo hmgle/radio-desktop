@@ -1212,6 +1212,8 @@ export const events = {
   captionFrame: event<CaptionFrame>("captionFrame"),
   /** EventOverlayState notifies the main page and overlay of open/lock changes. */
   overlayState: event<OverlayStateEvent>("overlayState"),
+  podcastUnsubscribed: event<string>("podcastUnsubscribed"),
+  podcastShowSettingsChanged: event<string>("podcastShowSettingsChanged"),
   podcastBookmarksChanged: event<PodcastBookmarksChanged>("podcastBookmarksChanged"),
   podcastEpisodesMarked: event<PodcastEpisodesMarked>("podcastEpisodesMarked"),
   /** EventPodcastChanged signals that feeds, episodes, queue, downloads, or settings changed. */

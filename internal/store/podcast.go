@@ -69,6 +69,48 @@ func (s *Store) SavePodcastShowSettings(feedID string, cfg model.PodcastShowSett
 	return cfg, nil
 }
 
+// PatchPodcastShowSettings serializes read-modify-write against other patches,
+// full saves and unsubscriptions using the store's immediate transactions.
+func (s *Store) PatchPodcastShowSettings(ctx context.Context, feedID string, apply func(*model.PodcastShowSettings) error) (model.PodcastShowSettings, error) {
+	var cfg model.PodcastShowSettings
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return cfg, err
+	}
+	defer tx.Rollback()
+	feed, err := getPodcastFeedTx(tx, feedID)
+	if err != nil {
+		return cfg, err
+	}
+	if !feed.Subscribed {
+		return cfg, ErrPodcastNotFound
+	}
+	key := "podcast_settings:" + feedID
+	var raw string
+	err = tx.QueryRow("SELECT value FROM meta WHERE key = ?", key).Scan(&raw)
+	if err == nil {
+		if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+			return cfg, err
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return cfg, err
+	}
+	if err := apply(&cfg); err != nil {
+		return cfg, err
+	}
+	if err := cfg.Validate(); err != nil {
+		return cfg, err
+	}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		return cfg, err
+	}
+	if _, err := tx.Exec("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, string(data)); err != nil {
+		return cfg, err
+	}
+	return cfg, tx.Commit()
+}
+
 // ---- feeds & subscriptions ----
 
 // ListPodcastFeeds returns all subscribed podcast feeds with unplayed counts.
@@ -570,6 +612,9 @@ func (s *Store) UnsubscribePodcast(feedID string) error {
 	feed, err := getPodcastFeedTx(tx, feedID)
 	if err != nil {
 		return err
+	}
+	if !feed.Subscribed {
+		return ErrPodcastNotFound
 	}
 	feed.Subscribed = false
 	feed.Revision++

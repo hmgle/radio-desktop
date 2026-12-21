@@ -180,6 +180,10 @@ func podcastTools() []mcpToolDef {
 			"Subscribe only after explicit user authorization of this preview. Check get_feed for pending sync.", map[string]any{
 				"previewId": str,
 			}, "previewId"),
+		tool("refresh_feeds", "Refresh one subscribed feed, or all subscriptions if feedId is omitted or empty. Inspect each result for errors.", map[string]any{"feedId": map[string]any{"type": "string"}}),
+		tool("unsubscribe_feed", "Unsubscribe while retaining local bookmarks, progress and downloads.", map[string]any{"feedId": str}, "feedId"),
+		tool("get_feed_settings", "Read playback and download preferences for a subscribed show.", map[string]any{"feedId": str}, "feedId"),
+		tool("update_feed_settings", "Patch show preferences. Speed is 0 (inherit) or 0.5–3, sort is empty/newest/oldest/title, times are 0–86400 seconds. Auto-cleanup may delete played downloads.", map[string]any{"feedId": str, "patch": showPatchSchema}, "feedId", "patch"),
 		tool("list_feeds", "List subscribed shows by title or author, including empty and syncing feeds.", feeds),
 		tool("get_feed", "Check one subscription and its local sync counts.", map[string]any{"feedId": str}, "feedId"),
 		tool("search_episodes", "Search subscribed local episode titles by literal substring with optional filters.", episodes),

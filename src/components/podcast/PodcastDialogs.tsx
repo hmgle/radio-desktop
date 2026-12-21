@@ -187,7 +187,8 @@ export function PodcastShowSettingsDialog() {
 }
 
 function ShowSettingsForm({ feedId, initial }: { feedId: string; initial: PodcastShowSettings }) {
-  const [cfg, setCfg] = useState<PodcastShowSettings>(initial);
+  const [edits, setEdits] = useState<Partial<PodcastShowSettings>>({});
+  const cfg = { ...initial, ...edits };
   const [saving, setSaving] = useState(false);
 
   const submit = async (e: React.FormEvent) => {
@@ -211,7 +212,7 @@ function ShowSettingsForm({ feedId, initial }: { feedId: string; initial: Podcas
           <span>{m.podcastSpeed()}</span>
           <select
             value={cfg.speed}
-            onChange={(e) => setCfg({ ...cfg, speed: Number(e.target.value) })}
+            onChange={(e) => setEdits({ ...edits, speed: Number(e.target.value) })}
             className="h-8 rounded-lg border border-neutral-300 bg-white px-2 dark:border-neutral-700 dark:bg-neutral-800"
           >
             <option value={0}>{m.podcastInherit()}</option>
@@ -227,7 +228,7 @@ function ShowSettingsForm({ feedId, initial }: { feedId: string; initial: Podcas
           <span>{m.sortOrder()}</span>
           <select
             value={cfg.sort}
-            onChange={(e) => setCfg({ ...cfg, sort: e.target.value })}
+            onChange={(e) => setEdits({ ...edits, sort: e.target.value })}
             className="h-8 rounded-lg border border-neutral-300 bg-white px-2 dark:border-neutral-700 dark:bg-neutral-800"
           >
             <option value="">{m.podcastInherit()}</option>
@@ -253,7 +254,7 @@ function ShowSettingsForm({ feedId, initial }: { feedId: string; initial: Podcas
               min={0}
               max={86400}
               value={cfg[field]}
-              onChange={(e) => setCfg({ ...cfg, [field]: Math.max(0, Number(e.target.value) || 0) })}
+              onChange={(e) => setEdits({ ...edits, [field]: Math.max(0, Number(e.target.value) || 0) })}
               className="h-8 w-24 rounded-lg border border-neutral-300 bg-white px-2 text-right dark:border-neutral-700 dark:bg-neutral-800"
             />
           </label>
@@ -264,7 +265,7 @@ function ShowSettingsForm({ feedId, initial }: { feedId: string; initial: Podcas
           <input
             type="checkbox"
             checked={cfg.autoDownload}
-            onChange={(e) => setCfg({ ...cfg, autoDownload: e.target.checked })}
+            onChange={(e) => setEdits({ ...edits, autoDownload: e.target.checked })}
             className="accent-[var(--accent)]"
           />
         </label>
@@ -274,7 +275,7 @@ function ShowSettingsForm({ feedId, initial }: { feedId: string; initial: Podcas
           <input
             type="checkbox"
             checked={cfg.autoCleanup}
-            onChange={(e) => setCfg({ ...cfg, autoCleanup: e.target.checked })}
+            onChange={(e) => setEdits({ ...edits, autoCleanup: e.target.checked })}
             className="accent-[var(--accent)]"
           />
         </label>

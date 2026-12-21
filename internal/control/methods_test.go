@@ -111,6 +111,10 @@ func TestClientMethodCoverage(t *testing.T) {
 		"favorites.add":          {"favorites add id", `{"stationUuid":"id"}`},
 		"favorites.remove":       {"favorites remove id", `{"stationUuid":"id"}`},
 		"feeds.list":             {"feeds list", "{}"},
+		"feeds.refresh":          {"feeds refresh", "{}"},
+		"feeds.unsubscribe":      {"feeds unsubscribe id", `{"feedId":"id"}`},
+		"feeds.settings.get":     {"feeds settings get id", `{"feedId":"id"}`},
+		"feeds.settings.update":  {"feeds settings update id --patch {\"speed\":2}", `{"feedId":"id","patch":{"speed":2}}`},
 		"feeds.get":              {"feeds get id", `{"feedId":"id"}`},
 		"episodes.search":        {"episodes search", "{}"},
 		"episodes.query":         {"episodes search --feed-id id", `{"feedId":"id"}`},
@@ -190,5 +194,21 @@ func TestClientMethodCoverage(t *testing.T) {
 			}
 			check()
 		})
+	}
+}
+
+func TestFeedMaintenanceValidation(t *testing.T) {
+	for _, patch := range []string{`{}`, `null`, `{"speed":null}`, `{"other":1}`, `{"speed":0.1}`, `{"skipBack":-1}`, `{"skipForward":86401}`, `{"skipIntro":"1"}`, `{"skipOutro":-1}`, `{"sort":"bad"}`, `{"completionSeconds":-1}`, `{"autoDownload":1}`, `{"autoCleanup":"true"}`} {
+		if _, err := DecodeFeedMaintenance("feeds.settings.update", []byte(`{"feedId":"id","patch":`+patch+`}`)); ErrorCode(err) != CodeInvalidArgument {
+			t.Fatal(patch, err)
+		}
+	}
+	for _, cmd := range []string{"feeds settings update id --patch {} --patch {}", "feeds settings get", "feeds unsubscribe", "feeds refresh id id", "feeds refresh --all"} {
+		if _, _, err := parsePodcastArgs(strings.Fields(cmd)); err == nil {
+			t.Fatal(cmd)
+		}
+	}
+	if !methods["feeds.refresh"].slow {
+		t.Fatal("refresh must use slow lane")
 	}
 }

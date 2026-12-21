@@ -9,6 +9,10 @@
 | Add favorite | `add_favorite {stationUuid}` | `favorites add <uuid> --json` |
 | Remove favorite | `remove_favorite {stationUuid}` | `favorites remove <uuid> --json` |
 | List shows | `list_feeds` | `feeds list [query] [--limit N] [--offset N] --json` |
+| Refresh one or all | `refresh_feeds` | `feeds refresh [ID] --json` |
+| Unsubscribe, retaining local data | `unsubscribe_feed` | `feeds unsubscribe ID --json` |
+| Read show preferences | `get_feed_settings` | `feeds settings get ID --json` |
+| Patch show preferences | `update_feed_settings` | `feeds settings update ID --patch '{"speed":1.5}' --json` |
 | Inspect subscription | `get_feed` | `feeds get ID --json` |
 | Search episodes | `search_episodes` | `episodes search [query] [--feed-id ID] [--view VIEW] [--status STATUS] [--downloaded-only] [--limit N] [--offset N] --json` |
 | Notes and embedded chapters | `get_episode` | `episodes get ID --json` |
