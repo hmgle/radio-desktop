@@ -2,7 +2,7 @@
 name: radio-desktop-transcript
 description: >-
   Resolve podcast share links, summarize cached transcripts, fetch publisher
-  captions and manage on-device transcription in Radio Desktop.
+  captions, manage the speech runtime and models, and run on-device transcription in Radio Desktop.
   Use when the user asks what a podcast was just talking about, wants a summary
   or structured notes of an episode, searches for where a topic or quote was
   mentioned, builds study notes or language-shadowing cards, or cross-references
@@ -102,8 +102,8 @@ Desktop's native caption and speech tools for summaries.
    versions and offer in-app CC or VTT/SRT import.
 3. Prefer publisher captions. If `hasFeedTranscript` is true, call `fetch_feed_transcript`
    and re-read the cache. Report failures. This never falls back to ASR.
-4. If still needed, check `speech_doctor` and `list_speech_models`. When
-   unready, direct the user to Settings → Subtitles & Speech Recognition.
+4. If still needed, check `speech_doctor` and `list_speech_models`. If setup
+   is needed, use the native speech maintenance tools below for setup requests.
    Native ASR may stream episode audio, use substantial CPU and write local
    checkpoints. Call `start_transcription` once. It starts from zero and can
    reuse compatible checkpoints.
@@ -115,6 +115,20 @@ Desktop's native caption and speech tools for summaries.
 6. On `done`, `cancelled` or `failed`, read `get_transcript` again and check
    actual coverage before summarizing. Report partial results, gaps and
    failures. Never present an accepted job as a finished summary.
+
+## Speech runtime and model maintenance
+
+- Check `list_speech_models` for the model ID and download size. Use
+  `prepare_speech_model` for one-step setup, optionally passing `modelId`.
+  Use `setup_speech_runtime` for just the runtime or `install_speech_model`
+  with `modelId` for just the model and shared VAD.
+- Track the returned `taskId` with `get_speech_task`. Report acceptance and
+  completion separately. Check `errorCode` on failure. `cancel_speech_task`
+  targets the current setup or install. Verify the terminal state afterwards.
+- Use `verify_speech_model` with `modelId` for local integrity checks and
+  `remove_speech_model` for deletion. Recheck `speech_doctor` after changes.
+  Removing the selected model leaves its preference intact and requires
+  reinstallation or selection of another installed model before ASR.
 
 ## Target Resolution (Critical Search Limits)
 

@@ -88,7 +88,13 @@ Agent 通过 `resolve_link` 在本地匹配 `radiodesktop://` 链接，不会为
 
 1. 优先用 `fetch_feed_transcript` 获取并缓存 RSS 声明的 VTT/SRT。失败后不会自动启动转写。
 2. 用 `start_transcription` 启动原生异步转写。它可能联网读取音频、持续占用 CPU 并写入缓存。用 `get_transcription_status` 核对已处理窗口数与总数，按需用 `cancel_transcription` 取消指定单集。
-3. 再用 `get_transcript` 核实实际覆盖范围。运行时和模型由用户在桌面设置中管理。未经明确授权，Agent 不得另行下载模型、音频或搭建独立转写环境。
+3. 再用 `get_transcript` 核实实际覆盖范围。未经明确授权，Agent 不得另行下载模型、音频或搭建独立转写环境。
+
+#### 管理语音运行时和模型
+
+1. 用 `list_speech_models` 确认 ID 和大小。调用 `prepare_speech_model` 一步准备当前模型和运行时，或传入 `{"modelId":"sensevoice-small-int8"}` 指定模型。也可用 `setup_speech_runtime` 单独安装运行时，或用 `install_speech_model` 安装模型和共享 VAD。安装不会切换当前模型。
+2. 三种启动操作都立即返回。用 `get_speech_task` 查询最新维护任务，核对 `taskId`、`revision`、`doneBytes` 和 `totalBytes`。`cancel_speech_task` 仅请求取消当前维护任务。等到 `stage` 为 `done`、`cancelled` 或 `failed`，失败时查看 `errorCode`。资源冲突返回 `busy_speech` 或 `busy_transcribing`。
+3. 用 `verify_speech_model` 同步校验模型和共享 VAD，缺失或损坏返回 `integrity_failed`。`remove_speech_model` 会清理指定模型及未完成下载，保留共享 VAD 和模型选择。重复删除返回 `changed: false`。操作后用 `speech_doctor` 核对就绪状态。
 
 #### 维护订阅、下载和偏好
 

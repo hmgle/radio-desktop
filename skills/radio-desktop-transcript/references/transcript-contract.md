@@ -63,13 +63,20 @@ Note: `status` is decided from `total` (all cues matching `[fromMs, toMs]`), not
 
 Use `get_capabilities` or `ctl capabilities --json` to check app support.
 All MCP tools are enabled by default. All episode tools
-below take only `episodeId`. Model management stays in desktop settings.
+below take only `episodeId`. For speech model operations use the `modelId` from `list_speech_models`.
 
 | MCP | CLI after `ctl` | App capability | Effect |
 | --- | --- | --- | --- |
 | `resolve_link` | `resolve "$link" --json` | `links.resolve` | Local lookup by `link` |
 | `speech_doctor` | `speech doctor --json` | `speech.doctor` | Check `ready`, `modelId`, `modelOk`, `platformSupported`, `runtimeOk`, `runtimeUnchecked` and optional `ffmpegOk` |
 | `list_speech_models` | `speech models --json` | `speech.models` | Selectable models in `items`. `present` includes shared VAD files. Check readiness separately. |
+| `get_speech_task` | `speech task status --json` | `speech.task.status` | Latest runtime or model task, initially `idle` |
+| `cancel_speech_task` | `speech task cancel --json` | `speech.task.cancel` | Request cancellation of the current task. Returns `changed` and the targeted `task` snapshot |
+| `setup_speech_runtime` | `speech runtime setup --json` | `speech.runtime.setup` | Start runtime setup only |
+| `prepare_speech_model` | `speech model prepare [ID] --json` | `speech.model.prepare` | Start runtime and model preparation. Omitting `modelId` uses the selected model |
+| `install_speech_model` | `speech model install ID --json` | `speech.model.install` | Start a resumable model and shared VAD download |
+| `verify_speech_model` | `speech model verify ID --json` | `speech.model.verify` | Synchronous local SHA-256 verification including VAD. Returns `verified: true` on success |
+| `remove_speech_model` | `speech model remove ID --json` | `speech.model.remove` | Delete model files and partial downloads. Check `changed` and `selected` |
 | `get_transcription_status` | `transcription status ID --json` | `transcription.status` | Local coverage, supported feed caption flag and latest job progress |
 | `fetch_feed_transcript` | `transcription fetch ID --json` | `transcription.fetch` | Fetch VTT/SRT and cache it. No ASR fallback. |
 | `start_transcription` | `transcription start ID --json` | `transcription.start` | Async ASR, no playback changes |
@@ -80,7 +87,20 @@ For the final three, inspect `action` and `changed`.
 `already_transcribing` and `not_running` leave the episode unchanged.
 `busy_transcribing` or `busy_downloading` means wait. Do not cancel unrelated work.
 
-The desktop tracks one job. Its `status` can be `idle`, `preparing`, `loading`,
+Runtime setup, preparation and installation return `running: true` with
+`stage: "starting"`. The desktop owns the task after the client disconnects.
+Track the same `taskId` within this desktop session. `revision` increases with
+updates. `doneBytes` and `totalBytes` describe progress when the size is known.
+Wait for `done`, `cancelled` or `failed` and inspect `errorCode` on failure.
+Only the latest task is retained. Cancellation targets the current maintenance
+task, even if another client started it. It leaves episode ASR running.
+
+Report `busy_speech` for resource conflicts and `busy_transcribing` during
+ASR. `integrity_failed` includes missing or corrupt files. Check available
+space after `insufficient_space`. Removal preserves the selected model ID,
+shared `silero-vad` and transcript caches. A repeat returns `changed: false`.
+
+The desktop tracks one episode transcription job separately. Its `status` can be `idle`, `preparing`, `loading`,
 `generating`, `done`, `failed` or `cancelled`. `busyElsewhere` signals a different
 active episode. Job position is independent of playback progress. Even a
 successful silent job may have no captions. Use `transcriptCoverage` for the

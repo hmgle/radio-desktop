@@ -154,6 +154,13 @@ radio-desktop ctl resolve "$link" --json
 radio-desktop ctl transcription status <episode_id> --json
 radio-desktop ctl speech doctor --json
 radio-desktop ctl speech models --json
+radio-desktop ctl speech model prepare --json
+radio-desktop ctl speech task status --json
+radio-desktop ctl speech task cancel --json
+radio-desktop ctl speech runtime setup --json
+radio-desktop ctl speech model install <model_id> --json
+radio-desktop ctl speech model verify <model_id> --json
+radio-desktop ctl speech model remove <model_id> --json
 ```
 
 Consistent with the in-app `[` / `]` speed shortcuts, `ctl rate` updates and persists the saved `podcastSpeed` preference. Live radio rejects `seek`, `seek-to`, and `rate` without changing settings.
@@ -193,7 +200,9 @@ Configure a trusted MCP client to launch `radio-desktop mcp`. **All MCP tools ar
 - **Offline storage**. `get_download_stats` reports counts and bytes for completed, active and reclaimable played downloads without directory paths. `download_remove` deletes one completed download and keeps progress. Playback, transcription and active downloads block removal.
 - **App preferences**. `get_settings` and `update_settings` cover every preference, including proxy and local paths. Send a nonempty JSON object as CLI `--patch` or MCP `patch`. Omitted values stay unchanged except for automatic language selection when switching speech models. Check `changedFields` for actual changes. When `restartRequired` is true, quit and reopen the app to apply the proxy changes in `restartRequiredFields`.
 - **Personal bookmarks**. Clients can list, add, edit and delete bookmarks on any local episode, including episodes retained after unsubscribing. They receive the full note, including any URLs or local paths you wrote. Use `radio-desktop ctl bookmarks list EPISODE_ID --json` or `radio-desktop ctl bookmarks add EPISODE_ID --at 12:30 --note "Key idea" --json`. Adding a bookmark leaves playback untouched and reuses an identical timestamp and trimmed note by default.
-- **Links and captions**. `resolve_link` matches share links locally. `get_transcript` and `search_transcripts` only read cached captions. Try `fetch_feed_transcript` for publisher captions first. Use `start_transcription`, `get_transcription_status` and `cancel_transcription` for native ASR, which may stream audio and use substantial CPU. Manage models in desktop settings.
+- **Links and captions**. `resolve_link` matches share links locally. `get_transcript` and `search_transcripts` only read cached captions. Try `fetch_feed_transcript` for publisher captions first. Use `start_transcription`, `get_transcription_status` and `cancel_transcription` for native ASR, which may stream audio and use substantial CPU.
+- **Speech runtime and models**. Find IDs with `list_speech_models`. Use `prepare_speech_model` for combined setup, omitting `modelId` to use the current selection. Alternatively use `setup_speech_runtime` and `install_speech_model` separately. All three start background downloads and return a `taskId`. Check the latest task with `get_speech_task`, including `stage` and any failure `errorCode`. Use `cancel_speech_task` to request cancellation of current maintenance. Episode transcription is separate.
+- **Verification and removal**. `verify_speech_model` checks local SHA-256 digests including shared VAD. `remove_speech_model` deletes the model and partial downloads, retaining shared `silero-vad`, transcript caches and the selected model preference. Reinstall or switch models before transcribing if you removed the selected model.
 - **Discovery and subscriptions**. `search_podcasts` sends queries to Apple. `preview_podcast` may contact a publisher feed. `subscribe_podcast` saves a subscription by preview ID and starts background sync.
 - **Agent Skills (`skills/`):** Install the official [Agent Skills](../skills/README.md) (`npx skills add hmgle/radio-desktop`) for safe playback guards, show-name episode search, and transcript workflows. See the [Agent Skills guide](agent-skills.md) for tool availability, protocol guarantees, and prompt examples.
 

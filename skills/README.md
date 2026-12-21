@@ -7,7 +7,7 @@ Official [Agent Skills](https://agentskills.io/) for **Radio Desktop**, providin
 | Skill | Purpose |
 | --- | --- |
 | [`radio-desktop-control`](./radio-desktop-control/SKILL.md) | Inspect playback, control stations and episodes, use session guards and integrate status bars. |
-| [`radio-desktop-transcript`](./radio-desktop-transcript/SKILL.md) | Read and search cached captions, fetch feed captions, use native ASR and cite timestamps. |
+| [`radio-desktop-transcript`](./radio-desktop-transcript/SKILL.md) | Read and search cached captions, fetch feed captions, manage speech models, use native ASR and cite timestamps. |
 | [`radio-desktop-library`](./radio-desktop-library/SKILL.md) | Search stations and podcasts, subscribe, edit favorites, bookmarks and queues, and manage offline downloads. |
 
 All MCP tools are enabled by default. The OS user and host determine access.
@@ -73,7 +73,7 @@ Use this configuration in the MCP host.
 ```
 
 Prefer cached and publisher captions before using on-device transcription.
-Manage speech models in desktop settings. Avoid installing a separate ASR
+Use `prepare_speech_model` for native setup and `get_speech_task` for progress. Avoid installing a separate ASR
 environment or downloading external models unless specifically requested.
 
 ## Full Documentation & Use-Case Examples

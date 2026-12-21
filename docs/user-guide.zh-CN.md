@@ -142,6 +142,13 @@ radio-desktop ctl resolve "$link" --json
 radio-desktop ctl transcription status <episode_id> --json
 radio-desktop ctl speech doctor --json
 radio-desktop ctl speech models --json
+radio-desktop ctl speech model prepare --json
+radio-desktop ctl speech task status --json
+radio-desktop ctl speech task cancel --json
+radio-desktop ctl speech runtime setup --json
+radio-desktop ctl speech model install <model_id> --json
+radio-desktop ctl speech model verify <model_id> --json
+radio-desktop ctl speech model remove <model_id> --json
 ```
 
 与界面内 `[` / `]` 倍速快捷键一致，`ctl rate` 会更新并保存默认播客倍速（`podcastSpeed`）。播放直播电台时会直接拒绝 `seek`、`seek-to` 与 `rate`，且不会修改任何设置。
@@ -180,7 +187,9 @@ awful.key({ modkey }, "p",     function() awful.spawn({"radio-desktop", "ctl", "
 - **离线空间**。`get_download_stats` 汇总已完成、活跃及已播可回收的数量和字节数，不含目录路径。`download_remove` 删除指定单集的已完成下载，保留进度。播放、转写或下载期间会返回冲突。
 - **应用偏好**。`get_settings` 和 `update_settings` 可读写全部偏好，包括代理和本地路径。CLI 的 `--patch` 和 MCP 的 `patch` 使用非空 JSON 对象，省略的字段保持原值，模型切换可能联动语言。返回的 `changedFields` 列出实际变化。若 `restartRequired` 为真，请完全退出再打开应用，使 `restartRequiredFields` 中的代理变更生效。
 - **个人书签**。只要单集仍在本地库中，即使已取消订阅，也能查询、新增、修改和删除书签。客户端能读取完整备注，包括写入的网址和本地路径。用 `radio-desktop ctl bookmarks list EPISODE_ID --json` 查询，用 `radio-desktop ctl bookmarks add EPISODE_ID --at 12:30 --note "要点" --json` 添加。相同时间和去掉首尾空白后相同的备注默认复用书签，不影响播放。
-- **分享链接与字幕**。`resolve_link` 在本地解析分享链接。`get_transcript` 和 `search_transcripts` 只读缓存。可先用 `fetch_feed_transcript` 获取节目自带字幕，再按需用 `start_transcription`、`get_transcription_status` 和 `cancel_transcription` 管理原生转写。转写可能联网读取音频并持续占用 CPU。模型由桌面设置管理。
+- **分享链接与字幕**。`resolve_link` 在本地解析分享链接。`get_transcript` 和 `search_transcripts` 只读缓存。可先用 `fetch_feed_transcript` 获取节目自带字幕，再按需用 `start_transcription`、`get_transcription_status` 和 `cancel_transcription` 管理原生转写。转写可能联网读取音频并持续占用 CPU。
+- **语音运行时和模型**。用 `list_speech_models` 查可用 ID。用 `prepare_speech_model` 一次准备运行时和模型，省略 `modelId` 默认使用当前选择。也可分开调用 `setup_speech_runtime` 和 `install_speech_model`。三者在后台下载，返回 `taskId`。用 `get_speech_task` 查询最新任务，核对 `stage` 和失败时的 `errorCode`。用 `cancel_speech_task` 请求取消当前维护任务，单集转写不受影响。
+- **校验与清理**。用 `verify_speech_model` 对指定模型和共享 VAD 进行本地 SHA-256 校验。`remove_speech_model` 删除指定模型和未完成下载，保留共享 `silero-vad`、字幕缓存和当前模型选择。删除选中模型后，需重装或切换模型才能继续转写。
 - **发现与订阅**。`search_podcasts` 会将搜索词发送至 Apple，`preview_podcast` 可能访问候选节目源。`subscribe_podcast` 使用预览 ID 保存订阅并启动后台同步。
 - **Agent Skills（`skills/`）**：安装官方 [Agent Skills](../skills/README.md)（`npx skills add hmgle/radio-desktop`），为 AI Agent 提供避免误打断播放、按节目名分页查找单集、如实说明字幕覆盖情况等使用规范。完整工具说明与场景示例见 [Agent Skills 使用指南](agent-skills.zh-CN.md)。
 

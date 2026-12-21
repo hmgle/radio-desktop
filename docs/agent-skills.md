@@ -100,7 +100,13 @@ Inspect readiness, available models and progress with `speech_doctor`, `list_spe
 
 1. Prefer `fetch_feed_transcript` to cache publisher VTT/SRT captions advertised in the feed. A fetch failure never starts ASR automatically.
 2. `start_transcription` begins an asynchronous native job that may stream audio, use substantial CPU and write checkpoints. Monitor window counts with `get_transcription_status`. Use `cancel_transcription` for the requested episode only.
-3. Verify actual coverage with `get_transcript`. Manage models and runtime in desktop settings. Agents must never independently download audio or models or set up another ASR environment without explicit user authorization.
+3. Verify actual coverage with `get_transcript`. Agents must never independently download audio or models or set up another ASR environment without explicit user authorization.
+
+#### Managing the speech runtime and models
+
+1. Check IDs and sizes with `list_speech_models`. Use `prepare_speech_model` for the selected model and runtime, or pass e.g. `{"modelId":"sensevoice-small-int8"}`. Use `setup_speech_runtime` for runtime only and `install_speech_model` for a model and shared VAD. Installation preserves the current selection.
+2. All three return immediately. Check the latest maintenance task with `get_speech_task` and match `taskId`, `revision`, `doneBytes` and `totalBytes`. Use `cancel_speech_task` to request cancellation of current maintenance. Wait for `stage` to reach `done`, `cancelled` or `failed`. Inspect `errorCode` on failure. Resource conflicts return `busy_speech` or `busy_transcribing`.
+3. Use `verify_speech_model` for synchronous local verification of the model and shared VAD. Missing or damaged files return `integrity_failed`. `remove_speech_model` deletes the specified model and partial downloads, retaining shared VAD and the model preference. A repeat returns `changed: false`. Check readiness with `speech_doctor` afterwards.
 
 #### Maintaining subscriptions, downloads and preferences
 
