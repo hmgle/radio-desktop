@@ -128,6 +128,32 @@ describe("ZenMode", () => {
     expect(screen.getByRole("button", { name: "Back to current" })).toBeTruthy();
   });
 
+  it("preserves focused duplicates across backfill and leaves Space to the button", () => {
+    const cue = { startMs: 2000, endMs: 3000, text: "Repeated" };
+    usePodcast.setState({ transcript: [cue, cue, { ...cue, text: "Other" }] });
+    render(<ZenMode />);
+    const row = screen.getAllByText("Repeated")[1]!.closest("button")!;
+    row.focus();
+    act(() => usePodcast.setState({
+      transcript: [{ startMs: 0, endMs: 1000, text: "Earlier" }, ...usePodcast.getState().transcript],
+    }));
+    expect(screen.getAllByText("Repeated")[1]!.closest("button")).toBe(row);
+    expect(document.activeElement).toBe(row);
+    expect(fireEvent.keyDown(row, { key: " ", code: "Space" })).toBe(true);
+  });
+
+  it("pauses follow on scrollbar input and returns keyboard focus to the list", () => {
+    render(<ZenMode />);
+    const list = screen.getByText("Opening line").closest('[tabindex="0"]')!;
+    Object.defineProperty(list, "clientWidth", { value: 600 });
+    fireEvent.pointerDown(list, { clientX: 590 });
+    expect(screen.queryByText("Back to current")).toBeNull();
+    fireEvent.pointerDown(list, { clientX: 605 });
+    fireEvent.click(screen.getByText("Back to current"));
+    expect(document.activeElement).toBe(list);
+    expect(screen.queryByText("Back to current")).toBeNull();
+  });
+
   it("keeps both ends of a long transcript selectable from the middle", () => {
     usePlaybackTime.setState({ currentTime: 150, duration: 301 });
     usePodcast.setState({

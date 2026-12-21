@@ -5,6 +5,7 @@ import { messages as m } from "../locales";
 import { Service, type PodcastBookmark, type PodcastChapter, type PodcastTranscriptCue } from "../mygo";
 import { useSettings } from "../settings";
 import {
+  buildStableCueKeys,
   clampSubtitleFontSize,
   getSubtitleIndex,
   isSpeechSetupError,
@@ -759,16 +760,6 @@ function subtitleSourceLabel(source: string): string {
     default:
       return "";
   }
-}
-
-function buildStableCueKeys(cues: PodcastTranscriptCue[]): string[] {
-  const seen = new Map<string, number>();
-  return cues.map((cue) => {
-    const base = `${cue.startMs}:${cue.endMs}:${cue.text}`;
-    const occ = seen.get(base) ?? 0;
-    seen.set(base, occ + 1);
-    return `${occ}:${base}`;
-  });
 }
 
 function measureElementHeight(el: HTMLElement): number {

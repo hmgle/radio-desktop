@@ -36,6 +36,16 @@ export function subtitleTextStyle(
   };
 }
 
+export function buildStableCueKeys(cues: PodcastTranscriptCue[]): string[] {
+  const seen = new Map<string, number>();
+  return cues.map((cue) => {
+    const base = `${cue.startMs}:${cue.endMs}:${cue.text}`;
+    const occ = seen.get(base) ?? 0;
+    seen.set(base, occ + 1);
+    return `${occ}:${base}`;
+  });
+}
+
 export interface CueLookupResult {
   /** All cue indices currently active (startMs <= posMs < endMs), sorted ascending. */
   activeIndices: number[];
