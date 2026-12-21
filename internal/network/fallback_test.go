@@ -190,6 +190,11 @@ func TestFallbackRecoveryAndIsolation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			for _, target := range []string{got.RelayURL, local} {
+				if s.MediaURL(target) != target || s.StreamURL(target, true) != target {
+					t.Fatal("wrapped a local playback address")
+				}
+			}
 			for _, target := range []string{got.RelayURL, local, "file:///audio"} {
 				if result := s.ResolvePlaybackFallback(t.Context(), target); result.Kind != "network-error" {
 					t.Fatal(result)

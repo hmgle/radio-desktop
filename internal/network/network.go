@@ -84,10 +84,25 @@ func New(c Config) (*Session, error) {
 	return s, nil
 }
 
+// A playback address may already refer to a local file or relay. Keep it
+// on that listener so even a fixed forward proxy never receives the token.
+func (s *Session) localPlaybackURL(raw string) bool {
+	if !strings.HasPrefix(raw, "http://127.0.0.1:") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	s.localMu.Lock()
+	defer s.localMu.Unlock()
+	return s.ownListenerLocked(u)
+}
+
 // MediaURL keeps the original URL for automatic platform networking, or
 // signs a relay URL when all media must follow an explicit policy.
 func (s *Session) MediaURL(raw string) string {
-	if s == nil || s.relay == nil || raw == "" {
+	if s == nil || s.relay == nil || raw == "" || s.localPlaybackURL(raw) {
 		return raw
 	}
 	return s.relay.mediaURL(raw)
@@ -95,8 +110,11 @@ func (s *Session) MediaURL(raw string) string {
 
 // StreamURL carries the directory's HLS hint even for extensionless URLs.
 func (s *Session) StreamURL(raw string, hls bool) string {
-	if s == nil || s.relay == nil || raw == "" || !hls {
+	if !hls {
 		return s.MediaURL(raw)
+	}
+	if s == nil || s.relay == nil || raw == "" || s.localPlaybackURL(raw) {
+		return raw
 	}
 	return s.relay.typedURL(raw, resourcePlaylist)
 }
