@@ -75,8 +75,8 @@ func RunMCP(args []string, opts MCPOptions) int {
 
 Runs an MCP stdio server backed by Radio Desktop's local control IPC.
 All MCP tools are enabled by default, including playback, library changes,
-downloads, transcription, discovery and subscriptions. Configure access in
-the host that starts the server.
+downloads, transcription, subscriptions and application preferences (including
+proxy and paths). Configure access in the host that starts the server.
 
 Deprecated compatibility flags have no effect:
   --allow-playback --allow-library-writes --allow-downloads

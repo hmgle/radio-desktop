@@ -625,3 +625,26 @@ func TestStandaloneSkillsResolveCLI(t *testing.T) {
 		}
 	}
 }
+
+func TestMaintenanceGuideCoverage(t *testing.T) {
+	for _, lang := range []string{"", ".zh-CN"} {
+		for _, guide := range []string{"user-guide", "agent-skills"} {
+			path := "docs/" + guide + lang + ".md"
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			required := []string{"refresh_feeds", "unsubscribe_feed", "get_feed_settings", "update_feed_settings", "get_download_stats", "download_remove", "get_settings", "update_settings", "changedFields", "restartRequired", "restartRequiredFields"}
+			if guide == "user-guide" {
+				for _, cmd := range []string{"feeds refresh", "feeds unsubscribe", "feeds settings get", "feeds settings update", "downloads stats", "downloads remove", "settings get", "settings update"} {
+					required = append(required, "radio-desktop ctl "+cmd)
+				}
+			}
+			for _, token := range required {
+				if !strings.Contains(string(raw), token) {
+					t.Errorf("%s missing %q", path, token)
+				}
+			}
+		}
+	}
+}

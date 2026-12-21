@@ -126,6 +126,15 @@ radio-desktop ctl podcasts search "science" --country US --json
 radio-desktop ctl podcasts preview <candidate_id> --json
 radio-desktop ctl podcasts subscribe <preview_id> --json
 radio-desktop ctl feeds get <feed_id> --json
+radio-desktop ctl feeds refresh --json
+radio-desktop ctl feeds refresh <feed_id> --json
+radio-desktop ctl feeds settings get <feed_id> --json
+radio-desktop ctl feeds settings update <feed_id> --patch '{"speed":1.5,"skipIntro":15}' --json
+radio-desktop ctl feeds unsubscribe <feed_id> --json
+radio-desktop ctl downloads stats --json
+radio-desktop ctl downloads remove <episode_id> --json
+radio-desktop ctl settings get --json
+radio-desktop ctl settings update --patch '{"appearance":"dark"}' --json
 radio-desktop ctl queue list --json            # 也支持 queue add|play-next|move|remove|clear
 radio-desktop ctl downloads list --json        # 也支持 downloads status|add|pause|cancel <episode_id>
 radio-desktop ctl transcript --around 90s --window 60s --json
@@ -166,7 +175,10 @@ awful.key({ modkey }, "p",     function() awful.spawn({"radio-desktop", "ctl", "
 ```
 
 - **升级兼容**。旧版六个 `--allow-*` 启动参数仍可使用，但不再改变可用工具。新配置只需 `["mcp"]`。通过 `tools/list` 查看工具，通过 `get_capabilities` 核对运行中的应用支持哪些操作。
-- **播放与媒体库**。客户端可控制播放（含音量、静音和睡眠定时）、修改收藏、单集收藏/已播/收件箱状态和待播队列（含清空队列）、添加订阅，以及将离线下载入队、暂停或取消。取消任务会移除临时文件，已完成的离线文件仍在桌面端管理。
+- **播放与媒体库**。客户端可控制播放（含音量、静音和睡眠定时）、修改收藏、单集收藏/已播/收件箱状态和待播队列（含清空队列）、添加订阅，以及将离线下载入队、暂停或取消。取消任务会移除临时文件。
+- **订阅维护**。用 `refresh_feeds` 刷新一个或全部订阅，逐项检查 `ok`、`newEpisodes` 和 `error`。用 `get_feed_settings` 和 `update_feed_settings` 查询或局部修改节目设置。倍速和跳过时长在下次开始播放时使用。`unsubscribe_feed` 保留书签、进度和下载。重复取消返回 `not_found`。
+- **离线空间**。`get_download_stats` 汇总已完成、活跃及已播可回收的数量和字节数，不含目录路径。`download_remove` 删除指定单集的已完成下载，保留进度。播放、转写或下载期间会返回冲突。
+- **应用偏好**。`get_settings` 和 `update_settings` 可读写全部偏好，包括代理和本地路径。CLI 的 `--patch` 和 MCP 的 `patch` 使用非空 JSON 对象，省略的字段保持原值，模型切换可能联动语言。返回的 `changedFields` 列出实际变化。若 `restartRequired` 为真，请完全退出再打开应用，使 `restartRequiredFields` 中的代理变更生效。
 - **个人书签**。只要单集仍在本地库中，即使已取消订阅，也能查询、新增、修改和删除书签。客户端能读取完整备注，包括写入的网址和本地路径。用 `radio-desktop ctl bookmarks list EPISODE_ID --json` 查询，用 `radio-desktop ctl bookmarks add EPISODE_ID --at 12:30 --note "要点" --json` 添加。相同时间和去掉首尾空白后相同的备注默认复用书签，不影响播放。
 - **分享链接与字幕**。`resolve_link` 在本地解析分享链接。`get_transcript` 和 `search_transcripts` 只读缓存。可先用 `fetch_feed_transcript` 获取节目自带字幕，再按需用 `start_transcription`、`get_transcription_status` 和 `cancel_transcription` 管理原生转写。转写可能联网读取音频并持续占用 CPU。模型由桌面设置管理。
 - **发现与订阅**。`search_podcasts` 会将搜索词发送至 Apple，`preview_podcast` 可能访问候选节目源。`subscribe_podcast` 使用预览 ID 保存订阅并启动后台同步。

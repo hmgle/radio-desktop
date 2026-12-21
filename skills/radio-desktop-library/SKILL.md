@@ -2,7 +2,7 @@
 name: radio-desktop-library
 description: >-
   Search Radio Desktop's local radio station catalog and subscribed podcast
-  episodes, discover and verify external podcasts, subscribe on request,
+  episodes, discover and verify external podcasts, subscribe, refresh, unsubscribe, edit show preferences,
   manage podcast bookmarks, saved/played/inbox episode states, and station
   favorites, curate, reorder, or clear the podcast Up Next queue, and inspect
   or control offline podcast downloads. Use when the user asks to find radio
@@ -214,6 +214,25 @@ When the user asks to download specific subscribed episodes or check download pr
 5. **Verify without tight polling.** After enqueuing, report the initial
    `action`/`state` and offer to check `get_download` / `list_downloads` on
    request (do not run tight sleep/poll loops in the background).
+
+Use `get_download_stats` for counts and disk bytes. Use `download_remove`
+with `episodeId` for a completed download. Removing a stale completion clears
+the record even when the file is gone. A retry returns `no_completed_download`
+and `changed: false`. Report `busy_playing`, `busy_transcribing` or
+`busy_downloading` without cancelling the conflicting operation.
+
+### Subscription maintenance
+
+- `refresh_feeds` refreshes one `feedId` or every subscription when omitted
+  or empty. Inspect each item's `ok`, `newEpisodes` and optional `error`.
+- `unsubscribe_feed` takes a `feedId` and preserves bookmarks, progress and
+  downloads. An unknown or inactive subscription returns `not_found`.
+- Read `get_feed_settings` and pass `feedId` and a nonempty `patch` to
+  `update_feed_settings`. Use `speed` 0 to inherit or 0.5–3 for an override,
+  `sort` empty to inherit or `newest`, `oldest`, `title`. Set `skipIntro`,
+  `skipOutro`, `skipBack`, `skipForward` and `completionSeconds` in whole
+  seconds from 0 to 86400. `autoDownload` and `autoCleanup` are booleans.
+  Cleanup may delete played files. Playback defaults apply on next start.
 
 ### Personal episode bookmarks
 

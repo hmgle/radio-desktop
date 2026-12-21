@@ -102,6 +102,13 @@ Inspect readiness, available models and progress with `speech_doctor`, `list_spe
 2. `start_transcription` begins an asynchronous native job that may stream audio, use substantial CPU and write checkpoints. Monitor window counts with `get_transcription_status`. Use `cancel_transcription` for the requested episode only.
 3. Verify actual coverage with `get_transcript`. Manage models and runtime in desktop settings. Agents must never independently download audio or models or set up another ASR environment without explicit user authorization.
 
+#### Maintaining subscriptions, downloads and preferences
+
+- Pass `feedId` to `refresh_feeds` for one show. Omit it or send an empty string for all subscriptions. Inspect each result in `items`. Failures report `refresh_failed` without a feed URL. `unsubscribe_feed` keeps local bookmarks, progress and downloads. Missing subscriptions return `not_found`.
+- Read `get_feed_settings` and call `update_feed_settings` with e.g. `{"feedId":"ID","patch":{"speed":1.25,"skipIntro":30,"autoDownload":true}}`. Skip and completion times are in seconds. Enabling `autoCleanup` may remove played files.
+- Check disk usage and reclaimable played audio with `get_download_stats`. Use `download_remove` with `episodeId` for completed files. With no completed record it returns `changed: false`. Use `download_cancel` for incomplete transfers. Report `busy_playing`, `busy_transcribing` or `busy_downloading` conflicts.
+- `get_settings` returns all preferences including proxy and path values. Call `update_settings` with e.g. `{"patch":{"proxyMode":"direct"}}`. Check `changedFields`, `restartRequired` and `restartRequiredFields`. Proxy changes require restarting the app. Both patch tools reject empty objects, unknown fields and `null`.
+
 #### Discovery and subscription
 
 Inspect local feeds, episodes and embedded chapters using `list_feeds`, `get_feed` and `get_episode`.

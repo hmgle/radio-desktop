@@ -13,9 +13,10 @@ Legacy `--allow-*` flags have no effect. Older configurations also get all tools
 | Playback | `play`, `pause`, `stop`, `seek_relative`, `seek_to`, `set_rate`, `set_volume`, `set_muted`, `set_sleep_timer`, `cancel_sleep_timer`, `play_station`, `play_episode` |
 | Library writes | `add_favorite`, `remove_favorite`, `save_episode`, `mark_episodes`, `dismiss_inbox`, `queue_add`, `queue_play_next`, `queue_move`, `queue_remove`, `queue_clear`, `add_bookmark`, `edit_bookmark`, `delete_bookmark` |
 | Public search and feed preview | `search_podcasts`, `preview_podcast` |
+| Subscription maintenance | `refresh_feeds`, `unsubscribe_feed`, `get_feed_settings`, `update_feed_settings` |
 | Subscribe by preview ID | `subscribe_podcast` |
 | Transcription | `fetch_feed_transcript`, `start_transcription`, `cancel_transcription` |
-| Downloads | `download_enqueue`, `download_pause`, `download_cancel` |
+| Downloads | `get_download_stats`, `download_remove`, `download_enqueue`, `download_pause`, `download_cancel` |
 
 The CLI additionally supports `toggle` and streaming `status --follow`.
 Bookmark notes preserve user-entered URLs and paths in full, including for
@@ -26,6 +27,8 @@ omit private media URLs and filesystem paths.
 
 | Action | MCP Tool & Key Arguments | Idempotent? | CLI Equivalent (`radio-desktop ctl` or `radioctl`) |
 | --- | --- | --- | --- |
+| Read app preferences | `get_settings` | Read-only | `settings get --json` |
+| Patch app preferences | `update_settings` with `patch` | Yes | `settings update --patch '{"appearance":"dark"}' --json` |
 | Capability check | `get_capabilities` | Local | `capabilities --json` (app only) |
 | Resolve a share link locally | `resolve_link` with `link` | Read-only | `resolve 'radiodesktop://...' --json` |
 | Inspect ASR | `speech_doctor` and `list_speech_models` | Read-only | `speech doctor --json`, `speech models --json` |
@@ -121,7 +124,7 @@ set to `true`. Use `capabilities` for running app support.
 | `response_too_large` | Reply exceeds the encoded budget | Request a smaller page. |
 | `stale_session` | Playback changed or stopped since `sessionId` was read | Re-read `get_playback` and report the change before acting. |
 | `busy_playing` | `ifIdle` was set while playback is `playing` or `connecting` | Respect active listening; tell the user what is playing and ask. |
-| `busy_downloading` | An audio download holds the episode | Wait for it to finish before requesting ASR. |
+| `busy_downloading` | An audio download holds the episode | Wait for it to finish before requesting ASR or deleting audio. |
 | `transcript_unreadable` | Cannot inspect the existing cache safely | Report the problem and preserve the cache. |
 | `feed_transcript_missing` | No supported RSS captions | Check speech readiness for native transcription. |
 | `feed_transcript_failed` | Fetch, parse or cache failed | Report the failure. Avoid automatic CPU-intensive retries. |

@@ -138,6 +138,15 @@ radio-desktop ctl podcasts search "science" --country US --json
 radio-desktop ctl podcasts preview <candidate_id> --json
 radio-desktop ctl podcasts subscribe <preview_id> --json
 radio-desktop ctl feeds get <feed_id> --json
+radio-desktop ctl feeds refresh --json
+radio-desktop ctl feeds refresh <feed_id> --json
+radio-desktop ctl feeds settings get <feed_id> --json
+radio-desktop ctl feeds settings update <feed_id> --patch '{"speed":1.5,"skipIntro":15}' --json
+radio-desktop ctl feeds unsubscribe <feed_id> --json
+radio-desktop ctl downloads stats --json
+radio-desktop ctl downloads remove <episode_id> --json
+radio-desktop ctl settings get --json
+radio-desktop ctl settings update --patch '{"appearance":"dark"}' --json
 radio-desktop ctl queue list --json            # also: queue add|play-next|move|remove|clear
 radio-desktop ctl downloads list --json        # also: downloads status|add|pause|cancel <episode_id>
 radio-desktop ctl transcript --around 90s --window 60s --json
@@ -179,7 +188,10 @@ Configure a trusted MCP client to launch `radio-desktop mcp`. **All MCP tools ar
 ```
 
 - **Upgrading**. The six legacy `--allow-*` flags are accepted silently and have no effect. New configurations need only `["mcp"]`. Use `tools/list` to see tools and `get_capabilities` to check support in the running desktop.
-- **Playback and library**. Clients can control playback (including volume, mute, and sleep timers), edit favorites, saved/played/inbox episode states and queues (including `queue_clear`), subscribe to shows and enqueue, pause or cancel downloads. Cancellation removes temporary files. Completed files are managed in the desktop app.
+- **Playback and library**. Clients can control playback (including volume, mute, and sleep timers), edit favorites, saved/played/inbox episode states and queues (including `queue_clear`), subscribe to shows and enqueue, pause or cancel downloads. Cancellation removes temporary files.
+- **Subscriptions**. Use `refresh_feeds` for one or all shows and check each item's `ok`, `newEpisodes` and `error`. Read and patch show preferences with `get_feed_settings` and `update_feed_settings`. Playback defaults apply on the next start. `unsubscribe_feed` keeps bookmarks, progress and downloads. A repeat returns `not_found`.
+- **Offline storage**. `get_download_stats` reports counts and bytes for completed, active and reclaimable played downloads without directory paths. `download_remove` deletes one completed download and keeps progress. Playback, transcription and active downloads block removal.
+- **App preferences**. `get_settings` and `update_settings` cover every preference, including proxy and local paths. Send a nonempty JSON object as CLI `--patch` or MCP `patch`. Omitted values stay unchanged except for automatic language selection when switching speech models. Check `changedFields` for actual changes. When `restartRequired` is true, quit and reopen the app to apply the proxy changes in `restartRequiredFields`.
 - **Personal bookmarks**. Clients can list, add, edit and delete bookmarks on any local episode, including episodes retained after unsubscribing. They receive the full note, including any URLs or local paths you wrote. Use `radio-desktop ctl bookmarks list EPISODE_ID --json` or `radio-desktop ctl bookmarks add EPISODE_ID --at 12:30 --note "Key idea" --json`. Adding a bookmark leaves playback untouched and reuses an identical timestamp and trimmed note by default.
 - **Links and captions**. `resolve_link` matches share links locally. `get_transcript` and `search_transcripts` only read cached captions. Try `fetch_feed_transcript` for publisher captions first. Use `start_transcription`, `get_transcription_status` and `cancel_transcription` for native ASR, which may stream audio and use substantial CPU. Manage models in desktop settings.
 - **Discovery and subscriptions**. `search_podcasts` sends queries to Apple. `preview_podcast` may contact a publisher feed. `subscribe_podcast` saves a subscription by preview ID and starts background sync.

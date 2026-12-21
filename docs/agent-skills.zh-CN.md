@@ -23,7 +23,7 @@ flowchart LR
 | --- | --- |
 | [`radio-desktop-control`](../skills/radio-desktop-control/SKILL.md) | 查询播放状态、携带 `expectedSessionId` 与 `ifIdle` 安全控制播放/暂停/停止/跳转/倍速/音量/静音/睡眠定时/切台（含 `paused` 与 `sessionId: null` 保护），以及窗口管理器与状态栏集成 |
 | [`radio-desktop-transcript`](../skills/radio-desktop-transcript/SKILL.md) | 固定 `episodeId` 与明确时间范围回看缓存字幕、整理整集摘要、按限定范围搜索缓存字幕并附带 `[MM:SS]` 时间戳，准确区分字幕缺口与超出片尾 |
-| [`radio-desktop-library`](../skills/radio-desktop-library/SKILL.md) | 搜索本地电台、查找已订阅播客（按标题或作者查节目、按节目 ID 查单集）、管理书签、单集收藏/已播/收件箱和收藏电台、按倍速换算实际时长的待播队列管理（含清空队列），以及离线下载状态查询与入队/暂停/取消 |
+| [`radio-desktop-library`](../skills/radio-desktop-library/SKILL.md) | 搜索本地电台、查找已订阅播客（按标题或作者查节目、按节目 ID 查单集）、管理书签、单集收藏/已播/收件箱和收藏电台、按倍速换算实际时长的待播队列管理（含清空队列），以及订阅维护、节目设置、离线下载统计与管理 |
 
 ## 快速安装与配置
 
@@ -89,6 +89,13 @@ Agent 通过 `resolve_link` 在本地匹配 `radiodesktop://` 链接，不会为
 1. 优先用 `fetch_feed_transcript` 获取并缓存 RSS 声明的 VTT/SRT。失败后不会自动启动转写。
 2. 用 `start_transcription` 启动原生异步转写。它可能联网读取音频、持续占用 CPU 并写入缓存。用 `get_transcription_status` 核对已处理窗口数与总数，按需用 `cancel_transcription` 取消指定单集。
 3. 再用 `get_transcript` 核实实际覆盖范围。运行时和模型由用户在桌面设置中管理。未经明确授权，Agent 不得另行下载模型、音频或搭建独立转写环境。
+
+#### 维护订阅、下载和偏好
+
+- 用 `refresh_feeds` 传入 `feedId` 刷新一个节目，省略或传空串刷新全部订阅。逐项查看 `items`，失败项返回 `refresh_failed`，不会返回源地址。用 `unsubscribe_feed` 取消订阅，保留本地书签、进度和下载。未订阅返回 `not_found`。
+- 先用 `get_feed_settings` 查询，再用 `update_feed_settings` 提交 `{"feedId":"ID","patch":{"speed":1.25,"skipIntro":30,"autoDownload":true}}`。跳过时长和完成阈值以秒计。开启 `autoCleanup` 可能清理已播文件。
+- 用 `get_download_stats` 查看磁盘占用及已播可回收空间。用 `download_remove` 和 `episodeId` 删除已完成文件。无已完成记录时返回 `changed: false`。未完成任务用 `download_cancel`。遇到 `busy_playing`、`busy_transcribing` 或 `busy_downloading` 时报告冲突。
+- `get_settings` 返回全部偏好，包括代理和路径。用 `update_settings` 提交如 `{"patch":{"proxyMode":"direct"}}` 的局部修改。检查 `changedFields`、`restartRequired` 和 `restartRequiredFields`。代理变更需要重启应用。两种设置更新均拒绝空对象、未知字段和 `null`。
 
 #### 外部发现与订阅
 
