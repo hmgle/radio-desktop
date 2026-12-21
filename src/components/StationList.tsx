@@ -180,22 +180,22 @@ export function StationList() {
   const sentinelRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [selectedIdx, setSelectedIdx] = useState(-1);
-  const virtual = useVirtualList(listRef, items.length, STATION_ROW_HEIGHT);
+  const { scrollToIndex, start, end, paddingTop, paddingBottom } = useVirtualList(listRef, items.length, STATION_ROW_HEIGHT);
 
   useEffect(() => setSelectedIdx(-1), [source, query, country, language, tag, minBitrate, sort]);
 
   useEffect(() => {
     if (selectedIdx < 0 || !items[selectedIdx]) return;
-    virtual.scrollToIndex(selectedIdx);
+    scrollToIndex(selectedIdx);
     listRef.current
       ?.querySelector(`[data-uuid="${CSS.escape(items[selectedIdx]!.stationuuid)}"]`)
       ?.scrollIntoView({ block: "nearest" });
-  }, [selectedIdx, items, virtual.scrollToIndex]);
+  }, [selectedIdx, items, scrollToIndex]);
 
   const onKey = (e: React.KeyboardEvent) => {
     if (items.length === 0) return;
     const clamp = (i: number) => Math.min(items.length - 1, Math.max(0, i));
-    let next = selectedIdx;
+    let next: number;
     if (e.key === "ArrowDown") next = clamp(selectedIdx < 0 ? 0 : selectedIdx + 1);
     else if (e.key === "ArrowUp") next = clamp(selectedIdx < 0 ? items.length - 1 : selectedIdx - 1);
     else if (e.key === "Home") next = 0;
@@ -271,9 +271,9 @@ export function StationList() {
         </div>
       ) : (
         <>
-          <div style={{ paddingTop: virtual.paddingTop, paddingBottom: virtual.paddingBottom }} className="flex flex-col gap-1">
-            {items.slice(virtual.start, virtual.end).map((st, offset) => {
-              const idx = virtual.start + offset;
+          <div style={{ paddingTop, paddingBottom }} className="flex flex-col gap-1">
+            {items.slice(start, end).map((st, offset) => {
+              const idx = start + offset;
               return (
                 <StationRow
                   key={st.stationuuid}

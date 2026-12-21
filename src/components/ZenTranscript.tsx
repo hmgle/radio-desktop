@@ -90,13 +90,17 @@ export const ZenTranscript = memo(function ZenTranscript({
 
   // Keep normal-size measurements across streamed updates. Cue transitions
   // patch only the old/new highlights and the mounted window, never rebuild.
-  const measured = useMemo(() => new Map<string, number>(), [width, basePx, fontStack, showTimestamps]);
+  const layout = useMemo(() => ({
+    measured: new Map<string, number>(),
+    style: { fontFamily: fontStack, overflowAnchor: "none" } as const,
+    estimate: (cue: PodcastTranscriptCue, bold: boolean) =>
+      estimateHeight(cue, width, bold ? basePx : inactivePx, bold, showTimestamps),
+  }), [width, basePx, inactivePx, fontStack, showTimestamps]);
   const model = useMemo(() => {
-    const normal = (i: number) => measured.get(keys[i]!) ??
-      estimateHeight(cues[i]!, width, inactivePx, false, showTimestamps);
+    const normal = (i: number) => layout.measured.get(keys[i]!) ?? layout.estimate(cues[i]!, false);
     const table = new VirtualHeightIndex(cues.map((_, i) => normal(i)), GAP);
     return { table, normal, highlights: new Set<number>() };
-  }, [cues, keys, width, inactivePx, measured, showTimestamps]);
+  }, [cues, keys, layout]);
   const { table } = model;
   const maxTop = Math.max(0, table.totalHeight() + padding * 2 - height);
   const clamp = (top: number) => Math.min(maxTop, Math.max(0, top));
@@ -172,14 +176,14 @@ export const ZenTranscript = memo(function ZenTranscript({
       if (!active.has(i)) update(i, model.normal(i));
     }
     for (const i of active) {
-      if (!model.highlights.has(i)) update(i, estimateHeight(cues[i]!, width, basePx, true, showTimestamps));
+      if (!model.highlights.has(i)) update(i, layout.estimate(cues[i]!, true));
     }
     model.highlights = active;
     for (let i = start; i < end; i++) {
       const row = rows[i - start] as HTMLElement;
       const h = row.getBoundingClientRect().height || row.offsetHeight;
       if (!h) continue;
-      if (!active.has(i)) measured.set(keys[i]!, h);
+      if (!active.has(i)) layout.measured.set(keys[i]!, h);
       update(i, h);
     }
     // Commit corrected spacers before scrolling, especially at the bottom
@@ -289,7 +293,7 @@ export const ZenTranscript = memo(function ZenTranscript({
           if (x < 0 || x >= list.clientWidth) pauseFollow();
         }}
         className="relative z-10 min-h-0 flex-1 overflow-y-auto px-6 sm:px-14"
-        style={{ fontFamily: fontStack, overflowAnchor: "none" }}
+        style={layout.style}
       >
         <div
           ref={innerRef}

@@ -72,21 +72,12 @@ beforeEach(async () => {
   vi.mocked(attachHls).mockClear();
   vi.mocked(supportsHls).mockReset().mockReturnValue(true);
   vi.mocked(nativeFetch).mockReset().mockImplementation(async () => new Response(null, { headers: { "Content-Type": "audio/ogg" } }));
-  const mod = fresh as unknown as {
-    onSnapshot: ((s: { state: string; station: { name: string } | null; error: string }) => void) | null;
-    play(info: { station: { stationuuid: string; name: string }; candidates: string[] }): void;
-    toggle(): void;
-    stop(): void;
-  };
   snapshots = [];
-  mod.onSnapshot = (s) => snapshots.push({ state: s.state, station: s.station?.name ?? null, error: s.error });
-  // A shared handle the tests drive.
-  (globalThis as Record<string, unknown>).__player = mod;
-  (globalThis as Record<string, unknown>).__audio = audio;
-  playerApi = mod;
+  fresh.onSnapshot = (s) => snapshots.push({ state: s.state, station: s.station?.name ?? null, error: s.error });
+  playerApi = fresh;
 });
 
-let playerApi: any;
+let playerApi: typeof import("./player").player;
 
 afterEach(() => {
   vi.useRealTimers();
@@ -94,7 +85,11 @@ afterEach(() => {
 
 const info = (candidates: string[]) => ({
   sessionId: 1,
-  station: { stationuuid: "uuid-1", name: "Test FM" },
+  station: {
+    stationuuid: "uuid-1", name: "Test FM", url: "", url_resolved: "", homepage: "", favicon: "",
+    country: "", countrycode: "", state: "", language: "", languagecodes: "", tags: "", tagsList: [],
+    codec: "", bitrate: 0, hls: 0, votes: 0, clickcount: 0, custom: false, favorite: false, inactive: false,
+  },
   candidates,
 });
 

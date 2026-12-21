@@ -1178,7 +1178,6 @@ describe("podcast progress persistence and playback intent races", () => {
 
   it("plays transient podcast episodes without saving, subtitle auto-load, or queue auto-next, and replays from idle", async () => {
     const { Service } = await import("./mygo");
-    const { player } = await import("./player");
     const { useRadio } = await import("./store");
     const { useSettings } = await import("./settings");
     const { usePodcast } = await import("./stores/podcast");

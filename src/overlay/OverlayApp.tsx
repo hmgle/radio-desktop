@@ -68,7 +68,7 @@ export function OverlayApp() {
     };
   }, []);
 
-  const cues = timed.frame.cues ?? [];
+  const cues = timed.frame.cues ?? EMPTY_FRAME.cues;
   const index = useMemo(() => getSubtitleIndex(cues), [cues]);
   const posMs = useMemo(
     () => extrapolatePositionMs(timed.frame.clock, timed.receivedAt, performance.now()),

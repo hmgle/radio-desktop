@@ -271,8 +271,6 @@ function StationDetails() {
   );
 }
 
-type EpisodeTab = "notes" | "chapters" | "bookmarks" | "subtitles";
-
 function EpisodeScrubber({
   episodeDurationMs,
   seekPodcast,
@@ -417,21 +415,22 @@ function EpisodeDetails() {
     }
   }, [podcastEphemeral, showSubscribeUrls]);
 
+  const episodeId = episode?.id;
   useEffect(() => {
-    if (!episode) return;
-    void usePodcast.getState().loadChapters(episode.id);
+    if (episodeId === undefined) return;
+    void usePodcast.getState().loadChapters(episodeId);
     if (!podcastEphemeral) {
-      void usePodcast.getState().loadBookmarks(episode.id);
+      void usePodcast.getState().loadBookmarks(episodeId);
     }
-  }, [episode?.id, podcastEphemeral]);
+  }, [episodeId, podcastEphemeral]);
 
   useEffect(() => {
-    if (!episode || podcastEphemeral || tab !== "subtitles") return;
+    if (episodeId === undefined || podcastEphemeral || tab !== "subtitles") return;
     const st = usePodcast.getState();
-    if (st.transcriptEpisodeId !== episode.id) {
-      void st.loadTranscript(episode.id);
+    if (st.transcriptEpisodeId !== episodeId) {
+      void st.loadTranscript(episodeId);
     }
-  }, [episode?.id, podcastEphemeral, tab]);
+  }, [episodeId, podcastEphemeral, tab]);
 
   if (!episode) return null;
 
@@ -1306,6 +1305,7 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
     trimmedSearch,
     primaryVisibleIdx,
     centerCue,
+    captureVirtualAnchor,
     needsFollowJump,
     effectiveViewportHeight,
   ]);
