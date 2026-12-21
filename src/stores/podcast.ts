@@ -263,7 +263,7 @@ interface PodcastState {
   queueRemove: (episodeId: string) => Promise<void>;
   queueMove: (episodeId: string, toIndex: number) => Promise<void>;
   mutateQueueStrict: (
-    action: "add" | "play_next" | "remove" | "move",
+    action: "add" | "play_next" | "remove" | "move" | "clear",
     episodeId: string,
     opts?: { afterEpisodeId?: string; toIndex?: number },
   ) => Promise<void>;
@@ -1919,6 +1919,12 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       case "move":
         await Service.podcastQueueMove(episodeId, opts?.toIndex ?? 0);
         break;
+      case "clear":
+        await Service.podcastQueueClear();
+        queueSeq++;
+        storeHooks.onQueueCleared?.();
+        set({ queue: [], queueLoading: false });
+        return;
     }
     await get().loadQueue();
   },
@@ -1940,12 +1946,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   },
 
   queueClear: async () => {
-    await runWithError(async () => {
-      await Service.podcastQueueClear();
-      queueSeq++;
-      storeHooks.onQueueCleared?.();
-      set({ queue: [], queueLoading: false });
-    });
+    await runWithError(() => get().mutateQueueStrict("clear", ""));
   },
 
   loadDownloads: async () => {

@@ -139,6 +139,16 @@ func podcastTools() []mcpToolDef {
 		}, "episodeId", "positionMs"),
 		tool("edit_bookmark", "Replace the entire note with user-provided text. An empty string clears it.", map[string]any{"bookmarkId": str, "note": note}, "bookmarkId", "note"),
 		tool("delete_bookmark", "Delete one local bookmark by ID.", map[string]any{"bookmarkId": str}, "bookmarkId"),
+		tool("save_episode", "Set Saved / Listen Later membership for a local podcast episode.", map[string]any{
+			"episodeId": str, "saved": boolean,
+		}, "episodeId", "saved"),
+		tool("mark_episodes", "Mark one or more local podcast episodes played or unplayed. Marking played advances progress to known duration; marking unplayed resets progress to 0. May trigger per-show download auto-cleanup.", map[string]any{
+			"episodeIds": map[string]any{"type": "array", "items": str, "minItems": 1, "maxItems": maxEpisodeBatch},
+			"played":     boolean,
+		}, "episodeIds", "played"),
+		tool("dismiss_inbox", "Remove one or more local podcast episodes from the Inbox without changing playback progress.", map[string]any{
+			"episodeIds": map[string]any{"type": "array", "items": str, "minItems": 1, "maxItems": maxEpisodeBatch},
+		}, "episodeIds"),
 		tool("speech_doctor", "Check local ASR platform, runtime, FFmpeg and selected model readiness. Does not install anything.", map[string]any{}),
 		tool("list_speech_models", "List selectable local ASR models. Presence includes shared VAD files.", map[string]any{}),
 		tool("fetch_feed_transcript", "Fetch and cache RSS VTT/SRT for one subscription before considering ASR. Protects complete captions.", map[string]any{"episodeId": str}, "episodeId"),

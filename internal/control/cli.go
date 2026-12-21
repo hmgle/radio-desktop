@@ -509,7 +509,7 @@ func runFavorites(ctx context.Context, client *Client, args []string, stdout, st
 
 func runQueue(ctx context.Context, client *Client, args []string, stdout, stderr io.Writer, jsonOut bool) int {
 	if len(args) == 0 {
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "queue requires a subcommand: list | add | play-next | move | remove"), 2)
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "queue requires a subcommand: list | add | play-next | move | remove | clear"), 2)
 	}
 	sub, rest := args[0], args[1:]
 	switch sub {
@@ -562,6 +562,19 @@ func runQueue(ctx context.Context, client *Client, args []string, stdout, stderr
 			return writeJSON(stdout, res)
 		}
 		fmt.Fprintf(stdout, "moved %s to %d (queue=%d)\n", res.EpisodeID, idx, res.Total)
+		return 0
+	case "clear":
+		if len(rest) > 0 {
+			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "queue clear takes no arguments"), 2)
+		}
+		var res QueueClearResult
+		if _, err := client.Call(ctx, "queue.clear", struct{}{}, &res); err != nil {
+			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
+		}
+		if jsonOut {
+			return writeJSON(stdout, res)
+		}
+		fmt.Fprintf(stdout, "cleared %d (queue=%d)\n", res.Cleared, res.Total)
 		return 0
 	default:
 		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown queue subcommand %q", sub)), 2)
@@ -839,6 +852,9 @@ Library & query commands (read-only queries run in Go without waking the WebView
                   [--status all|unplayed|progress|played] [--downloaded-only] [--limit N] [--offset N]
   episodes get <episode_id>
   episodes play <episode_id> [--start-at-ms N | --from-start] [--if-idle] [--session-id ID]
+  episodes save|unsave <episode_id>
+  episodes mark --played|--unplayed <episode_id> [episode_id ...]
+  episodes dismiss-inbox <episode_id> [episode_id ...]
   transcripts search <query> [--feed-id ID] [--episode-id ID ...] [--scope all|queue|recent]
                      [--max-episodes N] [--limit N] [--offset N]
   podcasts search <query> [--country CC] [--limit N]   Send search terms to Apple
@@ -847,6 +863,7 @@ Library & query commands (read-only queries run in Go without waking the WebView
   queue list [--limit N] [--offset N]
   queue add|play-next|remove <episode_id>
   queue move <episode_id> <index>
+  queue clear
   downloads list [--state STATE] [--limit N] [--offset N]
   downloads status <episode_id>
   downloads add|pause|cancel <episode_id>

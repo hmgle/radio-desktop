@@ -630,6 +630,12 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 		case "bookmarks.list", "bookmarks.add", "bookmarks.edit", "bookmarks.delete":
 			out, err := s.controlBookmarks(ctx, method, rawParams)
 			return out, true, err
+		case "episodes.save", "episodes.mark", "episodes.dismiss_inbox":
+			out, err := s.controlLibraryOp(ctx, method, rawParams)
+			return out, true, err
+		case "queue.clear":
+			out, err := s.controlQueueClear(ctx, rawParams)
+			return out, true, err
 		case "links.resolve":
 			var p control.LinkParams
 			if err := control.DecodeParams(rawParams, &p); err != nil {

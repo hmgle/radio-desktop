@@ -378,6 +378,15 @@ func (m *mcpServer) allTools() []mcpToolDef {
 				"additionalProperties": false,
 			},
 		},
+		{
+			Name:        "queue_clear",
+			Description: "Clear all episodes from the podcast Up Next queue. May allow completed downloads to become eligible for per-show auto-cleanup.",
+			InputSchema: map[string]any{
+				"type":                 "object",
+				"properties":           map[string]any{},
+				"additionalProperties": false,
+			},
+		},
 
 		// Download control tools
 		{
@@ -591,6 +600,17 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 			return mcpToolResult(nil, toAPIError(err))
 		}
 		rpcParams = p
+	case "save_episode", "mark_episodes", "dismiss_inbox":
+		p, err := DecodeLibraryOpRequest(rpcMethod, rawArgs)
+		if err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		rpcParams = p
+	case "queue_clear":
+		if err := DecodeParams(rawArgs, &struct{}{}); err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		rpcParams = &struct{}{}
 	case "get_playback": // No parameters.
 
 	case "speech_doctor", "list_speech_models", "get_transcription_status",

@@ -81,6 +81,48 @@ func parsePodcastArgs(args []string) (string, any, error) {
 			play.ExpectedSessionID = &n
 			return err
 		})
+	case "episodes.save", "episodes.unsave":
+		one = true
+	case "episodes.mark":
+		var played, unplayed bool
+		fs.BoolVar(&played, "played", false, "")
+		fs.BoolVar(&unplayed, "unplayed", false, "")
+		var ids []string
+		for rest := args[2:]; len(rest) > 0; {
+			if rest[0] == "--" {
+				ids = append(ids, rest[1:]...)
+				break
+			}
+			if !strings.HasPrefix(rest[0], "--") {
+				ids = append(ids, rest[0])
+				rest = rest[1:]
+				continue
+			}
+			if err := fs.Parse(rest); err != nil {
+				return "", nil, bad
+			}
+			rest = fs.Args()
+		}
+		if played == unplayed {
+			return "", nil, invalidArgument("episodes mark requires exactly one of --played or --unplayed")
+		}
+		p := EpisodeMarkParams{EpisodeIDs: ids, Played: &played}
+		return "episodes.mark", p, p.Validate()
+	case "episodes.dismiss-inbox":
+		var ids []string
+		for rest := args[2:]; len(rest) > 0; {
+			if rest[0] == "--" {
+				ids = append(ids, rest[1:]...)
+				break
+			}
+			if strings.HasPrefix(rest[0], "--") {
+				return "", nil, bad
+			}
+			ids = append(ids, rest[0])
+			rest = rest[1:]
+		}
+		p := EpisodeDismissInboxParams{EpisodeIDs: ids}
+		return "episodes.dismiss_inbox", p, p.Validate()
 	case "transcription.start", "transcription.fetch", "transcription.cancel", "transcription.status", "feeds.get", "episodes.get", "podcasts.preview", "podcasts.subscribe":
 		one = true
 	default:
@@ -130,6 +172,10 @@ func parsePodcastArgs(args []string) (string, any, error) {
 		return method, search, nil
 	case "feeds.get":
 		return method, FeedParams{FeedID: q}, nil
+	case "episodes.save", "episodes.unsave":
+		saved := method == "episodes.save"
+		p := EpisodeSaveParams{EpisodeID: q, Saved: &saved}
+		return "episodes.save", p, p.Validate()
 	case "transcription.start", "transcription.fetch", "transcription.cancel", "transcription.status", "episodes.get":
 		return method, EpisodeParams{EpisodeID: q}, nil
 	case "podcasts.preview":

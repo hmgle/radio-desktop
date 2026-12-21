@@ -303,4 +303,20 @@ describe("frontend control IPC handler", () => {
     expect(res3.errorCode).toBe("stale_session");
     expect(playStationServiceMock).not.toHaveBeenCalled();
   });
+
+  it("queue.clear empties podcast queue and clears explicit next IDs", async () => {
+    const { handleControlRequest, useRadio } = await import("./store");
+    const { usePodcast } = await import("./stores/podcast");
+    usePodcast.setState({ queue: [sampleEpisode] });
+    useRadio.setState({ podcastExplicitNextIds: [sampleEpisode.id] });
+
+    const res = await handleControlRequest({
+      requestId: "qc-1",
+      method: "queue.clear",
+    });
+
+    expect(res.ok).toBe(true);
+    expect(usePodcast.getState().queue).toEqual([]);
+    expect(useRadio.getState().podcastExplicitNextIds).toEqual([]);
+  });
 });

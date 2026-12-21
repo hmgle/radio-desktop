@@ -772,6 +772,14 @@ export async function handleControlRequest(req: ControlFrontendRequest): Promise
       }
       return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
     }
+    case "queue.clear": {
+      try {
+        await usePodcast.getState().mutateQueueStrict("clear", "");
+      } catch (e) {
+        return { requestId: req.requestId, ok: false, errorCode: "internal_error", errorMessage: String(e) };
+      }
+      return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
+    }
     default:
       return {
         requestId: req.requestId,
@@ -1616,6 +1624,22 @@ export const useRadio = create<RadioState>((set, get) => ({
     events.playbackRecovery.on(() => player.recover());
     events.sleepTimerChanged.on(applySleepTimer);
     void Service.getSleepTimer().then(applySleepTimer).catch(() => {});
+    events.podcastChanged.on((reason: string) => {
+      if (reason !== "episodes") return;
+      const st = get();
+      if (st.mediaKind !== "podcast" || !st.episode || st.podcastEphemeral) return;
+      if (typeof Service.podcastGetEpisode !== "function") return;
+      const epId = st.episode.id;
+      void Service.podcastGetEpisode(epId)
+        .then((fresh) => {
+          set((cur) => {
+            if (cur.mediaKind !== "podcast" || cur.episode?.id !== epId) return cur;
+            if (cur.episode.saved === fresh.saved && cur.episode.completed === fresh.completed) return cur;
+            return { episode: { ...cur.episode, saved: fresh.saved, completed: fresh.completed } };
+          });
+        })
+        .catch(() => {});
+    });
 
     events.icyMeta.on(applyMetadata);
     events.syncProgress.on((p: Progress) => set({ syncProgress: p }));
