@@ -805,3 +805,109 @@ func TestDownloadStatsAndCompletedRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestControlReadResponsesOmitLocalPaths(t *testing.T) {
+	// Recurring failure-mode guardrail: non-exempt read-only control responses
+	// must never expose local filesystem paths or raw StorageSummary directory fields.
+	const sentinel = "radio-desktop-private-path-sentinel"
+	dir := filepath.Join(t.TempDir(), sentinel)
+	if err := os.MkdirAll(filepath.Join(dir, "podcasts", "transcripts"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(dir, "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	svc := New(st, nil)
+	ConfigurePodcasts(svc, dir)
+	defer Close(svc)
+	svc.SetControlFrontendReady(false)
+
+	feed, err := st.SubscribePodcast(model.PodcastPreview{
+		Feed:     model.PodcastFeed{Title: "Privacy Show", URL: "https://private-feed.example/rss?token=secret"},
+		Episodes: []model.PodcastEpisode{{GUID: "p1", URL: "https://private-cdn.example/p1.mp3?sig=secret", Title: "Episode One", DurationMs: 60_000}},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	epPage, err := svc.PodcastLibrary(t.Context(), model.PodcastLibraryQuery{View: "all", FeedID: feed.ID, Limit: 1})
+	if err != nil || len(epPage.Items) != 1 {
+		t.Fatalf("seed episode: %v %+v", err, epPage)
+	}
+	ep := epPage.Items[0]
+	audioPath := filepath.Join(dir, "podcasts", "ep1.mp3")
+	if err := os.WriteFile(audioPath, []byte("audio-bytes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SavePodcastDownload(model.PodcastDownload{
+		EpisodeID: ep.ID, State: model.DownloadComplete, Path: audioPath, URL: ep.URL, Media: ep.Media(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	h := ControlExtendedHandler(svc)
+	checks := []struct {
+		method string
+		params string
+	}{
+		{"catalog.status", `{}`},
+		{"stations.search", `{}`},
+		{"favorites.list", `{}`},
+		{"feeds.list", `{}`},
+		{"feeds.get", `{"feedId":"` + feed.ID + `"}`},
+		{"feeds.settings.get", `{"feedId":"` + feed.ID + `"}`},
+		{"episodes.search", `{}`},
+		{"episodes.get", `{"episodeId":"` + ep.ID + `"}`},
+		{"queue.list", `{}`},
+		{"downloads.list", `{}`},
+		{"downloads.status", `{"episodeId":"` + ep.ID + `"}`},
+		{"downloads.stats", `{}`},
+		{"speech.models", `{}`},
+		{"speech.task.status", `{}`},
+		{"transcription.status", `{"episodeId":"` + ep.ID + `"}`},
+		{"sleep.get", `{}`},
+	}
+	for _, tc := range checks {
+		out, handled, err := h(t.Context(), tc.method, []byte(tc.params))
+		if !handled || err != nil {
+			t.Errorf("%s failed: handled=%v err=%v", tc.method, handled, err)
+			continue
+		}
+		if _, isRawStorage := out.(model.StorageSummary); isRawStorage {
+			t.Errorf("%s returned raw model.StorageSummary containing local directory fields", tc.method)
+		}
+		raw, err := json.Marshal(out)
+		if err != nil {
+			t.Errorf("%s marshal: %v", tc.method, err)
+			continue
+		}
+		text := string(raw)
+		if strings.Contains(text, sentinel) {
+			t.Errorf("%s leaked local filesystem path: %s", tc.method, text)
+		}
+		lower := strings.ToLower(text)
+		if strings.Contains(lower, `"downloaddir"`) || strings.Contains(lower, `"datadir"`) {
+			t.Errorf("%s exposed forbidden directory field: %s", tc.method, text)
+		}
+	}
+
+	// Ensure no control*.go file directly returns model.StorageSummary without sanitizing paths.
+	matches, err := filepath.Glob("control*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range matches {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(src), "return s.StorageGetSummary(") {
+			t.Errorf("%s directly returns raw Service.StorageGetSummary() without stripping local paths", name)
+		}
+	}
+}
