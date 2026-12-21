@@ -733,17 +733,9 @@ class RadioPlayer {
     }
     this.error = route.diagnostic || MEDIA_ERROR_LABELS[code] || "radio:errorLoad";
     if (!this.hls && !route.hls && route.kind !== "offline" && (code === 4 || (code === 2 && !route.played))) {
-      if (route.kind === "relay") {
-        void this.resolveFallback(route);
-        return;
-      }
-      if (!route.probed) {
-        if (this.hasHlsHint(route.original) || isHlsURL(this.audio.currentSrc)) {
-          route.hls = true;
-          this.loadCurrent("connecting");
-        } else {
-          void this.resolveFallback(route);
-        }
+      if (route.kind === "relay" || !route.probed) {
+        const knownHls = route.kind === "remote" && (this.hasHlsHint(route.original) || isHlsURL(this.audio.currentSrc));
+        void this.resolveFallback(route, knownHls);
         return;
       }
     }
@@ -755,7 +747,7 @@ class RadioPlayer {
     this.fallbackRequest = null;
   }
 
-  private async resolveFallback(route: CandidateRoute) {
+  private async resolveFallback(route: CandidateRoute, knownHls: boolean) {
     const myGen = this.gen;
     const candidate = this.candIdx;
     const failedLoad = this.loadID;
@@ -764,13 +756,30 @@ class RadioPlayer {
     this.releaseSource();
     const loadID = this.loadID;
     const controller = this.fallbackRequest = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), FALLBACK_MS);
+    // Dynamic imports cannot be aborted, so bound the entire fallback.
+    const timeout = setTimeout(() => {
+      if (this.fallbackRequest !== controller) return;
+      this.cancelFallback();
+      route.probed = true;
+      this.error = route.diagnostic = "radio:errorNetwork";
+      this.onStreamEnded(myGen);
+    }, FALLBACK_MS);
     let result: PlaybackFallback;
     try {
       const options = { signal: controller.signal };
-      result = route.kind === "relay"
-        ? await Service.playbackRelayFailure.with(options)(this.sessionID(), candidate, failedLoad)
-        : await Service.resolvePlaybackFallback.with(options)(this.sessionID(), candidate);
+      if (knownHls) {
+        result = { kind: "hls" };
+      } else if (route.kind === "relay") {
+        result = await Service.playbackRelayFailure.with(options)(this.sessionID(), candidate, failedLoad);
+        if (!result.kind && this.hasHlsHint(route.original)) result = { kind: "hls" };
+      } else {
+        result = await Service.resolvePlaybackFallback.with(options)(this.sessionID(), candidate);
+      }
+      // Keep native HLS retries on WebViews that cannot run hls.js.
+      if (result.kind === "hls" && this.audio.canPlayType("application/vnd.apple.mpegurl")) {
+        const { supportsHls } = await import("./hls");
+        if (!supportsHls()) result = { kind: "" };
+      }
     } catch {
       result = { kind: "network-error" };
     } finally {
@@ -779,10 +788,9 @@ class RadioPlayer {
     if (myGen !== this.gen || loadID !== this.loadID || this.fallbackRequest !== controller ||
         candidate !== this.candIdx || this.routes[candidate] !== route) return;
     this.fallbackRequest = null;
-    if (controller.signal.aborted) result = { kind: "network-error" };
     if (this.lastState !== "connecting" && this.lastState !== "playing") return;
     route.probed = true;
-    if (result.kind === "hls" || (!result.kind && this.hasHlsHint(route.original))) {
+    if (result.kind === "hls") {
       route.hls = true;
       this.loadCurrent("connecting");
       return;

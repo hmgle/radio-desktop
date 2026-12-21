@@ -139,6 +139,32 @@ describe("player state machine", () => {
     expect(audio.playCalls).toBe(1);
   });
 
+  it.each(["direct URL", "relay", "probe"])("retries native HLS after a network error without MSE (%s)", async (source) => {
+    const { supportsHls, attachHls } = await import("./hls");
+    vi.mocked(supportsHls).mockReturnValue(false);
+    audio.canPlayType.mockReturnValue("probably");
+    const original = source === "probe" ? "https://a/live" : "https://a/live.m3u8";
+    const native = "http://127.0.0.1:12345/synthetic/playlist.m3u8";
+    probe.mockResolvedValue({ kind: "hls" });
+    diagnostic.mockResolvedValue({ kind: "hls" });
+    playerApi.play({ ...info([original]), nativeCandidates: [source === "relay" ? native : original] });
+    await vi.dynamicImportSettled();
+    for (const delay of [1000, 3000, 0]) {
+      audio.error = { code: 2, message: "network" };
+      audio.dispatch("error");
+      audio.error = null;
+      await vi.advanceTimersByTimeAsync(delay);
+      expect(attachHls).not.toHaveBeenCalled();
+      if (delay) {
+        if (source === "relay") expect(audio.src).toContain("/synthetic/playlist.m3u8");
+        else expect(audio.src).toBe(original);
+      }
+    }
+    expect(audio.playCalls).toBe(3);
+    expect(probe).toHaveBeenCalledTimes(source === "probe" ? 1 : 0);
+    expect(snapshots.at(-1)?.error).toBe("radio:errorNetwork");
+  });
+
   it("keeps the native HLS preference for automatic network settings", async () => {
     const original = "https://station.example/live.m3u8";
     audio.canPlayType.mockReturnValue("probably");
