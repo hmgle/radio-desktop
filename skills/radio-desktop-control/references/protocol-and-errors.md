@@ -15,6 +15,7 @@ Legacy `--allow-*` flags have no effect. Older configurations also get all tools
 | Public search and feed preview | `search_podcasts`, `preview_podcast` |
 | Subscription maintenance | `refresh_feeds`, `unsubscribe_feed`, `get_feed_settings`, `update_feed_settings` |
 | Subscribe by preview ID | `subscribe_podcast` |
+| Speech maintenance | `get_speech_task`, `cancel_speech_task`, `setup_speech_runtime`, `prepare_speech_model`, `install_speech_model`, `verify_speech_model`, `remove_speech_model` |
 | Transcription | `fetch_feed_transcript`, `start_transcription`, `cancel_transcription` |
 | Downloads | `get_download_stats`, `download_remove`, `download_enqueue`, `download_pause`, `download_cancel` |
 
@@ -124,6 +125,9 @@ set to `true`. Use `capabilities` for running app support.
 | `response_too_large` | Reply exceeds the encoded budget | Request a smaller page. |
 | `stale_session` | Playback changed or stopped since `sessionId` was read | Re-read `get_playback` and report the change before acting. |
 | `busy_playing` | `ifIdle` was set while playback is `playing` or `connecting` | Respect active listening; tell the user what is playing and ask. |
+| `busy_speech` | An operation holds the runtime or model files | Check the current task and wait for resource operations to finish. |
+| `integrity_failed` | Missing, incomplete or corrupt speech files | Check the model and shared VAD installation. |
+| `insufficient_space` | Too little disk space for speech setup | Check free space before retrying. |
 | `busy_downloading` | An audio download holds the episode | Wait for it to finish before requesting ASR or deleting audio. |
 | `transcript_unreadable` | Cannot inspect the existing cache safely | Report the problem and preserve the cache. |
 | `feed_transcript_missing` | No supported RSS captions | Check speech readiness for native transcription. |

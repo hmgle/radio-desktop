@@ -41,6 +41,26 @@ func parsePodcastArgs(args []string) (string, any, error) {
 		return "links.resolve", LinkParams{Link: args[1]}, nil
 	}
 	method := args[0] + "." + args[1]
+	if args[0] == "speech" && len(args) >= 3 {
+		method += "." + args[2]
+		switch method {
+		case "speech.task.status", "speech.task.cancel", "speech.runtime.setup":
+			if len(args) != 3 {
+				return "", nil, bad
+			}
+			return method, struct{}{}, nil
+		case "speech.model.install", "speech.model.verify", "speech.model.remove", "speech.model.prepare":
+			var p SpeechModelParams
+			if len(args) == 4 {
+				p.ModelID = &args[3]
+			} else if len(args) != 3 {
+				return "", nil, bad
+			}
+			return method, p, p.validate(method)
+		default:
+			return "", nil, bad
+		}
+	}
 	if method == "feeds.settings" && len(args) >= 3 {
 		method += "." + args[2]
 		args = args[1:]

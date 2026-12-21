@@ -683,6 +683,7 @@ func TestRegisteredApplicationHandlers(t *testing.T) {
 		"feeds.refresh", "feeds.unsubscribe", "feeds.settings.get", "feeds.settings.update",
 		"feeds.list", "feeds.get", "podcasts.search", "podcasts.preview", "podcasts.subscribe",
 		"settings.get", "settings.update",
+		"speech.task.status", "speech.task.cancel", "speech.runtime.setup", "speech.model.prepare", "speech.model.install", "speech.model.verify", "speech.model.remove",
 		"downloads.stats", "downloads.remove",
 		"queue", "queue.clear", "downloads", "speech.doctor", "speech.models",
 		"transcription.status", "transcription.fetch", "transcription.start", "transcription.cancel",

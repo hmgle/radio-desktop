@@ -162,6 +162,13 @@ func podcastTools() []mcpToolDef {
 		tool("dismiss_inbox", "Remove one or more local podcast episodes from the Inbox without changing playback progress.", map[string]any{
 			"episodeIds": map[string]any{"type": "array", "items": str, "minItems": 1, "maxItems": maxEpisodeBatch},
 		}, "episodeIds"),
+		tool("get_speech_task", "Get the latest desktop runtime or model download state. Track taskId and revision.", map[string]any{}),
+		tool("cancel_speech_task", "Request cancellation of the current runtime or model download. Check get_speech_task for completion. Leaves episode transcription alone.", map[string]any{}),
+		tool("setup_speech_runtime", "Start downloading and verifying the native speech runtime asynchronously. Track with get_speech_task.", map[string]any{}),
+		tool("prepare_speech_model", "Start preparing the runtime, ASR model and shared VAD asynchronously. Omit modelId for the selected model.", map[string]any{"modelId": str}),
+		tool("install_speech_model", "Start installing a model from list_speech_models and shared VAD asynchronously. Keeps the current selection.", map[string]any{"modelId": str}, "modelId"),
+		tool("verify_speech_model", "Check local SHA-256 digests of the model and shared VAD synchronously. No network requests.", map[string]any{"modelId": str}, "modelId"),
+		tool("remove_speech_model", "Delete this model including partial downloads, retaining shared VAD and the selected model preference.", map[string]any{"modelId": str}, "modelId"),
 		tool("speech_doctor", "Check local ASR platform, runtime, FFmpeg and selected model readiness. Does not install anything.", map[string]any{}),
 		tool("list_speech_models", "List selectable local ASR models. Presence includes shared VAD files.", map[string]any{}),
 		tool("fetch_feed_transcript", "Fetch and cache RSS VTT/SRT for one subscription before considering ASR. Protects complete captions.", map[string]any{"episodeId": str}, "episodeId"),

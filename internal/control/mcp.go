@@ -695,6 +695,12 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 		rpcParams = p
 	case "get_playback": // No parameters.
 
+	case "get_speech_task", "cancel_speech_task", "setup_speech_runtime", "prepare_speech_model", "install_speech_model", "verify_speech_model", "remove_speech_model":
+		p, err := DecodeSpeechParams(rpcMethod, rawArgs)
+		if err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		rpcParams = p
 	case "speech_doctor", "list_speech_models", "get_transcription_status",
 		"start_transcription", "cancel_transcription", "fetch_feed_transcript",
 		"resolve_link", "search_transcripts", "play_episode", "search_podcasts",

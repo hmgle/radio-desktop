@@ -795,6 +795,9 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 				HasMore: offset+len(items) < total,
 			}, true, nil
 
+		case "speech.task.status", "speech.task.cancel", "speech.runtime.setup", "speech.model.prepare", "speech.model.install", "speech.model.verify", "speech.model.remove":
+			out, err := s.controlSpeech(ctx, method, rawParams)
+			return out, true, err
 		case "speech.doctor", "speech.models", "transcription.status", "transcription.start", "transcription.cancel", "transcription.fetch":
 			out, err := s.controlTranscription(ctx, method, rawParams)
 			return out, true, err

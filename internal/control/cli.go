@@ -1072,6 +1072,11 @@ Library & query commands (read-only queries run in Go without waking the WebView
   bookmarks add <episode_id> --at <seconds|duration|MM:SS|HH:MM:SS> [--note TEXT] [--allow-duplicate]
   bookmarks edit <bookmark_id> --note TEXT  Replace the full note (empty clears it)
   bookmarks delete <bookmark_id>
+  speech task status|cancel               Inspect or cancel a runtime/model task
+  speech runtime setup                    Start native runtime setup
+  speech model prepare [model_id]         Start combined runtime and model setup
+  speech model install <model_id>         Start model and shared VAD installation
+  speech model verify|remove <model_id>   Verify or delete a model
   speech doctor|models                     Check local ASR readiness or list selectable models
   transcription fetch <episode_id>         Fetch and cache RSS captions without starting ASR
   transcription start|cancel <episode_id>  Start local ASR from zero or request cancellation

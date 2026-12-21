@@ -140,6 +140,13 @@ func TestClientMethodCoverage(t *testing.T) {
 		"downloads.cancel":       {"downloads cancel id", `{"episodeId":"id"}`},
 		"transcript.search":      {"transcripts search test", `{"query":"test"}`},
 		"transcript.get":         {"transcript id", `{"episodeId":"id"}`},
+		"speech.task.status":     {"speech task status", `{}`},
+		"speech.task.cancel":     {"speech task cancel", `{}`},
+		"speech.runtime.setup":   {"speech runtime setup", `{}`},
+		"speech.model.prepare":   {"speech model prepare", `{}`},
+		"speech.model.install":   {"speech model install sensevoice-small-int8", `{"modelId":"sensevoice-small-int8"}`},
+		"speech.model.verify":    {"speech model verify sensevoice-small-int8", `{"modelId":"sensevoice-small-int8"}`},
+		"speech.model.remove":    {"speech model remove sensevoice-small-int8", `{"modelId":"sensevoice-small-int8"}`},
 		"speech.models":          {"speech models", "{}"},
 		"speech.doctor":          {"speech doctor", "{}"},
 		"transcription.start":    {"transcription start id", `{"episodeId":"id"}`},
@@ -237,5 +244,34 @@ func TestMaintenanceRejectsInvalidArgumentsBeforeDial(t *testing.T) {
 	}
 	if _, _, err := parsePodcastArgs([]string{"settings", "update", "--patch", `{"language":"en"}`, "--patch", `{"language":"en"}`}); err == nil {
 		t.Fatal("duplicate --patch")
+	}
+}
+
+func TestSpeechMaintenanceValidation(t *testing.T) {
+	m := mcpServer{}
+	for _, method := range []string{"speech.task.status", "speech.task.cancel", "speech.runtime.setup", "speech.model.prepare", "speech.model.install", "speech.model.verify", "speech.model.remove"} {
+		spec := methods[method]
+		if spec.capability != method || spec.slow != (method == "speech.model.verify" || method == "speech.model.remove") {
+			t.Fatal(method, spec)
+		}
+		invalid := []string{`null`, `{"modelId":null}`, `{"other":true}`, `{"modelId":"../bad"}`, `{"modelId":"silero-vad"}`, `{"modelId":""}`, `{"modelId":"sensevoice-small-int8","modelId":"sensevoice-small-int8"}`}
+		if !strings.HasPrefix(method, "speech.model.") {
+			invalid = append(invalid, `{"modelId":"sensevoice-small-int8"}`)
+		} else if method != "speech.model.prepare" {
+			invalid = append(invalid, "{}")
+		}
+		for _, raw := range invalid {
+			if _, err := DecodeSpeechParams(method, []byte(raw)); ErrorCode(err) != CodeInvalidArgument {
+				t.Fatal(method, raw, err)
+			}
+			if res := m.invokeTool(t.Context(), spec.tool, []byte(raw)); res["isError"] != true {
+				t.Fatal(method, raw, res)
+			}
+		}
+	}
+	for _, cmd := range []string{"speech model", "speech model install", "speech model verify --json", "speech model remove silero-vad", "speech model prepare a b", "speech runtime setup id", "speech task cancel --all", "speech task status x"} {
+		if _, _, err := parsePodcastArgs(strings.Fields(cmd)); err == nil {
+			t.Fatal(cmd)
+		}
 	}
 }
