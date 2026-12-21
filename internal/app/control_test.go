@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -672,6 +673,22 @@ func TestControlDownloadsListRespectsContextAndPagination(t *testing.T) {
 
 func TestRegisteredApplicationHandlers(t *testing.T) {
 	s := agentService(t)
+	// Pin the v1 client contract independently of the registry, including
+	// group names, behavior flags, and the transcript.get alias.
+	want := []string{
+		"playback", "status.follow", "guards.session", "guards.ifIdle",
+		"links.resolve", "stations.search", "stations.play", "favorites",
+		"episodes.search", "episodes.query", "episodes.get", "episodes.play",
+		"feeds.list", "feeds.get", "podcasts.search", "podcasts.preview", "podcasts.subscribe",
+		"queue", "downloads", "speech.doctor", "speech.models",
+		"transcription.status", "transcription.fetch", "transcription.start", "transcription.cancel",
+		"transcript.read", "transcript.search",
+		"bookmarks.list", "bookmarks.add", "bookmarks.edit", "bookmarks.delete",
+	}
+	slices.Sort(want)
+	if got := ControlBackend(s).Capabilities(); !slices.Equal(got, want) {
+		t.Fatalf("advertised capabilities %v, want %v", got, want)
+	}
 	h := ControlExtendedHandler(s)
 	for _, method := range control.RegisteredMethods() {
 		// The transport handles the handshake, playback commands and status.

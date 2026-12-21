@@ -150,6 +150,19 @@ func TestClientMethodCoverage(t *testing.T) {
 					if req.Method != method {
 						t.Fatal(req.Method)
 					}
+					// Exercise the built-in RPC handlers with the actual wire
+					// parameters. The app tests cover the extended handlers.
+					if method == "hello" || method == "status" || strings.HasPrefix(method, "playback.") {
+						raw, err := json.Marshal(req.Params)
+						if err != nil {
+							t.Fatal(err)
+						}
+						server := NewServer(tr, newFakeBackend(), nil)
+						resp := server.dispatch(t.Context(), rawRequest{ID: req.ID, Method: method, Params: raw})
+						if !resp.OK {
+							t.Fatal(method, resp.Error)
+						}
+					}
 				default:
 					t.Fatal("no RPC sent")
 				}
