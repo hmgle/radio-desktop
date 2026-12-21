@@ -19,6 +19,7 @@ import (
 	"radio-desktop/internal/model"
 	"radio-desktop/internal/podcast"
 	"radio-desktop/internal/speech"
+	"radio-desktop/internal/store"
 )
 
 // Events pushed to the frontend for podcast background activity.
@@ -1461,17 +1462,20 @@ func (s *Service) PodcastListBookmarks(episodeID string) ([]model.PodcastBookmar
 
 // PodcastAddBookmark creates a timestamped bookmark on an episode.
 func (s *Service) PodcastAddBookmark(episodeID string, positionMs int64, note string) (model.PodcastBookmark, error) {
-	return s.store.AddPodcastBookmark(episodeID, positionMs, note)
+	result, err := s.store.CreateBookmark(s.ctx, episodeID, positionMs, note, store.BookmarkOptions{IncludeUnsubscribed: true, AllowDuplicate: true})
+	return result.Bookmark, err
 }
 
 // PodcastEditBookmark updates a bookmark's note.
 func (s *Service) PodcastEditBookmark(bookmarkID, note string) error {
-	return s.store.UpdatePodcastBookmark(bookmarkID, note)
+	_, err := s.store.EditBookmark(s.ctx, bookmarkID, note, store.BookmarkOptions{IncludeUnsubscribed: true})
+	return err
 }
 
 // PodcastDeleteBookmark removes a bookmark.
 func (s *Service) PodcastDeleteBookmark(bookmarkID string) error {
-	return s.store.DeletePodcastBookmark(bookmarkID)
+	_, err := s.store.DeleteBookmark(s.ctx, bookmarkID, store.BookmarkOptions{IncludeUnsubscribed: true})
+	return err
 }
 
 // PodcastLoadTranscript returns cached or RSS-linked timed WebVTT/SRT captions.

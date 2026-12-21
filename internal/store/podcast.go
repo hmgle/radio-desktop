@@ -1793,6 +1793,10 @@ func (s *Store) ListPodcastBookmarks(episodeID string) ([]model.PodcastBookmark,
 	if err != nil {
 		return nil, err
 	}
+	return scanBookmarks(rows)
+}
+
+func scanBookmarks(rows *sql.Rows) ([]model.PodcastBookmark, error) {
 	defer rows.Close()
 	out := make([]model.PodcastBookmark, 0)
 	for rows.Next() {
@@ -1803,52 +1807,6 @@ func (s *Store) ListPodcastBookmarks(episodeID string) ([]model.PodcastBookmark,
 		out = append(out, b)
 	}
 	return out, rows.Err()
-}
-
-// AddPodcastBookmark creates a new timestamped bookmark on an episode.
-func (s *Store) AddPodcastBookmark(episodeID string, positionMs int64, note string) (model.PodcastBookmark, error) {
-	if _, err := s.GetPodcastEpisode(episodeID); err != nil {
-		return model.PodcastBookmark{}, err
-	}
-	if positionMs < 0 {
-		positionMs = 0
-	}
-	b := model.PodcastBookmark{
-		ID:         uuid.NewString(),
-		EpisodeID:  episodeID,
-		PositionMs: positionMs,
-		Note:       strings.TrimSpace(note),
-	}
-	if _, err := s.db.Exec("INSERT INTO podcast_bookmarks(id, episode_id, position_ms, note) VALUES(?, ?, ?, ?)", b.ID, b.EpisodeID, b.PositionMs, b.Note); err != nil {
-		return model.PodcastBookmark{}, err
-	}
-	return b, nil
-}
-
-// UpdatePodcastBookmark edits a bookmark's note.
-func (s *Store) UpdatePodcastBookmark(bookmarkID, note string) error {
-	res, err := s.db.Exec("UPDATE podcast_bookmarks SET note = ? WHERE id = ?", strings.TrimSpace(note), bookmarkID)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrPodcastNotFound
-	}
-	return nil
-}
-
-// DeletePodcastBookmark deletes a bookmark by ID.
-func (s *Store) DeletePodcastBookmark(bookmarkID string) error {
-	res, err := s.db.Exec("DELETE FROM podcast_bookmarks WHERE id = ?", bookmarkID)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrPodcastNotFound
-	}
-	return nil
 }
 
 // ---- downloads ----
