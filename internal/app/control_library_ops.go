@@ -46,7 +46,7 @@ func (s *Service) controlLibraryOp(ctx context.Context, method string, raw json.
 			return nil, err
 		}
 		if report.Updated > 0 {
-			_ = EventPodcastChanged.Broadcast("episodes")
+			_ = EventPodcastChanged.Broadcast("episodes_marked")
 			if s.podcastMgr != nil {
 				s.podcastMgr.Wake()
 			}

@@ -349,14 +349,15 @@ describe("frontend control IPC handler", () => {
     expect(retryUnmute.status?.volume).toBe(40);
   });
 
-  it("paused episode marked unplayed externally does not write back stale position on stop", async () => {
-    const { useRadio } = await import("./store");
+  it("paused episode marked unplayed externally does not write back stale position on actual stop", async () => {
+    const { handleControlRequest, useRadio } = await import("./store");
     const { Service, events } = await import("./mygo");
 
     await useRadio.getState().init();
+    // Start with cached positionMs=0 (as after playing from zero without mutating episode.positionMs).
     useRadio.setState({
       mediaKind: "podcast",
-      episode: { ...sampleEpisode, positionMs: 60_000, completed: false },
+      episode: { ...sampleEpisode, positionMs: 0, completed: false },
       playState: "paused",
       sessionId: 7,
       podcastEphemeral: false,
@@ -370,37 +371,85 @@ describe("frontend control IPC handler", () => {
 
     const onChanged = vi.mocked(events.podcastChanged.on).mock.calls.at(-1)?.[0];
     expect(onChanged).toBeTypeOf("function");
-    onChanged!("episodes");
+    onChanged!("episodes_marked");
     await new Promise((r) => setTimeout(r, 0));
 
-    expect(useRadio.getState().episode?.positionMs).toBe(0);
+    // Exercise the actual playback.stop path (which invokes handleUICommand("stop")).
+    const stopRes = await handleControlRequest({
+      requestId: "stop-after-unplayed",
+      method: "playback.stop",
+      expectedSessionId: 7,
+    });
+    expect(stopRes.ok).toBe(true);
     await useRadio.getState().flushPodcastProgress(false);
     expect(Service.podcastReportProgress).not.toHaveBeenCalled();
+  });
 
-    // Queued stale completed=true report is dropped if an external unplayed mark arrives before it runs.
+  it("external mark drops queued stale completion while ordinary save preserves queued completion", async () => {
+    const { useRadio } = await import("./store");
+    const { Service, events } = await import("./mygo");
+
+    await useRadio.getState().init();
+    vi.mocked(Service.podcastPlayEpisode).mockResolvedValueOnce({
+      episode: { ...sampleEpisode, positionMs: 60_000, completed: false },
+      playUrl: "https://example.com/ep1.mp3",
+      fallbackUrl: "",
+      startMs: 60_000,
+      rate: 1.0,
+      sessionId: 8,
+      offline: false,
+      skipBack: 15,
+      skipForward: 15,
+      showSettings: { sort: "newest", speed: 1, skipIntro: 0, skipOutro: 0, skipBack: 15, skipForward: 15, autoDownload: false, autoCleanup: false, completionSeconds: 0 },
+      ephemeral: false,
+    });
+    await useRadio.getState().playPodcastEpisode(sampleEpisode.id);
+    useRadio.setState({ playState: "playing" });
+
+    // 1. Explicit mark invalidates queued stale completed=true report.
+    vi.mocked(Service.podcastReportProgress).mockClear();
     let releaseFirst!: () => void;
     vi.mocked(Service.podcastReportProgress)
       .mockImplementationOnce(() => new Promise<void>((r) => { releaseFirst = r; }))
       .mockResolvedValue(undefined);
-    useRadio.setState({
-      mediaKind: "podcast",
-      episode: { ...sampleEpisode, positionMs: 280_000, completed: true },
-      playState: "playing",
-      sessionId: 8,
-      podcastEphemeral: false,
-    });
     const first = useRadio.getState().flushPodcastProgress(false);
     const queuedCompleted = useRadio.getState().flushPodcastProgress(true);
+    await new Promise((r) => setTimeout(r, 0));
     vi.mocked(Service.podcastGetEpisode).mockResolvedValueOnce({
       ...sampleEpisode,
       positionMs: 0,
       completed: false,
     });
-    onChanged!("episodes");
+    const onChanged = vi.mocked(events.podcastChanged.on).mock.calls.at(-1)?.[0];
+    expect(onChanged).toBeTypeOf("function");
+    onChanged!("episodes_marked");
     await new Promise((r) => setTimeout(r, 0));
     releaseFirst();
     await Promise.all([first, queuedCompleted]);
     expect(Service.podcastReportProgress).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(Service.podcastReportProgress).mock.calls[0]?.[4]).toBe(false);
+
+    // 2. Ordinary save ("episodes") must NOT drop a queued normal completion report.
+    vi.mocked(Service.podcastReportProgress).mockClear();
+    let releaseSecond!: () => void;
+    vi.mocked(Service.podcastReportProgress)
+      .mockImplementationOnce(() => new Promise<void>((r) => { releaseSecond = r; }))
+      .mockResolvedValue(undefined);
+    const norm = useRadio.getState().flushPodcastProgress(false);
+    const realComplete = useRadio.getState().flushPodcastProgress(true);
+    await new Promise((r) => setTimeout(r, 0));
+    vi.mocked(Service.podcastGetEpisode).mockResolvedValueOnce({
+      ...sampleEpisode,
+      saved: true,
+      completed: false,
+    });
+    onChanged!("episodes");
+    await new Promise((r) => setTimeout(r, 0));
+    releaseSecond();
+    await Promise.all([norm, realComplete]);
+    expect(Service.podcastReportProgress).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(Service.podcastReportProgress).mock.calls[1]?.[4]).toBe(true);
+    expect(useRadio.getState().episode?.saved).toBe(true);
   });
 
   it("playback.volume and playback.mute update audio, persistence, and status snapshot", async () => {

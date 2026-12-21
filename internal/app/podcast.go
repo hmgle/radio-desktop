@@ -899,7 +899,7 @@ func (s *Service) PodcastMarkEpisodes(episodeIDs []string, played bool) (int, er
 		return 0, err
 	}
 	if n > 0 {
-		_ = EventPodcastChanged.Broadcast("episodes")
+		_ = EventPodcastChanged.Broadcast("episodes_marked")
 		if s.podcastMgr != nil {
 			s.podcastMgr.Wake()
 		}

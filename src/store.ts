@@ -207,7 +207,7 @@ function persistVolumeStrict(): Promise<void> {
   return run;
 }
 
-function refreshActiveEpisode(epId: string, startSessionId: number): void {
+function refreshActiveEpisode(epId: string, startSessionId: number, fromMark = false): void {
   if (typeof Service.podcastGetEpisode !== "function") return;
   const seq = ++activeEpisodeRefreshSeq;
   void Service.podcastGetEpisode(epId)
@@ -222,20 +222,20 @@ function refreshActiveEpisode(epId: string, startSessionId: number): void {
         ) {
           return cur;
         }
-        const completedChanged = cur.episode.completed !== fresh.completed;
-        const resetToZero = !fresh.completed && fresh.positionMs === 0 && cur.episode.positionMs > 0;
-        if (completedChanged || resetToZero) {
+        let nextCompleted = cur.episode.completed;
+        let nextPosMs = cur.episode.positionMs;
+        if (fromMark) {
           podcastProgressEpoch++;
           podcastSessionCompleted = fresh.completed;
+          nextCompleted = fresh.completed;
+          nextPosMs = fresh.positionMs;
           if (!fresh.completed && fresh.positionMs === 0 && cur.playState !== "playing") {
             podcastProgressSuppressed = true;
           }
         }
-        const nextPosMs =
-          completedChanged || cur.playState !== "playing" ? fresh.positionMs : cur.episode.positionMs;
         if (
           cur.episode.saved === fresh.saved &&
-          !completedChanged &&
+          cur.episode.completed === nextCompleted &&
           cur.episode.positionMs === nextPosMs &&
           cur.episode.inInbox === fresh.inInbox &&
           cur.episode.queued === fresh.queued
@@ -246,7 +246,7 @@ function refreshActiveEpisode(epId: string, startSessionId: number): void {
           episode: {
             ...cur.episode,
             saved: fresh.saved,
-            completed: fresh.completed,
+            completed: nextCompleted,
             positionMs: nextPosMs,
             inInbox: fresh.inInbox,
             queued: fresh.queued,
@@ -1056,7 +1056,7 @@ export const useRadio = create<RadioState>((set, get) => ({
         }
         break;
       case "stop":
-        if (canFlushPodcast(s) && s.episode) {
+        if (canFlushPodcast(s) && s.episode && !podcastProgressSuppressed) {
           const posMs = Math.max(0, Math.round(player.currentTimeSec() * 1000));
           const durMs = Math.max(0, Math.round(player.durationSec() * 1000));
           const rate = player.getPlaybackRate();
@@ -1626,6 +1626,9 @@ export const useRadio = create<RadioState>((set, get) => ({
     player.onSnapshot = (snap) => {
       const s = get();
       if (snap.mode === "vod") {
+        if (snap.state === "playing") {
+          podcastProgressSuppressed = false;
+        }
         const nextEpisode =
           snap.episode && s.episode && snap.episode.id === s.episode.id
             ? {
@@ -1633,6 +1636,8 @@ export const useRadio = create<RadioState>((set, get) => ({
                 saved: s.episode.saved,
                 completed: s.episode.completed,
                 positionMs: s.episode.positionMs,
+                queued: s.episode.queued,
+                inInbox: s.episode.inInbox,
               }
             : (snap.episode ?? s.episode);
         set({
@@ -1767,11 +1772,17 @@ export const useRadio = create<RadioState>((set, get) => ({
     events.sleepTimerChanged.on(applySleepTimer);
     void Service.getSleepTimer().then(applySleepTimer).catch(() => {});
     events.podcastChanged.on((reason: string) => {
-      if (reason !== "episodes") return;
+      const fromMark = reason === "episodes_marked";
+      if (reason !== "episodes" && !fromMark && reason !== "queue" && reason !== "queue_cleared") {
+        return;
+      }
+      if (fromMark) {
+        podcastProgressEpoch++;
+      }
       episodeEventGen++;
       const st = get();
       if (st.mediaKind !== "podcast" || !st.episode || st.podcastEphemeral) return;
-      refreshActiveEpisode(st.episode.id, st.sessionId);
+      refreshActiveEpisode(st.episode.id, st.sessionId, fromMark);
     });
 
     events.icyMeta.on(applyMetadata);
