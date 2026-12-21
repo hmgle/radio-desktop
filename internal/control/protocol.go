@@ -36,7 +36,6 @@ const (
 	CodeInvalidTimeRange      = "invalid_time_range"
 	CodeNotFound              = "not_found"
 	CodeTimeout               = "timeout"
-	CodePermissionDenied      = "permission_denied"
 	CodeInternalError         = "internal_error"
 	CodeFeedConflict          = "feed_conflict"
 	CodeResponseTooLarge      = "response_too_large"

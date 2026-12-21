@@ -853,7 +853,7 @@ Library & query commands (read-only queries run in Go without waking the WebView
   transcript [episode_id] [--from TIME] [--to TIME] [--around TIME] [--window TIME] [--limit N] [--offset N]
 
 MCP stdio bridge:
-  radio-desktop mcp [--allow-playback] [--allow-library-writes] [--allow-downloads] [--allow-transcription] [--allow-discovery] [--allow-subscriptions]
+  radio-desktop mcp                        All MCP tools are enabled by default
 
 Global flags:
   --json                                   Emit machine-readable JSON on stdout

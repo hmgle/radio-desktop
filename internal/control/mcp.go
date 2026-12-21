@@ -16,24 +16,17 @@ const mcpProtocolVersion = "2025-11-25"
 
 // MCPOptions configures the stdio MCP server bridge (injectable for tests).
 type MCPOptions struct {
-	Transport          Transport
-	Stdin              io.Reader
-	Stdout             io.Writer
-	Stderr             io.Writer
-	Identity           Identity
-	AllowPlayback      bool
-	AllowLibraryWrites bool
-	AllowTranscription bool
-	AllowDownloads     bool
-	AllowDiscovery     bool
-	AllowSubscriptions bool
+	Transport Transport
+	Stdin     io.Reader
+	Stdout    io.Writer
+	Stderr    io.Writer
+	Identity  Identity
 }
 
 type mcpToolDef struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
 	InputSchema map[string]any `json:"inputSchema"`
-	Tier        string         `json:"-"`
 }
 
 type jsonRPCRequest struct {
@@ -73,30 +66,21 @@ func RunMCP(args []string, opts MCPOptions) int {
 
 	for _, a := range args {
 		switch a {
-		case "--allow-playback":
-			opts.AllowPlayback = true
-		case "--allow-library-writes":
-			opts.AllowLibraryWrites = true
-		case "--allow-discovery":
-			opts.AllowDiscovery = true
-		case "--allow-subscriptions":
-			opts.AllowSubscriptions = true
-		case "--allow-transcription":
-			opts.AllowTranscription = true
-		case "--allow-downloads":
-			opts.AllowDownloads = true
+		case "--allow-playback", "--allow-library-writes", "--allow-downloads",
+			"--allow-transcription", "--allow-discovery", "--allow-subscriptions":
+			// Deprecated. Accept existing host configurations silently.
+			continue
 		case "-h", "--help":
-			fmt.Fprint(stderr, `Usage: radio-desktop mcp [--allow-playback] [--allow-library-writes] [--allow-downloads] [--allow-transcription] [--allow-discovery] [--allow-subscriptions]
+			fmt.Fprint(stderr, `Usage: radio-desktop mcp
 
 Runs an MCP stdio server backed by Radio Desktop's local control IPC.
-By default only read-only tools are exposed, including personal bookmarks
-with redacted, bounded notes. --allow-playback enables playback controls
-(no toggle). --allow-library-writes enables favorites and queue edits plus
-bookmark creation, editing and deletion. --allow-downloads enables podcast
-download enqueue, pause and cancel. --allow-discovery enables Apple search
-and public feed previews. --allow-subscriptions enables writes by preview ID.
---allow-transcription permits fetching feed captions and starting or cancelling
-local ASR. Model installation and removal remain in the desktop app.
+All MCP tools are enabled by default, including playback, library changes,
+downloads, transcription, discovery and subscriptions. Configure access in
+the host that starts the server.
+
+Deprecated compatibility flags have no effect:
+  --allow-playback --allow-library-writes --allow-downloads
+  --allow-transcription --allow-discovery --allow-subscriptions
 `)
 			return 0
 		default:
@@ -119,15 +103,7 @@ local ASR. Model installation and removal remain in the desktop app.
 		}
 	}
 
-	srv := &mcpServer{
-		client:             NewClient(tr),
-		allowPlayback:      opts.AllowPlayback,
-		allowLibraryWrites: opts.AllowLibraryWrites,
-		allowTranscription: opts.AllowTranscription,
-		allowDownloads:     opts.AllowDownloads,
-		allowDiscovery:     opts.AllowDiscovery,
-		allowSubscriptions: opts.AllowSubscriptions,
-	}
+	srv := &mcpServer{client: NewClient(tr)}
 	if err := srv.serve(context.Background(), stdin, stdout); err != nil {
 		fmt.Fprintf(stderr, "radio-desktop mcp: %v\n", err)
 		return 1
@@ -136,23 +112,17 @@ local ASR. Model installation and removal remain in the desktop app.
 }
 
 type mcpServer struct {
-	client             *Client
-	allowPlayback      bool
-	allowLibraryWrites bool
-	allowTranscription bool
-	allowDownloads     bool
-	allowDiscovery     bool
-	allowSubscriptions bool
+	client *Client
 }
 
 func (m *mcpServer) allTools() []mcpToolDef {
-	tools := append(podcastTools(), []mcpToolDef{
+	return append(podcastTools(), []mcpToolDef{
 		{
 			Name:        "get_capabilities",
-			Description: "Inspect running app capabilities and this MCP server's enabled permissions.",
+			Description: "Inspect the running app’s capabilities. All MCP tools are enabled by default.",
 			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
 		},
-		// Read-only tier (default)
+		// Read-only tools
 		{
 			Name:        "get_playback",
 			Description: "Get current Radio Desktop playback status (media kind, title, state, positionMs, durationMs, rate, capabilities, sessionId).",
@@ -243,7 +213,7 @@ func (m *mcpServer) allTools() []mcpToolDef {
 			},
 		},
 
-		// Playback tier (--allow-playback; explicit idempotent controls, no toggle)
+		// Playback tools
 		{
 			Name:        "play",
 			Description: "Start or resume playback idempotently. Supports expectedSessionId and ifIdle guards.",
@@ -334,7 +304,7 @@ func (m *mcpServer) allTools() []mcpToolDef {
 			},
 		},
 
-		// Library write tier (--allow-library-writes)
+		// Library write tools
 		{
 			Name:        "add_favorite",
 			Description: "Add a station to favorites by stationUuid.",
@@ -409,7 +379,7 @@ func (m *mcpServer) allTools() []mcpToolDef {
 			},
 		},
 
-		// Download control tier (--allow-downloads; separate from --allow-library-writes because downloads initiate network transfers, disk writes, and quota enforcement)
+		// Download control tools
 		{
 			Name:        "download_enqueue",
 			Description: "Idempotently enqueue a subscribed podcast episode for offline download (or resume paused/failed/cancelled/stale downloads). Returns already_queued, already_downloading, or already_complete without restarting active or valid completed downloads.",
@@ -447,51 +417,6 @@ func (m *mcpServer) allTools() []mcpToolDef {
 			},
 		},
 	}...)
-	for i := range tools {
-		tools[i].Tier = methods[toolMethods[tools[i].Name]].tier
-	}
-	return tools
-}
-
-func (m *mcpServer) isTierPermitted(tier string) bool {
-	switch tier {
-	case "readonly":
-		return true
-	case "playback":
-		return m.allowPlayback
-	case "write":
-		return m.allowLibraryWrites
-	case "discovery":
-		return m.allowDiscovery
-	case "subscriptions":
-		return m.allowSubscriptions
-	case "transcription":
-		return m.allowTranscription
-	case "download":
-		return m.allowDownloads
-	default:
-		return false
-	}
-}
-
-func (m *mcpServer) visibleTools() []mcpToolDef {
-	all := m.allTools()
-	out := make([]mcpToolDef, 0, len(all))
-	for _, t := range all {
-		if m.isTierPermitted(t.Tier) {
-			out = append(out, t)
-		}
-	}
-	return out
-}
-
-func (m *mcpServer) findTool(name string) (mcpToolDef, bool) {
-	for _, t := range m.allTools() {
-		if t.Name == name {
-			return t, true
-		}
-	}
-	return mcpToolDef{}, false
 }
 
 func (m *mcpServer) serve(ctx context.Context, stdin io.Reader, stdout io.Writer) error {
@@ -544,7 +469,7 @@ func (m *mcpServer) serve(ctx context.Context, stdin io.Reader, stdout io.Writer
 		}
 		if req.Method == "tools/call" && json.Unmarshal(req.Params, &call) == nil {
 			spec := methods[toolMethods[call.Name]]
-			if spec.slow && m.isTierPermitted(spec.tier) {
+			if spec.slow {
 				select {
 				case slots <- struct{}{}:
 					wg.Go(func() {
@@ -590,7 +515,7 @@ func (m *mcpServer) handleRequest(ctx context.Context, req jsonRPCRequest) jsonR
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result: map[string]any{
-				"tools": m.visibleTools(),
+				"tools": m.allTools(),
 			},
 		}
 	case "tools/call":
@@ -636,28 +561,10 @@ func mcpToolResult(data any, apiErr *APIError) map[string]any {
 }
 
 func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.RawMessage) map[string]any {
-	tool, ok := m.findTool(name)
+	rpcMethod, ok := toolMethods[name]
 	if !ok {
 		return mcpToolResult(nil, NewError(CodeUnsupported, "unknown tool"))
 	}
-	if !m.isTierPermitted(tool.Tier) {
-		flag := "--allow-playback"
-		switch tool.Tier {
-		case "discovery":
-			flag = "--allow-discovery"
-		case "subscriptions":
-			flag = "--allow-subscriptions"
-		case "write":
-			flag = "--allow-library-writes"
-		case "transcription":
-			flag = "--allow-transcription"
-		case "download":
-			flag = "--allow-downloads"
-		}
-		return mcpToolResult(nil, NewError(CodePermissionDenied, fmt.Sprintf("tool %q requires %s", name, flag)))
-	}
-
-	rpcMethod := toolMethods[name]
 	var rpcParams any
 
 	switch name {
@@ -668,14 +575,15 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 		}
 		return mcpToolResult(struct {
 			HelloResult
+			// Kept for clients that check these six legacy keys.
 			Permissions map[string]bool `json:"permissions"`
 		}{hello, map[string]bool{
-			"playback":      m.allowPlayback,
-			"transcription": m.allowTranscription,
-			"downloads":     m.allowDownloads,
-			"libraryWrites": m.allowLibraryWrites,
-			"discovery":     m.allowDiscovery,
-			"subscriptions": m.allowSubscriptions,
+			"playback":      true,
+			"transcription": true,
+			"downloads":     true,
+			"libraryWrites": true,
+			"discovery":     true,
+			"subscriptions": true,
 		}}, nil)
 	case "list_bookmarks", "add_bookmark", "edit_bookmark", "delete_bookmark":
 		p, err := DecodeBookmarkRequest(rpcMethod, rawArgs)

@@ -62,7 +62,7 @@ func TestRegisteredMethods(t *testing.T) {
 		}
 		primary := toolMethods[spec.tool]
 		if method == "episodes.query" {
-			if primary != "episodes.search" || methods[primary].tier != spec.tier || methods[primary].slow != spec.slow {
+			if primary != "episodes.search" || methods[primary].slow != spec.slow {
 				t.Error("incompatible search variants")
 			}
 		} else if primary != method {
@@ -85,53 +85,53 @@ func TestRegisteredMethods(t *testing.T) {
 
 func TestClientMethodCoverage(t *testing.T) {
 	// status.follow has its own streaming tests. Toggle is CLI-only.
-	cases := map[string]struct{ cli, args, tier string }{
-		"hello":                {"capabilities", "{}", "readonly"},
-		"status":               {"status", "{}", "readonly"},
-		"playback.toggle":      {"toggle", "", ""},
-		"playback.play":        {"play", "{}", "playback"},
-		"playback.pause":       {"pause", "{}", "playback"},
-		"playback.stop":        {"stop", "{}", "playback"},
-		"playback.seek":        {"seek +5s", `{"deltaMs":5000}`, "playback"},
-		"playback.seek_to":     {"seek-to 3", `{"positionMs":3000}`, "playback"},
-		"playback.rate":        {"rate 2", `{"rate":2}`, "playback"},
-		"bookmarks.list":       {"bookmarks list id", `{"episodeId":"id"}`, "readonly"},
-		"bookmarks.add":        {"bookmarks add id --at 0", `{"episodeId":"id","positionMs":0}`, "write"},
-		"bookmarks.edit":       {"bookmarks edit id --note hello", `{"bookmarkId":"id","note":"hello"}`, "write"},
-		"bookmarks.delete":     {"bookmarks delete id", `{"bookmarkId":"id"}`, "write"},
-		"links.resolve":        {"resolve link", `{"link":"link"}`, "readonly"},
-		"stations.search":      {"stations search jazz", `{"query":"jazz"}`, "readonly"},
-		"stations.play":        {"stations play id", `{"stationUuid":"id"}`, "playback"},
-		"favorites.list":       {"favorites list", "{}", "readonly"},
-		"favorites.add":        {"favorites add id", `{"stationUuid":"id"}`, "write"},
-		"favorites.remove":     {"favorites remove id", `{"stationUuid":"id"}`, "write"},
-		"feeds.list":           {"feeds list", "{}", "readonly"},
-		"feeds.get":            {"feeds get id", `{"feedId":"id"}`, "readonly"},
-		"episodes.search":      {"episodes search", "{}", "readonly"},
-		"episodes.query":       {"episodes search --feed-id id", `{"feedId":"id"}`, "readonly"},
-		"episodes.get":         {"episodes get id", `{"episodeId":"id"}`, "readonly"},
-		"episodes.play":        {"episodes play id", `{"episodeId":"id"}`, "playback"},
-		"queue.list":           {"queue list", "{}", "readonly"},
-		"queue.add":            {"queue add id", `{"episodeId":"id"}`, "write"},
-		"queue.remove":         {"queue remove id", `{"episodeId":"id"}`, "write"},
-		"queue.move":           {"queue move id 1", `{"episodeId":"id","toIndex":1}`, "write"},
-		"queue.play_next":      {"queue play-next id", `{"episodeId":"id"}`, "write"},
-		"downloads.list":       {"downloads list", "{}", "readonly"},
-		"downloads.enqueue":    {"downloads add id", `{"episodeId":"id"}`, "download"},
-		"downloads.status":     {"downloads status id", `{"episodeId":"id"}`, "readonly"},
-		"downloads.pause":      {"downloads pause id", `{"episodeId":"id"}`, "download"},
-		"downloads.cancel":     {"downloads cancel id", `{"episodeId":"id"}`, "download"},
-		"transcript.search":    {"transcripts search test", `{"query":"test"}`, "readonly"},
-		"transcript.get":       {"transcript id", `{"episodeId":"id"}`, "readonly"},
-		"speech.models":        {"speech models", "{}", "readonly"},
-		"speech.doctor":        {"speech doctor", "{}", "readonly"},
-		"transcription.start":  {"transcription start id", `{"episodeId":"id"}`, "transcription"},
-		"transcription.cancel": {"transcription cancel id", `{"episodeId":"id"}`, "transcription"},
-		"transcription.status": {"transcription status id", `{"episodeId":"id"}`, "readonly"},
-		"transcription.fetch":  {"transcription fetch id", `{"episodeId":"id"}`, "transcription"},
-		"podcasts.search":      {"podcasts search test", `{"query":"test"}`, "discovery"},
-		"podcasts.preview":     {"podcasts preview id", `{"candidateId":"id"}`, "discovery"},
-		"podcasts.subscribe":   {"podcasts subscribe id", `{"previewId":"id"}`, "subscriptions"},
+	cases := map[string]struct{ cli, args string }{
+		"hello":                {"capabilities", "{}"},
+		"status":               {"status", "{}"},
+		"playback.toggle":      {"toggle", ""},
+		"playback.play":        {"play", "{}"},
+		"playback.pause":       {"pause", "{}"},
+		"playback.stop":        {"stop", "{}"},
+		"playback.seek":        {"seek +5s", `{"deltaMs":5000}`},
+		"playback.seek_to":     {"seek-to 3", `{"positionMs":3000}`},
+		"playback.rate":        {"rate 2", `{"rate":2}`},
+		"bookmarks.list":       {"bookmarks list id", `{"episodeId":"id"}`},
+		"bookmarks.add":        {"bookmarks add id --at 0", `{"episodeId":"id","positionMs":0}`},
+		"bookmarks.edit":       {"bookmarks edit id --note hello", `{"bookmarkId":"id","note":"hello"}`},
+		"bookmarks.delete":     {"bookmarks delete id", `{"bookmarkId":"id"}`},
+		"links.resolve":        {"resolve link", `{"link":"link"}`},
+		"stations.search":      {"stations search jazz", `{"query":"jazz"}`},
+		"stations.play":        {"stations play id", `{"stationUuid":"id"}`},
+		"favorites.list":       {"favorites list", "{}"},
+		"favorites.add":        {"favorites add id", `{"stationUuid":"id"}`},
+		"favorites.remove":     {"favorites remove id", `{"stationUuid":"id"}`},
+		"feeds.list":           {"feeds list", "{}"},
+		"feeds.get":            {"feeds get id", `{"feedId":"id"}`},
+		"episodes.search":      {"episodes search", "{}"},
+		"episodes.query":       {"episodes search --feed-id id", `{"feedId":"id"}`},
+		"episodes.get":         {"episodes get id", `{"episodeId":"id"}`},
+		"episodes.play":        {"episodes play id", `{"episodeId":"id"}`},
+		"queue.list":           {"queue list", "{}"},
+		"queue.add":            {"queue add id", `{"episodeId":"id"}`},
+		"queue.remove":         {"queue remove id", `{"episodeId":"id"}`},
+		"queue.move":           {"queue move id 1", `{"episodeId":"id","toIndex":1}`},
+		"queue.play_next":      {"queue play-next id", `{"episodeId":"id"}`},
+		"downloads.list":       {"downloads list", "{}"},
+		"downloads.enqueue":    {"downloads add id", `{"episodeId":"id"}`},
+		"downloads.status":     {"downloads status id", `{"episodeId":"id"}`},
+		"downloads.pause":      {"downloads pause id", `{"episodeId":"id"}`},
+		"downloads.cancel":     {"downloads cancel id", `{"episodeId":"id"}`},
+		"transcript.search":    {"transcripts search test", `{"query":"test"}`},
+		"transcript.get":       {"transcript id", `{"episodeId":"id"}`},
+		"speech.models":        {"speech models", "{}"},
+		"speech.doctor":        {"speech doctor", "{}"},
+		"transcription.start":  {"transcription start id", `{"episodeId":"id"}`},
+		"transcription.cancel": {"transcription cancel id", `{"episodeId":"id"}`},
+		"transcription.status": {"transcription status id", `{"episodeId":"id"}`},
+		"transcription.fetch":  {"transcription fetch id", `{"episodeId":"id"}`},
+		"podcasts.search":      {"podcasts search test", `{"query":"test"}`},
+		"podcasts.preview":     {"podcasts preview id", `{"candidateId":"id"}`},
+		"podcasts.subscribe":   {"podcasts subscribe id", `{"previewId":"id"}`},
 	}
 	if len(cases) != len(methods)-1 {
 		t.Error("update client coverage for every unary method")
@@ -139,7 +139,7 @@ func TestClientMethodCoverage(t *testing.T) {
 	for method, tc := range cases {
 		t.Run(method, func(t *testing.T) {
 			spec, ok := methods[method]
-			if !ok || spec.tier != tc.tier {
+			if !ok {
 				t.Fatal(spec)
 			}
 			tr := methodProbe{calls: make(chan Request, 2)}
@@ -175,23 +175,11 @@ func TestClientMethodCoverage(t *testing.T) {
 			if spec.tool == "" {
 				return
 			}
-			for _, tier := range []string{"readonly", "write", "playback", "discovery", "subscriptions", "download", "transcription"} {
-				m := mcpServer{client: NewClient(tr), allowPlayback: tier == "playback", allowLibraryWrites: tier == "write", allowDownloads: tier == "download", allowTranscription: tier == "transcription", allowDiscovery: tier == "discovery", allowSubscriptions: tier == "subscriptions"}
-				visible := slices.ContainsFunc(m.visibleTools(), func(tool mcpToolDef) bool { return tool.Name == spec.tool })
-				allowed := tc.tier == "readonly" || tc.tier == tier
-				if visible != allowed {
-					t.Fatal(tier, visible)
-				}
-				res := m.invokeTool(t.Context(), spec.tool, []byte(tc.args))
-				if allowed {
-					if res["isError"] != false {
-						t.Fatal(res)
-					}
-					check()
-				} else if raw, _ := json.Marshal(res); !bytes.Contains(raw, []byte(CodePermissionDenied)) || len(tr.calls) != 0 {
-					t.Fatal(tier, res)
-				}
+			m := mcpServer{client: NewClient(tr)}
+			if res := m.invokeTool(t.Context(), spec.tool, []byte(tc.args)); res["isError"] != false {
+				t.Fatal(res)
 			}
+			check()
 		})
 	}
 }

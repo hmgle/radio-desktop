@@ -39,9 +39,9 @@ func TestBookmarkCLILiteralNotes(t *testing.T) {
 }
 
 func TestBookmarkSchemaAndValidation(t *testing.T) {
-	m := mcpServer{allowLibraryWrites: true}
+	m := mcpServer{}
 	required := map[string][]string{"list_bookmarks": {"episodeId"}, "add_bookmark": {"episodeId", "positionMs"}, "edit_bookmark": {"bookmarkId", "note"}, "delete_bookmark": {"bookmarkId"}}
-	for _, tool := range m.visibleTools() {
+	for _, tool := range m.allTools() {
 		want, ok := required[tool.Name]
 		if !ok {
 			continue

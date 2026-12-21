@@ -42,13 +42,13 @@ func TestBookmarkClientsOverIPC(t *testing.T) {
 		return raw
 	}
 	type args = map[string]any
-	mcp := func(name string, params args, want string, flags ...string) {
+	mcp := func(name string, params args, want string) {
 		t.Helper()
 		var in, out bytes.Buffer
 		if err := json.NewEncoder(&in).Encode(args{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": args{"name": name, "arguments": params}}); err != nil {
 			t.Fatal(err)
 		}
-		code := control.RunMCP(flags, control.MCPOptions{Transport: tr, Stdin: &in, Stdout: &out, Stderr: &out})
+		code := control.RunMCP(nil, control.MCPOptions{Transport: tr, Stdin: &in, Stdout: &out, Stderr: &out})
 		if code != 0 || !json.Valid(out.Bytes()) || !strings.Contains(out.String(), want) {
 			t.Fatal(name, code, out.String())
 		}
@@ -57,27 +57,23 @@ func TestBookmarkClientsOverIPC(t *testing.T) {
 	mcp("get_capabilities", args{}, `"bookmarks.delete"`)
 	list := args{"episodeId": ep.ID}
 	add := args{"episodeId": ep.ID, "positionMs": 60000, "note": "--json"}
-	mcp("add_bookmark", add, control.CodePermissionDenied, "--allow-playback")
 	mcp("list_bookmarks", list, `"total":0`)
 	var result control.BookmarkResult
 	if err := json.Unmarshal(cli("add", ep.ID, "--at", "1:00", "--note", "--json"), &result); err != nil || !result.Changed || result.Bookmark == nil {
 		t.Fatal(result, err)
 	}
 	id := result.Bookmark.ID
-	const write = "--allow-library-writes"
 	mcp("list_bookmarks", list, `"note":"--json"`)
-	mcp("add_bookmark", add, `"action":"already_exists"`, write)
+	mcp("add_bookmark", add, `"action":"already_exists"`)
 	edit := args{"bookmarkId": id, "note": "重点 https://example.org/secret"}
-	mcp("edit_bookmark", edit, control.CodePermissionDenied)
-	mcp("edit_bookmark", edit, `"noteRedacted":true`, write)
+	mcp("edit_bookmark", edit, `"noteRedacted":true`)
 	if raw := cli("list", ep.ID); !bytes.Contains(raw, []byte("重点 [redacted]")) {
 		t.Fatal(string(raw))
 	}
 	cli("edit", id, "--note", "")
 	mcp("list_bookmarks", list, `"note":""`)
-	mcp("delete_bookmark", args{"bookmarkId": id}, control.CodePermissionDenied)
-	mcp("delete_bookmark", args{"bookmarkId": id}, `"action":"deleted"`, write)
-	mcp("add_bookmark", add, `"action":"added"`, write)
+	mcp("delete_bookmark", args{"bookmarkId": id}, `"action":"deleted"`)
+	mcp("add_bookmark", add, `"action":"added"`)
 	var page control.BookmarkPage
 	if err := json.Unmarshal(cli("list", ep.ID), &page); err != nil || len(page.Items) != 1 {
 		t.Fatal(err, page)

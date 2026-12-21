@@ -20,7 +20,7 @@ func runMCPExchange(t *testing.T, tr Transport, args []string, requests []string
 		Stdout:    &stdout,
 		Stderr:    &stderr,
 	})
-	if code != 0 {
+	if code != 0 || stderr.Len() != 0 {
 		t.Fatalf("RunMCP exited %d, stderr=%s", code, stderr.String())
 	}
 	var out []jsonRPCResponse
@@ -37,16 +37,90 @@ func runMCPExchange(t *testing.T, tr Transport, args []string, requests []string
 	return out
 }
 
-func TestMCPPermissionsNoToggleAndReconnect(t *testing.T) {
+func (m *mcpServer) findTool(name string) (mcpToolDef, bool) {
+	for _, t := range m.allTools() {
+		if t.Name == name {
+			return t, true
+		}
+	}
+	return mcpToolDef{}, false
+}
+
+func TestMCPAllToolsAndLegacyFlags(t *testing.T) {
+	tr := newTestTransport(t, "legacy.sock")
+	srv := NewServer(tr, newFakeBackend(), func(_ context.Context, method string, _ json.RawMessage) (any, bool, error) {
+		return "added", method == "bookmarks.add", nil
+	})
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	requests := []string{
+		`{"id":1,"method":"tools/list"}`,
+		`{"id":2,"method":"tools/call","params":{"name":"get_capabilities"}}`,
+		`{"id":3,"method":"tools/call","params":{"name":"add_bookmark","arguments":{"episodeId":"id","positionMs":0}}}`,
+		`{"id":4,"method":"tools/call","params":{"name":"no_such_tool"}}`,
+	}
+	defaults := runMCPExchange(t, tr, nil, requests)
+	if len(defaults) != len(requests) {
+		t.Fatal(len(defaults))
+	}
+	var list struct {
+		Tools []mcpToolDef `json:"tools"`
+	}
+	raw, _ := json.Marshal(defaults[0].Result)
+	if err := json.Unmarshal(raw, &list); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, tool := range list.Tools {
+		if seen[tool.Name] || toolMethods[tool.Name] == "" {
+			t.Fatal(tool.Name)
+		}
+		seen[tool.Name] = true
+	}
+	if len(seen) != len(toolMethods) {
+		t.Fatal("incomplete tools/list", seen)
+	}
+	write, _ := json.Marshal(defaults[2].Result)
+	unknown, _ := json.Marshal(defaults[3].Result)
+	if !bytes.Contains(write, []byte(`"structuredContent":"added"`)) || !bytes.Contains(unknown, []byte(CodeUnsupported)) {
+		t.Fatal(string(write), string(unknown))
+	}
+	flags := []string{"--allow-playback", "--allow-library-writes", "--allow-downloads", "--allow-transcription", "--allow-discovery", "--allow-subscriptions"}
+	want, _ := json.Marshal(defaults)
+	for _, flag := range append(flags, "all") {
+		args := []string{flag}
+		if flag == "all" {
+			args = flags
+		}
+		got, _ := json.Marshal(runMCPExchange(t, tr, args, requests))
+		if !bytes.Equal(got, want) {
+			t.Fatalf("%v changed responses", args)
+		}
+	}
+	var stderr bytes.Buffer
+	opts := MCPOptions{Transport: tr, Stderr: &stderr}
+	if RunMCP([]string{"--help"}, opts) != 0 || !strings.Contains(stderr.String(), "All MCP tools are enabled by default") || !strings.Contains(stderr.String(), "no effect") {
+		t.Fatal(stderr.String())
+	}
+	stderr.Reset()
+	if RunMCP([]string{"--allow-unknown"}, opts) != 2 || !strings.Contains(stderr.String(), "unknown flag") {
+		t.Fatal(stderr.String())
+	}
+}
+
+func TestMCPDefaultToolsNoToggleAndReconnect(t *testing.T) {
 	tr := newTestTransport(t, "mcp.sock")
 	fb := newFakeBackend()
-	srv := NewServer(tr, fb, nil)
+	srv := NewServer(tr, fb, func(_ context.Context, method string, _ json.RawMessage) (any, bool, error) {
+		return "added", method == "favorites.add", nil
+	})
 	if err := srv.Start(); err != nil {
 		t.Fatal(err)
 	}
 	defer srv.Close()
 
-	// 1. Default read-only mode: exposes only read-only tools, denies playback & writes.
 	resps := runMCPExchange(t, tr, nil, []string{
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,
 		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
@@ -60,29 +134,22 @@ func TestMCPPermissionsNoToggleAndReconnect(t *testing.T) {
 	}
 
 	rawTools, _ := json.Marshal(resps[1].Result)
-	if strings.Contains(string(rawTools), `"toggle"`) || strings.Contains(string(rawTools), `"pause"`) || strings.Contains(string(rawTools), `"add_favorite"`) {
-		t.Fatalf("read-only tools/list leaked mutating tool: %s", string(rawTools))
+	if strings.Contains(string(rawTools), `"toggle"`) || !strings.Contains(string(rawTools), `"pause"`) || !strings.Contains(string(rawTools), `"add_favorite"`) {
+		t.Fatal(string(rawTools))
 	}
-	if !strings.Contains(string(rawTools), `"get_playback"`) || !strings.Contains(string(rawTools), `"get_transcript"`) {
-		t.Fatalf("read-only tools/list missing expected tools: %s", string(rawTools))
-	}
-
 	// get_playback succeeded.
 	rawStatus, _ := json.Marshal(resps[2].Result)
 	if strings.Contains(string(rawStatus), `"isError":true`) || !strings.Contains(string(rawStatus), `"Episode One"`) {
 		t.Fatalf("unexpected get_playback result: %s", string(rawStatus))
 	}
 
-	// pause & add_favorite denied with permission_denied.
 	for _, idx := range []int{3, 4} {
 		raw, _ := json.Marshal(resps[idx].Result)
-		if !strings.Contains(string(raw), `"isError":true`) || !strings.Contains(string(raw), CodePermissionDenied) {
-			t.Fatalf("resp[%d] expected permission_denied, got %s", idx, string(raw))
+		if !bytes.Contains(raw, []byte(`"isError":false`)) {
+			t.Fatal(string(raw))
 		}
 	}
-
-	// 2. --allow-playback exposes explicit play/pause/stop/seek_relative, still NO toggle.
-	resps = runMCPExchange(t, tr, []string{"--allow-playback"}, []string{
+	resps = runMCPExchange(t, tr, nil, []string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"seek_relative","arguments":{"deltaMs":-15000,"sessionId":42}}}`,
 	})
@@ -98,7 +165,7 @@ func TestMCPPermissionsNoToggleAndReconnect(t *testing.T) {
 		t.Fatalf("seek_relative failed: %s", string(rawSeek))
 	}
 
-	// 3. App stops -> returns isError:true not_running without crashing; restarts -> reconnects cleanly.
+	// App stops -> returns isError:true not_running without crashing; restarts -> reconnects cleanly.
 	srv.Close()
 	respsDown := runMCPExchange(t, tr, nil, []string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_playback","arguments":{}}}`,
@@ -122,7 +189,7 @@ func TestMCPPermissionsNoToggleAndReconnect(t *testing.T) {
 	}
 }
 
-func TestMCPDownloadPermissionIsolation(t *testing.T) {
+func TestMCPDownloadTools(t *testing.T) {
 	tr := newTestTransport(t, "mcp-dl.sock")
 	ext := func(_ context.Context, method string, params json.RawMessage) (any, bool, error) {
 		switch method {
@@ -161,7 +228,6 @@ func TestMCPDownloadPermissionIsolation(t *testing.T) {
 	}
 	defer srv.Close()
 
-	// 1. Default read-only mode: exposes list_downloads + get_download, hides & rejects download mutations.
 	resps := runMCPExchange(t, tr, nil, []string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_downloads","arguments":{}}}`,
@@ -170,83 +236,10 @@ func TestMCPDownloadPermissionIsolation(t *testing.T) {
 		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"download_pause","arguments":{"episodeId":"ep-17"}}}`,
 		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"download_cancel","arguments":{"episodeId":"ep-17"}}}`,
 	})
-	rawTools, _ := json.Marshal(resps[0].Result)
-	for _, want := range []string{`"list_downloads"`, `"get_download"`} {
-		if !strings.Contains(string(rawTools), want) {
-			t.Fatalf("read-only tools/list missing %s: %s", want, string(rawTools))
-		}
-	}
-	for _, hidden := range []string{`"download_enqueue"`, `"download_pause"`, `"download_cancel"`, `"download_remove"`} {
-		if strings.Contains(string(rawTools), hidden) {
-			t.Fatalf("read-only tools/list leaked %s: %s", hidden, string(rawTools))
-		}
-	}
-	for _, idx := range []int{1, 2} {
-		raw, _ := json.Marshal(resps[idx].Result)
-		if strings.Contains(string(raw), `"isError":true`) {
-			t.Fatalf("read-only download query[%d] failed: %s", idx, string(raw))
-		}
-	}
-	for _, idx := range []int{3, 4, 5} {
-		raw, _ := json.Marshal(resps[idx].Result)
-		if !strings.Contains(string(raw), `"isError":true`) || !strings.Contains(string(raw), CodePermissionDenied) || !strings.Contains(string(raw), "--allow-downloads") {
-			t.Fatalf("default mode mutation[%d] must require --allow-downloads, got %s", idx, string(raw))
-		}
-	}
-
-	// 2. --allow-library-writes MUST NOT unlock download mutations (strict separation).
-	resps = runMCPExchange(t, tr, []string{"--allow-library-writes"}, []string{
-		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
-		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"download_enqueue","arguments":{"episodeId":"ep-17"}}}`,
-		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"download_pause","arguments":{"episodeId":"ep-17"}}}`,
-		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"download_cancel","arguments":{"episodeId":"ep-17"}}}`,
-	})
-	rawTools, _ = json.Marshal(resps[0].Result)
-	if !strings.Contains(string(rawTools), `"queue_add"`) {
-		t.Fatalf("--allow-library-writes missing queue_add: %s", string(rawTools))
-	}
-	for _, hidden := range []string{`"download_enqueue"`, `"download_pause"`, `"download_cancel"`} {
-		if strings.Contains(string(rawTools), hidden) {
-			t.Fatalf("--allow-library-writes must not expose %s: %s", hidden, string(rawTools))
-		}
-	}
-	for _, idx := range []int{1, 2, 3} {
-		raw, _ := json.Marshal(resps[idx].Result)
-		if !strings.Contains(string(raw), `"isError":true`) || !strings.Contains(string(raw), CodePermissionDenied) || !strings.Contains(string(raw), "--allow-downloads") {
-			t.Fatalf("--allow-library-writes must deny download mutation[%d] with --allow-downloads, got %s", idx, string(raw))
-		}
-	}
-
-	// 3. --allow-downloads ONLY unlocks download_enqueue/pause/cancel (not library writes, not playback, no remove).
-	resps = runMCPExchange(t, tr, []string{"--allow-downloads"}, []string{
-		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
-		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"download_enqueue","arguments":{"episodeId":"ep-17"}}}`,
-		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"download_pause","arguments":{"episodeId":"ep-17"}}}`,
-		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"download_cancel","arguments":{"episodeId":"ep-17"}}}`,
-		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"queue_add","arguments":{"episodeId":"ep-17"}}}`,
-		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"pause","arguments":{}}}`,
-	})
-	rawTools, _ = json.Marshal(resps[0].Result)
-	for _, want := range []string{`"download_enqueue"`, `"download_pause"`, `"download_cancel"`} {
-		if !strings.Contains(string(rawTools), want) {
-			t.Fatalf("--allow-downloads missing %s: %s", want, string(rawTools))
-		}
-	}
-	for _, hidden := range []string{`"queue_add"`, `"add_favorite"`, `"play"`, `"download_remove"`} {
-		if strings.Contains(string(rawTools), hidden) {
-			t.Fatalf("--allow-downloads leaked %s: %s", hidden, string(rawTools))
-		}
-	}
-	for _, idx := range []int{1, 2, 3} {
-		raw, _ := json.Marshal(resps[idx].Result)
-		if strings.Contains(string(raw), `"isError":true`) {
-			t.Fatalf("--allow-downloads call[%d] failed: %s", idx, string(raw))
-		}
-	}
-	for _, idx := range []int{4, 5} {
-		raw, _ := json.Marshal(resps[idx].Result)
-		if !strings.Contains(string(raw), `"isError":true`) || !strings.Contains(string(raw), CodePermissionDenied) {
-			t.Fatalf("--allow-downloads must deny non-download mutation[%d], got %s", idx, string(raw))
+	for i, want := range []string{`"items":[]`, `"state":"none"`, `"action":"enqueued"`, `"action":"paused"`, `"action":"cancelled"`} {
+		raw, _ := json.Marshal(resps[i+1].Result)
+		if !bytes.Contains(raw, []byte(want)) {
+			t.Fatal(i, string(raw))
 		}
 	}
 }
@@ -270,9 +263,9 @@ func TestCapabilitiesAndMethodBudgets(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer srv.Close()
-	out := runMCPExchange(t, tr, []string{"--allow-playback"}, []string{`{"id":1,"method":"tools/call","params":{"name":"get_capabilities"}}`})
+	out := runMCPExchange(t, tr, nil, []string{`{"id":1,"method":"tools/call","params":{"name":"get_capabilities"}}`})
 	b, _ := json.Marshal(out[0].Result)
-	for _, want := range []string{`"permissions":`, `"playback":true`, `"discovery":false`, `"subscriptions":false`, `"capabilities":[`, `"protocolVersion":1`} {
+	for _, want := range []string{`"permissions":`, `"playback":true`, `"discovery":true`, `"subscriptions":true`, `"libraryWrites":true`, `"downloads":true`, `"transcription":true`, `"capabilities":[`, `"protocolVersion":1`} {
 		if !strings.Contains(string(b), want) {
 			t.Fatalf("missing %s in %s", want, b)
 		}
@@ -295,29 +288,14 @@ func TestFilteredSearchRejectsOldDesktop(t *testing.T) {
 	}
 }
 
-func TestDiscoveryPermissionsAndResponsivePlayback(t *testing.T) {
-	for _, mode := range []string{"discovery", "subscriptions", "write", "download", "readonly"} {
-		m := mcpServer{allowDiscovery: mode == "discovery", allowSubscriptions: mode == "subscriptions", allowLibraryWrites: mode == "write", allowDownloads: mode == "download"}
-		for _, name := range []string{"search_podcasts", "preview_podcast", "subscribe_podcast"} {
-			tool, _ := m.findTool(name)
-			if m.isTierPermitted(tool.Tier) != (tool.Tier == mode) {
-				t.Fatal(mode, name)
-			}
-			if mode != tool.Tier {
-				b, _ := json.Marshal(m.invokeTool(t.Context(), name, nil))
-				if !strings.Contains(string(b), CodePermissionDenied) {
-					t.Fatal(string(b))
-				}
-			}
-		}
-	}
-	testSlowTool(t, "--allow-discovery", "search_podcasts", "podcasts.search", `{"query":"story"}`)
-	testSlowTool(t, "--allow-discovery", "preview_podcast", "podcasts.preview", `{"candidateId":"id"}`)
-	testSlowTool(t, "--allow-subscriptions", "subscribe_podcast", "podcasts.subscribe", `{"previewId":"id"}`)
-	testSlowTool(t, "--allow-playback", "search_transcripts", "transcript.search", `{"query":"story"}`)
+func TestDiscoveryAndResponsivePlayback(t *testing.T) {
+	testSlowTool(t, "search_podcasts", "podcasts.search", `{"query":"story"}`)
+	testSlowTool(t, "preview_podcast", "podcasts.preview", `{"candidateId":"id"}`)
+	testSlowTool(t, "subscribe_podcast", "podcasts.subscribe", `{"previewId":"id"}`)
+	testSlowTool(t, "search_transcripts", "transcript.search", `{"query":"story"}`)
 }
 
-func testSlowTool(t *testing.T, flag, name, methodName, args string) {
+func testSlowTool(t *testing.T, name, methodName, args string) {
 	t.Helper()
 	tr := newTestTransport(t, "slow.sock")
 	started, release := make(chan struct{}), make(chan struct{})
@@ -343,7 +321,7 @@ func testSlowTool(t *testing.T, flag, name, methodName, args string) {
 	defer recv.Close()
 	done := make(chan int, 1)
 	go func() {
-		done <- RunMCP([]string{flag}, MCPOptions{Transport: tr, Stdin: in, Stdout: out})
+		done <- RunMCP(nil, MCPOptions{Transport: tr, Stdin: in, Stdout: out})
 	}()
 	io.WriteString(send, `{"id":1,"method":"tools/call","params":{"name":"`+name+`","arguments":`+args+`}}`+"\n")
 	select {
@@ -408,7 +386,7 @@ func TestMCPSpeechQueries(t *testing.T) {
 	m := mcpServer{client: NewClient(tr)}
 	for name, method := range map[string]string{"speech_doctor": "speech.doctor", "list_speech_models": "speech.models", "get_transcription_status": "transcription.status"} {
 		tool, ok := m.findTool(name)
-		if !ok || tool.Tier != "readonly" || tool.InputSchema["additionalProperties"] != false {
+		if !ok || tool.InputSchema["additionalProperties"] != false {
 			t.Fatal(tool)
 		}
 		var raw json.RawMessage
@@ -426,7 +404,7 @@ func TestMCPSpeechQueries(t *testing.T) {
 	}
 }
 
-func TestTranscriptionPermissionAndSchema(t *testing.T) {
+func TestTranscriptionSchema(t *testing.T) {
 	tr := newTestTransport(t, "jobs.sock")
 	srv := NewServer(tr, newFakeBackend(), func(ctx context.Context, method string, raw json.RawMessage) (any, bool, error) {
 		if string(raw) != `{"episodeId":"id"}` {
@@ -438,47 +416,21 @@ func TestTranscriptionPermissionAndSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer srv.Close()
-	others := []string{"--allow-playback", "--allow-library-writes", "--allow-downloads", "--allow-discovery", "--allow-subscriptions"}
-	for _, flags := range [][]string{nil, others, {"--allow-transcription"}} {
-		allowed := len(flags) == 1
-		out := runMCPExchange(t, tr, flags, []string{`{"id":1,"method":"tools/list"}`, `{"id":2,"method":"tools/call","params":{"name":"get_capabilities"}}`})
-		list, _ := json.Marshal(out[0].Result)
-		caps, _ := json.Marshal(out[1].Result)
-		if strings.Contains(string(caps), `"transcription":true`) != allowed || !strings.Contains(string(caps), `"transcription":`) {
-			t.Fatal(string(caps))
+	for name, method := range map[string]string{"start_transcription": "transcription.start", "cancel_transcription": "transcription.cancel", "fetch_feed_transcript": "transcription.fetch"} {
+		tool, ok := (&mcpServer{}).findTool(name)
+		schema, _ := json.Marshal(tool.InputSchema)
+		if !ok || string(schema) != `{"additionalProperties":false,"properties":{"episodeId":{"minLength":1,"type":"string"}},"required":["episodeId"],"type":"object"}` {
+			t.Fatal(name, string(schema))
 		}
-		for _, name := range []string{"speech_doctor", "list_speech_models", "resolve_link", "get_transcription_status"} {
-			if !strings.Contains(string(list), `"name":"`+name+`"`) {
-				t.Fatal(name)
+		for _, args := range []string{`{"episodeId":"id"}`, `{}`, `{"episodeId":null}`, `{"episodeId":"id","model":"secret"}`} {
+			resp := runMCPExchange(t, tr, nil, []string{`{"id":1,"method":"tools/call","params":{"name":"` + name + `","arguments":` + args + `}}`})
+			raw, _ := json.Marshal(resp[0].Result)
+			want := method
+			if args != `{"episodeId":"id"}` {
+				want = CodeInvalidArgument
 			}
-		}
-		if strings.Contains(string(list), "install_model") || strings.Contains(string(list), "remove_model") || allowed && strings.Contains(string(list), "download_enqueue") {
-			t.Fatal(string(list))
-		}
-		for name, method := range map[string]string{"start_transcription": "transcription.start", "cancel_transcription": "transcription.cancel", "fetch_feed_transcript": "transcription.fetch"} {
-			if strings.Contains(string(list), `"name":"`+name+`"`) != allowed {
-				t.Fatal(name, flags)
-			}
-			tool, ok := (&mcpServer{}).findTool(name)
-			schema, _ := json.Marshal(tool.InputSchema)
-			if !ok || tool.Tier != "transcription" || string(schema) != `{"additionalProperties":false,"properties":{"episodeId":{"minLength":1,"type":"string"}},"required":["episodeId"],"type":"object"}` {
-				t.Fatal(name, string(schema))
-			}
-			for _, args := range []string{`{"episodeId":"id"}`, `{}`, `{"episodeId":null}`, `{"episodeId":"id","model":"secret"}`} {
-				resp := runMCPExchange(t, tr, flags, []string{`{"id":1,"method":"tools/call","params":{"name":"` + name + `","arguments":` + args + `}}`})
-				raw, _ := json.Marshal(resp[0].Result)
-				want := method
-				if !allowed {
-					want = CodePermissionDenied
-					if !strings.Contains(string(raw), "--allow-transcription") {
-						t.Fatal(string(raw))
-					}
-				} else if args != `{"episodeId":"id"}` {
-					want = CodeInvalidArgument
-				}
-				if !strings.Contains(string(raw), want) || strings.Contains(string(raw), "secret") {
-					t.Fatal(flags, name, string(raw))
-				}
+			if !strings.Contains(string(raw), want) || strings.Contains(string(raw), "secret") {
+				t.Fatal(name, string(raw))
 			}
 		}
 	}
@@ -491,7 +443,7 @@ func TestSlowSpeechToolsKeepPlaybackResponsive(t *testing.T) {
 			if name == "speech_doctor" {
 				args = `{}`
 			}
-			testSlowTool(t, "--allow-transcription", name, method, args)
+			testSlowTool(t, name, method, args)
 		})
 	}
 }

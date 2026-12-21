@@ -431,10 +431,10 @@ func TestCLIDownloadsCommandsAndValidation(t *testing.T) {
 		return code, out.String(), errBuf.String()
 	}
 
-	// Help documents downloads and --allow-downloads.
+	// Help documents downloads and the MCP default.
 	code, out, _ := run("--help")
-	if code != 0 || !strings.Contains(out, "downloads list") || !strings.Contains(out, "--allow-downloads") {
-		t.Fatalf("help missing downloads/--allow-downloads: code=%d out=%s", code, out)
+	if code != 0 || !strings.Contains(out, "downloads list") || !strings.Contains(out, "All MCP tools are enabled by default") {
+		t.Fatalf("help missing downloads/MCP default: code=%d out=%s", code, out)
 	}
 
 	// list with --state, --limit, --offset
