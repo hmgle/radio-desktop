@@ -14,6 +14,7 @@ import (
 type EpisodeMarkReport struct {
 	Requested  int
 	Updated    int
+	UpdatedIDs []string
 	MissingIDs []string
 }
 
@@ -160,10 +161,11 @@ func (s *Store) MarkPodcastEpisodesWithReport(ctx context.Context, episodeIDs []
 			if beforePos == ep.PositionMs && beforeComp == ep.Completed {
 				continue
 			}
-			if _, err := upsert.ExecContext(ctx, ep.ID, ep.PositionMs, ep.ObservedDurationMs, boolToInt(ep.Completed), now); err != nil {
+			if _, err := upsert.ExecContext(ctx, id, ep.PositionMs, ep.ObservedDurationMs, boolToInt(ep.Completed), now); err != nil {
 				return EpisodeMarkReport{}, err
 			}
 			report.Updated++
+			report.UpdatedIDs = append(report.UpdatedIDs, id)
 		}
 	}
 	if err := tx.Commit(); err != nil {

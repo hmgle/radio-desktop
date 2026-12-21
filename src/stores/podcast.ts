@@ -1002,24 +1002,23 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     });
     events.podcastChanged.on((reason: string) => {
       const s = get();
-      const isEpisodeChange = reason === "episodes" || reason === "episodes_marked";
       const isQueueChange = reason === "queue" || reason === "queue_cleared";
       if (reason === "queue_cleared") {
         queueClearGen++;
         storeHooks.onQueueCleared?.();
       }
-      const reloadFeeds = reason === "feeds" || reason === "settings" || isEpisodeChange;
+      const reloadFeeds = reason === "feeds" || reason === "settings" || reason === "episodes";
       const reloadShow =
         Boolean(s.selectedFeedId) &&
-        (reason === "feeds" || reason === "settings" || isEpisodeChange || isQueueChange || reason === "downloads");
-      const reloadLibrary = isEpisodeChange || reason === "feeds" || isQueueChange || reason === "downloads";
+        (reason === "feeds" || reason === "settings" || reason === "episodes" || isQueueChange || reason === "downloads");
+      const reloadLibrary = reason === "episodes" || reason === "feeds" || isQueueChange || reason === "downloads";
       if (reloadFeeds) void s.loadFeeds();
       if (reloadShow) void s.loadShowEpisodes("preserve");
       if (reloadLibrary) void s.loadLibrary("preserve");
-      if (isQueueChange || isEpisodeChange) void s.loadQueue();
+      if (isQueueChange || reason === "episodes") void s.loadQueue();
       if (reason === "downloads") void s.loadDownloads();
       if (
-        (reason === "downloads" || isEpisodeChange || reason === "storage" || isQueueChange) &&
+        (reason === "downloads" || reason === "episodes" || reason === "storage" || isQueueChange) &&
         (s.storageSummary !== null || s.storageLoading || storageInFlight !== null)
       ) {
         void s.loadStorageSummary({ force: true });

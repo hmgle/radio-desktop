@@ -27,9 +27,17 @@ type PodcastBookmarksChanged struct {
 	EpisodeID string `json:"episodeId"`
 }
 
+// PodcastEpisodesMarked carries the exact episode IDs and played flag for an
+// explicit mark operation so active playback only reacts to its own episode.
+type PodcastEpisodesMarked struct {
+	EpisodeIDs []string `json:"episodeIds"`
+	Played     bool     `json:"played"`
+}
+
 // Events pushed to the frontend for podcast background activity.
 var (
 	EventPodcastBookmarksChanged = mygo.NewEvent[PodcastBookmarksChanged]("podcastBookmarksChanged")
+	EventPodcastEpisodesMarked   = mygo.NewEvent[PodcastEpisodesMarked]("podcastEpisodesMarked")
 	// EventPodcastChanged signals that feeds, episodes, queue, downloads, or settings changed.
 	EventPodcastChanged = mygo.NewEvent[string]("podcastChanged")
 	// EventPodcastDownloadProgress streams throttled download byte/state updates.
@@ -899,7 +907,8 @@ func (s *Service) PodcastMarkEpisodes(episodeIDs []string, played bool) (int, er
 		return 0, err
 	}
 	if n > 0 {
-		_ = EventPodcastChanged.Broadcast("episodes_marked")
+		_ = EventPodcastEpisodesMarked.Broadcast(PodcastEpisodesMarked{EpisodeIDs: append([]string(nil), episodeIDs...), Played: played})
+		_ = EventPodcastChanged.Broadcast("episodes")
 		if s.podcastMgr != nil {
 			s.podcastMgr.Wake()
 		}

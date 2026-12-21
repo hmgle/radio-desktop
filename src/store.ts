@@ -189,6 +189,7 @@ let activeEpisodeRefreshSeq = 0;
 let episodeEventGen = 0;
 let podcastProgressEpoch = 0;
 let podcastProgressSuppressed = false;
+let loadingMarks: Map<string, boolean> | null = null;
 
 function persistVolumeStrict(): Promise<void> {
   if (volumeTimer !== null) {
@@ -207,7 +208,7 @@ function persistVolumeStrict(): Promise<void> {
   return run;
 }
 
-function refreshActiveEpisode(epId: string, startSessionId: number, fromMark = false): void {
+function refreshActiveEpisode(epId: string, startSessionId: number): void {
   if (typeof Service.podcastGetEpisode !== "function") return;
   const seq = ++activeEpisodeRefreshSeq;
   void Service.podcastGetEpisode(epId)
@@ -222,21 +223,8 @@ function refreshActiveEpisode(epId: string, startSessionId: number, fromMark = f
         ) {
           return cur;
         }
-        let nextCompleted = cur.episode.completed;
-        let nextPosMs = cur.episode.positionMs;
-        if (fromMark) {
-          podcastProgressEpoch++;
-          podcastSessionCompleted = fresh.completed;
-          nextCompleted = fresh.completed;
-          nextPosMs = fresh.positionMs;
-          if (!fresh.completed && fresh.positionMs === 0 && cur.playState !== "playing") {
-            podcastProgressSuppressed = true;
-          }
-        }
         if (
           cur.episode.saved === fresh.saved &&
-          cur.episode.completed === nextCompleted &&
-          cur.episode.positionMs === nextPosMs &&
           cur.episode.inInbox === fresh.inInbox &&
           cur.episode.queued === fresh.queued
         ) {
@@ -246,8 +234,6 @@ function refreshActiveEpisode(epId: string, startSessionId: number, fromMark = f
           episode: {
             ...cur.episode,
             saved: fresh.saved,
-            completed: nextCompleted,
-            positionMs: nextPosMs,
             inInbox: fresh.inInbox,
             queued: fresh.queued,
           },
@@ -255,6 +241,37 @@ function refreshActiveEpisode(epId: string, startSessionId: number, fromMark = f
       });
     })
     .catch(() => {});
+}
+
+function applyExplicitEpisodeMark(episodeIds: string[], played: boolean): void {
+  if (loadingMarks) {
+    for (const id of episodeIds) {
+      loadingMarks.set(id, played);
+    }
+  }
+  const st = useRadio.getState();
+  if (st.mediaKind !== "podcast" || !st.episode || st.podcastEphemeral) return;
+  if (!episodeIds.includes(st.episode.id)) return;
+  podcastProgressEpoch++;
+  podcastSessionCompleted = played;
+  if (!played && st.playState !== "playing") {
+    podcastProgressSuppressed = true;
+  }
+  const activeEpId = st.episode.id;
+  const durMs = st.episode.observedDurationMs || st.episode.durationMs || 0;
+  const nextPosMs = played ? (durMs > 0 ? durMs : st.episode.positionMs) : 0;
+  useRadio.setState((cur) => {
+    if (cur.mediaKind !== "podcast" || !cur.episode || cur.episode.id !== activeEpId || cur.podcastEphemeral) {
+      return cur;
+    }
+    return {
+      episode: {
+        ...cur.episode,
+        completed: played,
+        positionMs: nextPosMs,
+      },
+    };
+  });
 }
 let playbackRetry: { station: Station } | null = null;
 
@@ -528,6 +545,8 @@ async function startPodcastPlayback(
     }
 
     const startEventGen = episodeEventGen;
+    const loadMarks = new Map<string, boolean>();
+    loadingMarks = loadMarks;
     const loading = playbackQueue
       ? playbackQueue.catch(() => null).then(() => (seq === playSeq ? load() : null))
       : load();
@@ -535,6 +554,7 @@ async function startPodcastPlayback(
     const clear = () => { if (playbackQueue === loading) playbackQueue = null; };
     void loading.then(clear, clear);
     const info = (await loading) as PodcastPlayInfo | null;
+    if (loadingMarks === loadMarks) loadingMarks = null;
     if (!info) return;
     if (seq !== playSeq) {
       void Service.reportPlaybackState("idle", info.sessionId).catch(() => {});
@@ -543,7 +563,18 @@ async function startPodcastPlayback(
     pendingPlayback = false;
     activeControlRequestId = null;
     const ephemeral = Boolean(info.ephemeral);
-    podcastSessionCompleted = Boolean(info.episode.completed);
+    const markedDuringLoad = !ephemeral ? loadMarks.get(info.episode.id) : undefined;
+    const effectiveEpisode =
+      markedDuringLoad !== undefined
+        ? {
+            ...info.episode,
+            completed: markedDuringLoad,
+            positionMs: markedDuringLoad
+              ? (info.episode.observedDurationMs || info.episode.durationMs || info.episode.positionMs)
+              : 0,
+          }
+        : info.episode;
+    podcastSessionCompleted = Boolean(effectiveEpisode.completed);
     podcastSessionEnded = false;
     podcastProgressSuppressed = false;
     const startMs =
@@ -554,7 +585,7 @@ async function startPodcastPlayback(
     useRadio.setState({
       mediaKind: "podcast",
       station: null,
-      episode: info.episode,
+      episode: effectiveEpisode,
       podcastShowSettings: info.showSettings,
       podcastOffline: info.offline,
       podcastEphemeral: ephemeral,
@@ -1771,18 +1802,17 @@ export const useRadio = create<RadioState>((set, get) => ({
     events.playbackRecovery.on(() => player.recover());
     events.sleepTimerChanged.on(applySleepTimer);
     void Service.getSleepTimer().then(applySleepTimer).catch(() => {});
+    events.podcastEpisodesMarked?.on((ev) => {
+      applyExplicitEpisodeMark(ev.episodeIds ?? [], Boolean(ev.played));
+    });
     events.podcastChanged.on((reason: string) => {
-      const fromMark = reason === "episodes_marked";
-      if (reason !== "episodes" && !fromMark && reason !== "queue" && reason !== "queue_cleared") {
+      if (reason !== "episodes" && reason !== "queue" && reason !== "queue_cleared") {
         return;
-      }
-      if (fromMark) {
-        podcastProgressEpoch++;
       }
       episodeEventGen++;
       const st = get();
       if (st.mediaKind !== "podcast" || !st.episode || st.podcastEphemeral) return;
-      refreshActiveEpisode(st.episode.id, st.sessionId, fromMark);
+      refreshActiveEpisode(st.episode.id, st.sessionId);
     });
 
     events.icyMeta.on(applyMetadata);
