@@ -129,81 +129,71 @@ func loadSettings(st *store.Store) Settings {
 	return saved.Settings
 }
 
+func inSet(v string, allowed ...string) bool {
+	for _, a := range allowed {
+		if v == a {
+			return true
+		}
+	}
+	return false
+}
+
+func inRange(v, lo, hi int) bool { return v >= lo && v <= hi }
+
 func (v Settings) validate() error {
 	for _, path := range []string{v.PodcastDownloadDir, v.SubtitleUvPath, v.SubtitleFfmpegPath} {
 		if strings.ContainsRune(path, 0) {
-			return errors.New("radio:invalidSettings")
+			return errInvalidSettings
 		}
 	}
-	if v.Language != "system" && v.Language != "en" && v.Language != "zh-CN" {
-		return errors.New("radio:invalidSettings")
-	}
-	if v.Appearance != "system" && v.Appearance != "light" && v.Appearance != "dark" {
-		return errors.New("radio:invalidSettings")
-	}
-	if v.Resume != "off" && v.Resume != "selection" && v.Resume != "play" {
-		return errors.New("radio:invalidSettings")
-	}
-	if v.CloseBehavior != "hide" && v.CloseBehavior != "quit" {
-		return errors.New("radio:invalidSettings")
-	}
-	if v.AutoSyncDays < 0 || v.AutoSyncDays > 365 {
-		return errors.New("radio:invalidSettings")
+	if !inSet(v.Language, "system", "en", "zh-CN") ||
+		!inSet(v.Appearance, "system", "light", "dark") ||
+		!inSet(v.Resume, "off", "selection", "play") ||
+		!inSet(v.CloseBehavior, "hide", "quit") ||
+		!inSet(v.SubtitleFontFamily, "system", "serif", "mono") ||
+		!inSet(v.CaptionOverlayBackground, "none", "translucent", "solid") ||
+		!inSet(v.CaptionOverlayLines, "current", "currentNext", "prevCurrent") ||
+		!inRange(v.AutoSyncDays, 0, 365) ||
+		!inRange(v.PodcastRefreshHours, 0, 168) ||
+		!inRange(v.PodcastMaxStorageMB, 0, 1_048_576) ||
+		!inRange(v.SubtitleThreads, 0, speech.MaxThreads) ||
+		!inRange(v.SubtitleMaxSegmentSecs, speech.MinSegmentSecs, speech.MaxSegmentSecs) ||
+		!inRange(v.SubtitleFontSize, 12, 24) ||
+		!inRange(v.CaptionOverlayFontSize, 16, 64) ||
+		!inRange(v.CaptionOverlayOpacity, 20, 100) ||
+		!inRange(v.ZenFontScale, 75, 200) ||
+		!model.ValidPodcastSpeed(v.PodcastSpeed) ||
+		len(v.CaptionOverlayToggleShortcut) > 64 || len(v.CaptionOverlayLockShortcut) > 64 {
+		return errInvalidSettings
 	}
 	if v.PodcastCountry != "" {
 		if _, err := podcast.NormalizeCountry(v.PodcastCountry, ""); err != nil {
-			return errors.New("radio:invalidSettings")
+			return errInvalidSettings
 		}
 	}
-	if v.PodcastRefreshHours < 0 || v.PodcastRefreshHours > 168 {
-		return errors.New("radio:invalidSettings")
-	}
-	if !model.ValidPodcastSpeed(v.PodcastSpeed) {
-		return errors.New("radio:invalidSettings")
-	}
-	if v.PodcastMaxStorageMB < 0 || v.PodcastMaxStorageMB > 1_048_576 {
-		return errors.New("radio:invalidSettings")
-	}
-	if err := speech.ValidateModel(v.SubtitleModel); err != nil {
-		return errors.New("radio:invalidSettings")
-	}
-	if err := speech.ValidateLanguage(v.SubtitleModel, v.SubtitleLanguage); err != nil {
-		return errors.New("radio:invalidSettings")
-	}
-	if v.SubtitleThreads < 0 || v.SubtitleThreads > speech.MaxThreads {
-		return errors.New("radio:invalidSettings")
-	}
-	if v.SubtitleMaxSegmentSecs < speech.MinSegmentSecs || v.SubtitleMaxSegmentSecs > speech.MaxSegmentSecs {
-		return errors.New("radio:invalidSettings")
-	}
-	if err := speech.ValidateMirrorURL(v.SubtitleModelMirror); err != nil {
-		return errors.New("radio:invalidSettings")
-	}
-	if v.SubtitleFontSize < 12 || v.SubtitleFontSize > 24 {
-		return errors.New("radio:invalidSettings")
-	}
-	if v.SubtitleFontFamily != "system" && v.SubtitleFontFamily != "serif" && v.SubtitleFontFamily != "mono" {
-		return errors.New("radio:invalidSettings")
-	}
-	if v.CaptionOverlayFontSize < 16 || v.CaptionOverlayFontSize > 64 {
-		return errors.New("radio:invalidSettings")
-	}
-	if v.CaptionOverlayOpacity < 20 || v.CaptionOverlayOpacity > 100 {
-		return errors.New("radio:invalidSettings")
-	}
-	if v.CaptionOverlayBackground != "none" && v.CaptionOverlayBackground != "translucent" && v.CaptionOverlayBackground != "solid" {
-		return errors.New("radio:invalidSettings")
-	}
-	if v.CaptionOverlayLines != "current" && v.CaptionOverlayLines != "currentNext" && v.CaptionOverlayLines != "prevCurrent" {
-		return errors.New("radio:invalidSettings")
-	}
-	if len(v.CaptionOverlayToggleShortcut) > 64 || len(v.CaptionOverlayLockShortcut) > 64 {
-		return errors.New("radio:invalidSettings")
-	}
-	if v.ZenFontScale < 75 || v.ZenFontScale > 200 {
-		return errors.New("radio:invalidSettings")
+	if speech.ValidateModel(v.SubtitleModel) != nil ||
+		speech.ValidateLanguage(v.SubtitleModel, v.SubtitleLanguage) != nil ||
+		speech.ValidateMirrorURL(v.SubtitleModelMirror) != nil {
+		return errInvalidSettings
 	}
 	return (network.Config{Mode: v.ProxyMode, URL: v.ProxyURL}).Validate()
+}
+
+func applyPtr[T any](dst *T, src *T) {
+	if src != nil {
+		*dst = *src
+	}
+}
+
+func applyTrim(dst *string, src *string, fallback string) {
+	if src == nil {
+		return
+	}
+	if v := strings.TrimSpace(*src); v != "" {
+		*dst = v
+	} else {
+		*dst = fallback
+	}
 }
 
 // GetSettings returns the current persisted settings.
@@ -232,48 +222,22 @@ func (s *Service) updateSettings(p SettingsPatch) (Settings, Settings, error) {
 		}
 	}()
 	next := s.settings
-	if p.Language != nil {
-		next.Language = *p.Language
-	}
-	if p.Appearance != nil {
-		next.Appearance = *p.Appearance
-	}
-	if p.Resume != nil {
-		next.Resume = *p.Resume
-	}
-	if p.AutoSyncDays != nil {
-		next.AutoSyncDays = *p.AutoSyncDays
-	}
-	if p.CloseBehavior != nil {
-		next.CloseBehavior = *p.CloseBehavior
-	}
-	if p.PlaybackAnimations != nil {
-		next.PlaybackAnimations = *p.PlaybackAnimations
-	}
-	if p.ProxyMode != nil {
-		next.ProxyMode = *p.ProxyMode
-	}
-	if p.ProxyURL != nil {
-		next.ProxyURL = strings.TrimSpace(*p.ProxyURL)
-	}
+	applyPtr(&next.Language, p.Language)
+	applyPtr(&next.Appearance, p.Appearance)
+	applyPtr(&next.Resume, p.Resume)
+	applyPtr(&next.AutoSyncDays, p.AutoSyncDays)
+	applyPtr(&next.CloseBehavior, p.CloseBehavior)
+	applyPtr(&next.PlaybackAnimations, p.PlaybackAnimations)
+	applyPtr(&next.ProxyMode, p.ProxyMode)
+	applyTrim(&next.ProxyURL, p.ProxyURL, "")
 	if p.PodcastCountry != nil {
 		next.PodcastCountry = strings.ToUpper(strings.TrimSpace(*p.PodcastCountry))
 	}
-	if p.PodcastRefreshHours != nil {
-		next.PodcastRefreshHours = *p.PodcastRefreshHours
-	}
-	if p.PodcastSpeed != nil {
-		next.PodcastSpeed = *p.PodcastSpeed
-	}
-	if p.PodcastAutoNext != nil {
-		next.PodcastAutoNext = *p.PodcastAutoNext
-	}
-	if p.PodcastDownloadDir != nil {
-		next.PodcastDownloadDir = strings.TrimSpace(*p.PodcastDownloadDir)
-	}
-	if p.PodcastMaxStorageMB != nil {
-		next.PodcastMaxStorageMB = *p.PodcastMaxStorageMB
-	}
+	applyPtr(&next.PodcastRefreshHours, p.PodcastRefreshHours)
+	applyPtr(&next.PodcastSpeed, p.PodcastSpeed)
+	applyPtr(&next.PodcastAutoNext, p.PodcastAutoNext)
+	applyTrim(&next.PodcastDownloadDir, p.PodcastDownloadDir, "")
+	applyPtr(&next.PodcastMaxStorageMB, p.PodcastMaxStorageMB)
 	if p.SubtitleModel != nil {
 		next.SubtitleModel = strings.TrimSpace(*p.SubtitleModel)
 		if p.SubtitleLanguage == nil {
@@ -285,71 +249,25 @@ func (s *Service) updateSettings(p SettingsPatch) (Settings, Settings, error) {
 			}
 		}
 	}
-	if p.SubtitleLanguage != nil {
-		next.SubtitleLanguage = strings.TrimSpace(*p.SubtitleLanguage)
-	}
-	if p.SubtitleThreads != nil {
-		next.SubtitleThreads = *p.SubtitleThreads
-	}
-	if p.SubtitleMaxSegmentSecs != nil {
-		next.SubtitleMaxSegmentSecs = *p.SubtitleMaxSegmentSecs
-	}
-	if p.SubtitleModelMirror != nil {
-		next.SubtitleModelMirror = strings.TrimSpace(*p.SubtitleModelMirror)
-	}
-	if p.SubtitleUvPath != nil {
-		v := strings.TrimSpace(*p.SubtitleUvPath)
-		if v == "" {
-			v = "uv"
-		}
-		next.SubtitleUvPath = v
-	}
-	if p.SubtitleFfmpegPath != nil {
-		v := strings.TrimSpace(*p.SubtitleFfmpegPath)
-		if v == "" {
-			v = "ffmpeg"
-		}
-		next.SubtitleFfmpegPath = v
-	}
-	if p.SubtitleShowBar != nil {
-		next.SubtitleShowBar = *p.SubtitleShowBar
-	}
-	if p.SubtitleFontSize != nil {
-		next.SubtitleFontSize = *p.SubtitleFontSize
-	}
-	if p.SubtitleFontFamily != nil {
-		next.SubtitleFontFamily = strings.TrimSpace(*p.SubtitleFontFamily)
-	}
-	if p.CaptionOverlayEnabled != nil {
-		next.CaptionOverlayEnabled = *p.CaptionOverlayEnabled
-	}
-	if p.CaptionOverlayLocked != nil {
-		next.CaptionOverlayLocked = *p.CaptionOverlayLocked
-	}
-	if p.CaptionOverlayFontSize != nil {
-		next.CaptionOverlayFontSize = *p.CaptionOverlayFontSize
-	}
-	if p.CaptionOverlayOpacity != nil {
-		next.CaptionOverlayOpacity = *p.CaptionOverlayOpacity
-	}
-	if p.CaptionOverlayBackground != nil {
-		next.CaptionOverlayBackground = strings.TrimSpace(*p.CaptionOverlayBackground)
-	}
-	if p.CaptionOverlayLines != nil {
-		next.CaptionOverlayLines = strings.TrimSpace(*p.CaptionOverlayLines)
-	}
-	if p.CaptionOverlayToggleShortcut != nil {
-		next.CaptionOverlayToggleShortcut = strings.TrimSpace(*p.CaptionOverlayToggleShortcut)
-	}
-	if p.CaptionOverlayLockShortcut != nil {
-		next.CaptionOverlayLockShortcut = strings.TrimSpace(*p.CaptionOverlayLockShortcut)
-	}
-	if p.ZenFontScale != nil {
-		next.ZenFontScale = *p.ZenFontScale
-	}
-	if p.ZenKeepAwake != nil {
-		next.ZenKeepAwake = *p.ZenKeepAwake
-	}
+	applyTrim(&next.SubtitleLanguage, p.SubtitleLanguage, "")
+	applyPtr(&next.SubtitleThreads, p.SubtitleThreads)
+	applyPtr(&next.SubtitleMaxSegmentSecs, p.SubtitleMaxSegmentSecs)
+	applyTrim(&next.SubtitleModelMirror, p.SubtitleModelMirror, "")
+	applyTrim(&next.SubtitleUvPath, p.SubtitleUvPath, "uv")
+	applyTrim(&next.SubtitleFfmpegPath, p.SubtitleFfmpegPath, "ffmpeg")
+	applyPtr(&next.SubtitleShowBar, p.SubtitleShowBar)
+	applyPtr(&next.SubtitleFontSize, p.SubtitleFontSize)
+	applyTrim(&next.SubtitleFontFamily, p.SubtitleFontFamily, "")
+	applyPtr(&next.CaptionOverlayEnabled, p.CaptionOverlayEnabled)
+	applyPtr(&next.CaptionOverlayLocked, p.CaptionOverlayLocked)
+	applyPtr(&next.CaptionOverlayFontSize, p.CaptionOverlayFontSize)
+	applyPtr(&next.CaptionOverlayOpacity, p.CaptionOverlayOpacity)
+	applyTrim(&next.CaptionOverlayBackground, p.CaptionOverlayBackground, "")
+	applyTrim(&next.CaptionOverlayLines, p.CaptionOverlayLines, "")
+	applyTrim(&next.CaptionOverlayToggleShortcut, p.CaptionOverlayToggleShortcut, "")
+	applyTrim(&next.CaptionOverlayLockShortcut, p.CaptionOverlayLockShortcut, "")
+	applyPtr(&next.ZenFontScale, p.ZenFontScale)
+	applyPtr(&next.ZenKeepAwake, p.ZenKeepAwake)
 	if err := next.validate(); err != nil {
 		return before, before, errInvalidSettings
 	}

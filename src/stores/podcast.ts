@@ -654,21 +654,36 @@ function replaySubMutationsOnChannel(
   return { ...ch, shows: ch.shows.map((it) => applyCompiledSubMutations(it, c)) };
 }
 
+const EMPTY_BROWSE_STATE = {
+  browseShowUrl: "",
+  browseShowFallbackUrl: "",
+  browseShowData: null,
+  browseShowLoading: false,
+  browseShowLoadingAll: false,
+  browseShowError: "",
+  browseShowSubscribing: false,
+} as const;
+
+const EMPTY_CHANNEL_AND_BROWSE_STATE = {
+  activeChannel: null,
+  activeChannelShows: [] as PodcastDirectoryItem[],
+  activeChannelLoading: false,
+  activeChannelError: "",
+  ...EMPTY_BROWSE_STATE,
+};
+
+function clearDiscoverBrowse() {
+  channelAbort?.abort();
+  channelAbort = null;
+  browseAbort?.abort();
+  browseAbort = null;
+  browseSeq++;
+}
+
 function replaySubMutationsOnSearch(search: PodcastSearchResult, startSeq: number): PodcastSearchResult {
   const compiled = compileSubMutations(startSeq);
   if (!compiled) return search;
-  return {
-    ...search,
-    shows: search.shows.map((it) => applyCompiledSubMutations(it, compiled)),
-    channels: search.channels.map((ch) => replaySubMutationsOnChannel(ch, startSeq, compiled)),
-    episodes: search.episodes.map((ep) => applyCompiledSubMutations(ep, compiled)),
-    topResults: search.topResults.map((tr) => ({
-      ...tr,
-      show: tr.show ? applyCompiledSubMutations(tr.show, compiled) : tr.show,
-      channel: tr.channel ? replaySubMutationsOnChannel(tr.channel, startSeq, compiled) : tr.channel,
-      episode: tr.episode ? applyCompiledSubMutations(tr.episode, compiled) : tr.episode,
-    })),
-  };
+  return mapDiscoverSearch(search, (it) => applyCompiledSubMutations(it, compiled))!;
 }
 
 function showIdentityKeys(item: PodcastDirectoryItem): string[] {
@@ -796,11 +811,28 @@ function findSeedMetadata(
   return {};
 }
 
-function annotateShowList(
-  items: PodcastDirectoryItem[],
-  urls: string[],
-  feedId: string,
-): PodcastDirectoryItem[] {
+function mapDiscoverSearch(
+  search: PodcastSearchResult | null,
+  mapItem: <T extends { feedUrl?: string; collectionViewUrl?: string; localFeedId?: string }>(item: T) => T,
+): PodcastSearchResult | null {
+  if (!search) return null;
+  const mapCh = (ch: PodcastDirectoryChannel): PodcastDirectoryChannel =>
+    !ch.shows || ch.shows.length === 0 ? ch : { ...ch, shows: ch.shows.map(mapItem) };
+  return {
+    ...search,
+    shows: search.shows.map(mapItem),
+    channels: search.channels.map(mapCh),
+    episodes: search.episodes.map(mapItem),
+    topResults: search.topResults.map((tr) => ({
+      ...tr,
+      show: tr.show ? mapItem(tr.show) : tr.show,
+      channel: tr.channel ? mapCh(tr.channel) : tr.channel,
+      episode: tr.episode ? mapItem(tr.episode) : tr.episode,
+    })),
+  };
+}
+
+function annotateShowList(items: PodcastDirectoryItem[], urls: string[], feedId: string): PodcastDirectoryItem[] {
   return items.map((it) => (matchesAnyURL(it, urls) ? { ...it, localFeedId: feedId } : it));
 }
 
@@ -808,59 +840,20 @@ function clearShowListFeed(items: PodcastDirectoryItem[], feedId: string): Podca
   return items.map((it) => (it.localFeedId === feedId ? { ...it, localFeedId: undefined } : it));
 }
 
-function annotateChannel(
-  ch: PodcastDirectoryChannel,
-  urls: string[],
-  feedId: string,
-): PodcastDirectoryChannel {
-  if (!ch.shows || ch.shows.length === 0) return ch;
-  return { ...ch, shows: annotateShowList(ch.shows, urls, feedId) };
+function annotateChannel(ch: PodcastDirectoryChannel, urls: string[], feedId: string): PodcastDirectoryChannel {
+  return !ch.shows || ch.shows.length === 0 ? ch : { ...ch, shows: annotateShowList(ch.shows, urls, feedId) };
 }
 
 function clearChannelFeed(ch: PodcastDirectoryChannel, feedId: string): PodcastDirectoryChannel {
-  if (!ch.shows || ch.shows.length === 0) return ch;
-  return { ...ch, shows: clearShowListFeed(ch.shows, feedId) };
+  return !ch.shows || ch.shows.length === 0 ? ch : { ...ch, shows: clearShowListFeed(ch.shows, feedId) };
 }
 
-function annotateDiscoverSearch(
-  search: PodcastSearchResult | null,
-  urls: string[],
-  feedId: string,
-): PodcastSearchResult | null {
-  if (!search) return null;
-  return {
-    ...search,
-    shows: annotateShowList(search.shows, urls, feedId),
-    channels: search.channels.map((ch) => annotateChannel(ch, urls, feedId)),
-    episodes: search.episodes.map((ep) => (matchesAnyURL(ep, urls) ? { ...ep, localFeedId: feedId } : ep)),
-    topResults: search.topResults.map((tr) => ({
-      ...tr,
-      show: tr.show && matchesAnyURL(tr.show, urls) ? { ...tr.show, localFeedId: feedId } : tr.show,
-      channel: tr.channel ? annotateChannel(tr.channel, urls, feedId) : tr.channel,
-      episode: tr.episode && matchesAnyURL(tr.episode, urls) ? { ...tr.episode, localFeedId: feedId } : tr.episode,
-    })),
-  };
+function annotateDiscoverSearch(search: PodcastSearchResult | null, urls: string[], feedId: string): PodcastSearchResult | null {
+  return mapDiscoverSearch(search, (it) => (matchesAnyURL(it, urls) ? { ...it, localFeedId: feedId } : it));
 }
 
-function clearDiscoverSearchFeed(
-  search: PodcastSearchResult | null,
-  feedId: string,
-): PodcastSearchResult | null {
-  if (!search) return null;
-  return {
-    ...search,
-    shows: clearShowListFeed(search.shows, feedId),
-    channels: search.channels.map((ch) => clearChannelFeed(ch, feedId)),
-    episodes: search.episodes.map((ep) =>
-      ep.localFeedId === feedId ? { ...ep, localFeedId: undefined } : ep,
-    ),
-    topResults: search.topResults.map((tr) => ({
-      ...tr,
-      show: tr.show?.localFeedId === feedId ? { ...tr.show, localFeedId: undefined } : tr.show,
-      channel: tr.channel ? clearChannelFeed(tr.channel, feedId) : tr.channel,
-      episode: tr.episode?.localFeedId === feedId ? { ...tr.episode, localFeedId: undefined } : tr.episode,
-    })),
-  };
+function clearDiscoverSearchFeed(search: PodcastSearchResult | null, feedId: string): PodcastSearchResult | null {
+  return mapDiscoverSearch(search, (it) => (it.localFeedId === feedId ? { ...it, localFeedId: undefined } : it));
 }
 
 const JOB_STATUS_RANK: Record<string, number> = {
@@ -1506,11 +1499,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
 
   loadCharts: async (opts) => {
     discoverAbort?.abort();
-    channelAbort?.abort();
-    channelAbort = null;
-    browseAbort?.abort();
-    browseAbort = null;
-    browseSeq++;
+    clearDiscoverBrowse();
     const ctrl = new AbortController();
     discoverAbort = ctrl;
     const startSeq = subMutationSeq;
@@ -1528,17 +1517,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       discoverViewSeq: viewSeq,
       discoverLoading: true,
       discoverError: "",
-      activeChannel: null,
-      activeChannelShows: [],
-      activeChannelLoading: false,
-      activeChannelError: "",
-      browseShowUrl: "",
-      browseShowFallbackUrl: "",
-      browseShowData: null,
-      browseShowLoading: false,
-      browseShowLoadingAll: false,
-      browseShowError: "",
-      browseShowSubscribing: false,
+      ...EMPTY_CHANNEL_AND_BROWSE_STATE,
     });
     try {
       const res = await callWithSignal(Service.podcastCharts, ctrl.signal, country, category, random ? 12 : 50, random);
@@ -1565,11 +1544,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       return;
     }
     discoverAbort?.abort();
-    channelAbort?.abort();
-    channelAbort = null;
-    browseAbort?.abort();
-    browseAbort = null;
-    browseSeq++;
+    clearDiscoverBrowse();
     const ctrl = new AbortController();
     discoverAbort = ctrl;
     const startSeq = subMutationSeq;
@@ -1585,17 +1560,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       discoverViewSeq: viewSeq,
       discoverLoading: true,
       discoverError: "",
-      activeChannel: null,
-      activeChannelShows: [],
-      activeChannelLoading: false,
-      activeChannelError: "",
-      browseShowUrl: "",
-      browseShowFallbackUrl: "",
-      browseShowData: null,
-      browseShowLoading: false,
-      browseShowLoadingAll: false,
-      browseShowError: "",
-      browseShowSubscribing: false,
+      ...EMPTY_CHANNEL_AND_BROWSE_STATE,
     });
     try {
       const res = await callWithSignal(Service.podcastSearchGrouped, ctrl.signal, trimmed, cc, 25);
@@ -1617,25 +1582,9 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   },
 
   openChannel: async (channel) => {
-    channelAbort?.abort();
-    channelAbort = null;
-    browseAbort?.abort();
-    browseAbort = null;
-    browseSeq++;
+    clearDiscoverBrowse();
     if (!channel) {
-      set({
-        activeChannel: null,
-        activeChannelShows: [],
-        activeChannelLoading: false,
-        activeChannelError: "",
-        browseShowUrl: "",
-        browseShowFallbackUrl: "",
-        browseShowData: null,
-        browseShowLoading: false,
-        browseShowLoadingAll: false,
-        browseShowError: "",
-        browseShowSubscribing: false,
-      });
+      set(EMPTY_CHANNEL_AND_BROWSE_STATE);
       return;
     }
     const startSeq = subMutationSeq;

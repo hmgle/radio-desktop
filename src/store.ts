@@ -384,10 +384,37 @@ function findStation(state: RadioState, uuid: string) {
   return state.station?.stationuuid === uuid ? state.station : state.items.find((item) => item.stationuuid === uuid);
 }
 
+function runPodcastSeek(get: () => RadioState, op: () => void) {
+  const s = get();
+  if (s.mediaKind !== "podcast" || !s.episode) return;
+  podcastProgressSuppressed = false;
+  op();
+  const targetMs = Math.max(0, Math.round(player.currentTimeSec() * 1000));
+  if (!s.podcastEphemeral) {
+    usePodcast.getState().followSubtitlePosition(s.episode.id, targetMs);
+  }
+  if (s.playState === "ready") {
+    pendingReadySeek = { episodeId: s.episode.id, positionMs: targetMs };
+    return;
+  }
+  void s.flushPodcastProgress(false);
+}
+
+function applyFavoriteState(uuid: string, favorite: boolean, save: { desired: boolean }) {
+  save.desired = favorite;
+  for (const favorites of favoriteReads.values()) favorites.set(uuid, favorite);
+  if (playbackRetry?.station.stationuuid === uuid) {
+    playbackRetry.station = { ...playbackRetry.station, favorite };
+  }
+  useRadio.setState((cur) => ({
+    items: cur.items.map((it) => (it.stationuuid === uuid ? { ...it, favorite } : it)),
+    station: cur.station?.stationuuid === uuid ? { ...cur.station, favorite } : cur.station,
+  }));
+}
+
 async function setStationFavoriteStrict(uuid: string, desired: boolean): Promise<void> {
   const st = useRadio.getState();
-  const current = findStation(st, uuid);
-  const prevConfirmed = current?.favorite ?? !desired;
+  const prevConfirmed = findStation(st, uuid)?.favorite ?? !desired;
   const save = favoriteSaves.get(uuid) ?? {
     queue: Promise.resolve(),
     confirmed: prevConfirmed,
@@ -396,18 +423,7 @@ async function setStationFavoriteStrict(uuid: string, desired: boolean): Promise
   };
   favoriteSaves.set(uuid, save);
   const revision = ++save.revision;
-  const apply = (favorite: boolean) => {
-    save.desired = favorite;
-    for (const favorites of favoriteReads.values()) favorites.set(uuid, favorite);
-    if (playbackRetry?.station.stationuuid === uuid) {
-      playbackRetry.station = { ...playbackRetry.station, favorite };
-    }
-    useRadio.setState((cur) => ({
-      items: cur.items.map((it) => (it.stationuuid === uuid ? { ...it, favorite } : it)),
-      station: cur.station?.stationuuid === uuid ? { ...cur.station, favorite } : cur.station,
-    }));
-  };
-  apply(desired);
+  applyFavoriteState(uuid, desired, save);
   let opErr: unknown = null;
   save.queue = save.queue.then(async () => {
     try {
@@ -416,9 +432,7 @@ async function setStationFavoriteStrict(uuid: string, desired: boolean): Promise
       save.confirmed = desired;
     } catch (e) {
       opErr = e;
-      if (save.revision === revision) {
-        apply(save.confirmed);
-      }
+      if (save.revision === revision) applyFavoriteState(uuid, save.confirmed, save);
     } finally {
       if (save.revision === revision) {
         favoriteSaves.delete(uuid);
@@ -1488,43 +1502,8 @@ export const useRadio = create<RadioState>((set, get) => ({
     set({ pendingDeepLink: null, resolvedDeepLinkEpisode: null, deepLinkBusy: false });
   },
 
-  seekPodcast: (seconds) => {
-    const s = get();
-    if (s.mediaKind !== "podcast" || !s.episode) return;
-    podcastProgressSuppressed = false;
-    player.seek(seconds);
-    const targetMs = Math.max(0, Math.round(player.currentTimeSec() * 1000));
-    if (!s.podcastEphemeral) {
-      usePodcast.getState().followSubtitlePosition(s.episode.id, targetMs);
-    }
-    if (s.playState === "ready") {
-      pendingReadySeek = {
-        episodeId: s.episode.id,
-        positionMs: targetMs,
-      };
-      return;
-    }
-    void s.flushPodcastProgress(false);
-  },
-
-  skipPodcast: (deltaSeconds) => {
-    const s = get();
-    if (s.mediaKind !== "podcast" || !s.episode) return;
-    podcastProgressSuppressed = false;
-    player.skipBy(deltaSeconds);
-    const targetMs = Math.max(0, Math.round(player.currentTimeSec() * 1000));
-    if (!s.podcastEphemeral) {
-      usePodcast.getState().followSubtitlePosition(s.episode.id, targetMs);
-    }
-    if (s.playState === "ready") {
-      pendingReadySeek = {
-        episodeId: s.episode.id,
-        positionMs: targetMs,
-      };
-      return;
-    }
-    void s.flushPodcastProgress(false);
-  },
+  seekPodcast: (seconds) => runPodcastSeek(get, () => player.seek(seconds)),
+  skipPodcast: (deltaSeconds) => runPodcastSeek(get, () => player.skipBy(deltaSeconds)),
 
   setPodcastRate: (rate) => {
     const clamped = Math.min(3.0, Math.max(0.5, Math.round(rate * 100) / 100));
@@ -1629,18 +1608,7 @@ export const useRadio = create<RadioState>((set, get) => ({
     const optimistic = !save.desired;
     favoriteSaves.set(uuid, save);
     const revision = ++save.revision;
-    const apply = (favorite: boolean) => {
-      save.desired = favorite;
-      for (const favorites of favoriteReads.values()) favorites.set(uuid, favorite);
-      if (playbackRetry?.station.stationuuid === uuid) {
-        playbackRetry.station = { ...playbackRetry.station, favorite };
-      }
-      set((st) => ({
-        items: st.items.map((it) => (it.stationuuid === uuid ? { ...it, favorite } : it)),
-        station: st.station?.stationuuid === uuid ? { ...st.station, favorite } : st.station,
-      }));
-    };
-    apply(optimistic);
+    applyFavoriteState(uuid, optimistic, save);
     save.queue = save.queue.then(async () => {
       try {
         if (optimistic) await Service.addFavorite(uuid);
@@ -1649,7 +1617,7 @@ export const useRadio = create<RadioState>((set, get) => ({
       } catch (e) {
         console.error("favorite failed", e);
         if (save.revision === revision) {
-          apply(save.confirmed);
+          applyFavoriteState(uuid, save.confirmed, save);
           notifyError(e, () => {
             const s = get();
             const cur = findStation(s, uuid) ?? { ...station, favorite: save.confirmed };

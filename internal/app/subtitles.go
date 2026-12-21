@@ -258,9 +258,9 @@ func (s *Service) emitSpeechTask(p speech.TaskProgress) {
 // ---- Speech Runtime & Models IPC ----
 
 // SpeechDoctor inspects platform support, ffmpeg, native sherpa-onnx runtime, and selected model.
-// Registers as a reader under ctrl.mu so async setup/install tasks do not race into
-// spurious ErrBusy while Doctor holds the shared filesystem lock.
 func (s *Service) SpeechDoctor(ctx context.Context) speech.DoctorReport {
+	// Register as a reader under ctrl.mu so async setup/install tasks do not race
+	// into spurious ErrBusy while Doctor holds the shared filesystem lock.
 	ctrl := s.ensureSubtitles()
 	ctrl.mu.Lock()
 	ctrl.verifying++
