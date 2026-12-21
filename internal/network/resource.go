@@ -241,11 +241,16 @@ func (r *relay) requestDetected(req *http.Request, target *url.URL, kind resourc
 	return resourcePlaylist, resp, observation, err
 }
 
+func responseMIME(resp *http.Response) string {
+	mime, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
+	return strings.ToLower(strings.TrimSpace(mime))
+}
+
 func cacheableBinaryResponse(resp *http.Response) bool {
 	if body, ok := resp.Body.(*probeBody); ok && errorPagePrefix(body.prefix) {
 		return false
 	}
-	typeName := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
+	typeName := responseMIME(resp)
 	// A successful HTML/JSON/text error page is not evidence of binary
 	// media. Unrecognized types stay eligible for a later bounded probe.
 	switch typeName {
@@ -288,16 +293,19 @@ func (r *relay) probe(req *http.Request, target *url.URL, timeout time.Duration)
 				resp.Body.Close()
 				return probeError(peekErr)
 			}
-			trimmed := prefix
 			if len(prefix) >= 3 && prefix[0] == 0xef && prefix[1] == 0xbb && prefix[2] == 0xbf {
-				bomPrefix, bomErr := body.Peek(10)
-				if bomErr != nil && bomErr != io.EOF {
-					resp.Body.Close()
-					return probeError(bomErr)
-				}
-				trimmed = bomPrefix[3:]
+				prefix, peekErr = body.Peek(10)
+				prefix = prefix[3:]
+			} else if body.Buffered() == 7 && string(prefix[4:]) == "fty" && needsAudioHeader(responseMIME(resp)) {
+				// A split M4A ftyp signature needs one more byte. Other live
+				// streams can start as soon as the HLS check completes.
+				prefix, peekErr = body.Peek(8)
 			}
-			if !strings.HasPrefix(string(trimmed), "#EXTM3U") {
+			if peekErr != nil && peekErr != io.EOF {
+				resp.Body.Close()
+				return probeError(peekErr)
+			}
+			if !strings.HasPrefix(string(prefix), "#EXTM3U") {
 				kind = resourceBinary
 			}
 		}

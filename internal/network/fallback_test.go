@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"radio-desktop/internal/buildinfo"
@@ -110,6 +111,43 @@ func TestPlaybackFallbackStreamsAfterTwoRedirects(t *testing.T) {
 	}
 	if probes.Load() != 1 || ranges.Load() != 4 {
 		t.Fatalf("GETs %d ranges %d", probes.Load(), ranges.Load())
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestFallbackSplitAudioHeader(t *testing.T) {
+	const first = "\x00\x00\x00\x1cfty"
+	for _, tc := range []struct{ name, mime, prefix, rest, want string }{
+		{"M4A", "application/octet-stream", first, "pM4A ", "media"},
+		{"binary", "Binary/Octet-Stream; charset=binary", first, "pM4A ", "media"},
+		{"missing MIME", "", first, "pM4A ", "media"},
+		{"different box", "application/octet-stream", first, "x", "non-media"},
+		{"short body", "application/octet-stream", first, "", "non-media"},
+		{"live MP3", "application/octet-stream", "ID3live", "", "media"},
+		{"audio MIME", "audio/mpeg", first, "", "media"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := session(t, "direct", "")
+			s.relay.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				// Force a read boundary after seven bytes, independent of TCP buffering.
+				var tail io.Reader = strings.NewReader(tc.rest)
+				if tc.want == "media" && tc.rest == "" {
+					tail = iotest.ErrReader(io.ErrUnexpectedEOF)
+				}
+				return &http.Response{
+					Request: req, StatusCode: http.StatusOK,
+					Header: http.Header{"Content-Type": {tc.mime}},
+					Body:   io.NopCloser(io.MultiReader(strings.NewReader(tc.prefix), tail)),
+				}, nil
+			})
+			got := s.ResolvePlaybackFallback(t.Context(), "https://station.invalid/stream")
+			if got.Kind != tc.want {
+				t.Fatalf("got %q, want %q", got.Kind, tc.want)
+			}
+		})
 	}
 }
 

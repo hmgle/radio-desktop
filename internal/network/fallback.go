@@ -132,20 +132,21 @@ func errorPagePrefix(prefix []byte) bool {
 	return true
 }
 
+func needsAudioHeader(mime string) bool {
+	return mime == "" || mime == "binary/octet-stream" || mime == "application/octet-stream"
+}
+
 func probedAudio(resp *http.Response) bool {
 	body, ok := resp.Body.(*probeBody)
 	if !ok || errorPagePrefix(body.prefix) {
 		return false
 	}
-	mime := strings.ToLower(strings.TrimSpace(strings.SplitN(resp.Header.Get("Content-Type"), ";", 2)[0]))
-	switch mime {
-	case "application/ogg", "application/mp4":
-		return true
-	case "", "binary/octet-stream", "application/octet-stream":
+	mime := responseMIME(resp)
+	if needsAudioHeader(mime) {
 		return media.LooksLikeAudioHeader(body.prefix)
-	default:
-		return strings.HasPrefix(mime, "audio/") && !strings.Contains(mime, "mpegurl")
 	}
+	return mime == "application/ogg" || mime == "application/mp4" ||
+		strings.HasPrefix(mime, "audio/") && !strings.Contains(mime, "mpegurl")
 }
 
 // A local path prefix correlates WebView errors with one native audio load.
