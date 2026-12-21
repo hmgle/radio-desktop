@@ -11,6 +11,8 @@ import type {
 } from "../../mygo";
 
 const serviceMock = vi.hoisted(() => ({
+  nextCaptionPublisher: vi.fn().mockResolvedValue(1),
+  getCaptionOverlayState: vi.fn().mockResolvedValue({ open: false, locked: false }),
   podcastListFeeds: vi.fn().mockResolvedValue([]),
   podcastRefresh: vi.fn().mockResolvedValue([]),
   podcastLibrary: vi.fn().mockResolvedValue({ items: [], total: 0, offset: 0, hasMore: false }),
@@ -70,6 +72,7 @@ vi.mock("mygo-runtime", () => ({
 vi.mock("../../mygo", () => ({
   Service: serviceMock,
   events: {
+    overlayState: { on: vi.fn(() => () => {}) },
     sleepTimerChanged: { on: vi.fn(() => () => {}) },
     podcastBookmarksChanged: { on: vi.fn(() => () => {}) },
     podcastChanged: { on: vi.fn(() => () => {}) },
