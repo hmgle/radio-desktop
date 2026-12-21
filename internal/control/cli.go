@@ -86,6 +86,12 @@ func RunCLI(args []string, opts CLIOptions) int {
 		return runSeekAbsolute(ctx, client, rest, stdout, stderr, jsonOut)
 	case "rate":
 		return runRate(ctx, client, rest, stdout, stderr, jsonOut)
+	case "volume":
+		return runVolume(ctx, client, rest, stdout, stderr, jsonOut)
+	case "mute":
+		return runMute(ctx, client, true, rest, stdout, stderr, jsonOut)
+	case "unmute":
+		return runMute(ctx, client, false, rest, stdout, stderr, jsonOut)
 	case "sleep":
 		return runSleep(ctx, client, rest, stdout, stderr, jsonOut)
 	case "status":
@@ -269,6 +275,66 @@ func runRate(ctx context.Context, client *Client, args []string, stdout, stderr 
 	}
 	if res.Status != nil {
 		fmt.Fprintln(stdout, formatStatusLine(*res.Status))
+	}
+	return 0
+}
+
+func runVolume(ctx context.Context, client *Client, args []string, stdout, stderr io.Writer, jsonOut bool) int {
+	params, pos, err := parseGuardFlags(args)
+	if err != nil {
+		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
+	}
+	if params.IfIdle {
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "--if-idle is not valid for volume"), 2)
+	}
+	if len(pos) != 1 {
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "volume requires an integer level between 0 and 100"), 2)
+	}
+	v, err := strconv.Atoi(pos[0])
+	if err != nil || v < 0 || v > 100 {
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid volume %q (expected 0..100)", pos[0])), 2)
+	}
+	params.Volume = &v
+	var res PlaybackCommandResult
+	if _, err := client.Call(ctx, "playback.volume", params, &res); err != nil {
+		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
+	}
+	if jsonOut {
+		return writeJSON(stdout, res)
+	}
+	if res.Status != nil {
+		fmt.Fprintln(stdout, formatStatusLine(*res.Status))
+	} else {
+		fmt.Fprintf(stdout, "volume=%d\n", v)
+	}
+	return 0
+}
+
+func runMute(ctx context.Context, client *Client, muted bool, args []string, stdout, stderr io.Writer, jsonOut bool) int {
+	params, pos, err := parseGuardFlags(args)
+	if err != nil {
+		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
+	}
+	if params.IfIdle {
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "--if-idle is not valid for mute/unmute"), 2)
+	}
+	if len(pos) > 0 {
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "mute/unmute takes no positional arguments"), 2)
+	}
+	params.Muted = &muted
+	var res PlaybackCommandResult
+	if _, err := client.Call(ctx, "playback.mute", params, &res); err != nil {
+		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
+	}
+	if jsonOut {
+		return writeJSON(stdout, res)
+	}
+	if res.Status != nil {
+		fmt.Fprintln(stdout, formatStatusLine(*res.Status))
+	} else if muted {
+		fmt.Fprintln(stdout, "muted")
+	} else {
+		fmt.Fprintln(stdout, "unmuted")
 	}
 	return 0
 }
@@ -961,6 +1027,9 @@ Playback commands:
   seek <+15s|-15s> [--session-id ID]       Relative seek on podcasts (signed offset required)
   seek-to <90s|01:30> [--session-id ID]    Absolute seek on podcasts
   rate <0.5..3.0> [--session-id ID]        Set podcast playback speed (persists podcastSpeed, matching UI [ / ])
+  volume <0..100> [--session-id ID]        Set live playback volume (persists volume preference)
+  mute [--session-id ID]                   Mute live playback
+  unmute [--session-id ID]                 Unmute live playback
   sleep get                                Inspect current sleep timer
   sleep set --minutes <1..1440>            Start or replace countdown sleep timer
   sleep set --end-of-episode [--session-id ID]

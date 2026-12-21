@@ -290,6 +290,32 @@ func (m *mcpServer) allTools() []mcpToolDef {
 			},
 		},
 		{
+			Name:        "set_volume",
+			Description: "Set live playback volume (0 to 100). Persists volume preference and updates muted when volume is 0.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"volume":            map[string]any{"type": "integer", "minimum": 0, "maximum": 100},
+					"expectedSessionId": map[string]any{"type": "integer", "minimum": 0},
+				},
+				"required":             []string{"volume"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        "set_muted",
+			Description: "Explicitly mute or unmute live playback. Unmuting at volume 0 restores the previous non-zero volume.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"muted":             map[string]any{"type": "boolean"},
+					"expectedSessionId": map[string]any{"type": "integer", "minimum": 0},
+				},
+				"required":             []string{"muted"},
+				"additionalProperties": false,
+			},
+		},
+		{
 			Name:        "play_station",
 			Description: "Play a radio station by stationUuid. Supports expectedSessionId and ifIdle guards.",
 			InputSchema: map[string]any{
@@ -708,7 +734,7 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 			}
 		}
 		rpcParams = p
-	case "play", "pause", "stop", "seek_relative", "seek_to", "set_rate", "play_station":
+	case "play", "pause", "stop", "seek_relative", "seek_to", "set_rate", "set_volume", "set_muted", "play_station":
 		var args struct {
 			ExpectedSessionID *uint64  `json:"expectedSessionId"`
 			SessionID         *uint64  `json:"sessionId"`
@@ -716,12 +742,20 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 			DeltaMs           *int64   `json:"deltaMs"`
 			PositionMs        *int64   `json:"positionMs"`
 			Rate              *float64 `json:"rate"`
+			Volume            *int     `json:"volume"`
+			Muted             *bool    `json:"muted"`
 			StationUUID       string   `json:"stationUuid"`
 		}
 		if len(rawArgs) > 0 && string(rawArgs) != "null" {
 			if err := json.Unmarshal(rawArgs, &args); err != nil {
 				return mcpToolResult(nil, NewError(CodeInvalidArgument, err.Error()))
 			}
+		}
+		if name == "set_volume" && (args.Volume == nil || *args.Volume < 0 || *args.Volume > 100) {
+			return mcpToolResult(nil, NewError(CodeInvalidArgument, "volume must be an integer between 0 and 100"))
+		}
+		if name == "set_muted" && args.Muted == nil {
+			return mcpToolResult(nil, NewError(CodeInvalidArgument, "muted boolean is required"))
 		}
 		expected := args.ExpectedSessionID
 		if expected == nil {
@@ -733,6 +767,8 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 			DeltaMs:           args.DeltaMs,
 			PositionMs:        args.PositionMs,
 			Rate:              args.Rate,
+			Volume:            args.Volume,
+			Muted:             args.Muted,
 			StationUUID:       args.StationUUID,
 		}
 	case "add_favorite", "remove_favorite":

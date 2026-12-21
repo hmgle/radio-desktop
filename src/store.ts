@@ -150,6 +150,7 @@ interface RadioState {
   flushPodcastProgress: (completed?: boolean) => Promise<void>;
   togglePlay: () => void;
   setVolume: (v: number) => void;
+  setMuted: (muted: boolean) => void;
   toggleMute: () => void;
   flushVolume: () => Promise<void>;
   toggleFavorite: (station: Station) => Promise<void>;
@@ -179,6 +180,7 @@ let podcastSessionCompleted = false;
 let podcastSessionEnded = false;
 let pendingReadySeek: { episodeId: string; positionMs: number } | null = null;
 let lastNonZeroVolume = 80;
+let volumeTouched = false;
 let playbackRetry: { station: Station } | null = null;
 
 function reportPlayback(send: () => Promise<void>) {
@@ -563,6 +565,8 @@ export function samplePlaybackStatus(): PlaybackStatus {
     positionMs,
     durationMs,
     rate,
+    volume: s.volume,
+    muted: s.muted,
     capabilities: {
       canPlay: effectiveState !== "playing" && effectiveState !== "connecting",
       canPause: effectiveState === "playing" || effectiveState === "connecting",
@@ -695,6 +699,34 @@ export async function handleControlRequest(req: ControlFrontendRequest): Promise
         };
       }
       s.setPodcastRate(rate);
+      return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
+    }
+    case "playback.volume": {
+      const vol = req.volume;
+      if (vol === undefined || !Number.isInteger(vol) || vol < 0 || vol > 100) {
+        return {
+          requestId: req.requestId,
+          ok: false,
+          errorCode: "invalid_argument",
+          errorMessage: "volume must be an integer between 0 and 100",
+        };
+      }
+      s.setVolume(vol);
+      await useRadio.getState().flushVolume();
+      return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
+    }
+    case "playback.mute": {
+      const muted = req.muted;
+      if (typeof muted !== "boolean") {
+        return {
+          requestId: req.requestId,
+          ok: false,
+          errorCode: "invalid_argument",
+          errorMessage: "muted boolean is required",
+        };
+      }
+      s.setMuted(muted);
+      await useRadio.getState().flushVolume();
       return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
     }
     case "episodes.play": {
@@ -1373,6 +1405,7 @@ export const useRadio = create<RadioState>((set, get) => ({
   },
 
   setVolume: (volume) => {
+    volumeTouched = true;
     volume = Math.min(100, Math.max(0, Math.round(volume)));
     if (volume > 0) lastNonZeroVolume = volume;
     set({ volume, muted: volume === 0 });
@@ -1383,20 +1416,26 @@ export const useRadio = create<RadioState>((set, get) => ({
     volumeTimer = setTimeout(() => void get().flushVolume(), 500);
   },
 
-  toggleMute: () => {
+  setMuted: (muted) => {
+    volumeTouched = true;
     const s = get();
-    if (s.muted || s.volume === 0) {
-      if (s.volume === 0) {
-        s.setVolume(lastNonZeroVolume > 0 ? lastNonZeroVolume : 80);
-      } else {
-        set({ muted: false });
-        player.setMuted(false);
-      }
-    } else {
+    if (muted) {
       if (s.volume > 0) lastNonZeroVolume = s.volume;
       set({ muted: true });
       player.setMuted(true);
+      return;
     }
+    if (s.volume === 0) {
+      s.setVolume(lastNonZeroVolume > 0 ? lastNonZeroVolume : 80);
+    } else {
+      set({ muted: false });
+      player.setMuted(false);
+    }
+  },
+
+  toggleMute: () => {
+    const s = get();
+    s.setMuted(!(s.muted || s.volume === 0));
   },
 
   flushVolume: async () => {
@@ -1678,16 +1717,20 @@ export const useRadio = create<RadioState>((set, get) => ({
       await useSettings.getState().load();
       const resume = useSettings.getState().value.resume;
       const status = await Service.getStatus();
-      let volume = status.volume;
-      try {
-        const saved = localStorage.getItem(VOLUME_KEY);
-        if (saved !== null && /^\d+$/.test(saved) && Number(saved) <= 100) volume = Number(saved);
-      } catch { /* storage may be unavailable */ }
-      if (volume > 0) lastNonZeroVolume = volume;
-      set({ volume, muted: volume === 0, status });
-      player.setMuted(volume === 0);
-      player.setVolume(volume);
-      if (volume !== status.volume) void Service.setVolume(volume).catch(() => {});
+      if (!volumeTouched) {
+        let volume = status.volume;
+        try {
+          const saved = localStorage.getItem(VOLUME_KEY);
+          if (saved !== null && /^\d+$/.test(saved) && Number(saved) <= 100) volume = Number(saved);
+        } catch { /* storage may be unavailable */ }
+        if (volume > 0) lastNonZeroVolume = volume;
+        set({ volume, muted: volume === 0, status });
+        player.setMuted(volume === 0);
+        player.setVolume(volume);
+        if (volume !== status.volume) void Service.setVolume(volume).catch(() => {});
+      } else {
+        set({ status });
+      }
 
       const validSources: Source[] = [
         "all", "favorites", "history", "custom",

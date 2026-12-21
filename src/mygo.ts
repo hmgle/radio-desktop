@@ -35,6 +35,8 @@ export interface ControlFrontendRequest {
   deltaMs?: number;
   positionMs?: number;
   rate?: number;
+  volume?: number;
+  muted?: boolean;
   stationUuid?: string;
   episodeId?: string;
   startAtMs?: number;
@@ -186,6 +188,8 @@ export interface PlaybackStatus {
   positionMs: number | null;
   durationMs: number | null;
   rate: number | null;
+  volume: number | null;
+  muted: boolean | null;
   capabilities: PlaybackCapabilities;
   sessionId: number | null;
   requestId?: string;
@@ -1092,7 +1096,7 @@ export const Service = {
   setFullScreen: bind<[boolean], void>("Service.SetFullScreen", (on: boolean) => [on]),
   /** SetLastSource remembers the selected station list for startup restoration. */
   setLastSource: bind<[string], void>("Service.SetLastSource", (source: string) => [source]),
-  /** SetSleepTimer replaces the countdown. Zero cancels it. */
+  /** SetSleepTimer replaces the countdown (1..1440 minutes). Zero cancels it. */
   setSleepTimer: bind<[number], SleepTimer>("Service.SetSleepTimer", (minutes: number) => [minutes]),
   /**
    * SetSleepTimerEnd arms the sleep timer to stop playback at the end of the

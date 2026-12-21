@@ -95,6 +95,8 @@ func TestClientMethodCoverage(t *testing.T) {
 		"playback.seek":        {"seek +5s", `{"deltaMs":5000}`},
 		"playback.seek_to":     {"seek-to 3", `{"positionMs":3000}`},
 		"playback.rate":          {"rate 2", `{"rate":2}`},
+		"playback.volume":        {"volume 45", `{"volume":45}`},
+		"playback.mute":          {"mute", `{"muted":true}`},
 		"sleep.get":              {"sleep get", "{}"},
 		"sleep.set":              {"sleep set --minutes 25", `{"minutes":25}`},
 		"sleep.cancel":           {"sleep cancel", "{}"},

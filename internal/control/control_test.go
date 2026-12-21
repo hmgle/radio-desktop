@@ -79,6 +79,8 @@ type fakeBackend struct {
 	mu       sync.Mutex
 	posMs    int64
 	rate     float64
+	volume   int
+	muted    bool
 	state    string
 	session  uint64
 	subs     []chan PlaybackStatus
@@ -86,7 +88,7 @@ type fakeBackend struct {
 }
 
 func newFakeBackend() *fakeBackend {
-	return &fakeBackend{posMs: 60_000, rate: 1.0, state: "playing", session: 42}
+	return &fakeBackend{posMs: 60_000, rate: 1.0, volume: 80, state: "playing", session: 42}
 }
 
 func (f *fakeBackend) AppVersion() string     { return "0.7.5" }
@@ -99,6 +101,8 @@ func (f *fakeBackend) snapshotLocked() PlaybackStatus {
 	pos := f.posMs
 	dur := int64(180_000)
 	rate := f.rate
+	vol := f.volume
+	muted := f.muted
 	sid := f.session
 	return PlaybackStatus{
 		MediaKind:  &mk,
@@ -108,6 +112,8 @@ func (f *fakeBackend) snapshotLocked() PlaybackStatus {
 		PositionMs: &pos,
 		DurationMs: &dur,
 		Rate:       &rate,
+		Volume:     &vol,
+		Muted:      &muted,
 		Capabilities: PlaybackCapabilities{
 			CanPlay:    f.state != "playing",
 			CanPause:   f.state == "playing",
@@ -152,6 +158,14 @@ func (f *fakeBackend) PlaybackCommand(_ context.Context, method string, params P
 		f.posMs = *params.PositionMs
 	case "playback.rate":
 		f.rate = *params.Rate
+	case "playback.volume":
+		f.volume = *params.Volume
+		f.muted = f.volume == 0
+	case "playback.mute":
+		f.muted = *params.Muted
+		if !f.muted && f.volume == 0 {
+			f.volume = 80
+		}
 	case "playback.pause":
 		f.state = "paused"
 	case "playback.play":

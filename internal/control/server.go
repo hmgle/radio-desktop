@@ -296,7 +296,7 @@ func (s *Server) dispatch(ctx context.Context, req rawRequest) Response {
 		}
 		return s.okResponse(req.ID, st)
 	case "playback.play", "playback.pause", "playback.stop", "playback.toggle",
-		"playback.seek", "playback.seek_to", "playback.rate":
+		"playback.seek", "playback.seek_to", "playback.rate", "playback.volume", "playback.mute":
 		var params PlaybackCommandParams
 		if len(req.Params) > 0 && string(req.Params) != "null" {
 			if err := json.Unmarshal(req.Params, &params); err != nil {
@@ -384,6 +384,8 @@ func playbackStatusSemanticallyEqual(a, b PlaybackStatus) bool {
 		ptrEqual(a.PositionMs, b.PositionMs) &&
 		ptrEqual(a.DurationMs, b.DurationMs) &&
 		ptrEqual(a.Rate, b.Rate) &&
+		ptrEqual(a.Volume, b.Volume) &&
+		ptrEqual(a.Muted, b.Muted) &&
 		ptrEqual(a.SessionID, b.SessionID) &&
 		ptrEqual(a.RequestID, b.RequestID)
 }

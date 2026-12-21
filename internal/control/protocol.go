@@ -124,6 +124,8 @@ type PlaybackStatus struct {
 	PositionMs   *int64               `json:"positionMs"`
 	DurationMs   *int64               `json:"durationMs"`
 	Rate         *float64             `json:"rate"`
+	Volume       *int                 `json:"volume"`
+	Muted        *bool                `json:"muted"`
 	Capabilities PlaybackCapabilities `json:"capabilities"`
 	SessionID    *uint64              `json:"sessionId"`
 	RequestID    *string              `json:"requestId,omitempty"`
@@ -138,6 +140,8 @@ type PlaybackCommandParams struct {
 	DeltaMs           *int64   `json:"deltaMs,omitempty"`
 	PositionMs        *int64   `json:"positionMs,omitempty"`
 	Rate              *float64 `json:"rate,omitempty"`
+	Volume            *int     `json:"volume,omitempty"`
+	Muted             *bool    `json:"muted,omitempty"`
 	StationUUID       string   `json:"stationUuid,omitempty"`
 }
 

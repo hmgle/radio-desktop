@@ -676,7 +676,7 @@ func TestRegisteredApplicationHandlers(t *testing.T) {
 	// Pin the v1 client contract independently of the registry, including
 	// group names, behavior flags, and the transcript.get alias.
 	want := []string{
-		"playback", "status.follow", "guards.session", "guards.ifIdle", "sleep",
+		"playback", "playback.volume", "playback.mute", "status.follow", "guards.session", "guards.ifIdle", "sleep",
 		"links.resolve", "stations.search", "stations.play", "favorites",
 		"episodes.search", "episodes.query", "episodes.get", "episodes.play",
 		"episodes.save", "episodes.mark", "episodes.dismiss_inbox",

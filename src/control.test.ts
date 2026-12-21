@@ -319,4 +319,62 @@ describe("frontend control IPC handler", () => {
     expect(usePodcast.getState().queue).toEqual([]);
     expect(useRadio.getState().podcastExplicitNextIds).toEqual([]);
   });
+
+  it("playback.volume and playback.mute update audio, persistence, and status snapshot", async () => {
+    const { handleControlRequest, useRadio } = await import("./store");
+    const { Service } = await import("./mygo");
+    const { player } = await import("./player");
+
+    vi.mocked(Service.setVolume).mockClear();
+    const resVol = await handleControlRequest({
+      requestId: "vol-1",
+      method: "playback.volume",
+      volume: 35,
+    });
+    expect(resVol.ok).toBe(true);
+    expect(resVol.status?.volume).toBe(35);
+    expect(resVol.status?.muted).toBe(false);
+    expect(useRadio.getState().volume).toBe(35);
+    expect(player.setVolume).toHaveBeenLastCalledWith(35);
+    expect(Service.setVolume).toHaveBeenLastCalledWith(35);
+
+    const resMute = await handleControlRequest({
+      requestId: "mute-1",
+      method: "playback.mute",
+      muted: true,
+    });
+    expect(resMute.ok).toBe(true);
+    expect(resMute.status?.volume).toBe(35);
+    expect(resMute.status?.muted).toBe(true);
+    expect(player.setMuted).toHaveBeenLastCalledWith(true);
+
+    const resUnmute = await handleControlRequest({
+      requestId: "mute-2",
+      method: "playback.mute",
+      muted: false,
+    });
+    expect(resUnmute.ok).toBe(true);
+    expect(resUnmute.status?.volume).toBe(35);
+    expect(resUnmute.status?.muted).toBe(false);
+    expect(player.setMuted).toHaveBeenLastCalledWith(false);
+
+    // Setting volume to 0 mutes; unmuting restores the previous non-zero volume.
+    const resZero = await handleControlRequest({
+      requestId: "vol-0",
+      method: "playback.volume",
+      volume: 0,
+    });
+    expect(resZero.ok).toBe(true);
+    expect(resZero.status?.volume).toBe(0);
+    expect(resZero.status?.muted).toBe(true);
+
+    const resRestore = await handleControlRequest({
+      requestId: "mute-3",
+      method: "playback.mute",
+      muted: false,
+    });
+    expect(resRestore.ok).toBe(true);
+    expect(resRestore.status?.volume).toBe(35);
+    expect(resRestore.status?.muted).toBe(false);
+  });
 });

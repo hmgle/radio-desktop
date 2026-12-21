@@ -29,6 +29,8 @@ type ControlFrontendRequest struct {
 	DeltaMs           *int64   `json:"deltaMs,omitempty"`
 	PositionMs        *int64   `json:"positionMs,omitempty"`
 	Rate              *float64 `json:"rate,omitempty"`
+	Volume            *int     `json:"volume,omitempty"`
+	Muted             *bool    `json:"muted,omitempty"`
 	StationUUID       string   `json:"stationUuid,omitempty"`
 	EpisodeID         string   `json:"episodeId,omitempty"`
 	StartAtMs         *int64   `json:"startAtMs,omitempty"`
@@ -403,6 +405,14 @@ func (b *serviceControlBackend) PlaybackCommand(ctx context.Context, method stri
 			return control.PlaybackCommandResult{}, control.NewError(control.CodeInvalidArgument, "rate must be between 0.5 and 3.0")
 		}
 	}
+	if method == "playback.volume" {
+		if params.Volume == nil || *params.Volume < 0 || *params.Volume > 100 {
+			return control.PlaybackCommandResult{}, control.NewError(control.CodeInvalidArgument, "volume must be between 0 and 100")
+		}
+	}
+	if method == "playback.mute" && params.Muted == nil {
+		return control.PlaybackCommandResult{}, control.NewError(control.CodeInvalidArgument, "muted is required for playback.mute")
+	}
 	if method == "playback.seek" && params.DeltaMs == nil {
 		return control.PlaybackCommandResult{}, control.NewError(control.CodeInvalidArgument, "deltaMs is required for playback.seek")
 	}
@@ -417,6 +427,8 @@ func (b *serviceControlBackend) PlaybackCommand(ctx context.Context, method stri
 		DeltaMs:           params.DeltaMs,
 		PositionMs:        params.PositionMs,
 		Rate:              params.Rate,
+		Volume:            params.Volume,
+		Muted:             params.Muted,
 		StationUUID:       params.StationUUID,
 	}
 	resp, err := b.svc.callFrontendControl(ctx, req)

@@ -36,6 +36,8 @@ var methods = map[string]methodSpec{
 	"playback.seek":          local("playback", "seek_relative"),
 	"playback.seek_to":       local("playback", "seek_to"),
 	"playback.rate":          local("playback", "set_rate"),
+	"playback.volume":        local("playback.volume", "set_volume"),
+	"playback.mute":          local("playback.mute", "set_muted"),
 	"sleep.get":              local("sleep", "get_sleep_timer"),
 	"sleep.set":              local("sleep", "set_sleep_timer"),
 	"sleep.cancel":           local("sleep", "cancel_sleep_timer"),
