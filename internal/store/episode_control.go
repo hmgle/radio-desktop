@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"strings"
 
@@ -78,9 +77,16 @@ func (s *Store) SetPodcastEpisodeSaved(ctx context.Context, episodeID string, sa
 // MarkPodcastEpisodesWithReport marks existing local episodes played or
 // unplayed in one transaction and reports updated count and any missing IDs.
 func (s *Store) MarkPodcastEpisodesWithReport(ctx context.Context, episodeIDs []string, played bool) (EpisodeMarkReport, error) {
-	unique := dedupeEpisodeIDs(episodeIDs)
-	report := EpisodeMarkReport{Requested: len(unique)}
-	if len(unique) == 0 {
+	return s.markPodcastEpisodes(ctx, episodeIDs, played, true)
+}
+
+func (s *Store) markPodcastEpisodes(ctx context.Context, episodeIDs []string, played, reportMode bool) (EpisodeMarkReport, error) {
+	targets := episodeIDs
+	if reportMode {
+		targets = dedupeEpisodeIDs(episodeIDs)
+	}
+	report := EpisodeMarkReport{Requested: len(targets)}
+	if len(targets) == 0 {
 		return report, nil
 	}
 
@@ -90,31 +96,24 @@ func (s *Store) MarkPodcastEpisodesWithReport(ctx context.Context, episodeIDs []
 	}
 	defer tx.Rollback()
 
-	upsert, err := tx.PrepareContext(ctx, `
-		INSERT INTO podcast_progress(episode_id, position_ms, duration_ms, completed, updated_at)
-		VALUES(?, ?, ?, ?, ?)
-		ON CONFLICT(episode_id) DO UPDATE SET
-			position_ms = excluded.position_ms,
-			duration_ms = CASE WHEN excluded.duration_ms > 0 THEN excluded.duration_ms ELSE podcast_progress.duration_ms END,
-			completed = excluded.completed,
-			updated_at = excluded.updated_at
-	`)
-	if err != nil {
-		return EpisodeMarkReport{}, err
-	}
-	defer upsert.Close()
-
 	now := nowRFC3339()
+	type progressRow struct {
+		id        string
+		posMs     int64
+		obsDurMs  int64
+		completed int
+	}
+	var toWrite []progressRow
 	const chunk = 400
-	for start := 0; start < len(unique); start += chunk {
-		batch := unique[start:min(start+chunk, len(unique))]
-		args := make([]any, len(batch))
-		for i, id := range batch {
-			args[i] = id
-		}
-		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(batch)), ",")
+	validCol := "1"
+	if reportMode {
+		validCol = "json_valid(e.json)"
+	}
+	for start := 0; start < len(targets); start += chunk {
+		batch := targets[start:min(start+chunk, len(targets))]
+		placeholders, args := inPlaceholders(batch)
 		rows, err := tx.QueryContext(ctx, `
-			SELECT e.id, e.json, p.position_ms, p.duration_ms, p.completed
+			SELECT e.id, e.enclosure_duration_ms, `+validCol+`, p.position_ms, p.duration_ms, p.completed
 			FROM podcast_episodes e
 			LEFT JOIN podcast_progress p ON p.episode_id = e.id
 			WHERE e.id IN (`+placeholders+`)
@@ -124,18 +123,22 @@ func (s *Store) MarkPodcastEpisodesWithReport(ctx context.Context, episodeIDs []
 		}
 		loaded := make(map[string]model.PodcastEpisode, len(batch))
 		for rows.Next() {
-			var id, epRaw string
+			var id string
+			var encDurMs int64
+			var valid int
 			var posMs, obsDurMs, comp sql.NullInt64
-			if err := rows.Scan(&id, &epRaw, &posMs, &obsDurMs, &comp); err != nil {
+			if err := rows.Scan(&id, &encDurMs, &valid, &posMs, &obsDurMs, &comp); err != nil {
 				rows.Close()
 				return EpisodeMarkReport{}, err
 			}
-			var ep model.PodcastEpisode
-			if err := json.Unmarshal([]byte(epRaw), &ep); err != nil {
-				rows.Close()
-				return EpisodeMarkReport{}, err
+			if valid == 0 {
+				if reportMode {
+					rows.Close()
+					return EpisodeMarkReport{}, errors.New("store: corrupted episode JSON")
+				}
+				continue
 			}
-			ep.ID = id
+			ep := model.PodcastEpisode{ID: id, DurationMs: encDurMs}
 			if posMs.Valid {
 				ep.PositionMs = posMs.Int64
 				ep.ObservedDurationMs = obsDurMs.Int64
@@ -152,20 +155,53 @@ func (s *Store) MarkPodcastEpisodesWithReport(ctx context.Context, episodeIDs []
 		for _, id := range batch {
 			ep, ok := loaded[id]
 			if !ok {
-				report.MissingIDs = append(report.MissingIDs, id)
+				if reportMode {
+					report.MissingIDs = append(report.MissingIDs, id)
+				}
 				continue
 			}
-			beforePos := ep.PositionMs
-			beforeComp := ep.Completed
+			beforePos, beforeComp := ep.PositionMs, ep.Completed
 			ep.Mark(played)
-			if beforePos == ep.PositionMs && beforeComp == ep.Completed {
+			if reportMode && beforePos == ep.PositionMs && beforeComp == ep.Completed {
 				continue
 			}
-			if _, err := upsert.ExecContext(ctx, id, ep.PositionMs, ep.ObservedDurationMs, boolToInt(ep.Completed), now); err != nil {
+			loaded[id] = ep
+			toWrite = append(toWrite, progressRow{
+				id:        id,
+				posMs:     ep.PositionMs,
+				obsDurMs:  ep.ObservedDurationMs,
+				completed: boolToInt(ep.Completed),
+			})
+			report.Updated++
+			if reportMode {
+				report.UpdatedIDs = append(report.UpdatedIDs, id)
+			}
+		}
+	}
+
+	if len(toWrite) > 0 {
+		const (
+			cols      = 5
+			upChunk   = 150 // 750 params < 999
+			upPrefix  = `INSERT INTO podcast_progress(episode_id, position_ms, duration_ms, completed, updated_at) VALUES `
+			upSuffix  = ` ON CONFLICT(episode_id) DO UPDATE SET position_ms = excluded.position_ms, duration_ms = CASE WHEN excluded.duration_ms > 0 THEN excluded.duration_ms ELSE podcast_progress.duration_ms END, completed = excluded.completed, updated_at = excluded.updated_at`
+			upRowExpr = "(?,?,?,?,?),"
+		)
+		for start := 0; start < len(toWrite); start += upChunk {
+			sub := toWrite[start:min(start+upChunk, len(toWrite))]
+			args := make([]any, len(sub)*cols)
+			for i, r := range sub {
+				b := i * cols
+				args[b] = r.id
+				args[b+1] = r.posMs
+				args[b+2] = r.obsDurMs
+				args[b+3] = r.completed
+				args[b+4] = now
+			}
+			sqlStr := upPrefix + strings.TrimSuffix(strings.Repeat(upRowExpr, len(sub)), ",") + upSuffix
+			if _, err := tx.ExecContext(ctx, sqlStr, args...); err != nil {
 				return EpisodeMarkReport{}, err
 			}
-			report.Updated++
-			report.UpdatedIDs = append(report.UpdatedIDs, id)
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -192,11 +228,7 @@ func (s *Store) DismissPodcastInboxBatch(ctx context.Context, episodeIDs []strin
 	const chunk = 400
 	for start := 0; start < len(unique); start += chunk {
 		batch := unique[start:min(start+chunk, len(unique))]
-		args := make([]any, len(batch))
-		for i, id := range batch {
-			args[i] = id
-		}
-		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(batch)), ",")
+		placeholders, args := inPlaceholders(batch)
 		rows, err := tx.QueryContext(ctx, "SELECT id FROM podcast_episodes WHERE id IN ("+placeholders+")", args...)
 		if err != nil {
 			return InboxDismissReport{}, err

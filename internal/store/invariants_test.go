@@ -422,3 +422,158 @@ func TestMigrateV3WithDataToV4(t *testing.T) {
 		t.Fatalf("v3->v4 QueryPodcastLibrary failed: %+v err=%v", page, err)
 	}
 }
+
+func TestInvariantS1_SaveShowSettingsRejectsUnsubscribed(t *testing.T) {
+	s := testStore(t)
+	feed, err := s.SubscribePodcast(model.PodcastPreview{
+		Feed: model.PodcastFeed{URL: "https://example.com/s1.xml", Title: "S1"},
+	}, "https://example.com/s1.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UnsubscribePodcast(feed.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SavePodcastShowSettings(feed.ID, model.PodcastShowSettings{Speed: 1.5}); !errors.Is(err, ErrPodcastNotFound) {
+		t.Fatalf("SavePodcastShowSettings on unsubscribed feed = %v, want ErrPodcastNotFound", err)
+	}
+}
+
+func TestInvariantS2_AppleStorefrontDedupOnSubscribeWithAliases(t *testing.T) {
+	s := testStore(t)
+	usURL := "https://podcasts.apple.com/us/podcast/show/id998877"
+	gbURL := "https://podcasts.apple.com/gb/podcast/show/id998877"
+	f1, err := s.SubscribePodcastWithAliases(model.PodcastPreview{
+		Feed: model.PodcastFeed{URL: usURL, Title: "Show"},
+	}, usURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f2, err := s.SubscribePodcastWithAliases(model.PodcastPreview{
+		Feed: model.PodcastFeed{URL: gbURL, Title: "Show"},
+	}, gbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f1.ID != f2.ID {
+		t.Fatalf("cross-storefront subscribe created duplicate feeds: %q vs %q", f1.ID, f2.ID)
+	}
+	// SubscribePublicFeed for the same Apple ID must not fail with ErrPodcastURLConflict.
+	f3, action, err := s.SubscribePublicFeed(model.PodcastFeed{URL: "https://podcasts.apple.com/jp/podcast/show/id998877", Title: "Show"})
+	if err != nil || f3.ID != f1.ID || action != "already_subscribed" {
+		t.Fatalf("SubscribePublicFeed after cross-storefront subscribe = (%q, %q, %v)", f3.ID, action, err)
+	}
+}
+
+func TestInvariantS3_UpsertCatalogAndCustomCollisionColumns(t *testing.T) {
+	s := testStore(t)
+	st := model.Station{
+		StationUUID: "11111111-1111-1111-1111-111111111111",
+		Name:        "High Click Station",
+		URL:         "https://stream.example/hi.mp3",
+		Votes:       420,
+		ClickCount:  9999,
+	}
+	if err := s.UpsertCatalogStation(st); err != nil {
+		t.Fatal(err)
+	}
+	var votes, clicks, custom int
+	if err := s.db.QueryRow("SELECT votes, clickcount, custom FROM stations WHERE uuid = ?", st.StationUUID).Scan(&votes, &clicks, &custom); err != nil {
+		t.Fatal(err)
+	}
+	if votes != 420 || clicks != 9999 || custom != 0 {
+		t.Fatalf("UpsertCatalogStation columns = (%d, %d, %d), want (420, 9999, 0)", votes, clicks, custom)
+	}
+	// Upserting a custom station with same UUID must update SQL column custom=1.
+	stCustom := st
+	if err := s.AddCustomStation(&stCustom); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow("SELECT custom FROM stations WHERE uuid = ?", st.StationUUID).Scan(&custom); err != nil {
+		t.Fatal(err)
+	}
+	if custom != 1 {
+		t.Fatalf("AddCustomStation left custom=%d, want 1", custom)
+	}
+	if err := s.RemoveCustomStation(st.StationUUID); err != nil {
+		t.Fatalf("RemoveCustomStation failed after collision: %v", err)
+	}
+}
+
+func TestInvariantS4_MediaChangeClampsPositionAndHandlesURLChange(t *testing.T) {
+	s := testStore(t)
+	feedURL := "https://example.com/s4.xml"
+	ep := model.PodcastEpisode{GUID: "g1", Title: "Ep1", URL: "https://cdn.example/v1.mp3", DurationMs: 3600000}
+	feed, err := s.SubscribePodcast(model.PodcastPreview{
+		Feed:     model.PodcastFeed{URL: feedURL, Title: "S4"},
+		Episodes: []model.PodcastEpisode{ep},
+	}, feedURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, _ := s.QueryPodcastLibrary(t.Context(), model.PodcastLibraryQuery{FeedID: feed.ID})
+	epID := page.Items[0].ID
+	if err := s.SavePodcastProgress(epID, page.Items[0].Media(), 3500000, 3600000, true); err != nil {
+		t.Fatal(err)
+	}
+
+	// Shorten duration to 1800s -> completed=false, observed duration cleared, position clamped <= 1800s.
+	shortEp := ep
+	shortEp.DurationMs = 1800000
+	if _, err := s.RefreshMergePodcast(feed, &model.PodcastPreview{
+		Feed:     feed,
+		Episodes: []model.PodcastEpisode{shortEp},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetPodcastEpisode(epID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Completed || got.ObservedDurationMs != 0 || got.PositionMs > 1800000 {
+		t.Fatalf("shortened media left stale progress: completed=%v obsDur=%d pos=%d", got.Completed, got.ObservedDurationMs, got.PositionMs)
+	}
+
+	// Change only enclosure URL (bytes=0) -> completed must reset too.
+	feed, _ = s.GetPodcastFeed(feed.ID)
+	_ = s.SavePodcastProgress(epID, got.Media(), 100000, 1800000, true)
+	reupload := shortEp
+	reupload.URL = "https://cdn.example/v2.mp3"
+	if _, err := s.RefreshMergePodcast(feed, &model.PodcastPreview{
+		Feed:     feed,
+		Episodes: []model.PodcastEpisode{reupload},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.GetPodcastEpisode(epID)
+	if got.Completed || got.ObservedDurationMs != 0 {
+		t.Fatalf("URL-only media change did not reset completion/observed duration: %+v", got)
+	}
+}
+
+func TestInvariantS5_CatalogCacheInvalidatesOnDirectSQLMutation(t *testing.T) {
+	s := testStore(t)
+	st1 := station("cache-1", "Alpha")
+	st1.Country, st1.CountryCode, st1.Tags = "Japan", "JP", "jazz"
+	st2 := station("cache-2", "Beta")
+	st2.Country, st2.CountryCode, st2.Tags = "France", "FR", "rock"
+	mustPublish(t, s, st1, st2)
+
+	// Populate cache.
+	c1, err := s.Countries("", "all", 10)
+	if err != nil || len(c1) != 2 {
+		t.Fatalf("initial Countries = %+v, %v", c1, err)
+	}
+	// Mutate DB directly bypassing Store methods.
+	if _, err := s.db.Exec("UPDATE stations SET active = 0 WHERE uuid = 'cache-1'"); err != nil {
+		t.Fatal(err)
+	}
+	c2, err := s.Countries("", "all", 10)
+	if err != nil || len(c2) != 1 || c2[0].Value != "FR" {
+		t.Fatalf("cache served stale countries after direct SQL mutation: %+v, %v", c2, err)
+	}
+	res, err := s.Search(SearchRequest{Sort: "random", Limit: 10})
+	if err != nil || res.Total != 1 || len(res.Items) != 1 || res.Items[0].StationUUID != "cache-2" {
+		t.Fatalf("random search served stale rowid after direct SQL mutation: %+v, %v", res, err)
+	}
+}
