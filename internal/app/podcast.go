@@ -164,7 +164,8 @@ func (s *Service) defaultPodcastCountry() string {
 		return v.PodcastCountry
 	}
 	lang := v.Language
-	if lang == "system" || lang == "" {
+	// Locale may wait for the platform main loop before desktop startup.
+	if (lang == "system" || lang == "") && mygo.App.IsReady() {
 		lang = mygo.App.Locale()
 	}
 	if strings.HasPrefix(strings.ToLower(lang), "zh") {

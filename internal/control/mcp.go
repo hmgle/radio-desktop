@@ -649,6 +649,12 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 			"discovery":     true,
 			"subscriptions": true,
 		}}, nil)
+	case "list_podcast_categories", "get_podcast_charts", "list_channel_shows", "discover_podcast":
+		p, err := DecodeBrowseParams(rpcMethod, rawArgs)
+		if err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		rpcParams = p
 	case "get_station", "list_station_countries", "list_station_languages", "list_station_tags", "get_catalog_status", "sync_catalog", "add_custom_station", "remove_custom_station", "remove_station_history", "clear_station_history":
 		p, err := DecodeRadioRequest(rpcMethod, rawArgs)
 		if err != nil {

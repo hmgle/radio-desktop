@@ -149,6 +149,7 @@ func podcastTools() []mcpToolDef {
 	facets["prefix"] = map[string]any{"type": "string"}
 	facets["source"] = enum("all", "history", "favorites", "custom")
 	stationKey := map[string]any{"stationUuid": str}
+	directoryLimit := map[string]any{"type": "integer", "minimum": 1, "maximum": 100}
 	return []mcpToolDef{
 		tool("get_station", "Get a station by UUID, including its original stream URLs.", stationKey, "stationUuid"),
 		tool("list_station_countries", "Page through radio countries by count.", facets),
@@ -200,6 +201,10 @@ func podcastTools() []mcpToolDef {
 				"expectedSessionId": map[string]any{"type": "integer", "minimum": 1},
 				"ifIdle":            boolean,
 			}, "episodeId"),
+		tool("list_podcast_categories", "List local podcast category IDs, slugs and labels.", map[string]any{}),
+		tool("get_podcast_charts", "Browse regional Apple charts, optionally sampling a category. Preview a candidateId before subscribing.", map[string]any{"country": str, "category": str, "limit": directoryLimit, "random": boolean}),
+		tool("list_channel_shows", "Find shows by Apple artistId and preview their candidateIds.", map[string]any{"country": str, "artistId": str, "limit": directoryLimit}, "artistId"),
+		tool("discover_podcast", "Find feed URLs and candidateIds from a public page, Apple show or feed URL.", map[string]any{"url": str}, "url"),
 		tool("search_podcasts",
 			"Send a query to Apple Podcasts for shows and episodes. A match is a lead only.", map[string]any{
 				"query":   str,
@@ -266,6 +271,9 @@ type PreviewParams struct {
 }
 
 type DirectoryShow struct {
+	ArtistID    string `json:"artistId,omitempty"`
+	ChartRank   int    `json:"chartRank,omitempty"`
+	Genre       string `json:"genre,omitempty"`
 	CandidateID string `json:"candidateId,omitempty"`
 	Title       string `json:"title"`
 	Author      string `json:"author"`

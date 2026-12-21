@@ -106,6 +106,12 @@ func discoveryError(err error) error {
 
 func (s *Service) controlDiscovery(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	switch method {
+	case "podcasts.categories", "podcasts.charts", "podcasts.channel_shows", "podcasts.discover":
+		p, err := control.DecodeBrowseParams(method, raw)
+		if err != nil {
+			return nil, err
+		}
+		return s.browsePodcasts(ctx, p)
 	case "podcasts.search":
 		var p control.DirectoryParams
 		if err := control.DecodeParams(raw, &p); err != nil {
@@ -154,9 +160,9 @@ func (s *Service) searchDirectory(ctx context.Context, q, country string, limit 
 	if err != nil {
 		return nil, discoveryError(err)
 	}
-	subscribed, err := s.store.SubscribedPodcastURLMap()
+	show, err := s.directoryShowBuilder(country)
 	if err != nil {
-		return nil, discoveryError(err)
+		return nil, err
 	}
 	out := control.DirectoryResult{
 		Country:        res.Country,
@@ -165,35 +171,11 @@ func (s *Service) searchDirectory(ctx context.Context, q, country string, limit 
 		Shows:          []control.DirectoryShow{},
 		Episodes:       []control.DirectoryEpisode{},
 	}
-	seen := map[string]control.DirectoryShow{}
-	show := func(id, rss, view, title, author string) control.DirectoryShow {
-		apple := podcast.DirectoryShowURL(id, country)
-		if apple == "" {
-			apple = podcast.CanonicalApplePodcastURL(view)
-		}
-		rss = validDiscoveryURL(rss)
-		key := apple
-		if key == "" {
-			key = rss
-		}
-		if prev, ok := seen[key]; ok {
-			return prev
-		}
-		item := []model.PodcastDirectoryItem{{FeedURL: rss, CollectionViewURL: apple}}
-		podcast.AnnotateDirectoryItems(item, subscribed)
-		local := item[0].LocalFeedID
-		result := control.DirectoryShow{Title: safeText(title, 384), Author: safeText(author, 256), LocalFeedID: local, Subscribed: local != ""}
-		if key != "" {
-			result.CandidateID = s.discovery.put(discoveryEntry{rss: rss, apple: apple, title: result.Title, author: result.Author})
-			seen[key] = result
-		}
-		return result
-	}
 	for _, v := range res.Shows[:min(limit, len(res.Shows))] {
-		out.Shows = append(out.Shows, show(v.CollectionID, v.FeedURL, v.CollectionViewURL, v.CollectionName, v.ArtistName))
+		out.Shows = append(out.Shows, show(v))
 	}
 	for _, v := range res.Episodes[:min(limit, len(res.Episodes))] {
-		item := show(v.CollectionID, v.FeedURL, v.CollectionViewURL, v.CollectionName, "")
+		item := show(model.PodcastDirectoryItem{CollectionID: v.CollectionID, FeedURL: v.FeedURL, CollectionViewURL: v.CollectionViewURL, CollectionName: v.CollectionName})
 		out.Episodes = append(out.Episodes, control.DirectoryEpisode{
 			Show:        item,
 			Description: safeText(v.Description, 768),
@@ -360,4 +342,123 @@ func (s *Service) subscribePreview(ctx context.Context, e discoveryEntry) (any, 
 		InitialSyncPending: summary.InitialSyncPending,
 		Feed:               summary,
 	}, nil
+}
+
+// Share subscription annotations and token identity across directory surfaces.
+func (s *Service) directoryShowBuilder(country string) (func(model.PodcastDirectoryItem) control.DirectoryShow, error) {
+	subscribed, err := s.store.SubscribedPodcastURLMap()
+	if err != nil {
+		return nil, discoveryError(err)
+	}
+	seen := map[string]control.DirectoryShow{}
+	return func(v model.PodcastDirectoryItem) control.DirectoryShow {
+		id, rss, view, title, author := v.CollectionID, v.FeedURL, v.CollectionViewURL, v.CollectionName, v.ArtistName
+		apple := podcast.DirectoryShowURL(id, country)
+		if apple == "" {
+			apple = podcast.CanonicalApplePodcastURL(view)
+		}
+		rss = validDiscoveryURL(rss)
+		key := apple
+		if key == "" {
+			key = rss
+		}
+		if prev, ok := seen[key]; ok {
+			return prev
+		}
+		item := []model.PodcastDirectoryItem{{FeedURL: rss, CollectionViewURL: apple}}
+		podcast.AnnotateDirectoryItems(item, subscribed)
+		local := item[0].LocalFeedID
+		result := control.DirectoryShow{ArtistID: safeText(v.ArtistID, 64), ChartRank: v.ChartRank, Genre: safeText(v.PrimaryGenreName, 128), Title: safeText(title, 384), Author: safeText(author, 256), LocalFeedID: local, Subscribed: local != ""}
+		if key != "" {
+			result.CandidateID = s.discovery.put(discoveryEntry{rss: rss, apple: apple, title: result.Title, author: result.Author})
+			seen[key] = result
+		}
+		return result
+	}, nil
+}
+
+func (s *Service) browsePodcasts(ctx context.Context, params any) (any, error) {
+	var country, category string
+	var limit int
+	var random bool
+	switch p := params.(type) {
+	case *struct{}:
+		return s.PodcastCategories(), nil
+	case *control.DiscoverParams:
+		return s.discoverFeeds(ctx, p.URL)
+	case *control.ChartParams:
+		var err error
+		category, err = podcast.ResolveCategoryID(p.Category)
+		if err != nil {
+			return nil, invalid("invalid podcast category")
+		}
+		country, limit, random = p.Country, p.Limit, p.Random
+	case *control.ChannelParams:
+		country, limit = p.Country, p.Limit
+	}
+	if strings.TrimSpace(country) == "" {
+		country = s.defaultPodcastCountry()
+	}
+	country, err := podcast.NormalizeCountry(country, "US")
+	if err != nil {
+		return nil, invalid("invalid country")
+	}
+	var items []model.PodcastDirectoryItem
+	result := map[string]any{"country": country}
+	client := s.publicPodcasts()
+	if channel, ok := params.(*control.ChannelParams); ok {
+		items, err = client.LookupArtistShows(ctx, channel.ArtistID, country, limit, nil)
+		result["artistId"] = channel.ArtistID
+	} else {
+		var chart model.PodcastChartResult
+		chart, err = client.Charts(ctx, country, category, limit, random, nil)
+		items = chart.Items
+		result["category"], result["random"] = category, random
+	}
+	if err != nil {
+		return nil, discoveryError(err)
+	}
+	show, err := s.directoryShowBuilder(country)
+	if err != nil {
+		return nil, err
+	}
+	shows := make([]control.DirectoryShow, 0, min(limit, len(items)))
+	for _, item := range items[:min(limit, len(items))] {
+		shows = append(shows, show(item))
+	}
+	result["items"] = shows
+	return result, nil
+}
+
+func (s *Service) discoverFeeds(ctx context.Context, raw string) (any, error) {
+	if validDiscoveryURL(raw) == "" {
+		return nil, invalid("invalid podcast URL")
+	}
+	urls, err := s.publicPodcasts().Discover(ctx, raw)
+	if err != nil {
+		return nil, discoveryError(err)
+	}
+	type candidate struct {
+		FeedURL     string `json:"feedUrl"`
+		CandidateID string `json:"candidateId"`
+	}
+	items := []candidate{}
+	// Bound the escaped URL payload as well as the number of live tokens.
+	size := 0
+	truncated := false
+	for _, v := range urls {
+		rss := validDiscoveryURL(v)
+		if rss == "" || !podcast.PublicCandidate(rss) {
+			continue
+		}
+		encoded, _ := json.Marshal(rss)
+		size += len(encoded)
+		if len(items) >= 100 || size > control.MaxResponseDataBytes/2 {
+			truncated = true
+			break
+		}
+		id := s.discovery.put(discoveryEntry{rss: rss, apple: podcast.CanonicalApplePodcastURL(raw)})
+		items = append(items, candidate{rss, id})
+	}
+	return map[string]any{"items": items, "truncated": truncated}, nil
 }

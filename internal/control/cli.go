@@ -1108,6 +1108,10 @@ Library & query commands (read-only queries run in Go without waking the WebView
   episodes dismiss-inbox <episode_id> [episode_id ...]
   transcripts search <query> [--feed-id ID] [--episode-id ID ...] [--scope all|queue|recent]
                      [--max-episodes N] [--limit N] [--offset N]
+  podcasts categories
+  podcasts charts [--country CC] [--category ID_OR_SLUG] [--limit N] [--random]
+  podcasts channel-shows <artist_id> [--country CC] [--limit N]
+  podcasts discover <url>
   podcasts search <query> [--country CC] [--limit N]   Send search terms to Apple
   podcasts preview <candidate_id>                     Fetch public feed evidence
   podcasts subscribe <preview_id>                     Save subscription and start sync

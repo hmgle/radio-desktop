@@ -723,7 +723,7 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 				HasMore: offset+len(items) < res.Total,
 			}, true, nil
 
-		case "podcasts.search", "podcasts.preview", "podcasts.subscribe":
+		case "podcasts.categories", "podcasts.charts", "podcasts.channel_shows", "podcasts.discover", "podcasts.search", "podcasts.preview", "podcasts.subscribe":
 			data, err := s.controlDiscovery(ctx, method, rawParams)
 			return data, true, err
 		case "settings.get":

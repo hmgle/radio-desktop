@@ -291,6 +291,9 @@ func TestFilteredSearchRejectsOldDesktop(t *testing.T) {
 }
 
 func TestDiscoveryAndResponsivePlayback(t *testing.T) {
+	testSlowTool(t, "get_podcast_charts", "podcasts.charts", `{}`)
+	testSlowTool(t, "list_channel_shows", "podcasts.channel_shows", `{"artistId":"123"}`)
+	testSlowTool(t, "discover_podcast", "podcasts.discover", `{"url":"https://feed.example"}`)
 	testSlowTool(t, "search_podcasts", "podcasts.search", `{"query":"story"}`)
 	testSlowTool(t, "preview_podcast", "podcasts.preview", `{"candidateId":"id"}`)
 	testSlowTool(t, "subscribe_podcast", "podcasts.subscribe", `{"previewId":"id"}`)

@@ -44,6 +44,10 @@ func parsePodcastArgs(args []string) (string, any, error) {
 		return "links.resolve", LinkParams{Link: args[1]}, nil
 	}
 	method := args[0] + "." + args[1]
+	switch method {
+	case "podcasts.categories", "podcasts.charts", "podcasts.channel-shows", "podcasts.discover":
+		return parseBrowseArgs(method, args[2:])
+	}
 	if args[0] == "speech" && len(args) >= 3 {
 		method += "." + args[2]
 		switch method {

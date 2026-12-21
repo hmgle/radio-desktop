@@ -5,11 +5,13 @@ package app
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"radio-desktop/internal/control"
 	"radio-desktop/internal/directory"
 	"radio-desktop/internal/model"
+	"radio-desktop/internal/podcast"
 	"strings"
 	"testing"
 	"time"
@@ -108,4 +110,49 @@ func TestCatalogSyncIPC(t *testing.T) {
 	}
 	c.check(c.mcp("sync_catalog", struct{}{}), `"started":false`, `"syncing":true`)
 	c.check(c.cli("catalog", "status"), `"syncing":true`)
+}
+
+func browseClient(t *testing.T) *podcast.Client {
+	return podcast.NewClient(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		var body string
+		switch r.URL.Path {
+		case "/us/rss/toppodcasts/limit=100/genre=1301/json":
+			body = `{"feed":{"entry":[{"id":{"attributes":{"im:id":"123"}},"im:name":{"label":"Story"}}]}}`
+		case "/lookup":
+			body = `{"results":[{"collectionId":123,"artistId":22,"collectionName":"Story","feedUrl":"https://shows.test/rss"}]}`
+		case "/page":
+			body = `<!doctype html><html><head><link rel="alternate" type="application/rss+xml" href="/rss"><link rel="alternate" type="application/rss+xml" href="http://127.0.0.1/private"></head></html>`
+		case "/rss":
+			body = `<rss version="2.0"><channel><title>Story</title><item><title>Episode</title><guid>first</guid><enclosure url="https://shows.test/audio" type="audio/mpeg"/></item></channel></rss>`
+		default:
+			t.Errorf("unexpected directory path %s", r.URL.Path)
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	}))
+}
+func TestBrowseIPC(t *testing.T) {
+	s := agentService(t)
+	s.discovery.client = browseClient(t)
+	c := catalogClients{t, serveTestDesktop(t, s)}
+	c.check(c.cli("podcasts", "categories"), `"slug":"arts"`)
+	c.check(c.mcp("list_podcast_categories", struct{}{}), "艺术")
+	chart := c.cli("podcasts", "charts", "--country=us", "--category", "arts", "--random", "--limit", "1")
+	c.check(chart, `"random":true`, `"chartRank":1`, `"category":"1301"`)
+	c.check(c.mcp("get_podcast_charts", map[string]any{"country": "US", "category": "1301"}), `"candidateId"`)
+	channel := c.cli("podcasts", "channel-shows", "22", "--country", "us", "--limit", "2")
+	c.check(channel, `"artistId":"22"`, `"candidateId"`)
+	c.check(c.mcp("list_channel_shows", map[string]any{"artistId": "22", "country": "us"}), "Story")
+	page := c.cli("podcasts", "discover", "https://shows.test/page")
+	c.check(page, `"feedUrl":"https://shows.test/rss"`)
+	if strings.Contains(page, "private") {
+		t.Fatal(page)
+	}
+	c.check(c.mcp("discover_podcast", map[string]any{"url": "https://shows.test/rss"}), `"candidateId"`)
+	for _, out := range []string{chart, channel, page} {
+		var res struct{ Items []control.DirectoryShow }
+		if err := json.Unmarshal([]byte(out), &res); err != nil || len(res.Items) != 1 {
+			t.Fatal(out)
+		}
+		c.check(c.cli("podcasts", "preview", res.Items[0].CandidateID), `"previewId"`, `"rssStatus":"ok"`)
+	}
 }

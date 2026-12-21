@@ -191,3 +191,25 @@ func TestDirectoryErrorsDoNotBecomeFeedErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestBrowseErrors(t *testing.T) {
+	s := agentService(t)
+	h := ControlExtendedHandler(s)
+	for _, tc := range []struct{ method, raw string }{
+		{"podcasts.categories", `{"extra":1}`},
+		{"podcasts.charts", `{"limit":101}`},
+		{"podcasts.charts", `{"category":"bogus"}`},
+		{"podcasts.charts", `{"random":null}`},
+		{"podcasts.channel_shows", `{"artistId":"23","country":"USA"}`},
+		{"podcasts.channel_shows", `{"artistId":"a23"}`},
+		{"podcasts.discover", `{"url":"file:///private"}`},
+		{"podcasts.discover", `{"url":"https://name:secret@example.org"}`},
+	} {
+		if _, _, err := h(t.Context(), tc.method, []byte(tc.raw)); control.ErrorCode(err) != control.CodeInvalidArgument {
+			t.Fatal(tc, err)
+		}
+	}
+	if _, _, err := h(t.Context(), "podcasts.discover", []byte(`{"url":"http://127.0.0.1/secret"}`)); control.ErrorCode(err) != control.CodeInvalidFeed || strings.Contains(err.Error(), "secret") {
+		t.Fatal(err)
+	}
+}
