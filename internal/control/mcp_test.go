@@ -312,6 +312,9 @@ func TestDiscoveryPermissionsAndResponsivePlayback(t *testing.T) {
 		}
 	}
 	testSlowTool(t, "--allow-discovery", "search_podcasts", "podcasts.search", `{"query":"story"}`)
+	testSlowTool(t, "--allow-discovery", "preview_podcast", "podcasts.preview", `{"candidateId":"id"}`)
+	testSlowTool(t, "--allow-subscriptions", "subscribe_podcast", "podcasts.subscribe", `{"previewId":"id"}`)
+	testSlowTool(t, "--allow-playback", "search_transcripts", "transcript.search", `{"query":"story"}`)
 }
 
 func testSlowTool(t *testing.T, flag, name, methodName, args string) {
@@ -320,7 +323,7 @@ func testSlowTool(t *testing.T, flag, name, methodName, args string) {
 	started, release := make(chan struct{}), make(chan struct{})
 	srv := NewServer(tr, newFakeBackend(), func(ctx context.Context, method string, _ json.RawMessage) (any, bool, error) {
 		deadline, _ := ctx.Deadline()
-		if method != methodName || time.Until(deadline) < 20*time.Second {
+		if method != methodName || time.Until(deadline) < methodTimeout(methodName)-time.Second {
 			t.Error("wrong deadline or method", method)
 		}
 		close(started)

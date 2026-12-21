@@ -669,3 +669,18 @@ func TestControlDownloadsListRespectsContextAndPagination(t *testing.T) {
 		}
 	}
 }
+
+func TestRegisteredApplicationHandlers(t *testing.T) {
+	s := agentService(t)
+	h := ControlExtendedHandler(s)
+	for _, method := range control.RegisteredMethods() {
+		// The transport handles the handshake, playback commands and status.
+		if method == "hello" || method == "status" || method == "status.follow" || strings.HasPrefix(method, "playback.") {
+			continue
+		}
+		// Invalid params exercise routing without making network calls or writes.
+		if _, handled, _ := h(t.Context(), method, []byte("[]")); !handled {
+			t.Errorf("no application handler for %s", method)
+		}
+	}
+}

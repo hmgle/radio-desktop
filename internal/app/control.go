@@ -352,35 +352,7 @@ func (b *serviceControlBackend) AppVersion() string {
 }
 
 func (b *serviceControlBackend) Capabilities() []string {
-	return []string{
-		"playback",
-		"status.follow",
-		"guards.session",
-		"guards.ifIdle",
-		"links.resolve",
-		"stations.search",
-		"stations.play",
-		"episodes.play",
-		"favorites",
-		"episodes.search",
-		"episodes.query",
-		"episodes.get",
-		"feeds.list",
-		"feeds.get",
-		"podcasts.search",
-		"podcasts.preview",
-		"podcasts.subscribe",
-		"queue",
-		"downloads",
-		"speech.doctor",
-		"speech.models",
-		"transcription.status",
-		"transcription.fetch",
-		"transcription.start",
-		"transcription.cancel",
-		"transcript.read",
-		"transcript.search",
-	}
+	return control.MethodCapabilities()
 }
 
 func (b *serviceControlBackend) Status(ctx context.Context) (control.PlaybackStatus, error) {

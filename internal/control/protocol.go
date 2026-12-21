@@ -475,18 +475,3 @@ const (
 	CodeNoPublicFeed = "no_public_feed"
 	CodeExpiredToken = "expired_token"
 )
-
-func methodTimeout(method string) time.Duration {
-	switch method {
-	case "speech.doctor", "transcription.start", "transcription.fetch":
-		return 90 * time.Second
-	case "transcript.search":
-		return 20 * time.Second
-	case "podcasts.search":
-		return 30 * time.Second
-	case "podcasts.preview", "podcasts.subscribe":
-		return 65 * time.Second
-	default:
-		return 5 * time.Second
-	}
-}

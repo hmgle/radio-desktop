@@ -279,6 +279,9 @@ func (s *Server) handleFollow(ctx context.Context, conn net.Conn, enc *json.Enco
 }
 
 func (s *Server) dispatch(ctx context.Context, req rawRequest) Response {
+	if _, ok := methods[req.Method]; !ok {
+		return s.errorResponse(req.ID, NewError(CodeUnsupported, "unsupported method"))
+	}
 	switch req.Method {
 	case "hello":
 		return s.okResponse(req.ID, HelloResult{
