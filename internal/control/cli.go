@@ -86,6 +86,8 @@ func RunCLI(args []string, opts CLIOptions) int {
 		return runSeekAbsolute(ctx, client, rest, stdout, stderr, jsonOut)
 	case "rate":
 		return runRate(ctx, client, rest, stdout, stderr, jsonOut)
+	case "sleep":
+		return runSleep(ctx, client, rest, stdout, stderr, jsonOut)
 	case "status":
 		return runStatus(ctx, client, rest, stdout, stderr, jsonOut)
 	case "stations":
@@ -807,6 +809,136 @@ func runDownloads(ctx context.Context, client *Client, args []string, stdout, st
 	}
 }
 
+func runSleep(ctx context.Context, client *Client, args []string, stdout, stderr io.Writer, jsonOut bool) int {
+	if len(args) == 0 {
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "sleep requires a subcommand: get | set | cancel"), 2)
+	}
+	sub, rest := args[0], args[1:]
+	switch sub {
+	case "get":
+		if len(rest) > 0 {
+			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "sleep get takes no arguments"), 2)
+		}
+		var st SleepTimerStatus
+		if _, err := client.Call(ctx, "sleep.get", struct{}{}, &st); err != nil {
+			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
+		}
+		if jsonOut {
+			return writeJSON(stdout, st)
+		}
+		fmt.Fprintln(stdout, formatSleepStatusLine(st))
+		return 0
+	case "set":
+		var p SleepSetParams
+		for i := 0; i < len(rest); i++ {
+			a := rest[i]
+			switch {
+			case a == "--minutes" || strings.HasPrefix(a, "--minutes="):
+				raw := ""
+				if eq := strings.IndexByte(a, '='); eq >= 0 {
+					raw = a[eq+1:]
+				} else {
+					if i+1 >= len(rest) {
+						return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "--minutes requires a value"), 2)
+					}
+					i++
+					raw = rest[i]
+				}
+				v, err := strconv.Atoi(raw)
+				if err != nil {
+					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --minutes %q", raw)), 2)
+				}
+				p.Minutes = &v
+			case a == "--end-of-episode":
+				p.EndOfEpisode = true
+			case a == "--session-id" || strings.HasPrefix(a, "--session-id="):
+				raw := ""
+				if eq := strings.IndexByte(a, '='); eq >= 0 {
+					raw = a[eq+1:]
+				} else {
+					if i+1 >= len(rest) {
+						return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "--session-id requires a value"), 2)
+					}
+					i++
+					raw = rest[i]
+				}
+				id, err := strconv.ParseUint(raw, 10, 64)
+				if err != nil {
+					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --session-id %q", raw)), 2)
+				}
+				p.ExpectedSessionID = &id
+			default:
+				return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown sleep set argument %q", a)), 2)
+			}
+		}
+		if err := p.Validate(); err != nil {
+			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
+		}
+		var res SleepMutationResult
+		if _, err := client.Call(ctx, "sleep.set", p, &res); err != nil {
+			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
+		}
+		if jsonOut {
+			return writeJSON(stdout, res)
+		}
+		fmt.Fprintln(stdout, formatSleepStatusLine(res.Timer))
+		return 0
+	case "cancel":
+		var p SleepCancelParams
+		for i := 0; i < len(rest); i++ {
+			a := rest[i]
+			switch {
+			case a == "--generation" || strings.HasPrefix(a, "--generation="):
+				raw := ""
+				if eq := strings.IndexByte(a, '='); eq >= 0 {
+					raw = a[eq+1:]
+				} else {
+					if i+1 >= len(rest) {
+						return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "--generation requires a value"), 2)
+					}
+					i++
+					raw = rest[i]
+				}
+				gen, err := strconv.ParseUint(raw, 10, 64)
+				if err != nil {
+					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --generation %q", raw)), 2)
+				}
+				p.ExpectedGeneration = &gen
+			default:
+				return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown sleep cancel argument %q", a)), 2)
+			}
+		}
+		var res SleepMutationResult
+		if _, err := client.Call(ctx, "sleep.cancel", p, &res); err != nil {
+			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
+		}
+		if jsonOut {
+			return writeJSON(stdout, res)
+		}
+		fmt.Fprintf(stdout, "%s (%s)\n", res.Action, formatSleepStatusLine(res.Timer))
+		return 0
+	default:
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown sleep subcommand %q", sub)), 2)
+	}
+}
+
+func formatSleepStatusLine(st SleepTimerStatus) string {
+	switch st.Mode {
+	case "timer":
+		if st.RemainingMs != nil {
+			return fmt.Sprintf("timer remaining=%s gen=%d", formatDurationShort(*st.RemainingMs), st.Generation)
+		}
+		return fmt.Sprintf("timer gen=%d", st.Generation)
+	case "end":
+		return fmt.Sprintf("end-of-episode gen=%d", st.Generation)
+	default:
+		if st.Expired {
+			return fmt.Sprintf("off (expired) gen=%d", st.Generation)
+		}
+		return fmt.Sprintf("off gen=%d", st.Generation)
+	}
+}
+
 func formatDownloadProgress(dl DownloadSummary) string {
 	if dl.TotalBytes > 0 {
 		return fmt.Sprintf("%d/%d", dl.Bytes, dl.TotalBytes)
@@ -829,6 +961,11 @@ Playback commands:
   seek <+15s|-15s> [--session-id ID]       Relative seek on podcasts (signed offset required)
   seek-to <90s|01:30> [--session-id ID]    Absolute seek on podcasts
   rate <0.5..3.0> [--session-id ID]        Set podcast playback speed (persists podcastSpeed, matching UI [ / ])
+  sleep get                                Inspect current sleep timer
+  sleep set --minutes <1..1440>            Start or replace countdown sleep timer
+  sleep set --end-of-episode [--session-id ID]
+                                           Stop playback at the end of the active podcast episode
+  sleep cancel [--generation N]            Cancel the active sleep timer
   status [--follow] [--json]               Print current playback status (or stream NDJSON with --follow)
 
 Library & query commands (read-only queries run in Go without waking the WebView):

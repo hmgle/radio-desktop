@@ -636,6 +636,9 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 		case "queue.clear":
 			out, err := s.controlQueueClear(ctx, rawParams)
 			return out, true, err
+		case "sleep.get", "sleep.set", "sleep.cancel":
+			out, err := s.controlSleep(ctx, method, rawParams)
+			return out, true, err
 		case "links.resolve":
 			var p control.LinkParams
 			if err := control.DecodeParams(rawParams, &p); err != nil {

@@ -303,6 +303,35 @@ func (m *mcpServer) allTools() []mcpToolDef {
 				"additionalProperties": false,
 			},
 		},
+		{
+			Name:        "get_sleep_timer",
+			Description: "Get the current sleep timer state (mode: off|timer|end, deadlineMs, remainingMs, generation, expired).",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
+		},
+		{
+			Name:        "set_sleep_timer",
+			Description: "Set a countdown sleep timer (minutes: 1..1440) or stop at the end of the active podcast episode (endOfEpisode: true, optional expectedSessionId).",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"minutes":           map[string]any{"type": "integer", "minimum": 1, "maximum": maxSleepTimerMinutes},
+					"endOfEpisode":      map[string]any{"type": "boolean"},
+					"expectedSessionId": map[string]any{"type": "integer", "minimum": 1},
+				},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        "cancel_sleep_timer",
+			Description: "Cancel the active sleep timer idempotently. Optionally guard with expectedGeneration from get_sleep_timer.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"expectedGeneration": map[string]any{"type": "integer", "minimum": 0},
+				},
+				"additionalProperties": false,
+			},
+		},
 
 		// Library write tools
 		{
@@ -611,6 +640,12 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 			return mcpToolResult(nil, toAPIError(err))
 		}
 		rpcParams = &struct{}{}
+	case "get_sleep_timer", "set_sleep_timer", "cancel_sleep_timer":
+		p, err := DecodeSleepRequest(rpcMethod, rawArgs)
+		if err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		rpcParams = p
 	case "get_playback": // No parameters.
 
 	case "speech_doctor", "list_speech_models", "get_transcription_status",

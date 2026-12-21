@@ -26,9 +26,9 @@ func (s *Service) GetSleepTimer() SleepTimer {
 	return s.sleepState
 }
 
-// SetSleepTimer replaces the countdown. Zero cancels it.
+// SetSleepTimer replaces the countdown (1..1440 minutes). Zero cancels it.
 func (s *Service) SetSleepTimer(minutes int) (SleepTimer, error) {
-	if minutes != 0 && minutes != 15 && minutes != 30 && minutes != 60 && minutes != 120 {
+	if minutes != 0 && (minutes < 1 || minutes > 1440) {
 		return SleepTimer{}, errors.New("radio:invalidSettings")
 	}
 	s.sleepMu.Lock()
@@ -55,6 +55,10 @@ func (s *Service) SetSleepTimer(minutes int) (SleepTimer, error) {
 // current podcast episode (blocking queue auto-next). Requires an active
 // podcast session so armed/ready states are never silently cleared on start.
 func (s *Service) SetSleepTimerEnd() (SleepTimer, error) {
+	return s.setSleepTimerEndChecked(nil)
+}
+
+func (s *Service) setSleepTimerEndChecked(expectedSessionID *uint64) (SleepTimer, error) {
 	// Acquire sleepMu before checking s.mu so a concurrent StopPlayback/PlayStation
 	// (which clears currentEpisodeID under s.mu, then calls clearSleepEnd under sleepMu)
 	// can never interleave and leave Mode=="end" armed after playback stops.
@@ -65,9 +69,13 @@ func (s *Service) SetSleepTimerEnd() (SleepTimer, error) {
 	}
 	s.mu.Lock()
 	activePodcast := s.currentEpisodeID != "" || s.transientEpisode != nil
+	sessionID := s.sessionID
 	s.mu.Unlock()
+	if expectedSessionID != nil && sessionID != *expectedSessionID {
+		return s.sleepState, errSleepStaleSession
+	}
 	if !activePodcast {
-		return s.sleepState, errors.New("no active podcast playback")
+		return s.sleepState, errSleepNoPodcast
 	}
 	if s.sleepTimer != nil {
 		s.sleepTimer.Stop()
@@ -80,6 +88,32 @@ func (s *Service) SetSleepTimerEnd() (SleepTimer, error) {
 	_ = EventSleepTimerChanged.Broadcast(s.sleepState)
 	return s.sleepState, nil
 }
+
+func (s *Service) cancelSleepTimer(expectedGeneration *uint64) (SleepTimer, bool, error) {
+	s.sleepMu.Lock()
+	defer s.sleepMu.Unlock()
+	if s.ctx.Err() != nil {
+		return SleepTimer{}, false, context.Canceled
+	}
+	if expectedGeneration != nil && s.sleepState.Generation != *expectedGeneration {
+		return s.sleepState, false, errSleepStaleSession
+	}
+	if s.sleepState.Mode == "" && s.sleepState.Deadline == 0 {
+		return s.sleepState, false, nil
+	}
+	if s.sleepTimer != nil {
+		s.sleepTimer.Stop()
+		s.sleepTimer = nil
+	}
+	s.sleepState = SleepTimer{Generation: s.sleepState.Generation + 1}
+	_ = EventSleepTimerChanged.Broadcast(s.sleepState)
+	return s.sleepState, true, nil
+}
+
+var (
+	errSleepNoPodcast    = errors.New("no active podcast playback")
+	errSleepStaleSession = errors.New("sleep timer session mismatch")
+)
 
 func (s *Service) clearSleepEnd() {
 	s.sleepMu.Lock()

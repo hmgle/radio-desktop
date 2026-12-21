@@ -33,11 +33,18 @@ func TestSleepTimerReplacementCancellationAndExpiration(t *testing.T) {
 	if _, err := s.SetSleepTimer(-1); err == nil {
 		t.Fatal("accepted negative timer")
 	}
-	if _, err := s.SetSleepTimer(1); err == nil {
-		t.Fatal("accepted unsupported preset")
+	if _, err := s.SetSleepTimer(1441); err == nil {
+		t.Fatal("accepted timer exceeding 1440 minutes")
 	}
 	if s.GetSleepTimer() != result {
 		t.Fatal("invalid request changed timer")
+	}
+	custom, err := s.SetSleepTimer(25)
+	if err != nil || custom.Mode != "timer" || custom.Deadline <= time.Now().UnixMilli() {
+		t.Fatalf("custom minutes timer = %+v, %v", custom, err)
+	}
+	if _, err := s.SetSleepTimer(0); err != nil {
+		t.Fatalf("cancel custom timer: %v", err)
 	}
 	fresh := New(nil, nil)
 	if fresh.GetSleepTimer().Deadline != 0 {
