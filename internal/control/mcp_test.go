@@ -247,6 +247,8 @@ func TestMCPDownloadTools(t *testing.T) {
 func TestCapabilitiesAndMethodBudgets(t *testing.T) {
 	for method, seconds := range map[string]time.Duration{
 		"transcription.start": 90, "transcription.fetch": 90, "transcription.cancel": 5, "transcription.status": 5, "speech.doctor": 90, "status": 5, "transcript.search": 20, "podcasts.search": 30,
+		"speech.model.verify": 180, "speech.model.remove": 30, "speech.model.prepare": 5,
+		"speech.runtime.setup": 5, "speech.model.install": 5, "speech.task.status": 5, "speech.task.cancel": 5,
 		"podcasts.preview": 65, "podcasts.subscribe": 65,
 	} {
 		want := seconds * time.Second
@@ -437,11 +439,18 @@ func TestTranscriptionSchema(t *testing.T) {
 }
 
 func TestSlowSpeechToolsKeepPlaybackResponsive(t *testing.T) {
-	for name, method := range map[string]string{"speech_doctor": "speech.doctor", "start_transcription": "transcription.start", "fetch_feed_transcript": "transcription.fetch"} {
+	for name, method := range map[string]string{
+		"speech_doctor": "speech.doctor", "start_transcription": "transcription.start",
+		"fetch_feed_transcript": "transcription.fetch", "verify_speech_model": "speech.model.verify",
+		"remove_speech_model": "speech.model.remove",
+	} {
 		t.Run(name, func(t *testing.T) {
 			args := `{"episodeId":"id"}`
-			if name == "speech_doctor" {
+			switch name {
+			case "speech_doctor":
 				args = `{}`
+			case "verify_speech_model", "remove_speech_model":
+				args = `{"modelId":"sensevoice-small-int8"}`
 			}
 			testSlowTool(t, name, method, args)
 		})
