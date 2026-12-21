@@ -1,6 +1,10 @@
 package app
 
-import "testing"
+import (
+	"radio-desktop/internal/control"
+	"radio-desktop/internal/model"
+	"testing"
+)
 
 func TestRemovePlayingCustomStation(t *testing.T) {
 	s := agentService(t)
@@ -34,5 +38,32 @@ func TestRemovePlayingCustomStation(t *testing.T) {
 	current := s.selected.Station
 	if current.Custom || current.Favorite || current.StationUUID != "" || s.currentUUID != "" || current.URL != st.URL || s.sessionID != info.SessionID {
 		t.Fatal(current)
+	}
+}
+
+func TestRadioCatalogErrors(t *testing.T) {
+	s := agentService(t)
+	if err := s.store.PublishCatalog([]model.Station{{StationUUID: "a", Tags: "rock,roots,row", CountryCode: "DE", Language: "German", Name: "Foo"}}); err != nil {
+		t.Fatal(err)
+	}
+	h := ControlExtendedHandler(s)
+	for _, tc := range []struct{ method, raw, code string }{
+		{"stations.get", `{"stationUuid":"gone"}`, control.CodeNotFound},
+		{"stations.custom.remove", `{"stationUuid":"a"}`, control.CodeNotFound},
+		{"stations.custom.add", `{"name":" ","url":"https://ok.test"}`, control.CodeInvalidArgument},
+		{"stations.custom.add", `{"name":"Bad","url":"https://:80"}`, control.CodeInvalidArgument},
+		{"stations.custom.add", `{"name":"Bad","url":"file:///bad"}`, control.CodeInvalidArgument},
+		{"stations.custom.add", `{"name":"Bad","url":"https://x:65536"}`, control.CodeInvalidArgument},
+		{"history.clear", `{"stationUuid":"a"}`, control.CodeInvalidArgument},
+		{"history.remove", `{"stationUuid":null}`, control.CodeInvalidArgument},
+		{"catalog.status", `null`, control.CodeInvalidArgument},
+		{"catalog.sync", `{}`, control.CodeNotReady},
+		{"stations.tags", `{"limit":0}`, control.CodeInvalidArgument},
+		{"stations.languages", `{"source":"podcast-queue"}`, control.CodeInvalidArgument},
+		{"stations.countries", `{"offset":-1}`, control.CodeInvalidArgument},
+	} {
+		if _, _, err := h(t.Context(), tc.method, []byte(tc.raw)); control.ErrorCode(err) != tc.code {
+			t.Fatal(tc, err)
+		}
 	}
 }

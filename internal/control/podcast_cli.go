@@ -31,6 +31,9 @@ func parsePodcastArgs(args []string) (string, any, error) {
 	if len(args) < 2 {
 		return "", nil, bad
 	}
+	if args[0] == "catalog" || args[0] == "history" || args[0] == "stations" {
+		return parseRadioArgs(args)
+	}
 	if args[0] == "bookmarks" {
 		return parseBookmarkCommand(args)
 	}

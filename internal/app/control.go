@@ -664,6 +664,9 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 			}
 			out, err := s.resolveLocalLink(p.Link)
 			return out, true, err
+		case "stations.get", "stations.countries", "stations.languages", "stations.tags", "stations.custom.add", "stations.custom.remove", "catalog.status", "catalog.sync", "history.remove", "history.clear":
+			out, err := s.controlRadio(ctx, method, rawParams)
+			return out, true, err
 		case "stations.search":
 			var p control.SearchParams
 			if err := decodeOptionalJSON(rawParams, &p); err != nil {

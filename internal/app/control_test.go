@@ -677,6 +677,7 @@ func TestRegisteredApplicationHandlers(t *testing.T) {
 	// group names, behavior flags, and the transcript.get alias.
 	want := []string{
 		"playback", "playback.volume", "playback.mute", "status.follow", "guards.session", "guards.ifIdle", "sleep",
+		"stations.get", "stations.countries", "stations.languages", "stations.tags", "catalog.status", "catalog.sync", "stations.custom.add", "stations.custom.remove", "history.remove", "history.clear",
 		"links.resolve", "stations.search", "stations.play", "favorites",
 		"episodes.search", "episodes.query", "episodes.get", "episodes.play",
 		"episodes.save", "episodes.mark", "episodes.dismiss_inbox",

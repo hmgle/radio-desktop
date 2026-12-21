@@ -100,10 +100,13 @@ func RunCLI(args []string, opts CLIOptions) int {
 	case "status":
 		return runStatus(ctx, client, rest, stdout, stderr, jsonOut)
 	case "stations":
+		if len(rest) > 0 && rest[0] != "play" && rest[0] != "search" {
+			return runPodcastCommand(ctx, client, cleaned, stdout, stderr, jsonOut)
+		}
 		return runStations(ctx, client, rest, stdout, stderr, jsonOut)
 	case "favorites":
 		return runFavorites(ctx, client, rest, stdout, stderr, jsonOut)
-	case "settings", "bookmarks", "speech", "transcription", "resolve", "capabilities", "feeds", "podcasts", "episodes", "transcripts":
+	case "catalog", "history", "settings", "bookmarks", "speech", "transcription", "resolve", "capabilities", "feeds", "podcasts", "episodes", "transcripts":
 		return runPodcastCommand(ctx, client, cleaned, stdout, stderr, jsonOut)
 	case "queue":
 		return runQueue(ctx, client, rest, stdout, stderr, jsonOut)
@@ -1063,6 +1066,12 @@ Playback commands:
   status [--follow] [--json]               Print current playback status (or stream NDJSON with --follow)
 
 Library & query commands (read-only queries run in Go without waking the WebView):
+  catalog status|sync                    Read persisted state or trigger background sync
+  stations get <uuid>
+  stations countries|languages|tags [--prefix TEXT] [--source all|favorites|history|custom] [--limit N] [--offset N]
+  stations custom add <name> <url> [--homepage URL]
+  stations custom remove <uuid>
+  history remove <uuid> | history clear
   stations search <query> [--limit N] [--offset N]
   stations play <uuid> [--if-idle] [--session-id ID]
   favorites list [--limit N] [--offset N]

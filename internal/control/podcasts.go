@@ -145,7 +145,21 @@ func podcastTools() []mcpToolDef {
 	transcripts["feedId"] = str
 	transcripts["episodeIds"] = map[string]any{"type": "array", "items": str, "minItems": 1, "maxItems": 200}
 	transcripts["maxEpisodes"] = map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 25}
+	facets := page(200)
+	facets["prefix"] = map[string]any{"type": "string"}
+	facets["source"] = enum("all", "history", "favorites", "custom")
+	stationKey := map[string]any{"stationUuid": str}
 	return []mcpToolDef{
+		tool("get_station", "Get a station by UUID, including its original stream URLs.", stationKey, "stationUuid"),
+		tool("list_station_countries", "Page through radio countries by count.", facets),
+		tool("list_station_languages", "Page through radio languages by count.", facets),
+		tool("list_station_tags", "Page through radio tags by count.", facets),
+		tool("get_catalog_status", "Read local catalog and persisted startup state. Use get_playback for live status.", map[string]any{}),
+		tool("sync_catalog", "Start catalog sync in the background. Coalesces with an existing sync.", map[string]any{}),
+		tool("add_custom_station", "Create a new custom HTTP(S) station.", map[string]any{"name": str, "url": str, "homepage": str}, "name", "url"),
+		tool("remove_custom_station", "Remove a custom station, its favorite and history. Active audio continues.", stationKey, "stationUuid"),
+		tool("remove_station_history", "Delete all radio plays of one station.", stationKey, "stationUuid"),
+		tool("clear_station_history", "Clear radio listening history without interrupting playback.", map[string]any{}),
 		tool("list_bookmarks", "List local episode bookmarks with full notes, including after unsubscribing. Advance offset by the returned item count.", bookmarks, "episodeId"),
 		tool("add_bookmark", "Bookmark a local episode without seeking. Reuses an identical timestamp and trimmed note unless allowDuplicate is true.", map[string]any{
 			"episodeId": str, "positionMs": map[string]any{"type": "integer", "minimum": 0, "maximum": maxBookmarkPositionMs}, "note": note, "allowDuplicate": boolean,
