@@ -215,13 +215,34 @@ func (s *Service) UpdateSettings(p SettingsPatch) (Settings, error) {
 func (s *Service) updateSettings(p SettingsPatch) (Settings, Settings, error) {
 	s.settingsMu.Lock()
 	before := s.settings
-	locked := true
-	defer func() {
-		if locked {
+	next, err := s.persistSettingsLocked(p)
+	if err != nil || next == before {
+		s.settingsMu.Unlock()
+		return before, before, err
+	}
+
+	// The first writer drains notifications in commit order. A concurrent
+	// or reentrant writer must never wait for a callback on the UI thread.
+	s.settingsPending = append(s.settingsPending, next)
+	if len(s.settingsPending) == 1 {
+		prev := before
+		for len(s.settingsPending) > 0 {
+			current := s.settingsPending[0]
 			s.settingsMu.Unlock()
+			s.notifySettings(prev, current)
+			s.settingsMu.Lock()
+			s.settingsPending = s.settingsPending[1:]
+			prev = current
 		}
-	}()
-	next := s.settings
+		s.settingsPending = nil
+	}
+	s.settingsMu.Unlock()
+	return before, next, nil
+}
+
+func (s *Service) persistSettingsLocked(p SettingsPatch) (Settings, error) {
+	before := s.settings
+	next := before
 	applyPtr(&next.Language, p.Language)
 	applyPtr(&next.Appearance, p.Appearance)
 	applyPtr(&next.Resume, p.Resume)
@@ -269,27 +290,24 @@ func (s *Service) updateSettings(p SettingsPatch) (Settings, Settings, error) {
 	applyPtr(&next.ZenFontScale, p.ZenFontScale)
 	applyPtr(&next.ZenKeepAwake, p.ZenKeepAwake)
 	if err := next.validate(); err != nil {
-		return before, before, errInvalidSettings
+		return before, errInvalidSettings
 	}
 	if next == before {
-		return before, next, nil
+		return next, nil
 	}
 	raw, err := json.Marshal(savedSettings{Version: 1, Settings: next})
 	if err != nil {
-		return before, before, err
+		return before, err
 	}
 	if err = s.store.SetMeta("pref_settings", string(raw)); err != nil {
-		return before, before, err
+		return before, err
 	}
 	s.settings = next
+	return next, nil
+}
+
+func (s *Service) notifySettings(before, next Settings) {
 	_ = EventSettingsChanged.Broadcast(next)
-	// Acquire settingsNotifyMu before releasing settingsMu so OnSettingsChange
-	// callbacks always observe settings in strict commit order (no lock inversion:
-	// settingsMu -> settingsNotifyMu is the sole acquisition site).
-	s.settingsNotifyMu.Lock()
-	s.settingsMu.Unlock()
-	locked = false
-	defer s.settingsNotifyMu.Unlock()
 	if before.PodcastMaxStorageMB != next.PodcastMaxStorageMB || before.PodcastDownloadDir != next.PodcastDownloadDir {
 		if s.podcastMgr != nil {
 			s.podcastMgr.Wake()
@@ -299,5 +317,4 @@ func (s *Service) updateSettings(p SettingsPatch) (Settings, Settings, error) {
 	if s.OnSettingsChange != nil {
 		s.OnSettingsChange(next)
 	}
-	return before, next, nil
 }

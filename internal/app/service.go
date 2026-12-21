@@ -142,7 +142,7 @@ type Service struct {
 	// OnSettingsChange applies persisted settings outside the settings lock.
 	OnSettingsChange func(Settings)
 	settingsMu       sync.Mutex
-	settingsNotifyMu sync.Mutex
+	settingsPending  []Settings
 	settings         Settings
 
 	sleepMu                   sync.Mutex

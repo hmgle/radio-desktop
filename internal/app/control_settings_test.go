@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"radio-desktop/internal/control"
 )
@@ -60,4 +61,51 @@ func TestControlSettings(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+func TestSettingsCallbackCanReadDuringConcurrentUpdate(t *testing.T) {
+	s := agentService(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	var got []string
+	s.OnSettingsChange = func(v Settings) {
+		got = append(got, v.Appearance)
+		if v.Appearance == "dark" {
+			close(started)
+			<-release
+		}
+		if current := s.GetSettings().Appearance; current != "light" {
+			t.Errorf("latest appearance = %q", current)
+		}
+	}
+	update := func(appearance string) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			_, err := s.UpdateSettings(SettingsPatch{Appearance: &appearance})
+			done <- err
+		}()
+		return done
+	}
+	wait := func(done <-chan error) {
+		t.Helper()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("settings update blocked")
+		}
+	}
+	first := update("dark")
+	select {
+	case <-started:
+	case err := <-first:
+		t.Fatalf("first update returned without notification: %v", err)
+	}
+	wait(update("light"))
+	close(release)
+	wait(first)
+	if !slices.Equal(got, []string{"dark", "light"}) {
+		t.Fatalf("notifications = %v", got)
+	}
 }
