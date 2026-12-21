@@ -86,7 +86,7 @@ While Radio Desktop is running (even minimized or hidden in the tray), you can c
 > **Platform availability:** Local control IPC (`radio-desktop ctl` / `radioctl` and `radio-desktop mcp`) is supported on **Linux and macOS** over a per-user private Unix domain socket (`0700` directory, `0600` socket). **Windows local control transport is not yet supported** and returns `unsupported`.
 
 On Linux and macOS, open **Settings → Local control and AI access** to copy
-a playback status command or read-only MCP configuration for this installation.
+a playback status command or MCP configuration for this installation.
 If you move the app, copy the updated configuration after reopening it.
 
 The MCP examples use the standard macOS installation. Set MCP `command` to the
@@ -162,7 +162,7 @@ Status bar widgets can subscribe with `awful.spawn.with_line_callback({"radio-de
 
 ### MCP over stdio & Agent Skills
 
-Configure your MCP client to spawn `radio-desktop mcp` (read-only by default; pass `--allow-playback`, `--allow-library-writes`, `--allow-transcription` or `--allow-downloads` only when needed):
+Configure a trusted MCP client to launch `radio-desktop mcp`. **All MCP tools are enabled by default**, including writes on upgraded installations. The OS user and the host launching the server control access.
 
 ```json
 {
@@ -175,13 +175,12 @@ Configure your MCP client to spawn `radio-desktop mcp` (read-only by default; pa
 }
 ```
 
-- **Read-only by default:** exposes playback inspection, local library search, favorites/queue/download status reads, and cached transcript reads (omitting private stream/enclosure URLs and local paths; never triggering ASR).
-- **Personal bookmarks** are readable by default through `list_bookmarks` for subscribed episodes. Common URLs, paths and credentials are redacted, but other private text may be visible. Never write back incomplete text when `noteRedacted` or `noteTruncated` is true. Existing `--allow-library-writes` grants now include creating, editing and deleting bookmarks alongside favorites and queue edits. Try `radio-desktop ctl bookmarks list EPISODE_ID --json` or `radio-desktop ctl bookmarks add EPISODE_ID --at 12:30 --note "Key idea" --json`. Adding a bookmark leaves playback untouched and reuses an identical timestamp and trimmed note by default.
-- **Share links and transcription** (`--allow-transcription`). Local `resolve_link` lookup for stations, subscribed shows and episodes, including episode timestamps, is available by default along with cache, job and model status. The flag enables RSS caption fetching and local ASR start/cancel. Try `ctl transcription fetch ID` for publisher captions first. Use `ctl transcription start ID` for native ASR and `ctl transcription cancel ID` to stop it. ASR may stream audio. It starts from zero, preserves playback progress and skips complete caches. Manage models in desktop settings.
-- **Separate download opt-in (`--allow-downloads`):** enables idempotent podcast download `enqueue`, `pause`, and `cancel` without bundling network/disk writes into `--allow-library-writes` (deleting completed offline files remains GUI-only). Requires both a running Radio Desktop app and CLI/MCP build that include podcast download control (older builds such as v0.7.0–v0.7.1 do not support `downloads` or `--allow-downloads`).
-- **Discovery and subscriptions**. `--allow-discovery` sends search terms to Apple and permits feed preview. `--allow-subscriptions` enables subscribing by preview ID. Approve the show before subscribing and check sync by feed ID afterward. `--allow-playback` includes `play_episode` for subscribed episodes.
-- **Trust boundary:** MCP flags govern the MCP bridge only; any process running as the same OS user with shell access can still invoke `radio-desktop ctl` directly over the user-private local IPC socket.
-- **Agent Skills (`skills/`):** Install the official [Agent Skills](../skills/README.md) (`npx skills add hmgle/radio-desktop`) for safe playback guards, show-name episode search, and transcript workflows. See the [Agent Skills guide](agent-skills.md) for permission profiles, protocol guarantees, and prompt examples.
+- **Upgrading**. The six legacy `--allow-*` flags are accepted silently and have no effect. New configurations need only `["mcp"]`. Use `tools/list` to see tools and `get_capabilities` to check support in the running desktop.
+- **Playback and library**. Clients can control playback, edit favorites and queues, subscribe to shows and enqueue, pause or cancel downloads. Cancellation removes temporary files. Completed files are managed in the desktop app.
+- **Personal bookmarks**. Clients can list, add, edit and delete bookmarks on any local episode, including episodes retained after unsubscribing. They receive the full note, including any URLs or local paths you wrote. Use `radio-desktop ctl bookmarks list EPISODE_ID --json` or `radio-desktop ctl bookmarks add EPISODE_ID --at 12:30 --note "Key idea" --json`. Adding a bookmark leaves playback untouched and reuses an identical timestamp and trimmed note by default.
+- **Links and captions**. `resolve_link` matches share links locally. `get_transcript` and `search_transcripts` only read cached captions. Try `fetch_feed_transcript` for publisher captions first. Use `start_transcription`, `get_transcription_status` and `cancel_transcription` for native ASR, which may stream audio and use substantial CPU. Manage models in desktop settings.
+- **Discovery and subscriptions**. `search_podcasts` sends queries to Apple. `preview_podcast` may contact a publisher feed. `subscribe_podcast` saves a subscription by preview ID and starts background sync.
+- **Agent Skills (`skills/`):** Install the official [Agent Skills](../skills/README.md) (`npx skills add hmgle/radio-desktop`) for safe playback guards, show-name episode search, and transcript workflows. See the [Agent Skills guide](agent-skills.md) for tool availability, protocol guarantees, and prompt examples.
 
 ## Favorites, history, sleep timer, and settings
 

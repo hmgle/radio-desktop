@@ -317,10 +317,11 @@ flowchart TB
 - **Platform transport**: `ctl` and `mcp` share the same per-user Unix domain socket (`internal/control/socket_unix.go`) on Linux and macOS. On Windows, `internal/control/socket_other.go` currently returns `unsupported` until a native transport is added.
 - **Execution paths (`internal/app/control.go`, `src/store.ts`)**:
   - **Read-only queries** (`stations.search`, `favorites.list`, `episodes.search`, `queue.list`, `transcript`): execute directly in Go against SQLite and the transcript cache without waking the WebView.
+  - **Bookmarks** use SQLite transactions for all local episodes. A committed change broadcasts `podcastBookmarksChanged` with the episode ID. Notes are returned in full.
   - **Favorites & queue writes** (`favorites.add|remove`, `queue.add|play_next|move|remove`): validated in Go, then bridged **frontend-first** (`EventControlRequest`) so React/Zustand strictly reconciles UI state; **only `CodeNotReady`** (frontend unmounted/reloading) falls back to mutating the Go store directly, while all other errors return as-is.
   - **Playback commands** (`play`, `pause`, `toggle`, `stop`, `seek`, `seek_to`, `rate`, `stations.play`): bridged to the main window's React/Zustand store and WebView `<audio>` via `EventControlRequest` / `RespondControlRequest` (no Go-side fallback).
   - **Status sampling** (`status`): prefers a live frontend sample (exact audio clock and `connecting` state, 1.5 s timeout) and falls back to Go's `backendStatusSnapshot()` when the WebView is reloading.
-- **Agent Skills**: `skills/radio-desktop-*` are prompt/workflow guidance files for AI agents layered on top of MCP and CLI — see the [Agent Skills guide](agent-skills.md) for permission tiers, guard semantics, and workflows.
+- **Agent Skills**: `skills/radio-desktop-*` are prompt/workflow guidance files for AI agents layered on top of MCP and CLI — see the [Agent Skills guide](agent-skills.md) for tool discovery, playback guards and workflows.
 - **Deep links (`internal/app/deeplink.go`)**: `mygo.App.OnOpenURL` enqueues validated `radiodesktop://` links into a bounded pull queue. On startup, `src/store.ts` drains cold-start deep links **before** auto-resume so a launched link takes precedence over restoring the previous session. Private/loopback hosts are blocked, and unknown external feeds or custom stream URLs require explicit user confirmation showing the target host.
 
 ## Source map

@@ -85,7 +85,7 @@
 
 > **平台支持说明**：本地后台控制（`radio-desktop ctl` / `radioctl` 与 `radio-desktop mcp`）目前支持 **Linux 与 macOS**，使用当前用户私有的 Unix Domain Socket（`0700` 目录、`0600` 权限）。**Windows 暂不支持此功能**，调用会返回 `unsupported`。
 
-在 Linux 和 macOS 上，打开**设置 → 本地控制与 AI 接入**，即可复制当前安装的播放状态查询命令或只读 MCP 配置。移动应用后，请重新打开应用并复制更新后的配置。
+在 Linux 和 macOS 上，打开**设置 → 本地控制与 AI 接入**，即可复制当前安装的播放状态查询命令或MCP 配置。移动应用后，请重新打开应用并复制更新后的配置。
 
 下方 MCP 示例使用 macOS 的标准安装路径。请将 `command` 设为可执行文件的实际绝对路径。图形客户端的 `PATH` 可能与终端不同。用户级安装请将 `USER` 换成用户名，或填写实际的主目录路径。不要依赖 JSON 客户端展开 `~` 或 `$HOME`。
 
@@ -149,7 +149,7 @@ awful.key({ modkey }, "p",     function() awful.spawn({"radio-desktop", "ctl", "
 
 ### MCP 服务与 Agent Skills
 
-在 MCP 客户端中配置 `radio-desktop mcp`（默认仅允许读取；仅在需要时追加 `--allow-playback`、`--allow-library-writes`、`--allow-transcription` 或 `--allow-downloads`）：
+在可信的 MCP 客户端中配置 `radio-desktop mcp`。**全部 MCP 工具默认开放**。旧配置升级后也能执行写操作，访问范围由操作系统用户和启动服务的宿主管理。
 
 ```json
 {
@@ -162,13 +162,12 @@ awful.key({ modkey }, "p",     function() awful.spawn({"radio-desktop", "ctl", "
 }
 ```
 
-- **默认只读**：提供播放状态查询、本地电台与播客搜索、收藏/队列/下载状态读取与缓存字幕读取（不会输出私有流/音频地址与本地文件路径，也不会自动触发语音转写）。
-- **个人书签** 默认允许通过 `list_bookmarks` 读取已订阅单集的个人备注。常见网址、路径和凭据会脱敏，其他私人内容仍可能可见。`noteRedacted` 或 `noteTruncated` 为真时，切勿将不完整文本写回。升级后，原有的 `--allow-library-writes` 授权除收藏和队列外，也允许新增、编辑和删除书签。可用 `radio-desktop ctl bookmarks list EPISODE_ID --json` 查询，用 `radio-desktop ctl bookmarks add EPISODE_ID --at 12:30 --note "要点" --json` 添加。添加书签不影响播放，时间点和去除首尾空白后的备注相同时默认复用已有书签。
-- **分享链接和转写**（`--allow-transcription`）。`resolve_link` 默认只在本地匹配电台、已订阅节目或单集，并解析单集时间戳。查看缓存、转写进度和模型状态无需授权。开启此参数后可获取 RSS 字幕、启动或取消本地转写。CLI 对应 `ctl transcription fetch ID`、`start ID` 和 `cancel ID`。先取节目自带字幕，再按需启动可能联网读取音频的转写。转写从零开始，不改变收听进度，已有完整缓存会保留。模型安装和删除仍在设置中完成。
-- **独立下载授权（`--allow-downloads`）**：按需开放幂等的播客单集下载入队、暂停与取消，不与 `--allow-library-writes` 混用（删除已完成离线文件仍在 GUI 中操作）。需要运行中的 Radio Desktop 应用与 CLI/MCP 构建均包含播客下载控制能力（v0.7.0–v0.7.1 等旧版本不支持 `downloads` 与 `--allow-downloads`）。
-- **外部发现与订阅**。`--allow-discovery` 允许将搜索词发送给 Apple 和访问候选播客源。`--allow-subscriptions` 仅允许按已核验的预览凭据订阅。确认授权后才订阅，再按节目 ID 查询后台同步状态。`--allow-playback` 可用 `play_episode` 起播已订阅单集。
-- **权限边界**：MCP 权限参数只约束 MCP 服务本身；同一系统用户下具备终端执行权限的程序仍可直接运行 `radio-desktop ctl`。
-- **Agent Skills（`skills/`）**：安装官方 [Agent Skills](../skills/README.md)（`npx skills add hmgle/radio-desktop`），为 AI Agent 提供避免误打断播放、按节目名分页查找单集、如实说明字幕覆盖情况等使用规范。完整权限档位与场景示例见 [Agent Skills 使用指南](agent-skills.zh-CN.md)。
+- **升级兼容**。旧版六个 `--allow-*` 启动参数仍可使用，但不再改变可用工具。新配置只需 `["mcp"]`。通过 `tools/list` 查看工具，通过 `get_capabilities` 核对运行中的应用支持哪些操作。
+- **播放与媒体库**。客户端可控制播放、修改收藏和待播队列、添加订阅，以及将离线下载入队、暂停或取消。取消任务会移除临时文件，已完成的离线文件仍在桌面端管理。
+- **个人书签**。只要单集仍在本地库中，即使已取消订阅，也能查询、新增、修改和删除书签。客户端能读取完整备注，包括写入的网址和本地路径。用 `radio-desktop ctl bookmarks list EPISODE_ID --json` 查询，用 `radio-desktop ctl bookmarks add EPISODE_ID --at 12:30 --note "要点" --json` 添加。相同时间和去掉首尾空白后相同的备注默认复用书签，不影响播放。
+- **分享链接与字幕**。`resolve_link` 在本地解析分享链接。`get_transcript` 和 `search_transcripts` 只读缓存。可先用 `fetch_feed_transcript` 获取节目自带字幕，再按需用 `start_transcription`、`get_transcription_status` 和 `cancel_transcription` 管理原生转写。转写可能联网读取音频并持续占用 CPU。模型由桌面设置管理。
+- **发现与订阅**。`search_podcasts` 会将搜索词发送至 Apple，`preview_podcast` 可能访问候选节目源。`subscribe_podcast` 使用预览 ID 保存订阅并启动后台同步。
+- **Agent Skills（`skills/`）**：安装官方 [Agent Skills](../skills/README.md)（`npx skills add hmgle/radio-desktop`），为 AI Agent 提供避免误打断播放、按节目名分页查找单集、如实说明字幕覆盖情况等使用规范。完整工具说明与场景示例见 [Agent Skills 使用指南](agent-skills.zh-CN.md)。
 
 ## 收藏、历史、睡眠定时与设置
 
