@@ -180,6 +180,8 @@ func podcastTools() []mcpToolDef {
 			"Subscribe only after explicit user authorization of this preview. Check get_feed for pending sync.", map[string]any{
 				"previewId": str,
 			}, "previewId"),
+		tool("get_download_stats", "Get offline counts and disk bytes including active and reclaimable played downloads. Omits paths.", map[string]any{}),
+		tool("download_remove", "Delete one completed offline download. Does not cancel incomplete downloads or delete listening data.", map[string]any{"episodeId": str}, "episodeId"),
 		tool("refresh_feeds", "Refresh one subscribed feed, or all subscriptions if feedId is omitted or empty. Inspect each result for errors.", map[string]any{"feedId": map[string]any{"type": "string"}}),
 		tool("unsubscribe_feed", "Unsubscribe while retaining local bookmarks, progress and downloads.", map[string]any{"feedId": str}, "feedId"),
 		tool("get_feed_settings", "Read playback and download preferences for a subscribed show.", map[string]any{"feedId": str}, "feedId"),

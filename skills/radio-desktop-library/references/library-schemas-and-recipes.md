@@ -36,6 +36,8 @@
 | Get download status | `get_download {episodeId}` | `downloads status <episode_id> --json` |
 | Enqueue / resume download | `download_enqueue {episodeId}` | `downloads add <episode_id> --json` |
 | Pause download | `download_pause {episodeId}` | `downloads pause <episode_id> --json` |
+| Offline storage | `get_download_stats` | `downloads stats --json` |
+| Delete completed audio | `download_remove` | `downloads remove <episode_id> --json` |
 | Cancel incomplete download | `download_cancel {episodeId}` | `downloads cancel <episode_id> --json` |
 
 Pagination bounds:

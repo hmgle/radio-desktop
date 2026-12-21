@@ -667,7 +667,16 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 			return mcpToolResult(nil, toAPIError(err))
 		}
 		rpcParams = p
-	case "queue_clear":
+	case "download_remove":
+		var p EpisodeParams
+		if err := DecodeParams(rawArgs, &p); err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		if strings.TrimSpace(p.EpisodeID) == "" {
+			return mcpToolResult(nil, NewError(CodeInvalidArgument, "episodeId is required"))
+		}
+		rpcParams = p
+	case "queue_clear", "get_download_stats":
 		if err := DecodeParams(rawArgs, &struct{}{}); err != nil {
 			return mcpToolResult(nil, toAPIError(err))
 		}

@@ -108,6 +108,9 @@ func RunCLI(args []string, opts CLIOptions) int {
 	case "queue":
 		return runQueue(ctx, client, rest, stdout, stderr, jsonOut)
 	case "downloads":
+		if len(rest) > 0 && (rest[0] == "stats" || rest[0] == "remove") {
+			return runPodcastCommand(ctx, client, cleaned, stdout, stderr, jsonOut)
+		}
 		return runDownloads(ctx, client, rest, stdout, stderr, jsonOut)
 	case "transcript":
 		return runTranscript(ctx, client, rest, stdout, stderr, jsonOut)
@@ -775,7 +778,7 @@ func runTranscript(ctx context.Context, client *Client, args []string, stdout, s
 
 func runDownloads(ctx context.Context, client *Client, args []string, stdout, stderr io.Writer, jsonOut bool) int {
 	if len(args) == 0 {
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "downloads requires a subcommand: list | status | add | pause | cancel"), 2)
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "downloads requires a subcommand: list | status | add | pause | cancel | stats | remove"), 2)
 	}
 	sub, rest := args[0], args[1:]
 	switch sub {
@@ -1096,6 +1099,8 @@ Library & query commands (read-only queries run in Go without waking the WebView
   queue add|play-next|remove <episode_id>
   queue move <episode_id> <index>
   queue clear
+  downloads stats
+  downloads remove <episode_id>
   downloads list [--state STATE] [--limit N] [--offset N]
   downloads status <episode_id>
   downloads add|pause|cancel <episode_id>

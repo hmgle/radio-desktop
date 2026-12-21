@@ -70,6 +70,8 @@ var methods = map[string]methodSpec{
 	"queue.move":             local("queue", "queue_move"),
 	"queue.remove":           local("queue", "queue_remove"),
 	"queue.clear":            local("queue.clear", "queue_clear"),
+	"downloads.stats":        slow("downloads.stats", "get_download_stats", 30*time.Second),
+	"downloads.remove":       slow("downloads.remove", "download_remove", 30*time.Second),
 	"downloads.list":         local("downloads", "list_downloads"),
 	"downloads.status":       local("downloads", "get_download"),
 	"downloads.enqueue":      local("downloads", "download_enqueue"),

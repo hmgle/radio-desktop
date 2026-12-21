@@ -1071,7 +1071,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       if (reloadFeeds) void s.loadFeeds();
       if (reloadShow) void s.loadShowEpisodes("preserve");
       if (reloadLibrary) void s.loadLibrary("preserve");
-      if (isQueueChange || reason === "episodes") void s.loadQueue();
+      if (isQueueChange || reason === "episodes" || reason === "downloads" || reason === "feeds") void s.loadQueue();
       if (reason === "downloads") void s.loadDownloads();
       if (
         (reason === "downloads" || reason === "episodes" || reason === "storage" || isQueueChange) &&

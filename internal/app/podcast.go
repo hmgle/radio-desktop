@@ -1085,6 +1085,10 @@ func (s *Service) PodcastPlayEpisodeAt(episodeID string, startAtMs int64) (Podca
 }
 
 func (s *Service) podcastPlayEpisodeInternal(episodeID string, fromStart bool, overrideStartMs *int64) (PodcastPlayInfo, error) {
+	if s.podcastMgr != nil {
+		release := s.podcastMgr.ReservePlayback(episodeID)
+		defer release()
+	}
 	info, rawFeedImage, err := s.buildPodcastPlayInfo(episodeID, fromStart, overrideStartMs)
 	if err != nil {
 		return PodcastPlayInfo{}, err

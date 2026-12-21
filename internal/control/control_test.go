@@ -484,14 +484,17 @@ func TestCLIDownloadsCommandsAndValidation(t *testing.T) {
 		t.Fatalf("downloads cancel failed: code=%d method=%s out=%s err=%s", code, lastMethod, out, errOut)
 	}
 
-	// Usage validation errors (exit code 2), including no remove subcommand in v1.
+	// Usage validation errors (exit code 2).
 	for _, bad := range [][]string{
 		{"downloads"},
 		{"downloads", "list", "--state", "bogus"},
 		{"downloads", "list", "extra-arg"},
 		{"downloads", "status"},
 		{"downloads", "add"},
-		{"downloads", "remove", "ep-17"},
+		{"downloads", "remove"},
+		{"downloads", "remove", "ep-17", "ep-18"},
+		{"downloads", "stats", "extra"},
+		{"downloads", "stats", "--json", "--json"},
 	} {
 		code, _, _ := run(bad...)
 		if code != 2 {

@@ -226,7 +226,13 @@ function refreshActiveEpisode(epId: string, startSessionId: number): void {
         if (
           cur.episode.saved === fresh.saved &&
           cur.episode.inInbox === fresh.inInbox &&
-          cur.episode.queued === fresh.queued
+          cur.episode.queued === fresh.queued &&
+          cur.episode.offlineAvailable === fresh.offlineAvailable &&
+          cur.episode.downloadState === fresh.downloadState &&
+          cur.episode.downloadBytes === fresh.downloadBytes &&
+          cur.episode.downloadTotalBytes === fresh.downloadTotalBytes &&
+          cur.episode.downloadSpeed === fresh.downloadSpeed &&
+          cur.episode.downloadError === fresh.downloadError
         ) {
           return cur;
         }
@@ -235,6 +241,12 @@ function refreshActiveEpisode(epId: string, startSessionId: number): void {
             ...cur.episode,
             saved: fresh.saved,
             inInbox: fresh.inInbox,
+            offlineAvailable: fresh.offlineAvailable,
+            downloadState: fresh.downloadState,
+            downloadBytes: fresh.downloadBytes,
+            downloadTotalBytes: fresh.downloadTotalBytes,
+            downloadSpeed: fresh.downloadSpeed,
+            downloadError: fresh.downloadError,
             queued: fresh.queued,
           },
         };
@@ -1806,7 +1818,7 @@ export const useRadio = create<RadioState>((set, get) => ({
       applyExplicitEpisodeMark(ev.episodeIds ?? [], Boolean(ev.played));
     });
     events.podcastChanged.on((reason: string) => {
-      if (reason !== "episodes" && reason !== "queue" && reason !== "queue_cleared") {
+      if (reason !== "episodes" && reason !== "queue" && reason !== "queue_cleared" && reason !== "feeds" && reason !== "downloads") {
         return;
       }
       episodeEventGen++;

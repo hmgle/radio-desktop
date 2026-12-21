@@ -682,6 +682,7 @@ func TestRegisteredApplicationHandlers(t *testing.T) {
 		"episodes.save", "episodes.mark", "episodes.dismiss_inbox",
 		"feeds.refresh", "feeds.unsubscribe", "feeds.settings.get", "feeds.settings.update",
 		"feeds.list", "feeds.get", "podcasts.search", "podcasts.preview", "podcasts.subscribe",
+		"downloads.stats", "downloads.remove",
 		"queue", "queue.clear", "downloads", "speech.doctor", "speech.models",
 		"transcription.status", "transcription.fetch", "transcription.start", "transcription.cancel",
 		"transcript.read", "transcript.search",
@@ -701,5 +702,101 @@ func TestRegisteredApplicationHandlers(t *testing.T) {
 		if _, handled, _ := h(t.Context(), method, []byte("[]")); !handled {
 			t.Errorf("no application handler for %s", method)
 		}
+	}
+}
+
+func TestDownloadStatsAndCompletedRemoval(t *testing.T) {
+	s, dir, eps := setupPodcastTestService(t, []model.PodcastEpisode{{Title: "Test", URL: "https://private.test/secret"}})
+	ep := eps[0]
+	h := ControlExtendedHandler(s)
+	remove := func(want string) control.DownloadMutationResult {
+		t.Helper()
+		out, _, err := h(t.Context(), "downloads.remove", []byte(`{"episodeId":"`+ep.ID+`"}`))
+		if want != "" {
+			if control.ErrorCode(err) != want {
+				t.Fatal(want, err)
+			}
+			return control.DownloadMutationResult{}
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.(control.DownloadMutationResult)
+	}
+	stats := func() map[string]any {
+		t.Helper()
+		out, _, err := h(t.Context(), "downloads.stats", nil)
+		raw, _ := json.Marshal(out)
+		if err != nil || strings.Contains(string(raw), dir) || strings.Contains(string(raw), "directory") {
+			t.Fatal(out, err)
+		}
+		return out.(map[string]any)
+	}
+	if remove("").Changed {
+		t.Fatal("missing download")
+	}
+	path := filepath.Join(dir, "completed.audio")
+	if err := os.WriteFile(path, []byte("audio"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	seed := func(state string) {
+		if err := s.store.SavePodcastDownload(model.PodcastDownload{EpisodeID: ep.ID, State: state, Path: path, URL: ep.URL, Media: ep.Media(), Generation: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, state := range []string{model.DownloadQueued, model.DownloadDownloading} {
+		seed(state)
+		remove(control.CodeBusyDownloading)
+		if st := stats(); st["active"] != 1 || st["activeBytes"] != int64(5) {
+			t.Fatal(st)
+		}
+	}
+	seed(model.DownloadPaused)
+	if remove("").Changed {
+		t.Fatal("paused download removed")
+	}
+	seed(model.DownloadComplete)
+	if err := s.store.SavePodcastProgress(ep.ID, ep.Media(), 1000, 1000, true); err != nil {
+		t.Fatal(err)
+	}
+	release := s.podcastMgr.ReservePlayback(ep.ID)
+	remove(control.CodeBusyPlaying)
+	release()
+	s.mu.Lock()
+	s.currentEpisodeID = ep.ID
+	s.mu.Unlock()
+	remove(control.CodeBusyPlaying)
+	if st := stats(); st["playedReclaimable"] != 0 {
+		t.Fatal(st)
+	}
+	s.mu.Lock()
+	s.currentEpisodeID = ""
+	s.mu.Unlock()
+	if err := s.podcastCoord.TryAcquire(ep.ID, podcast.OpTranscription); err != nil {
+		t.Fatal(err)
+	}
+	remove(control.CodeBusyTranscribing)
+	s.podcastCoord.Release(ep.ID, podcast.OpTranscription)
+	if st := stats(); st["playedReclaimable"] != 1 || st["playedReclaimableBytes"] != int64(5) || st["completed"] != 1 || st["completedBytes"] != int64(5) {
+		t.Fatal(st)
+	}
+	if r := remove(""); !r.Changed || r.Action != "removed" || r.Download.State != "none" {
+		t.Fatal(r)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if r := remove(""); r.Changed || r.Action != "no_completed_download" {
+		t.Fatal(r)
+	}
+	if st := stats(); st["downloads"] != 0 || st["bytes"] != int64(0) {
+		t.Fatal(st)
+	}
+	seed(model.DownloadComplete)
+	if !remove("").Changed || remove("").Changed {
+		t.Fatal("stale completion not cleared once")
+	}
+	if _, _, err := h(t.Context(), "downloads.remove", []byte(`{"episodeId":"missing"}`)); control.ErrorCode(err) != control.CodeNotFound {
+		t.Fatal(err)
 	}
 }

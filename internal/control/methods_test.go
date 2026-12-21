@@ -129,6 +129,8 @@ func TestClientMethodCoverage(t *testing.T) {
 		"queue.move":             {"queue move id 1", `{"episodeId":"id","toIndex":1}`},
 		"queue.play_next":        {"queue play-next id", `{"episodeId":"id"}`},
 		"queue.clear":            {"queue clear", "{}"},
+		"downloads.stats":        {"downloads stats", "{}"},
+		"downloads.remove":       {"downloads remove id", `{"episodeId":"id"}`},
 		"downloads.list":         {"downloads list", "{}"},
 		"downloads.enqueue":      {"downloads add id", `{"episodeId":"id"}`},
 		"downloads.status":       {"downloads status id", `{"episodeId":"id"}`},

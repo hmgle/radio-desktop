@@ -290,6 +290,11 @@ export interface PodcastDownload {
 }
 
 export interface PodcastDownloadStats {
+  completedBytes?: number;
+  active?: number;
+  activeBytes?: number;
+  playedReclaimable?: number;
+  playedReclaimableBytes?: number;
   downloads: number;
   completed: number;
   bytes: number;

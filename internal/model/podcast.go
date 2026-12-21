@@ -403,11 +403,16 @@ type PodcastEpisodePage struct {
 
 // PodcastDownloadStats summarizes offline podcast storage usage.
 type PodcastDownloadStats struct {
-	Downloads      int    `json:"downloads"`
-	Completed      int    `json:"completed"`
-	Bytes          int64  `json:"bytes"`
-	AvailableBytes int64  `json:"availableBytes"`
-	Directory      string `json:"directory"`
+	CompletedBytes         int64  `json:"completedBytes,omitempty"`
+	Active                 int    `json:"active,omitempty"`
+	ActiveBytes            int64  `json:"activeBytes,omitempty"`
+	PlayedReclaimable      int    `json:"playedReclaimable,omitempty"`
+	PlayedReclaimableBytes int64  `json:"playedReclaimableBytes,omitempty"`
+	Downloads              int    `json:"downloads"`
+	Completed              int    `json:"completed"`
+	Bytes                  int64  `json:"bytes"`
+	AvailableBytes         int64  `json:"availableBytes"`
+	Directory              string `json:"directory"`
 }
 
 // PodcastDownloadUsage pairs a persisted download record with playback/queue state

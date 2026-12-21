@@ -597,6 +597,12 @@ func mapDownloadControlError(s *Service, epID string, err error) error {
 	if err == nil {
 		return nil
 	}
+	if errors.Is(err, podcast.ErrPlaying) {
+		return control.NewError(control.CodeBusyPlaying, "episode is currently playing")
+	}
+	if errors.Is(err, podcast.ErrDownloading) {
+		return control.NewError(control.CodeBusyDownloading, "episode is queued or downloading")
+	}
 	if errors.Is(err, podcast.ErrSubtitleBusy) {
 		return control.NewError(control.CodeBusyTranscribing, "episode is currently being transcribed; wait for transcription to finish before modifying downloads")
 	}
@@ -994,6 +1000,26 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 				Total:     len(q),
 			}, true, nil
 
+		case "downloads.stats":
+			if err := control.DecodeParams(rawParams, &struct{}{}); err != nil {
+				return nil, true, err
+			}
+			if s.podcastMgr == nil {
+				return nil, true, control.NewError(control.CodeNotReady, "podcast download manager is not ready")
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, true, err
+			}
+			st, err := s.PodcastDownloadStats()
+			if err != nil {
+				return nil, true, control.NewError(control.CodeInternalError, "cannot read download statistics")
+			}
+			return map[string]any{
+				"downloads": st.Downloads, "bytes": st.Bytes, "availableBytes": st.AvailableBytes,
+				"completed": st.Completed, "completedBytes": st.CompletedBytes,
+				"active": st.Active, "activeBytes": st.ActiveBytes,
+				"playedReclaimable": st.PlayedReclaimable, "playedReclaimableBytes": st.PlayedReclaimableBytes,
+			}, true, nil
 		case "downloads.list":
 			var p control.DownloadListParams
 			if err := decodeOptionalJSON(rawParams, &p); err != nil {
@@ -1039,9 +1065,9 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 			}
 			return toDownloadSummaryFromDetail(ep), true, nil
 
-		case "downloads.enqueue", "downloads.pause", "downloads.cancel":
+		case "downloads.enqueue", "downloads.pause", "downloads.cancel", "downloads.remove":
 			var p control.DownloadEpisodeParams
-			if err := decodeOptionalJSON(rawParams, &p); err != nil {
+			if err := control.DecodeParams(rawParams, &p); err != nil {
 				return nil, true, err
 			}
 			epID := strings.TrimSpace(p.EpisodeID)
@@ -1056,6 +1082,14 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 				err     error
 			)
 			switch method {
+			case "downloads.remove":
+				if err := ctx.Err(); err != nil {
+					return nil, true, err
+				}
+				if _, err := s.store.GetPodcastEpisode(epID); err != nil {
+					return nil, true, mapDownloadControlError(s, epID, err)
+				}
+				outcome, err = s.podcastMgr.RemoveCompletedDownload(epID)
 			case "downloads.enqueue":
 				outcome, err = s.podcastMgr.EnqueueDownloadWithOutcome(epID)
 			case "downloads.pause":
