@@ -142,6 +142,7 @@ type Service struct {
 	// OnSettingsChange applies persisted settings outside the settings lock.
 	OnSettingsChange func(Settings)
 	settingsMu       sync.Mutex
+	settingsNotifyMu sync.Mutex
 	settings         Settings
 
 	sleepMu                   sync.Mutex
@@ -763,6 +764,7 @@ func (s *Service) selectPlayback(info *PlayInfo) error {
 	s.currentEpisodeMedia = model.PodcastEpisodeMedia{}
 	s.transientEpisode = nil
 	s.stoppedPodcast = podcastSessionSnapshot{}
+	s.playbackState = "connecting"
 	s.np.setStation(info.Station.Name, info.Station.Country)
 	s.np.setArtURL(info.Station.Favicon)
 	s.np.setState(mygo.PlaybackPlaying)

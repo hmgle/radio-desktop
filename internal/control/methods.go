@@ -135,9 +135,7 @@ func methodTimeout(method string) time.Duration {
 	return 5 * time.Second
 }
 
-// MethodCapabilities returns a fresh, deterministic v1 hello list. Guards
-// describe behavior shared across methods and have no standalone RPC.
-func MethodCapabilities() []string {
+var cachedMethodCapabilities = func() []string {
 	names := map[string]bool{"guards.session": true, "guards.ifIdle": true}
 	for _, spec := range methods {
 		if spec.capability != "" {
@@ -145,7 +143,14 @@ func MethodCapabilities() []string {
 		}
 	}
 	return slices.Sorted(maps.Keys(names))
+}()
+
+var cachedRegisteredMethods = slices.Sorted(maps.Keys(methods))
+
+// MethodCapabilities returns the deterministic v1 hello list (precomputed once).
+func MethodCapabilities() []string {
+	return cachedMethodCapabilities
 }
 
 // RegisteredMethods lists all wire methods, including the status stream.
-func RegisteredMethods() []string { return slices.Sorted(maps.Keys(methods)) }
+func RegisteredMethods() []string { return cachedRegisteredMethods }

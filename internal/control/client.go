@@ -116,10 +116,8 @@ func (c *Client) FollowStatus(ctx context.Context, onStatus func(PlaybackStatus)
 	}
 	defer conn.Close()
 
-	go func() {
-		<-ctx.Done()
-		_ = conn.Close()
-	}()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 
 	req := Request{
 		ID:              fmt.Sprintf("follow-%d", c.seq.Add(1)),

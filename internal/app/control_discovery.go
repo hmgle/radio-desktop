@@ -47,18 +47,21 @@ func (d *discoveryState) put(e discoveryEntry) string {
 		d.entries = make(map[string]discoveryEntry)
 	}
 	now := time.Now()
-	var oldest string
-	for id, item := range d.entries {
-		if !item.expires.After(now) {
-			delete(d.entries, id)
-			continue
-		}
-		if oldest == "" || item.expires.Before(d.entries[oldest].expires) {
-			oldest = id
-		}
-	}
+	// Sweep expired entries / evict oldest only at capacity (O(1) amortized instead of O(N^2)).
 	if len(d.entries) >= 512 {
-		delete(d.entries, oldest)
+		var oldest string
+		for id, item := range d.entries {
+			if !item.expires.After(now) {
+				delete(d.entries, id)
+				continue
+			}
+			if oldest == "" || item.expires.Before(d.entries[oldest].expires) {
+				oldest = id
+			}
+		}
+		if len(d.entries) >= 512 && oldest != "" {
+			delete(d.entries, oldest)
+		}
 	}
 	id := rand.Text()
 	e.expires = now.Add(10 * time.Minute)

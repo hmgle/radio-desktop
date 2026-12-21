@@ -365,8 +365,13 @@ func (s *Service) updateSettings(p SettingsPatch) (Settings, Settings, error) {
 	}
 	s.settings = next
 	_ = EventSettingsChanged.Broadcast(next)
+	// Acquire settingsNotifyMu before releasing settingsMu so OnSettingsChange
+	// callbacks always observe settings in strict commit order (no lock inversion:
+	// settingsMu -> settingsNotifyMu is the sole acquisition site).
+	s.settingsNotifyMu.Lock()
 	s.settingsMu.Unlock()
 	locked = false
+	defer s.settingsNotifyMu.Unlock()
 	if before.PodcastMaxStorageMB != next.PodcastMaxStorageMB || before.PodcastDownloadDir != next.PodcastDownloadDir {
 		if s.podcastMgr != nil {
 			s.podcastMgr.Wake()

@@ -227,6 +227,8 @@ func (s *Service) broadcastControlStatus(st control.PlaybackStatus) {
 
 // backendStatusSnapshot builds a fallback PlaybackStatus directly from Go's
 // Service + nowPlaying state (used when the WebView is reloading or unavailable).
+// Acquires s.np.mu inside s.mu (respecting mu -> np.mu lock hierarchy) so the
+// snapshot is atomic across session transitions.
 func (s *Service) backendStatusSnapshot() control.PlaybackStatus {
 	s.mu.Lock()
 	sessionID := s.sessionID
@@ -234,8 +236,6 @@ func (s *Service) backendStatusSnapshot() control.PlaybackStatus {
 	epID := s.currentEpisodeID
 	transient := s.transientEpisode
 	rawState := s.playbackState
-	s.mu.Unlock()
-
 	s.np.mu.Lock()
 	isPodcast := s.np.isPodcast
 	title := s.np.title
@@ -245,6 +245,7 @@ func (s *Service) backendStatusSnapshot() control.PlaybackStatus {
 	rate := s.np.rate
 	npState := s.np.state
 	s.np.mu.Unlock()
+	s.mu.Unlock()
 
 	state := rawState
 	if state == "" {
@@ -558,7 +559,7 @@ func toDownloadSummaryFromDetail(ep model.PodcastEpisodeDetail) control.Download
 		EpisodeID:        ep.ID,
 		FeedID:           ep.FeedID,
 		Title:            publicEpisodeTitle(ep.PodcastEpisode, ""),
-		FeedTitle:        ep.FeedTitle,
+		FeedTitle:        safeText(ep.FeedTitle, 256),
 		State:            state,
 		Bytes:            ep.DownloadBytes,
 		TotalBytes:       ep.DownloadTotalBytes,
@@ -585,7 +586,7 @@ func toDownloadSummaryFromRecord(ep model.PodcastEpisodeDetail, dl model.Podcast
 		EpisodeID:        ep.ID,
 		FeedID:           ep.FeedID,
 		Title:            publicEpisodeTitle(ep.PodcastEpisode, dl.URL),
-		FeedTitle:        ep.FeedTitle,
+		FeedTitle:        safeText(ep.FeedTitle, 256),
 		State:            state,
 		Bytes:            dl.Bytes,
 		TotalBytes:       dl.TotalBytes,
@@ -823,10 +824,10 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 			if epID == "" {
 				s.mu.Lock()
 				epID = s.currentEpisodeID
-				s.mu.Unlock()
 				s.np.mu.Lock()
 				curPosMs = s.np.position.Milliseconds()
 				s.np.mu.Unlock()
+				s.mu.Unlock()
 				if epID == "" {
 					return nil, true, control.NewError(control.CodeNotFound, "no active subscribed podcast episode")
 				}
@@ -1031,14 +1032,14 @@ func ControlExtendedHandler(s *Service) control.ExtendedHandler {
 					}
 				}
 			}
-			q, err := s.store.ListPodcastQueue()
+			total, err := s.store.PodcastQueueCount()
 			if err != nil {
 				return nil, true, err
 			}
 			return control.QueueMutationResult{
 				EpisodeID: epID,
 				Action:    strings.TrimPrefix(method, "queue."),
-				Total:     len(q),
+				Total:     total,
 			}, true, nil
 
 		case "downloads.stats":

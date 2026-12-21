@@ -8,31 +8,6 @@ import (
 	"net"
 )
 
-const (
-	DefaultAppIdentifier = "com.hmgle.radio-desktop"
-	DefaultAppName       = "radio-desktop"
-	EnvSocketPath        = "RADIO_DESKTOP_CONTROL_SOCKET"
-	EnvAppIdentity       = "RADIO_DESKTOP_IDENTITY"
-)
-
-type Transport interface {
-	Endpoint() string
-	Listen() (net.Listener, func(), error)
-	Dial(ctx context.Context) (net.Conn, error)
-}
-
-type Identity struct {
-	Identifier string
-	Name       string
-}
-
-func DefaultIdentity() Identity {
-	return Identity{
-		Identifier: DefaultAppIdentifier,
-		Name:       DefaultAppName,
-	}
-}
-
 type unsupportedTransport struct{}
 
 func ResolveDefaultTransport(_ Identity, _ io.Writer) (Transport, error) {

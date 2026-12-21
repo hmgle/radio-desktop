@@ -160,3 +160,45 @@ func TestInsertSortedCuesPreservesExistingBeforeIncomingOnTie(t *testing.T) {
 		}
 	}
 }
+
+func TestInvariantA1_NewSessionResetsIdlePlaybackStateAndRedactsFeedTitle(t *testing.T) {
+	s, _, eps := setupPodcastTestService(t, []model.PodcastEpisode{
+		{GUID: "ep1", Title: "Episode 1", URL: "https://cdn.example/ep1.mp3", DurationMs: 60000},
+	})
+	info1, err := s.PodcastPlayEpisode(eps[0].ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Stop playback (sets s.playbackState = "idle").
+	s.ReportPlaybackState("idle", info1.SessionID)
+	// Start a new session -> backendStatusSnapshot must NOT stay "idle" with nil SessionID.
+	info2, err := s.PodcastPlayEpisode(eps[0].ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := s.backendStatusSnapshot()
+	if snap.State == "idle" || snap.SessionID == nil || *snap.SessionID != info2.SessionID {
+		t.Fatalf("new session after idle reported stale snapshot: state=%q sessionID=%v want=%d", snap.State, snap.SessionID, info2.SessionID)
+	}
+	// Download summaries must redact URL tokens in FeedTitle just like episode summaries.
+	sum := toDownloadSummaryFromDetail(model.PodcastEpisodeDetail{
+		PodcastEpisode: eps[0].PodcastEpisode,
+		FeedTitle:      "Show https://feed.example/rss?token=supersecret",
+	})
+	if strings.Contains(sum.FeedTitle, "supersecret") {
+		t.Fatalf("FeedTitle leaked secret token in download summary: %q", sum.FeedTitle)
+	}
+}
+
+func TestInvariantA2_EnsurePodcastClientConcurrentRaceFree(t *testing.T) {
+	s := New(nil, nil)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if c := s.ensurePodcastClient(); c == nil {
+				t.Error("ensurePodcastClient returned nil")
+			}
+		})
+	}
+	wg.Wait()
+}

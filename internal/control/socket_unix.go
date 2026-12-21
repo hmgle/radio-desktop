@@ -19,41 +19,9 @@ import (
 )
 
 const (
-	// DefaultAppIdentifier and DefaultAppName mirror mygo.base.json for CLI/MCP
-	// processes that never initialize the MyGo runtime.
-	DefaultAppIdentifier = "com.hmgle.radio-desktop"
-	DefaultAppName       = "radio-desktop"
-
-	// EnvSocketPath allows tests and custom setups to override the IPC socket path.
-	EnvSocketPath = "RADIO_DESKTOP_CONTROL_SOCKET"
-	// EnvAppIdentity overrides the single-instance identity hash input (identifier\nname).
-	EnvAppIdentity = "RADIO_DESKTOP_IDENTITY"
-
 	// maxUnixSocketPath stays safely under Linux (108) and macOS (104) sun_path limits.
 	maxUnixSocketPath = 96
 )
-
-// Transport abstracts local IPC listening and dialing so macOS Unix sockets
-// and future Windows named pipes share the same server/client code.
-type Transport interface {
-	Endpoint() string
-	Listen() (net.Listener, func(), error)
-	Dial(ctx context.Context) (net.Conn, error)
-}
-
-// Identity describes the single-instance app identity used to scope the IPC socket.
-type Identity struct {
-	Identifier string
-	Name       string
-}
-
-// DefaultIdentity returns the identity matching mygo's single-instance lock key.
-func DefaultIdentity() Identity {
-	return Identity{
-		Identifier: DefaultAppIdentifier,
-		Name:       DefaultAppName,
-	}
-}
 
 // Hash returns a short stable hex digest of identifier + "\n" + name.
 func (id Identity) Hash() string {
@@ -201,6 +169,19 @@ func (t *UnixTransport) Listen() (net.Listener, func(), error) {
 	t.maybeWarnFallback()
 	if err := os.MkdirAll(t.dir, 0o700); err != nil {
 		return nil, nil, err
+	}
+	// Check ownership and symlink safety via Lstat BEFORE Chmod so a
+	// pre-existing symlink at t.dir is never followed.
+	if fi, err := os.Lstat(t.dir); err != nil {
+		return nil, nil, err
+	} else if fi.Mode()&os.ModeSymlink != 0 {
+		return nil, nil, fmt.Errorf("refusing symlink control directory %s", t.dir)
+	} else if !fi.IsDir() {
+		return nil, nil, fmt.Errorf("control directory path is not a directory: %s", t.dir)
+	} else if st, ok := fi.Sys().(*syscall.Stat_t); !ok {
+		return nil, nil, errors.New("unable to inspect directory ownership")
+	} else if int(st.Uid) != os.Getuid() {
+		return nil, nil, fmt.Errorf("refusing control directory owned by uid %d (expected %d): %s", st.Uid, os.Getuid(), t.dir)
 	}
 	// Tighten permissions if directory was created under a permissive umask.
 	if err := os.Chmod(t.dir, 0o700); err != nil {

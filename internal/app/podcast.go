@@ -147,6 +147,8 @@ func StartPodcasts(s *Service) {
 }
 
 func (s *Service) ensurePodcastClient() *podcast.Client {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.podcastClient != nil {
 		return s.podcastClient
 	}
@@ -1050,6 +1052,7 @@ func (s *Service) activatePodcastSession(info *PodcastPlayInfo, rawFeedImage str
 		s.transientEpisode = nil
 	}
 	s.stoppedPodcast = podcastSessionSnapshot{}
+	s.playbackState = "connecting"
 	// Pass canonical upstream artwork URL (not loopback relay URL) to Now Playing
 	// because np.httpClient already uses the configured proxy Transport.
 	s.np.setEpisode(
@@ -1099,14 +1102,19 @@ func (s *Service) podcastPlayEpisodeInternal(episodeID string, fromStart bool, o
 	}
 
 	if fromStart || overrideStartMs != nil || info.Episode.Completed {
-		wasCompleted := info.Episode.Completed
-		if err := s.store.ResetPodcastProgress(info.Episode.ID, info.Episode.Media(), info.StartMs); err != nil {
-			log.Printf("podcast reset progress: %v", err)
-		} else {
-			info.Episode.PositionMs = info.StartMs
-			info.Episode.Completed = false
-			if wasCompleted {
-				_ = EventPodcastChanged.Broadcast("episodes")
+		s.mu.Lock()
+		stillCurrent := s.sessionID == info.SessionID
+		s.mu.Unlock()
+		if stillCurrent {
+			wasCompleted := info.Episode.Completed
+			if err := s.store.ResetPodcastProgress(info.Episode.ID, info.Episode.Media(), info.StartMs); err != nil {
+				log.Printf("podcast reset progress: %v", err)
+			} else {
+				info.Episode.PositionMs = info.StartMs
+				info.Episode.Completed = false
+				if wasCompleted {
+					_ = EventPodcastChanged.Broadcast("episodes")
+				}
 			}
 		}
 	}

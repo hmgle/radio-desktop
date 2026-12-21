@@ -258,7 +258,18 @@ func (s *Service) emitSpeechTask(p speech.TaskProgress) {
 // ---- Speech Runtime & Models IPC ----
 
 // SpeechDoctor inspects platform support, ffmpeg, native sherpa-onnx runtime, and selected model.
+// Registers as a reader under ctrl.mu so async setup/install tasks do not race into
+// spurious ErrBusy while Doctor holds the shared filesystem lock.
 func (s *Service) SpeechDoctor(ctx context.Context) speech.DoctorReport {
+	ctrl := s.ensureSubtitles()
+	ctrl.mu.Lock()
+	ctrl.verifying++
+	ctrl.mu.Unlock()
+	defer func() {
+		ctrl.mu.Lock()
+		ctrl.verifying--
+		ctrl.mu.Unlock()
+	}()
 	return s.ensureSpeechManager().Doctor(ctx, s.speechConfig())
 }
 
@@ -403,6 +414,10 @@ func (s *Service) SpeechInstallModel(modelID string) error {
 
 // SpeechVerifyModel runs full SHA-256 verification on modelID and silero-vad.
 func (s *Service) SpeechVerifyModel(ctx context.Context, modelID string) error {
+	if !s.beginJob() {
+		return context.Canceled
+	}
+	defer s.workers.Done()
 	ctrl := s.ensureSubtitles()
 	ctrl.mu.Lock()
 	if ctrl.taskActive || ctrl.removing {
@@ -422,6 +437,10 @@ func (s *Service) SpeechRemoveModel(modelID string) error {
 }
 
 func (s *Service) removeSpeechModel(modelID string) (bool, error) {
+	if !s.beginJob() {
+		return false, context.Canceled
+	}
+	defer s.workers.Done()
 	ctrl := s.ensureSubtitles()
 	ctrl.mu.Lock()
 	if err := ctrl.speechWriteConflict(); err != nil {
