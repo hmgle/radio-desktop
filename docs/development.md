@@ -22,9 +22,12 @@ bun run dev
 CGO_ENABLED=0 go test ./...
 CGO_ENABLED=0 go vet ./...
 go tool mygo vet .
+bun run lint
 bun run test
 bun run build:web
 ```
+
+For faster local feedback, use `bun run typecheck:fast` (Bun’s built-in checker) and `bun run test:fast` (Bun’s test runner). CI keeps `tsc` and Vitest as the reference checks. Bun’s test runner ignores `vitest.config.ts`, so run `bun run test` before committing.
 
 Format Go with `gofmt`. `bun run build:web` type-checks TypeScript and builds the frontend; `bun run typecheck` can be run separately. When changing exposed Go APIs, run `bun run generate` and commit `src/mygo.ts` with the API change. Generated locale accessors must also stay consistent with `locales/*.json`.
 

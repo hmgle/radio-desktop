@@ -9,6 +9,9 @@
     "dev:web": "vite",
     "build:web": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
+    "typecheck:fast": "bun check",
+    "lint": "bun lint --max-warnings=0",
+    "test:fast": "bun test ./src",
     "test": "vitest run"
   },
   "dependencies": {

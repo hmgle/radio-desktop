@@ -63,6 +63,7 @@ jobs:
           go mod download
           python3 tools/update-notices.py
           git diff --exit-code -- THIRD_PARTY_NOTICES.md
+      - run: bun run lint
       - run: bun run typecheck
       - run: bun run test
       - run: bun run build:web
