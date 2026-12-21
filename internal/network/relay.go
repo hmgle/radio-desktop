@@ -15,7 +15,6 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -25,28 +24,72 @@ type relay struct {
 	base         string
 	server       *http.Server
 	client       *http.Client
-	types        sync.Map
-	typeCount    atomic.Uint64
+	typesMu      sync.Mutex
+	types        map[string]*resourceType
 	typeWarning  sync.Once
 	probeTimeout time.Duration
 }
 
-func newRelay(t *http.Transport) (*relay, error) {
+var relayCopyPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 32*1024)
+		return &b
+	},
+}
+
+func startLoopbackServer(handler http.Handler) (string, [32]byte, *http.Server, error) {
+	var secret [32]byte
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
-		return nil, err
+		return "", secret, nil, err
 	}
-	r := &relay{base: "http://" + l.Addr().String(), probeTimeout: defaultProbeTimeout}
-	if _, err := rand.Read(r.secret[:]); err != nil {
+	if _, err := rand.Read(secret[:]); err != nil {
 		l.Close()
-		return nil, err
+		return "", secret, nil, err
 	}
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
+	go srv.Serve(l)
+	return "http://" + l.Addr().String(), secret, srv, nil
+}
+
+func hmacSign(secret *[32]byte, parts ...string) []byte {
+	h := hmac.New(sha256.New, secret[:])
+	for i, p := range parts {
+		if i > 0 {
+			h.Write([]byte{0})
+		}
+		h.Write([]byte(p))
+	}
+	return h.Sum(nil)
+}
+
+func checkLoopbackRequest(w http.ResponseWriter, req *http.Request, base string) bool {
+	if "http://"+req.Host != base {
+		http.Error(w, "invalid host", http.StatusForbidden)
+		return false
+	}
+	if req.Method != http.MethodGet && req.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return false
+	}
+	return true
+}
+
+func newRelay(t *http.Transport) (*relay, error) {
 	// Streams have no overall deadline; header waits remain bounded.
 	t = t.Clone()
 	t.ResponseHeaderTimeout = 15 * time.Second
-	r.client = &http.Client{Transport: t}
-	r.server = &http.Server{Handler: r, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
-	go r.server.Serve(l)
+	r := &relay{
+		client:       &http.Client{Transport: t},
+		types:        make(map[string]*resourceType),
+		probeTimeout: defaultProbeTimeout,
+	}
+	base, secret, srv, err := startLoopbackServer(r)
+	if err != nil {
+		return nil, err
+	}
+	r.base, r.secret, r.server = base, secret, srv
 	return r, nil
 }
 
@@ -59,9 +102,7 @@ func remoteURL(raw string) (*url.URL, error) {
 }
 
 func (r *relay) signature(target string, kind resourceKind) []byte {
-	h := hmac.New(sha256.New, r.secret[:])
-	h.Write([]byte(string(kind) + "\x00" + target))
-	return h.Sum(nil)
+	return hmacSign(&r.secret, string(kind), target)
 }
 
 func (r *relay) mediaURL(raw string) string {
@@ -112,13 +153,7 @@ func (r *relay) decodeSignedURL(raw string, wantKind resourceKind) (string, bool
 func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// Exact Host and per-process signatures prevent DNS rebinding and
 	// unauthenticated callers from turning this into an open forward proxy.
-	if "http://"+req.Host != r.base {
-		http.Error(w, "invalid host", http.StatusForbidden)
-		return
-	}
-	if req.Method != http.MethodGet && req.Method != http.MethodHead {
-		w.Header().Set("Allow", "GET, HEAD")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !checkLoopbackRequest(w, req, r.base) {
 		return
 	}
 	parts := strings.Split(strings.TrimPrefix(req.URL.Path, "/"), "/")
@@ -146,7 +181,12 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "invalid media target", http.StatusBadRequest)
 		return
 	}
-	if err := mergeDeliveryDirectives(u, req.URL.RawQuery); err != nil {
+	if kind != resourceBinary {
+		if err := mergeDeliveryDirectives(u, req.URL.RawQuery); err != nil {
+			http.Error(w, "invalid HLS delivery directives", http.StatusBadRequest)
+			return
+		}
+	} else if req.URL.RawQuery != "" {
 		http.Error(w, "invalid HLS delivery directives", http.StatusBadRequest)
 		return
 	}
@@ -213,22 +253,127 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if req.Method == http.MethodHead {
 		return
 	}
-	http.NewResponseController(w).Flush()
-	io.Copy(flushingWriter{w}, resp.Body)
+	bufPtr := relayCopyPool.Get().(*[]byte)
+	defer relayCopyPool.Put(bufPtr)
+	if resp.ContentLength < 0 {
+		flusher, _ := w.(http.Flusher)
+		if flusher != nil {
+			flusher.Flush()
+		}
+		io.CopyBuffer(flushingWriter{w: w, flusher: flusher}, resp.Body, *bufPtr)
+		return
+	}
+	io.CopyBuffer(w, resp.Body, *bufPtr)
 }
 
-type flushingWriter struct{ http.ResponseWriter }
+type flushingWriter struct {
+	w       http.ResponseWriter
+	flusher http.Flusher
+}
 
-func (w flushingWriter) Write(p []byte) (int, error) {
-	n, err := w.ResponseWriter.Write(p)
-	if err == nil {
-		err = http.NewResponseController(w.ResponseWriter).Flush()
+func (f flushingWriter) Write(p []byte) (int, error) {
+	n, err := f.w.Write(p)
+	if err == nil && f.flusher != nil {
+		f.flusher.Flush()
 	}
 	return n, err
 }
 
 var playlistURI = regexp.MustCompile(`\b(?:[A-Z-]*URI)="([^"]*)"`)
-var playlistURIAttribute = regexp.MustCompile(`\b(?:[A-Z-]*URI)=`)
+
+// rewriteTagURIAttributes rewrites all *URI="..." attributes in an HLS tag
+// attribute list using a quote-aware scanner, ignoring "URI=" inside quoted
+// attribute values or #EXTINF titles while strictly rejecting unquoted or
+// malformed *URI= attributes.
+func rewriteTagURIAttributes(line string, rewrite func(string) string) (string, error) {
+	colon := strings.IndexByte(line, ':')
+	if colon < 0 {
+		return line, nil
+	}
+	tag := strings.TrimSpace(line[:colon])
+	if tag == "#EXTINF" {
+		return line, nil
+	}
+	rest := line[colon+1:]
+	if !strings.Contains(rest, "URI=") {
+		return line, nil
+	}
+	var out strings.Builder
+	out.Grow(len(line) + 64)
+	out.WriteString(line[:colon+1])
+	i := 0
+	for i < len(rest) {
+		// Preserve leading whitespace / commas before attribute name.
+		wsStart := i
+		for i < len(rest) && (rest[i] == ',' || rest[i] == ' ' || rest[i] == '\t') {
+			i++
+		}
+		out.WriteString(rest[wsStart:i])
+		if i >= len(rest) {
+			break
+		}
+		// Scan attribute key up to '=' or ','.
+		keyStart := i
+		for i < len(rest) && rest[i] != '=' && rest[i] != ',' {
+			i++
+		}
+		key := rest[keyStart:i]
+		if i >= len(rest) || rest[i] != '=' {
+			out.WriteString(key)
+			continue
+		}
+		i++ // consume '='
+		isURI := strings.HasSuffix(key, "URI") && isHLSAttrName(key)
+		if i < len(rest) && rest[i] == '"' {
+			valStart := i + 1
+			closeRel := strings.IndexByte(rest[valStart:], '"')
+			if closeRel < 0 {
+				if isURI {
+					return "", errors.New("malformed playlist URI")
+				}
+				out.WriteString(key)
+				out.WriteByte('=')
+				out.WriteString(rest[i:])
+				break
+			}
+			val := rest[valStart : valStart+closeRel]
+			i = valStart + closeRel + 1
+			out.WriteString(key)
+			out.WriteString(`="`)
+			if isURI {
+				out.WriteString(rewrite(val))
+			} else {
+				out.WriteString(val)
+			}
+			out.WriteByte('"')
+		} else {
+			if isURI {
+				return "", errors.New("malformed playlist URI")
+			}
+			valStart := i
+			for i < len(rest) && rest[i] != ',' {
+				i++
+			}
+			out.WriteString(key)
+			out.WriteByte('=')
+			out.WriteString(rest[valStart:i])
+		}
+	}
+	return out.String(), nil
+}
+
+func isHLSAttrName(key string) bool {
+	if len(key) == 0 {
+		return false
+	}
+	for i := range len(key) {
+		c := key[i]
+		if !((c >= 'A' && c <= 'Z') || c == '-') {
+			return false
+		}
+	}
+	return true
+}
 
 func validPlaylistText(data []byte) bool {
 	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
@@ -294,16 +439,13 @@ func (r *relay) rewritePlaylist(data []byte, base *url.URL) ([]byte, error) {
 			// Native parsers may accept malformed unquoted URI attributes.
 			// Refuse any attribute we cannot rewrite, rather than allowing
 			// an upstream URL to reach a platform's own network stack.
-			if !strings.Contains(line, "URI=") {
-				continue
-			}
-			if len(playlistURIAttribute.FindAllStringIndex(line, -1)) != len(playlistURI.FindAllStringIndex(line, -1)) {
-				return nil, errors.New("malformed playlist URI")
-			}
-			lines[i] = playlistURI.ReplaceAllStringFunc(line, func(attr string) string {
-				pos := strings.Index(attr, `="`)
-				return attr[:pos+2] + rewrite(attr[pos+2:len(attr)-1], kind) + `"`
+			rewritten, err := rewriteTagURIAttributes(line, func(ref string) string {
+				return rewrite(ref, kind)
 			})
+			if err != nil {
+				return nil, err
+			}
+			lines[i] = rewritten
 		}
 	}
 	return []byte(strings.Join(lines, "\n")), rewriteErr

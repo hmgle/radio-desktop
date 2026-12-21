@@ -24,7 +24,10 @@ func TestClassificationWarningCountsDistinctURLsOnce(t *testing.T) {
 		})
 	}
 	jobs.Wait()
-	if got := r.typeCount.Load(); got != classificationWarningThreshold+10 {
+	r.typesMu.Lock()
+	got := len(r.types)
+	r.typesMu.Unlock()
+	if got != classificationWarningThreshold+10 {
 		t.Fatalf("distinct URLs = %d", got)
 	}
 	if got := strings.Count(output.String(), "media classification cache exceeded"); got != 1 {

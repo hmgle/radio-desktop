@@ -100,7 +100,7 @@ func (s *Sidecar) run(ctx context.Context) {
 		if ctx.Err() != nil || s.isStopped() {
 			return
 		}
-		if errors.Is(err, errNoMetaInt) {
+		if errors.Is(err, errNoMetaInt) || errors.Is(err, errPermanent) {
 			return
 		}
 		if time.Since(started) >= 5*time.Second {
@@ -117,7 +117,10 @@ func (s *Sidecar) run(ctx context.Context) {
 	}
 }
 
-var errNoMetaInt = errors.New("icy: stream has no icy-metaint header")
+var (
+	errNoMetaInt = errors.New("icy: stream has no icy-metaint header")
+	errPermanent = errors.New("icy: permanent error")
+)
 
 func (s *Sidecar) connect(ctx context.Context) error {
 	// The watchdog cancels connCtx to abort a hung response body.
@@ -126,7 +129,7 @@ func (s *Sidecar) connect(ctx context.Context) error {
 
 	req, err := http.NewRequestWithContext(connCtx, http.MethodGet, s.url, nil)
 	if err != nil {
-		return err
+		return errors.Join(errPermanent, err)
 	}
 	req.Header.Set("Icy-MetaData", "1")
 	req.Header.Set("User-Agent", s.userAgent)
@@ -149,13 +152,18 @@ func (s *Sidecar) connect(ctx context.Context) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		switch resp.StatusCode {
+		case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone:
+			return errors.Join(errPermanent, errors.New("icy: status "+resp.Status))
+		}
 		return errors.New("icy: status " + resp.Status)
 	}
 
+	headerCover := cleanArtworkURL(resp.Header.Get("icy-cover"))
 	meta := Meta{
 		Name:       cleanTitle([]byte(resp.Header.Get("icy-name"))),
 		Genre:      cleanTitle([]byte(resp.Header.Get("icy-genre"))),
-		ArtworkURL: headerArtwork(resp.Header.Get("icy-cover")),
+		ArtworkURL: headerCover,
 	}
 	metaint, _ := strconv.Atoi(resp.Header.Get("icy-metaint"))
 	if metaint > 16<<20 {
@@ -216,7 +224,14 @@ func (s *Sidecar) connect(ctx context.Context) error {
 			nextTitle := attrs["StreamTitle"]
 			nextArtwork, hasArtwork := pickArtwork(attrs)
 			if !hasArtwork {
-				nextArtwork = artwork
+				if _, mentionsURL := attrs["StreamUrl"]; mentionsURL {
+					// Track explicitly supplied a non-image StreamUrl (e.g. station
+					// homepage): revert to the connect-time header cover rather than
+					// sticking the previous track's artwork onto the new track.
+					nextArtwork = headerCover
+				} else {
+					nextArtwork = artwork
+				}
 			}
 			if nextTitle != title || nextArtwork != artwork {
 				title = nextTitle
@@ -306,8 +321,8 @@ func ParseBlock(block []byte) map[string]string {
 				next++
 			}
 		} else {
-			// Unquoted value: runs to the next separator.
-			sep := bytes.IndexByte(block[j:], ';')
+			// Unquoted value: runs to the next separator or NUL padding.
+			sep := bytes.IndexAny(block[j:], ";\x00")
 			if sep < 0 {
 				sep = len(block) - j
 			}
@@ -351,15 +366,13 @@ func pickArtwork(attrs map[string]string) (string, bool) {
 	return "", false
 }
 
+var headerArtwork = cleanArtworkURL
+
 func cleanArtworkURL(u string) string {
 	if !httpURL(u) || isPlaceholderArtwork(u) {
 		return ""
 	}
 	return u
-}
-
-func headerArtwork(header string) string {
-	return cleanArtworkURL(header)
 }
 
 var placeholderArtwork = []string{"blankart.jpg"}

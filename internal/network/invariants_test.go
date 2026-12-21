@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 )
@@ -58,8 +59,34 @@ func TestInvariantC11_BOMPeekErrorDoesNotClassifyAsBinary(t *testing.T) {
 	if kind != resourceUnknown {
 		t.Fatalf("C11 violated: expected resourceUnknown on failed probe, got %v", kind)
 	}
-	n.relay.types.Range(func(k, v any) bool {
+	n.relay.typesMu.Lock()
+	for k, v := range n.relay.types {
+		n.relay.typesMu.Unlock()
 		t.Fatalf("C11 violated: failed probe polluted classification cache: %v -> %+v", k, v)
-		return false
-	})
+	}
+	n.relay.typesMu.Unlock()
+}
+
+func TestInvariantN1_HLSQuotedURIAndEXTINFTitleNotRejected(t *testing.T) {
+	r := &relay{base: "http://127.0.0.1:9999"}
+	base, _ := url.Parse("https://cdn.example/live/master.m3u8")
+	playlist := "#EXTM3U\n" +
+		"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Track URI=1\",URI=\"audio.m3u8\"\n" +
+		"#EXTINF:10.0,Song Title URI=foo\n" +
+		"seg0.ts\n"
+	out, err := r.rewritePlaylist([]byte(playlist), base)
+	if err != nil {
+		t.Fatalf("valid playlist with URI= inside quoted attr / EXTINF rejected: %v", err)
+	}
+	if !strings.Contains(string(out), `NAME="Track URI=1"`) {
+		t.Fatalf("quoted NAME corrupted: %s", out)
+	}
+	if !strings.Contains(string(out), `URI="http://127.0.0.1:9999/`) {
+		t.Fatalf("audio URI not rewritten: %s", out)
+	}
+	// Unquoted URI attribute must still be rejected.
+	bad := "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=https://evil.example/k\nseg0.ts\n"
+	if _, err := r.rewritePlaylist([]byte(bad), base); err == nil {
+		t.Fatal("malformed unquoted URI attribute was not rejected")
+	}
 }

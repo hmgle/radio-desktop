@@ -2,16 +2,12 @@ package network
 
 import (
 	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"errors"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 // localFileServer serves verified local podcast audio files over loopback HTTP
@@ -24,28 +20,17 @@ type localFileServer struct {
 }
 
 func newLocalFileServer() (*localFileServer, error) {
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	s := &localFileServer{}
+	base, secret, srv, err := startLoopbackServer(s)
 	if err != nil {
 		return nil, err
 	}
-	s := &localFileServer{base: "http://" + l.Addr().String()}
-	if _, err := rand.Read(s.secret[:]); err != nil {
-		l.Close()
-		return nil, err
-	}
-	s.server = &http.Server{
-		Handler:           s,
-		ReadHeaderTimeout: 5 * time.Second,
-		IdleTimeout:       30 * time.Second,
-	}
-	go s.server.Serve(l)
+	s.base, s.secret, s.server = base, secret, srv
 	return s, nil
 }
 
 func (s *localFileServer) sign(rootEnc, fileEnc, mimeEnc string) []byte {
-	h := hmac.New(sha256.New, s.secret[:])
-	h.Write([]byte(rootEnc + "\x00" + fileEnc + "\x00" + mimeEnc))
-	return h.Sum(nil)
+	return hmacSign(&s.secret, rootEnc, fileEnc, mimeEnc)
 }
 
 func (s *localFileServer) fileURL(rootDir, filePath, contentType string) (string, error) {
@@ -95,13 +80,7 @@ func verifyContainedFile(rootDir, filePath string) (string, string, error) {
 }
 
 func (s *localFileServer) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	if "http://"+req.Host != s.base {
-		http.Error(w, "invalid host", http.StatusForbidden)
-		return
-	}
-	if req.Method != http.MethodGet && req.Method != http.MethodHead {
-		w.Header().Set("Allow", "GET, HEAD")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !checkLoopbackRequest(w, req, s.base) {
 		return
 	}
 	parts := strings.Split(strings.TrimPrefix(req.URL.Path, "/"), "/")

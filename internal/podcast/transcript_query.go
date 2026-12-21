@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"sort"
+	"sync"
 
 	"radio-desktop/internal/model"
 )
@@ -43,6 +44,59 @@ type TranscriptPage struct {
 	Offset          int             `json:"offset"`
 	Limit           int             `json:"limit"`
 	HasMore         bool            `json:"has_more"`
+}
+
+type transcriptFileKey struct {
+	path    string
+	modNano int64
+	size    int64
+}
+
+type transcriptCacheMemEntry struct {
+	key      transcriptFileKey
+	complete *transcriptCache
+	partial  *partialTranscript
+}
+
+var (
+	transcriptMemMu  sync.Mutex
+	transcriptMemLRU []transcriptCacheMemEntry
+)
+
+const transcriptMemMaxEntries = 16
+
+func lookupTranscriptMem(key transcriptFileKey) (transcriptCacheMemEntry, bool) {
+	transcriptMemMu.Lock()
+	defer transcriptMemMu.Unlock()
+	for i := len(transcriptMemLRU) - 1; i >= 0; i-- {
+		if transcriptMemLRU[i].key == key {
+			e := transcriptMemLRU[i]
+			if i != len(transcriptMemLRU)-1 {
+				copy(transcriptMemLRU[i:], transcriptMemLRU[i+1:])
+				transcriptMemLRU[len(transcriptMemLRU)-1] = e
+			}
+			return e, true
+		}
+	}
+	return transcriptCacheMemEntry{}, false
+}
+
+func storeTranscriptMem(entry transcriptCacheMemEntry) {
+	transcriptMemMu.Lock()
+	defer transcriptMemMu.Unlock()
+	for i := range transcriptMemLRU {
+		if transcriptMemLRU[i].key.path == entry.key.path {
+			copy(transcriptMemLRU[i:], transcriptMemLRU[i+1:])
+			transcriptMemLRU[len(transcriptMemLRU)-1] = entry
+			return
+		}
+	}
+	if len(transcriptMemLRU) >= transcriptMemMaxEntries {
+		copy(transcriptMemLRU, transcriptMemLRU[1:])
+		transcriptMemLRU[len(transcriptMemLRU)-1] = entry
+		return
+	}
+	transcriptMemLRU = append(transcriptMemLRU, entry)
 }
 
 // QueryCachedTranscript reads already-cached full or partial captions for ep
@@ -107,17 +161,15 @@ func QueryCachedTranscript(dataDir string, ep model.PodcastEpisode, q Transcript
 	}
 
 	// 2. Fall back to partial ASR checkpoint without triggering transcription.
-	partial, foundPartial, err := readPartialTranscriptStrict(dataDir, ep)
+	// Uses readPartialTranscript so NDJSON append-log checkpoints are decoded
+	// identically to progressive playback and source is always canonical "local-asr".
+	partial, foundPartial, err := readPartialTranscriptCached(dataDir, ep)
 	if err != nil {
 		return TranscriptPage{}, err
 	}
 	if foundPartial {
-		src := normalizeTranscriptSource(partial.Source)
-		if src == "" {
-			src = "local-asr"
-		}
 		covered := windowsToRanges(partial.sortedWindows(), partial.EndMs)
-		return buildTranscriptPage(page, src, "partial", covered, partial.EndMs, partial.Segments, q), nil
+		return buildTranscriptPage(page, "local-asr", "partial", covered, partial.EndMs, partial.Segments, q), nil
 	}
 
 	return page, nil
@@ -132,28 +184,31 @@ func buildTranscriptPage(
 	segments []model.PodcastTranscriptCue,
 	q TranscriptQuery,
 ) TranscriptPage {
-	filtered := make([]TranscriptCue, 0, len(segments))
-	for _, seg := range segments {
+	// Segments are sorted by StartMs ASC. Binary-search the upper bound for ToMs
+	// and collect only the requested [Offset, Offset+Limit) window without
+	// allocating a full filtered slice.
+	hi := len(segments)
+	if q.ToMs != nil {
+		to := *q.ToMs
+		hi = sort.Search(len(segments), func(i int) bool {
+			return segments[i].StartMs >= to
+		})
+	}
+	items := make([]TranscriptCue, 0, min(q.Limit, hi))
+	total := 0
+	for i := range hi {
+		seg := segments[i]
 		if q.FromMs != nil && seg.EndMs <= *q.FromMs {
 			continue
 		}
-		if q.ToMs != nil && seg.StartMs >= *q.ToMs {
-			continue
+		if total >= q.Offset && len(items) < q.Limit {
+			items = append(items, TranscriptCue{
+				StartMs: seg.StartMs,
+				EndMs:   seg.EndMs,
+				Text:    seg.Text,
+			})
 		}
-		filtered = append(filtered, TranscriptCue{
-			StartMs: seg.StartMs,
-			EndMs:   seg.EndMs,
-			Text:    seg.Text,
-		})
-	}
-	total := len(filtered)
-	items := []TranscriptCue{}
-	if q.Offset < total {
-		end := q.Offset + q.Limit
-		if end > total {
-			end = total
-		}
-		items = filtered[q.Offset:end]
+		total++
 	}
 	hasMore := q.Offset+len(items) < total
 
@@ -257,6 +312,24 @@ func windowIsCovered(ranges [][2]int64, endMs *int64, fromMs, toMs *int64) bool 
 
 func readCachedTranscriptStrict(dataDir string, ep model.PodcastEpisode) (transcriptCache, bool, error) {
 	p := transcriptCachePath(dataDir, ep.ID)
+	info, err := os.Stat(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return transcriptCache{}, false, nil
+		}
+		return transcriptCache{}, false, err
+	}
+	if info.Size() > maxTranscriptBytes {
+		return transcriptCache{}, false, ErrSubtitleInvalid
+	}
+	key := transcriptFileKey{path: p, modNano: info.ModTime().UnixNano(), size: info.Size()}
+	if entry, ok := lookupTranscriptMem(key); ok && entry.complete != nil {
+		c := *entry.complete
+		if c.Media != ep.Media() {
+			return transcriptCache{}, false, nil
+		}
+		return c, true, nil
+	}
 	f, err := os.Open(p)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -279,34 +352,52 @@ func readCachedTranscriptStrict(dataDir string, ep model.PodcastEpisode) (transc
 	if cache.Media != ep.Media() {
 		return transcriptCache{}, false, nil
 	}
+	if cache.Version == transcriptCacheVersionASR {
+		expected := expectedProgressiveWindows(cache.EndMs)
+		if normalizeTranscriptSource(cache.Source) != "local-asr" || expected <= 0 || cache.CoveredWindows != expected {
+			return transcriptCache{}, false, nil
+		}
+	} else if cache.Version != transcriptCacheVersionLegacy {
+		return transcriptCache{}, false, nil
+	}
+	if len(cache.Segments) > maxTranscriptCues {
+		return transcriptCache{}, false, ErrSubtitleInvalid
+	}
+	if len(cache.Segments) > 0 {
+		if err := validateCues(cache.Segments); err != nil {
+			return transcriptCache{}, false, err
+		}
+	}
+	cCopy := cache
+	storeTranscriptMem(transcriptCacheMemEntry{key: key, complete: &cCopy})
 	return cache, true, nil
 }
 
-func readPartialTranscriptStrict(dataDir string, ep model.PodcastEpisode) (*partialTranscript, bool, error) {
+func readPartialTranscriptCached(dataDir string, ep model.PodcastEpisode) (*partialTranscript, bool, error) {
 	p := partialTranscriptPath(dataDir, ep.ID)
-	f, err := os.Open(p)
+	info, err := os.Stat(p)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, false, nil
 		}
 		return nil, false, err
 	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxTranscriptBytes+1))
-	if err != nil {
-		return nil, false, err
-	}
-	if int64(len(data)) > maxTranscriptBytes {
+	if info.Size() > maxTranscriptBytes {
 		return nil, false, ErrSubtitleInvalid
 	}
-	var pt partialTranscript
-	if err := json.Unmarshal(data, &pt); err != nil {
-		return nil, false, ErrSubtitleInvalid
+	key := transcriptFileKey{path: p, modNano: info.ModTime().UnixNano(), size: info.Size()}
+	if entry, ok := lookupTranscriptMem(key); ok && entry.partial != nil {
+		if entry.partial.Media != ep.Media() {
+			return nil, false, nil
+		}
+		return entry.partial, true, nil
 	}
-	if pt.Media != ep.Media() {
-		return nil, false, nil
+	pt, ok, err := readPartialTranscript(dataDir, ep)
+	if err != nil || !ok {
+		return pt, ok, err
 	}
-	return &pt, true, nil
+	storeTranscriptMem(transcriptCacheMemEntry{key: key, partial: pt})
+	return pt, true, nil
 }
 
 // CachedSearchCues reads the same media-bound snapshots as QueryCachedTranscript
@@ -325,7 +416,7 @@ func CachedSearchCues(dir string, ep model.PodcastEpisode) (TranscriptResult, bo
 		}
 		return TranscriptResult{Cues: cache.Segments, Source: source, Complete: true}, true, nil
 	}
-	partial, ok, err := readPartialTranscriptStrict(dir, ep)
+	partial, ok, err := readPartialTranscriptCached(dir, ep)
 	if err != nil || !ok {
 		return TranscriptResult{}, false, err
 	}

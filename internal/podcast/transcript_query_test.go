@@ -109,3 +109,54 @@ func TestQueryCachedTranscriptContract(t *testing.T) {
 		t.Fatalf("expected ErrSubtitleInvalid on corrupt cache, got %v", err)
 	}
 }
+
+func TestQueryCachedTranscriptNDJSONPartialAndSourceKeyNormalization(t *testing.T) {
+	dir := t.TempDir()
+	ep := model.PodcastEpisode{
+		ID:         "ep-ndjson-partial",
+		URL:        "https://example.com/ep-ndjson.mp3",
+		DurationMs: 60_000,
+	}
+	endMs := int64(60_000)
+	// Simulate real GenerateProgressiveTranscript NDJSON checkpoint: header with
+	// SpeechConfig SourceKey followed by appended [idx, endMs, cues] lines.
+	pt := &partialTranscript{
+		Version: partialTranscriptVersion,
+		Media:   ep.Media(),
+		Source:  "sherpa-onnx:whisper-tiny:auto",
+		Windows: []int64{0},
+		EndMs:   &endMs,
+		Segments: []model.PodcastTranscriptCue{
+			{StartMs: 1_000, EndMs: 4_000, Text: "Window zero"},
+		},
+	}
+	pt.ensureSet()
+	if err := savePartialTranscript(dir, ep, pt); err != nil {
+		t.Fatal(err)
+	}
+	// Append silent window 1 via appendPartialWindow (writes NDJSON line).
+	if err := appendPartialWindow(dir, ep, pt, 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	f0, t0 := int64(0), int64(15_000)
+	p0, err := QueryCachedTranscript(dir, ep, TranscriptQuery{FromMs: &f0, ToMs: &t0})
+	if err != nil {
+		t.Fatalf("QueryCachedTranscript failed on NDJSON partial file: %v", err)
+	}
+	if p0.Coverage != "partial" || p0.Status != "ok" || p0.Source == nil || *p0.Source != "local-asr" || len(p0.Items) != 1 {
+		t.Fatalf("unexpected NDJSON window 0 page: %+v", p0)
+	}
+	// Silent covered window 1 must report status="no_speech", NOT "ok".
+	f1, t1 := int64(15_000), int64(30_000)
+	p1, err := QueryCachedTranscript(dir, ep, TranscriptQuery{FromMs: &f1, ToMs: &t1})
+	if err != nil {
+		t.Fatalf("QueryCachedTranscript window 1 failed: %v", err)
+	}
+	if p1.Status != "no_speech" || p1.Source == nil || *p1.Source != "local-asr" {
+		t.Fatalf("expected no_speech + local-asr for silent NDJSON window, got %+v", p1)
+	}
+	res, ok, err := CachedSearchCues(dir, ep)
+	if err != nil || !ok || res.Source != "local-asr" || len(res.Cues) != 1 {
+		t.Fatalf("CachedSearchCues on NDJSON partial = (%+v, %v, %v)", res, ok, err)
+	}
+}

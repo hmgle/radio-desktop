@@ -784,28 +784,27 @@ func parseFeedReader(r io.Reader, base *url.URL, opts parseOptions) (model.Podca
 				parentBase = stack[len(stack)-1].base
 				parentSkipText = stack[len(stack)-1].skipText
 			}
-			var attrs map[string]string
 			nodeBase := parentBase
-			if len(t.Attr) > 0 {
-				attrs = make(map[string]string, len(t.Attr))
-				for _, a := range t.Attr {
-					key := a.Name.Local
-					if a.Name.Space == "xml" || a.Name.Space == "http://www.w3.org/XML/1998/namespace" {
-						if key == "base" {
-							nb, err := ValidateURL(a.Value, parentBase)
-							if err != nil {
-								return model.PodcastPreview{}, err
-							}
-							nodeBase = nb
-						}
+			for _, a := range t.Attr {
+				if a.Name.Local == "base" && (a.Name.Space == "xml" || a.Name.Space == "http://www.w3.org/XML/1998/namespace") {
+					nb, err := ValidateURL(a.Value, parentBase)
+					if err != nil {
+						return model.PodcastPreview{}, err
 					}
-					if _, exists := attrs[key]; !exists {
-						attrs[key] = a.Value
-					}
+					nodeBase = nb
+					break
 				}
 			}
+			attrVal := func(key string) string {
+				for _, a := range t.Attr {
+					if a.Name.Local == key {
+						return a.Value
+					}
+				}
+				return ""
+			}
 			attrURL := func(key string) string {
-				if v, ok := attrs[key]; ok {
+				if v := attrVal(key); v != "" {
 					if u, err := ValidateURL(v, nodeBase); err == nil {
 						return u.String()
 					}
@@ -828,9 +827,9 @@ func parseFeedReader(r io.Reader, base *url.URL, opts parseOptions) (model.Podca
 						current.ChaptersURL = u
 					}
 				} else if name == "chapter" && space == podloveChapterNS {
-					if posMs, ok := parseDurationMs(attrs["start"]); ok {
+					if posMs, ok := parseDurationMs(attrVal("start")); ok {
 						current.Chapters = append(current.Chapters, model.PodcastChapter{
-							Title:      cleanPlainText(attrs["title"]),
+							Title:      cleanPlainText(attrVal("title")),
 							PositionMs: posMs,
 						})
 					}
@@ -838,16 +837,16 @@ func parseFeedReader(r io.Reader, base *url.URL, opts parseOptions) (model.Podca
 					if u := attrURL("url"); u != "" {
 						current.Transcripts = append(current.Transcripts, model.PodcastTranscriptRef{
 							URL:      u,
-							Mime:     strings.TrimSpace(attrs["type"]),
-							Language: strings.TrimSpace(attrs["language"]),
+							Mime:     strings.TrimSpace(attrVal("type")),
+							Language: strings.TrimSpace(attrVal("language")),
 						})
 					}
 				}
 			}
 
-			if parentScope == scopeEpisode && (name == "enclosure" || (name == "link" && attrs["rel"] == "enclosure")) {
+			if parentScope == scopeEpisode && (name == "enclosure" || (name == "link" && attrVal("rel") == "enclosure")) {
 				if current != nil && current.URL == "" {
-					mimeType := strings.ToLower(strings.TrimSpace(strings.Split(attrs["type"], ";")[0]))
+					mimeType := strings.ToLower(strings.TrimSpace(strings.Split(attrVal("type"), ";")[0]))
 					if mimeType == "" || strings.HasPrefix(mimeType, "audio/") || mimeType == "application/octet-stream" || mimeType == "application/ogg" {
 						uKey := "url"
 						if name == "link" {
@@ -856,7 +855,7 @@ func parseFeedReader(r io.Reader, base *url.URL, opts parseOptions) (model.Podca
 						if u := attrURL(uKey); u != "" {
 							current.URL = u
 							current.Mime = mimeType
-							if n, err := strconv.ParseInt(strings.TrimSpace(attrs["length"]), 10, 64); err == nil && n > 0 {
+							if n, err := strconv.ParseInt(strings.TrimSpace(attrVal("length")), 10, 64); err == nil && n > 0 {
 								current.Bytes = n
 							}
 						}
@@ -867,8 +866,11 @@ func parseFeedReader(r io.Reader, base *url.URL, opts parseOptions) (model.Podca
 					feed.Image = u
 				}
 			} else if (parentScope == scopeFeed || parentScope == scopeEpisode) && name == "link" {
-				rel := attrs["rel"]
-				if rel == "" || rel == "alternate" {
+				rel := attrVal("rel")
+				// In RSS channels, <atom:link href="..."/> without rel often points to
+				// the feed XML itself; only allow omitted rel for Atom feeds or when
+				// Website is not yet populated.
+				if rel == "alternate" || (rel == "" && (root == "feed" || (current == nil && feed.Website == "") || (current != nil && current.Website == ""))) {
 					if u := attrURL("href"); u != "" {
 						if current != nil {
 							current.Website = u
@@ -879,7 +881,7 @@ func parseFeedReader(r io.Reader, base *url.URL, opts parseOptions) (model.Podca
 				}
 			}
 
-			typ := strings.ToLower(strings.TrimSpace(attrs["type"]))
+			typ := strings.ToLower(strings.TrimSpace(attrVal("type")))
 			isHTML := root != "feed" || typ == "html" || typ == "text/html"
 			skipText := parentSkipText ||
 				(opts.skipEpisodeDetails && current != nil && parentScope == scopeEpisode &&
@@ -971,7 +973,7 @@ func finishXMLNode(
 					ep.GUID = text
 				}
 			case "description", "summary", "content", "encoded":
-				if !opts.skipEpisodeDetails && len(stack) > 0 {
+				if !opts.skipEpisodeDetails && len(stack) > 0 && text != "" {
 					// Prefer content:encoded / richer body over brief summary when present.
 					if !stack[len(stack)-1].hasRawDesc || n.name == "encoded" || n.name == "content" {
 						stack[len(stack)-1].rawDescription = text

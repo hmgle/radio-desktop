@@ -23,6 +23,7 @@ func ParseOPML(data []byte) ([]string, error) {
 	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	dec.Strict = true
+	dec.Entity = xml.HTMLEntity
 
 	var urls []string
 	seen := make(map[string]struct{})

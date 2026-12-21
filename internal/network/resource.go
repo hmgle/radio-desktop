@@ -86,23 +86,25 @@ const (
 )
 
 func (r *relay) resourceTypeFor(identity string) *resourceType {
-	if value, ok := r.types.Load(identity); ok {
-		return value.(*resourceType)
+	r.typesMu.Lock()
+	defer r.typesMu.Unlock()
+	if r.types == nil {
+		r.types = make(map[string]*resourceType)
 	}
-	if r.typeCount.Load() >= classificationMaxEntries {
-		r.types.Range(func(k, _ any) bool {
-			r.types.Delete(k)
-			return true
-		})
-		r.typeCount.Store(0)
+	if state, ok := r.types[identity]; ok {
+		return state
 	}
-	value, loaded := r.types.LoadOrStore(identity, &resourceType{probe: make(chan struct{}, 1), kind: resourceUnknown})
-	if !loaded && r.typeCount.Add(1) > classificationWarningThreshold {
+	if len(r.types) >= classificationMaxEntries {
+		clear(r.types)
+	}
+	state := &resourceType{probe: make(chan struct{}, 1), kind: resourceUnknown}
+	r.types[identity] = state
+	if len(r.types) > classificationWarningThreshold {
 		r.typeWarning.Do(func() {
 			log.Printf("media classification cache exceeded %d URLs; cache resets at %d entries", classificationWarningThreshold, classificationMaxEntries)
 		})
 	}
-	return value.(*resourceType)
+	return state
 }
 
 func (r *relay) request(req *http.Request, target *url.URL, kind resourceKind) (*http.Response, error) {

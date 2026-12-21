@@ -204,9 +204,27 @@ func (m *Manager) ActiveDownloadCount() int {
 	return len(m.active)
 }
 
-// IsDownloadActive reports whether episodeID currently has an active download worker.
-func (m *Manager) IsDownloadActive(episodeID string) bool {
-	return m.isActive(episodeID)
+func allDownloadPaths(dlDir string, dl model.PodcastDownload) []string {
+	completePaths, partialPaths := downloadFilePaths(dlDir, dl)
+	all := make([]string, 0, len(completePaths)+len(partialPaths))
+	for _, p := range completePaths {
+		all = appendUniquePath(all, p)
+	}
+	for _, p := range partialPaths {
+		all = appendUniquePath(all, p)
+	}
+	return all
+}
+
+func resetDownloadRemoved(dl *model.PodcastDownload) {
+	dl.State = model.DownloadRemoved
+	dl.Path = ""
+	dl.Bytes = 0
+	dl.TotalBytes = 0
+	dl.BytesPerSecond = 0
+	dl.Error = ""
+	dl.RetryAt = ""
+	dl.Generation++
 }
 
 func (m *Manager) isSubtitleBusy(episodeID string) bool {
@@ -1158,34 +1176,16 @@ func (m *Manager) removeDownload(episodeID string, completedOnly bool) (Download
 		m.dlStateMu.Unlock()
 		return DownloadMutationOutcome{Download: dl, Action: "no_completed_download"}, nil
 	}
-	completePaths, partialPaths := downloadFilePaths(dlDir, dl)
-	allPaths := make([]string, 0, len(completePaths)+len(partialPaths))
-	for _, p := range completePaths {
-		allPaths = appendUniquePath(allPaths, p)
-	}
-	for _, p := range partialPaths {
-		allPaths = appendUniquePath(allPaths, p)
-	}
+	allPaths := allDownloadPaths(dlDir, dl)
 	cancel := m.activeCancel(episodeID)
 	if cancel == nil {
 		if _, rmErr := removeFilesStrict(allPaths); rmErr != nil {
 			m.dlStateMu.Unlock()
 			return DownloadMutationOutcome{}, rmErr
 		}
-	} else {
-		for _, p := range allPaths {
-			_ = os.Remove(p)
-		}
 	}
 
-	dl.State = model.DownloadRemoved
-	dl.Path = ""
-	dl.Bytes = 0
-	dl.TotalBytes = 0
-	dl.BytesPerSecond = 0
-	dl.Error = ""
-	dl.RetryAt = ""
-	dl.Generation++
+	resetDownloadRemoved(&dl)
 	if err := m.store.SavePodcastDownload(dl); err != nil {
 		m.dlStateMu.Unlock()
 		return DownloadMutationOutcome{}, err
@@ -1194,6 +1194,9 @@ func (m *Manager) removeDownload(episodeID string, completedOnly bool) (Download
 
 	if cancel != nil {
 		cancel()
+		for _, p := range allPaths {
+			_ = os.Remove(p)
+		}
 	}
 	m.emitProgress(dl)
 	m.emitChanged("downloads")
@@ -1317,15 +1320,21 @@ func (m *Manager) transitionDownloadWithOutcome(episodeID, targetState string, r
 		return DownloadMutationOutcome{}, err
 	}
 	cancel := m.activeCancel(episodeID)
-	var rmErr error
+	var partialPaths []string
 	if removeStaging {
-		_, partialPaths := downloadFilePaths(dlDir, dl)
+		_, partialPaths = downloadFilePaths(dlDir, dl)
+	}
+	var rmErr error
+	if removeStaging && cancel == nil {
 		_, rmErr = removePartialFilesStrict(partialPaths)
 	}
 	m.dlStateMu.Unlock()
 
 	if cancel != nil {
 		cancel()
+		if removeStaging {
+			_, rmErr = removePartialFilesStrict(partialPaths)
+		}
 	}
 	m.emitProgress(dl)
 	m.emitChanged("downloads")
