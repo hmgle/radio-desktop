@@ -130,4 +130,16 @@ func TestMarkPodcastEpisodesWithReportAndDismissInbox(t *testing.T) {
 	if err != nil || cleared != 0 {
 		t.Fatalf("second clear=%d err=%v", cleared, err)
 	}
+
+	// Corrupted episode JSON fails the transaction rather than reporting as missing.
+	if _, err := st.db.Exec("UPDATE podcast_episodes SET json = '{bad' WHERE id = ?", ep2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.MarkPodcastEpisodesWithReport(ctx, []string{ep1, ep2}, true); err == nil {
+		t.Fatal("expected error on corrupted episode JSON")
+	}
+	afterFail, err := st.GetPodcastEpisode(ep1)
+	if err != nil || afterFail.Completed {
+		t.Fatalf("expected rolled-back ep1 to remain unplayed, got %+v err=%v", afterFail, err)
+	}
 }

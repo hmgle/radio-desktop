@@ -32,6 +32,13 @@ func TestDecodeLibraryOpRequestValidation(t *testing.T) {
 	if _, err := DecodeLibraryOpRequest("episodes.dismiss_inbox", []byte(`{"episodeIds":[]}`)); ErrorCode(err) != CodeInvalidArgument {
 		t.Fatalf("expected invalid_argument for empty dismiss episodeIds, got %v", err)
 	}
+	longID := make([]byte, maxEpisodeIDBytes+1)
+	for i := range longID {
+		longID[i] = 'a'
+	}
+	if _, err := DecodeLibraryOpRequest("episodes.dismiss_inbox", []byte(`{"episodeIds":["`+string(longID)+`"]}`)); ErrorCode(err) != CodeInvalidArgument {
+		t.Fatalf("expected invalid_argument for oversized episodeId, got %v", err)
+	}
 }
 
 func TestParseLibraryOpCLICommands(t *testing.T) {

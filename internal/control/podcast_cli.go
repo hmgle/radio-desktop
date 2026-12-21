@@ -85,8 +85,31 @@ func parsePodcastArgs(args []string) (string, any, error) {
 		one = true
 	case "episodes.mark":
 		var played, unplayed bool
-		fs.BoolVar(&played, "played", false, "")
-		fs.BoolVar(&unplayed, "unplayed", false, "")
+		var playedCount, unplayedCount int
+		fs.BoolFunc("played", "", func(raw string) error {
+			if playedCount > 0 {
+				return bad
+			}
+			v, err := strconv.ParseBool(raw)
+			if err != nil {
+				return bad
+			}
+			playedCount++
+			played = v
+			return nil
+		})
+		fs.BoolFunc("unplayed", "", func(raw string) error {
+			if unplayedCount > 0 {
+				return bad
+			}
+			v, err := strconv.ParseBool(raw)
+			if err != nil {
+				return bad
+			}
+			unplayedCount++
+			unplayed = v
+			return nil
+		})
 		var ids []string
 		for rest := args[2:]; len(rest) > 0; {
 			if rest[0] == "--" {

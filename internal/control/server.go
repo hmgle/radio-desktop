@@ -269,10 +269,8 @@ func (s *Server) handleFollow(ctx context.Context, conn net.Conn, enc *json.Enco
 			if err != nil {
 				continue
 			}
-			if snap.State == "playing" || snap.State == "connecting" {
-				if !send(snap) {
-					return
-				}
+			if !send(snap) {
+				return
 			}
 		}
 	}
@@ -296,7 +294,7 @@ func (s *Server) dispatch(ctx context.Context, req rawRequest) Response {
 		}
 		return s.okResponse(req.ID, st)
 	case "playback.play", "playback.pause", "playback.stop", "playback.toggle",
-		"playback.seek", "playback.seek_to", "playback.rate", "playback.volume", "playback.mute":
+		"playback.seek", "playback.seek_to", "playback.rate":
 		var params PlaybackCommandParams
 		if len(req.Params) > 0 && string(req.Params) != "null" {
 			if err := json.Unmarshal(req.Params, &params); err != nil {
@@ -304,6 +302,38 @@ func (s *Server) dispatch(ctx context.Context, req rawRequest) Response {
 			}
 		}
 		res, err := s.backend.PlaybackCommand(ctx, req.Method, params)
+		if err != nil {
+			return s.errorResponse(req.ID, toAPIError(err))
+		}
+		return s.okResponse(req.ID, res)
+	case "playback.volume":
+		var p VolumeCommandParams
+		if err := DecodeParams(req.Params, &p); err != nil {
+			return s.errorResponse(req.ID, toAPIError(err))
+		}
+		if p.Volume == nil || *p.Volume < 0 || *p.Volume > 100 {
+			return s.errorResponse(req.ID, NewError(CodeInvalidArgument, "volume must be between 0 and 100"))
+		}
+		res, err := s.backend.PlaybackCommand(ctx, req.Method, PlaybackCommandParams{
+			Volume:            p.Volume,
+			ExpectedSessionID: p.ExpectedSessionID,
+		})
+		if err != nil {
+			return s.errorResponse(req.ID, toAPIError(err))
+		}
+		return s.okResponse(req.ID, res)
+	case "playback.mute":
+		var p MuteCommandParams
+		if err := DecodeParams(req.Params, &p); err != nil {
+			return s.errorResponse(req.ID, toAPIError(err))
+		}
+		if p.Muted == nil {
+			return s.errorResponse(req.ID, NewError(CodeInvalidArgument, "muted boolean is required"))
+		}
+		res, err := s.backend.PlaybackCommand(ctx, req.Method, PlaybackCommandParams{
+			Muted:             p.Muted,
+			ExpectedSessionID: p.ExpectedSessionID,
+		})
 		if err != nil {
 			return s.errorResponse(req.ID, toAPIError(err))
 		}

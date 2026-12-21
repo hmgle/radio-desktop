@@ -120,8 +120,14 @@ func parseGuardFlags(args []string) (PlaybackCommandParams, []string, error) {
 		a := args[i]
 		switch {
 		case a == "--if-idle":
+			if params.IfIdle {
+				return params, nil, NewError(CodeInvalidArgument, "duplicate --if-idle flag")
+			}
 			params.IfIdle = true
 		case a == "--session-id":
+			if params.ExpectedSessionID != nil {
+				return params, nil, NewError(CodeInvalidArgument, "duplicate --session-id flag")
+			}
 			if i+1 >= len(args) {
 				return params, nil, NewError(CodeInvalidArgument, "--session-id requires a value")
 			}
@@ -132,6 +138,9 @@ func parseGuardFlags(args []string) (PlaybackCommandParams, []string, error) {
 			}
 			params.ExpectedSessionID = &id
 		case strings.HasPrefix(a, "--session-id="):
+			if params.ExpectedSessionID != nil {
+				return params, nil, NewError(CodeInvalidArgument, "duplicate --session-id flag")
+			}
 			raw := strings.TrimPrefix(a, "--session-id=")
 			id, err := strconv.ParseUint(raw, 10, 64)
 			if err != nil {
@@ -294,16 +303,15 @@ func runVolume(ctx context.Context, client *Client, args []string, stdout, stder
 	if err != nil || v < 0 || v > 100 {
 		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid volume %q (expected 0..100)", pos[0])), 2)
 	}
-	params.Volume = &v
 	var res PlaybackCommandResult
-	if _, err := client.Call(ctx, "playback.volume", params, &res); err != nil {
+	if _, err := client.Call(ctx, "playback.volume", VolumeCommandParams{Volume: &v, ExpectedSessionID: params.ExpectedSessionID}, &res); err != nil {
 		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
 	}
 	if jsonOut {
 		return writeJSON(stdout, res)
 	}
-	if res.Status != nil {
-		fmt.Fprintln(stdout, formatStatusLine(*res.Status))
+	if res.Status != nil && res.Status.Volume != nil && res.Status.Muted != nil {
+		fmt.Fprintf(stdout, "volume=%d muted=%t\n", *res.Status.Volume, *res.Status.Muted)
 	} else {
 		fmt.Fprintf(stdout, "volume=%d\n", v)
 	}
@@ -321,16 +329,15 @@ func runMute(ctx context.Context, client *Client, muted bool, args []string, std
 	if len(pos) > 0 {
 		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "mute/unmute takes no positional arguments"), 2)
 	}
-	params.Muted = &muted
 	var res PlaybackCommandResult
-	if _, err := client.Call(ctx, "playback.mute", params, &res); err != nil {
+	if _, err := client.Call(ctx, "playback.mute", MuteCommandParams{Muted: &muted, ExpectedSessionID: params.ExpectedSessionID}, &res); err != nil {
 		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
 	}
 	if jsonOut {
 		return writeJSON(stdout, res)
 	}
-	if res.Status != nil {
-		fmt.Fprintln(stdout, formatStatusLine(*res.Status))
+	if res.Status != nil && res.Status.Volume != nil && res.Status.Muted != nil {
+		fmt.Fprintf(stdout, "volume=%d muted=%t\n", *res.Status.Volume, *res.Status.Muted)
 	} else if muted {
 		fmt.Fprintln(stdout, "muted")
 	} else {
@@ -900,6 +907,9 @@ func runSleep(ctx context.Context, client *Client, args []string, stdout, stderr
 			a := rest[i]
 			switch {
 			case a == "--minutes" || strings.HasPrefix(a, "--minutes="):
+				if p.Minutes != nil {
+					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "duplicate --minutes flag"), 2)
+				}
 				raw := ""
 				if eq := strings.IndexByte(a, '='); eq >= 0 {
 					raw = a[eq+1:]
@@ -916,8 +926,14 @@ func runSleep(ctx context.Context, client *Client, args []string, stdout, stderr
 				}
 				p.Minutes = &v
 			case a == "--end-of-episode":
+				if p.EndOfEpisode {
+					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "duplicate --end-of-episode flag"), 2)
+				}
 				p.EndOfEpisode = true
 			case a == "--session-id" || strings.HasPrefix(a, "--session-id="):
+				if p.ExpectedSessionID != nil {
+					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "duplicate --session-id flag"), 2)
+				}
 				raw := ""
 				if eq := strings.IndexByte(a, '='); eq >= 0 {
 					raw = a[eq+1:]
@@ -955,6 +971,9 @@ func runSleep(ctx context.Context, client *Client, args []string, stdout, stderr
 			a := rest[i]
 			switch {
 			case a == "--generation" || strings.HasPrefix(a, "--generation="):
+				if p.ExpectedGeneration != nil {
+					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "duplicate --generation flag"), 2)
+				}
 				raw := ""
 				if eq := strings.IndexByte(a, '='); eq >= 0 {
 					raw = a[eq+1:]

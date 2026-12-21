@@ -110,7 +110,7 @@ func TestP0CapabilitiesOverIPC(t *testing.T) {
 		t.Fatal(out)
 	}
 
-	// Queue clear over IPC + frontend bridge.
+	// Queue clear executes directly in SQLite (no frontend dispatch).
 	mcp("queue_clear", args{}, `"cleared":2`)
 	if out := cli("queue", "clear"); !strings.Contains(out, `"cleared":0`) {
 		t.Fatal(out)

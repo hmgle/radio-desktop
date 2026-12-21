@@ -3,13 +3,14 @@ name: radio-desktop-library
 description: >-
   Search Radio Desktop's local radio station catalog and subscribed podcast
   episodes, discover and verify external podcasts, subscribe on request,
-  manage podcast bookmarks and station favorites, curate or reorder the
-  podcast Up Next queue, and inspect or control offline podcast downloads. Use
-  when the user asks to find radio stations by genre, mood, country, language,
-  or bitrate, search subscribed podcasts by show name or episode title, check
-  unfinished or downloaded episodes, download specific episodes for offline
-  listening, build a time-budgeted listening queue, or manage favorites and Up
-  Next.
+  manage podcast bookmarks, saved/played/inbox episode states, and station
+  favorites, curate, reorder, or clear the podcast Up Next queue, and inspect
+  or control offline podcast downloads. Use when the user asks to find radio
+  stations by genre, mood, country, language, or bitrate, search subscribed
+  podcasts by show name or episode title, check unfinished or downloaded
+  episodes, download specific episodes for offline listening, build a
+  time-budgeted listening queue, or manage favorites, saved episodes, inbox,
+  and Up Next.
 license: GPL-3.0-only
 compatibility: >-
   Requires Radio Desktop v0.7.0+ running on Linux or macOS with MCP or CLI

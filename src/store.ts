@@ -181,6 +181,8 @@ let podcastSessionEnded = false;
 let pendingReadySeek: { episodeId: string; positionMs: number } | null = null;
 let lastNonZeroVolume = 80;
 let volumeTouched = false;
+let mutedTouched = false;
+let activeEpisodeRefreshSeq = 0;
 let playbackRetry: { station: Station } | null = null;
 
 function reportPlayback(send: () => Promise<void>) {
@@ -712,7 +714,15 @@ export async function handleControlRequest(req: ControlFrontendRequest): Promise
         };
       }
       s.setVolume(vol);
-      await useRadio.getState().flushVolume();
+      if (volumeTimer !== null) {
+        clearTimeout(volumeTimer);
+        volumeTimer = null;
+      }
+      try {
+        await Service.setVolume(useRadio.getState().volume);
+      } catch (e) {
+        return { requestId: req.requestId, ok: false, errorCode: "internal_error", errorMessage: String(e) };
+      }
       return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
     }
     case "playback.mute": {
@@ -726,7 +736,15 @@ export async function handleControlRequest(req: ControlFrontendRequest): Promise
         };
       }
       s.setMuted(muted);
-      await useRadio.getState().flushVolume();
+      if (volumeTimer !== null) {
+        clearTimeout(volumeTimer);
+        volumeTimer = null;
+        try {
+          await Service.setVolume(useRadio.getState().volume);
+        } catch (e) {
+          return { requestId: req.requestId, ok: false, errorCode: "internal_error", errorMessage: String(e) };
+        }
+      }
       return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
     }
     case "episodes.play": {
@@ -799,14 +817,6 @@ export async function handleControlRequest(req: ControlFrontendRequest): Promise
           afterEpisodeId,
           toIndex: req.toIndex,
         });
-      } catch (e) {
-        return { requestId: req.requestId, ok: false, errorCode: "internal_error", errorMessage: String(e) };
-      }
-      return { requestId: req.requestId, ok: true, accepted: true, status: samplePlaybackStatus() };
-    }
-    case "queue.clear": {
-      try {
-        await usePodcast.getState().mutateQueueStrict("clear", "");
       } catch (e) {
         return { requestId: req.requestId, ok: false, errorCode: "internal_error", errorMessage: String(e) };
       }
@@ -1406,6 +1416,7 @@ export const useRadio = create<RadioState>((set, get) => ({
 
   setVolume: (volume) => {
     volumeTouched = true;
+    mutedTouched = true;
     volume = Math.min(100, Math.max(0, Math.round(volume)));
     if (volume > 0) lastNonZeroVolume = volume;
     set({ volume, muted: volume === 0 });
@@ -1417,7 +1428,7 @@ export const useRadio = create<RadioState>((set, get) => ({
   },
 
   setMuted: (muted) => {
-    volumeTouched = true;
+    mutedTouched = true;
     const s = get();
     if (muted) {
       if (s.volume > 0) lastNonZeroVolume = s.volume;
@@ -1542,7 +1553,7 @@ export const useRadio = create<RadioState>((set, get) => ({
             ? {
                 ...snap.episode,
                 saved: s.episode.saved,
-                completed: s.episode.completed || snap.episode.completed,
+                completed: s.episode.completed,
                 positionMs: s.episode.positionMs,
               }
             : (snap.episode ?? s.episode);
@@ -1601,8 +1612,13 @@ export const useRadio = create<RadioState>((set, get) => ({
       void enqueuePodcastProgress(sessionId, ep.id, durMs, durMs, true, rate);
 
       const sleepAtEnd = s.sleepTimer.mode === "end";
+      const sleepGen = s.sleepTimer.generation;
       if (sleepAtEnd) {
-        void Service.setSleepTimer(0).then(applySleepTimer).catch(() => {});
+        const consume =
+          typeof Service.consumeSleepTimerEnd === "function"
+            ? Service.consumeSleepTimerEnd(sleepGen)
+            : Service.setSleepTimer(0);
+        void consume.then(applySleepTimer).catch(() => {});
       }
       if (s.podcastEphemeral) {
         return;
@@ -1669,12 +1685,41 @@ export const useRadio = create<RadioState>((set, get) => ({
       if (st.mediaKind !== "podcast" || !st.episode || st.podcastEphemeral) return;
       if (typeof Service.podcastGetEpisode !== "function") return;
       const epId = st.episode.id;
+      const startSessionId = st.sessionId;
+      const seq = ++activeEpisodeRefreshSeq;
       void Service.podcastGetEpisode(epId)
         .then((fresh) => {
           set((cur) => {
-            if (cur.mediaKind !== "podcast" || cur.episode?.id !== epId) return cur;
-            if (cur.episode.saved === fresh.saved && cur.episode.completed === fresh.completed) return cur;
-            return { episode: { ...cur.episode, saved: fresh.saved, completed: fresh.completed } };
+            if (
+              seq !== activeEpisodeRefreshSeq ||
+              cur.mediaKind !== "podcast" ||
+              cur.episode?.id !== epId ||
+              cur.sessionId !== startSessionId ||
+              cur.podcastEphemeral
+            ) {
+              return cur;
+            }
+            const completedChanged = cur.episode.completed !== fresh.completed;
+            if (completedChanged) {
+              podcastSessionCompleted = fresh.completed;
+            }
+            const nextPosMs =
+              completedChanged || cur.playState !== "playing" ? fresh.positionMs : cur.episode.positionMs;
+            if (
+              cur.episode.saved === fresh.saved &&
+              !completedChanged &&
+              cur.episode.positionMs === nextPosMs
+            ) {
+              return cur;
+            }
+            return {
+              episode: {
+                ...cur.episode,
+                saved: fresh.saved,
+                completed: fresh.completed,
+                positionMs: nextPosMs,
+              },
+            };
           });
         })
         .catch(() => {});
@@ -1724,8 +1769,9 @@ export const useRadio = create<RadioState>((set, get) => ({
           if (saved !== null && /^\d+$/.test(saved) && Number(saved) <= 100) volume = Number(saved);
         } catch { /* storage may be unavailable */ }
         if (volume > 0) lastNonZeroVolume = volume;
-        set({ volume, muted: volume === 0, status });
-        player.setMuted(volume === 0);
+        const nextMuted = mutedTouched ? get().muted : volume === 0;
+        set({ volume, muted: nextMuted, status });
+        player.setMuted(nextMuted);
         player.setVolume(volume);
         if (volume !== status.volume) void Service.setVolume(volume).catch(() => {});
       } else {

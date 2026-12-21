@@ -145,6 +145,18 @@ type PlaybackCommandParams struct {
 	StationUUID       string   `json:"stationUuid,omitempty"`
 }
 
+// VolumeCommandParams is the strict payload for playback.volume / set_volume.
+type VolumeCommandParams struct {
+	Volume            *int    `json:"volume"`
+	ExpectedSessionID *uint64 `json:"expectedSessionId,omitempty"`
+}
+
+// MuteCommandParams is the strict payload for playback.mute / set_muted.
+type MuteCommandParams struct {
+	Muted             *bool   `json:"muted"`
+	ExpectedSessionID *uint64 `json:"expectedSessionId,omitempty"`
+}
+
 // PlaybackCommandResult reports the observed state or async acceptance of a playback action.
 type PlaybackCommandResult struct {
 	Accepted  bool            `json:"accepted"`

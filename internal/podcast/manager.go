@@ -732,7 +732,7 @@ func matchesCleanupRule(u model.PodcastDownloadUsage, rule string) bool {
 	switch rule {
 	case "played":
 		return dl.State == model.DownloadComplete && u.Completed
-	case "quota_evict":
+	case "quota_evict", "auto_cleanup":
 		return dl.State == model.DownloadComplete && u.Completed && !u.InQueue
 	case "stale_partials":
 		return dl.State == model.DownloadPaused ||
@@ -788,6 +788,18 @@ func (m *Manager) removeDownloadIfMatching(episodeID string, expectedGen int64, 
 	if !matchesCleanupRule(u, rule) {
 		m.dlStateMu.Unlock()
 		return false, 0, false, model.PodcastDownload{}, nil
+	}
+	if rule == "auto_cleanup" {
+		ep, eerr := m.store.GetPodcastEpisode(episodeID)
+		if eerr != nil {
+			m.dlStateMu.Unlock()
+			return false, 0, false, model.PodcastDownload{}, nil
+		}
+		cfg, serr := m.store.PodcastShowSettings(ep.FeedID)
+		if serr != nil || !cfg.AutoCleanup {
+			m.dlStateMu.Unlock()
+			return false, 0, false, model.PodcastDownload{}, serr
+		}
 	}
 
 	completePaths, partialPaths := downloadFilePaths(dlDir, dl)
@@ -1348,7 +1360,7 @@ func (m *Manager) scheduleTick() {
 			if item.EpisodeID == activeEp || m.isActive(item.EpisodeID) || m.isSubtitleBusy(item.EpisodeID) {
 				continue
 			}
-			removed, _, _, updated, err := m.removeDownloadIfMatching(item.EpisodeID, item.Generation, "quota_evict", nil)
+			removed, _, _, updated, err := m.removeDownloadIfMatching(item.EpisodeID, item.Generation, "auto_cleanup", nil)
 			if err != nil {
 				log.Printf("podcast auto-cleanup %s: %v", item.EpisodeID, err)
 			} else if removed {

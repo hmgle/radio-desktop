@@ -802,6 +802,12 @@ export const Service = {
   /** ClearHistory deletes listening records and preserves the current selection. */
   clearHistory: bind<[], void>("Service.ClearHistory", () => []),
   /**
+   * ConsumeSleepTimerEnd clears an active end-of-episode sleep timer only when
+   * its generation still matches, preventing a late onVodEnded callback from
+   * cancelling a newer countdown or end-of-episode timer.
+   */
+  consumeSleepTimerEnd: bind<[number], SleepTimer>("Service.ConsumeSleepTimerEnd", (generation: number) => [generation]),
+  /**
    * CopyText uses the native clipboard, including on webviews without the
    * browser Clipboard API.
    */

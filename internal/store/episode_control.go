@@ -131,8 +131,10 @@ func (s *Store) MarkPodcastEpisodesWithReport(ctx context.Context, episodeIDs []
 			}
 			var ep model.PodcastEpisode
 			if err := json.Unmarshal([]byte(epRaw), &ep); err != nil {
-				continue
+				rows.Close()
+				return EpisodeMarkReport{}, err
 			}
+			ep.ID = id
 			if posMs.Valid {
 				ep.PositionMs = posMs.Int64
 				ep.ObservedDurationMs = obsDurMs.Int64

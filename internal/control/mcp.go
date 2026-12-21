@@ -734,7 +734,25 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 			}
 		}
 		rpcParams = p
-	case "play", "pause", "stop", "seek_relative", "seek_to", "set_rate", "set_volume", "set_muted", "play_station":
+	case "set_volume":
+		var p VolumeCommandParams
+		if err := DecodeParams(rawArgs, &p); err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		if p.Volume == nil || *p.Volume < 0 || *p.Volume > 100 {
+			return mcpToolResult(nil, NewError(CodeInvalidArgument, "volume must be an integer between 0 and 100"))
+		}
+		rpcParams = p
+	case "set_muted":
+		var p MuteCommandParams
+		if err := DecodeParams(rawArgs, &p); err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		if p.Muted == nil {
+			return mcpToolResult(nil, NewError(CodeInvalidArgument, "muted boolean is required"))
+		}
+		rpcParams = p
+	case "play", "pause", "stop", "seek_relative", "seek_to", "set_rate", "play_station":
 		var args struct {
 			ExpectedSessionID *uint64  `json:"expectedSessionId"`
 			SessionID         *uint64  `json:"sessionId"`
@@ -742,20 +760,12 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 			DeltaMs           *int64   `json:"deltaMs"`
 			PositionMs        *int64   `json:"positionMs"`
 			Rate              *float64 `json:"rate"`
-			Volume            *int     `json:"volume"`
-			Muted             *bool    `json:"muted"`
 			StationUUID       string   `json:"stationUuid"`
 		}
 		if len(rawArgs) > 0 && string(rawArgs) != "null" {
 			if err := json.Unmarshal(rawArgs, &args); err != nil {
 				return mcpToolResult(nil, NewError(CodeInvalidArgument, err.Error()))
 			}
-		}
-		if name == "set_volume" && (args.Volume == nil || *args.Volume < 0 || *args.Volume > 100) {
-			return mcpToolResult(nil, NewError(CodeInvalidArgument, "volume must be an integer between 0 and 100"))
-		}
-		if name == "set_muted" && args.Muted == nil {
-			return mcpToolResult(nil, NewError(CodeInvalidArgument, "muted boolean is required"))
 		}
 		expected := args.ExpectedSessionID
 		if expected == nil {
@@ -767,8 +777,6 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 			DeltaMs:           args.DeltaMs,
 			PositionMs:        args.PositionMs,
 			Rate:              args.Rate,
-			Volume:            args.Volume,
-			Muted:             args.Muted,
 			StationUUID:       args.StationUUID,
 		}
 	case "add_favorite", "remove_favorite":

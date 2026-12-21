@@ -5,7 +5,10 @@ import (
 	"strings"
 )
 
-const maxEpisodeBatch = 200
+const (
+	maxEpisodeBatch   = 200
+	maxEpisodeIDBytes = 256
+)
 
 type EpisodeSaveParams struct {
 	EpisodeID string `json:"episodeId"`
@@ -58,8 +61,9 @@ func validateEpisodeIDBatch(ids []string) error {
 		return invalidArgument("episodeIds must contain between 1 and 200 episode IDs")
 	}
 	for _, id := range ids {
-		if strings.TrimSpace(id) == "" {
-			return invalidArgument("episodeIds must not contain empty IDs")
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" || len(trimmed) > maxEpisodeIDBytes {
+			return invalidArgument("episodeIds must contain non-empty IDs up to 256 bytes")
 		}
 	}
 	return nil

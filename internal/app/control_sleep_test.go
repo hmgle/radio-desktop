@@ -82,6 +82,23 @@ func TestControlSleepTimerLifecycleAndGuards(t *testing.T) {
 	if res.Timer.Mode != "end" || !res.Changed {
 		t.Fatalf("unexpected end-of-episode result: %+v", res)
 	}
+	endGen := res.Timer.Generation
+
+	// New session cleanup does not wipe an end timer already armed for that session,
+	// while clearing for a different session does.
+	s.clearSleepEndForSession(7)
+	if got := s.GetSleepTimer(); got.Mode != "end" || got.Generation != endGen {
+		t.Fatalf("clearSleepEndForSession(7) wiped matching session timer: %+v", got)
+	}
+	// Late onVodEnded with stale generation cannot cancel a newer countdown timer.
+	raw, _, err = h(ctx, "sleep.set", []byte(`{"minutes":10}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	countdownGen := raw.(control.SleepMutationResult).Timer.Generation
+	if got, err := s.ConsumeSleepTimerEnd(endGen); err != nil || got.Mode != "timer" || got.Generation != countdownGen {
+		t.Fatalf("stale ConsumeSleepTimerEnd clobbered newer countdown: %+v err=%v", got, err)
+	}
 	// Clean up timer before exit.
 	_, _, _ = h(ctx, "sleep.cancel", []byte(`{}`))
 }

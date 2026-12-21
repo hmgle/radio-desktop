@@ -41,6 +41,7 @@ func (s *Service) SetSleepTimer(minutes int) (SleepTimer, error) {
 		s.sleepTimer = nil
 	}
 	s.sleepState = SleepTimer{Generation: s.sleepState.Generation + 1}
+	s.sleepEndSessionID = 0
 	if minutes > 0 {
 		now := time.Now()
 		s.sleepState.Mode = "timer"
@@ -85,6 +86,25 @@ func (s *Service) setSleepTimerEndChecked(expectedSessionID *uint64) (SleepTimer
 		Mode:       "end",
 		Generation: s.sleepState.Generation + 1,
 	}
+	s.sleepEndSessionID = sessionID
+	_ = EventSleepTimerChanged.Broadcast(s.sleepState)
+	return s.sleepState, nil
+}
+
+// ConsumeSleepTimerEnd clears an active end-of-episode sleep timer only when
+// its generation still matches, preventing a late onVodEnded callback from
+// cancelling a newer countdown or end-of-episode timer.
+func (s *Service) ConsumeSleepTimerEnd(generation uint64) (SleepTimer, error) {
+	s.sleepMu.Lock()
+	defer s.sleepMu.Unlock()
+	if s.ctx.Err() != nil {
+		return SleepTimer{}, context.Canceled
+	}
+	if s.sleepState.Mode != "end" || s.sleepState.Generation != generation {
+		return s.sleepState, nil
+	}
+	s.sleepState = SleepTimer{Generation: s.sleepState.Generation + 1}
+	s.sleepEndSessionID = 0
 	_ = EventSleepTimerChanged.Broadcast(s.sleepState)
 	return s.sleepState, nil
 }
@@ -106,6 +126,7 @@ func (s *Service) cancelSleepTimer(expectedGeneration *uint64) (SleepTimer, bool
 		s.sleepTimer = nil
 	}
 	s.sleepState = SleepTimer{Generation: s.sleepState.Generation + 1}
+	s.sleepEndSessionID = 0
 	_ = EventSleepTimerChanged.Broadcast(s.sleepState)
 	return s.sleepState, true, nil
 }
@@ -116,12 +137,17 @@ var (
 )
 
 func (s *Service) clearSleepEnd() {
+	s.clearSleepEndForSession(0)
+}
+
+func (s *Service) clearSleepEndForSession(keepSessionID uint64) {
 	s.sleepMu.Lock()
-	if s.sleepState.Mode != "end" {
+	if s.sleepState.Mode != "end" || (keepSessionID != 0 && s.sleepEndSessionID == keepSessionID) {
 		s.sleepMu.Unlock()
 		return
 	}
 	s.sleepState = SleepTimer{Generation: s.sleepState.Generation + 1}
+	s.sleepEndSessionID = 0
 	state := s.sleepState
 	s.sleepMu.Unlock()
 	_ = EventSleepTimerChanged.Broadcast(state)

@@ -1001,18 +1001,22 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     });
     events.podcastChanged.on((reason: string) => {
       const s = get();
+      const isQueueChange = reason === "queue" || reason === "queue_cleared";
+      if (reason === "queue_cleared") {
+        storeHooks.onQueueCleared?.();
+      }
       const reloadFeeds = reason === "feeds" || reason === "settings" || reason === "episodes";
       const reloadShow =
         Boolean(s.selectedFeedId) &&
-        (reason === "feeds" || reason === "settings" || reason === "episodes" || reason === "queue" || reason === "downloads");
-      const reloadLibrary = reason === "episodes" || reason === "feeds" || reason === "queue" || reason === "downloads";
+        (reason === "feeds" || reason === "settings" || reason === "episodes" || isQueueChange || reason === "downloads");
+      const reloadLibrary = reason === "episodes" || reason === "feeds" || isQueueChange || reason === "downloads";
       if (reloadFeeds) void s.loadFeeds();
       if (reloadShow) void s.loadShowEpisodes("preserve");
       if (reloadLibrary) void s.loadLibrary("preserve");
-      if (reason === "queue") void s.loadQueue();
+      if (isQueueChange || reason === "episodes") void s.loadQueue();
       if (reason === "downloads") void s.loadDownloads();
       if (
-        (reason === "downloads" || reason === "episodes" || reason === "storage") &&
+        (reason === "downloads" || reason === "episodes" || reason === "storage" || isQueueChange) &&
         (s.storageSummary !== null || s.storageLoading || storageInFlight !== null)
       ) {
         void s.loadStorageSummary({ force: true });
@@ -1919,12 +1923,15 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       case "move":
         await Service.podcastQueueMove(episodeId, opts?.toIndex ?? 0);
         break;
-      case "clear":
+      case "clear": {
+        const seq = ++queueSeq;
         await Service.podcastQueueClear();
-        queueSeq++;
-        storeHooks.onQueueCleared?.();
-        set({ queue: [], queueLoading: false });
+        if (seq === queueSeq) {
+          storeHooks.onQueueCleared?.();
+          set({ queue: [], queueLoading: false });
+        }
         return;
+      }
     }
     await get().loadQueue();
   },

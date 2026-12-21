@@ -83,27 +83,15 @@ func (s *Service) controlQueueClear(ctx context.Context, raw json.RawMessage) (c
 	if err := control.DecodeParams(raw, &struct{}{}); err != nil {
 		return control.QueueClearResult{}, err
 	}
-	before, err := s.store.ListPodcastQueue()
+	cleared, err := s.store.ClearPodcastQueueWithCount(ctx)
 	if err != nil {
 		return control.QueueClearResult{}, err
 	}
-	cleared := len(before)
-	if _, err := s.callFrontendControl(ctx, ControlFrontendRequest{Method: "queue.clear"}); err != nil {
-		if control.ErrorCode(err) != control.CodeNotReady {
-			return control.QueueClearResult{}, err
+	if cleared > 0 {
+		_ = EventPodcastChanged.Broadcast("queue_cleared")
+		if s.podcastMgr != nil {
+			s.podcastMgr.Wake()
 		}
-		cleared, err = s.store.ClearPodcastQueueWithCount(ctx)
-		if err != nil {
-			return control.QueueClearResult{}, err
-		}
-		if cleared > 0 {
-			_ = EventPodcastChanged.Broadcast("queue")
-			if s.podcastMgr != nil {
-				s.podcastMgr.Wake()
-			}
-		}
-	} else if cleared > 0 && s.podcastMgr != nil {
-		s.podcastMgr.Wake()
 	}
 	return control.QueueClearResult{
 		Action:  "clear",

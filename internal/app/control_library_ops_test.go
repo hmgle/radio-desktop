@@ -57,13 +57,19 @@ func TestControlLibraryOpsSaveMarkInboxAndQueueClear(t *testing.T) {
 		t.Fatalf("unexpected dismiss result: %+v", dr)
 	}
 
-	// Queue clear (backend fallback when frontend is not ready, then via frontend bridge).
+	// Queue clear executes once directly in SQLite (even when frontend is ready)
+	// so WebView reloads cannot double-clear concurrent additions.
 	if err := s.PodcastQueueAdd(ep1); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.PodcastQueueAdd(ep2); err != nil {
 		t.Fatal(err)
 	}
+	s.ensureControl().dispatchFn = func(req ControlFrontendRequest) error {
+		t.Errorf("unexpected frontend dispatch for %s", req.Method)
+		return nil
+	}
+	s.SetControlFrontendReady(true)
 	raw, _, err = h(ctx, "queue.clear", []byte(`{}`))
 	if err != nil {
 		t.Fatal(err)
@@ -72,28 +78,13 @@ func TestControlLibraryOpsSaveMarkInboxAndQueueClear(t *testing.T) {
 	if qr.Action != "clear" || qr.Cleared != 2 || !qr.Changed || qr.Total != 0 {
 		t.Fatalf("unexpected queue clear result: %+v", qr)
 	}
-
-	// Queue clear routed through frontend when ready.
-	if err := s.PodcastQueueAdd(ep1); err != nil {
-		t.Fatal(err)
-	}
-	var dispatched []string
-	s.ensureControl().dispatchFn = func(req ControlFrontendRequest) error {
-		dispatched = append(dispatched, req.Method)
-		go func() {
-			_ = s.PodcastQueueClear()
-			s.RespondControlRequest(ControlFrontendResponse{RequestID: req.RequestID, OK: true, Accepted: true})
-		}()
-		return nil
-	}
-	s.SetControlFrontendReady(true)
 	raw, _, err = h(ctx, "queue.clear", []byte(`{}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	qr = raw.(control.QueueClearResult)
-	if qr.Cleared != 1 || !qr.Changed || !slices.Equal(dispatched, []string{"queue.clear"}) {
-		t.Fatalf("unexpected frontend queue clear: qr=%+v dispatched=%v", qr, dispatched)
+	if qr.Cleared != 0 || qr.Changed {
+		t.Fatalf("expected noop second queue clear: %+v", qr)
 	}
 	q, err := s.store.ListPodcastQueue()
 	if err != nil || len(q) != 0 {

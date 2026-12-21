@@ -89,6 +89,9 @@ Note:
 - `state`: `"idle" | "ready" | "connecting" | "playing" | "paused" | "failed"`.
 - `source`: `"frontend"` (live WebView audio clock, preferred) or
   `"backend_snapshot"` (Go fallback while WebView reloads or times out).
+- `volume` and `muted`: live WebView output level (`0..100`) and mute flag when
+  `source == "frontend"`, or `null` when unavailable (`backend_snapshot`). Do not
+  treat `null` as `0` or unmuted.
 
 ## Stable Error Codes & Recovery
 

@@ -304,20 +304,36 @@ describe("frontend control IPC handler", () => {
     expect(playStationServiceMock).not.toHaveBeenCalled();
   });
 
-  it("queue.clear empties podcast queue and clears explicit next IDs", async () => {
-    const { handleControlRequest, useRadio } = await import("./store");
+  it("queue_cleared event clears explicit next IDs and reloads queue", async () => {
+    const { useRadio } = await import("./store");
     const { usePodcast } = await import("./stores/podcast");
+    const { events } = await import("./mygo");
+
+    usePodcast.getState().initListeners();
     usePodcast.setState({ queue: [sampleEpisode] });
     useRadio.setState({ podcastExplicitNextIds: [sampleEpisode.id] });
 
-    const res = await handleControlRequest({
-      requestId: "qc-1",
-      method: "queue.clear",
-    });
+    const onChanged = vi.mocked(events.podcastChanged.on).mock.calls.at(-1)?.[0];
+    expect(onChanged).toBeTypeOf("function");
+    onChanged!("queue_cleared");
+    await new Promise((r) => setTimeout(r, 0));
 
-    expect(res.ok).toBe(true);
-    expect(usePodcast.getState().queue).toEqual([]);
     expect(useRadio.getState().podcastExplicitNextIds).toEqual([]);
+    expect(usePodcast.getState().queue).toEqual([]);
+  });
+
+  it("playback.volume returns internal_error when persistence fails", async () => {
+    const { handleControlRequest } = await import("./store");
+    const { Service } = await import("./mygo");
+    vi.mocked(Service.setVolume).mockRejectedValueOnce(new Error("disk full"));
+
+    const res = await handleControlRequest({
+      requestId: "vol-err",
+      method: "playback.volume",
+      volume: 40,
+    });
+    expect(res.ok).toBe(false);
+    expect(res.errorCode).toBe("internal_error");
   });
 
   it("playback.volume and playback.mute update audio, persistence, and status snapshot", async () => {

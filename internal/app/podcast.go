@@ -1051,7 +1051,7 @@ func (s *Service) activatePodcastSession(info *PodcastPlayInfo, rawFeedImage str
 	)
 	s.mu.Unlock()
 
-	s.clearSleepEnd()
+	s.clearSleepEndForSession(info.SessionID)
 	stopSidecar(sc)
 	s.np.announce()
 	s.powerChanged()
@@ -1363,7 +1363,10 @@ func (s *Service) PodcastQueueClear() error {
 	if err := s.store.PodcastQueueClear(); err != nil {
 		return err
 	}
-	_ = EventPodcastChanged.Broadcast("queue")
+	_ = EventPodcastChanged.Broadcast("queue_cleared")
+	if s.podcastMgr != nil {
+		s.podcastMgr.Wake()
+	}
 	return nil
 }
 

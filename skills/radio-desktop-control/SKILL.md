@@ -5,8 +5,9 @@ description: >-
   without stealing window focus, via MCP (`radio-desktop mcp`) or CLI
   (`radio-desktop ctl` / `radioctl`). Use when the user asks what is currently
   playing, wants to play, pause, stop, rewind, skip, seek to a timestamp, adjust
-  podcast playback speed, switch to a radio station, or wire Radio Desktop into
-  desktop status bars and window-manager shortcuts.
+  podcast playback speed, volume, mute, or sleep timer, switch to a radio
+  station or episode, or wire Radio Desktop into desktop status bars and
+  window-manager shortcuts.
 license: GPL-3.0-only
 compatibility: Requires Radio Desktop v0.7.0+ running on Linux or macOS with MCP or CLI access.
 ---
