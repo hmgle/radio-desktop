@@ -18,6 +18,7 @@ import {
   type PodcastRefreshResult,
   type PodcastSearchResult,
   type PodcastShowSettings,
+  type PodcastShowSettingsPatch,
   type PodcastSubscribeSeed,
   type PodcastSubtitleCuesEvent,
   type PodcastSubtitleState,
@@ -226,7 +227,7 @@ interface PodcastState {
   unsubscribeFeed: (feedId: string) => Promise<void>;
 
   openShowSettings: (feedId: string | null) => Promise<void>;
-  saveShowSettings: (feedId: string, cfg: PodcastShowSettings) => Promise<void>;
+  saveShowSettings: (feedId: string, cfg: PodcastShowSettingsPatch) => Promise<void>;
 
   setLibraryView: (view: PodcastLibraryView) => void;
   setLibraryFilter: (patch: Partial<Pick<PodcastState, "libraryFeedId" | "libraryQuery" | "libraryStatus" | "librarySort" | "libraryDownloadedOnly">>) => void;
@@ -314,6 +315,7 @@ let previewSeq = 0;
 let browseSeq = 0;
 let feedsLoadSeq = 0;
 let showSettingsSeq = 0;
+let showSettingsReadSeq = 0;
 let chaptersSeq = 0;
 let bookmarksSeq = 0;
 let transcriptSeq = 0;
@@ -1041,11 +1043,11 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       if (s.selectedFeedId !== feedId && s.showSettingsFeedId !== feedId) return;
       const token = Symbol();
       settingsReads.set(feedId, token);
-      const dialog = showSettingsSeq;
+      const dialog = s.showSettingsFeedId === feedId ? ++showSettingsReadSeq : null;
       try {
         const cfg = await Service.podcastGetShowSettings(feedId);
         if (settingsReads.get(feedId) !== token) return;
-        if (dialog === showSettingsSeq && get().showSettingsFeedId === feedId) set({ showSettings: cfg });
+        if (dialog === showSettingsReadSeq && get().showSettingsFeedId === feedId) set({ showSettings: cfg });
         if (get().selectedFeedId === feedId) {
           const sort = cfg.sort === "oldest" || cfg.sort === "title" ? cfg.sort : "newest";
           if (sort !== get().showSort) get().setShowFilter({ showSort: sort });
@@ -1283,7 +1285,8 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   },
 
   openShowSettings: async (feedId) => {
-    const seq = ++showSettingsSeq;
+    showSettingsSeq++;
+    const seq = ++showSettingsReadSeq;
     if (!feedId) {
       set({ showSettingsFeedId: null, showSettings: null });
       return;
@@ -1293,10 +1296,10 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     set({ showSettingsFeedId: feedId, showSettings: null });
     try {
       const cfg = await Service.podcastGetShowSettings(feedId);
-      if (seq !== showSettingsSeq) return;
+      if (seq !== showSettingsReadSeq) return;
       set({ showSettings: cfg });
     } catch (e) {
-      if (seq !== showSettingsSeq) return;
+      if (seq !== showSettingsReadSeq) return;
       set({ showSettingsFeedId: null, showSettings: null });
       notifyError(e);
     }
@@ -1305,16 +1308,12 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   saveShowSettings: async (feedId, cfg) => {
     const seq = showSettingsSeq;
     try {
-      const saved = await Service.podcastUpdateShowSettings(feedId, cfg);
+      // Let the event refresh the sort from storage. This response may
+      // already have been superseded by a newer patch.
+      await Service.podcastPatchShowSettings(feedId, cfg);
       if (seq === showSettingsSeq) {
         showSettingsSeq++;
         set({ showSettings: null, showSettingsFeedId: null });
-      }
-      await get().loadFeeds();
-      if (get().selectedFeedId === feedId) {
-        const sort = (saved.sort === "oldest" || saved.sort === "title" ? saved.sort : "newest") as PodcastSortKey;
-        set({ showSort: sort });
-        void get().loadShowEpisodes("preserve");
       }
     } catch (e) {
       notifyError(e);

@@ -195,7 +195,8 @@ function ShowSettingsForm({ feedId, initial }: { feedId: string; initial: Podcas
     e.preventDefault();
     setSaving(true);
     try {
-      await usePodcast.getState().saveShowSettings(feedId, cfg);
+      if (Object.keys(edits).length) await usePodcast.getState().saveShowSettings(feedId, edits);
+      else await usePodcast.getState().openShowSettings(null);
     } finally {
       setSaving(false);
     }
@@ -216,6 +217,9 @@ function ShowSettingsForm({ feedId, initial }: { feedId: string; initial: Podcas
             className="h-8 rounded-lg border border-neutral-300 bg-white px-2 dark:border-neutral-700 dark:bg-neutral-800"
           >
             <option value={0}>{m.podcastInherit()}</option>
+            {cfg.speed > 0 && !SPEED_PRESETS.includes(cfg.speed) && (
+              <option value={cfg.speed}>{cfg.speed}x</option>
+            )}
             {SPEED_PRESETS.map((r) => (
               <option key={r} value={r}>
                 {r}x

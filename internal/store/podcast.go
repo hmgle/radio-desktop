@@ -71,7 +71,7 @@ func (s *Store) SavePodcastShowSettings(feedID string, cfg model.PodcastShowSett
 
 // PatchPodcastShowSettings serializes read-modify-write against other patches,
 // full saves and unsubscriptions using the store's immediate transactions.
-func (s *Store) PatchPodcastShowSettings(ctx context.Context, feedID string, apply func(*model.PodcastShowSettings) error) (model.PodcastShowSettings, error) {
+func (s *Store) PatchPodcastShowSettings(ctx context.Context, feedID string, patch model.PodcastShowSettingsPatch) (model.PodcastShowSettings, error) {
 	var cfg model.PodcastShowSettings
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -95,9 +95,7 @@ func (s *Store) PatchPodcastShowSettings(ctx context.Context, feedID string, app
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return cfg, err
 	}
-	if err := apply(&cfg); err != nil {
-		return cfg, err
-	}
+	patch.Apply(&cfg)
 	if err := cfg.Validate(); err != nil {
 		return cfg, err
 	}

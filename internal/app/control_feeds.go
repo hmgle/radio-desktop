@@ -58,9 +58,8 @@ func (s *Service) controlFeedMaintenance(ctx context.Context, method string, raw
 		return s.PodcastGetShowSettings(id)
 	case "feeds.settings.update":
 		var cfg model.PodcastShowSettings
-		cfg, err = s.store.PatchPodcastShowSettings(ctx, id, func(cfg *model.PodcastShowSettings) error { return control.DecodeParams(p.Patch, cfg) })
+		cfg, err = s.PodcastPatchShowSettings(ctx, id, *p.Patch)
 		if err == nil {
-			s.notifyShowSettings(id)
 			return cfg, nil
 		}
 	}

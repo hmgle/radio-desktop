@@ -43,13 +43,14 @@ func parsePodcastArgs(args []string) (string, any, error) {
 	var one bool
 	switch method {
 	case "feeds.refresh", "feeds.unsubscribe", "feeds.settings.get", "feeds.settings.update":
+		var rawPatch json.RawMessage
 		var p FeedMaintenanceParams
 		rest := args[2:]
 		if method == "feeds.settings.update" {
 			if len(rest) != 3 || rest[1] != "--patch" {
 				return "", nil, bad
 			}
-			p.Patch = json.RawMessage(rest[2])
+			rawPatch = json.RawMessage(rest[2])
 			rest = rest[:1]
 		}
 		if len(rest) == 1 && !strings.HasPrefix(rest[0], "-") {
@@ -57,7 +58,8 @@ func parsePodcastArgs(args []string) (string, any, error) {
 		} else if len(rest) != 0 || method != "feeds.refresh" {
 			return "", nil, bad
 		}
-		return method, p, p.validate(method)
+		err := p.validate(method, rawPatch)
+		return method, p, err
 	case "settings.update":
 		if len(args) != 4 || args[2] != "--patch" {
 			return "", nil, bad

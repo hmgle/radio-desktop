@@ -8,7 +8,7 @@ vi.mock("../mygo", () => ({
     podcastRefresh: vi.fn(),
     podcastUnsubscribe: vi.fn(),
     podcastGetShowSettings: vi.fn(),
-    podcastUpdateShowSettings: vi.fn(),
+    podcastPatchShowSettings: vi.fn(),
     podcastMarkEpisodes: vi.fn(),
     podcastSaveEpisode: vi.fn(),
     podcastDismissInbox: vi.fn(),
@@ -170,7 +170,7 @@ describe("podcast store", () => {
     const cfgC = { ...cfgA, speed: 1.5 };
 
     vi.mocked(Service.podcastListFeeds).mockResolvedValue([sampleFeed, { ...sampleFeed, id: "f2", title: "Other Show" }]);
-    vi.mocked(Service.podcastUpdateShowSettings).mockResolvedValue(cfgA);
+    vi.mocked(Service.podcastPatchShowSettings).mockResolvedValue(cfgA);
     vi.mocked(Service.podcastUnsubscribe).mockResolvedValue(undefined);
     vi.mocked(Service.podcastLibrary).mockResolvedValue({ items: [], total: 0, offset: 0, hasMore: false });
 
@@ -334,7 +334,7 @@ describe("podcast store", () => {
     const cfgB = { ...cfgA, speed: 2.0 };
     let resolveSaveA!: (cfg: typeof cfgA) => void;
     vi.mocked(Service.podcastGetShowSettings).mockResolvedValueOnce(cfgA).mockResolvedValueOnce(cfgB);
-    vi.mocked(Service.podcastUpdateShowSettings).mockImplementationOnce(() => new Promise((r) => { resolveSaveA = r; }));
+    vi.mocked(Service.podcastPatchShowSettings).mockImplementationOnce(() => new Promise((r) => { resolveSaveA = r; }));
 
     await usePodcast.getState().openShowSettings("feed-a");
     const saveTask = usePodcast.getState().saveShowSettings("feed-a", cfgA);
@@ -1276,6 +1276,26 @@ describe("podcast store", () => {
     } finally {
       delete (Service as unknown as Record<string, unknown>).podcastSubscribeWithSeed;
     }
+  });
+
+  it("keeps a newer external show patch when the opening read resolves last", async () => {
+    const { Service, events } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+    usePodcast.getState().initListeners();
+    const cfg = { speed: 1.3, sort: "", skipIntro: 0, skipOutro: 0, completionSeconds: 0,
+      skipBack: 0, skipForward: 0, autoDownload: false, autoCleanup: false };
+    let resolve!: (v: typeof cfg) => void;
+    vi.mocked(Service.podcastGetShowSettings)
+      .mockReturnValueOnce(new Promise((r) => { resolve = r; }))
+      .mockResolvedValueOnce({ ...cfg, speed: 2 });
+    const opening = usePodcast.getState().openShowSettings("f1");
+    await vi.mocked(events.podcastShowSettingsChanged.on).mock.calls.at(-1)![0]("f1");
+    resolve(cfg);
+    await opening;
+    expect(usePodcast.getState().showSettings?.speed).toBe(2);
+    vi.mocked(Service.podcastPatchShowSettings).mockResolvedValueOnce({ ...cfg, speed: 2, skipIntro: 15 });
+    await usePodcast.getState().saveShowSettings("f1", { skipIntro: 15 });
+    expect(Service.podcastPatchShowSettings).toHaveBeenCalledWith("f1", { skipIntro: 15 });
   });
 
   it("syncs external show preferences and clears an unsubscribed show and filters", async () => {

@@ -29,7 +29,7 @@ func patchSchema[T any]() map[string]any {
 	return map[string]any{"type": "object", "properties": props, "additionalProperties": false, "minProperties": 1}
 }
 
-var showPatchSchema = patchSchema[model.PodcastShowSettings]()
+var showPatchSchema = patchSchema[model.PodcastShowSettingsPatch]()
 
 func decodePatch(raw json.RawMessage, schema map[string]any, dst any) error {
 	if err := DecodeParams(raw, dst); err != nil {
@@ -48,19 +48,21 @@ func decodePatch(raw json.RawMessage, schema map[string]any, dst any) error {
 }
 
 type FeedMaintenanceParams struct {
-	FeedID string          `json:"feedId,omitempty"`
-	Patch  json.RawMessage `json:"patch,omitempty"`
+	FeedID string                          `json:"feedId,omitempty"`
+	Patch  *model.PodcastShowSettingsPatch `json:"patch,omitempty"`
 }
 
-func (p FeedMaintenanceParams) validate(method string) error {
+func (p *FeedMaintenanceParams) validate(method string, rawPatch json.RawMessage) error {
 	if strings.TrimSpace(p.FeedID) == "" && !(method == "feeds.refresh" && p.FeedID == "") {
 		return invalidArgument("feedId is required")
 	}
 	if method == "feeds.settings.update" {
-		var cfg model.PodcastShowSettings
-		if err := decodePatch(p.Patch, showPatchSchema, &cfg); err != nil {
+		p.Patch = &model.PodcastShowSettingsPatch{}
+		if err := decodePatch(rawPatch, showPatchSchema, p.Patch); err != nil {
 			return err
 		}
+		var cfg model.PodcastShowSettings
+		p.Patch.Apply(&cfg)
 		if cfg.Validate() != nil {
 			return invalidArgument("invalid show setting")
 		}
@@ -70,10 +72,15 @@ func (p FeedMaintenanceParams) validate(method string) error {
 
 func DecodeFeedMaintenance(method string, raw json.RawMessage) (FeedMaintenanceParams, error) {
 	var p FeedMaintenanceParams
+	var args struct {
+		FeedParams
+		Patch json.RawMessage `json:"patch"`
+	}
 	if method == "feeds.settings.update" {
-		if err := DecodeParams(raw, &p); err != nil {
+		if err := DecodeParams(raw, &args); err != nil {
 			return p, err
 		}
+		p.FeedID = args.FeedID
 	} else {
 		var id FeedParams
 		if err := DecodeParams(raw, &id); err != nil {
@@ -81,7 +88,8 @@ func DecodeFeedMaintenance(method string, raw json.RawMessage) (FeedMaintenanceP
 		}
 		p.FeedID = id.FeedID
 	}
-	return p, p.validate(method)
+	err := p.validate(method, args.Patch)
+	return p, err
 }
 
 var settingsPatchSchema = patchSchema[model.SettingsPatch]()

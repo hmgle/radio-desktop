@@ -1321,6 +1321,15 @@ func (s *Service) PodcastUpdateShowSettings(feedID string, cfg model.PodcastShow
 	return saved, nil
 }
 
+// PodcastPatchShowSettings merges edits from the desktop and local clients.
+func (s *Service) PodcastPatchShowSettings(ctx context.Context, feedID string, patch model.PodcastShowSettingsPatch) (model.PodcastShowSettings, error) {
+	saved, err := s.store.PatchPodcastShowSettings(ctx, feedID, patch)
+	if err == nil {
+		s.notifyShowSettings(feedID)
+	}
+	return saved, err
+}
+
 func (s *Service) notifyShowSettings(feedID string) {
 	_ = EventPodcastShowSettingsChanged.Broadcast(feedID)
 	_ = EventPodcastChanged.Broadcast("settings")

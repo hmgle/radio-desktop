@@ -479,6 +479,18 @@ export interface PodcastShowSettings {
   autoCleanup: boolean;
 }
 
+export interface PodcastShowSettingsPatch {
+  speed?: number;
+  sort?: string;
+  skipBack?: number;
+  skipForward?: number;
+  skipIntro?: number;
+  skipOutro?: number;
+  completionSeconds?: number;
+  autoDownload?: boolean;
+  autoCleanup?: boolean;
+}
+
 export interface PodcastSubscribeSeed {
   url: string;
   fallbackUrl?: string;
@@ -971,6 +983,8 @@ export const Service = {
   podcastLoadTranscriptDetailed: bind<[string], PodcastTranscriptSnapshot>("Service.PodcastLoadTranscriptDetailed", (episodeID: string) => [episodeID]),
   /** PodcastMarkEpisodes marks one or more episodes played or unplayed. */
   podcastMarkEpisodes: bind<[string[], boolean], number>("Service.PodcastMarkEpisodes", (episodeIDs: string[], played: boolean) => [episodeIDs, played]),
+  /** PodcastPatchShowSettings merges edits from the desktop and local clients. */
+  podcastPatchShowSettings: bind<[string, PodcastShowSettingsPatch], PodcastShowSettings>("Service.PodcastPatchShowSettings", (feedID: string, patch: PodcastShowSettingsPatch) => [feedID, patch]),
   /**
    * PodcastPlayEpisode selects an episode session, updates OS Now Playing, records
    * history & last-played episode, and returns playback URLs and preferences.
