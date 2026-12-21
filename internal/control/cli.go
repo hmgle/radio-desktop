@@ -103,7 +103,7 @@ func RunCLI(args []string, opts CLIOptions) int {
 		return runStations(ctx, client, rest, stdout, stderr, jsonOut)
 	case "favorites":
 		return runFavorites(ctx, client, rest, stdout, stderr, jsonOut)
-	case "bookmarks", "speech", "transcription", "resolve", "capabilities", "feeds", "podcasts", "episodes", "transcripts":
+	case "settings", "bookmarks", "speech", "transcription", "resolve", "capabilities", "feeds", "podcasts", "episodes", "transcripts":
 		return runPodcastCommand(ctx, client, cleaned, stdout, stderr, jsonOut)
 	case "queue":
 		return runQueue(ctx, client, rest, stdout, stderr, jsonOut)
@@ -1078,6 +1078,8 @@ Library & query commands (read-only queries run in Go without waking the WebView
   transcription status <episode_id>        Inspect job progress and local caption coverage
   resolve <radiodesktop://...>             Match a share link locally without network access
   feeds list [query] [--limit N] [--offset N]
+  settings get
+  settings update --patch '{"appearance":"dark"}'
   feeds refresh [feed_id]
   feeds unsubscribe <feed_id>
   feeds settings get <feed_id>

@@ -58,12 +58,18 @@ func parsePodcastArgs(args []string) (string, any, error) {
 			return "", nil, bad
 		}
 		return method, p, p.validate(method)
+	case "settings.update":
+		if len(args) != 4 || args[2] != "--patch" {
+			return "", nil, bad
+		}
+		patch, err := decodeSettingsPatch(json.RawMessage(args[3]))
+		return method, SettingsParams{Patch: patch}, err
 	case "downloads.remove":
 		if len(args) != 3 || strings.HasPrefix(args[2], "-") || strings.TrimSpace(args[2]) == "" {
 			return "", nil, bad
 		}
 		return method, EpisodeParams{EpisodeID: args[2]}, nil
-	case "downloads.stats", "speech.doctor", "speech.models":
+	case "settings.get", "downloads.stats", "speech.doctor", "speech.models":
 		if len(args) != 2 {
 			return "", nil, bad
 		}

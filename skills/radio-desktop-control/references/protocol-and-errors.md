@@ -8,6 +8,7 @@ Legacy `--allow-*` flags have no effect. Older configurations also get all tools
 
 | Operation | Tools |
 | --- | --- |
+| App preferences | `get_settings`, `update_settings` |
 | Queries | `get_playback`, `get_sleep_timer`, `search_stations`, `list_favorites`, `search_episodes`, `list_queue`, `list_bookmarks`, `list_downloads`, `get_download`, `get_transcript`, `search_transcripts`, `get_capabilities`, `list_feeds`, `get_feed`, `get_episode`, `resolve_link`, `speech_doctor`, `list_speech_models`, `get_transcription_status` |
 | Playback | `play`, `pause`, `stop`, `seek_relative`, `seek_to`, `set_rate`, `set_volume`, `set_muted`, `set_sleep_timer`, `cancel_sleep_timer`, `play_station`, `play_episode` |
 | Library writes | `add_favorite`, `remove_favorite`, `save_episode`, `mark_episodes`, `dismiss_inbox`, `queue_add`, `queue_play_next`, `queue_move`, `queue_remove`, `queue_clear`, `add_bookmark`, `edit_bookmark`, `delete_bookmark` |

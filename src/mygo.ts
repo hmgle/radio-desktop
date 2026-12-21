@@ -629,10 +629,6 @@ export interface Settings {
   zenKeepAwake: boolean;
 }
 
-/**
- * SettingsPatch changes only supplied fields, avoiding lost updates when
- * different controls save in quick succession.
- */
 export interface SettingsPatch {
   language?: string;
   appearance?: string;

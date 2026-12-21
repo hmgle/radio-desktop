@@ -97,6 +97,8 @@ func TestClientMethodCoverage(t *testing.T) {
 		"playback.rate":          {"rate 2", `{"rate":2}`},
 		"playback.volume":        {"volume 45", `{"volume":45}`},
 		"playback.mute":          {"mute", `{"muted":true}`},
+		"settings.get":           {"settings get", "{}"},
+		"settings.update":        {"settings update --patch {\"appearance\":\"dark\"}", `{"patch":{"appearance":"dark"}}`},
 		"sleep.get":              {"sleep get", "{}"},
 		"sleep.set":              {"sleep set --minutes 25", `{"minutes":25}`},
 		"sleep.cancel":           {"sleep cancel", "{}"},

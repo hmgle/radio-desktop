@@ -83,3 +83,26 @@ func DecodeFeedMaintenance(method string, raw json.RawMessage) (FeedMaintenanceP
 	}
 	return p, p.validate(method)
 }
+
+var settingsPatchSchema = patchSchema[model.SettingsPatch]()
+
+type SettingsParams struct {
+	Patch model.SettingsPatch `json:"patch"`
+}
+
+func decodeSettingsPatch(raw json.RawMessage) (model.SettingsPatch, error) {
+	var patch model.SettingsPatch
+	err := decodePatch(raw, settingsPatchSchema, &patch)
+	return patch, err
+}
+
+func DecodeSettingsUpdate(raw json.RawMessage) (SettingsParams, error) {
+	var p struct {
+		Patch json.RawMessage `json:"patch"`
+	}
+	if err := DecodeParams(raw, &p); err != nil {
+		return SettingsParams{}, err
+	}
+	patch, err := decodeSettingsPatch(p.Patch)
+	return SettingsParams{Patch: patch}, err
+}

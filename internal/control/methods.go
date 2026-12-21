@@ -38,6 +38,8 @@ var methods = map[string]methodSpec{
 	"playback.rate":          local("playback", "set_rate"),
 	"playback.volume":        local("playback.volume", "set_volume"),
 	"playback.mute":          local("playback.mute", "set_muted"),
+	"settings.get":           local("settings.get", "get_settings"),
+	"settings.update":        local("settings.update", "update_settings"),
 	"sleep.get":              local("sleep", "get_sleep_timer"),
 	"sleep.set":              local("sleep", "set_sleep_timer"),
 	"sleep.cancel":           local("sleep", "cancel_sleep_timer"),
