@@ -149,8 +149,8 @@ var cachedRegisteredMethods = slices.Sorted(maps.Keys(methods))
 
 // MethodCapabilities returns the deterministic v1 hello list (precomputed once).
 func MethodCapabilities() []string {
-	return cachedMethodCapabilities
+	return slices.Clone(cachedMethodCapabilities)
 }
 
 // RegisteredMethods lists all wire methods, including the status stream.
-func RegisteredMethods() []string { return cachedRegisteredMethods }
+func RegisteredMethods() []string { return slices.Clone(cachedRegisteredMethods) }

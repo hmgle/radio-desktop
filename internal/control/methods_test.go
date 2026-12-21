@@ -338,3 +338,15 @@ func TestMCPToolSchemasStrictAndMethodPoliciesConsistent(t *testing.T) {
 		}
 	}
 }
+
+func TestMethodListsAreIndependent(t *testing.T) {
+	for name, list := range map[string]func() []string{"capabilities": MethodCapabilities, "methods": RegisteredMethods} {
+		first := list()
+		want := first[0]
+		first[0] = "changed"
+		if list()[0] != want {
+			t.Errorf("%s exposed cached slice", name)
+		}
+		first[0] = want
+	}
+}
