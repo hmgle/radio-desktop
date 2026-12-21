@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -38,4 +39,47 @@ func (s *Service) preparePlayInfo(info PlayInfo) PlayInfo {
 		}
 	}
 	return info
+}
+
+// playbackTarget resolves only the selected session. For downloaded episodes
+// candidate zero is the local file, which must never go through a proxy.
+func (s *Service) playbackTarget(sessionID uint64, candidate int) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing || s.network == nil || sessionID == 0 || sessionID != s.sessionID || candidate < 0 {
+		return ""
+	}
+	if candidate < len(s.selected.Candidates) {
+		return s.selected.Candidates[candidate]
+	}
+	if candidate != s.episodeRemoteIndex {
+		return ""
+	}
+	if s.transientEpisode != nil {
+		return s.transientEpisode.URL
+	}
+	return s.currentEpisodeMedia.URL
+}
+
+// ResolvePlaybackFallback probes the selected upstream after native playback fails.
+func (s *Service) ResolvePlaybackFallback(ctx context.Context, sessionID uint64, candidate int) network.PlaybackFallback {
+	raw := s.playbackTarget(sessionID, candidate)
+	failed := network.PlaybackFallback{Kind: "network-error"}
+	if raw == "" {
+		return failed
+	}
+	result := s.network.ResolvePlaybackFallback(ctx, raw)
+	if ctx.Err() != nil || s.playbackTarget(sessionID, candidate) != raw {
+		return failed
+	}
+	return result
+}
+
+// PlaybackRelayFailure retrieves the current load's diagnostic without another GET.
+func (s *Service) PlaybackRelayFailure(sessionID uint64, candidate int, loadID uint64) network.PlaybackFallback {
+	raw := s.playbackTarget(sessionID, candidate)
+	if raw == "" {
+		return network.PlaybackFallback{}
+	}
+	return s.network.RelayFailure(raw, sessionID, loadID)
 }

@@ -1040,6 +1040,10 @@ func (s *Service) activatePodcastSession(info *PodcastPlayInfo, rawFeedImage str
 	sc := s.detachSidecarLocked()
 	s.sessionID++
 	info.SessionID = s.sessionID
+	s.episodeRemoteIndex = 0
+	if info.Offline {
+		s.episodeRemoteIndex = 1
+	}
 	s.selected = PlayInfo{}
 	s.sourceID, s.candidate = 0, -1
 	s.currentUUID = ""
