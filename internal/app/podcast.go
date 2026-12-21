@@ -1029,11 +1029,13 @@ func (s *Service) PodcastGetPlayInfo(episodeID string) (PodcastPlayInfo, error) 
 	return info, err
 }
 
-func (s *Service) activatePodcastSession(info *PodcastPlayInfo, rawFeedImage string, transient *model.PodcastEpisodeDetail) error {
+// Return the notification work so callers can finish persisting progress
+// and release podcastProgressMu before invoking host callbacks.
+func (s *Service) activatePodcastSession(info *PodcastPlayInfo, rawFeedImage string, transient *model.PodcastEpisodeDetail) (func(), error) {
 	s.mu.Lock()
 	if s.closing {
 		s.mu.Unlock()
-		return context.Canceled
+		return nil, context.Canceled
 	}
 	sc := s.detachSidecarLocked()
 	s.sessionID++
@@ -1067,12 +1069,13 @@ func (s *Service) activatePodcastSession(info *PodcastPlayInfo, rawFeedImage str
 	)
 	s.mu.Unlock()
 
-	s.clearSleepEndForSession(info.SessionID)
-	stopSidecar(sc)
-	s.np.announce()
-	s.powerChanged()
-	s.uiChanged()
-	return nil
+	return func() {
+		s.clearSleepEndForSession(info.SessionID)
+		stopSidecar(sc)
+		s.np.announce()
+		s.powerChanged()
+		s.uiChanged()
+	}, nil
 }
 
 // PodcastPlayEpisode selects an episode session, updates OS Now Playing, records
@@ -1093,33 +1096,36 @@ func (s *Service) podcastPlayEpisodeInternal(episodeID string, fromStart bool, o
 		release := s.podcastMgr.ReservePlayback(episodeID)
 		defer release()
 	}
+	// A second play of this episode must read the result of the first
+	// reset, and a report for the old session must finish before that reset.
+	s.podcastProgressMu.Lock()
 	info, rawFeedImage, err := s.buildPodcastPlayInfo(episodeID, fromStart, overrideStartMs)
 	if err != nil {
+		s.podcastProgressMu.Unlock()
 		return PodcastPlayInfo{}, err
 	}
-	if err := s.activatePodcastSession(&info, rawFeedImage, nil); err != nil {
+	announce, err := s.activatePodcastSession(&info, rawFeedImage, nil)
+	if err != nil {
+		s.podcastProgressMu.Unlock()
 		return PodcastPlayInfo{}, err
 	}
-
-	if fromStart || overrideStartMs != nil || info.Episode.Completed {
-		s.mu.Lock()
-		stillCurrent := s.sessionID == info.SessionID
-		s.mu.Unlock()
-		if stillCurrent {
-			wasCompleted := info.Episode.Completed
-			if err := s.store.ResetPodcastProgress(info.Episode.ID, info.Episode.Media(), info.StartMs); err != nil {
-				log.Printf("podcast reset progress: %v", err)
-			} else {
-				info.Episode.PositionMs = info.StartMs
-				info.Episode.Completed = false
-				if wasCompleted {
-					_ = EventPodcastChanged.Broadcast("episodes")
-				}
-			}
+	wasCompleted := info.Episode.Completed
+	if fromStart || overrideStartMs != nil || wasCompleted {
+		if err := s.store.ResetPodcastProgress(info.Episode.ID, info.Episode.Media(), info.StartMs); err != nil {
+			log.Printf("podcast reset progress: %v", err)
+		} else {
+			info.Episode.PositionMs = info.StartMs
+			info.Episode.Completed = false
 		}
 	}
 	if err := s.store.AddPodcastPlay(info.Episode.ID); err != nil {
 		log.Printf("podcast history: %v", err)
+	}
+	s.podcastProgressMu.Unlock()
+
+	announce()
+	if wasCompleted && !info.Episode.Completed {
+		_ = EventPodcastChanged.Broadcast("episodes")
 	}
 	s.saveLastEpisode(info.SessionID, info.Episode.ID)
 	return info, nil
@@ -1223,9 +1229,11 @@ func (s *Service) PodcastPlayTransient(req model.PodcastTransientEpisode) (Podca
 		SkipForward:     15,
 	}
 
-	if err := s.activatePodcastSession(&info, rawFeedImage, &ep); err != nil {
+	announce, err := s.activatePodcastSession(&info, rawFeedImage, &ep)
+	if err != nil {
 		return PodcastPlayInfo{}, err
 	}
+	announce()
 	return info, nil
 }
 
@@ -1247,64 +1255,53 @@ func (s *Service) saveLastEpisode(sessionID uint64, episodeID string) {
 // PodcastReportProgress persists playback position/completion guarded by the
 // session's media snapshot and updates OS Now Playing timeline.
 // Reports from superseded or zero sessions are dropped rather than bypassing
-// the media snapshot guard; a single final report for the immediately stopped
-// podcast session is still accepted using its captured media snapshot.
+// the media snapshot guard. Final reports for the immediately stopped session
+// are accepted using its captured media until another session starts.
 func (s *Service) PodcastReportProgress(sessionID uint64, episodeID string, positionMs, durationMs int64, completed bool, rate float64) error {
+	if sessionID == 0 || episodeID == "" {
+		return nil
+	}
+	s.podcastProgressMu.Lock()
 	s.mu.Lock()
-	transientMatch := sessionID != 0 &&
-		sessionID == s.sessionID &&
-		s.transientEpisode != nil &&
-		s.transientEpisode.ID == episodeID
-	activeMatch := !transientMatch && sessionID != 0 && sessionID == s.sessionID && s.currentEpisodeID == episodeID
-	stoppedMatch := !transientMatch && !activeMatch &&
-		sessionID != 0 &&
-		sessionID == s.stoppedPodcast.sessionID &&
-		s.stoppedPodcast.episodeID == episodeID
-	var expectedMedia model.PodcastEpisodeMedia
-	if activeMatch {
-		expectedMedia = s.currentEpisodeMedia
-	} else if stoppedMatch {
+	transient := sessionID == s.sessionID && s.transientEpisode != nil && s.transientEpisode.ID == episodeID
+	active := sessionID == s.sessionID && s.currentEpisodeID == episodeID
+	stopped := sessionID == s.stoppedPodcast.sessionID && s.stoppedPodcast.episodeID == episodeID
+	expectedMedia := s.currentEpisodeMedia
+	if stopped {
 		expectedMedia = s.stoppedPodcast.media
 	}
 	s.mu.Unlock()
 
-	if transientMatch {
-		s.mu.Lock()
-		stillActive := s.sessionID == sessionID && s.transientEpisode != nil && s.transientEpisode.ID == episodeID
-		if stillActive {
-			s.np.mu.Lock()
-			state := s.np.state
-			s.np.mu.Unlock()
-			s.np.updateTimeline(state, positionMs, durationMs, rate)
+	if !transient {
+		if !active && !stopped {
+			s.podcastProgressMu.Unlock()
+			return nil
 		}
-		s.mu.Unlock()
-		if stillActive {
-			s.np.announce()
+		if err := s.store.SavePodcastProgress(episodeID, expectedMedia, positionMs, durationMs, completed); err != nil {
+			s.podcastProgressMu.Unlock()
+			return err
 		}
-		return nil
 	}
-	if !activeMatch && !stoppedMatch {
-		return nil
+	// A stop or switch to radio can still supersede us during SQLite I/O.
+	s.mu.Lock()
+	stillActive := (active || transient) && s.sessionID == sessionID
+	if stillActive {
+		s.np.mu.Lock()
+		state := s.np.state
+		s.np.mu.Unlock()
+		s.np.updateTimeline(state, positionMs, durationMs, rate)
 	}
-	if err := s.store.SavePodcastProgress(episodeID, expectedMedia, positionMs, durationMs, completed); err != nil {
-		return err
-	}
-	if activeMatch {
-		// Re-verify session identity after DB I/O so a superseded progress report
-		// can never overwrite a newly started podcast session's Now Playing timeline.
-		s.mu.Lock()
-		stillActive := s.sessionID == sessionID && s.currentEpisodeID == episodeID
-		if stillActive {
-			s.np.mu.Lock()
-			state := s.np.state
-			s.np.mu.Unlock()
-			s.np.updateTimeline(state, positionMs, durationMs, rate)
-		}
-		s.mu.Unlock()
-		if stillActive {
+	s.mu.Unlock()
+	s.podcastProgressMu.Unlock()
+
+	if stillActive {
+		if !transient {
 			s.ensureSubtitles().follow(episodeID, expectedMedia, positionMs)
-			s.np.announce()
 		}
+		s.np.announce()
+	}
+	if transient {
+		return nil
 	}
 	if completed {
 		_ = EventPodcastChanged.Broadcast("episodes")

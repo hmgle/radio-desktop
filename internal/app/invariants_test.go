@@ -202,3 +202,34 @@ func TestInvariantA2_EnsurePodcastClientConcurrentRaceFree(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestPodcastResetPrecedesProgressAndSameEpisodeResume(t *testing.T) {
+	s, _, eps := setupPodcastTestService(t, []model.PodcastEpisode{
+		{GUID: "a", Title: "Ep A", URL: "https://cdn.example/a.mp3", DurationMs: 3600000},
+	})
+	id := eps[0].ID
+	s.OnUIStateChange = func() {
+		s.mu.Lock()
+		session := s.sessionID
+		s.mu.Unlock()
+		if err := s.PodcastReportProgress(session, id, 42000, 3600000, false, 1); err != nil {
+			t.Error(err)
+		}
+	}
+	first, err := s.PodcastPlayEpisodeAt(id, 30000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.OnUIStateChange = nil
+	next, err := s.PodcastPlayEpisode(id, false)
+	if err != nil || next.StartMs != 42000 {
+		t.Fatalf("resume after immediate progress = %d, %v", next.StartMs, err)
+	}
+	if err := s.PodcastReportProgress(first.SessionID, id, 1000, 3600000, false, 1); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.store.GetPodcastEpisode(id)
+	if err != nil || got.PositionMs != 42000 {
+		t.Fatalf("late report changed position to %d, %v", got.PositionMs, err)
+	}
+}

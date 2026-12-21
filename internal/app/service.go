@@ -172,6 +172,7 @@ type Service struct {
 	sourceID            uint64
 	candidate           int
 	lastStationMu       sync.Mutex
+	podcastProgressMu   sync.Mutex // serializes session starts and progress writes before taking mu
 	playbackState       string
 	control             *controlBridge
 	zenKeepAwakeActive  bool
