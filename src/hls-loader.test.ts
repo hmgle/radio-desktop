@@ -43,6 +43,24 @@ describe("HLS native HTTP loader", () => {
     loader.destroy();
   });
 
+  it("cancels oversized streaming responses mislabeled as playlists", async () => {
+    const cancel = vi.fn();
+    const chunk = new Uint8Array(64 * 1024);
+    const response = new Response(new ReadableStream({
+      pull(controller) { controller.enqueue(chunk); },
+      cancel,
+    }));
+    vi.mocked(nativeFetch).mockResolvedValue(response);
+    const loader = new RadioHlsLoader();
+    const cb = callbacks();
+    loader.load(context, config, cb);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(cb.onError).toHaveBeenCalledOnce();
+    expect(cb.onSuccess).not.toHaveBeenCalled();
+    loader.destroy();
+  });
+
   it("loads binary fragments and AES keys with byte ranges and context headers", async () => {
     const bytes = new Uint8Array([0, 255, 3, 128]);
     vi.mocked(nativeFetch).mockResolvedValue(new Response(bytes, { status: 206 }));
