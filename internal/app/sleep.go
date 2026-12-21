@@ -17,6 +17,13 @@ type SleepTimer struct {
 	Expired    bool   `json:"expired"`
 }
 
+// SleepTimerConsumeResult reports whether an end-of-episode sleep timer was
+// consumed for the finished podcast session.
+type SleepTimerConsumeResult struct {
+	Timer    SleepTimer `json:"timer"`
+	Consumed bool       `json:"consumed"`
+}
+
 var EventSleepTimerChanged = mygo.NewEvent[SleepTimer]("sleepTimerChanged")
 
 // GetSleepTimer returns the active timer or its most recent expiration.
@@ -42,6 +49,7 @@ func (s *Service) SetSleepTimer(minutes int) (SleepTimer, error) {
 	}
 	s.sleepState = SleepTimer{Generation: s.sleepState.Generation + 1}
 	s.sleepEndSessionID = 0
+	s.consumedSleepEndSessionID = 0
 	if minutes > 0 {
 		now := time.Now()
 		s.sleepState.Mode = "timer"
@@ -87,26 +95,32 @@ func (s *Service) setSleepTimerEndChecked(expectedSessionID *uint64) (SleepTimer
 		Generation: s.sleepState.Generation + 1,
 	}
 	s.sleepEndSessionID = sessionID
+	s.consumedSleepEndSessionID = 0
 	_ = EventSleepTimerChanged.Broadcast(s.sleepState)
 	return s.sleepState, nil
 }
 
-// ConsumeSleepTimerEnd clears an active end-of-episode sleep timer only when
-// its generation still matches, preventing a late onVodEnded callback from
-// cancelling a newer countdown or end-of-episode timer.
-func (s *Service) ConsumeSleepTimerEnd(generation uint64) (SleepTimer, error) {
+// ConsumeSleepTimerEnd authoritatively consumes an end-of-episode sleep timer
+// for sessionID (including one just cleared by the session's idle report),
+// without affecting newer countdowns or timers belonging to other sessions.
+func (s *Service) ConsumeSleepTimerEnd(sessionID uint64) (SleepTimerConsumeResult, error) {
 	s.sleepMu.Lock()
 	defer s.sleepMu.Unlock()
 	if s.ctx.Err() != nil {
-		return SleepTimer{}, context.Canceled
+		return SleepTimerConsumeResult{}, context.Canceled
 	}
-	if s.sleepState.Mode != "end" || s.sleepState.Generation != generation {
-		return s.sleepState, nil
+	if s.sleepState.Mode == "end" && (s.sleepEndSessionID == 0 || s.sleepEndSessionID == sessionID) {
+		s.sleepState = SleepTimer{Generation: s.sleepState.Generation + 1}
+		s.sleepEndSessionID = 0
+		s.consumedSleepEndSessionID = 0
+		_ = EventSleepTimerChanged.Broadcast(s.sleepState)
+		return SleepTimerConsumeResult{Timer: s.sleepState, Consumed: true}, nil
 	}
-	s.sleepState = SleepTimer{Generation: s.sleepState.Generation + 1}
-	s.sleepEndSessionID = 0
-	_ = EventSleepTimerChanged.Broadcast(s.sleepState)
-	return s.sleepState, nil
+	if sessionID != 0 && s.consumedSleepEndSessionID == sessionID {
+		s.consumedSleepEndSessionID = 0
+		return SleepTimerConsumeResult{Timer: s.sleepState, Consumed: true}, nil
+	}
+	return SleepTimerConsumeResult{Timer: s.sleepState, Consumed: false}, nil
 }
 
 func (s *Service) cancelSleepTimer(expectedGeneration *uint64) (SleepTimer, bool, error) {
@@ -119,6 +133,7 @@ func (s *Service) cancelSleepTimer(expectedGeneration *uint64) (SleepTimer, bool
 		return s.sleepState, false, errSleepStaleSession
 	}
 	if s.sleepState.Mode == "" && s.sleepState.Deadline == 0 {
+		s.consumedSleepEndSessionID = 0
 		return s.sleepState, false, nil
 	}
 	if s.sleepTimer != nil {
@@ -127,6 +142,7 @@ func (s *Service) cancelSleepTimer(expectedGeneration *uint64) (SleepTimer, bool
 	}
 	s.sleepState = SleepTimer{Generation: s.sleepState.Generation + 1}
 	s.sleepEndSessionID = 0
+	s.consumedSleepEndSessionID = 0
 	_ = EventSleepTimerChanged.Broadcast(s.sleepState)
 	return s.sleepState, true, nil
 }
@@ -142,12 +158,32 @@ func (s *Service) clearSleepEnd() {
 
 func (s *Service) clearSleepEndForSession(keepSessionID uint64) {
 	s.sleepMu.Lock()
-	if s.sleepState.Mode != "end" || (keepSessionID != 0 && s.sleepEndSessionID == keepSessionID) {
+	if s.sleepState.Mode != "end" {
 		s.sleepMu.Unlock()
 		return
 	}
+	if keepSessionID != 0 && s.sleepEndSessionID == keepSessionID {
+		s.sleepMu.Unlock()
+		return
+	}
+	// Under sleepMu -> s.mu, never clear an end timer still owned by the live
+	// active podcast session (guards against late cleanup from an older session).
+	s.mu.Lock()
+	liveActivePodcast := s.currentEpisodeID != "" || s.transientEpisode != nil
+	liveSessionID := s.sessionID
+	s.mu.Unlock()
+	if liveActivePodcast && s.sleepEndSessionID != 0 && s.sleepEndSessionID == liveSessionID {
+		s.sleepMu.Unlock()
+		return
+	}
+	clearedSession := s.sleepEndSessionID
 	s.sleepState = SleepTimer{Generation: s.sleepState.Generation + 1}
 	s.sleepEndSessionID = 0
+	if !liveActivePodcast && clearedSession != 0 {
+		s.consumedSleepEndSessionID = clearedSession
+	} else {
+		s.consumedSleepEndSessionID = 0
+	}
 	state := s.sleepState
 	s.sleepMu.Unlock()
 	_ = EventSleepTimerChanged.Broadcast(state)

@@ -142,10 +142,11 @@ type Service struct {
 	settingsMu       sync.Mutex
 	settings         Settings
 
-	sleepMu           sync.Mutex
-	sleepTimer        *time.Timer
-	sleepState        SleepTimer
-	sleepEndSessionID uint64
+	sleepMu                   sync.Mutex
+	sleepTimer                *time.Timer
+	sleepState                SleepTimer
+	sleepEndSessionID         uint64
+	consumedSleepEndSessionID uint64
 
 	deepLinkMu sync.Mutex
 	deepLinks  []string

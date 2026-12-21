@@ -668,6 +668,15 @@ export interface SleepTimer {
   expired: boolean;
 }
 
+/**
+ * SleepTimerConsumeResult reports whether an end-of-episode sleep timer was
+ * consumed for the finished podcast session.
+ */
+export interface SleepTimerConsumeResult {
+  timer: SleepTimer;
+  consumed: boolean;
+}
+
 export interface Station {
   stationuuid: string;
   name: string;
@@ -802,11 +811,11 @@ export const Service = {
   /** ClearHistory deletes listening records and preserves the current selection. */
   clearHistory: bind<[], void>("Service.ClearHistory", () => []),
   /**
-   * ConsumeSleepTimerEnd clears an active end-of-episode sleep timer only when
-   * its generation still matches, preventing a late onVodEnded callback from
-   * cancelling a newer countdown or end-of-episode timer.
+   * ConsumeSleepTimerEnd authoritatively consumes an end-of-episode sleep timer
+   * for sessionID (including one just cleared by the session's idle report),
+   * without affecting newer countdowns or timers belonging to other sessions.
    */
-  consumeSleepTimerEnd: bind<[number], SleepTimer>("Service.ConsumeSleepTimerEnd", (generation: number) => [generation]),
+  consumeSleepTimerEnd: bind<[number], SleepTimerConsumeResult>("Service.ConsumeSleepTimerEnd", (sessionID: number) => [sessionID]),
   /**
    * CopyText uses the native clipboard, including on webviews without the
    * browser Clipboard API.

@@ -182,7 +182,80 @@ let pendingReadySeek: { episodeId: string; positionMs: number } | null = null;
 let lastNonZeroVolume = 80;
 let volumeTouched = false;
 let mutedTouched = false;
+let volumeDirty = false;
+let volumeSaveSeq = 0;
+let volumeSaveQueue: Promise<void> = Promise.resolve();
 let activeEpisodeRefreshSeq = 0;
+let episodeEventGen = 0;
+let podcastProgressEpoch = 0;
+let podcastProgressSuppressed = false;
+
+function persistVolumeStrict(): Promise<void> {
+  if (volumeTimer !== null) {
+    clearTimeout(volumeTimer);
+    volumeTimer = null;
+  }
+  const seq = ++volumeSaveSeq;
+  const target = useRadio.getState().volume;
+  const run = volumeSaveQueue
+    .catch(() => {})
+    .then(async () => {
+      await Service.setVolume(target);
+      if (seq === volumeSaveSeq) volumeDirty = false;
+    });
+  volumeSaveQueue = run;
+  return run;
+}
+
+function refreshActiveEpisode(epId: string, startSessionId: number): void {
+  if (typeof Service.podcastGetEpisode !== "function") return;
+  const seq = ++activeEpisodeRefreshSeq;
+  void Service.podcastGetEpisode(epId)
+    .then((fresh) => {
+      useRadio.setState((cur) => {
+        if (
+          seq !== activeEpisodeRefreshSeq ||
+          cur.mediaKind !== "podcast" ||
+          cur.episode?.id !== epId ||
+          cur.sessionId !== startSessionId ||
+          cur.podcastEphemeral
+        ) {
+          return cur;
+        }
+        const completedChanged = cur.episode.completed !== fresh.completed;
+        const resetToZero = !fresh.completed && fresh.positionMs === 0 && cur.episode.positionMs > 0;
+        if (completedChanged || resetToZero) {
+          podcastProgressEpoch++;
+          podcastSessionCompleted = fresh.completed;
+          if (!fresh.completed && fresh.positionMs === 0 && cur.playState !== "playing") {
+            podcastProgressSuppressed = true;
+          }
+        }
+        const nextPosMs =
+          completedChanged || cur.playState !== "playing" ? fresh.positionMs : cur.episode.positionMs;
+        if (
+          cur.episode.saved === fresh.saved &&
+          !completedChanged &&
+          cur.episode.positionMs === nextPosMs &&
+          cur.episode.inInbox === fresh.inInbox &&
+          cur.episode.queued === fresh.queued
+        ) {
+          return cur;
+        }
+        return {
+          episode: {
+            ...cur.episode,
+            saved: fresh.saved,
+            completed: fresh.completed,
+            positionMs: nextPosMs,
+            inInbox: fresh.inInbox,
+            queued: fresh.queued,
+          },
+        };
+      });
+    })
+    .catch(() => {});
+}
 let playbackRetry: { station: Station } | null = null;
 
 function reportPlayback(send: () => Promise<void>) {
@@ -210,9 +283,11 @@ function enqueuePodcastProgress(
   if (sessionId <= 0 || !episodeId) return podcastProgressQueue;
   const effectiveCompleted = completed || podcastSessionCompleted;
   if (effectiveCompleted) podcastSessionCompleted = true;
+  const epoch = podcastProgressEpoch;
   podcastProgressPending++;
   const next = podcastProgressQueue.then(async () => {
     try {
+      if (epoch !== podcastProgressEpoch) return;
       await Service.podcastReportProgress(sessionId, episodeId, posMs, durMs, effectiveCompleted, rate);
     } catch {
       // Best-effort periodic persistence.
@@ -452,6 +527,7 @@ async function startPodcastPlayback(
       if (seq !== playSeq) return;
     }
 
+    const startEventGen = episodeEventGen;
     const loading = playbackQueue
       ? playbackQueue.catch(() => null).then(() => (seq === playSeq ? load() : null))
       : load();
@@ -469,6 +545,7 @@ async function startPodcastPlayback(
     const ephemeral = Boolean(info.ephemeral);
     podcastSessionCompleted = Boolean(info.episode.completed);
     podcastSessionEnded = false;
+    podcastProgressSuppressed = false;
     const startMs =
       !fromStart && !explicitStart && !ephemeral && readySeek && readySeek.episodeId === info.episode.id
         ? readySeek.positionMs
@@ -506,6 +583,9 @@ async function startPodcastPlayback(
       completionSec: info.showSettings.completionSeconds || 0,
     });
     startProgressTimer();
+    if (!ephemeral && episodeEventGen !== startEventGen) {
+      refreshActiveEpisode(info.episode.id, info.sessionId);
+    }
     if (!ephemeral && useSettings.getState().value.subtitleShowBar) {
       void usePodcast.getState().loadTranscript(info.episode.id);
     }
@@ -714,12 +794,8 @@ export async function handleControlRequest(req: ControlFrontendRequest): Promise
         };
       }
       s.setVolume(vol);
-      if (volumeTimer !== null) {
-        clearTimeout(volumeTimer);
-        volumeTimer = null;
-      }
       try {
-        await Service.setVolume(useRadio.getState().volume);
+        await persistVolumeStrict();
       } catch (e) {
         return { requestId: req.requestId, ok: false, errorCode: "internal_error", errorMessage: String(e) };
       }
@@ -736,11 +812,9 @@ export async function handleControlRequest(req: ControlFrontendRequest): Promise
         };
       }
       s.setMuted(muted);
-      if (volumeTimer !== null) {
-        clearTimeout(volumeTimer);
-        volumeTimer = null;
+      if (volumeDirty || volumeTimer !== null) {
         try {
-          await Service.setVolume(useRadio.getState().volume);
+          await persistVolumeStrict();
         } catch (e) {
           return { requestId: req.requestId, ok: false, errorCode: "internal_error", errorMessage: String(e) };
         }
@@ -1332,6 +1406,7 @@ export const useRadio = create<RadioState>((set, get) => ({
   seekPodcast: (seconds) => {
     const s = get();
     if (s.mediaKind !== "podcast" || !s.episode) return;
+    podcastProgressSuppressed = false;
     player.seek(seconds);
     const targetMs = Math.max(0, Math.round(player.currentTimeSec() * 1000));
     if (!s.podcastEphemeral) {
@@ -1350,6 +1425,7 @@ export const useRadio = create<RadioState>((set, get) => ({
   skipPodcast: (deltaSeconds) => {
     const s = get();
     if (s.mediaKind !== "podcast" || !s.episode) return;
+    podcastProgressSuppressed = false;
     player.skipBy(deltaSeconds);
     const targetMs = Math.max(0, Math.round(player.currentTimeSec() * 1000));
     if (!s.podcastEphemeral) {
@@ -1377,7 +1453,7 @@ export const useRadio = create<RadioState>((set, get) => ({
 
   flushPodcastProgress: async (completed = false) => {
     const s = get();
-    if (!canFlushPodcast(s) || !s.episode) {
+    if (!canFlushPodcast(s) || !s.episode || (podcastProgressSuppressed && !completed)) {
       await podcastProgressQueue;
       return;
     }
@@ -1393,6 +1469,9 @@ export const useRadio = create<RadioState>((set, get) => ({
     if (s.playState === "connecting") {
       s.handleUICommand("stop");
       return;
+    }
+    if (s.mediaKind === "podcast" && s.playState === "paused") {
+      podcastProgressSuppressed = false;
     }
     if (s.playState === "idle" || s.playState === "failed" || s.playState === "ready") {
       if (s.mediaKind === "podcast" && s.episode) {
@@ -1417,6 +1496,7 @@ export const useRadio = create<RadioState>((set, get) => ({
   setVolume: (volume) => {
     volumeTouched = true;
     mutedTouched = true;
+    volumeDirty = true;
     volume = Math.min(100, Math.max(0, Math.round(volume)));
     if (volume > 0) lastNonZeroVolume = volume;
     set({ volume, muted: volume === 0 });
@@ -1450,10 +1530,8 @@ export const useRadio = create<RadioState>((set, get) => ({
   },
 
   flushVolume: async () => {
-    if (volumeTimer === null) return;
-    clearTimeout(volumeTimer);
-    volumeTimer = null;
-    try { await Service.setVolume(get().volume); } catch (e) { notifyError(e, () => get().setVolume(get().volume)); }
+    if (volumeTimer === null && !volumeDirty) return;
+    try { await persistVolumeStrict(); } catch (e) { notifyError(e, () => get().setVolume(get().volume)); }
   },
 
   toggleFavorite: async (station) => {
@@ -1611,20 +1689,29 @@ export const useRadio = create<RadioState>((set, get) => ({
       }));
       void enqueuePodcastProgress(sessionId, ep.id, durMs, durMs, true, rate);
 
-      const sleepAtEnd = s.sleepTimer.mode === "end";
-      const sleepGen = s.sleepTimer.generation;
-      if (sleepAtEnd) {
-        const consume =
-          typeof Service.consumeSleepTimerEnd === "function"
-            ? Service.consumeSleepTimerEnd(sleepGen)
-            : Service.setSleepTimer(0);
-        void consume.then(applySleepTimer).catch(() => {});
-      }
+      const fallbackSleepAtEnd = s.sleepTimer.mode === "end";
+      const consumeSleepEnd = async (): Promise<boolean> => {
+        if (typeof Service.consumeSleepTimerEnd === "function") {
+          try {
+            const res = await Service.consumeSleepTimerEnd(sessionId);
+            applySleepTimer(res.timer);
+            return Boolean(res.consumed);
+          } catch {
+            return fallbackSleepAtEnd || get().sleepTimer.mode === "end";
+          }
+        }
+        if (fallbackSleepAtEnd) {
+          void Service.setSleepTimer(0).then(applySleepTimer).catch(() => {});
+        }
+        return fallbackSleepAtEnd;
+      };
       if (s.podcastEphemeral) {
+        void consumeSleepEnd();
         return;
       }
 
       const consumeAndAdvance = async () => {
+        const sleepAtEnd = await consumeSleepEnd();
         let nextId = "";
         if (s.podcastQueueMode) {
           try {
@@ -1681,48 +1768,10 @@ export const useRadio = create<RadioState>((set, get) => ({
     void Service.getSleepTimer().then(applySleepTimer).catch(() => {});
     events.podcastChanged.on((reason: string) => {
       if (reason !== "episodes") return;
+      episodeEventGen++;
       const st = get();
       if (st.mediaKind !== "podcast" || !st.episode || st.podcastEphemeral) return;
-      if (typeof Service.podcastGetEpisode !== "function") return;
-      const epId = st.episode.id;
-      const startSessionId = st.sessionId;
-      const seq = ++activeEpisodeRefreshSeq;
-      void Service.podcastGetEpisode(epId)
-        .then((fresh) => {
-          set((cur) => {
-            if (
-              seq !== activeEpisodeRefreshSeq ||
-              cur.mediaKind !== "podcast" ||
-              cur.episode?.id !== epId ||
-              cur.sessionId !== startSessionId ||
-              cur.podcastEphemeral
-            ) {
-              return cur;
-            }
-            const completedChanged = cur.episode.completed !== fresh.completed;
-            if (completedChanged) {
-              podcastSessionCompleted = fresh.completed;
-            }
-            const nextPosMs =
-              completedChanged || cur.playState !== "playing" ? fresh.positionMs : cur.episode.positionMs;
-            if (
-              cur.episode.saved === fresh.saved &&
-              !completedChanged &&
-              cur.episode.positionMs === nextPosMs
-            ) {
-              return cur;
-            }
-            return {
-              episode: {
-                ...cur.episode,
-                saved: fresh.saved,
-                completed: fresh.completed,
-                positionMs: nextPosMs,
-              },
-            };
-          });
-        })
-        .catch(() => {});
+      refreshActiveEpisode(st.episode.id, st.sessionId);
     });
 
     events.icyMeta.on(applyMetadata);
@@ -1770,10 +1819,17 @@ export const useRadio = create<RadioState>((set, get) => ({
         } catch { /* storage may be unavailable */ }
         if (volume > 0) lastNonZeroVolume = volume;
         const nextMuted = mutedTouched ? get().muted : volume === 0;
+        if (!nextMuted && volume === 0) {
+          volume = lastNonZeroVolume > 0 ? lastNonZeroVolume : 80;
+          try { localStorage.setItem(VOLUME_KEY, String(volume)); } catch { /* storage may be unavailable */ }
+        }
         set({ volume, muted: nextMuted, status });
         player.setMuted(nextMuted);
         player.setVolume(volume);
-        if (volume !== status.volume) void Service.setVolume(volume).catch(() => {});
+        if (volume !== status.volume) {
+          volumeDirty = true;
+          void persistVolumeStrict().catch(() => {});
+        }
       } else {
         set({ status });
       }

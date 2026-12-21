@@ -84,19 +84,31 @@ func TestControlSleepTimerLifecycleAndGuards(t *testing.T) {
 	}
 	endGen := res.Timer.Generation
 
-	// New session cleanup does not wipe an end timer already armed for that session,
-	// while clearing for a different session does.
+	// Neither a matching-session cleanup nor a late stale clearSleepEnd() wipes
+	// an end timer still owned by the live active podcast session.
 	s.clearSleepEndForSession(7)
+	s.clearSleepEnd()
 	if got := s.GetSleepTimer(); got.Mode != "end" || got.Generation != endGen {
-		t.Fatalf("clearSleepEndForSession(7) wiped matching session timer: %+v", got)
+		t.Fatalf("stale cleanup wiped active session end timer: %+v", got)
 	}
-	// Late onVodEnded with stale generation cannot cancel a newer countdown timer.
+	// If idle playback reporting clears end just before onVodEnded calls
+	// ConsumeSleepTimerEnd(7), ConsumeSleepTimerEnd still reports Consumed=true.
+	s.ReportPlaybackState("idle", 7)
+	consumed, err := s.ConsumeSleepTimerEnd(7)
+	if err != nil || !consumed.Consumed || consumed.Timer.Mode != "" {
+		t.Fatalf("expected Consumed=true after session idle, got %+v err=%v", consumed, err)
+	}
+	// Second consume is idempotent (Consumed=false).
+	if second, err := s.ConsumeSleepTimerEnd(7); err != nil || second.Consumed {
+		t.Fatalf("expected second consume false, got %+v err=%v", second, err)
+	}
+	// Late ConsumeSleepTimerEnd cannot cancel a newer countdown timer.
 	raw, _, err = h(ctx, "sleep.set", []byte(`{"minutes":10}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	countdownGen := raw.(control.SleepMutationResult).Timer.Generation
-	if got, err := s.ConsumeSleepTimerEnd(endGen); err != nil || got.Mode != "timer" || got.Generation != countdownGen {
+	if got, err := s.ConsumeSleepTimerEnd(7); err != nil || got.Consumed || got.Timer.Mode != "timer" || got.Timer.Generation != countdownGen {
 		t.Fatalf("stale ConsumeSleepTimerEnd clobbered newer countdown: %+v err=%v", got, err)
 	}
 	// Clean up timer before exit.

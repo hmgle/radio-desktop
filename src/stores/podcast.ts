@@ -321,6 +321,7 @@ let speechDoctorSeq = 0;
 let speechModelsSeq = 0;
 let speechTaskSeq = 0;
 let queueSeq = 0;
+let queueClearGen = 0;
 let downloadsSeq = 0;
 let storageSeq = 0;
 let storageInFlight: Promise<void> | null = null;
@@ -1003,6 +1004,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       const s = get();
       const isQueueChange = reason === "queue" || reason === "queue_cleared";
       if (reason === "queue_cleared") {
+        queueClearGen++;
         storeHooks.onQueueCleared?.();
       }
       const reloadFeeds = reason === "feeds" || reason === "settings" || reason === "episodes";
@@ -1912,8 +1914,11 @@ export const usePodcast = create<PodcastState>((set, get) => ({
         break;
       case "play_next": {
         const afterId = opts?.afterEpisodeId ?? "";
+        const clearGen = queueClearGen;
         await Service.podcastQueueNext(episodeId, afterId);
-        storeHooks.onQueueNext?.(episodeId, afterId);
+        if (clearGen === queueClearGen) {
+          storeHooks.onQueueNext?.(episodeId, afterId);
+        }
         break;
       }
       case "remove":
@@ -1925,7 +1930,13 @@ export const usePodcast = create<PodcastState>((set, get) => ({
         break;
       case "clear": {
         const seq = ++queueSeq;
-        await Service.podcastQueueClear();
+        queueClearGen++;
+        try {
+          await Service.podcastQueueClear();
+        } catch (err) {
+          if (seq === queueSeq) set({ queueLoading: false });
+          throw err;
+        }
         if (seq === queueSeq) {
           storeHooks.onQueueCleared?.();
           set({ queue: [], queueLoading: false });

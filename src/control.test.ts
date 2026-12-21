@@ -37,12 +37,14 @@ const playStationServiceMock = vi.fn();
 
 vi.mock("./mygo", () => ({
   Service: {
-    search: vi.fn(),
-    getStatus: vi.fn(),
+    search: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+    getStatus: vi.fn().mockResolvedValue({ volume: 80, lastSource: "all", syncing: false }),
     syncNow: vi.fn(),
     getSleepTimer: vi.fn().mockResolvedValue({ deadline: 0, generation: 0, expired: false }),
     setSleepTimer: vi.fn(),
     setSleepTimerEnd: vi.fn(),
+    consumeSleepTimerEnd: vi.fn().mockResolvedValue({ timer: { deadline: 0, generation: 0, expired: false }, consumed: false }),
+    podcastGetEpisode: vi.fn(),
     getPlayInfo: vi.fn(),
     setLastSource: vi.fn().mockResolvedValue(undefined),
     getSettings: vi.fn().mockResolvedValue({ podcastSpeed: 1 }),
@@ -334,6 +336,71 @@ describe("frontend control IPC handler", () => {
     });
     expect(res.ok).toBe(false);
     expect(res.errorCode).toBe("internal_error");
+
+    // Retrying unmute after a failed persistence still flushes dirty volume.
+    await handleControlRequest({ requestId: "vol-z", method: "playback.volume", volume: 0 });
+    vi.mocked(Service.setVolume).mockRejectedValueOnce(new Error("busy"));
+    const failedUnmute = await handleControlRequest({ requestId: "unmute-fail", method: "playback.mute", muted: false });
+    expect(failedUnmute.ok).toBe(false);
+    vi.mocked(Service.setVolume).mockResolvedValueOnce(undefined);
+    const retryUnmute = await handleControlRequest({ requestId: "unmute-retry", method: "playback.mute", muted: false });
+    expect(retryUnmute.ok).toBe(true);
+    expect(retryUnmute.status?.muted).toBe(false);
+    expect(retryUnmute.status?.volume).toBe(40);
+  });
+
+  it("paused episode marked unplayed externally does not write back stale position on stop", async () => {
+    const { useRadio } = await import("./store");
+    const { Service, events } = await import("./mygo");
+
+    await useRadio.getState().init();
+    useRadio.setState({
+      mediaKind: "podcast",
+      episode: { ...sampleEpisode, positionMs: 60_000, completed: false },
+      playState: "paused",
+      sessionId: 7,
+      podcastEphemeral: false,
+    });
+    vi.mocked(Service.podcastReportProgress).mockClear();
+    vi.mocked(Service.podcastGetEpisode).mockResolvedValueOnce({
+      ...sampleEpisode,
+      positionMs: 0,
+      completed: false,
+    });
+
+    const onChanged = vi.mocked(events.podcastChanged.on).mock.calls.at(-1)?.[0];
+    expect(onChanged).toBeTypeOf("function");
+    onChanged!("episodes");
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(useRadio.getState().episode?.positionMs).toBe(0);
+    await useRadio.getState().flushPodcastProgress(false);
+    expect(Service.podcastReportProgress).not.toHaveBeenCalled();
+
+    // Queued stale completed=true report is dropped if an external unplayed mark arrives before it runs.
+    let releaseFirst!: () => void;
+    vi.mocked(Service.podcastReportProgress)
+      .mockImplementationOnce(() => new Promise<void>((r) => { releaseFirst = r; }))
+      .mockResolvedValue(undefined);
+    useRadio.setState({
+      mediaKind: "podcast",
+      episode: { ...sampleEpisode, positionMs: 280_000, completed: true },
+      playState: "playing",
+      sessionId: 8,
+      podcastEphemeral: false,
+    });
+    const first = useRadio.getState().flushPodcastProgress(false);
+    const queuedCompleted = useRadio.getState().flushPodcastProgress(true);
+    vi.mocked(Service.podcastGetEpisode).mockResolvedValueOnce({
+      ...sampleEpisode,
+      positionMs: 0,
+      completed: false,
+    });
+    onChanged!("episodes");
+    await new Promise((r) => setTimeout(r, 0));
+    releaseFirst();
+    await Promise.all([first, queuedCompleted]);
+    expect(Service.podcastReportProgress).toHaveBeenCalledTimes(1);
   });
 
   it("playback.volume and playback.mute update audio, persistence, and status snapshot", async () => {
