@@ -287,7 +287,10 @@ func (r *relay) probe(req *http.Request, target *url.URL, timeout time.Duration)
 	}
 	// Stop only the probe deadline. The active response remains cancellable
 	// by the downstream request, with the prefix available for streaming.
-	resp.Body = &probeBody{Reader: body, Closer: resp.Body, cancel: cancel}
+	// Snapshot the bytes already available from the bounded peek. A live
+	// stream must not wait for a second read just to verify its MIME type.
+	prefix, _ := body.Peek(body.Buffered())
+	resp.Body = &probeBody{Reader: body, Closer: resp.Body, cancel: cancel, prefix: prefix}
 	return kind, resp, nil
 }
 
@@ -295,6 +298,7 @@ type probeBody struct {
 	io.Reader
 	io.Closer
 	cancel context.CancelFunc
+	prefix []byte
 }
 
 func (b *probeBody) Close() error {

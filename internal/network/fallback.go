@@ -1,0 +1,126 @@
+package network
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"radio-desktop/internal/media"
+)
+
+// PlaybackFallback is ephemeral. Only a verified audio response carries a URL.
+type PlaybackFallback struct {
+	Kind     string `json:"kind"`
+	Status   int    `json:"status,omitempty"`
+	RelayURL string `json:"relayUrl,omitempty"`
+}
+
+// Match our own listeners, not arbitrary LAN or loopback stations.
+func (s *Session) ownListenerLocked(u *url.URL) bool {
+	base := "http://" + u.Host
+	return s.local != nil && base == s.local.base ||
+		s.relay != nil && base == s.relay.base ||
+		s.fallbackRelay != nil && base == s.fallbackRelay.base
+}
+
+func (s *Session) checkMediaRedirect(req *http.Request, via []*http.Request) error {
+	s.localMu.Lock()
+	defer s.localMu.Unlock()
+	if len(via) >= 10 || s.localClosed || s.ownListenerLocked(req.URL) || req.URL.User != nil {
+		return errors.New("invalid media redirect")
+	}
+	return nil
+}
+
+func (s *Session) playbackRelay(target *url.URL) (*relay, error) {
+	s.localMu.Lock()
+	defer s.localMu.Unlock()
+	if s.localClosed || s.ownListenerLocked(target) {
+		return nil, errors.New("invalid playback target")
+	}
+	if s.relay != nil {
+		return s.relay, nil
+	}
+	if s.fallbackRelay == nil {
+		r, err := s.newRelay()
+		if err != nil {
+			return nil, err
+		}
+		s.fallbackRelay = r
+	}
+	return s.fallbackRelay, nil
+}
+
+// ResolvePlaybackFallback uses the same client, redirect policy and prefix
+// probe as the relay. Always inspect a fresh response for this playback:
+// a previous binary classification alone does not establish audio or status.
+func (s *Session) ResolvePlaybackFallback(ctx context.Context, raw string) PlaybackFallback {
+	failed := PlaybackFallback{Kind: "network-error"}
+	target, err := remoteURL(raw)
+	if s == nil || s.lifetime == nil || err != nil || target.User != nil || ctx.Err() != nil {
+		return failed
+	}
+	r, err := s.playbackRelay(target)
+	if err != nil {
+		return failed
+	}
+	ctx, cancel := context.WithTimeout(ctx, r.probeTimeout)
+	defer cancel()
+	stop := context.AfterFunc(s.lifetime, cancel)
+	defer stop()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	if err != nil {
+		return failed
+	}
+	identity := base64.RawURLEncoding.EncodeToString([]byte(raw))
+	state := r.resourceTypeFor(identity)
+	select {
+	case state.probe <- struct{}{}:
+		defer func() { <-state.probe }()
+	case <-ctx.Done():
+		return failed
+	}
+	_, obs := state.observe()
+	defer obs.finish(resourceUnknown)
+	kind, resp, err := r.probe(req, target, r.probeTimeout)
+	if err != nil {
+		return failed
+	}
+	defer resp.Body.Close()
+	if ctx.Err() != nil {
+		return failed
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return PlaybackFallback{Kind: "http-error", Status: resp.StatusCode}
+	}
+	if kind == resourcePlaylist {
+		// Only ServeHTTP can commit a playlist after validating and rewriting it.
+		return PlaybackFallback{Kind: "hls"}
+	}
+	body, ok := resp.Body.(*probeBody)
+	if kind != resourceBinary || !ok || !audioResponse(resp, body.prefix) {
+		return PlaybackFallback{Kind: "non-media"}
+	}
+	obs.finish(resourceBinary)
+	return PlaybackFallback{Kind: "media", RelayURL: r.typedURL(raw, resourceUnknown)}
+}
+
+func audioResponse(resp *http.Response, prefix []byte) bool {
+	head := bytes.TrimSpace(bytes.TrimPrefix(prefix, []byte{0xef, 0xbb, 0xbf}))
+	if len(head) == 0 || bytes.ContainsAny(head[:1], "<[{") || bytes.HasPrefix(head, []byte("#EXTM3U")) {
+		return false
+	}
+	mime := strings.ToLower(strings.TrimSpace(strings.SplitN(resp.Header.Get("Content-Type"), ";", 2)[0]))
+	switch mime {
+	case "application/ogg", "application/mp4":
+		return true
+	case "", "binary/octet-stream", "application/octet-stream":
+		return media.LooksLikeAudioHeader(prefix)
+	default:
+		return strings.HasPrefix(mime, "audio/") && !strings.Contains(mime, "mpegurl")
+	}
+}

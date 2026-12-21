@@ -2,6 +2,7 @@
 package network
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -48,9 +49,13 @@ type Session struct {
 	Transport *http.Transport
 	relay     *relay
 
-	localMu     sync.Mutex
-	localClosed bool
-	local       *localFileServer
+	// Protect the two lazy servers and their shared shutdown boundary.
+	localMu       sync.Mutex
+	fallbackRelay *relay
+	lifetime      context.Context
+	cancel        context.CancelFunc
+	localClosed   bool
+	local         *localFileServer
 }
 
 func New(c Config) (*Session, error) {
@@ -66,10 +71,12 @@ func New(c Config) (*Session, error) {
 		t.Proxy = http.ProxyURL(u)
 	}
 	s := &Session{Transport: t}
+	s.lifetime, s.cancel = context.WithCancel(context.Background())
 	if c.Mode != "auto" {
 		var err error
-		s.relay, err = newRelay(t)
+		s.relay, err = s.newRelay()
 		if err != nil {
+			s.cancel()
 			t.CloseIdleConnections()
 			return nil, err
 		}
@@ -144,9 +151,18 @@ func (s *Session) LocalFileURL(rootDir, filePath, contentType string) (string, e
 func (s *Session) Close() {
 	s.localMu.Lock()
 	s.localClosed = true
+	fallback := s.fallbackRelay
+	s.fallbackRelay = nil
 	local := s.local
 	s.local = nil
 	s.localMu.Unlock()
+	if s.cancel != nil {
+		s.cancel()
+	}
+	if fallback != nil {
+		fallback.server.Close()
+		fallback.client.CloseIdleConnections()
+	}
 	if local != nil {
 		local.Close()
 	}

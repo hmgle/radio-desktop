@@ -1,0 +1,242 @@
+package network
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"radio-desktop/internal/buildinfo"
+)
+
+func TestPlaybackFallbackStreamsAfterTwoRedirects(t *testing.T) {
+	const data = "ID3streamed audio for seeking"
+	var probes, ranges atomic.Int32
+	cancelled := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.UserAgent() != buildinfo.UserAgent() {
+			http.Error(w, "<html>Forbidden</html>", 403)
+			return
+		}
+		if r.Header.Get("Accept-Encoding") != "identity" {
+			t.Error("unexpected content encoding")
+		}
+		switch r.URL.Path {
+		case "/start":
+			http.Redirect(w, r, "/next", 302)
+		case "/next":
+			http.Redirect(w, r, "/audio?sig=a%2Bb&sig=b", 307)
+		case "/audio":
+			if r.URL.RawQuery != "sig=a%2Bb&sig=b" {
+				t.Error("lost signed query")
+			}
+			w.Header().Set("Content-Type", "audio/mpeg")
+			w.Header().Set("ETag", `"rev"`)
+			if r.Header.Get("Range") == "" {
+				probes.Add(1)
+				fmt.Fprint(w, data)
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+				return
+			}
+			ranges.Add(1)
+			if r.Header.Get("If-Range") != `"rev"` {
+				t.Error("lost If-Range")
+			}
+			if r.Header.Get("Range") == "bytes=10-" {
+				w.Header().Set("Content-Range", "bytes 10-28/29")
+				w.WriteHeader(206)
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+				close(cancelled)
+				return
+			}
+			http.ServeContent(w, r, "file.mp3", time.Unix(123456, 0), strings.NewReader(data))
+		}
+	}))
+	defer srv.Close()
+	s := session(t, "auto", "")
+	raw := srv.URL + "/start"
+	if code, _ := readResponse(t, raw, http.Header{"User-Agent": {"Mozilla/5.0"}}); code != 403 {
+		t.Fatal(code)
+	}
+	result := s.ResolvePlaybackFallback(t.Context(), raw)
+	if result.Kind != "media" || !s.fallbackRelay.isSignedURL(result.RelayURL, resourceUnknown) {
+		t.Fatal(result)
+	}
+	if s.MediaURL(raw) != raw || s.StreamURL(raw, true) != raw || s.ResourceURL(raw) != raw || s.relay != nil {
+		t.Fatal("auto routing changed")
+	}
+	for _, value := range []string{"bytes=0-1", "bytes=5-8", "bytes=300-", "bytes=10-"} {
+		req, _ := http.NewRequestWithContext(t.Context(), "GET", result.RelayURL, nil)
+		req.Header.Set("Range", value)
+		req.Header.Set("If-Range", `"rev"`)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if value == "bytes=10-" {
+			resp.Body.Close()
+			select {
+			case <-cancelled:
+			case <-time.After(3 * time.Second):
+				t.Fatal("stream not cancelled")
+			}
+			continue
+		}
+		got, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if value == "bytes=300-" {
+			if resp.StatusCode != 416 || resp.Header.Get("Content-Range") != "bytes */29" {
+				t.Fatal(resp)
+			}
+			continue
+		}
+		if resp.StatusCode != 206 || resp.Header.Get("Accept-Ranges") != "bytes" || resp.Header.Get("ETag") != `"rev"` || resp.Header.Get("Last-Modified") == "" ||
+			"bytes "+strings.TrimPrefix(value, "bytes=")+"/29" != resp.Header.Get("Content-Range") ||
+			(value == "bytes=0-1" && string(got) != "ID") || (value == "bytes=5-8" && string(got) != data[5:9]) {
+			t.Fatalf("%v %q", resp, got)
+		}
+	}
+	if probes.Load() != 1 || ranges.Load() != 4 {
+		t.Fatalf("GETs %d ranges %d", probes.Load(), ranges.Load())
+	}
+}
+
+func TestFallbackClassification(t *testing.T) {
+	for _, tc := range []struct{ mime, body, kind string }{
+		{"audio/mpeg", "ID3stream", "media"},
+		{"audio/ogg", "OggSstream", "media"},
+		{"application/octet-stream", "ID3stream", "media"},
+		{"application/octet-stream", "plain text", "non-media"},
+		{"audio/mpeg", "\xef\xbb\xbf#EXTM3U\n", "hls"},
+		{"audio/x-mpegurl", "stream", "hls"},
+		{"application/vnd.apple.mpegurl", "stream", "hls"},
+		{"text/html", "<html>", "non-media"},
+		{"audio/mpeg", "\xef\xbb\xbf  <HTML>", "non-media"},
+		{"audio/mpeg", "<?xml><Error/>", "non-media"},
+		{"audio/mpeg", "  {\"error\":42}", "non-media"},
+		{"audio/mpeg", "[]", "non-media"},
+		{"audio/mpeg", "", "non-media"},
+		{"image/jpeg", "ID3stream", "non-media"},
+		{"video/mp4", "ID3stream", "non-media"},
+	} {
+		t.Run(tc.mime+"/"+tc.body, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", tc.mime)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer srv.Close()
+			s := session(t, "auto", "")
+			got := s.ResolvePlaybackFallback(t.Context(), srv.URL)
+			if got.Kind != tc.kind || (got.RelayURL != "") != (tc.kind == "media") {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
+func TestFallbackRecoveryAndIsolation(t *testing.T) {
+	for _, mode := range []string{"manual", "direct", "auto"} {
+		t.Run(mode, func(t *testing.T) {
+			var step atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if mode == "manual" && r.URL.Host != "media.invalid" {
+					t.Errorf("unexpected proxy target %q", r.URL.Host)
+				}
+				switch step.Add(1) {
+				case 1:
+					w.WriteHeader(403)
+				case 2:
+					w.Header().Set("Content-Type", "audio/mpeg")
+					fmt.Fprint(w, "ID3audio")
+				default:
+					w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+					fmt.Fprint(w, "#EXTM3U\n#EXTINF:3,\nsegment.ts\n")
+				}
+			}))
+			defer srv.Close()
+			raw, proxy := srv.URL, ""
+			if mode == "manual" {
+				raw, proxy = "http://media.invalid/audio", srv.URL
+			}
+			s := session(t, mode, proxy)
+			if got := s.ResolvePlaybackFallback(t.Context(), raw); got.Kind != "http-error" || got.Status != 403 {
+				t.Fatal(got)
+			}
+			got := s.ResolvePlaybackFallback(t.Context(), raw)
+			if got.Kind != "media" {
+				t.Fatal(got)
+			}
+			if mode != "auto" && (got.RelayURL != s.MediaURL(raw) || s.fallbackRelay != nil) {
+				t.Fatal("double relay")
+			}
+			root := t.TempDir()
+			path := filepath.Join(root, "audio")
+			if err := os.WriteFile(path, []byte("audio"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			local, err := s.LocalFileURL(root, path, "audio/mpeg")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, target := range []string{got.RelayURL, local, "file:///audio"} {
+				if result := s.ResolvePlaybackFallback(t.Context(), target); result.Kind != "network-error" {
+					t.Fatal(result)
+				}
+			}
+			if code, body := readResponse(t, got.RelayURL, nil); code != 200 || !strings.Contains(body, "http://127.0.0.1:") {
+				t.Fatalf("lost playlist reclassification: %d %q", code, body)
+			}
+		})
+	}
+}
+
+func TestFallbackConcurrentClose(t *testing.T) {
+	started := make(chan struct{}, 16)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started <- struct{}{}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	s := session(t, "auto", "")
+	var wg sync.WaitGroup
+	for i := range 16 {
+		wg.Go(func() {
+			raw := fmt.Sprintf("%s/%d", srv.URL, i)
+			if got := s.ResolvePlaybackFallback(t.Context(), raw); got.Kind != "network-error" {
+				t.Error(got)
+			}
+			if s.MediaURL(raw) != raw {
+				t.Error("auto changed")
+			}
+		})
+	}
+	<-started
+	s.Close()
+	wg.Wait()
+	if got := s.ResolvePlaybackFallback(t.Context(), srv.URL); got.Kind != "network-error" || s.fallbackRelay != nil {
+		t.Fatal(got)
+	}
+}
+
+func TestFallbackRedirectCannotReenterRelay(t *testing.T) {
+	s := session(t, "direct", "")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, s.MediaURL("http://example.invalid/audio"), 302)
+	}))
+	defer srv.Close()
+	if got := s.ResolvePlaybackFallback(t.Context(), srv.URL); got.Kind != "network-error" {
+		t.Fatal(got)
+	}
+}

@@ -80,12 +80,12 @@ func checkLoopbackRequest(w http.ResponseWriter, req *http.Request, base string)
 	return true
 }
 
-func newRelay(t *http.Transport) (*relay, error) {
+func (s *Session) newRelay() (*relay, error) {
 	// Streams have no overall deadline; header waits remain bounded.
-	t = t.Clone()
+	t := s.Transport.Clone()
 	t.ResponseHeaderTimeout = 15 * time.Second
 	r := &relay{
-		client:       &http.Client{Transport: t},
+		client:       &http.Client{Transport: t, CheckRedirect: s.checkMediaRedirect},
 		types:        make(map[string]*resourceType),
 		probeTimeout: defaultProbeTimeout,
 	}
