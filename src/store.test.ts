@@ -184,7 +184,13 @@ describe("radio store", () => {
     useRadio.setState({ source: "history" });
     change({ kind: "history" });
     expect(Service.search).toHaveBeenLastCalledWith(expect.objectContaining({ source: "history" }));
+    const stale = deferred<Awaited<ReturnType<typeof Service.getStatus>>>();
+    vi.mocked(Service.getStatus).mockReturnValueOnce(stale.promise);
+    vi.mocked(events.syncDone.on).mock.calls[0]![0]({ error: "", total: 1, phase: "full", userRequested: false });
     vi.mocked(events.syncStarted.on).mock.calls[0]![0](true);
+    stale.resolve({ ...useRadio.getState().status!, syncing: false, lastStationUUID: station.stationuuid });
+    await Promise.resolve();
+    expect(useRadio.getState().status?.lastStationUUID).toBe("");
     expect(useRadio.getState().status?.syncing).toBe(true);
   });
 

@@ -285,6 +285,7 @@ function applyExplicitEpisodeMark(episodeIds: string[], played: boolean): void {
     };
   });
 }
+let catalogRevision = 0;
 let playbackRetry: { station: Station } | null = null;
 
 function reportPlayback(send: () => Promise<void>) {
@@ -1666,6 +1667,7 @@ export const useRadio = create<RadioState>((set, get) => ({
   },
 
   syncNow: () => {
+    catalogRevision++;
     set((s) => ({ syncProgress: null, status: s.status ? { ...s.status, syncing: true } : s.status }));
     Service.syncNow().catch((e) => {
       set((s) => ({ status: s.status ? { ...s.status, syncing: false } : s.status }));
@@ -1864,6 +1866,7 @@ export const useRadio = create<RadioState>((set, get) => ({
     events.icyMeta.on(applyMetadata);
     events.radioLibraryChanged?.on(({ kind, stationUuid }) => {
       if (kind === "removed" && stationUuid) {
+        catalogRevision++;
         if (favoriteReads.has("playback")) removedDuringPlaybackRead.add(stationUuid);
         if (playbackRetry?.station.stationuuid === stationUuid) playbackRetry = null;
         set((s) => ({
@@ -1874,10 +1877,12 @@ export const useRadio = create<RadioState>((set, get) => ({
       if (kind !== "history" || get().source === "history") void get().refresh(true);
     });
     events.syncStarted?.on(() => {
+      catalogRevision++;
       set((s) => ({ syncProgress: null, status: s.status ? { ...s.status, syncing: true } : s.status }));
     });
     events.syncProgress.on((p: Progress) => set({ syncProgress: p }));
     events.syncDone.on((r: SyncResult) => {
+      const revision = ++catalogRevision;
       if (r.error) notifyError(r.error, () => get().syncNow(), r.userRequested ? "action" : "background");
       set((s) => ({
         syncProgress: null,
@@ -1887,7 +1892,9 @@ export const useRadio = create<RadioState>((set, get) => ({
       if (!r.error) {
         // Silent background refresh avoids wiping the current list mid-scroll.
         void get().refresh(true);
-        void Service.getStatus().then((status) => set({ status })).catch(() => {});
+        void Service.getStatus().then((status) => {
+          if (revision === catalogRevision) set({ status });
+        }).catch(() => {});
       }
     });
 
@@ -1911,7 +1918,9 @@ export const useRadio = create<RadioState>((set, get) => ({
     try {
       await useSettings.getState().load();
       const resume = useSettings.getState().value.resume;
-      const status = await Service.getStatus();
+      const revision = catalogRevision;
+      let status = await Service.getStatus();
+      if (revision !== catalogRevision) status = await Service.getStatus();
       if (!volumeTouched) {
         let volume = status.volume;
         try {

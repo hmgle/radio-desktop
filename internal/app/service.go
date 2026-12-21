@@ -585,6 +585,20 @@ func (s *Service) SetVolume(volume int) error {
 	return s.store.SetMeta("pref_volume", strconv.Itoa(volume))
 }
 
+// Match the writer lock so a status request cannot mix two selections.
+func (s *Service) lastSelection() (station, episode, kind string, err error) {
+	s.lastStationMu.Lock()
+	defer s.lastStationMu.Unlock()
+	if station, _, err = s.store.GetMeta("pref_last_station"); err != nil {
+		return
+	}
+	if episode, _, err = s.store.GetMeta("pref_last_episode"); err != nil {
+		return
+	}
+	kind, _, err = s.store.GetMeta("pref_last_media_kind")
+	return
+}
+
 // GetStatus returns the startup snapshot: volume, last station, sync state.
 func (s *Service) GetStatus() (Status, error) {
 	vol := defaultVolume
@@ -595,13 +609,17 @@ func (s *Service) GetStatus() (Status, error) {
 			vol = min(100, max(0, n))
 		}
 	}
-	lastUUID, _, _ := s.store.GetMeta("pref_last_station")
-	lastEpisodeID, _, _ := s.store.GetMeta("pref_last_episode")
-	lastMediaKind, _, _ := s.store.GetMeta("pref_last_media_kind")
+	lastUUID, lastEpisodeID, lastMediaKind, err := s.lastSelection()
+	if err != nil {
+		return Status{}, err
+	}
 	if lastMediaKind != "podcast" {
 		lastMediaKind = "radio"
 	}
-	lastSource, _, _ := s.store.GetMeta("pref_last_source")
+	lastSource, _, err := s.store.GetMeta("pref_last_source")
+	if err != nil {
+		return Status{}, err
+	}
 	if !validSource(lastSource) {
 		lastSource = "all"
 	}
@@ -609,7 +627,10 @@ func (s *Service) GetStatus() (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	lastSync, _ := s.lastSyncTime()
+	lastSync, err := s.lastSyncTime()
+	if err != nil {
+		return Status{}, err
+	}
 	var lastSyncAt int64
 	if !lastSync.IsZero() {
 		lastSyncAt = lastSync.Unix()

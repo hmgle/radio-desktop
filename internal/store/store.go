@@ -637,9 +637,18 @@ func (s *Store) AddFavorite(uuid string) error {
 	if strings.TrimSpace(uuid) == "" {
 		return errors.New("store: station ID cannot be empty")
 	}
-	_, err := s.db.Exec("INSERT INTO favorites(uuid, created_at) VALUES(?, ?) ON CONFLICT(uuid) DO NOTHING",
-		uuid, time.Now().Unix())
-	return err
+	// A delayed GUI write must not recreate a favorite after custom removal.
+	res, err := s.db.Exec("INSERT INTO favorites(uuid, created_at) SELECT uuid, ?2 FROM stations WHERE uuid = ?1 ON CONFLICT(uuid) DO NOTHING", uuid, time.Now().Unix())
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n > 0 {
+		return err
+	}
+	if exists, err := s.IsFavorite(uuid); err != nil || exists {
+		return err
+	}
+	return errors.New("store: station not found")
 }
 
 // RemoveFavorite unmarks a station.

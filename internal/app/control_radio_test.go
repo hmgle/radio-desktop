@@ -1,9 +1,10 @@
 package app
 
 import (
+	"testing"
+
 	"radio-desktop/internal/control"
 	"radio-desktop/internal/model"
-	"testing"
 )
 
 func TestRemovePlayingCustomStation(t *testing.T) {
@@ -26,6 +27,12 @@ func TestRemovePlayingCustomStation(t *testing.T) {
 	status, err := s.GetStatus()
 	if err != nil || status.LastStationUUID != "" {
 		t.Fatal(status, err)
+	}
+	if err = s.AddFavorite(id); err == nil {
+		t.Fatal("delayed favorite accepted after removal")
+	}
+	if favorite, err := s.store.IsFavorite(id); err != nil || favorite {
+		t.Fatal(favorite, err)
 	}
 	if err = s.ReportStarted(id); err != nil {
 		t.Fatal(err)
