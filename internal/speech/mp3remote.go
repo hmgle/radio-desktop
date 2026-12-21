@@ -2,7 +2,6 @@ package speech
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -416,7 +415,7 @@ func (d *remoteMP3Decoder) seekStream(ctx context.Context, wantStart, targetSrc 
 			d.closeStream()
 			return err
 		}
-		idx, entry, raw, err := sc.nextFrame()
+		idx, entry, rawView, err := sc.nextFrame()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				if serr := sc.transportErr(); serr != nil {
@@ -437,9 +436,15 @@ func (d *remoteMP3Decoder) seekStream(ctx context.Context, wantStart, targetSrc 
 			}
 			return err
 		}
-		tail = append(tail, scannedFrame{idx: idx, raw: raw})
-		if len(tail) > mp3SeekPreroll+1 {
-			tail = tail[len(tail)-(mp3SeekPreroll+1):]
+		// Only retain copies of the final mp3SeekPreroll+1 frames near targetSrc;
+		// earlier frames during long scans allocate zero bytes.
+		if entry.startSample+int64(entry.samples)*(mp3SeekPreroll+2) > targetSrc {
+			cp := make([]byte, len(rawView))
+			copy(cp, rawView)
+			tail = append(tail, scannedFrame{idx: idx, raw: cp})
+			if len(tail) > mp3SeekPreroll+1 {
+				tail = tail[len(tail)-(mp3SeekPreroll+1):]
+			}
 		}
 		if entry.startSample+int64(entry.samples) > targetSrc {
 			targetIdx = idx
@@ -514,7 +519,7 @@ func (d *remoteMP3Decoder) initDecoderOnScanner(ctx context.Context, st mediaStr
 		return err
 	}
 
-	d.stream = st
+	d.setStream(st)
 	d.scanner = sc
 	d.feeder = feeder
 	d.dec = dec
@@ -596,16 +601,7 @@ func (d *remoteMP3Decoder) advanceSamples(ctx context.Context, count int64, dst 
 		}
 		if n > 0 {
 			aligned := n - (n % 4) // S16LE stereo = 4 bytes/frame
-			nSamples := aligned / 2
-			if cap(d.f32Scratch) < nSamples {
-				d.f32Scratch = make([]float32, nSamples)
-			}
-			f32 := d.f32Scratch[:nSamples]
-			for i := range nSamples {
-				v := int16(binary.LittleEndian.Uint16(d.pcmScratch[i*2 : i*2+2]))
-				f32[i] = float32(v) / 32768.0
-			}
-			outBuf = d.rs.push(outBuf[:0], f32)
+			outBuf = d.rs.pushStereoS16LE(outBuf[:0], d.pcmScratch[:aligned])
 		} else {
 			outBuf = outBuf[:0]
 		}
@@ -742,11 +738,13 @@ func (s *mp3FrameScanner) nextFrame() (int, mp3FrameEntry, []byte, error) {
 				s.streamPos++
 				continue
 			}
+		} else if !s.atBoundary && s.avail() >= 3 && s.buf[s.bufPos] == 'T' && s.buf[s.bufPos+1] == 'A' && s.buf[s.bufPos+2] == 'G' {
+			return -1, mp3FrameEntry{}, nil, io.EOF
 		}
 
 		frameOff := s.streamPos
-		raw := make([]byte, hdr.frameSize)
-		copy(raw, s.buf[s.bufPos:s.bufPos+hdr.frameSize])
+		// Return a zero-copy view into s.buf; valid until the next fill().
+		raw := s.buf[s.bufPos : s.bufPos+hdr.frameSize]
 		s.bufPos += hdr.frameSize
 		s.streamPos += int64(hdr.frameSize)
 		s.atBoundary = true
@@ -757,9 +755,10 @@ func (s *mp3FrameScanner) nextFrame() (int, mp3FrameEntry, []byte, error) {
 }
 
 type mp3FrameFeeder struct {
-	scanner *mp3FrameScanner
-	pending []byte
-	sticky  error
+	scanner  *mp3FrameScanner
+	pending  []byte
+	frameBuf []byte
+	sticky   error
 }
 
 func (f *mp3FrameFeeder) Read(p []byte) (int, error) {
@@ -783,7 +782,11 @@ func (f *mp3FrameFeeder) Read(p []byte) (int, error) {
 			f.sticky = err
 			return 0, err
 		}
-		f.pending = raw
+		if len(raw) <= len(p) {
+			return copy(p, raw), nil
+		}
+		f.frameBuf = append(f.frameBuf[:0], raw...)
+		f.pending = f.frameBuf
 	}
 	n := copy(p, f.pending)
 	f.pending = f.pending[n:]

@@ -233,10 +233,24 @@ func (c *VerificationCache) validAt(ctx context.Context, filePath string, spec M
 	return true, nil
 }
 
-func (c *VerificationCache) verify(ctx context.Context, dataDir, modelID string) error {
-	return verifyWith(dataDir, modelID, func(p string, spec ModelFile) (bool, error) {
-		return c.valid(ctx, p, spec)
-	})
+func (c *VerificationCache) deletePrefix(prefix string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	for k := range c.files {
+		if strings.HasPrefix(k, prefix) {
+			delete(c.files, k)
+		}
+	}
+	c.mu.Unlock()
+}
+
+var sha256BufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 1<<20)
+		return &b
+	},
 }
 
 func filePresent(filePath string, spec ModelFile) (bool, error) {
@@ -272,7 +286,9 @@ func sha256File(ctx context.Context, filePath string) (string, error) {
 	}
 	defer f.Close()
 	h := sha256.New()
-	buf := make([]byte, 64*1024)
+	bufPtr := sha256BufPool.Get().(*[]byte)
+	defer sha256BufPool.Put(bufPtr)
+	buf := *bufPtr
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -289,26 +305,6 @@ func sha256File(ctx context.Context, filePath string) (string, error) {
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-func verifyWith(dataDir, modelID string, check func(filePath string, spec ModelFile) (bool, error)) error {
-	req, err := RequiredModels(modelID)
-	if err != nil {
-		return err
-	}
-	for _, m := range req {
-		for _, f := range m.Files {
-			p := modelFilePath(dataDir, m.ID, f.Path)
-			ok, err := check(p, f)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				return fmt.Errorf("%w: %s (%s)", ErrIntegrity, modelID, f.Path)
-			}
-		}
-	}
-	return nil
 }
 
 // Manager coordinates runtime setup, model downloads/verification, and
@@ -795,6 +791,7 @@ func (m *Manager) RemoveModelWithOutcome(cfg Config, modelID string) (bool, erro
 	if err := os.RemoveAll(dir); err != nil {
 		return false, err
 	}
+	m.cache.deletePrefix(dir + string(filepath.Separator))
 	return true, nil
 }
 
@@ -811,7 +808,22 @@ func (m *Manager) CheckAvailable(ctx context.Context, cfg Config) error {
 	if err := m.checkRuntime(ctx, cfg, true); err != nil {
 		return err
 	}
-	return verifyWith(cfg.DataDir, cfg.Model, filePresent)
+	req, err := m.required(cfg.Model)
+	if err != nil {
+		return err
+	}
+	for _, spec := range req {
+		for _, f := range spec.Files {
+			ok, err := filePresent(modelFilePath(cfg.DataDir, spec.ID, f.Path), f)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("%w: %s (%s)", ErrIntegrity, cfg.Model, f.Path)
+			}
+		}
+	}
+	return nil
 }
 
 // PrepareRuntime acquires a shared resource lock, validates the runtime, and
@@ -882,12 +894,15 @@ func newDownloadHTTPClient(rt http.RoundTripper) *http.Client {
 }
 
 func partialSize(p string) (int64, error) {
-	info, err := os.Stat(p)
+	info, err := os.Lstat(p)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return 0, nil
 		}
 		return 0, err
+	}
+	if !info.Mode().IsRegular() {
+		return 0, nil
 	}
 	return info.Size(), nil
 }
@@ -1102,6 +1117,8 @@ func downloadModelBody(ctx context.Context, cfg Config, client *http.Client, mod
 	}
 
 	buf := make([]byte, 64*1024)
+	var hasher = sha256.New()
+	hashInline := have == 0
 	lastReport := time.Now().Add(-time.Second)
 	for {
 		if err := ctx.Err(); err != nil {
@@ -1111,10 +1128,16 @@ func downloadModelBody(ctx context.Context, cfg Config, client *http.Client, mod
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
 			if have+int64(n) > spec.Size {
+				_ = out.Close()
+				out = nil
+				_ = os.Remove(part)
 				return errors.New("model download exceeds manifest size")
 			}
 			if _, werr := out.Write(buf[:n]); werr != nil {
 				return werr
+			}
+			if hashInline {
+				_, _ = hasher.Write(buf[:n])
 			}
 			have += int64(n)
 			if onProgress != nil && time.Since(lastReport) >= 250*time.Millisecond {
@@ -1147,9 +1170,14 @@ func downloadModelBody(ctx context.Context, cfg Config, client *http.Client, mod
 	if have != spec.Size {
 		return fmt.Errorf("model download truncated: %d/%d", have, spec.Size)
 	}
-	ok, err := fileValid(ctx, part, spec)
-	if err != nil {
-		return err
+	var ok bool
+	if hashInline {
+		ok = hex.EncodeToString(hasher.Sum(nil)) == spec.SHA256
+	} else {
+		ok, err = fileValid(ctx, part, spec)
+		if err != nil {
+			return err
+		}
 	}
 	if !ok {
 		_ = os.Remove(part)

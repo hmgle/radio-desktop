@@ -164,6 +164,9 @@ func decodeChunkFFmpeg(ctx context.Context, cfg Config, input string, startMs, d
 		return nil, errors.New("invalid decoded audio window")
 	}
 	chunk.DurationMs = size / 64
+	if chunk.DurationMs == 0 && size > 0 {
+		chunk.DurationMs = 1
+	}
 	// FFmpeg fast-seeking (-ss before -i) on codecs such as HE-AAC (SBR) can
 	// legitimately decode tens of milliseconds to ~1s less than -t in the middle
 	// of a long file. Never infer EOF from small shortfalls; only confirm EOF
@@ -247,13 +250,16 @@ type eventResult struct {
 // across bounded seekable audio windows, streaming segments as soon as each
 // utterance decodes.
 type ChunkRecognizer struct {
-	cmd       *exec.Cmd
-	stdin     io.WriteCloser
-	events    <-chan eventResult
-	stderrCh  <-chan []byte
-	lock      *ResourceLock
-	closeOnce sync.Once
-	reapOnce  sync.Once
+	cmd        *exec.Cmd
+	stdin      io.WriteCloser
+	events     <-chan eventResult
+	stderrCh   <-chan []byte
+	stderrOnce sync.Once
+	stderrText string
+	poisoned   bool
+	lock       *ResourceLock
+	closeOnce  sync.Once
+	reapOnce   sync.Once
 }
 
 // StartChunkRecognizer prepares the speech runtime, verifies the model, and
@@ -446,17 +452,26 @@ func (r *ChunkRecognizer) reapProcess() {
 
 func (r *ChunkRecognizer) collectStderr() string {
 	r.reapProcess()
-	if r.stderrCh == nil {
-		return ""
-	}
-	data := <-r.stderrCh
-	r.stderrCh = nil
-	return CleanText(RedactURLs(string(data)))
+	r.stderrOnce.Do(func() {
+		if r.stderrCh != nil {
+			data := <-r.stderrCh
+			r.stderrText = CleanText(RedactURLs(string(data)))
+		}
+	})
+	return r.stderrText
 }
 
 // Recognize sends one decoded PCM window to the warm worker and invokes onSegment
 // for every non-empty recognized utterance before the window completes.
-func (r *ChunkRecognizer) Recognize(ctx context.Context, chunk *DecodedChunk, onSegment func(Segment) error) error {
+func (r *ChunkRecognizer) Recognize(ctx context.Context, chunk *DecodedChunk, onSegment func(Segment) error) (retErr error) {
+	if r.poisoned {
+		return errors.New("speech worker desynchronized after prior error")
+	}
+	defer func() {
+		if retErr != nil {
+			r.poisoned = true
+		}
+	}()
 	if chunk == nil || chunk.Path == "" {
 		return errors.New("missing decoded audio chunk")
 	}
@@ -483,7 +498,7 @@ func (r *ChunkRecognizer) Recognize(ctx context.Context, chunk *DecodedChunk, on
 		case "decoding", "listening":
 			continue
 		case "segment":
-			if ev.EndMs <= ev.StartMs || ev.EndMs > chunk.DurationMs+32 {
+			if ev.EndMs <= ev.StartMs || ev.EndMs > chunk.DurationMs+33 {
 				return errors.New("invalid speech segment time range")
 			}
 			text := CleanText(ev.Text)
@@ -520,11 +535,7 @@ func (r *ChunkRecognizer) Close() error {
 		if r.stdin != nil {
 			_ = r.stdin.Close()
 		}
-		r.reapProcess()
-		if r.stderrCh != nil {
-			<-r.stderrCh
-			r.stderrCh = nil
-		}
+		r.collectStderr()
 		if r.lock != nil {
 			r.lock.Unlock()
 			r.lock = nil

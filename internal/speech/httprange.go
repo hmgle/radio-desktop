@@ -101,8 +101,9 @@ type httpRangeReader struct {
 	lastReadErr   error
 
 	// Block LRU cache for Range-capable servers.
-	blocks map[int64]*rangeBlock
-	tick   uint64
+	blocks   map[int64]*rangeBlock
+	tick     uint64
+	spoolBuf []byte
 
 	// On-demand spool for servers that do not support Range.
 	spoolFile  *os.File
@@ -378,7 +379,10 @@ func (r *httpRangeReader) ensureSpooled(target int64) error {
 		r.spoolErr = wrapMediaNetworkErr("truncated HTTP response", io.ErrUnexpectedEOF)
 		return r.spoolErr
 	}
-	buf := make([]byte, 64*1024)
+	if len(r.spoolBuf) == 0 {
+		r.spoolBuf = make([]byte, 64*1024)
+	}
+	buf := r.spoolBuf
 	for r.spoolLen < target && !r.spoolDone {
 		if err := r.ctx.Err(); err != nil {
 			return err
@@ -389,7 +393,9 @@ func (r *httpRangeReader) ensureSpooled(target int64) error {
 		n, rerr := readBodyOnce(r.ctx, r.liveResp.Body, cancel, buf)
 		if n > 0 {
 			if r.spoolLen+int64(n) > maxNoRangeSpoolLen {
-				return fmt.Errorf("%w: non-range media exceeds %d bytes", errNeedsFFmpeg, maxNoRangeSpoolLen)
+				r.closeLiveResp()
+				r.spoolErr = fmt.Errorf("%w: non-range media exceeds %d bytes", errNeedsFFmpeg, maxNoRangeSpoolLen)
+				return r.spoolErr
 			}
 			if _, werr := r.spoolFile.WriteAt(buf[:n], r.spoolLen); werr != nil {
 				return werr
@@ -628,6 +634,15 @@ func (r *httpRangeReader) getBlock(blkIdx int64) (*rangeBlock, error) {
 }
 
 func (r *httpRangeReader) putBlock(idx int64, data []byte) {
+	if r.blocks == nil {
+		r.blocks = make(map[int64]*rangeBlock)
+	}
+	r.tick++
+	if existing, ok := r.blocks[idx]; ok {
+		existing.data = data
+		existing.tick = r.tick
+		return
+	}
 	if len(r.blocks) >= rangeMaxBlocks {
 		var oldestKey int64
 		var oldestTick uint64 = ^uint64(0)
@@ -639,7 +654,6 @@ func (r *httpRangeReader) putBlock(idx int64, data []byte) {
 		}
 		delete(r.blocks, oldestKey)
 	}
-	r.tick++
 	r.blocks[idx] = &rangeBlock{data: data, tick: r.tick}
 }
 
@@ -1032,12 +1046,21 @@ func looksLikeHLSPlaylist(b []byte) bool {
 
 // readBodyOnce reads once from an HTTP response body with both caller-context
 // cancellation and a per-read idle stall timeout watchdog.
+// A finished atomic latch guarantees that once body.Read returns normally, a
+// concurrently firing timeout or cancellation callback cannot close the live body.
 func readBodyOnce(ctx context.Context, body io.ReadCloser, reqCancel context.CancelFunc, p []byte) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
+	var finished atomic.Bool
 	var timedOut atomic.Bool
-	abort := func() {
+	abort := func(isTimeout bool) {
+		if !finished.CompareAndSwap(false, true) {
+			return
+		}
+		if isTimeout {
+			timedOut.Store(true)
+		}
 		if reqCancel != nil {
 			reqCancel()
 		}
@@ -1045,24 +1068,27 @@ func readBodyOnce(ctx context.Context, body io.ReadCloser, reqCancel context.Can
 			_ = body.Close()
 		}
 	}
-	stopCtx := context.AfterFunc(ctx, abort)
+	stopCtx := context.AfterFunc(ctx, func() { abort(false) })
 	var timer *time.Timer
 	if timeout := httpMediaReadTimeout; timeout > 0 {
-		timer = time.AfterFunc(timeout, func() {
-			timedOut.Store(true)
-			abort()
-		})
+		timer = time.AfterFunc(timeout, func() { abort(true) })
 	}
 	n, err := body.Read(p)
+	won := finished.CompareAndSwap(false, true)
 	if timer != nil {
 		timer.Stop()
 	}
 	stopCtx()
+	if !won {
+		if ctx.Err() != nil {
+			return n, ctx.Err()
+		}
+		if timedOut.Load() {
+			return n, wrapMediaNetworkErr("media read timed out", ErrTimeout)
+		}
+	}
 	if ctx.Err() != nil {
 		return n, ctx.Err()
-	}
-	if timedOut.Load() {
-		return n, wrapMediaNetworkErr("media read timed out", ErrTimeout)
 	}
 	return n, err
 }

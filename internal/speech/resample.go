@@ -282,10 +282,63 @@ func (r *monoResampler) drain(dst []float32, _ bool) []float32 {
 	return dst
 }
 
+// pushStereoS16LE fuses stereo S16LE decoding, mono downmix, and resampling
+// directly into r.buf without an intermediate stereo float32 buffer or NaN checks.
+func (r *monoResampler) pushStereoS16LE(dst []float32, pcm []byte) []float32 {
+	frames := len(pcm) / 4
+	if frames == 0 {
+		return dst
+	}
+	const inv65536 = float32(1.0 / 65536.0)
+	if r.srcRate == targetSampleRate {
+		start := len(dst)
+		if cap(dst)-start < frames {
+			grown := make([]float32, start, start+frames)
+			copy(grown, dst)
+			dst = grown
+		}
+		dst = dst[:start+frames]
+		_ = pcm[frames*4-1]
+		for i := range frames {
+			o := i * 4
+			l := int32(int16(binary.LittleEndian.Uint16(pcm[o : o+2])))
+			ri := int32(int16(binary.LittleEndian.Uint16(pcm[o+2 : o+4])))
+			dst[start+i] = float32(l+ri) * inv65536
+		}
+		return dst
+	}
+	start := len(r.buf)
+	if cap(r.buf)-start < frames {
+		grown := make([]float32, start, max(start+frames, cap(r.buf)*2))
+		copy(grown, r.buf)
+		r.buf = grown
+	}
+	r.buf = r.buf[:start+frames]
+	_ = pcm[frames*4-1]
+	for i := range frames {
+		o := i * 4
+		l := int32(int16(binary.LittleEndian.Uint16(pcm[o : o+2])))
+		ri := int32(int16(binary.LittleEndian.Uint16(pcm[o+2 : o+4])))
+		r.buf[start+i] = float32(l+ri) * inv65536
+	}
+	return r.drain(dst, false)
+}
+
 func dot4(a, b []float32) float32 {
-	var s0, s1, s2, s3 float32
 	n := len(a)
+	if n == 0 {
+		return 0
+	}
+	_ = a[n-1]
+	_ = b[n-1]
+	var s0, s1, s2, s3 float32
 	i := 0
+	for ; i+7 < n; i += 8 {
+		s0 += a[i]*b[i] + a[i+4]*b[i+4]
+		s1 += a[i+1]*b[i+1] + a[i+5]*b[i+5]
+		s2 += a[i+2]*b[i+2] + a[i+6]*b[i+6]
+		s3 += a[i+3]*b[i+3] + a[i+7]*b[i+7]
+	}
 	for ; i+3 < n; i += 4 {
 		s0 += a[i] * b[i]
 		s1 += a[i+1] * b[i+1]
@@ -295,6 +348,28 @@ func dot4(a, b []float32) float32 {
 	sum := (s0 + s1) + (s2 + s3)
 	for ; i < n; i++ {
 		sum += a[i] * b[i]
+	}
+	return sum
+}
+
+// dotSymmetric exploits exact Hann-sinc symmetry for frac==0 (den==1, e.g.
+// 48kHz/32kHz -> 16kHz): ker[hw-1-j] == ker[hw-1+j] and ker[2*hw-1] == 0.
+func dotSymmetric(a, ker []float32, hw int) float32 {
+	_ = a[2*hw-2]
+	_ = ker[2*hw-2]
+	c := hw - 1
+	var s0, s1, s2, s3 float32
+	sum := a[c] * ker[c]
+	j := 1
+	for ; j+3 < hw; j += 4 {
+		s0 += (a[c-j] + a[c+j]) * ker[c+j]
+		s1 += (a[c-j-1] + a[c+j+1]) * ker[c+j+1]
+		s2 += (a[c-j-2] + a[c+j+2]) * ker[c+j+2]
+		s3 += (a[c-j-3] + a[c+j+3]) * ker[c+j+3]
+	}
+	sum += (s0 + s1) + (s2 + s3)
+	for ; j < hw; j++ {
+		sum += (a[c-j] + a[c+j]) * ker[c+j]
 	}
 	return sum
 }
@@ -327,7 +402,7 @@ func (r *monoResampler) drainUntil(dst []float32, limit int) []float32 {
 			ker := table[:taps]
 			for intPos < limit {
 				base := intPos - hw + 1
-				out := clampFiniteFloat32(dot4(buf[base:base+taps], ker))
+				out := clampFiniteFloat32(dotSymmetric(buf[base:base+taps], ker, hw))
 				dst = append(dst, out)
 				intPos += stepWhole
 			}
@@ -351,6 +426,14 @@ func (r *monoResampler) drainUntil(dst []float32, limit int) []float32 {
 	}
 
 	limitF := float64(limit)
+	if r.pos < limitF {
+		est := int((limitF-r.pos)/r.ratio) + 1
+		if cap(dst)-len(dst) < est {
+			grown := make([]float32, len(dst), len(dst)+est)
+			copy(grown, dst)
+			dst = grown
+		}
+	}
 	for r.pos < limitF {
 		center := int(math.Floor(r.pos))
 		frac := r.pos - float64(center)
@@ -374,12 +457,14 @@ func (r *monoResampler) drainUntil(dst []float32, limit int) []float32 {
 }
 
 // overlapRing retains the most recent 16 kHz mono samples from a streaming
-// decoder so adjacent progressive windows (which overlap by 1s of VAD context)
-// reuse already-decoded samples without re-seeking or re-fetching.
+// decoder in a true O(len(s)) circular buffer so adjacent progressive windows
+// reuse already-decoded samples with zero sliding-window memmove overhead.
 type overlapRing struct {
 	maxSamples int
 	startSamp  int64
-	samples    []float32
+	head       int
+	count      int
+	buf        []float32
 }
 
 func newOverlapRing(maxSamples int) *overlapRing {
@@ -388,28 +473,47 @@ func newOverlapRing(maxSamples int) *overlapRing {
 
 func (o *overlapRing) reset(startSamp int64) {
 	o.startSamp = startSamp
-	o.samples = o.samples[:0]
+	o.head = 0
+	o.count = 0
 }
 
 func (o *overlapRing) endSamp() int64 {
-	return o.startSamp + int64(len(o.samples))
+	return o.startSamp + int64(o.count)
 }
 
 func (o *overlapRing) append(s []float32) {
-	if len(s) == 0 {
+	if len(s) == 0 || o.maxSamples <= 0 {
 		return
 	}
-	o.samples = append(o.samples, s...)
-	if len(o.samples) > o.maxSamples {
-		drop := len(o.samples) - o.maxSamples
-		copy(o.samples, o.samples[drop:])
-		o.samples = o.samples[:o.maxSamples]
+	if len(o.buf) < o.maxSamples {
+		o.buf = make([]float32, o.maxSamples)
+	}
+	if len(s) >= o.maxSamples {
+		drop := int64(o.count + len(s) - o.maxSamples)
+		copy(o.buf, s[len(s)-o.maxSamples:])
+		o.startSamp += drop
+		o.head = 0
+		o.count = o.maxSamples
+		return
+	}
+	writePos := (o.head + o.count) % o.maxSamples
+	first := min(len(s), o.maxSamples-writePos)
+	copy(o.buf[writePos:writePos+first], s[:first])
+	if first < len(s) {
+		copy(o.buf[:len(s)-first], s[first:])
+	}
+	if o.count+len(s) > o.maxSamples {
+		drop := o.count + len(s) - o.maxSamples
+		o.head = (o.head + drop) % o.maxSamples
 		o.startSamp += int64(drop)
+		o.count = o.maxSamples
+	} else {
+		o.count += len(s)
 	}
 }
 
 func (o *overlapRing) contains(sampleIdx int64) bool {
-	return len(o.samples) > 0 && sampleIdx >= o.startSamp && sampleIdx <= o.endSamp()
+	return o.count > 0 && sampleIdx >= o.startSamp && sampleIdx <= o.endSamp()
 }
 
 func (o *overlapRing) sliceFrom(sampleIdx int64) []float32 {
@@ -417,8 +521,17 @@ func (o *overlapRing) sliceFrom(sampleIdx int64) []float32 {
 		return nil
 	}
 	off := int(sampleIdx - o.startSamp)
-	out := make([]float32, len(o.samples)-off)
-	copy(out, o.samples[off:])
+	n := o.count - off
+	out := make([]float32, n)
+	if n == 0 {
+		return out
+	}
+	start := (o.head + off) % o.maxSamples
+	first := min(n, o.maxSamples-start)
+	copy(out[:first], o.buf[start:start+first])
+	if first < n {
+		copy(out[first:], o.buf[:n-first])
+	}
 	return out
 }
 

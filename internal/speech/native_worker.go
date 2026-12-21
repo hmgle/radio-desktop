@@ -293,10 +293,11 @@ func processPCMFile(
 		return nil
 	}
 
+	br := bufio.NewReaderSize(f, 64*1024)
 	rawBuf := make([]byte, nativeVADWindow*4)
 	frame := make([]float32, nativeVADWindow)
 	for {
-		nBytes, rerr := io.ReadFull(f, rawBuf)
+		nBytes, rerr := io.ReadFull(br, rawBuf)
 		if nBytes > 0 {
 			if nBytes%4 != 0 {
 				return errors.New("truncated PCM sample")
@@ -304,7 +305,7 @@ func processPCMFile(
 			nSamples := nBytes / 4
 			for i := range nSamples {
 				v := math.Float32frombits(binary.LittleEndian.Uint32(rawBuf[i*4 : i*4+4]))
-				if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+				if v-v != 0 {
 					return errors.New("invalid PCM sample")
 				}
 				frame[i] = v

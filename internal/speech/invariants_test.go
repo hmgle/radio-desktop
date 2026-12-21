@@ -248,3 +248,50 @@ func TestInvariantV6_ResamplerBoundsAndAccuracy(t *testing.T) {
 		}
 	}
 }
+
+func TestInvariantSP1_PutBlockOverwriteAtCapacityDoesNotEvictOtherBlock(t *testing.T) {
+	r := &httpRangeReader{blocks: make(map[int64]*rangeBlock)}
+	for i := int64(0); i < rangeMaxBlocks; i++ {
+		r.putBlock(i, []byte{byte(i)})
+	}
+	// Overwriting an existing block at capacity must not evict block 0.
+	r.putBlock(1, []byte{99})
+	if len(r.blocks) != rangeMaxBlocks {
+		t.Fatalf("len(blocks) = %d, want %d", len(r.blocks), rangeMaxBlocks)
+	}
+	if _, ok := r.blocks[0]; !ok {
+		t.Fatal("overwriting existing block at capacity evicted unrelated block 0")
+	}
+	// Post-close putBlock must not panic on nil map.
+	_ = r.Close()
+	r.putBlock(0, []byte{1})
+}
+
+func TestInvariantSP2_CircularOverlapRingMatchesExactWindow(t *testing.T) {
+	ring := newOverlapRing(8)
+	ring.reset(100)
+	// Append in irregular chunks wrapping around the circular buffer multiple times.
+	var next float32 = 100
+	for _, n := range []int{3, 4, 5, 2, 10, 3} {
+		chunk := make([]float32, n)
+		for i := range chunk {
+			chunk[i] = next
+			next++
+		}
+		ring.append(chunk)
+	}
+	wantEnd := int64(next)
+	wantStart := wantEnd - 8
+	if ring.startSamp != wantStart || ring.endSamp() != wantEnd {
+		t.Fatalf("ring range [%d, %d), want [%d, %d)", ring.startSamp, ring.endSamp(), wantStart, wantEnd)
+	}
+	got := ring.sliceFrom(wantStart + 3)
+	if len(got) != 5 {
+		t.Fatalf("len(sliceFrom) = %d, want 5", len(got))
+	}
+	for i, v := range got {
+		if v != float32(wantStart+3+int64(i)) {
+			t.Fatalf("got[%d] = %v, want %v", i, v, float32(wantStart+3+int64(i)))
+		}
+	}
+}

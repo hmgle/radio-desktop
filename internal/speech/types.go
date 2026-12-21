@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -179,25 +180,10 @@ func ValidateLanguage(modelID, lang string) error {
 	if lang == "" {
 		lang = DefaultLanguage
 	}
-	switch modelID {
-	case "qwen3-asr-0.6b-int8":
-		if lang != "auto" {
-			return ErrSettings
-		}
-		return nil
-	case "sensevoice-small-yue-int8":
-		if lang != "yue" {
-			return ErrSettings
-		}
-		return nil
-	default:
-		switch lang {
-		case "auto", "zh", "yue", "en", "ja", "ko":
-			return nil
-		default:
-			return ErrSettings
-		}
+	if !slices.Contains(modelLanguages(modelID), lang) {
+		return ErrSettings
 	}
+	return nil
 }
 
 // ValidateMirrorURL validates an optional HTTP(S) base URL for model downloads.
