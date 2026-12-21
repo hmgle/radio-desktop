@@ -786,6 +786,7 @@ export interface SyncResult {
 }
 
 export interface TaskProgress {
+  taskId?: number;
   revision: number;
   kind: string;
   modelId?: string;

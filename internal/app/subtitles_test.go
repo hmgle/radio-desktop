@@ -496,10 +496,10 @@ func TestSubtitleBusyRaceAndShutdownWaitsForCleanup(t *testing.T) {
 	if _, err := svc.PodcastStartTranscription(ep.ID, 0); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled after Close, got %v", err)
 	}
-	if err := svc.runSpeechTask("setup", "", func(context.Context, func(speech.TaskProgress)) error {
+	if _, err := svc.runSpeechTask("setup", "", func(context.Context, func(speech.TaskProgress)) error {
 		t.Fatal("work must not execute after Close")
 		return nil
-	}); !errors.Is(err, context.Canceled) {
+	}, false); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled for runSpeechTask after Close, got %v", err)
 	}
 }
@@ -883,5 +883,67 @@ func TestInvariantC7_DoneStateReadableRestartableAndFinalResetOrdered(t *testing
 	}
 	if len(events) < 3 || events[0] != "ep1:final-reset" || events[1] != "ep1:done" || events[2] != "ep2:final-reset" {
 		t.Fatalf("unexpected event order: %v", events)
+	}
+}
+
+func TestSpeechTaskReservationAndShutdown(t *testing.T) {
+	s, _, eps := setupPodcastTestService(t, []model.PodcastEpisode{{GUID: "test", URL: "https://example.org/ep.mp3"}})
+	started := make(chan struct{})
+	cleanup := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(cleanup) }) }
+	defer release()
+	first, err := s.runSpeechTask("setup", "", func(ctx context.Context, emit func(speech.TaskProgress)) error {
+		emit(speech.TaskProgress{Kind: "setup", Running: true, Stage: "downloading", DoneBytes: 42})
+		close(started)
+		<-ctx.Done()
+		<-cleanup
+		return ctx.Err()
+	}, true)
+	if err != nil || !first.Running || first.Stage != "starting" || first.TaskID == 0 {
+		t.Fatal(first, err)
+	}
+	<-started
+	p, _, requested := s.speechTaskSnapshot(true)
+	if !requested || p.TaskID != first.TaskID || p.Revision <= first.Revision || p.DoneBytes != 42 {
+		t.Fatal(p)
+	}
+	if _, _, again := s.speechTaskSnapshot(true); again {
+		t.Fatal("duplicate cancellation")
+	}
+	if !ShouldKeepRunning(s) {
+		t.Fatal("released reservation before cleanup")
+	}
+	if _, err := s.PodcastStartTranscription(eps[0].ID, 0); !errors.Is(err, speech.ErrBusy) {
+		t.Fatal(err)
+	}
+	for _, err := range []error{s.SpeechInstallModel(speech.DefaultModelID), s.SpeechSetupRuntime(), s.SpeechPrepare(""), s.SpeechRemoveModel(speech.DefaultModelID), s.SpeechVerifyModel(t.Context(), speech.DefaultModelID)} {
+		if !errors.Is(err, speech.ErrBusy) {
+			t.Fatal(err)
+		}
+	}
+	release()
+	Close(s)
+	if p := s.SpeechGetTaskProgress(); p.Running || p.Stage != "cancelled" || p.TaskID != first.TaskID {
+		t.Fatal(p)
+	}
+}
+
+func TestSpeechWritesRejectTranscriptionPreflight(t *testing.T) {
+	s, _, eps := setupPodcastTestService(t, []model.PodcastEpisode{{GUID: "test", URL: "https://example.org/ep.mp3"}})
+	s.subtitleCheckFn = func(context.Context, speech.Config) error {
+		if err := s.SpeechRemoveModel(speech.DefaultModelID); !errors.Is(err, podcast.ErrSubtitleBusy) {
+			t.Fatal(err)
+		}
+		if err := s.SpeechSetupRuntime(); !errors.Is(err, podcast.ErrSubtitleBusy) {
+			t.Fatal(err)
+		}
+		return speech.ErrRuntime
+	}
+	if _, err := s.PodcastStartTranscription(eps[0].ID, 0); !errors.Is(err, speech.ErrRuntime) {
+		t.Fatal(err)
+	}
+	if err := s.SpeechRemoveModel(speech.DefaultModelID); err != nil {
+		t.Fatal(err)
 	}
 }
