@@ -583,6 +583,11 @@ export interface Progress {
   accepted: number;
 }
 
+export interface RadioLibraryChange {
+  kind: string;
+  stationUuid?: string;
+}
+
 export interface SearchRequest {
   query: string;
   country: string;
@@ -1243,6 +1248,8 @@ export const events = {
   playbackRecovery: event<string>("playbackRecovery"),
   /** EventICYMeta carries ICY name/genre/title of the playing stream. */
   icyMeta: event<PlaybackMeta>("icyMeta"),
+  syncStarted: event<boolean>("syncStarted"),
+  radioLibraryChanged: event<RadioLibraryChange>("radioLibraryChanged"),
   /** EventSyncProgress reports catalog sync page progress. */
   syncProgress: event<Progress>("syncProgress"),
   /** EventSyncDone fires when a sync finishes (Error == "" on success). */

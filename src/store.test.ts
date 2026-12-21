@@ -81,6 +81,8 @@ vi.mock("./mygo", () => ({
       "playbackRecovery",
       "icyMeta",
       "syncProgress",
+      "radioLibraryChanged",
+      "syncStarted",
       "syncDone",
       "settingsChanged",
       "sleepTimerChanged",
@@ -161,6 +163,29 @@ describe("radio store", () => {
     const { player } = await import("./player");
     vi.mocked(events.playbackRecovery.on).mock.calls[0]![0]("resume");
     expect(player.recover).toHaveBeenCalledOnce();
+  });
+
+  it("refreshes external library edits and keeps a deleted playing stream detached", async () => {
+    const { Service, events } = await import("./mygo");
+    const { useRadio } = await import("./store");
+    const { player } = await import("./player");
+    vi.mocked(Service.getStatus).mockResolvedValue({ volume: 80, lastSource: "all", lastStationUUID: "", lastMediaKind: "radio", lastEpisodeId: "", podcastSpeed: 1, lastSyncAt: 0, catalogSize: 0, syncing: false });
+    vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
+    vi.mocked(Service.reportPlaybackState).mockResolvedValue(undefined);
+    await useRadio.getState().init();
+    const change = vi.mocked(events.radioLibraryChanged.on).mock.calls[0]![0];
+    const station = { stationuuid: "custom-1", url: "https://radio.test", custom: true, favorite: true } as Station;
+    useRadio.setState({ source: "custom", station, sessionId: 12 });
+    change({ kind: "removed", stationUuid: station.stationuuid });
+    expect(Service.search).toHaveBeenLastCalledWith(expect.objectContaining({ source: "custom" }));
+    player.onSnapshot!({ mode: "live", station, state: "playing", error: "", episode: null });
+    expect(useRadio.getState().station).toMatchObject({ stationuuid: "", favorite: false, custom: false, url: station.url });
+    expect(useRadio.getState().sessionId).toBe(12);
+    useRadio.setState({ source: "history" });
+    change({ kind: "history" });
+    expect(Service.search).toHaveBeenLastCalledWith(expect.objectContaining({ source: "history" }));
+    vi.mocked(events.syncStarted.on).mock.calls[0]![0](true);
+    expect(useRadio.getState().status?.syncing).toBe(true);
   });
 
   it("keeps automatic sync failures behind action notices after a coalesced manual request", async () => {

@@ -43,7 +43,9 @@ func TestSyncOriginSurvivesCoalescedRequests(t *testing.T) {
 				s := New(st, directory.New(directory.Options{APIURL: api.URL}))
 				defer Close(s)
 				results, duplicateResults := make(chan SyncResult, 2), make(chan SyncResult, 2)
-				s.startSync(userRequested, func(r SyncResult) { results <- r })
+				if !s.startSync(userRequested, func(r SyncResult) { results <- r }) {
+					t.Fatal("first sync did not start")
+				}
 				if !bootstrapFails {
 					select {
 					case r := <-results:
@@ -61,7 +63,9 @@ func TestSyncOriginSurvivesCoalescedRequests(t *testing.T) {
 				}
 				// A request with the opposite origin must neither replace
 				// the running job nor change the source of its final error.
-				s.startSync(!userRequested, func(r SyncResult) { duplicateResults <- r })
+				if s.startSync(!userRequested, func(r SyncResult) { duplicateResults <- r }) {
+					t.Fatal("duplicate sync started")
+				}
 				close(release)
 				select {
 				case r := <-results:

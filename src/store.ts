@@ -353,7 +353,14 @@ const favoriteSaves = new Map<string, { queue: Promise<void>; confirmed: boolean
 type FavoriteRead = "search" | "playback";
 const favoriteReads = new Map<FavoriteRead, Map<string, boolean>>();
 
+// Deletions can arrive before a pending play/restore response.
+const removedDuringPlaybackRead = new Set<string>();
+function asTemporaryStream(station: Station): Station {
+  return { ...station, stationuuid: "", custom: false, favorite: false };
+}
+
 function trackFavoriteRead(read: FavoriteRead) {
+  if (read === "playback") removedDuringPlaybackRead.clear();
   const favorites = new Map<string, boolean>();
   for (const [uuid, save] of favoriteSaves) favorites.set(uuid, save.desired);
   favoriteReads.set(read, favorites);
@@ -365,6 +372,9 @@ function finishFavoriteRead(read: FavoriteRead, favorites: ReadonlyMap<string, b
 }
 
 function mergeFavorite(station: Station, favorites: ReadonlyMap<string, boolean>) {
+  if (favorites === favoriteReads.get("playback") && removedDuringPlaybackRead.has(station.stationuuid)) {
+    return asTemporaryStream(station);
+  }
   const favorite = favorites.get(station.stationuuid) ?? station.favorite;
   return station.favorite === favorite ? station : { ...station, favorite };
 }
@@ -1697,7 +1707,8 @@ export const useRadio = create<RadioState>((set, get) => ({
       } else {
         const current = s.station;
         const identity = snap.station?.stationuuid || snap.station?.url;
-        const sameStation = identity && identity === (current?.stationuuid || current?.url);
+        const sameStation = identity && (identity === (current?.stationuuid || current?.url)
+          || (current && !current.stationuuid && current.url === snap.station?.url));
         set({
           playState: snap.state,
           playbackError: snap.error,
@@ -1834,6 +1845,20 @@ export const useRadio = create<RadioState>((set, get) => ({
     });
 
     events.icyMeta.on(applyMetadata);
+    events.radioLibraryChanged?.on(({ kind, stationUuid }) => {
+      if (kind === "removed" && stationUuid) {
+        if (favoriteReads.has("playback")) removedDuringPlaybackRead.add(stationUuid);
+        if (playbackRetry?.station.stationuuid === stationUuid) playbackRetry = null;
+        set((s) => ({
+          station: s.station?.stationuuid === stationUuid ? asTemporaryStream(s.station) : s.station,
+          status: s.status?.lastStationUUID === stationUuid ? { ...s.status, lastStationUUID: "" } : s.status,
+        }));
+      }
+      if (kind !== "history" || get().source === "history") void get().refresh(true);
+    });
+    events.syncStarted?.on(() => {
+      set((s) => ({ syncProgress: null, status: s.status ? { ...s.status, syncing: true } : s.status }));
+    });
     events.syncProgress.on((p: Progress) => set({ syncProgress: p }));
     events.syncDone.on((r: SyncResult) => {
       if (r.error) notifyError(r.error, () => get().syncNow(), r.userRequested ? "action" : "background");
@@ -1943,7 +1968,7 @@ export const useRadio = create<RadioState>((set, get) => ({
           const favorites = trackFavoriteRead("playback");
           try {
             const info = await Service.getPlayInfo(status.lastStationUUID);
-            if (info.candidates.length > 0 && restore === restoreSeq) {
+            if (info.candidates.length > 0 && restore === restoreSeq && !removedDuringPlaybackRead.has(info.station.stationuuid)) {
               const station = mergeFavorite(info.station, favorites);
               if (resume === "play") await get().playStation(station);
               else {
