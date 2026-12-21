@@ -94,6 +94,26 @@ Notes:
 - Enclosure URLs, RSS feed URLs, and local audio file paths are intentionally
   omitted.
 
+### Personal bookmarks
+
+`bookmarks.list` returns `items`, `limit`, `offset`, `total` and `has_more`.
+Each item has `id`, `episodeId`, `positionMs`, `note`, `noteRedacted` and
+`noteTruncated`. Both flags apply to write responses too. A true flag means the
+note is incomplete. Never write it back. Read access is on by default.
+
+- `bookmarks.add` requires a timestamp. CLI bare numbers are seconds and MCP
+  uses integer milliseconds. The upper bound is 365 days or the known episode
+  duration, whichever is shorter. The result includes `bookmark`, `action`
+  (`added` or `already_exists`) and `changed`. Only opt into duplicates on request.
+- `bookmarks.edit` requires a complete replacement note and returns `edited`
+  or `unchanged`. An explicit empty string clears it. Input is limited to
+  2,048 Unicode code points before trimming. Output is redacted and capped at
+  1,024 UTF-8 bytes. Quote free text as one CLI argument, e.g.
+  `bookmarks edit BOOKMARK_ID --note '--json' --json`.
+- `bookmarks.delete` returns `deleted`, `changed`, `bookmarkId` and `episodeId`
+  without the deleted note. All three writes require `--allow-library-writes`
+  in MCP. Missing or unsubscribed targets return `not_found`.
+
 ### `DownloadSummary`
 
 ```json

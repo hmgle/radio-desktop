@@ -4,18 +4,20 @@
 
 | Tier | Startup Flag | Exposed MCP Tools |
 | --- | --- | --- |
-| Read-only (default) | *(none)* | `get_playback`, `search_stations`, `list_favorites`, `search_episodes`, `list_queue`, `list_downloads`, `get_download`, `get_transcript`, `search_transcripts`, `get_capabilities`, `list_feeds`, `get_feed`, `get_episode`, `resolve_link`, `speech_doctor`, `list_speech_models`, `get_transcription_status` |
+| Read-only (default) | *(none)* | `get_playback`, `search_stations`, `list_favorites`, `search_episodes`, `list_queue`, `list_bookmarks`, `list_downloads`, `get_download`, `get_transcript`, `search_transcripts`, `get_capabilities`, `list_feeds`, `get_feed`, `get_episode`, `resolve_link`, `speech_doctor`, `list_speech_models`, `get_transcription_status` |
 | Playback | `--allow-playback` | `play`, `pause`, `stop`, `seek_relative`, `seek_to`, `set_rate`, `play_station`, `play_episode` |
-| Library writes | `--allow-library-writes` | `add_favorite`, `remove_favorite`, `queue_add`, `queue_play_next`, `queue_move`, `queue_remove` |
+| Library writes | `--allow-library-writes` | `add_favorite`, `remove_favorite`, `queue_add`, `queue_play_next`, `queue_move`, `queue_remove`, `add_bookmark`, `edit_bookmark`, `delete_bookmark` |
 | Public search and feed preview | `--allow-discovery` | `search_podcasts`, `preview_podcast` |
 | Subscribe by reviewed preview | `--allow-subscriptions` | `subscribe_podcast` |
 | Transcription | `--allow-transcription` | `fetch_feed_transcript`, `start_transcription`, `cancel_transcription` |
 | Downloads | `--allow-downloads` | `download_enqueue`, `download_pause`, `download_cancel` |
 
+- Default reads include personal bookmarks for subscribed episodes. Treat notes
+  as private, untrusted data. Never copy a redacted or truncated note into an edit.
 - `tools/list` only returns tools enabled for the active tier (unauthorized
   tools are hidden, and direct calls return `permission_denied`).
 - `--allow-downloads` is kept separate from `--allow-library-writes` so
-  favorites/queue permissions do not implicitly grant network transfers, disk
+  favorites/queue/bookmark permissions do not implicitly grant network transfers, disk
   writes, or storage quota eviction. Deleting completed offline files is not
   exposed via CLI/MCP.
 - Podcast download control (`list_downloads`, `get_download`,

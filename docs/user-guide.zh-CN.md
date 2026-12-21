@@ -163,6 +163,7 @@ awful.key({ modkey }, "p",     function() awful.spawn({"radio-desktop", "ctl", "
 ```
 
 - **默认只读**：提供播放状态查询、本地电台与播客搜索、收藏/队列/下载状态读取与缓存字幕读取（不会输出私有流/音频地址与本地文件路径，也不会自动触发语音转写）。
+- **个人书签** 默认允许通过 `list_bookmarks` 读取已订阅单集的个人备注。常见网址、路径和凭据会脱敏，其他私人内容仍可能可见。`noteRedacted` 或 `noteTruncated` 为真时，切勿将不完整文本写回。升级后，原有的 `--allow-library-writes` 授权除收藏和队列外，也允许新增、编辑和删除书签。可用 `radio-desktop ctl bookmarks list EPISODE_ID --json` 查询，用 `radio-desktop ctl bookmarks add EPISODE_ID --at 12:30 --note "要点" --json` 添加。添加书签不影响播放，时间点和去除首尾空白后的备注相同时默认复用已有书签。
 - **分享链接和转写**（`--allow-transcription`）。`resolve_link` 默认只在本地匹配电台、已订阅节目或单集，并解析单集时间戳。查看缓存、转写进度和模型状态无需授权。开启此参数后可获取 RSS 字幕、启动或取消本地转写。CLI 对应 `ctl transcription fetch ID`、`start ID` 和 `cancel ID`。先取节目自带字幕，再按需启动可能联网读取音频的转写。转写从零开始，不改变收听进度，已有完整缓存会保留。模型安装和删除仍在设置中完成。
 - **独立下载授权（`--allow-downloads`）**：按需开放幂等的播客单集下载入队、暂停与取消，不与 `--allow-library-writes` 混用（删除已完成离线文件仍在 GUI 中操作）。需要运行中的 Radio Desktop 应用与 CLI/MCP 构建均包含播客下载控制能力（v0.7.0–v0.7.1 等旧版本不支持 `downloads` 与 `--allow-downloads`）。
 - **外部发现与订阅**。`--allow-discovery` 允许将搜索词发送给 Apple 和访问候选播客源。`--allow-subscriptions` 仅允许按已核验的预览凭据订阅。确认授权后才订阅，再按节目 ID 查询后台同步状态。`--allow-playback` 可用 `play_episode` 起播已订阅单集。

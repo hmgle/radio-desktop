@@ -201,6 +201,13 @@ Choose the right resolution mode:
    counts. If `truncated` is true, further episodes were outside the scan.
    Zero hits do not establish absence from uncached or unscanned audio.
 
+## Saving a citation on request
+
+Use the library skill for personal bookmarks. Pin the subscribed episode and use
+the source cue time in milliseconds. Reading or summarizing captions never
+requires a bookmark write. Only save citations the user requests, with
+`--allow-library-writes` for MCP. Never reuse redacted or truncated note text.
+
 ## Verification & Reference
 
 Before answering, verify:

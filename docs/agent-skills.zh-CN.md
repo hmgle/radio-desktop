@@ -14,7 +14,7 @@ flowchart LR
 ```
 
 - **CLI 执行层（`radio-desktop ctl` / `radioctl`）**：通过当前用户私有的 Unix Domain Socket（Linux / macOS；Windows 暂不支持）与运行中的应用通信，不弹出界面，也不影响窗口焦点。
-- **MCP 协议与权限层（`radio-desktop mcp`）**：通过 stdio 提供类型化、统一分页的 MCP 工具；默认仅允许读取（未授权的播放控制、收藏/队列修改与下载控制工具会在 `tools/list` 中隐藏，直接调用也会返回 `permission_denied`）。
+- **MCP 协议与权限层（`radio-desktop mcp`）**：通过 stdio 提供类型化、统一分页的 MCP 工具；默认仅允许读取（未授权的播放控制、收藏/队列/书签修改与下载控制工具会在 `tools/list` 中隐藏，直接调用也会返回 `permission_denied`）。
 - **使用规范层（`skills/`）**：仓库内置的官方 [Agent Skills](https://agentskills.io/)，告诉 AI Agent 何时调用 Radio Desktop、如何安全组合多步查询，以及哪些防误操作和诚实边界不能违反。
 
 ## 包含的 Skills
@@ -23,7 +23,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | [`radio-desktop-control`](../skills/radio-desktop-control/SKILL.md) | 查询播放状态、携带 `expectedSessionId` 与 `ifIdle` 安全控制播放/暂停/停止/跳转/倍速/切台（含 `paused` 与 `sessionId: null` 保护），以及窗口管理器与状态栏集成 | 只读 | `--allow-playback` |
 | [`radio-desktop-transcript`](../skills/radio-desktop-transcript/SKILL.md) | 固定 `episodeId` 与明确时间范围回看缓存字幕、整理整集摘要、按限定范围搜索缓存字幕并附带 `[MM:SS]` 时间戳，准确区分字幕缺口与超出片尾 | 只读 | `--allow-transcription` |
-| [`radio-desktop-library`](../skills/radio-desktop-library/SKILL.md) | 搜索本地电台、查找已订阅播客（按标题或作者查节目、按节目 ID 查单集）、整理收藏、按倍速换算实际时长的待播队列管理，以及离线下载状态查询与入队/暂停/取消 | 只读 | `--allow-library-writes`（收藏/队列）、`--allow-downloads`（下载入队/暂停/取消）, `--allow-discovery`, `--allow-subscriptions` |
+| [`radio-desktop-library`](../skills/radio-desktop-library/SKILL.md) | 搜索本地电台、查找已订阅播客（按标题或作者查节目、按节目 ID 查单集）、整理收藏、按倍速换算实际时长的待播队列管理，以及离线下载状态查询与入队/暂停/取消 | 只读 | `--allow-library-writes`（收藏/队列/书签）、`--allow-downloads`（下载入队/暂停/取消）, `--allow-discovery`, `--allow-subscriptions` |
 
 ## 快速安装与配置
 
@@ -61,6 +61,8 @@ cp -r skills/radio-desktop-* ~/.agents/skills/
 
 #### 档位 A：只读模式（默认，推荐起步）
 
+默认可通过 `list_bookmarks` 读取已订阅单集的个人书签。系统会脱敏常见网址、路径和凭据，其他个人内容仍可能可见。`noteRedacted` 或 `noteTruncated` 为真时，切勿将返回文本写回，应向用户索取完整替换内容。
+
 适合查询当前播放内容、总结播客字幕、检索台词、限定范围跨单集整理笔记与搜索本地内容，零风险改动播放状态或队列。
 
 ```json
@@ -91,6 +93,8 @@ cp -r skills/radio-desktop-* ~/.agents/skills/
 
 #### 档位 C：完整播放与队列管理（`--allow-playback` + `--allow-library-writes`）
 
+升级后，已有的 `--allow-library-writes` 授权也包含 `add_bookmark`、`edit_bookmark` 和 `delete_bookmark`。例如，用户要求在 12:30 保存摘录时，传入 `episodeId` 和 `positionMs: 750000`，再核对返回的书签 ID。同一时间点、首尾去空白后备注相同的请求默认返回 `already_exists`。
+
 同时开放收藏电台（`add_favorite` / `remove_favorite`）与播客待播队列管理（`queue_add` / `queue_play_next` / `queue_move` / `queue_remove`）；离线下载仍保持只读（`list_downloads` / `get_download`）。
 
 ```json
@@ -106,7 +110,7 @@ cp -r skills/radio-desktop-* ~/.agents/skills/
 
 #### 档位 D：离线播客下载控制（`--allow-downloads`）
 
-开放幂等的离线下载控制（`download_enqueue` / `download_pause` / `download_cancel`；首版不提供删除已完成离线文件）。与 `--allow-library-writes` 严格隔离，避免授予收藏/队列权限时隐式放开外网下载、磁盘写入与存储配额淘汰。该档位需要运行中的桌面应用与 CLI/MCP 二进制均包含播客下载控制能力（v0.7.0–v0.7.1 等旧版本不含 `list_downloads` / `get_download`，也不识别 `--allow-downloads`）；需要时可与 `--allow-playback`、`--allow-library-writes` 组合启用：
+开放幂等的离线下载控制（`download_enqueue` / `download_pause` / `download_cancel`；首版不提供删除已完成离线文件）。与 `--allow-library-writes` 严格隔离，避免授予收藏/队列/书签权限时隐式放开外网下载、磁盘写入与存储配额淘汰。该档位需要运行中的桌面应用与 CLI/MCP 二进制均包含播客下载控制能力（v0.7.0–v0.7.1 等旧版本不含 `list_downloads` / `get_download`，也不识别 `--allow-downloads`）；需要时可与 `--allow-playback`、`--allow-library-writes` 组合启用：
 
 ```json
 {

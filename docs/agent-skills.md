@@ -23,7 +23,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | [`radio-desktop-control`](../skills/radio-desktop-control/SKILL.md) | Playback status, safe background controls (`play`, `pause`, `stop`, `seek_relative`, `seek_to`, `set_rate`, `play_station`), session/`paused`/`null`-session guards, and WM/status-bar integrations | Read-only | `--allow-playback` |
 | [`radio-desktop-transcript`](../skills/radio-desktop-transcript/SKILL.md) | Cached podcast caption lookup with pinned `episodeId` & time bounds, recaps, full-episode summaries, bounded cached-transcript scans with `[MM:SS]` citations, and accurate coverage/EOF reporting | Read-only | `--allow-transcription` |
-| [`radio-desktop-library`](../skills/radio-desktop-library/SKILL.md) | Local radio station discovery, subscribed podcast search (episode titles and show or author lookup), favorites curation, speed-aware time-budgeted Up Next queues, and offline podcast download inspection/control | Read-only | `--allow-library-writes` (favorites/queue), `--allow-downloads` (enqueue/pause/cancel), `--allow-discovery`, `--allow-subscriptions` |
+| [`radio-desktop-library`](../skills/radio-desktop-library/SKILL.md) | Local radio station discovery, subscribed podcast search (episode titles and show or author lookup), favorites curation, speed-aware time-budgeted Up Next queues, and offline podcast download inspection/control | Read-only | `--allow-library-writes` (favorites/queue/bookmarks), `--allow-downloads` (enqueue/pause/cancel), `--allow-discovery`, `--allow-subscriptions` |
 
 ## Setup
 
@@ -73,6 +73,11 @@ A manually created `radioctl` symlink takes `status --json` directly.
 
 #### Profile A: Read-Only Companion (Default, Recommended Start)
 
+Default access includes personal bookmarks on subscribed episodes. `list_bookmarks`
+returns notes with common URLs, paths and credentials redacted. Other personal
+text can remain visible. Never write a note back if `noteRedacted` or
+`noteTruncated` is true. Ask for the full replacement text.
+
 Ideal for "what am I listening to?", episode summaries, transcript Q&A, cross-episode research, and library search with zero risk of altering playback or playlists.
 
 ```json
@@ -103,6 +108,11 @@ Adds explicit playback controls (`play`, `pause`, `stop`, `seek_relative`, `seek
 
 #### Profile C: Full DJ & Curator (`--allow-playback` + `--allow-library-writes`)
 
+Existing `--allow-library-writes` grants include `add_bookmark`, `edit_bookmark`
+and `delete_bookmark` on supported builds. To save a requested citation at 12:30,
+pass `episodeId` and `positionMs: 750000`. Check the returned bookmark ID.
+Reusing the same time and trimmed text defaults to `already_exists`.
+
 Also enables favorites (`add_favorite`, `remove_favorite`) and Up Next queue curation (`queue_add`, `queue_play_next`, `queue_move`, `queue_remove`), while keeping offline downloads read-only (`list_downloads`, `get_download`).
 
 ```json
@@ -118,7 +128,7 @@ Also enables favorites (`add_favorite`, `remove_favorite`) and Up Next queue cur
 
 #### Profile D: Offline Podcast Download Control (`--allow-downloads`)
 
-Adds idempotent offline download controls (`download_enqueue`, `download_pause`, `download_cancel`; deleting completed offline files is not exposed). Kept separate from `--allow-library-writes` so favorites/queue permissions do not implicitly grant network transfers, disk writes, or storage quota eviction. Requires both a running Radio Desktop app and CLI/MCP binary that include podcast download control (older builds such as v0.7.0–v0.7.1 do not expose `list_downloads`/`get_download` or recognize `--allow-downloads`). Combine with `--allow-playback` and/or `--allow-library-writes` if needed:
+Adds idempotent offline download controls (`download_enqueue`, `download_pause`, `download_cancel`; deleting completed offline files is not exposed). Kept separate from `--allow-library-writes` so favorites/queue/bookmarks permissions do not implicitly grant network transfers, disk writes, or storage quota eviction. Requires both a running Radio Desktop app and CLI/MCP binary that include podcast download control (older builds such as v0.7.0–v0.7.1 do not expose `list_downloads`/`get_download` or recognize `--allow-downloads`). Combine with `--allow-playback` and/or `--allow-library-writes` if needed:
 
 ```json
 {
