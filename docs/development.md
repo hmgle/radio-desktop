@@ -159,7 +159,7 @@ flowchart TB
 
   Player -->|Auto mode| Upstream["Upstream Streams & Feeds"]
   Player -->|"hls.js\n(MyGo Fetch)"| Transport["Go HTTP Transport"]
-  Player -->|"Manual / Direct"| Relay["Signed Loopback\nHTTP / HLS Relay"]
+  Player -->|"Manual / Direct / Auto fallback"| Relay["Signed Loopback\nHTTP / HLS Relay"]
   Player -->|Offline| LocalFS["Loopback\nRange Server"]
 
   Relay --> Transport
@@ -220,6 +220,7 @@ See `internal/control/methods.go` for the authoritative RPC/capability/MCP/timeo
 | `internal/app` | Bound application service, preferences, playback sessions, podcasts, live subtitles, caption overlay, storage governance, control bridge, deep links, updates, power/sleep/recovery |
 | `internal/buildinfo` | Shared package version and HTTP User-Agent from the embedded MyGo configuration |
 | `internal/control` | User-private local IPC server/client, `ctl`/`radioctl` CLI, stdio MCP bridge, JSON protocol and error codes |
+| `internal/media` | Audio header and HTTP Content-Range checks shared by playback and downloads |
 | `internal/model` | Shared station, podcast, download, transcript, and storage summary types |
 | `internal/directory` | Radio Browser discovery, failover, bootstrap, catalog synchronization |
 | `internal/podcast` | RSS/Atom parser, Apple Podcasts directory, OPML 2.0, chapters/transcripts, progressive transcription, offline downloads, refresh scheduler |
