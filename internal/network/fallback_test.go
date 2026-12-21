@@ -443,3 +443,17 @@ func TestRelayLateHeadCannotOverwriteGet(t *testing.T) {
 		t.Fatalf("GET = %d, diagnostic = %+v", w.Code, got)
 	}
 }
+
+func TestMediaRedirectSchemes(t *testing.T) {
+	s := session(t, "auto", "")
+	for _, scheme := range []string{"http", "https", "ftp", "file", "data"} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, scheme+"://media.invalid/audio", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		allowed := scheme == "http" || scheme == "https"
+		if err := s.checkMediaRedirect(req, nil); (err == nil) != allowed {
+			t.Errorf("scheme %s: allowed=%t, got %v", scheme, allowed, err)
+		}
+	}
+}

@@ -29,6 +29,9 @@ func (s *Session) ownListenerLocked(u *url.URL) bool {
 }
 
 func (s *Session) checkMediaRedirect(req *http.Request, via []*http.Request) error {
+	if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+		return errors.New("unsupported media redirect scheme")
+	}
 	s.localMu.Lock()
 	defer s.localMu.Unlock()
 	if len(via) >= 10 || s.localClosed || s.ownListenerLocked(req.URL) || req.URL.User != nil {
