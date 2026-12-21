@@ -26,9 +26,9 @@
 | Remove from queue | `queue_remove {episodeId}` | `queue remove <episode_id> --json` |
 | List downloads | `list_downloads {state?, limit?, offset?}` | `downloads list [--state STATE] [--limit N] [--offset N] --json` |
 | Get download status | `get_download {episodeId}` | `downloads status <episode_id> --json` |
-| Enqueue / resume download | `download_enqueue {episodeId}` *(requires `--allow-downloads`)* | `downloads add <episode_id> --json` |
-| Pause download | `download_pause {episodeId}` *(requires `--allow-downloads`)* | `downloads pause <episode_id> --json` |
-| Cancel incomplete download | `download_cancel {episodeId}` *(requires `--allow-downloads`)* | `downloads cancel <episode_id> --json` |
+| Enqueue / resume download | `download_enqueue {episodeId}` | `downloads add <episode_id> --json` |
+| Pause download | `download_pause {episodeId}` | `downloads pause <episode_id> --json` |
+| Cancel incomplete download | `download_cancel {episodeId}` | `downloads cancel <episode_id> --json` |
 
 Pagination bounds:
 - `search_stations`, `search_episodes`: default `limit: 20`, max `200`.
@@ -97,9 +97,11 @@ Notes:
 ### Personal bookmarks
 
 `bookmarks.list` returns `items`, `limit`, `offset`, `total` and `has_more`.
-Each item has `id`, `episodeId`, `positionMs`, `note`, `noteRedacted` and
-`noteTruncated`. Both flags apply to write responses too. A true flag means the
-note is incomplete. Never write it back. Read access is on by default.
+Each item has `id`, `episodeId`, `positionMs` and the full stored `note`,
+including URLs and local paths. All local episodes are supported, including
+those retained after unsubscribing. Pages default to 20 items (maximum 20).
+Large notes can shorten a page. Advance by the number of returned items.
+An individual note exceeding the IPC response budget gives `response_too_large`.
 
 - `bookmarks.add` requires a timestamp. CLI bare numbers are seconds and MCP
   uses integer milliseconds. The upper bound is 365 days or the known episode
@@ -107,12 +109,11 @@ note is incomplete. Never write it back. Read access is on by default.
   (`added` or `already_exists`) and `changed`. Only opt into duplicates on request.
 - `bookmarks.edit` requires a complete replacement note and returns `edited`
   or `unchanged`. An explicit empty string clears it. Input is limited to
-  2,048 Unicode code points before trimming. Output is redacted and capped at
-  1,024 UTF-8 bytes. Quote free text as one CLI argument, e.g.
+  2,048 Unicode code points before trimming. Quote free text as one CLI
+  argument, e.g.
   `bookmarks edit BOOKMARK_ID --note '--json' --json`.
 - `bookmarks.delete` returns `deleted`, `changed`, `bookmarkId` and `episodeId`
-  without the deleted note. All three writes require `--allow-library-writes`
-  in MCP. Missing or unsubscribed targets return `not_found`.
+  without the deleted note. Missing targets return `not_found`.
 
 ### `DownloadSummary`
 
@@ -190,7 +191,7 @@ failed. Public feed checks can reject Fake-IP DNS answers even with a proxy.
 Apple fallback sync covers at most 200 episodes and may omit RSS metadata.
 For `directory_only` or `subscribable=false`, report the lead without subscribing.
 
-Subscribe only to an approved preview. Report `action` (`subscribed`,
+Subscribe using the selected preview ID. Report `action` (`subscribed`,
 `resubscribed` or `already_subscribed`) and `changed`. Check `initialSyncPending`
 and `error` via `get_feed`. On timeout inspect existing subscriptions first.
 

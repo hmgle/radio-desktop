@@ -57,12 +57,12 @@ Note: `status` is decided from `total` (all cues matching `[fromMs, toMs]`), not
 | `partial` | `ok` (`total == 0`) | Requested window is fully covered by a partial ASR checkpoint with zero matching cues | Report no cues detected in that covered interval (not a cache miss), and note overall `coverage` is `partial`. |
 | `partial` | `no_speech` | Requested window is fully covered with literal `source: "local-asr"` and 0 cues | Report silence / no speech detected in that covered interval, and note overall `coverage` is `partial`. |
 | `partial` | `uncovered` | `total == 0` and requested window is past `endMs` or not fully covered by `covered_ranges_ms` (may be completely uncovered or only partially covered with 0 cues) | Check `covered_ranges_ms` and episode duration first: if past EOF, report past-EOF without suggesting transcription; otherwise report the uncovered gap alongside cached ranges and mention **CC** or `.vtt`/`.srt` import. |
-| `none` | `missing` | No cached transcript exists for this episode | Check for feed captions and authorized ASR before suggesting in-app CC or import. |
+| `none` | `missing` | No cached transcript exists for this episode | Check for feed captions and native ASR before suggesting in-app CC or import. |
 
 ## Caption acquisition and progress
 
 Use `get_capabilities` or `ctl capabilities --json` to check app support.
-The MCP response also includes `permissions.transcription`. All episode tools
+All MCP tools are enabled by default. All episode tools
 below take only `episodeId`. Model management stays in desktop settings.
 
 | MCP | CLI after `ctl` | App capability | Effect |
@@ -75,7 +75,7 @@ below take only `episodeId`. Model management stays in desktop settings.
 | `start_transcription` | `transcription start ID --json` | `transcription.start` | Async ASR, no playback changes |
 | `cancel_transcription` | `transcription cancel ID --json` | `transcription.cancel` | Request cancellation for this episode |
 
-The final three require `--allow-transcription`. Inspect `action` and `changed`.
+For the final three, inspect `action` and `changed`.
 `fetched`, `started` and `cancel_requested` indicate a change. `already_complete`,
 `already_transcribing` and `not_running` leave the episode unchanged.
 `busy_transcribing` or `busy_downloading` means wait. Do not cancel unrelated work.

@@ -600,8 +600,8 @@ func TestStandaloneSkillsResolveCLI(t *testing.T) {
 		}
 		shared = rule
 		for _, constraint := range []string{
-			"only when Radio Desktop MCP is unconfigured and shell execution is allowed",
-			"unable to start", "absolute `command` path", "Never bypass restricted tools or `permission_denied`",
+			"All MCP tools are enabled by default",
+			"unable to start", "absolute `command` path", "The OS user and host control access",
 			"one shell call", "run the requested command once", "`-f` and `-x`",
 			"Reject relative paths and current-directory PATH hits", "ask for the install path",
 			"`\"$bin\" ctl`", "for `radioctl`, `\"$bin\"` alone", "symlink name in `argv[0]`",
