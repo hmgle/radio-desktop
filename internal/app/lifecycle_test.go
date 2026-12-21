@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -109,4 +110,10 @@ func TestConcurrentJobRegistrationAndClose(t *testing.T) {
 	callers.Go(func() { Close(s) })
 	callers.Wait()
 	Close(s)
+}
+
+func TestCloseIsNotExportedMethodOnService(t *testing.T) {
+	if _, ok := reflect.TypeFor[*Service]().MethodByName("Close"); ok {
+		t.Fatal("Close must remain a package function outside the bound *Service API")
+	}
 }

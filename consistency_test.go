@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -80,35 +81,75 @@ func TestAppVersionAndMyGoConsistency(t *testing.T) {
 	}
 }
 
+func isInternalDocPath(rel string) bool {
+	rel = filepath.ToSlash(rel)
+	return rel == "AGENTS.md" ||
+		rel == ".agents" ||
+		strings.HasPrefix(rel, ".agents/") ||
+		rel == "docs/internal" ||
+		strings.HasPrefix(rel, "docs/internal/") ||
+		(strings.HasPrefix(rel, "docs/handoff-") && strings.HasSuffix(rel, ".md"))
+}
+
+func TestInternalDocsNotTrackedInGit(t *testing.T) {
+	if _, err := os.Stat(".git"); err != nil {
+		t.Skip("no .git metadata in checkout")
+	}
+	out, err := exec.Command("git", "ls-files", "-z").Output()
+	if err != nil {
+		t.Fatalf("git ls-files: %v", err)
+	}
+	for _, entry := range strings.Split(string(out), "\x00") {
+		if entry == "" {
+			continue
+		}
+		if isInternalDocPath(entry) {
+			t.Errorf("internal doc %q must never be tracked in git", entry)
+		}
+	}
+}
+
 func TestPublicDocsDoNotCiteIgnoredDocs(t *testing.T) {
-	forbidden := []string{
-		"docs/internal/",
-		"docs/handoff-",
-		"AGENTS.md",
+	forbidden := []struct {
+		label string
+		re    *regexp.Regexp
+	}{
+		{"docs/internal/", regexp.MustCompile(`docs/internal/`)},
+		{"docs/handoff-", regexp.MustCompile(`docs/handoff-`)},
+		{"AGENTS.md", regexp.MustCompile(`AGENTS\.md`)},
+		// Match repo-local `.agents/` while allowing user home `~/.agents/skills/`.
+		{".agents/", regexp.MustCompile(`(^|[^~/A-Za-z0-9_])\.agents/`)},
 	}
 	publicDocs := []string{
 		"README.md",
 		"README.zh-CN.md",
 		"CONTRIBUTING.md",
 		"CHANGELOG.md",
-		"docs/agent-skills.md",
-		"docs/agent-skills.zh-CN.md",
-		"docs/development.md",
-		"docs/user-guide.md",
-		"docs/user-guide.zh-CN.md",
-		"docs/images/README.md",
 	}
-	err := filepath.WalkDir("skills", func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
+	for _, root := range []string{"docs", "skills", ".github"} {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			rel := filepath.ToSlash(path)
+			if d.IsDir() {
+				if isInternalDocPath(rel) {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if isInternalDocPath(rel) {
+				return nil
+			}
+			ext := strings.ToLower(filepath.Ext(rel))
+			if ext == ".md" || ext == ".yml" || ext == ".yaml" {
+				publicDocs = append(publicDocs, rel)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", root, err)
 		}
-		if !d.IsDir() && strings.HasSuffix(path, ".md") {
-			publicDocs = append(publicDocs, filepath.ToSlash(path))
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("walk skills: %v", err)
 	}
 	for _, rel := range publicDocs {
 		data, err := os.ReadFile(filepath.FromSlash(rel))
@@ -117,9 +158,106 @@ func TestPublicDocsDoNotCiteIgnoredDocs(t *testing.T) {
 		}
 		text := string(data)
 		for _, needle := range forbidden {
-			if strings.Contains(text, needle) {
-				t.Errorf("public document %s references internal path %q", rel, needle)
+			if needle.re.MatchString(text) {
+				t.Errorf("public document %s references internal path %q", rel, needle.label)
 			}
+		}
+	}
+}
+
+func TestBuildBoundaryLicenseAndSourceMapConsistency(t *testing.T) {
+	// Normal builds must exclude the MyGo automation plugin import.
+	const autoImport = "github.com/egoist/mygo/plugins/automation"
+	err := filepath.WalkDir(".", func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", "node_modules", "dist", "build", ".mygo":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		text := string(data)
+		if !strings.Contains(text, autoImport) {
+			return nil
+		}
+		if filepath.ToSlash(path) != "automation_e2e.go" || !strings.HasPrefix(strings.ReplaceAll(text, "\r\n", "\n"), "//go:build radio_e2e\n") {
+			t.Errorf("%s imports %s without the radio_e2e build tag", path, autoImport)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk go files: %v", err)
+	}
+
+	// Generated frontend API must not expose Service.Close.
+	mygoTS, err := os.ReadFile("src/mygo.ts")
+	if err != nil {
+		t.Fatalf("read src/mygo.ts: %v", err)
+	}
+	if regexp.MustCompile(`\bClose\s*\(`).Match(mygoTS) {
+		t.Errorf("src/mygo.ts unexpectedly exposes Close()")
+	}
+
+	// Package license and notice files required for GPL-3.0 binary distribution.
+	var pkg struct {
+		License string `json:"license"`
+	}
+	rawPkg, err := os.ReadFile("package.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(rawPkg, &pkg); err != nil {
+		t.Fatal(err)
+	}
+	if pkg.License != "GPL-3.0-only" {
+		t.Errorf("package.json license = %q, want GPL-3.0-only", pkg.License)
+	}
+	for _, notice := range []string{"LICENSE", "THIRD_PARTY_NOTICES.md", "public/third-party-notices.txt"} {
+		if info, statErr := os.Stat(notice); statErr != nil || info.Size() == 0 {
+			t.Errorf("required license/notice file %s missing or empty", notice)
+		}
+	}
+
+	// Keep every Source map path in docs/development.md valid and every internal/* package listed.
+	devDoc, err := os.ReadFile("docs/development.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, afterMap, found := strings.Cut(strings.ReplaceAll(string(devDoc), "\r\n", "\n"), "\n## Source map\n")
+	if !found {
+		t.Fatal("docs/development.md missing ## Source map section")
+	}
+	mapSection, _, _ := strings.Cut(afterMap, "\n## ")
+	rowRe := regexp.MustCompile("(?m)^\\|\\s*`([^`]+)`\\s*\\|")
+	mapped := make(map[string]bool)
+	for _, m := range rowRe.FindAllStringSubmatch(mapSection, -1) {
+		p := strings.TrimSuffix(m[1], "/")
+		mapped[p] = true
+		if _, statErr := os.Stat(filepath.FromSlash(p)); statErr != nil {
+			t.Errorf("docs/development.md Source map path %q does not exist: %v", m[1], statErr)
+		}
+	}
+	entries, err := os.ReadDir("internal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		p := "internal/" + entry.Name()
+		if !mapped[p] {
+			t.Errorf("docs/development.md Source map missing package %q", p)
 		}
 	}
 }

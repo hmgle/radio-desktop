@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Observe requests on the wire without depending on the implementation of
@@ -290,6 +291,50 @@ func TestSpeechMaintenanceValidation(t *testing.T) {
 	for _, cmd := range []string{"speech model", "speech model install", "speech model verify --json", "speech model remove silero-vad", "speech model prepare a b", "speech runtime setup id", "speech task cancel --all", "speech task status x"} {
 		if _, _, err := parsePodcastArgs(strings.Fields(cmd)); err == nil {
 			t.Fatal(cmd)
+		}
+	}
+}
+
+func TestMCPToolSchemasStrictAndMethodPoliciesConsistent(t *testing.T) {
+	m := mcpServer{}
+	for _, tool := range m.allTools() {
+		if strings.TrimSpace(tool.Description) == "" {
+			t.Errorf("MCP tool %q has empty description", tool.Name)
+		}
+		if tool.Name == "toggle" || tool.Name == "follow" {
+			t.Errorf("MCP tool %q must remain CLI-only", tool.Name)
+		}
+		if got, _ := tool.InputSchema["type"].(string); got != "object" {
+			t.Errorf("MCP tool %q inputSchema.type = %q, want object", tool.Name, got)
+		}
+		if ap, ok := tool.InputSchema["additionalProperties"].(bool); !ok || ap {
+			t.Errorf("MCP tool %q must set additionalProperties=false", tool.Name)
+		}
+		props, _ := tool.InputSchema["properties"].(map[string]any)
+		if reqRaw, ok := tool.InputSchema["required"]; ok {
+			reqList, ok := reqRaw.([]string)
+			if !ok {
+				t.Errorf("MCP tool %q required field has unexpected type %T", tool.Name, reqRaw)
+			}
+			for _, field := range reqList {
+				if _, exists := props[field]; !exists {
+					t.Errorf("MCP tool %q requires undeclared property %q", tool.Name, field)
+				}
+			}
+		}
+	}
+	for method, spec := range methods {
+		if method == "status.follow" {
+			if spec.timeout != 0 || spec.slow {
+				t.Errorf("streaming method %q should have zero timeout and slow=false, got %+v", method, spec)
+			}
+			continue
+		}
+		if spec.slow && spec.timeout <= 5*time.Second {
+			t.Errorf("slow method %q timeout = %v, want > 5s", method, spec.timeout)
+		}
+		if !spec.slow && spec.timeout != 5*time.Second {
+			t.Errorf("local method %q timeout = %v, want 5s", method, spec.timeout)
 		}
 	}
 }
