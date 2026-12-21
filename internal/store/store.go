@@ -264,21 +264,46 @@ func (idx *tokenFacetIndex) query(prefix string, limit, offset int) []Facet {
 	return out
 }
 
-type catalogSnapshot struct {
-	rev          int64
-	countries    []Facet
-	languages    tokenFacetIndex
-	tags         tokenFacetIndex
-	activeRowIDs []int64
+// Each index is built on demand, once per revision. Use the caller's
+// read transaction for both revision validation and loading the data.
+type catalogCache[T any] struct {
+	mu    sync.Mutex
+	rev   int64
+	value *T
+}
+
+func (c *catalogCache[T]) get(ctx context.Context, tx *sql.Tx, load func() (T, error)) (T, error) {
+	var zero T
+	rev, err := stationRevision(ctx, tx)
+	if err != nil {
+		return zero, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	if c.value != nil && c.rev == rev {
+		return *c.value, nil
+	}
+	value, err := load()
+	if err != nil {
+		return zero, err
+	}
+	if c.value == nil || rev > c.rev {
+		c.rev, c.value = rev, &value
+	}
+	return value, nil
 }
 
 // Store wraps the SQLite database. WAL allows readers to continue while
 // a catalog publication holds the write transaction.
 type Store struct {
-	db       *sql.DB
-	statFile func(string) (os.FileInfo, error)
-	cacheMu  sync.RWMutex
-	catCache *catalogSnapshot
+	db              *sql.DB
+	statFile        func(string) (os.FileInfo, error)
+	countries       catalogCache[[]Facet]
+	languages, tags catalogCache[tokenFacetIndex]
+	activeRowIDs    catalogCache[[]int64]
 }
 
 // Open creates or opens the database at path and applies migrations.
@@ -331,11 +356,19 @@ CREATE TRIGGER IF NOT EXISTS trg_station_lang_ai AFTER INSERT ON station_lang BE
 	INSERT INTO meta(key, value) VALUES('_station_rev', '1')
 	ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(meta.value AS INTEGER) + 1 AS TEXT);
 END;
+CREATE TRIGGER IF NOT EXISTS trg_station_lang_au AFTER UPDATE ON station_lang BEGIN
+	INSERT INTO meta(key, value) VALUES('_station_rev', '1')
+	ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(meta.value AS INTEGER) + 1 AS TEXT);
+END;
 CREATE TRIGGER IF NOT EXISTS trg_station_lang_ad AFTER DELETE ON station_lang BEGIN
 	INSERT INTO meta(key, value) VALUES('_station_rev', '1')
 	ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(meta.value AS INTEGER) + 1 AS TEXT);
 END;
 CREATE TRIGGER IF NOT EXISTS trg_station_tag_ai AFTER INSERT ON station_tag BEGIN
+	INSERT INTO meta(key, value) VALUES('_station_rev', '1')
+	ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(meta.value AS INTEGER) + 1 AS TEXT);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_station_tag_au AFTER UPDATE ON station_tag BEGIN
 	INSERT INTO meta(key, value) VALUES('_station_rev', '1')
 	ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(meta.value AS INTEGER) + 1 AS TEXT);
 END;
@@ -350,8 +383,10 @@ DROP TRIGGER IF EXISTS trg_stations_ai;
 DROP TRIGGER IF EXISTS trg_stations_au;
 DROP TRIGGER IF EXISTS trg_stations_ad;
 DROP TRIGGER IF EXISTS trg_station_lang_ai;
+DROP TRIGGER IF EXISTS trg_station_lang_au;
 DROP TRIGGER IF EXISTS trg_station_lang_ad;
 DROP TRIGGER IF EXISTS trg_station_tag_ai;
+DROP TRIGGER IF EXISTS trg_station_tag_au;
 DROP TRIGGER IF EXISTS trg_station_tag_ad;
 `
 
@@ -363,110 +398,33 @@ func ensurePerfObjects(db *sql.DB) error {
 	return err
 }
 
-func (s *Store) stationRevision(ctx context.Context, q interface {
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
-}) (int64, error) {
+func stationRevision(ctx context.Context, tx *sql.Tx) (int64, error) {
 	var raw string
-	err := q.QueryRowContext(ctx, "SELECT value FROM meta WHERE key = '_station_rev'").Scan(&raw)
+	err := tx.QueryRowContext(ctx, "SELECT value FROM meta WHERE key = '_station_rev'").Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
 	if err != nil {
 		return 0, err
 	}
-	n, _ := strconv.ParseInt(raw, 10, 64)
-	return n, nil
+	return strconv.ParseInt(raw, 10, 64)
 }
 
-func (s *Store) activeCatalogSnapshot(ctx context.Context) (*catalogSnapshot, error) {
-	rev, err := s.stationRevision(ctx, s.db)
+func loadActiveRowIDs(ctx context.Context, tx *sql.Tx) ([]int64, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT rowid FROM stations WHERE active = 1")
 	if err != nil {
 		return nil, err
 	}
-	s.cacheMu.RLock()
-	cached := s.catCache
-	s.cacheMu.RUnlock()
-	if cached != nil && cached.rev == rev {
-		return cached, nil
-	}
-
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-
-	snapRev, err := s.stationRevision(ctx, tx)
-	if err != nil {
-		return nil, err
-	}
-
-	// Active rowids for O(K) uniform random sampling without full scan.
-	idRows, err := tx.QueryContext(ctx, "SELECT rowid FROM stations WHERE active = 1")
-	if err != nil {
-		return nil, err
-	}
-	activeRowIDs := make([]int64, 0, 1024)
-	for idRows.Next() {
+	defer rows.Close()
+	ids := make([]int64, 0, 1024)
+	for rows.Next() {
 		var rid int64
-		if err := idRows.Scan(&rid); err != nil {
-			idRows.Close()
+		if err := rows.Scan(&rid); err != nil {
 			return nil, err
 		}
-		activeRowIDs = append(activeRowIDs, rid)
+		ids = append(ids, rid)
 	}
-	if err := idRows.Err(); err != nil {
-		idRows.Close()
-		return nil, err
-	}
-	idRows.Close()
-
-	loadFacets := func(query string) ([]Facet, error) {
-		rows, err := tx.QueryContext(ctx, query)
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
-		out := make([]Facet, 0, 64)
-		for rows.Next() {
-			var f Facet
-			if err := rows.Scan(&f.Value, &f.Label, &f.Count); err != nil {
-				return nil, err
-			}
-			out = append(out, f)
-		}
-		return out, rows.Err()
-	}
-
-	countries, err := loadFacets("SELECT country, MAX(countryname), COUNT(*) n FROM stations WHERE active = 1 AND country <> '' GROUP BY country ORDER BY n DESC, country")
-	if err != nil {
-		return nil, err
-	}
-	for i := range countries {
-		countries[i].LabelZh = chineseCountryNames[countries[i].Value]
-	}
-	langs, err := loadFacets("SELECT lang, lang, COUNT(DISTINCT uuid) n FROM station_lang WHERE lang <> '' GROUP BY lang ORDER BY n DESC, lang")
-	if err != nil {
-		return nil, err
-	}
-	tags, err := loadFacets("SELECT tag, tag, COUNT(DISTINCT uuid) n FROM station_tag WHERE tag <> '' GROUP BY tag ORDER BY n DESC, tag")
-	if err != nil {
-		return nil, err
-	}
-
-	snap := &catalogSnapshot{
-		rev:          snapRev,
-		countries:    countries,
-		languages:    buildTokenFacetIndex(langs),
-		tags:         buildTokenFacetIndex(tags),
-		activeRowIDs: activeRowIDs,
-	}
-	s.cacheMu.Lock()
-	if s.catCache == nil || snap.rev >= s.catCache.rev {
-		s.catCache = snap
-	}
-	s.cacheMu.Unlock()
-	return snap, nil
+	return ids, rows.Err()
 }
 
 // Close closes the database.
@@ -650,22 +608,28 @@ func (s *Store) SearchContext(ctx context.Context, req SearchRequest) (SearchRes
 	}
 	offset := max(0, req.Offset)
 
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return SearchResult{}, err
+	}
+	defer tx.Rollback()
+
 	// Fast path: unfiltered active random sampling in O(limit) using the
 	// trigger-validated activeRowIDs snapshot instead of scanning/sorting 30k+ rows.
 	if req.Sort == "random" && (req.Source == "" || req.Source == "all") &&
 		strings.TrimSpace(req.Query) == "" && req.Country == "" && req.Language == "" && req.Tag == "" && req.MinBitrate == 0 {
-		snap, err := s.activeCatalogSnapshot(ctx)
+		ids, err := s.activeRowIDs.get(ctx, tx, func() ([]int64, error) { return loadActiveRowIDs(ctx, tx) })
 		if err != nil {
 			return SearchResult{}, err
 		}
-		total := len(snap.activeRowIDs)
+		total := len(ids)
 		if total == 0 || offset >= total {
 			return SearchResult{Total: total, Items: []model.Station{}}, nil
 		}
 		k := min(limit, total-offset)
-		picked := sampleDistinctRowIDs(snap.activeRowIDs, k)
+		picked := sampleDistinctRowIDs(ids, k)
 		placeholders, args := inPlaceholdersInt64(picked)
-		rows, err := s.db.QueryContext(ctx,
+		rows, err := tx.QueryContext(ctx,
 			"SELECT rowid, json, (SELECT COUNT(*) FROM favorites f WHERE f.uuid = stations.uuid), active FROM stations WHERE rowid IN ("+placeholders+") AND +active = 1",
 			args...)
 		if err != nil {
@@ -698,19 +662,13 @@ func (s *Store) SearchContext(ctx context.Context, req SearchRequest) (SearchRes
 				items = append(items, st)
 			}
 		}
-		// Only return fast path if no concurrent mutation dropped a sampled row.
+		// Fall back to the full query if any sampled JSON was corrupt.
 		if len(items) == k {
 			return SearchResult{Total: total, Items: items}, nil
 		}
 	}
 
 	order := searchOrder(req)
-
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return SearchResult{}, err
-	}
-	defer tx.Rollback()
 
 	// Adaptive FTS5 trigram probe:
 	// - 0 hits: return immediately in O(log N) without touching stations.
@@ -1275,51 +1233,45 @@ func (s *Store) CountriesContext(ctx context.Context, prefix, source string, lim
 
 func (s *Store) CountriesPage(ctx context.Context, prefix, source string, limit, offset int) ([]Facet, error) {
 	if source == "" || source == "all" {
-		snap, err := s.activeCatalogSnapshot(ctx)
+		tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 		if err != nil {
 			return nil, err
 		}
+		defer tx.Rollback()
+
+		// Keep distinct names for a code separate until after prefix filtering.
+		pairs, err := s.countries.get(ctx, tx, func() ([]Facet, error) {
+			return scanFacets(tx.QueryContext(ctx, `SELECT country, countryname, COUNT(*) FROM stations
+				WHERE active = 1 AND country <> '' GROUP BY country, countryname ORDER BY country, countryname`))
+		})
+		if err != nil {
+			return nil, err
+		}
+		p := strings.TrimSpace(prefix)
+		code, name := strings.ToUpper(p), strings.ToLower(p)
+		var codes []string
+		if hasNonASCII(p) {
+			codes = chineseCountryPrefixCodes(p)
+		}
+		out := make([]Facet, 0, len(pairs))
+		for _, f := range pairs {
+			if !strings.HasPrefix(f.Value, code) && !strings.HasPrefix(f.Label, name) && !slices.Contains(codes, f.Value) {
+				continue
+			}
+			if n := len(out); n > 0 && out[n-1].Value == f.Value {
+				out[n-1].Count += f.Count
+				out[n-1].Label = f.Label // last matching name is MAX(countryname)
+			} else {
+				f.LabelZh = chineseCountryNames[f.Value]
+				out = append(out, f)
+			}
+		}
+		slices.SortStableFunc(out, func(a, b Facet) int { return cmp.Compare(b.Count, a.Count) })
 		if limit <= 0 || limit > 1000 {
 			limit = 300
 		}
-		if offset < 0 {
-			offset = 0
-		}
-		p := strings.TrimSpace(prefix)
-		if p == "" {
-			if offset >= len(snap.countries) {
-				return []Facet{}, nil
-			}
-			end := min(offset+limit, len(snap.countries))
-			out := make([]Facet, end-offset)
-			copy(out, snap.countries[offset:end])
-			return out, nil
-		}
-		pUpper := strings.ToUpper(p)
-		pLower := strings.ToLower(p)
-		var zhSet map[string]bool
-		if hasNonASCII(p) {
-			if codes := chineseCountryPrefixCodes(p); len(codes) > 0 {
-				zhSet = make(map[string]bool, len(codes))
-				for _, c := range codes {
-					zhSet[c] = true
-				}
-			}
-		}
-		out := make([]Facet, 0, min(limit, len(snap.countries)))
-		seen := 0
-		for _, f := range snap.countries {
-			if strings.HasPrefix(f.Value, pUpper) || strings.HasPrefix(f.Label, pLower) || zhSet[f.Value] {
-				if seen >= offset {
-					out = append(out, f)
-					if len(out) >= limit {
-						break
-					}
-				}
-				seen++
-			}
-		}
-		return out, nil
+		offset = min(max(offset, 0), len(out))
+		return out[offset:min(offset+limit, len(out))], nil
 	}
 
 	q := "SELECT country, MAX(countryname), COUNT(*) n FROM stations WHERE " + sourceCondition(source) + " AND country <> ''"
@@ -1402,14 +1354,26 @@ func (s *Store) TagsPage(ctx context.Context, prefix, source string, limit, offs
 
 func (s *Store) tokenFacets(ctx context.Context, table, column, prefix, source string, limit, offset int) ([]Facet, error) {
 	if source == "" || source == "all" {
-		snap, err := s.activeCatalogSnapshot(ctx)
+		tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 		if err != nil {
 			return nil, err
 		}
+		defer tx.Rollback()
+
+		cache := &s.tags
 		if column == "lang" {
-			return snap.languages.query(prefix, limit, offset), nil
+			cache = &s.languages
 		}
-		return snap.tags.query(prefix, limit, offset), nil
+		idx, err := cache.get(ctx, tx, func() (tokenFacetIndex, error) {
+			q := "SELECT " + column + ", " + column + ", COUNT(DISTINCT uuid) n FROM " + table +
+				" WHERE " + column + " <> '' GROUP BY " + column + " ORDER BY n DESC, " + column
+			facets, err := scanFacets(tx.QueryContext(ctx, q))
+			return buildTokenFacetIndex(facets), err
+		})
+		if err != nil {
+			return nil, err
+		}
+		return idx.query(prefix, limit, offset), nil
 	}
 	q := "SELECT " + column + ", " + column + ", COUNT(DISTINCT uuid) n FROM (" +
 		facetRows(table, column, source) + ") WHERE " + column + " <> ''" +
@@ -1468,7 +1432,10 @@ func (s *Store) queryFacets(ctx context.Context, query string, limit, offset int
 	if limit <= 0 || limit > 1000 {
 		limit = 300
 	}
-	rows, err := s.db.QueryContext(ctx, query+" LIMIT ? OFFSET ?", append(args, limit, offset)...)
+	return scanFacets(s.db.QueryContext(ctx, query+" LIMIT ? OFFSET ?", append(args, limit, offset)...))
+}
+
+func scanFacets(rows *sql.Rows, err error) ([]Facet, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -1593,11 +1560,16 @@ func (s *Store) PublishCatalogContext(ctx context.Context, stations []model.Stat
 	var digest string
 	if len(stations) > 0 {
 		digest = hashCatalogStations(stations)
-		var savedDigest, savedRev, curRev string
-		errD := s.db.QueryRowContext(ctx, "SELECT value FROM meta WHERE key = '_catalog_digest'").Scan(&savedDigest)
-		errR := s.db.QueryRowContext(ctx, "SELECT value FROM meta WHERE key = '_catalog_rev'").Scan(&savedRev)
-		errC := s.db.QueryRowContext(ctx, "SELECT value FROM meta WHERE key = '_station_rev'").Scan(&curRev)
-		if errD == nil && errR == nil && errC == nil && savedDigest == digest && savedRev == curRev {
+		var unchanged bool
+		err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM meta WHERE key = '_catalog_digest' AND value = ?
+			  AND (SELECT value FROM meta WHERE key = '_catalog_rev') =
+			      (SELECT value FROM meta WHERE key = '_station_rev')
+		)`, digest).Scan(&unchanged)
+		if err != nil {
+			return err
+		}
+		if unchanged {
 			return nil
 		}
 	}
@@ -1860,7 +1832,7 @@ func (s *Store) PublishCatalogContext(ctx context.Context, stations []model.Stat
 		}
 	}
 
-	rev, err := s.stationRevision(ctx, tx)
+	rev, err := stationRevision(ctx, tx)
 	if err != nil {
 		return err
 	}

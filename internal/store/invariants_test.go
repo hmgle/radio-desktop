@@ -577,3 +577,66 @@ func TestInvariantS5_CatalogCacheInvalidatesOnDirectSQLMutation(t *testing.T) {
 		t.Fatalf("random search served stale rowid after direct SQL mutation: %+v, %v", res, err)
 	}
 }
+
+func TestCountriesFilterNamesBeforeCounting(t *testing.T) {
+	s := testStore(t)
+	a, b := station("a", "Alpha"), station("b", "Beta")
+	a.CountryCode, a.Country = "DE", "Deutschland"
+	b.CountryCode, b.Country = "DE", "Germany"
+	mustPublish(t, s, a, b)
+	for _, tc := range []struct {
+		prefix, label string
+		count         int
+	}{{"", "germany", 2}, {"deut", "deutschland", 1}, {"Ger", "germany", 1}, {"de", "germany", 2}, {"德国", "germany", 2}} {
+		got, err := s.Countries(tc.prefix, "all", 10)
+		if err != nil || len(got) != 1 || got[0].Value != "DE" || got[0].Label != tc.label || got[0].Count != tc.count {
+			t.Fatalf("prefix %q: got %+v, %v", tc.prefix, got, err)
+		}
+	}
+}
+
+func TestCatalogTokenCacheTracksUpdates(t *testing.T) {
+	s := testStore(t)
+	mustPublish(t, s, station("a", "Alpha"))
+	for _, tag := range []string{"jazz", "rock"} {
+		got, err := s.Tags(tag, "all", 10)
+		if err != nil || len(got) != 1 || got[0].Value != tag {
+			t.Fatalf("tag %q: got %+v, %v", tag, got, err)
+		}
+		if tag == "jazz" {
+			if _, err := s.db.Exec("UPDATE station_tag SET tag = 'rock' WHERE tag = 'jazz'"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func TestRandomSearchReadsOneCatalogRevision(t *testing.T) {
+	s := testStore(t)
+	small := []model.Station{station("a", "one")}
+	large := []model.Station{station("a", "two"), station("b", "two")}
+	mustPublish(t, s, small...)
+	done := make(chan error, 1)
+	go func() {
+		for range 20 {
+			for _, catalog := range [][]model.Station{large, small} {
+				if err := s.PublishCatalog(catalog); err != nil {
+					done <- err
+					return
+				}
+			}
+		}
+		done <- nil
+	}()
+	for range 100 {
+		got, err := s.Search(SearchRequest{Sort: "random", Limit: 1})
+		if err != nil || len(got.Items) != 1 ||
+			!(got.Total == 1 && got.Items[0].Name == "one" || got.Total == 2 && got.Items[0].Name == "two") {
+			t.Errorf("mixed catalog revisions: %+v, %v", got, err)
+			break
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
