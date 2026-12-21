@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.8.1 — 2026-12-21
+
+### 自动代理模式播放失败回退应用中继与错误诊断修复
+
+- **按需启用流式回环中继，解决 CloudFront 403 等 UA/WebView 差异导致的播放失败**：
+  - 保持自动模式（`auto`）默认直连路由不变（不改变 `MediaURL` / `StreamURL` / `ResourceURL` 语义）；当原生播放失败（`code 4`、无 `audio.error` 的 `NotSupportedError` 拒绝，或首次连接 `code 2`）时，通过会话级 Go RPC `ResolvePlaybackFallback(sessionID, candidate)` 使用应用请求层（`radio-desktop/<version>`）探测原始上游地址。
+  - 确认响应为有效音频后，按需懒启动独立 `fallbackRelay`（沿用当前 `Transport` 代理策略与互斥关闭边界，复用 `typeObservation` 分类缓存避免重复探测 GET），以流式方式和完整 Range/`206`/`416` 支持继续播放，不把整集音频读入内存，也不二次包装离线本地文件或已签名中继地址；重定向显式限制为 `http`/`https` 并禁止重入自身监听。
+  - 统一 `live` 与 `vod` 的每候选回退状态机，切换中继不消耗重试预算，保留播放进度、待执行的 `pendingSeekSec` 与倍速，覆盖暂停/停止/切台/超时等异步竞态，并对播放错误日志中的 URL 做 origin 脱敏。
+- **区分 HTTP 拒绝、非音频响应、网络错误与真实格式不支持**：
+  - 新增中英文 `errorHttp` 与 `errorNonMedia` 错误提示并通用化 `errorNetwork` / `errorUnsupported` 文案；通过本地路径前缀关联单次播放加载（`(session, load, target)`）与中继诊断，使探测成功但实际 Range 返回 `403`、以及 `HEAD` 返回 `403`/`404`（无后续可用 `GET`）也能准确显示状态码；`401`/`403`/`404`/`410` 立即切换下一候选，重试不再将 HTTP/非音频错误覆盖回格式不支持。
+  - 每次中继重试前重置旧诊断避免前一次 `503` 污染后一次真实解码失败；对 `application/octet-stream` 返回的普通文本按播放尝试重新校验，避免缓存跳过探测导致后续重试丢失 `non-media` 诊断。
+- **播放内容与 HLS 兼容性加固**：
+  - 抽取共享 `internal/media`（`ParseContentRange`、`LooksLikeErrorMarkup`、`LooksLikeAudioHeader`）：仅接受覆盖完整对象且长度一致的无 Range `206` 响应并规范化为 `200`；收紧 HTML/XML/JSON 错误页识别以避免误杀裸二进制音频帧；在通用二进制 MIME 且首包恰好 7 字节疑似 M4A `ftyp` 头时补读第 8 字节。
+  - 原生 HLS 可用而 MSE（`hls.js`）不可用时，遇网络错误保持原生 HLS 重试路径；中继无法重写但已通过文本校验的合法 HLS 播放列表（如变量引用）返回 `502` 并上报 `hls` 诊断，允许前端通过 `RadioHlsLoader` 加载原始地址；为 `src/hls-loader.ts` 的播放列表读取增加 2 MiB 上限，防止误标 HLS 的音频流耗尽内存。
+
+### 升级前请注意
+
+- 本次为兼容与稳定性修复版本，数据库结构保持 v5 不变。从 `0.6.4` 及更早版本升级时仍会迁移至 v5；如需保留回退能力，请在升级前完全退出应用，按[备份说明](https://github.com/hmgle/radio-desktop/blob/v0.8.1/docs/user-guide.zh-CN.md)备份整个数据目录。
+
+**Before upgrading** — This is a compatibility and reliability patch release; the local database remains schema v5. Upgrading from `0.6.4` or earlier still migrates to schema v5; quit the app and [back up the entire data directory](https://github.com/hmgle/radio-desktop/blob/v0.8.1/docs/user-guide.md) beforehand to preserve downgrade capability.
+
+### 验证范围
+
+- 本地完成 Go 格式化、`go vet`、`mygo vet`、全量单元测试（含 `-race` 竞态检查及端到端两跳重定向 UA 差异/Range/seek/取消模拟测试）、生成代码与第三方许可声明校验、发布元数据校验，以及前端 `bun run lint`、`bun run typecheck`、`bun run test` 与 `bun run build:web`；四平台（Linux x86_64、macOS arm64/amd64、Windows x64）构建与发布产物由 GitHub Actions 执行。Windows 本地控制传输暂未实现，Windows 安装程序未签名，macOS 未配置 Developer ID 签名与公证，原 macOS 机器上的 CloudFront 播客地址及原生 WebView 实机播放仍建议升级后确认。
+
 ## 0.8.0 — 2026-12-21
 
 ### 完整开放 CLI / MCP 控制面、书签与全链路稳定性与性能重构
