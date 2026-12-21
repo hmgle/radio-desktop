@@ -3,7 +3,7 @@
 <p align="center">在桌面上，收听网络电台与播客，支持离线音频与实时字幕。</p>
 <p align="center">
   <a href="LICENSE"><img alt="GPL v3 许可证" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
-  <img alt="macOS、Linux 和 Windows" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey">
+  <img alt="macOS、Linux 和 Windows" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-238636">
   <img alt="Go 和 React" src="https://img.shields.io/badge/built_with-Go%20%2B%20React-00ADD8">
 </p>
 <p align="center"><a href="README.md">English</a> · 简体中文</p>

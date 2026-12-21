@@ -5,7 +5,7 @@
 <p align="center">Internet radio, podcasts, offline audio, and live captions on your desktop.</p>
 <p align="center">
   <a href="LICENSE"><img alt="License: GPL v3" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
-  <img alt="Platforms: macOS, Linux and Windows" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey">
+  <img alt="Platforms: macOS, Linux and Windows" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-238636">
   <img alt="Go and React" src="https://img.shields.io/badge/built_with-Go%20%2B%20React-00ADD8">
 </p>
 <p align="center">English · <a href="README.zh-CN.md">简体中文</a></p>
