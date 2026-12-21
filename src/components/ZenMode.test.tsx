@@ -339,6 +339,51 @@ describe("ZenMode", () => {
     expect(list.scrollTop).toBeLessThan(page - 350);
   });
 
+  it("preserves progress when the reading offset no longer fits after a cue shrinks", () => {
+    const { list, heights, resize, offset, size } = renderTranscript();
+    const row = screen.getByText("Line 5000").closest("button")!;
+    heights.set(row, 1568);
+    resize(row);
+    fireEvent.wheel(list);
+    list.scrollTop += 160;
+    fireEvent.scroll(list);
+    const progress = -offset(row) / row.offsetHeight;
+    expect(progress).toBeGreaterThan(0.4);
+
+    heights.set(row, 680);
+    act(() => usePlaybackTime.setState({ currentTime: 5001 }));
+    expect(Math.abs(offset(row) + progress * 680)).toBeLessThan(1);
+    heights.set(row, 455);
+    act(() => useSettings.setState({ value: { ...defaultSettings, zenFontScale: 75 } }));
+    expect(Math.abs(offset(row) + progress * 455)).toBeLessThan(1);
+
+    // A large width change can put the old pixel position beyond overscan.
+    size.width = 400;
+    heights.set(row, 4200);
+    resize(list);
+    list.scrollTop += Math.round(offset(row)) + 2940;
+    fireEvent.scroll(list);
+    size.width = 768;
+    heights.set(row, 740);
+    resize(list);
+    expect(Math.abs(offset(row) + 0.7 * 740)).toBeLessThan(1);
+  });
+
+  it("keeps valid pixel offsets and the gap before a reading anchor unchanged", () => {
+    const { list, heights, resize, offset } = renderTranscript();
+    const row = screen.getByText("Line 5000").closest("button")!;
+    fireEvent.wheel(list);
+    for (const pixels of [30, -8]) {
+      heights.set(row, 300);
+      resize(row);
+      list.scrollTop += Math.round(offset(row)) + pixels;
+      fireEvent.scroll(list);
+      heights.set(row, 80);
+      resize(row);
+      expect(Math.abs(offset(row) + pixels)).toBeLessThan(1);
+    }
+  });
+
   it("remembers End when a partial transcript still fits in the viewport", () => {
     usePodcast.setState({ transcript: [line(0)] });
     render(<ZenMode />);

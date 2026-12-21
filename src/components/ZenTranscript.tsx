@@ -70,7 +70,7 @@ interface ZenTranscriptProps {
   seekPodcast: (seconds: number) => void;
 }
 
-type ReadingAnchor = "end" | { key: string; index: number; offset: number };
+type ReadingAnchor = "end" | { key: string; index: number; offset: number; rowHeight: number };
 
 export const ZenTranscript = memo(function ZenTranscript({
   cues, activeIndices, anchorIndex, showTimestamps, basePx, fontStack, seekPodcast,
@@ -105,7 +105,13 @@ export const ZenTranscript = memo(function ZenTranscript({
     top = maxTop;
   } else if (reading) {
     const i = indices.get(reading.key) ?? Math.min(reading.index, cues.length - 1);
-    top = clamp(padding + table.offsetOf(i) + reading.offset);
+    // Keep pixel offsets (including gaps) unless the row would scroll out
+    // of view. Use the original fraction for both estimates and measurements.
+    const rowHeight = table.heightOf(i);
+    const offset = reading.offset >= rowHeight
+      ? Math.min(rowHeight - 1, reading.offset / reading.rowHeight * rowHeight)
+      : reading.offset;
+    top = clamp(padding + table.offsetOf(i) + offset);
   } else if (focus >= 0) {
     top = clamp(padding + table.offsetOf(focus) + (table.heightOf(focus) - height) / 2);
   }
@@ -217,7 +223,12 @@ export const ZenTranscript = memo(function ZenTranscript({
     } else {
       const y = clamp(position);
       const i = table.findFirstVisibleIndex(y - padding);
-      setReading({ key: keys[i]!, index: i, offset: y - padding - table.offsetOf(i) });
+      setReading({
+        key: keys[i]!,
+        index: i,
+        offset: y - padding - table.offsetOf(i),
+        rowHeight: table.heightOf(i),
+      });
     }
   }
 
