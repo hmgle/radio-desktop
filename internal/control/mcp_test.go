@@ -498,3 +498,16 @@ func TestSlowSpeechToolsKeepPlaybackResponsive(t *testing.T) {
 		})
 	}
 }
+
+func TestMCPReadOnlyToolsRejectExtraArgumentsBeforeDial(t *testing.T) {
+	for _, tool := range []string{"get_playback", "get_capabilities"} {
+		for _, raw := range []string{`{"unknown":true}`, `null`, `[]`} {
+			tr := methodProbe{calls: make(chan Request, 1)}
+			m := mcpServer{client: NewClient(tr)}
+			got := m.invokeTool(t.Context(), tool, []byte(raw))
+			if got["isError"] != true || len(tr.calls) != 0 {
+				t.Errorf("%s(%s) = %v, calls = %d", tool, raw, got, len(tr.calls))
+			}
+		}
+	}
+}

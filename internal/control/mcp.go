@@ -536,7 +536,13 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 	var rpcParams any
 
 	switch name {
-	case "get_capabilities":
+	case "get_playback", "get_capabilities":
+		if err := DecodeParams(rawArgs, &struct{}{}); err != nil {
+			return mcpToolResult(nil, toAPIError(err))
+		}
+		if name == "get_playback" {
+			break
+		}
 		var hello HelloResult
 		if _, err := m.client.Call(ctx, rpcMethod, nil, &hello); err != nil {
 			return mcpToolResult(nil, toAPIError(err))
@@ -615,8 +621,6 @@ func (m *mcpServer) invokeTool(ctx context.Context, name string, rawArgs json.Ra
 			return mcpToolResult(nil, toAPIError(err))
 		}
 		rpcParams = p
-	case "get_playback": // No parameters.
-
 	case "get_speech_task", "cancel_speech_task", "setup_speech_runtime", "prepare_speech_model", "install_speech_model", "verify_speech_model", "remove_speech_model":
 		p, err := DecodeSpeechParams(rpcMethod, rawArgs)
 		if err != nil {
