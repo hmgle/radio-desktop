@@ -152,11 +152,20 @@ func LoadCache(dataDir, itemID, packID string, media model.PodcastEpisodeMedia) 
 
 // SaveCache atomically persists entries for (itemID, packID).
 func SaveCache(dataDir, itemID, packID string, media model.PodcastEpisodeMedia, entries map[string]string) error {
+	return SaveCacheIf(dataDir, itemID, packID, media, entries, nil)
+}
+
+// SaveCacheIf skips obsolete writes. The predicate runs under the same lock
+// as RemoveItemCaches and must not call back into cache operations.
+func SaveCacheIf(dataDir, itemID, packID string, media model.PodcastEpisodeMedia, entries map[string]string, current func() bool) error {
 	if !ValidatePackID(packID) || strings.TrimSpace(itemID) == "" {
 		return ErrSettings
 	}
 	cacheWriteMu.Lock()
 	defer cacheWriteMu.Unlock()
+	if current != nil && !current() {
+		return nil
+	}
 
 	dir := CacheDir(dataDir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {

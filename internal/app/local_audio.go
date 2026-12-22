@@ -296,11 +296,31 @@ func (s *Service) importLocalAudioPaths(paths []string) LocalAudioImportReport {
 	return rep
 }
 
-// refreshLocalAudioFile re-verifies the approved original audio file on disk.
-// If the file moved/vanished, returns ErrLocalAudioMissing.
-// If the file changed size or mtime in place, revokes old tokens, updates the
-// DB record (invalidating stale ASR/translation caches via Media()), and returns
-// the refreshed item plus changed=true.
+// checkLocalAudioFile compares the disk fingerprint without changing playback,
+// the store, or caches. A missing path alone cannot prove a replacement.
+func checkLocalAudioFile(item model.LocalAudioItem) error {
+	info, err := os.Stat(item.FilePath)
+	if err != nil || !info.Mode().IsRegular() {
+		return ErrLocalAudioMissing
+	}
+	if item.SizeBytes != info.Size() || item.MtimeNs != info.ModTime().UnixNano() {
+		return ErrLocalAudioChanged
+	}
+	return nil
+}
+
+// validateLocalCaptionMedia rechecks the source after a slow caption operation.
+func (s *Service) validateLocalCaptionMedia(ep model.PodcastEpisode) error {
+	current, err := s.lookupAudioEpisodeReadOnly(ep.ID)
+	if err != nil {
+		return err
+	}
+	if current.Media() != ep.Media() {
+		return ErrLocalAudioChanged
+	}
+	return nil
+}
+
 func (s *Service) refreshLocalAudioFile(itemID string) (model.LocalAudioItem, bool, error) {
 	if op, busy := s.isLocalAudioBusy(itemID); busy {
 		return model.LocalAudioItem{}, false, s.localAudioBusyErr(op)
@@ -309,88 +329,78 @@ func (s *Service) refreshLocalAudioFile(itemID string) (model.LocalAudioItem, bo
 	if err != nil {
 		return model.LocalAudioItem{}, false, err
 	}
-	info, statErr := os.Stat(item.FilePath)
-	if statErr != nil || !info.Mode().IsRegular() {
+	switch checkLocalAudioFile(item) {
+	case nil:
+		return item, false, nil
+	case ErrLocalAudioMissing:
 		if s.network != nil {
 			s.network.RevokeApprovedLocalFile(item.ID)
 		}
 		item.Missing = true
 		return item, false, ErrLocalAudioMissing
 	}
-	if info.Size() == item.SizeBytes && info.ModTime().UnixNano() == item.MtimeNs {
-		return item, false, nil
-	}
 	if !s.beginLocalAudioOp(item.ID, "mutating") {
-		if op, busy := s.isLocalAudioBusy(item.ID); busy {
-			return model.LocalAudioItem{}, false, s.localAudioBusyErr(op)
-		}
 		return model.LocalAudioItem{}, false, ErrLocalAudioChanged
 	}
 	defer s.endLocalAudioOp(item.ID)
-
-	// File was modified/replaced externally: stop active playback/workers, revalidate as audio, and invalidate old tokens & caches.
-	if s.network != nil {
-		s.network.RevokeApprovedLocalFile(item.ID)
-	}
-	s.stopActiveLocalPlayback(item.ID, false)
 	s.cancelAndWaitTranscription(item.ID)
-	s.cancelAndWaitTranslationDiscard(item.ID)
-	canon, fileName, _, mime, sizeBytes, mtimeNs, durMs, verr := validateLocalAudioFile(item.FilePath)
-	if verr != nil {
-		return item, false, verr
-	}
-	updated, uerr := s.store.UpdateLocalAudioFile(item.ID, canon, fileName, mime, sizeBytes, mtimeNs, durMs, true)
-	if uerr != nil {
-		return item, false, uerr
-	}
-	_ = podcast.RemoveTranscriptCaches(s.podcastDataDir(), item.ID)
-	_ = translate.RemoveItemCaches(s.podcastDataDir(), item.ID)
-	if s.ctx.Err() == nil {
-		_ = EventLocalAudioChanged.Broadcast(LocalAudioChangeEvent{
-			Action:       "modified",
-			ItemID:       item.ID,
-			MediaChanged: true,
-		})
-	}
-	return updated, true, nil
+	return s.updateLocalAudioSource(item.ID, "")
 }
 
-// handleLocalAudioChangedDuringASR runs on the ASR goroutine itself when a
-// local file vanishes or changes mid-transcription. It never calls
-// cancelAndWaitTranscription (avoiding self-deadlock on its own doneCh),
-// immediately stops stale playback and translation, clears stale caches, and
-// refreshes the DB record if the replacement file is still valid audio.
+// ASR teardown already owns the transcription slot. Never wait for it here.
 func (s *Service) handleLocalAudioChangedDuringASR(itemID string) {
-	if _, busy := s.isLocalAudioBusy(itemID); busy {
-		return
-	}
 	if !s.beginLocalAudioOp(itemID, "mutating") {
 		return
 	}
 	defer s.endLocalAudioOp(itemID)
+	_, _, _ = s.updateLocalAudioSource(itemID, "")
+}
+
+// updateLocalAudioSource runs under the item's mutation reservation. An empty
+// path means recheck the current file after a change detected on disk.
+func (s *Service) updateLocalAudioSource(itemID, newPath string) (model.LocalAudioItem, bool, error) {
+	prev, err := s.store.GetLocalAudio(itemID)
+	if err != nil {
+		return model.LocalAudioItem{}, false, err
+	}
+	action := "relocated"
+	if newPath == "" {
+		action = "modified"
+		newPath = prev.FilePath
+	}
+	canon, fileName, _, mime, sizeBytes, mtimeNs, durMs, validationErr := validateLocalAudioFile(newPath)
+	if validationErr != nil && action == "relocated" {
+		return prev, false, validationErr
+	}
 
 	if s.network != nil {
 		s.network.RevokeApprovedLocalFile(itemID)
 	}
 	s.stopActiveLocalPlayback(itemID, false)
-	s.cancelAndWaitTranslationDiscard(itemID)
-	_ = podcast.RemoveTranscriptCaches(s.podcastDataDir(), itemID)
-	_ = translate.RemoveItemCaches(s.podcastDataDir(), itemID)
-
-	item, err := s.store.GetLocalAudio(itemID)
-	if err != nil {
-		return
+	changed := validationErr == nil && (prev.SizeBytes != sizeBytes || prev.MtimeNs != mtimeNs)
+	if changed {
+		s.cancelAndWaitTranslationDiscard(itemID)
+	} else {
+		s.cancelAndWaitTranslation(itemID)
 	}
-	if canon, fileName, _, mime, sizeBytes, mtimeNs, durMs, verr := validateLocalAudioFile(item.FilePath); verr == nil {
-		_, _ = s.store.UpdateLocalAudioFile(item.ID, canon, fileName, mime, sizeBytes, mtimeNs, durMs, true)
+
+	updated := prev
+	if validationErr == nil {
+		updated, err = s.store.UpdateLocalAudioFile(itemID, canon, fileName, mime, sizeBytes, mtimeNs, durMs, changed)
+		if err != nil {
+			return prev, false, err
+		}
+		if changed {
+			_ = podcast.RemoveTranscriptCaches(s.podcastDataDir(), itemID)
+			_ = translate.RemoveItemCaches(s.podcastDataDir(), itemID)
+		}
 	}
 	if s.ctx.Err() == nil {
 		_ = EventLocalAudioChanged.Broadcast(LocalAudioChangeEvent{
-			Action:       "modified",
-			ItemID:       itemID,
-			MediaChanged: true,
+			Action: action, ItemID: itemID, MediaChanged: changed,
 		})
 	}
+	return updated, changed, validationErr
 }
 
 // LocalAudioRelocateDialog lets the user pick the new path for a missing or moved
@@ -423,43 +433,12 @@ func (s *Service) relocateLocalAudioFile(itemID, newPath string) (model.LocalAud
 	}
 	defer s.endLocalAudioOp(itemID)
 
-	if s.network != nil {
-		s.network.RevokeApprovedLocalFile(itemID)
+	if newPath == "" {
+		return model.LocalAudioItem{}, ErrLocalAudioInvalid
 	}
-	s.stopActiveLocalPlayback(itemID, false)
 	s.cancelAndWaitTranscription(itemID)
-
-	prev, err := s.store.GetLocalAudio(itemID)
-	if err != nil {
-		return model.LocalAudioItem{}, err
-	}
-	canon, fileName, _, mime, sizeBytes, mtimeNs, durMs, err := validateLocalAudioFile(newPath)
-	if err != nil {
-		return model.LocalAudioItem{}, err
-	}
-	sameMedia := prev.SizeBytes == sizeBytes && prev.MtimeNs == mtimeNs
-	if sameMedia {
-		s.cancelAndWaitTranslation(itemID)
-	} else {
-		s.cancelAndWaitTranslationDiscard(itemID)
-	}
-	updated, err := s.store.UpdateLocalAudioFile(itemID, canon, fileName, mime, sizeBytes, mtimeNs, durMs, !sameMedia)
-	if err != nil {
-		return model.LocalAudioItem{}, err
-	}
-	s.stopActiveLocalPlayback(itemID, false)
-	if !sameMedia {
-		_ = podcast.RemoveTranscriptCaches(s.podcastDataDir(), itemID)
-		_ = translate.RemoveItemCaches(s.podcastDataDir(), itemID)
-	}
-	if s.ctx.Err() == nil {
-		_ = EventLocalAudioChanged.Broadcast(LocalAudioChangeEvent{
-			Action:       "relocated",
-			ItemID:       itemID,
-			MediaChanged: !sameMedia,
-		})
-	}
-	return updated, nil
+	updated, _, err := s.updateLocalAudioSource(itemID, newPath)
+	return updated, err
 }
 
 // LocalAudioRemove removes a local audio item from the app library along with
@@ -639,11 +618,7 @@ func (s *Service) verifyLocalAudioForTranscription(itemID string, expected model
 	if latest.FilePath != expected.FilePath || latest.SizeBytes != expected.SizeBytes || latest.MtimeNs != expected.MtimeNs {
 		return podcast.ErrSubtitleChanged
 	}
-	info, err := os.Stat(latest.FilePath)
-	if err != nil || !info.Mode().IsRegular() {
-		return podcast.ErrSubtitleChanged
-	}
-	if info.Size() != expected.SizeBytes || info.ModTime().UnixNano() != expected.MtimeNs {
+	if checkLocalAudioFile(latest) != nil {
 		return podcast.ErrSubtitleChanged
 	}
 	return nil

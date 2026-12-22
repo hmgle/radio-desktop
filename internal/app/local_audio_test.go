@@ -627,3 +627,121 @@ func TestLocalAudioRemoveBlocksConcurrentReplayDuringASRDrain(t *testing.T) {
 		t.Fatalf("removed item remained active/saved: currentEpisodeID=%q LastEpisodeID=%q", curEp, status.LastEpisodeID)
 	}
 }
+
+func localAudioWithCaptions(t *testing.T) (*Service, model.LocalAudioItem, []model.PodcastTranscriptCue) {
+	t.Helper()
+	s, dir := newTranslationTestService(t)
+	path := filepath.Join(dir, "original.wav")
+	writeTestWAV(t, path, 10)
+	report := s.LocalAudioImportPaths([]string{path})
+	if report.Added != 1 {
+		t.Fatal(report.Errors)
+	}
+	item := report.Items[0]
+	var cues []model.PodcastTranscriptCue
+	for i := int64(0); i < 8; i++ {
+		cues = append(cues, model.PodcastTranscriptCue{StartMs: i * 1000, EndMs: i*1000 + 900, Text: "Test caption"})
+	}
+	vtt := filepath.Join(dir, "original.vtt")
+	if err := os.WriteFile(vtt, []byte(podcast.FormatWebVTT(cues)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.importTranscriptFile(item.ID, vtt); err != nil {
+		t.Fatal(err)
+	}
+	return s, item, cues
+}
+
+func TestLocalAudioCaptionReadsRejectReplacedFile(t *testing.T) {
+	s, item, _ := localAudioWithCaptions(t)
+	writeTestWAV(t, item.FilePath, 3)
+	if _, err := s.PodcastLoadTranscriptDetailed(t.Context(), item.ID); err != ErrLocalAudioChanged {
+		t.Errorf("load transcript: %v", err)
+	}
+	if _, err := s.PodcastLoadTranslationSnapshot(item.ID, "auto"); err != ErrLocalAudioChanged {
+		t.Errorf("load translations: %v", err)
+	}
+	if _, err := s.PodcastStartTranslation(item.ID, 0, "auto"); err != ErrLocalAudioChanged {
+		t.Errorf("translate: %v", err)
+	}
+	if got, err := s.store.GetLocalAudio(item.ID); err != nil || got.Media() != item.Media() {
+		t.Fatalf("read mutated stored media: %+v, %v", got, err)
+	}
+}
+
+func TestLocalAudioMoveDuringASRPreservesImportedCaptions(t *testing.T) {
+	s, item, cues := localAudioWithCaptions(t)
+	moved := item.FilePath + ".moved.wav"
+	s.subtitleCheckFn = func(context.Context, speech.Config) error { return nil }
+	s.subtitleGenerateFn = func(_ context.Context, p podcast.ProgressiveParams) ([]model.PodcastTranscriptCue, error) {
+		if err := os.Rename(item.FilePath, moved); err != nil {
+			t.Error(err)
+			return nil, err
+		}
+		return nil, p.VerifyLocalMediaFn()
+	}
+	finished := make(chan struct{})
+	s.subtitleStateHook = func(st PodcastSubtitleState) {
+		if st.Status == "failed" {
+			close(finished)
+		}
+	}
+	if _, err := s.PodcastStartTranscription(item.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-finished:
+	case <-time.After(3 * time.Second):
+		t.Fatal("ASR did not stop after file move")
+	}
+	if _, err := s.relocateLocalAudioFile(item.ID, moved); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := s.PodcastLoadTranscriptDetailed(t.Context(), item.ID)
+	if err != nil || snap.Source != "import" || len(snap.Cues) != len(cues) {
+		t.Fatalf("import lost after move: %+v, %v", snap, err)
+	}
+}
+
+func TestLocalAudioRelocatePreservesPendingTranslations(t *testing.T) {
+	s, item, cues := localAudioWithCaptions(t)
+	secondBatch := make(chan struct{})
+	s.translateBatchFn = func(ctx context.Context, _ translate.Config, _ string, items []translate.BatchItem) ([]translate.BatchItem, error) {
+		if items[0].Key == translate.CueKey(cues[0]) {
+			return items, nil
+		}
+		close(secondBatch)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	if _, err := s.PodcastStartTranslation(item.ID, 0, translate.PackEnZh); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-secondBatch:
+	case <-time.After(3 * time.Second):
+		t.Fatal("second batch never started")
+	}
+	moved := item.FilePath + ".moved.wav"
+	if err := os.Rename(item.FilePath, moved); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.relocateLocalAudioFile(item.ID, moved); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := s.PodcastLoadTranslationSnapshot(item.ID, translate.PackEnZh)
+	if err != nil || len(snap.Entries) != translationBatchSize || len(snap.Entries) != snap.Job.TranslatedCount {
+		t.Fatalf("lost translations: %+v, %v", snap, err)
+	}
+
+	if err := s.LocalAudioRemove(item.ID); err != nil {
+		t.Fatal(err)
+	}
+	media := s.sanitizedMediaForCache(item.Media())
+	if err := s.saveTranslationCache(item.ID, translate.PackEnZh, media, snap.Entries); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := translate.LoadCache(s.podcastDataDir(), item.ID, translate.PackEnZh, media); err != nil || found {
+		t.Fatalf("late write after removal: found=%v err=%v", found, err)
+	}
+}

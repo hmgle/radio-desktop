@@ -720,8 +720,8 @@ func (s *Service) startTranslation(req *translationStart, positionMs int64, dire
 	if oldCancel != nil {
 		oldCancel()
 	}
-	if len(prevSnapEntries) > 0 && s.canPersistTranslationCache(prevSnapEp, prevSnapMedia) {
-		_ = translate.SaveCache(s.podcastDataDir(), prevSnapEp, prevSnapPack, prevSnapMedia, prevSnapEntries)
+	if len(prevSnapEntries) > 0 {
+		_ = s.saveTranslationCache(prevSnapEp, prevSnapPack, prevSnapMedia, prevSnapEntries)
 	}
 
 	// Load existing cache outside the lock; prune against precomputed cue keys.
@@ -884,24 +884,17 @@ func (s *Service) startTranslation(req *translationStart, positionMs int64, dire
 	return initial, nil
 }
 
-// canPersistTranslationCache verifies that a local audio item still exists with
-// matching media fingerprint so a cancelling worker cannot recreate caches for
-// deleted or replaced local files.
-func (s *Service) canPersistTranslationCache(episodeID string, expected model.PodcastEpisodeMedia) bool {
+// Check the stored media while serialized with cache removal. A move can
+// preserve the final batch even when the old path is no longer accessible.
+// A deletion or replacement changes the DB before clearing the cache.
+func (s *Service) saveTranslationCache(episodeID, packID string, expected model.PodcastEpisodeMedia, entries map[string]string) error {
 	if !model.IsLocalAudioID(episodeID) {
-		return true
+		return translate.SaveCache(s.podcastDataDir(), episodeID, packID, expected, entries)
 	}
-	if _, busy := s.isLocalAudioBusy(episodeID); busy {
-		return false
-	}
-	if s.store == nil {
-		return false
-	}
-	it, err := s.store.GetLocalAudio(episodeID)
-	if err != nil {
-		return false
-	}
-	return s.sanitizedMediaForCache(it.Media()) == expected
+	return translate.SaveCacheIf(s.podcastDataDir(), episodeID, packID, expected, entries, func() bool {
+		it, err := s.store.GetLocalAudio(episodeID)
+		return err == nil && s.sanitizedMediaForCache(it.Media()) == expected
+	})
 }
 
 func (s *Service) runTranslationLoop(
@@ -948,11 +941,7 @@ func (s *Service) runTranslationLoop(
 		snapshot := cloneStringMap(ctrl.entries)
 		curMedia := ctrl.media
 		ctrl.mu.Unlock()
-		if !s.canPersistTranslationCache(episodeID, curMedia) {
-			dirty = false
-			return
-		}
-		if err := translate.SaveCache(s.podcastDataDir(), episodeID, packID, curMedia, snapshot); err == nil {
+		if err := s.saveTranslationCache(episodeID, packID, curMedia, snapshot); err == nil {
 			dirty = false
 			lastSave = time.Now()
 		}
@@ -1241,8 +1230,8 @@ func (s *Service) cancelTranslations(matches func(string) bool, discardCache boo
 	if cancel != nil {
 		cancel()
 	}
-	if len(snapEntries) > 0 && s.canPersistTranslationCache(snapEp, snapMedia) {
-		_ = translate.SaveCache(s.podcastDataDir(), snapEp, snapPack, snapMedia, snapEntries)
+	if len(snapEntries) > 0 {
+		_ = s.saveTranslationCache(snapEp, snapPack, snapMedia, snapEntries)
 	}
 	s.emitTranslationState(final)
 	s.powerChanged()
@@ -1373,6 +1362,12 @@ func (s *Service) PodcastExportTranscriptWithModeDialog(episodeID, mode, directi
 	})
 	if err != nil || target == "" {
 		return "", err
+	}
+	// The save dialog can stay open across a replacement or removal.
+	if model.IsLocalAudioID(ep.ID) {
+		if err := s.validateLocalCaptionMedia(ep); err != nil {
+			return "", err
+		}
 	}
 	if err := podcast.ExportTranscriptWithTranslations(cues, entries, translate.CueKey, mode, target); err != nil {
 		return "", err
@@ -1667,13 +1662,15 @@ func cloneStringMap(m map[string]string) map[string]string {
 	return out
 }
 
-// lookupAudioEpisodeReadOnly resolves either a podcast episode or a local audio
-// item directly from the store without filesystem stat, DB mutation, or worker
-// cancellation. Use this on read-only paths and ASR teardown.
+// Check the original before serving captions or starting translation. This
+// read-only path must never cancel or wait for the calling ASR worker.
 func (s *Service) lookupAudioEpisodeReadOnly(id string) (model.PodcastEpisode, error) {
 	if model.IsLocalAudioID(id) {
 		item, err := s.store.GetLocalAudio(id)
 		if err != nil {
+			return model.PodcastEpisode{}, err
+		}
+		if err := checkLocalAudioFile(item); err != nil {
 			return model.PodcastEpisode{}, err
 		}
 		return item.ToPodcastEpisode(), nil

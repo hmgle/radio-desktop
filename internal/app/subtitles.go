@@ -832,7 +832,7 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 		// still held (and ctrl.inFlightCues is still populated), so no concurrent
 		// import or new job can race ahead and get overwritten by finalCuesEv.
 		// If a local audio file changed/vanished during ASR, immediately tear down
-		// stale playback, translation, and caches without self-waiting on doneCh.
+		// stale playback and translation without self-waiting on doneCh.
 		localStillValid := localItem == nil || (!errors.Is(genErr, podcast.ErrSubtitleChanged) && s.verifyLocalAudioForTranscription(ep.ID, *localItem) == nil)
 		if localStillValid {
 			s.emitSubtitleCues(finalCuesEv)
