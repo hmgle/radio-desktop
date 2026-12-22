@@ -372,6 +372,8 @@ let speechTaskSeq = 0;
 let queueSeq = 0;
 let queueClearGen = 0;
 let downloadsSeq = 0;
+let localAudioLoadSeq = 0;
+let localAudioSearchTimer: ReturnType<typeof setTimeout> | null = null;
 let storageSeq = 0;
 let storageInFlight: Promise<void> | null = null;
 let storageFollowUp = false;
@@ -2714,12 +2716,19 @@ export const usePodcast = create<PodcastState>((set, get) => ({
 
   loadLocalAudio: async () => {
     if (typeof Service.localAudioList !== "function") return;
+    if (localAudioSearchTimer !== null) {
+      clearTimeout(localAudioSearchTimer);
+      localAudioSearchTimer = null;
+    }
+    const seq = ++localAudioLoadSeq;
     const { localAudioQuery, localAudioStatus, localAudioSort } = get();
     set({ localAudioLoading: true });
     try {
       const items = await Service.localAudioList(localAudioQuery, localAudioStatus, localAudioSort);
+      if (seq !== localAudioLoadSeq) return;
       set({ localAudioItems: items ?? [], localAudioLoading: false });
     } catch (e) {
+      if (seq !== localAudioLoadSeq) return;
       set({ localAudioLoading: false });
       notifyError(e);
     }
@@ -2727,6 +2736,21 @@ export const usePodcast = create<PodcastState>((set, get) => ({
 
   setLocalAudioFilter: (patch) => {
     set(patch);
+    if (localAudioSearchTimer !== null) {
+      clearTimeout(localAudioSearchTimer);
+      localAudioSearchTimer = null;
+    }
+    const queryOnly =
+      patch.localAudioQuery !== undefined &&
+      patch.localAudioStatus === undefined &&
+      patch.localAudioSort === undefined;
+    if (queryOnly) {
+      localAudioSearchTimer = setTimeout(() => {
+        localAudioSearchTimer = null;
+        void get().loadLocalAudio();
+      }, 180);
+      return;
+    }
     void get().loadLocalAudio();
   },
 

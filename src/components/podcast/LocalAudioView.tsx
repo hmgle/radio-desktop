@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { onFileDrop } from "mygo-runtime";
 import { useShallow } from "zustand/react/shallow";
 import { messages as m } from "../../locales";
 import type { LocalAudioImportReport, LocalAudioItem } from "../../mygo";
@@ -7,6 +8,25 @@ import { useRadio } from "../../store";
 import { usePodcast, type PodcastStatusFilter } from "../../stores/podcast";
 import { Modal } from "../Dialogs";
 import { formatBytes, formatDurationMs } from "./format";
+
+function isPointInDropZone(el: HTMLElement | null, x: number, y: number): boolean {
+  if (!el) return false;
+  if (typeof document.elementFromPoint === "function") {
+    const target = document.elementFromPoint(x, y);
+    if (target) {
+      return el.contains(target);
+    }
+  }
+  const rect = el.getBoundingClientRect();
+  return (
+    rect.width > 0 &&
+    rect.height > 0 &&
+    x >= rect.left &&
+    x <= rect.right &&
+    y >= rect.top &&
+    y <= rect.bottom
+  );
+}
 
 export function LocalAudioView() {
   const { items, loading, query, status, sort } = usePodcast(
@@ -21,7 +41,10 @@ export function LocalAudioView() {
   const currentEpisodeId = useRadio((s) => (s.mediaKind === "podcast" ? s.episode?.id ?? "" : ""));
   const playState = useRadio((s) => s.playState);
 
+  const dropZoneRef = useRef<HTMLDivElement>(null);
   const [removeTarget, setRemoveTarget] = useState<LocalAudioItem | null>(null);
+  const removeModalOpenRef = useRef(false);
+  removeModalOpenRef.current = removeTarget !== null;
   const [dragging, setDragging] = useState(false);
 
   useEffect(() => {
@@ -38,31 +61,40 @@ export function LocalAudioView() {
     }
   };
 
+  useEffect(() => {
+    if (typeof onFileDrop !== "function") return;
+    let off: (() => void) | undefined;
+    try {
+      off = onFileDrop(({ paths, x, y }) => {
+        setDragging(false);
+        if (removeModalOpenRef.current) return;
+        if (!isPointInDropZone(dropZoneRef.current, x, y)) return;
+        const cleanPaths = (paths ?? []).map((p) => p.trim()).filter(Boolean);
+        if (cleanPaths.length === 0) return;
+        void usePodcast
+          .getState()
+          .importLocalAudioPaths(cleanPaths)
+          .then((report) => {
+            reportImportFeedback(report);
+          });
+      });
+    } catch {
+      // Non-MyGo preview or unit test environment without window.__mygo__.
+    }
+    return () => {
+      off?.();
+    };
+  }, []);
+
   const handleImportDialog = async () => {
     const report = await usePodcast.getState().importLocalAudioDialog();
     reportImportFeedback(report);
   };
 
-  const handleDrop = async (e: React.DragEvent) => {
-    e.preventDefault();
-    setDragging(false);
-    const paths: string[] = [];
-    for (const file of Array.from(e.dataTransfer.files)) {
-      const p = (file as File & { path?: string }).path;
-      if (typeof p === "string" && p.trim()) {
-        paths.push(p.trim());
-      }
-    }
-    if (paths.length > 0) {
-      const report = await usePodcast.getState().importLocalAudioPaths(paths);
-      reportImportFeedback(report);
-    } else {
-      await handleImportDialog();
-    }
-  };
-
   return (
     <div
+      ref={dropZoneRef}
+      data-testid="local-audio-drop-zone"
       className={`flex min-h-0 flex-1 flex-col ${dragging ? "ring-2 ring-inset ring-[var(--accent)]" : ""}`}
       onDragOver={(e) => {
         e.preventDefault();
@@ -72,7 +104,10 @@ export function LocalAudioView() {
         if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
         setDragging(false);
       }}
-      onDrop={(e) => void handleDrop(e)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragging(false);
+      }}
     >
       <div className="shrink-0 space-y-3 border-b border-neutral-200 px-5 py-4 dark:border-neutral-800">
         <div className="flex flex-wrap items-center justify-between gap-3">

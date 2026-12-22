@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   LocalAudioChangeEvent,
+  LocalAudioItem,
   PodcastSubtitleCuesEvent,
   PodcastTranslationSnapshot,
   PodcastTranslationState,
@@ -328,5 +329,68 @@ describe("translation scheduling, generation isolation, and active local audio r
 
     stopSpy.mockRestore();
     playVodSpy.mockRestore();
+  });
+
+  it("ignores stale out-of-order localAudioList responses and debounces search queries", async () => {
+    vi.useFakeTimers();
+    try {
+      const { Service } = await import("../mygo");
+      vi.mocked(Service.localAudioList).mockReset();
+
+      let resolveFirst!: (items: LocalAudioItem[]) => void;
+      let resolveSecond!: (items: LocalAudioItem[]) => void;
+      const firstPromise = new Promise<LocalAudioItem[]>((r) => {
+        resolveFirst = r;
+      });
+      const secondPromise = new Promise<LocalAudioItem[]>((r) => {
+        resolveSecond = r;
+      });
+      vi.mocked(Service.localAudioList)
+        .mockReturnValueOnce(firstPromise)
+        .mockReturnValueOnce(secondPromise);
+
+      // Rapid query updates collapse into one debounced call.
+      usePodcast.getState().setLocalAudioFilter({ localAudioQuery: "a" });
+      usePodcast.getState().setLocalAudioFilter({ localAudioQuery: "ab" });
+      expect(Service.localAudioList).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(180);
+      expect(Service.localAudioList).toHaveBeenCalledTimes(1);
+      expect(Service.localAudioList).toHaveBeenLastCalledWith("ab", "all", "newest");
+
+      // Changing status triggers immediately while the previous search is still in flight.
+      usePodcast.getState().setLocalAudioFilter({ localAudioStatus: "played" });
+      expect(Service.localAudioList).toHaveBeenCalledTimes(2);
+      expect(Service.localAudioList).toHaveBeenLastCalledWith("ab", "played", "newest");
+
+      const freshItem: LocalAudioItem = {
+        id: "local:fresh",
+        fileName: "fresh.wav",
+        title: "Fresh",
+        mime: "audio/wav",
+        sizeBytes: 1000,
+        mtimeNs: 1,
+        durationMs: 1000,
+        positionMs: 0,
+        completed: true,
+        addedAt: "2026-12-22T00:00:00Z",
+        missing: false,
+      };
+      const staleItem: LocalAudioItem = { ...freshItem, id: "local:stale", title: "Stale" };
+
+      // Second (newer) response resolves first, then first (stale) response resolves late.
+      resolveSecond([freshItem]);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(usePodcast.getState().localAudioItems.map((it) => it.id)).toEqual(["local:fresh"]);
+
+      resolveFirst([staleItem]);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(usePodcast.getState().localAudioItems.map((it) => it.id)).toEqual(["local:fresh"]);
+      expect(usePodcast.getState().localAudioLoading).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

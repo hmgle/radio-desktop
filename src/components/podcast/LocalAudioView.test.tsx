@@ -1,10 +1,21 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FileDrop } from "mygo-runtime";
 import { LocalAudioView } from "./LocalAudioView";
 import { useRadio } from "../../store";
 import { usePodcast } from "../../stores/podcast";
 import type { LocalAudioItem } from "../../mygo";
+
+let fileDropListener: ((drop: FileDrop) => void) | null = null;
+const fileDropUnsub = vi.fn();
+
+vi.mock("mygo-runtime", () => ({
+  onFileDrop: vi.fn((cb: (drop: FileDrop) => void) => {
+    fileDropListener = cb;
+    return fileDropUnsub;
+  }),
+}));
 
 vi.mock("../../mygo", () => ({
   Service: {
@@ -63,6 +74,7 @@ const itemMissing: LocalAudioItem = {
 describe("LocalAudioView", () => {
   beforeEach(async () => {
     vi.clearAllMocks();
+    fileDropListener = null;
     const { Service } = await import("../../mygo");
     vi.mocked(Service.localAudioList).mockResolvedValue([itemOk, itemMissing]);
     useRadio.setState({ mediaKind: "radio", episode: null, playState: "idle" });
@@ -108,5 +120,42 @@ describe("LocalAudioView", () => {
     render(<LocalAudioView />);
     fireEvent.click(screen.getByText("Import audio files…"));
     await waitFor(() => expect(Service.localAudioImportDialog).toHaveBeenCalled());
+  });
+
+  it("imports files via MyGo onFileDrop only inside drop zone and avoids duplicate dialog on DOM drop", async () => {
+    const { Service } = await import("../../mygo");
+    const { unmount } = render(<LocalAudioView />);
+    const zone = screen.getByTestId("local-audio-drop-zone");
+
+    vi.spyOn(zone, "getBoundingClientRect").mockReturnValue({
+      left: 100,
+      top: 50,
+      right: 500,
+      bottom: 400,
+      width: 400,
+      height: 350,
+      x: 100,
+      y: 50,
+      toJSON: () => ({}),
+    });
+
+    // DOM drop alone must NOT open the native file picker dialog.
+    fireEvent.drop(zone, { dataTransfer: { files: [] } });
+    expect(Service.localAudioImportDialog).not.toHaveBeenCalled();
+
+    // Native drop outside drop zone bounds is ignored.
+    expect(fileDropListener).toBeTypeOf("function");
+    fileDropListener!({ paths: ["/tmp/outside.mp3"], x: 20, y: 20 });
+    expect(Service.localAudioImportPaths).not.toHaveBeenCalled();
+
+    // Native drop inside drop zone imports paths directly without opening dialog.
+    fileDropListener!({ paths: [" /tmp/lecture.mp3 ", "/tmp/memo.wav"], x: 200, y: 150 });
+    await waitFor(() =>
+      expect(Service.localAudioImportPaths).toHaveBeenCalledWith(["/tmp/lecture.mp3", "/tmp/memo.wav"]),
+    );
+    expect(Service.localAudioImportDialog).not.toHaveBeenCalled();
+
+    unmount();
+    expect(fileDropUnsub).toHaveBeenCalledTimes(1);
   });
 });
