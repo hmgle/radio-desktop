@@ -7,8 +7,12 @@ import { useSettings } from "../settings";
 import {
   buildStableCueKeys,
   clampSubtitleFontSize,
+  computeCueKey,
   getSubtitleIndex,
+  isLocalAudioId,
   isSpeechSetupError,
+  normalizeTranslationMode,
+  resolveCueTranslationDisplay,
   SUBTITLE_FONT_SIZE_MAX,
   SUBTITLE_FONT_SIZE_MIN,
   subtitleTextStyle,
@@ -434,6 +438,7 @@ function EpisodeDetails() {
 
   if (!episode) return null;
 
+  const isLocalAudio = isLocalAudioId(episode.id);
   const playing = playState === "playing";
   const active = playing || playState === "connecting";
 
@@ -526,7 +531,7 @@ function EpisodeDetails() {
             >
               {m.podcastPlayFromStart()}
             </button>
-            {!podcastEphemeral && !episode.offlineAvailable && (
+            {!podcastEphemeral && !isLocalAudio && !episode.offlineAvailable && (
               <button
                 type="button"
                 onClick={() => void usePodcast.getState().downloadEnqueue(episode.id)}
@@ -535,7 +540,7 @@ function EpisodeDetails() {
                 {m.podcastDownload()}
               </button>
             )}
-            <EpisodeShareButtons episode={episode} subscriptionUrl={podcastSubscriptionUrl} />
+            {!isLocalAudio && <EpisodeShareButtons episode={episode} subscriptionUrl={podcastSubscriptionUrl} />}
             {podcastEphemeral && podcastSubscriptionUrl && (
               resolvedSubscribedId ? (
                 <button
@@ -636,7 +641,7 @@ function EpisodeDetails() {
 
             {tab === "chapters" && <ChaptersPanel episodeId={episode.id} />}
             {!podcastEphemeral && tab === "bookmarks" && <BookmarksPanel episodeId={episode.id} />}
-            {!podcastEphemeral && tab === "subtitles" && <SubtitlesPanel episodeId={episode.id} />}
+            {!podcastEphemeral && tab === "subtitles" && <SubtitlesPanel episodeId={episode.id} isLocalAudio={isLocalAudio} />}
           </div>
         </section>
       </div>
@@ -771,6 +776,8 @@ function measureElementHeight(el: HTMLElement): number {
 const SubtitleCueRow = memo(function SubtitleCueRow({
   cue,
   cueKey,
+  mainText,
+  subText,
   isActive,
   textStyle,
   onSeek,
@@ -778,6 +785,8 @@ const SubtitleCueRow = memo(function SubtitleCueRow({
 }: {
   cue: PodcastTranscriptCue;
   cueKey: string;
+  mainText: string;
+  subText: string;
   isActive: boolean;
   textStyle: CSSProperties;
   onSeek: (sec: number) => void;
@@ -805,7 +814,26 @@ const SubtitleCueRow = memo(function SubtitleCueRow({
         {formatTimeSec(cue.startMs / 1000)}
       </span>
       <span style={textStyle} className="min-w-0 flex-1 select-text break-words">
-        {cue.text}
+        {subText ? (
+          <>
+            <span style={textStyle} className="block">
+              {mainText}
+            </span>
+            <span
+              data-testid="subtitle-cue-translation"
+              style={{
+                fontSize: `${Math.max(11, parseInt(String(textStyle.fontSize || "14"), 10) - 1)}px`,
+              }}
+              className={`mt-0.5 block font-normal ${
+                isActive ? "text-[var(--accent)]/85" : "text-neutral-500 dark:text-neutral-400"
+              }`}
+            >
+              {subText}
+            </span>
+          </>
+        ) : (
+          mainText
+        )}
       </span>
     </button>
   );
@@ -817,8 +845,16 @@ function centeredCueTop(table: VirtualHeightIndex, idx: number, viewport: number
   return Math.max(0, Math.min(maxTop, center - viewport / 2));
 }
 
-const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: string }) {
-  const { cues, source, complete, loading, error, job } = usePodcast(
+const EMPTY_TRANSLATION_MAP: Record<string, string> = {};
+
+const SubtitlesPanel = memo(function SubtitlesPanel({
+  episodeId,
+  isLocalAudio = false,
+}: {
+  episodeId: string;
+  isLocalAudio?: boolean;
+}) {
+  const { cues, source, complete, loading, error, job, translationEntries, translationJob } = usePodcast(
     useShallow((s) => ({
       cues: s.transcriptEpisodeId === episodeId ? s.transcript : EMPTY_CUES,
       source: s.transcriptEpisodeId === episodeId ? s.transcriptSource : "",
@@ -826,14 +862,19 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
       loading: s.transcriptEpisodeId === episodeId && s.transcriptLoading,
       error: s.transcriptEpisodeId === episodeId ? s.transcriptError : "",
       job: s.subtitleJob,
+      translationEntries: s.translationEpisodeId === episodeId ? s.translationEntries : EMPTY_TRANSLATION_MAP,
+      translationJob: s.translationJob,
     })),
   );
-  const { subtitleFontSize, subtitleFontFamily } = useSettings(
+  const { subtitleFontSize, subtitleFontFamily, subtitleTranslationMode, subtitleTranslationDirection } = useSettings(
     useShallow((s) => ({
       subtitleFontSize: s.value.subtitleFontSize,
       subtitleFontFamily: s.value.subtitleFontFamily,
+      subtitleTranslationMode: s.value.subtitleTranslationMode,
+      subtitleTranslationDirection: s.value.subtitleTranslationDirection,
     })),
   );
+  const translationMode = normalizeTranslationMode(subtitleTranslationMode);
   const clampedFontSize = clampSubtitleFontSize(subtitleFontSize);
   const cueTextStyle = useMemo(
     () => subtitleTextStyle(subtitleFontSize, subtitleFontFamily, "list"),
@@ -843,6 +884,12 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
   const [follow, setFollow] = useState(true);
   const [search, setSearch] = useState("");
   const [exportedNote, setExportedNote] = useState(false);
+
+  useEffect(() => {
+    if (!episodeId || translationMode === "off" || cues.length === 0) return;
+    const posMs = Math.round(usePlaybackTime.getState().currentTime * 1000);
+    void usePodcast.getState().startTranslation(episodeId, posMs, subtitleTranslationDirection);
+  }, [episodeId, translationMode, subtitleTranslationDirection, cues.length]);
   const [viewportHeight, setViewportHeight] = useState(0);
   const [contentWidth, setContentWidth] = useState(0);
   const [, refreshRange] = useState(0);
@@ -900,7 +947,8 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
     } else {
       for (let i = 0; i < cues.length; i++) {
         const cue = cues[i]!;
-        if (cue.text.toLowerCase().includes(trimmedSearch)) {
+        const tr = translationMode !== "off" ? translationEntries[computeCueKey(cue)] : "";
+        if (cue.text.toLowerCase().includes(trimmedSearch) || (tr && tr.toLowerCase().includes(trimmedSearch))) {
           const key = stableKeys[i]!;
           indexByKey.set(key, items.length);
           items.push({ cue, idx: i, key });
@@ -908,13 +956,13 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
       }
     }
     return { visibleItems: items, keyToIndex: indexByKey };
-  }, [cues, stableKeys, trimmedSearch]);
+  }, [cues, stableKeys, trimmedSearch, translationMode, translationEntries]);
 
   const primaryVisibleIdx =
     !trimmedSearch && primaryIdx >= 0 && primaryIdx < visibleItems.length ? primaryIdx : -1;
 
   const widthBucket = contentWidth > 0 ? Math.round(contentWidth / 8) * 8 : 0;
-  const layoutSig = `${clampedFontSize}|${subtitleFontFamily}|${widthBucket}`;
+  const layoutSig = `${clampedFontSize}|${subtitleFontFamily}|${widthBucket}|${translationMode}`;
   const heightTable = useMemo(() => {
     if (layoutSigRef.current !== layoutSig) {
       measuredHeightsRef.current.clear();
@@ -925,13 +973,23 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
     for (let i = 0; i < visibleItems.length; i++) {
       const item = visibleItems[i]!;
       const cached = measured.get(item.key);
-      heights[i] =
-        cached !== undefined
-          ? cached
-          : estimateSubtitleCueHeight(item.cue.text, clampedFontSize, contentWidth);
+      if (cached !== undefined) {
+        heights[i] = cached;
+      } else {
+        const display = resolveCueTranslationDisplay(
+          item.cue.text,
+          translationMode !== "off" ? translationEntries[computeCueKey(item.cue)] : undefined,
+          translationMode,
+        );
+        let h = estimateSubtitleCueHeight(display.main, clampedFontSize, contentWidth);
+        if (display.sub) {
+          h += estimateSubtitleCueHeight(display.sub, Math.max(11, clampedFontSize - 1), contentWidth) - 8;
+        }
+        heights[i] = h;
+      }
     }
     return new VirtualHeightIndex(heights, SUBTITLE_ROW_GAP);
-  }, [visibleItems, layoutSig, clampedFontSize, contentWidth]);
+  }, [visibleItems, layoutSig, clampedFontSize, contentWidth, translationMode, translationEntries]);
 
   const heightTableRef = useRef(heightTable);
   heightTableRef.current = heightTable;
@@ -1337,6 +1395,16 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
     });
   };
 
+  const openTranslationSettings = () => {
+    useRadio.getState().openSettings(true);
+    requestAnimationFrame(() => {
+      document.getElementById("translation-settings")?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    });
+  };
+
+  const trJobForThis = translationJob?.episodeId === episodeId ? translationJob : null;
+  const hasTranslations = Object.keys(translationEntries).length > 0;
+
   return (
     <div className="flex flex-auto flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -1361,14 +1429,16 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
             {canResume ? m.podcastResumeSubtitles() : m.podcastGenerateSubtitles()}
           </button>
         )}
-        <button
-          type="button"
-          disabled={isJobActive}
-          onClick={() => void usePodcast.getState().loadTranscript(episodeId, { preferFeed: true })}
-          className="rounded-lg border border-neutral-300 px-2.5 py-1 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
-        >
-          {m.podcastLoadSubtitles()}
-        </button>
+        {!isLocalAudio && (
+          <button
+            type="button"
+            disabled={isJobActive}
+            onClick={() => void usePodcast.getState().loadTranscript(episodeId, { preferFeed: true })}
+            className="rounded-lg border border-neutral-300 px-2.5 py-1 hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
+          >
+            {m.podcastLoadSubtitles()}
+          </button>
+        )}
         <button
           type="button"
           disabled={isJobActive}
@@ -1377,7 +1447,7 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
         >
           {m.podcastImportSubtitles()}
         </button>
-        {cues.length > 0 && (
+        {cues.length > 0 && translationMode === "off" && !hasTranslations && (
           <button
             type="button"
             onClick={async () => {
@@ -1389,10 +1459,99 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
             {exportedNote ? m.podcastExportedSubtitles() : m.podcastExportSubtitles()}
           </button>
         )}
+        {cues.length > 0 && (translationMode !== "off" || hasTranslations) && (
+          <div className="flex items-center overflow-hidden rounded-lg border border-neutral-300 dark:border-neutral-700">
+            <button
+              type="button"
+              onClick={async () => {
+                const saved = await usePodcast.getState().exportTranscriptWithModeDialog(episodeId, "original");
+                if (saved) setExportedNote(true);
+              }}
+              className="px-2 py-1 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+            >
+              {exportedNote ? m.podcastExportedSubtitles() : m.translationExportOriginal()}
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                const saved = await usePodcast
+                  .getState()
+                  .exportTranscriptWithModeDialog(episodeId, "bilingual", subtitleTranslationDirection);
+                if (saved) setExportedNote(true);
+              }}
+              className="border-l border-neutral-300 px-2 py-1 hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+            >
+              {m.translationExportBilingual()}
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                const saved = await usePodcast
+                  .getState()
+                  .exportTranscriptWithModeDialog(episodeId, "translated", subtitleTranslationDirection);
+                if (saved) setExportedNote(true);
+              }}
+              className="border-l border-neutral-300 px-2 py-1 hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+            >
+              {m.translationExportTranslated()}
+            </button>
+          </div>
+        )}
         {sourceLabel && cues.length > 0 && (
           <span className="rounded-md bg-neutral-200/70 px-2 py-0.5 text-[11px] text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
             {sourceLabel}
           </span>
+        )}
+        {cues.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <select
+              aria-label={m.translationMode()}
+              value={translationMode}
+              onChange={(e) => {
+                const next = e.target.value;
+                void useSettings.getState().update({ subtitleTranslationMode: next });
+                if (next === "off") {
+                  void usePodcast.getState().cancelTranslation(episodeId);
+                }
+              }}
+              className="rounded-lg border border-neutral-300 bg-white px-2 py-1 text-[11px] dark:border-neutral-700 dark:bg-neutral-800"
+            >
+              <option value="off">{m.translationModeOff()}</option>
+              <option value="bilingual">{m.translationModeBilingual()}</option>
+              <option value="translated">{m.translationModeTranslated()}</option>
+            </select>
+            {translationMode !== "off" && (
+              <select
+                aria-label={m.translationDirection()}
+                value={subtitleTranslationDirection || "auto"}
+                onChange={(e) => void useSettings.getState().update({ subtitleTranslationDirection: e.target.value })}
+                className="rounded-lg border border-neutral-300 bg-white px-2 py-1 text-[11px] dark:border-neutral-700 dark:bg-neutral-800"
+              >
+                <option value="auto">{m.translationDirAuto()}</option>
+                <option value="en-zh">{m.translationDirEnZh()}</option>
+                <option value="zh-en">{m.translationDirZhEn()}</option>
+              </select>
+            )}
+            {translationMode !== "off" && trJobForThis?.status === "translating" && (
+              <span className="rounded-md bg-[var(--accent)]/12 px-2 py-0.5 text-[11px] tabular-nums text-[var(--accent)]">
+                {m.translationStatusTranslating(trJobForThis.translatedCount, trJobForThis.totalCount)}
+              </span>
+            )}
+            {translationMode !== "off" && trJobForThis?.status === "model_missing" && (
+              <button
+                type="button"
+                onClick={openTranslationSettings}
+                className="rounded-md bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-700 hover:bg-amber-500/25 dark:text-amber-300"
+              >
+                {m.translationStatusMissingModel()}
+              </button>
+            )}
+            {translationMode !== "off" && trJobForThis?.status === "worker_missing" && (
+              <span className="rounded-md bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-700 dark:text-amber-300">
+                {m.translationStatusMissingWorker()}
+              </span>
+            )}
+          </div>
         )}
         {cues.length > 0 && (
           <div className="ml-auto flex items-center gap-1.5">
@@ -1616,17 +1775,26 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId }: { episodeId: 
             style={{ paddingTop: virtualRange.paddingTop, paddingBottom: virtualRange.paddingBottom }}
             className="space-y-1"
           >
-            {visibleItems.slice(virtualRange.start, virtualRange.end).map(({ cue, idx, key }) => (
-              <SubtitleCueRow
-                key={key}
-                cue={cue}
-                cueKey={key}
-                isActive={activeSet.has(idx) || (activeSet.size === 0 && idx === anchorIndex)}
-                textStyle={cueTextStyle}
-                onSeek={seekPodcast}
-                onRowRef={onRowRef}
-              />
-            ))}
+            {visibleItems.slice(virtualRange.start, virtualRange.end).map(({ cue, idx, key }) => {
+              const display = resolveCueTranslationDisplay(
+                cue.text,
+                translationMode !== "off" ? translationEntries[computeCueKey(cue)] : undefined,
+                translationMode,
+              );
+              return (
+                <SubtitleCueRow
+                  key={key}
+                  cue={cue}
+                  cueKey={key}
+                  mainText={display.main}
+                  subText={display.sub}
+                  isActive={activeSet.has(idx) || (activeSet.size === 0 && idx === anchorIndex)}
+                  textStyle={cueTextStyle}
+                  onSeek={seekPodcast}
+                  onRowRef={onRowRef}
+                />
+              );
+            })}
           </div>
         </div>
       )}

@@ -8,7 +8,12 @@ import { useSettings } from "../settings";
 import { useRadio } from "../store";
 import { usePlaybackTime } from "../stores/playbackTime";
 import { usePodcast } from "../stores/podcast";
-import { getSubtitleIndex, normalizeSubtitleFontFamily, SUBTITLE_FONT_STACKS } from "../utils/subtitles";
+import {
+  getSubtitleIndex,
+  normalizeSubtitleFontFamily,
+  normalizeTranslationMode,
+  SUBTITLE_FONT_STACKS,
+} from "../utils/subtitles";
 import { ZenTranscript } from "./ZenTranscript";
 import { formatTimeSec } from "./podcast/format";
 
@@ -102,23 +107,27 @@ export function ZenMode() {
     })),
   );
 
-  const { zenFontScale, zenKeepAwake, fontFamily } = useSettings(
+  const { zenFontScale, zenKeepAwake, fontFamily, subtitleTranslationMode, subtitleTranslationDirection } = useSettings(
     useShallow((s) => ({
       zenFontScale: s.value.zenFontScale,
       zenKeepAwake: s.value.zenKeepAwake,
       fontFamily: s.value.subtitleFontFamily,
+      subtitleTranslationMode: s.value.subtitleTranslationMode,
+      subtitleTranslationDirection: s.value.subtitleTranslationDirection,
     })),
   );
 
+  const translationMode = normalizeTranslationMode(subtitleTranslationMode);
   const zenVisible = Boolean(zenOpen && episode && mediaKind === "podcast");
   const episodeId = zenVisible && episode && !podcastEphemeral ? episode.id : "";
 
-  const { cues, loading, error, job } = usePodcast(
+  const { cues, loading, error, job, translationEntries } = usePodcast(
     useShallow((s) => ({
       cues: s.transcriptEpisodeId === episodeId ? s.transcript : EMPTY_CAPTION_CUES,
       loading: s.transcriptEpisodeId === episodeId && s.transcriptLoading,
       error: s.transcriptEpisodeId === episodeId ? s.transcriptError : "",
       job: s.subtitleJob,
+      translationEntries: s.translationEpisodeId === episodeId ? s.translationEntries : undefined,
     })),
   );
 
@@ -129,6 +138,12 @@ export function ZenMode() {
       void state.loadTranscript(episodeId);
     }
   }, [episodeId]);
+
+  useEffect(() => {
+    if (!zenVisible || !episodeId || translationMode === "off" || cues.length === 0) return;
+    const posMs = Math.round(usePlaybackTime.getState().currentTime * 1000);
+    void usePodcast.getState().startTranslation(episodeId, posMs, subtitleTranslationDirection);
+  }, [zenVisible, episodeId, translationMode, subtitleTranslationDirection, cues.length]);
 
   const index = useMemo(() => getSubtitleIndex(cues), [cues]);
   // Subscribe only to a primitive cue-transition key so per-second timeupdate
@@ -301,7 +316,39 @@ export function ZenMode() {
           <h2 className="truncate text-base font-semibold">{episode.title}</h2>
           <p className="truncate text-xs text-neutral-300">{episode.feedTitle}</p>
         </div>
-        <div className="flex shrink-0 items-center gap-2 text-xs">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 text-xs">
+          {episodeId && (
+            <>
+              <select
+                aria-label={m.translationMode()}
+                value={translationMode}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  void useSettings.getState().update({ subtitleTranslationMode: next });
+                  if (next === "off") {
+                    void usePodcast.getState().cancelTranslation(episodeId);
+                  }
+                }}
+                className="rounded-lg bg-white/10 px-2 py-1 text-white outline-none hover:bg-white/20"
+              >
+                <option value="off" className="bg-neutral-900 text-white">{m.translationModeOff()}</option>
+                <option value="bilingual" className="bg-neutral-900 text-white">{m.translationModeBilingual()}</option>
+                <option value="translated" className="bg-neutral-900 text-white">{m.translationModeTranslated()}</option>
+              </select>
+              {translationMode !== "off" && (
+                <select
+                  aria-label={m.translationDirection()}
+                  value={subtitleTranslationDirection || "auto"}
+                  onChange={(e) => void useSettings.getState().update({ subtitleTranslationDirection: e.target.value })}
+                  className="rounded-lg bg-white/10 px-2 py-1 text-white outline-none hover:bg-white/20"
+                >
+                  <option value="auto" className="bg-neutral-900 text-white">{m.translationDirAuto()}</option>
+                  <option value="en-zh" className="bg-neutral-900 text-white">{m.translationDirEnZh()}</option>
+                  <option value="zh-en" className="bg-neutral-900 text-white">{m.translationDirZhEn()}</option>
+                </select>
+              )}
+            </>
+          )}
           <button
             type="button"
             onClick={() => void useSettings.getState().update({ zenFontScale: Math.max(75, zenFontScale - 15) })}
@@ -362,6 +409,8 @@ export function ZenMode() {
           basePx={basePx}
           fontStack={fontStack}
           seekPodcast={seekPodcast}
+          translationMode={translationMode}
+          translationEntries={translationEntries}
         />
       ) : (
         <div className="relative z-10 flex-1 overflow-y-auto px-6 py-[24vh] sm:px-14" style={{ fontFamily: fontStack }}>

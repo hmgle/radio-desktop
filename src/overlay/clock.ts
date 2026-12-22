@@ -1,5 +1,9 @@
 import type { CaptionClock, PodcastTranscriptCue } from "../mygo";
-import { SubtitleIndex } from "../utils/subtitles";
+import {
+  normalizeTranslationMode,
+  resolveCueTranslationDisplay,
+  SubtitleIndex,
+} from "../utils/subtitles";
 
 /**
  * Computes the interpolated playback position in ms using monotonic wall time.
@@ -43,6 +47,7 @@ export function nextCueBoundaryDelayMs(
 
 export interface OverlayRenderedCue {
   primaryText: string;
+  primarySubText: string;
   secondaryPrevText: string;
   secondaryNextText: string;
   isActive: boolean;
@@ -54,27 +59,51 @@ export function resolveOverlayCue(
   cues: PodcastTranscriptCue[],
   index: SubtitleIndex,
   posMs: number,
+  translationModeRaw?: string,
+  translatedCues?: string[],
 ): OverlayRenderedCue {
+  const mode = normalizeTranslationMode(translationModeRaw);
   const { activeIndices, anchorIndex } = index.query(posMs);
   const isActive = activeIndices.length > 0;
-  let primaryText = "";
+  let primaryOrig = "";
+  let primaryTrans = "";
   let firstIdx = anchorIndex;
   let lastIdx = anchorIndex;
   if (isActive) {
-    primaryText = activeIndices.map((i) => cues[i]!.text).join(" · ");
+    primaryOrig = activeIndices.map((i) => cues[i]!.text).join(" · ");
+    if (mode !== "off" && translatedCues) {
+      const trs = activeIndices.map((i) => translatedCues[i]?.trim() ?? "");
+      if (trs.some(Boolean)) {
+        primaryTrans = activeIndices.map((i, k) => trs[k] || cues[i]!.text).join(" · ");
+      }
+    }
     firstIdx = activeIndices[0]!;
     lastIdx = activeIndices[activeIndices.length - 1]!;
   } else if (anchorIndex >= 0 && cues[anchorIndex]) {
-    primaryText = cues[anchorIndex]!.text;
+    primaryOrig = cues[anchorIndex]!.text;
+    if (mode !== "off" && translatedCues) {
+      primaryTrans = translatedCues[anchorIndex]?.trim() ?? "";
+    }
   }
+
+  const display = resolveCueTranslationDisplay(primaryOrig, primaryTrans, mode);
+  const textAt = (i: number) => {
+    const c = cues[i];
+    if (!c) return "";
+    if (mode === "translated" && translatedCues?.[i]?.trim()) {
+      return translatedCues[i]!.trim();
+    }
+    return c.text;
+  };
 
   const prevIdx = firstIdx > 0 ? firstIdx - 1 : -1;
   const nextIdx = lastIdx >= 0 && lastIdx + 1 < cues.length ? lastIdx + 1 : lastIdx < 0 && cues.length > 0 ? 0 : -1;
 
   return {
-    primaryText,
-    secondaryPrevText: prevIdx >= 0 ? cues[prevIdx]!.text : "",
-    secondaryNextText: nextIdx >= 0 ? cues[nextIdx]!.text : "",
+    primaryText: display.main,
+    primarySubText: display.sub,
+    secondaryPrevText: prevIdx >= 0 ? textAt(prevIdx) : "",
+    secondaryNextText: nextIdx >= 0 ? textAt(nextIdx) : "",
     isActive,
     prevCueStartMs: prevIdx >= 0 ? cues[prevIdx]!.startMs : null,
     nextCueStartMs: nextIdx >= 0 ? cues[nextIdx]!.startMs : null,

@@ -6026,3 +6026,567 @@ func MenuView() string { return In(i18n.Locale()).MenuView() }
 func (msgs Messages) MenuView() string {
 	return Catalog.Format(msgs.locale, "menuView", nil)
 }
+
+// TranslateWorkerMissing says "Offline translation worker binary is unavailable in this build."
+// in the language the app shows.
+func TranslateWorkerMissing() string { return In(i18n.Locale()).TranslateWorkerMissing() }
+
+// TranslateWorkerMissing says "Offline translation worker binary is unavailable in this build."
+// in the language of msgs.
+func (msgs Messages) TranslateWorkerMissing() string {
+	return Catalog.Format(msgs.locale, "translateWorkerMissing", nil)
+}
+
+// TranslateWorkerFailed says "Offline translation worker failed."
+// in the language the app shows.
+func TranslateWorkerFailed() string { return In(i18n.Locale()).TranslateWorkerFailed() }
+
+// TranslateWorkerFailed says "Offline translation worker failed."
+// in the language of msgs.
+func (msgs Messages) TranslateWorkerFailed() string {
+	return Catalog.Format(msgs.locale, "translateWorkerFailed", nil)
+}
+
+// TranslateModelMissing says "Translation model pack is not installed yet. Download it in Settings."
+// in the language the app shows.
+func TranslateModelMissing() string { return In(i18n.Locale()).TranslateModelMissing() }
+
+// TranslateModelMissing says "Translation model pack is not installed yet. Download it in Settings."
+// in the language of msgs.
+func (msgs Messages) TranslateModelMissing() string {
+	return Catalog.Format(msgs.locale, "translateModelMissing", nil)
+}
+
+// TranslateIntegrity says "Translation model files failed SHA-256 verification."
+// in the language the app shows.
+func TranslateIntegrity() string { return In(i18n.Locale()).TranslateIntegrity() }
+
+// TranslateIntegrity says "Translation model files failed SHA-256 verification."
+// in the language of msgs.
+func (msgs Messages) TranslateIntegrity() string {
+	return Catalog.Format(msgs.locale, "translateIntegrity", nil)
+}
+
+// TranslateBusy says "Another translation model task is already running."
+// in the language the app shows.
+func TranslateBusy() string { return In(i18n.Locale()).TranslateBusy() }
+
+// TranslateBusy says "Another translation model task is already running."
+// in the language of msgs.
+func (msgs Messages) TranslateBusy() string {
+	return Catalog.Format(msgs.locale, "translateBusy", nil)
+}
+
+// TranslateSettings says "Invalid subtitle translation setting."
+// in the language the app shows.
+func TranslateSettings() string { return In(i18n.Locale()).TranslateSettings() }
+
+// TranslateSettings says "Invalid subtitle translation setting."
+// in the language of msgs.
+func (msgs Messages) TranslateSettings() string {
+	return Catalog.Format(msgs.locale, "translateSettings", nil)
+}
+
+// TranslateTimeout says "Translation worker timed out."
+// in the language the app shows.
+func TranslateTimeout() string { return In(i18n.Locale()).TranslateTimeout() }
+
+// TranslateTimeout says "Translation worker timed out."
+// in the language of msgs.
+func (msgs Messages) TranslateTimeout() string {
+	return Catalog.Format(msgs.locale, "translateTimeout", nil)
+}
+
+// TranslateSpace says "Not enough disk space for translation model."
+// in the language the app shows.
+func TranslateSpace() string { return In(i18n.Locale()).TranslateSpace() }
+
+// TranslateSpace says "Not enough disk space for translation model."
+// in the language of msgs.
+func (msgs Messages) TranslateSpace() string {
+	return Catalog.Format(msgs.locale, "translateSpace", nil)
+}
+
+// TranslateUnsupportedSource says "Subtitle translation is only available for subscribed podcasts and local audio files."
+// in the language the app shows.
+func TranslateUnsupportedSource() string { return In(i18n.Locale()).TranslateUnsupportedSource() }
+
+// TranslateUnsupportedSource says "Subtitle translation is only available for subscribed podcasts and local audio files."
+// in the language of msgs.
+func (msgs Messages) TranslateUnsupportedSource() string {
+	return Catalog.Format(msgs.locale, "translateUnsupportedSource", nil)
+}
+
+// LocalAudioMissing says "Original audio file was moved or cannot be found on disk."
+// in the language the app shows.
+func LocalAudioMissing() string { return In(i18n.Locale()).LocalAudioMissing() }
+
+// LocalAudioMissing says "Original audio file was moved or cannot be found on disk."
+// in the language of msgs.
+func (msgs Messages) LocalAudioMissing() string {
+	return Catalog.Format(msgs.locale, "localAudioMissing", nil)
+}
+
+// LocalAudioInvalid says "Unsupported or invalid local audio file."
+// in the language the app shows.
+func LocalAudioInvalid() string { return In(i18n.Locale()).LocalAudioInvalid() }
+
+// LocalAudioInvalid says "Unsupported or invalid local audio file."
+// in the language of msgs.
+func (msgs Messages) LocalAudioInvalid() string {
+	return Catalog.Format(msgs.locale, "localAudioInvalid", nil)
+}
+
+// LocalAudioChanged says "Original audio file changed on disk."
+// in the language the app shows.
+func LocalAudioChanged() string { return In(i18n.Locale()).LocalAudioChanged() }
+
+// LocalAudioChanged says "Original audio file changed on disk."
+// in the language of msgs.
+func (msgs Messages) LocalAudioChanged() string {
+	return Catalog.Format(msgs.locale, "localAudioChanged", nil)
+}
+
+// TranslationSectionTitle says "Offline bilingual subtitle translation"
+// in the language the app shows.
+func TranslationSectionTitle() string { return In(i18n.Locale()).TranslationSectionTitle() }
+
+// TranslationSectionTitle says "Offline bilingual subtitle translation"
+// in the language of msgs.
+func (msgs Messages) TranslationSectionTitle() string {
+	return Catalog.Format(msgs.locale, "translationSectionTitle", nil)
+}
+
+// TranslationSectionHint says "Translates podcast and local audio captions locally using Mozilla Firefox Translations base-memory models (full vocab…"
+// in the language the app shows.
+func TranslationSectionHint() string { return In(i18n.Locale()).TranslationSectionHint() }
+
+// TranslationSectionHint says "Translates podcast and local audio captions locally using Mozilla Firefox Translations base-memory models (full vocab…"
+// in the language of msgs.
+func (msgs Messages) TranslationSectionHint() string {
+	return Catalog.Format(msgs.locale, "translationSectionHint", nil)
+}
+
+// TranslationMode says "Subtitle display mode"
+// in the language the app shows.
+func TranslationMode() string { return In(i18n.Locale()).TranslationMode() }
+
+// TranslationMode says "Subtitle display mode"
+// in the language of msgs.
+func (msgs Messages) TranslationMode() string {
+	return Catalog.Format(msgs.locale, "translationMode", nil)
+}
+
+// TranslationModeOff says "Original only"
+// in the language the app shows.
+func TranslationModeOff() string { return In(i18n.Locale()).TranslationModeOff() }
+
+// TranslationModeOff says "Original only"
+// in the language of msgs.
+func (msgs Messages) TranslationModeOff() string {
+	return Catalog.Format(msgs.locale, "translationModeOff", nil)
+}
+
+// TranslationModeBilingual says "Bilingual"
+// in the language the app shows.
+func TranslationModeBilingual() string { return In(i18n.Locale()).TranslationModeBilingual() }
+
+// TranslationModeBilingual says "Bilingual"
+// in the language of msgs.
+func (msgs Messages) TranslationModeBilingual() string {
+	return Catalog.Format(msgs.locale, "translationModeBilingual", nil)
+}
+
+// TranslationModeTranslated says "Translated only"
+// in the language the app shows.
+func TranslationModeTranslated() string { return In(i18n.Locale()).TranslationModeTranslated() }
+
+// TranslationModeTranslated says "Translated only"
+// in the language of msgs.
+func (msgs Messages) TranslationModeTranslated() string {
+	return Catalog.Format(msgs.locale, "translationModeTranslated", nil)
+}
+
+// TranslationDirection says "Translation direction"
+// in the language the app shows.
+func TranslationDirection() string { return In(i18n.Locale()).TranslationDirection() }
+
+// TranslationDirection says "Translation direction"
+// in the language of msgs.
+func (msgs Messages) TranslationDirection() string {
+	return Catalog.Format(msgs.locale, "translationDirection", nil)
+}
+
+// TranslationDirAuto says "Auto detect"
+// in the language the app shows.
+func TranslationDirAuto() string { return In(i18n.Locale()).TranslationDirAuto() }
+
+// TranslationDirAuto says "Auto detect"
+// in the language of msgs.
+func (msgs Messages) TranslationDirAuto() string {
+	return Catalog.Format(msgs.locale, "translationDirAuto", nil)
+}
+
+// TranslationDirEnZh says "English → Simplified Chinese"
+// in the language the app shows.
+func TranslationDirEnZh() string { return In(i18n.Locale()).TranslationDirEnZh() }
+
+// TranslationDirEnZh says "English → Simplified Chinese"
+// in the language of msgs.
+func (msgs Messages) TranslationDirEnZh() string {
+	return Catalog.Format(msgs.locale, "translationDirEnZh", nil)
+}
+
+// TranslationDirZhEn says "Simplified Chinese → English"
+// in the language the app shows.
+func TranslationDirZhEn() string { return In(i18n.Locale()).TranslationDirZhEn() }
+
+// TranslationDirZhEn says "Simplified Chinese → English"
+// in the language of msgs.
+func (msgs Messages) TranslationDirZhEn() string {
+	return Catalog.Format(msgs.locale, "translationDirZhEn", nil)
+}
+
+// TranslationWorkerStatus says "Translation engine"
+// in the language the app shows.
+func TranslationWorkerStatus() string { return In(i18n.Locale()).TranslationWorkerStatus() }
+
+// TranslationWorkerStatus says "Translation engine"
+// in the language of msgs.
+func (msgs Messages) TranslationWorkerStatus() string {
+	return Catalog.Format(msgs.locale, "translationWorkerStatus", nil)
+}
+
+// TranslationModelsTitle says "Translation models"
+// in the language the app shows.
+func TranslationModelsTitle() string { return In(i18n.Locale()).TranslationModelsTitle() }
+
+// TranslationModelsTitle says "Translation models"
+// in the language of msgs.
+func (msgs Messages) TranslationModelsTitle() string {
+	return Catalog.Format(msgs.locale, "translationModelsTitle", nil)
+}
+
+// TranslationModelsHint says "Pinned Mozilla Firefox Translations base-memory packs (MPL-2.0, full vocabulary) downloaded on demand with compressed…"
+// in the language the app shows.
+func TranslationModelsHint() string { return In(i18n.Locale()).TranslationModelsHint() }
+
+// TranslationModelsHint says "Pinned Mozilla Firefox Translations base-memory packs (MPL-2.0, full vocabulary) downloaded on demand with compressed…"
+// in the language of msgs.
+func (msgs Messages) TranslationModelsHint() string {
+	return Catalog.Format(msgs.locale, "translationModelsHint", nil)
+}
+
+// TranslationModelMirror says "Translation model mirror URL"
+// in the language the app shows.
+func TranslationModelMirror() string { return In(i18n.Locale()).TranslationModelMirror() }
+
+// TranslationModelMirror says "Translation model mirror URL"
+// in the language of msgs.
+func (msgs Messages) TranslationModelMirror() string {
+	return Catalog.Format(msgs.locale, "translationModelMirror", nil)
+}
+
+// TranslationModelMirrorHint says "Optional mirror prefix for model downloads (falls back to primary source on error)."
+// in the language the app shows.
+func TranslationModelMirrorHint() string { return In(i18n.Locale()).TranslationModelMirrorHint() }
+
+// TranslationModelMirrorHint says "Optional mirror prefix for model downloads (falls back to primary source on error)."
+// in the language of msgs.
+func (msgs Messages) TranslationModelMirrorHint() string {
+	return Catalog.Format(msgs.locale, "translationModelMirrorHint", nil)
+}
+
+// TranslationPackEnZh says "English → Simplified Chinese (v3.0 base-memory, full vocab)"
+// in the language the app shows.
+func TranslationPackEnZh() string { return In(i18n.Locale()).TranslationPackEnZh() }
+
+// TranslationPackEnZh says "English → Simplified Chinese (v3.0 base-memory, full vocab)"
+// in the language of msgs.
+func (msgs Messages) TranslationPackEnZh() string {
+	return Catalog.Format(msgs.locale, "translationPackEnZh", nil)
+}
+
+// TranslationPackZhEn says "Simplified Chinese → English (v3.1 base-memory, full vocab)"
+// in the language the app shows.
+func TranslationPackZhEn() string { return In(i18n.Locale()).TranslationPackZhEn() }
+
+// TranslationPackZhEn says "Simplified Chinese → English (v3.1 base-memory, full vocab)"
+// in the language of msgs.
+func (msgs Messages) TranslationPackZhEn() string {
+	return Catalog.Format(msgs.locale, "translationPackZhEn", nil)
+}
+
+// TranslationStatusTranslating says "Translating ({done, number}/{total, number})"
+// in the language the app shows.
+func TranslationStatusTranslating(done int, total int) string {
+	return In(i18n.Locale()).TranslationStatusTranslating(done, total)
+}
+
+// TranslationStatusTranslating says "Translating ({done, number}/{total, number})"
+// in the language of msgs.
+func (msgs Messages) TranslationStatusTranslating(done int, total int) string {
+	return Catalog.Format(msgs.locale, "translationStatusTranslating", map[string]any{"done": done, "total": total})
+}
+
+// TranslationStatusMissingModel says "Install model to translate"
+// in the language the app shows.
+func TranslationStatusMissingModel() string { return In(i18n.Locale()).TranslationStatusMissingModel() }
+
+// TranslationStatusMissingModel says "Install model to translate"
+// in the language of msgs.
+func (msgs Messages) TranslationStatusMissingModel() string {
+	return Catalog.Format(msgs.locale, "translationStatusMissingModel", nil)
+}
+
+// TranslationStatusMissingWorker says "Translation worker unavailable"
+// in the language the app shows.
+func TranslationStatusMissingWorker() string {
+	return In(i18n.Locale()).TranslationStatusMissingWorker()
+}
+
+// TranslationStatusMissingWorker says "Translation worker unavailable"
+// in the language of msgs.
+func (msgs Messages) TranslationStatusMissingWorker() string {
+	return Catalog.Format(msgs.locale, "translationStatusMissingWorker", nil)
+}
+
+// TranslationExportOriginal says "Export original…"
+// in the language the app shows.
+func TranslationExportOriginal() string { return In(i18n.Locale()).TranslationExportOriginal() }
+
+// TranslationExportOriginal says "Export original…"
+// in the language of msgs.
+func (msgs Messages) TranslationExportOriginal() string {
+	return Catalog.Format(msgs.locale, "translationExportOriginal", nil)
+}
+
+// TranslationExportBilingual says "Export bilingual…"
+// in the language the app shows.
+func TranslationExportBilingual() string { return In(i18n.Locale()).TranslationExportBilingual() }
+
+// TranslationExportBilingual says "Export bilingual…"
+// in the language of msgs.
+func (msgs Messages) TranslationExportBilingual() string {
+	return Catalog.Format(msgs.locale, "translationExportBilingual", nil)
+}
+
+// TranslationExportTranslated says "Export translated…"
+// in the language the app shows.
+func TranslationExportTranslated() string { return In(i18n.Locale()).TranslationExportTranslated() }
+
+// TranslationExportTranslated says "Export translated…"
+// in the language of msgs.
+func (msgs Messages) TranslationExportTranslated() string {
+	return Catalog.Format(msgs.locale, "translationExportTranslated", nil)
+}
+
+// StorageTranslationModels says "Translation models"
+// in the language the app shows.
+func StorageTranslationModels() string { return In(i18n.Locale()).StorageTranslationModels() }
+
+// StorageTranslationModels says "Translation models"
+// in the language of msgs.
+func (msgs Messages) StorageTranslationModels() string {
+	return Catalog.Format(msgs.locale, "storageTranslationModels", nil)
+}
+
+// StorageTranslationModelsMeta says "{count, number} packs installed"
+// in the language the app shows.
+func StorageTranslationModelsMeta(count int) string {
+	return In(i18n.Locale()).StorageTranslationModelsMeta(count)
+}
+
+// StorageTranslationModelsMeta says "{count, number} packs installed"
+// in the language of msgs.
+func (msgs Messages) StorageTranslationModelsMeta(count int) string {
+	return Catalog.Format(msgs.locale, "storageTranslationModelsMeta", map[string]any{"count": count})
+}
+
+// StorageTranslationCache says "Translation cache"
+// in the language the app shows.
+func StorageTranslationCache() string { return In(i18n.Locale()).StorageTranslationCache() }
+
+// StorageTranslationCache says "Translation cache"
+// in the language of msgs.
+func (msgs Messages) StorageTranslationCache() string {
+	return Catalog.Format(msgs.locale, "storageTranslationCache", nil)
+}
+
+// StorageTranslationCacheMeta says "{count, number} cached files · {reclaimable} reclaimable"
+// in the language the app shows.
+func StorageTranslationCacheMeta(count int, reclaimable string) string {
+	return In(i18n.Locale()).StorageTranslationCacheMeta(count, reclaimable)
+}
+
+// StorageTranslationCacheMeta says "{count, number} cached files · {reclaimable} reclaimable"
+// in the language of msgs.
+func (msgs Messages) StorageTranslationCacheMeta(count int, reclaimable string) string {
+	return Catalog.Format(msgs.locale, "storageTranslationCacheMeta", map[string]any{"count": count, "reclaimable": reclaimable})
+}
+
+// StorageClearTranslationCache says "Clear translation cache"
+// in the language the app shows.
+func StorageClearTranslationCache() string { return In(i18n.Locale()).StorageClearTranslationCache() }
+
+// StorageClearTranslationCache says "Clear translation cache"
+// in the language of msgs.
+func (msgs Messages) StorageClearTranslationCache() string {
+	return Catalog.Format(msgs.locale, "storageClearTranslationCache", nil)
+}
+
+// LocalAudioNav says "Local Audio"
+// in the language the app shows.
+func LocalAudioNav() string { return In(i18n.Locale()).LocalAudioNav() }
+
+// LocalAudioNav says "Local Audio"
+// in the language of msgs.
+func (msgs Messages) LocalAudioNav() string {
+	return Catalog.Format(msgs.locale, "localAudioNav", nil)
+}
+
+// LocalAudioTitle says "Local Audio"
+// in the language the app shows.
+func LocalAudioTitle() string { return In(i18n.Locale()).LocalAudioTitle() }
+
+// LocalAudioTitle says "Local Audio"
+// in the language of msgs.
+func (msgs Messages) LocalAudioTitle() string {
+	return Catalog.Format(msgs.locale, "localAudioTitle", nil)
+}
+
+// LocalAudioImport says "Import audio files…"
+// in the language the app shows.
+func LocalAudioImport() string { return In(i18n.Locale()).LocalAudioImport() }
+
+// LocalAudioImport says "Import audio files…"
+// in the language of msgs.
+func (msgs Messages) LocalAudioImport() string {
+	return Catalog.Format(msgs.locale, "localAudioImport", nil)
+}
+
+// LocalAudioImportHint says "Play local MP3, M4A, WAV, OGG, FLAC, or Opus files with saved progress, bookmarks, local transcription, and offline b…"
+// in the language the app shows.
+func LocalAudioImportHint() string { return In(i18n.Locale()).LocalAudioImportHint() }
+
+// LocalAudioImportHint says "Play local MP3, M4A, WAV, OGG, FLAC, or Opus files with saved progress, bookmarks, local transcription, and offline b…"
+// in the language of msgs.
+func (msgs Messages) LocalAudioImportHint() string {
+	return Catalog.Format(msgs.locale, "localAudioImportHint", nil)
+}
+
+// LocalAudioEmpty says "No local audio files imported yet."
+// in the language the app shows.
+func LocalAudioEmpty() string { return In(i18n.Locale()).LocalAudioEmpty() }
+
+// LocalAudioEmpty says "No local audio files imported yet."
+// in the language of msgs.
+func (msgs Messages) LocalAudioEmpty() string {
+	return Catalog.Format(msgs.locale, "localAudioEmpty", nil)
+}
+
+// LocalAudioSearchPlaceholder says "Search local audio…"
+// in the language the app shows.
+func LocalAudioSearchPlaceholder() string { return In(i18n.Locale()).LocalAudioSearchPlaceholder() }
+
+// LocalAudioSearchPlaceholder says "Search local audio…"
+// in the language of msgs.
+func (msgs Messages) LocalAudioSearchPlaceholder() string {
+	return Catalog.Format(msgs.locale, "localAudioSearchPlaceholder", nil)
+}
+
+// LocalAudioMissingBadge says "File missing"
+// in the language the app shows.
+func LocalAudioMissingBadge() string { return In(i18n.Locale()).LocalAudioMissingBadge() }
+
+// LocalAudioMissingBadge says "File missing"
+// in the language of msgs.
+func (msgs Messages) LocalAudioMissingBadge() string {
+	return Catalog.Format(msgs.locale, "localAudioMissingBadge", nil)
+}
+
+// LocalAudioRelocate says "Relocate file…"
+// in the language the app shows.
+func LocalAudioRelocate() string { return In(i18n.Locale()).LocalAudioRelocate() }
+
+// LocalAudioRelocate says "Relocate file…"
+// in the language of msgs.
+func (msgs Messages) LocalAudioRelocate() string {
+	return Catalog.Format(msgs.locale, "localAudioRelocate", nil)
+}
+
+// LocalAudioRemove says "Remove from list"
+// in the language the app shows.
+func LocalAudioRemove() string { return In(i18n.Locale()).LocalAudioRemove() }
+
+// LocalAudioRemove says "Remove from list"
+// in the language of msgs.
+func (msgs Messages) LocalAudioRemove() string {
+	return Catalog.Format(msgs.locale, "localAudioRemove", nil)
+}
+
+// LocalAudioRemoveConfirmTitle says "Remove from Local Audio?"
+// in the language the app shows.
+func LocalAudioRemoveConfirmTitle() string { return In(i18n.Locale()).LocalAudioRemoveConfirmTitle() }
+
+// LocalAudioRemoveConfirmTitle says "Remove from Local Audio?"
+// in the language of msgs.
+func (msgs Messages) LocalAudioRemoveConfirmTitle() string {
+	return Catalog.Format(msgs.locale, "localAudioRemoveConfirmTitle", nil)
+}
+
+// LocalAudioRemoveConfirmBody says "Removes \"{title}\" from Radio Desktop along with its progress, bookmarks, and cached captions. Your original audio fil…"
+// in the language the app shows.
+func LocalAudioRemoveConfirmBody(title string) string {
+	return In(i18n.Locale()).LocalAudioRemoveConfirmBody(title)
+}
+
+// LocalAudioRemoveConfirmBody says "Removes \"{title}\" from Radio Desktop along with its progress, bookmarks, and cached captions. Your original audio fil…"
+// in the language of msgs.
+func (msgs Messages) LocalAudioRemoveConfirmBody(title string) string {
+	return Catalog.Format(msgs.locale, "localAudioRemoveConfirmBody", map[string]any{"title": title})
+}
+
+// LocalAudioImportedToast says "Imported {count, number} local audio file(s)."
+// in the language the app shows.
+func LocalAudioImportedToast(count int) string {
+	return In(i18n.Locale()).LocalAudioImportedToast(count)
+}
+
+// LocalAudioImportedToast says "Imported {count, number} local audio file(s)."
+// in the language of msgs.
+func (msgs Messages) LocalAudioImportedToast(count int) string {
+	return Catalog.Format(msgs.locale, "localAudioImportedToast", map[string]any{"count": count})
+}
+
+// LocalAudioImportSkippedToast says "Skipped {count, number} unsupported or unreadable file(s)."
+// in the language the app shows.
+func LocalAudioImportSkippedToast(count int) string {
+	return In(i18n.Locale()).LocalAudioImportSkippedToast(count)
+}
+
+// LocalAudioImportSkippedToast says "Skipped {count, number} unsupported or unreadable file(s)."
+// in the language of msgs.
+func (msgs Messages) LocalAudioImportSkippedToast(count int) string {
+	return Catalog.Format(msgs.locale, "localAudioImportSkippedToast", map[string]any{"count": count})
+}
+
+// LocalAudioSortRecent says "Recently played"
+// in the language the app shows.
+func LocalAudioSortRecent() string { return In(i18n.Locale()).LocalAudioSortRecent() }
+
+// LocalAudioSortRecent says "Recently played"
+// in the language of msgs.
+func (msgs Messages) LocalAudioSortRecent() string {
+	return Catalog.Format(msgs.locale, "localAudioSortRecent", nil)
+}
+
+// LocalAudioDropHint says "Drop audio files here to import"
+// in the language the app shows.
+func LocalAudioDropHint() string { return In(i18n.Locale()).LocalAudioDropHint() }
+
+// LocalAudioDropHint says "Drop audio files here to import"
+// in the language of msgs.
+func (msgs Messages) LocalAudioDropHint() string {
+	return Catalog.Format(msgs.locale, "localAudioDropHint", nil)
+}

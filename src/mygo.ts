@@ -22,6 +22,9 @@ export interface CaptionFrame {
   progressPct?: number;
   clock: CaptionClock;
   cues: PodcastTranscriptCue[];
+  /** off|bilingual|translated */
+  translationMode?: string;
+  translatedCues?: string[];
 }
 
 /**
@@ -117,6 +120,30 @@ export interface Facet {
   label: string;
   labelZh?: string;
   count: number;
+}
+
+/** LocalAudioImportReport summarizes a user-initiated local audio file import. */
+export interface LocalAudioImportReport {
+  items: LocalAudioItem[];
+  added: number;
+  skipped: number;
+  errors?: string[];
+}
+
+export interface LocalAudioItem {
+  id: string;
+  fileName: string;
+  title: string;
+  mime?: string;
+  sizeBytes: number;
+  mtimeNs: number;
+  durationMs?: number;
+  observedDurationMs?: number;
+  positionMs: number;
+  completed: boolean;
+  addedAt: string;
+  updatedAt?: string;
+  missing: boolean;
 }
 
 /** LocalControlSetup contains copyable examples for this installation. */
@@ -586,6 +613,34 @@ export interface PodcastTransientEpisode {
   chaptersUrl?: string;
 }
 
+/** PodcastTranslationSnapshot returns cached/in-flight translations plus job state. */
+export interface PodcastTranslationSnapshot {
+  episodeId: string;
+  packId?: string;
+  entries: Record<string, string>;
+  job: PodcastTranslationState;
+}
+
+/** PodcastTranslationState reports lifecycle and progress of the active subtitle translation job. */
+export interface PodcastTranslationState {
+  revision: number;
+  episodeId: string;
+  packId?: string;
+  /** "idle" | "loading" | "translating" | "done" | "model_missing" | "worker_missing" | "failed" | "cancelled" */
+  status: string;
+  translatedCount: number;
+  totalCount: number;
+  error?: string;
+}
+
+/** PodcastTranslationUpdateEvent streams full or incremental cue translations to the frontend. */
+export interface PodcastTranslationUpdateEvent {
+  episodeId: string;
+  packId: string;
+  reset: boolean;
+  entries: Record<string, string>;
+}
+
 export interface Progress {
   pages: number;
   fetched: number;
@@ -643,6 +698,9 @@ export interface Settings {
   subtitleShowBar: boolean;
   subtitleFontSize: number;
   subtitleFontFamily: string;
+  subtitleTranslationMode: string;
+  subtitleTranslationDirection: string;
+  translationModelMirror: string;
   captionOverlayEnabled: boolean;
   captionOverlayLocked: boolean;
   captionOverlayFontSize: number;
@@ -680,6 +738,9 @@ export interface SettingsPatch {
   subtitleShowBar?: boolean;
   subtitleFontSize?: number;
   subtitleFontFamily?: string;
+  subtitleTranslationMode?: string;
+  subtitleTranslationDirection?: string;
+  translationModelMirror?: string;
   captionOverlayEnabled?: boolean;
   captionOverlayLocked?: boolean;
   captionOverlayFontSize?: number;
@@ -776,6 +837,13 @@ export interface StorageSummary {
   transcriptCacheCount: number;
   transcriptReclaimBytes: number;
   transcriptReclaimCount: number;
+  translationModelsBytes: number;
+  translationModelsInstalled: number;
+  translationTempBytes: number;
+  translationCacheBytes: number;
+  translationCacheCount: number;
+  translationReclaimBytes: number;
+  translationReclaimCount: number;
   totalBytes: number;
   maxStorageBytes: number;
   availableBytes: number;
@@ -804,6 +872,45 @@ export interface TaskProgress {
   revision: number;
   kind: string;
   modelId?: string;
+  stage?: string;
+  file?: string;
+  doneBytes?: number;
+  totalBytes?: number;
+  running: boolean;
+  error?: string;
+}
+
+export interface TranslateDoctorReport {
+  platform: string;
+  workerOk: boolean;
+  workerBackend?: string;
+  workerSimd: boolean;
+  workerDetail?: string;
+  enZhOk: boolean;
+  zhEnOk: boolean;
+  ready: boolean;
+}
+
+export interface TranslateModelInfo {
+  id: string;
+  version: string;
+  architecture: string;
+  sourceLanguage: string;
+  targetLanguage: string;
+  vocabMode: string;
+  downloadBytes: number;
+  installedBytes: number;
+  license: string;
+  licenseUrl: string;
+  provenance: string;
+  present: boolean;
+}
+
+export interface TranslateTaskProgress {
+  taskId?: number;
+  revision: number;
+  kind: string;
+  packId?: string;
   stage?: string;
   file?: string;
   doneBytes?: number;
@@ -893,6 +1000,35 @@ export const Service = {
   isFullScreen: bind<[], boolean>("Service.IsFullScreen", () => []),
   /** Languages lists language facets for the filter dropdown. */
   languages: bind<[string, string], Facet[]>("Service.Languages", (prefix: string, source: string) => [prefix, source]),
+  /** LocalAudioGetPlayInfo prepares playback metadata for a local audio item without starting playback. */
+  localAudioGetPlayInfo: bind<[string], PodcastPlayInfo>("Service.LocalAudioGetPlayInfo", (itemID: string) => [itemID]),
+  /** LocalAudioImportDialog opens a native multi-file picker to import local audio files. */
+  localAudioImportDialog: bind<[], LocalAudioImportReport>("Service.LocalAudioImportDialog", () => []),
+  /**
+   * LocalAudioImportPaths imports audio files explicitly selected/dropped in the desktop GUI.
+   * Never exposed to CLI/MCP control surfaces.
+   */
+  localAudioImportPaths: bind<[string[]], LocalAudioImportReport>("Service.LocalAudioImportPaths", (paths: string[]) => [paths]),
+  /** LocalAudioList returns user-imported local audio items filtered by query, status, and sort. */
+  localAudioList: bind<[string, string, string], LocalAudioItem[]>("Service.LocalAudioList", (query: string, status: string, sortBy: string) => [query, status, sortBy]),
+  /** LocalAudioMark marks a local audio item played or unplayed. */
+  localAudioMark: bind<[string, boolean], LocalAudioItem>("Service.LocalAudioMark", (itemID: string, played: boolean) => [itemID, played]),
+  /** LocalAudioPlay activates a local audio playback session reusing the shared podcast player pipeline. */
+  localAudioPlay: bind<[string, boolean], PodcastPlayInfo>("Service.LocalAudioPlay", (itemID: string, fromStart: boolean) => [itemID, fromStart]),
+  /** LocalAudioPlayAt starts a local audio item at an explicit timestamp. */
+  localAudioPlayAt: bind<[string, number], PodcastPlayInfo>("Service.LocalAudioPlayAt", (itemID: string, startAtMs: number) => [itemID, startAtMs]),
+  /**
+   * LocalAudioRelocateDialog lets the user pick the new path for a missing or moved
+   * local audio item. Preserves progress and bookmarks; invalidates old tokens and
+   * stale transcript/translation caches when file size or mtime changed.
+   */
+  localAudioRelocateDialog: bind<[string], LocalAudioItem>("Service.LocalAudioRelocateDialog", (itemID: string) => [itemID]),
+  /**
+   * LocalAudioRemove removes a local audio item from the app library along with
+   * its managed progress, bookmarks, and cached captions/translations.
+   * NEVER deletes or modifies the user's original audio file on disk.
+   */
+  localAudioRemove: bind<[string], void>("Service.LocalAudioRemove", (itemID: string) => [itemID]),
   /** NextCaptionPublisher allocates a new generation for each main page mount. */
   nextCaptionPublisher: bind<[], number>("Service.NextCaptionPublisher", () => []),
   /** OpenHomepage opens station links in the default browser. */
@@ -922,6 +1058,8 @@ export const Service = {
    * If episodeID is non-empty, only cancels when it matches the active job.
    */
   podcastCancelTranscription: bind<[string], void>("Service.PodcastCancelTranscription", (episodeID: string) => [episodeID]),
+  /** PodcastCancelTranslation cancels the active subtitle translation job. */
+  podcastCancelTranslation: bind<[string], void>("Service.PodcastCancelTranslation", (episodeID: string) => [episodeID]),
   /** PodcastCategories returns Apple Podcasts' 19 top-level categories. */
   podcastCategories: bind<[], PodcastCategory[]>("Service.PodcastCategories", () => []),
   /** PodcastChannelShows lists public podcast shows published by an Apple artistId. */
@@ -960,17 +1098,24 @@ export const Service = {
    * cues to a user-selected UTF-8 .vtt or .srt file. Returns "" if cancelled.
    */
   podcastExportTranscriptDialog: bind<[string], string>("Service.PodcastExportTranscriptDialog", (episodeID: string) => [episodeID]),
+  /**
+   * PodcastExportTranscriptWithModeDialog exports subtitles in "original",
+   * "bilingual", or "translated" mode without silently dropping untranslated cues.
+   */
+  podcastExportTranscriptWithModeDialog: bind<[string, string, string], string>("Service.PodcastExportTranscriptWithModeDialog", (episodeID: string, mode: string, directionOverride: string) => [episodeID, mode, directionOverride]),
   /** PodcastGetEpisode returns one enriched episode. */
   podcastGetEpisode: bind<[string], PodcastEpisodeDetail>("Service.PodcastGetEpisode", (episodeID: string) => [episodeID]),
   /**
    * PodcastGetPlayInfo returns episode playback info without starting playback
-   * (used to arm the last session's episode on startup).
+   * (used to arm the last session's episode or local audio item on startup).
    */
   podcastGetPlayInfo: bind<[string], PodcastPlayInfo>("Service.PodcastGetPlayInfo", (episodeID: string) => [episodeID]),
   /** PodcastGetShowSettings returns per-show settings for feedID. */
   podcastGetShowSettings: bind<[string], PodcastShowSettings>("Service.PodcastGetShowSettings", (feedID: string) => [feedID]),
   /** PodcastGetSubtitleState returns the current progressive transcription job state. */
   podcastGetSubtitleState: bind<[], PodcastSubtitleState>("Service.PodcastGetSubtitleState", () => []),
+  /** PodcastGetTranslationState returns the current subtitle translation job state. */
+  podcastGetTranslationState: bind<[], PodcastTranslationState>("Service.PodcastGetTranslationState", () => []),
   /**
    * PodcastImportOPMLDialog opens a native file picker for an OPML file and
    * imports all valid feeds concurrently. Returns Total == 0 with nil error if cancelled.
@@ -1000,6 +1145,8 @@ export const Service = {
   podcastLoadTranscript: bind<[string], PodcastTranscriptCue[]>("Service.PodcastLoadTranscript", (episodeID: string) => [episodeID]),
   /** PodcastLoadTranscriptDetailed returns cached, partial, in-flight, or RSS-linked captions. */
   podcastLoadTranscriptDetailed: bind<[string], PodcastTranscriptSnapshot>("Service.PodcastLoadTranscriptDetailed", (episodeID: string) => [episodeID]),
+  /** PodcastLoadTranslationSnapshot returns persisted or in-flight translations for episodeID. */
+  podcastLoadTranslationSnapshot: bind<[string, string], PodcastTranslationSnapshot>("Service.PodcastLoadTranslationSnapshot", (episodeID: string, directionOverride: string) => [episodeID, directionOverride]),
   /** PodcastMarkEpisodes marks one or more episodes played or unplayed. */
   podcastMarkEpisodes: bind<[string[], boolean], number>("Service.PodcastMarkEpisodes", (episodeIDs: string[], played: boolean) => [episodeIDs, played]),
   /** PodcastPatchShowSettings merges edits from the desktop and local clients. */
@@ -1010,9 +1157,9 @@ export const Service = {
    */
   podcastPlayEpisode: bind<[string, boolean], PodcastPlayInfo>("Service.PodcastPlayEpisode", (episodeID: string, fromStart: boolean) => [episodeID, fromStart]),
   /**
-   * PodcastPlayEpisodeAt starts a subscribed episode at an explicit timestamp
-   * (clamped to [0, duration)), clearing completed and recording any overridden
-   * saved position in PreviousPositionMs.
+   * PodcastPlayEpisodeAt starts a subscribed episode or local audio item at an
+   * explicit timestamp (clamped to [0, duration)), clearing completed and
+   * recording any overridden saved position in PreviousPositionMs.
    */
   podcastPlayEpisodeAt: bind<[string, number], PodcastPlayInfo>("Service.PodcastPlayEpisodeAt", (episodeID: string, startAtMs: number) => [episodeID, startAtMs]),
   /**
@@ -1060,6 +1207,11 @@ export const Service = {
   podcastSearchGrouped: bind<[string, string, number], PodcastSearchResult>("Service.PodcastSearchGrouped", (query: string, country: string, limit: number) => [query, country, limit]),
   /** PodcastStartTranscription launches progressive seekable ASR for episodeID. */
   podcastStartTranscription: bind<[string, number], PodcastSubtitleState>("Service.PodcastStartTranscription", (episodeID: string, startPositionMs: number) => [episodeID, startPositionMs]),
+  /**
+   * PodcastStartTranslation starts or retargets real-time subtitle translation for
+   * an eligible podcast episode or local audio item, independent of whether ASR is running.
+   */
+  podcastStartTranslation: bind<[string, number, string], PodcastTranslationState>("Service.PodcastStartTranslation", (episodeID: string, positionMs: number, directionOverride: string) => [episodeID, positionMs, directionOverride]),
   /** PodcastSubscribe fetches and subscribes to a podcast feed URL (or Apple URL). */
   podcastSubscribe: bind<[string], PodcastFeed>("Service.PodcastSubscribe", (rawURL: string) => [rawURL]),
   /**
@@ -1081,8 +1233,9 @@ export const Service = {
    */
   podcastSubscribeWithSeed: bind<[PodcastSubscribeSeed], PodcastFeed>("Service.PodcastSubscribeWithSeed", (seed: PodcastSubscribeSeed) => [seed]),
   /**
-   * PodcastSubtitleFollow updates the prioritized playback timestamp for the
-   * active progressive transcription job so seeks decode immediately.
+   * PodcastSubtitleFollow updates the prioritized playback timestamp for both
+   * active progressive transcription AND active real-time subtitle translation
+   * (including when no ASR job is running, e.g. RSS/imported/completed captions).
    */
   podcastSubtitleFollow: bind<[string, number], void>("Service.PodcastSubtitleFollow", (episodeID: string, positionMs: number) => [episodeID, positionMs]),
   /** PodcastUnsubscribe unsubscribes a show while keeping local listening data and downloads. */
@@ -1192,7 +1345,7 @@ export const Service = {
   speechVerifyModel: bind<[string], void>("Service.SpeechVerifyModel", (modelID: string) => [modelID]),
   /**
    * StorageCleanup executes a rule-based storage cleanup action:
-   * "played", "stale_partials", "all_downloads", or "transcript_cache".
+   * "played", "stale_partials", "all_downloads", "transcript_cache", or "translation_cache".
    */
   storageCleanup: bind<[string], StorageCleanupResult>("Service.StorageCleanup", (rule: string) => [rule]),
   /**
@@ -1215,6 +1368,20 @@ export const Service = {
    * Consuming prevents dev reloads from replaying cold-start links.
    */
   takeDeepLinks: bind<[], string[]>("Service.TakeDeepLinks", () => []),
+  /** TranslateCancelTask cancels an active translation model download. */
+  translateCancelTask: bind<[], void>("Service.TranslateCancelTask", () => []),
+  /** TranslateDoctor reports native translation worker availability/SIMD backend and model presence. */
+  translateDoctor: bind<[], TranslateDoctorReport>("Service.TranslateDoctor", () => []),
+  /** TranslateGetTaskProgress returns the latest translation model download task progress. */
+  translateGetTaskProgress: bind<[], TranslateTaskProgress>("Service.TranslateGetTaskProgress", () => []),
+  /** TranslateInstallModel downloads, decompresses, and dual-verifies packID. */
+  translateInstallModel: bind<[string], void>("Service.TranslateInstallModel", (packID: string) => [packID]),
+  /** TranslateListModels returns metadata and install status for all translation model packs. */
+  translateListModels: bind<[], TranslateModelInfo[]>("Service.TranslateListModels", () => []),
+  /** TranslateRemoveModel deletes local files for packID when idle. */
+  translateRemoveModel: bind<[string], void>("Service.TranslateRemoveModel", (packID: string) => [packID]),
+  /** TranslateVerifyModel runs full SHA-256 verification on packID. */
+  translateVerifyModel: bind<[string], void>("Service.TranslateVerifyModel", (packID: string) => [packID]),
   /**
    * UpdateSettings persists a validated patch before publishing it. Failed
    * writes leave the previous settings active.
@@ -1230,6 +1397,11 @@ export const events = {
   controlRequest: event<ControlFrontendRequest>("controlRequest"),
   /** EventDeepLinkPending signals the frontend to drain Service.TakeDeepLinks(). */
   deepLinkPending: event<number>("deepLinkPending"),
+  /**
+   * EventLocalAudioChanged notifies the frontend when local audio items are
+   * imported, relocated, marked, updated, or removed.
+   */
+  localAudioChanged: event<string>("localAudioChanged"),
   /**
    * EventMediaCommand carries a media-key or menu action to the frontend:
    * "play", "pause", "stop", "next", or "previous".
@@ -1274,6 +1446,9 @@ export const events = {
   podcastSubtitleCues: event<PodcastSubtitleCuesEvent>("podcastSubtitleCues"),
   podcastSubtitleState: event<PodcastSubtitleState>("podcastSubtitleState"),
   speechTaskProgress: event<TaskProgress>("speechTaskProgress"),
+  podcastTranslationUpdate: event<PodcastTranslationUpdateEvent>("podcastTranslationUpdate"),
+  podcastTranslationState: event<PodcastTranslationState>("podcastTranslationState"),
+  translateTaskProgress: event<TranslateTaskProgress>("translateTaskProgress"),
   /**
    * EventUpdateStateChanged notifies the frontend when update preferences,
    * check results, or install status change.

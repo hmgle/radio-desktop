@@ -6,6 +6,7 @@ import { defaultSettings, useSettings } from "../../settings";
 import { useRadio } from "../../store";
 import { usePlaybackTime } from "../../stores/playbackTime";
 import { usePodcast } from "../../stores/podcast";
+import { computeCueKey } from "../../utils/subtitles";
 import type { PodcastEpisodeDetail } from "../../mygo";
 
 vi.mock("../../mygo", () => ({
@@ -28,6 +29,21 @@ vi.mock("../../mygo", () => ({
     }),
     podcastCancelTranscription: vi.fn().mockResolvedValue(undefined),
     podcastImportTranscriptDialog: vi.fn().mockResolvedValue([]),
+    podcastLoadTranslations: vi.fn().mockResolvedValue({
+      episodeId: "ep-1",
+      packId: "en-zh",
+      entries: {},
+      job: { revision: 0, episodeId: "ep-1", status: "idle", translatedCount: 0, totalCount: 0 },
+    }),
+    podcastStartTranslation: vi.fn().mockResolvedValue({
+      revision: 1,
+      episodeId: "ep-1",
+      packId: "en-zh",
+      status: "translating",
+      translatedCount: 0,
+      totalCount: 2,
+    }),
+    podcastCancelTranslation: vi.fn().mockResolvedValue(undefined),
     speechDoctor: vi.fn(),
     speechListModels: vi.fn().mockResolvedValue([]),
     speechGetTaskProgress: vi.fn().mockResolvedValue({ running: false }),
@@ -231,5 +247,42 @@ describe("PodcastSubtitleBar", () => {
     const line = screen.getByText("Live subtitle caption line");
     expect(line.style.fontSize).toBe("20px");
     expect(line.style.fontFamily).toContain("monospace");
+  });
+
+  it("renders bilingual and translated-only lines and falls back to original when untranslated", () => {
+    const activeCue = { startMs: 10000, endMs: 15000, text: "Live subtitle caption line" };
+    const key = computeCueKey(activeCue);
+
+    useSettings.setState({
+      value: { ...defaultSettings, subtitleShowBar: true, subtitleTranslationMode: "bilingual" },
+      ready: true,
+    });
+    usePodcast.setState({
+      translationEpisodeId: "ep-1",
+      translationPackId: "en-zh",
+      translationEntries: { [key]: "实时字幕行" },
+      translationJob: { revision: 1, episodeId: "ep-1", packId: "en-zh", status: "done", translatedCount: 1, totalCount: 2 },
+    });
+
+    const { rerender } = render(<PodcastSubtitleBar />);
+    expect(screen.getByText("Live subtitle caption line")).toBeTruthy();
+    expect(screen.getByText("实时字幕行")).toBeTruthy();
+
+    act(() => {
+      useSettings.setState({
+        value: { ...defaultSettings, subtitleShowBar: true, subtitleTranslationMode: "translated" },
+        ready: true,
+      });
+    });
+    rerender(<PodcastSubtitleBar />);
+    expect(screen.queryByText("Live subtitle caption line")).toBeNull();
+    expect(screen.getByText("实时字幕行")).toBeTruthy();
+
+    // Missing translation falls back to original text instead of going blank.
+    act(() => {
+      usePodcast.setState({ translationEntries: {} });
+    });
+    rerender(<PodcastSubtitleBar />);
+    expect(screen.getByText("Live subtitle caption line")).toBeTruthy();
   });
 });

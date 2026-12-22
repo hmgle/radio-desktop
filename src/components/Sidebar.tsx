@@ -62,6 +62,12 @@ const ICONS = {
       <path d="M10 3.5v9m0 0-3.2-3.2M10 12.5l3.2-3.2M4 16h12" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   ),
+  localAudio: (
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" className="h-4 w-4">
+      <path d="M3.5 6.5A1.5 1.5 0 0 1 5 5h3.4l1.5 1.5H15A1.5 1.5 0 0 1 16.5 8v6.5A1.5 1.5 0 0 1 15 16H5a1.5 1.5 0 0 1-1.5-1.5V6.5z" strokeLinejoin="round" />
+      <path d="M9.5 13a1.2 1.2 0 1 1-1.2-1.2V9.2l3.2-.7v3.3a1.2 1.2 0 1 1-1.2-1.2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
   plus: (
     <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-4 w-4">
       <path d="M10 4.5v11M4.5 10h11" strokeLinecap="round" />
@@ -103,6 +109,7 @@ export function Sidebar(props: {
     { key: "podcast-library", label: m.podcastLibrary(), icon: ICONS.library },
     { key: "podcast-queue", label: m.podcastQueue(), icon: ICONS.queue, badge: queueCount || undefined },
     { key: "podcast-downloads", label: m.podcastDownloads(), icon: ICONS.download, badge: activeDownloads || undefined },
+    { key: "podcast-local", label: m.localAudioNav(), icon: ICONS.localAudio },
   ];
 
   const settingsOpen = useRadio((s) => s.settingsOpen);

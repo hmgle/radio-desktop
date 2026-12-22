@@ -1,12 +1,19 @@
 import { memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { messages as m } from "../locales";
 import type { PodcastTranscriptCue } from "../mygo";
-import { buildStableCueKeys } from "../utils/subtitles";
+import {
+  buildStableCueKeys,
+  computeCueKey,
+  resolveCueTranslationDisplay,
+  type TranslationDisplayMode,
+} from "../utils/subtitles";
 import { VirtualHeightIndex } from "../utils/virtualHeightIndex";
 import { formatTimeSec } from "./podcast/format";
 
 interface ZenCueRowProps {
   cue: PodcastTranscriptCue;
+  mainText: string;
+  subText: string;
   isCurrent: boolean;
   showTimestamps: boolean;
   fontSizePx: number;
@@ -16,12 +23,15 @@ interface ZenCueRowProps {
 
 const ZenCueRow = memo(function ZenCueRow({
   cue,
+  mainText,
+  subText,
   isCurrent,
   showTimestamps,
   fontSizePx,
   onSelect,
   rowRef,
 }: ZenCueRowProps) {
+  const subFontPx = Math.max(13, Math.round(fontSizePx * 0.78));
   return (
     <button
       ref={rowRef}
@@ -41,7 +51,16 @@ const ZenCueRow = memo(function ZenCueRow({
           {formatTimeSec(cue.startMs / 1000)}
         </span>
       )}
-      <span className="align-middle">{cue.text}</span>
+      <span className="align-middle">{mainText}</span>
+      {subText && (
+        <span
+          data-testid="zen-cue-translation"
+          style={{ fontSize: `${subFontPx}px` }}
+          className={`mt-1 block font-normal leading-snug ${isCurrent ? "text-white/85" : "text-white/45"}`}
+        >
+          {subText}
+        </span>
+      )}
     </button>
   );
 });
@@ -49,15 +68,31 @@ const ZenCueRow = memo(function ZenCueRow({
 const GAP = 16; // space-y-4
 const OVERSCAN = 12;
 
-function estimateHeight(cue: PodcastTranscriptCue, width: number, px: number, bold: boolean, timestamps: boolean) {
-  // The inline timestamp only consumes space on the first line. Match px-4,
-  // py-2 and leading-snug until a mounted button supplies its border box.
-  let advance = timestamps ? formatTimeSec(cue.startMs / 1000).length * 7.2 + 12 : 0;
-  for (let i = 0; i < cue.text.length; i++) {
-    advance += px * (cue.text.charCodeAt(i) >= 0x2e80 ? 1 : bold ? 0.58 : 0.53);
+function estimateTextHeight(text: string, width: number, px: number, bold: boolean, firstLineIndent: number) {
+  let advance = firstLineIndent;
+  for (let i = 0; i < text.length; i++) {
+    advance += px * (text.charCodeAt(i) >= 0x2e80 ? 1 : bold ? 0.58 : 0.53);
   }
   const lines = Math.max(1, Math.ceil(advance / Math.max(1, width - 32)));
-  return 16 + lines * px * 1.375;
+  return lines * px * 1.375;
+}
+
+function estimateHeight(
+  cue: PodcastTranscriptCue,
+  mainText: string,
+  subText: string,
+  width: number,
+  px: number,
+  bold: boolean,
+  timestamps: boolean,
+) {
+  const indent = timestamps ? formatTimeSec(cue.startMs / 1000).length * 7.2 + 12 : 0;
+  let total = 16 + estimateTextHeight(mainText, width, px, bold, indent);
+  if (subText) {
+    const subPx = Math.max(13, Math.round(px * 0.78));
+    total += 4 + estimateTextHeight(subText, width, subPx, false, 0);
+  }
+  return total;
 }
 
 interface ZenTranscriptProps {
@@ -68,12 +103,22 @@ interface ZenTranscriptProps {
   basePx: number;
   fontStack: string;
   seekPodcast: (seconds: number) => void;
+  translationMode?: TranslationDisplayMode;
+  translationEntries?: Record<string, string>;
 }
 
 type ReadingAnchor = "end" | { key: string; index: number; offset: number; rowHeight: number };
 
 export const ZenTranscript = memo(function ZenTranscript({
-  cues, activeIndices, anchorIndex, showTimestamps, basePx, fontStack, seekPodcast,
+  cues,
+  activeIndices,
+  anchorIndex,
+  showTimestamps,
+  basePx,
+  fontStack,
+  seekPodcast,
+  translationMode = "off",
+  translationEntries,
 }: ZenTranscriptProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
@@ -93,9 +138,15 @@ export const ZenTranscript = memo(function ZenTranscript({
   const layout = useMemo(() => ({
     measured: new Map<string, number>(),
     style: { fontFamily: fontStack, overflowAnchor: "none" } as const,
-    estimate: (cue: PodcastTranscriptCue, bold: boolean) =>
-      estimateHeight(cue, width, bold ? basePx : inactivePx, bold, showTimestamps),
-  }), [width, basePx, inactivePx, fontStack, showTimestamps]);
+    estimate: (cue: PodcastTranscriptCue, bold: boolean) => {
+      const display = resolveCueTranslationDisplay(
+        cue.text,
+        translationMode !== "off" ? translationEntries?.[computeCueKey(cue)] : undefined,
+        translationMode,
+      );
+      return estimateHeight(cue, display.main, display.sub, width, bold ? basePx : inactivePx, bold, showTimestamps);
+    },
+  }), [width, basePx, inactivePx, fontStack, showTimestamps, translationMode, translationEntries]);
   const model = useMemo(() => {
     const normal = (i: number) => layout.measured.get(keys[i]!) ?? layout.estimate(cues[i]!, false);
     const table = new VirtualHeightIndex(cues.map((_, i) => normal(i)), GAP);
@@ -303,10 +354,17 @@ export const ZenTranscript = memo(function ZenTranscript({
           {cues.slice(start, end).map((cue, offset) => {
             const i = start + offset;
             const current = active.has(i);
+            const display = resolveCueTranslationDisplay(
+              cue.text,
+              translationMode !== "off" ? translationEntries?.[computeCueKey(cue)] : undefined,
+              translationMode,
+            );
             return (
               <ZenCueRow
                 key={keys[i]}
                 cue={cue}
+                mainText={display.main}
+                subText={display.sub}
                 isCurrent={current}
                 showTimestamps={showTimestamps}
                 fontSizePx={current ? basePx : inactivePx}

@@ -47,11 +47,14 @@ export function PodcastSubtitleBar() {
     error,
     job: jobForThis,
     primaryText,
+    primarySubText,
     isActiveCue,
     isLoadingModel,
     isGenerating,
     jobActive,
     progressPct,
+    translationMode,
+    translationJob,
   } = useCaptionModel(episodeId, { autoLoad: Boolean(showBar && episodeId) });
 
   if (!showBar || !episodeId) return null;
@@ -96,6 +99,7 @@ export function PodcastSubtitleBar() {
         {cues.length > 0 || jobActive ? (
           <CaptionLines
             primaryText={primaryText}
+            primarySubText={primarySubText}
             isActiveCue={isActiveCue}
             isGenerating={isGenerating}
             isLoadingModel={isLoadingModel}
@@ -139,6 +143,33 @@ export function PodcastSubtitleBar() {
 
       {/* Right quick controls */}
       <div className="flex shrink-0 items-center gap-1">
+        {cues.length > 0 && (
+          <select
+            aria-label={m.translationMode()}
+            value={translationMode}
+            onChange={(e) => {
+              const next = e.target.value;
+              void useSettings.getState().update({ subtitleTranslationMode: next });
+              if (next === "off") {
+                void usePodcast.getState().cancelTranslation(episodeId);
+              }
+            }}
+            className="rounded-lg border border-neutral-300 bg-white px-1.5 py-1 text-xs text-neutral-700 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200"
+          >
+            <option value="off">{m.translationModeOff()}</option>
+            <option value="bilingual">{m.translationModeBilingual()}</option>
+            <option value="translated">{m.translationModeTranslated()}</option>
+          </select>
+        )}
+        {translationMode !== "off" && translationJob?.status === "model_missing" && (
+          <button
+            type="button"
+            onClick={openSubtitleSettings}
+            className="rounded-lg bg-amber-500/15 px-2 py-1 text-[11px] font-medium text-amber-700 hover:bg-amber-500/25 dark:text-amber-300"
+          >
+            {m.translationStatusMissingModel()}
+          </button>
+        )}
         <button
           type="button"
           onClick={() => {

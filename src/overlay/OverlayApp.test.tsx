@@ -41,3 +41,39 @@ it("ignores delayed startup and event frames across episodes and publisher mount
   expect(screen.getByText("C")).toBeTruthy();
   view.unmount();
 });
+
+it("renders bilingual and translated captions with fallback to original", async () => {
+  const view = render(<OverlayApp />);
+  act(() =>
+    emit({
+      publisherId: 3,
+      seq: 1,
+      episodeId: "ep-tr",
+      title: "Episode TR",
+      status: "ready",
+      clock: { playing: false, rate: 1, positionMs: 500 },
+      cues: [{ startMs: 0, endMs: 2000, text: "Good morning" }],
+      translationMode: "bilingual",
+      translatedCues: ["早上好"],
+    }),
+  );
+  expect(screen.getByText("Good morning")).toBeTruthy();
+  expect(screen.getByText("早上好")).toBeTruthy();
+
+  act(() =>
+    emit({
+      publisherId: 3,
+      seq: 2,
+      episodeId: "ep-tr",
+      title: "Episode TR",
+      status: "ready",
+      clock: { playing: false, rate: 1, positionMs: 500 },
+      cues: [{ startMs: 0, endMs: 2000, text: "Good morning" }],
+      translationMode: "translated",
+      translatedCues: [""],
+    }),
+  );
+  // Empty translation falls back to original text.
+  expect(screen.getByText("Good morning")).toBeTruthy();
+  view.unmount();
+});

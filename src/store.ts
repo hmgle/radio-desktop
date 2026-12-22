@@ -32,7 +32,8 @@ export type PodcastNavSource =
   | "podcast-discover"
   | "podcast-library"
   | "podcast-queue"
-  | "podcast-downloads";
+  | "podcast-downloads"
+  | "podcast-local";
 export type Source = RadioSource | PodcastNavSource;
 export type SortKey = "popularity" | "votes" | "name" | "bitrate" | "random";
 export type MediaKind = "radio" | "podcast";

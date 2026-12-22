@@ -76,7 +76,10 @@ export function OverlayApp() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [timed, tick],
   );
-  const rendered = useMemo(() => resolveOverlayCue(cues, index, posMs), [cues, index, posMs]);
+  const rendered = useMemo(
+    () => resolveOverlayCue(cues, index, posMs, timed.frame.translationMode, timed.frame.translatedCues),
+    [cues, index, posMs, timed.frame.translationMode, timed.frame.translatedCues],
+  );
 
   // Schedule a single timer at the exact next cue boundary while playing (zero rAF, zero idle work).
   useEffect(() => {
@@ -274,6 +277,14 @@ export function OverlayApp() {
             >
               {rendered.primaryText}
             </p>
+            {rendered.primarySubText && (
+              <p
+                style={{ fontSize: `${Math.max(14, Math.round(fontSize * 0.82))}px` }}
+                className="line-clamp-2 leading-snug text-white/90"
+              >
+                {rendered.primarySubText}
+              </p>
+            )}
             {lineMode === "currentNext" && rendered.secondaryNextText && (
               <p
                 style={{ fontSize: `${Math.max(12, Math.round(fontSize * 0.68))}px` }}
