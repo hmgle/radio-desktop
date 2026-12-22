@@ -1933,7 +1933,7 @@ export const useRadio = create<RadioState>((set, get) => ({
 
       const validSources: Source[] = [
         "all", "favorites", "history", "custom",
-        "podcast-subscriptions", "podcast-discover", "podcast-library", "podcast-queue", "podcast-downloads",
+        "podcast-subscriptions", "podcast-discover", "podcast-library", "podcast-queue", "podcast-downloads", "podcast-local",
       ];
       if (resume !== "off" && restore === restoreSeq) {
         const source = status.lastSource as Source;

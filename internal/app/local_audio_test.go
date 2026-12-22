@@ -418,4 +418,16 @@ func TestLocalAudioActiveRemoveAndSamePathReimportCleanup(t *testing.T) {
 	if curEp2 != "" {
 		t.Fatalf("active playback should be stopped after same-path replacement re-import, got %q", curEp2)
 	}
+
+	// SetLastSource & GetStatus must accept and restore "podcast-local".
+	if err := svc.SetLastSource("podcast-local"); err != nil {
+		t.Fatalf("SetLastSource(podcast-local): %v", err)
+	}
+	status, err := svc.GetStatus()
+	if err != nil {
+		t.Fatalf("GetStatus: %v", err)
+	}
+	if status.LastSource != "podcast-local" {
+		t.Fatalf("GetStatus.LastSource = %q, want podcast-local", status.LastSource)
+	}
 }

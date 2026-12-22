@@ -887,7 +887,7 @@ func hostOf(rawURL string) string {
 func validSource(source string) bool {
 	switch source {
 	case "all", "favorites", "history", "custom",
-		"podcast-subscriptions", "podcast-discover", "podcast-library", "podcast-queue", "podcast-downloads":
+		"podcast-subscriptions", "podcast-discover", "podcast-library", "podcast-queue", "podcast-downloads", "podcast-local":
 		return true
 	}
 	return false

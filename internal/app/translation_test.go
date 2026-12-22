@@ -580,3 +580,68 @@ func TestTranslationAutoResumesAfterModelInstallWithoutTogglingMode(t *testing.T
 		t.Fatalf("expected auto-resumed translation done, got %+v", done)
 	}
 }
+
+func TestTranslationCancelDuringPendingDoctorProbeDoesNotPublishWorkerMissing(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := New(st, nil)
+	ConfigurePodcasts(svc, dir)
+	defer Close(svc)
+
+	ep := seedPodcastEpisodeForTranslation(t, svc, "ep-pending-cancel", "https://cdn.example.test/p.mp3", []model.PodcastTranscriptCue{
+		{StartMs: 0, EndMs: 2000, Text: "Hello pending cancel."},
+	})
+
+	// Seed a valid-looking model dir so ModelPresent succeeds and Doctor() runs.
+	spec, err := translate.LookupSpec(translate.PackEnZh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modelDir := translate.ModelDir(dir, translate.PackEnZh)
+	if err := os.MkdirAll(modelDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range spec.Files {
+		p := filepath.Join(modelDir, f.Path)
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(p, f.Size); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Simulate a slow failing worker probe by installing a slow stub binary via dev dir.
+	binDir := t.TempDir()
+	stub := filepath.Join(binDir, "radio-translate-worker")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\nsleep 0.3\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RADIO_TRANSLATE_DEV_WORKER_DIR", binDir)
+
+	doneStart := make(chan PodcastTranslationState, 1)
+	go func() {
+		res, _ := svc.PodcastStartTranslation(ep.ID, 0, translate.DirectionEnZh)
+		doneStart <- res
+	}()
+
+	// Wait until pending state is registered, then cancel by episodeID.
+	deadline := time.Now().Add(2 * time.Second)
+	for svc.ensureTranslation().activeEpisodeID() != ep.ID {
+		if time.Now().After(deadline) {
+			t.Fatalf("expected activeEpisodeID to report pending %q", ep.ID)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	svc.PodcastCancelTranslation(ep.ID)
+
+	<-doneStart
+	got := svc.PodcastGetTranslationState()
+	if got.Status != "cancelled" {
+		t.Fatalf("expected cancelled after pending cancel, got %+v", got)
+	}
+}
