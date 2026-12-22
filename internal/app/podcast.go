@@ -1249,6 +1249,7 @@ func (s *Service) PodcastPlayTransient(req model.PodcastTransientEpisode) (Podca
 	if err != nil {
 		return PodcastPlayInfo{}, err
 	}
+	s.cancelActiveTranslation("")
 	announce()
 	return info, nil
 }

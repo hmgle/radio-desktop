@@ -2,10 +2,12 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -264,5 +266,317 @@ func TestExportBilingualAndTranslatedNeverDropsUntranslatedCues(t *testing.T) {
 	trStr := string(rawTr)
 	if !strings.Contains(trStr, "你好世界。") || !strings.Contains(trStr, "Untranslated second line.") {
 		t.Fatalf("translated SRT must preserve untranslated cues as original fallback:\n%s", trStr)
+	}
+}
+
+func TestTranslationEmptyMissingAndWrongKeyBoundedNoBusyLoop(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fn   func(items []translate.BatchItem) []translate.BatchItem
+	}{
+		{"empty_text", func(items []translate.BatchItem) []translate.BatchItem {
+			return []translate.BatchItem{{Key: items[0].Key, Text: "   "}}
+		}},
+		{"missing_items", func(_ []translate.BatchItem) []translate.BatchItem { return nil }},
+		{"wrong_key", func(_ []translate.BatchItem) []translate.BatchItem {
+			return []translate.BatchItem{{Key: "bogus-key", Text: "ignored"}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			svc := New(st, nil)
+			ConfigurePodcasts(svc, t.TempDir())
+			defer Close(svc)
+
+			ep := seedPodcastEpisodeForTranslation(t, svc, "ep-"+tc.name, "https://cdn.example.test/"+tc.name+".mp3", []model.PodcastTranscriptCue{
+				{StartMs: 0, EndMs: 2000, Text: "Hello world sentence."},
+			})
+
+			var calls atomic.Int64
+			svc.translateBatchFn = func(_ context.Context, _ translate.Config, _ string, items []translate.BatchItem) ([]translate.BatchItem, error) {
+				calls.Add(1)
+				return tc.fn(items), nil
+			}
+
+			if _, err := svc.PodcastStartTranslation(ep.ID, 0, translate.DirectionEnZh); err != nil {
+				t.Fatal(err)
+			}
+			got := waitTranslationStatus(t, svc, "failed", 2*time.Second)
+			if got.TranslatedCount != 0 {
+				t.Fatalf("expected 0 translated, got %+v", got)
+			}
+			if n := calls.Load(); n > int64(maxCueTranslationAttempts) {
+				t.Fatalf("expected <= %d calls, got %d (busy loop!)", maxCueTranslationAttempts, n)
+			}
+		})
+	}
+}
+
+func TestTranslationPartialBadCueSkipsAndFinishesRemaining(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := New(st, nil)
+	ConfigurePodcasts(svc, t.TempDir())
+	defer Close(svc)
+
+	cues := []model.PodcastTranscriptCue{
+		{StartMs: 0, EndMs: 2000, Text: "Bad cue that returns blank"},
+		{StartMs: 2000, EndMs: 4000, Text: "Good cue that translates fine"},
+	}
+	ep := seedPodcastEpisodeForTranslation(t, svc, "ep-partial-bad", "https://cdn.example.test/pb.mp3", cues)
+	badKey := translate.CueKey(cues[0])
+	goodKey := translate.CueKey(cues[1])
+
+	var calls atomic.Int64
+	svc.translateBatchFn = func(_ context.Context, _ translate.Config, _ string, items []translate.BatchItem) ([]translate.BatchItem, error) {
+		calls.Add(1)
+		out := make([]translate.BatchItem, 0, len(items))
+		for _, it := range items {
+			if it.Key == badKey {
+				out = append(out, translate.BatchItem{Key: it.Key, Text: ""})
+			} else {
+				out = append(out, translate.BatchItem{Key: it.Key, Text: "翻译成功"})
+			}
+		}
+		return out, nil
+	}
+
+	if _, err := svc.PodcastStartTranslation(ep.ID, 0, translate.DirectionEnZh); err != nil {
+		t.Fatal(err)
+	}
+	done := waitTranslationStatus(t, svc, "done", 2*time.Second)
+	if done.TranslatedCount != 1 || done.TotalCount != 2 {
+		t.Fatalf("expected 1/2 translated, got %+v", done)
+	}
+	if calls.Load() > 3 {
+		t.Fatalf("too many batch calls: %d", calls.Load())
+	}
+	snap, err := svc.PodcastLoadTranslationSnapshot(ep.ID, translate.DirectionEnZh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Entries[goodKey] != "翻译成功" || snap.Entries[badKey] != "" {
+		t.Fatalf("unexpected entries: %+v", snap.Entries)
+	}
+}
+
+func TestTranslationIdempotentCoalescingGenerationIsolationAndSameLengthReimport(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := New(st, nil)
+	ConfigurePodcasts(svc, t.TempDir())
+	defer Close(svc)
+
+	cues1 := []model.PodcastTranscriptCue{
+		{StartMs: 0, EndMs: 2000, Text: "Original line one"},
+		{StartMs: 2000, EndMs: 4000, Text: "Original line two"},
+	}
+	ep := seedPodcastEpisodeForTranslation(t, svc, "ep-gen", "https://cdn.example.test/gen.mp3", cues1)
+
+	started := make(chan struct{}, 4)
+	releaseFirst := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseFirst) }) }
+	defer release()
+	var batchNum atomic.Int32
+
+	svc.translateBatchFn = func(ctx context.Context, _ translate.Config, _ string, items []translate.BatchItem) ([]translate.BatchItem, error) {
+		n := batchNum.Add(1)
+		started <- struct{}{}
+		if n == 1 {
+			// Ignore ctx cancellation briefly to simulate a cancelling old loop
+			// trying to return stale output after a newer same-episode/same-direction job started!
+			<-releaseFirst
+			out := make([]translate.BatchItem, 0, len(items))
+			for _, it := range items {
+				out = append(out, translate.BatchItem{Key: it.Key, Text: "STALE_OLD_GEN"})
+			}
+			return out, nil
+		}
+		out := make([]translate.BatchItem, 0, len(items))
+		for _, it := range items {
+			out = append(out, translate.BatchItem{Key: it.Key, Text: "FRESH:" + it.Text})
+		}
+		return out, nil
+	}
+
+	// Start 1, then duplicate identical start must coalesce (same Generation, no extra worker batch).
+	st1, err := svc.PodcastStartTranslation(ep.ID, 0, translate.DirectionEnZh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	stDup, err := svc.PodcastStartTranslation(ep.ID, 1000, translate.DirectionEnZh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stDup.Generation != st1.Generation {
+		t.Fatalf("duplicate identical start should coalesce: gen1=%d genDup=%d", st1.Generation, stDup.Generation)
+	}
+
+	// Replace transcript with SAME length (2 cues) but different text: must bump generation & restart.
+	cues2 := []model.PodcastTranscriptCue{
+		{StartMs: 0, EndMs: 2000, Text: "Replaced line one"},
+		{StartMs: 2000, EndMs: 4000, Text: "Replaced line two"},
+	}
+	vtt2 := filepath.Join(t.TempDir(), "replaced.vtt")
+	if err := os.WriteFile(vtt2, []byte(podcast.FormatWebVTT(cues2)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.importTranscriptFile(ep.ID, vtt2); err != nil {
+		t.Fatal(err)
+	}
+	st2, err := svc.PodcastStartTranslation(ep.ID, 0, translate.DirectionEnZh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st2.Generation <= st1.Generation {
+		t.Fatalf("same-length replacement must advance generation: gen1=%d gen2=%d", st1.Generation, st2.Generation)
+	}
+	waitTranslationStatus(t, svc, "done", 3*time.Second)
+
+	// Now release the old cancelling loop: it must NOT overwrite gen2's entries or state!
+	release()
+	time.Sleep(80 * time.Millisecond)
+
+	snap, err := svc.PodcastLoadTranslationSnapshot(ep.ID, translate.DirectionEnZh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Entries[translate.CueKey(cues2[0])] != "FRESH:Replaced line one" {
+		t.Fatalf("expected fresh translation intact, got %+v", snap.Entries)
+	}
+	for k, v := range snap.Entries {
+		if v == "STALE_OLD_GEN" {
+			t.Fatalf("old cancelling loop leaked stale entry %s into new generation!", k)
+		}
+	}
+}
+
+func TestTranslationCancelsOnStopAndTransientPreviewAndHandlesLargeTranscript(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := New(st, nil)
+	ConfigurePodcasts(svc, t.TempDir())
+	defer Close(svc)
+
+	// 1. Stop playback (ReportPlaybackState("idle")) cancels active translation.
+	ep := seedPodcastEpisodeForTranslation(t, svc, "ep-stop", "https://cdn.example.test/stop.mp3", []model.PodcastTranscriptCue{
+		{StartMs: 0, EndMs: 2000, Text: "Hello from episode."},
+	})
+	entered := make(chan struct{}, 2)
+	svc.translateBatchFn = func(ctx context.Context, _ translate.Config, _ string, items []translate.BatchItem) ([]translate.BatchItem, error) {
+		entered <- struct{}{}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	svc.mu.Lock()
+	svc.sessionID = 42
+	svc.currentEpisodeID = ep.ID
+	svc.playbackState = "playing"
+	svc.mu.Unlock()
+	if _, err := svc.PodcastStartTranslation(ep.ID, 0, translate.DirectionEnZh); err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+	svc.ReportPlaybackState("idle", 42)
+	waitTranslationStatus(t, svc, "cancelled", 2*time.Second)
+
+	// 2. Switching to transient episode cancels active translation.
+	if _, err := svc.PodcastStartTranslation(ep.ID, 0, translate.DirectionEnZh); err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+	if _, err := svc.PodcastPlayTransient(model.PodcastTransientEpisode{
+		URL:   "https://cdn.example.test/transient.mp3",
+		Title: "Transient Preview",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitTranslationStatus(t, svc, "cancelled", 2*time.Second)
+
+	// 3. Large transcript (1000 cues) translates linearly and completes quickly.
+	large := make([]model.PodcastTranscriptCue, 1000)
+	for i := range large {
+		large[i] = model.PodcastTranscriptCue{
+			StartMs: int64(i * 1000),
+			EndMs:   int64(i*1000 + 800),
+			Text:    fmt.Sprintf("Transcript cue number %d in a long episode.", i),
+		}
+	}
+	epLarge := seedPodcastEpisodeForTranslation(t, svc, "ep-large", "https://cdn.example.test/large.mp3", large)
+	svc.translateBatchFn = func(_ context.Context, _ translate.Config, _ string, items []translate.BatchItem) ([]translate.BatchItem, error) {
+		out := make([]translate.BatchItem, len(items))
+		for i, it := range items {
+			out[i] = translate.BatchItem{Key: it.Key, Text: "译:" + it.Key}
+		}
+		return out, nil
+	}
+	t0 := time.Now()
+	if _, err := svc.PodcastStartTranslation(epLarge.ID, 0, translate.DirectionEnZh); err != nil {
+		t.Fatal(err)
+	}
+	done := waitTranslationStatus(t, svc, "done", 5*time.Second)
+	if done.TranslatedCount != 1000 || done.TotalCount != 1000 {
+		t.Fatalf("expected 1000/1000, got %+v", done)
+	}
+	if time.Since(t0) > 3*time.Second {
+		t.Fatalf("large transcript translation unexpectedly slow: %v", time.Since(t0))
+	}
+}
+
+func TestTranslationAutoResumesAfterModelInstallWithoutTogglingMode(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := New(st, nil)
+	ConfigurePodcasts(svc, t.TempDir())
+	defer Close(svc)
+
+	ep := seedPodcastEpisodeForTranslation(t, svc, "ep-resume-model", "https://cdn.example.test/m.mp3", []model.PodcastTranscriptCue{
+		{StartMs: 0, EndMs: 2000, Text: "Hello after model install."},
+	})
+	if _, err := svc.UpdateSettings(SettingsPatch{
+		SubtitleTranslationMode:      strPtr("bilingual"),
+		SubtitleTranslationDirection: strPtr(translate.DirectionEnZh),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// First start without translateBatchFn -> model_missing (no model files installed in temp dir).
+	stMissing, err := svc.PodcastStartTranslation(ep.ID, 0, translate.DirectionEnZh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stMissing.Status != "model_missing" {
+		t.Fatalf("expected model_missing, got %+v", stMissing)
+	}
+	// Simulate model becoming available + install completion hook while mode stays "bilingual".
+	svc.translateBatchFn = func(_ context.Context, _ translate.Config, _ string, items []translate.BatchItem) ([]translate.BatchItem, error) {
+		out := make([]translate.BatchItem, len(items))
+		for i, it := range items {
+			out[i] = translate.BatchItem{Key: it.Key, Text: "安装后自动译文"}
+		}
+		return out, nil
+	}
+	svc.autoResumeTranslationAfterModelInstall(translate.PackEnZh)
+
+	done := waitTranslationStatus(t, svc, "done", 3*time.Second)
+	if done.TranslatedCount != 1 || done.EpisodeID != ep.ID {
+		t.Fatalf("expected auto-resumed translation done, got %+v", done)
 	}
 }

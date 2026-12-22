@@ -570,6 +570,7 @@ func (s *Service) ReportPlaybackState(state string, sessionID uint64) {
 	default: // idle, failed
 		sc = s.stopPlaybackLocked()
 		s.mu.Unlock()
+		s.cancelActiveTranslation("")
 		s.clearSleepEnd()
 		stopSidecar(sc)
 		s.powerChanged()

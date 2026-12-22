@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"strings"
 	"sync"
@@ -18,22 +19,27 @@ import (
 )
 
 const (
-	translationBatchSize    = 4
-	translationWindowBefore = 2
-	translationWindowAfter  = 15
-	translationSaveInterval = 1200 * time.Millisecond
+	translationBatchSize       = 4
+	translationWindowBefore    = 2
+	translationWindowAfter     = 15
+	translationSaveInterval    = 1200 * time.Millisecond
+	maxCueTranslationAttempts  = 2
+	maxConsecutiveEmptyBatches = 3
 )
 
 // PodcastTranslationUpdateEvent streams full or incremental cue translations to the frontend.
 type PodcastTranslationUpdateEvent struct {
-	EpisodeID string            `json:"episodeId"`
-	PackID    string            `json:"packId"`
-	Reset     bool              `json:"reset"`
-	Entries   map[string]string `json:"entries"`
+	Generation uint64            `json:"generation"`
+	Revision   uint64            `json:"revision"`
+	EpisodeID  string            `json:"episodeId"`
+	PackID     string            `json:"packId"`
+	Reset      bool              `json:"reset"`
+	Entries    map[string]string `json:"entries"`
 }
 
 // PodcastTranslationState reports lifecycle and progress of the active subtitle translation job.
 type PodcastTranslationState struct {
+	Generation      uint64 `json:"generation"`
 	Revision        uint64 `json:"revision"`
 	EpisodeID       string `json:"episodeId"`
 	PackID          string `json:"packId,omitempty"`
@@ -45,10 +51,11 @@ type PodcastTranslationState struct {
 
 // PodcastTranslationSnapshot returns cached/in-flight translations plus job state.
 type PodcastTranslationSnapshot struct {
-	EpisodeID string                  `json:"episodeId"`
-	PackID    string                  `json:"packId,omitempty"`
-	Entries   map[string]string       `json:"entries"`
-	Job       PodcastTranslationState `json:"job"`
+	Generation uint64                  `json:"generation"`
+	EpisodeID  string                  `json:"episodeId"`
+	PackID     string                  `json:"packId,omitempty"`
+	Entries    map[string]string       `json:"entries"`
+	Job        PodcastTranslationState `json:"job"`
 }
 
 var (
@@ -57,19 +64,37 @@ var (
 	EventTranslateTaskProgress    = mygo.NewEvent[translate.TaskProgress]("translateTaskProgress")
 )
 
+type preparedCue struct {
+	cue  model.PodcastTranscriptCue
+	key  string
+	skip bool
+}
+
 type translationController struct {
-	mu           sync.Mutex
-	active       bool
-	revision     uint64
-	episodeID    string
-	packID       string
-	media        model.PodcastEpisodeMedia
-	cues         []model.PodcastTranscriptCue
-	entries      map[string]string
-	followPosMs  atomic.Int64
-	wakeCh       chan struct{}
-	cancel       context.CancelFunc
-	state        PodcastTranslationState
+	mu                sync.Mutex
+	active            bool
+	currentGen        uint64
+	jobGen            uint64
+	revision          uint64
+	episodeID         string
+	packID            string
+	media             model.PodcastEpisodeMedia
+	cues              []preparedCue
+	cuesDigest        [32]byte
+	entries           map[string]string
+	attempts          map[string]int
+	failedKeys        map[string]bool
+	translatableTotal int
+	translatedCount   int
+	forwardCursor     int
+	backfillCursor    int
+	lastAnchor        int
+	followPosMs       atomic.Int64
+	wakeCh            chan struct{}
+	doneCh            chan struct{}
+	cancel            context.CancelFunc
+	state             PodcastTranslationState
+
 	taskActive   bool
 	taskRevision uint64
 	taskCancel   context.CancelFunc
@@ -142,9 +167,11 @@ func (c *translationController) cancelAll() {
 		return
 	}
 	c.mu.Lock()
+	c.currentGen++
 	jobCancel, taskCancel := c.cancel, c.taskCancel
 	c.cancel = nil
 	c.taskCancel = nil
+	c.active = false
 	c.mu.Unlock()
 	if jobCancel != nil {
 		jobCancel()
@@ -302,8 +329,34 @@ func (s *Service) TranslateInstallModel(packID string) error {
 	s.emitTranslateTask(final)
 	if err == nil && s.ctx.Err() == nil {
 		_ = EventPodcastChanged.Broadcast("translation")
+		s.autoResumeTranslationAfterModelInstall(packID)
 	}
 	return err
+}
+
+// autoResumeTranslationAfterModelInstall automatically kicks off translation
+// for the active episode when translation display mode is enabled and the newly
+// installed model pack satisfies the needed direction (no mode toggle required).
+func (s *Service) autoResumeTranslationAfterModelInstall(installedPackID string) {
+	if s.GetSettings().SubtitleTranslationMode == translate.ModeOff {
+		return
+	}
+	s.mu.Lock()
+	epID := s.currentEpisodeID
+	transient := s.transientEpisode != nil
+	s.mu.Unlock()
+	if transient || epID == "" || strings.HasPrefix(epID, "ephemeral:") {
+		// Fall back to the last episode that reported model_missing for this pack.
+		st := s.ensureTranslation().getState()
+		if st.Status == "model_missing" && st.EpisodeID != "" && !strings.HasPrefix(st.EpisodeID, "ephemeral:") && (st.PackID == "" || st.PackID == installedPackID) {
+			epID = st.EpisodeID
+		} else {
+			return
+		}
+	}
+	go func() {
+		_, _ = s.PodcastStartTranslation(epID, -1, "")
+	}()
 }
 
 // TranslateVerifyModel runs full SHA-256 verification on packID.
@@ -418,26 +471,26 @@ func (s *Service) PodcastLoadTranslationSnapshot(episodeID, directionOverride st
 	packID := s.resolveTranslationPack(cues, directionOverride)
 
 	ctrl.mu.Lock()
+	curGen := ctrl.currentGen
 	if ctrl.active && ctrl.episodeID == ep.ID && (packID == "" || ctrl.packID == packID) {
-		cp := make(map[string]string, len(ctrl.entries))
-		for k, v := range ctrl.entries {
-			cp[k] = v
-		}
+		cp := cloneStringMap(ctrl.entries)
 		st := ctrl.state
 		activePack := ctrl.packID
+		jobGen := ctrl.jobGen
 		ctrl.mu.Unlock()
 		return PodcastTranslationSnapshot{
-			EpisodeID: ep.ID,
-			PackID:    activePack,
-			Entries:   cp,
-			Job:       st,
+			Generation: jobGen,
+			EpisodeID:  ep.ID,
+			PackID:     activePack,
+			Entries:    cp,
+			Job:        st,
 		}, nil
 	}
 	st := ctrl.state
 	ctrl.mu.Unlock()
 
-	if st.EpisodeID != ep.ID {
-		st = PodcastTranslationState{EpisodeID: ep.ID, PackID: packID, Status: "idle"}
+	if st.EpisodeID != ep.ID || (packID != "" && st.PackID != "" && st.PackID != packID) {
+		st = PodcastTranslationState{Generation: curGen, EpisodeID: ep.ID, PackID: packID, Status: "idle"}
 	}
 	media := s.sanitizedMediaForCache(ep.Media())
 	entries, ok, _ := translate.LoadCache(s.podcastDataDir(), ep.ID, packID, media)
@@ -445,15 +498,18 @@ func (s *Service) PodcastLoadTranslationSnapshot(episodeID, directionOverride st
 		entries = map[string]string{}
 	}
 	return PodcastTranslationSnapshot{
-		EpisodeID: ep.ID,
-		PackID:    packID,
-		Entries:   entries,
-		Job:       st,
+		Generation: curGen,
+		EpisodeID:  ep.ID,
+		PackID:     packID,
+		Entries:    entries,
+		Job:        st,
 	}, nil
 }
 
 // PodcastStartTranslation starts or retargets real-time subtitle translation for
 // an eligible podcast episode or local audio item, independent of whether ASR is running.
+// Repeated calls for the exact same (episodeID, packID, media, cue digest) coalesce
+// idempotently without cancelling or restarting the active loop.
 func (s *Service) PodcastStartTranslation(episodeID string, positionMs int64, directionOverride string) (PodcastTranslationState, error) {
 	if strings.TrimSpace(episodeID) == "" || strings.HasPrefix(episodeID, "ephemeral:") {
 		return PodcastTranslationState{Status: "idle"}, errors.New("radio:translateUnsupportedSource")
@@ -482,136 +538,223 @@ func (s *Service) PodcastStartTranslation(episodeID string, positionMs int64, di
 	mgr := s.ensureTranslateManager()
 	cfg := s.translateConfig()
 	media := s.sanitizedMediaForCache(ep.Media())
+	prepared, digest, translatableTotal := prepareCues(cues)
 
-	// Cancel any existing translation job (different episode or different direction).
-	s.cancelActiveTranslation("")
+	// Atomically check idempotent reuse OR reserve the next monotonic generation
+	// and detach any previous job BEFORE doing disk I/O or Doctor probes so a
+	// slower concurrent start can never overwrite a newer generation.
+	ctrl.mu.Lock()
+	if ctrl.active && ctrl.episodeID == ep.ID && ctrl.packID == packID && ctrl.media == media && ctrl.cuesDigest == digest {
+		if positionMs >= 0 {
+			ctrl.followPosMs.Store(positionMs)
+			wake := ctrl.wakeCh
+			st := ctrl.state
+			ctrl.mu.Unlock()
+			if wake != nil {
+				select {
+				case wake <- struct{}{}:
+				default:
+				}
+			}
+			return st, nil
+		}
+		st := ctrl.state
+		ctrl.mu.Unlock()
+		return st, nil
+	}
+	if ctrl.removingPack == packID {
+		ctrl.mu.Unlock()
+		return PodcastTranslationState{}, translate.ErrBusy
+	}
 
-	// Load existing cache immediately so already-translated cues render without delay.
+	ctrl.currentGen++
+	myGen := ctrl.currentGen
+	oldCancel := ctrl.cancel
+	ctrl.active = false
+	ctrl.cancel = nil
+	ctrl.wakeCh = nil
+	ctrl.mu.Unlock()
+
+	if oldCancel != nil {
+		oldCancel()
+	}
+
+	// Load existing cache outside the lock; prune against precomputed cue keys.
 	cached, ok, _ := translate.LoadCache(s.podcastDataDir(), ep.ID, packID, media)
 	entries := make(map[string]string, len(cached))
 	if ok {
 		for k, v := range cached {
-			entries[k] = v
+			if strings.TrimSpace(v) != "" {
+				entries[k] = v
+			}
 		}
 	}
-	// Prune entries against currently known cues when cues are already available.
-	validSet := make(map[string]bool, len(cues))
-	for _, cue := range cues {
-		validSet[translate.CueKey(cue)] = true
-	}
-	if len(cues) > 0 {
+	if len(prepared) > 0 {
+		validSet := make(map[string]bool, len(prepared))
+		for _, pc := range prepared {
+			validSet[pc.key] = true
+		}
 		for k := range entries {
 			if !validSet[k] {
 				delete(entries, k)
 			}
 		}
 	}
-
-	// Emit cached snapshot immediately (even if model is missing, cached lines still display).
-	s.emitTranslationUpdate(PodcastTranslationUpdateEvent{
-		EpisodeID: ep.ID,
-		PackID:    packID,
-		Reset:     true,
-		Entries:   cloneStringMap(entries),
-	})
-
-	translatableTotal, translatedNow := countTranslationCoverage(cues, entries)
+	translatedNow := countPreparedTranslated(prepared, entries)
 
 	// Check model & worker availability before launching worker goroutine.
+	var staticStatus, staticErr string
 	if s.translateBatchFn == nil {
 		if !mgr.ModelPresent(cfg, packID) {
-			st := s.publishStaticTranslationState(ep.ID, packID, "model_missing", translatedNow, translatableTotal, translate.ErrModel.Error())
-			return st, nil
-		}
-		if doc := mgr.Doctor(s.ctx, cfg); !doc.WorkerOK {
-			st := s.publishStaticTranslationState(ep.ID, packID, "worker_missing", translatedNow, translatableTotal, doc.WorkerDetail)
-			return st, nil
+			staticStatus = "model_missing"
+			staticErr = translate.ErrModel.Error()
+		} else if doc := mgr.Doctor(s.ctx, cfg); !doc.WorkerOK {
+			staticStatus = "worker_missing"
+			staticErr = doc.WorkerDetail
 		}
 	}
 
 	if positionMs < 0 {
 		positionMs = ep.PositionMs
 	}
-	jobCtx, jobCancel := context.WithCancel(s.ctx)
-	wakeCh := make(chan struct{}, 1)
 
+	// Re-acquire lock and verify our generation is still current before publishing
+	// ANY state/update or starting the loop.
 	ctrl.mu.Lock()
+	if ctrl.currentGen != myGen {
+		st := ctrl.state
+		ctrl.mu.Unlock()
+		return st, nil
+	}
 	if ctrl.removingPack == packID {
 		ctrl.mu.Unlock()
-		jobCancel()
 		return PodcastTranslationState{}, translate.ErrBusy
 	}
+
 	ctrl.revision++
-	jobRev := ctrl.revision
-	status := "loading"
-	if len(cues) > 0 && translatedNow >= translatableTotal && !s.isSubtitleActive(ep.ID) {
-		status = "done"
+	resetRev := ctrl.revision
+	resetEv := PodcastTranslationUpdateEvent{
+		Generation: myGen,
+		Revision:   resetRev,
+		EpisodeID:  ep.ID,
+		PackID:     packID,
+		Reset:      true,
+		Entries:    cloneStringMap(entries),
 	}
+
+	if staticStatus != "" {
+		ctrl.revision++
+		st := PodcastTranslationState{
+			Generation:      myGen,
+			Revision:        ctrl.revision,
+			EpisodeID:       ep.ID,
+			PackID:          packID,
+			Status:          staticStatus,
+			TranslatedCount: translatedNow,
+			TotalCount:      translatableTotal,
+			Error:           staticErr,
+		}
+		ctrl.state = st
+		ctrl.episodeID = ep.ID
+		ctrl.packID = packID
+		ctrl.mu.Unlock()
+		s.emitTranslationUpdate(resetEv)
+		s.emitTranslationState(st)
+		return st, nil
+	}
+
+	if len(prepared) > 0 && translatedNow >= translatableTotal && !s.isSubtitleActive(ep.ID) {
+		ctrl.revision++
+		doneState := PodcastTranslationState{
+			Generation:      myGen,
+			Revision:        ctrl.revision,
+			EpisodeID:       ep.ID,
+			PackID:          packID,
+			Status:          "done",
+			TranslatedCount: translatedNow,
+			TotalCount:      translatableTotal,
+		}
+		ctrl.state = doneState
+		ctrl.episodeID = ep.ID
+		ctrl.packID = packID
+		ctrl.mu.Unlock()
+		s.emitTranslationUpdate(resetEv)
+		s.emitTranslationState(doneState)
+		return doneState, nil
+	}
+
+	jobCtx, jobCancel := context.WithCancel(s.ctx)
+	wakeCh := make(chan struct{}, 1)
+	doneCh := make(chan struct{})
+	ctrl.revision++
 	initial := PodcastTranslationState{
-		Revision:        jobRev,
+		Generation:      myGen,
+		Revision:        ctrl.revision,
 		EpisodeID:       ep.ID,
 		PackID:          packID,
-		Status:          status,
+		Status:          "loading",
 		TranslatedCount: translatedNow,
 		TotalCount:      translatableTotal,
 	}
-	if status == "done" {
-		ctrl.state = initial
-		ctrl.active = false
-		ctrl.mu.Unlock()
-		jobCancel()
-		s.emitTranslationState(initial)
-		return initial, nil
-	}
 
 	ctrl.active = true
+	ctrl.jobGen = myGen
 	ctrl.episodeID = ep.ID
 	ctrl.packID = packID
 	ctrl.media = media
-	ctrl.cues = append([]model.PodcastTranscriptCue(nil), cues...)
+	ctrl.cues = prepared
+	ctrl.cuesDigest = digest
 	ctrl.entries = entries
+	ctrl.attempts = make(map[string]int)
+	ctrl.failedKeys = make(map[string]bool)
+	ctrl.translatableTotal = translatableTotal
+	ctrl.translatedCount = translatedNow
+	ctrl.forwardCursor = 0
+	ctrl.backfillCursor = 0
+	ctrl.lastAnchor = -1
 	ctrl.followPosMs.Store(positionMs)
 	ctrl.wakeCh = wakeCh
+	ctrl.doneCh = doneCh
 	ctrl.cancel = jobCancel
 	ctrl.state = initial
 	ctrl.mu.Unlock()
 
 	s.powerChanged()
+	s.emitTranslationUpdate(resetEv)
 	s.emitTranslationState(initial)
 
 	handedOff = true
-	go s.runTranslationLoop(jobCtx, jobCancel, jobRev, ep.ID, packID, media, cfg, wakeCh)
+	go s.runTranslationLoop(jobCtx, jobCancel, myGen, ep.ID, packID, cfg, wakeCh, doneCh)
 	return initial, nil
 }
 
-func (s *Service) publishStaticTranslationState(episodeID, packID, status string, translated, total int, errStr string) PodcastTranslationState {
-	ctrl := s.ensureTranslation()
-	ctrl.mu.Lock()
-	ctrl.revision++
-	st := PodcastTranslationState{
-		Revision:        ctrl.revision,
-		EpisodeID:       episodeID,
-		PackID:          packID,
-		Status:          status,
-		TranslatedCount: translated,
-		TotalCount:      total,
-		Error:           errStr,
+// canPersistTranslationCache verifies that a local audio item still exists with
+// matching media fingerprint so a cancelling worker cannot recreate caches for
+// deleted or replaced local files.
+func (s *Service) canPersistTranslationCache(episodeID string, expected model.PodcastEpisodeMedia) bool {
+	if !model.IsLocalAudioID(episodeID) {
+		return true
 	}
-	ctrl.state = st
-	ctrl.mu.Unlock()
-	s.emitTranslationState(st)
-	return st
+	if s.store == nil {
+		return false
+	}
+	it, err := s.store.GetLocalAudio(episodeID)
+	if err != nil {
+		return false
+	}
+	return s.sanitizedMediaForCache(it.Media()) == expected
 }
 
 func (s *Service) runTranslationLoop(
 	jobCtx context.Context,
 	jobCancel context.CancelFunc,
-	jobRev uint64,
+	jobGen uint64,
 	episodeID, packID string,
-	media model.PodcastEpisodeMedia,
 	cfg translate.Config,
 	wakeCh chan struct{},
+	doneCh chan struct{},
 ) {
+	defer close(doneCh)
 	defer s.workers.Done()
 	defer jobCancel()
 
@@ -625,6 +768,10 @@ func (s *Service) runTranslationLoop(
 		}
 	}
 
+	isOwnerLocked := func() bool {
+		return ctrl.active && ctrl.currentGen == jobGen && ctrl.jobGen == jobGen && ctrl.wakeCh == wakeCh
+	}
+
 	dirty := false
 	lastSave := time.Now()
 	flushCache := func(force bool) {
@@ -635,13 +782,17 @@ func (s *Service) runTranslationLoop(
 			return
 		}
 		ctrl.mu.Lock()
-		if ctrl.state.Revision < jobRev || !ctrl.active || ctrl.episodeID != episodeID || ctrl.packID != packID {
+		if !isOwnerLocked() {
 			ctrl.mu.Unlock()
 			return
 		}
 		snapshot := cloneStringMap(ctrl.entries)
 		curMedia := ctrl.media
 		ctrl.mu.Unlock()
+		if !s.canPersistTranslationCache(episodeID, curMedia) {
+			dirty = false
+			return
+		}
 		if err := translate.SaveCache(s.podcastDataDir(), episodeID, packID, curMedia, snapshot); err == nil {
 			dirty = false
 			lastSave = time.Now()
@@ -649,6 +800,7 @@ func (s *Service) runTranslationLoop(
 	}
 
 	var terminalErr error
+	consecutiveEmptyBatches := 0
 	for {
 		if err := jobCtx.Err(); err != nil {
 			terminalErr = err
@@ -656,14 +808,12 @@ func (s *Service) runTranslationLoop(
 		}
 
 		ctrl.mu.Lock()
-		if !ctrl.active || ctrl.episodeID != episodeID || ctrl.packID != packID {
+		if !isOwnerLocked() {
 			ctrl.mu.Unlock()
 			break
 		}
-		cues := ctrl.cues
-		entries := ctrl.entries
 		posMs := ctrl.followPosMs.Load()
-		batch := nextTranslationBatch(cues, entries, posMs, translationBatchSize)
+		batch := nextTranslationBatchLocked(ctrl, posMs, translationBatchSize)
 		ctrl.mu.Unlock()
 
 		if len(batch) == 0 {
@@ -693,36 +843,78 @@ func (s *Service) runTranslationLoop(
 			break
 		}
 
-		delta := make(map[string]string, len(out))
+		// Index returned items strictly against requested keys with non-empty text.
+		reqKeys := make(map[string]bool, len(batch))
+		for _, req := range batch {
+			reqKeys[req.Key] = true
+		}
+		matched := make(map[string]string, len(batch))
+		for _, item := range out {
+			txt := strings.TrimSpace(item.Text)
+			if item.Key != "" && reqKeys[item.Key] && txt != "" {
+				matched[item.Key] = txt
+			}
+		}
+
+		delta := make(map[string]string, len(matched))
+		var updateEv PodcastTranslationUpdateEvent
+		var st PodcastTranslationState
+		var failedBatch bool
+
 		ctrl.mu.Lock()
-		if !ctrl.active || ctrl.episodeID != episodeID || ctrl.packID != packID {
+		if !isOwnerLocked() {
 			ctrl.mu.Unlock()
 			break
 		}
-		for _, item := range out {
-			txt := strings.TrimSpace(item.Text)
-			if item.Key != "" && txt != "" {
-				ctrl.entries[item.Key] = txt
-				delta[item.Key] = txt
+		for _, req := range batch {
+			if txt, ok := matched[req.Key]; ok {
+				if ctrl.entries[req.Key] == "" {
+					ctrl.translatedCount++
+				}
+				ctrl.entries[req.Key] = txt
+				delete(ctrl.attempts, req.Key)
+				delete(ctrl.failedKeys, req.Key)
+				delta[req.Key] = txt
+			} else {
+				ctrl.attempts[req.Key]++
+				if ctrl.attempts[req.Key] >= maxCueTranslationAttempts {
+					ctrl.failedKeys[req.Key] = true
+				}
 			}
 		}
-		total, done := countTranslationCoverage(ctrl.cues, ctrl.entries)
-		ctrl.revision++
-		ctrl.state.Revision = ctrl.revision
-		ctrl.state.Status = "translating"
-		ctrl.state.TranslatedCount = done
-		ctrl.state.TotalCount = total
-		st := ctrl.state
+		if len(delta) == 0 {
+			consecutiveEmptyBatches++
+			if consecutiveEmptyBatches >= maxConsecutiveEmptyBatches {
+				failedBatch = true
+			}
+		} else {
+			consecutiveEmptyBatches = 0
+			ctrl.revision++
+			updateEv = PodcastTranslationUpdateEvent{
+				Generation: jobGen,
+				Revision:   ctrl.revision,
+				EpisodeID:  episodeID,
+				PackID:     packID,
+				Reset:      false,
+				Entries:    delta,
+			}
+			ctrl.revision++
+			ctrl.state.Generation = jobGen
+			ctrl.state.Revision = ctrl.revision
+			ctrl.state.Status = "translating"
+			ctrl.state.TranslatedCount = ctrl.translatedCount
+			ctrl.state.TotalCount = ctrl.translatableTotal
+			st = ctrl.state
+		}
 		ctrl.mu.Unlock()
 
+		if failedBatch {
+			terminalErr = translate.ErrWorkerFailed
+			break
+		}
 		if len(delta) > 0 {
 			dirty = true
-			s.emitTranslationUpdate(PodcastTranslationUpdateEvent{
-				EpisodeID: episodeID,
-				PackID:    packID,
-				Reset:     false,
-				Entries:   delta,
-			})
+			s.emitTranslationUpdate(updateEv)
 			s.emitTranslationState(st)
 			flushCache(false)
 		}
@@ -731,18 +923,20 @@ func (s *Service) runTranslationLoop(
 	flushCache(true)
 
 	ctrl.mu.Lock()
-	isOwner := ctrl.active && ctrl.episodeID == episodeID && ctrl.packID == packID && ctrl.wakeCh == wakeCh
-	if !isOwner {
+	if !isOwnerLocked() {
 		ctrl.mu.Unlock()
 		s.powerChanged()
 		return
 	}
-	total, done := countTranslationCoverage(ctrl.cues, ctrl.entries)
+	if terminalErr == nil && len(ctrl.failedKeys) > 0 && ctrl.translatedCount == 0 {
+		terminalErr = translate.ErrWorkerFailed
+	}
 	ctrl.revision++
 	final := ctrl.state
+	final.Generation = jobGen
 	final.Revision = ctrl.revision
-	final.TranslatedCount = done
-	final.TotalCount = total
+	final.TranslatedCount = ctrl.translatedCount
+	final.TotalCount = ctrl.translatableTotal
 	switch {
 	case terminalErr == nil:
 		final.Status = "done"
@@ -766,6 +960,8 @@ func (s *Service) runTranslationLoop(
 	ctrl.packID = ""
 	ctrl.cues = nil
 	ctrl.entries = nil
+	ctrl.attempts = nil
+	ctrl.failedKeys = nil
 	ctrl.wakeCh = nil
 	ctrl.cancel = nil
 	ctrl.mu.Unlock()
@@ -779,22 +975,60 @@ func (s *Service) PodcastCancelTranslation(episodeID string) {
 	s.cancelActiveTranslation(episodeID)
 }
 
-func (s *Service) cancelActiveTranslation(episodeID string) {
+func (s *Service) cancelActiveTranslation(episodeID string) chan struct{} {
 	ctrl := s.ensureTranslation()
 	ctrl.mu.Lock()
+	if episodeID != "" && ctrl.active && ctrl.episodeID != episodeID {
+		ctrl.mu.Unlock()
+		return nil
+	}
+	// Always bump currentGen when cancelling globally or matching active/pending episode
+	// so any in-flight PodcastStartTranslation performing disk/Doctor I/O aborts cleanly.
+	if episodeID == "" || ctrl.active || ctrl.episodeID == episodeID {
+		ctrl.currentGen++
+	}
 	if !ctrl.active {
 		ctrl.mu.Unlock()
-		return
-	}
-	if episodeID != "" && ctrl.episodeID != episodeID {
-		ctrl.mu.Unlock()
-		return
+		return nil
 	}
 	cancel := ctrl.cancel
+	doneCh := ctrl.doneCh
+	ctrl.revision++
+	final := ctrl.state
+	final.Generation = ctrl.currentGen
+	final.Revision = ctrl.revision
+	final.Status = "cancelled"
+	final.Error = ""
+	ctrl.state = final
+	ctrl.active = false
+	ctrl.episodeID = ""
+	ctrl.packID = ""
+	ctrl.cues = nil
+	ctrl.entries = nil
+	ctrl.attempts = nil
+	ctrl.failedKeys = nil
+	ctrl.wakeCh = nil
 	ctrl.cancel = nil
 	ctrl.mu.Unlock()
+
 	if cancel != nil {
 		cancel()
+	}
+	s.emitTranslationState(final)
+	s.powerChanged()
+	return doneCh
+}
+
+func (s *Service) cancelAndWaitTranslation(episodeID string) {
+	doneCh := s.cancelActiveTranslation(episodeID)
+	if doneCh == nil {
+		return
+	}
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-doneCh:
+	case <-timer.C:
 	}
 }
 
@@ -810,41 +1044,40 @@ func (s *Service) notifyTranslationCues(episodeID string, media model.PodcastEpi
 	ctrl.mu.Lock()
 	if ctrl.active && ctrl.episodeID == episodeID {
 		if reset {
-			ctrl.cues = append([]model.PodcastTranscriptCue(nil), incoming...)
-			if ctrl.media != sanMedia {
-				ctrl.media = sanMedia
-				ctrl.entries = make(map[string]string)
-			} else {
-				valid := make(map[string]bool, len(incoming))
-				for _, c := range incoming {
-					valid[translate.CueKey(c)] = true
-				}
-				for k := range ctrl.entries {
-					if !valid[k] {
-						delete(ctrl.entries, k)
+			_, newDigest, _ := prepareCues(incoming)
+			if ctrl.media == sanMedia && ctrl.cuesDigest == newDigest {
+				// Finalized transcript matches already-merged cues: just wake loop to finish.
+				wake := ctrl.wakeCh
+				ctrl.mu.Unlock()
+				if wake != nil {
+					select {
+					case wake <- struct{}{}:
+					default:
 					}
 				}
+				return
 			}
-			snapshot := cloneStringMap(ctrl.entries)
-			packID := ctrl.packID
-			wake := ctrl.wakeCh
+			// Transcript content or media changed (e.g. re-import or same-length replacement):
+			// cancel the old generation immediately so any in-flight batch cannot commit stale
+			// results, then restart cleanly if there are new cues.
+			prevPack := ctrl.packID
 			ctrl.mu.Unlock()
-			s.emitTranslationUpdate(PodcastTranslationUpdateEvent{
-				EpisodeID: episodeID,
-				PackID:    packID,
-				Reset:     true,
-				Entries:   snapshot,
-			})
-			if wake != nil {
-				select {
-				case wake <- struct{}{}:
-				default:
-				}
+			s.cancelActiveTranslation(episodeID)
+			if len(incoming) > 0 && s.GetSettings().SubtitleTranslationMode != translate.ModeOff {
+				go func() {
+					_, _ = s.PodcastStartTranslation(episodeID, -1, prevPack)
+				}()
 			}
 			return
 		}
 		if len(incoming) > 0 {
-			ctrl.cues = insertSortedCues(ctrl.cues, incoming)
+			merged := insertSortedPreparedCues(ctrl.cues, incoming)
+			ctrl.cues = merged
+			ctrl.cuesDigest = digestPreparedCues(merged)
+			ctrl.translatableTotal = countPreparedTotal(merged)
+			ctrl.translatedCount = countPreparedTranslated(merged, ctrl.entries)
+			ctrl.forwardCursor = 0
+			ctrl.backfillCursor = 0
 			wake := ctrl.wakeCh
 			ctrl.mu.Unlock()
 			if wake != nil {
@@ -924,55 +1157,185 @@ func (s *Service) PodcastExportTranscriptWithModeDialog(episodeID, mode, directi
 	return target, nil
 }
 
-// nextTranslationBatch selects up to maxItems untranslated cues prioritizing:
-// 1. cues inside [anchor - 2, anchor + 15] around positionMs,
-// 2. cues forward from anchor + 16 to end,
-// 3. earlier backfill cues from 0 to anchor - 3.
-func nextTranslationBatch(cues []model.PodcastTranscriptCue, entries map[string]string, positionMs int64, maxItems int) []translate.BatchItem {
+func prepareCues(cues []model.PodcastTranscriptCue) ([]preparedCue, [32]byte, int) {
+	out := make([]preparedCue, len(cues))
+	h := sha256.New()
+	total := 0
+	for i, c := range cues {
+		k := translate.CueKey(c)
+		skip := translate.ShouldSkipTranslation(c.Text)
+		out[i] = preparedCue{cue: c, key: k, skip: skip}
+		_, _ = h.Write([]byte(k))
+		_, _ = h.Write([]byte{'|'})
+		if !skip {
+			total++
+		}
+	}
+	var digest [32]byte
+	copy(digest[:], h.Sum(nil))
+	return out, digest, total
+}
+
+func digestPreparedCues(cues []preparedCue) [32]byte {
+	h := sha256.New()
+	for _, pc := range cues {
+		_, _ = h.Write([]byte(pc.key))
+		_, _ = h.Write([]byte{'|'})
+	}
+	var digest [32]byte
+	copy(digest[:], h.Sum(nil))
+	return digest
+}
+
+func countPreparedTotal(cues []preparedCue) int {
+	total := 0
+	for _, pc := range cues {
+		if !pc.skip {
+			total++
+		}
+	}
+	return total
+}
+
+func countPreparedTranslated(cues []preparedCue, entries map[string]string) int {
+	done := 0
+	for _, pc := range cues {
+		if !pc.skip && entries[pc.key] != "" {
+			done++
+		}
+	}
+	return done
+}
+
+func insertSortedPreparedCues(existing []preparedCue, incoming []model.PodcastTranscriptCue) []preparedCue {
+	if len(incoming) == 0 {
+		return existing
+	}
+	raw := make([]model.PodcastTranscriptCue, len(existing))
+	byKey := make(map[string]preparedCue, len(existing))
+	for i, pc := range existing {
+		raw[i] = pc.cue
+		byKey[pc.key] = pc
+	}
+	mergedRaw := insertSortedCues(raw, incoming)
+	out := make([]preparedCue, len(mergedRaw))
+	for i, c := range mergedRaw {
+		// Fast path: reuse existing preparedCue if text/time match at same or nearby key.
+		k := translate.CueKey(c)
+		if prev, ok := byKey[k]; ok {
+			out[i] = prev
+			continue
+		}
+		out[i] = preparedCue{
+			cue:  c,
+			key:  k,
+			skip: translate.ShouldSkipTranslation(c.Text),
+		}
+	}
+	return out
+}
+
+// nextTranslationBatchLocked selects up to maxItems untranslated cues using
+// precomputed keys and cursors so long transcripts remain O(N) total instead of O(N²).
+// Priority:
+// 1. [anchor, winEnd) around positionMs
+// 2. [winStart, anchor)
+// 3. forward [max(winEnd, forwardCursor), n)
+// 4. backfill [backfillCursor, winStart)
+func nextTranslationBatchLocked(ctrl *translationController, positionMs int64, maxItems int) []translate.BatchItem {
+	cues := ctrl.cues
 	n := len(cues)
 	if n == 0 || maxItems <= 0 {
 		return nil
 	}
-	anchor := findAnchorCueIndex(cues, positionMs)
+	anchor := findPreparedAnchorCueIndex(cues, positionMs)
+	if anchor != ctrl.lastAnchor {
+		ctrl.lastAnchor = anchor
+		ctrl.forwardCursor = min(n, anchor+translationWindowAfter+1)
+		ctrl.backfillCursor = 0
+	}
 	winStart := max(0, anchor-translationWindowBefore)
 	winEnd := min(n, anchor+translationWindowAfter+1)
 
 	out := make([]translate.BatchItem, 0, maxItems)
 	seen := make(map[string]bool, maxItems)
+	isPending := func(pc preparedCue) bool {
+		if pc.skip || ctrl.failedKeys[pc.key] || ctrl.entries[pc.key] != "" || seen[pc.key] {
+			return false
+		}
+		return true
+	}
 	collectRange := func(lo, hi int) {
 		for i := lo; i < hi && len(out) < maxItems; i++ {
-			cue := cues[i]
-			if translate.ShouldSkipTranslation(cue.Text) {
+			pc := cues[i]
+			if !isPending(pc) {
 				continue
 			}
-			key := translate.CueKey(cue)
-			if entries[key] != "" || seen[key] {
-				continue
-			}
-			seen[key] = true
-			out = append(out, translate.BatchItem{Key: key, Text: cue.Text})
+			seen[pc.key] = true
+			out = append(out, translate.BatchItem{Key: pc.key, Text: pc.cue.Text})
 		}
 	}
 
 	collectRange(anchor, winEnd)
 	collectRange(winStart, anchor)
-	collectRange(winEnd, n)
-	collectRange(0, winStart)
+
+	if len(out) < maxItems {
+		startFwd := max(winEnd, ctrl.forwardCursor)
+		i := startFwd
+		addedFwd := 0
+		for i < n && len(out) < maxItems {
+			pc := cues[i]
+			if !isPending(pc) {
+				if i == ctrl.forwardCursor {
+					ctrl.forwardCursor++
+				}
+				i++
+				continue
+			}
+			seen[pc.key] = true
+			out = append(out, translate.BatchItem{Key: pc.key, Text: pc.cue.Text})
+			addedFwd++
+			i++
+		}
+		if addedFwd == 0 && startFwd <= ctrl.forwardCursor {
+			ctrl.forwardCursor = n
+		}
+	}
+
+	if len(out) < maxItems {
+		i := ctrl.backfillCursor
+		addedBack := 0
+		for i < winStart && len(out) < maxItems {
+			pc := cues[i]
+			if !isPending(pc) {
+				if i == ctrl.backfillCursor {
+					ctrl.backfillCursor++
+				}
+				i++
+				continue
+			}
+			seen[pc.key] = true
+			out = append(out, translate.BatchItem{Key: pc.key, Text: pc.cue.Text})
+			addedBack++
+			i++
+		}
+		if addedBack == 0 {
+			ctrl.backfillCursor = winStart
+		}
+	}
+
 	return out
 }
 
-func findAnchorCueIndex(cues []model.PodcastTranscriptCue, positionMs int64) int {
-	if len(cues) == 0 {
-		return 0
-	}
-	if positionMs <= 0 {
+func findPreparedAnchorCueIndex(cues []preparedCue, positionMs int64) int {
+	if len(cues) == 0 || positionMs <= 0 {
 		return 0
 	}
 	lo, hi := 0, len(cues)-1
 	ans := 0
 	for lo <= hi {
 		mid := (lo + hi) / 2
-		if cues[mid].StartMs <= positionMs {
+		if cues[mid].cue.StartMs <= positionMs {
 			ans = mid
 			lo = mid + 1
 		} else {
@@ -980,19 +1343,6 @@ func findAnchorCueIndex(cues []model.PodcastTranscriptCue, positionMs int64) int
 		}
 	}
 	return ans
-}
-
-func countTranslationCoverage(cues []model.PodcastTranscriptCue, entries map[string]string) (total, translated int) {
-	for _, c := range cues {
-		if translate.ShouldSkipTranslation(c.Text) {
-			continue
-		}
-		total++
-		if entries[translate.CueKey(c)] != "" {
-			translated++
-		}
-	}
-	return total, translated
 }
 
 func cloneStringMap(m map[string]string) map[string]string {

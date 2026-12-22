@@ -73,22 +73,39 @@ func TestRealOfflineTranslationE2E(t *testing.T) {
 	}
 	t.Logf("TranslateDoctor OK: platform=%s backend=%s simd=%v", doc.Platform, doc.WorkerBackend, doc.WorkerSIMD)
 
-	// 3. Load test sentences (from /tmp/radio-translate.9jJg/cases.json if present, else embedded fallback).
+	// 3. Embedded benchmark sentences (self-contained; no host /tmp dependency).
 	cases := struct {
-		EN []string `json:"en"`
-		ZH []string `json:"zh"`
+		EN []string
+		ZH []string
 	}{
 		EN: []string{
 			"Welcome back to the show. I'm your host, Sarah.",
+			"We'll be right back after a short break.",
+			"It's not that I don't care. I just don't know what to say.",
 			"The train to London leaves at 6:45 tomorrow morning.",
+			"Inflation fell from 3.2 percent to 2.8 percent in May.",
+			"You know, I was kind of on the fence about it.",
+			"Turn the volume down a little, will you?",
+			"We're running out of time, so let's wrap this up.",
+			"We didn't expect the second half of the year to be quite as challenging as the first.",
+			"If you missed yesterday's episode, you can catch up on our website.",
+			"And that's why",
+			"we decided to call it a day.",
 		},
 		ZH: []string{
 			"欢迎回到今天的节目，我是主持人小林。",
+			"稍事休息，马上回来。",
+			"不是我不在乎，我只是不知道说什么。",
 			"明天早上六点四十五分有一趟去伦敦的火车。",
+			"五月份通胀率从百分之三点二降到了百分之二点八。",
+			"你知道吗，我当时其实挺犹豫的。",
+			"能不能把声音调小一点？",
+			"时间快到了，我们就聊到这里吧。",
+			"我们没想到今年下半年和上半年一样充满挑战。",
+			"如果你错过了昨天的节目，可以去我们的网站补听。",
+			"这就是为什么",
+			"我们决定今天先到这里。",
 		},
-	}
-	if raw, err := os.ReadFile("/tmp/radio-translate.9jJg/cases.json"); err == nil {
-		_ = json.Unmarshal(raw, &cases)
 	}
 
 	longEN := "Welcome back to our weekly science and technology podcast. Today we are taking a deep dive into how lightweight neural machine translation models can run completely offline on consumer laptops without requiring cloud APIs, external Python runtimes, or heavy GPU hardware. By splitting long paragraphs into manageable sentence chunks and keeping the full vocabulary intact, listeners can read bilingual captions in real time even on low-power machines."
