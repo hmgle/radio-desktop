@@ -2,8 +2,8 @@ package app
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -70,6 +70,39 @@ type preparedCue struct {
 	skip bool
 }
 
+type cueSetDigest struct {
+	count int
+	sum   uint64
+	xor   uint64
+	mix   uint64
+}
+
+func parseHexKey64(hexKey string) uint64 {
+	var v uint64
+	for i := 0; i < len(hexKey) && i < 16; i++ {
+		c := hexKey[i]
+		var nibble uint64
+		switch {
+		case c >= '0' && c <= '9':
+			nibble = uint64(c - '0')
+		case c >= 'a' && c <= 'f':
+			nibble = uint64(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			nibble = uint64(c-'A') + 10
+		}
+		v = (v << 4) | nibble
+	}
+	return v
+}
+
+func (d *cueSetDigest) add(key string) {
+	v := parseHexKey64(key)
+	d.count++
+	d.sum += v
+	d.xor ^= v
+	d.mix += v*0x9e3779b97f4a7c15 ^ (v >> 32)
+}
+
 type translationController struct {
 	mu                sync.Mutex
 	active            bool
@@ -79,13 +112,15 @@ type translationController struct {
 	pendingPackID     string
 	pendingCancel     context.CancelFunc
 	currentGen        uint64
+	globalCancelSeq   uint64
+	episodeCancelSeq  map[string]uint64
 	jobGen            uint64
 	revision          uint64
 	episodeID         string
 	packID            string
 	media             model.PodcastEpisodeMedia
 	cues              []preparedCue
-	cuesDigest        [32]byte
+	cuesDigest        cueSetDigest
 	entries           map[string]string
 	attempts          map[string]int
 	failedKeys        map[string]bool
@@ -176,6 +211,7 @@ func (c *translationController) cancelAll() {
 	}
 	c.mu.Lock()
 	c.currentGen++
+	c.globalCancelSeq++
 	jobCancel, pendingCancel, taskCancel := c.cancel, c.pendingCancel, c.taskCancel
 	c.cancel = nil
 	c.pendingCancel = nil
@@ -480,7 +516,7 @@ func (s *Service) PodcastLoadTranslationSnapshot(episodeID, directionOverride st
 	if strings.TrimSpace(episodeID) == "" || strings.HasPrefix(episodeID, "ephemeral:") {
 		return PodcastTranslationSnapshot{EpisodeID: episodeID, Entries: map[string]string{}, Job: PodcastTranslationState{Status: "idle"}}, nil
 	}
-	ep, err := s.lookupAudioEpisode(episodeID)
+	ep, err := s.lookupAudioEpisodeReadOnly(episodeID)
 	if err != nil {
 		return PodcastTranslationSnapshot{}, err
 	}
@@ -542,7 +578,22 @@ func (s *Service) PodcastStartTranslation(episodeID string, positionMs int64, di
 		}
 	}()
 
-	ep, err := s.lookupAudioEpisode(episodeID)
+	// Capture global and per-episode cancel sequences BEFORE any slow
+	// lookup/disk/ASR-lock work so a cancel arriving before generation
+	// registration aborts this start without affecting other episodes.
+	ctrl := s.ensureTranslation()
+	ctrl.mu.Lock()
+	entryGlobalCancel := ctrl.globalCancelSeq
+	entryEpCancel := ctrl.episodeCancelSeq[episodeID]
+	ctrl.mu.Unlock()
+
+	if model.IsLocalAudioID(episodeID) {
+		if _, busy := s.isLocalAudioBusy(episodeID); busy {
+			return PodcastTranslationState{Status: "idle"}, ErrLocalAudioChanged
+		}
+	}
+
+	ep, err := s.lookupAudioEpisodeReadOnly(episodeID)
 	if err != nil {
 		return PodcastTranslationState{}, err
 	}
@@ -552,16 +603,19 @@ func (s *Service) PodcastStartTranslation(episodeID string, positionMs int64, di
 		packID = translate.PackEnZh
 	}
 
-	ctrl := s.ensureTranslation()
 	mgr := s.ensureTranslateManager()
 	cfg := s.translateConfig()
 	media := s.sanitizedMediaForCache(ep.Media())
 	prepared, digest, translatableTotal := prepareCues(cues)
 
-	// Atomically check idempotent reuse OR reserve the next monotonic generation
-	// and detach any previous job BEFORE doing disk I/O or Doctor probes so a
-	// slower concurrent start can never overwrite a newer generation.
+	// Atomically check global cancel, idempotent reuse, OR reserve the next monotonic
+	// generation and detach any previous job BEFORE doing disk I/O or Doctor probes.
 	ctrl.mu.Lock()
+	if ctrl.globalCancelSeq != entryGlobalCancel || ctrl.episodeCancelSeq[ep.ID] != entryEpCancel {
+		st := ctrl.state
+		ctrl.mu.Unlock()
+		return st, nil
+	}
 	if ctrl.active && ctrl.episodeID == ep.ID && ctrl.packID == packID && ctrl.media == media && ctrl.cuesDigest == digest {
 		if positionMs >= 0 {
 			ctrl.followPosMs.Store(positionMs)
@@ -583,6 +637,18 @@ func (s *Service) PodcastStartTranslation(episodeID string, positionMs int64, di
 	if ctrl.removingPack == packID {
 		ctrl.mu.Unlock()
 		return PodcastTranslationState{}, translate.ErrBusy
+	}
+
+	// Snapshot any valid already-translated entries from an active job being
+	// replaced (e.g. episode or direction switch) so finished work is preserved.
+	var prevSnapEntries map[string]string
+	var prevSnapEp, prevSnapPack string
+	var prevSnapMedia model.PodcastEpisodeMedia
+	if ctrl.active && len(ctrl.entries) > 0 && (ctrl.episodeID != ep.ID || ctrl.packID != packID) {
+		prevSnapEntries = cloneStringMap(ctrl.entries)
+		prevSnapEp = ctrl.episodeID
+		prevSnapPack = ctrl.packID
+		prevSnapMedia = ctrl.media
 	}
 
 	ctrl.currentGen++
@@ -618,6 +684,9 @@ func (s *Service) PodcastStartTranslation(episodeID string, positionMs int64, di
 	}
 	if oldCancel != nil {
 		oldCancel()
+	}
+	if len(prevSnapEntries) > 0 && s.canPersistTranslationCache(prevSnapEp, prevSnapMedia) {
+		_ = translate.SaveCache(s.podcastDataDir(), prevSnapEp, prevSnapPack, prevSnapMedia, prevSnapEntries)
 	}
 
 	// Load existing cache outside the lock; prune against precomputed cue keys.
@@ -786,6 +855,9 @@ func (s *Service) PodcastStartTranslation(episodeID string, positionMs int64, di
 func (s *Service) canPersistTranslationCache(episodeID string, expected model.PodcastEpisodeMedia) bool {
 	if !model.IsLocalAudioID(episodeID) {
 		return true
+	}
+	if _, busy := s.isLocalAudioBusy(episodeID); busy {
+		return false
 	}
 	if s.store == nil {
 		return false
@@ -1022,16 +1094,29 @@ func (s *Service) runTranslationLoop(
 	s.powerChanged()
 }
 
-// PodcastCancelTranslation cancels the active subtitle translation job.
+// PodcastCancelTranslation cancels the active subtitle translation job,
+// preserving any already-translated valid cues in the disk cache.
 func (s *Service) PodcastCancelTranslation(episodeID string) {
 	s.cancelActiveTranslation(episodeID)
 }
 
 func (s *Service) cancelActiveTranslation(episodeID string) chan struct{} {
+	return s.cancelTranslationInternal(episodeID, false)
+}
+
+func (s *Service) cancelTranslationInternal(episodeID string, discardCache bool) chan struct{} {
 	ctrl := s.ensureTranslation()
 	ctrl.mu.Lock()
 	matchesActive := ctrl.active && (episodeID == "" || ctrl.episodeID == episodeID)
 	matchesPending := ctrl.pending && (episodeID == "" || ctrl.pendingEpisodeID == episodeID)
+	if episodeID == "" {
+		ctrl.globalCancelSeq++
+	} else {
+		if ctrl.episodeCancelSeq == nil {
+			ctrl.episodeCancelSeq = make(map[string]uint64)
+		}
+		ctrl.episodeCancelSeq[episodeID]++
+	}
 	if episodeID != "" && !matchesActive && !matchesPending {
 		ctrl.mu.Unlock()
 		return nil
@@ -1075,6 +1160,18 @@ func (s *Service) cancelActiveTranslation(episodeID string) chan struct{} {
 		}
 		return nil
 	}
+
+	// Preserve already-translated valid entries on normal cancel (not on item removal/invalidation).
+	var snapEntries map[string]string
+	var snapEp, snapPack string
+	var snapMedia model.PodcastEpisodeMedia
+	if !discardCache && len(ctrl.entries) > 0 {
+		snapEntries = cloneStringMap(ctrl.entries)
+		snapEp = ctrl.episodeID
+		snapPack = ctrl.packID
+		snapMedia = ctrl.media
+	}
+
 	cancel := ctrl.cancel
 	doneCh := ctrl.doneCh
 	ctrl.revision++
@@ -1101,13 +1198,24 @@ func (s *Service) cancelActiveTranslation(episodeID string) chan struct{} {
 	if cancel != nil {
 		cancel()
 	}
+	if len(snapEntries) > 0 && s.canPersistTranslationCache(snapEp, snapMedia) {
+		_ = translate.SaveCache(s.podcastDataDir(), snapEp, snapPack, snapMedia, snapEntries)
+	}
 	s.emitTranslationState(final)
 	s.powerChanged()
 	return doneCh
 }
 
 func (s *Service) cancelAndWaitTranslation(episodeID string) {
-	doneCh := s.cancelActiveTranslation(episodeID)
+	s.cancelAndWaitTranslationInternal(episodeID, false)
+}
+
+func (s *Service) cancelAndWaitTranslationDiscard(episodeID string) {
+	s.cancelAndWaitTranslationInternal(episodeID, true)
+}
+
+func (s *Service) cancelAndWaitTranslationInternal(episodeID string, discardCache bool) {
+	doneCh := s.cancelTranslationInternal(episodeID, discardCache)
 	if doneCh == nil {
 		return
 	}
@@ -1145,11 +1253,11 @@ func (s *Service) notifyTranslationCues(episodeID string, media model.PodcastEpi
 				return
 			}
 			// Transcript content or media changed (e.g. re-import or same-length replacement):
-			// cancel the old generation immediately so any in-flight batch cannot commit stale
-			// results, then restart cleanly if there are new cues.
+			// cancel the old generation immediately (discarding stale entries) so any
+			// in-flight batch cannot commit stale results, then restart cleanly if there are new cues.
 			prevPack := ctrl.packID
 			ctrl.mu.Unlock()
-			s.cancelActiveTranslation(episodeID)
+			s.cancelTranslationInternal(episodeID, true)
 			if len(incoming) > 0 && s.GetSettings().SubtitleTranslationMode != translate.ModeOff {
 				go func() {
 					_, _ = s.PodcastStartTranslation(episodeID, -1, prevPack)
@@ -1158,13 +1266,7 @@ func (s *Service) notifyTranslationCues(episodeID string, media model.PodcastEpi
 			return
 		}
 		if len(incoming) > 0 {
-			merged := insertSortedPreparedCues(ctrl.cues, incoming)
-			ctrl.cues = merged
-			ctrl.cuesDigest = digestPreparedCues(merged)
-			ctrl.translatableTotal = countPreparedTotal(merged)
-			ctrl.translatedCount = countPreparedTranslated(merged, ctrl.entries)
-			ctrl.forwardCursor = 0
-			ctrl.backfillCursor = 0
+			appendOrMergePreparedCuesLocked(ctrl, incoming)
 			wake := ctrl.wakeCh
 			ctrl.mu.Unlock()
 			if wake != nil {
@@ -1197,7 +1299,7 @@ func (s *Service) notifyTranslationCues(episodeID string, media model.PodcastEpi
 // PodcastExportTranscriptWithModeDialog exports subtitles in "original",
 // "bilingual", or "translated" mode without silently dropping untranslated cues.
 func (s *Service) PodcastExportTranscriptWithModeDialog(episodeID, mode, directionOverride string) (string, error) {
-	ep, err := s.lookupAudioEpisode(episodeID)
+	ep, err := s.lookupAudioEpisodeReadOnly(episodeID)
 	if err != nil {
 		return "", err
 	}
@@ -1244,44 +1346,20 @@ func (s *Service) PodcastExportTranscriptWithModeDialog(episodeID, mode, directi
 	return target, nil
 }
 
-func prepareCues(cues []model.PodcastTranscriptCue) ([]preparedCue, [32]byte, int) {
+func prepareCues(cues []model.PodcastTranscriptCue) ([]preparedCue, cueSetDigest, int) {
 	out := make([]preparedCue, len(cues))
-	h := sha256.New()
+	var digest cueSetDigest
 	total := 0
 	for i, c := range cues {
 		k := translate.CueKey(c)
 		skip := translate.ShouldSkipTranslation(c.Text)
 		out[i] = preparedCue{cue: c, key: k, skip: skip}
-		_, _ = h.Write([]byte(k))
-		_, _ = h.Write([]byte{'|'})
+		digest.add(k)
 		if !skip {
 			total++
 		}
 	}
-	var digest [32]byte
-	copy(digest[:], h.Sum(nil))
 	return out, digest, total
-}
-
-func digestPreparedCues(cues []preparedCue) [32]byte {
-	h := sha256.New()
-	for _, pc := range cues {
-		_, _ = h.Write([]byte(pc.key))
-		_, _ = h.Write([]byte{'|'})
-	}
-	var digest [32]byte
-	copy(digest[:], h.Sum(nil))
-	return digest
-}
-
-func countPreparedTotal(cues []preparedCue) int {
-	total := 0
-	for _, pc := range cues {
-		if !pc.skip {
-			total++
-		}
-	}
-	return total
 }
 
 func countPreparedTranslated(cues []preparedCue, entries map[string]string) int {
@@ -1294,32 +1372,147 @@ func countPreparedTranslated(cues []preparedCue, entries map[string]string) int 
 	return done
 }
 
-func insertSortedPreparedCues(existing []preparedCue, incoming []model.PodcastTranscriptCue) []preparedCue {
-	if len(incoming) == 0 {
-		return existing
-	}
-	raw := make([]model.PodcastTranscriptCue, len(existing))
-	byKey := make(map[string]preparedCue, len(existing))
-	for i, pc := range existing {
-		raw[i] = pc.cue
-		byKey[pc.key] = pc
-	}
-	mergedRaw := insertSortedCues(raw, incoming)
-	out := make([]preparedCue, len(mergedRaw))
-	for i, c := range mergedRaw {
-		// Fast path: reuse existing preparedCue if text/time match at same or nearby key.
-		k := translate.CueKey(c)
-		if prev, ok := byKey[k]; ok {
-			out[i] = prev
-			continue
+func comparePreparedCueTime(a, b model.PodcastTranscriptCue) int {
+	if a.StartMs != b.StartMs {
+		if a.StartMs < b.StartMs {
+			return -1
 		}
-		out[i] = preparedCue{
+		return 1
+	}
+	if a.EndMs != b.EndMs {
+		if a.EndMs < b.EndMs {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
+// appendOrMergePreparedCuesLocked incrementally merges incoming ASR cues into
+// ctrl.cues without recomputing keys/digests/counts over existing cues.
+// Pure in-order tail appends run in O(k) time and amortized O(k) memory.
+func appendOrMergePreparedCuesLocked(ctrl *translationController, incoming []model.PodcastTranscriptCue) {
+	if len(incoming) == 0 {
+		return
+	}
+	n := len(ctrl.cues)
+
+	// O(1) fast path for single in-order append (common live ASR streaming case).
+	if len(incoming) == 1 && (n == 0 || comparePreparedCueTime(ctrl.cues[n-1].cue, incoming[0]) < 0) {
+		c := incoming[0]
+		pc := preparedCue{
 			cue:  c,
-			key:  k,
+			key:  translate.CueKey(c),
+			skip: translate.ShouldSkipTranslation(c.Text),
+		}
+		ctrl.cues = append(ctrl.cues, pc)
+		ctrl.cuesDigest.add(pc.key)
+		if !pc.skip {
+			ctrl.translatableTotal++
+			if ctrl.entries != nil && ctrl.entries[pc.key] != "" {
+				ctrl.translatedCount++
+			}
+		}
+		return
+	}
+
+	// Prepare ONLY incoming cues (never re-hash existing cues).
+	inPrepared := make([]preparedCue, len(incoming))
+	sortedIn := true
+	for i, c := range incoming {
+		if i > 0 && comparePreparedCueTime(incoming[i-1], c) > 0 {
+			sortedIn = false
+		}
+		inPrepared[i] = preparedCue{
+			cue:  c,
+			key:  translate.CueKey(c),
 			skip: translate.ShouldSkipTranslation(c.Text),
 		}
 	}
-	return out
+	if !sortedIn {
+		sort.SliceStable(inPrepared, func(i, j int) bool {
+			return comparePreparedCueTime(inPrepared[i].cue, inPrepared[j].cue) < 0
+		})
+	}
+
+	// Fast path for strictly disjoint tail batch append.
+	if n == 0 || comparePreparedCueTime(ctrl.cues[n-1].cue, inPrepared[0].cue) < 0 {
+		for i, pc := range inPrepared {
+			if i > 0 && comparePreparedCueTime(inPrepared[i-1].cue, pc.cue) == 0 && inPrepared[i-1].cue.Text == pc.cue.Text {
+				continue
+			}
+			ctrl.cues = append(ctrl.cues, pc)
+			ctrl.cuesDigest.add(pc.key)
+			if !pc.skip {
+				ctrl.translatableTotal++
+				if ctrl.entries != nil && ctrl.entries[pc.key] != "" {
+					ctrl.translatedCount++
+				}
+			}
+		}
+		return
+	}
+
+	// Out-of-order / backfill merge: O(N+k) two-pointer merge reusing existing precomputed keys.
+	existing := ctrl.cues
+	merged := make([]preparedCue, 0, len(existing)+len(inPrepared))
+	firstInsertIdx := -1
+	i, j := 0, 0
+	isDupAtTail := func(cand preparedCue) bool {
+		for back := len(merged) - 1; back >= 0; back-- {
+			if comparePreparedCueTime(merged[back].cue, cand.cue) != 0 {
+				break
+			}
+			if merged[back].cue.Text == cand.cue.Text {
+				return true
+			}
+		}
+		return false
+	}
+	recordAdded := func(pc preparedCue) {
+		if firstInsertIdx < 0 {
+			firstInsertIdx = len(merged)
+		}
+		merged = append(merged, pc)
+		ctrl.cuesDigest.add(pc.key)
+		if !pc.skip {
+			ctrl.translatableTotal++
+			if ctrl.entries != nil && ctrl.entries[pc.key] != "" {
+				ctrl.translatedCount++
+			}
+		}
+	}
+	for i < len(existing) && j < len(inPrepared) {
+		if comparePreparedCueTime(existing[i].cue, inPrepared[j].cue) <= 0 {
+			merged = append(merged, existing[i])
+			i++
+		} else {
+			if !isDupAtTail(inPrepared[j]) {
+				recordAdded(inPrepared[j])
+			}
+			j++
+		}
+	}
+	for i < len(existing) {
+		merged = append(merged, existing[i])
+		i++
+	}
+	for j < len(inPrepared) {
+		if !isDupAtTail(inPrepared[j]) {
+			recordAdded(inPrepared[j])
+		}
+		j++
+	}
+	ctrl.cues = merged
+	if firstInsertIdx >= 0 {
+		if firstInsertIdx < ctrl.forwardCursor {
+			ctrl.forwardCursor = firstInsertIdx
+		}
+		if firstInsertIdx < ctrl.backfillCursor {
+			ctrl.backfillCursor = firstInsertIdx
+		}
+		ctrl.lastAnchor = -1
+	}
 }
 
 // nextTranslationBatchLocked selects up to maxItems untranslated cues using
@@ -1438,6 +1631,24 @@ func cloneStringMap(m map[string]string) map[string]string {
 		out[k] = v
 	}
 	return out
+}
+
+// lookupAudioEpisodeReadOnly resolves either a podcast episode or a local audio
+// item directly from the store without filesystem stat, DB mutation, or worker
+// cancellation. Use this on read-only paths and ASR teardown.
+func (s *Service) lookupAudioEpisodeReadOnly(id string) (model.PodcastEpisode, error) {
+	if model.IsLocalAudioID(id) {
+		item, err := s.store.GetLocalAudio(id)
+		if err != nil {
+			return model.PodcastEpisode{}, err
+		}
+		return item.ToPodcastEpisode(), nil
+	}
+	ep, err := s.store.GetPodcastEpisode(id)
+	if err != nil {
+		return model.PodcastEpisode{}, err
+	}
+	return ep.PodcastEpisode, nil
 }
 
 // lookupAudioEpisode resolves either a podcast episode or a local audio item

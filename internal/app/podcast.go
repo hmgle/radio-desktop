@@ -1257,6 +1257,11 @@ func (s *Service) PodcastPlayTransient(req model.PodcastTransientEpisode) (Podca
 func (s *Service) saveLastEpisode(sessionID uint64, episodeID string) {
 	s.lastStationMu.Lock()
 	defer s.lastStationMu.Unlock()
+	if model.IsLocalAudioID(episodeID) {
+		if _, busy := s.isLocalAudioBusy(episodeID); busy {
+			return
+		}
+	}
 	s.mu.Lock()
 	stale := s.sessionID != sessionID
 	s.mu.Unlock()

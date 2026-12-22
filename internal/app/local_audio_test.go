@@ -16,6 +16,7 @@ import (
 	"radio-desktop/internal/model"
 	"radio-desktop/internal/network"
 	"radio-desktop/internal/podcast"
+	"radio-desktop/internal/speech"
 	"radio-desktop/internal/store"
 	"radio-desktop/internal/translate"
 )
@@ -429,5 +430,200 @@ func TestLocalAudioActiveRemoveAndSamePathReimportCleanup(t *testing.T) {
 	}
 	if status.LastSource != "podcast-local" {
 		t.Fatalf("GetStatus.LastSource = %q, want podcast-local", status.LastSource)
+	}
+}
+
+func TestLocalAudioChangedDuringASRStopsPlaybackWithoutSelfDeadlock(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	netSess, err := network.New(network.Config{Mode: "auto"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer netSess.Close()
+
+	svc := New(st, nil)
+	svc.network = netSess
+	ConfigurePodcasts(svc, dir)
+	defer Close(svc)
+
+	wavPath := filepath.Join(t.TempDir(), "changing.wav")
+	writeTestWAV(t, wavPath, 4)
+	item := svc.LocalAudioImportPaths([]string{wavPath}).Items[0]
+
+	if _, err := svc.LocalAudioPlay(item.ID, false); err != nil {
+		t.Fatalf("LocalAudioPlay: %v", err)
+	}
+	svc.mu.Lock()
+	svc.playbackState = "playing"
+	svc.mu.Unlock()
+
+	asrEnded := make(chan PodcastSubtitleState, 4)
+	svc.subtitleStateHook = func(st PodcastSubtitleState) {
+		if st.Status == "failed" || st.Status == "cancelled" || st.Status == "done" {
+			select {
+			case asrEnded <- st:
+			default:
+			}
+		}
+	}
+	svc.subtitleCheckFn = func(context.Context, speech.Config) error { return nil }
+	svc.subtitleGenerateFn = func(ctx context.Context, params podcast.ProgressiveParams) ([]model.PodcastTranscriptCue, error) {
+		// Externally replace the file while ASR is running.
+		writeTestWAV(t, wavPath, 2)
+		if err := params.VerifyLocalMediaFn(); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+
+	start := time.Now()
+	if _, err := svc.PodcastStartTranscription(item.ID, 0); err != nil {
+		t.Fatalf("PodcastStartTranscription: %v", err)
+	}
+	select {
+	case st := <-asrEnded:
+		if st.Status != "failed" {
+			t.Fatalf("expected failed status on changed file, got %+v", st)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ASR teardown timed out (self-deadlock on doneCh)")
+	}
+	if elapsed := time.Since(start); elapsed >= time.Second {
+		t.Fatalf("ASR teardown took %v (expected immediate without 5s wait)", elapsed)
+	}
+
+	svc.mu.Lock()
+	curEp := svc.currentEpisodeID
+	curState := svc.playbackState
+	svc.mu.Unlock()
+	if curEp != "" || curState == "playing" {
+		t.Fatalf("stale playback remained after file changed during ASR: ep=%q state=%q", curEp, curState)
+	}
+
+	// Subsequent play after another external file modification must NOT deadlock on podcastProgressMu.
+	writeTestWAV(t, wavPath, 3)
+	info, err := svc.LocalAudioPlay(item.ID, false)
+	if err != nil {
+		t.Fatalf("LocalAudioPlay after external modification: %v", err)
+	}
+	if info.Episode.DurationMs != 3000 {
+		t.Fatalf("expected updated 3000ms duration, got %d", info.Episode.DurationMs)
+	}
+}
+
+func TestLocalAudioShorterReplacementClampsResumePosition(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	netSess, err := network.New(network.Config{Mode: "auto"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer netSess.Close()
+
+	svc := New(st, nil)
+	svc.network = netSess
+	ConfigurePodcasts(svc, dir)
+	defer Close(svc)
+
+	wavPath := filepath.Join(t.TempDir(), "shorter.wav")
+	writeTestWAV(t, wavPath, 10)
+	item := svc.LocalAudioImportPaths([]string{wavPath}).Items[0]
+
+	pi, err := svc.LocalAudioPlay(item.ID, false)
+	if err != nil {
+		t.Fatalf("LocalAudioPlay: %v", err)
+	}
+	if err := svc.PodcastReportProgress(pi.SessionID, item.ID, 8000, 10000, false, 1); err != nil {
+		t.Fatalf("PodcastReportProgress: %v", err)
+	}
+
+	// Replace with a 3-second file and re-import same path.
+	writeTestWAV(t, wavPath, 3)
+	svc.LocalAudioImportPaths([]string{wavPath})
+
+	repl, err := svc.LocalAudioPlay(item.ID, false)
+	if err != nil {
+		t.Fatalf("LocalAudioPlay after shorter replacement: %v", err)
+	}
+	if repl.StartMs >= repl.Episode.DurationMs || repl.StartMs != 0 {
+		t.Fatalf("expected StartMs reset to 0 (< duration %d), got %d", repl.Episode.DurationMs, repl.StartMs)
+	}
+}
+
+func TestLocalAudioRemoveBlocksConcurrentReplayDuringASRDrain(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	netSess, err := network.New(network.Config{Mode: "auto"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer netSess.Close()
+
+	svc := New(st, nil)
+	svc.network = netSess
+	ConfigurePodcasts(svc, dir)
+	defer Close(svc)
+
+	wavPath := filepath.Join(t.TempDir(), "remove-race.wav")
+	writeTestWAV(t, wavPath, 4)
+	item := svc.LocalAudioImportPaths([]string{wavPath}).Items[0]
+	if _, err := svc.LocalAudioPlay(item.ID, false); err != nil {
+		t.Fatalf("LocalAudioPlay: %v", err)
+	}
+
+	started := make(chan struct{})
+	cancelled := make(chan struct{})
+	release := make(chan struct{})
+	svc.subtitleCheckFn = func(context.Context, speech.Config) error { return nil }
+	svc.subtitleGenerateFn = func(ctx context.Context, _ podcast.ProgressiveParams) ([]model.PodcastTranscriptCue, error) {
+		close(started)
+		<-ctx.Done()
+		close(cancelled)
+		<-release
+		return nil, ctx.Err()
+	}
+
+	if _, err := svc.PodcastStartTranscription(item.ID, 0); err != nil {
+		t.Fatalf("PodcastStartTranscription: %v", err)
+	}
+	<-started
+
+	removeErrCh := make(chan error, 1)
+	go func() {
+		removeErrCh <- svc.LocalAudioRemove(item.ID)
+	}()
+	<-cancelled
+
+	// Replay during removal drain must be rejected and leave no active/saved trace.
+	if _, playErr := svc.LocalAudioPlay(item.ID, false); playErr == nil {
+		t.Errorf("expected LocalAudioPlay during LocalAudioRemove to fail")
+	}
+	close(release)
+	if err := <-removeErrCh; err != nil {
+		t.Fatalf("LocalAudioRemove: %v", err)
+	}
+
+	status, err := svc.GetStatus()
+	if err != nil {
+		t.Fatalf("GetStatus: %v", err)
+	}
+	svc.mu.Lock()
+	curEp := svc.currentEpisodeID
+	svc.mu.Unlock()
+	if curEp == item.ID || status.LastEpisodeID == item.ID {
+		t.Fatalf("removed item remained active/saved: currentEpisodeID=%q LastEpisodeID=%q", curEp, status.LastEpisodeID)
 	}
 }

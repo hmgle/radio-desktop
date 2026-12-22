@@ -716,3 +716,192 @@ func TestTranslationCancelDuringPendingDoctorProbeDoesNotPublishWorkerMissing(t 
 		t.Fatalf("expected cancelled and idle after global pending cancel, got %+v active=%v", gotGlobal, svc.ensureTranslation().hasActiveWork())
 	}
 }
+
+func newTranslationTestService(t *testing.T) (*Service, string) {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	svc := New(st, nil)
+	ConfigurePodcasts(svc, dir)
+	t.Cleanup(func() { Close(svc) })
+	return svc, dir
+}
+
+func TestTranslationGlobalCancelBeforeRegistrationAbortsStart(t *testing.T) {
+	svc, _ := newTranslationTestService(t)
+	ep := seedPodcastEpisodeForTranslation(t, svc, "late-start", "https://example.test/late.mp3", []model.PodcastTranscriptCue{
+		{StartMs: 0, EndMs: 1000, Text: "First sentence."},
+		{StartMs: 1000, EndMs: 2000, Text: "Second sentence."},
+		{StartMs: 2000, EndMs: 3000, Text: "Third sentence."},
+	})
+
+	var calls atomic.Int32
+	svc.translateBatchFn = func(_ context.Context, _ translate.Config, _ string, items []translate.BatchItem) ([]translate.BatchItem, error) {
+		calls.Add(1)
+		out := make([]translate.BatchItem, len(items))
+		for i, it := range items {
+			out[i] = translate.BatchItem{Key: it.Key, Text: "ZH:" + it.Text}
+		}
+		return out, nil
+	}
+
+	// Hold subtitles.mu so PodcastStartTranslation stalls inside currentCuesForItem
+	// BEFORE it reaches translation generation registration.
+	sub := svc.ensureSubtitles()
+	sub.mu.Lock()
+	done := make(chan PodcastTranslationState, 1)
+	go func() {
+		st, err := svc.PodcastStartTranslation(ep.ID, 0, translate.DirectionEnZh)
+		if err != nil {
+			t.Errorf("PodcastStartTranslation: %v", err)
+		}
+		done <- st
+	}()
+	// Give the goroutine a moment to enter PodcastStartTranslation and block on sub.mu.
+	time.Sleep(40 * time.Millisecond)
+	svc.PodcastCancelTranslation("")
+	sub.mu.Unlock()
+
+	st := <-done
+	time.Sleep(40 * time.Millisecond)
+	if calls.Load() != 0 || st.TranslatedCount != 0 || svc.ensureTranslation().hasActiveWork() {
+		t.Fatalf("late start should abort after global cancel: calls=%d state=%+v active=%v", calls.Load(), st, svc.ensureTranslation().hasActiveWork())
+	}
+}
+
+func TestTranslationNormalCancelPreservesCachedEntries(t *testing.T) {
+	svc, _ := newTranslationTestService(t)
+	cues := make([]model.PodcastTranscriptCue, 10)
+	for i := range cues {
+		cues[i] = model.PodcastTranscriptCue{
+			StartMs: int64(i * 1000),
+			EndMs:   int64(i*1000 + 800),
+			Text:    fmt.Sprintf("Cue number %d to translate.", i),
+		}
+	}
+	ep := seedPodcastEpisodeForTranslation(t, svc, "cancel-cache", "https://example.test/cancel.mp3", cues)
+
+	firstDone := make(chan struct{})
+	secondEntered := make(chan struct{})
+	var batchNum atomic.Int32
+	svc.translateBatchFn = func(ctx context.Context, _ translate.Config, _ string, items []translate.BatchItem) ([]translate.BatchItem, error) {
+		n := batchNum.Add(1)
+		if n == 2 {
+			close(secondEntered)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		out := make([]translate.BatchItem, len(items))
+		for i, it := range items {
+			out[i] = translate.BatchItem{Key: it.Key, Text: "译文:" + it.Text}
+		}
+		if n == 1 {
+			defer close(firstDone)
+		}
+		return out, nil
+	}
+
+	if _, err := svc.PodcastStartTranslation(ep.ID, 0, translate.DirectionEnZh); err != nil {
+		t.Fatalf("PodcastStartTranslation: %v", err)
+	}
+	<-firstDone
+	<-secondEntered
+
+	svc.PodcastCancelTranslation(ep.ID)
+	st := svc.PodcastGetTranslationState()
+	if st.Status != "cancelled" || st.TranslatedCount != 4 {
+		t.Fatalf("expected cancelled with TranslatedCount=4, got %+v", st)
+	}
+
+	snap, err := svc.PodcastLoadTranslationSnapshot(ep.ID, translate.DirectionEnZh)
+	if err != nil {
+		t.Fatalf("PodcastLoadTranslationSnapshot: %v", err)
+	}
+	if len(snap.Entries) != st.TranslatedCount {
+		t.Fatalf("normal cancel lost persisted cache: status TranslatedCount=%d but snapshot has %d entries", st.TranslatedCount, len(snap.Entries))
+	}
+}
+
+func TestTranslationIncrementalAppendAndOutOfOrderMerge(t *testing.T) {
+	svc, _ := newTranslationTestService(t)
+	ctrl := svc.ensureTranslation()
+
+	ctrl.mu.Lock()
+	ctrl.active = true
+	ctrl.episodeID = "ep-inc"
+	ctrl.packID = translate.PackEnZh
+	ctrl.entries = map[string]string{}
+	ctrl.attempts = map[string]int{}
+	ctrl.failedKeys = map[string]bool{}
+	ctrl.lastAnchor = 0
+	ctrl.forwardCursor = 0
+	ctrl.backfillCursor = 0
+	ctrl.mu.Unlock()
+
+	// 1. Sequential tail appends.
+	var expected []model.PodcastTranscriptCue
+	for i := 0; i < 20; i++ {
+		c := model.PodcastTranscriptCue{
+			StartMs: int64((i + 1) * 2000),
+			EndMs:   int64((i+1)*2000 + 1000),
+			Text:    fmt.Sprintf("Line %d", i+1),
+		}
+		expected = append(expected, c)
+		svc.notifyTranslationCues("ep-inc", model.PodcastEpisodeMedia{}, false, []model.PodcastTranscriptCue{c})
+	}
+
+	// Simulate forwardCursor advancing after translating the first 10 cues.
+	ctrl.mu.Lock()
+	ctrl.forwardCursor = 10
+	ctrl.backfillCursor = 5
+	ctrl.lastAnchor = 2
+	ctrl.mu.Unlock()
+
+	// 2. Append another tail cue: cursors must NOT be reset!
+	tail := model.PodcastTranscriptCue{StartMs: 50000, EndMs: 51000, Text: "Tail cue"}
+	expected = append(expected, tail)
+	svc.notifyTranslationCues("ep-inc", model.PodcastEpisodeMedia{}, false, []model.PodcastTranscriptCue{tail})
+
+	ctrl.mu.Lock()
+	if ctrl.forwardCursor != 10 || ctrl.backfillCursor != 5 || ctrl.lastAnchor != 2 {
+		ctrl.mu.Unlock()
+		t.Fatalf("tail append unexpectedly reset cursors: fwd=%d back=%d anchor=%d", ctrl.forwardCursor, ctrl.backfillCursor, ctrl.lastAnchor)
+	}
+	ctrl.mu.Unlock()
+
+	// 3. Backfill an earlier cue (0..1000ms) + a duplicate of Line 1:
+	// duplicate must be ignored, earlier cue must be inserted at index 0 and rewind cursors.
+	early := model.PodcastTranscriptCue{StartMs: 0, EndMs: 1000, Text: "Early backfill"}
+	dup := expected[0]
+	svc.notifyTranslationCues("ep-inc", model.PodcastEpisodeMedia{}, false, []model.PodcastTranscriptCue{dup, early})
+
+	expected = append([]model.PodcastTranscriptCue{early}, expected...)
+	_, wantDigest, wantTotal := prepareCues(expected)
+
+	ctrl.mu.Lock()
+	defer ctrl.mu.Unlock()
+	if len(ctrl.cues) != len(expected) {
+		t.Fatalf("merged cue len = %d, want %d", len(ctrl.cues), len(expected))
+	}
+	for i := range expected {
+		if ctrl.cues[i].cue != expected[i] {
+			t.Fatalf("cue[%d] = %+v, want %+v", i, ctrl.cues[i].cue, expected[i])
+		}
+		if ctrl.cues[i].key != translate.CueKey(expected[i]) {
+			t.Fatalf("cue[%d] key mismatch", i)
+		}
+	}
+	if ctrl.cuesDigest != wantDigest {
+		t.Fatalf("incremental digest %+v != full prepareCues digest %+v", ctrl.cuesDigest, wantDigest)
+	}
+	if ctrl.translatableTotal != wantTotal {
+		t.Fatalf("translatableTotal = %d, want %d", ctrl.translatableTotal, wantTotal)
+	}
+	if ctrl.forwardCursor != 0 || ctrl.backfillCursor != 0 || ctrl.lastAnchor != -1 {
+		t.Fatalf("out-of-order insert at 0 must rewind cursors, got fwd=%d back=%d anchor=%d", ctrl.forwardCursor, ctrl.backfillCursor, ctrl.lastAnchor)
+	}
+}

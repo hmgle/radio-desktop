@@ -503,7 +503,7 @@ func (s *Service) PodcastLoadFeedTranscript(ctx context.Context, episodeID strin
 }
 
 func (s *Service) loadTranscriptSnapshot(ctx context.Context, episodeID string, preferFeed bool) (PodcastTranscriptSnapshot, error) {
-	ep, err := s.lookupAudioEpisode(episodeID)
+	ep, err := s.lookupAudioEpisodeReadOnly(episodeID)
 	if err != nil {
 		return PodcastTranscriptSnapshot{}, err
 	}
@@ -580,9 +580,15 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 		// Control clients remain scoped to subscribed podcasts only.
 		ep, err = s.subscribedEpisode(ctx, episodeID)
 	} else if model.IsLocalAudioID(episodeID) {
+		if op, busy := s.isLocalAudioBusy(episodeID); busy {
+			return PodcastSubtitleState{}, s.localAudioBusyErr(op)
+		}
 		refreshed, _, lerr := s.refreshLocalAudioFile(episodeID)
 		if lerr != nil {
 			return PodcastSubtitleState{}, lerr
+		}
+		if op, busy := s.isLocalAudioBusy(episodeID); busy {
+			return PodcastSubtitleState{}, s.localAudioBusyErr(op)
 		}
 		localItem = &refreshed
 		ep = refreshed.ToPodcastEpisodeDetail("Local Audio")
@@ -797,7 +803,7 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 		var finalCuesEv PodcastSubtitleCuesEvent
 		if genErr != nil || len(cues) == 0 {
 			latestEp := ep.PodcastEpisode
-			if refreshed, rerr := s.lookupAudioEpisode(ep.ID); rerr == nil {
+			if refreshed, rerr := s.lookupAudioEpisodeReadOnly(ep.ID); rerr == nil {
 				latestEp = refreshed
 			}
 			restored, ok := podcast.LoadCachedOrPartialTranscript(s.podcastDataDir(), latestEp)
@@ -825,10 +831,14 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 		// 1. Emit final Reset:true cues while OpTranscription and ctrl.active are
 		// still held (and ctrl.inFlightCues is still populated), so no concurrent
 		// import or new job can race ahead and get overwritten by finalCuesEv.
-		localStillValid := localItem == nil || s.verifyLocalAudioForTranscription(ep.ID, *localItem) == nil
+		// If a local audio file changed/vanished during ASR, immediately tear down
+		// stale playback, translation, and caches without self-waiting on doneCh.
+		localStillValid := localItem == nil || (!errors.Is(genErr, podcast.ErrSubtitleChanged) && s.verifyLocalAudioForTranscription(ep.ID, *localItem) == nil)
 		if localStillValid {
 			s.emitSubtitleCues(finalCuesEv)
 			s.notifyTranslationCues(ep.ID, ep.Media(), true, finalCuesEv.Cues)
+		} else {
+			s.handleLocalAudioChangedDuringASR(ep.ID)
 		}
 
 		// 2. Release OpTranscription BEFORE clearing ctrl.active so any caller

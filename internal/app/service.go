@@ -178,6 +178,8 @@ type Service struct {
 	candidate           int
 	lastStationMu       sync.Mutex
 	podcastProgressMu   sync.Mutex // serializes session starts and progress writes before taking mu
+	localAudioOpMu      sync.Mutex
+	localAudioBusy      map[string]string // itemID -> "removing" | "mutating"; guards concurrent replay/ASR/translation during mutation
 	playbackState       string
 	control             *controlBridge
 	zenKeepAwakeActive  bool

@@ -57,7 +57,13 @@ func (s *Store) UpsertLocalAudio(item model.LocalAudioItem) (model.LocalAudioIte
 			return model.LocalAudioItem{}, false, false, uerr
 		}
 		if mediaChanged {
-			if _, perr := tx.Exec("UPDATE podcast_progress SET duration_ms = 0 WHERE episode_id = ?", existingID); perr != nil {
+			if _, perr := tx.Exec(`
+				UPDATE podcast_progress
+				SET duration_ms = 0,
+				    completed = 0,
+				    position_ms = CASE WHEN ? > 0 AND position_ms >= ? THEN 0 ELSE position_ms END
+				WHERE episode_id = ?
+			`, item.DurationMs, item.DurationMs, existingID); perr != nil {
 				return model.LocalAudioItem{}, false, false, perr
 			}
 		}
@@ -220,7 +226,13 @@ func (s *Store) UpdateLocalAudioFile(id, filePath, fileName, mime string, sizeBy
 		return model.LocalAudioItem{}, ErrLocalAudioNotFound
 	}
 	if resetDuration {
-		if _, err := tx.Exec("UPDATE podcast_progress SET duration_ms = 0 WHERE episode_id = ?", id); err != nil {
+		if _, err := tx.Exec(`
+			UPDATE podcast_progress
+			SET duration_ms = 0,
+			    completed = 0,
+			    position_ms = CASE WHEN ? > 0 AND position_ms >= ? THEN 0 ELSE position_ms END
+			WHERE episode_id = ?
+		`, durationMs, durationMs, id); err != nil {
 			return model.LocalAudioItem{}, err
 		}
 	}

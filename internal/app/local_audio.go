@@ -168,6 +168,42 @@ func (s *Service) LocalAudioImportPaths(paths []string) LocalAudioImportReport {
 	return s.importLocalAudioPaths(paths)
 }
 
+func (s *Service) beginLocalAudioOp(itemID, op string) bool {
+	s.localAudioOpMu.Lock()
+	defer s.localAudioOpMu.Unlock()
+	if s.localAudioBusy == nil {
+		s.localAudioBusy = make(map[string]string)
+	}
+	if _, exists := s.localAudioBusy[itemID]; exists {
+		return false
+	}
+	s.localAudioBusy[itemID] = op
+	return true
+}
+
+func (s *Service) isLocalAudioBusy(itemID string) (string, bool) {
+	s.localAudioOpMu.Lock()
+	defer s.localAudioOpMu.Unlock()
+	if s.localAudioBusy == nil {
+		return "", false
+	}
+	op, ok := s.localAudioBusy[itemID]
+	return op, ok
+}
+
+func (s *Service) endLocalAudioOp(itemID string) {
+	s.localAudioOpMu.Lock()
+	delete(s.localAudioBusy, itemID)
+	s.localAudioOpMu.Unlock()
+}
+
+func (s *Service) localAudioBusyErr(op string) error {
+	if op == "removing" {
+		return ErrLocalAudioMissing
+	}
+	return ErrLocalAudioChanged
+}
+
 func (s *Service) stopActiveLocalPlayback(itemID string, clearLastEpisode bool) {
 	s.podcastProgressMu.Lock()
 	s.mu.Lock()
@@ -229,14 +265,18 @@ func (s *Service) importLocalAudioPaths(paths []string) LocalAudioImportReport {
 			// Same path was replaced with different content on disk: stop any
 			// active workers/playback for this item, revoke old loopback token,
 			// and remove stale transcript/translation caches.
-			s.cancelAndWaitTranscription(saved.ID)
-			s.cancelAndWaitTranslation(saved.ID)
+			marked := s.beginLocalAudioOp(saved.ID, "mutating")
 			if s.network != nil {
 				s.network.RevokeApprovedLocalFile(saved.ID)
 			}
 			s.stopActiveLocalPlayback(saved.ID, false)
+			s.cancelAndWaitTranscription(saved.ID)
+			s.cancelAndWaitTranslationDiscard(saved.ID)
 			_ = podcast.RemoveTranscriptCaches(s.podcastDataDir(), saved.ID)
 			_ = translate.RemoveItemCaches(s.podcastDataDir(), saved.ID)
+			if marked {
+				s.endLocalAudioOp(saved.ID)
+			}
 			modifiedIDs = append(modifiedIDs, saved.ID)
 		}
 		rep.Items = append(rep.Items, saved)
@@ -262,6 +302,9 @@ func (s *Service) importLocalAudioPaths(paths []string) LocalAudioImportReport {
 // DB record (invalidating stale ASR/translation caches via Media()), and returns
 // the refreshed item plus changed=true.
 func (s *Service) refreshLocalAudioFile(itemID string) (model.LocalAudioItem, bool, error) {
+	if op, busy := s.isLocalAudioBusy(itemID); busy {
+		return model.LocalAudioItem{}, false, s.localAudioBusyErr(op)
+	}
 	item, err := s.store.GetLocalAudio(itemID)
 	if err != nil {
 		return model.LocalAudioItem{}, false, err
@@ -277,12 +320,21 @@ func (s *Service) refreshLocalAudioFile(itemID string) (model.LocalAudioItem, bo
 	if info.Size() == item.SizeBytes && info.ModTime().UnixNano() == item.MtimeNs {
 		return item, false, nil
 	}
-	// File was modified/replaced externally: stop active workers, revalidate as audio, and invalidate old tokens & caches.
-	s.cancelAndWaitTranscription(item.ID)
-	s.cancelAndWaitTranslation(item.ID)
+	if !s.beginLocalAudioOp(item.ID, "mutating") {
+		if op, busy := s.isLocalAudioBusy(item.ID); busy {
+			return model.LocalAudioItem{}, false, s.localAudioBusyErr(op)
+		}
+		return model.LocalAudioItem{}, false, ErrLocalAudioChanged
+	}
+	defer s.endLocalAudioOp(item.ID)
+
+	// File was modified/replaced externally: stop active playback/workers, revalidate as audio, and invalidate old tokens & caches.
 	if s.network != nil {
 		s.network.RevokeApprovedLocalFile(item.ID)
 	}
+	s.stopActiveLocalPlayback(item.ID, false)
+	s.cancelAndWaitTranscription(item.ID)
+	s.cancelAndWaitTranslationDiscard(item.ID)
 	canon, fileName, _, mime, sizeBytes, mtimeNs, durMs, verr := validateLocalAudioFile(item.FilePath)
 	if verr != nil {
 		return item, false, verr
@@ -301,6 +353,44 @@ func (s *Service) refreshLocalAudioFile(itemID string) (model.LocalAudioItem, bo
 		})
 	}
 	return updated, true, nil
+}
+
+// handleLocalAudioChangedDuringASR runs on the ASR goroutine itself when a
+// local file vanishes or changes mid-transcription. It never calls
+// cancelAndWaitTranscription (avoiding self-deadlock on its own doneCh),
+// immediately stops stale playback and translation, clears stale caches, and
+// refreshes the DB record if the replacement file is still valid audio.
+func (s *Service) handleLocalAudioChangedDuringASR(itemID string) {
+	if _, busy := s.isLocalAudioBusy(itemID); busy {
+		return
+	}
+	if !s.beginLocalAudioOp(itemID, "mutating") {
+		return
+	}
+	defer s.endLocalAudioOp(itemID)
+
+	if s.network != nil {
+		s.network.RevokeApprovedLocalFile(itemID)
+	}
+	s.stopActiveLocalPlayback(itemID, false)
+	s.cancelAndWaitTranslationDiscard(itemID)
+	_ = podcast.RemoveTranscriptCaches(s.podcastDataDir(), itemID)
+	_ = translate.RemoveItemCaches(s.podcastDataDir(), itemID)
+
+	item, err := s.store.GetLocalAudio(itemID)
+	if err != nil {
+		return
+	}
+	if canon, fileName, _, mime, sizeBytes, mtimeNs, durMs, verr := validateLocalAudioFile(item.FilePath); verr == nil {
+		_, _ = s.store.UpdateLocalAudioFile(item.ID, canon, fileName, mime, sizeBytes, mtimeNs, durMs, true)
+	}
+	if s.ctx.Err() == nil {
+		_ = EventLocalAudioChanged.Broadcast(LocalAudioChangeEvent{
+			Action:       "modified",
+			ItemID:       itemID,
+			MediaChanged: true,
+		})
+	}
 }
 
 // LocalAudioRelocateDialog lets the user pick the new path for a missing or moved
@@ -328,11 +418,16 @@ func (s *Service) LocalAudioRelocateDialog(itemID string) (model.LocalAudioItem,
 }
 
 func (s *Service) relocateLocalAudioFile(itemID, newPath string) (model.LocalAudioItem, error) {
-	s.cancelAndWaitTranscription(itemID)
-	s.cancelAndWaitTranslation(itemID)
+	if !s.beginLocalAudioOp(itemID, "mutating") {
+		return model.LocalAudioItem{}, ErrLocalAudioChanged
+	}
+	defer s.endLocalAudioOp(itemID)
+
 	if s.network != nil {
 		s.network.RevokeApprovedLocalFile(itemID)
 	}
+	s.stopActiveLocalPlayback(itemID, false)
+	s.cancelAndWaitTranscription(itemID)
 
 	prev, err := s.store.GetLocalAudio(itemID)
 	if err != nil {
@@ -343,6 +438,11 @@ func (s *Service) relocateLocalAudioFile(itemID, newPath string) (model.LocalAud
 		return model.LocalAudioItem{}, err
 	}
 	sameMedia := prev.SizeBytes == sizeBytes && prev.MtimeNs == mtimeNs
+	if sameMedia {
+		s.cancelAndWaitTranslation(itemID)
+	} else {
+		s.cancelAndWaitTranslationDiscard(itemID)
+	}
 	updated, err := s.store.UpdateLocalAudioFile(itemID, canon, fileName, mime, sizeBytes, mtimeNs, durMs, !sameMedia)
 	if err != nil {
 		return model.LocalAudioItem{}, err
@@ -371,6 +471,11 @@ func (s *Service) LocalAudioRemove(itemID string) error {
 	if !model.IsLocalAudioID(itemID) {
 		return ErrLocalAudioInvalid
 	}
+	if !s.beginLocalAudioOp(itemID, "removing") {
+		return ErrLocalAudioChanged
+	}
+	defer s.endLocalAudioOp(itemID)
+
 	// Stop active playback and revoke loopback token first so WebView cannot
 	// fetch further bytes or commit late progress.
 	if s.network != nil {
@@ -378,12 +483,18 @@ func (s *Service) LocalAudioRemove(itemID string) error {
 	}
 	s.stopActiveLocalPlayback(itemID, true)
 	s.cancelAndWaitTranscription(itemID)
-	s.cancelAndWaitTranslation(itemID)
+	s.cancelAndWaitTranslationDiscard(itemID)
 
 	deleted, err := s.store.DeleteLocalAudio(itemID)
 	if err != nil {
 		return err
 	}
+	// Re-sweep active playback and pref_last_episode after DB deletion while
+	// localAudioBusy still blocks new starts, eliminating any race window.
+	if s.network != nil {
+		s.network.RevokeApprovedLocalFile(itemID)
+	}
+	s.stopActiveLocalPlayback(itemID, true)
 	if deleted {
 		_ = podcast.RemoveTranscriptCaches(s.podcastDataDir(), itemID)
 		_ = translate.RemoveItemCaches(s.podcastDataDir(), itemID)
@@ -415,11 +526,7 @@ func (s *Service) LocalAudioMark(itemID string, played bool) (model.LocalAudioIt
 	return item, nil
 }
 
-func (s *Service) buildLocalAudioPlayInfo(itemID string, fromStart bool, overrideStartMs *int64) (PodcastPlayInfo, error) {
-	item, _, err := s.refreshLocalAudioFile(itemID)
-	if err != nil {
-		return PodcastPlayInfo{}, err
-	}
+func (s *Service) buildLocalAudioPlayInfoFromItem(item model.LocalAudioItem, fromStart bool, overrideStartMs *int64) (PodcastPlayInfo, error) {
 	if s.network == nil {
 		return PodcastPlayInfo{}, errors.New("network session unavailable")
 	}
@@ -430,6 +537,9 @@ func (s *Service) buildLocalAudioPlayInfo(itemID string, fromStart bool, overrid
 	global := s.GetSettings()
 	epDetail := item.ToPodcastEpisodeDetail("Local Audio")
 	rate, startMs, prevPos := playbackDefaults(epDetail, model.PodcastShowSettings{}, global, fromStart, overrideStartMs)
+	if dur := epDetail.EffectiveDurationMs(); dur > 0 && startMs >= dur {
+		startMs = 0
+	}
 	return PodcastPlayInfo{
 		Episode:            epDetail,
 		ShowSettings:       model.PodcastShowSettings{},
@@ -441,6 +551,17 @@ func (s *Service) buildLocalAudioPlayInfo(itemID string, fromStart bool, overrid
 		SkipBack:           15,
 		SkipForward:        15,
 	}, nil
+}
+
+func (s *Service) buildLocalAudioPlayInfo(itemID string, fromStart bool, overrideStartMs *int64) (PodcastPlayInfo, error) {
+	item, _, err := s.refreshLocalAudioFile(itemID)
+	if err != nil {
+		return PodcastPlayInfo{}, err
+	}
+	if op, busy := s.isLocalAudioBusy(itemID); busy {
+		return PodcastPlayInfo{}, s.localAudioBusyErr(op)
+	}
+	return s.buildLocalAudioPlayInfoFromItem(item, fromStart, overrideStartMs)
 }
 
 // LocalAudioGetPlayInfo prepares playback metadata for a local audio item without starting playback.
@@ -459,11 +580,30 @@ func (s *Service) LocalAudioPlayAt(itemID string, startAtMs int64) (PodcastPlayI
 }
 
 func (s *Service) localAudioPlayInternal(itemID string, fromStart bool, overrideStartMs *int64) (PodcastPlayInfo, error) {
+	if op, busy := s.isLocalAudioBusy(itemID); busy {
+		return PodcastPlayInfo{}, s.localAudioBusyErr(op)
+	}
 	if activeTr := s.ensureTranslation().activeEpisodeID(); activeTr != "" && activeTr != itemID {
 		s.cancelActiveTranslation(activeTr)
 	}
+	// Refresh/validate on disk BEFORE acquiring podcastProgressMu so an
+	// externally modified file can safely stop playback and drain workers
+	// without deadlocking on podcastProgressMu.
+	if _, _, err := s.refreshLocalAudioFile(itemID); err != nil {
+		return PodcastPlayInfo{}, err
+	}
+
 	s.podcastProgressMu.Lock()
-	info, err := s.buildLocalAudioPlayInfo(itemID, fromStart, overrideStartMs)
+	if op, busy := s.isLocalAudioBusy(itemID); busy {
+		s.podcastProgressMu.Unlock()
+		return PodcastPlayInfo{}, s.localAudioBusyErr(op)
+	}
+	item, err := s.store.GetLocalAudio(itemID)
+	if err != nil {
+		s.podcastProgressMu.Unlock()
+		return PodcastPlayInfo{}, err
+	}
+	info, err := s.buildLocalAudioPlayInfoFromItem(item, fromStart, overrideStartMs)
 	if err != nil {
 		s.podcastProgressMu.Unlock()
 		return PodcastPlayInfo{}, err
