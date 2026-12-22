@@ -1,0 +1,180 @@
+package app
+
+import (
+	"context"
+	"encoding/binary"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"radio-desktop/internal/model"
+	"radio-desktop/internal/network"
+	"radio-desktop/internal/podcast"
+	"radio-desktop/internal/store"
+	"radio-desktop/internal/translate"
+)
+
+// writeTestWAV creates a valid 16 kHz mono 16-bit PCM WAV file of durationSec seconds.
+func writeTestWAV(t *testing.T, path string, durationSec int) {
+	t.Helper()
+	const sampleRate = 16000
+	numSamples := sampleRate * durationSec
+	dataSize := numSamples * 2
+	buf := make([]byte, 44+dataSize)
+	copy(buf[0:4], "RIFF")
+	binary.LittleEndian.PutUint32(buf[4:8], uint32(36+dataSize))
+	copy(buf[8:12], "WAVE")
+	copy(buf[12:16], "fmt ")
+	binary.LittleEndian.PutUint32(buf[16:20], 16)
+	binary.LittleEndian.PutUint16(buf[20:22], 1) // PCM
+	binary.LittleEndian.PutUint16(buf[22:24], 1) // mono
+	binary.LittleEndian.PutUint32(buf[24:28], sampleRate)
+	binary.LittleEndian.PutUint32(buf[28:32], sampleRate*2)
+	binary.LittleEndian.PutUint16(buf[32:34], 2)
+	binary.LittleEndian.PutUint16(buf[34:36], 16)
+	copy(buf[36:40], "data")
+	binary.LittleEndian.PutUint32(buf[40:44], uint32(dataSize))
+	if err := os.WriteFile(path, buf, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLocalAudioImportPlayTokenInvalidationRelocateAndOriginalProtection(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	netSess, err := network.New(network.Config{Mode: "auto"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer netSess.Close()
+
+	svc := New(st, nil)
+	svc.network = netSess
+	ConfigurePodcasts(svc, dir)
+	defer Close(svc)
+
+	srcDir := t.TempDir()
+	wavPath := filepath.Join(srcDir, "meeting-notes.wav")
+	writeTestWAV(t, wavPath, 2)
+	origBytes, _ := os.ReadFile(wavPath)
+
+	// Reject non-audio text file.
+	txtPath := filepath.Join(srcDir, "secret.txt")
+	if err := os.WriteFile(txtPath, []byte("not audio"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rep := svc.LocalAudioImportPaths([]string{wavPath, txtPath})
+	if rep.Added != 1 || rep.Skipped != 1 || len(rep.Items) != 1 {
+		t.Fatalf("unexpected import report: %+v", rep)
+	}
+	item := rep.Items[0]
+	if item.DurationMs < 1900 || item.DurationMs > 2100 {
+		t.Fatalf("expected ~2000ms probed WAV duration, got %d", item.DurationMs)
+	}
+
+	// Play returns an authenticated loopback Range URL without exposing FilePath.
+	playInfo, err := svc.LocalAudioPlay(item.ID, false)
+	if err != nil {
+		t.Fatalf("LocalAudioPlay: %v", err)
+	}
+	if !strings.Contains(playInfo.PlayURL, "/local-item/") || strings.Contains(playInfo.PlayURL, srcDir) {
+		t.Fatalf("unexpected PlayURL: %q", playInfo.PlayURL)
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, playInfo.PlayURL, nil)
+	req.Header.Set("Range", "bytes=0-15")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("fetch local-item URL: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusPartialContent || len(body) != 16 {
+		t.Fatalf("expected 206 partial 16 bytes, got status=%d len=%d", resp.StatusCode, len(body))
+	}
+
+	// Save bookmark and import + translate subtitles for local audio.
+	if _, err := svc.PodcastAddBookmark(item.ID, 500, "Important quote"); err != nil {
+		t.Fatalf("PodcastAddBookmark local: %v", err)
+	}
+	vttPath := filepath.Join(t.TempDir(), "local.vtt")
+	cue := model.PodcastTranscriptCue{StartMs: 0, EndMs: 1800, Text: "Welcome back to the show."}
+	if err := os.WriteFile(vttPath, []byte(podcast.FormatWebVTT([]model.PodcastTranscriptCue{cue})), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.importTranscriptFile(item.ID, vttPath); err != nil {
+		t.Fatalf("importTranscriptFile local: %v", err)
+	}
+
+	// Verify cached transcript JSON never persists the real filesystem path.
+	cacheFiles, _ := filepath.Glob(filepath.Join(dir, "podcasts", "transcripts", "*.json"))
+	for _, cf := range cacheFiles {
+		raw, _ := os.ReadFile(cf)
+		if strings.Contains(string(raw), srcDir) || strings.Contains(string(raw), "meeting-notes.wav") {
+			t.Fatalf("transcript cache leaked real local file path: %s", string(raw))
+		}
+	}
+
+	svc.translateBatchFn = func(_ context.Context, _ translate.Config, _ string, items []translate.BatchItem) ([]translate.BatchItem, error) {
+		out := make([]translate.BatchItem, 0, len(items))
+		for _, it := range items {
+			out = append(out, translate.BatchItem{Key: it.Key, Text: "欢迎回到节目。"})
+		}
+		return out, nil
+	}
+	if _, err := svc.PodcastStartTranslation(item.ID, 0, translate.DirectionEnZh); err != nil {
+		t.Fatalf("PodcastStartTranslation local: %v", err)
+	}
+	waitTranslationStatus(t, svc, "done", 3*time.Second)
+
+	// Relocating to a DIFFERENT file (different size) must revoke old token and
+	// invalidate stale captions/translations while preserving bookmarks.
+	movedPath := filepath.Join(srcDir, "renamed-longer.wav")
+	writeTestWAV(t, movedPath, 3)
+	if _, err := svc.relocateLocalAudioFile(item.ID, movedPath); err != nil {
+		t.Fatalf("relocateLocalAudioFile: %v", err)
+	}
+	oldResp, err := http.Get(playInfo.PlayURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldResp.Body.Close()
+	if oldResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("old local-item token must be revoked after relocate, got %d", oldResp.StatusCode)
+	}
+	if _, err := svc.PodcastLoadTranscriptDetailed(context.Background(), item.ID); err == nil {
+		t.Fatalf("stale transcript should be invalidated after file replacement")
+	}
+	bms, err := svc.PodcastListBookmarks(item.ID)
+	if err != nil || len(bms) != 1 || bms[0].Note != "Important quote" {
+		t.Fatalf("bookmarks should survive relocation: %+v %v", bms, err)
+	}
+
+	// Clearing all podcast downloads and removing the local audio item must NEVER delete original files.
+	if _, err := svc.StorageCleanup("all_downloads"); err != nil {
+		t.Fatalf("StorageCleanup all_downloads: %v", err)
+	}
+	if err := svc.LocalAudioRemove(item.ID); err != nil {
+		t.Fatalf("LocalAudioRemove: %v", err)
+	}
+	afterOrig, err := os.ReadFile(wavPath)
+	if err != nil || string(afterOrig) != string(origBytes) {
+		t.Fatalf("original file 1 was altered or deleted: err=%v", err)
+	}
+	if _, err := os.Stat(movedPath); err != nil {
+		t.Fatalf("original relocated file was deleted: %v", err)
+	}
+	// Deep link parser continues rejecting local:// and file:// URLs.
+	if _, err := ParseDeepLink("radiodesktop://podcast/episode?feed=file:///etc/passwd&guid=1"); err == nil {
+		t.Fatalf("deep link must reject file://")
+	}
+}

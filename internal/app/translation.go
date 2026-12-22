@@ -1003,9 +1003,19 @@ func cloneStringMap(m map[string]string) map[string]string {
 	return out
 }
 
-// lookupAudioEpisode resolves either a podcast episode or (once Phase 4 lands)
-// a local audio item as a PodcastEpisode for subtitle/translation reuse.
+// lookupAudioEpisode resolves either a podcast episode or a local audio item
+// as a PodcastEpisode for subtitle, ASR, and translation reuse.
 func (s *Service) lookupAudioEpisode(id string) (model.PodcastEpisode, error) {
+	if model.IsLocalAudioID(id) {
+		item, _, err := s.refreshLocalAudioFile(id)
+		if err != nil && !errors.Is(err, ErrLocalAudioMissing) {
+			return model.PodcastEpisode{}, err
+		}
+		if item.ID == "" {
+			return model.PodcastEpisode{}, err
+		}
+		return item.ToPodcastEpisode(), nil
+	}
 	ep, err := s.store.GetPodcastEpisode(id)
 	if err != nil {
 		return model.PodcastEpisode{}, err

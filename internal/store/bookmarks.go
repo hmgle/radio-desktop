@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"strings"
 
@@ -38,9 +37,15 @@ func (s *Store) BookmarkPage(ctx context.Context, episodeID string, limit, offse
 	}
 	defer tx.Rollback()
 	var total int
-	err = tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM podcast_bookmarks WHERE episode_id=e.id)
-		FROM podcast_episodes e
-		WHERE e.id=?`, episodeID).Scan(&total)
+	if model.IsLocalAudioID(episodeID) {
+		err = tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM podcast_bookmarks WHERE episode_id=l.id)
+			FROM local_audio_items l
+			WHERE l.id=?`, episodeID).Scan(&total)
+	} else {
+		err = tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM podcast_bookmarks WHERE episode_id=e.id)
+			FROM podcast_episodes e
+			WHERE e.id=?`, episodeID).Scan(&total)
+	}
 	if err != nil {
 		return nil, 0, bookmarkLookupError(err)
 	}
@@ -63,21 +68,11 @@ func (s *Store) CreateBookmark(ctx context.Context, episodeID string, positionMs
 	}
 	defer tx.Rollback()
 
-	var raw string
-	var observed int64
-	err = tx.QueryRowContext(ctx, `SELECT e.json,COALESCE(p.duration_ms,0)
-		FROM podcast_episodes e
-		LEFT JOIN podcast_progress p ON p.episode_id=e.id
-		WHERE e.id=?`, episodeID).Scan(&raw, &observed)
+	durMs, err := lookupAudioDurationTx(ctx, tx, episodeID)
 	if err != nil {
-		return BookmarkChange{}, bookmarkLookupError(err)
-	}
-	var ep model.PodcastEpisode
-	if err := json.Unmarshal([]byte(raw), &ep); err != nil {
 		return BookmarkChange{}, err
 	}
-	ep.ObservedDurationMs = observed
-	if d := ep.EffectiveDurationMs(); positionMs < 0 || d > 0 && positionMs > d {
+	if positionMs < 0 || durMs > 0 && positionMs > durMs {
 		return BookmarkChange{}, ErrBookmarkPosition
 	}
 

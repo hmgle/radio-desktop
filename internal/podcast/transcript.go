@@ -190,6 +190,24 @@ func CleanupTranscriptCache(dataDir string, protectedEpisodeIDs ...string) (remo
 	return removed, freedBytes, skipped, firstErr
 }
 
+// RemoveTranscriptCaches deletes the managed .json and .partial.json transcript
+// cache files for a single episode or local audio item.
+func RemoveTranscriptCaches(dataDir, episodeID string) error {
+	if strings.TrimSpace(episodeID) == "" {
+		return nil
+	}
+	transcriptWriteMu.Lock()
+	defer transcriptWriteMu.Unlock()
+
+	var firstErr error
+	for _, p := range []string{transcriptCachePath(dataDir, episodeID), partialTranscriptPath(dataDir, episodeID)} {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
 func normalizeTranscriptSource(raw string) string {
 	switch {
 	case raw == "import":

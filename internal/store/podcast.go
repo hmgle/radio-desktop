@@ -1464,19 +1464,11 @@ func (s *Store) withMatchingEpisodeMediaTx(episodeID string, expectedMedia model
 	}
 	defer tx.Rollback()
 
-	var epRaw string
-	err = tx.QueryRow("SELECT json FROM podcast_episodes WHERE id = ?", episodeID).Scan(&epRaw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
+	media, found, err := lookupAudioMediaTx(tx, episodeID)
+	if err != nil || !found {
 		return err
 	}
-	var ep model.PodcastEpisode
-	if err := json.Unmarshal([]byte(epRaw), &ep); err != nil {
-		return err
-	}
-	if expectedMedia.URL != "" && ep.Media() != expectedMedia {
+	if expectedMedia.URL != "" && media != expectedMedia {
 		return nil
 	}
 	if err := fn(tx); err != nil {
