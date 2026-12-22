@@ -236,7 +236,6 @@ func (s *Service) stopActiveLocalPlayback(itemID string, clearLastEpisode bool) 
 
 func (s *Service) importLocalAudioPaths(paths []string) LocalAudioImportReport {
 	rep := LocalAudioImportReport{Items: make([]model.LocalAudioItem, 0, len(paths))}
-	var modifiedIDs []string
 	for _, raw := range paths {
 		canon, fileName, title, mime, sizeBytes, mtimeNs, durMs, err := validateLocalAudioFile(raw)
 		if err != nil {
@@ -244,7 +243,7 @@ func (s *Service) importLocalAudioPaths(paths []string) LocalAudioImportReport {
 			rep.Errors = append(rep.Errors, err.Error())
 			continue
 		}
-		saved, created, mediaChanged, err := s.store.UpsertLocalAudio(model.LocalAudioItem{
+		saved, created, err := s.store.InsertOrGetLocalAudio(model.LocalAudioItem{
 			FilePath:   canon,
 			FileName:   fileName,
 			Title:      title,
@@ -253,6 +252,14 @@ func (s *Service) importLocalAudioPaths(paths []string) LocalAudioImportReport {
 			MtimeNs:    mtimeNs,
 			DurationMs: durMs,
 		})
+		if err == nil && !created {
+			// Reuse the same reservation and cleanup as playback after an
+			// external change. A concurrent relocation may have moved this ID.
+			saved, _, err = s.refreshLocalAudioFile(saved.ID)
+			if err == nil && saved.FilePath != canon {
+				err = ErrLocalAudioChanged
+			}
+		}
 		if err != nil {
 			rep.Skipped++
 			rep.Errors = append(rep.Errors, err.Error())
@@ -261,37 +268,10 @@ func (s *Service) importLocalAudioPaths(paths []string) LocalAudioImportReport {
 		if created {
 			rep.Added++
 		}
-		if mediaChanged {
-			// Same path was replaced with different content on disk: stop any
-			// active workers/playback for this item, revoke old loopback token,
-			// and remove stale transcript/translation caches.
-			marked := s.beginLocalAudioOp(saved.ID, "mutating")
-			if s.network != nil {
-				s.network.RevokeApprovedLocalFile(saved.ID)
-			}
-			s.stopActiveLocalPlayback(saved.ID, false)
-			s.cancelAndWaitTranscription(saved.ID)
-			s.cancelAndWaitTranslationDiscard(saved.ID)
-			_ = podcast.RemoveTranscriptCaches(s.podcastDataDir(), saved.ID)
-			_ = translate.RemoveItemCaches(s.podcastDataDir(), saved.ID)
-			if marked {
-				s.endLocalAudioOp(saved.ID)
-			}
-			modifiedIDs = append(modifiedIDs, saved.ID)
-		}
 		rep.Items = append(rep.Items, saved)
 	}
-	if s.ctx.Err() == nil {
-		for _, id := range modifiedIDs {
-			_ = EventLocalAudioChanged.Broadcast(LocalAudioChangeEvent{
-				Action:       "modified",
-				ItemID:       id,
-				MediaChanged: true,
-			})
-		}
-		if len(rep.Items) > 0 {
-			_ = EventLocalAudioChanged.Broadcast(LocalAudioChangeEvent{Action: "import"})
-		}
+	if len(rep.Items) > 0 && s.ctx.Err() == nil {
+		_ = EventLocalAudioChanged.Broadcast(LocalAudioChangeEvent{Action: "import"})
 	}
 	return rep
 }

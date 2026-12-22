@@ -777,3 +777,26 @@ func TestLocalAudioLateImportCannotRestoreInvalidatedCaptions(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalAudioReimportRespectsBusyItem(t *testing.T) {
+	for _, op := range []string{"removing", "mutating"} {
+		t.Run(op, func(t *testing.T) {
+			s, item, _ := localAudioWithCaptions(t)
+			if !s.beginLocalAudioOp(item.ID, op) {
+				t.Fatal("could not reserve local audio")
+			}
+			defer s.endLocalAudioOp(item.ID)
+			writeTestWAV(t, item.FilePath, 3)
+			report := s.LocalAudioImportPaths([]string{item.FilePath})
+			if report.Skipped != 1 || len(report.Items) != 0 || len(report.Errors) != 1 || report.Errors[0] != s.localAudioBusyErr(op).Error() {
+				t.Errorf("reimport during %s: %+v", op, report)
+			}
+			if got, err := s.store.GetLocalAudio(item.ID); err != nil || got.Media() != item.Media() {
+				t.Errorf("reimport changed reserved item: %+v, %v", got, err)
+			}
+			if _, ok := podcast.LoadCachedOrPartialTranscript(s.podcastDataDir(), item.ToPodcastEpisode()); !ok {
+				t.Error("reimport cleared reserved item's captions")
+			}
+		})
+	}
+}

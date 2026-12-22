@@ -32,6 +32,8 @@ CREATE INDEX IF NOT EXISTS idx_local_audio_added ON local_audio_items(added_at D
 // ErrLocalAudioNotFound indicates a requested local audio item does not exist.
 var ErrLocalAudioNotFound = errors.New("store: local audio item not found")
 
+// InsertOrGetLocalAudio leaves an existing path untouched. The caller must
+// coordinate any replacement with playback, transcription and cache cleanup.
 // UpsertLocalAudio inserts a new local audio item or returns/refreshes the
 // existing record when filePath was already imported. mediaChanged reports
 // whether an already-imported path had a different size or mtime on disk.
@@ -100,6 +102,42 @@ func (s *Store) UpsertLocalAudio(item model.LocalAudioItem) (model.LocalAudioIte
 		return model.LocalAudioItem{}, false, false, err
 	}
 	return got, true, false, nil
+}
+
+func (s *Store) InsertOrGetLocalAudio(item model.LocalAudioItem) (model.LocalAudioItem, bool, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return model.LocalAudioItem{}, false, err
+	}
+	defer tx.Rollback()
+
+	if item.ID == "" || !model.IsLocalAudioID(item.ID) {
+		item.ID = model.LocalAudioIDPrefix + uuid.NewString()
+	}
+	if item.AddedAt == "" {
+		item.AddedAt = nowRFC3339()
+	}
+	titleLower := strings.ToLower(strings.TrimSpace(item.Title))
+	result, err := tx.Exec(`
+		INSERT INTO local_audio_items(id, file_path, file_name, title, title_lower, mime, size_bytes, mtime_ns, duration_ms, added_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(file_path) DO NOTHING
+	`, item.ID, item.FilePath, item.FileName, item.Title, titleLower, item.Mime, item.SizeBytes, item.MtimeNs, item.DurationMs, item.AddedAt)
+	if err != nil {
+		return model.LocalAudioItem{}, false, err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return model.LocalAudioItem{}, false, err
+	}
+	got, err := scanLocalAudioRow(tx.QueryRow(localAudioSelectCols+" WHERE l.file_path = ?", item.FilePath).Scan)
+	if err != nil {
+		return model.LocalAudioItem{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return model.LocalAudioItem{}, false, err
+	}
+	return got, n == 1, nil
 }
 
 func scanLocalAudioRow(scan func(dest ...any) error) (model.LocalAudioItem, error) {
