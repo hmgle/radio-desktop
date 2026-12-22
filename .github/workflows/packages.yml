@@ -63,6 +63,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.5.0"
+      - uses: dtolnay/rust-toolchain@stable
       - run: bun install --frozen-lockfile
       - name: Test platform backend
         if: runner.os == 'Windows' || runner.os == 'macOS'
@@ -162,6 +163,18 @@ jobs:
           codesign --verify --strict "$helper"
           helper_ent=$(codesign --display --entitlements - --xml "$helper" 2>&1 || true)
           [[ "$helper_ent" == *"com.apple.security.cs.disable-library-validation"* ]]
+          translate_helper="$mountpoint/radio-desktop.app/Contents/Resources/bin/radio-translate-worker"
+          test -x "$translate_helper"
+          test "$(lipo -archs "$translate_helper")" = "$expected"
+          codesign --verify --strict "$translate_helper"
+          translate_ent=$(codesign --display --entitlements - --xml "$translate_helper" 2>&1 || true)
+          [[ "$translate_ent" != *"com.apple.security.cs.disable-library-validation"* ]]
+          translate_simd="$mountpoint/radio-desktop.app/Contents/Resources/bin/radio-translate-worker-simd"
+          if [[ -e "$translate_simd" ]]; then
+            test -x "$translate_simd"
+            test "$(lipo -archs "$translate_simd")" = "$expected"
+            codesign --verify --strict "$translate_simd"
+          fi
           main_ent=$(codesign --display --entitlements - --xml "$mountpoint/$binary" 2>&1 || true)
           [[ "$main_ent" != *"com.apple.security.cs.disable-library-validation"* ]]
           if [[ "$SIGN_MACOS" == true ]]; then
