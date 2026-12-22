@@ -33,36 +33,44 @@ CREATE INDEX IF NOT EXISTS idx_local_audio_added ON local_audio_items(added_at D
 var ErrLocalAudioNotFound = errors.New("store: local audio item not found")
 
 // UpsertLocalAudio inserts a new local audio item or returns/refreshes the
-// existing record when filePath was already imported.
-func (s *Store) UpsertLocalAudio(item model.LocalAudioItem) (model.LocalAudioItem, bool, error) {
+// existing record when filePath was already imported. mediaChanged reports
+// whether an already-imported path had a different size or mtime on disk.
+func (s *Store) UpsertLocalAudio(item model.LocalAudioItem) (model.LocalAudioItem, bool, bool, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return model.LocalAudioItem{}, false, err
+		return model.LocalAudioItem{}, false, false, err
 	}
 	defer tx.Rollback()
 
 	var existingID string
-	err = tx.QueryRow("SELECT id FROM local_audio_items WHERE file_path = ?", item.FilePath).Scan(&existingID)
+	var prevSize, prevMtime int64
+	err = tx.QueryRow("SELECT id, size_bytes, mtime_ns FROM local_audio_items WHERE file_path = ?", item.FilePath).Scan(&existingID, &prevSize, &prevMtime)
 	switch {
 	case err == nil:
+		mediaChanged := prevSize != item.SizeBytes || prevMtime != item.MtimeNs
 		if _, uerr := tx.Exec(`
 			UPDATE local_audio_items
 			SET file_name = ?, mime = ?, size_bytes = ?, mtime_ns = ?,
-			    duration_ms = CASE WHEN ? > 0 THEN ? ELSE duration_ms END
+			    duration_ms = CASE WHEN ? THEN ? WHEN ? > 0 THEN ? ELSE duration_ms END
 			WHERE id = ?
-		`, item.FileName, item.Mime, item.SizeBytes, item.MtimeNs, item.DurationMs, item.DurationMs, existingID); uerr != nil {
-			return model.LocalAudioItem{}, false, uerr
+		`, item.FileName, item.Mime, item.SizeBytes, item.MtimeNs, mediaChanged, item.DurationMs, item.DurationMs, item.DurationMs, existingID); uerr != nil {
+			return model.LocalAudioItem{}, false, false, uerr
+		}
+		if mediaChanged {
+			if _, perr := tx.Exec("UPDATE podcast_progress SET duration_ms = 0 WHERE episode_id = ?", existingID); perr != nil {
+				return model.LocalAudioItem{}, false, false, perr
+			}
 		}
 		got, gerr := getLocalAudioTx(tx, existingID)
 		if gerr != nil {
-			return model.LocalAudioItem{}, false, gerr
+			return model.LocalAudioItem{}, false, false, gerr
 		}
 		if cerr := tx.Commit(); cerr != nil {
-			return model.LocalAudioItem{}, false, cerr
+			return model.LocalAudioItem{}, false, false, cerr
 		}
-		return got, false, nil
+		return got, false, mediaChanged, nil
 	case !errors.Is(err, sql.ErrNoRows):
-		return model.LocalAudioItem{}, false, err
+		return model.LocalAudioItem{}, false, false, err
 	}
 
 	if item.ID == "" || !model.IsLocalAudioID(item.ID) {
@@ -76,16 +84,16 @@ func (s *Store) UpsertLocalAudio(item model.LocalAudioItem) (model.LocalAudioIte
 		INSERT INTO local_audio_items(id, file_path, file_name, title, title_lower, mime, size_bytes, mtime_ns, duration_ms, added_at)
 		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, item.ID, item.FilePath, item.FileName, item.Title, titleLower, item.Mime, item.SizeBytes, item.MtimeNs, item.DurationMs, item.AddedAt); err != nil {
-		return model.LocalAudioItem{}, false, err
+		return model.LocalAudioItem{}, false, false, err
 	}
 	got, err := getLocalAudioTx(tx, item.ID)
 	if err != nil {
-		return model.LocalAudioItem{}, false, err
+		return model.LocalAudioItem{}, false, false, err
 	}
 	if err := tx.Commit(); err != nil {
-		return model.LocalAudioItem{}, false, err
+		return model.LocalAudioItem{}, false, false, err
 	}
-	return got, true, nil
+	return got, true, false, nil
 }
 
 func scanLocalAudioRow(scan func(dest ...any) error) (model.LocalAudioItem, error) {

@@ -282,3 +282,140 @@ func TestLocalAudioControlPrivacyAndSettingsRegression(t *testing.T) {
 		t.Fatalf("invalid translation mode should fail with invalid_argument, got %v", err)
 	}
 }
+
+func TestLocalAudioActiveRemoveAndSamePathReimportCleanup(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	netSess, err := network.New(network.Config{Mode: "auto"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer netSess.Close()
+
+	svc := New(st, nil)
+	svc.network = netSess
+	ConfigurePodcasts(svc, dir)
+	defer Close(svc)
+
+	srcDir := t.TempDir()
+	wavPath := filepath.Join(srcDir, "active-playing.wav")
+	writeTestWAV(t, wavPath, 2)
+
+	rep := svc.LocalAudioImportPaths([]string{wavPath})
+	if rep.Added != 1 {
+		t.Fatalf("import: %+v", rep)
+	}
+	item := rep.Items[0]
+
+	// Start playback and import captions.
+	playInfo, err := svc.LocalAudioPlay(item.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vttPath := filepath.Join(t.TempDir(), "active.vtt")
+	cue := model.PodcastTranscriptCue{StartMs: 0, EndMs: 1500, Text: "Hello active local audio."}
+	if err := os.WriteFile(vttPath, []byte(podcast.FormatWebVTT([]model.PodcastTranscriptCue{cue})), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.importTranscriptFile(item.ID, vttPath); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start a slow translation job that ignores ctx cancel briefly, then remove the actively playing item.
+	entered := make(chan struct{}, 1)
+	svc.translateBatchFn = func(_ context.Context, _ translate.Config, _ string, items []translate.BatchItem) ([]translate.BatchItem, error) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		time.Sleep(60 * time.Millisecond)
+		out := make([]translate.BatchItem, len(items))
+		for i, it := range items {
+			out[i] = translate.BatchItem{Key: it.Key, Text: "不应该落盘的译文"}
+		}
+		return out, nil
+	}
+	if _, err := svc.PodcastStartTranslation(item.ID, 0, translate.DirectionEnZh); err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+
+	// Remove while playing + translating.
+	if err := svc.LocalAudioRemove(item.ID); err != nil {
+		t.Fatalf("LocalAudioRemove: %v", err)
+	}
+	// Verify playback session and last episode were cleared.
+	svc.mu.Lock()
+	curEp := svc.currentEpisodeID
+	curState := svc.playbackState
+	svc.mu.Unlock()
+	if curEp != "" || curState != "idle" {
+		t.Fatalf("expected stopped playback after LocalAudioRemove, got ep=%q state=%q", curEp, curState)
+	}
+	// Late progress report with old session ID must be ignored and must not create progress rows.
+	if err := svc.PodcastReportProgress(playInfo.SessionID, item.ID, 1000, 2000, false, 1.0); err != nil {
+		t.Fatalf("late PodcastReportProgress: %v", err)
+	}
+	// Old loopback token must be revoked.
+	resp, err := http.Get(playInfo.PlayURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for revoked token after remove, got %d", resp.StatusCode)
+	}
+	// Give any exiting goroutines extra margin and verify ZERO transcript/translation cache files were recreated!
+	time.Sleep(100 * time.Millisecond)
+	trFiles, _ := filepath.Glob(filepath.Join(dir, "podcasts", "translations", "*.json"))
+	capFiles, _ := filepath.Glob(filepath.Join(dir, "podcasts", "transcripts", "*.json"))
+	if len(trFiles) != 0 || len(capFiles) != 0 {
+		t.Fatalf("caches recreated after LocalAudioRemove! transcripts=%v translations=%v", capFiles, trFiles)
+	}
+	// Original file on disk must still exist untouched.
+	if _, err := os.Stat(wavPath); err != nil {
+		t.Fatalf("original file was deleted: %v", err)
+	}
+
+	// Same-path replacement + re-import: import, play, cache subtitles, overwrite with different size WAV, re-import same path.
+	rep2 := svc.LocalAudioImportPaths([]string{wavPath})
+	if rep2.Added != 1 {
+		t.Fatalf("re-import fresh: %+v", rep2)
+	}
+	item2 := rep2.Items[0]
+	play2, err := svc.LocalAudioPlay(item2.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.importTranscriptFile(item2.ID, vttPath); err != nil {
+		t.Fatal(err)
+	}
+	// Overwrite same path with a 4-second WAV (different size & mtime).
+	writeTestWAV(t, wavPath, 4)
+	repReplace := svc.LocalAudioImportPaths([]string{wavPath})
+	if repReplace.Added != 0 || len(repReplace.Items) != 1 || repReplace.Items[0].ID != item2.ID {
+		t.Fatalf("same-path replacement import: %+v", repReplace)
+	}
+	// Old token must be 404, active playback stopped, and old transcript cache removed.
+	resp2, err := http.Get(play2.PlayURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusNotFound {
+		t.Fatalf("old token should be revoked after same-path replacement re-import, got %d", resp2.StatusCode)
+	}
+	if _, err := svc.PodcastLoadTranscriptDetailed(context.Background(), item2.ID); err == nil {
+		t.Fatalf("stale transcript cache should be cleared after same-path replacement re-import")
+	}
+	svc.mu.Lock()
+	curEp2 := svc.currentEpisodeID
+	svc.mu.Unlock()
+	if curEp2 != "" {
+		t.Fatalf("active playback should be stopped after same-path replacement re-import, got %q", curEp2)
+	}
+}

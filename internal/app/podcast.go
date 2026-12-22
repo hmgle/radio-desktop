@@ -1323,7 +1323,7 @@ func (s *Service) PodcastReportProgress(sessionID uint64, episodeID string, posi
 	}
 	if completed {
 		if model.IsLocalAudioID(episodeID) {
-			_ = EventLocalAudioChanged.Broadcast("progress")
+			_ = EventLocalAudioChanged.Broadcast(LocalAudioChangeEvent{Action: "progress", ItemID: episodeID})
 		} else {
 			_ = EventPodcastChanged.Broadcast("episodes")
 			if s.podcastMgr != nil {

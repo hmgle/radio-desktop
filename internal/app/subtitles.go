@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/netproxy"
@@ -64,6 +65,7 @@ type subtitleController struct {
 	episodeID    string
 	media        model.PodcastEpisodeMedia
 	cancel       context.CancelFunc
+	doneCh       chan struct{}
 	follower     *podcast.ProgressiveFollower
 	state        PodcastSubtitleState
 	inFlightCues []model.PodcastTranscriptCue
@@ -634,6 +636,7 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 		ctrl.episodeID = ""
 		ctrl.media = model.PodcastEpisodeMedia{}
 		ctrl.cancel = nil
+		ctrl.doneCh = nil
 		ctrl.follower = nil
 		ctrl.inFlightCues = nil
 		ctrl.mu.Unlock()
@@ -693,7 +696,9 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 		Status:       "loading",
 		PositionMs:   follower.PositionMs(),
 	}
+	doneCh := make(chan struct{})
 	ctrl.preparing = false
+	ctrl.doneCh = doneCh
 	ctrl.follower = follower
 	ctrl.state = initialState
 	ctrl.inFlightCues = nil
@@ -709,6 +714,7 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 
 	handedOff = true
 	go func() {
+		defer close(doneCh)
 		defer s.workers.Done()
 		defer jobCancel()
 
@@ -819,8 +825,11 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 		// 1. Emit final Reset:true cues while OpTranscription and ctrl.active are
 		// still held (and ctrl.inFlightCues is still populated), so no concurrent
 		// import or new job can race ahead and get overwritten by finalCuesEv.
-		s.emitSubtitleCues(finalCuesEv)
-		s.notifyTranslationCues(ep.ID, ep.Media(), true, finalCuesEv.Cues)
+		localStillValid := localItem == nil || s.verifyLocalAudioForTranscription(ep.ID, *localItem) == nil
+		if localStillValid {
+			s.emitSubtitleCues(finalCuesEv)
+			s.notifyTranslationCues(ep.ID, ep.Media(), true, finalCuesEv.Cues)
+		}
 
 		// 2. Release OpTranscription BEFORE clearing ctrl.active so any caller
 		// observing Status=="done"/cancelled/failed can immediately start a new
@@ -857,6 +866,7 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 		ctrl.episodeID = ""
 		ctrl.media = model.PodcastEpisodeMedia{}
 		ctrl.cancel = nil
+		ctrl.doneCh = nil
 		ctrl.follower = nil
 		ctrl.inFlightCues = nil
 		ctrl.mu.Unlock()
@@ -898,6 +908,30 @@ func (s *Service) cancelTranscription(episodeID string) (bool, error) {
 		cancel()
 	}
 	return cancel != nil, nil
+}
+
+func (s *Service) cancelAndWaitTranscription(episodeID string) {
+	ctrl := s.ensureSubtitles()
+	ctrl.mu.Lock()
+	if !ctrl.active || (episodeID != "" && ctrl.episodeID != episodeID) {
+		ctrl.mu.Unlock()
+		return
+	}
+	cancel := ctrl.cancel
+	doneCh := ctrl.doneCh
+	ctrl.cancel = nil
+	ctrl.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if doneCh != nil {
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-doneCh:
+		case <-timer.C:
+		}
+	}
 }
 
 // PodcastSubtitleFollow updates the prioritized playback timestamp for both

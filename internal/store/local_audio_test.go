@@ -75,7 +75,7 @@ func TestLocalAudioProgressBookmarksQueueIsolationAndCleanDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	item, created, err := st.UpsertLocalAudio(model.LocalAudioItem{
+	item, created, mediaChanged, err := st.UpsertLocalAudio(model.LocalAudioItem{
 		FilePath:   filepath.Join(t.TempDir(), "talk.wav"),
 		FileName:   "talk.wav",
 		Title:      "Engineering Talk",
@@ -84,8 +84,8 @@ func TestLocalAudioProgressBookmarksQueueIsolationAndCleanDelete(t *testing.T) {
 		MtimeNs:    999,
 		DurationMs: 0, // exercise player-observed duration fallback
 	})
-	if err != nil || !created || !model.IsLocalAudioID(item.ID) {
-		t.Fatalf("UpsertLocalAudio: item=%+v created=%v err=%v", item, created, err)
+	if err != nil || !created || mediaChanged || !model.IsLocalAudioID(item.ID) {
+		t.Fatalf("UpsertLocalAudio: item=%+v created=%v mediaChanged=%v err=%v", item, created, mediaChanged, err)
 	}
 
 	// Queue refuses local audio IDs so ListPodcastQueue and PodcastQueueCount never diverge.

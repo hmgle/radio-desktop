@@ -17,6 +17,7 @@ import (
 	_ "github.com/egoist/mygo/audio/mp4"
 	_ "github.com/egoist/mygo/audio/vorbis"
 
+	"radio-desktop/internal/icy"
 	"radio-desktop/internal/media"
 	"radio-desktop/internal/model"
 	"radio-desktop/internal/podcast"
@@ -29,9 +30,17 @@ var (
 	ErrLocalAudioChanged = errors.New("radio:localAudioChanged")
 )
 
+// LocalAudioChangeEvent describes a local audio library change so all windows
+// can stop invalidated playback or clear stale UI state for the exact item.
+type LocalAudioChangeEvent struct {
+	Action       string `json:"action"`
+	ItemID       string `json:"itemId,omitempty"`
+	MediaChanged bool   `json:"mediaChanged,omitempty"`
+}
+
 // EventLocalAudioChanged notifies the frontend when local audio items are
 // imported, relocated, marked, updated, or removed.
-var EventLocalAudioChanged = mygo.NewEvent[string]("localAudioChanged")
+var EventLocalAudioChanged = mygo.NewEvent[LocalAudioChangeEvent]("localAudioChanged")
 
 // LocalAudioImportReport summarizes a user-initiated local audio file import.
 type LocalAudioImportReport struct {
@@ -159,8 +168,39 @@ func (s *Service) LocalAudioImportPaths(paths []string) LocalAudioImportReport {
 	return s.importLocalAudioPaths(paths)
 }
 
+func (s *Service) stopActiveLocalPlayback(itemID string, clearLastEpisode bool) {
+	s.podcastProgressMu.Lock()
+	s.mu.Lock()
+	var sc *icy.Sidecar
+	stopped := false
+	if s.currentEpisodeID == itemID {
+		sc = s.stopPlaybackLocked()
+		stopped = true
+	}
+	s.mu.Unlock()
+	s.podcastProgressMu.Unlock()
+
+	if stopped {
+		s.clearSleepEnd()
+		stopSidecar(sc)
+		s.powerChanged()
+		s.uiChanged()
+	}
+	if clearLastEpisode && s.store != nil {
+		s.lastStationMu.Lock()
+		if lastEp, ok, err := s.store.GetMeta("pref_last_episode"); err == nil && ok && lastEp == itemID {
+			_ = s.store.SetMeta("pref_last_episode", "")
+			if lastKind, kindOK, kerr := s.store.GetMeta("pref_last_media_kind"); kerr == nil && kindOK && lastKind == "podcast" {
+				_ = s.store.SetMeta("pref_last_media_kind", "radio")
+			}
+		}
+		s.lastStationMu.Unlock()
+	}
+}
+
 func (s *Service) importLocalAudioPaths(paths []string) LocalAudioImportReport {
 	rep := LocalAudioImportReport{Items: make([]model.LocalAudioItem, 0, len(paths))}
+	var modifiedIDs []string
 	for _, raw := range paths {
 		canon, fileName, title, mime, sizeBytes, mtimeNs, durMs, err := validateLocalAudioFile(raw)
 		if err != nil {
@@ -168,7 +208,7 @@ func (s *Service) importLocalAudioPaths(paths []string) LocalAudioImportReport {
 			rep.Errors = append(rep.Errors, err.Error())
 			continue
 		}
-		saved, created, err := s.store.UpsertLocalAudio(model.LocalAudioItem{
+		saved, created, mediaChanged, err := s.store.UpsertLocalAudio(model.LocalAudioItem{
 			FilePath:   canon,
 			FileName:   fileName,
 			Title:      title,
@@ -185,10 +225,33 @@ func (s *Service) importLocalAudioPaths(paths []string) LocalAudioImportReport {
 		if created {
 			rep.Added++
 		}
+		if mediaChanged {
+			// Same path was replaced with different content on disk: stop any
+			// active workers/playback for this item, revoke old loopback token,
+			// and remove stale transcript/translation caches.
+			s.cancelAndWaitTranscription(saved.ID)
+			s.cancelAndWaitTranslation(saved.ID)
+			if s.network != nil {
+				s.network.RevokeApprovedLocalFile(saved.ID)
+			}
+			s.stopActiveLocalPlayback(saved.ID, false)
+			_ = podcast.RemoveTranscriptCaches(s.podcastDataDir(), saved.ID)
+			_ = translate.RemoveItemCaches(s.podcastDataDir(), saved.ID)
+			modifiedIDs = append(modifiedIDs, saved.ID)
+		}
 		rep.Items = append(rep.Items, saved)
 	}
-	if len(rep.Items) > 0 && s.ctx.Err() == nil {
-		_ = EventLocalAudioChanged.Broadcast("import")
+	if s.ctx.Err() == nil {
+		for _, id := range modifiedIDs {
+			_ = EventLocalAudioChanged.Broadcast(LocalAudioChangeEvent{
+				Action:       "modified",
+				ItemID:       id,
+				MediaChanged: true,
+			})
+		}
+		if len(rep.Items) > 0 {
+			_ = EventLocalAudioChanged.Broadcast(LocalAudioChangeEvent{Action: "import"})
+		}
 	}
 	return rep
 }
@@ -214,7 +277,9 @@ func (s *Service) refreshLocalAudioFile(itemID string) (model.LocalAudioItem, bo
 	if info.Size() == item.SizeBytes && info.ModTime().UnixNano() == item.MtimeNs {
 		return item, false, nil
 	}
-	// File was modified/replaced externally: revalidate as audio and invalidate old tokens & caches.
+	// File was modified/replaced externally: stop active workers, revalidate as audio, and invalidate old tokens & caches.
+	s.cancelAndWaitTranscription(item.ID)
+	s.cancelAndWaitTranslation(item.ID)
 	if s.network != nil {
 		s.network.RevokeApprovedLocalFile(item.ID)
 	}
@@ -229,7 +294,11 @@ func (s *Service) refreshLocalAudioFile(itemID string) (model.LocalAudioItem, bo
 	_ = podcast.RemoveTranscriptCaches(s.podcastDataDir(), item.ID)
 	_ = translate.RemoveItemCaches(s.podcastDataDir(), item.ID)
 	if s.ctx.Err() == nil {
-		_ = EventLocalAudioChanged.Broadcast("modified")
+		_ = EventLocalAudioChanged.Broadcast(LocalAudioChangeEvent{
+			Action:       "modified",
+			ItemID:       item.ID,
+			MediaChanged: true,
+		})
 	}
 	return updated, true, nil
 }
@@ -259,10 +328,8 @@ func (s *Service) LocalAudioRelocateDialog(itemID string) (model.LocalAudioItem,
 }
 
 func (s *Service) relocateLocalAudioFile(itemID, newPath string) (model.LocalAudioItem, error) {
-	if s.isSubtitleActive(itemID) {
-		_, _ = s.cancelTranscription(itemID)
-	}
-	s.cancelActiveTranslation(itemID)
+	s.cancelAndWaitTranscription(itemID)
+	s.cancelAndWaitTranslation(itemID)
 	if s.network != nil {
 		s.network.RevokeApprovedLocalFile(itemID)
 	}
@@ -280,36 +347,38 @@ func (s *Service) relocateLocalAudioFile(itemID, newPath string) (model.LocalAud
 	if err != nil {
 		return model.LocalAudioItem{}, err
 	}
+	s.stopActiveLocalPlayback(itemID, false)
 	if !sameMedia {
 		_ = podcast.RemoveTranscriptCaches(s.podcastDataDir(), itemID)
 		_ = translate.RemoveItemCaches(s.podcastDataDir(), itemID)
 	}
 	if s.ctx.Err() == nil {
-		_ = EventLocalAudioChanged.Broadcast("relocated")
+		_ = EventLocalAudioChanged.Broadcast(LocalAudioChangeEvent{
+			Action:       "relocated",
+			ItemID:       itemID,
+			MediaChanged: !sameMedia,
+		})
 	}
 	return updated, nil
 }
 
 // LocalAudioRemove removes a local audio item from the app library along with
 // its managed progress, bookmarks, and cached captions/translations.
+// Stops active playback and synchronously cancels active ASR/translation workers
+// so no background task can recreate caches after deletion.
 // NEVER deletes or modifies the user's original audio file on disk.
 func (s *Service) LocalAudioRemove(itemID string) error {
 	if !model.IsLocalAudioID(itemID) {
 		return ErrLocalAudioInvalid
 	}
-	if s.isSubtitleActive(itemID) {
-		_, _ = s.cancelTranscription(itemID)
-	}
-	s.cancelActiveTranslation(itemID)
+	// Stop active playback and revoke loopback token first so WebView cannot
+	// fetch further bytes or commit late progress.
 	if s.network != nil {
 		s.network.RevokeApprovedLocalFile(itemID)
 	}
-	s.mu.Lock()
-	if s.currentEpisodeID == itemID {
-		s.currentEpisodeID = ""
-		s.currentEpisodeMedia = model.PodcastEpisodeMedia{}
-	}
-	s.mu.Unlock()
+	s.stopActiveLocalPlayback(itemID, true)
+	s.cancelAndWaitTranscription(itemID)
+	s.cancelAndWaitTranslation(itemID)
 
 	deleted, err := s.store.DeleteLocalAudio(itemID)
 	if err != nil {
@@ -319,7 +388,11 @@ func (s *Service) LocalAudioRemove(itemID string) error {
 		_ = podcast.RemoveTranscriptCaches(s.podcastDataDir(), itemID)
 		_ = translate.RemoveItemCaches(s.podcastDataDir(), itemID)
 		if s.ctx.Err() == nil {
-			_ = EventLocalAudioChanged.Broadcast("removed")
+			_ = EventLocalAudioChanged.Broadcast(LocalAudioChangeEvent{
+				Action:       "removed",
+				ItemID:       itemID,
+				MediaChanged: true,
+			})
 			_ = EventPodcastChanged.Broadcast("storage")
 		}
 	}
@@ -337,7 +410,7 @@ func (s *Service) LocalAudioMark(itemID string, played bool) (model.LocalAudioIt
 	}
 	if s.ctx.Err() == nil {
 		_ = EventPodcastEpisodesMarked.Broadcast(PodcastEpisodesMarked{EpisodeIDs: []string{itemID}, Played: played})
-		_ = EventLocalAudioChanged.Broadcast("marked")
+		_ = EventLocalAudioChanged.Broadcast(LocalAudioChangeEvent{Action: "marked", ItemID: itemID})
 	}
 	return item, nil
 }
@@ -413,7 +486,7 @@ func (s *Service) localAudioPlayInternal(itemID string, fromStart bool, override
 
 	announce()
 	if wasCompleted && !info.Episode.Completed {
-		_ = EventLocalAudioChanged.Broadcast("progress")
+		_ = EventLocalAudioChanged.Broadcast(LocalAudioChangeEvent{Action: "progress", ItemID: info.Episode.ID})
 	}
 	s.saveLastEpisode(info.SessionID, info.Episode.ID)
 	return info, nil
