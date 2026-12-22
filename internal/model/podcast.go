@@ -470,28 +470,35 @@ type PodcastDownloadUsage struct {
 // StorageSummary reports disk usage across offline podcast audio, speech
 // models/runtime, and subtitle caches, along with reclaimable cleanup counts.
 type StorageSummary struct {
-	AudioBytes             int64  `json:"audioBytes"`
-	AudioCompletedBytes    int64  `json:"audioCompletedBytes"`
-	AudioPartialBytes      int64  `json:"audioPartialBytes"`
-	AudioCompletedCount    int    `json:"audioCompletedCount"`
-	AudioActiveCount       int    `json:"audioActiveCount"`
-	PlayedAudioBytes       int64  `json:"playedAudioBytes"`
-	PlayedAudioCount       int    `json:"playedAudioCount"`
-	PartialReclaimBytes    int64  `json:"partialReclaimBytes"`
-	PartialReclaimCount    int    `json:"partialReclaimCount"`
-	SpeechModelsBytes      int64  `json:"speechModelsBytes"`
-	SpeechModelsInstalled  int    `json:"speechModelsInstalled"`
-	SpeechRuntimeBytes     int64  `json:"speechRuntimeBytes"`
-	SpeechTempBytes        int64  `json:"speechTempBytes"`
-	TranscriptCacheBytes   int64  `json:"transcriptCacheBytes"`
-	TranscriptCacheCount   int    `json:"transcriptCacheCount"`
-	TranscriptReclaimBytes int64  `json:"transcriptReclaimBytes"`
-	TranscriptReclaimCount int    `json:"transcriptReclaimCount"`
-	TotalBytes             int64  `json:"totalBytes"`
-	MaxStorageBytes        int64  `json:"maxStorageBytes"`
-	AvailableBytes         int64  `json:"availableBytes"`
-	DownloadDir            string `json:"downloadDir"`
-	DataDir                string `json:"dataDir"`
+	AudioBytes                 int64  `json:"audioBytes"`
+	AudioCompletedBytes        int64  `json:"audioCompletedBytes"`
+	AudioPartialBytes          int64  `json:"audioPartialBytes"`
+	AudioCompletedCount        int    `json:"audioCompletedCount"`
+	AudioActiveCount           int    `json:"audioActiveCount"`
+	PlayedAudioBytes           int64  `json:"playedAudioBytes"`
+	PlayedAudioCount           int    `json:"playedAudioCount"`
+	PartialReclaimBytes        int64  `json:"partialReclaimBytes"`
+	PartialReclaimCount        int    `json:"partialReclaimCount"`
+	SpeechModelsBytes          int64  `json:"speechModelsBytes"`
+	SpeechModelsInstalled      int    `json:"speechModelsInstalled"`
+	SpeechRuntimeBytes         int64  `json:"speechRuntimeBytes"`
+	SpeechTempBytes            int64  `json:"speechTempBytes"`
+	TranscriptCacheBytes       int64  `json:"transcriptCacheBytes"`
+	TranscriptCacheCount       int    `json:"transcriptCacheCount"`
+	TranscriptReclaimBytes     int64  `json:"transcriptReclaimBytes"`
+	TranscriptReclaimCount     int    `json:"transcriptReclaimCount"`
+	TranslationModelsBytes     int64  `json:"translationModelsBytes"`
+	TranslationModelsInstalled int    `json:"translationModelsInstalled"`
+	TranslationTempBytes       int64  `json:"translationTempBytes"`
+	TranslationCacheBytes      int64  `json:"translationCacheBytes"`
+	TranslationCacheCount      int    `json:"translationCacheCount"`
+	TranslationReclaimBytes    int64  `json:"translationReclaimBytes"`
+	TranslationReclaimCount    int    `json:"translationReclaimCount"`
+	TotalBytes                 int64  `json:"totalBytes"`
+	MaxStorageBytes            int64  `json:"maxStorageBytes"`
+	AvailableBytes             int64  `json:"availableBytes"`
+	DownloadDir                string `json:"downloadDir"`
+	DataDir                    string `json:"dataDir"`
 }
 
 // StorageCleanupResult reports the outcome of a rule-based storage cleanup action.

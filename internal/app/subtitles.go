@@ -740,6 +740,7 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 					Source:    "partial",
 					Complete:  false,
 				})
+				s.notifyTranslationCues(ep.ID, ep.Media(), reset, emitBatch)
 				s.emitSubtitleState(st)
 			},
 			OnProgress: func(p podcast.ProgressiveProgress) {
@@ -793,6 +794,7 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 		// still held (and ctrl.inFlightCues is still populated), so no concurrent
 		// import or new job can race ahead and get overwritten by finalCuesEv.
 		s.emitSubtitleCues(finalCuesEv)
+		s.notifyTranslationCues(ep.ID, ep.Media(), true, finalCuesEv.Cues)
 
 		// 2. Release OpTranscription BEFORE clearing ctrl.active so any caller
 		// observing Status=="done"/cancelled/failed can immediately start a new
@@ -872,9 +874,11 @@ func (s *Service) cancelTranscription(episodeID string) (bool, error) {
 	return cancel != nil, nil
 }
 
-// PodcastSubtitleFollow updates the prioritized playback timestamp for the
-// active progressive transcription job so seeks decode immediately.
+// PodcastSubtitleFollow updates the prioritized playback timestamp for both
+// active progressive transcription AND active real-time subtitle translation
+// (including when no ASR job is running, e.g. RSS/imported/completed captions).
 func (s *Service) PodcastSubtitleFollow(episodeID string, positionMs int64) {
+	s.ensureTranslation().follow(episodeID, positionMs)
 	ctrl := s.ensureSubtitles()
 	ctrl.mu.Lock()
 	active := ctrl.active && !ctrl.preparing && ctrl.episodeID == episodeID

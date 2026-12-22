@@ -18,14 +18,16 @@ type CaptionClock struct {
 
 // CaptionFrame is pushed from the main window to the overlay window via Go.
 type CaptionFrame struct {
-	PublisherID uint64                       `json:"publisherId"`
-	Seq         uint64                       `json:"seq"`
-	EpisodeID   string                       `json:"episodeId"`
-	Title       string                       `json:"title"`
-	Status      string                       `json:"status"` // idle|loading|noSubtitles|loadingModel|generating|waiting|ready|error
-	ProgressPct *int                         `json:"progressPct,omitempty"`
-	Clock       CaptionClock                 `json:"clock"`
-	Cues        []model.PodcastTranscriptCue `json:"cues"`
+	PublisherID     uint64                       `json:"publisherId"`
+	Seq             uint64                       `json:"seq"`
+	EpisodeID       string                       `json:"episodeId"`
+	Title           string                       `json:"title"`
+	Status          string                       `json:"status"` // idle|loading|noSubtitles|loadingModel|generating|waiting|ready|error
+	ProgressPct     *int                         `json:"progressPct,omitempty"`
+	Clock           CaptionClock                 `json:"clock"`
+	Cues            []model.PodcastTranscriptCue `json:"cues"`
+	TranslationMode string                       `json:"translationMode,omitempty"` // off|bilingual|translated
+	TranslatedCues  []string                     `json:"translatedCues,omitempty"`
 }
 
 // OverlayStateEvent notifies pages whether the desktop caption overlay is open and locked.

@@ -36,10 +36,14 @@ func BeginShutdown(s *Service) {
 	s.closing = true
 	s.cancel()
 	sub := s.subtitles
+	tr := s.translation
 	s.mu.Unlock()
 
 	if sub != nil {
 		sub.cancelAll()
+	}
+	if tr != nil {
+		tr.cancelAll()
 	}
 
 	s.sleepMu.Lock()
@@ -66,6 +70,9 @@ func Close(s *Service) {
 		stopSidecar(sc)
 		s.np.close()
 		s.workers.Wait()
+		if s.translateMgr != nil {
+			s.translateMgr.Close()
+		}
 		if s.mediaOff != nil {
 			s.mediaOff()
 		}

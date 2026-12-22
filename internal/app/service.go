@@ -25,6 +25,7 @@ import (
 	"radio-desktop/internal/podcast"
 	"radio-desktop/internal/speech"
 	"radio-desktop/internal/store"
+	"radio-desktop/internal/translate"
 )
 
 // defaultVolume matches radio-cli's default.
@@ -112,16 +113,21 @@ type Service struct {
 	podcastCoord  *podcast.EpisodeCoordinator
 	speechMgr     *speech.Manager
 	subtitles     *subtitleController
+	translateMgr  *translate.Manager
+	translation   *translationController
 
 	browseCacheMu sync.Mutex
 	browseCache   map[string]podcastBrowseCacheEntry
 
 	// Optional test hooks for deterministic concurrency & lifecycle tests.
-	subtitleCheckFn    func(ctx context.Context, cfg speech.Config) error
-	subtitleGenerateFn func(ctx context.Context, params podcast.ProgressiveParams) ([]model.PodcastTranscriptCue, error)
-	bookmarkChangeHook func(PodcastBookmarksChanged)
-	subtitleCuesHook   func(ev PodcastSubtitleCuesEvent)
-	subtitleStateHook  func(st PodcastSubtitleState)
+	subtitleCheckFn       func(ctx context.Context, cfg speech.Config) error
+	subtitleGenerateFn    func(ctx context.Context, params podcast.ProgressiveParams) ([]model.PodcastTranscriptCue, error)
+	bookmarkChangeHook    func(PodcastBookmarksChanged)
+	subtitleCuesHook      func(ev PodcastSubtitleCuesEvent)
+	subtitleStateHook     func(st PodcastSubtitleState)
+	translationUpdateHook func(ev PodcastTranslationUpdateEvent)
+	translationStateHook  func(st PodcastTranslationState)
+	translateBatchFn      func(ctx context.Context, cfg translate.Config, packID string, items []translate.BatchItem) ([]translate.BatchItem, error)
 
 	// OnUIStateChange, when set, runs after anything the tray and the
 	// menu bar show changes: the current station, its playback state or
@@ -431,6 +437,7 @@ func (s *Service) playInfo(uuid string) (PlayInfo, error) {
 // The frontend reports its chosen candidate before ICY starts, then plays
 // Candidates in order.
 func (s *Service) PlayStation(uuid string) (PlayInfo, error) {
+	s.cancelActiveTranslation("")
 	info, err := s.selectStation(uuid)
 	if err != nil {
 		return PlayInfo{}, err
@@ -469,6 +476,7 @@ func (s *Service) selectStation(uuid string) (PlayInfo, error) {
 
 // PlayURL plays an arbitrary stream URL without adding it to the catalog.
 func (s *Service) PlayURL(url string) (PlayInfo, error) {
+	s.cancelActiveTranslation("")
 	url = strings.TrimSpace(url)
 	st := model.Station{Name: hostOf(url), URL: url}
 	candidates := st.StreamCandidates(nil)

@@ -6,22 +6,30 @@ import (
 
 	"radio-desktop/internal/model"
 	"radio-desktop/internal/podcast"
+	"radio-desktop/internal/translate"
 )
 
 func (s *Service) protectedTranscriptEpisodeIDs() []string {
 	s.mu.Lock()
 	playingEp := s.currentEpisodeID
 	ctrl := s.subtitles
+	tctrl := s.translation
 	s.mu.Unlock()
 
+	seen := map[string]bool{}
 	var ids []string
-	if playingEp != "" {
-		ids = append(ids, playingEp)
-	}
-	if ctrl != nil {
-		if subEp := ctrl.activeEpisodeID(); subEp != "" && subEp != playingEp {
-			ids = append(ids, subEp)
+	add := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
 		}
+	}
+	add(playingEp)
+	if ctrl != nil {
+		add(ctrl.activeEpisodeID())
+	}
+	if tctrl != nil {
+		add(tctrl.activeEpisodeID())
 	}
 	return ids
 }
@@ -56,17 +64,34 @@ func (s *Service) StorageGetSummary() (model.StorageSummary, error) {
 	summary.TranscriptReclaimCount = tReclaimCount
 	summary.TranscriptReclaimBytes = tReclaimBytes
 
+	trUsage := s.ensureTranslateManager().StorageUsage(s.translateConfig())
+	summary.TranslationModelsBytes = trUsage.ModelsBytes
+	summary.TranslationModelsInstalled = trUsage.ModelsInstalled
+	summary.TranslationTempBytes = trUsage.TempBytes
+
+	trCount, trBytes, trReclaimCount, trReclaimBytes := translate.CacheStats(
+		s.podcastDataDir(),
+		s.protectedTranscriptEpisodeIDs()...,
+	)
+	summary.TranslationCacheCount = trCount
+	summary.TranslationCacheBytes = trBytes
+	summary.TranslationReclaimCount = trReclaimCount
+	summary.TranslationReclaimBytes = trReclaimBytes
+
 	summary.TotalBytes = summary.AudioBytes +
 		summary.SpeechModelsBytes +
 		summary.SpeechRuntimeBytes +
 		summary.SpeechTempBytes +
-		summary.TranscriptCacheBytes
+		summary.TranscriptCacheBytes +
+		summary.TranslationModelsBytes +
+		summary.TranslationTempBytes +
+		summary.TranslationCacheBytes
 
 	return summary, nil
 }
 
 // StorageCleanup executes a rule-based storage cleanup action:
-// "played", "stale_partials", "all_downloads", or "transcript_cache".
+// "played", "stale_partials", "all_downloads", "transcript_cache", or "translation_cache".
 func (s *Service) StorageCleanup(rule string) (model.StorageCleanupResult, error) {
 	rule = strings.TrimSpace(rule)
 	switch rule {
@@ -77,6 +102,20 @@ func (s *Service) StorageCleanup(rule string) (model.StorageCleanupResult, error
 		return s.podcastMgr.CleanupDownloads(rule)
 	case "transcript_cache":
 		removed, freed, skipped, rmErr := podcast.CleanupTranscriptCache(
+			s.podcastDataDir(),
+			s.protectedTranscriptEpisodeIDs()...,
+		)
+		if removed > 0 && s.ctx.Err() == nil {
+			_ = EventPodcastChanged.Broadcast("storage")
+		}
+		return model.StorageCleanupResult{
+			Rule:          rule,
+			RemovedCount:  removed,
+			FreedBytes:    freed,
+			SkippedActive: skipped,
+		}, rmErr
+	case "translation_cache":
+		removed, freed, skipped, rmErr := translate.CleanupCache(
 			s.podcastDataDir(),
 			s.protectedTranscriptEpisodeIDs()...,
 		)

@@ -1100,6 +1100,9 @@ func (s *Service) podcastPlayEpisodeInternal(episodeID string, fromStart bool, o
 		release := s.podcastMgr.ReservePlayback(episodeID)
 		defer release()
 	}
+	if activeTr := s.ensureTranslation().activeEpisodeID(); activeTr != "" && activeTr != episodeID {
+		s.cancelActiveTranslation(activeTr)
+	}
 	// A second play of this episode must read the result of the first
 	// reset, and a report for the old session must finish before that reset.
 	s.podcastProgressMu.Lock()
@@ -1594,6 +1597,7 @@ func (s *Service) importTranscriptFile(episodeID, filePath string) ([]model.Podc
 			Source:    "import",
 			Complete:  true,
 		})
+		s.notifyTranslationCues(ep.ID, ep.Media(), true, cues)
 	}
 	return cues, err
 }
