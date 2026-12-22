@@ -360,7 +360,11 @@ func (s *Service) updateLocalAudioSource(itemID, newPath string) (model.LocalAud
 		s.network.RevokeApprovedLocalFile(itemID)
 	}
 	s.stopActiveLocalPlayback(itemID, false)
-	changed := validationErr == nil && (prev.SizeBytes != sizeBytes || prev.MtimeNs != mtimeNs)
+	// A missing file may have been moved (preserve caches for relocation),
+	// whereas an existing file overwritten with invalid/corrupt content or
+	// different valid audio invalidates the previous media and its caches.
+	corruptedInPlace := validationErr != nil && !errors.Is(validationErr, ErrLocalAudioMissing)
+	changed := corruptedInPlace || (validationErr == nil && (prev.SizeBytes != sizeBytes || prev.MtimeNs != mtimeNs))
 	if changed {
 		s.cancelAndWaitTranslationDiscard(itemID)
 	} else {
@@ -373,10 +377,10 @@ func (s *Service) updateLocalAudioSource(itemID, newPath string) (model.LocalAud
 		if err != nil {
 			return prev, false, err
 		}
-		if changed {
-			_ = podcast.RemoveTranscriptCaches(s.podcastDataDir(), itemID)
-			_ = translate.RemoveItemCaches(s.podcastDataDir(), itemID)
-		}
+	}
+	if changed {
+		_ = podcast.RemoveTranscriptCaches(s.podcastDataDir(), itemID)
+		_ = translate.RemoveItemCaches(s.podcastDataDir(), itemID)
 	}
 	if s.ctx.Err() == nil {
 		_ = EventLocalAudioChanged.Broadcast(LocalAudioChangeEvent{

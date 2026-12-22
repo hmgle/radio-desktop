@@ -800,3 +800,76 @@ func TestLocalAudioReimportRespectsBusyItem(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalAudioCorruptOverwriteInvalidatesCachesAndBlocksLateTranslationSave(t *testing.T) {
+	s, item, cues := localAudioWithCaptions(t)
+	media := s.sanitizedMediaForCache(item.Media())
+	if err := s.saveTranslationCache(item.ID, translate.PackEnZh, media, map[string]string{
+		translate.CueKey(cues[0]): "测试字幕",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Overwrite file in place with non-audio bytes (corrupted, NOT moved/missing).
+	if err := os.WriteFile(item.FilePath, []byte("corrupted non-audio payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, changed, err := s.refreshLocalAudioFile(item.ID)
+	if err != ErrLocalAudioInvalid || !changed {
+		t.Fatalf("refreshLocalAudioFile on corrupt overwrite: changed=%v err=%v, want true, ErrLocalAudioInvalid", changed, err)
+	}
+	if _, ok := podcast.LoadCachedOrPartialTranscript(s.podcastDataDir(), item.ToPodcastEpisode()); ok {
+		t.Fatal("stale transcript cache survived corrupt overwrite")
+	}
+	if _, found, err := translate.LoadCache(s.podcastDataDir(), item.ID, translate.PackEnZh, media); err != nil || found {
+		t.Fatalf("stale translation cache survived corrupt overwrite: found=%v err=%v", found, err)
+	}
+	// Late translation cache flush must not recreate cache after corrupt overwrite.
+	if err := s.saveTranslationCache(item.ID, translate.PackEnZh, media, map[string]string{
+		translate.CueKey(cues[0]): "不应落盘",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := translate.LoadCache(s.podcastDataDir(), item.ID, translate.PackEnZh, media); err != nil || found {
+		t.Fatalf("late translation cache write recreated cache after corrupt overwrite: found=%v err=%v", found, err)
+	}
+}
+
+func TestLocalAudioImportTranscriptRejectsMissingOrChangedWithoutMutating(t *testing.T) {
+	t.Run("missing", func(t *testing.T) {
+		s, item, cues := localAudioWithCaptions(t)
+		if err := os.Remove(item.FilePath); err != nil {
+			t.Fatal(err)
+		}
+		vtt := filepath.Join(t.TempDir(), "new.vtt")
+		if err := os.WriteFile(vtt, []byte(podcast.FormatWebVTT(cues)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.PodcastImportTranscriptDialog(item.ID); err != ErrLocalAudioMissing {
+			t.Fatalf("PodcastImportTranscriptDialog on missing file = %v, want ErrLocalAudioMissing", err)
+		}
+		if _, err := s.importTranscriptFile(item.ID, vtt); err != ErrLocalAudioMissing {
+			t.Fatalf("importTranscriptFile on missing file = %v, want ErrLocalAudioMissing", err)
+		}
+	})
+
+	t.Run("changed", func(t *testing.T) {
+		s, item, cues := localAudioWithCaptions(t)
+		writeTestWAV(t, item.FilePath, 3)
+		vtt := filepath.Join(t.TempDir(), "new.vtt")
+		if err := os.WriteFile(vtt, []byte(podcast.FormatWebVTT(cues)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.PodcastImportTranscriptDialog(item.ID); err != ErrLocalAudioChanged {
+			t.Fatalf("PodcastImportTranscriptDialog on changed file = %v, want ErrLocalAudioChanged", err)
+		}
+		// Pre-check must be read-only and must not mutate DB metadata.
+		if got, err := s.store.GetLocalAudio(item.ID); err != nil || got.Media() != item.Media() {
+			t.Fatalf("PodcastImportTranscriptDialog mutated DB record: got=%+v err=%v", got, err)
+		}
+		if _, err := s.importTranscriptFile(item.ID, vtt); err != ErrLocalAudioChanged {
+			t.Fatalf("importTranscriptFile on changed file = %v, want ErrLocalAudioChanged", err)
+		}
+	})
+}

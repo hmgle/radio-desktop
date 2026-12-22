@@ -440,7 +440,6 @@ func (s *Service) playInfo(uuid string) (PlayInfo, error) {
 // The frontend reports its chosen candidate before ICY starts, then plays
 // Candidates in order.
 func (s *Service) PlayStation(uuid string) (PlayInfo, error) {
-	s.cancelActiveTranslation("")
 	info, err := s.selectStation(uuid)
 	if err != nil {
 		return PlayInfo{}, err
@@ -479,7 +478,6 @@ func (s *Service) selectStation(uuid string) (PlayInfo, error) {
 
 // PlayURL plays an arbitrary stream URL without adding it to the catalog.
 func (s *Service) PlayURL(url string) (PlayInfo, error) {
-	s.cancelActiveTranslation("")
 	url = strings.TrimSpace(url)
 	st := model.Station{Name: hostOf(url), URL: url}
 	candidates := st.StreamCandidates(nil)
@@ -522,7 +520,9 @@ func (s *Service) ReportStarted(uuid string) error {
 func StopPlayback(s *Service) {
 	s.mu.Lock()
 	sc := s.stopPlaybackLocked()
+	sessionID := s.sessionID
 	s.mu.Unlock()
+	s.cancelOtherTranslations(sessionID)
 	s.clearSleepEnd()
 	stopSidecar(sc)
 	s.powerChanged()
@@ -781,6 +781,7 @@ func (s *Service) selectPlayback(info *PlayInfo) error {
 	s.np.setArtURL(info.Station.Favicon)
 	s.np.setState(mygo.PlaybackPlaying)
 	s.mu.Unlock()
+	s.cancelOtherTranslations(info.SessionID)
 	s.clearSleepEnd()
 	stopSidecar(sc)
 	return nil

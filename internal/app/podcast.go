@@ -1575,7 +1575,7 @@ func (s *Service) PodcastImportTranscriptDialog(episodeID string) ([]model.Podca
 	if s.ensureEpisodeCoordinator().IsTranscriptionActive(episodeID) {
 		return nil, podcast.ErrSubtitleBusy
 	}
-	if _, err := s.lookupAudioEpisode(episodeID); err != nil {
+	if _, err := s.lookupAudioEpisodeReadOnly(episodeID); err != nil {
 		return nil, err
 	}
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
@@ -1601,7 +1601,7 @@ func (s *Service) importTranscriptFile(episodeID, filePath string) ([]model.Podc
 	}
 	defer coord.Release(episodeID, podcast.OpImport)
 
-	ep, err := s.lookupAudioEpisode(episodeID)
+	ep, err := s.lookupAudioEpisodeReadOnly(episodeID)
 	if err != nil {
 		return nil, err
 	}

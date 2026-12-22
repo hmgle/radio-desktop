@@ -918,3 +918,180 @@ func TestTranslationIncrementalAppendAndOutOfOrderMerge(t *testing.T) {
 		t.Fatalf("out-of-order insert at 0 must rewind cursors, got fwd=%d back=%d anchor=%d", ctrl.forwardCursor, ctrl.backfillCursor, ctrl.lastAnchor)
 	}
 }
+
+func TestTranslationScheduleDoesNotClobberExplicitStart(t *testing.T) {
+	svc, _ := newTranslationTestService(t)
+	cues := []model.PodcastTranscriptCue{
+		{StartMs: 0, EndMs: 1000, Text: "Hello world."},
+		{StartMs: 1000, EndMs: 2000, Text: "Second English sentence."},
+	}
+	ep := seedPodcastEpisodeForTranslation(t, svc, "no-clobber", "https://example.test/nc.mp3", cues)
+	mode := translate.ModeBilingual
+	dirAuto := translate.DirectionAuto
+	if _, err := svc.UpdateSettings(SettingsPatch{
+		SubtitleTranslationMode:      &mode,
+		SubtitleTranslationDirection: &dirAuto,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	svc.mu.Lock()
+	svc.currentEpisodeID = ep.ID
+	svc.mu.Unlock()
+
+	svc.translateBatchFn = func(_ context.Context, _ translate.Config, _ string, items []translate.BatchItem) ([]translate.BatchItem, error) {
+		out := make([]translate.BatchItem, len(items))
+		for i, it := range items {
+			out[i] = translate.BatchItem{Key: it.Key, Text: "TR:" + it.Text}
+		}
+		return out, nil
+	}
+
+	userReq := svc.reserveTranslationStart(ep.ID)
+	// Concurrent incremental ASR cue batch while explicit start is in lookup.
+	svc.notifyTranslationCues(ep.ID, ep.Media(), false, []model.PodcastTranscriptCue{
+		{StartMs: 2000, EndMs: 3000, Text: "Third English sentence."},
+	})
+
+	if _, err := svc.startTranslation(userReq, 50_000, translate.DirectionZhEn); err != nil {
+		t.Fatalf("startTranslation: %v", err)
+	}
+	final := waitTranslationStatus(t, svc, "done", 2*time.Second)
+	if final.PackID != translate.DirectionZhEn {
+		t.Fatalf("explicit direction %q was clobbered by scheduleTranslation: %+v", translate.DirectionZhEn, final)
+	}
+}
+
+func TestTranslationReimportRestartsNonCurrentEpisode(t *testing.T) {
+	svc, _ := newTranslationTestService(t)
+	cues1 := []model.PodcastTranscriptCue{
+		{StartMs: 0, EndMs: 1000, Text: "Line 1."},
+		{StartMs: 1000, EndMs: 2000, Text: "Line 2."},
+		{StartMs: 2000, EndMs: 3000, Text: "Line 3."},
+		{StartMs: 3000, EndMs: 4000, Text: "Line 4."},
+		{StartMs: 4000, EndMs: 5000, Text: "Line 5."},
+	}
+	ep := seedPodcastEpisodeForTranslation(t, svc, "reimport-stopped", "https://example.test/rs.mp3", cues1)
+	mode := translate.ModeBilingual
+	dirEnZh := translate.DirectionEnZh
+	if _, err := svc.UpdateSettings(SettingsPatch{
+		SubtitleTranslationMode:      &mode,
+		SubtitleTranslationDirection: &dirEnZh,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	entered := make(chan struct{}, 2)
+	svc.translateBatchFn = func(ctx context.Context, _ translate.Config, _ string, items []translate.BatchItem) ([]translate.BatchItem, error) {
+		if len(items) == 4 {
+			// Hold the first active job open until importTranscriptFile cancels it.
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		out := make([]translate.BatchItem, len(items))
+		for i, it := range items {
+			out[i] = translate.BatchItem{Key: it.Key, Text: "ZH:" + it.Text}
+		}
+		return out, nil
+	}
+
+	// Start translation while episode is NOT currently playing.
+	if _, err := svc.PodcastStartTranslation(ep.ID, 0, translate.DirectionEnZh); err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+
+	cues2 := []model.PodcastTranscriptCue{
+		{StartMs: 0, EndMs: 1000, Text: "Updated line A."},
+		{StartMs: 1000, EndMs: 2000, Text: "Updated line B."},
+	}
+	vtt := filepath.Join(t.TempDir(), "updated.vtt")
+	if err := os.WriteFile(vtt, []byte(podcast.FormatWebVTT(cues2)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.importTranscriptFile(ep.ID, vtt); err != nil {
+		t.Fatal(err)
+	}
+
+	final := waitTranslationStatus(t, svc, "done", 2*time.Second)
+	if final.TotalCount != 2 || final.TranslatedCount != 2 {
+		t.Fatalf("expected restarted translation for 2 updated cues, got %+v", final)
+	}
+}
+
+func TestTranslationFailedStartDoesNotAbortInFlightValidStart(t *testing.T) {
+	svc, _ := newTranslationTestService(t)
+	cues := []model.PodcastTranscriptCue{{StartMs: 0, EndMs: 1000, Text: "Keep me alive."}}
+	epA := seedPodcastEpisodeForTranslation(t, svc, "valid-a", "https://example.test/va.mp3", cues)
+
+	svc.translateBatchFn = func(_ context.Context, _ translate.Config, _ string, items []translate.BatchItem) ([]translate.BatchItem, error) {
+		out := make([]translate.BatchItem, len(items))
+		for i, it := range items {
+			out[i] = translate.BatchItem{Key: it.Key, Text: "ZH:" + it.Text}
+		}
+		return out, nil
+	}
+
+	reqA := svc.reserveTranslationStart(epA.ID)
+	if _, err := svc.PodcastStartTranslation("nonexistent-episode", 0, translate.DirectionEnZh); err == nil {
+		t.Fatal("expected nonexistent episode start to fail")
+	}
+	if _, err := svc.startTranslation(reqA, 0, translate.DirectionEnZh); err != nil {
+		t.Fatalf("startTranslation(A): %v", err)
+	}
+	final := waitTranslationStatus(t, svc, "done", 2*time.Second)
+	if final.EpisodeID != epA.ID || final.TranslatedCount != 1 {
+		t.Fatalf("valid start was aborted by failed concurrent start: %+v", final)
+	}
+}
+
+func TestTranslationRadioSwitchAndStopCancelBehavior(t *testing.T) {
+	svc, _ := newTranslationTestService(t)
+	cues := []model.PodcastTranscriptCue{{StartMs: 0, EndMs: 1000, Text: "Radio switch check."}}
+	ep := seedPodcastEpisodeForTranslation(t, svc, "radio-switch", "https://example.test/rad.mp3", cues)
+
+	entered := make(chan struct{}, 2)
+	svc.translateBatchFn = func(ctx context.Context, _ translate.Config, _ string, items []translate.BatchItem) ([]translate.BatchItem, error) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+
+	if _, err := svc.PodcastStartTranslation(ep.ID, 0, translate.DirectionEnZh); err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+
+	// Failed PlayStation (unknown UUID) must NOT cancel active podcast translation.
+	if _, err := svc.PlayStation("00000000-0000-4000-8000-000000000000"); err == nil {
+		t.Fatal("expected missing station to fail")
+	}
+	if !svc.ensureTranslation().hasActiveWork() {
+		t.Fatal("failed PlayStation unexpectedly cancelled active podcast translation")
+	}
+
+	// Successful PlayURL cancels active podcast translation after session activation.
+	if _, err := svc.PlayURL("https://stream.example.test/live.mp3"); err != nil {
+		t.Fatalf("PlayURL: %v", err)
+	}
+	if svc.ensureTranslation().hasActiveWork() {
+		t.Fatal("PlayURL did not cancel active podcast translation")
+	}
+
+	// StopPlayback cancels active podcast translation too.
+	if _, err := svc.PodcastStartTranslation(ep.ID, 0, translate.DirectionEnZh); err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+	StopPlayback(svc)
+	if svc.ensureTranslation().hasActiveWork() {
+		t.Fatal("StopPlayback did not cancel active podcast translation")
+	}
+}

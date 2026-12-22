@@ -103,10 +103,12 @@ func (d *cueSetDigest) add(key string) {
 	d.mix += v*0x9e3779b97f4a7c15 ^ (v >> 32)
 }
 
-// A start owns the lookup phase until a newer request or cancellation
-// supersedes it. Only the latest request may acquire the worker generation.
+// A start tracks an in-flight lookup until it either commits its monotonic
+// sequence number, is cancelled, or is superseded by a newer valid start.
 type translationStart struct {
 	episodeID string
+	seq       uint64
+	cancelled bool
 }
 
 type translationController struct {
@@ -118,7 +120,9 @@ type translationController struct {
 	pendingPackID     string
 	pendingCancel     context.CancelFunc
 	currentGen        uint64
-	starting          *translationStart
+	nextStartSeq      uint64
+	committedStartSeq uint64
+	starts            map[*translationStart]struct{}
 	jobGen            uint64
 	revision          uint64
 	episodeID         string
@@ -216,7 +220,10 @@ func (c *translationController) cancelAll() {
 	}
 	c.mu.Lock()
 	c.currentGen++
-	c.starting = nil
+	for r := range c.starts {
+		r.cancelled = true
+	}
+	c.starts = nil
 	jobCancel, pendingCancel, taskCancel := c.cancel, c.pendingCancel, c.taskCancel
 	c.cancel = nil
 	c.pendingCancel = nil
@@ -411,7 +418,7 @@ func (s *Service) autoResumeTranslationAfterModelInstall(installedPackID string)
 			return
 		}
 	}
-	s.scheduleTranslation(epID, "")
+	s.scheduleTranslation(epID, "", true)
 }
 
 // TranslateVerifyModel runs full SHA-256 verification on packID.
@@ -576,28 +583,62 @@ func (s *Service) PodcastStartTranslation(episodeID string, positionMs int64, di
 
 func (s *Service) reserveTranslationStart(episodeID string) *translationStart {
 	ctrl := s.ensureTranslation()
-	req := &translationStart{episodeID: episodeID}
 	ctrl.mu.Lock()
-	ctrl.starting = req
+	req := ctrl.reserveStartLocked(episodeID)
 	ctrl.mu.Unlock()
 	return req
 }
 
+func (c *translationController) reserveStartLocked(episodeID string) *translationStart {
+	c.nextStartSeq++
+	req := &translationStart{episodeID: episodeID, seq: c.nextStartSeq}
+	if c.starts == nil {
+		c.starts = make(map[*translationStart]struct{})
+	}
+	c.starts[req] = struct{}{}
+	return req
+}
+
+func (c *translationController) hasStartForLocked(episodeID string) bool {
+	for r := range c.starts {
+		if !r.cancelled && r.episodeID == episodeID {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *translationController) hasStartForOtherLocked(episodeID string) bool {
+	for r := range c.starts {
+		if !r.cancelled && r.episodeID != episodeID {
+			return true
+		}
+	}
+	return false
+}
+
 // Register before dispatch so delayed goroutines cannot overtake later requests.
-func (s *Service) scheduleTranslation(episodeID, direction string) {
+// When force is false (background auto-kick on cue arrival), require the episode
+// to be currently playing and never clobber an already in-flight lookup.
+// When force is true (restart after transcript replacement or model install),
+// allow restarting even when playback is paused/switched unless another episode
+// already has an in-flight start.
+func (s *Service) scheduleTranslation(episodeID, direction string, force bool) {
 	ctrl := s.ensureTranslation()
 	ctrl.mu.Lock()
 	defer ctrl.mu.Unlock()
-	s.mu.Lock()
-	current := s.currentEpisodeID == episodeID
-	waitingForModel := s.currentEpisodeID == "" && s.transientEpisode == nil && s.currentUUID == "" &&
-		ctrl.state.Status == "model_missing" && ctrl.state.EpisodeID == episodeID
-	s.mu.Unlock()
-	if (!current && !waitingForModel) || (ctrl.starting != nil && ctrl.starting.episodeID != episodeID) {
+	if ctrl.hasStartForOtherLocked(episodeID) {
 		return
 	}
-	req := &translationStart{episodeID: episodeID}
-	ctrl.starting = req
+	if !force {
+		s.mu.Lock()
+		current := s.currentEpisodeID == episodeID
+		s.mu.Unlock()
+		if !current || ctrl.hasStartForLocked(episodeID) {
+			return
+		}
+	}
+	req := ctrl.reserveStartLocked(episodeID)
 	go s.startTranslation(req, -1, direction)
 }
 
@@ -606,9 +647,7 @@ func (s *Service) startTranslation(req *translationStart, positionMs int64, dire
 	ctrl := s.ensureTranslation()
 	defer func() {
 		ctrl.mu.Lock()
-		if ctrl.starting == req {
-			ctrl.starting = nil
-		}
+		delete(ctrl.starts, req)
 		ctrl.mu.Unlock()
 	}()
 	if !s.beginJob() {
@@ -642,15 +681,16 @@ func (s *Service) startTranslation(req *translationStart, positionMs int64, dire
 	media := s.sanitizedMediaForCache(ep.Media())
 	prepared, digest, translatableTotal := prepareCues(cues)
 
-	// Only the latest lookup can reuse an active job or reserve a generation
-	// for the cache read and worker probe.
+	// Only a non-cancelled lookup newer than any already-committed start can
+	// reuse an active job or reserve a generation for cache read and worker probe.
 	ctrl.mu.Lock()
-	if ctrl.starting != req {
+	delete(ctrl.starts, req)
+	if req.cancelled || req.seq < ctrl.committedStartSeq {
 		st := ctrl.state
 		ctrl.mu.Unlock()
 		return st, nil
 	}
-	ctrl.starting = nil
+	ctrl.committedStartSeq = req.seq
 	if ctrl.active && ctrl.episodeID == ep.ID && ctrl.packID == packID && ctrl.media == media && ctrl.cuesDigest == digest {
 		if positionMs >= 0 {
 			ctrl.followPosMs.Store(positionMs)
@@ -891,9 +931,12 @@ func (s *Service) saveTranslationCache(episodeID, packID string, expected model.
 	if !model.IsLocalAudioID(episodeID) {
 		return translate.SaveCache(s.podcastDataDir(), episodeID, packID, expected, entries)
 	}
+	if s.store == nil {
+		return nil
+	}
 	return translate.SaveCacheIf(s.podcastDataDir(), episodeID, packID, expected, entries, func() bool {
 		it, err := s.store.GetLocalAudio(episodeID)
-		return err == nil && s.sanitizedMediaForCache(it.Media()) == expected
+		return err == nil && s.sanitizedMediaForCache(it.Media()) == expected && checkLocalAudioFile(it) != ErrLocalAudioChanged
 	})
 }
 
@@ -1146,8 +1189,11 @@ func (s *Service) cancelOtherTranslations(sessionID uint64) {
 func (s *Service) cancelTranslations(matches func(string) bool, discardCache bool) chan struct{} {
 	ctrl := s.ensureTranslation()
 	ctrl.mu.Lock()
-	if ctrl.starting != nil && matches(ctrl.starting.episodeID) {
-		ctrl.starting = nil
+	for r := range ctrl.starts {
+		if matches(r.episodeID) {
+			r.cancelled = true
+			delete(ctrl.starts, r)
+		}
 	}
 	matchesActive := ctrl.active && matches(ctrl.episodeID)
 	matchesPending := ctrl.pending && matches(ctrl.pendingEpisodeID)
@@ -1291,7 +1337,7 @@ func (s *Service) notifyTranslationCues(episodeID string, media model.PodcastEpi
 			ctrl.mu.Unlock()
 			s.cancelTranslationInternal(episodeID, true)
 			if len(incoming) > 0 && s.GetSettings().SubtitleTranslationMode != translate.ModeOff {
-				s.scheduleTranslation(episodeID, prevPack)
+				s.scheduleTranslation(episodeID, prevPack, true)
 			}
 			return
 		}
@@ -1315,7 +1361,7 @@ func (s *Service) notifyTranslationCues(episodeID string, media model.PodcastEpi
 	// If translation mode is enabled and this is the currently playing item,
 	// auto-kick translation when new cues arrive (e.g. ASR started or subtitles imported).
 	if len(incoming) > 0 && s.GetSettings().SubtitleTranslationMode != translate.ModeOff {
-		s.scheduleTranslation(episodeID, "")
+		s.scheduleTranslation(episodeID, "", false)
 	}
 }
 
@@ -1671,26 +1717,6 @@ func (s *Service) lookupAudioEpisodeReadOnly(id string) (model.PodcastEpisode, e
 			return model.PodcastEpisode{}, err
 		}
 		if err := checkLocalAudioFile(item); err != nil {
-			return model.PodcastEpisode{}, err
-		}
-		return item.ToPodcastEpisode(), nil
-	}
-	ep, err := s.store.GetPodcastEpisode(id)
-	if err != nil {
-		return model.PodcastEpisode{}, err
-	}
-	return ep.PodcastEpisode, nil
-}
-
-// lookupAudioEpisode resolves either a podcast episode or a local audio item
-// as a PodcastEpisode for subtitle, ASR, and translation reuse.
-func (s *Service) lookupAudioEpisode(id string) (model.PodcastEpisode, error) {
-	if model.IsLocalAudioID(id) {
-		item, _, err := s.refreshLocalAudioFile(id)
-		if err != nil && !errors.Is(err, ErrLocalAudioMissing) {
-			return model.PodcastEpisode{}, err
-		}
-		if item.ID == "" {
 			return model.PodcastEpisode{}, err
 		}
 		return item.ToPodcastEpisode(), nil
