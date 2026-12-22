@@ -146,7 +146,10 @@ func DefaultOverlayBounds(workArea mygo.Rectangle) mygo.Rectangle {
 	if workArea.Width > 0 && w > workArea.Width-32 {
 		w = max(320, workArea.Width-32)
 	}
-	h := 112
+	h := 148
+	if workArea.Height > 0 && h > workArea.Height-32 {
+		h = max(72, workArea.Height-32)
+	}
 	x := workArea.X + (workArea.Width-w)/2
 	y := workArea.Y + workArea.Height - h - 48
 	if y < workArea.Y {
