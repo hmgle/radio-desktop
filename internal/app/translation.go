@@ -103,6 +103,12 @@ func (d *cueSetDigest) add(key string) {
 	d.mix += v*0x9e3779b97f4a7c15 ^ (v >> 32)
 }
 
+// A start owns the lookup phase until a newer request or cancellation
+// supersedes it. Only the latest request may acquire the worker generation.
+type translationStart struct {
+	episodeID string
+}
+
 type translationController struct {
 	mu                sync.Mutex
 	active            bool
@@ -112,8 +118,7 @@ type translationController struct {
 	pendingPackID     string
 	pendingCancel     context.CancelFunc
 	currentGen        uint64
-	globalCancelSeq   uint64
-	episodeCancelSeq  map[string]uint64
+	starting          *translationStart
 	jobGen            uint64
 	revision          uint64
 	episodeID         string
@@ -211,7 +216,7 @@ func (c *translationController) cancelAll() {
 	}
 	c.mu.Lock()
 	c.currentGen++
-	c.globalCancelSeq++
+	c.starting = nil
 	jobCancel, pendingCancel, taskCancel := c.cancel, c.pendingCancel, c.taskCancel
 	c.cancel = nil
 	c.pendingCancel = nil
@@ -406,9 +411,7 @@ func (s *Service) autoResumeTranslationAfterModelInstall(installedPackID string)
 			return
 		}
 	}
-	go func() {
-		_, _ = s.PodcastStartTranslation(epID, -1, "")
-	}()
+	s.scheduleTranslation(epID, "")
 }
 
 // TranslateVerifyModel runs full SHA-256 verification on packID.
@@ -568,6 +571,46 @@ func (s *Service) PodcastStartTranslation(episodeID string, positionMs int64, di
 	if strings.TrimSpace(episodeID) == "" || strings.HasPrefix(episodeID, "ephemeral:") {
 		return PodcastTranslationState{Status: "idle"}, errors.New("radio:translateUnsupportedSource")
 	}
+	return s.startTranslation(s.reserveTranslationStart(episodeID), positionMs, directionOverride)
+}
+
+func (s *Service) reserveTranslationStart(episodeID string) *translationStart {
+	ctrl := s.ensureTranslation()
+	req := &translationStart{episodeID: episodeID}
+	ctrl.mu.Lock()
+	ctrl.starting = req
+	ctrl.mu.Unlock()
+	return req
+}
+
+// Register before dispatch so delayed goroutines cannot overtake later requests.
+func (s *Service) scheduleTranslation(episodeID, direction string) {
+	ctrl := s.ensureTranslation()
+	ctrl.mu.Lock()
+	defer ctrl.mu.Unlock()
+	s.mu.Lock()
+	current := s.currentEpisodeID == episodeID
+	waitingForModel := s.currentEpisodeID == "" && s.transientEpisode == nil && s.currentUUID == "" &&
+		ctrl.state.Status == "model_missing" && ctrl.state.EpisodeID == episodeID
+	s.mu.Unlock()
+	if (!current && !waitingForModel) || (ctrl.starting != nil && ctrl.starting.episodeID != episodeID) {
+		return
+	}
+	req := &translationStart{episodeID: episodeID}
+	ctrl.starting = req
+	go s.startTranslation(req, -1, direction)
+}
+
+func (s *Service) startTranslation(req *translationStart, positionMs int64, directionOverride string) (PodcastTranslationState, error) {
+	episodeID := req.episodeID
+	ctrl := s.ensureTranslation()
+	defer func() {
+		ctrl.mu.Lock()
+		if ctrl.starting == req {
+			ctrl.starting = nil
+		}
+		ctrl.mu.Unlock()
+	}()
 	if !s.beginJob() {
 		return PodcastTranslationState{}, context.Canceled
 	}
@@ -577,15 +620,6 @@ func (s *Service) PodcastStartTranslation(episodeID string, positionMs int64, di
 			s.workers.Done()
 		}
 	}()
-
-	// Capture global and per-episode cancel sequences BEFORE any slow
-	// lookup/disk/ASR-lock work so a cancel arriving before generation
-	// registration aborts this start without affecting other episodes.
-	ctrl := s.ensureTranslation()
-	ctrl.mu.Lock()
-	entryGlobalCancel := ctrl.globalCancelSeq
-	entryEpCancel := ctrl.episodeCancelSeq[episodeID]
-	ctrl.mu.Unlock()
 
 	if model.IsLocalAudioID(episodeID) {
 		if _, busy := s.isLocalAudioBusy(episodeID); busy {
@@ -608,14 +642,15 @@ func (s *Service) PodcastStartTranslation(episodeID string, positionMs int64, di
 	media := s.sanitizedMediaForCache(ep.Media())
 	prepared, digest, translatableTotal := prepareCues(cues)
 
-	// Atomically check global cancel, idempotent reuse, OR reserve the next monotonic
-	// generation and detach any previous job BEFORE doing disk I/O or Doctor probes.
+	// Only the latest lookup can reuse an active job or reserve a generation
+	// for the cache read and worker probe.
 	ctrl.mu.Lock()
-	if ctrl.globalCancelSeq != entryGlobalCancel || ctrl.episodeCancelSeq[ep.ID] != entryEpCancel {
+	if ctrl.starting != req {
 		st := ctrl.state
 		ctrl.mu.Unlock()
 		return st, nil
 	}
+	ctrl.starting = nil
 	if ctrl.active && ctrl.episodeID == ep.ID && ctrl.packID == packID && ctrl.media == media && ctrl.cuesDigest == digest {
 		if positionMs >= 0 {
 			ctrl.followPosMs.Store(positionMs)
@@ -1105,24 +1140,32 @@ func (s *Service) cancelActiveTranslation(episodeID string) chan struct{} {
 }
 
 func (s *Service) cancelTranslationInternal(episodeID string, discardCache bool) chan struct{} {
+	return s.cancelTranslations(func(id string) bool { return episodeID == "" || id == episodeID }, discardCache)
+}
+
+// A successful playback switch supersedes both the running job and any
+// earlier lookup for a different episode. An old announcement cannot cancel
+// work for the current session.
+func (s *Service) cancelOtherTranslations(sessionID uint64) {
+	s.cancelTranslations(func(id string) bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.sessionID == sessionID && s.currentEpisodeID != id
+	}, false)
+}
+
+func (s *Service) cancelTranslations(matches func(string) bool, discardCache bool) chan struct{} {
 	ctrl := s.ensureTranslation()
 	ctrl.mu.Lock()
-	matchesActive := ctrl.active && (episodeID == "" || ctrl.episodeID == episodeID)
-	matchesPending := ctrl.pending && (episodeID == "" || ctrl.pendingEpisodeID == episodeID)
-	if episodeID == "" {
-		ctrl.globalCancelSeq++
-	} else {
-		if ctrl.episodeCancelSeq == nil {
-			ctrl.episodeCancelSeq = make(map[string]uint64)
-		}
-		ctrl.episodeCancelSeq[episodeID]++
+	if ctrl.starting != nil && matches(ctrl.starting.episodeID) {
+		ctrl.starting = nil
 	}
-	if episodeID != "" && !matchesActive && !matchesPending {
+	matchesActive := ctrl.active && matches(ctrl.episodeID)
+	matchesPending := ctrl.pending && matches(ctrl.pendingEpisodeID)
+	if !matchesActive && !matchesPending {
 		ctrl.mu.Unlock()
 		return nil
 	}
-	// Always bump currentGen on global cancel or when matching an active/pending target
-	// so any in-flight PodcastStartTranslation performing disk/Doctor I/O aborts cleanly.
 	ctrl.currentGen++
 	var pendingCancel context.CancelFunc
 	var pendingEp, pendingPack string
@@ -1259,9 +1302,7 @@ func (s *Service) notifyTranslationCues(episodeID string, media model.PodcastEpi
 			ctrl.mu.Unlock()
 			s.cancelTranslationInternal(episodeID, true)
 			if len(incoming) > 0 && s.GetSettings().SubtitleTranslationMode != translate.ModeOff {
-				go func() {
-					_, _ = s.PodcastStartTranslation(episodeID, -1, prevPack)
-				}()
+				s.scheduleTranslation(episodeID, prevPack)
 			}
 			return
 		}
@@ -1285,14 +1326,7 @@ func (s *Service) notifyTranslationCues(episodeID string, media model.PodcastEpi
 	// If translation mode is enabled and this is the currently playing item,
 	// auto-kick translation when new cues arrive (e.g. ASR started or subtitles imported).
 	if len(incoming) > 0 && s.GetSettings().SubtitleTranslationMode != translate.ModeOff {
-		s.mu.Lock()
-		isCurrent := s.currentEpisodeID == episodeID
-		s.mu.Unlock()
-		if isCurrent {
-			go func() {
-				_, _ = s.PodcastStartTranslation(episodeID, -1, "")
-			}()
-		}
+		s.scheduleTranslation(episodeID, "")
 	}
 }
 

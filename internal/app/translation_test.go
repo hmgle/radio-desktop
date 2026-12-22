@@ -749,27 +749,40 @@ func TestTranslationGlobalCancelBeforeRegistrationAbortsStart(t *testing.T) {
 		return out, nil
 	}
 
-	// Hold subtitles.mu so PodcastStartTranslation stalls inside currentCuesForItem
-	// BEFORE it reaches translation generation registration.
-	sub := svc.ensureSubtitles()
-	sub.mu.Lock()
-	done := make(chan PodcastTranslationState, 1)
-	go func() {
-		st, err := svc.PodcastStartTranslation(ep.ID, 0, translate.DirectionEnZh)
-		if err != nil {
-			t.Errorf("PodcastStartTranslation: %v", err)
-		}
-		done <- st
-	}()
-	// Give the goroutine a moment to enter PodcastStartTranslation and block on sub.mu.
-	time.Sleep(40 * time.Millisecond)
+	req := svc.reserveTranslationStart(ep.ID)
 	svc.PodcastCancelTranslation("")
-	sub.mu.Unlock()
-
-	st := <-done
-	time.Sleep(40 * time.Millisecond)
+	st, err := svc.startTranslation(req, 0, translate.DirectionEnZh)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if calls.Load() != 0 || st.TranslatedCount != 0 || svc.ensureTranslation().hasActiveWork() {
 		t.Fatalf("late start should abort after global cancel: calls=%d state=%+v active=%v", calls.Load(), st, svc.ensureTranslation().hasActiveWork())
+	}
+}
+
+func TestTranslationLateLookupCannotReplaceNewerSelection(t *testing.T) {
+	svc, _ := newTranslationTestService(t)
+	cues := []model.PodcastTranscriptCue{{StartMs: 0, EndMs: 1000, Text: "Hello"}}
+	a := seedPodcastEpisodeForTranslation(t, svc, "first", "https://example.test/a.mp3", cues)
+	b := seedPodcastEpisodeForTranslation(t, svc, "second", "https://example.test/b.mp3", cues)
+
+	// A playback switch must invalidate A even if B has no subtitles.
+	stale := svc.reserveTranslationStart(a.ID)
+	if _, err := svc.PodcastPlayEpisode(b.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := svc.startTranslation(stale, 0, translate.PackEnZh); err != nil || st.Status != "idle" {
+		t.Fatalf("late lookup survived playback switch: %+v, %v", st, err)
+	}
+
+	// Two translation requests may also overlap without a playback switch.
+	stale = svc.reserveTranslationStart(a.ID)
+	latest, err := svc.PodcastStartTranslation(b.ID, 0, translate.PackEnZh)
+	if err != nil || latest.EpisodeID != b.ID {
+		t.Fatalf("newer request: %+v, %v", latest, err)
+	}
+	if st, err := svc.startTranslation(stale, 0, translate.PackEnZh); err != nil || st != latest || svc.PodcastGetTranslationState() != latest {
+		t.Fatalf("late lookup replaced newer request: %+v, %v", st, err)
 	}
 }
 

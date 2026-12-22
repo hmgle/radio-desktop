@@ -583,9 +583,6 @@ func (s *Service) localAudioPlayInternal(itemID string, fromStart bool, override
 	if op, busy := s.isLocalAudioBusy(itemID); busy {
 		return PodcastPlayInfo{}, s.localAudioBusyErr(op)
 	}
-	if activeTr := s.ensureTranslation().activeEpisodeID(); activeTr != "" && activeTr != itemID {
-		s.cancelActiveTranslation(activeTr)
-	}
 	// Refresh/validate on disk BEFORE acquiring podcastProgressMu so an
 	// externally modified file can safely stop playback and drain workers
 	// without deadlocking on podcastProgressMu.

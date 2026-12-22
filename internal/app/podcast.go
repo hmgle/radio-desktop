@@ -1077,6 +1077,7 @@ func (s *Service) activatePodcastSession(info *PodcastPlayInfo, rawFeedImage str
 	s.mu.Unlock()
 
 	return func() {
+		s.cancelOtherTranslations(info.SessionID)
 		s.clearSleepEndForSession(info.SessionID)
 		stopSidecar(sc)
 		s.np.announce()
@@ -1108,9 +1109,6 @@ func (s *Service) podcastPlayEpisodeInternal(episodeID string, fromStart bool, o
 	if s.podcastMgr != nil {
 		release := s.podcastMgr.ReservePlayback(episodeID)
 		defer release()
-	}
-	if activeTr := s.ensureTranslation().activeEpisodeID(); activeTr != "" && activeTr != episodeID {
-		s.cancelActiveTranslation(activeTr)
 	}
 	// A second play of this episode must read the result of the first
 	// reset, and a report for the old session must finish before that reset.
@@ -1249,7 +1247,6 @@ func (s *Service) PodcastPlayTransient(req model.PodcastTransientEpisode) (Podca
 	if err != nil {
 		return PodcastPlayInfo{}, err
 	}
-	s.cancelActiveTranslation("")
 	announce()
 	return info, nil
 }
