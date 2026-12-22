@@ -54,7 +54,10 @@ func workerBinaryName(base string) string {
 	return base
 }
 
-// workerSearchDirs returns candidate directories where bundled or dev workers live.
+// workerSearchDirs returns candidate directories where bundled workers live.
+// Production builds strictly trust the app's packaged resource and executable
+// directories and never auto-probe os.Getwd() or parent directories.
+// Local dev/test runs may explicitly opt in via RADIO_TRANSLATE_DEV_WORKER_DIR.
 func workerSearchDirs() []string {
 	var dirs []string
 	seen := make(map[string]bool)
@@ -87,11 +90,10 @@ func workerSearchDirs() []string {
 		}
 		addExeDir(exe)
 	}
-	if wd, err := os.Getwd(); err == nil && wd != "" {
-		plat := runtime.GOOS + "-" + runtime.GOARCH
-		add(filepath.Join(wd, "resources", plat, "bin"))
-		// Allow `go test ./internal/...` to locate dev workers under repo root.
-		add(filepath.Join(wd, "..", "..", "resources", plat, "bin"))
+	if devDir := strings.TrimSpace(os.Getenv("RADIO_TRANSLATE_DEV_WORKER_DIR")); devDir != "" {
+		if abs, err := filepath.Abs(devDir); err == nil {
+			add(abs)
+		}
 	}
 	return dirs
 }

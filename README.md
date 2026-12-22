@@ -99,7 +99,7 @@ Catalog data, favorites, history, podcast metadata, and preferences live locally
 
 Only needed if you want to develop, run from a checkout, or package for another architecture.
 
-- **Build tools:** **Go 1.27.3 or newer** and **Bun 1.5.0** (matching CI).
+- **Build tools:** **Go 1.27.3 or newer**, **Bun 1.5.0** (matching CI), and **Rust / Cargo** (to build the bundled offline translation worker; set `RADIO_SKIP_TRANSLATE_WORKER=1` to skip it during Go/UI-only development).
 - **Platform prerequisites:** Xcode Command Line Tools on macOS (`xcode-select --install`), the WebKitGTK / GTK 3 / libpulse runtime libraries listed above on Linux, and WebView2 Runtime on Windows (MyGo downloads NSIS automatically when packaging on Windows).
 
 From a checkout of this repository:

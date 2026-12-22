@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +27,7 @@ var embeddedManifest []byte
 
 const (
 	downloadStallTimeout = 25 * time.Second
+	maxDownloadAttempts  = 3
 	maxDecompressSlack   = 1024 // guard against corrupted/trailing bytes beyond expected size
 )
 
@@ -414,6 +416,49 @@ func rewriteMirrorURL(primary, mirror string) string {
 	return strings.TrimRight(mirror, "/") + "/" + filepath.Base(u.Path)
 }
 
+type downloadAttemptOutcome struct {
+	retry      bool
+	resetPart  bool
+	resetOn416 bool
+	err        error
+}
+
+// parseContentRange validates an HTTP 206 Content-Range header of the form
+// "bytes <start>-<end>/<total|*>".
+func parseContentRange(header string) (start, end, total int64, hasTotal bool, ok bool) {
+	header = strings.TrimSpace(header)
+	if !strings.HasPrefix(header, "bytes ") {
+		return 0, 0, 0, false, false
+	}
+	spec := strings.TrimSpace(strings.TrimPrefix(header, "bytes "))
+	rangePart, totalPart, found := strings.Cut(spec, "/")
+	if !found {
+		return 0, 0, 0, false, false
+	}
+	startStr, endStr, found := strings.Cut(rangePart, "-")
+	if !found {
+		return 0, 0, 0, false, false
+	}
+	var err error
+	start, err = strconv.ParseInt(strings.TrimSpace(startStr), 10, 64)
+	if err != nil || start < 0 {
+		return 0, 0, 0, false, false
+	}
+	end, err = strconv.ParseInt(strings.TrimSpace(endStr), 10, 64)
+	if err != nil || end < start {
+		return 0, 0, 0, false, false
+	}
+	totalPart = strings.TrimSpace(totalPart)
+	if totalPart != "*" {
+		total, err = strconv.ParseInt(totalPart, 10, 64)
+		if err != nil || total <= end {
+			return 0, 0, 0, false, false
+		}
+		hasTotal = true
+	}
+	return start, end, total, hasTotal, true
+}
+
 func downloadWithResume(
 	ctx context.Context,
 	client *http.Client,
@@ -421,6 +466,42 @@ func downloadWithResume(
 	expectedSize int64,
 	onProgress func(done int64),
 ) error {
+	resetOn416Used := false
+	var lastErr error
+
+	for attempt := 0; attempt < maxDownloadAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		out := downloadAttempt(ctx, client, userAgent, rawURL, partPath, expectedSize, onProgress, resetOn416Used)
+		if out.err == nil {
+			return nil
+		}
+		lastErr = out.err
+		if errors.Is(out.err, context.Canceled) || errors.Is(out.err, context.DeadlineExceeded) {
+			return out.err
+		}
+		if out.resetPart {
+			_ = os.Remove(partPath)
+		}
+		if out.resetOn416 {
+			resetOn416Used = true
+		}
+		if !out.retry {
+			return out.err
+		}
+	}
+	return lastErr
+}
+
+func downloadAttempt(
+	ctx context.Context,
+	client *http.Client,
+	userAgent, rawURL, partPath string,
+	expectedSize int64,
+	onProgress func(done int64),
+	resetOn416Used bool,
+) downloadAttemptOutcome {
 	var existing int64
 	if info, err := os.Stat(partPath); err == nil && info.Mode().IsRegular() {
 		existing = info.Size()
@@ -428,7 +509,7 @@ func downloadWithResume(
 			if onProgress != nil {
 				onProgress(existing)
 			}
-			return nil
+			return downloadAttemptOutcome{}
 		}
 		if expectedSize > 0 && existing > expectedSize {
 			_ = os.Remove(partPath)
@@ -438,22 +519,52 @@ func downloadWithResume(
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return err
+		return downloadAttemptOutcome{err: err}
 	}
 	req.Header.Set("User-Agent", userAgent)
-	if existing > 0 {
+	sentRange := existing > 0
+	if sentRange {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", existing))
 	}
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return downloadAttemptOutcome{retry: true, err: err}
 	}
 	defer resp.Body.Close()
 
 	flags := os.O_CREATE | os.O_WRONLY
 	switch resp.StatusCode {
 	case http.StatusPartialContent:
+		start, end, total, hasTotal, ok := parseContentRange(resp.Header.Get("Content-Range"))
+		if !ok {
+			return downloadAttemptOutcome{
+				retry:     sentRange,
+				resetPart: true,
+				err:       fmt.Errorf("%w: invalid Content-Range header", ErrIntegrity),
+			}
+		}
+		if start != existing {
+			return downloadAttemptOutcome{
+				retry:     sentRange,
+				resetPart: true,
+				err:       fmt.Errorf("%w: Content-Range start %d != requested %d", ErrIntegrity, start, existing),
+			}
+		}
+		if expectedSize > 0 {
+			if hasTotal && total != expectedSize {
+				return downloadAttemptOutcome{
+					resetPart: true,
+					err:       fmt.Errorf("%w: Content-Range total %d != expected %d", ErrIntegrity, total, expectedSize),
+				}
+			}
+			if end+1 > expectedSize {
+				return downloadAttemptOutcome{
+					resetPart: true,
+					err:       fmt.Errorf("%w: Content-Range end %d exceeds expected %d", ErrIntegrity, end, expectedSize),
+				}
+			}
+		}
 		if existing == 0 {
 			flags |= os.O_TRUNC
 		} else {
@@ -463,15 +574,31 @@ func downloadWithResume(
 		existing = 0
 		flags |= os.O_TRUNC
 	case http.StatusRequestedRangeNotSatisfiable:
-		_ = os.Remove(partPath)
-		return downloadWithResume(ctx, client, userAgent, rawURL, partPath, expectedSize, onProgress)
+		if sentRange && !resetOn416Used {
+			// Discard stale partial file once and retry cleanly from byte 0.
+			return downloadAttemptOutcome{
+				retry:      true,
+				resetPart:  true,
+				resetOn416: true,
+				err:        fmt.Errorf("HTTP %d downloading model", resp.StatusCode),
+			}
+		}
+		// Never retry 416 when no Range header was sent (or after one reset).
+		return downloadAttemptOutcome{
+			resetPart: sentRange,
+			err:       fmt.Errorf("HTTP %d downloading model", resp.StatusCode),
+		}
 	default:
-		return fmt.Errorf("HTTP %d downloading model", resp.StatusCode)
+		retryable := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
+		return downloadAttemptOutcome{
+			retry: retryable,
+			err:   fmt.Errorf("HTTP %d downloading model", resp.StatusCode),
+		}
 	}
 
 	f, err := os.OpenFile(partPath, flags, 0o644)
 	if err != nil {
-		return err
+		return downloadAttemptOutcome{err: err}
 	}
 	defer f.Close()
 
@@ -482,10 +609,13 @@ func downloadWithResume(
 		n, rerr := readWithStallTimeout(ctx, resp.Body, buf, downloadStallTimeout)
 		if n > 0 {
 			if expectedSize > 0 && done+int64(n) > expectedSize {
-				return fmt.Errorf("%w: download exceeded expected size", ErrIntegrity)
+				return downloadAttemptOutcome{
+					resetPart: true,
+					err:       fmt.Errorf("%w: download exceeded expected size", ErrIntegrity),
+				}
 			}
 			if _, werr := f.Write(buf[:n]); werr != nil {
-				return werr
+				return downloadAttemptOutcome{err: werr}
 			}
 			done += int64(n)
 			if onProgress != nil && time.Since(lastEmit) >= 100*time.Millisecond {
@@ -497,13 +627,23 @@ func downloadWithResume(
 			if errors.Is(rerr, io.EOF) {
 				break
 			}
-			return rerr
+			_ = f.Sync()
+			return downloadAttemptOutcome{retry: true, err: rerr}
+		}
+	}
+	if err := f.Sync(); err != nil {
+		return downloadAttemptOutcome{err: err}
+	}
+	if expectedSize > 0 && done < expectedSize {
+		return downloadAttemptOutcome{
+			retry: true,
+			err:   fmt.Errorf("%w: truncated download (%d/%d bytes)", io.ErrUnexpectedEOF, done, expectedSize),
 		}
 	}
 	if onProgress != nil {
 		onProgress(done)
 	}
-	return f.Sync()
+	return downloadAttemptOutcome{}
 }
 
 func readWithStallTimeout(ctx context.Context, r io.Reader, buf []byte, timeout time.Duration) (int, error) {

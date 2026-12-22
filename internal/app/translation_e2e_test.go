@@ -66,6 +66,13 @@ func TestRealOfflineTranslationE2E(t *testing.T) {
 		}
 	}
 
+	// Explicitly opt into repo dev workers for E2E (production never auto-probes cwd).
+	wd, _ := os.Getwd()
+	binDir := filepath.Join(wd, "..", "..", "resources", "linux-amd64", "bin")
+	if os.Getenv("RADIO_TRANSLATE_DEV_WORKER_DIR") == "" {
+		t.Setenv("RADIO_TRANSLATE_DEV_WORKER_DIR", binDir)
+	}
+
 	// 2. Verify doctor reports both packs ready and bundled worker OK.
 	doc := mgr.Doctor(ctx, cfg)
 	if !doc.WorkerOK || !doc.EnZhOK || !doc.ZhEnOK || !doc.Ready {
@@ -111,8 +118,6 @@ func TestRealOfflineTranslationE2E(t *testing.T) {
 	longEN := "Welcome back to our weekly science and technology podcast. Today we are taking a deep dive into how lightweight neural machine translation models can run completely offline on consumer laptops without requiring cloud APIs, external Python runtimes, or heavy GPU hardware. By splitting long paragraphs into manageable sentence chunks and keeping the full vocabulary intact, listeners can read bilingual captions in real time even on low-power machines."
 
 	// 4. Test BOTH bundled binaries explicitly (portable scalar AND SIMD AVX2) against real downloaded weights.
-	wd, _ := os.Getwd()
-	binDir := filepath.Join(wd, "..", "..", "resources", "linux-amd64", "bin")
 	for _, tc := range []struct {
 		name string
 		bin  string

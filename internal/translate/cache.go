@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	translationCacheVersion = 1
+	translationCacheVersion = 2
 	maxTranslationCacheSize = 16 << 20 // 16 MiB
 )
 
@@ -34,12 +34,20 @@ func CueKey(cue model.PodcastTranscriptCue) string {
 
 // CacheRecord persists translated cues in <dataDir>/podcasts/translations/.
 type CacheRecord struct {
-	Version   int                       `json:"version"`
-	ItemHash  string                    `json:"itemHash"`
-	Media     model.PodcastEpisodeMedia `json:"media"`
-	PackID    string                    `json:"packId"`
-	VocabMode string                    `json:"vocabMode"`
-	Entries   map[string]string         `json:"entries"`
+	Version      int                       `json:"version"`
+	ItemHash     string                    `json:"itemHash"`
+	Media        model.PodcastEpisodeMedia `json:"media"`
+	PackID       string                    `json:"packId"`
+	ModelVersion string                    `json:"modelVersion"`
+	VocabMode    string                    `json:"vocabMode"`
+	Entries      map[string]string         `json:"entries"`
+}
+
+func packModelVersion(packID string) string {
+	if spec, err := LookupSpec(packID); err == nil {
+		return spec.Version
+	}
+	return ""
 }
 
 // CacheDir returns <dataDir>/podcasts/translations.
@@ -83,25 +91,36 @@ func parseCacheFileName(name string) (itemHash, packID string, ok bool) {
 	return itemHash, packID, true
 }
 
-// SanitizeCacheMedia strips loopback relay URLs before persistence so signed
-// local relay tokens are never written to disk caches.
+// SanitizeCacheMedia strips loopback relay URLs and replaces any remote URL
+// with its SHA-256 digest before persistence so neither local relay tokens nor
+// remote signed/tokenized CDN URLs are ever written in plaintext to disk caches.
 func SanitizeCacheMedia(m model.PodcastEpisodeMedia, unwrap func(string) string) model.PodcastEpisodeMedia {
 	out := m
 	if unwrap != nil && out.URL != "" {
 		out.URL = unwrap(out.URL)
 	}
-	if strings.HasPrefix(out.URL, "http://127.0.0.1:") || strings.HasPrefix(out.URL, "http://localhost:") {
+	raw := strings.TrimSpace(out.URL)
+	if raw == "" || strings.HasPrefix(raw, "http://127.0.0.1:") || strings.HasPrefix(raw, "http://localhost:") {
 		out.URL = ""
+		return out
 	}
+	if strings.HasPrefix(raw, "sha256:") && len(raw) == len("sha256:")+64 {
+		out.URL = raw
+		return out
+	}
+	sum := sha256.Sum256([]byte(raw))
+	out.URL = "sha256:" + hex.EncodeToString(sum[:])
 	return out
 }
 
 // LoadCache reads persisted translations for (itemID, packID) if the cache
-// matches media and vocabMode. Missing or stale caches return nil, false, nil.
+// matches media, modelVersion, and vocabMode. Missing or stale caches return nil, false, nil.
 func LoadCache(dataDir, itemID, packID string, media model.PodcastEpisodeMedia) (map[string]string, bool, error) {
 	if !ValidatePackID(packID) || strings.TrimSpace(itemID) == "" {
 		return nil, false, nil
 	}
+	sanMedia := SanitizeCacheMedia(media, nil)
+	wantModelVer := packModelVersion(packID)
 	p := CachePath(dataDir, itemID, packID)
 	f, err := os.Open(p)
 	if err != nil {
@@ -122,7 +141,7 @@ func LoadCache(dataDir, itemID, packID string, media model.PodcastEpisodeMedia) 
 	if err := json.Unmarshal(raw, &rec); err != nil {
 		return nil, false, err
 	}
-	if rec.Version != translationCacheVersion || rec.PackID != packID || rec.VocabMode != VocabModeFull || rec.Media != media {
+	if rec.Version != translationCacheVersion || rec.PackID != packID || rec.ModelVersion != wantModelVer || rec.VocabMode != VocabModeFull || rec.Media != sanMedia {
 		return nil, false, nil
 	}
 	if rec.Entries == nil {
@@ -150,12 +169,13 @@ func SaveCache(dataDir, itemID, packID string, media model.PodcastEpisodeMedia, 
 		}
 	}
 	rec := CacheRecord{
-		Version:   translationCacheVersion,
-		ItemHash:  itemIDHash(itemID),
-		Media:     media,
-		PackID:    packID,
-		VocabMode: VocabModeFull,
-		Entries:   cp,
+		Version:      translationCacheVersion,
+		ItemHash:     itemIDHash(itemID),
+		Media:        SanitizeCacheMedia(media, nil),
+		PackID:       packID,
+		ModelVersion: packModelVersion(packID),
+		VocabMode:    VocabModeFull,
+		Entries:      cp,
 	}
 	data, err := json.Marshal(rec)
 	if err != nil {

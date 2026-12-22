@@ -182,6 +182,7 @@ func compileRustWorker(rootDir, targetOS, targetArch, feature, outPath string) e
 	args := []string{
 		"build",
 		"--release",
+		"--locked",
 		"--manifest-path", manifest,
 		"--target-dir", targetDir,
 		"--no-default-features",

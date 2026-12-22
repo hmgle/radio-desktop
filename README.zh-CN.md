@@ -97,7 +97,7 @@ flowchart LR
 
 仅在参与开发、从源码运行或为其他架构自行打包时需要以下工具。
 
-- **构建工具**：**Go 1.27.3 或更新版本**与 **Bun 1.5.0**（与 CI 一致）。
+- **构建工具**：**Go 1.27.3 或更新版本**、**Bun 1.5.0**（与 CI 一致）以及 **Rust / Cargo**（用于构建随包内置的离线翻译 Worker；仅开发 Go/前端界面时可设置 `RADIO_SKIP_TRANSLATE_WORKER=1` 跳过）。
 - **平台环境**：macOS 需要 Xcode Command Line Tools（`xcode-select --install`）；Linux 需先安装上方列出的 WebKitGTK / GTK 3 / libpulse 运行库；Windows 需要 WebView2 Runtime（打包时若未安装 NSIS，MyGo 会自动下载）。
 
 在项目检出目录执行：

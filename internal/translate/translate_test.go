@@ -244,11 +244,37 @@ func TestCacheLifecycleInvalidationAndProtection(t *testing.T) {
 		t.Fatalf("expected stale cache miss on media change: ok=%v err=%v", ok, err)
 	}
 
-	// SanitizeCacheMedia strips loopback relay URLs.
+	// SanitizeCacheMedia strips loopback relay URLs and digests remote signed URLs.
 	san := SanitizeCacheMedia(model.PodcastEpisodeMedia{URL: "http://127.0.0.1:44555/relay/sig/x"}, nil)
 	if san.URL != "" {
 		t.Fatalf("loopback URL should be stripped, got %q", san.URL)
 	}
+	signedMedia := model.PodcastEpisodeMedia{URL: "https://cdn.example/private.mp3?token=SUPERSECRET_SIG&exp=999", Bytes: 1234}
+	if err := SaveCache(dataDir, "ep-signed", PackEnZh, signedMedia, map[string]string{key: "你好"}); err != nil {
+		t.Fatalf("SaveCache signed: %v", err)
+	}
+	rawDisk, err := os.ReadFile(CachePath(dataDir, "ep-signed", PackEnZh))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawDisk), "SUPERSECRET_SIG") || strings.Contains(string(rawDisk), "cdn.example") {
+		t.Fatalf("cache persisted plaintext remote signed URL: %s", string(rawDisk))
+	}
+	if !strings.Contains(string(rawDisk), `"modelVersion":"3.0"`) {
+		t.Fatalf("cache missing bound modelVersion: %s", string(rawDisk))
+	}
+	if gotSigned, ok, err := LoadCache(dataDir, "ep-signed", PackEnZh, signedMedia); err != nil || !ok || gotSigned[key] != "你好" {
+		t.Fatalf("LoadCache signed failed: got=%v ok=%v err=%v", gotSigned, ok, err)
+	}
+	// Mutating modelVersion on disk invalidates cache cleanly.
+	tampered := strings.Replace(string(rawDisk), `"modelVersion":"3.0"`, `"modelVersion":"2.9"`, 1)
+	if err := os.WriteFile(CachePath(dataDir, "ep-signed", PackEnZh), []byte(tampered), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := LoadCache(dataDir, "ep-signed", PackEnZh, signedMedia); err != nil || ok {
+		t.Fatalf("stale modelVersion should miss cache: ok=%v err=%v", ok, err)
+	}
+	_ = RemoveItemCaches(dataDir, "ep-signed")
 
 	// Cleanup protects active ep-1 and removes ep-2, ignoring unrelated JSON files.
 	unrelated := filepath.Join(CacheDir(dataDir), "notes.json")
@@ -332,14 +358,158 @@ done
 }
 
 func TestBundledWorkerProbeWhenPresent(t *testing.T) {
-	sel, err := selectWorkerBinary(context.Background())
-	if errors.Is(err, ErrWorkerMissing) {
+	// Production workerSearchDirs must never auto-probe os.Getwd() or parent dirs.
+	wd, _ := os.Getwd()
+	devBinDir := filepath.Join(wd, "..", "..", "resources", runtime.GOOS+"-"+runtime.GOARCH, "bin")
+	for _, d := range workerSearchDirs() {
+		if d == filepath.Clean(devBinDir) {
+			t.Fatalf("workerSearchDirs must not auto-probe cwd/repo dir %q without explicit opt-in", d)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(devBinDir, workerBinaryName(portableWorkerBaseName))); err != nil {
 		t.Skip("bundled radio-translate-worker not built in this environment")
 	}
+	t.Setenv("RADIO_TRANSLATE_DEV_WORKER_DIR", devBinDir)
+	sel, err := selectWorkerBinary(context.Background())
 	if err != nil {
-		t.Fatalf("selectWorkerBinary failed: %v", err)
+		t.Fatalf("selectWorkerBinary with opt-in dev dir failed: %v", err)
 	}
 	if sel.backend == "" {
 		t.Fatalf("expected non-empty backend from --probe")
 	}
+}
+
+func TestDownloadWithResume416RangeValidationAndRetry(t *testing.T) {
+	payload := bytes.Repeat([]byte("A"), 200)
+
+	// 1. Continuous 416 with NO Range header must fail immediately after 1 request (no recursion/loop).
+	t.Run("416_without_range_fails_once", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+		}))
+		defer srv.Close()
+
+		part := filepath.Join(t.TempDir(), "f.zst.part")
+		err := downloadWithResume(context.Background(), srv.Client(), "test-ua", srv.URL+"/m.zst", part, int64(len(payload)), nil)
+		if err == nil {
+			t.Fatalf("expected error on 416 without Range")
+		}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("416 without Range made %d requests, want 1", got)
+		}
+	})
+
+	// 2. 416 with existing partial file resets partial ONCE; if server still returns 416, stops at 2 requests.
+	t.Run("416_with_range_resets_once_then_stops", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+		}))
+		defer srv.Close()
+
+		part := filepath.Join(t.TempDir(), "f.zst.part")
+		if err := os.WriteFile(part, payload[:50], 0o644); err != nil {
+			t.Fatal(err)
+		}
+		err := downloadWithResume(context.Background(), srv.Client(), "test-ua", srv.URL+"/m.zst", part, int64(len(payload)), nil)
+		if err == nil {
+			t.Fatalf("expected error on persistent 416")
+		}
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("persistent 416 with partial made %d requests, want 2", got)
+		}
+	})
+
+	// 3. 416 with existing partial file resets once and succeeds on 200.
+	t.Run("416_with_range_recovers_on_200", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := calls.Add(1)
+			if n == 1 && r.Header.Get("Range") != "" {
+				w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(payload)
+		}))
+		defer srv.Close()
+
+		part := filepath.Join(t.TempDir(), "f.zst.part")
+		if err := os.WriteFile(part, payload[:50], 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := downloadWithResume(context.Background(), srv.Client(), "test-ua", srv.URL+"/m.zst", part, int64(len(payload)), nil); err != nil {
+			t.Fatalf("expected recovery on 200 after 416 reset, got %v", err)
+		}
+		got, _ := os.ReadFile(part)
+		if !bytes.Equal(got, payload) {
+			t.Fatalf("downloaded payload mismatch: len=%d", len(got))
+		}
+	})
+
+	// 4. 206 with mismatched Content-Range start is rejected and retried cleanly from 0.
+	t.Run("206_mismatched_content_range_rejected", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := calls.Add(1)
+			if n == 1 {
+				// Bogus start=0 when Range asked for bytes=50-
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(payload)-1, len(payload)))
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write(payload)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(payload)
+		}))
+		defer srv.Close()
+
+		part := filepath.Join(t.TempDir(), "f.zst.part")
+		if err := os.WriteFile(part, payload[:50], 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := downloadWithResume(context.Background(), srv.Client(), "test-ua", srv.URL+"/m.zst", part, int64(len(payload)), nil); err != nil {
+			t.Fatalf("expected clean fallback after bad 206 Content-Range, got %v", err)
+		}
+		got, _ := os.ReadFile(part)
+		if !bytes.Equal(got, payload) {
+			t.Fatalf("payload corrupted after bad 206: len=%d", len(got))
+		}
+	})
+
+	// 5. Transient 503 then truncated body then valid 206 resume completes cleanly.
+	t.Run("transient_503_and_truncated_resume", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch calls.Add(1) {
+			case 1:
+				w.WriteHeader(http.StatusServiceUnavailable)
+			case 2:
+				// Return first half only (truncated).
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(payload[:80])
+			default:
+				if r.Header.Get("Range") != "bytes=80-" {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes 80-%d/%d", len(payload)-1, len(payload)))
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write(payload[80:])
+			}
+		}))
+		defer srv.Close()
+
+		part := filepath.Join(t.TempDir(), "f.zst.part")
+		if err := downloadWithResume(context.Background(), srv.Client(), "test-ua", srv.URL+"/m.zst", part, int64(len(payload)), nil); err != nil {
+			t.Fatalf("expected retry + resume to succeed, got %v", err)
+		}
+		got, _ := os.ReadFile(part)
+		if !bytes.Equal(got, payload) {
+			t.Fatalf("resumed payload mismatch: len=%d", len(got))
+		}
+	})
 }
