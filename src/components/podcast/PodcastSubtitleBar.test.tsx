@@ -30,12 +30,21 @@ vi.mock("../../mygo", () => ({
     podcastCancelTranscription: vi.fn().mockResolvedValue(undefined),
     podcastImportTranscriptDialog: vi.fn().mockResolvedValue([]),
     podcastLoadTranslations: vi.fn().mockResolvedValue({
+      generation: 0,
       episodeId: "ep-1",
       packId: "en-zh",
       entries: {},
-      job: { revision: 0, episodeId: "ep-1", status: "idle", translatedCount: 0, totalCount: 0 },
+      job: { generation: 0, revision: 0, episodeId: "ep-1", status: "idle", translatedCount: 0, totalCount: 0 },
+    }),
+    podcastLoadTranslationSnapshot: vi.fn().mockResolvedValue({
+      generation: 0,
+      episodeId: "ep-1",
+      packId: "en-zh",
+      entries: {},
+      job: { generation: 0, revision: 0, episodeId: "ep-1", status: "idle", translatedCount: 0, totalCount: 0 },
     }),
     podcastStartTranslation: vi.fn().mockResolvedValue({
+      generation: 1,
       revision: 1,
       episodeId: "ep-1",
       packId: "en-zh",
@@ -261,7 +270,7 @@ describe("PodcastSubtitleBar", () => {
       translationEpisodeId: "ep-1",
       translationPackId: "en-zh",
       translationEntries: { [key]: "实时字幕行" },
-      translationJob: { revision: 1, episodeId: "ep-1", packId: "en-zh", status: "done", translatedCount: 1, totalCount: 2 },
+      translationJob: { generation: 1, revision: 1, episodeId: "ep-1", packId: "en-zh", status: "done", translatedCount: 1, totalCount: 2 },
     });
 
     const { rerender } = render(<PodcastSubtitleBar />);

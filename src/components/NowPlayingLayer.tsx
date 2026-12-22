@@ -854,9 +854,10 @@ const SubtitlesPanel = memo(function SubtitlesPanel({
   episodeId: string;
   isLocalAudio?: boolean;
 }) {
-  const { cues, source, complete, loading, error, job, translationEntries, translationJob } = usePodcast(
+  const { cues, transcriptVersion, source, complete, loading, error, job, translationEntries, translationJob } = usePodcast(
     useShallow((s) => ({
       cues: s.transcriptEpisodeId === episodeId ? s.transcript : EMPTY_CUES,
+      transcriptVersion: s.transcriptEpisodeId === episodeId ? s.transcriptVersion : 0,
       source: s.transcriptEpisodeId === episodeId ? s.transcriptSource : "",
       complete: s.transcriptEpisodeId === episodeId && s.transcriptComplete,
       loading: s.transcriptEpisodeId === episodeId && s.transcriptLoading,
@@ -885,11 +886,12 @@ const SubtitlesPanel = memo(function SubtitlesPanel({
   const [search, setSearch] = useState("");
   const [exportedNote, setExportedNote] = useState(false);
 
+  const hasCues = cues.length > 0;
   useEffect(() => {
-    if (!episodeId || translationMode === "off" || cues.length === 0) return;
+    if (!episodeId || translationMode === "off" || !hasCues) return;
     const posMs = Math.round(usePlaybackTime.getState().currentTime * 1000);
-    void usePodcast.getState().startTranslation(episodeId, posMs, subtitleTranslationDirection);
-  }, [episodeId, translationMode, subtitleTranslationDirection, cues.length]);
+    void usePodcast.getState().syncTranslation(episodeId, posMs);
+  }, [episodeId, translationMode, subtitleTranslationDirection, transcriptVersion, hasCues]);
   const [viewportHeight, setViewportHeight] = useState(0);
   const [contentWidth, setContentWidth] = useState(0);
   const [, refreshRange] = useState(0);

@@ -121,9 +121,10 @@ export function ZenMode() {
   const zenVisible = Boolean(zenOpen && episode && mediaKind === "podcast");
   const episodeId = zenVisible && episode && !podcastEphemeral ? episode.id : "";
 
-  const { cues, loading, error, job, translationEntries } = usePodcast(
+  const { cues, transcriptVersion, loading, error, job, translationEntries } = usePodcast(
     useShallow((s) => ({
       cues: s.transcriptEpisodeId === episodeId ? s.transcript : EMPTY_CAPTION_CUES,
+      transcriptVersion: s.transcriptEpisodeId === episodeId ? s.transcriptVersion : 0,
       loading: s.transcriptEpisodeId === episodeId && s.transcriptLoading,
       error: s.transcriptEpisodeId === episodeId ? s.transcriptError : "",
       job: s.subtitleJob,
@@ -139,11 +140,12 @@ export function ZenMode() {
     }
   }, [episodeId]);
 
+  const hasCues = cues.length > 0;
   useEffect(() => {
-    if (!zenVisible || !episodeId || translationMode === "off" || cues.length === 0) return;
+    if (!zenVisible || !episodeId || translationMode === "off" || !hasCues) return;
     const posMs = Math.round(usePlaybackTime.getState().currentTime * 1000);
-    void usePodcast.getState().startTranslation(episodeId, posMs, subtitleTranslationDirection);
-  }, [zenVisible, episodeId, translationMode, subtitleTranslationDirection, cues.length]);
+    void usePodcast.getState().syncTranslation(episodeId, posMs);
+  }, [zenVisible, episodeId, translationMode, subtitleTranslationDirection, transcriptVersion, hasCues]);
 
   const index = useMemo(() => getSubtitleIndex(cues), [cues]);
   // Subscribe only to a primitive cue-transition key so per-second timeupdate

@@ -122,6 +122,16 @@ export interface Facet {
   count: number;
 }
 
+/**
+ * LocalAudioChangeEvent describes a local audio library change so all windows
+ * can stop invalidated playback or clear stale UI state for the exact item.
+ */
+export interface LocalAudioChangeEvent {
+  action: string;
+  itemId?: string;
+  mediaChanged?: boolean;
+}
+
 /** LocalAudioImportReport summarizes a user-initiated local audio file import. */
 export interface LocalAudioImportReport {
   items: LocalAudioItem[];
@@ -615,6 +625,7 @@ export interface PodcastTransientEpisode {
 
 /** PodcastTranslationSnapshot returns cached/in-flight translations plus job state. */
 export interface PodcastTranslationSnapshot {
+  generation: number;
   episodeId: string;
   packId?: string;
   entries: Record<string, string>;
@@ -623,6 +634,7 @@ export interface PodcastTranslationSnapshot {
 
 /** PodcastTranslationState reports lifecycle and progress of the active subtitle translation job. */
 export interface PodcastTranslationState {
+  generation: number;
   revision: number;
   episodeId: string;
   packId?: string;
@@ -635,6 +647,8 @@ export interface PodcastTranslationState {
 
 /** PodcastTranslationUpdateEvent streams full or incremental cue translations to the frontend. */
 export interface PodcastTranslationUpdateEvent {
+  generation: number;
+  revision: number;
   episodeId: string;
   packId: string;
   reset: boolean;
@@ -1026,6 +1040,8 @@ export const Service = {
   /**
    * LocalAudioRemove removes a local audio item from the app library along with
    * its managed progress, bookmarks, and cached captions/translations.
+   * Stops active playback and synchronously cancels active ASR/translation workers
+   * so no background task can recreate caches after deletion.
    * NEVER deletes or modifies the user's original audio file on disk.
    */
   localAudioRemove: bind<[string], void>("Service.LocalAudioRemove", (itemID: string) => [itemID]),
@@ -1210,6 +1226,8 @@ export const Service = {
   /**
    * PodcastStartTranslation starts or retargets real-time subtitle translation for
    * an eligible podcast episode or local audio item, independent of whether ASR is running.
+   * Repeated calls for the exact same (episodeID, packID, media, cue digest) coalesce
+   * idempotently without cancelling or restarting the active loop.
    */
   podcastStartTranslation: bind<[string, number, string], PodcastTranslationState>("Service.PodcastStartTranslation", (episodeID: string, positionMs: number, directionOverride: string) => [episodeID, positionMs, directionOverride]),
   /** PodcastSubscribe fetches and subscribes to a podcast feed URL (or Apple URL). */
@@ -1401,7 +1419,7 @@ export const events = {
    * EventLocalAudioChanged notifies the frontend when local audio items are
    * imported, relocated, marked, updated, or removed.
    */
-  localAudioChanged: event<string>("localAudioChanged"),
+  localAudioChanged: event<LocalAudioChangeEvent>("localAudioChanged"),
   /**
    * EventMediaCommand carries a media-key or menu action to the frontend:
    * "play", "pause", "stop", "next", or "previous".

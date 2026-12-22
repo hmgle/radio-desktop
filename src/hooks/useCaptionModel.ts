@@ -169,9 +169,10 @@ export function useCaptionModel(episodeId: string, opts: { autoLoad?: boolean } 
   );
   const translationMode = normalizeTranslationMode(translationModeRaw);
 
-  const { cues, loading, error, job, translationEntries, translationJob } = usePodcast(
+  const { cues, transcriptVersion, loading, error, job, translationEntries, translationJob } = usePodcast(
     useShallow((s) => ({
       cues: s.transcriptEpisodeId === episodeId ? s.transcript : EMPTY_CAPTION_CUES,
+      transcriptVersion: s.transcriptEpisodeId === episodeId ? s.transcriptVersion : 0,
       loading: s.transcriptEpisodeId === episodeId && s.transcriptLoading,
       error: s.transcriptEpisodeId === episodeId ? s.transcriptError : "",
       job: s.subtitleJob,
@@ -192,8 +193,8 @@ export function useCaptionModel(episodeId: string, opts: { autoLoad?: boolean } 
   useEffect(() => {
     if (!episodeId || translationMode === "off" || !hasCues) return;
     const posMs = Math.round(usePlaybackTime.getState().currentTime * 1000);
-    void usePodcast.getState().startTranslation(episodeId, posMs, translationDirection);
-  }, [episodeId, translationMode, translationDirection, hasCues]);
+    void usePodcast.getState().syncTranslation(episodeId, posMs);
+  }, [episodeId, translationMode, translationDirection, transcriptVersion, hasCues]);
 
   const index = useMemo(() => getSubtitleIndex(cues), [cues]);
   // Subscribe to derived active cue signature rather than raw 4-10Hz currentTime
