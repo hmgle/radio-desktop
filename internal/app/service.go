@@ -127,6 +127,7 @@ type Service struct {
 	subtitleStateHook     func(st PodcastSubtitleState)
 	translationUpdateHook func(ev PodcastTranslationUpdateEvent)
 	translationStateHook  func(st PodcastTranslationState)
+	translateDoctorFn     func(ctx context.Context, cfg translate.Config) translate.DoctorReport
 	translateBatchFn      func(ctx context.Context, cfg translate.Config, packID string, items []translate.BatchItem) ([]translate.BatchItem, error)
 
 	// OnUIStateChange, when set, runs after anything the tray and the

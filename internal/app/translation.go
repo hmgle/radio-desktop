@@ -74,6 +74,7 @@ type translationController struct {
 	mu                sync.Mutex
 	active            bool
 	pending           bool
+	pendingGen        uint64
 	pendingEpisodeID  string
 	pendingPackID     string
 	pendingCancel     context.CancelFunc
@@ -181,6 +182,7 @@ func (c *translationController) cancelAll() {
 	c.taskCancel = nil
 	c.active = false
 	c.pending = false
+	c.pendingGen = 0
 	c.pendingEpisodeID = ""
 	c.pendingPackID = ""
 	c.mu.Unlock()
@@ -409,7 +411,9 @@ func (s *Service) TranslateRemoveModel(packID string) error {
 	defer s.workers.Done()
 	ctrl := s.ensureTranslation()
 	ctrl.mu.Lock()
-	if ctrl.taskActive || ctrl.removingPack != "" || ctrl.verifying > 0 || (ctrl.active && ctrl.packID == packID) {
+	if ctrl.taskActive || ctrl.removingPack != "" || ctrl.verifying > 0 ||
+		(ctrl.active && ctrl.packID == packID) ||
+		(ctrl.pending && ctrl.pendingPackID == packID) {
 		ctrl.mu.Unlock()
 		return translate.ErrBusy
 	}
@@ -588,6 +592,7 @@ func (s *Service) PodcastStartTranslation(episodeID string, positionMs int64, di
 	oldPendingCancel := ctrl.pendingCancel
 	ctrl.active = false
 	ctrl.pending = true
+	ctrl.pendingGen = myGen
 	ctrl.pendingEpisodeID = ep.ID
 	ctrl.pendingPackID = packID
 	ctrl.pendingCancel = prepCancel
@@ -598,8 +603,9 @@ func (s *Service) PodcastStartTranslation(episodeID string, positionMs int64, di
 	defer func() {
 		prepCancel()
 		ctrl.mu.Lock()
-		if ctrl.currentGen == myGen && ctrl.pending {
+		if ctrl.pending && ctrl.pendingGen == myGen {
 			ctrl.pending = false
+			ctrl.pendingGen = 0
 			ctrl.pendingEpisodeID = ""
 			ctrl.pendingPackID = ""
 			ctrl.pendingCancel = nil
@@ -643,9 +649,15 @@ func (s *Service) PodcastStartTranslation(episodeID string, positionMs int64, di
 		if !mgr.ModelPresent(cfg, packID) {
 			staticStatus = "model_missing"
 			staticErr = translate.ErrModel.Error()
-		} else if doc := mgr.Doctor(prepCtx, cfg); !doc.WorkerOK {
-			staticStatus = "worker_missing"
-			staticErr = doc.WorkerDetail
+		} else {
+			doctorFn := s.translateDoctorFn
+			if doctorFn == nil {
+				doctorFn = mgr.Doctor
+			}
+			if doc := doctorFn(prepCtx, cfg); !doc.WorkerOK {
+				staticStatus = "worker_missing"
+				staticErr = doc.WorkerDetail
+			}
 		}
 	}
 
@@ -662,6 +674,7 @@ func (s *Service) PodcastStartTranslation(episodeID string, positionMs int64, di
 		return st, nil
 	}
 	ctrl.pending = false
+	ctrl.pendingGen = 0
 	ctrl.pendingEpisodeID = ""
 	ctrl.pendingPackID = ""
 	ctrl.pendingCancel = nil
@@ -1019,11 +1032,11 @@ func (s *Service) cancelActiveTranslation(episodeID string) chan struct{} {
 	ctrl.mu.Lock()
 	matchesActive := ctrl.active && (episodeID == "" || ctrl.episodeID == episodeID)
 	matchesPending := ctrl.pending && (episodeID == "" || ctrl.pendingEpisodeID == episodeID)
-	if episodeID != "" && !matchesActive && !matchesPending && ctrl.episodeID != episodeID {
+	if episodeID != "" && !matchesActive && !matchesPending {
 		ctrl.mu.Unlock()
 		return nil
 	}
-	// Always bump currentGen when cancelling globally or matching active/pending episode
+	// Always bump currentGen on global cancel or when matching an active/pending target
 	// so any in-flight PodcastStartTranslation performing disk/Doctor I/O aborts cleanly.
 	ctrl.currentGen++
 	var pendingCancel context.CancelFunc
@@ -1033,6 +1046,7 @@ func (s *Service) cancelActiveTranslation(episodeID string) chan struct{} {
 		pendingEp = ctrl.pendingEpisodeID
 		pendingPack = ctrl.pendingPackID
 		ctrl.pending = false
+		ctrl.pendingGen = 0
 		ctrl.pendingEpisodeID = ""
 		ctrl.pendingPackID = ""
 		ctrl.pendingCancel = nil

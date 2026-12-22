@@ -581,27 +581,13 @@ func TestTranslationAutoResumesAfterModelInstallWithoutTogglingMode(t *testing.T
 	}
 }
 
-func TestTranslationCancelDuringPendingDoctorProbeDoesNotPublishWorkerMissing(t *testing.T) {
-	dir := t.TempDir()
-	st, err := store.Open(filepath.Join(dir, "radio.db"))
+func seedSparseTranslationModel(t *testing.T, dataDir, packID string) {
+	t.Helper()
+	spec, err := translate.LookupSpec(packID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
-	svc := New(st, nil)
-	ConfigurePodcasts(svc, dir)
-	defer Close(svc)
-
-	ep := seedPodcastEpisodeForTranslation(t, svc, "ep-pending-cancel", "https://cdn.example.test/p.mp3", []model.PodcastTranscriptCue{
-		{StartMs: 0, EndMs: 2000, Text: "Hello pending cancel."},
-	})
-
-	// Seed a valid-looking model dir so ModelPresent succeeds and Doctor() runs.
-	spec, err := translate.LookupSpec(translate.PackEnZh)
-	if err != nil {
-		t.Fatal(err)
-	}
-	modelDir := translate.ModelDir(dir, translate.PackEnZh)
+	modelDir := translate.ModelDir(dataDir, packID)
 	if err := os.MkdirAll(modelDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -614,34 +600,119 @@ func TestTranslationCancelDuringPendingDoctorProbeDoesNotPublishWorkerMissing(t 
 			t.Fatal(err)
 		}
 	}
+}
 
-	// Simulate a slow failing worker probe by installing a slow stub binary via dev dir.
-	binDir := t.TempDir()
-	stub := filepath.Join(binDir, "radio-translate-worker")
-	if err := os.WriteFile(stub, []byte("#!/bin/sh\nsleep 0.3\nexit 1\n"), 0o755); err != nil {
+func TestTranslationCancelDuringPendingDoctorProbeDoesNotPublishWorkerMissing(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "radio.db"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("RADIO_TRANSLATE_DEV_WORKER_DIR", binDir)
+	defer st.Close()
+	svc := New(st, nil)
+	ConfigurePodcasts(svc, dir)
+	defer Close(svc)
 
-	doneStart := make(chan PodcastTranslationState, 1)
-	go func() {
-		res, _ := svc.PodcastStartTranslation(ep.ID, 0, translate.DirectionEnZh)
-		doneStart <- res
-	}()
+	epA := seedPodcastEpisodeForTranslation(t, svc, "ep-pending-a", "https://cdn.example.test/pa.mp3", []model.PodcastTranscriptCue{
+		{StartMs: 0, EndMs: 2000, Text: "Hello pending episode A."},
+	})
+	epB := seedPodcastEpisodeForTranslation(t, svc, "ep-pending-b", "https://cdn.example.test/pb.mp3", []model.PodcastTranscriptCue{
+		{StartMs: 0, EndMs: 2000, Text: "Hello pending episode B."},
+	})
 
-	// Wait until pending state is registered, then cancel by episodeID.
-	deadline := time.Now().Add(2 * time.Second)
-	for svc.ensureTranslation().activeEpisodeID() != ep.ID {
-		if time.Now().After(deadline) {
-			t.Fatalf("expected activeEpisodeID to report pending %q", ep.ID)
-		}
-		time.Sleep(5 * time.Millisecond)
+	// 1. Historical episode A ends in model_missing (sets historical state.EpisodeID = epA.ID).
+	stA, err := svc.PodcastStartTranslation(epA.ID, 0, translate.DirectionEnZh)
+	if err != nil || stA.Status != "model_missing" {
+		t.Fatalf("expected epA model_missing, got %+v err=%v", stA, err)
 	}
-	svc.PodcastCancelTranslation(ep.ID)
 
-	<-doneStart
-	got := svc.PodcastGetTranslationState()
-	if got.Status != "cancelled" {
-		t.Fatalf("expected cancelled after pending cancel, got %+v", got)
+	// Now seed sparse model files so Doctor() is invoked deterministically without OS shell scripts.
+	seedSparseTranslationModel(t, dir, translate.PackEnZh)
+
+	probeEntered := make(chan struct{}, 2)
+	releaseProbe := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseProbe) }) }
+	defer release()
+
+	svc.translateDoctorFn = func(ctx context.Context, _ translate.Config) translate.DoctorReport {
+		probeEntered <- struct{}{}
+		select {
+		case <-releaseProbe:
+		case <-ctx.Done():
+		}
+		return translate.DoctorReport{WorkerOK: false, WorkerDetail: translate.ErrWorkerMissing.Error()}
+	}
+
+	// 2. Start epB (pending in Doctor), then send a STALE cancel(epA.ID).
+	// Stale cancel(epA) must NOT interrupt epB, must NOT bump gen, and must NOT leave pending stuck.
+	doneB := make(chan PodcastTranslationState, 1)
+	go func() {
+		res, _ := svc.PodcastStartTranslation(epB.ID, 0, translate.DirectionEnZh)
+		doneB <- res
+	}()
+	<-probeEntered
+
+	// While epB is pending on PackEnZh, TranslateRemoveModel(PackEnZh) must report ErrBusy.
+	if err := svc.TranslateRemoveModel(translate.PackEnZh); err != translate.ErrBusy {
+		t.Fatalf("TranslateRemoveModel while pending should return ErrBusy, got %v", err)
+	}
+
+	// Stale cancel for historical epA must be a no-op while epB is pending.
+	svc.PodcastCancelTranslation(epA.ID)
+	if got := svc.ensureTranslation().activeEpisodeID(); got != epB.ID {
+		t.Fatalf("stale cancel(epA) cleared pending epB: activeEpisodeID=%q", got)
+	}
+	release()
+	resB := <-doneB
+	if resB.EpisodeID != epB.ID || resB.Status != "worker_missing" {
+		t.Fatalf("epB should complete its own probe unaffected by stale cancel(epA), got %+v", resB)
+	}
+	if svc.ensureTranslation().hasActiveWork() {
+		t.Fatalf("expected hasActiveWork() == false after epB finished")
+	}
+
+	// 3. Matching cancel(epB) during pending Doctor probe aborts probe and publishes cancelled (never worker_missing).
+	blockAgain := make(chan struct{})
+	svc.translateDoctorFn = func(ctx context.Context, _ translate.Config) translate.DoctorReport {
+		probeEntered <- struct{}{}
+		<-ctx.Done()
+		close(blockAgain)
+		return translate.DoctorReport{WorkerOK: false, WorkerDetail: translate.ErrWorkerMissing.Error()}
+	}
+	doneB2 := make(chan PodcastTranslationState, 1)
+	go func() {
+		res, _ := svc.PodcastStartTranslation(epB.ID, 0, translate.DirectionEnZh)
+		doneB2 <- res
+	}()
+	<-probeEntered
+	svc.PodcastCancelTranslation(epB.ID)
+	<-blockAgain
+	<-doneB2
+	gotAfterCancel := svc.PodcastGetTranslationState()
+	if gotAfterCancel.Status != "cancelled" || svc.ensureTranslation().hasActiveWork() {
+		t.Fatalf("expected cancelled and idle after matching pending cancel, got %+v active=%v", gotAfterCancel, svc.ensureTranslation().hasActiveWork())
+	}
+
+	// 4. Global cancel("") during pending probe also cancels cleanly.
+	blockGlobal := make(chan struct{})
+	svc.translateDoctorFn = func(ctx context.Context, _ translate.Config) translate.DoctorReport {
+		probeEntered <- struct{}{}
+		<-ctx.Done()
+		close(blockGlobal)
+		return translate.DoctorReport{WorkerOK: false, WorkerDetail: translate.ErrWorkerMissing.Error()}
+	}
+	doneGlobal := make(chan PodcastTranslationState, 1)
+	go func() {
+		res, _ := svc.PodcastStartTranslation(epB.ID, 0, translate.DirectionEnZh)
+		doneGlobal <- res
+	}()
+	<-probeEntered
+	svc.PodcastCancelTranslation("")
+	<-blockGlobal
+	<-doneGlobal
+	gotGlobal := svc.PodcastGetTranslationState()
+	if gotGlobal.Status != "cancelled" || svc.ensureTranslation().hasActiveWork() {
+		t.Fatalf("expected cancelled and idle after global pending cancel, got %+v active=%v", gotGlobal, svc.ensureTranslation().hasActiveWork())
 	}
 }
