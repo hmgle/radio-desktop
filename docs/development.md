@@ -188,7 +188,7 @@ flowchart TB
   OverlayGo -->|EventCaptionFrame| OverlayWin["Desktop Caption Overlay"]
 ```
 
-Structured metadata lives in SQLite (`radio.db`, schema v5); downloaded audio (`podcasts/`), transcript caches (`podcasts/transcripts/`), and speech assets (`speech/`) live separately on disk. Native `sherpa-onnx` + Silero VAD inference runs in an isolated subprocess (`--speech-worker` or macOS `cmd/radio-speech-worker`) so native faults never crash the GUI.
+Structured metadata lives in SQLite (`radio.db`, schema v6); downloaded audio (`podcasts/`), transcript caches (`podcasts/transcripts/`), translation caches (`podcasts/translations/`), speech assets (`speech/`), and offline translation models (`translation/`) live separately on disk. Native `sherpa-onnx` + Silero VAD inference runs in an isolated subprocess (`--speech-worker` or macOS `cmd/radio-speech-worker`), and offline subtitle translation runs in an isolated Rust subprocess (`rust/radio-translate-worker`, bundled under `resources/<goos>-<goarch>/bin/`) so native faults never crash the GUI.
 
 ### Background control, MCP, Agent Skills, and deep links
 
@@ -228,7 +228,7 @@ See `internal/control/methods.go` for the authoritative RPC/capability/MCP/timeo
 | `internal/translate` | Offline Mozilla Firefox Translations model manifest/downloads (`zstd` + dual SHA-256), CPU ISA worker selection, isolated Rust worker management, and per-cue translation cache |
 | `rust/radio-translate-worker/` | Isolated native Rust translation subprocess wrapping `fxtranslate 0.5.0` (portable + optional SIMD builds, full vocabulary) |
 | `internal/network` | Proxy routing, signed HTTP/HLS relay, authenticated loopback Range file server |
-| `internal/store` | SQLite (`schema v5`) catalog (FTS5 trigram search), podcast tables, queries, favorites, history, preferences |
+| `internal/store` | SQLite (`schema v6`) catalog (FTS5 trigram search), podcast tables, `local_audio_items` table, queries, favorites, history, preferences |
 | `internal/icy` | ICY track title/artwork parsing and reconnects |
 | `internal/audio` | Linux application volume isolation |
 | `src/` | Main window React UI, Zustand stores, WebView `<audio>` player, `RadioHlsLoader`, Zen Mode, `CaptionPublisher`, share links |

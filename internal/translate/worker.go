@@ -74,12 +74,18 @@ func workerSearchDirs() []string {
 		add(filepath.Join(resDir, runtime.GOOS+"-"+runtime.GOARCH, "bin"))
 	}
 	if exe, err := os.Executable(); err == nil && exe != "" {
-		exeDir := filepath.Dir(exe)
-		add(filepath.Join(exeDir, "bin"))
-		add(exeDir)
-		if runtime.GOOS == "darwin" {
-			add(filepath.Join(exeDir, "..", "Resources", "bin"))
+		addExeDir := func(p string) {
+			exeDir := filepath.Dir(p)
+			add(filepath.Join(exeDir, "bin"))
+			add(exeDir)
+			if runtime.GOOS == "darwin" {
+				add(filepath.Join(exeDir, "..", "Resources", "bin"))
+			}
 		}
+		if resolved, rerr := filepath.EvalSymlinks(exe); rerr == nil && resolved != "" {
+			addExeDir(resolved)
+		}
+		addExeDir(exe)
 	}
 	if wd, err := os.Getwd(); err == nil && wd != "" {
 		plat := runtime.GOOS + "-" + runtime.GOARCH

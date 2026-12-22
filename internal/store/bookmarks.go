@@ -97,6 +97,16 @@ func (s *Store) CreateBookmark(ctx context.Context, episodeID string, positionMs
 	return BookmarkChange{Bookmark: b, Changed: true}, nil
 }
 
+func (s *Store) GetBookmark(ctx context.Context, id string) (model.PodcastBookmark, error) {
+	var b model.PodcastBookmark
+	err := s.db.QueryRowContext(ctx, `SELECT id,episode_id,position_ms,note FROM podcast_bookmarks WHERE id=?`, id).
+		Scan(&b.ID, &b.EpisodeID, &b.PositionMs, &b.Note)
+	if err != nil {
+		return model.PodcastBookmark{}, bookmarkLookupError(err)
+	}
+	return b, nil
+}
+
 func (s *Store) EditBookmark(ctx context.Context, id, note string) (BookmarkChange, error) {
 	note = strings.TrimSpace(note)
 	return s.changeBookmark(ctx, id, &note)

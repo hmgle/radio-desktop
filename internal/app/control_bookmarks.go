@@ -36,6 +36,9 @@ func (s *Service) controlBookmarks(ctx context.Context, method string, raw json.
 	var action string
 	switch p := req.(type) {
 	case *control.BookmarkListParams:
+		if model.IsLocalAudioID(p.EpisodeID) {
+			return nil, bookmarkError(store.ErrPodcastNotFound)
+		}
 		limit := control.MaxBookmarkPage
 		if p.Limit != nil {
 			limit = *p.Limit
@@ -71,18 +74,35 @@ func (s *Service) controlBookmarks(ctx context.Context, method string, raw json.
 		}
 		return page, nil
 	case *control.BookmarkAddParams:
+		if model.IsLocalAudioID(p.EpisodeID) {
+			return nil, bookmarkError(store.ErrPodcastNotFound)
+		}
 		change, err = s.store.CreateBookmark(ctx, p.EpisodeID, *p.PositionMs, p.Note, store.BookmarkOptions{AllowDuplicate: p.AllowDuplicate})
 		action = "added"
 		if !change.Changed {
 			action = "already_exists"
 		}
 	case *control.BookmarkEditParams:
+		existing, lookupErr := s.store.GetBookmark(ctx, p.BookmarkID)
+		if lookupErr != nil {
+			return nil, bookmarkError(lookupErr)
+		}
+		if model.IsLocalAudioID(existing.EpisodeID) {
+			return nil, bookmarkError(store.ErrPodcastNotFound)
+		}
 		change, err = s.store.EditBookmark(ctx, p.BookmarkID, *p.Note)
 		action = "edited"
 		if !change.Changed {
 			action = "unchanged"
 		}
 	case *control.BookmarkDeleteParams:
+		existing, lookupErr := s.store.GetBookmark(ctx, p.BookmarkID)
+		if lookupErr != nil {
+			return nil, bookmarkError(lookupErr)
+		}
+		if model.IsLocalAudioID(existing.EpisodeID) {
+			return nil, bookmarkError(store.ErrPodcastNotFound)
+		}
 		change, err = s.store.DeleteBookmark(ctx, p.BookmarkID)
 		action = "deleted"
 	default:

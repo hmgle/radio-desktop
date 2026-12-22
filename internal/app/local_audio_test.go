@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"io"
 	"net/http"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"radio-desktop/internal/control"
 	"radio-desktop/internal/model"
 	"radio-desktop/internal/network"
 	"radio-desktop/internal/podcast"
@@ -176,5 +178,107 @@ func TestLocalAudioImportPlayTokenInvalidationRelocateAndOriginalProtection(t *t
 	// Deep link parser continues rejecting local:// and file:// URLs.
 	if _, err := ParseDeepLink("radiodesktop://podcast/episode?feed=file:///etc/passwd&guid=1"); err == nil {
 		t.Fatalf("deep link must reject file://")
+	}
+}
+
+func TestLocalAudioControlPrivacyAndSettingsRegression(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	netSess, err := network.New(network.Config{Mode: "auto"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer netSess.Close()
+	svc := New(st, nil)
+	svc.network = netSess
+	ConfigurePodcasts(svc, dir)
+	defer Close(svc)
+
+	secretDir := filepath.Join(t.TempDir(), "private-user-folder-secret")
+	if err := os.MkdirAll(secretDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wavPath := filepath.Join(secretDir, "confidential-memo.wav")
+	writeTestWAV(t, wavPath, 2)
+
+	report := svc.LocalAudioImportPaths([]string{wavPath})
+	if report.Added != 1 || len(report.Items) != 1 {
+		t.Fatalf("LocalAudioImportPaths: %+v", report)
+	}
+	item := report.Items[0]
+
+	// Cache a local transcript and bookmark with sensitive text.
+	vttPath := filepath.Join(t.TempDir(), "secret.vtt")
+	if err := os.WriteFile(vttPath, []byte(podcast.FormatWebVTT([]model.PodcastTranscriptCue{
+		{StartMs: 0, EndMs: 1500, Text: "TOPSECRET local memo phrase"},
+	})), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.importTranscriptFile(item.ID, vttPath); err != nil {
+		t.Fatal(err)
+	}
+	bm, err := svc.PodcastAddBookmark(item.ID, 500, "Private local note")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Play the local file so backendStatusSnapshot reflects active local playback.
+	if _, err := svc.LocalAudioPlay(item.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	status := svc.backendStatusSnapshot()
+	rawStatus, err := json.Marshal(status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawStatus), "private-user-folder-secret") || strings.Contains(string(rawStatus), wavPath) {
+		t.Fatalf("PlaybackStatus leaked local filesystem path: %s", string(rawStatus))
+	}
+
+	// CLI/MCP transcripts.search must never leak local-audio transcript content.
+	ctx := context.Background()
+	res, err := svc.searchTranscripts(ctx, control.TranscriptSearchParams{Query: "TOPSECRET"})
+	if err != nil {
+		t.Fatalf("searchTranscripts: %v", err)
+	}
+	if len(res.Items) != 0 || res.Total != 0 {
+		t.Fatalf("searchTranscripts leaked local audio transcript: %+v", res)
+	}
+
+	// CLI/MCP transcription.status / transcription.start must reject local audio IDs.
+	for _, method := range []string{"transcription.status", "transcription.start"} {
+		if _, err := svc.controlTranscription(ctx, method, json.RawMessage(`{"episodeId":"`+item.ID+`"}`)); control.ErrorCode(err) != control.CodeNotFound {
+			t.Fatalf("%s on local audio: got err=%v (code=%q), want not_found", method, err, control.ErrorCode(err))
+		}
+	}
+
+	// CLI/MCP bookmarks.* must reject local audio IDs and bookmarks owned by local audio items.
+	if _, err := svc.controlBookmarks(ctx, "bookmarks.list", json.RawMessage(`{"episodeId":"`+item.ID+`"}`)); control.ErrorCode(err) != control.CodeNotFound {
+		t.Fatalf("bookmarks.list on local audio: got err=%v", err)
+	}
+	if _, err := svc.controlBookmarks(ctx, "bookmarks.add", json.RawMessage(`{"episodeId":"`+item.ID+`","positionMs":100,"note":"x"}`)); control.ErrorCode(err) != control.CodeNotFound {
+		t.Fatalf("bookmarks.add on local audio: got err=%v", err)
+	}
+	if _, err := svc.controlBookmarks(ctx, "bookmarks.edit", json.RawMessage(`{"bookmarkId":"`+bm.ID+`","note":"tampered"}`)); control.ErrorCode(err) != control.CodeNotFound {
+		t.Fatalf("bookmarks.edit on local bookmark: got err=%v", err)
+	}
+	if _, err := svc.controlBookmarks(ctx, "bookmarks.delete", json.RawMessage(`{"bookmarkId":"`+bm.ID+`"}`)); control.ErrorCode(err) != control.CodeNotFound {
+		t.Fatalf("bookmarks.delete on local bookmark: got err=%v", err)
+	}
+
+	// CLI/MCP settings.update round-trips translation settings and rejects invalid values.
+	upd, err := svc.controlUpdateSettings(ctx, json.RawMessage(`{"patch":{"subtitleTranslationMode":"bilingual","subtitleTranslationDirection":"en-zh"}}`))
+	if err != nil {
+		t.Fatalf("controlUpdateSettings valid: %v", err)
+	}
+	if upd.Settings.SubtitleTranslationMode != "bilingual" || upd.Settings.SubtitleTranslationDirection != "en-zh" {
+		t.Fatalf("unexpected updated settings: %+v", upd.Settings)
+	}
+	if _, err := svc.controlUpdateSettings(ctx, json.RawMessage(`{"patch":{"subtitleTranslationMode":"cloud-llm"}}`)); control.ErrorCode(err) != control.CodeInvalidArgument {
+		t.Fatalf("invalid translation mode should fail with invalid_argument, got %v", err)
 	}
 }
