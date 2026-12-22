@@ -745,3 +745,35 @@ func TestLocalAudioRelocatePreservesPendingTranslations(t *testing.T) {
 		t.Fatalf("late write after removal: found=%v err=%v", found, err)
 	}
 }
+
+func TestLocalAudioLateImportCannotRestoreInvalidatedCaptions(t *testing.T) {
+	for _, action := range []string{"remove", "replace"} {
+		t.Run(action, func(t *testing.T) {
+			s, item, cues := localAudioWithCaptions(t)
+			// Capture the episode as an import would before a slow file read.
+			ep := item.ToPodcastEpisode()
+			vtt := filepath.Join(t.TempDir(), "delayed.vtt")
+			if err := os.WriteFile(vtt, []byte(podcast.FormatWebVTT(cues)), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if action == "remove" {
+				if err := s.LocalAudioRemove(item.ID); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeTestWAV(t, item.FilePath, 3)
+				if _, changed, err := s.refreshLocalAudioFile(item.ID); err != nil || !changed {
+					t.Fatalf("replacement: changed=%v err=%v", changed, err)
+				}
+			}
+
+			s.subtitleCuesHook = func(PodcastSubtitleCuesEvent) { t.Error("published invalidated cues") }
+			if _, err := s.importTranscriptForEpisode(ep, vtt); err == nil {
+				t.Error("late import succeeded")
+			}
+			if _, ok := podcast.LoadCachedOrPartialTranscript(s.podcastDataDir(), ep); ok {
+				t.Error("late import recreated cache for invalidated media")
+			}
+		})
+	}
+}

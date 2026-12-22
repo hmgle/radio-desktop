@@ -311,6 +311,9 @@ func checkLocalAudioFile(item model.LocalAudioItem) error {
 
 // validateLocalCaptionMedia rechecks the source after a slow caption operation.
 func (s *Service) validateLocalCaptionMedia(ep model.PodcastEpisode) error {
+	if op, busy := s.isLocalAudioBusy(ep.ID); busy {
+		return s.localAudioBusyErr(op)
+	}
 	current, err := s.lookupAudioEpisodeReadOnly(ep.ID)
 	if err != nil {
 		return err

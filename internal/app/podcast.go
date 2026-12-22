@@ -1605,7 +1605,15 @@ func (s *Service) importTranscriptFile(episodeID, filePath string) ([]model.Podc
 	if err != nil {
 		return nil, err
 	}
-	cues, err := podcast.ImportTranscript(s.podcastDataDir(), ep, filePath)
+	return s.importTranscriptForEpisode(ep, filePath)
+}
+
+func (s *Service) importTranscriptForEpisode(ep model.PodcastEpisode, filePath string) ([]model.PodcastTranscriptCue, error) {
+	var validate func() error
+	if model.IsLocalAudioID(ep.ID) {
+		validate = func() error { return s.validateLocalCaptionMedia(ep) }
+	}
+	cues, err := podcast.ImportTranscriptChecked(s.podcastDataDir(), ep, filePath, validate)
 	if err == nil && len(cues) > 0 {
 		s.emitSubtitleCues(PodcastSubtitleCuesEvent{
 			EpisodeID: ep.ID,

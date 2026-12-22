@@ -438,7 +438,7 @@ func saveCachedTranscript(dataDir string, ep model.PodcastEpisode, source string
 		Version: transcriptCacheVersionLegacy,
 		Media:   ep.Media(),
 		Source:  source,
-	}, cues)
+	}, cues, nil)
 }
 
 func saveCompleteASRTranscript(dataDir string, ep model.PodcastEpisode, cues []model.PodcastTranscriptCue, endMs int64, coveredWindows int) ([]model.PodcastTranscriptCue, error) {
@@ -452,10 +452,10 @@ func saveCompleteASRTranscript(dataDir string, ep model.PodcastEpisode, cues []m
 		Source:         "local-asr",
 		EndMs:          endMs,
 		CoveredWindows: coveredWindows,
-	}, cues)
+	}, cues, nil)
 }
 
-func writeTranscriptCache(dataDir string, ep model.PodcastEpisode, header transcriptCache, cues []model.PodcastTranscriptCue) ([]model.PodcastTranscriptCue, error) {
+func writeTranscriptCache(dataDir string, ep model.PodcastEpisode, header transcriptCache, cues []model.PodcastTranscriptCue, validate func() error) ([]model.PodcastTranscriptCue, error) {
 	cp := make([]model.PodcastTranscriptCue, len(cues))
 	copy(cp, cues)
 	if err := validateCues(cp); err != nil {
@@ -464,6 +464,14 @@ func writeTranscriptCache(dataDir string, ep model.PodcastEpisode, header transc
 
 	transcriptWriteMu.Lock()
 	defer transcriptWriteMu.Unlock()
+
+	// Removal updates the store before taking this same lock to clear caches.
+	// A delayed import either commits before cleanup or sees the new media.
+	if validate != nil {
+		if err := validate(); err != nil {
+			return nil, err
+		}
+	}
 
 	// A slow feed fetch must never overwrite an explicit import or valid complete local-asr result.
 	if strings.HasPrefix(header.Source, "http://") || strings.HasPrefix(header.Source, "https://") {
@@ -488,6 +496,12 @@ func writeTranscriptCache(dataDir string, ep model.PodcastEpisode, header transc
 
 // ImportTranscript parses a local UTF-8 WebVTT/SRT file and caches it bound to ep.Media().
 func ImportTranscript(dataDir string, ep model.PodcastEpisode, filePath string) ([]model.PodcastTranscriptCue, error) {
+	return ImportTranscriptChecked(dataDir, ep, filePath, nil)
+}
+
+// ImportTranscriptChecked reads and parses the input without holding the cache
+// lock. validate runs under that lock and must not call cache operations.
+func ImportTranscriptChecked(dataDir string, ep model.PodcastEpisode, filePath string, validate func() error) ([]model.PodcastTranscriptCue, error) {
 	f, err := os.Open(filePath)
 	if err != nil {
 		return nil, err
@@ -504,7 +518,11 @@ func ImportTranscript(dataDir string, ep model.PodcastEpisode, filePath string) 
 	if err != nil {
 		return nil, err
 	}
-	return saveCachedTranscript(dataDir, ep, "import", cues)
+	return writeTranscriptCache(dataDir, ep, transcriptCache{
+		Version: transcriptCacheVersionLegacy,
+		Media:   ep.Media(),
+		Source:  "import",
+	}, cues, validate)
 }
 
 // LoadCachedOrPartialTranscript returns cached full or partial local-asr cues without network I/O.
