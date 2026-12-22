@@ -225,6 +225,8 @@ See `internal/control/methods.go` for the authoritative RPC/capability/MCP/timeo
 | `internal/directory` | Radio Browser discovery, failover, bootstrap, catalog synchronization |
 | `internal/podcast` | RSS/Atom parser, Apple Podcasts directory, OPML 2.0, chapters/transcripts, progressive transcription, offline downloads, refresh scheduler |
 | `internal/speech` | Isolated `sherpa-onnx` + Silero VAD worker, SHA-256 runtime/model downloads, pure-Go audio window decoding with optional FFmpeg fallback |
+| `internal/translate` | Offline Mozilla Firefox Translations model manifest/downloads (`zstd` + dual SHA-256), CPU ISA worker selection, isolated Rust worker management, and per-cue translation cache |
+| `rust/radio-translate-worker/` | Isolated native Rust translation subprocess wrapping `fxtranslate 0.5.0` (portable + optional SIMD builds, full vocabulary) |
 | `internal/network` | Proxy routing, signed HTTP/HLS relay, authenticated loopback Range file server |
 | `internal/store` | SQLite (`schema v5`) catalog (FTS5 trigram search), podcast tables, queries, favorites, history, preferences |
 | `internal/icy` | ICY track title/artwork parsing and reconnects |
