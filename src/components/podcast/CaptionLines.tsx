@@ -5,6 +5,7 @@ export type CaptionLineMode = "current" | "currentNext" | "prevCurrent";
 
 export interface CaptionLinesProps {
   primaryText: string;
+  primarySubText?: string;
   secondaryPrevText?: string;
   secondaryNextText?: string;
   isActiveCue: boolean;
@@ -21,6 +22,7 @@ export interface CaptionLinesProps {
 
 export function CaptionLines({
   primaryText,
+  primarySubText = "",
   secondaryPrevText = "",
   secondaryNextText = "",
   isActiveCue,
@@ -64,6 +66,15 @@ export function CaptionLines({
       <p style={style} className={resolvedPrimaryClass} title={primaryText}>
         {primaryText}
       </p>
+      {primarySubText && (
+        <p
+          style={secondaryStyle ?? (style ? { ...style, fontSize: `max(12px, calc(${style.fontSize ?? "14px"} - 1px))` } : undefined)}
+          className="line-clamp-2 text-center leading-snug text-neutral-600 dark:text-neutral-300"
+          title={primarySubText}
+        >
+          {primarySubText}
+        </p>
+      )}
       {lineMode === "currentNext" && secondaryNextText && (
         <p style={secondaryStyle} className={resolvedSecondaryClass} title={secondaryNextText}>
           {secondaryNextText}

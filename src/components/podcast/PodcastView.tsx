@@ -6,6 +6,7 @@ import { PodcastDiscover } from "./PodcastDiscover";
 import { PodcastLibrary } from "./PodcastLibrary";
 import { PodcastQueue } from "./PodcastQueue";
 import { PodcastDownloads } from "./PodcastDownloads";
+import { LocalAudioView } from "./LocalAudioView";
 
 export function PodcastView() {
   const source = useRadio((s) => s.source);
@@ -20,6 +21,7 @@ export function PodcastView() {
       {source === "podcast-library" && <PodcastLibrary />}
       {source === "podcast-queue" && <PodcastQueue />}
       {source === "podcast-downloads" && <PodcastDownloads />}
+      {source === "podcast-local" && <LocalAudioView />}
     </>
   );
 }

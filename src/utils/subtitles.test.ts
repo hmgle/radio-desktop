@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   clampSubtitleFontSize,
+  computeCueKey,
+  isLocalAudioId,
   isSpeechSetupError,
   mergeSortedCues,
   normalizeSubtitleFontFamily,
+  normalizeTranslationMode,
+  resolveCueTranslationDisplay,
   SubtitleIndex,
   subtitleTextStyle,
 } from "./subtitles";
@@ -190,5 +194,46 @@ describe("SubtitleIndex interval cache parity", () => {
         expect(idx.query(t)).toEqual({ activeIndices: expectedActive, anchorIndex: expectedAnchor });
       }
     }
+  });
+});
+
+describe("translation cue key parity & display fallback", () => {
+  it("matches Go translate.CueKey SHA-256 prefix across ASCII, whitespace, and UTF-8 CJK", () => {
+    expect(computeCueKey({ startMs: 1000, endMs: 2500, text: "Hello,   world!\n" })).toBe("18bc598a2b034e35");
+    expect(computeCueKey({ startMs: 5000, endMs: 9000, text: "你好，世界！\t测试" })).toBe("1540c2c0345339e2");
+    expect(computeCueKey({ startMs: 0, endMs: 1000, text: "Open-source audio player" })).toBe("7f124c2af12235f7");
+  });
+
+  it("resolves off, bilingual, translated, and always falls back to original when untranslated", () => {
+    expect(normalizeTranslationMode("bilingual")).toBe("bilingual");
+    expect(normalizeTranslationMode("translated")).toBe("translated");
+    expect(normalizeTranslationMode("bogus")).toBe("off");
+
+    expect(resolveCueTranslationDisplay("Hello world", "你好世界", "off")).toEqual({ main: "Hello world", sub: "" });
+    expect(resolveCueTranslationDisplay("Hello world", "你好世界", "bilingual")).toEqual({
+      main: "Hello world",
+      sub: "你好世界",
+    });
+    expect(resolveCueTranslationDisplay("Hello world", "你好世界", "translated")).toEqual({
+      main: "你好世界",
+      sub: "",
+    });
+    // Missing or empty translation falls back to original text in all modes.
+    expect(resolveCueTranslationDisplay("Hello world", undefined, "bilingual")).toEqual({
+      main: "Hello world",
+      sub: "",
+    });
+    expect(resolveCueTranslationDisplay("Hello world", "  ", "translated")).toEqual({
+      main: "Hello world",
+      sub: "",
+    });
+    // Identical translated text suppresses redundant secondary line.
+    expect(resolveCueTranslationDisplay("2026", "2026", "bilingual")).toEqual({ main: "2026", sub: "" });
+  });
+
+  it("identifies local audio IDs by prefix", () => {
+    expect(isLocalAudioId("local:abc123")).toBe(true);
+    expect(isLocalAudioId("ep-1")).toBe(false);
+    expect(isLocalAudioId(undefined)).toBe(false);
   });
 });

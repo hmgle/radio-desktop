@@ -16,7 +16,8 @@
 
 - **网络电台与本地目录**：同步 [Radio Browser](https://www.radio-browser.info/) 目录到本地 SQLite，离线快速按名称、国家/地区、语言、标签、码率筛选或随机抽样（单次最多 50 台）；支持收藏、最近播放（保留已下架电台）、自定义电台、直链试听以及实时 ICY 曲名与封面。
 - **播客与离线收听**：支持 Apple Podcasts 分类搜索、19 个分类榜单与随机发现；支持 RSS/Atom（可流畅解析大型订阅源，直连受限时自动改用 Apple 目录）、Apple 链接或官网订阅；提供收件箱、继续收听、稍后收听、最近收听与队列；支持断点续传下载与本地离线播放、离线存储上限与一键清理，以及 0.5x–3.0x 倍速、章节、书签、按节目独立设置和 OPML 2.0 导入导出。
-- **实时字幕、沉浸模式与桌面字幕**：支持 RSS 源自带字幕、本地 `.vtt`/`.srt` 导入导出，以及通过独立原生 `sherpa-onnx` + Silero VAD Worker 按需运行的本地语音转写（内置 MP3、AAC-LC 等常见格式解码，无需 Python 或 `uv`）；提供悬浮实时字幕条（`C`）、窗口内大字号沉浸模式（`Z`，支持全屏与可选屏幕常亮）以及可置顶、支持鼠标穿透的独立桌面字幕窗口。
+- **实时字幕、离线双语翻译、沉浸模式与桌面字幕**：支持 RSS 源自带字幕、本地 `.vtt`/`.srt` 导入导出，以及通过独立原生 `sherpa-onnx` + Silero VAD Worker 按需运行的本地语音转写（内置 MP3、AAC-LC 等常见格式解码，无需 Python 或 `uv`）；支持通过随包内置的原生 Rust 翻译 Worker（`fxtranslate 0.5.0`）与按需下载的 Mozilla Firefox Translations `base-memory` 模型（MPL-2.0、完整词表、压缩/解压双 SHA-256 校验）进行完全离线的英↔简中字幕翻译，提供原文/双语/仅译文展示与导出；支持悬浮实时字幕条（`C`）、窗口内大字号沉浸模式（`Z`，支持全屏与可选屏幕常亮）及可置顶、鼠标穿透的独立桌面字幕窗口。
+- **本地音频播放**：在侧栏「本地音频」导入 MP3、M4A、WAV、OGG、FLAC、Opus 等本地文件即可直接播放（原件只读，绝不修改或删除，也不纳入播客下载清理），完整复用续播进度、书签、倍速、睡眠定时、本地录音转文字和离线双语字幕。
 - **桌面集成、分享链接与后台控制**：支持系统托盘、媒体键、Now Playing、睡眠定时（含本集结束停止）及 `radiodesktop://` 分享链接（自动拦截本机或内网地址，打开未知来源链接前会先显示域名供确认）。在 **Linux 与 macOS** 上可通过 `radio-desktop ctl` / `radioctl` 在后台控制播放、订阅 NDJSON 状态流与搜索本地内容（不打断当前窗口焦点），也可通过 `radio-desktop mcp` 搭配内置 [Agent Skills](docs/agent-skills.zh-CN.md)（`skills/radio-desktop-*`）接入 AI Agent。（*Windows 暂不支持本地 CLI / MCP 控制。*）
 - **网络代理、更新与个性设置**：支持自动跟随系统、手动 HTTP/HTTPS/SOCKS5 代理或直连（覆盖目录、播放、封面与曲目信息，应用后重启生效）；中英文界面、浅色/深色/跟随系统主题、键盘导航，以及面向可写目录安装的签名应用内更新。
 
@@ -75,7 +76,7 @@ flowchart LR
   Overlay["桌面悬浮字幕\n（独立窗口）"]
   Service["Go 应用服务\n目录 · 播客 · 网络 · ICY · 本地控制"]
   Storage[("本地数据\nSQLite · 离线音频 · 字幕缓存 · 模型")]
-  Worker["独立语音 Worker\n(sherpa-onnx + Silero VAD)"]
+  Worker["独立原生 Worker\nsherpa-onnx（转写）· fxtranslate（翻译）"]
   Net["外部网络服务\nRadio Browser · 音频流 · RSS / Apple · 更新"]
   Desktop["桌面与系统集成\n托盘 · 媒体键 · Now Playing · radiodesktop://"]
   Control["后台控制（Linux / macOS）\nctl / radioctl · mcp · Agent Skills"]
@@ -96,7 +97,7 @@ flowchart LR
 
 仅在参与开发、从源码运行或为其他架构自行打包时需要以下工具。
 
-- **构建工具**：**Go 1.27.3 或更新版本**与 **Bun 1.5.0**（与 CI 一致）。
+- **构建工具**：**Go 1.27.3 或更新版本**、**Bun 1.5.0**（与 CI 一致）以及 **Rust / Cargo**（用于构建随包内置的离线翻译 Worker；仅开发 Go/前端界面时可设置 `RADIO_SKIP_TRANSLATE_WORKER=1` 跳过）。
 - **平台环境**：macOS 需要 Xcode Command Line Tools（`xcode-select --install`）；Linux 需先安装上方列出的 WebKitGTK / GTK 3 / libpulse 运行库；Windows 需要 WebView2 Runtime（打包时若未安装 NSIS，MyGo 会自动下载）。
 
 在项目检出目录执行：

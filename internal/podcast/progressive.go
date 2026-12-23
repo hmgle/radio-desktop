@@ -88,8 +88,12 @@ type ProgressiveParams struct {
 	Episode          model.PodcastEpisode
 	Follower         *ProgressiveFollower
 	ResolveRemoteURL func(rawURL string) string
-	OnCues           func(reset bool, cues []model.PodcastTranscriptCue)
-	OnProgress       func(p ProgressiveProgress)
+	// Optional direct local audio file path + per-window verifier for
+	// user-imported local audio items (bypasses podcast_downloads & HTTP URLs).
+	LocalInputPath     string
+	VerifyLocalMediaFn func() error
+	OnCues             func(reset bool, cues []model.PodcastTranscriptCue)
+	OnProgress         func(p ProgressiveProgress)
 
 	// Optional test hooks overriding audio window decode and worker startup.
 	// DecodeChunkFn must follow the same speech.WindowDecoder contract:
@@ -497,8 +501,8 @@ func GenerateProgressiveTranscript(ctx context.Context, params ProgressiveParams
 		params.OnCues(true, baseline)
 	}
 
-	input := ""
-	if params.Store != nil {
+	input := params.LocalInputPath
+	if input == "" && params.Store != nil {
 		if dl, found, err := params.Store.GetPodcastDownload(ep.ID); err == nil && found {
 			if localPath := dl.OfflinePath(ep); localPath != "" {
 				input = localPath
@@ -515,6 +519,11 @@ func GenerateProgressiveTranscript(ctx context.Context, params ProgressiveParams
 			if rewritten := params.ResolveRemoteURL(input); rewritten != "" {
 				input = rewritten
 			}
+		}
+	}
+	if params.VerifyLocalMediaFn != nil {
+		if err := params.VerifyLocalMediaFn(); err != nil {
+			return nil, err
 		}
 	}
 
@@ -571,6 +580,9 @@ func GenerateProgressiveTranscript(ctx context.Context, params ProgressiveParams
 	}
 
 	checkMediaUnchanged := func() error {
+		if params.VerifyLocalMediaFn != nil {
+			return params.VerifyLocalMediaFn()
+		}
 		if params.Store == nil {
 			return nil
 		}

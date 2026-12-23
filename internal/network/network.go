@@ -166,6 +166,43 @@ func (s *Session) LocalFileURL(rootDir, filePath, contentType string) (string, e
 	return srv.fileURL(rootDir, filePath, contentType)
 }
 
+// RegisterApprovedLocalFile binds one explicitly user-selected regular audio
+// file to an authenticated loopback Range URL tied to (itemID, size, mtime).
+func (s *Session) RegisterApprovedLocalFile(itemID, filePath, contentType string, expectedSize, expectedMtimeNs int64) (string, error) {
+	if s == nil {
+		return "", errors.New("network session unavailable")
+	}
+	s.localMu.Lock()
+	if s.localClosed {
+		s.localMu.Unlock()
+		return "", errors.New("network session closed")
+	}
+	if s.local == nil {
+		srv, err := newLocalFileServer()
+		if err != nil {
+			s.localMu.Unlock()
+			return "", err
+		}
+		s.local = srv
+	}
+	srv := s.local
+	s.localMu.Unlock()
+	return srv.registerApprovedFile(itemID, filePath, contentType, expectedSize, expectedMtimeNs)
+}
+
+// RevokeApprovedLocalFile invalidates any active loopback token for itemID.
+func (s *Session) RevokeApprovedLocalFile(itemID string) {
+	if s == nil {
+		return
+	}
+	s.localMu.Lock()
+	srv := s.local
+	s.localMu.Unlock()
+	if srv != nil {
+		srv.revokeApprovedFile(itemID)
+	}
+}
+
 func (s *Session) Close() {
 	s.localMu.Lock()
 	s.localClosed = true

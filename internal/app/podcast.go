@@ -1023,8 +1023,11 @@ func (s *Service) buildPodcastPlayInfo(episodeID string, fromStart bool, overrid
 }
 
 // PodcastGetPlayInfo returns episode playback info without starting playback
-// (used to arm the last session's episode on startup).
+// (used to arm the last session's episode or local audio item on startup).
 func (s *Service) PodcastGetPlayInfo(episodeID string) (PodcastPlayInfo, error) {
+	if model.IsLocalAudioID(episodeID) {
+		return s.LocalAudioGetPlayInfo(episodeID)
+	}
 	info, _, err := s.buildPodcastPlayInfo(episodeID, false, nil)
 	return info, err
 }
@@ -1074,6 +1077,7 @@ func (s *Service) activatePodcastSession(info *PodcastPlayInfo, rawFeedImage str
 	s.mu.Unlock()
 
 	return func() {
+		s.cancelOtherTranslations(info.SessionID)
 		s.clearSleepEndForSession(info.SessionID)
 		stopSidecar(sc)
 		s.np.announce()
@@ -1085,13 +1089,19 @@ func (s *Service) activatePodcastSession(info *PodcastPlayInfo, rawFeedImage str
 // PodcastPlayEpisode selects an episode session, updates OS Now Playing, records
 // history & last-played episode, and returns playback URLs and preferences.
 func (s *Service) PodcastPlayEpisode(episodeID string, fromStart bool) (PodcastPlayInfo, error) {
+	if model.IsLocalAudioID(episodeID) {
+		return s.localAudioPlayInternal(episodeID, fromStart, nil)
+	}
 	return s.podcastPlayEpisodeInternal(episodeID, fromStart, nil)
 }
 
-// PodcastPlayEpisodeAt starts a subscribed episode at an explicit timestamp
-// (clamped to [0, duration)), clearing completed and recording any overridden
-// saved position in PreviousPositionMs.
+// PodcastPlayEpisodeAt starts a subscribed episode or local audio item at an
+// explicit timestamp (clamped to [0, duration)), clearing completed and
+// recording any overridden saved position in PreviousPositionMs.
 func (s *Service) PodcastPlayEpisodeAt(episodeID string, startAtMs int64) (PodcastPlayInfo, error) {
+	if model.IsLocalAudioID(episodeID) {
+		return s.localAudioPlayInternal(episodeID, false, &startAtMs)
+	}
 	return s.podcastPlayEpisodeInternal(episodeID, false, &startAtMs)
 }
 
@@ -1244,6 +1254,11 @@ func (s *Service) PodcastPlayTransient(req model.PodcastTransientEpisode) (Podca
 func (s *Service) saveLastEpisode(sessionID uint64, episodeID string) {
 	s.lastStationMu.Lock()
 	defer s.lastStationMu.Unlock()
+	if model.IsLocalAudioID(episodeID) {
+		if _, busy := s.isLocalAudioBusy(episodeID); busy {
+			return
+		}
+	}
 	s.mu.Lock()
 	stale := s.sessionID != sessionID
 	s.mu.Unlock()
@@ -1301,6 +1316,7 @@ func (s *Service) PodcastReportProgress(sessionID uint64, episodeID string, posi
 	if stillActive {
 		if !transient {
 			s.ensureSubtitles().follow(episodeID, expectedMedia, positionMs)
+			s.ensureTranslation().follow(episodeID, positionMs)
 		}
 		s.np.announce()
 	}
@@ -1308,9 +1324,13 @@ func (s *Service) PodcastReportProgress(sessionID uint64, episodeID string, posi
 		return nil
 	}
 	if completed {
-		_ = EventPodcastChanged.Broadcast("episodes")
-		if s.podcastMgr != nil {
-			s.podcastMgr.Wake()
+		if model.IsLocalAudioID(episodeID) {
+			_ = EventLocalAudioChanged.Broadcast(LocalAudioChangeEvent{Action: "progress", ItemID: episodeID})
+		} else {
+			_ = EventPodcastChanged.Broadcast("episodes")
+			if s.podcastMgr != nil {
+				s.podcastMgr.Wake()
+			}
 		}
 	}
 	return nil
@@ -1555,7 +1575,7 @@ func (s *Service) PodcastImportTranscriptDialog(episodeID string) ([]model.Podca
 	if s.ensureEpisodeCoordinator().IsTranscriptionActive(episodeID) {
 		return nil, podcast.ErrSubtitleBusy
 	}
-	if _, err := s.store.GetPodcastEpisode(episodeID); err != nil {
+	if _, err := s.lookupAudioEpisodeReadOnly(episodeID); err != nil {
 		return nil, err
 	}
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
@@ -1581,11 +1601,19 @@ func (s *Service) importTranscriptFile(episodeID, filePath string) ([]model.Podc
 	}
 	defer coord.Release(episodeID, podcast.OpImport)
 
-	ep, err := s.store.GetPodcastEpisode(episodeID)
+	ep, err := s.lookupAudioEpisodeReadOnly(episodeID)
 	if err != nil {
 		return nil, err
 	}
-	cues, err := podcast.ImportTranscript(s.podcastDataDir(), ep.PodcastEpisode, filePath)
+	return s.importTranscriptForEpisode(ep, filePath)
+}
+
+func (s *Service) importTranscriptForEpisode(ep model.PodcastEpisode, filePath string) ([]model.PodcastTranscriptCue, error) {
+	var validate func() error
+	if model.IsLocalAudioID(ep.ID) {
+		validate = func() error { return s.validateLocalCaptionMedia(ep) }
+	}
+	cues, err := podcast.ImportTranscriptChecked(s.podcastDataDir(), ep, filePath, validate)
 	if err == nil && len(cues) > 0 {
 		s.emitSubtitleCues(PodcastSubtitleCuesEvent{
 			EpisodeID: ep.ID,
@@ -1594,6 +1622,7 @@ func (s *Service) importTranscriptFile(episodeID, filePath string) ([]model.Podc
 			Source:    "import",
 			Complete:  true,
 		})
+		s.notifyTranslationCues(ep.ID, ep.Media(), true, cues)
 	}
 	return cues, err
 }

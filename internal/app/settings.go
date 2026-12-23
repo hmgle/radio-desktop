@@ -12,6 +12,7 @@ import (
 	"radio-desktop/internal/podcast"
 	"radio-desktop/internal/speech"
 	"radio-desktop/internal/store"
+	"radio-desktop/internal/translate"
 )
 
 // Settings contains the listener's persistent preferences. Volume stays in
@@ -41,6 +42,9 @@ type Settings struct {
 	SubtitleShowBar              bool    `json:"subtitleShowBar"`
 	SubtitleFontSize             int     `json:"subtitleFontSize"`
 	SubtitleFontFamily           string  `json:"subtitleFontFamily"`
+	SubtitleTranslationMode      string  `json:"subtitleTranslationMode"`
+	SubtitleTranslationDirection string  `json:"subtitleTranslationDirection"`
+	TranslationModelMirror       string  `json:"translationModelMirror"`
 	CaptionOverlayEnabled        bool    `json:"captionOverlayEnabled"`
 	CaptionOverlayLocked         bool    `json:"captionOverlayLocked"`
 	CaptionOverlayFontSize       int     `json:"captionOverlayFontSize"`
@@ -84,6 +88,9 @@ func defaultSettings() Settings {
 		SubtitleFfmpegPath:           "ffmpeg",
 		SubtitleFontSize:             14,
 		SubtitleFontFamily:           "system",
+		SubtitleTranslationMode:      translate.ModeOff,
+		SubtitleTranslationDirection: translate.DirectionAuto,
+		TranslationModelMirror:       "",
 		CaptionOverlayEnabled:        false,
 		CaptionOverlayLocked:         false,
 		CaptionOverlayFontSize:       28,
@@ -173,7 +180,10 @@ func (v Settings) validate() error {
 	}
 	if speech.ValidateModel(v.SubtitleModel) != nil ||
 		speech.ValidateLanguage(v.SubtitleModel, v.SubtitleLanguage) != nil ||
-		speech.ValidateMirrorURL(v.SubtitleModelMirror) != nil {
+		speech.ValidateMirrorURL(v.SubtitleModelMirror) != nil ||
+		!translate.ValidateMode(v.SubtitleTranslationMode) ||
+		!translate.ValidateDirection(v.SubtitleTranslationDirection) ||
+		translate.ValidateMirror(v.TranslationModelMirror) != nil {
 		return errInvalidSettings
 	}
 	return (network.Config{Mode: v.ProxyMode, URL: v.ProxyURL}).Validate()
@@ -279,6 +289,9 @@ func (s *Service) persistSettingsLocked(p SettingsPatch) (Settings, error) {
 	applyPtr(&next.SubtitleShowBar, p.SubtitleShowBar)
 	applyPtr(&next.SubtitleFontSize, p.SubtitleFontSize)
 	applyTrim(&next.SubtitleFontFamily, p.SubtitleFontFamily, "")
+	applyTrim(&next.SubtitleTranslationMode, p.SubtitleTranslationMode, translate.ModeOff)
+	applyTrim(&next.SubtitleTranslationDirection, p.SubtitleTranslationDirection, translate.DirectionAuto)
+	applyTrim(&next.TranslationModelMirror, p.TranslationModelMirror, "")
 	applyPtr(&next.CaptionOverlayEnabled, p.CaptionOverlayEnabled)
 	applyPtr(&next.CaptionOverlayLocked, p.CaptionOverlayLocked)
 	applyPtr(&next.CaptionOverlayFontSize, p.CaptionOverlayFontSize)
@@ -313,6 +326,12 @@ func (s *Service) notifySettings(before, next Settings) {
 			s.podcastMgr.Wake()
 		}
 		_ = EventPodcastChanged.Broadcast("storage")
+	}
+	if before.SubtitleTranslationMode != next.SubtitleTranslationMode && next.SubtitleTranslationMode == translate.ModeOff {
+		s.cancelActiveTranslation("")
+	}
+	if before.SubtitleTranslationDirection != next.SubtitleTranslationDirection && next.SubtitleTranslationMode != translate.ModeOff {
+		s.cancelActiveTranslation("")
 	}
 	if s.OnSettingsChange != nil {
 		s.OnSettingsChange(next)

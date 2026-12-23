@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/netproxy"
@@ -64,6 +65,7 @@ type subtitleController struct {
 	episodeID    string
 	media        model.PodcastEpisodeMedia
 	cancel       context.CancelFunc
+	doneCh       chan struct{}
 	follower     *podcast.ProgressiveFollower
 	state        PodcastSubtitleState
 	inFlightCues []model.PodcastTranscriptCue
@@ -501,7 +503,7 @@ func (s *Service) PodcastLoadFeedTranscript(ctx context.Context, episodeID strin
 }
 
 func (s *Service) loadTranscriptSnapshot(ctx context.Context, episodeID string, preferFeed bool) (PodcastTranscriptSnapshot, error) {
-	ep, err := s.store.GetPodcastEpisode(episodeID)
+	ep, err := s.lookupAudioEpisodeReadOnly(episodeID)
 	if err != nil {
 		return PodcastTranscriptSnapshot{}, err
 	}
@@ -523,10 +525,16 @@ func (s *Service) loadTranscriptSnapshot(ctx context.Context, episodeID string, 
 	}
 	defer coord.Release(ep.ID, podcast.OpImport)
 	var res podcast.TranscriptResult
-	if preferFeed {
-		res, err = s.ensurePodcastClient().LoadFeedTranscript(ctx, s.podcastDataDir(), ep.PodcastEpisode)
+	if model.IsLocalAudioID(ep.ID) {
+		loaded, ok := podcast.LoadCachedOrPartialTranscript(s.podcastDataDir(), ep)
+		if !ok {
+			return PodcastTranscriptSnapshot{EpisodeID: episodeID, Job: ctrl.getState()}, podcast.ErrSubtitleMissing
+		}
+		res = loaded
+	} else if preferFeed {
+		res, err = s.ensurePodcastClient().LoadFeedTranscript(ctx, s.podcastDataDir(), ep)
 	} else {
-		res, err = s.ensurePodcastClient().LoadTranscriptDetailed(ctx, s.podcastDataDir(), ep.PodcastEpisode)
+		res, err = s.ensurePodcastClient().LoadTranscriptDetailed(ctx, s.podcastDataDir(), ep)
 	}
 	if err != nil {
 		return PodcastTranscriptSnapshot{EpisodeID: episodeID, Job: ctrl.getState()}, err
@@ -566,10 +574,24 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 	}()
 
 	var ep model.PodcastEpisodeDetail
+	var localItem *model.LocalAudioItem
 	var err error
 	if protectComplete {
-		// Refresh membership and media identity after the initial disk read.
+		// Control clients remain scoped to subscribed podcasts only.
 		ep, err = s.subscribedEpisode(ctx, episodeID)
+	} else if model.IsLocalAudioID(episodeID) {
+		if op, busy := s.isLocalAudioBusy(episodeID); busy {
+			return PodcastSubtitleState{}, s.localAudioBusyErr(op)
+		}
+		refreshed, _, lerr := s.refreshLocalAudioFile(episodeID)
+		if lerr != nil {
+			return PodcastSubtitleState{}, lerr
+		}
+		if op, busy := s.isLocalAudioBusy(episodeID); busy {
+			return PodcastSubtitleState{}, s.localAudioBusyErr(op)
+		}
+		localItem = &refreshed
+		ep = refreshed.ToPodcastEpisodeDetail("Local Audio")
 	} else {
 		ep, err = s.store.GetPodcastEpisode(episodeID)
 	}
@@ -620,6 +642,7 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 		ctrl.episodeID = ""
 		ctrl.media = model.PodcastEpisodeMedia{}
 		ctrl.cancel = nil
+		ctrl.doneCh = nil
 		ctrl.follower = nil
 		ctrl.inFlightCues = nil
 		ctrl.mu.Unlock()
@@ -679,7 +702,9 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 		Status:       "loading",
 		PositionMs:   follower.PositionMs(),
 	}
+	doneCh := make(chan struct{})
 	ctrl.preparing = false
+	ctrl.doneCh = doneCh
 	ctrl.follower = follower
 	ctrl.state = initialState
 	ctrl.inFlightCues = nil
@@ -695,6 +720,7 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 
 	handedOff = true
 	go func() {
+		defer close(doneCh)
 		defer s.workers.Done()
 		defer jobCancel()
 
@@ -703,14 +729,26 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 			resolveRemote = s.network.MediaURL
 		}
 
+		var localInputPath string
+		var verifyLocalFn func() error
+		if localItem != nil {
+			expected := *localItem
+			localInputPath = expected.FilePath
+			verifyLocalFn = func() error {
+				return s.verifyLocalAudioForTranscription(ep.ID, expected)
+			}
+		}
+
 		cues, genErr := generateFn(jobCtx, podcast.ProgressiveParams{
-			DataDir:          s.podcastDataDir(),
-			Store:            s.store,
-			SpeechConfig:     cfg,
-			SpeechManager:    mgr,
-			Episode:          ep.PodcastEpisode,
-			Follower:         follower,
-			ResolveRemoteURL: resolveRemote,
+			DataDir:            s.podcastDataDir(),
+			Store:              s.store,
+			SpeechConfig:       cfg,
+			SpeechManager:      mgr,
+			Episode:            ep.PodcastEpisode,
+			Follower:           follower,
+			ResolveRemoteURL:   resolveRemote,
+			LocalInputPath:     localInputPath,
+			VerifyLocalMediaFn: verifyLocalFn,
 			OnCues: func(reset bool, batch []model.PodcastTranscriptCue) {
 				ctrl.mu.Lock()
 				if reset {
@@ -740,6 +778,7 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 					Source:    "partial",
 					Complete:  false,
 				})
+				s.notifyTranslationCues(ep.ID, ep.Media(), reset, emitBatch)
 				s.emitSubtitleState(st)
 			},
 			OnProgress: func(p podcast.ProgressiveProgress) {
@@ -764,8 +803,8 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 		var finalCuesEv PodcastSubtitleCuesEvent
 		if genErr != nil || len(cues) == 0 {
 			latestEp := ep.PodcastEpisode
-			if refreshed, rerr := s.store.GetPodcastEpisode(ep.ID); rerr == nil {
-				latestEp = refreshed.PodcastEpisode
+			if refreshed, rerr := s.lookupAudioEpisodeReadOnly(ep.ID); rerr == nil {
+				latestEp = refreshed
 			}
 			restored, ok := podcast.LoadCachedOrPartialTranscript(s.podcastDataDir(), latestEp)
 			restoredCues := restored.Cues
@@ -792,7 +831,15 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 		// 1. Emit final Reset:true cues while OpTranscription and ctrl.active are
 		// still held (and ctrl.inFlightCues is still populated), so no concurrent
 		// import or new job can race ahead and get overwritten by finalCuesEv.
-		s.emitSubtitleCues(finalCuesEv)
+		// If a local audio file changed/vanished during ASR, immediately tear down
+		// stale playback and translation without self-waiting on doneCh.
+		localStillValid := localItem == nil || (!errors.Is(genErr, podcast.ErrSubtitleChanged) && s.verifyLocalAudioForTranscription(ep.ID, *localItem) == nil)
+		if localStillValid {
+			s.emitSubtitleCues(finalCuesEv)
+			s.notifyTranslationCues(ep.ID, ep.Media(), true, finalCuesEv.Cues)
+		} else {
+			s.handleLocalAudioChangedDuringASR(ep.ID)
+		}
 
 		// 2. Release OpTranscription BEFORE clearing ctrl.active so any caller
 		// observing Status=="done"/cancelled/failed can immediately start a new
@@ -829,6 +876,7 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 		ctrl.episodeID = ""
 		ctrl.media = model.PodcastEpisodeMedia{}
 		ctrl.cancel = nil
+		ctrl.doneCh = nil
 		ctrl.follower = nil
 		ctrl.inFlightCues = nil
 		ctrl.mu.Unlock()
@@ -872,9 +920,35 @@ func (s *Service) cancelTranscription(episodeID string) (bool, error) {
 	return cancel != nil, nil
 }
 
-// PodcastSubtitleFollow updates the prioritized playback timestamp for the
-// active progressive transcription job so seeks decode immediately.
+func (s *Service) cancelAndWaitTranscription(episodeID string) {
+	ctrl := s.ensureSubtitles()
+	ctrl.mu.Lock()
+	if !ctrl.active || (episodeID != "" && ctrl.episodeID != episodeID) {
+		ctrl.mu.Unlock()
+		return
+	}
+	cancel := ctrl.cancel
+	doneCh := ctrl.doneCh
+	ctrl.cancel = nil
+	ctrl.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if doneCh != nil {
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-doneCh:
+		case <-timer.C:
+		}
+	}
+}
+
+// PodcastSubtitleFollow updates the prioritized playback timestamp for both
+// active progressive transcription AND active real-time subtitle translation
+// (including when no ASR job is running, e.g. RSS/imported/completed captions).
 func (s *Service) PodcastSubtitleFollow(episodeID string, positionMs int64) {
+	s.ensureTranslation().follow(episodeID, positionMs)
 	ctrl := s.ensureSubtitles()
 	ctrl.mu.Lock()
 	active := ctrl.active && !ctrl.preparing && ctrl.episodeID == episodeID
@@ -889,34 +963,7 @@ func (s *Service) PodcastSubtitleFollow(episodeID string, positionMs int64) {
 // PodcastExportTranscriptDialog exports an episode's loaded/partial/in-flight
 // cues to a user-selected UTF-8 .vtt or .srt file. Returns "" if cancelled.
 func (s *Service) PodcastExportTranscriptDialog(episodeID string) (string, error) {
-	ep, err := s.store.GetPodcastEpisode(episodeID)
-	if err != nil {
-		return "", err
-	}
-	var cues []model.PodcastTranscriptCue
-	if inFlight, _, ok := s.ensureSubtitles().getInFlightSnapshot(episodeID); ok && len(inFlight) > 0 {
-		cues = inFlight
-	} else if res, ok := podcast.LoadCachedOrPartialTranscript(s.podcastDataDir(), ep.PodcastEpisode); ok && len(res.Cues) > 0 {
-		cues = res.Cues
-	} else {
-		return "", podcast.ErrSubtitleMissing
-	}
-
-	defaultName := sanitizeExportName(ep.Title) + ".vtt"
-	target, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
-		DefaultPath: defaultName,
-		Filters: []mygo.FileFilter{
-			{Name: "WebVTT Subtitles (.vtt)", Extensions: []string{"vtt"}},
-			{Name: "SubRip Subtitles (.srt)", Extensions: []string{"srt"}},
-		},
-	})
-	if err != nil || target == "" {
-		return "", err
-	}
-	if err := podcast.ExportTranscript(cues, target); err != nil {
-		return "", err
-	}
-	return target, nil
+	return s.PodcastExportTranscriptWithModeDialog(episodeID, "original", "")
 }
 
 func sanitizeExportName(title string) string {

@@ -66,28 +66,49 @@ function StatusBadge({
 
 export function SubtitleSettings() {
   const { value, update } = useSettings();
-  const { doctor, doctorLoading, models, task, subtitleJob } = usePodcast(
+  const {
+    doctor,
+    doctorLoading,
+    models,
+    task,
+    subtitleJob,
+    translateDoctor,
+    translateDoctorLoading,
+    translateModels,
+    translateTask,
+  } = usePodcast(
     useShallow((s) => ({
       doctor: s.speechDoctor,
       doctorLoading: s.speechDoctorLoading,
       models: s.speechModels,
       task: s.speechTask,
       subtitleJob: s.subtitleJob,
+      translateDoctor: s.translateDoctor,
+      translateDoctorLoading: s.translateDoctorLoading,
+      translateModels: s.translateModels,
+      translateTask: s.translateTask,
     })),
   );
 
   const [threadsReset, setThreadsReset] = useState(0);
   const [segReset, setSegReset] = useState(0);
   const [mirrorReset, setMirrorReset] = useState(0);
+  const [trMirrorReset, setTrMirrorReset] = useState(0);
   const [pathsReset, setPathsReset] = useState(0);
   const [verifiedId, setVerifiedId] = useState("");
   const [verifyingId, setVerifyingId] = useState("");
+  const [verifiedTrId, setVerifiedTrId] = useState("");
+  const [verifyingTrId, setVerifyingTrId] = useState("");
   const advancedRef = useRef<HTMLDetailsElement>(null);
   const ffmpegInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     void usePodcast.getState().refreshSpeechStatus();
   }, [value.subtitleModel, value.subtitleFfmpegPath]);
+
+  useEffect(() => {
+    void usePodcast.getState().refreshTranslateStatus();
+  }, [value.translationModelMirror]);
 
   const taskRunning = Boolean(task?.running);
   useEffect(() => {
@@ -863,6 +884,232 @@ export function SubtitleSettings() {
               </div>
             </label>
           </form>
+        </div>
+
+        {/* Offline Bilingual Subtitle Translation */}
+        <div id="translation-settings" className="px-4 py-3 space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <div className="text-sm font-medium">{m.translationSectionTitle()}</div>
+              <p className="mt-0.5 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">
+                {m.translationSectionHint()}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={translateDoctorLoading}
+              onClick={() => void usePodcast.getState().refreshTranslateStatus()}
+              className={settingsControl}
+            >
+              {m.refresh()}
+            </button>
+          </div>
+
+          {translateDoctor && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-neutral-100/80 px-3 py-2 text-xs dark:bg-neutral-800/60">
+              <span className="text-neutral-500 dark:text-neutral-400">{m.translationWorkerStatus()}</span>
+              <StatusBadge
+                ok={translateDoctor.workerOk}
+                label={
+                  translateDoctor.workerOk
+                    ? `${m.subtitleReady()} (${translateDoctor.workerBackend || "scalar"})`
+                    : m.translationStatusMissingWorker()
+                }
+                title={translateDoctor.workerDetail}
+              />
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="flex items-center justify-between gap-2 text-xs">
+              <span>{m.translationMode()}</span>
+              <select
+                aria-label={m.translationMode()}
+                value={value.subtitleTranslationMode || "off"}
+                onChange={(e) => void update({ subtitleTranslationMode: e.target.value })}
+                className={settingsControl}
+              >
+                <option value="off">{m.translationModeOff()}</option>
+                <option value="bilingual">{m.translationModeBilingual()}</option>
+                <option value="translated">{m.translationModeTranslated()}</option>
+              </select>
+            </label>
+            <label className="flex items-center justify-between gap-2 text-xs">
+              <span>{m.translationDirection()}</span>
+              <select
+                aria-label={m.translationDirection()}
+                value={value.subtitleTranslationDirection || "auto"}
+                onChange={(e) => void update({ subtitleTranslationDirection: e.target.value })}
+                className={settingsControl}
+              >
+                <option value="auto">{m.translationDirAuto()}</option>
+                <option value="en-zh">{m.translationDirEnZh()}</option>
+                <option value="zh-en">{m.translationDirZhEn()}</option>
+              </select>
+            </label>
+          </div>
+
+          <div>
+            <div className="text-xs font-medium">{m.translationModelsTitle()}</div>
+            <p className="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">{m.translationModelsHint()}</p>
+            <div className="mt-2 space-y-2">
+              {translateModels.map((pack) => {
+                const trBusy = Boolean(translateTask?.running);
+                const installing = trBusy && translateTask?.packId === pack.id;
+                const trPct =
+                  installing && translateTask?.totalBytes
+                    ? Math.min(100, Math.round(((translateTask.doneBytes ?? 0) / translateTask.totalBytes) * 100))
+                    : null;
+                const packTitle =
+                  pack.id === "en-zh"
+                    ? m.translationPackEnZh()
+                    : pack.id === "zh-en"
+                      ? m.translationPackZhEn()
+                      : pack.id;
+                return (
+                  <div
+                    key={pack.id}
+                    className="rounded-xl border border-neutral-200 px-3 py-2.5 text-xs dark:border-neutral-800"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-44 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-semibold">{pack.id}</span>
+                          <span className="tabular-nums text-neutral-500">
+                            {formatBytes(pack.downloadBytes)} → {formatBytes(pack.installedBytes)}
+                          </span>
+                          <StatusBadge
+                            ok={pack.present}
+                            label={pack.present ? m.subtitleModelInstalled() : m.subtitleModelNotInstalled()}
+                          />
+                        </div>
+                        <p className="mt-1 text-neutral-500 dark:text-neutral-400">{packTitle}</p>
+                        <div className="mt-1 flex items-center gap-2 text-[11px] text-neutral-400">
+                          <span>
+                            {m.subtitleLicense()}: {pack.license}
+                          </span>
+                          {pack.licenseUrl && (
+                            <button
+                              type="button"
+                              onClick={() => void Service.openHomepage(pack.licenseUrl).catch(() => {})}
+                              className="text-[var(--accent)] hover:underline"
+                            >
+                              ↗
+                            </button>
+                          )}
+                          {pack.present && verifiedTrId === pack.id && (
+                            <span className="text-emerald-600 dark:text-emerald-400">{m.subtitleModelVerified()}</span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        {installing ? (
+                          <button
+                            type="button"
+                            onClick={() => usePodcast.getState().cancelTranslateTask()}
+                            className="rounded-lg border border-neutral-300 px-2.5 py-1 text-xs hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                          >
+                            {m.cancel()}
+                          </button>
+                        ) : !pack.present ? (
+                          <button
+                            type="button"
+                            disabled={trBusy}
+                            onClick={() => void usePodcast.getState().installTranslateModel(pack.id)}
+                            className="rounded-lg bg-[var(--accent)] px-2.5 py-1 text-xs font-medium text-white disabled:opacity-40"
+                          >
+                            {m.subtitleModelInstall()}
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              disabled={trBusy || verifyingTrId === pack.id}
+                              onClick={async () => {
+                                setVerifyingTrId(pack.id);
+                                setVerifiedTrId("");
+                                const ok = await usePodcast.getState().verifyTranslateModel(pack.id);
+                                setVerifyingTrId("");
+                                if (ok) setVerifiedTrId(pack.id);
+                              }}
+                              className="rounded-lg border border-neutral-300 px-2.5 py-1 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                            >
+                              {m.subtitleModelVerify()}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={trBusy}
+                              onClick={() => {
+                                setVerifiedTrId("");
+                                void usePodcast.getState().removeTranslateModel(pack.id);
+                              }}
+                              className="rounded-lg border border-neutral-300 px-2.5 py-1 text-xs text-red-600 hover:bg-red-50 disabled:opacity-40 dark:border-neutral-700 dark:text-red-400 dark:hover:bg-red-950/40"
+                            >
+                              {m.subtitleModelRemove()}
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    {installing && (
+                      <div className="mt-2">
+                        <div className="flex items-center justify-between text-[11px] text-neutral-500">
+                          <span>
+                            {translateTask?.file
+                              ? m.subtitleDownloadingFile(translateTask.file)
+                              : translateTask?.stage === "verify"
+                                ? m.subtitleVerifying()
+                                : m.loading()}
+                          </span>
+                          {trPct !== null && <span className="tabular-nums">{trPct}%</span>}
+                        </div>
+                        {trPct !== null && (
+                          <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-neutral-200 dark:bg-neutral-700">
+                            <div
+                              className="h-full rounded-full bg-[var(--accent)] transition-all"
+                              style={{ width: `${trPct}%` }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            {!translateTask?.running && translateTask?.stage === "failed" && translateTask.error && (
+              <p role="alert" className="mt-2 text-xs text-red-600 dark:text-red-400">
+                {errorText(translateTask.error)}
+              </p>
+            )}
+          </div>
+
+          <div>
+            <div className="text-xs font-medium">{m.translationModelMirror()}</div>
+            <p className="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">{m.translationModelMirrorHint()}</p>
+            <form
+              className="mt-1.5 flex gap-2"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const input = e.currentTarget.elements.namedItem("translationModelMirror") as HTMLInputElement;
+                await update({ translationModelMirror: input.value.trim() });
+                if (useSettings.getState().error) setTrMirrorReset((n) => n + 1);
+              }}
+            >
+              <input
+                key={`${value.translationModelMirror}-${trMirrorReset}`}
+                name="translationModelMirror"
+                type="url"
+                placeholder="https://hf-mirror.com/XXNEO/firefox-translations-models-v2/resolve/cefc51395452c9040c64ac25a9f0e31a2a8719ed/"
+                aria-label={m.translationModelMirror()}
+                defaultValue={value.translationModelMirror}
+                className={`${settingsControl} min-w-0 flex-1`}
+              />
+              <button type="submit" className={settingsControl}>
+                {m.apply()}
+              </button>
+            </form>
+          </div>
         </div>
       </SettingsGroup>
     </div>

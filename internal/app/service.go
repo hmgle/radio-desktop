@@ -25,6 +25,7 @@ import (
 	"radio-desktop/internal/podcast"
 	"radio-desktop/internal/speech"
 	"radio-desktop/internal/store"
+	"radio-desktop/internal/translate"
 )
 
 // defaultVolume matches radio-cli's default.
@@ -112,16 +113,22 @@ type Service struct {
 	podcastCoord  *podcast.EpisodeCoordinator
 	speechMgr     *speech.Manager
 	subtitles     *subtitleController
+	translateMgr  *translate.Manager
+	translation   *translationController
 
 	browseCacheMu sync.Mutex
 	browseCache   map[string]podcastBrowseCacheEntry
 
 	// Optional test hooks for deterministic concurrency & lifecycle tests.
-	subtitleCheckFn    func(ctx context.Context, cfg speech.Config) error
-	subtitleGenerateFn func(ctx context.Context, params podcast.ProgressiveParams) ([]model.PodcastTranscriptCue, error)
-	bookmarkChangeHook func(PodcastBookmarksChanged)
-	subtitleCuesHook   func(ev PodcastSubtitleCuesEvent)
-	subtitleStateHook  func(st PodcastSubtitleState)
+	subtitleCheckFn       func(ctx context.Context, cfg speech.Config) error
+	subtitleGenerateFn    func(ctx context.Context, params podcast.ProgressiveParams) ([]model.PodcastTranscriptCue, error)
+	bookmarkChangeHook    func(PodcastBookmarksChanged)
+	subtitleCuesHook      func(ev PodcastSubtitleCuesEvent)
+	subtitleStateHook     func(st PodcastSubtitleState)
+	translationUpdateHook func(ev PodcastTranslationUpdateEvent)
+	translationStateHook  func(st PodcastTranslationState)
+	translateDoctorFn     func(ctx context.Context, cfg translate.Config) translate.DoctorReport
+	translateBatchFn      func(ctx context.Context, cfg translate.Config, packID string, items []translate.BatchItem) ([]translate.BatchItem, error)
 
 	// OnUIStateChange, when set, runs after anything the tray and the
 	// menu bar show changes: the current station, its playback state or
@@ -171,6 +178,8 @@ type Service struct {
 	candidate           int
 	lastStationMu       sync.Mutex
 	podcastProgressMu   sync.Mutex // serializes session starts and progress writes before taking mu
+	localAudioOpMu      sync.Mutex
+	localAudioBusy      map[string]string // itemID -> "removing" | "mutating"; guards concurrent replay/ASR/translation during mutation
 	playbackState       string
 	control             *controlBridge
 	zenKeepAwakeActive  bool
@@ -511,7 +520,9 @@ func (s *Service) ReportStarted(uuid string) error {
 func StopPlayback(s *Service) {
 	s.mu.Lock()
 	sc := s.stopPlaybackLocked()
+	sessionID := s.sessionID
 	s.mu.Unlock()
+	s.cancelOtherTranslations(sessionID)
 	s.clearSleepEnd()
 	stopSidecar(sc)
 	s.powerChanged()
@@ -562,6 +573,7 @@ func (s *Service) ReportPlaybackState(state string, sessionID uint64) {
 	default: // idle, failed
 		sc = s.stopPlaybackLocked()
 		s.mu.Unlock()
+		s.cancelActiveTranslation("")
 		s.clearSleepEnd()
 		stopSidecar(sc)
 		s.powerChanged()
@@ -769,6 +781,7 @@ func (s *Service) selectPlayback(info *PlayInfo) error {
 	s.np.setArtURL(info.Station.Favicon)
 	s.np.setState(mygo.PlaybackPlaying)
 	s.mu.Unlock()
+	s.cancelOtherTranslations(info.SessionID)
 	s.clearSleepEnd()
 	stopSidecar(sc)
 	return nil
@@ -878,7 +891,7 @@ func hostOf(rawURL string) string {
 func validSource(source string) bool {
 	switch source {
 	case "all", "favorites", "history", "custom",
-		"podcast-subscriptions", "podcast-discover", "podcast-library", "podcast-queue", "podcast-downloads":
+		"podcast-subscriptions", "podcast-discover", "podcast-library", "podcast-queue", "podcast-downloads", "podcast-local":
 		return true
 	}
 	return false

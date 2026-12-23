@@ -32,7 +32,8 @@ export type PodcastNavSource =
   | "podcast-discover"
   | "podcast-library"
   | "podcast-queue"
-  | "podcast-downloads";
+  | "podcast-downloads"
+  | "podcast-local";
 export type Source = RadioSource | PodcastNavSource;
 export type SortKey = "popularity" | "votes" | "name" | "bitrate" | "random";
 export type MediaKind = "radio" | "podcast";
@@ -1166,6 +1167,7 @@ export const useRadio = create<RadioState>((set, get) => ({
         activeControlRequestId = null;
         player.stop();
         usePlaybackTime.getState().reset();
+        void usePodcast.getState().cancelTranslation("");
         set({
           sessionId: 0,
           sourceId: 0,
@@ -1380,6 +1382,8 @@ export const useRadio = create<RadioState>((set, get) => ({
   },
 
   playTransientPodcastEpisode: async (req) => {
+    void usePodcast.getState().cancelTranslation("");
+    usePodcast.getState().clearEpisodeTranscriptState();
     try {
       await startPodcastPlayback(
         () => Service.podcastPlayTransient(req),
@@ -1929,7 +1933,7 @@ export const useRadio = create<RadioState>((set, get) => ({
 
       const validSources: Source[] = [
         "all", "favorites", "history", "custom",
-        "podcast-subscriptions", "podcast-discover", "podcast-library", "podcast-queue", "podcast-downloads",
+        "podcast-subscriptions", "podcast-discover", "podcast-library", "podcast-queue", "podcast-downloads", "podcast-local",
       ];
       if (resume !== "off" && restore === restoreSeq) {
         const source = status.lastSource as Source;
@@ -2008,6 +2012,7 @@ export const useRadio = create<RadioState>((set, get) => ({
       } else if (activeSource === "podcast-library") void pod.loadLibrary(true);
       else if (activeSource === "podcast-queue") void pod.loadQueue();
       else if (activeSource === "podcast-downloads") void pod.loadDownloads();
+      else if (activeSource === "podcast-local") void pod.loadLocalAudio();
     } else {
       void get().refresh();
     }
@@ -2047,6 +2052,53 @@ setPodcastStoreHooks({
     const s = useRadio.getState();
     if (s.mediaKind === "podcast" && s.episode?.id === episodeId) {
       useRadio.setState({ episode: { ...s.episode, saved } });
+    }
+  },
+  onLocalAudioInvalidated: (itemId, { removed, mediaChanged }) => {
+    const s = useRadio.getState();
+    if (s.mediaKind !== "podcast" || s.episode?.id !== itemId) {
+      return;
+    }
+    // Suppress late progress writes, stop buffered WebView audio, and clear invalidated session state.
+    podcastProgressSuppressed = true;
+    podcastSessionEnded = true;
+    stopProgressTimer();
+    pendingReadySeek = null;
+    restoreSeq++;
+    playSeq++;
+    pendingPlayback = false;
+    activeControlRequestId = null;
+    player.stop();
+    usePlaybackTime.getState().reset();
+    if (removed) {
+      useRadio.setState({
+        mediaKind: "radio",
+        episode: null,
+        sessionId: 0,
+        sourceId: 0,
+        playState: "idle",
+        title: "",
+        icyName: "",
+        artworkUrl: "",
+        playbackError: "",
+        zenOpen: false,
+        nowPlayingOpen: false,
+        podcastOffline: false,
+        podcastEphemeral: false,
+        podcastSourceUrl: "",
+        podcastQueueMode: false,
+        podcastExplicitNextIds: [],
+      });
+    } else {
+      useRadio.setState({
+        sessionId: 0,
+        sourceId: 0,
+        playState: "idle",
+        playbackError: "",
+        zenOpen: false,
+        podcastSourceUrl: "",
+        ...(mediaChanged ? { episode: { ...s.episode, durationMs: 0 } } : {}),
+      });
     }
   },
 });

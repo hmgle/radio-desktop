@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { deriveCaptionSnapshot } from "../hooks/useCaptionModel";
 import { Service, events, type CaptionFrame, type PodcastSubtitleState, type PodcastTranscriptCue } from "../mygo";
+import { useSettings } from "../settings";
 import { useRadio } from "../store";
 import { usePlaybackTime } from "../stores/playbackTime";
 import { usePodcast } from "../stores/podcast";
-import { getSubtitleIndex, type SubtitleIndex } from "./subtitles";
+import { computeCueKey, getSubtitleIndex, normalizeTranslationMode, type SubtitleIndex, type TranslationDisplayMode } from "./subtitles";
 import { subscribeWithSnapshot } from "./subscribeWithSnapshot";
 
 const LOOKAHEAD_BEFORE = 2;
@@ -38,15 +39,26 @@ export function buildCaptionFrame(params: {
   error: string;
   job: PodcastSubtitleState | null;
   index?: SubtitleIndex;
+  translationMode?: TranslationDisplayMode;
+  translationEntries?: Record<string, string>;
 }): CaptionFrame {
   const index = params.index ?? getSubtitleIndex(params.cues);
+  const translationMode = params.translationMode ?? "off";
+  const translationEntries = params.translationEntries ?? {};
   const snap = deriveCaptionSnapshot(params.cues, params.positionMs, {
     episodeId: params.episodeId,
     loading: params.loading,
     error: params.error,
     job: params.job,
     index,
+    translationMode,
+    translationEntries,
   });
+  const sliced = sliceLookaheadCues(params.cues, params.positionMs, index);
+  const translatedCues =
+    translationMode === "off"
+      ? undefined
+      : sliced.map((c) => translationEntries[computeCueKey(c)]?.trim() ?? "");
   return {
     publisherId: params.publisherId,
     seq: params.seq,
@@ -59,7 +71,9 @@ export function buildCaptionFrame(params: {
       rate: Number.isFinite(params.rate) && params.rate > 0 ? params.rate : 1,
       playing: params.playing,
     },
-    cues: sliceLookaheadCues(params.cues, params.positionMs, index),
+    cues: sliced,
+    translationMode,
+    translatedCues,
   };
 }
 
@@ -93,6 +107,8 @@ export function CaptionPublisher() {
       const r = useRadio.getState();
       const pt = usePlaybackTime.getState();
       const pod = usePodcast.getState();
+      const st = useSettings.getState().value;
+      const translationMode = normalizeTranslationMode(st.subtitleTranslationMode);
       const episodeId = r.mediaKind === "podcast" && r.episode && !r.podcastEphemeral ? r.episode.id : "";
       if (episodeId && pod.transcriptEpisodeId !== episodeId && !pod.transcriptLoading && lastLoadedEpisodeId !== episodeId) {
         lastLoadedEpisodeId = episodeId;
@@ -101,6 +117,7 @@ export function CaptionPublisher() {
         lastLoadedEpisodeId = "";
       }
       const cues = episodeId && pod.transcriptEpisodeId === episodeId ? pod.transcript : [];
+      const translationEntries = episodeId && pod.translationEpisodeId === episodeId ? pod.translationEntries : {};
       const frame = buildCaptionFrame({
         publisherId,
         seq: ++seq.current,
@@ -114,6 +131,8 @@ export function CaptionPublisher() {
         error: episodeId !== "" && pod.transcriptEpisodeId === episodeId ? pod.transcriptError : "",
         job: pod.subtitleJob,
         index: getSubtitleIndex(cues),
+        translationMode,
+        translationEntries,
       });
       void Service.publishCaptionFrame?.(frame)?.catch(() => {});
     };
@@ -134,6 +153,9 @@ export function CaptionPublisher() {
     let lastTranscriptLoading = initPod.transcriptLoading;
     let lastTranscriptError = initPod.transcriptError;
     let lastSubtitleJob = initPod.subtitleJob;
+    let lastTransEntries = initPod.translationEntries;
+    let lastTransEp = initPod.translationEpisodeId;
+    let lastTransMode = useSettings.getState().value.subtitleTranslationMode;
 
     const unsubRadio = useRadio.subscribe((s) => {
       const epId = s.episode?.id ?? "";
@@ -160,13 +182,24 @@ export function CaptionPublisher() {
         p.transcriptEpisodeId !== lastTranscriptEp ||
         p.transcriptLoading !== lastTranscriptLoading ||
         p.transcriptError !== lastTranscriptError ||
-        p.subtitleJob !== lastSubtitleJob
+        p.subtitleJob !== lastSubtitleJob ||
+        p.translationEntries !== lastTransEntries ||
+        p.translationEpisodeId !== lastTransEp
       ) {
         lastTranscript = p.transcript;
         lastTranscriptEp = p.transcriptEpisodeId;
         lastTranscriptLoading = p.transcriptLoading;
         lastTranscriptError = p.transcriptError;
         lastSubtitleJob = p.subtitleJob;
+        lastTransEntries = p.translationEntries;
+        lastTransEp = p.translationEpisodeId;
+        publish();
+      }
+    });
+
+    const unsubSettings = useSettings.subscribe((s) => {
+      if (s.value.subtitleTranslationMode !== lastTransMode) {
+        lastTransMode = s.value.subtitleTranslationMode;
         publish();
       }
     });
@@ -193,6 +226,7 @@ export function CaptionPublisher() {
     return () => {
       unsubRadio();
       unsubPod();
+      unsubSettings();
       unsubTime();
       window.clearInterval(timer);
     };

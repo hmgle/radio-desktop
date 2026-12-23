@@ -206,7 +206,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS stations_fts USING fts5(
 );
 `
 
-const currentSchemaVersion = 5
+const currentSchemaVersion = 6
 
 type tokenFacetIndex struct {
 	facets  []Facet // sorted by Count DESC, Value ASC
@@ -552,6 +552,11 @@ func migrate(db *sql.DB) error {
 		}
 		if version < 5 {
 			if err := migratePodcastMedia(tx); err != nil {
+				return err
+			}
+		}
+		if version < 6 {
+			if _, err := tx.Exec(schemaV6); err != nil {
 				return err
 			}
 		}

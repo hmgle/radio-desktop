@@ -27,6 +27,9 @@ type SettingsPatch struct {
 	SubtitleShowBar              *bool    `json:"subtitleShowBar,omitempty"`
 	SubtitleFontSize             *int     `json:"subtitleFontSize,omitempty"`
 	SubtitleFontFamily           *string  `json:"subtitleFontFamily,omitempty"`
+	SubtitleTranslationMode      *string  `json:"subtitleTranslationMode,omitempty"`
+	SubtitleTranslationDirection *string  `json:"subtitleTranslationDirection,omitempty"`
+	TranslationModelMirror       *string  `json:"translationModelMirror,omitempty"`
 	CaptionOverlayEnabled        *bool    `json:"captionOverlayEnabled,omitempty"`
 	CaptionOverlayLocked         *bool    `json:"captionOverlayLocked,omitempty"`
 	CaptionOverlayFontSize       *int     `json:"captionOverlayFontSize,omitempty"`

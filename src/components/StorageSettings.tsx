@@ -58,6 +58,8 @@ export function StorageSettings() {
   const speechBytes =
     (summary?.speechModelsBytes ?? 0) + (summary?.speechRuntimeBytes ?? 0) + (summary?.speechTempBytes ?? 0);
   const transcriptBytes = summary?.transcriptCacheBytes ?? 0;
+  const translationModelsBytes = (summary?.translationModelsBytes ?? 0) + (summary?.translationTempBytes ?? 0);
+  const translationCacheBytes = summary?.translationCacheBytes ?? 0;
   const totalBytes = summary?.totalBytes ?? 0;
   const limitBytes = value.podcastMaxStorageMB > 0 ? value.podcastMaxStorageMB * 1024 * 1024 : 0;
 
@@ -65,6 +67,8 @@ export function StorageSettings() {
   const audioPct = pctOfTotal(audioBytes);
   const speechPct = pctOfTotal(speechBytes);
   const transcriptPct = pctOfTotal(transcriptBytes);
+  const translationModelsPct = pctOfTotal(translationModelsBytes);
+  const translationCachePct = pctOfTotal(translationCacheBytes);
 
   const quotaRatio = limitBytes > 0 ? audioBytes / limitBytes : 0;
   const quotaPct = limitBytes > 0 ? Math.min(100, Math.round(quotaRatio * 100)) : 0;
@@ -79,6 +83,10 @@ export function StorageSettings() {
   const transcriptCount = summary?.transcriptCacheCount ?? 0;
   const transcriptReclaimCount = summary?.transcriptReclaimCount ?? transcriptCount;
   const transcriptReclaimBytes = summary?.transcriptReclaimBytes ?? transcriptBytes;
+  const translationModelsCount = summary?.translationModelsInstalled ?? 0;
+  const translationCacheCount = summary?.translationCacheCount ?? 0;
+  const translationCacheReclaimCount = summary?.translationReclaimCount ?? translationCacheCount;
+  const translationCacheReclaimBytes = summary?.translationReclaimBytes ?? translationCacheBytes;
   const hasAnyAudio = (summary?.audioCompletedCount ?? 0) > 0 || partialCount > 0;
 
   const runCleanup = async (rule: string) => {
@@ -130,6 +138,12 @@ export function StorageSettings() {
             {speechPct > 0 && <div className="h-full bg-violet-500 transition-all" style={{ width: `${speechPct}%` }} />}
             {transcriptPct > 0 && (
               <div className="h-full bg-amber-500 transition-all" style={{ width: `${transcriptPct}%` }} />
+            )}
+            {translationModelsPct > 0 && (
+              <div className="h-full bg-emerald-500 transition-all" style={{ width: `${translationModelsPct}%` }} />
+            )}
+            {translationCachePct > 0 && (
+              <div className="h-full bg-teal-400 transition-all" style={{ width: `${translationCachePct}%` }} />
             )}
           </div>
 
@@ -190,6 +204,47 @@ export function StorageSettings() {
                 )}
               </div>
               <span className="shrink-0 font-medium tabular-nums">{formatBytes(transcriptBytes)}</span>
+            </div>
+
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 font-medium text-neutral-800 dark:text-neutral-200">
+                  <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-500" aria-hidden="true" />
+                  <span>{m.storageTranslationModels()}</span>
+                </div>
+                {summary && (
+                  <div className="mt-0.5 flex flex-wrap items-center gap-2 pl-4.5 text-[11px] text-neutral-500 dark:text-neutral-400">
+                    <span>{m.storageTranslationModelsMeta(translationModelsCount)}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        document
+                          .getElementById("translation-settings")
+                          ?.scrollIntoView?.({ behavior: "smooth", block: "start" })
+                      }
+                      className="font-medium text-[var(--accent)] hover:underline"
+                    >
+                      {m.storageManageModels()}
+                    </button>
+                  </div>
+                )}
+              </div>
+              <span className="shrink-0 font-medium tabular-nums">{formatBytes(translationModelsBytes)}</span>
+            </div>
+
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 font-medium text-neutral-800 dark:text-neutral-200">
+                  <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-teal-400" aria-hidden="true" />
+                  <span>{m.storageTranslationCache()}</span>
+                </div>
+                {summary && (
+                  <p className="mt-0.5 pl-4.5 text-[11px] text-neutral-500 dark:text-neutral-400">
+                    {m.storageTranslationCacheMeta(translationCacheCount, formatBytes(translationCacheReclaimBytes))}
+                  </p>
+                )}
+              </div>
+              <span className="shrink-0 font-medium tabular-nums">{formatBytes(translationCacheBytes)}</span>
             </div>
           </div>
 
@@ -326,6 +381,18 @@ export function StorageSettings() {
               {m.storageCleanTranscripts()}
               {transcriptReclaimCount > 0
                 ? ` (${transcriptReclaimCount} · ${formatBytes(transcriptReclaimBytes)})`
+                : ""}
+            </button>
+
+            <button
+              type="button"
+              disabled={busy || translationCacheReclaimCount === 0}
+              onClick={() => void runCleanup("translation_cache")}
+              className={settingsControl}
+            >
+              {m.storageClearTranslationCache()}
+              {translationCacheReclaimCount > 0
+                ? ` (${translationCacheReclaimCount} · ${formatBytes(translationCacheReclaimBytes)})`
                 : ""}
             </button>
 

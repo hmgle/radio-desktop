@@ -18,14 +18,16 @@ type CaptionClock struct {
 
 // CaptionFrame is pushed from the main window to the overlay window via Go.
 type CaptionFrame struct {
-	PublisherID uint64                       `json:"publisherId"`
-	Seq         uint64                       `json:"seq"`
-	EpisodeID   string                       `json:"episodeId"`
-	Title       string                       `json:"title"`
-	Status      string                       `json:"status"` // idle|loading|noSubtitles|loadingModel|generating|waiting|ready|error
-	ProgressPct *int                         `json:"progressPct,omitempty"`
-	Clock       CaptionClock                 `json:"clock"`
-	Cues        []model.PodcastTranscriptCue `json:"cues"`
+	PublisherID     uint64                       `json:"publisherId"`
+	Seq             uint64                       `json:"seq"`
+	EpisodeID       string                       `json:"episodeId"`
+	Title           string                       `json:"title"`
+	Status          string                       `json:"status"` // idle|loading|noSubtitles|loadingModel|generating|waiting|ready|error
+	ProgressPct     *int                         `json:"progressPct,omitempty"`
+	Clock           CaptionClock                 `json:"clock"`
+	Cues            []model.PodcastTranscriptCue `json:"cues"`
+	TranslationMode string                       `json:"translationMode,omitempty"` // off|bilingual|translated
+	TranslatedCues  []string                     `json:"translatedCues,omitempty"`
 }
 
 // OverlayStateEvent notifies pages whether the desktop caption overlay is open and locked.
@@ -144,7 +146,10 @@ func DefaultOverlayBounds(workArea mygo.Rectangle) mygo.Rectangle {
 	if workArea.Width > 0 && w > workArea.Width-32 {
 		w = max(320, workArea.Width-32)
 	}
-	h := 112
+	h := 148
+	if workArea.Height > 0 && h > workArea.Height-32 {
+		h = max(72, workArea.Height-32)
+	}
 	x := workArea.X + (workArea.Width-w)/2
 	y := workArea.Y + workArea.Height - h - 48
 	if y < workArea.Y {

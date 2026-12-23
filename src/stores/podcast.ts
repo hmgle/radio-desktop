@@ -4,6 +4,9 @@ import {
   events,
   type DoctorReport,
   type DownloadProgressEvent,
+  type LocalAudioChangeEvent,
+  type LocalAudioImportReport,
+  type LocalAudioItem,
   type ModelInfo,
   type PodcastBookmark,
   type PodcastCategory,
@@ -23,13 +26,19 @@ import {
   type PodcastSubtitleCuesEvent,
   type PodcastSubtitleState,
   type PodcastTranscriptCue,
+  type PodcastTranslationState,
+  type PodcastTranslationUpdateEvent,
   type StorageCleanupResult,
   type StorageSummary,
   type TaskProgress,
+  type TranslateDoctorReport,
+  type TranslateModelInfo,
+  type TranslateTaskProgress,
 } from "../mygo";
+import { useSettings } from "../settings";
 import { notifyError } from "../notifications";
 import { callWithSignal, isAbortError } from "../cancellable";
-import { isSpeechSetupError, mergeSortedCues } from "../utils/subtitles";
+import { isSpeechSetupError, mergeSortedCues, normalizeTranslationMode } from "../utils/subtitles";
 
 export type PodcastLibraryView = "inbox" | "continue" | "saved" | "history" | "all";
 export type PodcastStatusFilter = "all" | "unplayed" | "progress" | "played";
@@ -196,6 +205,7 @@ interface PodcastState {
   bookmarksLoading: boolean;
   transcriptEpisodeId: string;
   transcript: PodcastTranscriptCue[];
+  transcriptVersion: number;
   transcriptSource: string;
   transcriptComplete: boolean;
   transcriptLoading: boolean;
@@ -207,6 +217,25 @@ interface PodcastState {
   speechDoctorLoading: boolean;
   speechModels: ModelInfo[];
   speechTask: TaskProgress | null;
+
+  // Offline subtitle translation state & model management
+  translationEpisodeId: string;
+  translationPackId: string;
+  translationGen: number;
+  translationUpdateRev: number;
+  translationEntries: Record<string, string>;
+  translationJob: PodcastTranslationState | null;
+  translateDoctor: TranslateDoctorReport | null;
+  translateDoctorLoading: boolean;
+  translateModels: TranslateModelInfo[];
+  translateTask: TranslateTaskProgress | null;
+
+  // User-imported local audio files
+  localAudioItems: LocalAudioItem[];
+  localAudioLoading: boolean;
+  localAudioQuery: string;
+  localAudioStatus: PodcastStatusFilter;
+  localAudioSort: "newest" | "oldest" | "title" | "recent";
 
   // OPML import summary
   opmlImporting: boolean;
@@ -283,9 +312,29 @@ interface PodcastState {
   loadTranscript: (episodeId: string, opts?: { preferFeed?: boolean }) => Promise<void>;
   importTranscriptDialog: (episodeId: string) => Promise<void>;
   exportTranscriptDialog: (episodeId: string) => Promise<string>;
+  exportTranscriptWithModeDialog: (episodeId: string, mode: "original" | "bilingual" | "translated", directionOverride?: string) => Promise<string>;
   startTranscription: (episodeId: string, startPositionMs?: number) => Promise<boolean>;
   cancelTranscription: (episodeId?: string) => Promise<void>;
   followSubtitlePosition: (episodeId: string, positionMs: number) => void;
+
+  loadTranslations: (episodeId: string, directionOverride?: string) => Promise<void>;
+  startTranslation: (episodeId: string, positionMs?: number, directionOverride?: string) => Promise<void>;
+  syncTranslation: (episodeId: string, positionMs?: number, opts?: { force?: boolean }) => Promise<void>;
+  cancelTranslation: (episodeId?: string) => Promise<void>;
+  clearEpisodeTranscriptState: (onlyEpisodeId?: string) => void;
+  refreshTranslateStatus: () => Promise<void>;
+  installTranslateModel: (packId: string) => Promise<boolean>;
+  verifyTranslateModel: (packId: string) => Promise<boolean>;
+  removeTranslateModel: (packId: string) => Promise<boolean>;
+  cancelTranslateTask: () => void;
+
+  loadLocalAudio: () => Promise<void>;
+  setLocalAudioFilter: (patch: Partial<Pick<PodcastState, "localAudioQuery" | "localAudioStatus" | "localAudioSort">>) => void;
+  importLocalAudioDialog: () => Promise<LocalAudioImportReport | null>;
+  importLocalAudioPaths: (paths: string[]) => Promise<LocalAudioImportReport | null>;
+  relocateLocalAudioDialog: (itemId: string) => Promise<LocalAudioItem | null>;
+  removeLocalAudio: (itemId: string) => Promise<void>;
+  markLocalAudio: (itemId: string, played: boolean) => Promise<void>;
 
   refreshSpeechStatus: () => Promise<void>;
   prepareSpeech: (modelId?: string) => Promise<boolean>;
@@ -315,12 +364,16 @@ let showSettingsReadSeq = 0;
 let chaptersSeq = 0;
 let bookmarksSeq = 0;
 let transcriptSeq = 0;
+let translationReqSeq = 0;
+let lastTranslationSyncKey = "";
 let speechDoctorSeq = 0;
 let speechModelsSeq = 0;
 let speechTaskSeq = 0;
 let queueSeq = 0;
 let queueClearGen = 0;
 let downloadsSeq = 0;
+let localAudioLoadSeq = 0;
+let localAudioSearchTimer: ReturnType<typeof setTimeout> | null = null;
 let storageSeq = 0;
 let storageInFlight: Promise<void> | null = null;
 let storageFollowUp = false;
@@ -530,6 +583,7 @@ interface PodcastStoreHooks {
   onQueueRemoved?: (episodeId: string) => void;
   onQueueCleared?: () => void;
   onEpisodeSaved?: (episodeId: string, saved: boolean) => void;
+  onLocalAudioInvalidated?: (itemId: string, opts: { removed: boolean; mediaChanged: boolean }) => void;
 }
 let storeHooks: PodcastStoreHooks = {};
 
@@ -1014,6 +1068,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   bookmarksLoading: false,
   transcriptEpisodeId: "",
   transcript: [],
+  transcriptVersion: 0,
   transcriptSource: "",
   transcriptComplete: false,
   transcriptLoading: false,
@@ -1024,6 +1079,23 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   speechDoctorLoading: false,
   speechModels: [],
   speechTask: null,
+
+  translationEpisodeId: "",
+  translationPackId: "",
+  translationGen: 0,
+  translationUpdateRev: 0,
+  translationEntries: {},
+  translationJob: null,
+  translateDoctor: null,
+  translateDoctorLoading: false,
+  translateModels: [],
+  translateTask: null,
+
+  localAudioItems: [],
+  localAudioLoading: false,
+  localAudioQuery: "",
+  localAudioStatus: "all",
+  localAudioSort: "newest",
 
   opmlImporting: false,
   lastOpmlReport: null,
@@ -1071,6 +1143,13 @@ export const usePodcast = create<PodcastState>((set, get) => ({
         refreshSpeechResources(s);
         return;
       }
+      if (reason === "translation") {
+        void s.refreshTranslateStatus();
+        if (s.storageSummary !== null || s.storageLoading || storageInFlight !== null) {
+          void s.loadStorageSummary({ force: true });
+        }
+        return;
+      }
       const isQueueChange = reason === "queue" || reason === "queue_cleared";
       if (reason === "queue_cleared") {
         queueClearGen++;
@@ -1103,6 +1182,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
           pendingIncremental = null;
           return {
             transcript: [...(ev.cues ?? [])],
+            transcriptVersion: s.transcriptVersion + 1,
             transcriptSource: ev.source ?? "",
             transcriptComplete: Boolean(ev.complete),
             transcriptLoading: false,
@@ -1155,6 +1235,105 @@ export const usePodcast = create<PodcastState>((set, get) => ({
         refreshSpeechResources(get());
       }
     });
+    events.podcastTranslationUpdate?.on((ev: PodcastTranslationUpdateEvent) => {
+      set((s) => {
+        if (s.transcriptEpisodeId && s.transcriptEpisodeId !== ev.episodeId) return s;
+        const evGen = ev.generation ?? 0;
+        const evRev = ev.revision ?? 0;
+        if (evGen > 0 && s.translationGen > 0 && evGen < s.translationGen) return s;
+        if (evGen > 0 && evGen === s.translationGen && evRev > 0 && evRev < s.translationUpdateRev) return s;
+
+        const nextGen = Math.max(s.translationGen, evGen);
+        const nextRev = evGen > s.translationGen ? evRev : Math.max(s.translationUpdateRev, evRev);
+        if (ev.reset || (evGen > 0 && evGen > s.translationGen)) {
+          return {
+            translationEpisodeId: ev.episodeId,
+            translationPackId: ev.packId ?? "",
+            translationGen: nextGen,
+            translationUpdateRev: nextRev,
+            translationEntries: { ...(ev.entries ?? {}) },
+          };
+        }
+        const sameTarget = s.translationEpisodeId === ev.episodeId && (!ev.packId || s.translationPackId === ev.packId);
+        return {
+          translationEpisodeId: ev.episodeId,
+          translationPackId: ev.packId || s.translationPackId,
+          translationGen: nextGen,
+          translationUpdateRev: nextRev,
+          translationEntries: sameTarget ? { ...s.translationEntries, ...(ev.entries ?? {}) } : { ...(ev.entries ?? {}) },
+        };
+      });
+    });
+    events.podcastTranslationState?.on((st: PodcastTranslationState) => {
+      set((s) => {
+        const nextGen = st.generation ?? 0;
+        const nextRev = st.revision ?? 0;
+        if (nextGen > 0 && s.translationGen > 0 && nextGen < s.translationGen) {
+          return s;
+        }
+        const curGen = s.translationJob?.generation ?? 0;
+        const curRev = s.translationJob?.revision ?? 0;
+        if (nextGen > 0 && curGen > 0) {
+          if (nextGen < curGen || (nextGen === curGen && nextRev > 0 && nextRev < curRev)) {
+            return s;
+          }
+        } else if (curRev > 0 && nextRev > 0 && nextRev < curRev) {
+          return s;
+        }
+        return {
+          translationGen: Math.max(s.translationGen, nextGen),
+          translationJob: st,
+        };
+      });
+    });
+    events.translateTaskProgress?.on((progress: TranslateTaskProgress) => {
+      set((s) => {
+        if (s.translateTask && (progress.revision ?? 0) > 0 && (s.translateTask.revision ?? 0) > (progress.revision ?? 0)) {
+          return s;
+        }
+        return { translateTask: progress };
+      });
+      if (!progress.running && ["done", "failed", "cancelled"].includes(progress.stage ?? "")) {
+        void get().refreshTranslateStatus();
+        const st = get();
+        if (st.storageSummary !== null || st.storageLoading || storageInFlight !== null) {
+          void st.loadStorageSummary({ force: true });
+        }
+        if (progress.stage === "done" && normalizeTranslationMode(useSettings.getState().value.subtitleTranslationMode) !== "off") {
+          const epId = st.transcriptEpisodeId;
+          if (epId && !epId.startsWith("ephemeral:") && st.transcript.length > 0) {
+            void st.syncTranslation(epId, -1, { force: true });
+          }
+        }
+      }
+    });
+    events.localAudioChanged?.on((ev: LocalAudioChangeEvent | string) => {
+      const action = typeof ev === "string" ? ev : ev?.action;
+      const itemId = typeof ev === "string" ? "" : (ev?.itemId ?? "");
+      const mediaChanged = typeof ev === "string" ? false : Boolean(ev?.mediaChanged);
+      if (itemId && (action === "removed" || action === "modified" || action === "relocated")) {
+        const removed = action === "removed";
+        storeHooks.onLocalAudioInvalidated?.(itemId, { removed, mediaChanged: removed || mediaChanged });
+        if (removed || mediaChanged) {
+          get().clearEpisodeTranscriptState(itemId);
+        }
+      }
+      void get().loadLocalAudio();
+    });
+    void Service.podcastGetTranslationState?.()
+      .then((st) => {
+        if (st && st.status && st.status !== "idle") {
+          set((s) => {
+            const nextGen = st.generation ?? 0;
+            if (nextGen > 0 && s.translationGen > 0 && nextGen < s.translationGen) return s;
+            return {
+              translationGen: Math.max(s.translationGen, nextGen),
+              translationJob: st,
+            };
+          });
+        }
+      })
+      .catch(() => {});
     void Service.podcastGetSubtitleState?.()
       .then((st) => {
         if (st && st.status && st.status !== "idle") {
@@ -2148,12 +2327,18 @@ export const usePodcast = create<PodcastState>((set, get) => ({
         const mergedCues = extras.length > 0 ? mergeSortedCues(baseCues, extras) : baseCues;
         set((s) => ({
           transcript: mergedCues,
+          transcriptVersion: s.transcriptVersion + 1,
           transcriptSource: snap.source ?? "",
           transcriptComplete: Boolean(incComplete || (snap.complete && extras.length === 0)),
           transcriptLoading: false,
           transcriptError: "",
           subtitleJob: mergeSubtitleJob(s.subtitleJob, snap.job ?? null),
         }));
+        if (mergedCues.length > 0 && normalizeTranslationMode(useSettings.getState().value.subtitleTranslationMode) !== "off") {
+          void get().syncTranslation(episodeId, -1);
+        } else {
+          void get().loadTranslations(episodeId);
+        }
       } else {
         const transcript = await callWithSignal(Service.podcastLoadTranscript, ctrl.signal, episodeId);
         if (ctrl.signal.aborted || seq !== transcriptSeq || get().transcriptEpisodeId !== episodeId) return;
@@ -2200,13 +2385,17 @@ export const usePodcast = create<PodcastState>((set, get) => ({
         transcriptAbort = null;
         pendingIncremental = null;
         transcriptSeq++;
-        set({
+        set((s) => ({
           transcript: cues,
+          transcriptVersion: s.transcriptVersion + 1,
           transcriptSource: "import",
           transcriptComplete: true,
           transcriptLoading: false,
           transcriptError: "",
-        });
+        }));
+        if (normalizeTranslationMode(useSettings.getState().value.subtitleTranslationMode) !== "off") {
+          void get().syncTranslation(episodeId, -1, { force: true });
+        }
       }
     } catch (e) {
       notifyError(e);
@@ -2216,6 +2405,15 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   exportTranscriptDialog: async (episodeId) => {
     try {
       return await Service.podcastExportTranscriptDialog(episodeId);
+    } catch (e) {
+      notifyError(e);
+      return "";
+    }
+  },
+
+  exportTranscriptWithModeDialog: async (episodeId, mode, directionOverride = "") => {
+    try {
+      return await Service.podcastExportTranscriptWithModeDialog(episodeId, mode, directionOverride);
     } catch (e) {
       notifyError(e);
       return "";
@@ -2281,11 +2479,334 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   },
 
   followSubtitlePosition: (episodeId, positionMs) => {
-    const job = get().subtitleJob;
-    if (!job || job.episodeId !== episodeId || (job.status !== "loading" && job.status !== "generating")) {
+    const asrJob = get().subtitleJob;
+    const asrActive =
+      Boolean(asrJob && asrJob.episodeId === episodeId && (asrJob.status === "loading" || asrJob.status === "generating"));
+    const trJob = get().translationJob;
+    const trActive =
+      Boolean(trJob && trJob.episodeId === episodeId && (trJob.status === "loading" || trJob.status === "translating"));
+    if (!asrActive && !trActive) {
       return;
     }
     void Service.podcastSubtitleFollow?.(episodeId, Math.max(0, Math.round(positionMs))).catch(() => {});
+  },
+
+  loadTranslations: async (episodeId, directionOverride = "") => {
+    if (!episodeId || typeof Service.podcastLoadTranslationSnapshot !== "function") return;
+    const reqSeq = ++translationReqSeq;
+    try {
+      const snap = await Service.podcastLoadTranslationSnapshot(episodeId, directionOverride);
+      if (reqSeq !== translationReqSeq) return;
+      const curEp = get().transcriptEpisodeId;
+      if (curEp && curEp !== episodeId) return;
+      set((s) => {
+        const snapGen = snap.generation ?? snap.job?.generation ?? 0;
+        if (snapGen > 0 && s.translationGen > 0 && snapGen < s.translationGen) return s;
+        return {
+          translationEpisodeId: snap.episodeId || episodeId,
+          translationPackId: snap.packId ?? "",
+          translationGen: Math.max(s.translationGen, snapGen),
+          translationUpdateRev: snapGen > s.translationGen ? 0 : s.translationUpdateRev,
+          translationEntries: { ...(snap.entries ?? {}) },
+          translationJob: snap.job ?? s.translationJob,
+        };
+      });
+    } catch {
+      // Fall back silently to original captions.
+    }
+  },
+
+  startTranslation: async (episodeId, positionMs = -1, directionOverride = "") => {
+    if (!episodeId || episodeId.startsWith("ephemeral:") || typeof Service.podcastStartTranslation !== "function") return;
+    const reqSeq = ++translationReqSeq;
+    try {
+      const st = await Service.podcastStartTranslation(episodeId, Math.round(positionMs), directionOverride);
+      if (reqSeq !== translationReqSeq) return;
+      if (normalizeTranslationMode(useSettings.getState().value.subtitleTranslationMode) === "off") return;
+      const curEp = get().transcriptEpisodeId;
+      if (curEp && curEp !== episodeId) return;
+      set((s) => {
+        const nextGen = st.generation ?? 0;
+        const nextRev = st.revision ?? 0;
+        if (nextGen > 0 && s.translationGen > 0 && nextGen < s.translationGen) return s;
+        const curGen = s.translationJob?.generation ?? 0;
+        const curRev = s.translationJob?.revision ?? 0;
+        if (nextGen > 0 && curGen > 0) {
+          if (nextGen < curGen || (nextGen === curGen && nextRev > 0 && nextRev < curRev)) {
+            return s;
+          }
+        } else if (curRev > 0 && nextRev > 0 && nextRev < curRev) {
+          return s;
+        }
+        return {
+          translationGen: Math.max(s.translationGen, nextGen),
+          translationJob: st,
+        };
+      });
+    } catch (e) {
+      if (reqSeq === translationReqSeq) {
+        lastTranslationSyncKey = "";
+      }
+      if (!String(e).includes("context canceled")) notifyError(e);
+    }
+  },
+
+  syncTranslation: async (episodeId, positionMs = -1, opts) => {
+    const mode = normalizeTranslationMode(useSettings.getState().value.subtitleTranslationMode);
+    const direction = useSettings.getState().value.subtitleTranslationDirection || "auto";
+    if (!episodeId || episodeId.startsWith("ephemeral:")) {
+      lastTranslationSyncKey = "";
+      await get().cancelTranslation("");
+      return;
+    }
+    if (mode === "off") {
+      lastTranslationSyncKey = "";
+      const job = get().translationJob;
+      if (job && job.episodeId === episodeId && (job.status === "loading" || job.status === "translating")) {
+        await get().cancelTranslation(episodeId);
+      }
+      return;
+    }
+    const st = get();
+    const hasCues = st.transcriptEpisodeId === episodeId && st.transcript.length > 0;
+    const asrActive =
+      st.subtitleJob?.episodeId === episodeId &&
+      (st.subtitleJob.status === "loading" || st.subtitleJob.status === "generating");
+    if (!hasCues && !asrActive) {
+      return;
+    }
+    const syncKey = `${episodeId}|${mode}|${direction}|${st.transcriptVersion}`;
+    const job = st.translationJob;
+    const jobHealthy =
+      job?.episodeId === episodeId &&
+      (job.status === "loading" || job.status === "translating" || job.status === "done");
+    if (!opts?.force && lastTranslationSyncKey === syncKey && (jobHealthy || !job)) {
+      return;
+    }
+    lastTranslationSyncKey = syncKey;
+    await get().startTranslation(episodeId, positionMs, direction);
+  },
+
+  cancelTranslation: async (episodeId = "") => {
+    translationReqSeq++;
+    lastTranslationSyncKey = "";
+    try {
+      await Service.podcastCancelTranslation?.(episodeId);
+    } catch {
+      // Ignore cancel errors.
+    }
+  },
+
+  clearEpisodeTranscriptState: (onlyEpisodeId) => {
+    const s = get();
+    if (onlyEpisodeId) {
+      const matchTranscript = s.transcriptEpisodeId === onlyEpisodeId;
+      const matchTranslation = s.translationEpisodeId === onlyEpisodeId || s.translationJob?.episodeId === onlyEpisodeId;
+      const matchSubJob = s.subtitleJob?.episodeId === onlyEpisodeId;
+      const matchBookmarks = s.bookmarksEpisodeId === onlyEpisodeId;
+      const matchChapters = s.chaptersEpisodeId === onlyEpisodeId;
+      if (!matchTranscript && !matchTranslation && !matchSubJob && !matchBookmarks && !matchChapters) {
+        return;
+      }
+      if (matchTranscript) {
+        transcriptAbort?.abort();
+        transcriptAbort = null;
+        pendingIncremental = null;
+        transcriptSeq++;
+      }
+      if (matchTranslation) {
+        translationReqSeq++;
+        lastTranslationSyncKey = "";
+      }
+      set((cur) => ({
+        transcriptEpisodeId: cur.transcriptEpisodeId === onlyEpisodeId ? "" : cur.transcriptEpisodeId,
+        transcript: cur.transcriptEpisodeId === onlyEpisodeId ? [] : cur.transcript,
+        transcriptVersion: cur.transcriptEpisodeId === onlyEpisodeId ? cur.transcriptVersion + 1 : cur.transcriptVersion,
+        transcriptSource: cur.transcriptEpisodeId === onlyEpisodeId ? "" : cur.transcriptSource,
+        transcriptComplete: cur.transcriptEpisodeId === onlyEpisodeId ? false : cur.transcriptComplete,
+        transcriptLoading: cur.transcriptEpisodeId === onlyEpisodeId ? false : cur.transcriptLoading,
+        transcriptError: cur.transcriptEpisodeId === onlyEpisodeId ? "" : cur.transcriptError,
+        subtitleJob: cur.subtitleJob?.episodeId === onlyEpisodeId ? null : cur.subtitleJob,
+        translationEpisodeId: cur.translationEpisodeId === onlyEpisodeId ? "" : cur.translationEpisodeId,
+        translationPackId: cur.translationEpisodeId === onlyEpisodeId ? "" : cur.translationPackId,
+        translationEntries: cur.translationEpisodeId === onlyEpisodeId ? {} : cur.translationEntries,
+        translationJob: cur.translationJob?.episodeId === onlyEpisodeId ? null : cur.translationJob,
+        bookmarksEpisodeId: cur.bookmarksEpisodeId === onlyEpisodeId ? "" : cur.bookmarksEpisodeId,
+        bookmarks: cur.bookmarksEpisodeId === onlyEpisodeId ? [] : cur.bookmarks,
+        chaptersEpisodeId: cur.chaptersEpisodeId === onlyEpisodeId ? "" : cur.chaptersEpisodeId,
+        chapters: cur.chaptersEpisodeId === onlyEpisodeId ? [] : cur.chapters,
+      }));
+      return;
+    }
+    transcriptAbort?.abort();
+    transcriptAbort = null;
+    pendingIncremental = null;
+    transcriptSeq++;
+    translationReqSeq++;
+    lastTranslationSyncKey = "";
+    set((cur) => ({
+      transcriptEpisodeId: "",
+      transcript: [],
+      transcriptVersion: cur.transcriptVersion + 1,
+      transcriptSource: "",
+      transcriptComplete: false,
+      transcriptLoading: false,
+      transcriptError: "",
+      translationEpisodeId: "",
+      translationPackId: "",
+      translationEntries: {},
+      translationJob: null,
+    }));
+  },
+
+  refreshTranslateStatus: async () => {
+    set({ translateDoctorLoading: true });
+    try {
+      const [doc, models, task] = await Promise.all([
+        Service.translateDoctor?.().catch(() => null),
+        Service.translateListModels?.().catch(() => null),
+        Service.translateGetTaskProgress?.().catch(() => null),
+      ]);
+      set((s) => ({
+        translateDoctor: doc ?? s.translateDoctor,
+        translateModels: models ?? s.translateModels,
+        translateTask: task ?? s.translateTask,
+        translateDoctorLoading: false,
+      }));
+    } catch {
+      set({ translateDoctorLoading: false });
+    }
+  },
+
+  installTranslateModel: async (packId) => {
+    try {
+      await Service.translateInstallModel(packId);
+      await get().refreshTranslateStatus();
+      return true;
+    } catch (e) {
+      if (!String(e).includes("context canceled")) notifyError(e);
+      return false;
+    }
+  },
+
+  verifyTranslateModel: async (packId) => {
+    try {
+      await Service.translateVerifyModel(packId);
+      return true;
+    } catch (e) {
+      notifyError(e);
+      return false;
+    }
+  },
+
+  removeTranslateModel: async (packId) => {
+    try {
+      await Service.translateRemoveModel(packId);
+      await get().refreshTranslateStatus();
+      return true;
+    } catch (e) {
+      notifyError(e);
+      return false;
+    }
+  },
+
+  cancelTranslateTask: () => {
+    void Service.translateCancelTask?.().catch(() => {});
+  },
+
+  loadLocalAudio: async () => {
+    if (typeof Service.localAudioList !== "function") return;
+    if (localAudioSearchTimer !== null) {
+      clearTimeout(localAudioSearchTimer);
+      localAudioSearchTimer = null;
+    }
+    const seq = ++localAudioLoadSeq;
+    const { localAudioQuery, localAudioStatus, localAudioSort } = get();
+    set({ localAudioLoading: true });
+    try {
+      const items = await Service.localAudioList(localAudioQuery, localAudioStatus, localAudioSort);
+      if (seq !== localAudioLoadSeq) return;
+      set({ localAudioItems: items ?? [], localAudioLoading: false });
+    } catch (e) {
+      if (seq !== localAudioLoadSeq) return;
+      set({ localAudioLoading: false });
+      notifyError(e);
+    }
+  },
+
+  setLocalAudioFilter: (patch) => {
+    set(patch);
+    if (localAudioSearchTimer !== null) {
+      clearTimeout(localAudioSearchTimer);
+      localAudioSearchTimer = null;
+    }
+    const queryOnly =
+      patch.localAudioQuery !== undefined &&
+      patch.localAudioStatus === undefined &&
+      patch.localAudioSort === undefined;
+    if (queryOnly) {
+      localAudioSearchTimer = setTimeout(() => {
+        localAudioSearchTimer = null;
+        void get().loadLocalAudio();
+      }, 180);
+      return;
+    }
+    void get().loadLocalAudio();
+  },
+
+  importLocalAudioDialog: async () => {
+    try {
+      const rep = await Service.localAudioImportDialog();
+      await get().loadLocalAudio();
+      return rep;
+    } catch (e) {
+      notifyError(e);
+      return null;
+    }
+  },
+
+  importLocalAudioPaths: async (paths) => {
+    if (!paths.length) return null;
+    try {
+      const rep = await Service.localAudioImportPaths(paths);
+      await get().loadLocalAudio();
+      return rep;
+    } catch (e) {
+      notifyError(e);
+      return null;
+    }
+  },
+
+  relocateLocalAudioDialog: async (itemId) => {
+    try {
+      const item = await Service.localAudioRelocateDialog(itemId);
+      await get().loadLocalAudio();
+      return item?.id ? item : null;
+    } catch (e) {
+      notifyError(e);
+      return null;
+    }
+  },
+
+  removeLocalAudio: async (itemId) => {
+    try {
+      // Stop any buffered playback & suppress late progress flushes immediately.
+      storeHooks.onLocalAudioInvalidated?.(itemId, { removed: true, mediaChanged: true });
+      get().clearEpisodeTranscriptState(itemId);
+      await Service.localAudioRemove(itemId);
+      await get().loadLocalAudio();
+    } catch (e) {
+      notifyError(e);
+    }
+  },
+
+  markLocalAudio: async (itemId, played) => {
+    try {
+      await Service.localAudioMark(itemId, played);
+      await get().loadLocalAudio();
+    } catch (e) {
+      notifyError(e);
+    }
   },
 
   refreshSpeechStatus: async () => {

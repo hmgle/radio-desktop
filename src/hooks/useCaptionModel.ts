@@ -1,11 +1,20 @@
 import { useEffect, useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
-import type { PodcastSubtitleState, PodcastTranscriptCue } from "../mygo";
+import type { PodcastSubtitleState, PodcastTranscriptCue, PodcastTranslationState } from "../mygo";
+import { useSettings } from "../settings";
 import { usePlaybackTime } from "../stores/playbackTime";
 import { usePodcast } from "../stores/podcast";
-import { getSubtitleIndex, type SubtitleIndex } from "../utils/subtitles";
+import {
+  computeCueKey,
+  getSubtitleIndex,
+  normalizeTranslationMode,
+  resolveCueTranslationDisplay,
+  type SubtitleIndex,
+  type TranslationDisplayMode,
+} from "../utils/subtitles";
 
 export const EMPTY_CAPTION_CUES: PodcastTranscriptCue[] = [];
+const EMPTY_TRANSLATIONS: Record<string, string> = {};
 
 export type CaptionModelStatus =
   | "idle"
@@ -22,6 +31,7 @@ export interface CaptionSnapshot {
   activeIndices: number[];
   anchorIndex: number;
   primaryText: string;
+  primarySubText: string;
   secondaryPrevText: string;
   secondaryNextText: string;
   isActiveCue: boolean;
@@ -40,15 +50,20 @@ export function deriveCaptionSnapshot(
     error: string;
     job: PodcastSubtitleState | null;
     index?: SubtitleIndex;
+    translationMode?: TranslationDisplayMode;
+    translationEntries?: Record<string, string>;
   },
 ): CaptionSnapshot {
   const { episodeId, loading, error, job } = opts;
+  const translationMode = opts.translationMode ?? "off";
+  const translationEntries = opts.translationEntries ?? EMPTY_TRANSLATIONS;
   if (!episodeId) {
     return {
       status: "idle",
       activeIndices: [],
       anchorIndex: -1,
       primaryText: "",
+      primarySubText: "",
       secondaryPrevText: "",
       secondaryNextText: "",
       isActiveCue: false,
@@ -70,23 +85,51 @@ export function deriveCaptionSnapshot(
   const idx = opts.index ?? getSubtitleIndex(cues);
   const { activeIndices, anchorIndex } = idx.query(positionMs);
 
-  let primaryText = "";
+  let primaryOrig = "";
+  let primaryTrans = "";
   let primaryAnchor = anchorIndex;
   const isActiveCue = activeIndices.length > 0;
   if (isActiveCue) {
-    primaryText = activeIndices.map((i) => cues[i]!.text).join(" · ");
+    primaryOrig = activeIndices.map((i) => cues[i]!.text).join(" · ");
+    if (translationMode !== "off") {
+      const trParts = activeIndices.map((i) => {
+        const c = cues[i]!;
+        return translationEntries[computeCueKey(c)]?.trim() || "";
+      });
+      if (trParts.some(Boolean)) {
+        primaryTrans = activeIndices
+          .map((i, k) => trParts[k] || cues[i]!.text)
+          .join(" · ");
+      }
+    }
     primaryAnchor = activeIndices[activeIndices.length - 1]!;
   } else if (anchorIndex >= 0 && cues[anchorIndex]) {
-    primaryText = cues[anchorIndex]!.text;
+    const c = cues[anchorIndex]!;
+    primaryOrig = c.text;
+    if (translationMode !== "off") {
+      primaryTrans = translationEntries[computeCueKey(c)]?.trim() || "";
+    }
   }
 
+  const primaryDisplay = resolveCueTranslationDisplay(primaryOrig, primaryTrans, translationMode);
+  const primaryText = primaryDisplay.main;
+  const primarySubText = primaryDisplay.sub;
+
+  const formatSecondary = (cue: PodcastTranscriptCue | undefined) => {
+    if (!cue) return "";
+    if (translationMode === "translated") {
+      return translationEntries[computeCueKey(cue)]?.trim() || cue.text;
+    }
+    return cue.text;
+  };
+
   const firstIdx = isActiveCue ? activeIndices[0]! : primaryAnchor;
-  const secondaryPrevText = firstIdx > 0 && cues[firstIdx - 1] ? cues[firstIdx - 1]!.text : "";
+  const secondaryPrevText = firstIdx > 0 ? formatSecondary(cues[firstIdx - 1]) : "";
   const secondaryNextText =
-    primaryAnchor >= 0 && primaryAnchor + 1 < cues.length && cues[primaryAnchor + 1]
-      ? cues[primaryAnchor + 1]!.text
+    primaryAnchor >= 0 && primaryAnchor + 1 < cues.length
+      ? formatSecondary(cues[primaryAnchor + 1])
       : primaryAnchor < 0 && cues.length > 0
-        ? cues[0]!.text
+        ? formatSecondary(cues[0])
         : "";
 
   let status: CaptionModelStatus = "ready";
@@ -105,6 +148,7 @@ export function deriveCaptionSnapshot(
     activeIndices,
     anchorIndex,
     primaryText,
+    primarySubText,
     secondaryPrevText,
     secondaryNextText,
     isActiveCue,
@@ -117,12 +161,23 @@ export function deriveCaptionSnapshot(
 
 export function useCaptionModel(episodeId: string, opts: { autoLoad?: boolean } = {}) {
   const { autoLoad = false } = opts;
-  const { cues, loading, error, job } = usePodcast(
+  const { translationModeRaw, translationDirection } = useSettings(
+    useShallow((s) => ({
+      translationModeRaw: s.value.subtitleTranslationMode,
+      translationDirection: s.value.subtitleTranslationDirection,
+    })),
+  );
+  const translationMode = normalizeTranslationMode(translationModeRaw);
+
+  const { cues, transcriptVersion, loading, error, job, translationEntries, translationJob } = usePodcast(
     useShallow((s) => ({
       cues: s.transcriptEpisodeId === episodeId ? s.transcript : EMPTY_CAPTION_CUES,
+      transcriptVersion: s.transcriptEpisodeId === episodeId ? s.transcriptVersion : 0,
       loading: s.transcriptEpisodeId === episodeId && s.transcriptLoading,
       error: s.transcriptEpisodeId === episodeId ? s.transcriptError : "",
       job: s.subtitleJob,
+      translationEntries: s.translationEpisodeId === episodeId ? s.translationEntries : EMPTY_TRANSLATIONS,
+      translationJob: (s.translationJob?.episodeId === episodeId ? s.translationJob : null) as PodcastTranslationState | null,
     })),
   );
 
@@ -134,6 +189,13 @@ export function useCaptionModel(episodeId: string, opts: { autoLoad?: boolean } 
     }
   }, [autoLoad, episodeId]);
 
+  const hasCues = cues.length > 0;
+  useEffect(() => {
+    if (!episodeId || translationMode === "off" || !hasCues) return;
+    const posMs = Math.round(usePlaybackTime.getState().currentTime * 1000);
+    void usePodcast.getState().syncTranslation(episodeId, posMs);
+  }, [episodeId, translationMode, translationDirection, transcriptVersion, hasCues]);
+
   const index = useMemo(() => getSubtitleIndex(cues), [cues]);
   // Subscribe to derived active cue signature rather than raw 4-10Hz currentTime
   // so PodcastSubtitleBar only re-renders on actual cue transitions.
@@ -144,9 +206,17 @@ export function useCaptionModel(episodeId: string, opts: { autoLoad?: boolean } 
   });
   const snapshot = useMemo(() => {
     const posMs = usePlaybackTime.getState().currentTime * 1000;
-    return deriveCaptionSnapshot(cues, posMs, { episodeId, loading, error, job, index });
+    return deriveCaptionSnapshot(cues, posMs, {
+      episodeId,
+      loading,
+      error,
+      job,
+      index,
+      translationMode,
+      translationEntries,
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cues, cueSig, episodeId, loading, error, job, index]);
+  }, [cues, cueSig, episodeId, loading, error, job, index, translationMode, translationEntries]);
 
   return {
     cues,
@@ -154,6 +224,10 @@ export function useCaptionModel(episodeId: string, opts: { autoLoad?: boolean } 
     loading,
     error,
     job: job?.episodeId === episodeId ? job : null,
+    translationMode,
+    translationDirection,
+    translationEntries,
+    translationJob,
     ...snapshot,
   };
 }

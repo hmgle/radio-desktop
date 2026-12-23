@@ -4,6 +4,15 @@ node_modules/
 /.mygo/
 /resources/darwin-*/bin/radio-speech-worker
 /resources/darwin-*/bin/radio-speech-worker.tmp
+/resources/*/bin/radio-translate-worker
+/resources/*/bin/radio-translate-worker.tmp
+/resources/*/bin/radio-translate-worker.exe
+/resources/*/bin/radio-translate-worker.exe.tmp
+/resources/*/bin/radio-translate-worker-simd
+/resources/*/bin/radio-translate-worker-simd.tmp
+/resources/*/bin/radio-translate-worker-simd.exe
+/resources/*/bin/radio-translate-worker-simd.exe.tmp
+/rust/radio-translate-worker/target/
 mygo_windows_*.syso
 .DS_Store
 .zcode/

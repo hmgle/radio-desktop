@@ -190,6 +190,24 @@ func CleanupTranscriptCache(dataDir string, protectedEpisodeIDs ...string) (remo
 	return removed, freedBytes, skipped, firstErr
 }
 
+// RemoveTranscriptCaches deletes the managed .json and .partial.json transcript
+// cache files for a single episode or local audio item.
+func RemoveTranscriptCaches(dataDir, episodeID string) error {
+	if strings.TrimSpace(episodeID) == "" {
+		return nil
+	}
+	transcriptWriteMu.Lock()
+	defer transcriptWriteMu.Unlock()
+
+	var firstErr error
+	for _, p := range []string{transcriptCachePath(dataDir, episodeID), partialTranscriptPath(dataDir, episodeID)} {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
 func normalizeTranscriptSource(raw string) string {
 	switch {
 	case raw == "import":
@@ -420,7 +438,7 @@ func saveCachedTranscript(dataDir string, ep model.PodcastEpisode, source string
 		Version: transcriptCacheVersionLegacy,
 		Media:   ep.Media(),
 		Source:  source,
-	}, cues)
+	}, cues, nil)
 }
 
 func saveCompleteASRTranscript(dataDir string, ep model.PodcastEpisode, cues []model.PodcastTranscriptCue, endMs int64, coveredWindows int) ([]model.PodcastTranscriptCue, error) {
@@ -434,10 +452,10 @@ func saveCompleteASRTranscript(dataDir string, ep model.PodcastEpisode, cues []m
 		Source:         "local-asr",
 		EndMs:          endMs,
 		CoveredWindows: coveredWindows,
-	}, cues)
+	}, cues, nil)
 }
 
-func writeTranscriptCache(dataDir string, ep model.PodcastEpisode, header transcriptCache, cues []model.PodcastTranscriptCue) ([]model.PodcastTranscriptCue, error) {
+func writeTranscriptCache(dataDir string, ep model.PodcastEpisode, header transcriptCache, cues []model.PodcastTranscriptCue, validate func() error) ([]model.PodcastTranscriptCue, error) {
 	cp := make([]model.PodcastTranscriptCue, len(cues))
 	copy(cp, cues)
 	if err := validateCues(cp); err != nil {
@@ -446,6 +464,14 @@ func writeTranscriptCache(dataDir string, ep model.PodcastEpisode, header transc
 
 	transcriptWriteMu.Lock()
 	defer transcriptWriteMu.Unlock()
+
+	// Removal updates the store before taking this same lock to clear caches.
+	// A delayed import either commits before cleanup or sees the new media.
+	if validate != nil {
+		if err := validate(); err != nil {
+			return nil, err
+		}
+	}
 
 	// A slow feed fetch must never overwrite an explicit import or valid complete local-asr result.
 	if strings.HasPrefix(header.Source, "http://") || strings.HasPrefix(header.Source, "https://") {
@@ -470,6 +496,12 @@ func writeTranscriptCache(dataDir string, ep model.PodcastEpisode, header transc
 
 // ImportTranscript parses a local UTF-8 WebVTT/SRT file and caches it bound to ep.Media().
 func ImportTranscript(dataDir string, ep model.PodcastEpisode, filePath string) ([]model.PodcastTranscriptCue, error) {
+	return ImportTranscriptChecked(dataDir, ep, filePath, nil)
+}
+
+// ImportTranscriptChecked reads and parses the input without holding the cache
+// lock. validate runs under that lock and must not call cache operations.
+func ImportTranscriptChecked(dataDir string, ep model.PodcastEpisode, filePath string, validate func() error) ([]model.PodcastTranscriptCue, error) {
 	f, err := os.Open(filePath)
 	if err != nil {
 		return nil, err
@@ -486,7 +518,11 @@ func ImportTranscript(dataDir string, ep model.PodcastEpisode, filePath string) 
 	if err != nil {
 		return nil, err
 	}
-	return saveCachedTranscript(dataDir, ep, "import", cues)
+	return writeTranscriptCache(dataDir, ep, transcriptCache{
+		Version: transcriptCacheVersionLegacy,
+		Media:   ep.Media(),
+		Source:  "import",
+	}, cues, validate)
 }
 
 // LoadCachedOrPartialTranscript returns cached full or partial local-asr cues without network I/O.
@@ -611,7 +647,7 @@ func formatTimestampMs(ms int64, sep byte) string {
 	return fmt.Sprintf("%02d:%02d:%02d%c%03d", hrs, mins, secs, sep, rem)
 }
 
-func escapeSubtitleText(s string) string {
+func escapeSubtitleLine(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", " ")
 	s = strings.ReplaceAll(s, "\r", " ")
 	s = strings.ReplaceAll(s, "\n", " ")
@@ -621,8 +657,54 @@ func escapeSubtitleText(s string) string {
 	return s
 }
 
+func formatSubtitleLines(lines []string) string {
+	escaped := make([]string, 0, len(lines))
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		escaped = append(escaped, escapeSubtitleLine(line))
+	}
+	return strings.Join(escaped, "\n")
+}
+
 // FormatWebVTT formats sorted cues as a UTF-8 WebVTT document.
 func FormatWebVTT(cues []model.PodcastTranscriptCue) string {
+	return FormatWebVTTWithTranslations(cues, nil, nil, "original")
+}
+
+// FormatSRT formats sorted cues as a UTF-8 SubRip (.srt) document.
+func FormatSRT(cues []model.PodcastTranscriptCue) string {
+	return FormatSRTWithTranslations(cues, nil, nil, "original")
+}
+
+func resolveExportLines(cue model.PodcastTranscriptCue, translations map[string]string, keyFn func(model.PodcastTranscriptCue) string, mode string) []string {
+	orig := strings.TrimSpace(cue.Text)
+	if mode == "" || mode == "original" || translations == nil || keyFn == nil {
+		return []string{orig}
+	}
+	tr := strings.TrimSpace(translations[keyFn(cue)])
+	switch mode {
+	case "translated":
+		// Fall back to original text when a cue is untranslated so no cue is silently dropped.
+		if tr != "" {
+			return []string{tr}
+		}
+		return []string{orig}
+	case "bilingual":
+		if tr != "" && tr != orig {
+			return []string{orig, tr}
+		}
+		return []string{orig}
+	default:
+		return []string{orig}
+	}
+}
+
+// FormatWebVTTWithTranslations formats sorted cues in "original", "translated",
+// or "bilingual" mode without ever dropping untranslated cues.
+func FormatWebVTTWithTranslations(cues []model.PodcastTranscriptCue, translations map[string]string, keyFn func(model.PodcastTranscriptCue) string, mode string) string {
 	var b strings.Builder
 	b.WriteString("WEBVTT\n\n")
 	for _, c := range cues {
@@ -630,14 +712,15 @@ func FormatWebVTT(cues []model.PodcastTranscriptCue) string {
 		b.WriteString(" --> ")
 		b.WriteString(formatTimestampMs(c.EndMs, '.'))
 		b.WriteByte('\n')
-		b.WriteString(escapeSubtitleText(c.Text))
+		b.WriteString(formatSubtitleLines(resolveExportLines(c, translations, keyFn, mode)))
 		b.WriteString("\n\n")
 	}
 	return b.String()
 }
 
-// FormatSRT formats sorted cues as a UTF-8 SubRip (.srt) document.
-func FormatSRT(cues []model.PodcastTranscriptCue) string {
+// FormatSRTWithTranslations formats sorted cues as UTF-8 SubRip (.srt) in
+// "original", "translated", or "bilingual" mode without dropping cues.
+func FormatSRTWithTranslations(cues []model.PodcastTranscriptCue, translations map[string]string, keyFn func(model.PodcastTranscriptCue) string, mode string) string {
 	var b strings.Builder
 	for i, c := range cues {
 		b.WriteString(strconv.Itoa(i + 1))
@@ -646,7 +729,7 @@ func FormatSRT(cues []model.PodcastTranscriptCue) string {
 		b.WriteString(" --> ")
 		b.WriteString(formatTimestampMs(c.EndMs, ','))
 		b.WriteByte('\n')
-		b.WriteString(escapeSubtitleText(c.Text))
+		b.WriteString(formatSubtitleLines(resolveExportLines(c, translations, keyFn, mode)))
 		b.WriteString("\n\n")
 	}
 	return b.String()
@@ -654,6 +737,18 @@ func FormatSRT(cues []model.PodcastTranscriptCue) string {
 
 // ExportTranscript atomically writes cues as SRT (if target ends in .srt) or WebVTT.
 func ExportTranscript(cues []model.PodcastTranscriptCue, targetPath string) error {
+	return ExportTranscriptWithTranslations(cues, nil, nil, "original", targetPath)
+}
+
+// ExportTranscriptWithTranslations atomically writes cues as SRT or WebVTT in
+// "original", "translated", or "bilingual" mode.
+func ExportTranscriptWithTranslations(
+	cues []model.PodcastTranscriptCue,
+	translations map[string]string,
+	keyFn func(model.PodcastTranscriptCue) string,
+	mode string,
+	targetPath string,
+) error {
 	if len(cues) == 0 {
 		return ErrSubtitleMissing
 	}
@@ -664,9 +759,9 @@ func ExportTranscript(cues []model.PodcastTranscriptCue, targetPath string) erro
 	}
 	var content string
 	if strings.EqualFold(filepath.Ext(targetPath), ".srt") {
-		content = FormatSRT(cp)
+		content = FormatSRTWithTranslations(cp, translations, keyFn, mode)
 	} else {
-		content = FormatWebVTT(cp)
+		content = FormatWebVTTWithTranslations(cp, translations, keyFn, mode)
 	}
 	return writeFileAtomic(targetPath, []byte(content), 0o644)
 }

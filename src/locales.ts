@@ -2371,6 +2371,226 @@ export interface Messages {
    * `View`
    */
   menuView(): string;
+  /**
+   * `Offline translation worker binary is unavailable in this build.`
+   */
+  translateWorkerMissing(): string;
+  /**
+   * `Offline translation worker failed.`
+   */
+  translateWorkerFailed(): string;
+  /**
+   * `Translation model pack is not installed yet. Download it in Settings.`
+   */
+  translateModelMissing(): string;
+  /**
+   * `Translation model files failed SHA-256 verification.`
+   */
+  translateIntegrity(): string;
+  /**
+   * `Another translation model task is already running.`
+   */
+  translateBusy(): string;
+  /**
+   * `Invalid subtitle translation setting.`
+   */
+  translateSettings(): string;
+  /**
+   * `Translation worker timed out.`
+   */
+  translateTimeout(): string;
+  /**
+   * `Not enough disk space for translation model.`
+   */
+  translateSpace(): string;
+  /**
+   * `Subtitle translation is only available for subscribed podcasts and local audio files.`
+   */
+  translateUnsupportedSource(): string;
+  /**
+   * `Original audio file was moved or cannot be found on disk.`
+   */
+  localAudioMissing(): string;
+  /**
+   * `Unsupported or invalid local audio file.`
+   */
+  localAudioInvalid(): string;
+  /**
+   * `Original audio file changed on disk.`
+   */
+  localAudioChanged(): string;
+  /**
+   * `Offline bilingual subtitle translation`
+   */
+  translationSectionTitle(): string;
+  /**
+   * `Translates podcast and local audio captions locally using Mozilla Firefox Translations base-memory models (full vocabulary, no cloud API or Python required).`
+   */
+  translationSectionHint(): string;
+  /**
+   * `Subtitle display mode`
+   */
+  translationMode(): string;
+  /**
+   * `Original only`
+   */
+  translationModeOff(): string;
+  /**
+   * `Bilingual`
+   */
+  translationModeBilingual(): string;
+  /**
+   * `Translated only`
+   */
+  translationModeTranslated(): string;
+  /**
+   * `Translation direction`
+   */
+  translationDirection(): string;
+  /**
+   * `Auto detect`
+   */
+  translationDirAuto(): string;
+  /**
+   * `English → Simplified Chinese`
+   */
+  translationDirEnZh(): string;
+  /**
+   * `Simplified Chinese → English`
+   */
+  translationDirZhEn(): string;
+  /**
+   * `Translation engine`
+   */
+  translationWorkerStatus(): string;
+  /**
+   * `Translation models`
+   */
+  translationModelsTitle(): string;
+  /**
+   * `Pinned Mozilla Firefox Translations base-memory packs (MPL-2.0, full vocabulary) downloaded on demand with compressed & decompressed SHA-256 verification.`
+   */
+  translationModelsHint(): string;
+  /**
+   * `Translation model mirror URL`
+   */
+  translationModelMirror(): string;
+  /**
+   * `Optional mirror prefix for model downloads (falls back to primary source on error).`
+   */
+  translationModelMirrorHint(): string;
+  /**
+   * `English → Simplified Chinese (v3.0 base-memory, full vocab)`
+   */
+  translationPackEnZh(): string;
+  /**
+   * `Simplified Chinese → English (v3.1 base-memory, full vocab)`
+   */
+  translationPackZhEn(): string;
+  /**
+   * `Translating ({done, number}/{total, number})`
+   */
+  translationStatusTranslating(done: number, total: number): string;
+  /**
+   * `Install model to translate`
+   */
+  translationStatusMissingModel(): string;
+  /**
+   * `Translation worker unavailable`
+   */
+  translationStatusMissingWorker(): string;
+  /**
+   * `Export original…`
+   */
+  translationExportOriginal(): string;
+  /**
+   * `Export bilingual…`
+   */
+  translationExportBilingual(): string;
+  /**
+   * `Export translated…`
+   */
+  translationExportTranslated(): string;
+  /**
+   * `Translation models`
+   */
+  storageTranslationModels(): string;
+  /**
+   * `{count, number} packs installed`
+   */
+  storageTranslationModelsMeta(count: number): string;
+  /**
+   * `Translation cache`
+   */
+  storageTranslationCache(): string;
+  /**
+   * `{count, number} cached files · {reclaimable} reclaimable`
+   */
+  storageTranslationCacheMeta(count: number, reclaimable: string): string;
+  /**
+   * `Clear translation cache`
+   */
+  storageClearTranslationCache(): string;
+  /**
+   * `Local Audio`
+   */
+  localAudioNav(): string;
+  /**
+   * `Local Audio`
+   */
+  localAudioTitle(): string;
+  /**
+   * `Import audio files…`
+   */
+  localAudioImport(): string;
+  /**
+   * `Play local MP3, M4A, WAV, OGG, FLAC, or Opus files with saved progress, bookmarks, local transcription, and offline bilingual captions. Original files stay read-only on disk.`
+   */
+  localAudioImportHint(): string;
+  /**
+   * `No local audio files imported yet.`
+   */
+  localAudioEmpty(): string;
+  /**
+   * `Search local audio…`
+   */
+  localAudioSearchPlaceholder(): string;
+  /**
+   * `File missing`
+   */
+  localAudioMissingBadge(): string;
+  /**
+   * `Relocate file…`
+   */
+  localAudioRelocate(): string;
+  /**
+   * `Remove from list`
+   */
+  localAudioRemove(): string;
+  /**
+   * `Remove from Local Audio?`
+   */
+  localAudioRemoveConfirmTitle(): string;
+  /**
+   * `Removes "{title}" from Radio Desktop along with its progress, bookmarks, and cached captions. Your original audio file on disk will NOT be deleted.`
+   */
+  localAudioRemoveConfirmBody(title: string): string;
+  /**
+   * `Imported {count, number} local audio file(s).`
+   */
+  localAudioImportedToast(count: number): string;
+  /**
+   * `Skipped {count, number} unsupported or unreadable file(s).`
+   */
+  localAudioImportSkippedToast(count: number): string;
+  /**
+   * `Recently played`
+   */
+  localAudioSortRecent(): string;
+  /**
+   * `Drop audio files here to import`
+   */
+  localAudioDropHint(): string;
 }
 
 const catalog = createCatalog<Messages>({
@@ -2973,6 +3193,61 @@ const catalog = createCatalog<Messages>({
     "desktopCaptionsPrevCue": [],
     "desktopCaptionsNextCue": [],
     "menuView": [],
+    "translateWorkerMissing": [],
+    "translateWorkerFailed": [],
+    "translateModelMissing": [],
+    "translateIntegrity": [],
+    "translateBusy": [],
+    "translateSettings": [],
+    "translateTimeout": [],
+    "translateSpace": [],
+    "translateUnsupportedSource": [],
+    "localAudioMissing": [],
+    "localAudioInvalid": [],
+    "localAudioChanged": [],
+    "translationSectionTitle": [],
+    "translationSectionHint": [],
+    "translationMode": [],
+    "translationModeOff": [],
+    "translationModeBilingual": [],
+    "translationModeTranslated": [],
+    "translationDirection": [],
+    "translationDirAuto": [],
+    "translationDirEnZh": [],
+    "translationDirZhEn": [],
+    "translationWorkerStatus": [],
+    "translationModelsTitle": [],
+    "translationModelsHint": [],
+    "translationModelMirror": [],
+    "translationModelMirrorHint": [],
+    "translationPackEnZh": [],
+    "translationPackZhEn": [],
+    "translationStatusTranslating": ["done", "total"],
+    "translationStatusMissingModel": [],
+    "translationStatusMissingWorker": [],
+    "translationExportOriginal": [],
+    "translationExportBilingual": [],
+    "translationExportTranslated": [],
+    "storageTranslationModels": [],
+    "storageTranslationModelsMeta": ["count"],
+    "storageTranslationCache": [],
+    "storageTranslationCacheMeta": ["count", "reclaimable"],
+    "storageClearTranslationCache": [],
+    "localAudioNav": [],
+    "localAudioTitle": [],
+    "localAudioImport": [],
+    "localAudioImportHint": [],
+    "localAudioEmpty": [],
+    "localAudioSearchPlaceholder": [],
+    "localAudioMissingBadge": [],
+    "localAudioRelocate": [],
+    "localAudioRemove": [],
+    "localAudioRemoveConfirmTitle": [],
+    "localAudioRemoveConfirmBody": ["title"],
+    "localAudioImportedToast": ["count"],
+    "localAudioImportSkippedToast": ["count"],
+    "localAudioSortRecent": [],
+    "localAudioDropHint": [],
   },
   messages: {
     "en": {
@@ -3568,6 +3843,61 @@ const catalog = createCatalog<Messages>({
       "desktopCaptionsPrevCue": "Previous line",
       "desktopCaptionsNextCue": "Next line",
       "menuView": "View",
+      "translateWorkerMissing": "Offline translation worker binary is unavailable in this build.",
+      "translateWorkerFailed": "Offline translation worker failed.",
+      "translateModelMissing": "Translation model pack is not installed yet. Download it in Settings.",
+      "translateIntegrity": "Translation model files failed SHA-256 verification.",
+      "translateBusy": "Another translation model task is already running.",
+      "translateSettings": "Invalid subtitle translation setting.",
+      "translateTimeout": "Translation worker timed out.",
+      "translateSpace": "Not enough disk space for translation model.",
+      "translateUnsupportedSource": "Subtitle translation is only available for subscribed podcasts and local audio files.",
+      "localAudioMissing": "Original audio file was moved or cannot be found on disk.",
+      "localAudioInvalid": "Unsupported or invalid local audio file.",
+      "localAudioChanged": "Original audio file changed on disk.",
+      "translationSectionTitle": "Offline bilingual subtitle translation",
+      "translationSectionHint": "Translates podcast and local audio captions locally using Mozilla Firefox Translations base-memory models (full vocabulary, no cloud API or Python required).",
+      "translationMode": "Subtitle display mode",
+      "translationModeOff": "Original only",
+      "translationModeBilingual": "Bilingual",
+      "translationModeTranslated": "Translated only",
+      "translationDirection": "Translation direction",
+      "translationDirAuto": "Auto detect",
+      "translationDirEnZh": "English → Simplified Chinese",
+      "translationDirZhEn": "Simplified Chinese → English",
+      "translationWorkerStatus": "Translation engine",
+      "translationModelsTitle": "Translation models",
+      "translationModelsHint": "Pinned Mozilla Firefox Translations base-memory packs (MPL-2.0, full vocabulary) downloaded on demand with compressed & decompressed SHA-256 verification.",
+      "translationModelMirror": "Translation model mirror URL",
+      "translationModelMirrorHint": "Optional mirror prefix for model downloads (falls back to primary source on error).",
+      "translationPackEnZh": "English → Simplified Chinese (v3.0 base-memory, full vocab)",
+      "translationPackZhEn": "Simplified Chinese → English (v3.1 base-memory, full vocab)",
+      "translationStatusTranslating": "Translating ({done, number}/{total, number})",
+      "translationStatusMissingModel": "Install model to translate",
+      "translationStatusMissingWorker": "Translation worker unavailable",
+      "translationExportOriginal": "Export original…",
+      "translationExportBilingual": "Export bilingual…",
+      "translationExportTranslated": "Export translated…",
+      "storageTranslationModels": "Translation models",
+      "storageTranslationModelsMeta": "{count, number} packs installed",
+      "storageTranslationCache": "Translation cache",
+      "storageTranslationCacheMeta": "{count, number} cached files · {reclaimable} reclaimable",
+      "storageClearTranslationCache": "Clear translation cache",
+      "localAudioNav": "Local Audio",
+      "localAudioTitle": "Local Audio",
+      "localAudioImport": "Import audio files…",
+      "localAudioImportHint": "Play local MP3, M4A, WAV, OGG, FLAC, or Opus files with saved progress, bookmarks, local transcription, and offline bilingual captions. Original files stay read-only on disk.",
+      "localAudioEmpty": "No local audio files imported yet.",
+      "localAudioSearchPlaceholder": "Search local audio…",
+      "localAudioMissingBadge": "File missing",
+      "localAudioRelocate": "Relocate file…",
+      "localAudioRemove": "Remove from list",
+      "localAudioRemoveConfirmTitle": "Remove from Local Audio?",
+      "localAudioRemoveConfirmBody": "Removes \"{title}\" from Radio Desktop along with its progress, bookmarks, and cached captions. Your original audio file on disk will NOT be deleted.",
+      "localAudioImportedToast": "Imported {count, number} local audio file(s).",
+      "localAudioImportSkippedToast": "Skipped {count, number} unsupported or unreadable file(s).",
+      "localAudioSortRecent": "Recently played",
+      "localAudioDropHint": "Drop audio files here to import",
     },
     "zh-CN": {
       "errorDetails": "错误详情",
@@ -4162,6 +4492,61 @@ const catalog = createCatalog<Messages>({
       "desktopCaptionsPrevCue": "上一句",
       "desktopCaptionsNextCue": "下一句",
       "menuView": "视图",
+      "translateWorkerMissing": "当前构建中未找到离线翻译工作进程。",
+      "translateWorkerFailed": "离线翻译工作进程运行失败。",
+      "translateModelMissing": "尚未安装对应方向的翻译模型，请在设置中下载。",
+      "translateIntegrity": "翻译模型文件 SHA-256 校验失败。",
+      "translateBusy": "已有翻译模型管理任务正在进行。",
+      "translateSettings": "字幕翻译配置无效。",
+      "translateTimeout": "离线翻译工作进程响应超时。",
+      "translateSpace": "磁盘空间不足，无法下载翻译模型。",
+      "translateUnsupportedSource": "仅已订阅播客与本地音频文件支持字幕翻译。",
+      "localAudioMissing": "磁盘上的原始音频文件已被移动或找不到。",
+      "localAudioInvalid": "不支持或无效的本地音频文件。",
+      "localAudioChanged": "磁盘上的原始音频文件已发生变更。",
+      "translationSectionTitle": "离线双语字幕翻译",
+      "translationSectionHint": "使用 Mozilla Firefox Translations base-memory 模型与原生本地进程离线翻译播客及本地音频字幕（完整词表，无需云端 API 或 Python）。",
+      "translationMode": "字幕显示模式",
+      "translationModeOff": "仅原文",
+      "translationModeBilingual": "双语",
+      "translationModeTranslated": "仅译文",
+      "translationDirection": "翻译方向",
+      "translationDirAuto": "自动判别",
+      "translationDirEnZh": "英文 → 简体中文",
+      "translationDirZhEn": "简体中文 → 英文",
+      "translationWorkerStatus": "翻译引擎",
+      "translationModelsTitle": "翻译模型包",
+      "translationModelsHint": "锁定版本的 Mozilla Firefox Translations base-memory 完整词表模型（MPL-2.0），按需下载并执行压缩与解压双重 SHA-256 校验。",
+      "translationModelMirror": "翻译模型下载镜像",
+      "translationModelMirrorHint": "可选的自定义镜像前缀（失败时自动回退主源）。",
+      "translationPackEnZh": "英文 → 简体中文（v3.0 base-memory，完整词表）",
+      "translationPackZhEn": "简体中文 → 英文（v3.1 base-memory，完整词表）",
+      "translationStatusTranslating": "正在翻译（{done, number}/{total, number}）",
+      "translationStatusMissingModel": "下载模型以翻译",
+      "translationStatusMissingWorker": "翻译引擎不可用",
+      "translationExportOriginal": "导出原文…",
+      "translationExportBilingual": "导出双语…",
+      "translationExportTranslated": "导出译文…",
+      "storageTranslationModels": "翻译模型",
+      "storageTranslationModelsMeta": "已安装 {count, number} 个模型包",
+      "storageTranslationCache": "翻译缓存",
+      "storageTranslationCacheMeta": "已缓存 {count, number} 份 · 可释放 {reclaimable}",
+      "storageClearTranslationCache": "清理翻译缓存",
+      "localAudioNav": "本地音频",
+      "localAudioTitle": "本地音频",
+      "localAudioImport": "导入本地音频…",
+      "localAudioImportHint": "播放本地 MP3、M4A、WAV、OGG、FLAC、Opus 等音频，复用进度记忆、书签、本地转写与离线双语字幕。原始文件在磁盘上始终只读。",
+      "localAudioEmpty": "暂未导入本地音频文件。",
+      "localAudioSearchPlaceholder": "搜索本地音频…",
+      "localAudioMissingBadge": "文件缺失",
+      "localAudioRelocate": "重新定位…",
+      "localAudioRemove": "从列表移除",
+      "localAudioRemoveConfirmTitle": "从本地音频列表移除？",
+      "localAudioRemoveConfirmBody": "将从 Radio Desktop 中移除《{title}》及其播放进度、书签和缓存字幕。磁盘上的原始音频文件不会被删除。",
+      "localAudioImportedToast": "已导入 {count, number} 个本地音频文件。",
+      "localAudioImportSkippedToast": "已跳过 {count, number} 个不支持或无法读取的文件。",
+      "localAudioSortRecent": "最近收听",
+      "localAudioDropHint": "拖放音频文件到此处导入",
     },
   },
 });

@@ -42,13 +42,15 @@ func ShouldKeepRunning(s *Service) bool {
 	syncing := s.syncing
 	mgr := s.podcastMgr
 	sub := s.subtitles
+	tr := s.translation
 	s.mu.Unlock()
 	if closing {
 		return false
 	}
 	activeDownloads := mgr != nil && mgr.ActiveDownloadCount() > 0
 	activeSubtitles := sub != nil && sub.hasActiveWork()
-	return syncing || activeDownloads || activeSubtitles || PlayingNow(s)
+	activeTranslation := tr != nil && tr.hasActiveWork()
+	return syncing || activeDownloads || activeSubtitles || activeTranslation || PlayingNow(s)
 }
 
 func (s *Service) powerChanged() {

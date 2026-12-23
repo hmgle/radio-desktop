@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocale } from "../i18n";
 import { messages as m } from "../locales";
 import {
@@ -11,6 +11,7 @@ import {
 import { getSubtitleIndex, normalizeSubtitleFontFamily, SUBTITLE_FONT_STACKS } from "../utils/subtitles";
 import { subscribeWithSnapshot } from "../utils/subscribeWithSnapshot";
 import { extrapolatePositionMs, nextCueBoundaryDelayMs, resolveOverlayCue } from "./clock";
+import { computeOverlayFitPlan, shrinkOverlayFitPlan, type OverlayFitPlan } from "./fitLayout";
 
 interface TimedFrame {
   frame: CaptionFrame;
@@ -41,7 +42,13 @@ export function OverlayApp() {
   });
   const [hovered, setHovered] = useState(false);
   const [tick, setTick] = useState(0);
+  const [viewport, setViewport] = useState(() => ({
+    width: typeof window !== "undefined" ? window.innerWidth || 768 : 768,
+    height: typeof window !== "undefined" ? window.innerHeight || 112 : 112,
+  }));
 
+  const plateRef = useRef<HTMLDivElement>(null);
+  const captionBoxRef = useRef<HTMLDivElement>(null);
   const unlockBtnRef = useRef<HTMLButtonElement>(null);
 
   // Subscribe exclusively to captionFrame, overlayState, and settingsChanged.
@@ -76,7 +83,10 @@ export function OverlayApp() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [timed, tick],
   );
-  const rendered = useMemo(() => resolveOverlayCue(cues, index, posMs), [cues, index, posMs]);
+  const rendered = useMemo(
+    () => resolveOverlayCue(cues, index, posMs, timed.frame.translationMode, timed.frame.translatedCues),
+    [cues, index, posMs, timed.frame.translationMode, timed.frame.translatedCues],
+  );
 
   // Schedule a single timer at the exact next cue boundary while playing (zero rAF, zero idle work).
   useEffect(() => {
@@ -111,6 +121,74 @@ export function OverlayApp() {
   const lineMode = settings.captionOverlayLines ?? "currentNext";
   const fontStack = SUBTITLE_FONT_STACKS[normalizeSubtitleFontFamily(settings.subtitleFontFamily ?? "system")];
 
+  // Track real overlay content viewport size on resize (works on GTK/WebKitGTK, macOS, Windows).
+  useEffect(() => {
+    const syncViewport = () => {
+      const el = plateRef.current;
+      const width = el?.clientWidth || window.innerWidth || 768;
+      const height = el?.clientHeight || window.innerHeight || 112;
+      setViewport((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
+    };
+    syncViewport();
+    window.addEventListener("resize", syncViewport);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && plateRef.current) {
+      ro = new ResizeObserver(syncViewport);
+      ro.observe(plateRef.current);
+    }
+    return () => {
+      window.removeEventListener("resize", syncViewport);
+      ro?.disconnect();
+    };
+  }, []);
+
+  const secondaryText =
+    lineMode === "prevCurrent"
+      ? rendered.secondaryPrevText
+      : lineMode === "currentNext"
+        ? rendered.secondaryNextText
+        : "";
+  const bilingual = Boolean(rendered.primarySubText);
+
+  const basePlan = useMemo(
+    () =>
+      computeOverlayFitPlan({
+        viewportWidth: viewport.width,
+        viewportHeight: viewport.height,
+        baseFontSize: fontSize,
+        primaryText: rendered.primaryText,
+        primarySubText: rendered.primarySubText,
+        secondaryText,
+      }),
+    [viewport.width, viewport.height, fontSize, rendered.primaryText, rendered.primarySubText, secondaryText],
+  );
+  const [fitOverride, setFitOverride] = useState<{ base: OverlayFitPlan; plan: OverlayFitPlan } | null>(null);
+  const fitPlan = fitOverride && fitOverride.base === basePlan ? fitOverride.plan : basePlan;
+
+  // Verify real browser layout before paint so no <p> line box ever clips outside [0, innerHeight].
+  useLayoutEffect(() => {
+    const plate = plateRef.current;
+    const box = captionBoxRef.current;
+    if (!plate || !box || !rendered.primaryText) return;
+    const plateRect = plate.getBoundingClientRect();
+    if (plateRect.height <= 0) return;
+
+    const availH = Math.max(16, plateRect.height - fitPlan.padY * 2);
+    const paragraphs = Array.from(box.querySelectorAll("p"));
+    const overflowed =
+      box.scrollHeight > availH + 0.5 ||
+      paragraphs.some((p) => {
+        const r = p.getBoundingClientRect();
+        return r.height > 0 && (r.top < plateRect.top - 0.5 || r.bottom > plateRect.bottom + 0.5);
+      });
+    if (!overflowed) return;
+
+    const smaller = shrinkOverlayFitPlan(fitPlan, bilingual);
+    if (smaller) {
+      setFitOverride({ base: basePlan, plan: smaller });
+    }
+  }, [basePlan, fitPlan, bilingual, rendered.primaryText]);
+
   const plateStyle =
     background === "solid"
       ? { backgroundColor: `rgba(15, 17, 21, ${Math.max(0.85, opacity)})` }
@@ -141,10 +219,11 @@ export function OverlayApp() {
 
   return (
     <div
+      ref={plateRef}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
-      style={{ ...plateStyle, opacity }}
-      className={`relative flex h-full w-full flex-col justify-center rounded-2xl px-5 py-2.5 text-white transition-colors ${
+      style={{ ...plateStyle, opacity, paddingTop: `${fitPlan.padY}px`, paddingBottom: `${fitPlan.padY}px` }}
+      className={`relative flex h-full w-full flex-col justify-center overflow-hidden rounded-2xl px-4 text-white transition-colors ${
         overlayState.locked ? "" : "overlay-drag"
       }`}
     >
@@ -255,29 +334,42 @@ export function OverlayApp() {
 
       {/* Caption lines */}
       <div
-        className="overlay-caption-stroke flex flex-col items-center justify-center gap-0.5 text-center"
-        style={{ fontFamily: fontStack }}
+        ref={captionBoxRef}
+        className="overlay-caption-stroke flex w-full min-w-0 flex-col items-center justify-center overflow-hidden text-center"
+        style={{ fontFamily: fontStack, gap: `${fitPlan.gapPx}px` }}
       >
         {rendered.primaryText ? (
           <>
-            {lineMode === "prevCurrent" && rendered.secondaryPrevText && (
+            {fitPlan.showSecondary && lineMode === "prevCurrent" && rendered.secondaryPrevText && (
               <p
-                style={{ fontSize: `${Math.max(12, Math.round(fontSize * 0.68))}px` }}
-                className="line-clamp-1 leading-snug text-white/60"
+                data-overlay-role="secondary"
+                style={{ fontSize: `${fitPlan.secondaryFontPx}px`, lineHeight: fitPlan.lineHeight }}
+                className="line-clamp-1 w-full overflow-hidden text-white/60"
               >
                 {rendered.secondaryPrevText}
               </p>
             )}
             <p
-              style={{ fontSize: `${fontSize}px` }}
-              className={`line-clamp-2 font-semibold leading-snug ${rendered.isActive ? "text-white" : "text-white/80"}`}
+              data-overlay-role="primary"
+              style={{ fontSize: `${fitPlan.primaryFontPx}px`, lineHeight: fitPlan.lineHeight }}
+              className={`${fitPlan.primaryLines === 1 ? "line-clamp-1" : "line-clamp-2"} w-full overflow-hidden font-semibold ${rendered.isActive ? "text-white" : "text-white/80"}`}
             >
               {rendered.primaryText}
             </p>
-            {lineMode === "currentNext" && rendered.secondaryNextText && (
+            {rendered.primarySubText && (
               <p
-                style={{ fontSize: `${Math.max(12, Math.round(fontSize * 0.68))}px` }}
-                className="line-clamp-1 leading-snug text-white/60"
+                data-overlay-role="translation"
+                style={{ fontSize: `${fitPlan.subFontPx}px`, lineHeight: fitPlan.lineHeight }}
+                className={`${fitPlan.subLines === 1 ? "line-clamp-1" : "line-clamp-2"} w-full overflow-hidden text-white/90`}
+              >
+                {rendered.primarySubText}
+              </p>
+            )}
+            {fitPlan.showSecondary && lineMode === "currentNext" && rendered.secondaryNextText && (
+              <p
+                data-overlay-role="secondary"
+                style={{ fontSize: `${fitPlan.secondaryFontPx}px`, lineHeight: fitPlan.lineHeight }}
+                className="line-clamp-1 w-full overflow-hidden text-white/60"
               >
                 {rendered.secondaryNextText}
               </p>

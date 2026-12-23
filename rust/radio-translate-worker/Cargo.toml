@@ -1,0 +1,22 @@
+[package]
+name = "radio-translate-worker"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[features]
+default = ["portable"]
+portable = ["fxtranslate/portable"]
+simd = ["fxtranslate/gemmology"]
+
+[dependencies]
+fxtranslate = { version = "=0.5.0", default-features = false, features = ["lean-embed", "mmap"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
