@@ -873,3 +873,61 @@ func TestLocalAudioImportTranscriptRejectsMissingOrChangedWithoutMutating(t *tes
 		}
 	})
 }
+
+func TestLocalAudioInaccessibleDirectoryPreservesImportedCaptions(t *testing.T) {
+	s, item, _ := localAudioWithCaptions(t)
+	dir := t.TempDir()
+	movedPath := filepath.Join(dir, "moved.wav")
+	if err := os.Rename(item.FilePath, movedPath); err != nil {
+		t.Fatal(err)
+	}
+	item, err := s.relocateLocalAudioFile(item.ID, movedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := podcast.LoadCachedOrPartialTranscript(s.podcastDataDir(), item.ToPodcastEpisode()); !ok {
+		t.Fatal("relocate lost imported captions")
+	}
+
+	// Temporarily revoke directory permissions (EACCES) during ASR teardown.
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(dir, 0o700) }()
+	if _, err := os.Stat(movedPath); !os.IsPermission(err) {
+		t.Skip("filesystem/user still allows stat after chmod 0")
+	}
+
+	if err := s.verifyLocalAudioForTranscription(item.ID, item); err != podcast.ErrSubtitleChanged {
+		t.Fatalf("verifyLocalAudioForTranscription on EACCES = %v, want ErrSubtitleChanged", err)
+	}
+	s.handleLocalAudioChangedDuringASR(item.ID)
+
+	// Restore permissions and confirm original file & imported captions survived intact.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.verifyLocalAudioForTranscription(item.ID, item); err != nil {
+		t.Fatalf("verifyLocalAudioForTranscription after restore: %v", err)
+	}
+	if _, ok := podcast.LoadCachedOrPartialTranscript(s.podcastDataDir(), item.ToPodcastEpisode()); !ok {
+		t.Fatal("imported captions were deleted on temporary directory EACCES")
+	}
+
+	// Also verify file-level chmod 0 (stat succeeds, open returns EACCES) preserves captions.
+	if err := os.Chmod(movedPath, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(movedPath, 0o600) }()
+	if f, err := os.Open(movedPath); err == nil {
+		_ = f.Close()
+		t.Skip("filesystem/user still allows open after file chmod 0")
+	}
+	s.handleLocalAudioChangedDuringASR(item.ID)
+	if err := os.Chmod(movedPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := podcast.LoadCachedOrPartialTranscript(s.podcastDataDir(), item.ToPodcastEpisode()); !ok {
+		t.Fatal("imported captions were deleted on temporary file open EACCES")
+	}
+}

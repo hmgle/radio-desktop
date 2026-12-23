@@ -64,59 +64,71 @@ var allowedLocalAudioExts = map[string]string{
 }
 
 func validateLocalAudioFile(rawPath string) (canonPath, fileName, title, mime string, sizeBytes, mtimeNs, durationMs int64, err error) {
+	canonPath, fileName, title, mime, sizeBytes, mtimeNs, durationMs, _, err = probeLocalAudioFile(rawPath)
+	return canonPath, fileName, title, mime, sizeBytes, mtimeNs, durationMs, err
+}
+
+// probeLocalAudioFile validates a local audio file read-only. contentInvalid is
+// true ONLY when the path was accessible on disk (stat/open/read succeeded) and
+// its content/type is confirmed invalid audio — never for OS access/permission/
+// transient IO errors.
+func probeLocalAudioFile(rawPath string) (canonPath, fileName, title, mime string, sizeBytes, mtimeNs, durationMs int64, contentInvalid bool, err error) {
 	rawPath = strings.TrimSpace(rawPath)
 	if rawPath == "" || strings.ContainsRune(rawPath, 0) {
-		return "", "", "", "", 0, 0, 0, ErrLocalAudioInvalid
+		return "", "", "", "", 0, 0, 0, false, ErrLocalAudioInvalid
 	}
 	canonPath, err = filepath.EvalSymlinks(rawPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", "", "", "", 0, 0, 0, ErrLocalAudioMissing
+			return "", "", "", "", 0, 0, 0, false, ErrLocalAudioMissing
 		}
-		return "", "", "", "", 0, 0, 0, ErrLocalAudioInvalid
+		return "", "", "", "", 0, 0, 0, false, ErrLocalAudioInvalid
 	}
 	canonPath, err = filepath.Abs(canonPath)
 	if err != nil {
-		return "", "", "", "", 0, 0, 0, ErrLocalAudioInvalid
+		return "", "", "", "", 0, 0, 0, false, ErrLocalAudioInvalid
 	}
 	info, err := os.Stat(canonPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", "", "", "", 0, 0, 0, ErrLocalAudioMissing
+			return "", "", "", "", 0, 0, 0, false, ErrLocalAudioMissing
 		}
-		return "", "", "", "", 0, 0, 0, ErrLocalAudioInvalid
+		return "", "", "", "", 0, 0, 0, false, ErrLocalAudioInvalid
 	}
-	if !info.Mode().IsRegular() || info.Size() <= 0 {
-		return "", "", "", "", 0, 0, 0, ErrLocalAudioInvalid
+	if !info.Mode().IsRegular() {
+		return "", "", "", "", 0, 0, 0, false, ErrLocalAudioInvalid
+	}
+	if info.Size() <= 0 {
+		return "", "", "", "", 0, 0, 0, true, ErrLocalAudioInvalid
 	}
 
 	ext := strings.ToLower(filepath.Ext(canonPath))
 	mime, ok := allowedLocalAudioExts[ext]
 	if !ok {
-		return "", "", "", "", 0, 0, 0, ErrLocalAudioInvalid
+		return "", "", "", "", 0, 0, 0, true, ErrLocalAudioInvalid
 	}
 
 	// Open strictly read-only to verify audio header and probe duration if supported.
 	f, err := os.Open(canonPath)
 	if err != nil {
-		return "", "", "", "", 0, 0, 0, ErrLocalAudioInvalid
+		return "", "", "", "", 0, 0, 0, false, ErrLocalAudioInvalid
 	}
 	defer f.Close()
 
 	head := make([]byte, 512)
 	n, rerr := f.Read(head)
 	if rerr != nil && !errors.Is(rerr, io.EOF) {
-		return "", "", "", "", 0, 0, 0, ErrLocalAudioInvalid
+		return "", "", "", "", 0, 0, 0, false, ErrLocalAudioInvalid
 	}
 	head = head[:n]
 	if media.LooksLikeErrorMarkup(head) {
-		return "", "", "", "", 0, 0, 0, ErrLocalAudioInvalid
+		return "", "", "", "", 0, 0, 0, true, ErrLocalAudioInvalid
 	}
 	if !media.LooksLikeAudioHeader(head) {
 		// Allow raw WebM/EBML (0x1A 0x45 0xDF 0xA3) when extension is .webm.
 		isEBML := ext == ".webm" && len(head) >= 4 && head[0] == 0x1a && head[1] == 0x45 && head[2] == 0xdf && head[3] == 0xa3
 		if !isEBML {
-			return "", "", "", "", 0, 0, 0, ErrLocalAudioInvalid
+			return "", "", "", "", 0, 0, 0, true, ErrLocalAudioInvalid
 		}
 	}
 
@@ -137,7 +149,7 @@ func validateLocalAudioFile(rawPath string) (canonPath, fileName, title, mime st
 	if title == "" {
 		title = fileName
 	}
-	return canonPath, fileName, title, mime, info.Size(), info.ModTime().UnixNano(), durationMs, nil
+	return canonPath, fileName, title, mime, info.Size(), info.ModTime().UnixNano(), durationMs, false, nil
 }
 
 // LocalAudioList returns user-imported local audio items filtered by query, status, and sort.
@@ -351,7 +363,7 @@ func (s *Service) updateLocalAudioSource(itemID, newPath string) (model.LocalAud
 		action = "modified"
 		newPath = prev.FilePath
 	}
-	canon, fileName, _, mime, sizeBytes, mtimeNs, durMs, validationErr := validateLocalAudioFile(newPath)
+	canon, fileName, _, mime, sizeBytes, mtimeNs, durMs, contentInvalid, validationErr := probeLocalAudioFile(newPath)
 	if validationErr != nil && action == "relocated" {
 		return prev, false, validationErr
 	}
@@ -360,10 +372,11 @@ func (s *Service) updateLocalAudioSource(itemID, newPath string) (model.LocalAud
 		s.network.RevokeApprovedLocalFile(itemID)
 	}
 	s.stopActiveLocalPlayback(itemID, false)
-	// A missing file may have been moved (preserve caches for relocation),
-	// whereas an existing file overwritten with invalid/corrupt content or
-	// different valid audio invalidates the previous media and its caches.
-	corruptedInPlace := validationErr != nil && !errors.Is(validationErr, ErrLocalAudioMissing)
+	// Missing, permission-denied, or transient IO failures cannot prove the
+	// underlying audio was replaced, so preserve caches for later recovery or
+	// relocation. Only confirmed content invalidation on a modified disk file
+	// or a different valid audio fingerprint invalidates caches.
+	corruptedInPlace := contentInvalid && checkLocalAudioFile(prev) == ErrLocalAudioChanged
 	changed := corruptedInPlace || (validationErr == nil && (prev.SizeBytes != sizeBytes || prev.MtimeNs != mtimeNs))
 	if changed {
 		s.cancelAndWaitTranslationDiscard(itemID)
