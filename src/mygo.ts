@@ -1074,7 +1074,10 @@ export const Service = {
    * If episodeID is non-empty, only cancels when it matches the active job.
    */
   podcastCancelTranscription: bind<[string], void>("Service.PodcastCancelTranscription", (episodeID: string) => [episodeID]),
-  /** PodcastCancelTranslation cancels the active subtitle translation job. */
+  /**
+   * PodcastCancelTranslation cancels the active subtitle translation job,
+   * preserving any already-translated valid cues in the disk cache.
+   */
   podcastCancelTranslation: bind<[string], void>("Service.PodcastCancelTranslation", (episodeID: string) => [episodeID]),
   /** PodcastCategories returns Apple Podcasts' 19 top-level categories. */
   podcastCategories: bind<[], PodcastCategory[]>("Service.PodcastCategories", () => []),
