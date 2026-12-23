@@ -122,7 +122,6 @@ type translationController struct {
 	pendingGen        uint64
 	pendingEpisodeID  string
 	pendingPackID     string
-	pendingMedia      model.PodcastEpisodeMedia
 	pendingIncoming   []model.PodcastTranscriptCue
 	pendingCancel     context.CancelFunc
 	currentGen        uint64
@@ -644,7 +643,6 @@ func (c *translationController) clearPendingLocked() {
 	c.pendingGen = 0
 	c.pendingEpisodeID = ""
 	c.pendingPackID = ""
-	c.pendingMedia = model.PodcastEpisodeMedia{}
 	c.pendingIncoming = nil
 	c.pendingCancel = nil
 }
@@ -751,7 +749,7 @@ func (s *Service) startTranslation(req *translationStart, positionMs int64, dire
 		prepared, digest, translatableTotal = prepareCues(req.resetCues)
 	}
 	if len(req.bufferedCues) > 0 {
-		prepared, digest, translatableTotal, _ = mergeIncomingIntoPrepared(prepared, digest, translatableTotal, 0, nil, req.bufferedCues)
+		prepared, digest, translatableTotal, _ = mergeIncomingIntoPrepared(prepared, digest, translatableTotal, 0, nil, nil, req.bufferedCues)
 	}
 	if ctrl.active && ctrl.episodeID == ep.ID && ctrl.packID == packID && ctrl.media == media && ctrl.cuesDigest == digest {
 		ctrl.commitStartLocked(req.seq)
@@ -802,7 +800,6 @@ func (s *Service) startTranslation(req *translationStart, positionMs int64, dire
 	ctrl.pendingGen = myGen
 	ctrl.pendingEpisodeID = ep.ID
 	ctrl.pendingPackID = packID
-	ctrl.pendingMedia = media
 	ctrl.pendingIncoming = nil
 	ctrl.pendingCancel = prepCancel
 	ctrl.cancel = nil
@@ -889,7 +886,7 @@ func (s *Service) startTranslation(req *translationStart, positionMs int64, dire
 	}
 	if len(pendingAdded) > 0 {
 		prepared, digest, translatableTotal, translatedNow = mergeIncomingIntoPrepared(
-			prepared, digest, translatableTotal, translatedNow, entries, pendingAdded,
+			prepared, digest, translatableTotal, translatedNow, entries, cached, pendingAdded,
 		)
 	}
 
@@ -1577,6 +1574,7 @@ func mergeIncomingIntoPrepared(
 	total int,
 	translated int,
 	entries map[string]string,
+	cached map[string]string,
 	incoming []model.PodcastTranscriptCue,
 ) ([]preparedCue, cueSetDigest, int, int) {
 	if len(incoming) == 0 {
@@ -1589,14 +1587,37 @@ func mergeIncomingIntoPrepared(
 		translatedCount:   translated,
 		entries:           entries,
 	}
-	appendOrMergePreparedCuesLocked(&tmp, incoming)
+	appendOrMergePreparedCuesWithCacheLocked(&tmp, incoming, cached)
 	return tmp.cues, tmp.cuesDigest, tmp.translatableTotal, tmp.translatedCount
+}
+
+func recordPreparedCueLocked(ctrl *translationController, pc preparedCue, cached map[string]string) {
+	ctrl.cuesDigest.add(pc.key)
+	if pc.skip {
+		return
+	}
+	ctrl.translatableTotal++
+	if ctrl.entries == nil {
+		return
+	}
+	if ctrl.entries[pc.key] == "" && len(cached) > 0 {
+		if v := cached[pc.key]; strings.TrimSpace(v) != "" {
+			ctrl.entries[pc.key] = v
+		}
+	}
+	if ctrl.entries[pc.key] != "" {
+		ctrl.translatedCount++
+	}
 }
 
 // appendOrMergePreparedCuesLocked incrementally merges incoming ASR cues into
 // ctrl.cues without recomputing keys/digests/counts over existing cues.
 // Pure in-order tail appends run in O(k) time and amortized O(k) memory.
 func appendOrMergePreparedCuesLocked(ctrl *translationController, incoming []model.PodcastTranscriptCue) {
+	appendOrMergePreparedCuesWithCacheLocked(ctrl, incoming, nil)
+}
+
+func appendOrMergePreparedCuesWithCacheLocked(ctrl *translationController, incoming []model.PodcastTranscriptCue, cached map[string]string) {
 	if len(incoming) == 0 {
 		return
 	}
@@ -1611,13 +1632,7 @@ func appendOrMergePreparedCuesLocked(ctrl *translationController, incoming []mod
 			skip: translate.ShouldSkipTranslation(c.Text),
 		}
 		ctrl.cues = append(ctrl.cues, pc)
-		ctrl.cuesDigest.add(pc.key)
-		if !pc.skip {
-			ctrl.translatableTotal++
-			if ctrl.entries != nil && ctrl.entries[pc.key] != "" {
-				ctrl.translatedCount++
-			}
-		}
+		recordPreparedCueLocked(ctrl, pc, cached)
 		return
 	}
 
@@ -1647,13 +1662,7 @@ func appendOrMergePreparedCuesLocked(ctrl *translationController, incoming []mod
 				continue
 			}
 			ctrl.cues = append(ctrl.cues, pc)
-			ctrl.cuesDigest.add(pc.key)
-			if !pc.skip {
-				ctrl.translatableTotal++
-				if ctrl.entries != nil && ctrl.entries[pc.key] != "" {
-					ctrl.translatedCount++
-				}
-			}
+			recordPreparedCueLocked(ctrl, pc, cached)
 		}
 		return
 	}
@@ -1679,13 +1688,7 @@ func appendOrMergePreparedCuesLocked(ctrl *translationController, incoming []mod
 			firstInsertIdx = len(merged)
 		}
 		merged = append(merged, pc)
-		ctrl.cuesDigest.add(pc.key)
-		if !pc.skip {
-			ctrl.translatableTotal++
-			if ctrl.entries != nil && ctrl.entries[pc.key] != "" {
-				ctrl.translatedCount++
-			}
-		}
+		recordPreparedCueLocked(ctrl, pc, cached)
 	}
 	for i < len(existing) && j < len(inPrepared) {
 		if comparePreparedCueTime(existing[i].cue, inPrepared[j].cue) <= 0 {

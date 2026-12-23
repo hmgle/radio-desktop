@@ -1319,3 +1319,106 @@ func TestTranslationPendingDirectionPreservesIntentAndBuffersNewCues(t *testing.
 		t.Fatal("timed out waiting for pending start to finish")
 	}
 }
+
+func TestTranslationPendingRestoresMatchingCachedEntriesWithoutLeakingUnrelatedKeys(t *testing.T) {
+	svc, dir := newTranslationTestService(t)
+	mode := translate.ModeBilingual
+	dirEnZh := translate.PackEnZh
+	if _, err := svc.UpdateSettings(SettingsPatch{
+		SubtitleTranslationMode:      &mode,
+		SubtitleTranslationDirection: &dirEnZh,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cues := []model.PodcastTranscriptCue{
+		{StartMs: 0, EndMs: 900, Text: "Hello."},
+		{StartMs: 1000, EndMs: 1900, Text: "World."},
+	}
+	ep := seedPodcastEpisodeForTranslation(t, svc, "pend-cache", "https://example.test/pc.mp3", cues[:1])
+	if _, err := svc.PodcastPlayEpisode(ep.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	seedSparseTranslationModel(t, dir, translate.PackZhEn)
+
+	k0 := translate.CueKey(cues[0])
+	k1 := translate.CueKey(cues[1])
+	if err := svc.saveTranslationCache(ep.ID, translate.PackZhEn, svc.sanitizedMediaForCache(ep.Media()), map[string]string{
+		k0:              "one",
+		k1:              "two",
+		"unrelated-key": "should-not-leak",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sub := svc.ensureSubtitles()
+	sub.mu.Lock()
+	sub.active = true
+	sub.episodeID = ep.ID
+	sub.inFlightCues = append([]model.PodcastTranscriptCue(nil), cues[:1]...)
+	sub.mu.Unlock()
+	defer func() {
+		sub.mu.Lock()
+		sub.active = false
+		sub.mu.Unlock()
+		svc.PodcastCancelTranslation(ep.ID)
+	}()
+
+	var resetMu sync.Mutex
+	var resetEntries map[string]string
+	svc.translationUpdateHook = func(ev PodcastTranslationUpdateEvent) {
+		if ev.Reset {
+			resetMu.Lock()
+			resetEntries = cloneStringMap(ev.Entries)
+			resetMu.Unlock()
+		}
+	}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var enterOnce, releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+	svc.translateDoctorFn = func(ctx context.Context, _ translate.Config) translate.DoctorReport {
+		enterOnce.Do(func() { close(entered) })
+		select {
+		case <-ctx.Done():
+		case <-release:
+		}
+		return translate.DoctorReport{WorkerOK: true}
+	}
+
+	go func() {
+		_, _ = svc.PodcastStartTranslation(ep.ID, 50_000, translate.PackZhEn)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Doctor probe")
+	}
+
+	// Second cue arrives while Doctor probe is pending; its cached translation
+	// must be restored without invoking the worker or leaking unrelated keys.
+	sub.mu.Lock()
+	sub.inFlightCues = append([]model.PodcastTranscriptCue(nil), cues...)
+	sub.mu.Unlock()
+	svc.notifyTranslationCues(ep.ID, ep.Media(), false, cues[1:])
+	releaseOnce.Do(func() { close(release) })
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		st := svc.PodcastGetTranslationState()
+		if st.PackID == translate.PackZhEn && st.TotalCount == 2 && st.TranslatedCount == 2 {
+			resetMu.Lock()
+			gotReset := cloneStringMap(resetEntries)
+			resetMu.Unlock()
+			if gotReset[k0] != "one" || gotReset[k1] != "two" {
+				t.Fatalf("reset event missing restored cached cues: %+v", gotReset)
+			}
+			if _, leaked := gotReset["unrelated-key"]; leaked {
+				t.Fatalf("unrelated cached key leaked to frontend: %+v", gotReset)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("expected both cached cues restored with explicit zh-en, got %+v", svc.PodcastGetTranslationState())
+}
