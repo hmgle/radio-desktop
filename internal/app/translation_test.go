@@ -983,8 +983,8 @@ func TestTranslationReimportRestartsNonCurrentEpisode(t *testing.T) {
 
 	entered := make(chan struct{}, 2)
 	svc.translateBatchFn = func(ctx context.Context, _ translate.Config, _ string, items []translate.BatchItem) ([]translate.BatchItem, error) {
-		if len(items) == 4 {
-			// Hold the first active job open until importTranscriptFile cancels it.
+		if len(items) > 0 && strings.HasPrefix(items[0].Text, "Line ") {
+			// Hold the original transcript's active job open until importTranscriptFile cancels it.
 			select {
 			case entered <- struct{}{}:
 			default:
@@ -1003,7 +1003,11 @@ func TestTranslationReimportRestartsNonCurrentEpisode(t *testing.T) {
 	if _, err := svc.PodcastStartTranslation(ep.ID, 0, translate.DirectionEnZh); err != nil {
 		t.Fatal(err)
 	}
-	<-entered
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for initial translation batch")
+	}
 
 	cues2 := []model.PodcastTranscriptCue{
 		{StartMs: 0, EndMs: 1000, Text: "Updated line A."},
@@ -1067,7 +1071,11 @@ func TestTranslationRadioSwitchAndStopCancelBehavior(t *testing.T) {
 	if _, err := svc.PodcastStartTranslation(ep.ID, 0, translate.DirectionEnZh); err != nil {
 		t.Fatal(err)
 	}
-	<-entered
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for initial translation batch")
+	}
 
 	// Failed PlayStation (unknown UUID) must NOT cancel active podcast translation.
 	if _, err := svc.PlayStation("00000000-0000-4000-8000-000000000000"); err == nil {
@@ -1089,9 +1097,225 @@ func TestTranslationRadioSwitchAndStopCancelBehavior(t *testing.T) {
 	if _, err := svc.PodcastStartTranslation(ep.ID, 0, translate.DirectionEnZh); err != nil {
 		t.Fatal(err)
 	}
-	<-entered
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for restarted translation batch")
+	}
 	StopPlayback(svc)
 	if svc.ensureTranslation().hasActiveWork() {
 		t.Fatal("StopPlayback did not cancel active podcast translation")
+	}
+}
+
+func TestTranslationReimportDoesNotHijackSwitchedEpisodeOrModelResume(t *testing.T) {
+	svc, _ := newTranslationTestService(t)
+	mode := translate.ModeBilingual
+	if _, err := svc.UpdateSettings(SettingsPatch{SubtitleTranslationMode: &mode}); err != nil {
+		t.Fatal(err)
+	}
+	cues := []model.PodcastTranscriptCue{{StartMs: 0, EndMs: 900, Text: "Hello."}}
+	epA := seedPodcastEpisodeForTranslation(t, svc, "switch-a", "https://example.test/sa.mp3", cues)
+	epB := seedPodcastEpisodeForTranslation(t, svc, "switch-b", "https://example.test/sb.mp3", cues)
+
+	svc.translateBatchFn = func(ctx context.Context, _ translate.Config, _ string, _ []translate.BatchItem) ([]translate.BatchItem, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+
+	if _, err := svc.PodcastPlayEpisode(epA.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	switched := false
+	svc.translationStateHook = func(st PodcastTranslationState) {
+		if st.Status == "cancelled" && st.EpisodeID == epA.ID && !switched {
+			switched = true
+			if _, err := svc.PodcastPlayEpisode(epB.ID, false); err != nil {
+				t.Errorf("PodcastPlayEpisode(B): %v", err)
+			}
+			if _, err := svc.PodcastStartTranslation(epB.ID, 0, translate.PackEnZh); err != nil {
+				t.Errorf("PodcastStartTranslation(B): %v", err)
+			}
+		}
+	}
+	if _, err := svc.PodcastStartTranslation(epA.ID, 0, translate.PackEnZh); err != nil {
+		t.Fatal(err)
+	}
+
+	vtt := filepath.Join(t.TempDir(), "updated-a.vtt")
+	if err := os.WriteFile(vtt, []byte(podcast.FormatWebVTT([]model.PodcastTranscriptCue{{StartMs: 0, EndMs: 1000, Text: "Updated A."}})), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.importTranscriptFile(epA.ID, vtt); err != nil {
+		t.Fatal(err)
+	}
+	if !switched {
+		t.Fatal("expected cancel hook to trigger playback switch to B")
+	}
+	time.Sleep(150 * time.Millisecond)
+	if st := svc.PodcastGetTranslationState(); st.EpisodeID != epB.ID {
+		t.Fatalf("A's stale re-import restart hijacked B: %+v", st)
+	}
+
+	// Model install auto-resume must not hijack active episode B or active radio playback.
+	svc.autoResumeTranslationAfterModelInstall(translate.PackEnZh)
+	time.Sleep(60 * time.Millisecond)
+	if st := svc.PodcastGetTranslationState(); st.EpisodeID != epB.ID {
+		t.Fatalf("model install resume hijacked active B: %+v", st)
+	}
+
+	// After switching to radio with a historical model_missing state for epA,
+	// autoResumeTranslationAfterModelInstall must NOT resume epA.
+	svc.PodcastCancelTranslation("")
+	ctrl := svc.ensureTranslation()
+	ctrl.mu.Lock()
+	ctrl.state = PodcastTranslationState{EpisodeID: epA.ID, PackID: translate.PackEnZh, Status: "model_missing"}
+	ctrl.mu.Unlock()
+	if _, err := svc.PlayURL("https://stream.example.test/radio.mp3"); err != nil {
+		t.Fatal(err)
+	}
+	svc.autoResumeTranslationAfterModelInstall(translate.PackEnZh)
+	time.Sleep(60 * time.Millisecond)
+	if svc.ensureTranslation().hasActiveWork() {
+		t.Fatalf("model install resume hijacked active radio playback: %+v", svc.PodcastGetTranslationState())
+	}
+}
+
+func TestTranslationSupersededStartDoesNotBlockReimportRestart(t *testing.T) {
+	svc, _ := newTranslationTestService(t)
+	mode := translate.ModeBilingual
+	if _, err := svc.UpdateSettings(SettingsPatch{SubtitleTranslationMode: &mode}); err != nil {
+		t.Fatal(err)
+	}
+	cues := []model.PodcastTranscriptCue{{StartMs: 0, EndMs: 900, Text: "Initial."}}
+	epA := seedPodcastEpisodeForTranslation(t, svc, "sup-a", "https://example.test/supa.mp3", cues)
+	epB := seedPodcastEpisodeForTranslation(t, svc, "sup-b", "https://example.test/supb.mp3", cues)
+
+	svc.translateBatchFn = func(ctx context.Context, _ translate.Config, _ string, _ []translate.BatchItem) ([]translate.BatchItem, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+
+	if _, err := svc.PodcastPlayEpisode(epA.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	staleB := svc.reserveTranslationStart(epB.ID)
+	if _, err := svc.PodcastStartTranslation(epA.ID, 0, translate.PackEnZh); err != nil {
+		t.Fatal(err)
+	}
+
+	vtt := filepath.Join(t.TempDir(), "sup-a.vtt")
+	if err := os.WriteFile(vtt, []byte(podcast.FormatWebVTT([]model.PodcastTranscriptCue{{StartMs: 0, EndMs: 1000, Text: "Updated."}})), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.importTranscriptFile(epA.ID, vtt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.startTranslation(staleB, 0, translate.PackEnZh); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		st := svc.PodcastGetTranslationState()
+		if st.EpisodeID == epA.ID && st.Status != "cancelled" {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("superseded start B blocked A's re-import restart: %+v", svc.PodcastGetTranslationState())
+}
+
+func TestTranslationBusyPackStartDoesNotSuppressValidStart(t *testing.T) {
+	svc, _ := newTranslationTestService(t)
+	cues := []model.PodcastTranscriptCue{{StartMs: 0, EndMs: 900, Text: "Valid."}}
+	epA := seedPodcastEpisodeForTranslation(t, svc, "busy-a", "https://example.test/ba.mp3", cues)
+	epB := seedPodcastEpisodeForTranslation(t, svc, "busy-b", "https://example.test/bb.mp3", cues)
+
+	svc.translateBatchFn = func(ctx context.Context, _ translate.Config, _ string, _ []translate.BatchItem) ([]translate.BatchItem, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+
+	reqA := svc.reserveTranslationStart(epA.ID)
+	ctrl := svc.ensureTranslation()
+	ctrl.mu.Lock()
+	ctrl.removingPack = translate.PackZhEn
+	ctrl.mu.Unlock()
+
+	if _, err := svc.PodcastStartTranslation(epB.ID, 0, translate.PackZhEn); err != translate.ErrBusy {
+		t.Fatalf("expected ErrBusy for removingPack, got %v", err)
+	}
+	st, err := svc.startTranslation(reqA, 0, translate.PackEnZh)
+	if err != nil || st.EpisodeID != epA.ID {
+		t.Fatalf("busy start B suppressed valid start A: st=%+v err=%v", st, err)
+	}
+}
+
+func TestTranslationPendingDirectionPreservesIntentAndBuffersNewCues(t *testing.T) {
+	svc, dir := newTranslationTestService(t)
+	mode := translate.ModeBilingual
+	dirEnZh := translate.PackEnZh
+	if _, err := svc.UpdateSettings(SettingsPatch{
+		SubtitleTranslationMode:      &mode,
+		SubtitleTranslationDirection: &dirEnZh,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ep := seedPodcastEpisodeForTranslation(t, svc, "pend-dir", "https://example.test/pd.mp3", []model.PodcastTranscriptCue{
+		{StartMs: 0, EndMs: 900, Text: "Hello."},
+	})
+	if _, err := svc.PodcastPlayEpisode(ep.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	// Only zh-en is installed; settings default en-zh is missing.
+	seedSparseTranslationModel(t, dir, translate.PackZhEn)
+
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	svc.translateDoctorFn = func(ctx context.Context, _ translate.Config) translate.DoctorReport {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-ctx.Done():
+		case <-release:
+		}
+		return translate.DoctorReport{WorkerOK: false, WorkerDetail: translate.ErrWorkerMissing.Error()}
+	}
+
+	resCh := make(chan PodcastTranslationState, 1)
+	go func() {
+		st, _ := svc.PodcastStartTranslation(ep.ID, 50_000, translate.PackZhEn)
+		resCh <- st
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Doctor probe")
+	}
+
+	// New cue arrives during pending Doctor probe: must NOT clobber explicit zh-en
+	// with settings default en-zh, AND must be merged (TotalCount == 2) when probe finishes.
+	svc.notifyTranslationCues(ep.ID, ep.Media(), false, []model.PodcastTranscriptCue{
+		{StartMs: 1000, EndMs: 1900, Text: "World."},
+	})
+
+	select {
+	case st := <-resCh:
+		t.Fatalf("auto-start cancelled explicit zh-en probe while pending: %+v", st)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	close(release)
+	select {
+	case st := <-resCh:
+		if st.PackID != translate.PackZhEn || st.Status != "worker_missing" || st.TotalCount != 2 {
+			t.Fatalf("expected zh-en worker_missing with 2 merged cues, got %+v", st)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for pending start to finish")
 	}
 }

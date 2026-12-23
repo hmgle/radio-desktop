@@ -106,9 +106,13 @@ func (d *cueSetDigest) add(key string) {
 // A start tracks an in-flight lookup until it either commits its monotonic
 // sequence number, is cancelled, or is superseded by a newer valid start.
 type translationStart struct {
-	episodeID string
-	seq       uint64
-	cancelled bool
+	episodeID    string
+	seq          uint64
+	cancelled    bool
+	bufferedCues []model.PodcastTranscriptCue
+	hasReset     bool
+	resetMedia   model.PodcastEpisodeMedia
+	resetCues    []model.PodcastTranscriptCue
 }
 
 type translationController struct {
@@ -118,6 +122,8 @@ type translationController struct {
 	pendingGen        uint64
 	pendingEpisodeID  string
 	pendingPackID     string
+	pendingMedia      model.PodcastEpisodeMedia
+	pendingIncoming   []model.PodcastTranscriptCue
 	pendingCancel     context.CancelFunc
 	currentGen        uint64
 	nextStartSeq      uint64
@@ -226,13 +232,9 @@ func (c *translationController) cancelAll() {
 	c.starts = nil
 	jobCancel, pendingCancel, taskCancel := c.cancel, c.pendingCancel, c.taskCancel
 	c.cancel = nil
-	c.pendingCancel = nil
 	c.taskCancel = nil
 	c.active = false
-	c.pending = false
-	c.pendingGen = 0
-	c.pendingEpisodeID = ""
-	c.pendingPackID = ""
+	c.clearPendingLocked()
 	c.mu.Unlock()
 	if pendingCancel != nil {
 		pendingCancel()
@@ -399,26 +401,46 @@ func (s *Service) TranslateInstallModel(packID string) error {
 }
 
 // autoResumeTranslationAfterModelInstall automatically kicks off translation
-// for the active episode when translation display mode is enabled and the newly
-// installed model pack satisfies the needed direction (no mode toggle required).
+// when translation display mode is enabled and the newly installed model pack
+// satisfies the needed direction, without hijacking any live translation work.
 func (s *Service) autoResumeTranslationAfterModelInstall(installedPackID string) {
 	if s.GetSettings().SubtitleTranslationMode == translate.ModeOff {
+		return
+	}
+	ctrl := s.ensureTranslation()
+	ctrl.mu.Lock()
+	if ctrl.active || ctrl.pending || ctrl.hasAnyLiveStartLocked() {
+		ctrl.mu.Unlock()
 		return
 	}
 	s.mu.Lock()
 	epID := s.currentEpisodeID
 	transient := s.transientEpisode != nil
+	radioActive := s.currentUUID != "" || len(s.selected.Candidates) > 0
 	s.mu.Unlock()
-	if transient || epID == "" || strings.HasPrefix(epID, "ephemeral:") {
-		// Fall back to the last episode that reported model_missing for this pack.
-		st := s.ensureTranslation().getState()
-		if st.Status == "model_missing" && st.EpisodeID != "" && !strings.HasPrefix(st.EpisodeID, "ephemeral:") && (st.PackID == "" || st.PackID == installedPackID) {
-			epID = st.EpisodeID
-		} else {
-			return
+
+	dir := ""
+	if !transient && epID != "" && !strings.HasPrefix(epID, "ephemeral:") {
+		if ctrl.state.EpisodeID == epID && ctrl.state.Status == "model_missing" {
+			if ctrl.state.PackID != "" && ctrl.state.PackID != installedPackID {
+				ctrl.mu.Unlock()
+				return
+			}
+			dir = ctrl.state.PackID
 		}
+	} else if !transient && !radioActive && ctrl.state.Status == "model_missing" && ctrl.state.EpisodeID != "" &&
+		!strings.HasPrefix(ctrl.state.EpisodeID, "ephemeral:") &&
+		(ctrl.state.PackID == "" || ctrl.state.PackID == installedPackID) {
+		epID = ctrl.state.EpisodeID
+		dir = ctrl.state.PackID
+	} else {
+		ctrl.mu.Unlock()
+		return
 	}
-	s.scheduleTranslation(epID, "", true)
+
+	req := ctrl.reserveStartLocked(epID)
+	ctrl.mu.Unlock()
+	go s.startTranslation(req, -1, dir)
 }
 
 // TranslateVerifyModel runs full SHA-256 verification on packID.
@@ -599,47 +621,81 @@ func (c *translationController) reserveStartLocked(episodeID string) *translatio
 	return req
 }
 
-func (c *translationController) hasStartForLocked(episodeID string) bool {
+func (c *translationController) isStartLiveLocked(r *translationStart) bool {
+	return r != nil && !r.cancelled && r.seq >= c.committedStartSeq
+}
+
+// commitStartLocked records seq as the highest accepted start and prunes any
+// older superseded lookups so they cannot linger or block future restarts.
+func (c *translationController) commitStartLocked(seq uint64) {
+	if seq > c.committedStartSeq {
+		c.committedStartSeq = seq
+	}
 	for r := range c.starts {
-		if !r.cancelled && r.episodeID == episodeID {
+		if r.seq < c.committedStartSeq {
+			r.cancelled = true
+			delete(c.starts, r)
+		}
+	}
+}
+
+func (c *translationController) clearPendingLocked() {
+	c.pending = false
+	c.pendingGen = 0
+	c.pendingEpisodeID = ""
+	c.pendingPackID = ""
+	c.pendingMedia = model.PodcastEpisodeMedia{}
+	c.pendingIncoming = nil
+	c.pendingCancel = nil
+}
+
+func (c *translationController) hasAnyLiveStartLocked() bool {
+	for r := range c.starts {
+		if c.isStartLiveLocked(r) {
 			return true
 		}
 	}
 	return false
 }
 
-func (c *translationController) hasStartForOtherLocked(episodeID string) bool {
-	for r := range c.starts {
-		if !r.cancelled && r.episodeID != episodeID {
-			return true
-		}
-	}
-	return false
-}
-
-// Register before dispatch so delayed goroutines cannot overtake later requests.
-// When force is false (background auto-kick on cue arrival), require the episode
-// to be currently playing and never clobber an already in-flight lookup.
-// When force is true (restart after transcript replacement or model install),
-// allow restarting even when playback is paused/switched unless another episode
-// already has an in-flight start.
-func (s *Service) scheduleTranslation(episodeID, direction string, force bool) {
+// scheduleAutoTranslation starts translation for the currently playing episode
+// on background cue arrival only when no active, pending, or in-flight lookup
+// already exists.
+func (s *Service) scheduleAutoTranslation(episodeID string) {
 	ctrl := s.ensureTranslation()
 	ctrl.mu.Lock()
 	defer ctrl.mu.Unlock()
-	if ctrl.hasStartForOtherLocked(episodeID) {
+	if ctrl.active || ctrl.pending || ctrl.hasAnyLiveStartLocked() {
 		return
 	}
-	if !force {
-		s.mu.Lock()
-		current := s.currentEpisodeID == episodeID
-		s.mu.Unlock()
-		if !current || ctrl.hasStartForLocked(episodeID) {
-			return
-		}
+	s.mu.Lock()
+	current := s.currentEpisodeID == episodeID
+	s.mu.Unlock()
+	if !current {
+		return
 	}
 	req := ctrl.reserveStartLocked(episodeID)
-	go s.startTranslation(req, -1, direction)
+	go s.startTranslation(req, -1, "")
+}
+
+// scheduleRestartAfterCancel restarts translation for episodeID with prevPack
+// after an in-flight transcript reset cancel, only if neither the translation
+// generation nor playback has moved on since the cancellation.
+func (s *Service) scheduleRestartAfterCancel(episodeID, prevPack string, cancelGen, sessionBefore uint64) {
+	ctrl := s.ensureTranslation()
+	ctrl.mu.Lock()
+	defer ctrl.mu.Unlock()
+	if ctrl.currentGen != cancelGen || ctrl.active || ctrl.pending || ctrl.hasAnyLiveStartLocked() {
+		return
+	}
+	s.mu.Lock()
+	sameSession := s.sessionID == sessionBefore || s.currentEpisodeID == episodeID
+	s.mu.Unlock()
+	if !sameSession {
+		return
+	}
+	req := ctrl.reserveStartLocked(episodeID)
+	go s.startTranslation(req, -1, prevPack)
 }
 
 func (s *Service) startTranslation(req *translationStart, positionMs int64, directionOverride string) (PodcastTranslationState, error) {
@@ -685,13 +741,20 @@ func (s *Service) startTranslation(req *translationStart, positionMs int64, dire
 	// reuse an active job or reserve a generation for cache read and worker probe.
 	ctrl.mu.Lock()
 	delete(ctrl.starts, req)
-	if req.cancelled || req.seq < ctrl.committedStartSeq {
+	if !ctrl.isStartLiveLocked(req) {
 		st := ctrl.state
 		ctrl.mu.Unlock()
 		return st, nil
 	}
-	ctrl.committedStartSeq = req.seq
+	if req.hasReset {
+		media = req.resetMedia
+		prepared, digest, translatableTotal = prepareCues(req.resetCues)
+	}
+	if len(req.bufferedCues) > 0 {
+		prepared, digest, translatableTotal, _ = mergeIncomingIntoPrepared(prepared, digest, translatableTotal, 0, nil, req.bufferedCues)
+	}
 	if ctrl.active && ctrl.episodeID == ep.ID && ctrl.packID == packID && ctrl.media == media && ctrl.cuesDigest == digest {
+		ctrl.commitStartLocked(req.seq)
 		if positionMs >= 0 {
 			ctrl.followPosMs.Store(positionMs)
 			wake := ctrl.wakeCh
@@ -709,10 +772,13 @@ func (s *Service) startTranslation(req *translationStart, positionMs int64, dire
 		ctrl.mu.Unlock()
 		return st, nil
 	}
+	// Reject busy pack BEFORE advancing committedStartSeq so a rejected call
+	// cannot supersede another valid in-flight lookup.
 	if ctrl.removingPack == packID {
 		ctrl.mu.Unlock()
 		return PodcastTranslationState{}, translate.ErrBusy
 	}
+	ctrl.commitStartLocked(req.seq)
 
 	// Snapshot any valid already-translated entries from an active job being
 	// replaced (e.g. episode or direction switch) so finished work is preserved.
@@ -736,6 +802,8 @@ func (s *Service) startTranslation(req *translationStart, positionMs int64, dire
 	ctrl.pendingGen = myGen
 	ctrl.pendingEpisodeID = ep.ID
 	ctrl.pendingPackID = packID
+	ctrl.pendingMedia = media
+	ctrl.pendingIncoming = nil
 	ctrl.pendingCancel = prepCancel
 	ctrl.cancel = nil
 	ctrl.wakeCh = nil
@@ -745,11 +813,7 @@ func (s *Service) startTranslation(req *translationStart, positionMs int64, dire
 		prepCancel()
 		ctrl.mu.Lock()
 		if ctrl.pending && ctrl.pendingGen == myGen {
-			ctrl.pending = false
-			ctrl.pendingGen = 0
-			ctrl.pendingEpisodeID = ""
-			ctrl.pendingPackID = ""
-			ctrl.pendingCancel = nil
+			ctrl.clearPendingLocked()
 		}
 		ctrl.mu.Unlock()
 	}()
@@ -817,14 +881,16 @@ func (s *Service) startTranslation(req *translationStart, positionMs int64, dire
 		ctrl.mu.Unlock()
 		return st, nil
 	}
-	ctrl.pending = false
-	ctrl.pendingGen = 0
-	ctrl.pendingEpisodeID = ""
-	ctrl.pendingPackID = ""
-	ctrl.pendingCancel = nil
+	pendingAdded := ctrl.pendingIncoming
+	ctrl.clearPendingLocked()
 	if ctrl.removingPack == packID {
 		ctrl.mu.Unlock()
 		return PodcastTranslationState{}, translate.ErrBusy
+	}
+	if len(pendingAdded) > 0 {
+		prepared, digest, translatableTotal, translatedNow = mergeIncomingIntoPrepared(
+			prepared, digest, translatableTotal, translatedNow, entries, pendingAdded,
+		)
 	}
 
 	ctrl.revision++
@@ -1172,21 +1238,22 @@ func (s *Service) cancelActiveTranslation(episodeID string) chan struct{} {
 }
 
 func (s *Service) cancelTranslationInternal(episodeID string, discardCache bool) chan struct{} {
-	return s.cancelTranslations(func(id string) bool { return episodeID == "" || id == episodeID }, discardCache)
+	doneCh, _ := s.cancelTranslations(func(id string) bool { return episodeID == "" || id == episodeID }, discardCache)
+	return doneCh
 }
 
 // A successful playback switch supersedes both the running job and any
 // earlier lookup for a different episode. An old announcement cannot cancel
 // work for the current session.
 func (s *Service) cancelOtherTranslations(sessionID uint64) {
-	s.cancelTranslations(func(id string) bool {
+	_, _ = s.cancelTranslations(func(id string) bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		return s.sessionID == sessionID && s.currentEpisodeID != id
 	}, false)
 }
 
-func (s *Service) cancelTranslations(matches func(string) bool, discardCache bool) chan struct{} {
+func (s *Service) cancelTranslations(matches func(string) bool, discardCache bool) (chan struct{}, uint64) {
 	ctrl := s.ensureTranslation()
 	ctrl.mu.Lock()
 	for r := range ctrl.starts {
@@ -1198,21 +1265,19 @@ func (s *Service) cancelTranslations(matches func(string) bool, discardCache boo
 	matchesActive := ctrl.active && matches(ctrl.episodeID)
 	matchesPending := ctrl.pending && matches(ctrl.pendingEpisodeID)
 	if !matchesActive && !matchesPending {
+		gen := ctrl.currentGen
 		ctrl.mu.Unlock()
-		return nil
+		return nil, gen
 	}
 	ctrl.currentGen++
+	cancelGen := ctrl.currentGen
 	var pendingCancel context.CancelFunc
 	var pendingEp, pendingPack string
 	if matchesPending {
 		pendingCancel = ctrl.pendingCancel
 		pendingEp = ctrl.pendingEpisodeID
 		pendingPack = ctrl.pendingPackID
-		ctrl.pending = false
-		ctrl.pendingGen = 0
-		ctrl.pendingEpisodeID = ""
-		ctrl.pendingPackID = ""
-		ctrl.pendingCancel = nil
+		ctrl.clearPendingLocked()
 	}
 	if !matchesActive {
 		var final PodcastTranslationState
@@ -1236,7 +1301,7 @@ func (s *Service) cancelTranslations(matches func(string) bool, discardCache boo
 			s.emitTranslationState(final)
 			s.powerChanged()
 		}
-		return nil
+		return nil, cancelGen
 	}
 
 	// Preserve already-translated valid entries on normal cancel (not on item removal/invalidation).
@@ -1281,7 +1346,7 @@ func (s *Service) cancelTranslations(matches func(string) bool, discardCache boo
 	}
 	s.emitTranslationState(final)
 	s.powerChanged()
-	return doneCh
+	return doneCh, cancelGen
 }
 
 func (s *Service) cancelAndWaitTranslation(episodeID string) {
@@ -1306,7 +1371,8 @@ func (s *Service) cancelAndWaitTranslationInternal(episodeID string, discardCach
 }
 
 // notifyTranslationCues synchronizes incremental ASR batches or full transcript
-// resets (imports, RSS fetches, ASR finalization) with any active translation job.
+// resets (imports, RSS fetches, ASR finalization) across lookup, pending, and
+// active translation phases without clobbering user intent or dropping cues.
 func (s *Service) notifyTranslationCues(episodeID string, media model.PodcastEpisodeMedia, reset bool, incoming []model.PodcastTranscriptCue) {
 	if episodeID == "" || strings.HasPrefix(episodeID, "ephemeral:") {
 		return
@@ -1332,12 +1398,16 @@ func (s *Service) notifyTranslationCues(episodeID string, media model.PodcastEpi
 			}
 			// Transcript content or media changed (e.g. re-import or same-length replacement):
 			// cancel the old generation immediately (discarding stale entries) so any
-			// in-flight batch cannot commit stale results, then restart cleanly if there are new cues.
+			// in-flight batch cannot commit stale results, then restart cleanly if
+			// neither generation nor playback has moved on.
 			prevPack := ctrl.packID
+			s.mu.Lock()
+			sessionBefore := s.sessionID
+			s.mu.Unlock()
 			ctrl.mu.Unlock()
-			s.cancelTranslationInternal(episodeID, true)
+			_, cancelGen := s.cancelTranslations(func(id string) bool { return id == episodeID }, true)
 			if len(incoming) > 0 && s.GetSettings().SubtitleTranslationMode != translate.ModeOff {
-				s.scheduleTranslation(episodeID, prevPack, true)
+				s.scheduleRestartAfterCancel(episodeID, prevPack, cancelGen, sessionBefore)
 			}
 			return
 		}
@@ -1356,12 +1426,50 @@ func (s *Service) notifyTranslationCues(episodeID string, media model.PodcastEpi
 		ctrl.mu.Unlock()
 		return
 	}
+
+	if ctrl.pending && ctrl.pendingEpisodeID == episodeID {
+		if reset {
+			prevPack := ctrl.pendingPackID
+			s.mu.Lock()
+			sessionBefore := s.sessionID
+			s.mu.Unlock()
+			ctrl.mu.Unlock()
+			_, cancelGen := s.cancelTranslations(func(id string) bool { return id == episodeID }, true)
+			if len(incoming) > 0 && s.GetSettings().SubtitleTranslationMode != translate.ModeOff {
+				s.scheduleRestartAfterCancel(episodeID, prevPack, cancelGen, sessionBefore)
+			}
+			return
+		}
+		if len(incoming) > 0 {
+			ctrl.pendingIncoming = append(ctrl.pendingIncoming, incoming...)
+		}
+		ctrl.mu.Unlock()
+		return
+	}
+
+	matchedLiveStart := false
+	for r := range ctrl.starts {
+		if ctrl.isStartLiveLocked(r) && r.episodeID == episodeID {
+			matchedLiveStart = true
+			if reset {
+				r.hasReset = true
+				r.resetMedia = sanMedia
+				r.resetCues = append([]model.PodcastTranscriptCue(nil), incoming...)
+				r.bufferedCues = nil
+			} else if len(incoming) > 0 {
+				r.bufferedCues = append(r.bufferedCues, incoming...)
+			}
+		}
+	}
 	ctrl.mu.Unlock()
+	if matchedLiveStart {
+		return
+	}
 
 	// If translation mode is enabled and this is the currently playing item,
 	// auto-kick translation when new cues arrive (e.g. ASR started or subtitles imported).
 	if len(incoming) > 0 && s.GetSettings().SubtitleTranslationMode != translate.ModeOff {
-		s.scheduleTranslation(episodeID, "", false)
+		s.scheduleAutoTranslation(episodeID)
 	}
 }
 
@@ -1461,6 +1569,28 @@ func comparePreparedCueTime(a, b model.PodcastTranscriptCue) int {
 		return 1
 	}
 	return 0
+}
+
+func mergeIncomingIntoPrepared(
+	cues []preparedCue,
+	digest cueSetDigest,
+	total int,
+	translated int,
+	entries map[string]string,
+	incoming []model.PodcastTranscriptCue,
+) ([]preparedCue, cueSetDigest, int, int) {
+	if len(incoming) == 0 {
+		return cues, digest, total, translated
+	}
+	tmp := translationController{
+		cues:              cues,
+		cuesDigest:        digest,
+		translatableTotal: total,
+		translatedCount:   translated,
+		entries:           entries,
+	}
+	appendOrMergePreparedCuesLocked(&tmp, incoming)
+	return tmp.cues, tmp.cuesDigest, tmp.translatableTotal, tmp.translatedCount
 }
 
 // appendOrMergePreparedCuesLocked incrementally merges incoming ASR cues into
