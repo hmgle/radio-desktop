@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.9.0 — 2026-12-23
+
+### 离线双语实时字幕翻译与本地音频播放
+
+- **完全离线的双语实时字幕翻译（Mozilla Firefox Translations + 原生 Rust Worker）**：
+  - 随包内置独立原生 Rust 翻译子进程（`rust/radio-translate-worker`，基于 `fxtranslate 0.5.0`，无需 Python、WASM 或云端 API），按 CPU 能力在运行时安全选择 SIMD 或便携（portable）构建，并在常规无 Worker 开发环境下保持应用其余功能可用。
+  - 支持在「设置 → 字幕」按需下载、校验与删除 Mozilla Firefox Translations `base-memory` 模型（英→简中 3.0、简中→英 3.1，MPL-2.0，默认完整词表，固定上游版本并执行压缩包与解压后文件双重 SHA-256 校验，支持断点续传、空间检查与自定义镜像地址），模型安装完成后正在开启的字幕可自动开始翻译。
+  - 支持播客与本地音频的已有字幕（RSS / 导入 / 已完成转写）及实时增量 ASR 字幕翻译（明确不含直播电台与临时试听）；支持中/英方向自动判别与手动覆盖，优先翻译当前播放与 seek 附近片段、超长句安全分段、原文即显与失败/缺包自动回退，并提供原文 / 双语 / 仅译文三模式导出（`.vtt` / `.srt`，绝不静默漏句）。
+  - 同步适配底部悬浮字幕条、全文转写抽屉、Zen 沉浸模式与独立桌面悬浮字幕窗口（紧凑窗口与大字号下优先保障当前原文+译文不越界裁切）；引入单调代次与阶段统一的并发调度、O(N) 增量追加与乱序回填合并、普通取消保留有效缓存及仅摘要化存储远程媒体指纹，确保长稿流畅且切集/切方向/重导不串台。
+- **本地音频播放与全链路复用（SQLite schema v6）**：
+  - 侧栏新增「本地音频」视图，支持多选文件对话框与原生拖放（MyGo `onFileDrop`）导入 MP3、M4A、MP4、AAC、WAV、OGG、Opus、FLAC、WebM 等常见本地音频，提供防抖搜索、状态筛选、排序与启动记忆恢复（`podcast-local`）。
+  - 新增独立表 `local_audio_items`（`schema v6`），原件全程只读、不纳入播客下载清理，删除条目绝不触碰磁盘原文件；播放经授权回环令牌提供 Range 访问，完整复用续播进度、书签、倍速、睡眠定时、本地录音转文字与离线双语字幕。
+  - 完整处理原文件移动重定位、同路径替换（含替换为更短音频自动校正续播起点）、原地损坏与临时权限/IO 不可访问区分（临时不可访问保留导入字幕待恢复，确认替换/损坏及时停播、撤令牌并清理过期缓存），并在 `remove` / `relocate` / 重导入期间按条目串行协调，防止并发重播或异步任务回写脏状态。
+  - 严格守住 CLI / MCP 隐私边界：只读状态不泄露本地音频磁盘路径，既有播客字幕检索、转写控制与书签接口拒绝访问或透出本地音频数据；`settings.update` 支持读写翻译模式与方向并拒绝非法值。
+
+### 升级前请注意
+
+- **数据库单向升级（schema v6）**：首次启动 `0.9.0` 会自动将 `radio.db` 升级至 **schema v6**（新增 `local_audio_items` 表）。**旧版 Radio Desktop（`0.8.1` / schema v5 及更早版本）将拒绝打开已升级的 v6 数据库**。如需保留回退能力，请在升级前完全退出应用，按[备份说明](https://github.com/hmgle/radio-desktop/blob/v0.9.0/docs/user-guide.zh-CN.md)备份整个数据目录。
+
+**Before upgrading** — First launch of `0.9.0` automatically migrates `radio.db` to **schema v6** (adding `local_audio_items`). This is a **one-way upgrade**: earlier versions (`0.8.1` / schema v5 and older) refuse to open an upgraded schema v6 database. Quit the app and [back up the entire data directory](https://github.com/hmgle/radio-desktop/blob/v0.9.0/docs/user-guide.md) beforehand to preserve downgrade capability.
+
+### 验证范围
+
+- 本地完成 Rust 翻译 Worker（portable 与 SIMD 特性 `--locked`）、Go 格式化、`go vet`、`mygo vet`、全量 Go 单元测试（含 `RADIO_AUDIO_TEST=1`、`-race` 竞态回归、增量性能基准及本地音频→ASR→离线翻译→导出真实 E2E）、生成代码与第三方许可声明校验、发布元数据校验，以及前端 `bun run lint`、`bun run typecheck`、`bun run test` 与 `bun run build:web`，并在 Linux 桌面实机复测双语悬浮字幕布局与本地音频恢复；四平台（Linux x86_64、macOS arm64/amd64、Windows x64）打包与发布产物由 GitHub Actions 执行。Windows 本地控制传输暂未实现，Windows 安装程序未签名，macOS 未配置 Developer ID 签名与公证，macOS 与 Windows 实机安装包、原生 WebView 音频及跨版本应用内更新仍建议升级后实机确认。
+
 ## 0.8.1 — 2026-12-21
 
 ### 自动代理模式播放失败回退应用中继与错误诊断修复
