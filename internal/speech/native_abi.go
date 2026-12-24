@@ -166,7 +166,22 @@ type cSherpaOfflineRecognizerConfig struct {
 }
 
 type cSherpaOfflineRecognizerResult struct {
-	text *byte
+	text              *byte
+	timestamps        *float32
+	count             int32
+	tokens            *byte
+	tokensArr         **byte
+	json              *byte
+	lang              *byte
+	emotion           *byte
+	event             *byte
+	durations         *float32
+	ysLogProbs        *float32
+	segmentTimestamps *float32
+	segmentDurations  *float32
+	segmentTexts      *byte
+	segmentTextsArr   **byte
+	segmentCount      int32
 }
 
 type cSherpaSileroVadConfig struct {
@@ -338,6 +353,7 @@ type nativeEngine struct {
 	api        *sherpaNativeAPI
 	recognizer uintptr
 	vad        uintptr
+	maxSegSecs int
 }
 
 type nativeWorkerConfig struct {
@@ -349,6 +365,25 @@ type nativeWorkerConfig struct {
 	Language       string `json:"language"`
 	Threads        int    `json:"threads"`
 	MaxSegmentSecs int    `json:"max_segment_secs"`
+	VADProfile     string `json:"vad_profile,omitempty"`
+}
+
+func sileroVADParams(modelID, profile string) (threshold, minSilence, minSpeech float32) {
+	if EffectiveVADProfile(modelID, profile) == VADProfileHighRecall {
+		return 0.30, 0.5, 0.12
+	}
+	return 0.5, 0.5, 0.25
+}
+
+// sileroMaxSpeechDuration keeps Silero VAD's soft chunk target fixed at the
+// validated 8-second setting for SenseVoice models that enforce the user's
+// 2-8s caption limit after ASR via token timestamps, avoiding premature VAD
+// audio cuts that degrade recognition accuracy at 2-7s settings.
+func sileroMaxSpeechDuration(modelID string, maxSegSecs int) float32 {
+	if supportsTokenTimestampSplit(modelID) {
+		return float32(DefaultMaxSegmentSecs)
+	}
+	return float32(maxSegSecs)
 }
 
 func newNativeEngine(ctx context.Context, cfg nativeWorkerConfig) (*nativeEngine, error) {
@@ -408,14 +443,15 @@ func newNativeEngine(ctx context.Context, cfg nativeWorkerConfig) (*nativeEngine
 	if maxSeg < MinSegmentSecs || maxSeg > MaxSegmentSecs {
 		maxSeg = DefaultMaxSegmentSecs
 	}
+	vadThreshold, vadMinSilence, vadMinSpeech := sileroVADParams(cfg.Model, cfg.VADProfile)
 	vadCfg := cSherpaVadModelConfig{
 		sileroVad: cSherpaSileroVadConfig{
 			model:              arena.add(cfg.VAD),
-			threshold:          0.5,
-			minSilenceDuration: 0.5,
-			minSpeechDuration:  0.25,
+			threshold:          vadThreshold,
+			minSilenceDuration: vadMinSilence,
+			minSpeechDuration:  vadMinSpeech,
 			windowSize:         nativeVADWindow,
-			maxSpeechDuration:  float32(maxSeg),
+			maxSpeechDuration:  sileroMaxSpeechDuration(cfg.Model, maxSeg),
 		},
 		sampleRate: nativeSampleRate,
 		numThreads: 1,
@@ -432,6 +468,7 @@ func newNativeEngine(ctx context.Context, cfg nativeWorkerConfig) (*nativeEngine
 		api:        api,
 		recognizer: rec,
 		vad:        vad,
+		maxSegSecs: maxSeg,
 	}, nil
 }
 
@@ -449,24 +486,39 @@ func (e *nativeEngine) close() {
 	}
 }
 
-func (e *nativeEngine) decodeSamples(samples []float32) (string, error) {
+func (e *nativeEngine) decodeSamples(samples []float32) (decodedResult, error) {
 	if e == nil || e.api == nil {
-		return "", errors.New("native speech recognizer is not initialized")
+		return decodedResult{}, errors.New("native speech recognizer is not initialized")
 	}
 	if len(samples) == 0 {
-		return "", nil
+		return decodedResult{}, nil
 	}
 	stream := e.api.createOfflineStream(e.recognizer)
 	if stream == 0 {
-		return "", errors.New("sherpa-onnx failed to create offline stream")
+		return decodedResult{}, errors.New("sherpa-onnx failed to create offline stream")
 	}
 	defer e.api.destroyOfflineStream(stream)
 	e.api.acceptWaveformOffline(stream, nativeSampleRate, &samples[0], int32(len(samples)))
 	e.api.decodeOfflineStream(e.recognizer, stream)
 	res := e.api.getOfflineStreamResult(stream)
 	if res == nil {
-		return "", errors.New("sherpa-onnx returned nil offline recognizer result")
+		return decodedResult{}, errors.New("sherpa-onnx returned nil offline recognizer result")
 	}
 	defer e.api.destroyOfflineRecognizerResult(res)
-	return strings.TrimSpace(copyCString(res.text)), nil
+
+	out := decodedResult{
+		text: strings.TrimSpace(copyCString(res.text)),
+	}
+	if res.count > 0 && res.count <= maxResultTokens && res.timestamps != nil && res.tokensArr != nil {
+		n := int(res.count)
+		rawTS := unsafe.Slice(res.timestamps, n)
+		rawToks := unsafe.Slice(res.tokensArr, n)
+		out.timestamps = make([]float32, n)
+		copy(out.timestamps, rawTS)
+		out.tokens = make([]string, n)
+		for i := range n {
+			out.tokens[i] = copyCString(rawToks[i])
+		}
+	}
+	return out, nil
 }

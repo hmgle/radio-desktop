@@ -261,25 +261,29 @@ func processPCMFile(
 				start = effStart
 			}
 
+			maxDurMs := int64(eng.maxSegSecs) * 1000
 			const maxSliceSamples = nativeMaxSliceSecs * nativeSampleRate
 			for cut := 0; cut < len(samples); cut += maxSliceSamples {
 				endIdx := min(cut+maxSliceSamples, len(samples))
 				slice := samples[cut:endIdx]
+				if isAllZeroSamples(slice) {
+					continue
+				}
 				if err := emit(workerEvent{Type: "decoding"}); err != nil {
 					return err
 				}
-				text, err := eng.decodeSamples(slice)
+				res, err := eng.decodeSamples(slice)
 				if err != nil {
 					return err
 				}
-				if text != "" {
-					startMs := (start + int64(cut)) * 1000 / nativeSampleRate
-					endMs := max(startMs+1, (start+int64(endIdx))*1000/nativeSampleRate)
+				startMs := (start + int64(cut)) * 1000 / nativeSampleRate
+				endMs := max(startMs+1, (start+int64(endIdx))*1000/nativeSampleRate)
+				for _, seg := range splitSegmentByTimestamps(startMs, endMs, maxDurMs, res) {
 					if err := emit(workerEvent{
 						Type:    "segment",
-						StartMs: startMs,
-						EndMs:   endMs,
-						Text:    text,
+						StartMs: seg.StartMs,
+						EndMs:   seg.EndMs,
+						Text:    seg.Text,
 						LagMs:   0,
 					}); err != nil {
 						return err
@@ -331,4 +335,13 @@ func processPCMFile(
 		return err
 	}
 	return emit(workerEvent{Type: "done"})
+}
+
+func isAllZeroSamples(samples []float32) bool {
+	for _, s := range samples {
+		if s != 0 {
+			return false
+		}
+	}
+	return true
 }

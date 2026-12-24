@@ -57,8 +57,57 @@ func TestManifestAndValidation(t *testing.T) {
 		t.Fatalf("expected MaxSegmentSecs == 8, got %d", MaxSegmentSecs)
 	}
 	cfg := Config{Model: DefaultModelID, Language: "zh", MaxSegmentSecs: 6}
-	if got := cfg.SourceKey(); got != "sensevoice-small-int8:zh:6:clip1" {
+	if got := cfg.SourceKey(); got != "sensevoice-small-int8:zh:6:clip2" {
 		t.Fatalf("unexpected SourceKey: %q", got)
+	}
+	highRecallCfg := Config{Model: DefaultModelID, Language: "zh", MaxSegmentSecs: 6, VADProfile: VADProfileHighRecall}
+	if got := highRecallCfg.SourceKey(); got != "sensevoice-small-int8:zh:6:clip2:vad-high-recall" {
+		t.Fatalf("unexpected high-recall SourceKey: %q", got)
+	}
+	yueCfg := Config{Model: "sensevoice-small-yue-int8", Language: "yue", MaxSegmentSecs: 8, VADProfile: VADProfileHighRecall}
+	if got := yueCfg.SourceKey(); got != "sensevoice-small-yue-int8:yue:8:clip2" {
+		t.Fatalf("unexpected SenseVoice-Yue SourceKey (must ignore high-recall): %q", got)
+	}
+	qwenCfg := Config{Model: "qwen3-asr-0.6b-int8", Language: "auto", MaxSegmentSecs: 8, VADProfile: VADProfileHighRecall}
+	if got := qwenCfg.SourceKey(); got != "qwen3-asr-0.6b-int8:auto:8:clip1" {
+		t.Fatalf("unexpected Qwen3 SourceKey (must ignore high-recall): %q", got)
+	}
+	if err := ValidateVADProfile(""); err != nil {
+		t.Fatalf("empty VADProfile should be valid: %v", err)
+	}
+	if err := ValidateVADProfile(VADProfileStandard); err != nil {
+		t.Fatalf("standard VADProfile should be valid: %v", err)
+	}
+	if err := ValidateVADProfile(VADProfileHighRecall); err != nil {
+		t.Fatalf("high-recall VADProfile should be valid: %v", err)
+	}
+	if err := ValidateVADProfile("aggressive"); !errors.Is(err, ErrSettings) {
+		t.Fatalf("expected ErrSettings for unknown VADProfile, got %v", err)
+	}
+	if th, msil, msp := sileroVADParams(DefaultModelID, VADProfileHighRecall); th != 0.30 || msil != 0.5 || msp != 0.12 {
+		t.Fatalf("official SenseVoice high-recall VAD params = (%v, %v, %v), want (0.30, 0.5, 0.12)", th, msil, msp)
+	}
+	for _, tc := range []struct {
+		model, profile string
+	}{
+		{DefaultModelID, VADProfileStandard},
+		{DefaultModelID, ""},
+		{"sensevoice-small-yue-int8", VADProfileHighRecall},
+		{"qwen3-asr-0.6b-int8", VADProfileHighRecall},
+	} {
+		if th, msil, msp := sileroVADParams(tc.model, tc.profile); th != 0.5 || msil != 0.5 || msp != 0.25 {
+			t.Fatalf("sileroVADParams(%q, %q) = (%v, %v, %v), want conservative (0.5, 0.5, 0.25)", tc.model, tc.profile, th, msil, msp)
+		}
+	}
+	for _, secs := range []int{2, 3, 5, 8} {
+		for _, svModel := range []string{DefaultModelID, "sensevoice-small-yue-int8"} {
+			if got := sileroMaxSpeechDuration(svModel, secs); got != float32(DefaultMaxSegmentSecs) {
+				t.Fatalf("sileroMaxSpeechDuration(%q, %d) = %v, want %v", svModel, secs, got, float32(DefaultMaxSegmentSecs))
+			}
+		}
+		if got := sileroMaxSpeechDuration("qwen3-asr-0.6b-int8", secs); got != float32(secs) {
+			t.Fatalf("sileroMaxSpeechDuration(qwen3, %d) = %v, want %v", secs, got, float32(secs))
+		}
 	}
 	if err := ValidateMirrorURL("https://mirror.example.com/models/"); err != nil {
 		t.Fatalf("valid mirror rejected: %v", err)
@@ -835,5 +884,80 @@ fi
 	}
 	if _, err := decodeChunkFFmpeg(context.Background(), cfg, "dummy.m4a", 54_000, 17_000); err == nil {
 		t.Fatal("expected probe error to propagate, got nil")
+	}
+}
+
+func TestHasSpeechContent(t *testing.T) {
+	kept := []string{
+		"嗯",
+		"对",
+		"啊。",
+		"OK",
+		"A",
+		"1",
+		"3.14",
+		"こんにちは",
+		"네",
+		"hello world",
+		"...嗯...",
+	}
+	for _, s := range kept {
+		if !HasSpeechContent(s) {
+			t.Errorf("HasSpeechContent(%q) = false, want true", s)
+		}
+	}
+	dropped := []string{
+		"",
+		"   \t\n ",
+		".",
+		"。",
+		"...",
+		"？！",
+		"，。；：",
+		"——",
+		"♪",
+		"()",
+		" - ",
+	}
+	for _, s := range dropped {
+		if HasSpeechContent(s) {
+			t.Errorf("HasSpeechContent(%q) = true, want false", s)
+		}
+	}
+}
+
+func TestChunkRecognizerFiltersPunctuationOnlySegments(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX sh fake worker test")
+	}
+	dataDir := t.TempDir()
+	lock, err := acquireLock(RootDir(dataDir), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := `printf '%s\n' '{"v":1,"epoch":0,"type":"ready"}'; while read -r _req; do
+		printf '%s\n' '{"v":1,"epoch":0,"type":"segment","start_ms":0,"end_ms":500,"text":"..."}'
+		printf '%s\n' '{"v":1,"epoch":0,"type":"segment","start_ms":500,"end_ms":900,"text":"。？！"}'
+		printf '%s\n' '{"v":1,"epoch":0,"type":"segment","start_ms":1000,"end_ms":1500,"text":"嗯"}'
+		printf '%s\n' '{"v":1,"epoch":0,"type":"segment","start_ms":1600,"end_ms":2000,"text":"对。"}'
+		printf '%s\n' '{"v":1,"epoch":0,"type":"done"}'
+	done`
+	cmd := exec.Command("sh", "-c", script)
+	rec, err := spawnChunkRecognizer(context.Background(), cmd, lock)
+	if err != nil {
+		t.Fatalf("spawnChunkRecognizer: %v", err)
+	}
+	defer rec.Close()
+
+	var got []Segment
+	chunk := &DecodedChunk{Path: filepath.Join(dataDir, "unused.pcm"), StartMs: 10_000, DurationMs: 3_000}
+	if err := rec.Recognize(context.Background(), chunk, func(seg Segment) error {
+		got = append(got, seg)
+		return nil
+	}); err != nil {
+		t.Fatalf("Recognize: %v", err)
+	}
+	if len(got) != 2 || got[0].Text != "嗯" || got[1].Text != "对。" {
+		t.Fatalf("unexpected filtered segments: %+v", got)
 	}
 }

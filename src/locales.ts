@@ -1904,13 +1904,29 @@ export interface Messages {
    */
   subtitleThreadsHint(): string;
   /**
-   * `Max VAD segment (seconds)`
+   * `Max caption duration (seconds)`
    */
   subtitleMaxSegmentSecs(): string;
   /**
-   * `Target speech chunk duration for Silero VAD (2–8 seconds, default 8).`
+   * `Maximum caption duration for SenseVoice (2–8 seconds, default 8; intact words, numbers, or segments without reliable timestamps may exceed it); target duration for Qwen3.`
    */
   subtitleMaxSegmentSecsHint(): string;
+  /**
+   * `Speech detection sensitivity`
+   */
+  subtitleVADProfile(): string;
+  /**
+   * `Applies to the default SenseVoice model. Standard stays conservative for noisy intros; High recall reduces missed soft or continuous speech, but may add occasional false captions in noise or music.`
+   */
+  subtitleVADProfileHint(): string;
+  /**
+   * `Standard (conservative)`
+   */
+  subtitleVADProfileStandard(): string;
+  /**
+   * `High recall (SenseVoice)`
+   */
+  subtitleVADProfileHighRecall(): string;
   /**
    * `Advanced paths & mirror`
    */
@@ -3078,6 +3094,10 @@ const catalog = createCatalog<Messages>({
     "subtitleThreadsHint": [],
     "subtitleMaxSegmentSecs": [],
     "subtitleMaxSegmentSecsHint": [],
+    "subtitleVADProfile": [],
+    "subtitleVADProfileHint": [],
+    "subtitleVADProfileStandard": [],
+    "subtitleVADProfileHighRecall": [],
     "subtitleAdvanced": [],
     "subtitleModelMirror": [],
     "subtitleModelMirrorHint": [],
@@ -3726,8 +3746,12 @@ const catalog = createCatalog<Messages>({
       "subtitleLangKo": "Korean (ko)",
       "subtitleThreads": "CPU threads",
       "subtitleThreadsHint": "0 uses half of your logical CPU cores (clamped to 1–4). Explicit range: 1–32.",
-      "subtitleMaxSegmentSecs": "Max VAD segment (seconds)",
-      "subtitleMaxSegmentSecsHint": "Target speech chunk duration for Silero VAD (2–8 seconds, default 8).",
+      "subtitleMaxSegmentSecs": "Max caption duration (seconds)",
+      "subtitleMaxSegmentSecsHint": "Maximum caption duration for SenseVoice (2–8 seconds, default 8; intact words, numbers, or segments without reliable timestamps may exceed it); target duration for Qwen3.",
+      "subtitleVADProfile": "Speech detection sensitivity",
+      "subtitleVADProfileHint": "Applies to the default SenseVoice model. Standard stays conservative for noisy intros; High recall reduces missed soft or continuous speech, but may add occasional false captions in noise or music.",
+      "subtitleVADProfileStandard": "Standard (conservative)",
+      "subtitleVADProfileHighRecall": "High recall (SenseVoice)",
       "subtitleAdvanced": "Advanced paths & mirror",
       "subtitleModelMirror": "Model download mirror URL",
       "subtitleModelMirrorHint": "Optional HTTP(S) base URL (<base>/<model-id>/<file> and <base>/runtime/<archive>). Falls back to canonical source on error; SHA-256 is always verified.",
@@ -4375,8 +4399,12 @@ const catalog = createCatalog<Messages>({
       "subtitleLangKo": "韩语 (ko)",
       "subtitleThreads": "CPU 线程数",
       "subtitleThreadsHint": "设为 0 时自动使用半数逻辑核心（限制在 1–4）；手动范围 1–32。",
-      "subtitleMaxSegmentSecs": "最大语音分段（秒）",
-      "subtitleMaxSegmentSecsHint": "Silero VAD 单段语音目标时长（2–8 秒，默认 8 秒）。",
+      "subtitleMaxSegmentSecs": "单条字幕最大时长（秒）",
+      "subtitleMaxSegmentSecsHint": "SenseVoice 单条字幕最大时长（2–8 秒，默认 8 秒；不可拆分的完整词/数字或缺少可靠时间戳时可能略超）；Qwen3 为目标时长。",
+      "subtitleVADProfile": "语音检测灵敏度",
+      "subtitleVADProfileHint": "仅适用于默认 SenseVoice 模型。标准模式在片头与环境声中更保守；高召回模式可减少轻声或连续讲话的漏字，但在噪声或背景音下可能偶发误识别。",
+      "subtitleVADProfileStandard": "标准（保守）",
+      "subtitleVADProfileHighRecall": "高召回（SenseVoice）",
       "subtitleAdvanced": "高级路径与下载镜像",
       "subtitleModelMirror": "模型下载镜像地址",
       "subtitleModelMirrorHint": "可选 HTTP(S) 基础地址（模型布局 <base>/<model-id>/<file>，运行时布局 <base>/runtime/<archive>），失败时自动回退官方源，仍强制校验 SHA-256。",

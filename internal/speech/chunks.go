@@ -307,6 +307,7 @@ func ffmpegSubprocessEnv(cfg Config, input string) []string {
 }
 
 func workerCommand(cfg Config) (*exec.Cmd, error) {
+	cfg = cfg.normalized()
 	payload := nativeWorkerConfig{
 		Epoch:          0,
 		RuntimeDir:     RuntimeDir(cfg.DataDir),
@@ -316,6 +317,7 @@ func workerCommand(cfg Config) (*exec.Cmd, error) {
 		Language:       cfg.Language,
 		Threads:        EffectiveThreads(cfg.Threads),
 		MaxSegmentSecs: cfg.MaxSegmentSecs,
+		VADProfile:     cfg.VADProfile,
 	}
 	rawArgs, err := json.Marshal(payload)
 	if err != nil {
@@ -502,7 +504,7 @@ func (r *ChunkRecognizer) Recognize(ctx context.Context, chunk *DecodedChunk, on
 				return errors.New("invalid speech segment time range")
 			}
 			text := CleanText(ev.Text)
-			if text != "" && ev.StartMs < chunk.DurationMs {
+			if HasSpeechContent(text) && ev.StartMs < chunk.DurationMs {
 				endMs := ev.EndMs
 				if endMs > chunk.DurationMs {
 					endMs = chunk.DurationMs

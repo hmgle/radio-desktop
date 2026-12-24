@@ -660,6 +660,20 @@ export function SubtitleSettings() {
           </form>
         </SettingsRow>
 
+        {/* VAD Detection Sensitivity */}
+        <SettingsRow label={m.subtitleVADProfile()} hint={m.subtitleVADProfileHint()}>
+          <select
+            aria-label={m.subtitleVADProfile()}
+            className={settingsControl}
+            disabled={isQwen3 || isYueOnly}
+            value={isQwen3 || isYueOnly ? "standard" : value.subtitleVADProfile}
+            onChange={(e) => void update({ subtitleVADProfile: e.target.value })}
+          >
+            <option value="standard">{m.subtitleVADProfileStandard()}</option>
+            <option value="high-recall">{m.subtitleVADProfileHighRecall()}</option>
+          </select>
+        </SettingsRow>
+
         {/* Collapsible Advanced Paths & Mirror */}
         <details ref={advancedRef} className="px-4 py-3 text-sm">
           <summary className="cursor-pointer select-none font-medium text-neutral-600 dark:text-neutral-300">

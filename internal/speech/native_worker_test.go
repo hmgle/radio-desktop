@@ -2,7 +2,9 @@ package speech
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -57,6 +59,25 @@ func TestSherpaCABIStructLayout(t *testing.T) {
 	}
 	if got := unsafe.Sizeof(cSherpaSpeechSegment{}); got != 24 {
 		t.Fatalf("cSherpaSpeechSegment size = %d, want 24", got)
+	}
+	if got := unsafe.Sizeof(cSherpaOfflineRecognizerResult{}); got != 128 {
+		t.Fatalf("cSherpaOfflineRecognizerResult size = %d, want 128", got)
+	}
+	var rr cSherpaOfflineRecognizerResult
+	if got := unsafe.Offsetof(rr.timestamps); got != 8 {
+		t.Fatalf("cSherpaOfflineRecognizerResult.timestamps offset = %d, want 8", got)
+	}
+	if got := unsafe.Offsetof(rr.count); got != 16 {
+		t.Fatalf("cSherpaOfflineRecognizerResult.count offset = %d, want 16", got)
+	}
+	if got := unsafe.Offsetof(rr.tokensArr); got != 32 {
+		t.Fatalf("cSherpaOfflineRecognizerResult.tokensArr offset = %d, want 32", got)
+	}
+	if got := unsafe.Offsetof(rr.event); got != 64 {
+		t.Fatalf("cSherpaOfflineRecognizerResult.event offset = %d, want 64", got)
+	}
+	if got := unsafe.Offsetof(rr.segmentCount); got != 120 {
+		t.Fatalf("cSherpaOfflineRecognizerResult.segmentCount offset = %d, want 120", got)
 	}
 	// Verify field ordering within cSherpaOfflineModelConfig.
 	var mc cSherpaOfflineModelConfig
@@ -456,10 +477,189 @@ func TestNativeDecodeSamplesReturnsErrorOnNilStreamOrResult(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected decodeSamples error: %v", err)
 	}
-	if got != "hello world" {
-		t.Fatalf("decodeSamples text = %q, want %q", got, "hello world")
+	if got.text != "hello world" {
+		t.Fatalf("decodeSamples text = %q, want %q", got.text, "hello world")
 	}
 	if !destroyedStream || !destroyedResult {
 		t.Fatalf("expected cleanup: stream=%v result=%v", destroyedStream, destroyedResult)
+	}
+}
+
+func writeFloat32PCM(t *testing.T, samples []float32) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "chunk.pcm")
+	buf := make([]byte, len(samples)*4)
+	for i, v := range samples {
+		binary.LittleEndian.PutUint32(buf[i*4:i*4+4], math.Float32bits(v))
+	}
+	if err := os.WriteFile(p, buf, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestProcessPCMFileFiltersPunctuationSkipsAllZeroAndHandlesShortTail(t *testing.T) {
+	// 16000 samples (1.0s) + 100 samples (<32ms short tail) to also cover tail padding.
+	pcm := make([]float32, nativeSampleRate+100)
+	pcm[100] = 0.25
+
+	zeroSeg := make([]float32, 3200) // 200ms pure silence
+	punctSeg := make([]float32, 3200)
+	punctSeg[0] = 0.2
+	shortSpeechSeg := make([]float32, 3200)
+	shortSpeechSeg[0] = 0.3
+
+	type fakeSeg struct {
+		start   int64
+		samples []float32
+	}
+	queued := []fakeSeg{
+		{start: 0, samples: zeroSeg},
+		{start: 3200, samples: punctSeg},
+		{start: 6400, samples: shortSpeechSeg},
+	}
+	flushed := false
+	decodeCalls := 0
+	outputs := []string{"。？！", "嗯"}
+	var cStrs [][]byte
+
+	eng := &nativeEngine{
+		recognizer: 1,
+		vad:        1,
+		api: &sherpaNativeAPI{
+			vadAcceptWaveform: func(uintptr, *float32, int32) {},
+			vadFlush:          func(uintptr) { flushed = true },
+			vadEmpty: func(uintptr) int32 {
+				if !flushed || len(queued) == 0 {
+					return 1
+				}
+				return 0
+			},
+			vadFront: func(uintptr) *cSherpaSpeechSegment {
+				q := queued[0]
+				return &cSherpaSpeechSegment{
+					start:   q.start,
+					samples: &q.samples[0],
+					n:       int32(len(q.samples)),
+				}
+			},
+			vadPop:               func(uintptr) { queued = queued[1:] },
+			destroySpeechSegment: func(*cSherpaSpeechSegment) {},
+			createOfflineStream:  func(uintptr) uintptr { return 1 },
+			destroyOfflineStream: func(uintptr) {},
+			acceptWaveformOffline: func(uintptr, int32, *float32, int32) {
+				decodeCalls++
+			},
+			decodeOfflineStream: func(uintptr, uintptr) {},
+			getOfflineStreamResult: func(uintptr) *cSherpaOfflineRecognizerResult {
+				txt := outputs[decodeCalls-1]
+				b := append([]byte(txt), 0)
+				cStrs = append(cStrs, b)
+				return &cSherpaOfflineRecognizerResult{text: &b[0]}
+			},
+			destroyOfflineRecognizerResult: func(*cSherpaOfflineRecognizerResult) {},
+		},
+	}
+
+	var events []workerEvent
+	err := processPCMFile(eng, writeFloat32PCM(t, pcm), nil, nil, func(ev workerEvent) error {
+		events = append(events, ev)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("processPCMFile: %v", err)
+	}
+	_ = cStrs
+	// All-zero segment must not invoke offline recognizer at all.
+	if decodeCalls != 2 {
+		t.Fatalf("decodeCalls = %d, want 2 (all-zero slice must be skipped)", decodeCalls)
+	}
+	var segs []workerEvent
+	for _, ev := range events {
+		if ev.Type == "segment" {
+			segs = append(segs, ev)
+		}
+	}
+	if len(segs) != 1 || segs[0].Text != "嗯" || segs[0].StartMs != 400 || segs[0].EndMs != 600 {
+		t.Fatalf("unexpected emitted segments: %+v", segs)
+	}
+}
+
+func TestProcessPCMFileSplitsLongSegmentByTokenTimestamps(t *testing.T) {
+	// 12s single VAD segment inside a 12s PCM chunk with maxSegSecs=6.
+	pcm := make([]float32, 12*nativeSampleRate)
+	pcm[0] = 0.2
+
+	longSeg := make([]float32, 12*nativeSampleRate)
+	longSeg[0] = 0.25
+
+	tokStrings := []string{"First", " part", ".", " Second", " part", "."}
+	tokBytes := make([][]byte, len(tokStrings))
+	tokPtrs := make([]*byte, len(tokStrings))
+	for i, s := range tokStrings {
+		b := append([]byte(s), 0)
+		tokBytes[i] = b
+		tokPtrs[i] = &b[0]
+	}
+	fullText := append([]byte("First part. Second part."), 0)
+	ts := []float32{0.2, 2.0, 4.5, 6.2, 8.5, 11.4}
+
+	flushed := false
+	emittedVAD := false
+	eng := &nativeEngine{
+		recognizer: 1,
+		vad:        1,
+		maxSegSecs: 6,
+		api: &sherpaNativeAPI{
+			vadAcceptWaveform: func(uintptr, *float32, int32) {},
+			vadFlush:          func(uintptr) { flushed = true },
+			vadEmpty: func(uintptr) int32 {
+				if !flushed || emittedVAD {
+					return 1
+				}
+				return 0
+			},
+			vadFront: func(uintptr) *cSherpaSpeechSegment {
+				return &cSherpaSpeechSegment{
+					start:   0,
+					samples: &longSeg[0],
+					n:       int32(len(longSeg)),
+				}
+			},
+			vadPop:                func(uintptr) { emittedVAD = true },
+			destroySpeechSegment:  func(*cSherpaSpeechSegment) {},
+			createOfflineStream:   func(uintptr) uintptr { return 1 },
+			destroyOfflineStream:  func(uintptr) {},
+			acceptWaveformOffline: func(uintptr, int32, *float32, int32) {},
+			decodeOfflineStream:   func(uintptr, uintptr) {},
+			getOfflineStreamResult: func(uintptr) *cSherpaOfflineRecognizerResult {
+				return &cSherpaOfflineRecognizerResult{
+					text:       &fullText[0],
+					timestamps: &ts[0],
+					count:      int32(len(tokStrings)),
+					tokensArr:  &tokPtrs[0],
+				}
+			},
+			destroyOfflineRecognizerResult: func(*cSherpaOfflineRecognizerResult) {},
+		},
+	}
+
+	var segs []workerEvent
+	err := processPCMFile(eng, writeFloat32PCM(t, pcm), nil, nil, func(ev workerEvent) error {
+		if ev.Type == "segment" {
+			segs = append(segs, ev)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("processPCMFile: %v", err)
+	}
+	if len(segs) != 2 || segs[0].Text != "First part." || segs[1].Text != "Second part." {
+		t.Fatalf("expected 2 split segments, got %+v", segs)
+	}
+	for i, s := range segs {
+		if s.EndMs-s.StartMs > 6_000 {
+			t.Fatalf("seg[%d] duration %dms exceeds 6000ms: %+v", i, s.EndMs-s.StartMs, s)
+		}
 	}
 }

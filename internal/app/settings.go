@@ -36,6 +36,7 @@ type Settings struct {
 	SubtitleLanguage             string  `json:"subtitleLanguage"`
 	SubtitleThreads              int     `json:"subtitleThreads"`
 	SubtitleMaxSegmentSecs       int     `json:"subtitleMaxSegmentSecs"`
+	SubtitleVADProfile           string  `json:"subtitleVADProfile"`
 	SubtitleModelMirror          string  `json:"subtitleModelMirror"`
 	SubtitleUvPath               string  `json:"subtitleUvPath"`
 	SubtitleFfmpegPath           string  `json:"subtitleFfmpegPath"`
@@ -84,6 +85,7 @@ func defaultSettings() Settings {
 		SubtitleLanguage:             speech.DefaultLanguage,
 		SubtitleThreads:              0,
 		SubtitleMaxSegmentSecs:       speech.DefaultMaxSegmentSecs,
+		SubtitleVADProfile:           speech.DefaultVADProfile,
 		SubtitleUvPath:               "uv",
 		SubtitleFfmpegPath:           "ffmpeg",
 		SubtitleFontSize:             14,
@@ -128,6 +130,9 @@ func loadSettings(st *store.Store) Settings {
 	}
 	if saved.SubtitleModel == "sensevoice-small-yue-int8" && saved.SubtitleLanguage != "yue" {
 		saved.SubtitleLanguage = "yue"
+	}
+	if strings.TrimSpace(saved.SubtitleVADProfile) == "" {
+		saved.SubtitleVADProfile = speech.DefaultVADProfile
 	}
 	if saved.validate() != nil {
 		log.Printf("invalid settings; using defaults")
@@ -180,6 +185,8 @@ func (v Settings) validate() error {
 	}
 	if speech.ValidateModel(v.SubtitleModel) != nil ||
 		speech.ValidateLanguage(v.SubtitleModel, v.SubtitleLanguage) != nil ||
+		v.SubtitleVADProfile == "" ||
+		speech.ValidateVADProfile(v.SubtitleVADProfile) != nil ||
 		speech.ValidateMirrorURL(v.SubtitleModelMirror) != nil ||
 		!translate.ValidateMode(v.SubtitleTranslationMode) ||
 		!translate.ValidateDirection(v.SubtitleTranslationDirection) ||
@@ -283,6 +290,7 @@ func (s *Service) persistSettingsLocked(p SettingsPatch) (Settings, error) {
 	applyTrim(&next.SubtitleLanguage, p.SubtitleLanguage, "")
 	applyPtr(&next.SubtitleThreads, p.SubtitleThreads)
 	applyPtr(&next.SubtitleMaxSegmentSecs, p.SubtitleMaxSegmentSecs)
+	applyTrim(&next.SubtitleVADProfile, p.SubtitleVADProfile, speech.DefaultVADProfile)
 	applyTrim(&next.SubtitleModelMirror, p.SubtitleModelMirror, "")
 	applyTrim(&next.SubtitleUvPath, p.SubtitleUvPath, "uv")
 	applyTrim(&next.SubtitleFfmpegPath, p.SubtitleFfmpegPath, "ffmpeg")

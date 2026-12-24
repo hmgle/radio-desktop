@@ -20,6 +20,9 @@ const (
 	DefaultMaxSegmentSecs = 8
 	MinSegmentSecs        = 2
 	MaxSegmentSecs        = 8
+	VADProfileStandard    = "standard"
+	VADProfileHighRecall  = "high-recall"
+	DefaultVADProfile     = VADProfileStandard
 	MaxThreads            = 32
 	RuntimeDirName        = NativeRuntimeDirName
 	VADModelID            = "silero-vad"
@@ -45,6 +48,7 @@ type Config struct {
 	Language       string
 	Threads        int
 	MaxSegmentSecs int
+	VADProfile     string
 	ModelMirror    string
 	FfmpegPath     string
 	UserAgent      string
@@ -64,6 +68,7 @@ func (c Config) normalized() Config {
 	if out.MaxSegmentSecs < MinSegmentSecs || out.MaxSegmentSecs > MaxSegmentSecs {
 		out.MaxSegmentSecs = DefaultMaxSegmentSecs
 	}
+	out.VADProfile = EffectiveVADProfile(out.Model, out.VADProfile)
 	if strings.TrimSpace(out.FfmpegPath) == "" {
 		out.FfmpegPath = "ffmpeg"
 	} else {
@@ -95,10 +100,45 @@ func EffectiveThreads(threads int) int {
 	return n
 }
 
+// EffectiveVADProfile returns the active Silero VAD sensitivity profile for modelID.
+// High-recall detection is strictly scoped to the official SenseVoice model so
+// untested models (SenseVoice-Yue, Qwen3) always retain conservative defaults.
+func EffectiveVADProfile(modelID, profile string) string {
+	if strings.TrimSpace(modelID) == "" {
+		modelID = DefaultModelID
+	}
+	if modelID == DefaultModelID && strings.TrimSpace(profile) == VADProfileHighRecall {
+		return VADProfileHighRecall
+	}
+	return VADProfileStandard
+}
+
+// ValidateVADProfile reports whether profile is a supported Silero VAD sensitivity preset.
+func ValidateVADProfile(profile string) error {
+	switch strings.TrimSpace(profile) {
+	case "", VADProfileStandard, VADProfileHighRecall:
+		return nil
+	default:
+		return ErrSettings
+	}
+}
+
+func supportsTokenTimestampSplit(modelID string) bool {
+	return modelID == "sensevoice-small-int8" || modelID == "sensevoice-small-yue-int8"
+}
+
 // SourceKey returns the cache compatibility key for partial transcription checkpoints.
 func (c Config) SourceKey() string {
 	n := c.normalized()
-	return n.Model + ":" + n.Language + ":" + strconv.Itoa(n.MaxSegmentSecs) + ":clip1"
+	tag := "clip1"
+	if supportsTokenTimestampSplit(n.Model) {
+		tag = "clip2"
+	}
+	key := n.Model + ":" + n.Language + ":" + strconv.Itoa(n.MaxSegmentSecs) + ":" + tag
+	if n.VADProfile == VADProfileHighRecall {
+		key += ":vad-high-recall"
+	}
+	return key
 }
 
 // ModelSpec defines a model entry from the embedded manifest.
@@ -219,6 +259,18 @@ func CleanText(s string) string {
 		lastSpace = false
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// HasSpeechContent reports whether s contains at least one Unicode letter or
+// number, filtering out whitespace-, symbol-, and punctuation-only ASR noise
+// while preserving valid short utterances such as "嗯", "对", "OK", or "1".
+func HasSpeechContent(s string) bool {
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) {
+			return true
+		}
+	}
+	return false
 }
 
 // RedactURLs replaces URLs in diagnostic strings with their scheme+host only.

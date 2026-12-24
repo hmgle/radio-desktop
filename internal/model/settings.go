@@ -21,6 +21,7 @@ type SettingsPatch struct {
 	SubtitleLanguage             *string  `json:"subtitleLanguage,omitempty"`
 	SubtitleThreads              *int     `json:"subtitleThreads,omitempty"`
 	SubtitleMaxSegmentSecs       *int     `json:"subtitleMaxSegmentSecs,omitempty"`
+	SubtitleVADProfile           *string  `json:"subtitleVADProfile,omitempty"`
 	SubtitleModelMirror          *string  `json:"subtitleModelMirror,omitempty"`
 	SubtitleUvPath               *string  `json:"subtitleUvPath,omitempty"`
 	SubtitleFfmpegPath           *string  `json:"subtitleFfmpegPath,omitempty"`

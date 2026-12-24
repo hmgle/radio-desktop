@@ -706,6 +706,7 @@ export interface Settings {
   subtitleLanguage: string;
   subtitleThreads: number;
   subtitleMaxSegmentSecs: number;
+  subtitleVADProfile: string;
   subtitleModelMirror: string;
   subtitleUvPath: string;
   subtitleFfmpegPath: string;
@@ -746,6 +747,7 @@ export interface SettingsPatch {
   subtitleLanguage?: string;
   subtitleThreads?: number;
   subtitleMaxSegmentSecs?: number;
+  subtitleVADProfile?: string;
   subtitleModelMirror?: string;
   subtitleUvPath?: string;
   subtitleFfmpegPath?: string;
