@@ -185,7 +185,8 @@ func (v Settings) validate() error {
 	}
 	if speech.ValidateModel(v.SubtitleModel) != nil ||
 		speech.ValidateLanguage(v.SubtitleModel, v.SubtitleLanguage) != nil ||
-		!inSet(v.SubtitleVADProfile, speech.VADProfileStandard, speech.VADProfileHighRecall) ||
+		v.SubtitleVADProfile == "" ||
+		speech.ValidateVADProfile(v.SubtitleVADProfile) != nil ||
 		speech.ValidateMirrorURL(v.SubtitleModelMirror) != nil ||
 		!translate.ValidateMode(v.SubtitleTranslationMode) ||
 		!translate.ValidateDirection(v.SubtitleTranslationDirection) ||

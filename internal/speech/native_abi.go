@@ -486,15 +486,7 @@ func (e *nativeEngine) close() {
 	}
 }
 
-func (e *nativeEngine) decodeSamples(samples []float32) (string, error) {
-	res, err := e.decodeSamplesDetailed(samples)
-	if err != nil {
-		return "", err
-	}
-	return res.text, nil
-}
-
-func (e *nativeEngine) decodeSamplesDetailed(samples []float32) (decodedResult, error) {
+func (e *nativeEngine) decodeSamples(samples []float32) (decodedResult, error) {
 	if e == nil || e.api == nil {
 		return decodedResult{}, errors.New("native speech recognizer is not initialized")
 	}

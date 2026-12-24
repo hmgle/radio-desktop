@@ -477,8 +477,8 @@ func TestNativeDecodeSamplesReturnsErrorOnNilStreamOrResult(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected decodeSamples error: %v", err)
 	}
-	if got != "hello world" {
-		t.Fatalf("decodeSamples text = %q, want %q", got, "hello world")
+	if got.text != "hello world" {
+		t.Fatalf("decodeSamples text = %q, want %q", got.text, "hello world")
 	}
 	if !destroyedStream || !destroyedResult {
 		t.Fatalf("expected cleanup: stream=%v result=%v", destroyedStream, destroyedResult)

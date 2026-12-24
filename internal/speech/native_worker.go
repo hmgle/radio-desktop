@@ -272,7 +272,7 @@ func processPCMFile(
 				if err := emit(workerEvent{Type: "decoding"}); err != nil {
 					return err
 				}
-				res, err := eng.decodeSamplesDetailed(slice)
+				res, err := eng.decodeSamples(slice)
 				if err != nil {
 					return err
 				}
