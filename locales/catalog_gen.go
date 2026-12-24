@@ -4811,11 +4811,11 @@ func (msgs Messages) SubtitleThreadsHint() string {
 	return Catalog.Format(msgs.locale, "subtitleThreadsHint", nil)
 }
 
-// SubtitleMaxSegmentSecs says "Max VAD segment (seconds)"
+// SubtitleMaxSegmentSecs says "Max caption duration (seconds)"
 // in the language the app shows.
 func SubtitleMaxSegmentSecs() string { return In(i18n.Locale()).SubtitleMaxSegmentSecs() }
 
-// SubtitleMaxSegmentSecs says "Max VAD segment (seconds)"
+// SubtitleMaxSegmentSecs says "Max caption duration (seconds)"
 // in the language of msgs.
 func (msgs Messages) SubtitleMaxSegmentSecs() string {
 	return Catalog.Format(msgs.locale, "subtitleMaxSegmentSecs", nil)
@@ -4851,11 +4851,11 @@ func (msgs Messages) SubtitleVADProfileHint() string {
 	return Catalog.Format(msgs.locale, "subtitleVADProfileHint", nil)
 }
 
-// SubtitleVADProfileStandard says "Standard (balanced)"
+// SubtitleVADProfileStandard says "Standard (conservative)"
 // in the language the app shows.
 func SubtitleVADProfileStandard() string { return In(i18n.Locale()).SubtitleVADProfileStandard() }
 
-// SubtitleVADProfileStandard says "Standard (balanced)"
+// SubtitleVADProfileStandard says "Standard (conservative)"
 // in the language of msgs.
 func (msgs Messages) SubtitleVADProfileStandard() string {
 	return Catalog.Format(msgs.locale, "subtitleVADProfileStandard", nil)

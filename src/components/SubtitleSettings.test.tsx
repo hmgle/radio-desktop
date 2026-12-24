@@ -183,7 +183,7 @@ describe("SubtitleSettings", () => {
     expect(vadSelect.disabled).toBe(true);
     expect(vadSelect.value).toBe("standard");
 
-    const segInput = screen.getByLabelText("Max VAD segment (seconds)") as HTMLInputElement;
+    const segInput = screen.getByLabelText("Max caption duration (seconds)") as HTMLInputElement;
     expect(segInput.min).toBe("2");
     expect(segInput.max).toBe("8");
   });

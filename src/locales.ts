@@ -1904,7 +1904,7 @@ export interface Messages {
    */
   subtitleThreadsHint(): string;
   /**
-   * `Max VAD segment (seconds)`
+   * `Max caption duration (seconds)`
    */
   subtitleMaxSegmentSecs(): string;
   /**
@@ -1916,11 +1916,11 @@ export interface Messages {
    */
   subtitleVADProfile(): string;
   /**
-   * `Applies to the default SenseVoice model. Standard stays conservative for noisy intros; High recall reduces missed soft or continuous speech.`
+   * `Applies to the default SenseVoice model. Standard stays conservative for noisy intros; High recall reduces missed soft or continuous speech, but may add occasional false captions in noise or music.`
    */
   subtitleVADProfileHint(): string;
   /**
-   * `Standard (balanced)`
+   * `Standard (conservative)`
    */
   subtitleVADProfileStandard(): string;
   /**
@@ -3746,11 +3746,11 @@ const catalog = createCatalog<Messages>({
       "subtitleLangKo": "Korean (ko)",
       "subtitleThreads": "CPU threads",
       "subtitleThreadsHint": "0 uses half of your logical CPU cores (clamped to 1–4). Explicit range: 1–32.",
-      "subtitleMaxSegmentSecs": "Max VAD segment (seconds)",
+      "subtitleMaxSegmentSecs": "Max caption duration (seconds)",
       "subtitleMaxSegmentSecsHint": "Maximum caption duration for SenseVoice (2–8 seconds, default 8; intact words, numbers, or segments without reliable timestamps may exceed it); target duration for Qwen3.",
       "subtitleVADProfile": "Speech detection sensitivity",
-      "subtitleVADProfileHint": "Applies to the default SenseVoice model. Standard stays conservative for noisy intros; High recall reduces missed soft or continuous speech.",
-      "subtitleVADProfileStandard": "Standard (balanced)",
+      "subtitleVADProfileHint": "Applies to the default SenseVoice model. Standard stays conservative for noisy intros; High recall reduces missed soft or continuous speech, but may add occasional false captions in noise or music.",
+      "subtitleVADProfileStandard": "Standard (conservative)",
       "subtitleVADProfileHighRecall": "High recall (SenseVoice)",
       "subtitleAdvanced": "Advanced paths & mirror",
       "subtitleModelMirror": "Model download mirror URL",
@@ -4399,10 +4399,10 @@ const catalog = createCatalog<Messages>({
       "subtitleLangKo": "韩语 (ko)",
       "subtitleThreads": "CPU 线程数",
       "subtitleThreadsHint": "设为 0 时自动使用半数逻辑核心（限制在 1–4）；手动范围 1–32。",
-      "subtitleMaxSegmentSecs": "最大语音分段（秒）",
+      "subtitleMaxSegmentSecs": "单条字幕最大时长（秒）",
       "subtitleMaxSegmentSecsHint": "SenseVoice 单条字幕最大时长（2–8 秒，默认 8 秒；不可拆分的完整词/数字或缺少可靠时间戳时可能略超）；Qwen3 为目标时长。",
       "subtitleVADProfile": "语音检测灵敏度",
-      "subtitleVADProfileHint": "仅适用于默认 SenseVoice 模型。标准模式在片头与环境声中更保守；高召回模式可减少轻声或连续讲话的漏字。",
+      "subtitleVADProfileHint": "仅适用于默认 SenseVoice 模型。标准模式在片头与环境声中更保守；高召回模式可减少轻声或连续讲话的漏字，但在噪声或背景音下可能偶发误识别。",
       "subtitleVADProfileStandard": "标准（保守）",
       "subtitleVADProfileHighRecall": "高召回（SenseVoice）",
       "subtitleAdvanced": "高级路径与下载镜像",
