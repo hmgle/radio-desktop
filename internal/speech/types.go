@@ -221,6 +221,18 @@ func CleanText(s string) string {
 	return strings.TrimSpace(b.String())
 }
 
+// HasSpeechContent reports whether s contains at least one Unicode letter or
+// number, filtering out whitespace-, symbol-, and punctuation-only ASR noise
+// while preserving valid short utterances such as "嗯", "对", "OK", or "1".
+func HasSpeechContent(s string) bool {
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) {
+			return true
+		}
+	}
+	return false
+}
+
 // RedactURLs replaces URLs in diagnostic strings with their scheme+host only.
 func RedactURLs(s string) string {
 	fields := strings.Fields(s)

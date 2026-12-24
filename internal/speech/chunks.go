@@ -502,7 +502,7 @@ func (r *ChunkRecognizer) Recognize(ctx context.Context, chunk *DecodedChunk, on
 				return errors.New("invalid speech segment time range")
 			}
 			text := CleanText(ev.Text)
-			if text != "" && ev.StartMs < chunk.DurationMs {
+			if HasSpeechContent(text) && ev.StartMs < chunk.DurationMs {
 				endMs := ev.EndMs
 				if endMs > chunk.DurationMs {
 					endMs = chunk.DurationMs

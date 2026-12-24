@@ -2,7 +2,9 @@ package speech
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -461,5 +463,105 @@ func TestNativeDecodeSamplesReturnsErrorOnNilStreamOrResult(t *testing.T) {
 	}
 	if !destroyedStream || !destroyedResult {
 		t.Fatalf("expected cleanup: stream=%v result=%v", destroyedStream, destroyedResult)
+	}
+}
+
+func writeFloat32PCM(t *testing.T, samples []float32) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "chunk.pcm")
+	buf := make([]byte, len(samples)*4)
+	for i, v := range samples {
+		binary.LittleEndian.PutUint32(buf[i*4:i*4+4], math.Float32bits(v))
+	}
+	if err := os.WriteFile(p, buf, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestProcessPCMFileFiltersPunctuationSkipsAllZeroAndHandlesShortTail(t *testing.T) {
+	// 16000 samples (1.0s) + 100 samples (<32ms short tail) to also cover tail padding.
+	pcm := make([]float32, nativeSampleRate+100)
+	pcm[100] = 0.25
+
+	zeroSeg := make([]float32, 3200) // 200ms pure silence
+	punctSeg := make([]float32, 3200)
+	punctSeg[0] = 0.2
+	shortSpeechSeg := make([]float32, 3200)
+	shortSpeechSeg[0] = 0.3
+
+	type fakeSeg struct {
+		start   int64
+		samples []float32
+	}
+	queued := []fakeSeg{
+		{start: 0, samples: zeroSeg},
+		{start: 3200, samples: punctSeg},
+		{start: 6400, samples: shortSpeechSeg},
+	}
+	flushed := false
+	decodeCalls := 0
+	outputs := []string{"。？！", "嗯"}
+	var cStrs [][]byte
+
+	eng := &nativeEngine{
+		recognizer: 1,
+		vad:        1,
+		api: &sherpaNativeAPI{
+			vadAcceptWaveform: func(uintptr, *float32, int32) {},
+			vadFlush:          func(uintptr) { flushed = true },
+			vadEmpty: func(uintptr) int32 {
+				if !flushed || len(queued) == 0 {
+					return 1
+				}
+				return 0
+			},
+			vadFront: func(uintptr) *cSherpaSpeechSegment {
+				q := queued[0]
+				return &cSherpaSpeechSegment{
+					start:   q.start,
+					samples: &q.samples[0],
+					n:       int32(len(q.samples)),
+				}
+			},
+			vadPop:               func(uintptr) { queued = queued[1:] },
+			destroySpeechSegment: func(*cSherpaSpeechSegment) {},
+			createOfflineStream:  func(uintptr) uintptr { return 1 },
+			destroyOfflineStream: func(uintptr) {},
+			acceptWaveformOffline: func(uintptr, int32, *float32, int32) {
+				decodeCalls++
+			},
+			decodeOfflineStream: func(uintptr, uintptr) {},
+			getOfflineStreamResult: func(uintptr) *cSherpaOfflineRecognizerResult {
+				txt := outputs[decodeCalls-1]
+				b := append([]byte(txt), 0)
+				cStrs = append(cStrs, b)
+				return &cSherpaOfflineRecognizerResult{text: &b[0]}
+			},
+			destroyOfflineRecognizerResult: func(*cSherpaOfflineRecognizerResult) {},
+		},
+	}
+
+	var events []workerEvent
+	err := processPCMFile(eng, writeFloat32PCM(t, pcm), nil, nil, func(ev workerEvent) error {
+		events = append(events, ev)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("processPCMFile: %v", err)
+	}
+	_ = cStrs
+	// All-zero segment must not invoke offline recognizer at all.
+	if decodeCalls != 2 {
+		t.Fatalf("decodeCalls = %d, want 2 (all-zero slice must be skipped)", decodeCalls)
+	}
+	var segs []workerEvent
+	for _, ev := range events {
+		if ev.Type == "segment" {
+			segs = append(segs, ev)
+		}
+	}
+	if len(segs) != 1 || segs[0].Text != "嗯" || segs[0].StartMs != 400 || segs[0].EndMs != 600 {
+		t.Fatalf("unexpected emitted segments: %+v", segs)
 	}
 }

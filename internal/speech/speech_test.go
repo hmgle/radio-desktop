@@ -837,3 +837,78 @@ fi
 		t.Fatal("expected probe error to propagate, got nil")
 	}
 }
+
+func TestHasSpeechContent(t *testing.T) {
+	kept := []string{
+		"嗯",
+		"对",
+		"啊。",
+		"OK",
+		"A",
+		"1",
+		"3.14",
+		"こんにちは",
+		"네",
+		"hello world",
+		"...嗯...",
+	}
+	for _, s := range kept {
+		if !HasSpeechContent(s) {
+			t.Errorf("HasSpeechContent(%q) = false, want true", s)
+		}
+	}
+	dropped := []string{
+		"",
+		"   \t\n ",
+		".",
+		"。",
+		"...",
+		"？！",
+		"，。；：",
+		"——",
+		"♪",
+		"()",
+		" - ",
+	}
+	for _, s := range dropped {
+		if HasSpeechContent(s) {
+			t.Errorf("HasSpeechContent(%q) = true, want false", s)
+		}
+	}
+}
+
+func TestChunkRecognizerFiltersPunctuationOnlySegments(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX sh fake worker test")
+	}
+	dataDir := t.TempDir()
+	lock, err := acquireLock(RootDir(dataDir), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := `printf '%s\n' '{"v":1,"epoch":0,"type":"ready"}'; while read -r _req; do
+		printf '%s\n' '{"v":1,"epoch":0,"type":"segment","start_ms":0,"end_ms":500,"text":"..."}'
+		printf '%s\n' '{"v":1,"epoch":0,"type":"segment","start_ms":500,"end_ms":900,"text":"。？！"}'
+		printf '%s\n' '{"v":1,"epoch":0,"type":"segment","start_ms":1000,"end_ms":1500,"text":"嗯"}'
+		printf '%s\n' '{"v":1,"epoch":0,"type":"segment","start_ms":1600,"end_ms":2000,"text":"对。"}'
+		printf '%s\n' '{"v":1,"epoch":0,"type":"done"}'
+	done`
+	cmd := exec.Command("sh", "-c", script)
+	rec, err := spawnChunkRecognizer(context.Background(), cmd, lock)
+	if err != nil {
+		t.Fatalf("spawnChunkRecognizer: %v", err)
+	}
+	defer rec.Close()
+
+	var got []Segment
+	chunk := &DecodedChunk{Path: filepath.Join(dataDir, "unused.pcm"), StartMs: 10_000, DurationMs: 3_000}
+	if err := rec.Recognize(context.Background(), chunk, func(seg Segment) error {
+		got = append(got, seg)
+		return nil
+	}); err != nil {
+		t.Fatalf("Recognize: %v", err)
+	}
+	if len(got) != 2 || got[0].Text != "嗯" || got[1].Text != "对。" {
+		t.Fatalf("unexpected filtered segments: %+v", got)
+	}
+}

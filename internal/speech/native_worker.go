@@ -265,6 +265,9 @@ func processPCMFile(
 			for cut := 0; cut < len(samples); cut += maxSliceSamples {
 				endIdx := min(cut+maxSliceSamples, len(samples))
 				slice := samples[cut:endIdx]
+				if isAllZeroSamples(slice) {
+					continue
+				}
 				if err := emit(workerEvent{Type: "decoding"}); err != nil {
 					return err
 				}
@@ -272,7 +275,8 @@ func processPCMFile(
 				if err != nil {
 					return err
 				}
-				if text != "" {
+				text = CleanText(text)
+				if HasSpeechContent(text) {
 					startMs := (start + int64(cut)) * 1000 / nativeSampleRate
 					endMs := max(startMs+1, (start+int64(endIdx))*1000/nativeSampleRate)
 					if err := emit(workerEvent{
@@ -331,4 +335,13 @@ func processPCMFile(
 		return err
 	}
 	return emit(workerEvent{Type: "done"})
+}
+
+func isAllZeroSamples(samples []float32) bool {
+	for _, s := range samples {
+		if s != 0 {
+			return false
+		}
+	}
+	return true
 }
