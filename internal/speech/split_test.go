@@ -192,3 +192,214 @@ func TestSplitSegmentByTimestampsSupportsTwoSecondTarget(t *testing.T) {
 		}
 	}
 }
+
+func TestSplitSegmentByTimestampsAvoidsShortPunctPreemptionAndTailOrphan(t *testing.T) {
+	// Reproduces reviewer case 2a: "好。" at 120ms must not preempt the comma at 1.32s.
+	tokens := []string{"好", "。", "我", "们", "先", "来", "，", "继", "续", "测", "试", "。"}
+	ts := []float32{0, 0.06, 0.12, 0.42, 0.78, 1.08, 1.2, 1.32, 1.62, 2.04, 2.4, 2.7}
+	res := decodedResult{text: strings.Join(tokens, ""), tokens: tokens, timestamps: ts}
+
+	got := splitSegmentByTimestamps(0, 2_940, 2_000, res)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 balanced clauses without 120ms flash, got %+v", got)
+	}
+	if got[0].Text != "好。我们先来，" || got[1].Text != "继续测试。" {
+		t.Fatalf("unexpected split texts: %+v", got)
+	}
+	for i, seg := range got {
+		dur := seg.EndMs - seg.StartMs
+		if dur < 1_000 || dur > 2_000 {
+			t.Fatalf("seg[%d] duration %dms outside [1000, 2000]: %+v", i, dur, seg)
+		}
+	}
+
+	// Standalone short reply ("好。") already within maxDurMs must be preserved intact.
+	shortReply := splitSegmentByTimestamps(0, 240, 2_000, decodedResult{
+		text:       "好。",
+		tokens:     []string{"好", "。"},
+		timestamps: []float32{0.0, 0.12},
+	})
+	if len(shortReply) != 1 || shortReply[0].Text != "好。" {
+		t.Fatalf("standalone short reply must stay intact, got %+v", shortReply)
+	}
+
+	// Reproduces reviewer case 2b: 3.12s unpunctuated tail ("进行思辨。") under 3s limit
+	// must rebalance instead of leaving a 240ms single-character "辨。" orphan.
+	tailTokens := []string{"这", "个", "问", "题", "需", "要", "进", "行", "思", "辨", "。"}
+	tailTS := []float32{0.0, 0.30, 0.60, 0.90, 1.20, 1.50, 1.80, 2.10, 2.40, 2.88, 3.00}
+	gotTail := splitSegmentByTimestamps(5_530, 8_650, 3_000, decodedResult{
+		text:       strings.Join(tailTokens, ""),
+		tokens:     tailTokens,
+		timestamps: tailTS,
+	})
+	if len(gotTail) != 2 {
+		t.Fatalf("expected 2 balanced segments for 3.12s span, got %+v", gotTail)
+	}
+	for i, seg := range gotTail {
+		dur := seg.EndMs - seg.StartMs
+		if dur < 1_000 || dur > 3_000 {
+			t.Fatalf("tail seg[%d] duration %dms leaves orphan or exceeds 3s: %+v", i, dur, seg)
+		}
+	}
+	if gotTail[0].Text+gotTail[1].Text != strings.Join(tailTokens, "") {
+		t.Fatalf("tail text mismatch: %+v", gotTail)
+	}
+}
+
+func TestSplitSegmentByTimestampsHandlesTrailingPunctDriftAndAtomicNumbers(t *testing.T) {
+	// Reproduces reviewer case 3a: ["I", "."] at [0.12, 2.04] over 2100ms under 2s limit.
+	gotI := splitSegmentByTimestamps(0, 2_100, 2_000, decodedResult{
+		text:       "I.",
+		tokens:     []string{"I", "."},
+		timestamps: []float32{0.12, 2.04},
+	})
+	if len(gotI) != 1 || gotI[0].Text != "I." {
+		t.Fatalf("expected single intact 'I.' segment, got %+v", gotI)
+	}
+	if dur := gotI[0].EndMs - gotI[0].StartMs; dur > 2_000 {
+		t.Fatalf("drifted trailing '.' caused avoidable overflow: %dms (%+v)", dur, gotI[0])
+	}
+
+	// Reproduces reviewer case 3b: 8020ms utterance ending in drifted "从。" at [5.76, 7.98] under 2s limit.
+	longTokens := []string{
+		"一", "二", "三", "四", "五", "，",
+		"六", "七", "八", "九", "十", "，",
+		"十", "一", "十", "二", "，", "从", "。",
+	}
+	longTS := []float32{
+		0.12, 0.42, 0.72, 1.02, 1.32, 1.62,
+		1.98, 2.28, 2.58, 2.88, 3.18, 3.48,
+		3.84, 4.14, 4.44, 4.74, 5.04, 5.76, 7.98,
+	}
+	gotDrift := splitSegmentByTimestamps(0, 8_020, 2_000, decodedResult{
+		text:       strings.Join(longTokens, ""),
+		tokens:     longTokens,
+		timestamps: longTS,
+	})
+	var recon strings.Builder
+	for i, seg := range gotDrift {
+		if dur := seg.EndMs - seg.StartMs; dur > 2_000 {
+			t.Fatalf("seg[%d] exceeds 2s despite trailing punct drift fix: dur=%dms (%+v)", i, dur, seg)
+		}
+		if i > 0 && seg.StartMs < gotDrift[i-1].EndMs {
+			t.Fatalf("overlapping segments: %+v vs %+v", gotDrift[i-1], seg)
+		}
+		recon.WriteString(seg.Text)
+	}
+	if recon.String() != strings.Join(longTokens, "") {
+		t.Fatalf("reconstructed text %q != %q", recon.String(), strings.Join(longTokens, ""))
+	}
+
+	// Reproduces reviewer case 3c: atomic long digit sequence "123456789" spanning >2s
+	// must stay intact without breaking digits, dropping text, or fabricating timestamps.
+	numTokens := []string{"我", "们", "用", "了", "1", "2", "3", "4", "5", "6", "7", "8", "9", "元", "。"}
+	numTS := []float32{0, 0.18, 0.36, 0.6, 0.9, 1.2, 1.5, 1.8, 2.1, 2.4, 2.7, 3.0, 3.3, 3.6, 3.84}
+	gotNum := splitSegmentByTimestamps(0, 4_000, 2_000, decodedResult{
+		text:       strings.Join(numTokens, ""),
+		tokens:     numTokens,
+		timestamps: numTS,
+	})
+	var foundIntactNum bool
+	var numRecon strings.Builder
+	for i, seg := range gotNum {
+		if seg.StartMs < 0 || seg.EndMs > 4_000 || seg.EndMs <= seg.StartMs {
+			t.Fatalf("num seg[%d] out of bounds: %+v", i, seg)
+		}
+		if i > 0 && seg.StartMs < gotNum[i-1].EndMs {
+			t.Fatalf("num segs overlap: %+v vs %+v", gotNum[i-1], seg)
+		}
+		if strings.Contains(seg.Text, "123456789") {
+			foundIntactNum = true
+		}
+		numRecon.WriteString(seg.Text)
+	}
+	if !foundIntactNum {
+		t.Fatalf("expected '123456789' kept intact in a single cue, got %+v", gotNum)
+	}
+	if numRecon.String() != "我们用了123456789元。" {
+		t.Fatalf("reconstructed %q, want %q", numRecon.String(), "我们用了123456789元。")
+	}
+
+	// Internal drifted punctuation must also anchor to the last speech token so
+	// it cannot push the preceding clause over maxDurMs.
+	intTokens := []string{"第", "一", "句", "。", "第", "二", "句", "。"}
+	intTS := []float32{0.0, 0.3, 0.6, 2.5, 2.6, 2.9, 3.2, 3.5}
+	gotInt := splitSegmentByTimestamps(0, 3_600, 2_000, decodedResult{
+		text:       strings.Join(intTokens, ""),
+		tokens:     intTokens,
+		timestamps: intTS,
+	})
+	if len(gotInt) != 2 || gotInt[0].Text != "第一句。" || gotInt[1].Text != "第二句。" {
+		t.Fatalf("unexpected internal drifted punct split: %+v", gotInt)
+	}
+	for i, seg := range gotInt {
+		if dur := seg.EndMs - seg.StartMs; dur > 2_000 {
+			t.Fatalf("internal drifted punct seg[%d] exceeded 2s: %dms (%+v)", i, dur, seg)
+		}
+	}
+
+	// Co-timed leading token before an indivisible long digit sequence must still
+	// split the remaining tail cleanly instead of failing DP reachability.
+	coTokens := []string{"看", "1", "2", "3", "4", "5", "6", "7", "8", "9", "元", "，", "谢", "谢", "。"}
+	coTS := []float32{0.0, 0.0, 0.3, 0.6, 0.9, 1.2, 1.5, 1.8, 2.1, 2.4, 2.7, 2.9, 3.2, 3.6, 4.0}
+	gotCo := splitSegmentByTimestamps(0, 4_200, 2_000, decodedResult{
+		text:       strings.Join(coTokens, ""),
+		tokens:     coTokens,
+		timestamps: coTS,
+	})
+	if len(gotCo) < 2 {
+		t.Fatalf("expected co-timed atomic prefix still to split trailing clause, got %+v", gotCo)
+	}
+	var coRecon strings.Builder
+	for i, seg := range gotCo {
+		if seg.EndMs <= seg.StartMs || seg.StartMs < 0 || seg.EndMs > 4_200 {
+			t.Fatalf("co-timed seg[%d] invalid bounds: %+v", i, seg)
+		}
+		if i > 0 && seg.StartMs < gotCo[i-1].EndMs {
+			t.Fatalf("co-timed segs overlap: %+v vs %+v", gotCo[i-1], seg)
+		}
+		coRecon.WriteString(seg.Text)
+	}
+	if coRecon.String() != strings.Join(coTokens, "") {
+		t.Fatalf("co-timed reconstructed %q != %q", coRecon.String(), strings.Join(coTokens, ""))
+	}
+}
+
+func TestSplitSegmentByTimestampsAllValidSettingsTwoToEightSeconds(t *testing.T) {
+	tokens := []string{
+		"今", "天", "我", "们", "测", "试", "连", "续", "语", "音", "。",
+		"如", "果", "超", "过", "八", "秒", "没", "有", "停", "顿", "，",
+		"按", "时", "间", "戳", "断", "句", "可", "以", "保", "留", "完", "整", "。",
+	}
+	ts := []float32{
+		0.12, 0.42, 0.78, 1.14, 1.50, 1.86, 2.22, 2.58, 2.94, 3.30, 3.96,
+		4.32, 4.80, 5.28, 5.76, 6.24, 6.72, 7.20, 7.68, 8.16, 8.58, 8.94,
+		9.36, 9.84, 10.32, 10.80, 11.28, 11.76, 12.18, 12.60, 13.02, 13.44, 13.80, 14.10, 14.34,
+	}
+	full := strings.Join(tokens, "")
+	res := decodedResult{text: full, tokens: tokens, timestamps: ts}
+
+	for maxSec := int64(MinSegmentSecs); maxSec <= MaxSegmentSecs; maxSec++ {
+		maxMs := maxSec * 1000
+		got := splitSegmentByTimestamps(1_000, 15_400, maxMs, res)
+		if len(got) < 2 {
+			t.Fatalf("maxSec=%d: expected >=2 cues, got %+v", maxSec, got)
+		}
+		var recon strings.Builder
+		for i, seg := range got {
+			if seg.StartMs < 1_000 || seg.EndMs > 15_400 || seg.EndMs <= seg.StartMs {
+				t.Fatalf("maxSec=%d seg[%d] out of window: %+v", maxSec, i, seg)
+			}
+			if dur := seg.EndMs - seg.StartMs; dur > maxMs {
+				t.Fatalf("maxSec=%d seg[%d] dur=%dms > %dms: %+v", maxSec, i, dur, maxMs, seg)
+			}
+			if i > 0 && seg.StartMs < got[i-1].EndMs {
+				t.Fatalf("maxSec=%d overlap: %+v vs %+v", maxSec, got[i-1], seg)
+			}
+			recon.WriteString(seg.Text)
+		}
+		if recon.String() != full {
+			t.Fatalf("maxSec=%d text mismatch: got %q want %q", maxSec, recon.String(), full)
+		}
+	}
+}

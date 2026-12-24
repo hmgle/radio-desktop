@@ -11,12 +11,24 @@ const (
 	// maxResultTokens caps C-API token slices read from sherpa-onnx results.
 	maxResultTokens = 16384
 
-	splitMinPauseMs       = 450
-	splitPauseMarginMs    = 250
-	splitPauseTrimMs      = 250
-	splitLeadMarginMs     = 150
-	splitTailMarginMs     = 500
-	splitOrphanTailMs     = 1000
+	splitMinPauseMs    = 450
+	splitPauseMarginMs = 250
+	splitPauseTrimMs   = 250
+	splitLeadMarginMs  = 150
+	splitTailMarginMs  = 500
+
+	// DP scoring constants (integer weights for deterministic tie-breaking).
+	splitCostBaseCue          = 1000
+	splitCostTierSentence     = 0
+	splitCostTierClause       = 350
+	splitCostTierPauseMax     = 800
+	splitCostTierPauseMin     = 450
+	splitCostTierWordSafe     = 2200
+	splitCostShortBase        = 1500
+	splitCostShortQuadScale   = 8000
+	splitCostBalanceQuadScale = 300
+	splitCostOverLimitBase    = 1_000_000
+	splitCostOverLimitPerMs   = 100
 )
 
 type decodedResult struct {
@@ -68,15 +80,39 @@ func splitSegmentByTimestamps(segStartMs, segEndMs, maxDurMs int64, res decodedR
 		tokMs[i] = ms
 	}
 
-	// Tighten excessive leading/trailing silence inside a long VAD segment using
-	// the model's first/last token timestamps while keeping small speech margins.
+	hasSpeech := make([]bool, n)
+	speechPrefix := make([]int, n+1)
+	// prevSpeechMs[k] holds the timestamp of the last speech-content token in [0, k).
+	prevSpeechMs := make([]int64, n+1)
+	firstSpeechIdx := -1
+	lastSpeechIdx := -1
+	for i, tok := range res.tokens {
+		speechPrefix[i+1] = speechPrefix[i]
+		prevSpeechMs[i+1] = prevSpeechMs[i]
+		if HasSpeechContent(tok) {
+			hasSpeech[i] = true
+			speechPrefix[i+1]++
+			prevSpeechMs[i+1] = tokMs[i]
+			if firstSpeechIdx < 0 {
+				firstSpeechIdx = i
+			}
+			lastSpeechIdx = i
+		}
+	}
+	if firstSpeechIdx < 0 || lastSpeechIdx < 0 {
+		return nil
+	}
+
+	// Tighten excessive leading/trailing silence and drifted boundary punctuation
+	// using the first and last speech-content token timestamps while preserving
+	// all punctuation text intact.
 	effStartMs := segStartMs
-	if tokMs[0]-segStartMs > splitLeadMarginMs {
-		effStartMs = tokMs[0] - splitLeadMarginMs
+	if tokMs[firstSpeechIdx]-segStartMs > splitLeadMarginMs {
+		effStartMs = tokMs[firstSpeechIdx] - splitLeadMarginMs
 	}
 	effEndMs := segEndMs
-	if segEndMs-tokMs[n-1] > splitTailMarginMs {
-		effEndMs = tokMs[n-1] + splitTailMarginMs
+	if segEndMs-tokMs[lastSpeechIdx] > splitTailMarginMs {
+		effEndMs = tokMs[lastSpeechIdx] + splitTailMarginMs
 	}
 	if effEndMs <= effStartMs {
 		effStartMs = segStartMs
@@ -90,45 +126,191 @@ func splitSegmentByTimestamps(segStartMs, segEndMs, maxDurMs int64, res decodedR
 		}}
 	}
 
-	// Precompute cumulative speech-content counts so left/right speech checks are O(1).
-	speechPrefix := make([]int, n+1)
-	for i, tok := range res.tokens {
-		speechPrefix[i+1] = speechPrefix[i]
-		if HasSpeechContent(tok) {
-			speechPrefix[i+1]++
-		}
-	}
 	hasSpeechRange := func(lo, hi int) bool {
 		return lo < hi && speechPrefix[hi]-speechPrefix[lo] > 0
 	}
 
-	var out []Segment
-	s := 0
-	curStartMs := effStartMs
-	minPrefDur := min(maxDurMs/3, int64(1500))
+	// Collect all word-safe boundary indices in [0, n].
+	cuts := make([]int, 0, n+1)
+	cuts = append(cuts, 0)
+	for c := 1; c < n; c++ {
+		if !isWordSafeBoundary(res.tokens, c) {
+			continue
+		}
+		if !hasSpeechRange(0, c) || !hasSpeechRange(c, n) {
+			continue
+		}
+		cuts = append(cuts, c)
+	}
+	cuts = append(cuts, n)
+
+	m := len(cuts) - 1
+	if m <= 1 {
+		return []Segment{{
+			StartMs: effStartMs,
+			EndMs:   effEndMs,
+			Text:    fullText,
+		}}
+	}
+
 	pauseThreshMs := adaptivePauseThresholdMs(tokMs)
 
-	for s < n {
-		remDur := effEndMs - curStartMs
-		if remDur <= maxDurMs {
-			out = appendSplitSegment(out, curStartMs, effEndMs, effEndMs, res.tokens[s:n])
-			break
-		}
+	// Precompute monotonic boundary start times and metadata.
+	// Every internal cut k in (0, m) has bStartMs[k] <= effEndMs-1 so a final
+	// piece ending at effEndMs always has positive duration.
+	bStartMs := make([]int64, m+1)
+	bStartMs[0] = effStartMs
+	bStartMs[m] = effEndMs
+	bTier := make([]int, m+1)
+	bGapMs := make([]int64, m+1)
+	bEffPrevMs := make([]int64, m+1)
 
-		cut, pieceEndMs, nextStartMs := chooseTokenSplit(
-			res.tokens, tokMs, s, n, curStartMs, effEndMs, maxDurMs, minPrefDur, pauseThreshMs, hasSpeechRange,
-		)
-		if cut <= s || cut >= n {
-			// No word-safe split point remains; emit tail intact to preserve all text.
-			out = appendSplitSegment(out, curStartMs, effEndMs, effEndMs, res.tokens[s:n])
+	for k := 1; k < m; k++ {
+		c := cuts[k]
+		start := tokMs[c]
+		if start < effStartMs {
+			start = effStartMs
+		}
+		if start >= effEndMs {
+			start = max(effStartMs, effEndMs-1)
+		}
+		bStartMs[k] = start
+
+		// Guard against drifted internal punctuation tokens that land far into
+		// trailing silence after the preceding word ended.
+		effPrev := tokMs[c-1]
+		if !hasSpeech[c-1] && effPrev-prevSpeechMs[c] > splitTailMarginMs {
+			effPrev = prevSpeechMs[c] + splitTailMarginMs
+		}
+		if effPrev > start {
+			effPrev = start
+		}
+		bEffPrevMs[k] = effPrev
+		gap := max(int64(0), start-effPrev)
+		bGapMs[k] = gap
+		bTier[k] = classifyBoundaryTier(res.tokens[c-1], gap, pauseThreshMs)
+	}
+
+	pieceEndFor := func(i, j int) int64 {
+		pStart := bStartMs[i]
+		if j == m {
+			return effEndMs
+		}
+		nextMs := bStartMs[j]
+		effPrev := bEffPrevMs[j]
+		gap := bGapMs[j]
+		pEnd := nextMs
+		isPunct := bTier[j] >= 2
+		if gap > splitPauseTrimMs && (gap >= pauseThreshMs || isPunct || nextMs-pStart > maxDurMs) {
+			pEnd = min(nextMs, effPrev+splitPauseTrimMs)
+		}
+		if pEnd <= pStart {
+			pEnd = min(nextMs, pStart+1)
+		}
+		return pEnd
+	}
+
+	totalDur := effEndMs - effStartMs
+	minCues := (totalDur + maxDurMs - 1) / maxDurMs
+	if minCues < 1 {
+		minCues = 1
+	}
+	idealDur := totalDur / minCues
+	minGoodDur := min(maxDurMs/3, int64(1200))
+
+	boundaryCost := func(k int) int64 {
+		if k == m {
+			return 0
+		}
+		switch bTier[k] {
+		case 3:
+			return splitCostTierSentence
+		case 2:
+			return splitCostTierClause
+		case 1:
+			bonus := (bGapMs[k] - pauseThreshMs) / 4
+			return max(int64(splitCostTierPauseMin), int64(splitCostTierPauseMax)-bonus)
+		default:
+			return splitCostTierWordSafe
+		}
+	}
+
+	transitionCost := func(i, j int, dur int64) int64 {
+		cost := int64(splitCostBaseCue) + boundaryCost(j)
+		if dur > maxDurMs {
+			cost += int64(splitCostOverLimitBase) + (dur-maxDurMs)*splitCostOverLimitPerMs
+		} else if dur < minGoodDur && minGoodDur > 0 {
+			shortFrac := float64(minGoodDur-dur) / float64(minGoodDur)
+			cost += int64(splitCostShortBase) + int64(float64(splitCostShortQuadScale)*shortFrac*shortFrac)
+		}
+		diff := float64(dur-idealDur) / float64(maxDurMs)
+		cost += int64(float64(splitCostBalanceQuadScale) * diff * diff)
+		return cost
+	}
+
+	const infCost = int64(math.MaxInt64 / 4)
+	dp := make([]int64, m+1)
+	nextCut := make([]int, m+1)
+	nextEnd := make([]int64, m+1)
+	for i := range m {
+		dp[i] = infCost
+		nextCut[i] = -1
+	}
+	dp[m] = 0
+
+	for i := m - 1; i >= 0; i-- {
+		pStart := bStartMs[i]
+		hadPositiveSpan := false
+		for j := i + 1; j <= m; j++ {
+			if j < m && bStartMs[j] <= pStart {
+				// Avoid zero-duration cues between co-timed boundaries; merging
+				// forward costs zero additional time.
+				continue
+			}
+			if !hasSpeechRange(cuts[i], cuts[j]) {
+				continue
+			}
+			firstReachable := !hadPositiveSpan
+			hadPositiveSpan = true
+			pEnd := pieceEndFor(i, j)
+			dur := pEnd - pStart
+			if dur > maxDurMs && !firstReachable {
+				// Allow over-limit cues only for the minimal indivisible atomic
+				// word/number unit so content is never truncated or broken.
+				if j < m && bEffPrevMs[j]-pStart > maxDurMs {
+					break
+				}
+				continue
+			}
+			if dp[j] >= infCost {
+				continue
+			}
+			candCost := transitionCost(i, j, dur) + dp[j]
+			if candCost < dp[i] {
+				dp[i] = candCost
+				nextCut[i] = j
+				nextEnd[i] = pEnd
+			}
+		}
+	}
+
+	if nextCut[0] < 0 {
+		return []Segment{{
+			StartMs: effStartMs,
+			EndMs:   effEndMs,
+			Text:    fullText,
+		}}
+	}
+
+	var out []Segment
+	for i := 0; i < m; {
+		j := nextCut[i]
+		if j <= i || j > m {
+			out = appendSplitSegment(out, bStartMs[i], effEndMs, effEndMs, res.tokens[cuts[i]:n])
 			break
 		}
-		out = appendSplitSegment(out, curStartMs, pieceEndMs, effEndMs, res.tokens[s:cut])
-		s = cut
-		curStartMs = nextStartMs
-		if curStartMs >= effEndMs {
-			curStartMs = max(segStartMs, effEndMs-1)
-		}
+		out = appendSplitSegment(out, bStartMs[i], nextEnd[i], effEndMs, res.tokens[cuts[i]:cuts[j]])
+		i = j
 	}
 
 	if len(out) == 0 {
@@ -187,180 +369,6 @@ func hasReliableTokenTimestamps(res decodedResult, cleanFullText string, segDurS
 		return false
 	}
 	return CleanText(strings.Join(res.tokens, "")) == cleanFullText
-}
-
-type splitCandidate struct {
-	cut         int
-	pieceEndMs  int64
-	nextStartMs int64
-	tier        int // 3=sentence punct, 2=clause punct, 1=pause, 0=word-safe fallback
-	gapMs       int64
-	durMs       int64
-	tailMs      int64
-}
-
-func chooseTokenSplit(
-	tokens []string,
-	tokMs []int64,
-	s, n int,
-	curStartMs, effEndMs, maxDurMs, minPrefDur, pauseThreshMs int64,
-	hasSpeechRange func(lo, hi int) bool,
-) (cut int, pieceEndMs int64, nextStartMs int64) {
-	remDur := effEndMs - curStartMs
-	var valid []splitCandidate
-	var firstSafe *splitCandidate
-
-	for c := s + 1; c < n; c++ {
-		if !isWordSafeBoundary(tokens, c) {
-			continue
-		}
-		if !hasSpeechRange(s, c) || !hasSpeechRange(c, n) {
-			continue
-		}
-		pEnd, nStart, gap := computeSplitBounds(tokens[c-1], tokMs, c, curStartMs, effEndMs, maxDurMs, pauseThreshMs)
-		dur := pEnd - curStartMs
-		cand := splitCandidate{
-			cut:         c,
-			pieceEndMs:  pEnd,
-			nextStartMs: nStart,
-			tier:        classifyBoundaryTier(tokens[c-1], gap, pauseThreshMs),
-			gapMs:       gap,
-			durMs:       dur,
-			tailMs:      effEndMs - nStart,
-		}
-		if firstSafe == nil {
-			cp := cand
-			firstSafe = &cp
-		}
-		if dur <= maxDurMs {
-			valid = append(valid, cand)
-		} else if tokMs[c-1]-curStartMs > maxDurMs {
-			break
-		}
-	}
-
-	if len(valid) == 0 {
-		if firstSafe != nil {
-			return firstSafe.cut, firstSafe.pieceEndMs, firstSafe.nextStartMs
-		}
-		return 0, 0, 0
-	}
-
-	// Helper selecting the best candidate from a filtered list: prefer avoiding
-	// tiny orphan tails (< splitOrphanTailMs) when another candidate in the same
-	// tier still keeps the remaining tail <= maxDurMs.
-	pickLatestBalanced := func(cands []splitCandidate) splitCandidate {
-		best := cands[len(cands)-1]
-		if best.tailMs < splitOrphanTailMs {
-			for i := len(cands) - 2; i >= 0; i-- {
-				if cands[i].tailMs >= splitOrphanTailMs && cands[i].tailMs <= maxDurMs {
-					return cands[i]
-				}
-			}
-		}
-		return best
-	}
-
-	// Tier 3 (sentence punctuation) and Tier 2 (clause punctuation), preferring
-	// cuts >= minPrefDur first, then any valid cut in the same tier.
-	for _, tier := range []int{3, 2} {
-		var preferred, fallback []splitCandidate
-		for _, cand := range valid {
-			if cand.tier != tier {
-				continue
-			}
-			if cand.durMs >= minPrefDur {
-				preferred = append(preferred, cand)
-			} else {
-				fallback = append(fallback, cand)
-			}
-		}
-		if len(preferred) > 0 {
-			best := pickLatestBalanced(preferred)
-			return best.cut, best.pieceEndMs, best.nextStartMs
-		}
-		if len(fallback) > 0 {
-			best := pickLatestBalanced(fallback)
-			return best.cut, best.pieceEndMs, best.nextStartMs
-		}
-	}
-
-	// Tier 1 (pause gap >= splitPauseThresholdMs): pick largest gap among
-	// candidates >= minPrefDur (avoiding tiny orphan tails when possible).
-	var pausePref []splitCandidate
-	for _, cand := range valid {
-		if cand.tier == 1 && cand.durMs >= minPrefDur {
-			pausePref = append(pausePref, cand)
-		}
-	}
-	if len(pausePref) > 0 {
-		best := pausePref[0]
-		for _, cand := range pausePref[1:] {
-			if cand.gapMs > best.gapMs || (cand.gapMs == best.gapMs && cand.durMs > best.durMs) {
-				best = cand
-			}
-		}
-		return best.cut, best.pieceEndMs, best.nextStartMs
-	}
-
-	// Tier 0 fallback: when two pieces suffice (remDur <= 2*maxDurMs), choose a
-	// balanced word-safe boundary near remDur/2 so unpunctuated speech (e.g. Yue)
-	// avoids lopsided 7.9s + 0.3s splits; otherwise take the latest valid cut.
-	if remDur <= 2*maxDurMs {
-		target := remDur / 2
-		var best splitCandidate
-		found := false
-		bestDist := int64(math.MaxInt64)
-		for _, cand := range valid {
-			if cand.tailMs > maxDurMs {
-				continue
-			}
-			dist := cand.durMs - target
-			if dist < 0 {
-				dist = -dist
-			}
-			if !found || dist < bestDist {
-				best = cand
-				bestDist = dist
-				found = true
-			}
-		}
-		if found {
-			return best.cut, best.pieceEndMs, best.nextStartMs
-		}
-	}
-
-	best := pickLatestBalanced(valid)
-	return best.cut, best.pieceEndMs, best.nextStartMs
-}
-
-func computeSplitBounds(prevTok string, tokMs []int64, cut int, curStartMs, effEndMs, maxDurMs, pauseThreshMs int64) (pieceEndMs, nextStartMs, gapMs int64) {
-	prevMs := tokMs[cut-1]
-	nextMs := tokMs[cut]
-	gapMs = max(int64(0), nextMs-prevMs)
-
-	isPunct := classifyBoundaryTier(prevTok, 0, pauseThreshMs) >= 2
-	if gapMs > splitPauseTrimMs && (gapMs >= pauseThreshMs || isPunct || nextMs-curStartMs > maxDurMs) {
-		pieceEndMs = min(nextMs, prevMs+splitPauseTrimMs)
-	} else {
-		pieceEndMs = nextMs
-	}
-	if pieceEndMs <= curStartMs {
-		pieceEndMs = curStartMs + 1
-	}
-	maxInternalEnd := effEndMs
-	if effEndMs-curStartMs >= 2 {
-		maxInternalEnd = effEndMs - 1
-	}
-	if pieceEndMs > maxInternalEnd {
-		pieceEndMs = maxInternalEnd
-	}
-
-	nextStartMs = max(pieceEndMs, nextMs)
-	if nextStartMs > maxInternalEnd {
-		nextStartMs = maxInternalEnd
-	}
-	return pieceEndMs, nextStartMs, gapMs
 }
 
 func isWordSafeBoundary(tokens []string, cut int) bool {
