@@ -365,6 +365,14 @@ type nativeWorkerConfig struct {
 	Language       string `json:"language"`
 	Threads        int    `json:"threads"`
 	MaxSegmentSecs int    `json:"max_segment_secs"`
+	VADProfile     string `json:"vad_profile,omitempty"`
+}
+
+func sileroVADParams(modelID, profile string) (threshold, minSilence, minSpeech float32) {
+	if EffectiveVADProfile(modelID, profile) == VADProfileHighRecall {
+		return 0.30, 0.5, 0.12
+	}
+	return 0.5, 0.5, 0.25
 }
 
 func newNativeEngine(ctx context.Context, cfg nativeWorkerConfig) (*nativeEngine, error) {
@@ -424,12 +432,13 @@ func newNativeEngine(ctx context.Context, cfg nativeWorkerConfig) (*nativeEngine
 	if maxSeg < MinSegmentSecs || maxSeg > MaxSegmentSecs {
 		maxSeg = DefaultMaxSegmentSecs
 	}
+	vadThreshold, vadMinSilence, vadMinSpeech := sileroVADParams(cfg.Model, cfg.VADProfile)
 	vadCfg := cSherpaVadModelConfig{
 		sileroVad: cSherpaSileroVadConfig{
 			model:              arena.add(cfg.VAD),
-			threshold:          0.5,
-			minSilenceDuration: 0.5,
-			minSpeechDuration:  0.25,
+			threshold:          vadThreshold,
+			minSilenceDuration: vadMinSilence,
+			minSpeechDuration:  vadMinSpeech,
 			windowSize:         nativeVADWindow,
 			maxSpeechDuration:  float32(maxSeg),
 		},

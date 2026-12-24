@@ -64,7 +64,7 @@ func TestSubtitleSettingsValidationAndDefaults(t *testing.T) {
 	defer Close(svc)
 
 	got := svc.GetSettings()
-	if got.SubtitleModel != speech.DefaultModelID || got.SubtitleLanguage != "auto" || got.SubtitleMaxSegmentSecs != 8 || got.SubtitleShowBar {
+	if got.SubtitleModel != speech.DefaultModelID || got.SubtitleLanguage != "auto" || got.SubtitleMaxSegmentSecs != 8 || got.SubtitleVADProfile != speech.VADProfileStandard || got.SubtitleShowBar {
 		t.Fatalf("unexpected subtitle defaults: %+v", got)
 	}
 
@@ -72,14 +72,18 @@ func TestSubtitleSettingsValidationAndDefaults(t *testing.T) {
 		SubtitleLanguage:       strPtr("en"),
 		SubtitleThreads:        intPtr(2),
 		SubtitleMaxSegmentSecs: intPtr(6),
+		SubtitleVADProfile:     strPtr(speech.VADProfileHighRecall),
 		SubtitleModelMirror:    strPtr("https://mirror.example.com/models"),
 		SubtitleShowBar:        boolPtr(true),
 	})
 	if err != nil {
 		t.Fatalf("UpdateSettings valid: %v", err)
 	}
-	if updated.SubtitleLanguage != "en" || updated.SubtitleThreads != 2 || updated.SubtitleMaxSegmentSecs != 6 || !updated.SubtitleShowBar {
+	if updated.SubtitleLanguage != "en" || updated.SubtitleThreads != 2 || updated.SubtitleMaxSegmentSecs != 6 || updated.SubtitleVADProfile != speech.VADProfileHighRecall || !updated.SubtitleShowBar {
 		t.Fatalf("unexpected updated settings: %+v", updated)
+	}
+	if gotCfg := svc.speechConfig(); gotCfg.VADProfile != speech.VADProfileHighRecall {
+		t.Fatalf("speechConfig().VADProfile = %q, want %q", gotCfg.VADProfile, speech.VADProfileHighRecall)
 	}
 
 	// Switching from "en" to Cantonese-only model auto-switches language to "yue".
@@ -121,6 +125,7 @@ func TestSubtitleSettingsValidationAndDefaults(t *testing.T) {
 		{SubtitleMaxSegmentSecs: intPtr(1)},
 		{SubtitleMaxSegmentSecs: intPtr(9)},
 		{SubtitleMaxSegmentSecs: intPtr(25)},
+		{SubtitleVADProfile: strPtr("ultra")},
 		{SubtitleModelMirror: strPtr("https://mirror.example.com/?bad=1")},
 	} {
 		if _, err := svc.UpdateSettings(patch); err == nil {
@@ -138,6 +143,9 @@ func TestSubtitleSettingsValidationAndDefaults(t *testing.T) {
 	}
 	if loaded.SubtitleLanguage != "yue" {
 		t.Fatalf("expected legacy yue-only model language normalized to yue, got %q", loaded.SubtitleLanguage)
+	}
+	if loaded.SubtitleVADProfile != speech.VADProfileStandard {
+		t.Fatalf("expected missing legacy subtitleVADProfile defaulted to %q, got %q", speech.VADProfileStandard, loaded.SubtitleVADProfile)
 	}
 }
 

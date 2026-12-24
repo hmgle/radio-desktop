@@ -60,9 +60,44 @@ func TestManifestAndValidation(t *testing.T) {
 	if got := cfg.SourceKey(); got != "sensevoice-small-int8:zh:6:clip2" {
 		t.Fatalf("unexpected SourceKey: %q", got)
 	}
-	qwenCfg := Config{Model: "qwen3-asr-0.6b-int8", Language: "auto", MaxSegmentSecs: 8}
+	highRecallCfg := Config{Model: DefaultModelID, Language: "zh", MaxSegmentSecs: 6, VADProfile: VADProfileHighRecall}
+	if got := highRecallCfg.SourceKey(); got != "sensevoice-small-int8:zh:6:clip2:vad-high-recall" {
+		t.Fatalf("unexpected high-recall SourceKey: %q", got)
+	}
+	yueCfg := Config{Model: "sensevoice-small-yue-int8", Language: "yue", MaxSegmentSecs: 8, VADProfile: VADProfileHighRecall}
+	if got := yueCfg.SourceKey(); got != "sensevoice-small-yue-int8:yue:8:clip2" {
+		t.Fatalf("unexpected SenseVoice-Yue SourceKey (must ignore high-recall): %q", got)
+	}
+	qwenCfg := Config{Model: "qwen3-asr-0.6b-int8", Language: "auto", MaxSegmentSecs: 8, VADProfile: VADProfileHighRecall}
 	if got := qwenCfg.SourceKey(); got != "qwen3-asr-0.6b-int8:auto:8:clip1" {
-		t.Fatalf("unexpected Qwen3 SourceKey: %q", got)
+		t.Fatalf("unexpected Qwen3 SourceKey (must ignore high-recall): %q", got)
+	}
+	if err := ValidateVADProfile(""); err != nil {
+		t.Fatalf("empty VADProfile should be valid: %v", err)
+	}
+	if err := ValidateVADProfile(VADProfileStandard); err != nil {
+		t.Fatalf("standard VADProfile should be valid: %v", err)
+	}
+	if err := ValidateVADProfile(VADProfileHighRecall); err != nil {
+		t.Fatalf("high-recall VADProfile should be valid: %v", err)
+	}
+	if err := ValidateVADProfile("aggressive"); !errors.Is(err, ErrSettings) {
+		t.Fatalf("expected ErrSettings for unknown VADProfile, got %v", err)
+	}
+	if th, msil, msp := sileroVADParams(DefaultModelID, VADProfileHighRecall); th != 0.30 || msil != 0.5 || msp != 0.12 {
+		t.Fatalf("official SenseVoice high-recall VAD params = (%v, %v, %v), want (0.30, 0.5, 0.12)", th, msil, msp)
+	}
+	for _, tc := range []struct {
+		model, profile string
+	}{
+		{DefaultModelID, VADProfileStandard},
+		{DefaultModelID, ""},
+		{"sensevoice-small-yue-int8", VADProfileHighRecall},
+		{"qwen3-asr-0.6b-int8", VADProfileHighRecall},
+	} {
+		if th, msil, msp := sileroVADParams(tc.model, tc.profile); th != 0.5 || msil != 0.5 || msp != 0.25 {
+			t.Fatalf("sileroVADParams(%q, %q) = (%v, %v, %v), want conservative (0.5, 0.5, 0.25)", tc.model, tc.profile, th, msil, msp)
+		}
 	}
 	if err := ValidateMirrorURL("https://mirror.example.com/models/"); err != nil {
 		t.Fatalf("valid mirror rejected: %v", err)

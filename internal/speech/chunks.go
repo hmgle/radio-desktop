@@ -307,6 +307,7 @@ func ffmpegSubprocessEnv(cfg Config, input string) []string {
 }
 
 func workerCommand(cfg Config) (*exec.Cmd, error) {
+	cfg = cfg.normalized()
 	payload := nativeWorkerConfig{
 		Epoch:          0,
 		RuntimeDir:     RuntimeDir(cfg.DataDir),
@@ -316,6 +317,7 @@ func workerCommand(cfg Config) (*exec.Cmd, error) {
 		Language:       cfg.Language,
 		Threads:        EffectiveThreads(cfg.Threads),
 		MaxSegmentSecs: cfg.MaxSegmentSecs,
+		VADProfile:     cfg.VADProfile,
 	}
 	rawArgs, err := json.Marshal(payload)
 	if err != nil {

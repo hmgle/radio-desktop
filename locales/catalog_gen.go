@@ -4821,14 +4821,54 @@ func (msgs Messages) SubtitleMaxSegmentSecs() string {
 	return Catalog.Format(msgs.locale, "subtitleMaxSegmentSecs", nil)
 }
 
-// SubtitleMaxSegmentSecsHint says "Target speech chunk duration for Silero VAD (2–8 seconds, default 8)."
+// SubtitleMaxSegmentSecsHint says "Maximum caption duration for SenseVoice (2–8 seconds, default 8); target duration for Qwen3."
 // in the language the app shows.
 func SubtitleMaxSegmentSecsHint() string { return In(i18n.Locale()).SubtitleMaxSegmentSecsHint() }
 
-// SubtitleMaxSegmentSecsHint says "Target speech chunk duration for Silero VAD (2–8 seconds, default 8)."
+// SubtitleMaxSegmentSecsHint says "Maximum caption duration for SenseVoice (2–8 seconds, default 8); target duration for Qwen3."
 // in the language of msgs.
 func (msgs Messages) SubtitleMaxSegmentSecsHint() string {
 	return Catalog.Format(msgs.locale, "subtitleMaxSegmentSecsHint", nil)
+}
+
+// SubtitleVADProfile says "Speech detection sensitivity"
+// in the language the app shows.
+func SubtitleVADProfile() string { return In(i18n.Locale()).SubtitleVADProfile() }
+
+// SubtitleVADProfile says "Speech detection sensitivity"
+// in the language of msgs.
+func (msgs Messages) SubtitleVADProfile() string {
+	return Catalog.Format(msgs.locale, "subtitleVADProfile", nil)
+}
+
+// SubtitleVADProfileHint says "Applies to the default SenseVoice model. Standard stays conservative for noisy intros; High recall reduces missed sof…"
+// in the language the app shows.
+func SubtitleVADProfileHint() string { return In(i18n.Locale()).SubtitleVADProfileHint() }
+
+// SubtitleVADProfileHint says "Applies to the default SenseVoice model. Standard stays conservative for noisy intros; High recall reduces missed sof…"
+// in the language of msgs.
+func (msgs Messages) SubtitleVADProfileHint() string {
+	return Catalog.Format(msgs.locale, "subtitleVADProfileHint", nil)
+}
+
+// SubtitleVADProfileStandard says "Standard (balanced)"
+// in the language the app shows.
+func SubtitleVADProfileStandard() string { return In(i18n.Locale()).SubtitleVADProfileStandard() }
+
+// SubtitleVADProfileStandard says "Standard (balanced)"
+// in the language of msgs.
+func (msgs Messages) SubtitleVADProfileStandard() string {
+	return Catalog.Format(msgs.locale, "subtitleVADProfileStandard", nil)
+}
+
+// SubtitleVADProfileHighRecall says "High recall (SenseVoice)"
+// in the language the app shows.
+func SubtitleVADProfileHighRecall() string { return In(i18n.Locale()).SubtitleVADProfileHighRecall() }
+
+// SubtitleVADProfileHighRecall says "High recall (SenseVoice)"
+// in the language of msgs.
+func (msgs Messages) SubtitleVADProfileHighRecall() string {
+	return Catalog.Format(msgs.locale, "subtitleVADProfileHighRecall", nil)
 }
 
 // SubtitleAdvanced says "Advanced paths & mirror"

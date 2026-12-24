@@ -225,6 +225,7 @@ func (s *Service) speechConfig() speech.Config {
 		Language:       st.SubtitleLanguage,
 		Threads:        st.SubtitleThreads,
 		MaxSegmentSecs: st.SubtitleMaxSegmentSecs,
+		VADProfile:     st.SubtitleVADProfile,
 		ModelMirror:    st.SubtitleModelMirror,
 		FfmpegPath:     st.SubtitleFfmpegPath,
 		UserAgent:      buildinfo.UserAgent(),

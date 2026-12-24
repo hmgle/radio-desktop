@@ -162,11 +162,15 @@ describe("SubtitleSettings", () => {
     const langSelect = screen.getByLabelText("Recognition language") as HTMLSelectElement;
     expect(langSelect.disabled).toBe(true);
     expect(langSelect.value).toBe("auto");
+
+    const vadSelect = screen.getByLabelText("Speech detection sensitivity") as HTMLSelectElement;
+    expect(vadSelect.disabled).toBe(true);
+    expect(vadSelect.value).toBe("standard");
   });
 
   it("locks language select to yue for sensevoice-small-yue-int8 and enforces 2-8s segment limit", async () => {
     useSettings.setState({
-      value: { ...defaultSettings, subtitleModel: "sensevoice-small-yue-int8", subtitleLanguage: "en", subtitleMaxSegmentSecs: 8 },
+      value: { ...defaultSettings, subtitleModel: "sensevoice-small-yue-int8", subtitleLanguage: "en", subtitleMaxSegmentSecs: 8, subtitleVADProfile: "high-recall" },
       ready: true,
     });
     render(<SubtitleSettings />);
@@ -175,9 +179,30 @@ describe("SubtitleSettings", () => {
     expect(langSelect.disabled).toBe(true);
     expect(langSelect.value).toBe("yue");
 
+    const vadSelect = screen.getByLabelText("Speech detection sensitivity") as HTMLSelectElement;
+    expect(vadSelect.disabled).toBe(true);
+    expect(vadSelect.value).toBe("standard");
+
     const segInput = screen.getByLabelText("Max VAD segment (seconds)") as HTMLInputElement;
     expect(segInput.min).toBe("2");
     expect(segInput.max).toBe("8");
+  });
+
+  it("allows toggling speech detection sensitivity for default SenseVoice", async () => {
+    const { Service } = await import("../mygo");
+    vi.mocked(Service.updateSettings).mockImplementation(async (patch) => ({
+      ...useSettings.getState().value,
+      ...patch,
+    }));
+
+    render(<SubtitleSettings />);
+    await waitFor(() => expect(screen.getByText("sensevoice-small-int8")).toBeTruthy());
+    const vadSelect = screen.getByLabelText("Speech detection sensitivity") as HTMLSelectElement;
+    expect(vadSelect.disabled).toBe(false);
+    expect(vadSelect.value).toBe("standard");
+
+    fireEvent.change(vadSelect, { target: { value: "high-recall" } });
+    await waitFor(() => expect(Service.updateSettings).toHaveBeenCalledWith({ subtitleVADProfile: "high-recall" }));
   });
 
   it("focuses ffmpeg executable when FFmpeg check fails and allows native runtime setup without uv", async () => {

@@ -1105,4 +1105,48 @@ func TestProgressiveSourceKeyIsolationOnSegmentationUpgrade(t *testing.T) {
 	if len(qCues) != 2 || qCues[0].Text != "qwen-cached-win0" || qCues[1].Text != "qwen-resumed-win1" {
 		t.Fatalf("unexpected resumed Qwen3 cues: %+v", qCues)
 	}
+
+	// 3. Switching SenseVoice VADProfile between standard and high-recall isolates checkpoints.
+	epHR := model.PodcastEpisode{ID: "ep-sv-vad-iso", Title: "SV VAD", URL: "https://example.test/sv-vad.mp3", DurationMs: totalAudioMs}
+	stdCfg := speech.Config{DataDir: dir, Model: speech.DefaultModelID, Language: "auto", MaxSegmentSecs: 8, VADProfile: speech.VADProfileStandard}
+	stdPartial := &partialTranscript{
+		Version: partialTranscriptVersion,
+		Media:   epHR.Media(),
+		Source:  stdCfg.SourceKey(),
+		Windows: []int64{0},
+		Segments: []model.PodcastTranscriptCue{
+			{StartMs: 1_000, EndMs: 5_000, Text: "standard-vad-win0"},
+		},
+	}
+	if err := savePartialTranscript(dir, epHR, stdPartial); err != nil {
+		t.Fatal(err)
+	}
+	var hrStarts []int64
+	hrCues, err := GenerateProgressiveTranscript(context.Background(), ProgressiveParams{
+		DataDir:      dir,
+		SpeechConfig: speech.Config{DataDir: dir, Model: speech.DefaultModelID, Language: "auto", MaxSegmentSecs: 8, VADProfile: speech.VADProfileHighRecall},
+		Episode:      epHR,
+		DecodeChunkFn: func(_ context.Context, _ speech.Config, _ string, startMs, durationMs int64) (*speech.DecodedChunk, error) {
+			hrStarts = append(hrStarts, startMs)
+			avail := min(durationMs, max(int64(0), totalAudioMs-startMs))
+			return &speech.DecodedChunk{StartMs: startMs, DurationMs: avail, ReachedEOF: avail < durationMs}, nil
+		},
+		StartRecognizerFn: func(_ context.Context, _ speech.Config, _ *speech.Manager) (ChunkRecognizerIface, error) {
+			return &stubRecognizer{
+				segmentsByStart: map[int64][]speech.Segment{
+					0:      {{StartMs: 1_000, EndMs: 5_000, Text: "high-recall-win0"}},
+					14_000: {{StartMs: 16_000, EndMs: 22_000, Text: "high-recall-win1"}},
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("GenerateProgressiveTranscript(high-recall): %v", err)
+	}
+	if len(hrStarts) != 2 || hrStarts[0] != 0 || hrStarts[1] != 14_000 {
+		t.Fatalf("expected high-recall run to re-decode window 0 instead of mixing standard partial, got %v", hrStarts)
+	}
+	if len(hrCues) != 2 || hrCues[0].Text != "high-recall-win0" {
+		t.Fatalf("unexpected high-recall cues: %+v", hrCues)
+	}
 }

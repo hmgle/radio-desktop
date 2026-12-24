@@ -9,7 +9,7 @@ export const defaultSettings: Settings = {
   podcastCountry: "", podcastRefreshHours: 6, podcastSpeed: 1.0, podcastAutoNext: false, podcastDownloadDir: "",
   podcastMaxStorageMB: 0,
   subtitleModel: "sensevoice-small-int8", subtitleLanguage: "auto", subtitleThreads: 0,
-  subtitleMaxSegmentSecs: 8, subtitleModelMirror: "", subtitleUvPath: "uv", subtitleFfmpegPath: "ffmpeg",
+  subtitleMaxSegmentSecs: 8, subtitleVADProfile: "standard", subtitleModelMirror: "", subtitleUvPath: "uv", subtitleFfmpegPath: "ffmpeg",
   subtitleShowBar: false, subtitleFontSize: 14, subtitleFontFamily: "system",
   subtitleTranslationMode: "off", subtitleTranslationDirection: "auto", translationModelMirror: "",
   captionOverlayEnabled: false, captionOverlayLocked: false, captionOverlayFontSize: 28,
