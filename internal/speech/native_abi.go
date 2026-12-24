@@ -166,7 +166,22 @@ type cSherpaOfflineRecognizerConfig struct {
 }
 
 type cSherpaOfflineRecognizerResult struct {
-	text *byte
+	text              *byte
+	timestamps        *float32
+	count             int32
+	tokens            *byte
+	tokensArr         **byte
+	json              *byte
+	lang              *byte
+	emotion           *byte
+	event             *byte
+	durations         *float32
+	ysLogProbs        *float32
+	segmentTimestamps *float32
+	segmentDurations  *float32
+	segmentTexts      *byte
+	segmentTextsArr   **byte
+	segmentCount      int32
 }
 
 type cSherpaSileroVadConfig struct {
@@ -338,6 +353,7 @@ type nativeEngine struct {
 	api        *sherpaNativeAPI
 	recognizer uintptr
 	vad        uintptr
+	maxSegSecs int
 }
 
 type nativeWorkerConfig struct {
@@ -432,6 +448,7 @@ func newNativeEngine(ctx context.Context, cfg nativeWorkerConfig) (*nativeEngine
 		api:        api,
 		recognizer: rec,
 		vad:        vad,
+		maxSegSecs: maxSeg,
 	}, nil
 }
 
@@ -450,23 +467,46 @@ func (e *nativeEngine) close() {
 }
 
 func (e *nativeEngine) decodeSamples(samples []float32) (string, error) {
+	res, err := e.decodeSamplesDetailed(samples)
+	if err != nil {
+		return "", err
+	}
+	return res.text, nil
+}
+
+func (e *nativeEngine) decodeSamplesDetailed(samples []float32) (decodedResult, error) {
 	if e == nil || e.api == nil {
-		return "", errors.New("native speech recognizer is not initialized")
+		return decodedResult{}, errors.New("native speech recognizer is not initialized")
 	}
 	if len(samples) == 0 {
-		return "", nil
+		return decodedResult{}, nil
 	}
 	stream := e.api.createOfflineStream(e.recognizer)
 	if stream == 0 {
-		return "", errors.New("sherpa-onnx failed to create offline stream")
+		return decodedResult{}, errors.New("sherpa-onnx failed to create offline stream")
 	}
 	defer e.api.destroyOfflineStream(stream)
 	e.api.acceptWaveformOffline(stream, nativeSampleRate, &samples[0], int32(len(samples)))
 	e.api.decodeOfflineStream(e.recognizer, stream)
 	res := e.api.getOfflineStreamResult(stream)
 	if res == nil {
-		return "", errors.New("sherpa-onnx returned nil offline recognizer result")
+		return decodedResult{}, errors.New("sherpa-onnx returned nil offline recognizer result")
 	}
 	defer e.api.destroyOfflineRecognizerResult(res)
-	return strings.TrimSpace(copyCString(res.text)), nil
+
+	out := decodedResult{
+		text: strings.TrimSpace(copyCString(res.text)),
+	}
+	if res.count > 0 && res.count <= maxResultTokens && res.timestamps != nil && res.tokensArr != nil {
+		n := int(res.count)
+		rawTS := unsafe.Slice(res.timestamps, n)
+		rawToks := unsafe.Slice(res.tokensArr, n)
+		out.timestamps = make([]float32, n)
+		copy(out.timestamps, rawTS)
+		out.tokens = make([]string, n)
+		for i := range n {
+			out.tokens[i] = copyCString(rawToks[i])
+		}
+	}
+	return out, nil
 }

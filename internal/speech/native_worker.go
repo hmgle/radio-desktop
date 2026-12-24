@@ -261,6 +261,7 @@ func processPCMFile(
 				start = effStart
 			}
 
+			maxDurMs := int64(eng.maxSegSecs) * 1000
 			const maxSliceSamples = nativeMaxSliceSecs * nativeSampleRate
 			for cut := 0; cut < len(samples); cut += maxSliceSamples {
 				endIdx := min(cut+maxSliceSamples, len(samples))
@@ -271,19 +272,18 @@ func processPCMFile(
 				if err := emit(workerEvent{Type: "decoding"}); err != nil {
 					return err
 				}
-				text, err := eng.decodeSamples(slice)
+				res, err := eng.decodeSamplesDetailed(slice)
 				if err != nil {
 					return err
 				}
-				text = CleanText(text)
-				if HasSpeechContent(text) {
-					startMs := (start + int64(cut)) * 1000 / nativeSampleRate
-					endMs := max(startMs+1, (start+int64(endIdx))*1000/nativeSampleRate)
+				startMs := (start + int64(cut)) * 1000 / nativeSampleRate
+				endMs := max(startMs+1, (start+int64(endIdx))*1000/nativeSampleRate)
+				for _, seg := range splitSegmentByTimestamps(startMs, endMs, maxDurMs, res) {
 					if err := emit(workerEvent{
 						Type:    "segment",
-						StartMs: startMs,
-						EndMs:   endMs,
-						Text:    text,
+						StartMs: seg.StartMs,
+						EndMs:   seg.EndMs,
+						Text:    seg.Text,
 						LagMs:   0,
 					}); err != nil {
 						return err

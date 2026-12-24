@@ -95,10 +95,18 @@ func EffectiveThreads(threads int) int {
 	return n
 }
 
+func supportsTokenTimestampSplit(modelID string) bool {
+	return modelID == "sensevoice-small-int8" || modelID == "sensevoice-small-yue-int8"
+}
+
 // SourceKey returns the cache compatibility key for partial transcription checkpoints.
 func (c Config) SourceKey() string {
 	n := c.normalized()
-	return n.Model + ":" + n.Language + ":" + strconv.Itoa(n.MaxSegmentSecs) + ":clip1"
+	tag := "clip1"
+	if supportsTokenTimestampSplit(n.Model) {
+		tag = "clip2"
+	}
+	return n.Model + ":" + n.Language + ":" + strconv.Itoa(n.MaxSegmentSecs) + ":" + tag
 }
 
 // ModelSpec defines a model entry from the embedded manifest.

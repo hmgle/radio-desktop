@@ -1016,3 +1016,93 @@ func TestMergeSortedCuesPreservesTieOrderAndStability(t *testing.T) {
 		}
 	}
 }
+
+func TestProgressiveSourceKeyIsolationOnSegmentationUpgrade(t *testing.T) {
+	dir := t.TempDir()
+	const totalAudioMs int64 = 25_000
+
+	// 1. Legacy SenseVoice :clip1 partial checkpoint must NOT mix with :clip2 windows.
+	epSV := model.PodcastEpisode{ID: "ep-sv-upgrade", Title: "SV", URL: "https://example.test/sv.mp3", DurationMs: totalAudioMs}
+	oldPartial := &partialTranscript{
+		Version: partialTranscriptVersion,
+		Media:   epSV.Media(),
+		Source:  "sensevoice-small-int8:auto:8:clip1",
+		Windows: []int64{0},
+		Segments: []model.PodcastTranscriptCue{
+			{StartMs: 0, EndMs: 14_500, Text: "legacy-unsplit-win0"},
+		},
+	}
+	if err := savePartialTranscript(dir, epSV, oldPartial); err != nil {
+		t.Fatal(err)
+	}
+	var svStarts []int64
+	svCues, err := GenerateProgressiveTranscript(context.Background(), ProgressiveParams{
+		DataDir:      dir,
+		SpeechConfig: speech.Config{DataDir: dir, Model: speech.DefaultModelID, Language: "auto", MaxSegmentSecs: 8},
+		Episode:      epSV,
+		DecodeChunkFn: func(_ context.Context, _ speech.Config, _ string, startMs, durationMs int64) (*speech.DecodedChunk, error) {
+			svStarts = append(svStarts, startMs)
+			avail := min(durationMs, max(int64(0), totalAudioMs-startMs))
+			return &speech.DecodedChunk{StartMs: startMs, DurationMs: avail, ReachedEOF: avail < durationMs}, nil
+		},
+		StartRecognizerFn: func(_ context.Context, _ speech.Config, _ *speech.Manager) (ChunkRecognizerIface, error) {
+			return &stubRecognizer{
+				segmentsByStart: map[int64][]speech.Segment{
+					0:      {{StartMs: 0, EndMs: 7_000, Text: "fresh-win0-a"}, {StartMs: 7_000, EndMs: 14_000, Text: "fresh-win0-b"}},
+					14_000: {{StartMs: 16_000, EndMs: 22_000, Text: "fresh-win1"}},
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("GenerateProgressiveTranscript(sv): %v", err)
+	}
+	if len(svStarts) != 2 || svStarts[0] != 0 || svStarts[1] != 14_000 {
+		t.Fatalf("expected SenseVoice to re-decode window 0 after :clip1->:clip2, got starts %v", svStarts)
+	}
+	if len(svCues) != 3 || svCues[0].Text != "fresh-win0-a" {
+		t.Fatalf("unexpected fresh SenseVoice cues: %+v", svCues)
+	}
+
+	// 2. Qwen3 keeps :clip1 SourceKey and resumes existing partial checkpoint cleanly.
+	epQ := model.PodcastEpisode{ID: "ep-qwen-resume", Title: "Qwen", URL: "https://example.test/q.mp3", DurationMs: totalAudioMs}
+	qPartial := &partialTranscript{
+		Version: partialTranscriptVersion,
+		Media:   epQ.Media(),
+		Source:  "qwen3-asr-0.6b-int8:auto:8:clip1",
+		Windows: []int64{0},
+		Segments: []model.PodcastTranscriptCue{
+			{StartMs: 1_000, EndMs: 5_000, Text: "qwen-cached-win0"},
+		},
+	}
+	if err := savePartialTranscript(dir, epQ, qPartial); err != nil {
+		t.Fatal(err)
+	}
+	var qStarts []int64
+	qCues, err := GenerateProgressiveTranscript(context.Background(), ProgressiveParams{
+		DataDir:      dir,
+		SpeechConfig: speech.Config{DataDir: dir, Model: "qwen3-asr-0.6b-int8", Language: "auto", MaxSegmentSecs: 8},
+		Episode:      epQ,
+		DecodeChunkFn: func(_ context.Context, _ speech.Config, _ string, startMs, durationMs int64) (*speech.DecodedChunk, error) {
+			qStarts = append(qStarts, startMs)
+			avail := min(durationMs, max(int64(0), totalAudioMs-startMs))
+			return &speech.DecodedChunk{StartMs: startMs, DurationMs: avail, ReachedEOF: avail < durationMs}, nil
+		},
+		StartRecognizerFn: func(_ context.Context, _ speech.Config, _ *speech.Manager) (ChunkRecognizerIface, error) {
+			return &stubRecognizer{
+				segmentsByStart: map[int64][]speech.Segment{
+					14_000: {{StartMs: 16_000, EndMs: 22_000, Text: "qwen-resumed-win1"}},
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("GenerateProgressiveTranscript(qwen): %v", err)
+	}
+	if len(qStarts) != 1 || qStarts[0] != 14_000 {
+		t.Fatalf("expected Qwen3 to reuse window 0 and decode only [14000], got %v", qStarts)
+	}
+	if len(qCues) != 2 || qCues[0].Text != "qwen-cached-win0" || qCues[1].Text != "qwen-resumed-win1" {
+		t.Fatalf("unexpected resumed Qwen3 cues: %+v", qCues)
+	}
+}

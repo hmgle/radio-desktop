@@ -57,8 +57,12 @@ func TestManifestAndValidation(t *testing.T) {
 		t.Fatalf("expected MaxSegmentSecs == 8, got %d", MaxSegmentSecs)
 	}
 	cfg := Config{Model: DefaultModelID, Language: "zh", MaxSegmentSecs: 6}
-	if got := cfg.SourceKey(); got != "sensevoice-small-int8:zh:6:clip1" {
+	if got := cfg.SourceKey(); got != "sensevoice-small-int8:zh:6:clip2" {
 		t.Fatalf("unexpected SourceKey: %q", got)
+	}
+	qwenCfg := Config{Model: "qwen3-asr-0.6b-int8", Language: "auto", MaxSegmentSecs: 8}
+	if got := qwenCfg.SourceKey(); got != "qwen3-asr-0.6b-int8:auto:8:clip1" {
+		t.Fatalf("unexpected Qwen3 SourceKey: %q", got)
 	}
 	if err := ValidateMirrorURL("https://mirror.example.com/models/"); err != nil {
 		t.Fatalf("valid mirror rejected: %v", err)
