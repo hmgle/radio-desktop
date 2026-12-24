@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.9.1 — 2026-12-24
+
+### 本地语音转写分段与语音检测优化
+
+- **基于 token 时间戳的 SenseVoice 字幕时长上限与全局断句**：
+  - 将两个 SenseVoice 模型（`sensevoice-small-int8`、`sensevoice-small-yue-int8`）的 Silero VAD 语音段目标固定为已验证的 8 秒，使「单条字幕最大时长（2–8 秒）」仅在识别后按模型 token 时间戳切分，消除 2–7 秒设置下 VAD 提前硬切音频导致的识别错误率上升，同时保持同一输入下不同字幕时长档位的识别正文与推理次数一致（`qwen3-asr-0.6b-int8` 保持原有行为）。
+  - 按 `sherpa-onnx 2.0.1` C ABI 读取 `tokens_arr` 与 `timestamps`，在词安全边界上采用全局动态规划（DP）平衡切分：优先在句末标点、句内标点与自适应停顿处断句，抑制过短闪烁段与尾段单字残留，不拆断英文子词、小数、千分位数字或缩写；首尾与内部标点拖尾锚定有效字词时间戳，避免无效标点拖尾造成假超限，并在无可靠时间戳或单个不可拆分的长词/数字场景下优先保全正文。
+- **官方 SenseVoice 可选高召回语音检测灵敏度**：
+  - 在「设置 → 字幕」及控制面 `settings.update` 新增「语音检测灵敏度（`subtitleVADProfile`）」，默认保持保守的 `standard`（阈值 `0.50`、最短语音 `250ms`、最短静音 `500ms`），为官方 `sensevoice-small-int8` 提供可选 `high-recall`（阈值 `0.30`、最短语音 `120ms`、最短静音 `500ms`）以减少轻声与连续讲话漏字；粤语微调版与 Qwen3 自动保持保守配置不受影响。
+  - 将 `VADProfile` 与 SenseVoice 新分段版本（`:clip2`）纳入断点缓存键 `SourceKey`，确保不同检测灵敏度与旧未切分断点互不混用。
+- **纯标点与全零静音过滤**：
+  - 在原生语音 Worker 与宿主侧统一过滤仅含空白、符号或标点的无效输出，同时保留「嗯」「对」「OK」等有效短回复；推理前跳过全零静音切片，避免全零输入触发模型幻觉。
+
+### 升级前请注意
+
+- **数据库结构不变（schema v6）**：从 `0.9.0` 升级无需数据库迁移；从 `0.8.1` 或更早版本升级时仍会单向迁移至 **schema v6**，建议升级前先按[备份说明](https://github.com/hmgle/radio-desktop/blob/v0.9.1/docs/user-guide.zh-CN.md)备份整个数据目录。
+- **SenseVoice 未完成转写断点**：由于 SenseVoice 升级了分段语义，此前尚未转写完成的 SenseVoice 部分转写检查点（`.partial.json`）在继续转写时会按新算法重新开始，避免同一集字幕混用新旧分段；已完成缓存（`local-asr`）以及 Qwen3 断点均保持不变。
+
+**Before upgrading** — The local database remains **schema v6** when upgrading from `0.9.0` (upgrading from `0.8.1` or earlier still performs the one-way migration to schema v6; [back up the entire data directory](https://github.com/hmgle/radio-desktop/blob/v0.9.1/docs/user-guide.md) beforehand to preserve downgrade capability). In-progress SenseVoice partial transcription checkpoints (`.partial.json`) created by earlier versions will restart cleanly under the updated segmentation so a single transcript does not mix old and new splitting; completed `local-asr` caches and Qwen3 checkpoints are preserved untouched.
+
+### 验证范围
+
+- 本地完成 Rust 翻译 Worker（portable 与 SIMD 特性 `--locked`）、Go 格式化、`go vet`、`mygo vet`、全量 Go 单元测试（含 `RADIO_AUDIO_TEST=1` 与 `-race` 竞态回归）、三模型（官方 SenseVoice、SenseVoice 粤语微调版、Qwen3）原生 `sherpa-onnx 2.0.1` Worker 实测不变式验证、生成代码与第三方许可声明校验、发布元数据校验，以及前端 `bun run lint`、`bun run typecheck`、`bun run test` 与 `bun run build:web`；四平台（Linux x86_64、macOS arm64/amd64、Windows x64）打包与发布产物由 GitHub Actions 执行。Windows 本地控制传输暂未实现，Windows 安装程序未签名，macOS 未配置 Developer ID 签名与公证，macOS/Windows 实机安装包及真实播客高召回体感仍建议升级后实机确认。
+
 ## 0.9.0 — 2026-12-23
 
 ### 离线双语实时字幕翻译与本地音频播放
