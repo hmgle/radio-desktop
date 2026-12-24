@@ -476,7 +476,7 @@
   "subtitleThreads": "CPU threads",
   "subtitleThreadsHint": "0 uses half of your logical CPU cores (clamped to 1–4). Explicit range: 1–32.",
   "subtitleMaxSegmentSecs": "Max VAD segment (seconds)",
-  "subtitleMaxSegmentSecsHint": "Maximum caption duration for SenseVoice (2–8 seconds, default 8); target duration for Qwen3.",
+  "subtitleMaxSegmentSecsHint": "Maximum caption duration for SenseVoice (2–8 seconds, default 8; intact words, numbers, or segments without reliable timestamps may exceed it); target duration for Qwen3.",
   "subtitleVADProfile": "Speech detection sensitivity",
   "subtitleVADProfileHint": "Applies to the default SenseVoice model. Standard stays conservative for noisy intros; High recall reduces missed soft or continuous speech.",
   "subtitleVADProfileStandard": "Standard (balanced)",

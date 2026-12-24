@@ -4821,11 +4821,11 @@ func (msgs Messages) SubtitleMaxSegmentSecs() string {
 	return Catalog.Format(msgs.locale, "subtitleMaxSegmentSecs", nil)
 }
 
-// SubtitleMaxSegmentSecsHint says "Maximum caption duration for SenseVoice (2–8 seconds, default 8); target duration for Qwen3."
+// SubtitleMaxSegmentSecsHint says "Maximum caption duration for SenseVoice (2–8 seconds, default 8; intact words, numbers, or segments without reliabl…"
 // in the language the app shows.
 func SubtitleMaxSegmentSecsHint() string { return In(i18n.Locale()).SubtitleMaxSegmentSecsHint() }
 
-// SubtitleMaxSegmentSecsHint says "Maximum caption duration for SenseVoice (2–8 seconds, default 8); target duration for Qwen3."
+// SubtitleMaxSegmentSecsHint says "Maximum caption duration for SenseVoice (2–8 seconds, default 8; intact words, numbers, or segments without reliabl…"
 // in the language of msgs.
 func (msgs Messages) SubtitleMaxSegmentSecsHint() string {
 	return Catalog.Format(msgs.locale, "subtitleMaxSegmentSecsHint", nil)

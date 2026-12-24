@@ -1908,7 +1908,7 @@ export interface Messages {
    */
   subtitleMaxSegmentSecs(): string;
   /**
-   * `Maximum caption duration for SenseVoice (2–8 seconds, default 8); target duration for Qwen3.`
+   * `Maximum caption duration for SenseVoice (2–8 seconds, default 8; intact words, numbers, or segments without reliable timestamps may exceed it); target duration for Qwen3.`
    */
   subtitleMaxSegmentSecsHint(): string;
   /**
@@ -3747,7 +3747,7 @@ const catalog = createCatalog<Messages>({
       "subtitleThreads": "CPU threads",
       "subtitleThreadsHint": "0 uses half of your logical CPU cores (clamped to 1–4). Explicit range: 1–32.",
       "subtitleMaxSegmentSecs": "Max VAD segment (seconds)",
-      "subtitleMaxSegmentSecsHint": "Maximum caption duration for SenseVoice (2–8 seconds, default 8); target duration for Qwen3.",
+      "subtitleMaxSegmentSecsHint": "Maximum caption duration for SenseVoice (2–8 seconds, default 8; intact words, numbers, or segments without reliable timestamps may exceed it); target duration for Qwen3.",
       "subtitleVADProfile": "Speech detection sensitivity",
       "subtitleVADProfileHint": "Applies to the default SenseVoice model. Standard stays conservative for noisy intros; High recall reduces missed soft or continuous speech.",
       "subtitleVADProfileStandard": "Standard (balanced)",
@@ -4400,7 +4400,7 @@ const catalog = createCatalog<Messages>({
       "subtitleThreads": "CPU 线程数",
       "subtitleThreadsHint": "设为 0 时自动使用半数逻辑核心（限制在 1–4）；手动范围 1–32。",
       "subtitleMaxSegmentSecs": "最大语音分段（秒）",
-      "subtitleMaxSegmentSecsHint": "SenseVoice 单条字幕最大时长（2–8 秒，默认 8 秒）；Qwen3 为目标时长。",
+      "subtitleMaxSegmentSecsHint": "SenseVoice 单条字幕最大时长（2–8 秒，默认 8 秒；不可拆分的完整词/数字或缺少可靠时间戳时可能略超）；Qwen3 为目标时长。",
       "subtitleVADProfile": "语音检测灵敏度",
       "subtitleVADProfileHint": "仅适用于默认 SenseVoice 模型。标准模式在片头与环境声中更保守；高召回模式可减少轻声或连续讲话的漏字。",
       "subtitleVADProfileStandard": "标准（保守）",
