@@ -99,6 +99,16 @@ func TestManifestAndValidation(t *testing.T) {
 			t.Fatalf("sileroVADParams(%q, %q) = (%v, %v, %v), want conservative (0.5, 0.5, 0.25)", tc.model, tc.profile, th, msil, msp)
 		}
 	}
+	for _, secs := range []int{2, 3, 5, 8} {
+		for _, svModel := range []string{DefaultModelID, "sensevoice-small-yue-int8"} {
+			if got := sileroMaxSpeechDuration(svModel, secs); got != float32(DefaultMaxSegmentSecs) {
+				t.Fatalf("sileroMaxSpeechDuration(%q, %d) = %v, want %v", svModel, secs, got, float32(DefaultMaxSegmentSecs))
+			}
+		}
+		if got := sileroMaxSpeechDuration("qwen3-asr-0.6b-int8", secs); got != float32(secs) {
+			t.Fatalf("sileroMaxSpeechDuration(qwen3, %d) = %v, want %v", secs, got, float32(secs))
+		}
+	}
 	if err := ValidateMirrorURL("https://mirror.example.com/models/"); err != nil {
 		t.Fatalf("valid mirror rejected: %v", err)
 	}

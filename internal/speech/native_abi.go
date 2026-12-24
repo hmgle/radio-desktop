@@ -375,6 +375,17 @@ func sileroVADParams(modelID, profile string) (threshold, minSilence, minSpeech 
 	return 0.5, 0.5, 0.25
 }
 
+// sileroMaxSpeechDuration keeps Silero VAD's soft chunk target fixed at the
+// validated 8-second setting for SenseVoice models that enforce the user's
+// 2-8s caption limit after ASR via token timestamps, avoiding premature VAD
+// audio cuts that degrade recognition accuracy at 2-7s settings.
+func sileroMaxSpeechDuration(modelID string, maxSegSecs int) float32 {
+	if supportsTokenTimestampSplit(modelID) {
+		return float32(DefaultMaxSegmentSecs)
+	}
+	return float32(maxSegSecs)
+}
+
 func newNativeEngine(ctx context.Context, cfg nativeWorkerConfig) (*nativeEngine, error) {
 	api, err := loadVerifiedSherpaAPI(ctx, cfg.RuntimeDir)
 	if err != nil {
@@ -440,7 +451,7 @@ func newNativeEngine(ctx context.Context, cfg nativeWorkerConfig) (*nativeEngine
 			minSilenceDuration: vadMinSilence,
 			minSpeechDuration:  vadMinSpeech,
 			windowSize:         nativeVADWindow,
-			maxSpeechDuration:  float32(maxSeg),
+			maxSpeechDuration:  sileroMaxSpeechDuration(cfg.Model, maxSeg),
 		},
 		sampleRate: nativeSampleRate,
 		numThreads: 1,
