@@ -179,8 +179,12 @@ let pendingPlayback = false;
 let activeControlRequestId: string | null = null;
 let liveEngineOwnsRadio = false;
 let liveModeOpSeq = 0;
+type LiveExitIntent = "none" | "initial-play" | "initial-pause" | "play" | "pause";
 let liveExitInFlightOpSeq = 0;
-let liveExitIntent: "none" | "play" | "pause" = "none";
+let liveExitIntent: LiveExitIntent = "none";
+function currentLiveExitIntent(): LiveExitIntent {
+  return liveExitIntent;
+}
 let playbackQueue: Promise<unknown> | null = null;
 let playbackReports = Promise.resolve();
 let podcastProgressQueue: Promise<void> = Promise.resolve();
@@ -1725,9 +1729,9 @@ export const useRadio = create<RadioState>((set, get) => ({
     liveExitInFlightOpSeq = opSeq;
     liveExitIntent =
       s.playState === "playing" || s.playState === "connecting"
-        ? "play"
+        ? "initial-play"
         : s.playState === "paused"
-          ? "pause"
+          ? "initial-pause"
           : "none";
     try {
       await useSettings.getState().update({ liveSubtitleEnabled: false });
@@ -1739,9 +1743,9 @@ export const useRadio = create<RadioState>((set, get) => ({
       if (afterSettings.mediaKind !== "radio" || !afterSettings.station || afterKey !== myStationKey) return;
 
       // Respect a Go-side pause (e.g. OS media key) that arrived while saving
-      // settings without overriding an explicit user pause already recorded above.
-      if (liveExitIntent === "play" && afterSettings.playState === "paused") {
-        liveExitIntent = "pause";
+      // settings only if the user has not issued an explicit play/pause command.
+      if (currentLiveExitIntent() === "initial-play" && afterSettings.playState === "paused") {
+        liveExitIntent = "initial-pause";
       }
       if (afterSettings.zenOpen) {
         set({ zenOpen: false });
@@ -1755,13 +1759,17 @@ export const useRadio = create<RadioState>((set, get) => ({
       const curKey = cur.station ? cur.station.stationuuid || cur.station.url : "";
       if (cur.mediaKind !== "radio" || !cur.station || curKey !== myStationKey) return;
 
-      if (liveExitIntent === "play" && cur.playState !== "paused") {
+      const intent = currentLiveExitIntent();
+      const shouldPlay =
+        intent === "play" ||
+        (intent === "initial-play" && cur.playState !== "paused");
+      if (shouldPlay) {
         if (cur.station.stationuuid) {
           await get().playStation(cur.station);
         } else if (cur.station.url) {
           await get().playURL(cur.station.url);
         }
-      } else if (liveExitIntent === "pause" || cur.playState === "paused") {
+      } else if (intent === "pause" || intent === "initial-pause" || cur.playState === "paused") {
         // Preserve paused UI state without starting audio; togglePlay() will
         // start WebView playback cleanly when the user presses Play.
         set({ playState: "paused", playbackError: "" });

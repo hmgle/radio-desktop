@@ -1406,5 +1406,52 @@ describe("podcast progress persistence and playback intent races", () => {
     useRadio.setState({ playState: "idle", sessionId: 0 });
     useRadio.getState().handleUICommand("stop");
     expect(Service.stopLiveSubtitlePlayback).not.toHaveBeenCalled();
+
+    // 6. Explicit pause -> play during exitLiveSubtitles updateSettings must win
+    // over a late paused event from the earlier pause command.
+    useSettings.setState({
+      value: { ...defaultSettings, liveSubtitleEnabled: true, subtitleShowBar: true },
+      ready: true,
+    });
+    vi.mocked(Service.playStation)
+      .mockResolvedValueOnce({ sessionId: 12, station: stationA, candidates: [stationA.url] } as PlayInfo)
+      .mockResolvedValueOnce({ sessionId: 13, station: stationA, candidates: [stationA.url] } as PlayInfo);
+    vi.mocked(Service.startLiveSubtitlePlayback).mockResolvedValueOnce({
+      state: { ...EMPTY_LIVE_STATE, revision: 2, sessionId: 12, stationUuid: "st-a", active: true, state: "playing" },
+      cues: [],
+      translations: {},
+    });
+    await useRadio.getState().playStation(stationA);
+    expect(useRadio.getState().playState).toBe("playing");
+
+    const settingsGate2 = deferred<typeof defaultSettings>();
+    const pauseReply1 = deferred<typeof EMPTY_LIVE_STATE>();
+    const resumeReply2 = deferred<typeof EMPTY_LIVE_STATE>();
+    vi.mocked(Service.updateSettings).mockReturnValueOnce(settingsGate2.promise);
+    vi.mocked(Service.toggleLiveSubtitlePause)
+      .mockReturnValueOnce(pauseReply1.promise)
+      .mockReturnValueOnce(resumeReply2.promise);
+    vi.mocked(Service.stopLiveSubtitlePlayback).mockResolvedValueOnce(undefined);
+    vi.mocked(player.play).mockClear();
+
+    const exitResumeP = useRadio.getState().exitLiveSubtitles();
+    useRadio.getState().handleUICommand("pause");
+    useRadio.getState().handleUICommand("play");
+    // Late paused event from the first pause arrives after the user already pressed play.
+    onLiveState({
+      ...EMPTY_LIVE_STATE,
+      revision: 3,
+      sessionId: 12,
+      stationUuid: "st-a",
+      active: true,
+      state: "paused",
+    });
+    expect(useRadio.getState().playState).toBe("paused");
+
+    settingsGate2.resolve({ ...defaultSettings, liveSubtitleEnabled: false, subtitleShowBar: true });
+    await exitResumeP;
+    expect(player.play).toHaveBeenCalledTimes(1);
+    pauseReply1.resolve({ ...EMPTY_LIVE_STATE, revision: 3, sessionId: 12, active: true, state: "paused" });
+    resumeReply2.resolve({ ...EMPTY_LIVE_STATE, revision: 4, sessionId: 12, active: true, state: "playing" });
   });
 });
