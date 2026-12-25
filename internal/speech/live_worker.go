@@ -158,6 +158,7 @@ type liveStreamProcessor struct {
 	speechBuf        []float32
 	speechNewSamples int
 	committedEndMs   int64
+	prevAudioEndMs   int64
 	lastEmittedText  string
 	pendingTail      []Segment
 	pendingTailEndMs int64
@@ -259,12 +260,14 @@ func (p *liveStreamProcessor) Finish() error {
 	if p.speechActive && len(p.speechBuf) > 0 {
 		bufEndMs := (p.speechStart + int64(len(p.speechBuf))) * 1000 / nativeSampleRate
 		if bufEndMs-p.committedEndMs > 250 {
-			p.clearPendingTail()
 			if _, err := p.decodeRange(p.speechStart, p.speechBuf, p.committedEndMs, 0); err != nil {
 				return err
 			}
 			if bufEndMs > p.committedEndMs {
 				p.committedEndMs = bufEndMs
+			}
+			if bufEndMs > p.prevAudioEndMs {
+				p.prevAudioEndMs = bufEndMs
 			}
 		}
 	}
@@ -293,6 +296,7 @@ func (p *liveStreamProcessor) flushAndReset(nextStart int64) error {
 	p.vadBaseSample = nextStart
 	p.expectedSample = nextStart
 	p.lastEmittedText = ""
+	p.prevAudioEndMs = 0
 	if nextMs := nextStart * 1000 / nativeSampleRate; nextMs > p.committedEndMs {
 		p.committedEndMs = nextMs
 	}
@@ -384,7 +388,6 @@ func (p *liveStreamProcessor) processWindow(winStart int64, win []float32) error
 				p.speechBuf = append(p.speechBuf, win...)
 				p.speechNewSamples = len(win)
 				p.clearOverlapPrefix()
-				p.clearPendingTail()
 				p.preRoll = p.preRoll[:0]
 			} else if len(p.preRoll) > 0 {
 				if err := p.flushPendingTail(); err != nil {
@@ -481,6 +484,9 @@ func (p *liveStreamProcessor) forceCut(cutEndSample int64) error {
 	if committedMs > p.committedEndMs {
 		p.committedEndMs = committedMs
 	}
+	if cutMs > p.prevAudioEndMs {
+		p.prevAudioEndMs = cutMs
+	}
 
 	// Retain enough overlap context before committedEndMs (at least overlapSamples
 	// and covering cutEndSample - committedEndMs + 300ms, capped at maxLiveOverlapMs)
@@ -557,7 +563,6 @@ func (p *liveStreamProcessor) drainVADCount(maxEndSample int64) (int, error) {
 				copy(combined[prefixLen:], samples)
 				decodeStart = p.speechStart
 				decodeSamples = combined
-				p.clearPendingTail()
 			}
 		} else if len(p.pendingTail) > 0 {
 			if err := p.flushPendingTail(); err != nil {
@@ -570,6 +575,9 @@ func (p *liveStreamProcessor) drainVADCount(maxEndSample int64) (int, error) {
 		}
 		if segEndMs > p.committedEndMs {
 			p.committedEndMs = segEndMs
+		}
+		if segEndMs > p.prevAudioEndMs {
+			p.prevAudioEndMs = segEndMs
 		}
 		count++
 	}
@@ -617,8 +625,11 @@ func (p *liveStreamProcessor) decodeRange(startSample int64, samples []float32, 
 		if endIdx == len(samples) && holdbackEndMs > effectiveClip && holdbackEndMs < segEndMs {
 			sliceHoldback = holdbackEndMs
 		}
+		overlapEndMs := max(effectiveClip, p.prevAudioEndMs)
+		oldTail := append([]Segment(nil), p.pendingTail...)
+		oldTailEndMs := p.pendingTailEndMs
 		cues, tail, nextCommitMs := clipAndSplitLiveResultWithHoldback(
-			segStartMs, segEndMs, effectiveClip, sliceHoldback, p.maxSegDurMs, p.lastEmittedText, res,
+			segStartMs, segEndMs, effectiveClip, overlapEndMs, sliceHoldback, p.maxSegDurMs, p.lastEmittedText, res,
 		)
 		if nextCommitMs > committedMs {
 			committedMs = nextCommitMs
@@ -628,6 +639,18 @@ func (p *liveStreamProcessor) decodeRange(startSample int64, samples []float32, 
 			p.pendingTailEndMs = segEndMs
 		} else {
 			p.clearPendingTail()
+		}
+		// Keep a previously held-back tail only when this overlapped decode
+		// returned empty or skipped completely past the held-back window.
+		if len(oldTail) > 0 && (len(cues) == 0 || cues[0].StartMs > oldTailEndMs+150) {
+			for _, tc := range oldTail {
+				if err := p.emitCue(tc); err != nil {
+					return committedMs, err
+				}
+			}
+			if oldTailEndMs > committedMs {
+				committedMs = oldTailEndMs
+			}
 		}
 		for _, cue := range cues {
 			if err := p.emitCue(cue); err != nil {
@@ -651,7 +674,7 @@ func clipAndSplitLiveResult(
 	prevText string,
 	res decodedResult,
 ) ([]Segment, bool) {
-	cues, _, _ := clipAndSplitLiveResultWithHoldback(segStartMs, segEndMs, clipStartMs, 0, maxDurMs, prevText, res)
+	cues, _, _ := clipAndSplitLiveResultWithHoldback(segStartMs, segEndMs, clipStartMs, clipStartMs, 0, maxDurMs, prevText, res)
 	usedTS := clipStartMs > segStartMs &&
 		segEndMs > segStartMs &&
 		HasSpeechContent(CleanText(res.text)) &&
@@ -660,12 +683,14 @@ func clipAndSplitLiveResult(
 }
 
 // clipAndSplitLiveResultWithHoldback clips overlap-prefix tokens before
-// clipStartMs and, when holdbackEndMs > 0 with reliable token timestamps,
-// splits tokens at holdbackEndMs into committed head cues and a held-back tail
-// so words straddling a forced cut are re-decoded cleanly in the next slice.
+// clipStartMs (aligning against prevText within the true overlap window
+// [segStartMs, overlapEndMs] when reliable timestamps exist) and, when
+// holdbackEndMs > 0 with reliable token timestamps, splits tokens at
+// holdbackEndMs into committed head cues and a held-back tail so words
+// straddling a forced cut are re-decoded cleanly in the next slice.
 // Returns (headCues, heldTailCues, committedEndMs).
 func clipAndSplitLiveResultWithHoldback(
-	segStartMs, segEndMs, clipStartMs, holdbackEndMs, maxDurMs int64,
+	segStartMs, segEndMs, clipStartMs, overlapEndMs, holdbackEndMs, maxDurMs int64,
 	prevText string,
 	res decodedResult,
 ) ([]Segment, []Segment, int64) {
@@ -702,33 +727,7 @@ func clipAndSplitLiveResultWithHoldback(
 	n := len(res.tokens)
 	keepIdx := 0
 	if clipStartMs > segStartMs {
-		keepIdx = n
-		for i, ts := range res.timestamps {
-			absMs := segStartMs + int64(math.Round(float64(ts)*1000.0))
-			if absMs >= clipStartMs {
-				keepIdx = i
-				break
-			}
-		}
-		if keepIdx >= n {
-			if holdbackEndMs > 0 {
-				return nil, nil, holdbackEndMs
-			}
-			return nil, nil, segEndMs
-		}
-		for keepIdx > 0 && !isWordSafeBoundary(res.tokens, keepIdx) {
-			if keepIdx+1 < n && isWordSafeBoundary(res.tokens, keepIdx+1) {
-				keepIdx++
-				break
-			}
-			keepIdx--
-		}
-		// Guard against ±60-160ms CTC timestamp jitter at the clip boundary: if
-		// the very first kept word sits right on clipStartMs, matches the last
-		// emitted word of prevText, and was NOT already dropped in tokens[:keepIdx],
-		// skip that single jittered boundary word without affecting genuine
-		// repetitions where the first occurrence was already dropped.
-		keepIdx = skipJitteredBoundaryWord(res.tokens, res.timestamps, segStartMs, clipStartMs, prevText, keepIdx)
+		keepIdx = alignOverlapKeepIdx(res.tokens, res.timestamps, segStartMs, clipStartMs, overlapEndMs, prevText)
 		if keepIdx >= n {
 			if holdbackEndMs > 0 {
 				return nil, nil, holdbackEndMs
@@ -809,15 +808,16 @@ func clipAndSplitLiveResultWithHoldback(
 	committedMs := holdbackEndMs
 	if splitIdx < len(tokens) {
 		heldStartMs := segStartMs + int64(math.Round(float64(timestamps[splitIdx])*1000.0))
-		if splitIdx > 0 {
-			prevEndMs := segStartMs + int64(math.Round(float64(timestamps[splitIdx-1])*1000.0))
-			if heldStartMs > prevEndMs {
-				committedMs = min(holdbackEndMs, (prevEndMs+heldStartMs+1)/2)
+		if heldStartMs < holdbackEndMs {
+			if splitIdx > 0 {
+				prevEndMs := segStartMs + int64(math.Round(float64(timestamps[splitIdx-1])*1000.0))
+				committedMs = max(prevEndMs+1, heldStartMs-50)
+				if committedMs > heldStartMs {
+					committedMs = heldStartMs
+				}
 			} else {
-				committedMs = min(holdbackEndMs, heldStartMs)
+				committedMs = heldStartMs
 			}
-		} else {
-			committedMs = min(holdbackEndMs, heldStartMs)
 		}
 	}
 	if committedMs < minHeadStart {
@@ -833,78 +833,157 @@ func clipAndSplitLiveResultWithHoldback(
 	return headCues, tailCues, committedMs
 }
 
-// skipJitteredBoundaryWord advances keepIdx past a single word when CTC
-// timestamp jitter (±60–160ms across different decode windows) nudges the last
-// word already emitted in prevText just past clipStartMs. It never strips a
-// word when tokens[:keepIdx] already dropped a matching occurrence (preserving
-// legitimate repetitions like "非常" + "非常非常好").
-func skipJitteredBoundaryWord(
+// alignOverlapKeepIdx determines where new speech begins in an overlapped
+// decode with reliable per-token timestamps. It aligns trailing content runes
+// of prevText against tokens inside the true shared audio window
+// [segStartMs, overlapEndMs+60ms] so multi-word English overlaps ("to enjoy")
+// and CJK overlaps ("黄城") trim cleanly without ever touching brand-new audio
+// past overlapEndMs (preserving legitimate repetitions like "非常" + "非常非常好").
+// When no reliable suffix alignment exists, it falls back to the timestamp cut
+// at clipStartMs snapped to a word-safe boundary.
+func alignOverlapKeepIdx(
 	tokens []string,
 	timestamps []float32,
-	segStartMs, clipStartMs int64,
+	segStartMs, clipStartMs, overlapEndMs int64,
 	prevText string,
-	keepIdx int,
 ) int {
-	const maxJitterMs = 160
-	if keepIdx >= len(tokens) || prevText == "" {
-		return keepIdx
-	}
-	firstAbsMs := segStartMs + int64(math.Round(float64(timestamps[keepIdx])*1000.0))
-	if firstAbsMs > clipStartMs+maxJitterMs {
-		return keepIdx
-	}
-	lastPrevWord := trailingWordLower(prevText)
-	if len([]rune(lastPrevWord)) < 2 {
-		return keepIdx
-	}
-	// If the already-dropped prefix ends with the same word, the kept word is
-	// a genuine second occurrence, not a jittered copy of the boundary word.
-	if keepIdx > 0 {
-		droppedText := CleanText(strings.Join(tokens[:keepIdx], ""))
-		if trailingWordLower(droppedText) == lastPrevWord {
-			return keepIdx
+	n := len(tokens)
+	tsKeep := n
+	for i, ts := range timestamps {
+		absMs := segStartMs + int64(math.Round(float64(ts)*1000.0))
+		if absMs >= clipStartMs {
+			tsKeep = i
+			break
 		}
 	}
-	// Find the end of the first word in tokens[keepIdx:] using word-safe boundaries.
-	wordEnd := keepIdx + 1
-	for wordEnd < len(tokens) && !isWordSafeBoundary(tokens, wordEnd) {
-		wordEnd++
+	if tsKeep < n {
+		for tsKeep > 0 && !isWordSafeBoundary(tokens, tsKeep) {
+			if tsKeep+1 < n && isWordSafeBoundary(tokens, tsKeep+1) {
+				tsKeep++
+				break
+			}
+			tsKeep--
+		}
 	}
-	firstKeptWord := leadingWordLower(strings.Join(tokens[keepIdx:wordEnd], ""))
-	if firstKeptWord != lastPrevWord {
-		return keepIdx
+
+	if prevText == "" {
+		return tsKeep
 	}
-	return wordEnd
+	if overlapEndMs < clipStartMs {
+		overlapEndMs = clipStartMs
+	}
+	// Limit alignment strictly to tokens from the shared audio window plus
+	// 1 CTC frame (60ms) of timing tolerance.
+	const ctcToleranceMs = 60
+	overlapLimit := 0
+	for i, ts := range timestamps {
+		absMs := segStartMs + int64(math.Round(float64(ts)*1000.0))
+		if absMs <= overlapEndMs+ctcToleranceMs {
+			overlapLimit = i + 1
+		} else {
+			break
+		}
+	}
+	for overlapLimit < n && !isWordSafeBoundary(tokens, overlapLimit) {
+		overlapLimit++
+	}
+	if overlapLimit == 0 {
+		return tsKeep
+	}
+
+	prevRunes, prevStartOK := extractContentRunes(prevText)
+	if len(prevRunes) < 2 {
+		return tsKeep
+	}
+
+	var ovRunes []rune
+	tokStart := make([]int, overlapLimit)
+	tokEnd := make([]int, overlapLimit)
+	for i := 0; i < overlapLimit; i++ {
+		tokStart[i] = len(ovRunes)
+		for _, r := range strings.ToLower(tokens[i]) {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				ovRunes = append(ovRunes, r)
+			}
+		}
+		tokEnd[i] = len(ovRunes)
+	}
+
+	bestLen := 0
+	bestStart := n
+	bestEnd := -1
+	for start := 0; start < overlapLimit; start++ {
+		if start > 0 {
+			if !isWordSafeBoundary(tokens, start) {
+				continue
+			}
+			prevAbsMs := segStartMs + int64(math.Round(float64(timestamps[start-1])*1000.0))
+			if prevAbsMs >= clipStartMs {
+				break
+			}
+		}
+		for end := start + 1; end <= overlapLimit; end++ {
+			if end < n && !isWordSafeBoundary(tokens, end) {
+				continue
+			}
+			rStart, rEnd := tokStart[start], tokEnd[end-1]
+			matchLen := rEnd - rStart
+			if matchLen < 2 || matchLen > len(prevRunes) {
+				continue
+			}
+			if matchLen < bestLen || (matchLen == bestLen && start >= bestStart) {
+				continue
+			}
+			prevOff := len(prevRunes) - matchLen
+			if !prevStartOK[prevOff] {
+				continue
+			}
+			matched := true
+			for k := 0; k < matchLen; k++ {
+				if prevRunes[prevOff+k] != ovRunes[rStart+k] {
+					matched = false
+					break
+				}
+			}
+			if matched {
+				bestLen = matchLen
+				bestStart = start
+				bestEnd = end
+			}
+		}
+	}
+	if bestEnd > 0 {
+		// Advance past any pure punctuation token immediately trailing the matched overlap.
+		for bestEnd < n {
+			if HasSpeechContent(CleanText(tokens[bestEnd])) {
+				break
+			}
+			bestEnd++
+		}
+		return bestEnd
+	}
+	return tsKeep
 }
 
-func trailingWordLower(s string) string {
-	s = strings.TrimRightFunc(CleanText(s), func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.IsPunct(r)
-	})
-	if s == "" {
-		return ""
+// extractContentRunes returns lowercased letter/digit runes along with a
+// parallel slice marking positions that are valid word-start boundaries
+// (always true for non-Latin runes like CJK, and true after non-Latin/digit
+// separators for Latin words).
+func extractContentRunes(s string) ([]rune, []bool) {
+	var runes []rune
+	var startOK []bool
+	prevWasLatin := false
+	for _, r := range strings.ToLower(CleanText(s)) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			latin := isLatinOrDigit(r)
+			runes = append(runes, r)
+			startOK = append(startOK, !latin || !prevWasLatin)
+			prevWasLatin = latin
+		} else {
+			prevWasLatin = false
+		}
 	}
-	if idx := strings.LastIndexFunc(s, func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.IsPunct(r)
-	}); idx >= 0 {
-		s = s[idx+1:]
-	}
-	return strings.ToLower(s)
-}
-
-func leadingWordLower(s string) string {
-	s = strings.TrimFunc(CleanText(s), func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.IsPunct(r)
-	})
-	if s == "" {
-		return ""
-	}
-	if idx := strings.IndexFunc(s, func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.IsPunct(r)
-	}); idx >= 0 {
-		s = s[:idx]
-	}
-	return strings.ToLower(s)
+	return runes, startOK
 }
 
 // dedupOverlapText removes a leading prefix of next that duplicates a trailing

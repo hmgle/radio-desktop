@@ -548,6 +548,117 @@ func TestLiveStreamProcessorForcedCutHoldbackPreservesBoundaryWordAndHandlesJitt
 	if !usedTS || len(jitterCues) != 1 || jitterCues[0].Text != "speak at length" {
 		t.Fatalf("expected jittered boundary word 'To' stripped, got usedTS=%v %+v", usedTS, jitterCues)
 	}
+
+	// Multi-word English overlap inside shared audio window [9832, 10432]:
+	// prev ended with "would like to enjoy." (commit=10132, cut=10432);
+	// next slice decodes "Like to enjoy the sunshine" with "to" at 10132ms
+	// and "enjoy" at 10312ms -> trims "Like to enjoy", keeps "the sunshine".
+	multiRes := decodedResult{
+		text:       "Like to enjoy the sunshine",
+		tokens:     []string{"Like", " to", " enjoy", " the", " sunshine"},
+		timestamps: []float32{0.06, 0.30, 0.48, 0.84, 1.15},
+	}
+	multiCues, _, _ := clipAndSplitLiveResultWithHoldback(9832, 15572, 10132, 10432, 0, 8000, "and would like to enjoy.", multiRes)
+	if len(multiCues) != 1 || multiCues[0].Text != "the sunshine" {
+		t.Fatalf("expected multi-word overlap 'Like to enjoy' trimmed, got %+v", multiCues)
+	}
+
+	// CJK overlap crossing clipStartMs inside shared audio window [24616, 25216]:
+	// prev ended with "以黄城。" (commit=24916, cut=25216);
+	// next slice decodes "黄城夫获罪。" with "城" at 25036ms -> trims "黄城", keeps "夫获罪。".
+	cjkOvRes := decodedResult{
+		text:       "黄城夫获罪。",
+		tokens:     []string{"黄", "城", "夫", "获", "罪", "。"},
+		timestamps: []float32{0.12, 0.42, 0.66, 0.88, 1.10, 1.25},
+	}
+	cjkOvCues, _, _ := clipAndSplitLiveResultWithHoldback(24616, 26000, 24916, 25216, 0, 8000, "而家奉帝君法治呢以黄城。", cjkOvRes)
+	if len(cjkOvCues) != 1 || cjkOvCues[0].Text != "夫获罪。" {
+		t.Fatalf("expected CJK overlap '黄城' trimmed, got %+v", cjkOvCues)
+	}
+
+	// Legitimate repetition even when second "非常" falls inside the holdback window
+	// [5000, 5300]: prevText only emitted ONE "非常", so alignment strips only the
+	// first "非常" and preserves "非常好".
+	repRes := decodedResult{
+		text:       "非常非常好",
+		tokens:     []string{"非", "常", "非", "常", "好"},
+		timestamps: []float32{0.05, 0.30, 0.65, 0.85, 1.20},
+	}
+	repCues, _, _ := clipAndSplitLiveResultWithHoldback(4400, 6400, 5000, 5300, 0, 8000, "非常", repRes)
+	if len(repCues) != 1 || repCues[0].Text != "非常好" {
+		t.Fatalf("expected legitimate repetition '非常好' preserved, got %+v", repCues)
+	}
+}
+
+func TestLiveStreamProcessorPreservesPendingTailWhenNextDecodeEmptyOrSkipsWindow(t *testing.T) {
+	runCase := func(second decodedResult) []string {
+		vad := &fakeLiveVAD{alwaysSpeech: true}
+		dec := &captureDecoder{
+			results: []decodedResult{
+				{
+					text:       "Hello world",
+					tokens:     []string{"Hello", " world"},
+					timestamps: []float32{0.30, 4.85},
+				},
+				second,
+			},
+		}
+		var texts []string
+		proc := newLiveStreamProcessor(vad, dec, 5, 600, 8, func(ev workerEvent) error {
+			if ev.Type == "segment" {
+				texts = append(texts, ev.Text)
+			}
+			return nil
+		})
+		chunk := make([]float32, nativeVADWindow)
+		for i := range chunk {
+			chunk[i] = 0.2
+		}
+		var offset int64
+		for i := 0; i < 157; i++ {
+			if err := proc.Feed(offset, chunk); err != nil {
+				t.Fatalf("Feed initial speech failed: %v", err)
+			}
+			offset += nativeVADWindow
+		}
+		more := make([]float32, nativeSampleRate)
+		for i := range more {
+			more[i] = 0.2
+		}
+		if err := proc.Feed(offset, more); err != nil {
+			t.Fatalf("Feed continuation failed: %v", err)
+		}
+		if err := proc.Finish(); err != nil {
+			t.Fatalf("Finish failed: %v", err)
+		}
+		return texts
+	}
+
+	// 2A: Second decode returns empty -> held-back "world" must still be emitted.
+	if got := runCase(decodedResult{}); strings.Join(got, " / ") != "Hello / world" {
+		t.Fatalf("empty second decode lost pending tail: got %v", got)
+	}
+
+	// 2B: Second decode skips past held-back window (starts at ~5274ms > 5024+150ms) ->
+	// emit held-back "world" before "Today we".
+	gotSkipped := runCase(decodedResult{
+		text:       "Today we",
+		tokens:     []string{"Today", " we"},
+		timestamps: []float32{0.85, 1.15},
+	})
+	if strings.Join(gotSkipped, " / ") != "Hello / world / Today we" {
+		t.Fatalf("skipped-window second decode lost pending tail: got %v", gotSkipped)
+	}
+
+	// 2C: Second decode covers held-back window (starts at ~4850ms) -> supersede without duplicating.
+	gotCovered := runCase(decodedResult{
+		text:       "world today",
+		tokens:     []string{"world", " today"},
+		timestamps: []float32{0.43, 0.85},
+	})
+	if strings.Join(gotCovered, " / ") != "Hello / world today" {
+		t.Fatalf("covered second decode should supersede pending tail cleanly: got %v", gotCovered)
+	}
 }
 
 func TestLiveStreamProcessorFlushesHeldBackTailOnTrailingSilenceWithoutExtraDecode(t *testing.T) {
