@@ -185,6 +185,16 @@ let liveExitIntent: LiveExitIntent = "none";
 function currentLiveExitIntent(): LiveExitIntent {
   return liveExitIntent;
 }
+function hasActiveLiveExitHandoff(mediaKind: MediaKind): boolean {
+  return mediaKind === "radio" && liveExitInFlightOpSeq !== 0 && liveExitInFlightOpSeq === liveModeOpSeq;
+}
+function applyLiveExitIntent(desired: "play" | "pause", set: (patch: Partial<RadioState>) => void): void {
+  liveExitIntent = desired;
+  set({ playState: desired === "pause" ? "paused" : "connecting" });
+  if (liveEngineOwnsRadio && useLiveSubtitles.getState().state.active) {
+    void useLiveSubtitles.getState().togglePause().catch(() => {});
+  }
+}
 let playbackQueue: Promise<unknown> | null = null;
 let playbackReports = Promise.resolve();
 let podcastProgressQueue: Promise<void> = Promise.resolve();
@@ -1169,11 +1179,24 @@ export const useRadio = create<RadioState>((set, get) => ({
         s.togglePlay();
         break;
       case "play":
+        if (hasActiveLiveExitHandoff(s.mediaKind)) {
+          const intent = currentLiveExitIntent();
+          if (intent === "pause" || intent === "initial-pause") {
+            applyLiveExitIntent("play", set);
+            break;
+          }
+          if (intent === "play" || intent === "initial-play") break;
+        }
         if (s.playState !== "playing" && s.playState !== "connecting" && !pendingPlayback) s.togglePlay();
         break;
       case "pause":
         if (pendingPlayback) s.handleUICommand("stop");
-        else if (s.playState === "playing" || s.playState === "connecting") s.togglePlay();
+        else if (hasActiveLiveExitHandoff(s.mediaKind)) {
+          const intent = currentLiveExitIntent();
+          if (intent === "play" || intent === "initial-play") {
+            applyLiveExitIntent("pause", set);
+          }
+        } else if (s.playState === "playing" || s.playState === "connecting") s.togglePlay();
         break;
       case "next":
         if (s.mediaKind === "podcast" && s.episode) {
@@ -1618,21 +1641,14 @@ export const useRadio = create<RadioState>((set, get) => ({
     // Capture pause/resume intent arriving anywhere during exitLiveSubtitles
     // (both updateSettings and Go stop()) so the handoff never loses a user
     // pause and auto-plays WebView.
-    if (s.mediaKind === "radio" && liveExitInFlightOpSeq !== 0 && liveExitInFlightOpSeq === liveModeOpSeq) {
-      if (s.playState === "playing" || s.playState === "connecting") {
-        liveExitIntent = "pause";
-        set({ playState: "paused" });
-        if (liveEngineOwnsRadio && useLiveSubtitles.getState().state.active) {
-          void useLiveSubtitles.getState().togglePause().catch(() => {});
-        }
+    if (hasActiveLiveExitHandoff(s.mediaKind)) {
+      const intent = currentLiveExitIntent();
+      if (intent === "play" || intent === "initial-play") {
+        applyLiveExitIntent("pause", set);
         return;
       }
-      if (s.playState === "paused") {
-        liveExitIntent = "play";
-        set({ playState: "connecting" });
-        if (liveEngineOwnsRadio && useLiveSubtitles.getState().state.active) {
-          void useLiveSubtitles.getState().togglePause().catch(() => {});
-        }
+      if (intent === "pause" || intent === "initial-pause") {
+        applyLiveExitIntent("play", set);
         return;
       }
     }

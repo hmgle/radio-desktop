@@ -1453,5 +1453,49 @@ describe("podcast progress persistence and playback intent races", () => {
     expect(player.play).toHaveBeenCalledTimes(1);
     pauseReply1.resolve({ ...EMPTY_LIVE_STATE, revision: 3, sessionId: 12, active: true, state: "paused" });
     resumeReply2.resolve({ ...EMPTY_LIVE_STATE, revision: 4, sessionId: 12, active: true, state: "playing" });
+
+    // 7. Explicit pause -> play -> late paused rev 3 -> explicit pause during exitLiveSubtitles
+    // must honor the final explicit pause and NOT call player.play.
+    useSettings.setState({
+      value: { ...defaultSettings, liveSubtitleEnabled: true, subtitleShowBar: true },
+      ready: true,
+    });
+    vi.mocked(Service.playStation).mockResolvedValueOnce({
+      sessionId: 14,
+      station: stationA,
+      candidates: [stationA.url],
+    } as PlayInfo);
+    vi.mocked(Service.startLiveSubtitlePlayback).mockResolvedValueOnce({
+      state: { ...EMPTY_LIVE_STATE, revision: 2, sessionId: 14, stationUuid: "st-a", active: true, state: "playing" },
+      cues: [],
+      translations: {},
+    });
+    await useRadio.getState().playStation(stationA);
+    expect(useRadio.getState().playState).toBe("playing");
+
+    const settingsGate3 = deferred<typeof defaultSettings>();
+    vi.mocked(Service.updateSettings).mockReturnValueOnce(settingsGate3.promise);
+    vi.mocked(Service.toggleLiveSubtitlePause).mockReturnValue(deferred<typeof EMPTY_LIVE_STATE>().promise);
+    vi.mocked(Service.stopLiveSubtitlePlayback).mockResolvedValueOnce(undefined);
+    vi.mocked(player.play).mockClear();
+
+    const exitFinalPauseP = useRadio.getState().exitLiveSubtitles();
+    useRadio.getState().handleUICommand("pause");
+    useRadio.getState().handleUICommand("play");
+    onLiveState({
+      ...EMPTY_LIVE_STATE,
+      revision: 3,
+      sessionId: 14,
+      stationUuid: "st-a",
+      active: true,
+      state: "paused",
+    });
+    expect(useRadio.getState().playState).toBe("paused");
+    useRadio.getState().handleUICommand("pause");
+
+    settingsGate3.resolve({ ...defaultSettings, liveSubtitleEnabled: false, subtitleShowBar: true });
+    await exitFinalPauseP;
+    expect(useRadio.getState().playState).toBe("paused");
+    expect(player.play).not.toHaveBeenCalled();
   });
 });
