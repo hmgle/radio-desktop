@@ -175,6 +175,17 @@ func (s *Service) stopLiveSubtitleSession() {
 	}
 }
 
+// stopLiveSubtitleBeforeSession stops any live subtitle session strictly older
+// than minSessionID so concurrent newer selections/starts are never disturbed.
+func (s *Service) stopLiveSubtitleBeforeSession(minSessionID uint64) {
+	s.mu.Lock()
+	ctrl := s.liveSubtitles
+	s.mu.Unlock()
+	if ctrl != nil {
+		ctrl.stopBeforeSession(minSessionID)
+	}
+}
+
 func (s *Service) notifyLiveSubtitleSettings(next Settings) {
 	s.mu.Lock()
 	ctrl := s.liveSubtitles
@@ -197,44 +208,30 @@ func (s *Service) EffectiveLiveSubtitleModel(st Settings) string {
 }
 
 // StartLiveSubtitlePlayback activates delayed synchronized live playback and
-// streaming local ASR for the currently selected radio station.
+// streaming local ASR for the currently selected radio station. Session
+// validation and handoff are performed atomically under lifecycleMu -> s.mu so
+// stale requests can never stop or overwrite a newer selection.
 func (s *Service) StartLiveSubtitlePlayback(sessionID uint64) (LiveSubtitleSnapshot, error) {
-	s.mu.Lock()
-	if s.closing {
-		s.mu.Unlock()
-		return LiveSubtitleSnapshot{}, context.Canceled
+	ctrl := s.ensureLiveSubtitles()
+	snap, err := ctrl.startValidated(sessionID)
+	if err != nil {
+		return LiveSubtitleSnapshot{}, err
 	}
-	if s.selected.SessionID == 0 || len(s.selected.Candidates) == 0 {
-		s.mu.Unlock()
-		return LiveSubtitleSnapshot{}, errors.New("radio:noPlayableURL")
-	}
-	if sessionID != 0 && sessionID != s.sessionID {
-		s.mu.Unlock()
-		return LiveSubtitleSnapshot{}, errors.New("radio:staleSession")
-	}
-	info := s.selected
-	sc := s.detachSidecarLocked()
-	s.playbackState = "connecting"
-	s.np.setState(mygo.PlaybackPlaying)
-	s.mu.Unlock()
-
-	stopSidecar(sc)
 	s.np.announce()
 	s.powerChanged()
 	s.uiChanged()
-
-	ctrl := s.ensureLiveSubtitles()
-	return ctrl.start(info)
+	return snap, nil
 }
 
-// StopLiveSubtitlePlayback stops delayed live playback and streaming ASR.
+// StopLiveSubtitlePlayback stops delayed live playback and streaming ASR if it
+// still belongs to the session that was active when the stop was requested.
 func (s *Service) StopLiveSubtitlePlayback() error {
 	s.mu.Lock()
 	ctrl := s.liveSubtitles
 	sessionID := s.sessionID
 	s.mu.Unlock()
 	if ctrl != nil {
-		stoppedSession := ctrl.stop()
+		stoppedSession := ctrl.stopMatchingOrOlder(sessionID)
 		if stoppedSession != 0 && stoppedSession == sessionID {
 			s.syncLiveServiceState(stoppedSession, livePlaybackStateIdle)
 		}
@@ -396,6 +393,65 @@ func (c *liveSubtitleController) stop() uint64 {
 	return c.stopSerialized()
 }
 
+func (c *liveSubtitleController) stopBeforeSession(minSessionID uint64) uint64 {
+	c.lifecycleMu.Lock()
+	defer c.lifecycleMu.Unlock()
+	c.mu.Lock()
+	curSession := c.state.SessionID
+	hasSession := c.active || c.state.Active || c.state.State != livePlaybackStateIdle
+	c.mu.Unlock()
+	if !hasSession || (minSessionID > 0 && curSession >= minSessionID) {
+		return 0
+	}
+	return c.stopSerialized()
+}
+
+func (c *liveSubtitleController) stopMatchingOrOlder(maxSessionID uint64) uint64 {
+	c.lifecycleMu.Lock()
+	defer c.lifecycleMu.Unlock()
+	c.mu.Lock()
+	curSession := c.state.SessionID
+	hasSession := c.active || c.state.Active || c.state.State != livePlaybackStateIdle
+	c.mu.Unlock()
+	if !hasSession {
+		return 0
+	}
+	if maxSessionID > 0 && curSession > maxSessionID {
+		return 0
+	}
+	return c.stopSerialized()
+}
+
+// startValidated acquires lifecycleMu, validates session ownership against
+// Service under s.mu (strict lock order: lifecycleMu -> s.mu -> c.mu), stops
+// any prior run, and commits the new live session atomically.
+func (c *liveSubtitleController) startValidated(sessionID uint64) (LiveSubtitleSnapshot, error) {
+	c.lifecycleMu.Lock()
+	defer c.lifecycleMu.Unlock()
+
+	c.svc.mu.Lock()
+	if c.svc.closing {
+		c.svc.mu.Unlock()
+		return LiveSubtitleSnapshot{}, context.Canceled
+	}
+	if c.svc.selected.SessionID == 0 || len(c.svc.selected.Candidates) == 0 {
+		c.svc.mu.Unlock()
+		return LiveSubtitleSnapshot{}, errors.New("radio:noPlayableURL")
+	}
+	if sessionID != 0 && sessionID != c.svc.sessionID {
+		c.svc.mu.Unlock()
+		return LiveSubtitleSnapshot{}, errors.New("radio:staleSession")
+	}
+	info := c.svc.selected
+	sc := c.svc.detachSidecarLocked()
+	c.svc.playbackState = "connecting"
+	c.svc.np.setState(mygo.PlaybackPlaying)
+	c.svc.mu.Unlock()
+
+	stopSidecar(sc)
+	return c.startSerialized(info)
+}
+
 func (c *liveSubtitleController) stopSerialized() uint64 {
 	c.mu.Lock()
 	cancel := c.cancel
@@ -446,10 +502,7 @@ func (c *liveSubtitleController) stopSerialized() uint64 {
 	return stoppedSessionID
 }
 
-func (c *liveSubtitleController) start(info PlayInfo) (LiveSubtitleSnapshot, error) {
-	c.lifecycleMu.Lock()
-	defer c.lifecycleMu.Unlock()
-
+func (c *liveSubtitleController) startSerialized(info PlayInfo) (LiveSubtitleSnapshot, error) {
 	c.stopSerialized()
 
 	settings := c.svc.GetSettings()
@@ -699,10 +752,28 @@ func (c *liveSubtitleController) runSession(
 
 		hadAudio, errMsg := c.drivePlaybackLoop(sessionCtx, runID, info, ingest, player, &reportedStarted)
 
-		asrCancel()
+		if sessionCtx.Err() == nil && ingest.Ring().Snapshot().EOF {
+			// Upstream reached normal EOF: give runASRLoop a bounded grace
+			// window to finish flushing the final utterance before tearing down.
+			grace := time.NewTimer(3 * time.Second)
+			select {
+			case <-asrDone:
+				grace.Stop()
+				asrCancel()
+			case <-sessionCtx.Done():
+				grace.Stop()
+				asrCancel()
+				<-asrDone
+			case <-grace.C:
+				asrCancel()
+				<-asrDone
+			}
+		} else {
+			asrCancel()
+			<-asrDone
+		}
 		player.Close()
 		_ = ingest.Close()
-		<-asrDone
 
 		c.mu.Lock()
 		if c.player == player {
@@ -930,8 +1001,13 @@ func (c *liveSubtitleController) runASRLoop(
 	}
 
 	// Consume ASR events in parallel so reading stdout never stalls feeding stdin.
+	// Use a dedicated child loopCtx so any worker error, EOF, or event-channel
+	// closure immediately unblocks FeedContext and releases liveActive without
+	// affecting playback.
+	loopCtx, loopCancel := context.WithCancel(ctx)
 	eventsDone := make(chan struct{})
 	defer func() {
+		loopCancel()
 		_ = rec.Close()
 		<-eventsDone
 	}()
@@ -939,6 +1015,7 @@ func (c *liveSubtitleController) runASRLoop(
 
 	go func() {
 		defer close(eventsDone)
+		defer loopCancel()
 		for ev := range rec.Events() {
 			if ctx.Err() != nil {
 				return
@@ -956,6 +1033,12 @@ func (c *liveSubtitleController) runASRLoop(
 				}, trCh)
 			case speech.LiveEventError:
 				if ev.Err != nil && ctx.Err() == nil {
+					c.mu.Lock()
+					isCurrent := c.runID == runID
+					c.mu.Unlock()
+					if isCurrent {
+						c.svc.ensureSubtitles().setLiveActive(false)
+					}
 					c.setASRStatus(runID, "failed", ev.Err.Error())
 				}
 				return
@@ -970,16 +1053,27 @@ func (c *liveSubtitleController) runASRLoop(
 	var monoBuf []float32
 	cursor := liveaudio.AlignDownDecimation(ring.OldestFrame())
 
-	// Bounded catch-up: allow the independent ASR consumer goroutine to feed
-	// with backpressure via FeedContext when available, and shed frames only
-	// when cursor falls behind what has ALREADY been heard by > 2s.
 	type contextFeeder interface {
 		FeedContext(ctx context.Context, startSample16k uint64, samples []float32) bool
 	}
+	type gracefulFinisher interface {
+		Finish(ctx context.Context) error
+	}
 	ctxFeeder, hasCtxFeeder := rec.(contextFeeder)
+	finisher, hasFinisher := rec.(gracefulFinisher)
+
+	feedSamples := func(startSample16k uint64, samples []float32) bool {
+		if len(samples) == 0 {
+			return true
+		}
+		if hasCtxFeeder {
+			return ctxFeeder.FeedContext(loopCtx, startSample16k, samples)
+		}
+		return rec.Feed(startSample16k, samples)
+	}
 
 	for {
-		if ctx.Err() != nil {
+		if loopCtx.Err() != nil {
 			return
 		}
 		// Drop genuinely expired audio that the listener already passed > 2s ago.
@@ -1002,25 +1096,43 @@ func (c *liveSubtitleController) runASRLoop(
 		case liveaudio.ReadData:
 			usableFrames := int(liveaudio.AlignDownDecimation(int64(res.Frames)))
 			if usableFrames == 0 {
+				// If upstream hit EOF with 1-2 trailing frames (< 3), zero-pad
+				// to one decimation step so the final sample is not lost.
+				if ring.Snapshot().EOF && res.Frames > 0 {
+					var padded [liveaudio.DecimationFactor * liveaudio.PlaybackChannels]float32
+					copy(padded[:], stereoBuf[:res.Frames*liveaudio.PlaybackChannels])
+					monoBuf = ds.ProcessStereoFloat32(padded[:], monoBuf)
+					startSample16k := uint64(cursor / liveaudio.DecimationFactor)
+					cursor += int64(res.Frames)
+					if !feedSamples(startSample16k, monoBuf) {
+						return
+					}
+					continue
+				}
 				time.Sleep(10 * time.Millisecond)
 				continue
 			}
 			monoBuf = ds.ProcessStereoFloat32(stereoBuf[:usableFrames*liveaudio.PlaybackChannels], monoBuf)
 			startSample16k := uint64(cursor / liveaudio.DecimationFactor)
 			cursor += int64(usableFrames)
-			if len(monoBuf) > 0 {
-				if hasCtxFeeder {
-					ctxFeeder.FeedContext(ctx, startSample16k, monoBuf)
-				} else {
-					rec.Feed(startSample16k, monoBuf)
-				}
+			if !feedSamples(startSample16k, monoBuf) {
+				return
 			}
 		case liveaudio.ReadOverflow:
 			cursor = liveaudio.AlignUpDecimation(res.OldestFrame)
 			ds.Reset()
 		case liveaudio.ReadTimeout:
 			continue
-		case liveaudio.ReadEOF, liveaudio.ReadCancelled:
+		case liveaudio.ReadEOF:
+			// Normal upstream EOF: flush the worker gracefully with a bounded
+			// wait so trailing buffered speech emits its final segment.
+			if hasFinisher && loopCtx.Err() == nil {
+				finishCtx, finishCancel := context.WithTimeout(loopCtx, 3*time.Second)
+				_ = finisher.Finish(finishCtx)
+				finishCancel()
+			}
+			return
+		case liveaudio.ReadCancelled:
 			return
 		}
 	}

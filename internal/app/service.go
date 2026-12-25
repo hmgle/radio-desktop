@@ -519,11 +519,11 @@ func (s *Service) ReportStarted(uuid string) error {
 
 // StopPlayback stops the ICY sidecar and the system's Now Playing entry.
 func StopPlayback(s *Service) {
-	s.stopLiveSubtitleSession()
 	s.mu.Lock()
 	sc := s.stopPlaybackLocked()
 	sessionID := s.sessionID
 	s.mu.Unlock()
+	s.stopLiveSubtitleBeforeSession(sessionID)
 	s.cancelOtherTranslations(sessionID)
 	s.clearSleepEnd()
 	stopSidecar(sc)
@@ -763,7 +763,6 @@ func (s *Service) sync(ctx context.Context, publish func(SyncResult)) SyncResult
 // ---- helpers ----
 
 func (s *Service) selectPlayback(info *PlayInfo) error {
-	s.stopLiveSubtitleSession()
 	s.mu.Lock()
 	if s.closing {
 		s.mu.Unlock()
@@ -784,6 +783,7 @@ func (s *Service) selectPlayback(info *PlayInfo) error {
 	s.np.setArtURL(info.Station.Favicon)
 	s.np.setState(mygo.PlaybackPlaying)
 	s.mu.Unlock()
+	s.stopLiveSubtitleBeforeSession(info.SessionID)
 	s.cancelOtherTranslations(info.SessionID)
 	s.clearSleepEnd()
 	stopSidecar(sc)

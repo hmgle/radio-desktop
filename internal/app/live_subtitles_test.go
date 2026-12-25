@@ -578,3 +578,243 @@ func TestLiveSubtitleFailureExhaustionReleasesResourcesAndPower(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 }
+
+func TestLiveSubtitleStaleStartCannotOverrideNewerSession(t *testing.T) {
+	svc := newLiveTestService(t)
+	delay := 4
+	if _, err := svc.UpdateSettings(SettingsPatch{LiveSubtitleDelaySecs: &delay}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctrl := svc.ensureLiveSubtitles()
+	ctrl.ingestFactory = func(_ context.Context, req liveIngestRequest) (liveaudio.Ingest, error) {
+		ring := liveaudio.NewSharedRing(req.Tuning.RingCapacityFrames())
+		ring.PushStereoFloat32(make([]float32, liveaudio.PlaybackRate*5*liveaudio.PlaybackChannels))
+		return &fakeLiveIngest{ring: ring, started: time.Now()}, nil
+	}
+	ctrl.backendFactory = func(dec audio.Decoder) liveaudio.PlaybackBackend {
+		return &fakeLiveBackend{dec: dec}
+	}
+	ctrl.recognizerFactory = func(_ context.Context, _ speech.Config, _ speech.LiveStartOptions) (liveRecognizerHandle, error) {
+		return &fakeLiveRecognizer{events: make(chan speech.LiveEvent, 4)}, nil
+	}
+
+	// Select A, then before A's StartLiveSubtitlePlayback runs, select & start B.
+	infoA, err := svc.PlayURL("https://example.test/stale-a.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	infoB, err := svc.PlayURL("https://example.test/fresh-b.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.StartLiveSubtitlePlayback(infoB.SessionID); err != nil {
+		t.Fatalf("Start B: %v", err)
+	}
+	defer func() { _ = svc.StopLiveSubtitlePlayback() }()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for svc.GetLiveSubtitleSnapshot().State.State != livePlaybackStatePlay {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for B playing")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Stale start for A must fail with staleSession and leave B untouched.
+	if _, err := svc.StartLiveSubtitlePlayback(infoA.SessionID); err == nil {
+		t.Fatalf("expected stale start A to be rejected")
+	}
+	snap := svc.GetLiveSubtitleSnapshot()
+	if !snap.State.Active || snap.State.SessionID != infoB.SessionID || snap.State.State != livePlaybackStatePlay {
+		t.Fatalf("stale start A disturbed active session B: got %+v", snap.State)
+	}
+
+	// Delayed stop captured before B was selected must also not kill B.
+	if stopped := ctrl.stopMatchingOrOlder(infoA.SessionID); stopped != 0 {
+		t.Fatalf("stale stop for A unexpectedly stopped session %d", stopped)
+	}
+	snap = svc.GetLiveSubtitleSnapshot()
+	if !snap.State.Active || snap.State.SessionID != infoB.SessionID {
+		t.Fatalf("stale stop disturbed session B: got %+v", snap.State)
+	}
+}
+
+type blockingFeedErrorRecognizer struct {
+	events   chan speech.LiveEvent
+	once     sync.Once
+	feedHit  chan struct{}
+	hitOnce  sync.Once
+	finished bool
+	mu       sync.Mutex
+}
+
+func (r *blockingFeedErrorRecognizer) Feed(uint64, []float32) bool { return true }
+func (r *blockingFeedErrorRecognizer) FeedContext(ctx context.Context, _ uint64, _ []float32) bool {
+	r.hitOnce.Do(func() { close(r.feedHit) })
+	<-ctx.Done()
+	return false
+}
+func (r *blockingFeedErrorRecognizer) Events() <-chan speech.LiveEvent { return r.events }
+func (r *blockingFeedErrorRecognizer) Close() error {
+	r.once.Do(func() { close(r.events) })
+	return nil
+}
+
+func TestLiveSubtitleRunningWorkerErrorReleasesActiveWorkAndKeepsPlaying(t *testing.T) {
+	svc := newLiveTestService(t)
+	delay := 4
+	if _, err := svc.UpdateSettings(SettingsPatch{LiveSubtitleDelaySecs: &delay}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := svc.PlayURL("https://example.test/asr-crash.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rec := &blockingFeedErrorRecognizer{
+		events:  make(chan speech.LiveEvent, 4),
+		feedHit: make(chan struct{}),
+	}
+	ctrl := svc.ensureLiveSubtitles()
+	ctrl.ingestFactory = func(_ context.Context, req liveIngestRequest) (liveaudio.Ingest, error) {
+		ring := liveaudio.NewSharedRing(req.Tuning.RingCapacityFrames())
+		ring.PushStereoFloat32(make([]float32, liveaudio.PlaybackRate*5*liveaudio.PlaybackChannels))
+		return &fakeLiveIngest{ring: ring, started: time.Now()}, nil
+	}
+	ctrl.backendFactory = func(dec audio.Decoder) liveaudio.PlaybackBackend {
+		return &fakeLiveBackend{dec: dec}
+	}
+	ctrl.recognizerFactory = func(_ context.Context, _ speech.Config, _ speech.LiveStartOptions) (liveRecognizerHandle, error) {
+		return rec, nil
+	}
+
+	if _, err := svc.StartLiveSubtitlePlayback(info.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = svc.StopLiveSubtitlePlayback() }()
+
+	// Wait until feeder is actively blocked inside FeedContext AND playback is playing.
+	select {
+	case <-rec.feedHit:
+	case <-time.After(3 * time.Second):
+		t.Fatal("feeder never entered FeedContext")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for svc.GetLiveSubtitleSnapshot().State.State != livePlaybackStatePlay {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for playing state")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Running worker emits a runtime error while feeder is blocked in FeedContext.
+	rec.events <- speech.LiveEvent{Type: speech.LiveEventError, Err: errors.New("worker crashed")}
+
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		snap := svc.GetLiveSubtitleSnapshot()
+		if snap.State.ASRStatus == "failed" && !svc.ensureSubtitles().hasActiveWork() {
+			if snap.State.State != livePlaybackStatePlay {
+				t.Fatalf("expected playback to remain playing after ASR error, got %+v", snap.State)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected ASR error to unblock FeedContext and release hasActiveWork; state=%+v hasActiveWork=%v",
+				snap.State, svc.ensureSubtitles().hasActiveWork())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+type gracefulEOFRecognizer struct {
+	events       chan speech.LiveEvent
+	once         sync.Once
+	finishCalled chan struct{}
+	finishOnce   sync.Once
+}
+
+func (r *gracefulEOFRecognizer) Feed(uint64, []float32) bool { return true }
+func (r *gracefulEOFRecognizer) FeedContext(_ context.Context, _ uint64, _ []float32) bool {
+	return true
+}
+func (r *gracefulEOFRecognizer) Finish(_ context.Context) error {
+	r.finishOnce.Do(func() {
+		r.events <- speech.LiveEvent{
+			Type:    speech.LiveEventSegment,
+			Segment: speech.Segment{StartMs: 4200, EndMs: 5000, Text: "Final flushed sentence."},
+		}
+		r.events <- speech.LiveEvent{Type: speech.LiveEventDone}
+		close(r.finishCalled)
+	})
+	return nil
+}
+func (r *gracefulEOFRecognizer) Events() <-chan speech.LiveEvent { return r.events }
+func (r *gracefulEOFRecognizer) Close() error {
+	r.once.Do(func() { close(r.events) })
+	return nil
+}
+
+func TestLiveSubtitleNormalEOFFlushesFinalSegment(t *testing.T) {
+	svc := newLiveTestService(t)
+	delay := 4
+	if _, err := svc.UpdateSettings(SettingsPatch{LiveSubtitleDelaySecs: &delay}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := svc.PlayURL("https://example.test/eof-flush.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rec := &gracefulEOFRecognizer{
+		events:       make(chan speech.LiveEvent, 8),
+		finishCalled: make(chan struct{}),
+	}
+	var gotFinalCue chan string = make(chan string, 4)
+
+	ctrl := svc.ensureLiveSubtitles()
+	ctrl.retryBackoffs = []time.Duration{5 * time.Second}
+	ctrl.cuesHook = func(ev LiveSubtitleCuesEvent) {
+		for _, c := range ev.Cues {
+			if c.Text == "Final flushed sentence." {
+				select {
+				case gotFinalCue <- c.Text:
+				default:
+				}
+			}
+		}
+	}
+	ctrl.ingestFactory = func(_ context.Context, req liveIngestRequest) (liveaudio.Ingest, error) {
+		ring := liveaudio.NewSharedRing(req.Tuning.RingCapacityFrames())
+		// Include 2 trailing frames not divisible by 3 to exercise remainder padding.
+		ring.PushStereoFloat32(make([]float32, (liveaudio.PlaybackRate*5+2)*liveaudio.PlaybackChannels))
+		ring.Finish("")
+		return &fakeLiveIngest{ring: ring, started: time.Now()}, nil
+	}
+	ctrl.backendFactory = func(dec audio.Decoder) liveaudio.PlaybackBackend {
+		return &fakeLiveBackend{dec: dec}
+	}
+	ctrl.recognizerFactory = func(_ context.Context, _ speech.Config, _ speech.LiveStartOptions) (liveRecognizerHandle, error) {
+		return rec, nil
+	}
+
+	if _, err := svc.StartLiveSubtitlePlayback(info.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = svc.StopLiveSubtitlePlayback() }()
+
+	select {
+	case <-rec.finishCalled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected graceful Finish() called on normal ring EOF")
+	}
+	select {
+	case txt := <-gotFinalCue:
+		if txt != "Final flushed sentence." {
+			t.Fatalf("unexpected final cue: %q", txt)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("final flushed segment was dropped before delivery")
+	}
+}
