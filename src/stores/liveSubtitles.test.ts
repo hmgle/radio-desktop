@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Service, type Station } from "../mygo";
+import { events, Service, type Station } from "../mygo";
 import { player } from "../player";
 import { defaultSettings, useSettings } from "../settings";
 import { useRadio } from "../store";
@@ -37,6 +37,7 @@ afterEach(() => {
   useLiveSubtitles.setState({
     state: EMPTY_LIVE_STATE,
     expectedSessionId: 0,
+    blockedSessionId: 0,
     cues: [],
     cuesVersion: 0,
     translations: {},
@@ -215,5 +216,128 @@ describe("live radio subtitles store and caption frame", () => {
     expect(useLiveSubtitles.getState().overflowNoticeAt).toBeGreaterThan(0);
     useLiveSubtitles.getState().dismissOverflowNotice();
     expect(useLiveSubtitles.getState().overflowNoticeAt).toBe(0);
+  });
+
+  it("blocks late active events after stop and prevents stale startForSession snapshot from regressing newer state", async () => {
+    vi.spyOn(events.liveSubtitleState, "on").mockReturnValue(() => {});
+    vi.spyOn(events.liveSubtitleCues, "on").mockReturnValue(() => {});
+    vi.spyOn(events.liveSubtitleTranslation, "on").mockReturnValue(() => {});
+    vi.spyOn(Service, "getLiveSubtitleSnapshot").mockResolvedValue({
+      state: EMPTY_LIVE_STATE,
+      cues: [],
+      translations: {},
+    });
+    vi.spyOn(Service, "stopLiveSubtitlePlayback").mockResolvedValue();
+
+    // 1. Session 11 playing rev=11 -> local stop() -> late active event for session 11 (even rev=12) must be rejected.
+    useLiveSubtitles.setState({
+      expectedSessionId: 11,
+      blockedSessionId: 0,
+      state: { ...EMPTY_LIVE_STATE, revision: 11, sessionId: 11, active: true, state: "playing" },
+    });
+    await useLiveSubtitles.getState().stop();
+    expect(useLiveSubtitles.getState().state.active).toBe(false);
+
+    useLiveSubtitles.getState().applyStateEvent({
+      ...EMPTY_LIVE_STATE,
+      revision: 12,
+      sessionId: 11,
+      active: true,
+      state: "playing",
+    });
+    expect(useLiveSubtitles.getState().state.active).toBe(false);
+    expect(useLiveSubtitles.getState().state.state).toBe("idle");
+
+    // 2. startForSession(12) RPC is pending while event bus already delivers paused rev=6;
+    //    late RPC snapshot with connecting rev=3 must NOT regress paused rev=6.
+    let resolveStart!: (snap: Awaited<ReturnType<typeof Service.startLiveSubtitlePlayback>>) => void;
+    vi.spyOn(Service, "startLiveSubtitlePlayback").mockImplementation(
+      () => new Promise((resolve) => { resolveStart = resolve; }),
+    );
+    const pending = useLiveSubtitles.getState().startForSession(12);
+    useLiveSubtitles.getState().applyStateEvent({
+      ...EMPTY_LIVE_STATE,
+      revision: 6,
+      sessionId: 12,
+      active: true,
+      state: "paused",
+    });
+    expect(useLiveSubtitles.getState().state.state).toBe("paused");
+
+    resolveStart({
+      state: { ...EMPTY_LIVE_STATE, revision: 3, sessionId: 12, active: true, state: "connecting" },
+      cues: [],
+      translations: {},
+    });
+    await pending;
+    expect(useLiveSubtitles.getState().state.state).toBe("paused");
+    expect(useLiveSubtitles.getState().state.revision).toBe(6);
+  });
+
+  it("does not resume playback if stop arrives while exitLiveSubtitles updateSettings is pending", async () => {
+    let resolveSettings!: (val: typeof defaultSettings) => void;
+    vi.spyOn(Service, "updateSettings").mockImplementation(
+      () => new Promise((resolve) => { resolveSettings = resolve; }),
+    );
+    vi.spyOn(Service, "stopLiveSubtitlePlayback").mockResolvedValue();
+    vi.spyOn(Service, "reportPlaybackState").mockResolvedValue();
+    const playSpy = vi.spyOn(player, "play").mockImplementation(() => {});
+    const playStationSpy = vi.spyOn(useRadio.getState(), "playStation").mockResolvedValue();
+
+    useSettings.setState({
+      value: { ...defaultSettings, liveSubtitleEnabled: true, subtitleShowBar: true },
+      ready: true,
+    });
+    useLiveSubtitles.setState({
+      expectedSessionId: 201,
+      state: { ...EMPTY_LIVE_STATE, revision: 2, sessionId: 201, active: true, state: "playing" },
+    });
+    useRadio.setState({
+      mediaKind: "radio",
+      station: testStation,
+      playState: "playing",
+      sessionId: 201,
+      sourceId: 1,
+    });
+
+    const exitPromise = useRadio.getState().exitLiveSubtitles();
+    // Wait one microtask for useSettings.update's promise queue to invoke Service.updateSettings.
+    await Promise.resolve();
+    useRadio.getState().handleUICommand("stop");
+    resolveSettings({ ...defaultSettings, liveSubtitleEnabled: false, subtitleShowBar: true });
+    await exitPromise;
+
+    expect(useRadio.getState().playState).toBe("idle");
+    expect(playSpy).not.toHaveBeenCalled();
+    expect(playStationSpy).not.toHaveBeenCalled();
+  });
+
+  it("keeps active live radio playback intact if podcastPlayEpisode rejects", async () => {
+    vi.spyOn(Service, "podcastPlayEpisode").mockRejectedValue(new Error("network failed"));
+    const stopLiveSpy = vi.spyOn(Service, "stopLiveSubtitlePlayback").mockResolvedValue();
+
+    useSettings.setState({
+      value: { ...defaultSettings, liveSubtitleEnabled: true, subtitleShowBar: true },
+      ready: true,
+    });
+    useLiveSubtitles.setState({
+      expectedSessionId: 301,
+      state: { ...EMPTY_LIVE_STATE, revision: 5, sessionId: 301, active: true, state: "playing" },
+    });
+    useRadio.setState({
+      mediaKind: "radio",
+      station: testStation,
+      playState: "playing",
+      sessionId: 301,
+      sourceId: 1,
+    });
+
+    await useRadio.getState().playPodcastEpisode("ep-broken");
+
+    // Live radio session must remain active and playing without being prematurely stopped.
+    expect(stopLiveSpy).not.toHaveBeenCalled();
+    expect(useLiveSubtitles.getState().state.active).toBe(true);
+    expect(useLiveSubtitles.getState().state.state).toBe("playing");
+    expect(useRadio.getState().playState).toBe("playing");
   });
 });

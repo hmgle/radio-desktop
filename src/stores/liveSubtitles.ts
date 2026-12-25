@@ -3,6 +3,7 @@ import {
   Service,
   events,
   type LiveSubtitleCuesEvent,
+  type LiveSubtitleSnapshot,
   type LiveSubtitleState,
   type LiveSubtitleTranslationEvent,
   type PodcastTranscriptCue,
@@ -27,6 +28,9 @@ export const EMPTY_LIVE_STATE: LiveSubtitleState = {
 interface LiveSubtitlesStore {
   state: LiveSubtitleState;
   expectedSessionId: number;
+  // Sessions <= blockedSessionId were explicitly stopped locally and must
+  // never resurrect via late active events arriving after stop().
+  blockedSessionId: number;
   cues: PodcastTranscriptCue[];
   cuesVersion: number;
   translations: Record<string, string>;
@@ -37,12 +41,14 @@ interface LiveSubtitlesStore {
   init: () => void;
   startForSession: (sessionId: number) => Promise<void>;
   stop: () => Promise<void>;
+  clearLocal: () => void;
   togglePause: () => Promise<void>;
   jumpToLive: () => Promise<void>;
   setVolume: (volume: number, muted: boolean) => void;
   dismissOverflowNotice: () => void;
-  // Internal/testable event reducers with strict session & revision isolation.
+  // Unified admission & version-guarded reducers (exported for deterministic tests).
   applyStateEvent: (next: LiveSubtitleState) => void;
+  applySnapshot: (snap: LiveSubtitleSnapshot, requireSessionId?: number) => void;
   applyCuesEvent: (ev: LiveSubtitleCuesEvent) => void;
   applyTranslationEvent: (ev: LiveSubtitleTranslationEvent) => void;
 }
@@ -58,11 +64,31 @@ function syncPlaybackClock(st: LiveSubtitleState) {
   });
 }
 
+function shouldAcceptState(cur: LiveSubtitlesStore, next: LiveSubtitleState): boolean {
+  // Never let an explicitly stopped session resurrect via a late active event.
+  if (next.active && next.sessionId > 0 && next.sessionId <= cur.blockedSessionId) {
+    return false;
+  }
+  // When a specific session is expected, ignore events belonging to other sessions.
+  if (cur.expectedSessionId > 0 && next.sessionId !== cur.expectedSessionId) {
+    return false;
+  }
+  // Never regress to an older revision for the same session.
+  if (next.sessionId === cur.state.sessionId && next.revision <= cur.state.revision) {
+    // Allow same-revision update only when bootstrapping an empty revision=0 state.
+    if (!(cur.state.revision === 0 && next.revision === 0 && next.active !== cur.state.active)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 let listenersBound = false;
 
 export const useLiveSubtitles = create<LiveSubtitlesStore>((set, get) => ({
   state: EMPTY_LIVE_STATE,
   expectedSessionId: 0,
+  blockedSessionId: 0,
   cues: [],
   cuesVersion: 0,
   translations: {},
@@ -73,19 +99,18 @@ export const useLiveSubtitles = create<LiveSubtitlesStore>((set, get) => ({
 
   applyStateEvent: (next: LiveSubtitleState) => {
     const cur = get();
-    // Ignore stale events belonging to an older session when a newer session is expected.
-    if (cur.expectedSessionId > 0 && next.sessionId !== cur.expectedSessionId) {
-      return;
-    }
-    // Reject regressive revisions for the same session.
-    if (next.sessionId === cur.state.sessionId && next.revision < cur.state.revision) {
+    if (!shouldAcceptState(cur, next)) {
       return;
     }
     const overflowJumped =
       next.active && next.overflowCount > 0 && next.overflowCount > cur.lastOverflowSeen;
     set({
       state: next,
-      expectedSessionId: next.active ? next.sessionId : cur.expectedSessionId === next.sessionId ? 0 : cur.expectedSessionId,
+      expectedSessionId: next.active
+        ? next.sessionId
+        : cur.expectedSessionId === next.sessionId
+          ? 0
+          : cur.expectedSessionId,
       lastOverflowSeen: next.active ? Math.max(cur.lastOverflowSeen, next.overflowCount) : 0,
       overflowNoticeAt: overflowJumped ? Date.now() : next.active ? cur.overflowNoticeAt : 0,
       ...(next.active
@@ -97,6 +122,30 @@ export const useLiveSubtitles = create<LiveSubtitlesStore>((set, get) => ({
           }),
     });
     syncPlaybackClock(next);
+  },
+
+  applySnapshot: (snap: LiveSubtitleSnapshot, requireSessionId?: number) => {
+    const cur = get();
+    if (requireSessionId !== undefined && cur.expectedSessionId !== requireSessionId) {
+      return;
+    }
+    if (!shouldAcceptState(cur, snap.state)) {
+      // Even when a newer event already advanced state (e.g. paused rev=6 arrived
+      // before startForSession returned connecting rev=3), preserve the newer state
+      // without letting the older snapshot regress it.
+      return;
+    }
+    set({
+      state: snap.state,
+      expectedSessionId: snap.state.active ? snap.state.sessionId : 0,
+      cues: snap.cues ?? [],
+      cuesVersion: cur.cuesVersion + 1,
+      translations: snap.translations ?? {},
+      translationPackId: snap.translationPackId ?? "",
+      lastOverflowSeen: snap.state.overflowCount ?? 0,
+      overflowNoticeAt: 0,
+    });
+    syncPlaybackClock(snap.state);
   },
 
   applyCuesEvent: (ev: LiveSubtitleCuesEvent) => {
@@ -150,20 +199,10 @@ export const useLiveSubtitles = create<LiveSubtitlesStore>((set, get) => ({
       .then((snap) => {
         if (!snap) return;
         const cur = get();
-        if (cur.expectedSessionId > 0 && snap.state.sessionId !== cur.expectedSessionId) {
-          return;
-        }
-        if (snap.state.revision >= cur.state.revision) {
-          set({
-            state: snap.state,
-            expectedSessionId: snap.state.active ? snap.state.sessionId : 0,
-            cues: snap.cues ?? [],
-            cuesVersion: cur.cuesVersion + 1,
-            translations: snap.translations ?? {},
-            translationPackId: snap.translationPackId ?? "",
-            lastOverflowSeen: snap.state.overflowCount ?? 0,
-          });
-          syncPlaybackClock(snap.state);
+        // Normal cold-start recovery: accept snapshot only if nothing has
+        // already claimed or blocked a session while the RPC was in flight.
+        if (cur.expectedSessionId === 0 && cur.blockedSessionId === 0) {
+          get().applySnapshot(snap);
         }
       })
       .catch(() => {});
@@ -173,9 +212,11 @@ export const useLiveSubtitles = create<LiveSubtitlesStore>((set, get) => ({
     get().init();
     set((cur) => ({
       expectedSessionId: sessionId,
+      // New session strictly supersedes any prior stop block for older sessions.
+      blockedSessionId: cur.blockedSessionId >= sessionId ? 0 : cur.blockedSessionId,
       state: {
         ...EMPTY_LIVE_STATE,
-        revision: cur.state.revision,
+        revision: 0,
         sessionId,
         active: true,
         state: "connecting",
@@ -189,38 +230,32 @@ export const useLiveSubtitles = create<LiveSubtitlesStore>((set, get) => ({
       overflowNoticeAt: 0,
     }));
     const snap = await Service.startLiveSubtitlePlayback(sessionId);
-    // Drop late RPC response if a stop or newer session superseded this start.
-    if (get().expectedSessionId !== sessionId) {
-      return;
-    }
-    set((cur) => ({
-      state: snap.state,
-      expectedSessionId: snap.state.active ? snap.state.sessionId : 0,
-      cues: snap.cues ?? [],
-      cuesVersion: cur.cuesVersion + 1,
-      translations: snap.translations ?? {},
-      translationPackId: snap.translationPackId ?? "",
-      lastOverflowSeen: snap.state.overflowCount ?? 0,
-      overflowNoticeAt: 0,
-    }));
-    syncPlaybackClock(snap.state);
+    get().applySnapshot(snap, sessionId);
+  },
+
+  clearLocal: () => {
+    set((cur) => {
+      const blocked = Math.max(cur.blockedSessionId, cur.state.sessionId, cur.expectedSessionId);
+      return {
+        expectedSessionId: 0,
+        blockedSessionId: blocked,
+        state: {
+          ...EMPTY_LIVE_STATE,
+          revision: cur.state.revision + 1,
+          sessionId: cur.state.sessionId,
+        },
+        cues: [],
+        cuesVersion: cur.cuesVersion + 1,
+        translations: {},
+        translationPackId: "",
+        lastOverflowSeen: 0,
+        overflowNoticeAt: 0,
+      };
+    });
   },
 
   stop: async () => {
-    set((cur) => ({
-      expectedSessionId: 0,
-      state: {
-        ...EMPTY_LIVE_STATE,
-        revision: cur.state.revision + 1,
-        sessionId: cur.state.sessionId,
-      },
-      cues: [],
-      cuesVersion: cur.cuesVersion + 1,
-      translations: {},
-      translationPackId: "",
-      lastOverflowSeen: 0,
-      overflowNoticeAt: 0,
-    }));
+    get().clearLocal();
     await Service.stopLiveSubtitlePlayback?.().catch(() => {});
   },
 

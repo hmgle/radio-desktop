@@ -178,6 +178,7 @@ let sourceSave = Promise.resolve();
 let pendingPlayback = false;
 let activeControlRequestId: string | null = null;
 let liveEngineOwnsRadio = false;
+let liveModeOpSeq = 0;
 let playbackQueue: Promise<unknown> | null = null;
 let playbackReports = Promise.resolve();
 let podcastProgressQueue: Promise<void> = Promise.resolve();
@@ -487,6 +488,7 @@ function applyMetadata(event: PlaybackMeta) {
 
 async function startPlayback(load: () => Promise<PlayInfo>, failedStation?: Station) {
   restoreSeq++;
+  liveModeOpSeq++;
   const seq = ++playSeq;
   pendingPlayback = true;
   const favorites = trackFavoriteRead("playback");
@@ -594,10 +596,9 @@ async function startPodcastPlayback(
   explicitStart = false,
 ) {
   restoreSeq++;
+  liveModeOpSeq++;
   const seq = ++playSeq;
   pendingPlayback = true;
-  liveEngineOwnsRadio = false;
-  void useLiveSubtitles.getState().stop();
   const readySeek = pendingReadySeek;
   pendingReadySeek = null;
   try {
@@ -650,6 +651,12 @@ async function startPodcastPlayback(
         ? readySeek.positionMs
         : info.startMs;
     const candidates = info.fallbackUrl ? [info.playUrl, info.fallbackUrl] : [info.playUrl];
+    // Hand off from any active live radio session only AFTER podcast load
+    // succeeds so a rejected PodcastPlayEpisode leaves live playback intact.
+    if (liveEngineOwnsRadio || useLiveSubtitles.getState().state.active) {
+      liveEngineOwnsRadio = false;
+      useLiveSubtitles.getState().clearLocal();
+    }
     useRadio.setState({
       mediaKind: "podcast",
       station: null,
@@ -1189,6 +1196,7 @@ export const useRadio = create<RadioState>((set, get) => ({
         stopProgressTimer();
         pendingReadySeek = null;
         restoreSeq++;
+        liveModeOpSeq++;
         playSeq++;
         pendingPlayback = false;
         activeControlRequestId = null;
@@ -1629,15 +1637,24 @@ export const useRadio = create<RadioState>((set, get) => ({
       await get().exitLiveSubtitles();
       return;
     }
+    const opSeq = ++liveModeOpSeq;
+    const myPlaySeq = playSeq;
+    const myStationKey = s.station ? s.station.stationuuid || s.station.url : "";
+
     await useSettings.getState().update({ liveSubtitleEnabled: true, subtitleShowBar: true });
-    if (s.mediaKind !== "radio" || !s.station) return;
-    if (s.playState === "playing" || s.playState === "connecting") {
-      if (s.station.stationuuid) {
-        await get().playStation(s.station);
-      } else if (s.station.url) {
-        await get().playURL(s.station.url);
+    if (opSeq !== liveModeOpSeq || myPlaySeq !== playSeq) return;
+    if (!useSettings.getState().value.liveSubtitleEnabled) return;
+
+    const cur = get();
+    const curStationKey = cur.station ? cur.station.stationuuid || cur.station.url : "";
+    if (cur.mediaKind !== "radio" || !cur.station || curStationKey !== myStationKey) return;
+    if (cur.playState === "playing" || cur.playState === "connecting") {
+      if (cur.station.stationuuid) {
+        await get().playStation(cur.station);
+      } else if (cur.station.url) {
+        await get().playURL(cur.station.url);
       }
-    } else if (s.playState === "paused") {
+    } else if (cur.playState === "paused") {
       // Keep paused intent: stay paused until user resumes, at which point
       // togglePlay will start delayed live playback cleanly.
       liveEngineOwnsRadio = false;
@@ -1648,22 +1665,38 @@ export const useRadio = create<RadioState>((set, get) => ({
 
   exitLiveSubtitles: async () => {
     const s = get();
-    const wasPlaying =
-      s.mediaKind === "radio" &&
-      s.station !== null &&
-      (s.playState === "playing" || s.playState === "connecting");
-    const wasPaused = s.mediaKind === "radio" && s.station !== null && s.playState === "paused";
+    const opSeq = ++liveModeOpSeq;
+    const myPlaySeq = playSeq;
+    const myStationKey = s.station ? s.station.stationuuid || s.station.url : "";
+
     await useSettings.getState().update({ liveSubtitleEnabled: false });
-    if (s.mediaKind === "radio" && s.zenOpen) {
+    if (opSeq !== liveModeOpSeq || myPlaySeq !== playSeq) return;
+    if (useSettings.getState().value.liveSubtitleEnabled) return;
+
+    const afterSettings = get();
+    const afterKey = afterSettings.station ? afterSettings.station.stationuuid || afterSettings.station.url : "";
+    if (afterSettings.mediaKind !== "radio" || !afterSettings.station || afterKey !== myStationKey) return;
+
+    const wasPlaying =
+      afterSettings.playState === "playing" || afterSettings.playState === "connecting";
+    const wasPaused = afterSettings.playState === "paused";
+    if (afterSettings.zenOpen) {
       set({ zenOpen: false });
     }
     liveEngineOwnsRadio = false;
     await useLiveSubtitles.getState().stop();
-    if (wasPlaying && s.station) {
-      if (s.station.stationuuid) {
-        await get().playStation(s.station);
-      } else if (s.station.url) {
-        await get().playURL(s.station.url);
+    if (opSeq !== liveModeOpSeq || myPlaySeq !== playSeq) return;
+    if (useSettings.getState().value.liveSubtitleEnabled) return;
+
+    const cur = get();
+    const curKey = cur.station ? cur.station.stationuuid || cur.station.url : "";
+    if (cur.mediaKind !== "radio" || !cur.station || curKey !== myStationKey) return;
+
+    if (wasPlaying) {
+      if (cur.station.stationuuid) {
+        await get().playStation(cur.station);
+      } else if (cur.station.url) {
+        await get().playURL(cur.station.url);
       }
     } else if (wasPaused) {
       // Preserve paused UI state without starting audio; togglePlay() will
