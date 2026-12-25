@@ -44,9 +44,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, macos-15-intel, windows-2025]
+        os: [ubuntu-24.04, macos-15, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ inputs.sign_macos && startsWith(matrix.os, 'macos-') && 60 || 25 }}
+    timeout-minutes: ${{ inputs.sign_macos && startsWith(matrix.os, 'macos-') && 60 || 30 }}
     env:
       CGO_ENABLED: "0"
     steps:
@@ -64,9 +64,18 @@ jobs:
         with:
           bun-version: "1.5.0"
       - uses: dtolnay/rust-toolchain@stable
+        if: runner.os != 'macOS'
+      - uses: dtolnay/rust-toolchain@stable
+        if: runner.os == 'macOS'
+        with:
+          targets: x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/radio-translate-worker
+          key: ${{ matrix.os }}
       - run: bun install --frozen-lockfile
       - name: Test platform backend
-        if: runner.os == 'Windows' || runner.os == 'macOS'
+        if: runner.os == 'Windows'
         run: go test ./...
       - name: Check update signing key
         if: inputs.require_signed_updates
@@ -79,12 +88,24 @@ jobs:
             exit 1
           fi
       - name: Build desktop packages
-        if: runner.os != 'macOS' || !inputs.sign_macos
+        if: runner.os != 'macOS'
         env:
           GH_TOKEN: ${{ github.token }}
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
         run: bun run build
-      - name: Sign and notarize the app and disk image
+      - name: Build macOS packages (arm64 and amd64)
+        if: runner.os == 'macOS' && !inputs.sign_macos
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        run: |
+          for arch in arm64 amd64; do
+            go run ./tools/build-speech-helper -goos darwin -goarch "$arch"
+            go run ./tools/build-translate-worker -goos darwin -goarch "$arch"
+            go tool mygo build -platform "darwin/$arch"
+          done
+      - name: Sign and notarize macOS packages (arm64 and amd64)
         if: runner.os == 'macOS' && inputs.sign_macos
         shell: bash
         env:
@@ -116,73 +137,82 @@ jobs:
             --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD"
           unset APPLE_ID APPLE_TEAM_ID APPLE_APP_PASSWORD
           umask 022
-          MACOS_SIGNING_IDENTITY="$identity" MACOS_NOTARY_KEYCHAIN="$keychain" bun run build
+          for arch in arm64 amd64; do
+            go run ./tools/build-speech-helper -goos darwin -goarch "$arch"
+            go run ./tools/build-translate-worker -goos darwin -goarch "$arch"
+            MACOS_SIGNING_IDENTITY="$identity" MACOS_NOTARY_KEYCHAIN="$keychain" \
+              go tool mygo build -platform "darwin/$arch"
+          done
       - name: Check update manifest
         if: inputs.require_signed_updates
         shell: bash
         run: |
           shopt -s nullglob
           manifests=(build/*/update-*.json)
-          test "${#manifests[@]}" -eq 1
-      - name: Check macOS disk image
+          expected=1
+          if [[ "$RUNNER_OS" == "macOS" ]]; then expected=2; fi
+          test "${#manifests[@]}" -eq "$expected"
+      - name: Check macOS disk images
         if: runner.os == 'macOS'
         shell: bash
         env:
           SOURCE_SHA: ${{ steps.source.outputs.sha }}
           SIGN_MACOS: ${{ inputs.sign_macos }}
         run: |
-          arch=$(go env GOARCH)
-          case "$arch" in
-            amd64) expected=x86_64 ;;
-            arm64) expected=arm64 ;;
-            *) echo "Unexpected macOS architecture: $arch" >&2; exit 1 ;;
-          esac
-          binary="radio-desktop.app/Contents/MacOS/radio-desktop"
-          test "$(lipo -archs "build/darwin-$arch/$binary")" = "$expected"
-          info=$(go version -m "build/darwin-$arch/$binary")
-          printf '%s\n' "$info"
-          [[ "$info" == *"vcs.revision=$SOURCE_SHA"* ]]
-          [[ "$info" == *"vcs.modified=false"* ]]
-          images=(build/darwin-"$arch"/*-"$arch".dmg)
-          test "${#images[@]}" -eq 1
-          hdiutil verify "${images[0]}"
-          mountpoint=$(mktemp -d "$RUNNER_TEMP/radio-dmg.XXXXXX")
-          hdiutil attach "${images[0]}" -readonly -nobrowse -mountpoint "$mountpoint"
-          trap 'hdiutil detach "$mountpoint"' EXIT
-          cmp "build/darwin-$arch/$binary" "$mountpoint/$binary"
-          # Manual source_ref builds can target older config locations.
-          config=internal/buildinfo/mygo.base.json
-          if [[ ! -f "$config" ]]; then config=mygo.base.json; fi
-          if [[ ! -f "$config" ]]; then config=mygo.json; fi
-          version=$(jq -r .version "$config")
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$mountpoint/radio-desktop.app/Contents/Info.plist")" = "$version"
-          codesign --verify --deep --strict "$mountpoint/radio-desktop.app"
-          helper="$mountpoint/radio-desktop.app/Contents/Resources/bin/radio-speech-worker"
-          test -x "$helper"
-          test "$(lipo -archs "$helper")" = "$expected"
-          codesign --verify --strict "$helper"
-          helper_ent=$(codesign --display --entitlements - --xml "$helper" 2>&1 || true)
-          [[ "$helper_ent" == *"com.apple.security.cs.disable-library-validation"* ]]
-          translate_helper="$mountpoint/radio-desktop.app/Contents/Resources/bin/radio-translate-worker"
-          test -x "$translate_helper"
-          test "$(lipo -archs "$translate_helper")" = "$expected"
-          codesign --verify --strict "$translate_helper"
-          translate_ent=$(codesign --display --entitlements - --xml "$translate_helper" 2>&1 || true)
-          [[ "$translate_ent" != *"com.apple.security.cs.disable-library-validation"* ]]
-          translate_simd="$mountpoint/radio-desktop.app/Contents/Resources/bin/radio-translate-worker-simd"
-          if [[ -e "$translate_simd" ]]; then
-            test -x "$translate_simd"
-            test "$(lipo -archs "$translate_simd")" = "$expected"
-            codesign --verify --strict "$translate_simd"
-          fi
-          main_ent=$(codesign --display --entitlements - --xml "$mountpoint/$binary" 2>&1 || true)
-          [[ "$main_ent" != *"com.apple.security.cs.disable-library-validation"* ]]
-          if [[ "$SIGN_MACOS" == true ]]; then
-            spctl --assess --type execute --verbose=2 "$mountpoint/radio-desktop.app"
-            xcrun stapler validate "$mountpoint/radio-desktop.app"
-            xcrun stapler validate "${images[0]}"
-            spctl --assess --type open --context context:primary-signature --verbose=2 "${images[0]}"
-          fi
+          for arch in arm64 amd64; do
+            (
+              case "$arch" in
+                amd64) expected=x86_64 ;;
+                arm64) expected=arm64 ;;
+              esac
+              binary="radio-desktop.app/Contents/MacOS/radio-desktop"
+              test "$(lipo -archs "build/darwin-$arch/$binary")" = "$expected"
+              info=$(go version -m "build/darwin-$arch/$binary")
+              printf '%s\n' "$info"
+              [[ "$info" == *"vcs.revision=$SOURCE_SHA"* ]]
+              [[ "$info" == *"vcs.modified=false"* ]]
+              images=(build/darwin-"$arch"/*-"$arch".dmg)
+              test "${#images[@]}" -eq 1
+              hdiutil verify "${images[0]}"
+              mountpoint=$(mktemp -d "$RUNNER_TEMP/radio-dmg.XXXXXX")
+              hdiutil attach "${images[0]}" -readonly -nobrowse -mountpoint "$mountpoint"
+              trap 'hdiutil detach "$mountpoint"' EXIT
+              cmp "build/darwin-$arch/$binary" "$mountpoint/$binary"
+              # Manual source_ref builds can target older config locations.
+              config=internal/buildinfo/mygo.base.json
+              if [[ ! -f "$config" ]]; then config=mygo.base.json; fi
+              if [[ ! -f "$config" ]]; then config=mygo.json; fi
+              version=$(jq -r .version "$config")
+              test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$mountpoint/radio-desktop.app/Contents/Info.plist")" = "$version"
+              codesign --verify --deep --strict "$mountpoint/radio-desktop.app"
+              helper="$mountpoint/radio-desktop.app/Contents/Resources/bin/radio-speech-worker"
+              test -x "$helper"
+              test "$(lipo -archs "$helper")" = "$expected"
+              codesign --verify --strict "$helper"
+              helper_ent=$(codesign --display --entitlements - --xml "$helper" 2>&1 || true)
+              [[ "$helper_ent" == *"com.apple.security.cs.disable-library-validation"* ]]
+              translate_helper="$mountpoint/radio-desktop.app/Contents/Resources/bin/radio-translate-worker"
+              test -x "$translate_helper"
+              test "$(lipo -archs "$translate_helper")" = "$expected"
+              codesign --verify --strict "$translate_helper"
+              translate_ent=$(codesign --display --entitlements - --xml "$translate_helper" 2>&1 || true)
+              [[ "$translate_ent" != *"com.apple.security.cs.disable-library-validation"* ]]
+              translate_simd="$mountpoint/radio-desktop.app/Contents/Resources/bin/radio-translate-worker-simd"
+              if [[ -e "$translate_simd" ]]; then
+                test -x "$translate_simd"
+                test "$(lipo -archs "$translate_simd")" = "$expected"
+                codesign --verify --strict "$translate_simd"
+              fi
+              main_ent=$(codesign --display --entitlements - --xml "$mountpoint/$binary" 2>&1 || true)
+              [[ "$main_ent" != *"com.apple.security.cs.disable-library-validation"* ]]
+              if [[ "$SIGN_MACOS" == true ]]; then
+                spctl --assess --type execute --verbose=2 "$mountpoint/radio-desktop.app"
+                xcrun stapler validate "$mountpoint/radio-desktop.app"
+                xcrun stapler validate "${images[0]}"
+                spctl --assess --type open --context context:primary-signature --verbose=2 "${images[0]}"
+              fi
+            )
+          done
       - name: Check Windows installer
         if: runner.os == 'Windows'
         shell: pwsh

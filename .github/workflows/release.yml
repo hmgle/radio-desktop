@@ -45,7 +45,7 @@ jobs:
     uses: ./.github/workflows/checks.yml
 
   build:
-    needs: [validate, checks]
+    needs: validate
     uses: ./.github/workflows/packages.yml
     with:
       require_signed_updates: true
@@ -53,7 +53,7 @@ jobs:
     secrets: inherit
 
   draft:
-    needs: [validate, build]
+    needs: [validate, checks, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
