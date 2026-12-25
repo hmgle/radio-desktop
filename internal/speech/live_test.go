@@ -181,3 +181,138 @@ func TestIsSlowForLive(t *testing.T) {
 		t.Fatalf("expected sensevoice-small-int8 fast for live")
 	}
 }
+
+type delayedTriggerVAD struct {
+	windowsSeen   int
+	triggerAfter  int
+	pendingEmit   []vadSegment
+	resetCount    int
+	emitAfterWind int
+}
+
+func (v *delayedTriggerVAD) AcceptWaveform([]float32) {
+	v.windowsSeen++
+	if v.emitAfterWind > 0 && v.windowsSeen == v.emitAfterWind {
+		v.pendingEmit = append(v.pendingEmit, vadSegment{
+			start:   0,
+			samples: make([]float32, nativeSampleRate*2),
+		})
+		for i := range v.pendingEmit[0].samples {
+			v.pendingEmit[0].samples[i] = 0.2
+		}
+	}
+}
+func (v *delayedTriggerVAD) Detected() bool { return v.windowsSeen > v.triggerAfter }
+func (v *delayedTriggerVAD) PopAll() []vadSegment {
+	out := v.pendingEmit
+	v.pendingEmit = nil
+	return out
+}
+func (v *delayedTriggerVAD) Flush() {}
+func (v *delayedTriggerVAD) Reset() { v.resetCount++ }
+
+type captureDecoder struct {
+	starts  []int
+	lengths []int
+	results []decodedResult
+	idx     int
+}
+
+func (d *captureDecoder) Decode(samples []float32) (decodedResult, error) {
+	d.lengths = append(d.lengths, len(samples))
+	if d.idx < len(d.results) {
+		res := d.results[d.idx]
+		d.idx++
+		return res, nil
+	}
+	return decodedResult{text: "fallback"}, nil
+}
+
+func TestLiveStreamProcessorPreservesPreRollOnFirstSpeech(t *testing.T) {
+	// VAD does not report Detected() until after 10 windows (~320ms),
+	// simulating Silero VAD's min_speech_duration delay at utterance onset.
+	vad := &delayedTriggerVAD{triggerAfter: 10}
+	dec := &captureDecoder{
+		results: []decodedResult{
+			{
+				text:       "Good morning and welcome to the news",
+				tokens:     []string{"Good", " morning", " and", " welcome", " to", " the", " news"},
+				timestamps: []float32{0.05, 0.25, 0.6, 1.0, 1.5, 2.0, 2.5},
+			},
+		},
+	}
+	var segs []workerEvent
+	proc := newLiveStreamProcessor(vad, dec, 3, 600, 6, func(ev workerEvent) error {
+		if ev.Type == "segment" {
+			segs = append(segs, ev)
+		}
+		return nil
+	})
+
+	chunk := make([]float32, nativeVADWindow)
+	for i := range chunk {
+		chunk[i] = 0.25
+	}
+	var offset int64
+	for offset < nativeSampleRate*35/10 {
+		if err := proc.Feed(offset, chunk); err != nil {
+			t.Fatalf("Feed failed: %v", err)
+		}
+		offset += int64(len(chunk))
+	}
+	if len(segs) == 0 {
+		t.Fatalf("expected forced segment to be emitted")
+	}
+	// Segment must begin near 0ms (pre-roll preserved), not 320ms+.
+	if segs[0].StartMs > 100 {
+		t.Fatalf("expected pre-roll to preserve start near 0ms, got StartMs=%d", segs[0].StartMs)
+	}
+	if !strings.HasPrefix(segs[0].Text, "Good morning") {
+		t.Fatalf("expected opening words preserved, got %q", segs[0].Text)
+	}
+}
+
+func TestLiveStreamProcessorForcedCutFollowedByNaturalPauseDedup(t *testing.T) {
+	// Force cut occurs around 3s (94 windows), then VAD emits a natural pause
+	// segment at window 110 overlapping the forced boundary.
+	vad := &delayedTriggerVAD{triggerAfter: 0, emitAfterWind: 110}
+	dec := &captureDecoder{
+		results: []decodedResult{
+			{
+				text:       "Good morning everyone",
+				tokens:     []string{"Good", " morning", " everyone"},
+				timestamps: []float32{0.1, 0.8, 1.8},
+			},
+			{
+				text:       "everyone welcome to the show",
+				tokens:     []string{"everyone", " welcome", " to", " the", " show"},
+				timestamps: []float32{0.05, 0.45, 0.9, 1.2, 1.6},
+			},
+		},
+	}
+	var segs []workerEvent
+	proc := newLiveStreamProcessor(vad, dec, 3, 600, 6, func(ev workerEvent) error {
+		if ev.Type == "segment" {
+			segs = append(segs, ev)
+		}
+		return nil
+	})
+
+	chunk := make([]float32, nativeVADWindow)
+	for i := range chunk {
+		chunk[i] = 0.2
+	}
+	var offset int64
+	for w := 0; w < 115; w++ {
+		if err := proc.Feed(offset, chunk); err != nil {
+			t.Fatalf("Feed failed: %v", err)
+		}
+		offset += int64(len(chunk))
+	}
+	if len(segs) < 2 {
+		t.Fatalf("expected >= 2 segments (forced + natural), got %+v", segs)
+	}
+	if segs[1].StartMs < segs[0].EndMs {
+		t.Fatalf("natural segment after forced cut overlapped prior end: seg0=%+v seg1=%+v", segs[0], segs[1])
+	}
+}

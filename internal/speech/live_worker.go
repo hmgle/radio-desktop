@@ -23,6 +23,8 @@ const (
 	minLiveOverlapMs        = 200
 	maxLiveOverlapMs        = 1500
 	liveForceMaxBufSecs     = 12
+	livePreRollWindows      = 12 // 12 * 512 = 6144 samples (~384ms) to preserve utterance onset before VAD triggers
+	livePreRollSamples      = livePreRollWindows * nativeVADWindow
 )
 
 // LiveForceSegmentSecs computes a safe forced-segmentation target in [3, 5]s
@@ -145,6 +147,8 @@ type liveStreamProcessor struct {
 	expectedSample   int64
 	vadBaseSample    int64
 	pending          []float32
+	preRollStart     int64
+	preRoll          []float32
 	speechActive     bool
 	speechStart      int64
 	speechBuf        []float32
@@ -261,6 +265,8 @@ func (p *liveStreamProcessor) flushAndReset(nextStart int64) error {
 	}
 	p.vad.Reset()
 	p.resetSpeechBuf()
+	p.preRoll = p.preRoll[:0]
+	p.preRollStart = nextStart
 	p.vadBaseSample = nextStart
 	p.expectedSample = nextStart
 	p.lastEmittedText = ""
@@ -277,6 +283,19 @@ func (p *liveStreamProcessor) resetSpeechBuf() {
 	p.speechNewSamples = 0
 }
 
+func (p *liveStreamProcessor) pushPreRoll(winStart int64, win []float32) {
+	if len(p.preRoll) == 0 {
+		p.preRollStart = winStart
+	}
+	p.preRoll = append(p.preRoll, win...)
+	if len(p.preRoll) > livePreRollSamples {
+		drop := len(p.preRoll) - livePreRollSamples
+		copy(p.preRoll, p.preRoll[drop:])
+		p.preRoll = p.preRoll[:livePreRollSamples]
+		p.preRollStart += int64(drop)
+	}
+}
+
 func (p *liveStreamProcessor) processWindow(winStart int64, win []float32) error {
 	p.vad.AcceptWaveform(win)
 	emitted, err := p.drainVADCount(0)
@@ -285,14 +304,40 @@ func (p *liveStreamProcessor) processWindow(winStart int64, win []float32) error
 	}
 	if emitted > 0 {
 		p.resetSpeechBuf()
+		p.preRoll = p.preRoll[:0]
 		return nil
 	}
 	if p.vad.Detected() {
 		if !p.speechActive {
 			p.speechActive = true
-			p.speechStart = winStart
-			p.speechBuf = append(p.speechBuf[:0], win...)
-			p.speechNewSamples = len(win)
+			// Prepend bounded pre-roll audio captured before VAD crossed
+			// min_speech_duration so opening words (e.g. "Good morning") are
+			// preserved when forced segmentation fires during continuous speech.
+			if len(p.preRoll) > 0 {
+				pre := p.preRoll
+				start := p.preRollStart
+				minStart := p.committedEndMs * nativeSampleRate / 1000
+				if start < minStart {
+					trim := int(min(int64(len(pre)), minStart-start))
+					pre = pre[trim:]
+					start += int64(trim)
+				}
+				if len(pre) > 0 {
+					p.speechStart = start
+					p.speechBuf = append(p.speechBuf[:0], pre...)
+					p.speechBuf = append(p.speechBuf, win...)
+					p.speechNewSamples = len(pre) + len(win)
+				} else {
+					p.speechStart = winStart
+					p.speechBuf = append(p.speechBuf[:0], win...)
+					p.speechNewSamples = len(win)
+				}
+				p.preRoll = p.preRoll[:0]
+			} else {
+				p.speechStart = winStart
+				p.speechBuf = append(p.speechBuf[:0], win...)
+				p.speechNewSamples = len(win)
+			}
 		} else {
 			p.speechBuf = append(p.speechBuf, win...)
 			p.speechNewSamples += len(win)
@@ -318,6 +363,8 @@ func (p *liveStreamProcessor) processWindow(winStart int64, win []float32) error
 				return err
 			}
 		}
+	} else {
+		p.pushPreRoll(winStart, win)
 	}
 	return nil
 }

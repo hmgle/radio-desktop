@@ -147,3 +147,60 @@ func TestNativeMP3IngestRejectsNonMP3ForFFmpegFallback(t *testing.T) {
 		t.Fatalf("expected ErrUnsupportedNativeFormat, got %v", err)
 	}
 }
+
+func TestNativeMP3IngestTimesOutWhenServerHangsAfter200(t *testing.T) {
+	unblock := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "audio/mpeg")
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-unblock:
+		}
+	}))
+	defer func() {
+		close(unblock)
+		srv.Close()
+	}()
+
+	start := time.Now()
+	_, err := StartNativeMP3Ingest(context.Background(), NativeMP3Config{
+		URL:          srv.URL + "/hang.mp3",
+		Tuning:       DefaultTuning(8, 60),
+		ProbeTimeout: 150 * time.Millisecond,
+	})
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatalf("expected timeout error when server sends 200 without audio")
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("probe took too long to time out: %v", elapsed)
+	}
+}
+
+func TestNativeMP3IngestBoundsProbeBytesOnGarbageStream(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "audio/mpeg")
+		w.WriteHeader(http.StatusOK)
+		garbage := bytes.Repeat([]byte("NOT_MP3_DATA_"), 4096)
+		for i := 0; i < 64; i++ {
+			if _, err := w.Write(garbage); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	_, err := StartNativeMP3Ingest(context.Background(), NativeMP3Config{
+		URL:           srv.URL + "/garbage.mp3",
+		Tuning:        DefaultTuning(8, 60),
+		ProbeTimeout:  2 * time.Second,
+		ProbeMaxBytes: 32 * 1024,
+	})
+	if err == nil {
+		t.Fatalf("expected error on non-MP3 garbage stream")
+	}
+}

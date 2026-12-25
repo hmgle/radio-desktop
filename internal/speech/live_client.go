@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	liveFeedQueueSize    = 24
+	liveFeedQueueSize    = 160 // ~5.1s of 512-sample (32ms) frames for smooth cold-start catch-up
 	liveWriteTimeoutHint = 2 * time.Second
 )
 
@@ -195,6 +195,25 @@ func spawnLiveRecognizer(ctx context.Context, cmd *exec.Cmd, lock *ResourceLock,
 	go rec.writerLoop()
 	go rec.readerLoop(rawEvents)
 	return rec, nil
+}
+
+// FeedContext enqueues 16 kHz mono float32 samples with bounded backpressure
+// on the caller's dedicated ASR goroutine (never called from playback). This
+// prevents cold-start bursts from dropping the opening utterance while still
+// exiting immediately on context cancellation or Close().
+func (r *LiveRecognizer) FeedContext(ctx context.Context, startSample16k uint64, samples []float32) bool {
+	if r == nil || r.closed.Load() || len(samples) == 0 {
+		return false
+	}
+	cp := make([]float32, len(samples))
+	copy(cp, samples)
+	pkt := liveFeedPacket{startSample: startSample16k, samples: cp}
+	select {
+	case r.feedCh <- pkt:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // Feed enqueues 16 kHz mono float32 samples with their absolute sample offset.

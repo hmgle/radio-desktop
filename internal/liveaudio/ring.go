@@ -158,6 +158,7 @@ type SharedRing struct {
 	metas              []metaEntry
 	baseMeta           *metaEntry
 	probeMetaAmbiguous bool
+	waiters            int
 	notifyCh           chan struct{}
 }
 
@@ -177,8 +178,12 @@ func NewSharedRing(capacityFrames int64) *SharedRing {
 
 func (r *SharedRing) broadcastLocked() {
 	r.cond.Broadcast()
-	close(r.notifyCh)
-	r.notifyCh = make(chan struct{})
+	// Allocate a fresh notification channel only when at least one reader is
+	// actually waiting, avoiding per-write channel churn on steady-state pushes.
+	if r.waiters > 0 {
+		close(r.notifyCh)
+		r.notifyCh = make(chan struct{})
+	}
 }
 
 // PushStereoFloat32 appends complete interleaved stereo frames to the ring.
@@ -404,6 +409,7 @@ func (r *SharedRing) ReadFrames(cursor int64, dst []float32, maxFrames int, wait
 			r.mu.Unlock()
 			return ReadResult{Status: ReadTimeout}
 		}
+		r.waiters++
 		ch := r.notifyCh
 		r.mu.Unlock()
 
@@ -422,5 +428,8 @@ func (r *SharedRing) ReadFrames(cursor int64, dst []float32, maxFrames int, wait
 		case <-ch:
 		case <-timer.C:
 		}
+		r.mu.Lock()
+		r.waiters--
+		r.mu.Unlock()
 	}
 }

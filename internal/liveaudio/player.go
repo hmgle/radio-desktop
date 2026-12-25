@@ -227,32 +227,43 @@ func (p *DelayedPlayer) Resume() {
 	}
 }
 
-// JumpToLive catches playback up to targetDelaySecs behind the live edge.
+// JumpToLive catches playback up to targetDelaySecs behind the live edge by
+// rebuilding the audio backend and decoder at the target ring frame so mygo's
+// ~1s internal prebuffer of stale audio is discarded immediately and the
+// subtitle clock matches what is actually heard.
 func (p *DelayedPlayer) JumpToLive() error {
+	snap := p.ring.Snapshot()
+	targetDelayFrames := p.tuning.DelayFrames()
+	target := max(snap.OldestFrame, snap.WrittenFrames-targetDelayFrames)
+
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
 		return errors.New("liveaudio: player closed")
 	}
-	dec := p.decoder
-	b := p.backend
-	wasPaused := p.paused
-	if dec == nil {
+	oldDec := p.decoder
+	oldBackend := p.backend
+	if !p.started {
 		p.paused = false
 		p.mu.Unlock()
 		return nil
 	}
+	newDec := NewRingDecoder(p.ring, target, targetDelayFrames, p.onOverflow)
+	newBackend := p.newBackend(newDec)
+	newBackend.SetVolume(p.effectiveVolumeLocked())
+	newBackend.Play()
+	p.decoder = newDec
+	p.backend = newBackend
 	p.paused = false
+	p.originFrame = target
+	p.lastRingFrame = target
 	p.mu.Unlock()
 
-	target := dec.JumpToLive()
-	p.mu.Lock()
-	if target > p.lastRingFrame {
-		p.lastRingFrame = target
+	if oldDec != nil {
+		_ = oldDec.Close()
 	}
-	p.mu.Unlock()
-	if wasPaused && b != nil {
-		b.Play()
+	if oldBackend != nil {
+		oldBackend.Close()
 	}
 	return nil
 }

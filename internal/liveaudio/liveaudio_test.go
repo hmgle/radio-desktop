@@ -272,11 +272,16 @@ func TestDelayedPlayerPrebufferPauseOverflowAndJumpToLive(t *testing.T) {
 	}
 
 	// Push 6 more seconds, then JumpToLive.
+	// JumpToLive must rebuild the audio backend to flush stale prebuffered audio.
+	prevBackend := created
 	for i := 0; i < 6; i++ {
 		ring.PushStereoFloat32(make([]float32, PlaybackRate*2))
 	}
 	if err := player.JumpToLive(); err != nil {
 		t.Fatalf("JumpToLive failed: %v", err)
+	}
+	if created == prevBackend || !prevBackend.closed {
+		t.Fatalf("expected JumpToLive to rebuild backend and close stale prebuffered backend")
 	}
 	if err := created.pump(PlaybackRate / 2); err != nil {
 		t.Fatalf("pump after JumpToLive failed: %v", err)

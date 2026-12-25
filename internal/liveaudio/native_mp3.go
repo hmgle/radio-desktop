@@ -22,16 +22,20 @@ import (
 var ErrUnsupportedNativeFormat = errors.New("liveaudio: format unsupported by native MP3 decoder")
 
 const (
-	maxICYMetaIntBytes   = 16 << 20
-	nativeMP3BurstMargin = 2 * time.Second
+	maxICYMetaIntBytes     = 16 << 20
+	nativeMP3BurstMargin   = 2 * time.Second
+	defaultMP3ProbeTimeout = 10 * time.Second
+	defaultMP3ProbeMaxByte = 512 * 1024 // cap bytes scanned before first valid MP3 frame
 )
 
 // NativeMP3Config configures a zero-dependency pure-Go MP3 live ingest.
 type NativeMP3Config struct {
-	URL       string
-	UserAgent string
-	Transport *http.Transport
-	Tuning    Tuning
+	URL           string
+	UserAgent     string
+	Transport     *http.Transport
+	Tuning        Tuning
+	ProbeTimeout  time.Duration // optional override for first-frame probe timeout
+	ProbeMaxBytes int64         // optional override for max bytes scanned during probe
 }
 
 // NativeMP3Ingest decodes live MP3 streams directly in Go without FFmpeg,
@@ -116,11 +120,43 @@ func StartNativeMP3Ingest(parent context.Context, cfg NativeMP3Config) (*NativeM
 		})
 	}
 
+	probeTimeout := cfg.ProbeTimeout
+	if probeTimeout <= 0 {
+		probeTimeout = defaultMP3ProbeTimeout
+	}
+	probeMaxBytes := cfg.ProbeMaxBytes
+	if probeMaxBytes <= 0 {
+		probeMaxBytes = defaultMP3ProbeMaxByte
+	}
+
+	// Bound first-frame probing by both wall-clock timeout and byte budget so a
+	// server that responds 200 OK without sending valid MP3 frames cannot hang
+	// mp3.NewDecoder forever before the playback watchdog starts.
+	probeReader := newProbeBudgetReader(audioSrc, probeMaxBytes)
+	probeTimedOut := false
+	var probeMu sync.Mutex
+	probeTimer := time.AfterFunc(probeTimeout, func() {
+		probeMu.Lock()
+		probeTimedOut = true
+		probeMu.Unlock()
+		cancel()
+		_ = resp.Body.Close()
+	})
+
 	// Hide any io.Seeker implementation so go-mp3 operates strictly in streaming mode.
-	dec, err := mp3.NewDecoder(struct{ io.Reader }{audioSrc})
+	dec, err := mp3.NewDecoder(struct{ io.Reader }{probeReader})
+	probeTimer.Stop()
+	probeReader.disableBudget()
+
 	if err != nil {
 		_ = resp.Body.Close()
 		cancel()
+		probeMu.Lock()
+		timedOut := probeTimedOut
+		probeMu.Unlock()
+		if timedOut {
+			return nil, fmt.Errorf("liveaudio: native MP3 first-frame probe timed out after %s", probeTimeout)
+		}
 		return nil, fmt.Errorf("%w: %v", ErrUnsupportedNativeFormat, err)
 	}
 	srcRate := dec.SampleRate()
@@ -269,6 +305,52 @@ func looksLikeNativeMP3ContentType(raw string) bool {
 	default:
 		return false
 	}
+}
+
+// probeBudgetReader caps total bytes read during initial MP3 frame probing,
+// then switches to unlimited pass-through once decoding begins.
+type probeBudgetReader struct {
+	src       io.Reader
+	mu        sync.Mutex
+	budgeting bool
+	remaining int64
+}
+
+func newProbeBudgetReader(src io.Reader, maxBytes int64) *probeBudgetReader {
+	return &probeBudgetReader{
+		src:       src,
+		budgeting: maxBytes > 0,
+		remaining: maxBytes,
+	}
+}
+
+func (r *probeBudgetReader) disableBudget() {
+	r.mu.Lock()
+	r.budgeting = false
+	r.mu.Unlock()
+}
+
+func (r *probeBudgetReader) Read(p []byte) (int, error) {
+	r.mu.Lock()
+	budgeting := r.budgeting
+	rem := r.remaining
+	r.mu.Unlock()
+	if !budgeting {
+		return r.src.Read(p)
+	}
+	if rem <= 0 {
+		return 0, ErrUnsupportedNativeFormat
+	}
+	if int64(len(p)) > rem {
+		p = p[:rem]
+	}
+	n, err := r.src.Read(p)
+	if n > 0 {
+		r.mu.Lock()
+		r.remaining -= int64(n)
+		r.mu.Unlock()
+	}
+	return n, err
 }
 
 // icyDemuxReader strips in-band ICY metadata blocks every metaint audio bytes
