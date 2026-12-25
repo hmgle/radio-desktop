@@ -588,6 +588,41 @@ func TestLiveStreamProcessorForcedCutHoldbackPreservesBoundaryWordAndHandlesJitt
 	if len(repCues) != 1 || repCues[0].Text != "非常好" {
 		t.Fatalf("expected legitimate repetition '非常好' preserved, got %+v", repCues)
 	}
+
+	// When overlapLimit == 0 (all tokens start strictly after overlapEndMs+60ms),
+	// alignment must NOT expand past index 0 and strip new speech outside the
+	// shared audio window (both single-token and multi-subword words).
+	noOvSingle := decodedResult{
+		text:       "very good",
+		tokens:     []string{"very", " good"},
+		timestamps: []float32{0.90, 1.30},
+	}
+	noOvSingleCues, _, _ := clipAndSplitLiveResultWithHoldback(4400, 6400, 4700, 5000, 0, 8000, "very", noOvSingle)
+	if len(noOvSingleCues) != 1 || noOvSingleCues[0].Text != "very good" {
+		t.Fatalf("expected non-overlapping 'very good' preserved when overlapLimit==0, got %+v", noOvSingleCues)
+	}
+
+	noOvSubword := decodedResult{
+		text:       "radio news",
+		tokens:     []string{"ra", "dio", " news"},
+		timestamps: []float32{0.93, 1.20, 1.50},
+	}
+	noOvSubwordCues, _, _ := clipAndSplitLiveResultWithHoldback(4400, 6400, 4700, 5000, 0, 8000, "radio", noOvSubword)
+	if len(noOvSubwordCues) != 1 || noOvSubwordCues[0].Text != "radio news" {
+		t.Fatalf("expected non-overlapping subword 'radio news' preserved when overlapLimit==0, got %+v", noOvSubwordCues)
+	}
+
+	// Control: when "very" actually falls inside the overlap (0.2s -> 4600ms <= 5000ms),
+	// it must still be trimmed to "good".
+	inOvSingle := decodedResult{
+		text:       "very good",
+		tokens:     []string{"very", " good"},
+		timestamps: []float32{0.20, 1.30},
+	}
+	inOvSingleCues, _, _ := clipAndSplitLiveResultWithHoldback(4400, 6400, 4700, 5000, 0, 8000, "very", inOvSingle)
+	if len(inOvSingleCues) != 1 || inOvSingleCues[0].Text != "good" {
+		t.Fatalf("expected overlapping 'very' at 4600ms trimmed to 'good', got %+v", inOvSingleCues)
+	}
 }
 
 func TestLiveStreamProcessorPreservesPendingTailWhenNextDecodeEmptyOrSkipsWindow(t *testing.T) {

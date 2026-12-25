@@ -884,11 +884,11 @@ func alignOverlapKeepIdx(
 			break
 		}
 	}
-	for overlapLimit < n && !isWordSafeBoundary(tokens, overlapLimit) {
-		overlapLimit++
-	}
 	if overlapLimit == 0 {
 		return tsKeep
+	}
+	for overlapLimit < n && !isWordSafeBoundary(tokens, overlapLimit) {
+		overlapLimit++
 	}
 
 	prevRunes, prevStartOK := extractContentRunes(prevText)
