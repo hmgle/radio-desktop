@@ -251,13 +251,22 @@ func (p *liveStreamProcessor) Finish() error {
 	if err := p.drainVAD(p.expectedSample); err != nil {
 		return err
 	}
-	// If forced segmentation held trailing speech not emitted by VAD, decode it now.
-	if p.speechActive && p.speechNewSamples > nativeSampleRate/4 {
-		if err := p.decodeRange(p.speechStart, p.speechBuf, p.committedEndMs); err != nil {
-			return err
+	// If forced segmentation held trailing speech not emitted by VAD, decode
+	// only when speechBuf extends meaningfully past what VAD Flush already
+	// committed (avoiding double-decoding the same final utterance).
+	if p.speechActive && len(p.speechBuf) > 0 {
+		bufEndMs := (p.speechStart + int64(len(p.speechBuf))) * 1000 / nativeSampleRate
+		if bufEndMs-p.committedEndMs > 250 {
+			if err := p.decodeRange(p.speechStart, p.speechBuf, p.committedEndMs); err != nil {
+				return err
+			}
+			if bufEndMs > p.committedEndMs {
+				p.committedEndMs = bufEndMs
+			}
 		}
 	}
 	p.resetSpeechBuf()
+	p.clearOverlapPrefix()
 	return p.emit(workerEvent{Type: "done"})
 }
 
@@ -501,10 +510,13 @@ func (p *liveStreamProcessor) decodeRange(startSample int64, samples []float32, 
 		if effectiveClip < segStartMs {
 			effectiveClip = segStartMs
 		}
-		cues := clipAndSplitLiveResult(segStartMs, segEndMs, effectiveClip, p.maxSegDurMs, p.lastEmittedText, res)
-		// If this segment immediately follows a forced cut whose boundary landed
-		// mid-word, strip a duplicated leading word against the prior forced tail.
-		if p.afterForcedCut && len(cues) > 0 && segStartMs <= clipStartMs+250 {
+		cues, clippedByTimestamps := clipAndSplitLiveResult(segStartMs, segEndMs, effectiveClip, p.maxSegDurMs, p.lastEmittedText, res)
+		// When token timestamps already trimmed the overlap audio (clippedByTimestamps=true),
+		// trust the timestamp cut and never apply text suffix/prefix dedup, which
+		// would wrongly strip legitimate repeated words (e.g. "非常" + "非常非常好").
+		// Only apply one-shot text dedup when timestamps did not perform an overlap
+		// cut (e.g. timestamp-less model or immediate post-forced-cut natural segment).
+		if p.afterForcedCut && !clippedByTimestamps && len(cues) > 0 && segStartMs <= clipStartMs+250 {
 			if deduped := dedupOverlapText(p.lastEmittedText, cues[0].Text); deduped != cues[0].Text {
 				if HasSpeechContent(deduped) {
 					cues[0].Text = deduped
@@ -539,17 +551,19 @@ func (p *liveStreamProcessor) decodeRange(startSample int64, samples []float32, 
 // clipAndSplitLiveResult removes overlap-prefix tokens that belong before
 // clipStartMs using reliable per-token timestamps (safe for CJK without spaces),
 // falling back to text overlap deduplication when token timestamps are absent.
+// The second return value reports whether reliable per-token timestamps already
+// performed the overlap cut.
 func clipAndSplitLiveResult(
 	segStartMs, segEndMs, clipStartMs, maxDurMs int64,
 	prevText string,
 	res decodedResult,
-) []Segment {
+) ([]Segment, bool) {
 	fullText := CleanText(res.text)
 	if !HasSpeechContent(fullText) || segEndMs <= segStartMs {
-		return nil
+		return nil, false
 	}
 	if clipStartMs <= segStartMs {
-		return splitSegmentByTimestamps(segStartMs, segEndMs, maxDurMs, res)
+		return splitSegmentByTimestamps(segStartMs, segEndMs, maxDurMs, res), false
 	}
 
 	segDurSecs := float64(segEndMs-segStartMs) / 1000.0
@@ -566,11 +580,9 @@ func clipAndSplitLiveResult(
 			}
 		}
 		if keepIdx >= n {
-			return nil
+			return nil, true
 		}
 		for keepIdx > 0 && !isWordSafeBoundary(res.tokens, keepIdx) {
-			// Prefer advancing to the next word boundary if still in overlap margin,
-			// otherwise step back to keep the word intact.
 			if keepIdx+1 < n && isWordSafeBoundary(res.tokens, keepIdx+1) {
 				keepIdx++
 				break
@@ -580,7 +592,7 @@ func clipAndSplitLiveResult(
 		trimmedTokens := res.tokens[keepIdx:]
 		trimmedText := CleanText(strings.Join(trimmedTokens, ""))
 		if !HasSpeechContent(trimmedText) {
-			return nil
+			return nil, true
 		}
 		newStartMs := max(clipStartMs, segStartMs+int64(math.Round(float64(res.timestamps[keepIdx])*1000.0)))
 		if newStartMs >= segEndMs {
@@ -599,21 +611,21 @@ func clipAndSplitLiveResult(
 			text:       trimmedText,
 			tokens:     trimmedTokens,
 			timestamps: newTS,
-		})
+		}), true
 	}
 
 	// Fallback for models without per-token timestamps: strip matching overlap
 	// prefix against prevText and clamp start to clipStartMs.
 	deduped := dedupOverlapText(prevText, fullText)
 	if !HasSpeechContent(deduped) {
-		return nil
+		return nil, false
 	}
 	startMs := min(clipStartMs, segEndMs-1)
 	return []Segment{{
 		StartMs: startMs,
 		EndMs:   segEndMs,
 		Text:    deduped,
-	}}
+	}}, false
 }
 
 // dedupOverlapText removes a leading prefix of next that duplicates a trailing

@@ -36,9 +36,9 @@ func TestClipAndSplitLiveResultTokenTimestampsCJKAndEnglish(t *testing.T) {
 		tokens:     []string{"今", "天", "新", "闻", "播", "报", "开", "始", "。"},
 		timestamps: []float32{0.10, 0.35, 0.70, 1.05, 1.50, 2.00, 2.60, 3.20, 3.60},
 	}
-	cues := clipAndSplitLiveResult(4400, 9400, 5000, 8000, "今天", cjkRes)
-	if len(cues) != 1 {
-		t.Fatalf("expected 1 CJK cue, got %+v", cues)
+	cues, usedTS := clipAndSplitLiveResult(4400, 9400, 5000, 8000, "今天", cjkRes)
+	if !usedTS || len(cues) != 1 {
+		t.Fatalf("expected 1 CJK cue with usedTS=true, got usedTS=%v %+v", usedTS, cues)
 	}
 	if cues[0].Text != "新闻播报开始。" {
 		t.Fatalf("expected CJK overlap trimmed cleanly, got %q", cues[0].Text)
@@ -53,9 +53,9 @@ func TestClipAndSplitLiveResultTokenTimestampsCJKAndEnglish(t *testing.T) {
 		tokens:     []string{"hello", " world", " news", " today"},
 		timestamps: []float32{0.10, 0.45, 0.90, 1.50},
 	}
-	enCues := clipAndSplitLiveResult(4400, 7400, 5000, 8000, "hello world", enRes)
-	if len(enCues) != 1 || enCues[0].Text != "news today" {
-		t.Fatalf("expected English cue 'news today', got %+v", enCues)
+	enCues, enUsedTS := clipAndSplitLiveResult(4400, 7400, 5000, 8000, "hello world", enRes)
+	if !enUsedTS || len(enCues) != 1 || enCues[0].Text != "news today" {
+		t.Fatalf("expected English cue 'news today' (usedTS=true), got usedTS=%v %+v", enUsedTS, enCues)
 	}
 }
 
@@ -64,9 +64,9 @@ func TestClipAndSplitLiveResultFallbackDedupWithoutTimestamps(t *testing.T) {
 	res := decodedResult{
 		text: "welcome to the BBC World Service newsroom",
 	}
-	cues := clipAndSplitLiveResult(4400, 9400, 5000, 8000, "Good morning and welcome to the", res)
-	if len(cues) != 1 {
-		t.Fatalf("expected 1 cue, got %+v", cues)
+	cues, usedTS := clipAndSplitLiveResult(4400, 9400, 5000, 8000, "Good morning and welcome to the", res)
+	if usedTS || len(cues) != 1 {
+		t.Fatalf("expected 1 cue (usedTS=false), got usedTS=%v %+v", usedTS, cues)
 	}
 	if cues[0].Text != "BBC World Service newsroom" {
 		t.Fatalf("expected deduped text 'BBC World Service newsroom', got %q", cues[0].Text)
@@ -74,9 +74,9 @@ func TestClipAndSplitLiveResultFallbackDedupWithoutTimestamps(t *testing.T) {
 
 	// CJK fallback dedup.
 	cjkRes := decodedResult{text: "世界新闻现在开始播报"}
-	cjkCues := clipAndSplitLiveResult(4400, 9400, 5000, 8000, "欢迎收听世界新闻", cjkRes)
-	if len(cjkCues) != 1 || cjkCues[0].Text != "现在开始播报" {
-		t.Fatalf("expected CJK fallback dedup '现在开始播报', got %+v", cjkCues)
+	cjkCues, cjkUsedTS := clipAndSplitLiveResult(4400, 9400, 5000, 8000, "欢迎收听世界新闻", cjkRes)
+	if cjkUsedTS || len(cjkCues) != 1 || cjkCues[0].Text != "现在开始播报" {
+		t.Fatalf("expected CJK fallback dedup '现在开始播报', got usedTS=%v %+v", cjkUsedTS, cjkCues)
 	}
 }
 
@@ -394,5 +394,101 @@ func TestLiveStreamProcessorNoGhostDecodeDuringSilenceAfterForcedCut(t *testing.
 	}
 	if segs[0].Text != "Good morning and welcome to the radio station about." {
 		t.Fatalf("unexpected segment text: %q", segs[0].Text)
+	}
+}
+
+func TestLiveStreamProcessorTimestampClipPreservesLegitimateRepetition(t *testing.T) {
+	// After a forced cut ending with "非常", the next slice starts at 4400ms with
+	// clip=5000ms and decodes "非常非常好" with reliable per-token timestamps.
+	// Timestamp clipping trims the first "非常" (4450ms, 4700ms) leaving "非常好".
+	// Text dedup MUST NOT run a second time and strip the real second "非常".
+	dec := &captureDecoder{
+		results: []decodedResult{
+			{
+				text:       "非常非常好",
+				tokens:     []string{"非", "常", "非", "常", "好"},
+				timestamps: []float32{0.05, 0.30, 0.85, 1.10, 1.45},
+			},
+		},
+	}
+	var segs []workerEvent
+	proc := newLiveStreamProcessor(&fakeLiveVAD{}, dec, 5, 600, 8, func(ev workerEvent) error {
+		if ev.Type == "segment" {
+			segs = append(segs, ev)
+		}
+		return nil
+	})
+	proc.lastEmittedText = "非常"
+	proc.afterForcedCut = true
+
+	audio := make([]float32, 2*nativeSampleRate)
+	for i := range audio {
+		audio[i] = 0.2
+	}
+	startSample := int64(4400 * nativeSampleRate / 1000)
+	if err := proc.decodeRange(startSample, audio, 5000); err != nil {
+		t.Fatalf("decodeRange failed: %v", err)
+	}
+	if len(segs) != 1 {
+		t.Fatalf("expected 1 segment, got %+v", segs)
+	}
+	if segs[0].Text != "非常好" {
+		t.Fatalf("expected timestamp clip to preserve legitimate repetition '非常好', got %q", segs[0].Text)
+	}
+}
+
+func TestLiveStreamProcessorFinishDoesNotDoubleDecodeFlushedVADSegment(t *testing.T) {
+	// Feed 2.048s (64 * 512 samples) of non-zero speech with VAD detecting but
+	// not emitting until Finish() calls vad.Flush(). Finish() must decode that
+	// tail ONCE via drainVAD, not a second time via speechBuf fallback.
+	const totalSamples = 64 * nativeVADWindow
+	vad := &delayedTriggerVAD{triggerAfter: 0}
+	dec := &captureDecoder{
+		results: []decodedResult{
+			{
+				text:       "Final words.",
+				tokens:     []string{"Final", " words", "."},
+				timestamps: []float32{0.1, 0.8, 1.4},
+			},
+			{
+				text:       "Final words!",
+				tokens:     []string{"Final", " words", "!"},
+				timestamps: []float32{0.1, 0.8, 1.4},
+			},
+		},
+	}
+	var segs []workerEvent
+	proc := newLiveStreamProcessor(vad, dec, 5, 600, 8, func(ev workerEvent) error {
+		if ev.Type == "segment" {
+			segs = append(segs, ev)
+		}
+		return nil
+	})
+
+	chunk := make([]float32, nativeVADWindow)
+	for i := range chunk {
+		chunk[i] = 0.2
+	}
+	for i := 0; i < 64; i++ {
+		if err := proc.Feed(int64(i*nativeVADWindow), chunk); err != nil {
+			t.Fatalf("Feed failed: %v", err)
+		}
+	}
+
+	// Simulate Silero VAD Flush() producing the complete [0, totalSamples) segment.
+	flushed := make([]float32, totalSamples)
+	for i := range flushed {
+		flushed[i] = 0.2
+	}
+	vad.pendingEmit = []vadSegment{{start: 0, samples: flushed}}
+
+	if err := proc.Finish(); err != nil {
+		t.Fatalf("Finish failed: %v", err)
+	}
+	if len(dec.lengths) != 1 {
+		t.Fatalf("expected Finish to decode flushed tail once, got %d decodes (%v)", len(dec.lengths), dec.lengths)
+	}
+	if len(segs) != 1 || segs[0].Text != "Final words." {
+		t.Fatalf("expected 1 segment 'Final words.', got %+v", segs)
 	}
 }
