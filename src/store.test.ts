@@ -70,6 +70,13 @@ vi.mock("./mygo", () => ({
     resolveDeepLink: vi.fn(),
     resolveConfirmedPodcastEpisode: vi.fn(),
     podcastPlayEpisodeAt: vi.fn(),
+    updateSettings: vi.fn().mockImplementation(async (patch: Record<string, unknown>) => patch),
+    getLiveSubtitleSnapshot: vi.fn().mockResolvedValue(null),
+    startLiveSubtitlePlayback: vi.fn(),
+    stopLiveSubtitlePlayback: vi.fn().mockResolvedValue(undefined),
+    setLiveSubtitleVolume: vi.fn().mockResolvedValue(undefined),
+    toggleLiveSubtitlePause: vi.fn(),
+    jumpLiveSubtitleToLive: vi.fn(),
   },
   events: Object.fromEntries(
     [
@@ -89,6 +96,9 @@ vi.mock("./mygo", () => ({
       "podcastBookmarksChanged",
       "podcastChanged",
       "podcastDownloadProgress",
+      "liveSubtitleState",
+      "liveSubtitleCues",
+      "liveSubtitleTranslation",
     ].map((name) => [name, { on: vi.fn() }]),
   ),
 }));
@@ -1227,5 +1237,119 @@ describe("podcast progress persistence and playback intent races", () => {
     await useRadio.getState().playTransientPodcastEpisode(req);
     expect(useRadio.getState().podcastEphemeral).toBe(false);
     expect(useRadio.getState().episode?.id).toBe("local-ep-1");
+  });
+
+  it("with init() subscriptions active, preserves live station A on pre-handoff failure, rolls back failed start without clobbering newer sessions, and honors pause during exitLiveSubtitles", async () => {
+    const { Service, events } = await import("./mygo");
+    const { player } = await import("./player");
+    const { useRadio } = await import("./store");
+    const { defaultSettings, useSettings } = await import("./settings");
+    const { EMPTY_LIVE_STATE, useLiveSubtitles } = await import("./stores/liveSubtitles");
+
+    vi.mocked(Service.getStatus).mockResolvedValue({
+      volume: 80,
+      lastSource: "all",
+      lastStationUUID: "",
+      lastMediaKind: "radio",
+      lastEpisodeId: "",
+      podcastSpeed: 1,
+      lastSyncAt: 0,
+      catalogSize: 0,
+      syncing: false,
+    });
+    vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
+    vi.mocked(Service.reportPlaybackState).mockResolvedValue(undefined);
+    vi.mocked(Service.getSettings).mockResolvedValue({
+      ...defaultSettings,
+      liveSubtitleEnabled: true,
+      subtitleShowBar: true,
+    });
+    vi.mocked(Service.updateSettings).mockImplementation(async (patch) => ({
+      ...useSettings.getState().value,
+      ...patch,
+    }));
+
+    await useRadio.getState().init();
+    useSettings.setState({
+      value: { ...defaultSettings, liveSubtitleEnabled: true, subtitleShowBar: true },
+      ready: true,
+    });
+
+    const stationA = { stationuuid: "st-a", name: "Station A", url: "https://example.test/a.mp3" } as Station;
+    const stationB = { stationuuid: "st-b", name: "Station B", url: "https://example.test/b.mp3" } as Station;
+    const onLiveState = vi.mocked(events.liveSubtitleState.on).mock.calls[0]![0];
+
+    // Boot station A into playing live-subtitle session 8.
+    vi.mocked(Service.playStation).mockResolvedValueOnce({
+      sessionId: 8,
+      station: stationA,
+      candidates: [stationA.url],
+    } as PlayInfo);
+    vi.mocked(Service.startLiveSubtitlePlayback).mockResolvedValueOnce({
+      state: { ...EMPTY_LIVE_STATE, revision: 1, sessionId: 8, stationUuid: "st-a", active: true, state: "connecting" },
+      cues: [],
+      translations: {},
+    });
+    await useRadio.getState().playStation(stationA);
+    onLiveState({ ...EMPTY_LIVE_STATE, revision: 2, sessionId: 8, stationUuid: "st-a", active: true, state: "playing" });
+    expect(useRadio.getState().playState).toBe("playing");
+    expect(useRadio.getState().sessionId).toBe(8);
+
+    // 1. Pre-handoff failure when switching to B must preserve station A session 8 playing.
+    vi.mocked(Service.playStation).mockRejectedValueOnce(new Error("radio:noPlayableURL"));
+    await useRadio.getState().playStation(stationB);
+    expect(useRadio.getState().station?.stationuuid).toBe("st-a");
+    expect(useRadio.getState().sessionId).toBe(8);
+    expect(useRadio.getState().playState).toBe("playing");
+    expect(useLiveSubtitles.getState().state.sessionId).toBe(8);
+    expect(useLiveSubtitles.getState().state.active).toBe(true);
+
+    // 2. Post-handoff startLiveSubtitlePlayback rejection must roll back both stores out of connecting.
+    vi.mocked(Service.playURL).mockResolvedValueOnce({
+      sessionId: 9,
+      station: { ...stationB, stationuuid: "", name: "example.test" },
+      candidates: [stationB.url],
+    } as PlayInfo);
+    vi.mocked(Service.startLiveSubtitlePlayback).mockRejectedValueOnce(new Error("radio:staleSession"));
+    await expect(useRadio.getState().playURL(stationB.url)).rejects.toThrow("radio:staleSession");
+    expect(useLiveSubtitles.getState().state.active).toBe(false);
+    expect(useLiveSubtitles.getState().state.state).toBe("failed");
+    expect(useRadio.getState().playState).toBe("failed");
+    expect(useRadio.getState().sessionId).toBe(0);
+
+    // Stale start rejection must NOT roll back a newer session 10.
+    let rejectStale!: (err: Error) => void;
+    vi.mocked(Service.startLiveSubtitlePlayback)
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectStale = reject; }))
+      .mockResolvedValueOnce({
+        state: { ...EMPTY_LIVE_STATE, revision: 1, sessionId: 10, stationUuid: "st-a", active: true, state: "playing" },
+        cues: [],
+        translations: {},
+      });
+    vi.mocked(Service.playStation)
+      .mockResolvedValueOnce({ sessionId: 9, station: stationB, candidates: [stationB.url] } as PlayInfo)
+      .mockResolvedValueOnce({ sessionId: 10, station: stationA, candidates: [stationA.url] } as PlayInfo);
+    const stalePlay = useRadio.getState().playStation(stationB);
+    await vi.waitFor(() => expect(rejectStale).toBeTypeOf("function"));
+    await useRadio.getState().playStation(stationA);
+    rejectStale(new Error("radio:staleSession"));
+    await stalePlay;
+    expect(useLiveSubtitles.getState().state.sessionId).toBe(10);
+    expect(useLiveSubtitles.getState().state.active).toBe(true);
+    expect(useRadio.getState().sessionId).toBe(10);
+    expect(useRadio.getState().playState).toBe("playing");
+
+    // 3. Pause command arriving while exitLiveSubtitles awaits stopLiveSubtitlePlayback must prevent WebView play.
+    const stopGate = deferred<void>();
+    vi.mocked(Service.stopLiveSubtitlePlayback).mockReturnValueOnce(stopGate.promise);
+    vi.mocked(player.play).mockClear();
+    const exitP = useRadio.getState().exitLiveSubtitles();
+    await vi.waitFor(() => expect(Service.stopLiveSubtitlePlayback).toHaveBeenCalledWith(10));
+    useRadio.getState().handleUICommand("pause");
+    expect(useRadio.getState().playState).toBe("paused");
+    stopGate.resolve();
+    await exitP;
+    expect(useRadio.getState().playState).toBe("paused");
+    expect(player.play).not.toHaveBeenCalled();
   });
 });

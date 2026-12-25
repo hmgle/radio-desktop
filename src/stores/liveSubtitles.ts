@@ -8,7 +8,34 @@ import {
   type LiveSubtitleTranslationEvent,
   type PodcastTranscriptCue,
 } from "../mygo";
+import { computeCueKey } from "../utils/subtitles";
 import { usePlaybackTime } from "./playbackTime";
+
+const MAX_LIVE_TRANSLATIONS = 1200;
+
+function pruneTranslationsToCues(
+  translations: Record<string, string>,
+  cues: PodcastTranscriptCue[],
+): Record<string, string> {
+  const keys = Object.keys(translations);
+  if (keys.length === 0) return translations;
+  if (cues.length === 0) return {};
+  const keep = new Set<string>();
+  for (let i = 0; i < cues.length; i++) {
+    keep.add(computeCueKey(cues[i]!));
+  }
+  let changed = false;
+  const next: Record<string, string> = {};
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i]!;
+    if (keep.has(k)) {
+      next[k] = translations[k]!;
+    } else {
+      changed = true;
+    }
+  }
+  return changed ? next : translations;
+}
 
 export const EMPTY_LIVE_STATE: LiveSubtitleState = {
   revision: 0,
@@ -154,9 +181,11 @@ export const useLiveSubtitles = create<LiveSubtitlesStore>((set, get) => ({
       return;
     }
     if (ev.reset) {
+      const nextCues = ev.cues ?? [];
       set({
-        cues: ev.cues ?? [],
+        cues: nextCues,
         cuesVersion: cur.cuesVersion + 1,
+        translations: pruneTranslationsToCues(cur.translations, nextCues),
       });
       return;
     }
@@ -173,15 +202,36 @@ export const useLiveSubtitles = create<LiveSubtitlesStore>((set, get) => ({
       return;
     }
     if (ev.reset) {
+      const base = ev.entries ?? {};
       set({
-        translations: ev.entries ?? {},
+        translations: cur.cues.length > 0 ? pruneTranslationsToCues(base, cur.cues) : base,
         translationPackId: ev.packId ?? "",
       });
       return;
     }
     if (!ev.entries || Object.keys(ev.entries).length === 0) return;
+    // Ignore late translations for cues already trimmed out of the active window
+    // while keeping translations for all cues currently retained in memory.
+    const validKeys = new Set<string>();
+    for (let i = 0; i < cur.cues.length; i++) {
+      validKeys.add(computeCueKey(cur.cues[i]!));
+    }
+    let added = false;
+    let merged: Record<string, string> = cur.translations;
+    for (const [k, v] of Object.entries(ev.entries)) {
+      if (validKeys.size > 0 && !validKeys.has(k)) continue;
+      if (merged === cur.translations) {
+        merged = { ...cur.translations };
+      }
+      merged[k] = v;
+      added = true;
+    }
+    if (!added) return;
+    if (Object.keys(merged).length > MAX_LIVE_TRANSLATIONS) {
+      merged = pruneTranslationsToCues(merged, cur.cues);
+    }
     set({
-      translations: { ...cur.translations, ...ev.entries },
+      translations: merged,
       translationPackId: ev.packId || cur.translationPackId,
     });
   },
@@ -229,8 +279,33 @@ export const useLiveSubtitles = create<LiveSubtitlesStore>((set, get) => ({
       lastOverflowSeen: 0,
       overflowNoticeAt: 0,
     }));
-    const snap = await Service.startLiveSubtitlePlayback(sessionId);
-    get().applySnapshot(snap, sessionId);
+    try {
+      const snap = await Service.startLiveSubtitlePlayback(sessionId);
+      get().applySnapshot(snap, sessionId);
+    } catch (e) {
+      // Roll back ONLY if this optimistic start still owns the store and no
+      // newer session or real backend revision superseded it.
+      const cur = get();
+      if (
+        cur.expectedSessionId === sessionId &&
+        cur.state.sessionId === sessionId &&
+        cur.state.revision === 0
+      ) {
+        set({
+          expectedSessionId: 0,
+          blockedSessionId: Math.max(cur.blockedSessionId, sessionId),
+          state: {
+            ...EMPTY_LIVE_STATE,
+            revision: 1,
+            sessionId,
+            active: false,
+            state: "failed",
+            error: String(e),
+          },
+        });
+      }
+      throw e;
+    }
   },
 
   clearLocal: () => {

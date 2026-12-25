@@ -340,4 +340,156 @@ describe("live radio subtitles store and caption frame", () => {
     expect(useLiveSubtitles.getState().state.state).toBe("playing");
     expect(useRadio.getState().playState).toBe("playing");
   });
+
+  it("preserves active live station A when switching to station B fails before selectPlayback", async () => {
+    const stationB: Station = { ...testStation, stationuuid: "st-live-2", name: "Broken B", url: "https://example.test/b.mp3", url_resolved: "https://example.test/b.mp3" };
+    vi.spyOn(Service, "playStation").mockRejectedValue(new Error("radio:noPlayableURL"));
+    const stopLiveSpy = vi.spyOn(Service, "stopLiveSubtitlePlayback").mockResolvedValue();
+
+    useSettings.setState({
+      value: { ...defaultSettings, liveSubtitleEnabled: true, subtitleShowBar: true },
+      ready: true,
+    });
+    useLiveSubtitles.setState({
+      expectedSessionId: 8,
+      state: { ...EMPTY_LIVE_STATE, revision: 4, sessionId: 8, stationUuid: testStation.stationuuid, active: true, state: "playing" },
+    });
+    useRadio.setState({
+      mediaKind: "radio",
+      station: testStation,
+      playState: "playing",
+      sessionId: 8,
+      sourceId: 1,
+      playbackError: "",
+    });
+
+    await useRadio.getState().playStation(stationB);
+
+    // Station A must stay playing on both UI and live store; B must not hijack session to 0/failed.
+    expect(stopLiveSpy).not.toHaveBeenCalled();
+    expect(useRadio.getState().station?.stationuuid).toBe(testStation.stationuuid);
+    expect(useRadio.getState().sessionId).toBe(8);
+    expect(useRadio.getState().playState).toBe("playing");
+    expect(useLiveSubtitles.getState().state.sessionId).toBe(8);
+    expect(useLiveSubtitles.getState().state.active).toBe(true);
+  });
+
+  it("rolls back optimistic connecting state when startLiveSubtitlePlayback rejects on URL and station paths", async () => {
+    vi.spyOn(events.liveSubtitleState, "on").mockReturnValue(() => {});
+    vi.spyOn(events.liveSubtitleCues, "on").mockReturnValue(() => {});
+    vi.spyOn(events.liveSubtitleTranslation, "on").mockReturnValue(() => {});
+    vi.spyOn(Service, "getLiveSubtitleSnapshot").mockResolvedValue({
+      state: EMPTY_LIVE_STATE,
+      cues: [],
+      translations: {},
+    });
+    vi.spyOn(Service, "setLiveSubtitleVolume").mockResolvedValue();
+    vi.spyOn(Service, "reportPlaybackState").mockResolvedValue();
+
+    useSettings.setState({
+      value: { ...defaultSettings, liveSubtitleEnabled: true, subtitleShowBar: true },
+      ready: true,
+    });
+
+    // 1. PlayURL path: PlayURL returns session 9, then startLiveSubtitlePlayback rejects.
+    vi.spyOn(Service, "playURL").mockResolvedValue({
+      sessionId: 9,
+      station: { ...testStation, stationuuid: "", name: "example.test" },
+      candidates: ["https://example.test/live.mp3"],
+    });
+    vi.spyOn(Service, "startLiveSubtitlePlayback").mockRejectedValueOnce(new Error("radio:staleSession"));
+
+    await expect(useRadio.getState().playURL("https://example.test/live.mp3")).rejects.toThrow("radio:staleSession");
+    expect(useLiveSubtitles.getState().state.active).toBe(false);
+    expect(useLiveSubtitles.getState().state.state).toBe("failed");
+    expect(useRadio.getState().playState).toBe("failed");
+
+    // 2. PlayStation path: PlayStation returns session 10, then startLiveSubtitlePlayback rejects.
+    vi.spyOn(Service, "playStation").mockResolvedValue({
+      sessionId: 10,
+      station: testStation,
+      candidates: [testStation.url],
+    });
+    vi.spyOn(Service, "startLiveSubtitlePlayback").mockRejectedValueOnce(new Error("radio:staleSession"));
+
+    await useRadio.getState().playStation(testStation);
+    expect(useLiveSubtitles.getState().state.active).toBe(false);
+    expect(useLiveSubtitles.getState().state.state).toBe("failed");
+    expect(useRadio.getState().playState).toBe("failed");
+  });
+
+  it("preserves pause command received while exitLiveSubtitles awaits stopLiveSubtitlePlayback", async () => {
+    vi.spyOn(Service, "updateSettings").mockImplementation(async (patch) => ({
+      ...useSettings.getState().value,
+      ...patch,
+    }));
+    let resolveStop!: () => void;
+    vi.spyOn(Service, "stopLiveSubtitlePlayback").mockImplementation(
+      () => new Promise<void>((resolve) => { resolveStop = resolve; }),
+    );
+    const playSpy = vi.spyOn(player, "play").mockImplementation(() => {});
+    const playStationSpy = vi.spyOn(useRadio.getState(), "playStation").mockResolvedValue();
+
+    useSettings.setState({
+      value: { ...defaultSettings, liveSubtitleEnabled: true, subtitleShowBar: true },
+      ready: true,
+    });
+    useLiveSubtitles.setState({
+      expectedSessionId: 401,
+      state: { ...EMPTY_LIVE_STATE, revision: 3, sessionId: 401, active: true, state: "playing" },
+    });
+    useRadio.setState({
+      mediaKind: "radio",
+      station: testStation,
+      playState: "playing",
+      sessionId: 401,
+      sourceId: 1,
+    });
+
+    const exitPromise = useRadio.getState().exitLiveSubtitles();
+    // Wait until stopLiveSubtitlePlayback is in flight.
+    await vi.waitFor(() => expect(resolveStop).toBeTypeOf("function"));
+
+    // User pauses while waiting for Go live stop to settle.
+    useRadio.getState().handleUICommand("pause");
+    expect(useRadio.getState().playState).toBe("paused");
+
+    resolveStop();
+    await exitPromise;
+
+    expect(useRadio.getState().playState).toBe("paused");
+    expect(playSpy).not.toHaveBeenCalled();
+    expect(playStationSpy).not.toHaveBeenCalled();
+  });
+
+  it("prunes stale translations on cue window reset and drops late translations for evicted cues", () => {
+    const oldCue = { startMs: 1000, endMs: 3000, text: "Old segment" };
+    const keptCue = { startMs: 605000, endMs: 608000, text: "Recent segment" };
+    const oldKey = computeCueKey(oldCue);
+    const keptKey = computeCueKey(keptCue);
+
+    useLiveSubtitles.setState({
+      expectedSessionId: 501,
+      state: { ...EMPTY_LIVE_STATE, revision: 2, sessionId: 501, active: true, state: "playing" },
+      cues: [oldCue, keptCue],
+      translations: { [oldKey]: "旧译文", [keptKey]: "近期译文" },
+    });
+
+    // Backend trims window via reset: true keeping only keptCue.
+    useLiveSubtitles.getState().applyCuesEvent({
+      sessionId: 501,
+      reset: true,
+      cues: [keptCue],
+    });
+    expect(useLiveSubtitles.getState().translations).toEqual({ [keptKey]: "近期译文" });
+
+    // Late translation for evicted oldCue must be ignored, while keptCue update is accepted.
+    useLiveSubtitles.getState().applyTranslationEvent({
+      sessionId: 501,
+      reset: false,
+      packId: "en-zh",
+      entries: { [oldKey]: "迟到旧译文", [keptKey]: "更新后的近期译文" },
+    });
+    expect(useLiveSubtitles.getState().translations).toEqual({ [keptKey]: "更新后的近期译文" });
+  });
 });
