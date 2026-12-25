@@ -149,12 +149,16 @@ type liveStreamProcessor struct {
 	pending          []float32
 	preRollStart     int64
 	preRoll          []float32
+	overlapPrefix    []float32
+	overlapStart     int64
+	overlapCutEnd    int64
 	speechActive     bool
 	speechStart      int64
 	speechBuf        []float32
 	speechNewSamples int
 	committedEndMs   int64
 	lastEmittedText  string
+	afterForcedCut   bool
 }
 
 func newLiveStreamProcessor(
@@ -265,11 +269,13 @@ func (p *liveStreamProcessor) flushAndReset(nextStart int64) error {
 	}
 	p.vad.Reset()
 	p.resetSpeechBuf()
+	p.clearOverlapPrefix()
 	p.preRoll = p.preRoll[:0]
 	p.preRollStart = nextStart
 	p.vadBaseSample = nextStart
 	p.expectedSample = nextStart
 	p.lastEmittedText = ""
+	p.afterForcedCut = false
 	if nextMs := nextStart * 1000 / nativeSampleRate; nextMs > p.committedEndMs {
 		p.committedEndMs = nextMs
 	}
@@ -281,6 +287,12 @@ func (p *liveStreamProcessor) resetSpeechBuf() {
 	p.speechStart = 0
 	p.speechBuf = p.speechBuf[:0]
 	p.speechNewSamples = 0
+}
+
+func (p *liveStreamProcessor) clearOverlapPrefix() {
+	p.overlapPrefix = p.overlapPrefix[:0]
+	p.overlapStart = 0
+	p.overlapCutEnd = 0
 }
 
 func (p *liveStreamProcessor) pushPreRoll(winStart int64, win []float32) {
@@ -304,16 +316,37 @@ func (p *liveStreamProcessor) processWindow(winStart int64, win []float32) error
 	}
 	if emitted > 0 {
 		p.resetSpeechBuf()
+		p.clearOverlapPrefix()
 		p.preRoll = p.preRoll[:0]
 		return nil
 	}
 	if p.vad.Detected() {
 		if !p.speechActive {
 			p.speechActive = true
-			// Prepend bounded pre-roll audio captured before VAD crossed
-			// min_speech_duration so opening words (e.g. "Good morning") are
-			// preserved when forced segmentation fires during continuous speech.
-			if len(p.preRoll) > 0 {
+			// Attach overlap context ONLY when fresh speech actually resumes
+			// immediately after a forced cut (within a short continuity window);
+			// silence alone never activates speechBuf or triggers a decode.
+			if len(p.overlapPrefix) > 0 && winStart-p.overlapCutEnd <= int64(nativeSampleRate/2) {
+				p.speechStart = p.overlapStart
+				p.speechBuf = append(p.speechBuf[:0], p.overlapPrefix...)
+				// Include any brief windows between overlapCutEnd and winStart from preRoll.
+				if len(p.preRoll) > 0 {
+					pre := p.preRoll
+					start := p.preRollStart
+					if start < p.overlapCutEnd {
+						trim := int(min(int64(len(pre)), p.overlapCutEnd-start))
+						pre = pre[trim:]
+					}
+					if len(pre) > 0 {
+						p.speechBuf = append(p.speechBuf, pre...)
+					}
+				}
+				p.speechBuf = append(p.speechBuf, win...)
+				p.speechNewSamples = len(win)
+				p.clearOverlapPrefix()
+				p.preRoll = p.preRoll[:0]
+			} else if len(p.preRoll) > 0 {
+				p.clearOverlapPrefix()
 				pre := p.preRoll
 				start := p.preRollStart
 				minStart := p.committedEndMs * nativeSampleRate / 1000
@@ -334,6 +367,7 @@ func (p *liveStreamProcessor) processWindow(winStart int64, win []float32) error
 				}
 				p.preRoll = p.preRoll[:0]
 			} else {
+				p.clearOverlapPrefix()
 				p.speechStart = winStart
 				p.speechBuf = append(p.speechBuf[:0], win...)
 				p.speechNewSamples = len(win)
@@ -364,6 +398,10 @@ func (p *liveStreamProcessor) processWindow(winStart int64, win []float32) error
 			}
 		}
 	} else {
+		// Discard stale overlap context once silence persists past the continuity window.
+		if len(p.overlapPrefix) > 0 && winStart-p.overlapCutEnd > int64(nativeSampleRate/2) {
+			p.clearOverlapPrefix()
+		}
 		p.pushPreRoll(winStart, win)
 	}
 	return nil
@@ -382,21 +420,22 @@ func (p *liveStreamProcessor) forceCut(cutEndSample int64) error {
 		p.committedEndMs = cutMs
 	}
 
-	// Retain a bounded overlap context for the next forced slice, and reset
-	// Silero VAD so it cannot hold onto an unbounded 20s segment.
+	// Retain a bounded overlap context separately from speechBuf while keeping
+	// speechActive=false so trailing silence after a forced cut never retriggers
+	// decoding or emits ghost words from the old overlap tail.
 	keep := min(p.overlapSamples, len(p.speechBuf))
 	if keep > 0 {
-		tail := make([]float32, keep)
-		copy(tail, p.speechBuf[len(p.speechBuf)-keep:])
-		p.speechBuf = append(p.speechBuf[:0], tail...)
-		p.speechStart = cutEndSample - int64(keep)
-		p.speechActive = true
+		p.overlapPrefix = append(p.overlapPrefix[:0], p.speechBuf[len(p.speechBuf)-keep:]...)
+		p.overlapStart = cutEndSample - int64(keep)
+		p.overlapCutEnd = cutEndSample
 	} else {
-		p.resetSpeechBuf()
+		p.clearOverlapPrefix()
 	}
-	p.speechNewSamples = 0
+	p.resetSpeechBuf()
+	p.preRoll = p.preRoll[:0]
 	p.vad.Reset()
 	p.vadBaseSample = cutEndSample
+	p.afterForcedCut = true
 	return nil
 }
 
@@ -463,6 +502,20 @@ func (p *liveStreamProcessor) decodeRange(startSample int64, samples []float32, 
 			effectiveClip = segStartMs
 		}
 		cues := clipAndSplitLiveResult(segStartMs, segEndMs, effectiveClip, p.maxSegDurMs, p.lastEmittedText, res)
+		// If this segment immediately follows a forced cut whose boundary landed
+		// mid-word, strip a duplicated leading word against the prior forced tail.
+		if p.afterForcedCut && len(cues) > 0 && segStartMs <= clipStartMs+250 {
+			if deduped := dedupOverlapText(p.lastEmittedText, cues[0].Text); deduped != cues[0].Text {
+				if HasSpeechContent(deduped) {
+					cues[0].Text = deduped
+				} else {
+					cues = cues[1:]
+				}
+			}
+		}
+		if len(cues) > 0 {
+			p.afterForcedCut = false
+		}
 		for _, cue := range cues {
 			lagMs := max(int64(0), (p.latestSample*1000/nativeSampleRate)-cue.EndMs)
 			if err := p.emit(workerEvent{

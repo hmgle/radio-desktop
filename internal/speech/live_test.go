@@ -315,4 +315,84 @@ func TestLiveStreamProcessorForcedCutFollowedByNaturalPauseDedup(t *testing.T) {
 	if segs[1].StartMs < segs[0].EndMs {
 		t.Fatalf("natural segment after forced cut overlapped prior end: seg0=%+v seg1=%+v", segs[0], segs[1])
 	}
+	if strings.HasPrefix(strings.ToLower(segs[1].Text), "everyone") {
+		t.Fatalf("expected overlapped word 'everyone' stripped from natural segment, got %q", segs[1].Text)
+	}
+	if segs[1].Text != "welcome to the show" {
+		t.Fatalf("expected deduplicated natural segment 'welcome to the show', got %q", segs[1].Text)
+	}
+}
+
+type speechThenSilenceVAD struct {
+	speechWindows int
+	seen          int
+}
+
+func (v *speechThenSilenceVAD) AcceptWaveform([]float32) { v.seen++ }
+func (v *speechThenSilenceVAD) Detected() bool           { return v.seen <= v.speechWindows }
+func (v *speechThenSilenceVAD) PopAll() []vadSegment     { return nil }
+func (v *speechThenSilenceVAD) Flush()                   {}
+func (v *speechThenSilenceVAD) Reset()                   {}
+
+func TestLiveStreamProcessorNoGhostDecodeDuringSilenceAfterForcedCut(t *testing.T) {
+	// 5 seconds of continuous speech (~157 windows at 32ms) followed by 15 seconds
+	// of pure silence. Only ONE decode/segment must occur; the 600ms overlap tail
+	// must NEVER combine with silence to trigger a second ghost decode ("About.").
+	const speechWindows = 157  // 5.024s
+	const silenceWindows = 470 // ~15s
+	vad := &speechThenSilenceVAD{speechWindows: speechWindows}
+	dec := &captureDecoder{
+		results: []decodedResult{
+			{
+				text:       "Good morning and welcome to the radio station about.",
+				tokens:     []string{"Good", " morning", " and", " welcome", " to", " the", " radio", " station", " about", "."},
+				timestamps: []float32{0.1, 0.4, 0.8, 1.2, 1.8, 2.2, 2.8, 3.5, 4.6, 4.9},
+			},
+			{
+				text:       "About.",
+				tokens:     []string{"About", "."},
+				timestamps: []float32{0.1, 0.3},
+			},
+		},
+	}
+	var segs []workerEvent
+	proc := newLiveStreamProcessor(vad, dec, 5, 600, 8, func(ev workerEvent) error {
+		if ev.Type == "segment" {
+			segs = append(segs, ev)
+		}
+		return nil
+	})
+
+	speechChunk := make([]float32, nativeVADWindow)
+	for i := range speechChunk {
+		speechChunk[i] = 0.2
+	}
+	silenceChunk := make([]float32, nativeVADWindow)
+
+	var offset int64
+	for i := 0; i < speechWindows; i++ {
+		if err := proc.Feed(offset, speechChunk); err != nil {
+			t.Fatalf("Feed speech failed: %v", err)
+		}
+		offset += nativeVADWindow
+	}
+	for i := 0; i < silenceWindows; i++ {
+		if err := proc.Feed(offset, silenceChunk); err != nil {
+			t.Fatalf("Feed silence failed: %v", err)
+		}
+		offset += nativeVADWindow
+	}
+	if err := proc.Finish(); err != nil {
+		t.Fatalf("Finish failed: %v", err)
+	}
+
+	if len(dec.lengths) != 1 {
+		t.Fatalf("expected exactly 1 decode (no ghost decode during trailing silence), got %d", len(dec.lengths))
+	}
+	if len(segs) != 1 {
+		t.Fatalf("expected exactly 1 segment, got %d (%+v)", len(segs), segs)
+	}
+	if segs[0].Text != "Good morning and welcome to the radio station about." {
+		t.Fatalf("unexpected segment text: %q", segs[0].Text)
+	}
 }
