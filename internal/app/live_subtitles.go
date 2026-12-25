@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net/http"
 	"os"
-	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -603,6 +603,29 @@ func (c *liveSubtitleController) openIngest(ctx context.Context, req liveIngestR
 }
 
 func (c *liveSubtitleController) defaultOpenIngest(ctx context.Context, req liveIngestRequest) (liveaudio.Ingest, error) {
+	// Prefer zero-dependency pure-Go MP3 ingest (with inline ICY demux) for
+	// non-HLS streams, automatically falling back to FFmpeg over the local
+	// loopback relay for AAC/HE-AAC/Ogg/Opus/HLS streams.
+	if !req.IsHLS {
+		var transport *http.Transport
+		if c.svc.network != nil {
+			transport = c.svc.network.Transport
+		}
+		native, nativeErr := liveaudio.StartNativeMP3Ingest(ctx, liveaudio.NativeMP3Config{
+			URL:       req.CandidateURL,
+			UserAgent: buildinfo.UserAgent(),
+			Transport: transport,
+			Tuning:    req.Tuning,
+		})
+		if nativeErr == nil {
+			return native, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		log.Printf("live native MP3 ingest fallback to ffmpeg (%s): %v", hostOf(req.CandidateURL), nativeErr)
+	}
+
 	urlToOpen := req.RelayURL
 	if urlToOpen == "" {
 		urlToOpen = req.CandidateURL
@@ -1156,6 +1179,3 @@ func (c *liveSubtitleController) emitTranslation(ev LiveSubtitleTranslationEvent
 		_ = EventLiveSubtitleTranslation.Broadcast(ev)
 	}
 }
-
-// suppress unused import if exec is used by future platform cmd configuration.
-var _ = (*exec.Cmd)(nil)

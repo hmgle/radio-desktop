@@ -1,0 +1,409 @@
+package liveaudio
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	mp3 "github.com/hajimehoshi/go-mp3"
+
+	"radio-desktop/internal/icy"
+)
+
+// ErrUnsupportedNativeFormat indicates the stream is not plain MP3 and should
+// fall back to FFmpeg ingest (e.g. AAC, HE-AAC, Ogg, Opus, HLS).
+var ErrUnsupportedNativeFormat = errors.New("liveaudio: format unsupported by native MP3 decoder")
+
+const (
+	maxICYMetaIntBytes   = 16 << 20
+	nativeMP3BurstMargin = 2 * time.Second
+)
+
+// NativeMP3Config configures a zero-dependency pure-Go MP3 live ingest.
+type NativeMP3Config struct {
+	URL       string
+	UserAgent string
+	Transport *http.Transport
+	Tuning    Tuning
+}
+
+// NativeMP3Ingest decodes live MP3 streams directly in Go without FFmpeg,
+// demuxing in-band ICY metadata aligned to the exact written PCM frame and
+// resampling to 48 kHz stereo float32 for SharedRing.
+type NativeMP3Ingest struct {
+	ring      *SharedRing
+	startedAt time.Time
+
+	mu     sync.Mutex
+	cancel context.CancelFunc
+	body   io.Closer
+	closed bool
+	wg     sync.WaitGroup
+}
+
+// StartNativeMP3Ingest connects to cfg.URL, verifies MP3 stream compatibility,
+// opens go-mp3 in streaming mode, and begins pushing 48 kHz stereo float32 PCM
+// into SharedRing. Returns ErrUnsupportedNativeFormat when the upstream stream
+// is not MP3 so callers can fall back to FFmpeg transparently.
+func StartNativeMP3Ingest(parent context.Context, cfg NativeMP3Config) (*NativeMP3Ingest, error) {
+	if strings.TrimSpace(cfg.URL) == "" {
+		return nil, errors.New("liveaudio: empty stream URL")
+	}
+	ctx, cancel := context.WithCancel(parent)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.URL, nil)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	req.Header.Set("Icy-MetaData", "1")
+	req.Header.Set("Accept-Encoding", "identity")
+	if cfg.UserAgent != "" {
+		req.Header.Set("User-Agent", cfg.UserAgent)
+	}
+
+	var transport *http.Transport
+	if cfg.Transport != nil {
+		transport = cfg.Transport.Clone()
+	} else {
+		transport = http.DefaultTransport.(*http.Transport).Clone()
+	}
+	transport.ResponseHeaderTimeout = 15 * time.Second
+	client := &http.Client{Transport: transport}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		cancel()
+		return nil, fmt.Errorf("liveaudio: HTTP %d", resp.StatusCode)
+	}
+
+	if !looksLikeNativeMP3ContentType(resp.Header.Get("Content-Type")) {
+		_ = resp.Body.Close()
+		cancel()
+		return nil, ErrUnsupportedNativeFormat
+	}
+
+	metaint, _ := strconv.Atoi(strings.TrimSpace(resp.Header.Get("icy-metaint")))
+	if metaint < 0 || metaint > maxICYMetaIntBytes {
+		metaint = 0
+	}
+
+	ring := NewSharedRing(cfg.Tuning.RingCapacityFrames())
+	baseMeta := icy.Meta{
+		Name:       strings.TrimSpace(resp.Header.Get("icy-name")),
+		Genre:      strings.TrimSpace(resp.Header.Get("icy-genre")),
+		ArtworkURL: strings.TrimSpace(resp.Header.Get("icy-cover")),
+	}
+	if baseMeta.Name != "" || baseMeta.Genre != "" || baseMeta.ArtworkURL != "" {
+		ring.PushMeta(baseMeta)
+	}
+
+	var audioSrc io.Reader = resp.Body
+	if metaint > 0 {
+		audioSrc = newICYDemuxReader(resp.Body, metaint, baseMeta, func(m icy.Meta) {
+			ring.PushMeta(m)
+		})
+	}
+
+	// Hide any io.Seeker implementation so go-mp3 operates strictly in streaming mode.
+	dec, err := mp3.NewDecoder(struct{ io.Reader }{audioSrc})
+	if err != nil {
+		_ = resp.Body.Close()
+		cancel()
+		return nil, fmt.Errorf("%w: %v", ErrUnsupportedNativeFormat, err)
+	}
+	srcRate := dec.SampleRate()
+	if srcRate <= 0 {
+		_ = resp.Body.Close()
+		cancel()
+		return nil, ErrUnsupportedNativeFormat
+	}
+
+	ing := &NativeMP3Ingest{
+		ring:      ring,
+		startedAt: time.Now(),
+		cancel:    cancel,
+		body:      resp.Body,
+	}
+
+	ing.wg.Add(1)
+	go func() {
+		defer ing.wg.Done()
+		defer func() {
+			_ = resp.Body.Close()
+			transport.CloseIdleConnections()
+		}()
+		resampler := newStereoLinearResampler(srcRate, PlaybackRate)
+		rawBuf := make([]byte, 8192)
+		inFloat := make([]float32, len(rawBuf)/2)
+		var outFloat []float32
+		var carry [4]byte
+		carryLen := 0
+		burstAllowance := cfg.Tuning.DelayFrames() + int64(nativeMP3BurstMargin/time.Second)*PlaybackRate
+		var pacedStart time.Time
+
+		for {
+			if ctx.Err() != nil {
+				ring.Cancel()
+				return
+			}
+			n, rerr := dec.Read(rawBuf)
+			if n > 0 {
+				var chunk []byte
+				if carryLen > 0 {
+					combined := make([]byte, carryLen+n)
+					copy(combined, carry[:carryLen])
+					copy(combined[carryLen:], rawBuf[:n])
+					chunk = combined
+					carryLen = 0
+				} else {
+					chunk = rawBuf[:n]
+				}
+				aligned := len(chunk) - (len(chunk) % 4)
+				if rem := len(chunk) - aligned; rem > 0 {
+					copy(carry[:rem], chunk[aligned:])
+					carryLen = rem
+				}
+				if aligned > 0 {
+					samples := aligned / 2
+					if cap(inFloat) < samples {
+						inFloat = make([]float32, samples)
+					}
+					in := inFloat[:samples]
+					for i := 0; i < samples; i++ {
+						s := int16(binary.LittleEndian.Uint16(chunk[i*2 : i*2+2]))
+						in[i] = float32(s) / 32768.0
+					}
+					outFloat = resampler.Process(in, outFloat)
+					ring.PushStereoFloat32(outFloat)
+
+					// Mild burst-on-connect guard: allow initial delay buffer to fill
+					// immediately, then avoid letting a fast pre-buffer burst overrun
+					// the bounded pause ring.
+					if cfg.Tuning.PaceReadrate {
+						written := ring.WrittenFrames()
+						if written > burstAllowance {
+							if pacedStart.IsZero() {
+								pacedStart = time.Now()
+							}
+							excessFrames := written - burstAllowance
+							targetElapsed := time.Duration(float64(excessFrames) * float64(time.Second) / float64(PlaybackRate))
+							if sleep := targetElapsed - time.Since(pacedStart); sleep > 5*time.Millisecond {
+								if sleep > 100*time.Millisecond {
+									sleep = 100 * time.Millisecond
+								}
+								timer := time.NewTimer(sleep)
+								select {
+								case <-ctx.Done():
+									timer.Stop()
+									ring.Cancel()
+									return
+								case <-timer.C:
+								}
+							}
+						}
+					}
+				}
+			}
+			if rerr != nil {
+				if ctx.Err() != nil {
+					ring.Cancel()
+					return
+				}
+				if errors.Is(rerr, io.EOF) {
+					ring.Finish("")
+				} else {
+					ring.Finish(rerr.Error())
+				}
+				return
+			}
+		}
+	}()
+
+	return ing, nil
+}
+
+func (n *NativeMP3Ingest) Kind() IngestKind     { return IngestNativeGo }
+func (n *NativeMP3Ingest) Ring() *SharedRing    { return n.ring }
+func (n *NativeMP3Ingest) StartedAt() time.Time { return n.startedAt }
+
+func (n *NativeMP3Ingest) Close() error {
+	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		n.wg.Wait()
+		return nil
+	}
+	n.closed = true
+	cancel := n.cancel
+	body := n.body
+	n.mu.Unlock()
+
+	n.ring.Cancel()
+	if cancel != nil {
+		cancel()
+	}
+	if body != nil {
+		_ = body.Close()
+	}
+	n.wg.Wait()
+	return nil
+}
+
+func looksLikeNativeMP3ContentType(raw string) bool {
+	mime, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(raw)), ";")
+	switch mime {
+	case "", "audio/mpeg", "audio/mp3", "audio/x-mpeg", "audio/x-mp3", "application/octet-stream", "binary/octet-stream":
+		return true
+	default:
+		return false
+	}
+}
+
+// icyDemuxReader strips in-band ICY metadata blocks every metaint audio bytes
+// so the downstream audio decoder only sees pure MP3 frames while onMeta is
+// invoked at the exact stream boundary.
+type icyDemuxReader struct {
+	src        io.Reader
+	metaint    int
+	remaining  int
+	headerMeta icy.Meta
+	current    icy.Meta
+	onMeta     func(icy.Meta)
+	blockBuf   []byte
+}
+
+func newICYDemuxReader(src io.Reader, metaint int, base icy.Meta, onMeta func(icy.Meta)) *icyDemuxReader {
+	return &icyDemuxReader{
+		src:        src,
+		metaint:    metaint,
+		remaining:  metaint,
+		headerMeta: base,
+		current:    base,
+		onMeta:     onMeta,
+	}
+}
+
+func (r *icyDemuxReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if r.remaining == 0 {
+		if err := r.consumeMetaBlock(); err != nil {
+			return 0, err
+		}
+		r.remaining = r.metaint
+	}
+	limit := min(len(p), r.remaining)
+	n, err := r.src.Read(p[:limit])
+	r.remaining -= n
+	return n, err
+}
+
+func (r *icyDemuxReader) consumeMetaBlock() error {
+	var lenByte [1]byte
+	if _, err := io.ReadFull(r.src, lenByte[:]); err != nil {
+		return err
+	}
+	n := int(lenByte[0]) * 16
+	if n == 0 {
+		return nil
+	}
+	if cap(r.blockBuf) < n {
+		r.blockBuf = make([]byte, n)
+	}
+	block := r.blockBuf[:n]
+	if _, err := io.ReadFull(r.src, block); err != nil {
+		return err
+	}
+	attrs := icy.ParseBlock(block)
+	next := r.current
+	if title, ok := attrs["StreamTitle"]; ok {
+		next.Title = title
+	}
+	if art := strings.TrimSpace(attrs["StreamArtwork"]); art != "" {
+		next.ArtworkURL = art
+	}
+	if next != r.current {
+		r.current = next
+		if r.onMeta != nil {
+			r.onMeta(next)
+		}
+	}
+	return nil
+}
+
+// stereoLinearResampler converts interleaved stereo float32 PCM from srcRate to dstRate.
+type stereoLinearResampler struct {
+	srcRate int
+	dstRate int
+	ratio   float64 // srcRate / dstRate
+	pos     float64
+	hasPrev bool
+	prevL   float32
+	prevR   float32
+}
+
+func newStereoLinearResampler(srcRate, dstRate int) *stereoLinearResampler {
+	return &stereoLinearResampler{
+		srcRate: srcRate,
+		dstRate: dstRate,
+		ratio:   float64(srcRate) / float64(dstRate),
+	}
+}
+
+func (r *stereoLinearResampler) Process(in []float32, dst []float32) []float32 {
+	out := dst[:0]
+	inFrames := len(in) / 2
+	if inFrames <= 0 {
+		return out
+	}
+	if r.srcRate == r.dstRate {
+		return append(out, in[:inFrames*2]...)
+	}
+
+	if !r.hasPrev {
+		r.prevL = in[0]
+		r.prevR = in[1]
+		r.hasPrev = true
+		r.pos = 0
+	}
+
+	sampleAt := func(idx int) (float32, float32) {
+		if idx < 0 {
+			return r.prevL, r.prevR
+		}
+		if idx >= inFrames {
+			idx = inFrames - 1
+		}
+		return in[idx*2], in[idx*2+1]
+	}
+
+	for r.pos < float64(inFrames-1) {
+		i0 := int(r.pos)
+		if r.pos < 0 {
+			i0 = -1
+		}
+		frac := float32(r.pos - float64(i0))
+		l0, r0 := sampleAt(i0)
+		l1, r1 := sampleAt(i0 + 1)
+		out = append(out, l0+(l1-l0)*frac, r0+(r1-r0)*frac)
+		r.pos += r.ratio
+	}
+
+	r.prevL = in[(inFrames-1)*2]
+	r.prevR = in[(inFrames-1)*2+1]
+	r.pos -= float64(inFrames)
+	return out
+}
