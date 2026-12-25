@@ -1497,5 +1497,53 @@ describe("podcast progress persistence and playback intent races", () => {
     await exitFinalPauseP;
     expect(useRadio.getState().playState).toBe("paused");
     expect(player.play).not.toHaveBeenCalled();
+
+    // 8. Pause initiated BEFORE exitLiveSubtitles whose paused event arrives while
+    // updateSettings is pending: subsequent "play" or "toggle" must resume via WebView.
+    for (const [idx, resumeCmd] of (["play", "toggle"] as const).entries()) {
+      const liveSid = 15 + idx * 2;
+      const webSid = liveSid + 1;
+      useSettings.setState({
+        value: { ...defaultSettings, liveSubtitleEnabled: true, subtitleShowBar: true },
+        ready: true,
+      });
+      vi.mocked(Service.playStation)
+        .mockResolvedValueOnce({ sessionId: liveSid, station: stationA, candidates: [stationA.url] } as PlayInfo)
+        .mockResolvedValueOnce({ sessionId: webSid, station: stationA, candidates: [stationA.url] } as PlayInfo);
+      vi.mocked(Service.startLiveSubtitlePlayback).mockResolvedValueOnce({
+        state: { ...EMPTY_LIVE_STATE, revision: 2, sessionId: liveSid, stationUuid: "st-a", active: true, state: "playing" },
+        cues: [],
+        translations: {},
+      });
+      await useRadio.getState().playStation(stationA);
+      expect(useRadio.getState().playState).toBe("playing");
+
+      const settingsGatePre = deferred<typeof defaultSettings>();
+      vi.mocked(Service.toggleLiveSubtitlePause).mockReturnValue(deferred<typeof EMPTY_LIVE_STATE>().promise);
+      vi.mocked(Service.updateSettings).mockReturnValueOnce(settingsGatePre.promise);
+      vi.mocked(Service.stopLiveSubtitlePlayback).mockResolvedValueOnce(undefined);
+      vi.mocked(player.play).mockClear();
+
+      // Pause BEFORE exitLiveSubtitles while toggleLiveSubtitlePause stays pending.
+      useRadio.getState().handleUICommand("pause");
+      const exitPreP = useRadio.getState().exitLiveSubtitles();
+
+      // Paused event from pre-exit pause arrives while updateSettings is pending.
+      onLiveState({
+        ...EMPTY_LIVE_STATE,
+        revision: 3,
+        sessionId: liveSid,
+        stationUuid: "st-a",
+        active: true,
+        state: "paused",
+      });
+      expect(useRadio.getState().playState).toBe("paused");
+
+      // User resumes via "play" or "toggle", then settings & stop settle.
+      useRadio.getState().handleUICommand(resumeCmd);
+      settingsGatePre.resolve({ ...defaultSettings, liveSubtitleEnabled: false, subtitleShowBar: true });
+      await exitPreP;
+      expect(player.play).toHaveBeenCalledTimes(1);
+    }
   });
 });

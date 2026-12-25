@@ -1942,6 +1942,16 @@ export const useRadio = create<RadioState>((set, get) => ({
             : st.state === "failed"
               ? "failed"
               : "connecting";
+      // While exitLiveSubtitles is in flight and the user has not issued an
+      // explicit handoff command yet, keep initial intent aligned with backend
+      // state transitions (e.g. a pause initiated right before exitLiveSubtitles).
+      if (hasActiveLiveExitHandoff(s.mediaKind)) {
+        const intent = currentLiveExitIntent();
+        if (intent === "initial-play" || intent === "initial-pause") {
+          if (mapped === "paused") liveExitIntent = "initial-pause";
+          else if (mapped === "playing" || mapped === "connecting") liveExitIntent = "initial-play";
+        }
+      }
       set({
         playState: mapped,
         playbackError: st.state === "failed" ? st.error || "radio:errorDisconnected" : "",
