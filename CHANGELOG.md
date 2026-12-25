@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.10.1 — 2026-12-25
+
+### 修复桌面 GUI 启动环境下直播电台字幕 FFmpeg 路径解析
+
+- **统一桌面启动环境下的 FFmpeg 路径解析**：
+  - 修复 macOS 等桌面 GUI 启动方式因继承精简 `PATH`（缺少 `/opt/homebrew/bin`、`/usr/local/bin`、`~/.local/bin` 等常见安装目录）导致开启 AAC / HLS / Opus 等直播电台实时字幕时无法启动默认 `ffmpeg` 的问题。
+  - 将 FFmpeg 可执行路径归一化与查找逻辑集中收口至 `speech.Config.ResolvedFFmpegPath()`（空白配置默认回退 `ffmpeg`、支持 `~/` 主目录展开及常见平台工具目录查找），在直播字幕回退拉流、播客分段解码/探测与环境自检中保持一致行为。
+  - 补充受限 `PATH`（并隔离 `XDG_BIN_HOME`）下的直播 FFmpeg 查找回归测试，覆盖空白配置、默认 `ffmpeg` 与 `~/` 显式路径场景。
+
+**Summary** — Fixes live radio subtitle FFmpeg fallback failures on GUI launches (such as macOS Finder/LaunchServices) that inherit a minimal `PATH` without Homebrew or common user bin directories. Centralizes FFmpeg path normalization and lookup in `speech.Config.ResolvedFFmpegPath()` across live radio ingest, podcast decoding/probing, and speech diagnostics, and adds restricted-`PATH` regression tests (isolated from `XDG_BIN_HOME`).
+
+### 升级前请注意
+
+- **数据库结构不变（schema v6）**：从 `0.9.0` / `0.9.1` / `0.10.0` 升级无需数据库迁移；从 `0.8.1` 或更早版本升级时仍会单向迁移至 **schema v6**，建议升级前先按[备份说明](https://github.com/hmgle/radio-desktop/blob/v0.10.1/docs/user-guide.zh-CN.md)备份整个数据目录。
+
+**Before upgrading** — The local database remains **schema v6** when upgrading from `0.9.0`, `0.9.1`, or `0.10.0` (upgrading from `0.8.1` or earlier still performs the one-way migration to schema v6; [back up the entire data directory](https://github.com/hmgle/radio-desktop/blob/v0.10.1/docs/user-guide.md) beforehand to preserve downgrade capability).
+
+### 验证范围
+
+- 本地完成 Rust 翻译 Worker（portable 与 SIMD 特性 `--locked`）、Go 格式化、`go vet`、`mygo vet`、Linux 侧 `darwin/arm64`、`darwin/amd64`、`windows/amd64` 跨平台编译校验、全量 Go 单元测试（含 `RADIO_AUDIO_TEST=1` 与受影响包 `-race` 竞态回归）、生成代码与第三方许可声明校验、发布元数据校验，以及前端 `bun run lint`、`bun run typecheck`、`bun run test` 与 `bun run build:web`；四平台（Linux x86_64、macOS arm64/amd64、Windows x64）打包、Linux 桌面冒烟测试与发布产物由 GitHub Actions 执行。Windows 本地控制传输暂未实现，Windows 安装程序未签名，macOS 未配置 Developer ID 签名与公证，macOS/Windows 实机安装包、桌面 GUI 启动下的 macOS Homebrew FFmpeg 实机联动、以及跨版本应用内更新仍建议升级后实机确认。
+
 ## 0.10.0 — 2026-12-25
 
 ### 直播电台延迟同步字幕与离线流式双语翻译
