@@ -136,6 +136,12 @@ func runWorkerCLI(args []string, stdin io.Reader, stdout io.Writer) error {
 			return fmt.Errorf("invalid speech worker config: %w", err)
 		}
 		return runNativeChunks(context.Background(), cfg, stdin, stdout)
+	case "--live":
+		var cfg nativeWorkerConfig
+		if err := json.Unmarshal([]byte(args[1]), &cfg); err != nil {
+			return fmt.Errorf("invalid speech worker config: %w", err)
+		}
+		return runNativeLive(context.Background(), cfg, stdin, stdout)
 	default:
 		return fmt.Errorf("unknown speech worker mode: %q", args[0])
 	}

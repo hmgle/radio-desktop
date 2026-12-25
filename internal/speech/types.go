@@ -127,6 +127,15 @@ func supportsTokenTimestampSplit(modelID string) bool {
 	return modelID == "sensevoice-small-int8" || modelID == "sensevoice-small-yue-int8"
 }
 
+// IsSlowForLive reports whether modelID is an autoregressive or heavy model
+// that may exceed live subtitle delay budgets on typical CPUs.
+func IsSlowForLive(modelID string) bool {
+	if strings.TrimSpace(modelID) == "" {
+		modelID = DefaultModelID
+	}
+	return modelID == "qwen3-asr-0.6b-int8"
+}
+
 // SourceKey returns the cache compatibility key for partial transcription checkpoints.
 func (c Config) SourceKey() string {
 	n := c.normalized()

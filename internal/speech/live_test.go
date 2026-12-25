@@ -1,0 +1,183 @@
+package speech
+
+import (
+	"encoding/binary"
+	"math"
+	"strings"
+	"testing"
+)
+
+func TestEncodeFramedPCM(t *testing.T) {
+	samples := []float32{0.25, -0.5, 1.0}
+	buf := EncodeFramedPCM(16000, samples, nil)
+	if len(buf) != framedHeaderSize+len(samples)*4 {
+		t.Fatalf("unexpected encoded length: %d", len(buf))
+	}
+	if got := binary.LittleEndian.Uint64(buf[0:8]); got != 16000 {
+		t.Fatalf("start sample mismatch: got %d", got)
+	}
+	if got := binary.LittleEndian.Uint32(buf[8:12]); got != 3 {
+		t.Fatalf("count mismatch: got %d", got)
+	}
+	for i, want := range samples {
+		got := math.Float32frombits(binary.LittleEndian.Uint32(buf[framedHeaderSize+i*4:]))
+		if got != want {
+			t.Fatalf("sample %d: got %v want %v", i, got, want)
+		}
+	}
+}
+
+func TestClipAndSplitLiveResultTokenTimestampsCJKAndEnglish(t *testing.T) {
+	// CJK sentence across a 600ms overlap boundary: [4400ms, 9400ms], clipStartMs=5000ms.
+	// Tokens before 5000ms ("今天" at +0.1s/+0.35s => 4500/4750ms) must be stripped
+	// cleanly without breaking or duplicating the rest ("新闻播报开始。").
+	cjkRes := decodedResult{
+		text:       "今天新闻播报开始。",
+		tokens:     []string{"今", "天", "新", "闻", "播", "报", "开", "始", "。"},
+		timestamps: []float32{0.10, 0.35, 0.70, 1.05, 1.50, 2.00, 2.60, 3.20, 3.60},
+	}
+	cues := clipAndSplitLiveResult(4400, 9400, 5000, 8000, "今天", cjkRes)
+	if len(cues) != 1 {
+		t.Fatalf("expected 1 CJK cue, got %+v", cues)
+	}
+	if cues[0].Text != "新闻播报开始。" {
+		t.Fatalf("expected CJK overlap trimmed cleanly, got %q", cues[0].Text)
+	}
+	if cues[0].StartMs < 5000 {
+		t.Fatalf("expected clipped start >= 5000ms, got %d", cues[0].StartMs)
+	}
+
+	// English subwords: never split inside a BPE word across the clip boundary.
+	enRes := decodedResult{
+		text:       "hello world news today",
+		tokens:     []string{"hello", " world", " news", " today"},
+		timestamps: []float32{0.10, 0.45, 0.90, 1.50},
+	}
+	enCues := clipAndSplitLiveResult(4400, 7400, 5000, 8000, "hello world", enRes)
+	if len(enCues) != 1 || enCues[0].Text != "news today" {
+		t.Fatalf("expected English cue 'news today', got %+v", enCues)
+	}
+}
+
+func TestClipAndSplitLiveResultFallbackDedupWithoutTimestamps(t *testing.T) {
+	// Model without token timestamps (e.g. Qwen3-ASR): falls back to text dedup.
+	res := decodedResult{
+		text: "welcome to the BBC World Service newsroom",
+	}
+	cues := clipAndSplitLiveResult(4400, 9400, 5000, 8000, "Good morning and welcome to the", res)
+	if len(cues) != 1 {
+		t.Fatalf("expected 1 cue, got %+v", cues)
+	}
+	if cues[0].Text != "BBC World Service newsroom" {
+		t.Fatalf("expected deduped text 'BBC World Service newsroom', got %q", cues[0].Text)
+	}
+
+	// CJK fallback dedup.
+	cjkRes := decodedResult{text: "世界新闻现在开始播报"}
+	cjkCues := clipAndSplitLiveResult(4400, 9400, 5000, 8000, "欢迎收听世界新闻", cjkRes)
+	if len(cjkCues) != 1 || cjkCues[0].Text != "现在开始播报" {
+		t.Fatalf("expected CJK fallback dedup '现在开始播报', got %+v", cjkCues)
+	}
+}
+
+type fakeLiveVAD struct {
+	alwaysSpeech bool
+	resetCount   int
+}
+
+func (v *fakeLiveVAD) AcceptWaveform([]float32) {}
+func (v *fakeLiveVAD) Detected() bool           { return v.alwaysSpeech }
+func (v *fakeLiveVAD) PopAll() []vadSegment     { return nil }
+func (v *fakeLiveVAD) Flush()                   {}
+func (v *fakeLiveVAD) Reset()                   { v.resetCount++ }
+
+type fakeLiveDecoder struct {
+	calls int
+}
+
+func (d *fakeLiveDecoder) Decode(samples []float32) (decodedResult, error) {
+	d.calls++
+	if d.calls == 1 {
+		return decodedResult{
+			text:       "first part of continuous speech",
+			tokens:     []string{"first", " part", " of", " continuous", " speech"},
+			timestamps: []float32{0.1, 0.8, 1.4, 2.0, 2.7},
+		}, nil
+	}
+	return decodedResult{
+		text:       "speech continues without pause",
+		tokens:     []string{"speech", " continues", " without", " pause"},
+		timestamps: []float32{0.1, 0.8, 1.6, 2.4},
+	}, nil
+}
+
+func TestLiveStreamProcessorForcedCutAndGapReset(t *testing.T) {
+	vad := &fakeLiveVAD{alwaysSpeech: true}
+	dec := &fakeLiveDecoder{}
+	var events []workerEvent
+	proc := newLiveStreamProcessor(vad, dec, 3, 600, 6, func(ev workerEvent) error {
+		events = append(events, ev)
+		return nil
+	})
+
+	// Feed 6.5 seconds of uninterrupted speech (3200ms per forced cut):
+	// must emit at least two forced segments even though VAD never pauses.
+	chunk := make([]float32, nativeVADWindow)
+	for i := range chunk {
+		chunk[i] = 0.2
+	}
+	var offset int64
+	for offset < nativeSampleRate*65/10 {
+		if err := proc.Feed(offset, chunk); err != nil {
+			t.Fatalf("Feed failed: %v", err)
+		}
+		offset += int64(len(chunk))
+	}
+
+	var segs []workerEvent
+	for _, ev := range events {
+		if ev.Type == "segment" {
+			segs = append(segs, ev)
+		}
+	}
+	if len(segs) < 2 {
+		t.Fatalf("expected >= 2 forced segments during continuous speech, got %d (%+v)", len(segs), segs)
+	}
+	if vad.resetCount < 2 {
+		t.Fatalf("expected VAD resets on forced cuts, got %d", vad.resetCount)
+	}
+	// Second segment's overlapped prefix word "speech" (at +0.1s inside 0.6s overlap)
+	// must be trimmed by token timestamp clipping.
+	if strings.HasPrefix(segs[1].Text, "speech ") {
+		t.Fatalf("expected overlapped word 'speech' clipped from second segment, got %q", segs[1].Text)
+	}
+
+	// Introduce a discontinuity gap: must emit a "gap" event.
+	gapBefore := 0
+	for _, ev := range events {
+		if ev.Type == "gap" {
+			gapBefore++
+		}
+	}
+	if err := proc.Feed(offset+nativeSampleRate*5, chunk); err != nil {
+		t.Fatalf("Feed after gap failed: %v", err)
+	}
+	gapAfter := 0
+	for _, ev := range events {
+		if ev.Type == "gap" {
+			gapAfter++
+		}
+	}
+	if gapAfter != gapBefore+1 {
+		t.Fatalf("expected gap event emitted on sample discontinuity")
+	}
+}
+
+func TestIsSlowForLive(t *testing.T) {
+	if !IsSlowForLive("qwen3-asr-0.6b-int8") {
+		t.Fatalf("expected qwen3-asr-0.6b-int8 flagged as slow for live")
+	}
+	if IsSlowForLive("sensevoice-small-int8") {
+		t.Fatalf("expected sensevoice-small-int8 fast for live")
+	}
+}

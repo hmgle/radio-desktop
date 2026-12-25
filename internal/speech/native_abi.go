@@ -224,6 +224,7 @@ type sherpaNativeAPI struct {
 	destroyVAD           func(uintptr)
 	vadAcceptWaveform    func(vad uintptr, samples *float32, n int32)
 	vadEmpty             func(uintptr) int32
+	vadDetected          func(uintptr) int32
 	vadFront             func(uintptr) *cSherpaSpeechSegment
 	vadPop               func(uintptr)
 	vadFlush             func(uintptr)
@@ -296,6 +297,7 @@ func loadVerifiedSherpaAPI(ctx context.Context, runtimeDir string) (*sherpaNativ
 		{"SherpaOnnxDestroyVoiceActivityDetector", &sherpaAPI.destroyVAD},
 		{"SherpaOnnxVoiceActivityDetectorAcceptWaveform", &sherpaAPI.vadAcceptWaveform},
 		{"SherpaOnnxVoiceActivityDetectorEmpty", &sherpaAPI.vadEmpty},
+		{"SherpaOnnxVoiceActivityDetectorDetected", &sherpaAPI.vadDetected},
 		{"SherpaOnnxVoiceActivityDetectorFront", &sherpaAPI.vadFront},
 		{"SherpaOnnxVoiceActivityDetectorPop", &sherpaAPI.vadPop},
 		{"SherpaOnnxVoiceActivityDetectorFlush", &sherpaAPI.vadFlush},
@@ -357,15 +359,17 @@ type nativeEngine struct {
 }
 
 type nativeWorkerConfig struct {
-	Epoch          uint64 `json:"epoch"`
-	RuntimeDir     string `json:"runtime_dir"`
-	Model          string `json:"model"`
-	ModelDir       string `json:"model_dir"`
-	VAD            string `json:"vad"`
-	Language       string `json:"language"`
-	Threads        int    `json:"threads"`
-	MaxSegmentSecs int    `json:"max_segment_secs"`
-	VADProfile     string `json:"vad_profile,omitempty"`
+	Epoch            uint64 `json:"epoch"`
+	RuntimeDir       string `json:"runtime_dir"`
+	Model            string `json:"model"`
+	ModelDir         string `json:"model_dir"`
+	VAD              string `json:"vad"`
+	Language         string `json:"language"`
+	Threads          int    `json:"threads"`
+	MaxSegmentSecs   int    `json:"max_segment_secs"`
+	VADProfile       string `json:"vad_profile,omitempty"`
+	ForceSegmentSecs int    `json:"force_segment_secs,omitempty"`
+	OverlapMs        int    `json:"overlap_ms,omitempty"`
 }
 
 func sileroVADParams(modelID, profile string) (threshold, minSilence, minSpeech float32) {
