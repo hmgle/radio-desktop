@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo/audio"
 	"radio-desktop/internal/icy"
+	"radio-desktop/internal/network"
 )
 
 func TestSharedRingWrapAndOverflow(t *testing.T) {
@@ -392,5 +393,72 @@ func TestFFmpegIngestHTTPStreamAndMyGoPlayer(t *testing.T) {
 	_ = dec.Close()
 	if pos < 0 {
 		t.Fatalf("unexpected negative playback position: %v", pos)
+	}
+}
+
+func TestHLSThroughRelayToFFmpegIngestProducesPCM(t *testing.T) {
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	// Generate a real local AAC/MPEG-TS HLS playlist + segments using FFmpeg.
+	hlsDir := t.TempDir()
+	playlistPath := hlsDir + "/index.m3u8"
+	genCmd := exec.CommandContext(ctx, ffmpegPath,
+		"-hide_banner", "-nostdin", "-loglevel", "error",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+		"-c:a", "aac", "-b:a", "96k", "-ar", "48000", "-ac", "2",
+		"-f", "hls", "-hls_time", "1", "-hls_list_size", "0",
+		"-hls_segment_filename", hlsDir+"/seg%03d.ts",
+		playlistPath,
+	)
+	if out, err := genCmd.CombinedOutput(); err != nil {
+		t.Fatalf("generate HLS fixture: %v (%s)", err, out)
+	}
+
+	fsSrv := httptest.NewServer(http.FileServer(http.Dir(hlsDir)))
+	defer fsSrv.Close()
+
+	netSess, err := network.New(network.Config{Mode: "auto"})
+	if err != nil {
+		t.Fatalf("network.New: %v", err)
+	}
+	defer netSess.Close()
+
+	relayURL, err := netSess.RelayStreamURL(fsSrv.URL+"/index.m3u8", true)
+	if err != nil {
+		t.Fatalf("RelayStreamURL: %v", err)
+	}
+
+	ing, err := StartFFmpegIngest(ctx, FFmpegConfig{
+		FfmpegPath: ffmpegPath,
+		URL:        relayURL,
+		UserAgent:  "radio-desktop-test",
+		Tuning:     Tuning{DelaySecs: 4, PauseBufferSecs: 15, PaceReadrate: false},
+	})
+	if err != nil {
+		t.Fatalf("StartFFmpegIngest over relay HLS: %v", err)
+	}
+	defer ing.Close()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		snap := ing.Ring().Snapshot()
+		if snap.EOF {
+			if snap.Error != "" {
+				t.Fatalf("HLS relay ingest error: %s", snap.Error)
+			}
+			if snap.WrittenFrames < PlaybackRate {
+				t.Fatalf("expected >= 1s of decoded PCM from relayed HLS, got %d frames", snap.WrittenFrames)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for relayed HLS ingest (written=%d)", snap.WrittenFrames)
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
 }
