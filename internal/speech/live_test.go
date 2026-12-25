@@ -419,14 +419,13 @@ func TestLiveStreamProcessorTimestampClipPreservesLegitimateRepetition(t *testin
 		return nil
 	})
 	proc.lastEmittedText = "非常"
-	proc.afterForcedCut = true
 
 	audio := make([]float32, 2*nativeSampleRate)
 	for i := range audio {
 		audio[i] = 0.2
 	}
 	startSample := int64(4400 * nativeSampleRate / 1000)
-	if err := proc.decodeRange(startSample, audio, 5000); err != nil {
+	if _, err := proc.decodeRange(startSample, audio, 5000, 0); err != nil {
 		t.Fatalf("decodeRange failed: %v", err)
 	}
 	if len(segs) != 1 {
@@ -434,6 +433,174 @@ func TestLiveStreamProcessorTimestampClipPreservesLegitimateRepetition(t *testin
 	}
 	if segs[0].Text != "非常好" {
 		t.Fatalf("expected timestamp clip to preserve legitimate repetition '非常好', got %q", segs[0].Text)
+	}
+}
+
+func TestLiveStreamProcessorFallbackDedupRunsOnceAndNonOverlapNeverDeduped(t *testing.T) {
+	audio := make([]float32, 2*nativeSampleRate)
+	for i := range audio {
+		audio[i] = 0.2
+	}
+
+	// 4A: Timestamp-less model with real audio overlap (4400ms, clip=5000ms):
+	// "非常" + "非常非常好" must dedup ONCE to "非常好", never twice to "好".
+	var segsA []workerEvent
+	decA := &captureDecoder{results: []decodedResult{{text: "非常非常好"}}}
+	procA := newLiveStreamProcessor(&fakeLiveVAD{}, decA, 5, 600, 8, func(ev workerEvent) error {
+		if ev.Type == "segment" {
+			segsA = append(segsA, ev)
+		}
+		return nil
+	})
+	procA.lastEmittedText = "非常"
+	if _, err := procA.decodeRange(int64(4400*nativeSampleRate/1000), audio, 5000, 0); err != nil {
+		t.Fatalf("decodeRange (4A) failed: %v", err)
+	}
+	if len(segsA) != 1 || segsA[0].Text != "非常好" {
+		t.Fatalf("expected single fallback dedup '非常好', got %+v", segsA)
+	}
+
+	// 4B: Non-overlapping segment (segStartMs=5000ms, clip=5000ms) with reliable
+	// timestamps: zero audio overlap means text must NOT be deduped to "好".
+	var segsB []workerEvent
+	decB := &captureDecoder{
+		results: []decodedResult{{
+			text:       "非常好",
+			tokens:     []string{"非", "常", "好"},
+			timestamps: []float32{0.05, 0.45, 1.10},
+		}},
+	}
+	procB := newLiveStreamProcessor(&fakeLiveVAD{}, decB, 5, 600, 8, func(ev workerEvent) error {
+		if ev.Type == "segment" {
+			segsB = append(segsB, ev)
+		}
+		return nil
+	})
+	procB.lastEmittedText = "非常"
+	if _, err := procB.decodeRange(int64(5000*nativeSampleRate/1000), audio, 5000, 0); err != nil {
+		t.Fatalf("decodeRange (4B) failed: %v", err)
+	}
+	if len(segsB) != 1 || segsB[0].Text != "非常好" {
+		t.Fatalf("expected non-overlapping segment to preserve '非常好', got %+v", segsB)
+	}
+}
+
+func TestLiveStreamProcessorForcedCutHoldbackPreservesBoundaryWordAndHandlesJitter(t *testing.T) {
+	// Simulates the real SenseVoice forced-cut boundary:
+	// - Cut 1 at ~5.15s ends with "about" (at 4.75s); "places" starts at 5.09s
+	//   (too short before 5.15s to decode in slice 1).
+	// - Slice 2 starts with 600ms overlap at ~4.55s and decodes "About places to visit"
+	//   with "About" at +0.20s (~4.75s) and "places" at +0.54s (~5.09s).
+	// Right-edge holdback commits before the cut edge so "places" is NOT clipped.
+	vad := &fakeLiveVAD{alwaysSpeech: true}
+	dec := &captureDecoder{
+		results: []decodedResult{
+			{
+				text:       "speak at length about",
+				tokens:     []string{"speak", " at", " length", " about"},
+				timestamps: []float32{1.0, 2.0, 3.0, 4.75},
+			},
+			{
+				text:       "About places to visit on holiday",
+				tokens:     []string{"About", " places", " to", " visit", " on", " holiday"},
+				timestamps: []float32{0.20, 0.54, 0.96, 1.30, 1.80, 2.30},
+			},
+		},
+	}
+	var segs []workerEvent
+	proc := newLiveStreamProcessor(vad, dec, 5, 600, 8, func(ev workerEvent) error {
+		if ev.Type == "segment" {
+			segs = append(segs, ev)
+		}
+		return nil
+	})
+
+	chunk := make([]float32, nativeVADWindow)
+	for i := range chunk {
+		chunk[i] = 0.2
+	}
+	var offset int64
+	for offset < nativeSampleRate*105/10 {
+		if err := proc.Feed(offset, chunk); err != nil {
+			t.Fatalf("Feed failed: %v", err)
+		}
+		offset += nativeVADWindow
+	}
+	if len(segs) < 2 {
+		t.Fatalf("expected >= 2 segments, got %+v", segs)
+	}
+	joined := strings.ToLower(segs[0].Text + " " + segs[1].Text)
+	if !strings.Contains(joined, "places") {
+		t.Fatalf("expected boundary word 'places' preserved across forced cut, got %+v", segs)
+	}
+	if strings.Contains(joined, "about about") {
+		t.Fatalf("expected no duplicated 'about' across boundary, got %+v", segs)
+	}
+
+	// CTC jitter test: "going to" emitted right before clip=3580ms, next slice
+	// has "To" jittered +10ms to 3588ms -> single jittered word stripped.
+	jitterRes := decodedResult{
+		text:       "going To speak at length",
+		tokens:     []string{"going", " To", " speak", " at", " length"},
+		timestamps: []float32{0.10, 0.588, 0.85, 1.20, 1.50},
+	}
+	jitterCues, usedTS := clipAndSplitLiveResult(3000, 6000, 3580, 8000, "where we are going to", jitterRes)
+	if !usedTS || len(jitterCues) != 1 || jitterCues[0].Text != "speak at length" {
+		t.Fatalf("expected jittered boundary word 'To' stripped, got usedTS=%v %+v", usedTS, jitterCues)
+	}
+}
+
+func TestLiveStreamProcessorFlushesHeldBackTailOnTrailingSilenceWithoutExtraDecode(t *testing.T) {
+	// Speech ends right at 5.024s with a real word ("world.") inside the last
+	// 300ms holdback window (4.85s >= 4.724s), followed by 2 seconds of silence.
+	// The held-back word must flush once silence passes the continuity window
+	// with ZERO extra ASR decodes.
+	const speechWindows = 157
+	const silenceWindows = 64
+	vad := &speechThenSilenceVAD{speechWindows: speechWindows}
+	dec := &captureDecoder{
+		results: []decodedResult{
+			{
+				text:       "Hello to the world.",
+				tokens:     []string{"Hello", " to", " the", " world", "."},
+				timestamps: []float32{0.2, 1.0, 2.0, 4.85, 4.95},
+			},
+		},
+	}
+	var segs []workerEvent
+	proc := newLiveStreamProcessor(vad, dec, 5, 600, 8, func(ev workerEvent) error {
+		if ev.Type == "segment" {
+			segs = append(segs, ev)
+		}
+		return nil
+	})
+
+	speechChunk := make([]float32, nativeVADWindow)
+	for i := range speechChunk {
+		speechChunk[i] = 0.2
+	}
+	silenceChunk := make([]float32, nativeVADWindow)
+	var offset int64
+	for i := 0; i < speechWindows; i++ {
+		if err := proc.Feed(offset, speechChunk); err != nil {
+			t.Fatalf("Feed speech failed: %v", err)
+		}
+		offset += nativeVADWindow
+	}
+	for i := 0; i < silenceWindows; i++ {
+		if err := proc.Feed(offset, silenceChunk); err != nil {
+			t.Fatalf("Feed silence failed: %v", err)
+		}
+		offset += nativeVADWindow
+	}
+	if err := proc.Finish(); err != nil {
+		t.Fatalf("Finish failed: %v", err)
+	}
+	if len(dec.lengths) != 1 {
+		t.Fatalf("expected exactly 1 decode (no extra decode for held tail), got %d", len(dec.lengths))
+	}
+	if len(segs) != 2 || segs[0].Text != "Hello to the" || segs[1].Text != "world." {
+		t.Fatalf("expected held-back tail flushed on silence, got %+v", segs)
 	}
 }
 
