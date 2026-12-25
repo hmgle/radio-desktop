@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import { currentWindow } from "mygo-runtime";
 import { isPodcastSource, useRadio } from "./store";
 import { useSettings } from "./settings";
+import { useLiveSubtitles } from "./stores/liveSubtitles";
 import { player } from "./player";
 import { Sidebar } from "./components/Sidebar";
 import { FilterBar } from "./components/FilterBar";
@@ -75,8 +76,27 @@ export default function App() {
         !e.altKey &&
         !e.shiftKey &&
         (key === "c" || key === "z");
+      const liveRadioSubtitles =
+        state.mediaKind === "radio" &&
+        state.station !== null &&
+        !interactive &&
+        !state.settingsOpen &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        (key === "c" || (key === "z" && useLiveSubtitles.getState().state.active));
 
-      if (!navigation && !closeSettings && !togglePlayback && !podcastSkip && !podcastSpeed && !podcastSubtitles) return;
+      if (
+        !navigation &&
+        !closeSettings &&
+        !togglePlayback &&
+        !podcastSkip &&
+        !podcastSpeed &&
+        !podcastSubtitles &&
+        !liveRadioSubtitles
+      )
+        return;
 
       // Allow Cmd/Ctrl+F (and other top-level navigation commands) to dismiss NowPlayingLayer,
       // while blocking when a real form/confirmation modal dialog is open.
@@ -102,6 +122,15 @@ export default function App() {
         }
         const cur = useSettings.getState().value.subtitleShowBar;
         void useSettings.getState().update({ subtitleShowBar: !cur });
+        return;
+      }
+      if (liveRadioSubtitles) {
+        e.preventDefault();
+        if (key === "z") {
+          state.openZen(!state.zenOpen);
+          return;
+        }
+        void state.toggleLiveSubtitles();
         return;
       }
       if (command && key === ",") {

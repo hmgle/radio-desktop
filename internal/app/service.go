@@ -113,6 +113,7 @@ type Service struct {
 	podcastCoord  *podcast.EpisodeCoordinator
 	speechMgr     *speech.Manager
 	subtitles     *subtitleController
+	liveSubtitles *liveSubtitleController
 	translateMgr  *translate.Manager
 	translation   *translationController
 
@@ -522,6 +523,7 @@ func StopPlayback(s *Service) {
 	sc := s.stopPlaybackLocked()
 	sessionID := s.sessionID
 	s.mu.Unlock()
+	s.stopLiveSubtitleBeforeSession(sessionID)
 	s.cancelOtherTranslations(sessionID)
 	s.clearSleepEnd()
 	stopSidecar(sc)
@@ -572,7 +574,9 @@ func (s *Service) ReportPlaybackState(state string, sessionID uint64) {
 		s.np.setState(mygo.PlaybackPaused)
 	default: // idle, failed
 		sc = s.stopPlaybackLocked()
+		nextSessionID := s.sessionID
 		s.mu.Unlock()
+		s.stopLiveSubtitleBeforeSession(nextSessionID)
 		s.cancelActiveTranslation("")
 		s.clearSleepEnd()
 		stopSidecar(sc)
@@ -781,6 +785,7 @@ func (s *Service) selectPlayback(info *PlayInfo) error {
 	s.np.setArtURL(info.Station.Favicon)
 	s.np.setState(mygo.PlaybackPlaying)
 	s.mu.Unlock()
+	s.stopLiveSubtitleBeforeSession(info.SessionID)
 	s.cancelOtherTranslations(info.SessionID)
 	s.clearSleepEnd()
 	stopSidecar(sc)

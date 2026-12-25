@@ -16,6 +16,7 @@ export const defaultSettings: Settings = {
   captionOverlayOpacity: 90, captionOverlayBackground: "translucent", captionOverlayLines: "currentNext",
   captionOverlayToggleShortcut: "", captionOverlayLockShortcut: "",
   zenFontScale: 100, zenKeepAwake: false,
+  liveSubtitleEnabled: false, liveSubtitleDelaySecs: 8, liveSubtitlePauseBufferSecs: 60, liveSubtitleModel: "",
 };
 
 interface SettingsState {

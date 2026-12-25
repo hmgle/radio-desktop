@@ -4,6 +4,7 @@ import { errorText } from "../i18n";
 import { messages as m } from "../locales";
 import { Service } from "../mygo";
 import { useSettings } from "../settings";
+import { useRadio } from "../store";
 import { usePodcast } from "../stores/podcast";
 import {
   clampSubtitleFontSize,
@@ -1125,6 +1126,69 @@ export function SubtitleSettings() {
             </form>
           </div>
         </div>
+      </SettingsGroup>
+
+      <SettingsGroup title={m.liveSubtitleGroup()}>
+        <SettingsRow label={m.liveSubtitleEnable()} hint={m.liveSubtitleEnableHint()}>
+          <input
+            type="checkbox"
+            aria-label={m.liveSubtitleEnable()}
+            checked={value.liveSubtitleEnabled}
+            onChange={(e) => void useRadio.getState().setLiveSubtitleEnabled(e.target.checked)}
+            className="h-4 w-4 accent-[var(--accent)]"
+          />
+        </SettingsRow>
+        <SettingsRow label={m.liveSubtitleDelay()} hint={m.liveSubtitleDelayHint()}>
+          <select
+            aria-label={m.liveSubtitleDelay()}
+            value={value.liveSubtitleDelaySecs}
+            onChange={(e) => void update({ liveSubtitleDelaySecs: Number(e.target.value) })}
+            className={settingsControl}
+          >
+            {[4, 6, 8, 10, 12, 15, 20].map((secs) => (
+              <option key={secs} value={secs}>
+                {m.liveSubtitleSeconds(String(secs))}
+              </option>
+            ))}
+          </select>
+        </SettingsRow>
+        <SettingsRow label={m.liveSubtitlePauseBuffer()} hint={m.liveSubtitlePauseBufferHint()}>
+          <select
+            aria-label={m.liveSubtitlePauseBuffer()}
+            value={value.liveSubtitlePauseBufferSecs}
+            onChange={(e) => void update({ liveSubtitlePauseBufferSecs: Number(e.target.value) })}
+            className={settingsControl}
+          >
+            {[15, 30, 60, 90, 120].map((secs) => (
+              <option key={secs} value={secs}>
+                {m.liveSubtitleSeconds(String(secs))}
+              </option>
+            ))}
+          </select>
+        </SettingsRow>
+        <SettingsRow label={m.liveSubtitleModel()}>
+          <select
+            aria-label={m.liveSubtitleModel()}
+            value={value.liveSubtitleModel}
+            onChange={(e) => void update({ liveSubtitleModel: e.target.value })}
+            className={settingsControl}
+          >
+            <option value="">{m.liveSubtitleModelFollow()}</option>
+            {models.map((item) => (
+              <option key={item.id} value={item.id}>
+                {modelDescription(item.id)}
+              </option>
+            ))}
+          </select>
+        </SettingsRow>
+        {(value.liveSubtitleModel === "qwen3-asr-0.6b-int8" ||
+          (!value.liveSubtitleModel && isQwen3)) && (
+          <div className="px-4 pb-3">
+            <p className="rounded-lg bg-amber-500/12 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+              {m.liveSubtitleSlowModelWarn()}
+            </p>
+          </div>
+        )}
       </SettingsGroup>
     </div>
   );

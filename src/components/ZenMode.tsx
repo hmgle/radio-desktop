@@ -6,6 +6,7 @@ import { messages as m } from "../locales";
 import { Service } from "../mygo";
 import { useSettings } from "../settings";
 import { useRadio } from "../store";
+import { useLiveSubtitles } from "../stores/liveSubtitles";
 import { usePlaybackTime } from "../stores/playbackTime";
 import { usePodcast } from "../stores/podcast";
 import {
@@ -83,6 +84,9 @@ export function ZenMode() {
     zenOpen,
     openZen,
     mediaKind,
+    station,
+    title: radioTitle,
+    artworkUrl: radioArtworkUrl,
     episode,
     podcastEphemeral,
     playState,
@@ -96,6 +100,9 @@ export function ZenMode() {
       zenOpen: s.zenOpen,
       openZen: s.openZen,
       mediaKind: s.mediaKind,
+      station: s.station,
+      title: s.title,
+      artworkUrl: s.artworkUrl,
       episode: s.episode,
       podcastEphemeral: s.podcastEphemeral,
       playState: s.playState,
@@ -104,6 +111,15 @@ export function ZenMode() {
       togglePlay: s.togglePlay,
       seekPodcast: s.seekPodcast,
       skipPodcast: s.skipPodcast,
+    })),
+  );
+
+  const { liveState, liveCues, liveTranslations, jumpToLive } = useLiveSubtitles(
+    useShallow((s) => ({
+      liveState: s.state,
+      liveCues: s.cues,
+      liveTranslations: s.translations,
+      jumpToLive: s.jumpToLive,
     })),
   );
 
@@ -118,10 +134,11 @@ export function ZenMode() {
   );
 
   const translationMode = normalizeTranslationMode(subtitleTranslationMode);
-  const zenVisible = Boolean(zenOpen && episode && mediaKind === "podcast");
-  const episodeId = zenVisible && episode && !podcastEphemeral ? episode.id : "";
+  const isLiveRadioZen = Boolean(zenOpen && mediaKind === "radio" && station && liveState.active);
+  const zenVisible = Boolean((zenOpen && episode && mediaKind === "podcast") || isLiveRadioZen);
+  const episodeId = !isLiveRadioZen && zenVisible && episode && !podcastEphemeral ? episode.id : "";
 
-  const { cues, transcriptVersion, loading, error, job, translationEntries } = usePodcast(
+  const { cues: podCues, transcriptVersion, loading: podLoading, error: podError, job, translationEntries: podTranslations } = usePodcast(
     useShallow((s) => ({
       cues: s.transcriptEpisodeId === episodeId ? s.transcript : EMPTY_CAPTION_CUES,
       transcriptVersion: s.transcriptEpisodeId === episodeId ? s.transcriptVersion : 0,
@@ -131,6 +148,11 @@ export function ZenMode() {
       translationEntries: s.translationEpisodeId === episodeId ? s.translationEntries : undefined,
     })),
   );
+
+  const cues = isLiveRadioZen ? liveCues : podCues;
+  const loading = isLiveRadioZen ? liveState.state === "connecting" || liveState.state === "buffering" : podLoading;
+  const error = isLiveRadioZen ? liveState.asrError || "" : podError;
+  const translationEntries = isLiveRadioZen ? liveTranslations : podTranslations;
 
   useEffect(() => {
     if (!episodeId) return;
@@ -165,10 +187,12 @@ export function ZenMode() {
   }, [cueKey]);
 
   const jobForThis = job?.episodeId === episodeId ? job : null;
-  const isLoadingModel = jobForThis?.status === "loading";
-  const isGenerating = jobForThis?.status === "generating";
+  const isLoadingModel = isLiveRadioZen ? liveState.asrStatus === "loading" : jobForThis?.status === "loading";
+  const isGenerating = isLiveRadioZen
+    ? liveState.asrStatus === "listening" || liveState.asrStatus === "decoding"
+    : jobForThis?.status === "generating";
   const progressPct =
-    jobForThis && jobForThis.totalWindows > 0
+    !isLiveRadioZen && jobForThis && jobForThis.totalWindows > 0
       ? Math.min(100, Math.round((jobForThis.coveredWindows / jobForThis.totalWindows) * 100))
       : undefined;
 
@@ -187,12 +211,12 @@ export function ZenMode() {
 
   // Keep display awake only while Zen Mode is visible, opted-in, and actively playing.
   useEffect(() => {
-    const active = Boolean(zenVisible && episodeId && zenKeepAwake && playState === "playing");
+    const active = Boolean(zenVisible && (episodeId || isLiveRadioZen) && zenKeepAwake && playState === "playing");
     void Service.setZenKeepAwake?.(active)?.catch(() => {});
     return () => {
       if (active) void Service.setZenKeepAwake?.(false)?.catch(() => {});
     };
-  }, [zenVisible, episodeId, zenKeepAwake, playState]);
+  }, [zenVisible, episodeId, isLiveRadioZen, zenKeepAwake, playState]);
 
   // Sync full-screen status when Zen opens; exit Zen-entered full screen when Zen closes or switches away.
   useEffect(() => {
@@ -262,10 +286,10 @@ export function ZenMode() {
         e.preventDefault();
         e.stopPropagation();
         togglePlay();
-      } else if (e.key === "ArrowLeft") {
+      } else if (!isLiveRadioZen && e.key === "ArrowLeft") {
         e.preventDefault();
         skipPodcast(-skipBack);
-      } else if (e.key === "ArrowRight") {
+      } else if (!isLiveRadioZen && e.key === "ArrowRight") {
         e.preventDefault();
         skipPodcast(skipForward);
       } else if (e.key.toLowerCase() === "f" && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -275,9 +299,19 @@ export function ZenMode() {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [zenVisible, leaveZen, togglePlay, skipPodcast, skipBack, skipForward, toggleFullScreen, bumpChrome]);
+  }, [zenVisible, isLiveRadioZen, leaveZen, togglePlay, skipPodcast, skipBack, skipForward, toggleFullScreen, bumpChrome]);
 
-  if (!zenVisible || !episode) return null;
+  const noopSeek = useCallback(() => {}, []);
+
+  if (!zenVisible || (!episode && !isLiveRadioZen)) return null;
+
+  const zenTitle = isLiveRadioZen ? station?.name || liveState.stationName : episode!.title;
+  const zenSubtitle = isLiveRadioZen ? radioTitle || station?.country || "" : episode!.feedTitle;
+  const zenBackdrop = isLiveRadioZen ? radioArtworkUrl || station?.favicon || "" : episode!.feedImage;
+  const zenKey = isLiveRadioZen ? `live:${liveState.sessionId}` : episode!.id;
+  const liveTargetSec = Math.max(1, Math.round(liveState.targetDelayMs / 1000));
+  const liveLagSec = Math.round(liveState.lagMs / 1000);
+  const liveBehind = isLiveRadioZen && liveLagSec > liveTargetSec + 3;
 
   const basePx = Math.round(28 * (zenFontScale / 100));
   const fontStack = SUBTITLE_FONT_STACKS[normalizeSubtitleFontFamily(fontFamily)];
@@ -296,11 +330,11 @@ export function ZenMode() {
       className="fixed inset-0 z-50 flex flex-col overflow-hidden bg-neutral-950 text-white select-none"
     >
       {/* Blurred artwork backdrop (hidden when prefers-reduced-motion is set) */}
-      {episode.feedImage && (
+      {zenBackdrop && (
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 scale-110 bg-cover bg-center opacity-25 blur-3xl motion-reduce:hidden"
-          style={{ backgroundImage: `url(${episode.feedImage})` }}
+          style={{ backgroundImage: `url(${zenBackdrop})` }}
         />
       )}
       <div
@@ -315,11 +349,11 @@ export function ZenMode() {
         }`}
       >
         <div className="min-w-0">
-          <h2 className="truncate text-base font-semibold">{episode.title}</h2>
-          <p className="truncate text-xs text-neutral-300">{episode.feedTitle}</p>
+          <h2 className="truncate text-base font-semibold">{zenTitle}</h2>
+          <p className="truncate text-xs text-neutral-300">{zenSubtitle}</p>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2 text-xs">
-          {episodeId && (
+          {(episodeId || isLiveRadioZen) && (
             <>
               <select
                 aria-label={m.translationMode()}
@@ -327,7 +361,7 @@ export function ZenMode() {
                 onChange={(e) => {
                   const next = e.target.value;
                   void useSettings.getState().update({ subtitleTranslationMode: next });
-                  if (next === "off") {
+                  if (next === "off" && episodeId) {
                     void usePodcast.getState().cancelTranslation(episodeId);
                   }
                 }}
@@ -403,14 +437,14 @@ export function ZenMode() {
 
       {cues.length > 0 ? (
         <ZenTranscript
-          key={episode.id}
+          key={zenKey}
           cues={cues}
           activeIndices={activeIndices}
           anchorIndex={anchorIndex}
           showTimestamps={showTimestamps}
           basePx={basePx}
           fontStack={fontStack}
-          seekPodcast={seekPodcast}
+          seekPodcast={isLiveRadioZen ? noopSeek : seekPodcast}
           translationMode={translationMode}
           translationEntries={translationEntries}
         />
@@ -421,15 +455,19 @@ export function ZenMode() {
               <p className="text-lg">
                 {isLoadingModel
                   ? m.podcastSubtitleLoadingModel()
-                  : isGenerating
-                    ? `${m.podcastSubtitleGenerating()}${progressPct !== undefined ? ` · ${progressPct}%` : ""}`
-                    : loading
-                      ? m.loading()
-                      : error
-                        ? errorText(error)
-                        : m.podcastSubtitleMissing()}
+                  : isLiveRadioZen
+                    ? error
+                      ? errorText(error)
+                      : m.liveSubtitleListening()
+                    : isGenerating
+                      ? `${m.podcastSubtitleGenerating()}${progressPct !== undefined ? ` · ${progressPct}%` : ""}`
+                      : loading
+                        ? m.loading()
+                        : error
+                          ? errorText(error)
+                          : m.podcastSubtitleMissing()}
               </p>
-              {!isLoadingModel && !isGenerating && !loading && !podcastEphemeral && (
+              {!isLiveRadioZen && !isLoadingModel && !isGenerating && !loading && !podcastEphemeral && episode && (
                 <button
                   type="button"
                   onClick={() =>
@@ -453,31 +491,60 @@ export function ZenMode() {
           chromeVisible ? "opacity-100" : "pointer-events-none opacity-0"
         }`}
       >
-        <ZenScrubber key={episode.id} episodeDurationMs={episode.durationMs} seekPodcast={seekPodcast} />
-        <div className="mt-3 flex items-center justify-center gap-4">
-          <button
-            type="button"
-            onClick={() => skipPodcast(-skipBack)}
-            className="rounded-full bg-white/10 px-3 py-1.5 text-xs tabular-nums hover:bg-white/20"
-          >
-            -{skipBack}s
-          </button>
-          <button
-            type="button"
-            onClick={togglePlay}
-            aria-label={playState === "playing" ? m.pause() : m.play()}
-            className="rounded-full bg-[var(--accent)] px-5 py-2 text-sm font-medium text-white hover:opacity-90"
-          >
-            {playState === "playing" ? m.pause() : m.play()}
-          </button>
-          <button
-            type="button"
-            onClick={() => skipPodcast(skipForward)}
-            className="rounded-full bg-white/10 px-3 py-1.5 text-xs tabular-nums hover:bg-white/20"
-          >
-            +{skipForward}s
-          </button>
-        </div>
+        {isLiveRadioZen ? (
+          <div className="mt-3 flex items-center justify-center gap-4">
+            <span className="rounded-full bg-white/10 px-3 py-1 text-xs tabular-nums text-white/80">
+              {liveBehind
+                ? m.liveSubtitleBehindBadge(String(liveLagSec))
+                : m.liveSubtitleDelayBadge(String(liveTargetSec))}
+            </span>
+            <button
+              type="button"
+              onClick={togglePlay}
+              aria-label={playState === "playing" ? m.pause() : m.play()}
+              className="rounded-full bg-[var(--accent)] px-5 py-2 text-sm font-medium text-white hover:opacity-90"
+            >
+              {playState === "playing" ? m.pause() : m.play()}
+            </button>
+            {liveBehind && (
+              <button
+                type="button"
+                onClick={() => void jumpToLive()}
+                className="rounded-full bg-white/15 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/25"
+              >
+                {m.liveSubtitleJumpToLive()}
+              </button>
+            )}
+          </div>
+        ) : (
+          <>
+            <ZenScrubber key={episode!.id} episodeDurationMs={episode!.durationMs} seekPodcast={seekPodcast} />
+            <div className="mt-3 flex items-center justify-center gap-4">
+              <button
+                type="button"
+                onClick={() => skipPodcast(-skipBack)}
+                className="rounded-full bg-white/10 px-3 py-1.5 text-xs tabular-nums hover:bg-white/20"
+              >
+                -{skipBack}s
+              </button>
+              <button
+                type="button"
+                onClick={togglePlay}
+                aria-label={playState === "playing" ? m.pause() : m.play()}
+                className="rounded-full bg-[var(--accent)] px-5 py-2 text-sm font-medium text-white hover:opacity-90"
+              >
+                {playState === "playing" ? m.pause() : m.play()}
+              </button>
+              <button
+                type="button"
+                onClick={() => skipPodcast(skipForward)}
+                className="rounded-full bg-white/10 px-3 py-1.5 text-xs tabular-nums hover:bg-white/20"
+              >
+                +{skipForward}s
+              </button>
+            </div>
+          </>
+        )}
       </footer>
     </div>
   );

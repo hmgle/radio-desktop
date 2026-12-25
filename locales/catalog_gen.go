@@ -6630,3 +6630,199 @@ func LocalAudioDropHint() string { return In(i18n.Locale()).LocalAudioDropHint()
 func (msgs Messages) LocalAudioDropHint() string {
 	return Catalog.Format(msgs.locale, "localAudioDropHint", nil)
 }
+
+// LiveSubtitleGroup says "Live radio subtitles"
+// in the language the app shows.
+func LiveSubtitleGroup() string { return In(i18n.Locale()).LiveSubtitleGroup() }
+
+// LiveSubtitleGroup says "Live radio subtitles"
+// in the language of msgs.
+func (msgs Messages) LiveSubtitleGroup() string {
+	return Catalog.Format(msgs.locale, "liveSubtitleGroup", nil)
+}
+
+// LiveSubtitleEnable says "Enable synchronized live subtitles"
+// in the language the app shows.
+func LiveSubtitleEnable() string { return In(i18n.Locale()).LiveSubtitleEnable() }
+
+// LiveSubtitleEnable says "Enable synchronized live subtitles"
+// in the language of msgs.
+func (msgs Messages) LiveSubtitleEnable() string {
+	return Catalog.Format(msgs.locale, "liveSubtitleEnable", nil)
+}
+
+// LiveSubtitleEnableHint says "Buffer live radio audio locally so local speech recognition stays synchronized with playback."
+// in the language the app shows.
+func LiveSubtitleEnableHint() string { return In(i18n.Locale()).LiveSubtitleEnableHint() }
+
+// LiveSubtitleEnableHint says "Buffer live radio audio locally so local speech recognition stays synchronized with playback."
+// in the language of msgs.
+func (msgs Messages) LiveSubtitleEnableHint() string {
+	return Catalog.Format(msgs.locale, "liveSubtitleEnableHint", nil)
+}
+
+// LiveSubtitleDelay says "Playback delay"
+// in the language the app shows.
+func LiveSubtitleDelay() string { return In(i18n.Locale()).LiveSubtitleDelay() }
+
+// LiveSubtitleDelay says "Playback delay"
+// in the language of msgs.
+func (msgs Messages) LiveSubtitleDelay() string {
+	return Catalog.Format(msgs.locale, "liveSubtitleDelay", nil)
+}
+
+// LiveSubtitleDelayHint says "Higher delay gives local speech recognition and translation more headroom (4–20 seconds)."
+// in the language the app shows.
+func LiveSubtitleDelayHint() string { return In(i18n.Locale()).LiveSubtitleDelayHint() }
+
+// LiveSubtitleDelayHint says "Higher delay gives local speech recognition and translation more headroom (4–20 seconds)."
+// in the language of msgs.
+func (msgs Messages) LiveSubtitleDelayHint() string {
+	return Catalog.Format(msgs.locale, "liveSubtitleDelayHint", nil)
+}
+
+// LiveSubtitlePauseBuffer says "Pause timeshift buffer"
+// in the language the app shows.
+func LiveSubtitlePauseBuffer() string { return In(i18n.Locale()).LiveSubtitlePauseBuffer() }
+
+// LiveSubtitlePauseBuffer says "Pause timeshift buffer"
+// in the language of msgs.
+func (msgs Messages) LiveSubtitlePauseBuffer() string {
+	return Catalog.Format(msgs.locale, "liveSubtitlePauseBuffer", nil)
+}
+
+// LiveSubtitlePauseBufferHint says "How much live audio to keep in memory while paused (15–120 seconds)."
+// in the language the app shows.
+func LiveSubtitlePauseBufferHint() string { return In(i18n.Locale()).LiveSubtitlePauseBufferHint() }
+
+// LiveSubtitlePauseBufferHint says "How much live audio to keep in memory while paused (15–120 seconds)."
+// in the language of msgs.
+func (msgs Messages) LiveSubtitlePauseBufferHint() string {
+	return Catalog.Format(msgs.locale, "liveSubtitlePauseBufferHint", nil)
+}
+
+// LiveSubtitleModel says "Live speech model"
+// in the language the app shows.
+func LiveSubtitleModel() string { return In(i18n.Locale()).LiveSubtitleModel() }
+
+// LiveSubtitleModel says "Live speech model"
+// in the language of msgs.
+func (msgs Messages) LiveSubtitleModel() string {
+	return Catalog.Format(msgs.locale, "liveSubtitleModel", nil)
+}
+
+// LiveSubtitleModelFollow says "Follow global subtitle setting"
+// in the language the app shows.
+func LiveSubtitleModelFollow() string { return In(i18n.Locale()).LiveSubtitleModelFollow() }
+
+// LiveSubtitleModelFollow says "Follow global subtitle setting"
+// in the language of msgs.
+func (msgs Messages) LiveSubtitleModelFollow() string {
+	return Catalog.Format(msgs.locale, "liveSubtitleModelFollow", nil)
+}
+
+// LiveSubtitleSlowModelWarn says "Qwen3-ASR is heavy on CPU and may lag behind live delay. SenseVoice Small is recommended for live radio."
+// in the language the app shows.
+func LiveSubtitleSlowModelWarn() string { return In(i18n.Locale()).LiveSubtitleSlowModelWarn() }
+
+// LiveSubtitleSlowModelWarn says "Qwen3-ASR is heavy on CPU and may lag behind live delay. SenseVoice Small is recommended for live radio."
+// in the language of msgs.
+func (msgs Messages) LiveSubtitleSlowModelWarn() string {
+	return Catalog.Format(msgs.locale, "liveSubtitleSlowModelWarn", nil)
+}
+
+// LiveSubtitleToggle says "Toggle live synchronized subtitles"
+// in the language the app shows.
+func LiveSubtitleToggle() string { return In(i18n.Locale()).LiveSubtitleToggle() }
+
+// LiveSubtitleToggle says "Toggle live synchronized subtitles"
+// in the language of msgs.
+func (msgs Messages) LiveSubtitleToggle() string {
+	return Catalog.Format(msgs.locale, "liveSubtitleToggle", nil)
+}
+
+// LiveSubtitleBuffering says "Buffering live subtitles ({buffered}s / {target}s)…"
+// in the language the app shows.
+func LiveSubtitleBuffering(buffered string, target string) string {
+	return In(i18n.Locale()).LiveSubtitleBuffering(buffered, target)
+}
+
+// LiveSubtitleBuffering says "Buffering live subtitles ({buffered}s / {target}s)…"
+// in the language of msgs.
+func (msgs Messages) LiveSubtitleBuffering(buffered string, target string) string {
+	return Catalog.Format(msgs.locale, "liveSubtitleBuffering", map[string]any{"buffered": buffered, "target": target})
+}
+
+// LiveSubtitleDelayBadge says "Live · {secs}s delay"
+// in the language the app shows.
+func LiveSubtitleDelayBadge(secs string) string {
+	return In(i18n.Locale()).LiveSubtitleDelayBadge(secs)
+}
+
+// LiveSubtitleDelayBadge says "Live · {secs}s delay"
+// in the language of msgs.
+func (msgs Messages) LiveSubtitleDelayBadge(secs string) string {
+	return Catalog.Format(msgs.locale, "liveSubtitleDelayBadge", map[string]any{"secs": secs})
+}
+
+// LiveSubtitleBehindBadge says "Behind live · {secs}s"
+// in the language the app shows.
+func LiveSubtitleBehindBadge(secs string) string {
+	return In(i18n.Locale()).LiveSubtitleBehindBadge(secs)
+}
+
+// LiveSubtitleBehindBadge says "Behind live · {secs}s"
+// in the language of msgs.
+func (msgs Messages) LiveSubtitleBehindBadge(secs string) string {
+	return Catalog.Format(msgs.locale, "liveSubtitleBehindBadge", map[string]any{"secs": secs})
+}
+
+// LiveSubtitleJumpToLive says "Back to live"
+// in the language the app shows.
+func LiveSubtitleJumpToLive() string { return In(i18n.Locale()).LiveSubtitleJumpToLive() }
+
+// LiveSubtitleJumpToLive says "Back to live"
+// in the language of msgs.
+func (msgs Messages) LiveSubtitleJumpToLive() string {
+	return Catalog.Format(msgs.locale, "liveSubtitleJumpToLive", nil)
+}
+
+// LiveSubtitleOverflowNotice says "Pause buffer exceeded — jumped back to live"
+// in the language the app shows.
+func LiveSubtitleOverflowNotice() string { return In(i18n.Locale()).LiveSubtitleOverflowNotice() }
+
+// LiveSubtitleOverflowNotice says "Pause buffer exceeded — jumped back to live"
+// in the language of msgs.
+func (msgs Messages) LiveSubtitleOverflowNotice() string {
+	return Catalog.Format(msgs.locale, "liveSubtitleOverflowNotice", nil)
+}
+
+// LiveSubtitleExitDelay says "Exit delayed mode"
+// in the language the app shows.
+func LiveSubtitleExitDelay() string { return In(i18n.Locale()).LiveSubtitleExitDelay() }
+
+// LiveSubtitleExitDelay says "Exit delayed mode"
+// in the language of msgs.
+func (msgs Messages) LiveSubtitleExitDelay() string {
+	return Catalog.Format(msgs.locale, "liveSubtitleExitDelay", nil)
+}
+
+// LiveSubtitleListening says "Listening for speech…"
+// in the language the app shows.
+func LiveSubtitleListening() string { return In(i18n.Locale()).LiveSubtitleListening() }
+
+// LiveSubtitleListening says "Listening for speech…"
+// in the language of msgs.
+func (msgs Messages) LiveSubtitleListening() string {
+	return Catalog.Format(msgs.locale, "liveSubtitleListening", nil)
+}
+
+// LiveSubtitleSeconds says "{secs}s"
+// in the language the app shows.
+func LiveSubtitleSeconds(secs string) string { return In(i18n.Locale()).LiveSubtitleSeconds(secs) }
+
+// LiveSubtitleSeconds says "{secs}s"
+// in the language of msgs.
+func (msgs Messages) LiveSubtitleSeconds(secs string) string {
+	return Catalog.Format(msgs.locale, "liveSubtitleSeconds", map[string]any{"secs": secs})
+}

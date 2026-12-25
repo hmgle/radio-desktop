@@ -230,6 +230,7 @@ See `internal/control/methods.go` for the authoritative RPC/capability/MCP/timeo
 | `internal/network` | Proxy routing, signed HTTP/HLS relay, authenticated loopback Range file server |
 | `internal/store` | SQLite (`schema v6`) catalog (FTS5 trigram search), podcast tables, `local_audio_items` table, queries, favorites, history, preferences |
 | `internal/icy` | ICY track title/artwork parsing and reconnects |
+| `internal/liveaudio` | Delayed live radio single-connection ingest (pure-Go MP3 with inline ICY demux and FFmpeg fallback), 48 kHz PCM ring buffer, FIR downsampler, and `mygo/audio` delayed player |
 | `internal/audio` | Linux application volume isolation |
 | `src/` | Main window React UI, Zustand stores, WebView `<audio>` player, `RadioHlsLoader`, Zen Mode, `CaptionPublisher`, share links |
 | `src/overlay/` | Independent frameless always-on-top desktop caption overlay |

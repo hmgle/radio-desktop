@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	"radio-desktop/internal/liveaudio"
 	"radio-desktop/internal/model"
 	"radio-desktop/internal/network"
 	"radio-desktop/internal/podcast"
@@ -56,6 +57,10 @@ type Settings struct {
 	CaptionOverlayLockShortcut   string  `json:"captionOverlayLockShortcut"`
 	ZenFontScale                 int     `json:"zenFontScale"`
 	ZenKeepAwake                 bool    `json:"zenKeepAwake"`
+	LiveSubtitleEnabled          bool    `json:"liveSubtitleEnabled"`
+	LiveSubtitleDelaySecs        int     `json:"liveSubtitleDelaySecs"`
+	LiveSubtitlePauseBufferSecs  int     `json:"liveSubtitlePauseBufferSecs"`
+	LiveSubtitleModel            string  `json:"liveSubtitleModel"`
 }
 
 // SettingsPatch is shared by the GUI and local control clients.
@@ -103,6 +108,10 @@ func defaultSettings() Settings {
 		CaptionOverlayLockShortcut:   "",
 		ZenFontScale:                 100,
 		ZenKeepAwake:                 false,
+		LiveSubtitleEnabled:          false,
+		LiveSubtitleDelaySecs:        liveaudio.DefaultDelaySecs,
+		LiveSubtitlePauseBufferSecs:  liveaudio.DefaultPauseBufferSecs,
+		LiveSubtitleModel:            "",
 	}
 }
 
@@ -133,6 +142,12 @@ func loadSettings(st *store.Store) Settings {
 	}
 	if strings.TrimSpace(saved.SubtitleVADProfile) == "" {
 		saved.SubtitleVADProfile = speech.DefaultVADProfile
+	}
+	if saved.LiveSubtitleDelaySecs == 0 {
+		saved.LiveSubtitleDelaySecs = liveaudio.DefaultDelaySecs
+	}
+	if saved.LiveSubtitlePauseBufferSecs == 0 {
+		saved.LiveSubtitlePauseBufferSecs = liveaudio.DefaultPauseBufferSecs
 	}
 	if saved.validate() != nil {
 		log.Printf("invalid settings; using defaults")
@@ -174,6 +189,8 @@ func (v Settings) validate() error {
 		!inRange(v.CaptionOverlayFontSize, 16, 64) ||
 		!inRange(v.CaptionOverlayOpacity, 20, 100) ||
 		!inRange(v.ZenFontScale, 75, 200) ||
+		!inRange(v.LiveSubtitleDelaySecs, liveaudio.MinDelaySecs, liveaudio.MaxDelaySecs) ||
+		!inRange(v.LiveSubtitlePauseBufferSecs, liveaudio.MinPauseBufferSecs, liveaudio.MaxPauseBufferSecs) ||
 		!model.ValidPodcastSpeed(v.PodcastSpeed) ||
 		len(v.CaptionOverlayToggleShortcut) > 64 || len(v.CaptionOverlayLockShortcut) > 64 {
 		return errInvalidSettings
@@ -184,6 +201,7 @@ func (v Settings) validate() error {
 		}
 	}
 	if speech.ValidateModel(v.SubtitleModel) != nil ||
+		(v.LiveSubtitleModel != "" && speech.ValidateModel(v.LiveSubtitleModel) != nil) ||
 		speech.ValidateLanguage(v.SubtitleModel, v.SubtitleLanguage) != nil ||
 		v.SubtitleVADProfile == "" ||
 		speech.ValidateVADProfile(v.SubtitleVADProfile) != nil ||
@@ -310,6 +328,10 @@ func (s *Service) persistSettingsLocked(p SettingsPatch) (Settings, error) {
 	applyTrim(&next.CaptionOverlayLockShortcut, p.CaptionOverlayLockShortcut, "")
 	applyPtr(&next.ZenFontScale, p.ZenFontScale)
 	applyPtr(&next.ZenKeepAwake, p.ZenKeepAwake)
+	applyPtr(&next.LiveSubtitleEnabled, p.LiveSubtitleEnabled)
+	applyPtr(&next.LiveSubtitleDelaySecs, p.LiveSubtitleDelaySecs)
+	applyPtr(&next.LiveSubtitlePauseBufferSecs, p.LiveSubtitlePauseBufferSecs)
+	applyTrim(&next.LiveSubtitleModel, p.LiveSubtitleModel, "")
 	if err := next.validate(); err != nil {
 		return before, errInvalidSettings
 	}
@@ -337,9 +359,12 @@ func (s *Service) notifySettings(before, next Settings) {
 	}
 	if before.SubtitleTranslationMode != next.SubtitleTranslationMode && next.SubtitleTranslationMode == translate.ModeOff {
 		s.cancelActiveTranslation("")
-	}
-	if before.SubtitleTranslationDirection != next.SubtitleTranslationDirection && next.SubtitleTranslationMode != translate.ModeOff {
-		s.cancelActiveTranslation("")
+		s.notifyLiveSubtitleSettings(next)
+	} else if before.SubtitleTranslationMode != next.SubtitleTranslationMode || before.SubtitleTranslationDirection != next.SubtitleTranslationDirection {
+		if next.SubtitleTranslationMode != translate.ModeOff {
+			s.cancelActiveTranslation("")
+		}
+		s.notifyLiveSubtitleSettings(next)
 	}
 	if s.OnSettingsChange != nil {
 		s.OnSettingsChange(next)

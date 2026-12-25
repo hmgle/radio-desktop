@@ -292,3 +292,106 @@ func TestUnsolicitedPartialResponseRequiresCompleteObject(t *testing.T) {
 		})
 	}
 }
+
+func TestRelayStreamURLAndICYHeaders(t *testing.T) {
+	var gotICYReq string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		gotICYReq = req.Header.Get("Icy-MetaData")
+		w.Header().Set("Content-Type", "audio/mpeg")
+		w.Header().Set("icy-metaint", "8192")
+		w.Header().Set("icy-name", "Test Radio")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ID3audio"))
+	}))
+	defer srv.Close()
+
+	// Works even in auto proxy mode via lazy fallbackRelay.
+	sess := session(t, "auto", "")
+	relayed, err := sess.RelayStreamURL(srv.URL+"/live.mp3", false)
+	if err != nil {
+		t.Fatalf("RelayStreamURL failed: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodGet, relayed, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Icy-MetaData", "1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET relayed stream: %v", err)
+	}
+	defer resp.Body.Close()
+	if gotICYReq != "1" {
+		t.Fatalf("expected Icy-MetaData=1 forwarded upstream, got %q", gotICYReq)
+	}
+	if resp.Header.Get("Icy-Metaint") != "8192" || resp.Header.Get("Icy-Name") != "Test Radio" {
+		t.Fatalf("expected ICY headers forwarded downstream, got %v", resp.Header)
+	}
+}
+
+func TestRelayPreservesSignedSafeExtensionsAndRejectsTampering(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/live/index.m3u8":
+			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+			_, _ = w.Write([]byte("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nseg0.ts\n#EXT-X-ENDLIST\n"))
+		case "/live/seg0.ts":
+			w.Header().Set("Content-Type", "video/mp2t")
+			_, _ = w.Write([]byte("G\x40\x11\x10segment-payload"))
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	defer srv.Close()
+
+	sess := session(t, "auto", "")
+	relayed, err := sess.RelayStreamURL(srv.URL+"/live/index.m3u8", true)
+	if err != nil {
+		t.Fatalf("RelayStreamURL: %v", err)
+	}
+	if !strings.HasSuffix(relayed, "/playlist.m3u8") {
+		t.Fatalf("expected .m3u8 suffix on relayed playlist URL, got %q", relayed)
+	}
+
+	resp, err := http.Get(relayed)
+	if err != nil {
+		t.Fatalf("GET relayed playlist: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("playlist status=%d body=%q", resp.StatusCode, body)
+	}
+
+	var segURL string
+	for _, line := range strings.Split(string(body), "\n") {
+		if strings.HasPrefix(line, "http://127.0.0.1:") {
+			segURL = strings.TrimSpace(line)
+			break
+		}
+	}
+	if !strings.HasSuffix(segURL, "/resource.ts") {
+		t.Fatalf("expected rewritten HLS segment to keep .ts suffix, got %q", segURL)
+	}
+
+	// Valid signed segment URL succeeds.
+	segResp, err := http.Get(segURL)
+	if err != nil {
+		t.Fatalf("GET relayed segment: %v", err)
+	}
+	segResp.Body.Close()
+	if segResp.StatusCode != http.StatusOK {
+		t.Fatalf("segment status=%d, want 200", segResp.StatusCode)
+	}
+
+	// Tampering with the extension must fail signature verification.
+	tampered := strings.TrimSuffix(segURL, ".ts") + ".mp3"
+	tResp, err := http.Get(tampered)
+	if err != nil {
+		t.Fatalf("GET tampered segment: %v", err)
+	}
+	tResp.Body.Close()
+	if tResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("tampered extension status=%d, want 403", tResp.StatusCode)
+	}
+}

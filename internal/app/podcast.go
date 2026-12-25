@@ -1077,6 +1077,7 @@ func (s *Service) activatePodcastSession(info *PodcastPlayInfo, rawFeedImage str
 	s.mu.Unlock()
 
 	return func() {
+		s.stopLiveSubtitleBeforeSession(info.SessionID)
 		s.cancelOtherTranslations(info.SessionID)
 		s.clearSleepEndForSession(info.SessionID)
 		stopSidecar(sc)

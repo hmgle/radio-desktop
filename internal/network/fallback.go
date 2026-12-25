@@ -59,6 +59,30 @@ func (s *Session) playbackRelay(target *url.URL) (*relay, error) {
 	return s.fallbackRelay, nil
 }
 
+// RelayStreamURL returns a loopback relay URL for raw in every proxy mode
+// (including auto) so external media processes such as FFmpeg inherit the
+// application's exact HTTP transport, proxy, and redirect policy.
+func (s *Session) RelayStreamURL(raw string, hls bool) (string, error) {
+	if s == nil || raw == "" {
+		return "", errors.New("network session unavailable")
+	}
+	if s.localPlaybackURL(raw) {
+		return raw, nil
+	}
+	target, err := remoteURL(raw)
+	if err != nil || target.User != nil {
+		return "", errors.New("invalid stream URL")
+	}
+	r, err := s.playbackRelay(target)
+	if err != nil {
+		return "", err
+	}
+	if hls {
+		return r.typedURL(raw, resourcePlaylist), nil
+	}
+	return r.mediaURL(raw), nil
+}
+
 // ResolvePlaybackFallback uses the same client, redirect policy and prefix
 // probe as the relay. Always inspect a fresh response for this playback:
 // a previous binary classification alone does not establish audio or status.
