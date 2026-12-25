@@ -36,9 +36,13 @@ func BeginShutdown(s *Service) {
 	s.closing = true
 	s.cancel()
 	sub := s.subtitles
+	live := s.liveSubtitles
 	tr := s.translation
 	s.mu.Unlock()
 
+	if live != nil {
+		live.stop()
+	}
 	if sub != nil {
 		sub.cancelAll()
 	}

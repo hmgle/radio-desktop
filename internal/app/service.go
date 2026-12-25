@@ -113,6 +113,7 @@ type Service struct {
 	podcastCoord  *podcast.EpisodeCoordinator
 	speechMgr     *speech.Manager
 	subtitles     *subtitleController
+	liveSubtitles *liveSubtitleController
 	translateMgr  *translate.Manager
 	translation   *translationController
 
@@ -518,6 +519,7 @@ func (s *Service) ReportStarted(uuid string) error {
 
 // StopPlayback stops the ICY sidecar and the system's Now Playing entry.
 func StopPlayback(s *Service) {
+	s.stopLiveSubtitleSession()
 	s.mu.Lock()
 	sc := s.stopPlaybackLocked()
 	sessionID := s.sessionID
@@ -761,6 +763,7 @@ func (s *Service) sync(ctx context.Context, publish func(SyncResult)) SyncResult
 // ---- helpers ----
 
 func (s *Service) selectPlayback(info *PlayInfo) error {
+	s.stopLiveSubtitleSession()
 	s.mu.Lock()
 	if s.closing {
 		s.mu.Unlock()

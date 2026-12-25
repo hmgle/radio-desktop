@@ -1035,6 +1035,7 @@ func (s *Service) PodcastGetPlayInfo(episodeID string) (PodcastPlayInfo, error) 
 // Return the notification work so callers can finish persisting progress
 // and release podcastProgressMu before invoking host callbacks.
 func (s *Service) activatePodcastSession(info *PodcastPlayInfo, rawFeedImage string, transient *model.PodcastEpisodeDetail) (func(), error) {
+	s.stopLiveSubtitleSession()
 	s.mu.Lock()
 	if s.closing {
 		s.mu.Unlock()

@@ -122,6 +122,55 @@ export interface Facet {
   count: number;
 }
 
+/** LiveSubtitleCuesEvent streams live radio transcript cues. */
+export interface LiveSubtitleCuesEvent {
+  sessionId: number;
+  reset: boolean;
+  cues: PodcastTranscriptCue[];
+}
+
+/** LiveSubtitleSnapshot returns the full current state, cues, and translations. */
+export interface LiveSubtitleSnapshot {
+  state: LiveSubtitleState;
+  cues: PodcastTranscriptCue[];
+  translationPackId?: string;
+  translations: Record<string, string>;
+}
+
+/**
+ * LiveSubtitleState reports the lifecycle, buffering, timeline clock, and ASR
+ * status of an active delayed synchronized live radio subtitle session.
+ */
+export interface LiveSubtitleState {
+  revision: number;
+  sessionId: number;
+  stationUuid: string;
+  stationName: string;
+  active: boolean;
+  /** "idle" | "connecting" | "buffering" | "playing" | "paused" | "failed" */
+  state: string;
+  bufferedMs: number;
+  targetDelayMs: number;
+  positionMs: number;
+  lagMs: number;
+  overflowCount: number;
+  ingestKind?: string;
+  /** "idle" | "loading" | "listening" | "decoding" | "failed" */
+  asrStatus: string;
+  asrError?: string;
+  modelId?: string;
+  slowModelWarning?: boolean;
+  error?: string;
+}
+
+/** LiveSubtitleTranslationEvent streams low-latency single-cue translations for live radio. */
+export interface LiveSubtitleTranslationEvent {
+  sessionId: number;
+  reset: boolean;
+  packId?: string;
+  entries: Record<string, string>;
+}
+
 /**
  * LocalAudioChangeEvent describes a local audio library change so all windows
  * can stop invalidated playback or clear stale UI state for the exact item.
@@ -726,6 +775,10 @@ export interface Settings {
   captionOverlayLockShortcut: string;
   zenFontScale: number;
   zenKeepAwake: boolean;
+  liveSubtitleEnabled: boolean;
+  liveSubtitleDelaySecs: number;
+  liveSubtitlePauseBufferSecs: number;
+  liveSubtitleModel: string;
 }
 
 export interface SettingsPatch {
@@ -767,6 +820,10 @@ export interface SettingsPatch {
   captionOverlayLockShortcut?: string;
   zenFontScale?: number;
   zenKeepAwake?: boolean;
+  liveSubtitleEnabled?: boolean;
+  liveSubtitleDelaySecs?: number;
+  liveSubtitlePauseBufferSecs?: number;
+  liveSubtitleModel?: string;
 }
 
 /**
@@ -986,12 +1043,19 @@ export const Service = {
   /** DeepLinkStatus reports whether the custom radiodesktop:// scheme is registered. */
   deepLinkStatus: bind<[], DeepLinkRegistrationStatus>("Service.DeepLinkStatus", () => []),
   /**
+   * EffectiveLiveSubtitleModel resolves the speech model used for live radio
+   * subtitles: explicit live setting if configured, otherwise the global model.
+   */
+  effectiveLiveSubtitleModel: bind<[Settings], string>("Service.EffectiveLiveSubtitleModel", (st: Settings) => [st]),
+  /**
    * GetCaptionOverlayFrame returns the most recently cached caption frame so a
    * freshly opened or reloaded overlay renders immediately.
    */
   getCaptionOverlayFrame: bind<[], CaptionFrame>("Service.GetCaptionOverlayFrame", () => []),
   /** GetCaptionOverlayState returns the current open/locked overlay state. */
   getCaptionOverlayState: bind<[], OverlayStateEvent>("Service.GetCaptionOverlayState", () => []),
+  /** GetLiveSubtitleSnapshot returns the latest delayed live playback & subtitle snapshot. */
+  getLiveSubtitleSnapshot: bind<[], LiveSubtitleSnapshot>("Service.GetLiveSubtitleSnapshot", () => []),
   /** GetLocalControlSetup returns nil on platforms without local control. */
   getLocalControlSetup: bind<[], LocalControlSetup | null>("Service.GetLocalControlSetup", () => []),
   /**
@@ -1014,6 +1078,8 @@ export const Service = {
   getUpdateState: bind<[], UpdateState>("Service.GetUpdateState", () => []),
   /** IsFullScreen reports whether the calling window is currently in native full screen. */
   isFullScreen: bind<[], boolean>("Service.IsFullScreen", () => []),
+  /** JumpLiveSubtitleToLive seeks the delayed live player back to the target live delay edge. */
+  jumpLiveSubtitleToLive: bind<[], LiveSubtitleState>("Service.JumpLiveSubtitleToLive", () => []),
   /** Languages lists language facets for the filter dropdown. */
   languages: bind<[string, string], Facet[]>("Service.Languages", (prefix: string, source: string) => [prefix, source]),
   /** LocalAudioGetPlayInfo prepares playback metadata for a local audio item without starting playback. */
@@ -1332,6 +1398,8 @@ export const Service = {
   setFullScreen: bind<[boolean], void>("Service.SetFullScreen", (on: boolean) => [on]),
   /** SetLastSource remembers the selected station list for startup restoration. */
   setLastSource: bind<[string], void>("Service.SetLastSource", (source: string) => [source]),
+  /** SetLiveSubtitleVolume updates the native delayed live player's volume (0..100) and mute state. */
+  setLiveSubtitleVolume: bind<[number, boolean], void>("Service.SetLiveSubtitleVolume", (volume: number, muted: boolean) => [volume, muted]),
   /** SetSleepTimer replaces the countdown (1..1440 minutes). Zero cancels it. */
   setSleepTimer: bind<[number], SleepTimer>("Service.SetSleepTimer", (minutes: number) => [minutes]),
   /**
@@ -1367,6 +1435,13 @@ export const Service = {
   /** SpeechVerifyModel runs full SHA-256 verification on modelID and silero-vad. */
   speechVerifyModel: bind<[string], void>("Service.SpeechVerifyModel", (modelID: string) => [modelID]),
   /**
+   * StartLiveSubtitlePlayback activates delayed synchronized live playback and
+   * streaming local ASR for the currently selected radio station.
+   */
+  startLiveSubtitlePlayback: bind<[number], LiveSubtitleSnapshot>("Service.StartLiveSubtitlePlayback", (sessionID: number) => [sessionID]),
+  /** StopLiveSubtitlePlayback stops delayed live playback and streaming ASR. */
+  stopLiveSubtitlePlayback: bind<[], void>("Service.StopLiveSubtitlePlayback", () => []),
+  /**
    * StorageCleanup executes a rule-based storage cleanup action:
    * "played", "stale_partials", "all_downloads", "transcript_cache", or "translation_cache".
    */
@@ -1391,6 +1466,8 @@ export const Service = {
    * Consuming prevents dev reloads from replaying cold-start links.
    */
   takeDeepLinks: bind<[], string[]>("Service.TakeDeepLinks", () => []),
+  /** ToggleLiveSubtitlePause toggles pause/resume on the active delayed live player. */
+  toggleLiveSubtitlePause: bind<[], LiveSubtitleState>("Service.ToggleLiveSubtitlePause", () => []),
   /** TranslateCancelTask cancels an active translation model download. */
   translateCancelTask: bind<[], void>("Service.TranslateCancelTask", () => []),
   /** TranslateDoctor reports native translation worker availability/SIMD backend and model presence. */
@@ -1420,6 +1497,9 @@ export const events = {
   controlRequest: event<ControlFrontendRequest>("controlRequest"),
   /** EventDeepLinkPending signals the frontend to drain Service.TakeDeepLinks(). */
   deepLinkPending: event<number>("deepLinkPending"),
+  liveSubtitleState: event<LiveSubtitleState>("liveSubtitleState"),
+  liveSubtitleCues: event<LiveSubtitleCuesEvent>("liveSubtitleCues"),
+  liveSubtitleTranslation: event<LiveSubtitleTranslationEvent>("liveSubtitleTranslation"),
   /**
    * EventLocalAudioChanged notifies the frontend when local audio items are
    * imported, relocated, marked, updated, or removed.

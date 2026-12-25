@@ -71,6 +71,7 @@ type subtitleController struct {
 	inFlightCues []model.PodcastTranscriptCue
 
 	// mu also covers resource reservations across ASR preflight and handoff.
+	liveActive   bool
 	removing     bool
 	verifying    int
 	taskErr      error
@@ -107,13 +108,22 @@ func (c *subtitleController) activeEpisodeID() string {
 	return c.episodeID
 }
 
+func (c *subtitleController) setLiveActive(active bool) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.liveActive = active
+	c.mu.Unlock()
+}
+
 func (c *subtitleController) hasActiveWork() bool {
 	if c == nil {
 		return false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.active || c.taskActive
+	return c.active || c.taskActive || c.liveActive
 }
 
 func (c *subtitleController) getState() PodcastSubtitleState {
@@ -290,7 +300,7 @@ func (s *Service) SpeechGetTaskProgress() speech.TaskProgress {
 
 // Called with c.mu held. Resource file locks remain the cross-process guard.
 func (c *subtitleController) speechWriteConflict() error {
-	if c.active {
+	if c.active || c.liveActive {
 		return podcast.ErrSubtitleBusy
 	}
 	if c.taskActive || c.removing || c.verifying > 0 {

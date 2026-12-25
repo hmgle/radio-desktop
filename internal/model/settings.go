@@ -41,4 +41,8 @@ type SettingsPatch struct {
 	CaptionOverlayLockShortcut   *string  `json:"captionOverlayLockShortcut,omitempty"`
 	ZenFontScale                 *int     `json:"zenFontScale,omitempty"`
 	ZenKeepAwake                 *bool    `json:"zenKeepAwake,omitempty"`
+	LiveSubtitleEnabled          *bool    `json:"liveSubtitleEnabled,omitempty"`
+	LiveSubtitleDelaySecs        *int     `json:"liveSubtitleDelaySecs,omitempty"`
+	LiveSubtitlePauseBufferSecs  *int     `json:"liveSubtitlePauseBufferSecs,omitempty"`
+	LiveSubtitleModel            *string  `json:"liveSubtitleModel,omitempty"`
 }
