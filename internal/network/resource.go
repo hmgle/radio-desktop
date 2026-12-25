@@ -146,6 +146,9 @@ func (r *relay) request(req *http.Request, target *url.URL, kind resourceKind) (
 			upstream.Header.Set(key, value)
 		}
 	}
+	if !playlistURL(target) && req.Header.Get("Icy-MetaData") == "1" {
+		upstream.Header.Set("Icy-MetaData", "1")
+	}
 	upstream.Header.Set("User-Agent", buildinfo.UserAgent())
 	upstream.Header.Set("Accept-Encoding", "identity")
 	resp, err := r.client.Do(upstream)

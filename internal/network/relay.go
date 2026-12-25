@@ -268,7 +268,10 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		observation.acceptBinary(resp)
 	}
 	observation.finish(resourceUnknown)
-	for _, key := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"} {
+	for _, key := range []string{
+		"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified",
+		"Icy-Metaint", "Icy-Name", "Icy-Genre", "Icy-Br", "Icy-Cover",
+	} {
 		if v := resp.Header.Get(key); v != "" {
 			w.Header().Set(key, v)
 		}

@@ -292,3 +292,39 @@ func TestUnsolicitedPartialResponseRequiresCompleteObject(t *testing.T) {
 		})
 	}
 }
+
+func TestRelayStreamURLAndICYHeaders(t *testing.T) {
+	var gotICYReq string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		gotICYReq = req.Header.Get("Icy-MetaData")
+		w.Header().Set("Content-Type", "audio/mpeg")
+		w.Header().Set("icy-metaint", "8192")
+		w.Header().Set("icy-name", "Test Radio")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ID3audio"))
+	}))
+	defer srv.Close()
+
+	// Works even in auto proxy mode via lazy fallbackRelay.
+	sess := session(t, "auto", "")
+	relayed, err := sess.RelayStreamURL(srv.URL+"/live.mp3", false)
+	if err != nil {
+		t.Fatalf("RelayStreamURL failed: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodGet, relayed, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Icy-MetaData", "1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET relayed stream: %v", err)
+	}
+	defer resp.Body.Close()
+	if gotICYReq != "1" {
+		t.Fatalf("expected Icy-MetaData=1 forwarded upstream, got %q", gotICYReq)
+	}
+	if resp.Header.Get("Icy-Metaint") != "8192" || resp.Header.Get("Icy-Name") != "Test Radio" {
+		t.Fatalf("expected ICY headers forwarded downstream, got %v", resp.Header)
+	}
+}
