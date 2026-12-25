@@ -879,17 +879,18 @@ func TestDefaultOpenIngestResolvesFFmpegOnRestrictedPATH(t *testing.T) {
 		t.Fatal(err)
 	}
 	marker := filepath.Join(tmpHome, "ffmpeg-started")
-	script := "#!/bin/sh\n: > '" + marker + "'\nexit 0\n"
+	script := "#!/bin/sh\n: > \"$HOME/ffmpeg-started\"\n"
 	if err := os.WriteFile(filepath.Join(localBin, "ffmpeg"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", tmpHome)
 	t.Setenv("PATH", t.TempDir())
+	t.Setenv("XDG_BIN_HOME", "")
 
 	svc := newLiveTestService(t)
 	ctrl := svc.ensureLiveSubtitles()
 
-	for _, rawFfmpegPath := range []string{"", "ffmpeg"} {
+	for _, rawFfmpegPath := range []string{"", "  ", "ffmpeg", " ~/.local/bin/ffmpeg "} {
 		_ = os.Remove(marker)
 		ing, err := ctrl.defaultOpenIngest(context.Background(), liveIngestRequest{
 			CandidateURL: "https://example.test/live.m3u8",
