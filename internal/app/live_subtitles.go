@@ -223,32 +223,41 @@ func (s *Service) StartLiveSubtitlePlayback(sessionID uint64) (LiveSubtitleSnaps
 	return snap, nil
 }
 
-// StopLiveSubtitlePlayback stops delayed live playback and streaming ASR if it
-// still belongs to the session that was active when the stop was requested.
-func (s *Service) StopLiveSubtitlePlayback() error {
+// StopLiveSubtitlePlayback stops delayed live playback and streaming ASR.
+// When sessionID > 0, only stops if the active live session matches or is
+// older than sessionID so an out-of-order stop for an earlier station cannot
+// disturb a newly started live session.
+func (s *Service) StopLiveSubtitlePlayback(sessionID uint64) error {
 	s.mu.Lock()
 	ctrl := s.liveSubtitles
-	sessionID := s.sessionID
+	currentSessionID := s.sessionID
 	s.mu.Unlock()
-	if ctrl != nil {
-		stoppedSession := ctrl.stopMatchingOrOlder(sessionID)
-		if stoppedSession != 0 && stoppedSession == sessionID {
-			s.syncLiveServiceState(stoppedSession, livePlaybackStateIdle)
-		}
+	if ctrl == nil {
+		return nil
+	}
+	target := sessionID
+	if target == 0 {
+		target = currentSessionID
+	}
+	stoppedSession := ctrl.stopMatchingOrOlder(target)
+	if stoppedSession != 0 && stoppedSession == currentSessionID {
+		s.syncLiveServiceState(stoppedSession, livePlaybackStateIdle)
 	}
 	return nil
 }
 
 // ToggleLiveSubtitlePause toggles pause/resume on the active delayed live player.
-func (s *Service) ToggleLiveSubtitlePause() (LiveSubtitleState, error) {
+// When sessionID > 0, stale requests targeting a different session are ignored.
+func (s *Service) ToggleLiveSubtitlePause(sessionID uint64) (LiveSubtitleState, error) {
 	ctrl := s.ensureLiveSubtitles()
-	return ctrl.togglePause()
+	return ctrl.togglePause(sessionID)
 }
 
 // JumpLiveSubtitleToLive seeks the delayed live player back to the target live delay edge.
-func (s *Service) JumpLiveSubtitleToLive() (LiveSubtitleState, error) {
+// When sessionID > 0, stale requests targeting a different session are ignored.
+func (s *Service) JumpLiveSubtitleToLive(sessionID uint64) (LiveSubtitleState, error) {
 	ctrl := s.ensureLiveSubtitles()
-	return ctrl.jumpToLive()
+	return ctrl.jumpToLive(sessionID)
 }
 
 // SetLiveSubtitleVolume updates the native delayed live player's volume (0..100) and mute state.
@@ -553,9 +562,9 @@ func (c *liveSubtitleController) startSerialized(info PlayInfo) (LiveSubtitleSna
 	return snap, nil
 }
 
-func (c *liveSubtitleController) togglePause() (LiveSubtitleState, error) {
+func (c *liveSubtitleController) togglePause(expectedSessionID uint64) (LiveSubtitleState, error) {
 	c.mu.Lock()
-	if !c.active {
+	if !c.active || (expectedSessionID != 0 && c.state.SessionID != expectedSessionID) {
 		st := c.state
 		c.mu.Unlock()
 		return st, nil
@@ -596,9 +605,9 @@ func (c *liveSubtitleController) togglePause() (LiveSubtitleState, error) {
 	return c.applyPlayerState(runID, sessionID, pst, "", true), nil
 }
 
-func (c *liveSubtitleController) jumpToLive() (LiveSubtitleState, error) {
+func (c *liveSubtitleController) jumpToLive(expectedSessionID uint64) (LiveSubtitleState, error) {
 	c.mu.Lock()
-	if !c.active || c.player == nil {
+	if !c.active || c.player == nil || (expectedSessionID != 0 && c.state.SessionID != expectedSessionID) {
 		st := c.state
 		c.mu.Unlock()
 		return st, nil

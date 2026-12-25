@@ -1078,8 +1078,11 @@ export const Service = {
   getUpdateState: bind<[], UpdateState>("Service.GetUpdateState", () => []),
   /** IsFullScreen reports whether the calling window is currently in native full screen. */
   isFullScreen: bind<[], boolean>("Service.IsFullScreen", () => []),
-  /** JumpLiveSubtitleToLive seeks the delayed live player back to the target live delay edge. */
-  jumpLiveSubtitleToLive: bind<[], LiveSubtitleState>("Service.JumpLiveSubtitleToLive", () => []),
+  /**
+   * JumpLiveSubtitleToLive seeks the delayed live player back to the target live delay edge.
+   * When sessionID > 0, stale requests targeting a different session are ignored.
+   */
+  jumpLiveSubtitleToLive: bind<[number], LiveSubtitleState>("Service.JumpLiveSubtitleToLive", (sessionID: number) => [sessionID]),
   /** Languages lists language facets for the filter dropdown. */
   languages: bind<[string, string], Facet[]>("Service.Languages", (prefix: string, source: string) => [prefix, source]),
   /** LocalAudioGetPlayInfo prepares playback metadata for a local audio item without starting playback. */
@@ -1436,11 +1439,18 @@ export const Service = {
   speechVerifyModel: bind<[string], void>("Service.SpeechVerifyModel", (modelID: string) => [modelID]),
   /**
    * StartLiveSubtitlePlayback activates delayed synchronized live playback and
-   * streaming local ASR for the currently selected radio station.
+   * streaming local ASR for the currently selected radio station. Session
+   * validation and handoff are performed atomically under lifecycleMu -> s.mu so
+   * stale requests can never stop or overwrite a newer selection.
    */
   startLiveSubtitlePlayback: bind<[number], LiveSubtitleSnapshot>("Service.StartLiveSubtitlePlayback", (sessionID: number) => [sessionID]),
-  /** StopLiveSubtitlePlayback stops delayed live playback and streaming ASR. */
-  stopLiveSubtitlePlayback: bind<[], void>("Service.StopLiveSubtitlePlayback", () => []),
+  /**
+   * StopLiveSubtitlePlayback stops delayed live playback and streaming ASR.
+   * When sessionID > 0, only stops if the active live session matches or is
+   * older than sessionID so an out-of-order stop for an earlier station cannot
+   * disturb a newly started live session.
+   */
+  stopLiveSubtitlePlayback: bind<[number], void>("Service.StopLiveSubtitlePlayback", (sessionID: number) => [sessionID]),
   /**
    * StorageCleanup executes a rule-based storage cleanup action:
    * "played", "stale_partials", "all_downloads", "transcript_cache", or "translation_cache".
@@ -1466,8 +1476,11 @@ export const Service = {
    * Consuming prevents dev reloads from replaying cold-start links.
    */
   takeDeepLinks: bind<[], string[]>("Service.TakeDeepLinks", () => []),
-  /** ToggleLiveSubtitlePause toggles pause/resume on the active delayed live player. */
-  toggleLiveSubtitlePause: bind<[], LiveSubtitleState>("Service.ToggleLiveSubtitlePause", () => []),
+  /**
+   * ToggleLiveSubtitlePause toggles pause/resume on the active delayed live player.
+   * When sessionID > 0, stale requests targeting a different session are ignored.
+   */
+  toggleLiveSubtitlePause: bind<[number], LiveSubtitleState>("Service.ToggleLiveSubtitlePause", (sessionID: number) => [sessionID]),
   /** TranslateCancelTask cancels an active translation model download. */
   translateCancelTask: bind<[], void>("Service.TranslateCancelTask", () => []),
   /** TranslateDoctor reports native translation worker availability/SIMD backend and model presence. */

@@ -200,7 +200,7 @@ func TestLiveSubtitleSessionPlaybackCuesTranslationAndResourceLock(t *testing.T)
 	if _, err := svc.StartLiveSubtitlePlayback(info.SessionID); err != nil {
 		t.Fatalf("StartLiveSubtitlePlayback: %v", err)
 	}
-	defer func() { _ = svc.StopLiveSubtitlePlayback() }()
+	defer func() { _ = svc.StopLiveSubtitlePlayback(0) }()
 
 	// Wait until delayed player enters playing state and ASR is listening.
 	deadline := time.Now().Add(3 * time.Second)
@@ -247,11 +247,11 @@ func TestLiveSubtitleSessionPlaybackCuesTranslationAndResourceLock(t *testing.T)
 	}
 
 	// Verify pause/resume works cleanly.
-	pausedState, err := svc.ToggleLiveSubtitlePause()
+	pausedState, err := svc.ToggleLiveSubtitlePause(info.SessionID)
 	if err != nil || pausedState.State != livePlaybackStatePause {
 		t.Fatalf("expected paused state, got %+v err=%v", pausedState, err)
 	}
-	resumedState, err := svc.ToggleLiveSubtitlePause()
+	resumedState, err := svc.ToggleLiveSubtitlePause(info.SessionID)
 	if err != nil || resumedState.State != livePlaybackStatePlay {
 		t.Fatalf("expected resumed playing state, got %+v err=%v", resumedState, err)
 	}
@@ -260,7 +260,7 @@ func TestLiveSubtitleSessionPlaybackCuesTranslationAndResourceLock(t *testing.T)
 	if backend != nil {
 		backend.pump(liveaudio.PlaybackRate)
 	}
-	if err := svc.StopLiveSubtitlePlayback(); err != nil {
+	if err := svc.StopLiveSubtitlePlayback(info.SessionID); err != nil {
 		t.Fatalf("StopLiveSubtitlePlayback: %v", err)
 	}
 	subCtrl.mu.Lock()
@@ -298,7 +298,7 @@ func TestLiveSubtitleASRFailureDoesNotBlockPlayback(t *testing.T) {
 	if _, err := svc.StartLiveSubtitlePlayback(info.SessionID); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = svc.StopLiveSubtitlePlayback() }()
+	defer func() { _ = svc.StopLiveSubtitlePlayback(0) }()
 
 	deadline := time.Now().Add(3 * time.Second)
 	for {
@@ -395,7 +395,7 @@ func TestLiveSubtitleSlowStopCannotOverwriteNewStart(t *testing.T) {
 	stopDone := make(chan struct{})
 	go func() {
 		defer close(stopDone)
-		_ = svc.StopLiveSubtitlePlayback()
+		_ = svc.StopLiveSubtitlePlayback(infoA.SessionID)
 	}()
 	select {
 	case <-closingA:
@@ -426,7 +426,7 @@ func TestLiveSubtitleSlowStopCannotOverwriteNewStart(t *testing.T) {
 	if sessionB == 0 {
 		t.Fatal("B failed to start")
 	}
-	defer func() { _ = svc.StopLiveSubtitlePlayback() }()
+	defer func() { _ = svc.StopLiveSubtitlePlayback(0) }()
 
 	deadline = time.Now().Add(3 * time.Second)
 	for {
@@ -493,7 +493,7 @@ func TestLiveSubtitlePausePreservedAcrossReconnect(t *testing.T) {
 	if _, err := svc.StartLiveSubtitlePlayback(info.SessionID); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = svc.StopLiveSubtitlePlayback() }()
+	defer func() { _ = svc.StopLiveSubtitlePlayback(0) }()
 
 	deadline := time.Now().Add(3 * time.Second)
 	for {
@@ -507,7 +507,7 @@ func TestLiveSubtitlePausePreservedAcrossReconnect(t *testing.T) {
 	}
 
 	// User pauses playback, then upstream sends EOF triggering reconnect.
-	if st, err := svc.ToggleLiveSubtitlePause(); err != nil || st.State != livePlaybackStatePause {
+	if st, err := svc.ToggleLiveSubtitlePause(info.SessionID); err != nil || st.State != livePlaybackStatePause {
 		t.Fatalf("expected paused, got %+v err=%v", st, err)
 	}
 	mu.Lock()
@@ -611,7 +611,7 @@ func TestLiveSubtitleStaleStartCannotOverrideNewerSession(t *testing.T) {
 	if _, err := svc.StartLiveSubtitlePlayback(infoB.SessionID); err != nil {
 		t.Fatalf("Start B: %v", err)
 	}
-	defer func() { _ = svc.StopLiveSubtitlePlayback() }()
+	defer func() { _ = svc.StopLiveSubtitlePlayback(0) }()
 
 	deadline := time.Now().Add(3 * time.Second)
 	for svc.GetLiveSubtitleSnapshot().State.State != livePlaybackStatePlay {
@@ -630,13 +630,19 @@ func TestLiveSubtitleStaleStartCannotOverrideNewerSession(t *testing.T) {
 		t.Fatalf("stale start A disturbed active session B: got %+v", snap.State)
 	}
 
-	// Delayed stop captured before B was selected must also not kill B.
-	if stopped := ctrl.stopMatchingOrOlder(infoA.SessionID); stopped != 0 {
-		t.Fatalf("stale stop for A unexpectedly stopped session %d", stopped)
+	// Out-of-order public RPCs targeting session A must NOT disturb active session B.
+	if err := svc.StopLiveSubtitlePlayback(infoA.SessionID); err != nil {
+		t.Fatalf("StopLiveSubtitlePlayback(A): %v", err)
+	}
+	if st, err := svc.ToggleLiveSubtitlePause(infoA.SessionID); err != nil || st.State != livePlaybackStatePlay {
+		t.Fatalf("stale ToggleLiveSubtitlePause(A) disturbed B: st=%+v err=%v", st, err)
+	}
+	if st, err := svc.JumpLiveSubtitleToLive(infoA.SessionID); err != nil || st.State != livePlaybackStatePlay {
+		t.Fatalf("stale JumpLiveSubtitleToLive(A) disturbed B: st=%+v err=%v", st, err)
 	}
 	snap = svc.GetLiveSubtitleSnapshot()
-	if !snap.State.Active || snap.State.SessionID != infoB.SessionID {
-		t.Fatalf("stale stop disturbed session B: got %+v", snap.State)
+	if !snap.State.Active || snap.State.SessionID != infoB.SessionID || snap.State.State != livePlaybackStatePlay {
+		t.Fatalf("out-of-order RPCs for A disturbed session B: got %+v", snap.State)
 	}
 }
 
@@ -692,7 +698,7 @@ func TestLiveSubtitleRunningWorkerErrorReleasesActiveWorkAndKeepsPlaying(t *test
 	if _, err := svc.StartLiveSubtitlePlayback(info.SessionID); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = svc.StopLiveSubtitlePlayback() }()
+	defer func() { _ = svc.StopLiveSubtitlePlayback(0) }()
 
 	// Wait until feeder is actively blocked inside FeedContext AND playback is playing.
 	select {
@@ -802,7 +808,7 @@ func TestLiveSubtitleNormalEOFFlushesFinalSegment(t *testing.T) {
 	if _, err := svc.StartLiveSubtitlePlayback(info.SessionID); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = svc.StopLiveSubtitlePlayback() }()
+	defer func() { _ = svc.StopLiveSubtitlePlayback(0) }()
 
 	select {
 	case <-rec.finishCalled:

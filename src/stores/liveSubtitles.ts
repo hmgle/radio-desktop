@@ -40,7 +40,7 @@ interface LiveSubtitlesStore {
   initialized: boolean;
   init: () => void;
   startForSession: (sessionId: number) => Promise<void>;
-  stop: () => Promise<void>;
+  stop: (targetSessionId?: number) => Promise<void>;
   clearLocal: () => void;
   togglePause: () => Promise<void>;
   jumpToLive: () => Promise<void>;
@@ -254,18 +254,24 @@ export const useLiveSubtitles = create<LiveSubtitlesStore>((set, get) => ({
     });
   },
 
-  stop: async () => {
+  stop: async (targetSessionId?: number) => {
+    const cur = get();
+    const sessionToStop = targetSessionId ?? (cur.state.sessionId || cur.expectedSessionId);
     get().clearLocal();
-    await Service.stopLiveSubtitlePlayback?.().catch(() => {});
+    await Service.stopLiveSubtitlePlayback?.(sessionToStop)?.catch(() => {});
   },
 
   togglePause: async () => {
-    const st = await Service.toggleLiveSubtitlePause();
+    const cur = get();
+    const sessionId = cur.state.sessionId || cur.expectedSessionId;
+    const st = await Service.toggleLiveSubtitlePause(sessionId);
     get().applyStateEvent(st);
   },
 
   jumpToLive: async () => {
-    const st = await Service.jumpLiveSubtitleToLive();
+    const cur = get();
+    const sessionId = cur.state.sessionId || cur.expectedSessionId;
+    const st = await Service.jumpLiveSubtitleToLive(sessionId);
     set({ overflowNoticeAt: 0 });
     get().applyStateEvent(st);
   },
