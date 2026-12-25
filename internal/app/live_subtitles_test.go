@@ -202,22 +202,26 @@ func TestLiveSubtitleSessionPlaybackCuesTranslationAndResourceLock(t *testing.T)
 	}
 	defer func() { _ = svc.StopLiveSubtitlePlayback() }()
 
-	// Verify speech resource lock marks live ASR as active to block concurrent model removal.
-	if err := svc.ensureSubtitles().speechWriteConflict(); err == nil {
-		t.Fatalf("expected speechWriteConflict while live subtitle session is active")
-	}
-
-	// Wait until delayed player enters playing state.
+	// Wait until delayed player enters playing state and ASR is listening.
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		snap := svc.GetLiveSubtitleSnapshot()
-		if snap.State.State == livePlaybackStatePlay {
+		if snap.State.State == livePlaybackStatePlay && snap.State.ASRStatus == "listening" {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for playing state, got %+v", snap.State)
+			t.Fatalf("timed out waiting for playing+listening state, got %+v", snap.State)
 		}
 		time.Sleep(25 * time.Millisecond)
+	}
+
+	// Verify speech resource lock marks live ASR as active to block concurrent model removal.
+	subCtrl := svc.ensureSubtitles()
+	subCtrl.mu.Lock()
+	conflict := subCtrl.speechWriteConflict()
+	subCtrl.mu.Unlock()
+	if conflict == nil {
+		t.Fatalf("expected speechWriteConflict while live subtitle ASR is active")
 	}
 
 	// Emit a live ASR segment and verify cue + real-time single-item translation arrive.
@@ -259,8 +263,11 @@ func TestLiveSubtitleSessionPlaybackCuesTranslationAndResourceLock(t *testing.T)
 	if err := svc.StopLiveSubtitlePlayback(); err != nil {
 		t.Fatalf("StopLiveSubtitlePlayback: %v", err)
 	}
-	if err := svc.ensureSubtitles().speechWriteConflict(); err != nil {
-		t.Fatalf("expected speechWriteConflict cleared after stop, got %v", err)
+	subCtrl.mu.Lock()
+	conflictAfter := subCtrl.speechWriteConflict()
+	subCtrl.mu.Unlock()
+	if conflictAfter != nil {
+		t.Fatalf("expected speechWriteConflict cleared after stop, got %v", conflictAfter)
 	}
 }
 
@@ -303,5 +310,271 @@ func TestLiveSubtitleASRFailureDoesNotBlockPlayback(t *testing.T) {
 			t.Fatalf("expected playback to continue even when ASR fails, got %+v", snap.State)
 		}
 		time.Sleep(25 * time.Millisecond)
+	}
+
+	// Once ASR fails (e.g. missing model), speech write lock must be released so
+	// the user can install the missing model in Settings while still listening.
+	subCtrl := svc.ensureSubtitles()
+	subCtrl.mu.Lock()
+	conflict := subCtrl.speechWriteConflict()
+	subCtrl.mu.Unlock()
+	if conflict != nil {
+		t.Fatalf("expected speechWriteConflict released after ASR failure, got %v", conflict)
+	}
+}
+
+type blockingCloseIngest struct {
+	ring      *liveaudio.SharedRing
+	started   time.Time
+	closeGate chan struct{}
+	closing   chan struct{}
+	once      sync.Once
+}
+
+func (b *blockingCloseIngest) Kind() liveaudio.IngestKind  { return liveaudio.IngestFFmpeg }
+func (b *blockingCloseIngest) Ring() *liveaudio.SharedRing { return b.ring }
+func (b *blockingCloseIngest) StartedAt() time.Time        { return b.started }
+func (b *blockingCloseIngest) Close() error {
+	b.once.Do(func() { close(b.closing) })
+	<-b.closeGate
+	b.ring.Cancel()
+	return nil
+}
+
+func TestLiveSubtitleSlowStopCannotOverwriteNewStart(t *testing.T) {
+	svc := newLiveTestService(t)
+	delay := 4
+	if _, err := svc.UpdateSettings(SettingsPatch{LiveSubtitleDelaySecs: &delay}); err != nil {
+		t.Fatal(err)
+	}
+	infoA, err := svc.PlayURL("https://example.test/a.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gateA := make(chan struct{})
+	closingA := make(chan struct{})
+	var mu sync.Mutex
+	calls := 0
+	ctrl := svc.ensureLiveSubtitles()
+	ctrl.ingestFactory = func(_ context.Context, req liveIngestRequest) (liveaudio.Ingest, error) {
+		mu.Lock()
+		calls++
+		callNum := calls
+		mu.Unlock()
+		ring := liveaudio.NewSharedRing(req.Tuning.RingCapacityFrames())
+		ring.PushStereoFloat32(make([]float32, liveaudio.PlaybackRate*5*liveaudio.PlaybackChannels))
+		if callNum == 1 {
+			return &blockingCloseIngest{ring: ring, started: time.Now(), closeGate: gateA, closing: closingA}, nil
+		}
+		return &fakeLiveIngest{ring: ring, started: time.Now()}, nil
+	}
+	ctrl.backendFactory = func(dec audio.Decoder) liveaudio.PlaybackBackend {
+		return &fakeLiveBackend{dec: dec}
+	}
+	ctrl.recognizerFactory = func(_ context.Context, _ speech.Config, _ speech.LiveStartOptions) (liveRecognizerHandle, error) {
+		return &fakeLiveRecognizer{events: make(chan speech.LiveEvent, 4)}, nil
+	}
+
+	if _, err := svc.StartLiveSubtitlePlayback(infoA.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	// Wait for A's ingest to be active.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if svc.GetLiveSubtitleSnapshot().State.State == livePlaybackStatePlay {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for A playing")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Start stopping A in background; once A enters Close(), select & start B concurrently.
+	stopDone := make(chan struct{})
+	go func() {
+		defer close(stopDone)
+		_ = svc.StopLiveSubtitlePlayback()
+	}()
+	select {
+	case <-closingA:
+	case <-time.After(3 * time.Second):
+		t.Fatal("A never entered ingest.Close")
+	}
+
+	startBDone := make(chan uint64, 1)
+	go func() {
+		infoB, err := svc.PlayURL("https://example.test/b.mp3")
+		if err != nil {
+			t.Errorf("PlayURL B: %v", err)
+			startBDone <- 0
+			return
+		}
+		if _, err := svc.StartLiveSubtitlePlayback(infoB.SessionID); err != nil {
+			t.Errorf("Start B: %v", err)
+			startBDone <- 0
+			return
+		}
+		startBDone <- infoB.SessionID
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	close(gateA)
+	<-stopDone
+	sessionB := <-startBDone
+	if sessionB == 0 {
+		t.Fatal("B failed to start")
+	}
+	defer func() { _ = svc.StopLiveSubtitlePlayback() }()
+
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		snap := svc.GetLiveSubtitleSnapshot()
+		if snap.State.Active && snap.State.SessionID == sessionB && snap.State.State == livePlaybackStatePlay {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected B (session %d) active & playing, got %+v", sessionB, snap.State)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !svc.ensureSubtitles().hasActiveWork() {
+		t.Fatalf("expected liveActive true for session B")
+	}
+}
+
+func TestLiveSubtitlePausePreservedAcrossReconnect(t *testing.T) {
+	svc := newLiveTestService(t)
+	delay := 4
+	if _, err := svc.UpdateSettings(SettingsPatch{LiveSubtitleDelaySecs: &delay}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := svc.PlayURL("https://example.test/reconnect.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var firstIngest *fakeLiveIngest
+	var secondBackend *fakeLiveBackend
+	ingestCount := 0
+
+	ctrl := svc.ensureLiveSubtitles()
+	ctrl.retryBackoffs = []time.Duration{10 * time.Millisecond}
+	ctrl.ingestFactory = func(_ context.Context, req liveIngestRequest) (liveaudio.Ingest, error) {
+		mu.Lock()
+		ingestCount++
+		n := ingestCount
+		mu.Unlock()
+		ring := liveaudio.NewSharedRing(req.Tuning.RingCapacityFrames())
+		ring.PushStereoFloat32(make([]float32, liveaudio.PlaybackRate*5*liveaudio.PlaybackChannels))
+		ing := &fakeLiveIngest{ring: ring, started: time.Now()}
+		if n == 1 {
+			mu.Lock()
+			firstIngest = ing
+			mu.Unlock()
+		}
+		return ing, nil
+	}
+	ctrl.backendFactory = func(dec audio.Decoder) liveaudio.PlaybackBackend {
+		b := &fakeLiveBackend{dec: dec}
+		mu.Lock()
+		if ingestCount >= 2 {
+			secondBackend = b
+		}
+		mu.Unlock()
+		return b
+	}
+	ctrl.recognizerFactory = func(_ context.Context, _ speech.Config, _ speech.LiveStartOptions) (liveRecognizerHandle, error) {
+		return &fakeLiveRecognizer{events: make(chan speech.LiveEvent, 4)}, nil
+	}
+
+	if _, err := svc.StartLiveSubtitlePlayback(info.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = svc.StopLiveSubtitlePlayback() }()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if svc.GetLiveSubtitleSnapshot().State.State == livePlaybackStatePlay {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for initial play")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// User pauses playback, then upstream sends EOF triggering reconnect.
+	if st, err := svc.ToggleLiveSubtitlePause(); err != nil || st.State != livePlaybackStatePause {
+		t.Fatalf("expected paused, got %+v err=%v", st, err)
+	}
+	mu.Lock()
+	firstIngest.ring.Finish("upstream closed")
+	mu.Unlock()
+
+	// Wait for reconnect to open second ingest; playback MUST remain paused.
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		mu.Lock()
+		n := ingestCount
+		b2 := secondBackend
+		mu.Unlock()
+		if n >= 2 {
+			if b2 != nil && b2.Playing() {
+				t.Fatalf("reconnected backend auto-played while user was paused")
+			}
+			time.Sleep(300 * time.Millisecond)
+			snap := svc.GetLiveSubtitleSnapshot()
+			if snap.State.State != livePlaybackStatePause {
+				t.Fatalf("expected paused state preserved across reconnect, got %+v", snap.State)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for reconnect ingest")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestLiveSubtitleFailureExhaustionReleasesResourcesAndPower(t *testing.T) {
+	svc := newLiveTestService(t)
+	info, err := svc.PlayURL("https://example.test/broken.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctrl := svc.ensureLiveSubtitles()
+	ctrl.retryBackoffs = []time.Duration{5 * time.Millisecond}
+	ctrl.ingestFactory = func(_ context.Context, _ liveIngestRequest) (liveaudio.Ingest, error) {
+		return nil, errors.New("connection refused")
+	}
+
+	if _, err := svc.StartLiveSubtitlePlayback(info.SessionID); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		snap := svc.GetLiveSubtitleSnapshot()
+		if snap.State.State == livePlaybackStateFailed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for failed state, got %+v", snap.State)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Wait briefly for runSession defer cleanup to complete.
+	deadline = time.Now().Add(2 * time.Second)
+	for svc.ensureSubtitles().hasActiveWork() || ShouldKeepRunning(svc) {
+		if time.Now().After(deadline) {
+			t.Fatalf("resources leaked after failure exhaustion: hasActiveWork=%v ShouldKeepRunning=%v",
+				svc.ensureSubtitles().hasActiveWork(), ShouldKeepRunning(svc))
+		}
+		time.Sleep(15 * time.Millisecond)
 	}
 }

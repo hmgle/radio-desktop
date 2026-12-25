@@ -121,6 +121,14 @@ func WithInitialVolume(vol float64, muted bool) PlayerOption {
 	}
 }
 
+// WithInitialPaused starts the player in the paused state so reconnects or
+// candidate failovers never auto-unpause audio while the user is paused.
+func WithInitialPaused(paused bool) PlayerOption {
+	return func(p *DelayedPlayer) {
+		p.paused = paused
+	}
+}
+
 func clampUnit(v float64) float64 {
 	if v < 0 {
 		return 0
