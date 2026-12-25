@@ -846,12 +846,8 @@ func (c *liveSubtitleController) defaultOpenIngest(ctx context.Context, req live
 		// Ensure loopback relay connections never inherit an external HTTP proxy.
 		env = stripProxyEnv(os.Environ())
 	}
-	ffmpegPath := strings.TrimSpace(req.SpeechCfg.FfmpegPath)
-	if ffmpegPath == "" {
-		ffmpegPath = "ffmpeg"
-	}
 	return liveaudio.StartFFmpegIngest(ctx, liveaudio.FFmpegConfig{
-		FfmpegPath: speech.ResolveToolPath(ffmpegPath),
+		FfmpegPath: req.SpeechCfg.ResolvedFFmpegPath(),
 		URL:        urlToOpen,
 		UserAgent:  buildinfo.UserAgent(),
 		Env:        env,

@@ -396,18 +396,18 @@ func (m *Manager) checkRuntime(ctx context.Context, cfg Config, useCache bool) e
 	return nil
 }
 
-func checkTool(ctx context.Context, bin string, flag string, sentinel error) (string, string, error) {
-	resolved := resolveToolPath(bin)
-	cmd := exec.Command(resolved, flag)
+func checkFFmpeg(ctx context.Context, cfg Config) (string, string, error) {
+	resolved := cfg.ResolvedFFmpegPath()
+	cmd := exec.Command(resolved, "-version")
 	out, err := runCommandBounded(ctx, cmd, toolProbeTimeout, 4096)
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", "", ctx.Err()
 		}
 		if hasPathSeparator(resolved, runtime.GOOS) && !strings.Contains(err.Error(), resolved) {
-			return "", "", fmt.Errorf("%w: %s: %v", sentinel, resolved, err)
+			return "", "", fmt.Errorf("%w: %s: %v", ErrFfmpeg, resolved, err)
 		}
-		return "", "", fmt.Errorf("%w: %v", sentinel, err)
+		return "", "", fmt.Errorf("%w: %v", ErrFfmpeg, err)
 	}
 	line := strings.TrimSpace(string(out))
 	if nl := strings.IndexByte(line, '\n'); nl >= 0 {
@@ -427,7 +427,7 @@ func (m *Manager) Doctor(ctx context.Context, cfg Config) DoctorReport {
 		ModelID:           cfg.Model,
 	}
 
-	if resolved, ver, err := checkTool(ctx, cfg.FfmpegPath, "-version", ErrFfmpeg); err == nil {
+	if resolved, ver, err := checkFFmpeg(ctx, cfg); err == nil {
 		rep.FfmpegOK = true
 		rep.FfmpegDetail = formatToolDetail(ver, resolved)
 	} else {

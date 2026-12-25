@@ -8,20 +8,26 @@ import (
 	"strings"
 )
 
-// ResolveToolPath resolves an executable setting for uv or ffmpeg.
+// ResolvedFFmpegPath returns the executable to run for decoding and diagnostics.
+// A blank setting uses the default command name "ffmpeg".
+func (c Config) ResolvedFFmpegPath() string {
+	bin := strings.TrimSpace(c.FfmpegPath)
+	if bin == "" {
+		bin = "ffmpeg"
+	}
+	return resolveToolPath(bin)
+}
+
+// resolveToolPath resolves an executable setting.
 //
 // Explicit paths (including leading "~/" home-relative paths) are honored
 // without falling back to other directories. Bare executable names (such as
 // "uv" or "ffmpeg") check $PATH first and then common per-platform install
 // directories so GUI app launches with a minimal PATH (notably macOS launchd)
 // still locate user-installed tools.
-func ResolveToolPath(bin string) string {
+func resolveToolPath(bin string) string {
 	home, _ := os.UserHomeDir()
 	return resolveToolPathWith(bin, runtime.GOOS, home, os.Getenv, exec.LookPath)
-}
-
-func resolveToolPath(bin string) string {
-	return ResolveToolPath(bin)
 }
 
 func resolveToolPathWith(

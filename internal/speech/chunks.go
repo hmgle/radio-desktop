@@ -140,7 +140,7 @@ func decodeChunkFFmpeg(ctx context.Context, cfg Config, input string, startMs, d
 		pcmPath,
 	)
 
-	cmd := exec.Command(resolveToolPath(cfg.FfmpegPath), args...)
+	cmd := exec.Command(cfg.ResolvedFFmpegPath(), args...)
 	cmd.Stdin = nil
 	if env := ffmpegSubprocessEnv(cfg, input); env != nil {
 		cmd.Env = env
@@ -216,7 +216,7 @@ func probeFFmpegHasAudio(ctx context.Context, cfg Config, input string, startMs 
 		"-f", "f32le",
 		"pipe:1",
 	)
-	cmd := exec.Command(resolveToolPath(cfg.FfmpegPath), args...)
+	cmd := exec.Command(cfg.ResolvedFFmpegPath(), args...)
 	cmd.Stdin = nil
 	if env := ffmpegSubprocessEnv(cfg, input); env != nil {
 		cmd.Env = env

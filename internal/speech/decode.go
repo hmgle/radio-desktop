@@ -90,7 +90,7 @@ func shouldFallbackToFFmpeg(err error) bool {
 }
 
 func openFFmpegFallbackDecoder(ctx context.Context, cfg Config, input, reason string) (WindowDecoder, error) {
-	if _, _, err := checkTool(ctx, cfg.FfmpegPath, "-version", ErrFfmpeg); err != nil {
+	if _, _, err := checkFFmpeg(ctx, cfg); err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}

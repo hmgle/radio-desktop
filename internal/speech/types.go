@@ -69,11 +69,6 @@ func (c Config) normalized() Config {
 		out.MaxSegmentSecs = DefaultMaxSegmentSecs
 	}
 	out.VADProfile = EffectiveVADProfile(out.Model, out.VADProfile)
-	if strings.TrimSpace(out.FfmpegPath) == "" {
-		out.FfmpegPath = "ffmpeg"
-	} else {
-		out.FfmpegPath = strings.TrimSpace(out.FfmpegPath)
-	}
 	out.ModelMirror = strings.TrimSpace(out.ModelMirror)
 	if out.UserAgent == "" {
 		out.UserAgent = "radio-desktop"
