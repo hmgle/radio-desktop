@@ -3,7 +3,9 @@ package app
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -864,5 +866,51 @@ func TestLiveSubtitleReportIdleStopsLateStartedSession(t *testing.T) {
 	}
 	if ShouldKeepRunning(svc) {
 		t.Fatalf("expected ShouldKeepRunning=false after stopping late-started session B")
+	}
+}
+
+func TestDefaultOpenIngestResolvesFFmpegOnRestrictedPATH(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script shim test is unix-only")
+	}
+	tmpHome := t.TempDir()
+	localBin := filepath.Join(tmpHome, ".local", "bin")
+	if err := os.MkdirAll(localBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(tmpHome, "ffmpeg-started")
+	script := "#!/bin/sh\n: > '" + marker + "'\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(localBin, "ffmpeg"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("PATH", t.TempDir())
+
+	svc := newLiveTestService(t)
+	ctrl := svc.ensureLiveSubtitles()
+
+	for _, rawFfmpegPath := range []string{"", "ffmpeg"} {
+		_ = os.Remove(marker)
+		ing, err := ctrl.defaultOpenIngest(context.Background(), liveIngestRequest{
+			CandidateURL: "https://example.test/live.m3u8",
+			IsHLS:        true,
+			Tuning:       liveaudio.DefaultTuning(4, 20),
+			SpeechCfg:    speech.Config{FfmpegPath: rawFfmpegPath},
+		})
+		if err != nil {
+			t.Fatalf("defaultOpenIngest(FfmpegPath=%q) failed on restricted PATH: %v", rawFfmpegPath, err)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			if _, err := os.Stat(marker); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				_ = ing.Close()
+				t.Fatalf("expected resolved ffmpeg shim to run for FfmpegPath=%q", rawFfmpegPath)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		_ = ing.Close()
 	}
 }
