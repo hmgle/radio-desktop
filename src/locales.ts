@@ -2607,6 +2607,82 @@ export interface Messages {
    * `Drop audio files here to import`
    */
   localAudioDropHint(): string;
+  /**
+   * `Live radio subtitles`
+   */
+  liveSubtitleGroup(): string;
+  /**
+   * `Enable synchronized live subtitles`
+   */
+  liveSubtitleEnable(): string;
+  /**
+   * `Buffer live radio audio locally so local speech recognition stays synchronized with playback.`
+   */
+  liveSubtitleEnableHint(): string;
+  /**
+   * `Playback delay`
+   */
+  liveSubtitleDelay(): string;
+  /**
+   * `Higher delay gives local speech recognition and translation more headroom (4–20 seconds).`
+   */
+  liveSubtitleDelayHint(): string;
+  /**
+   * `Pause timeshift buffer`
+   */
+  liveSubtitlePauseBuffer(): string;
+  /**
+   * `How much live audio to keep in memory while paused (15–120 seconds).`
+   */
+  liveSubtitlePauseBufferHint(): string;
+  /**
+   * `Live speech model`
+   */
+  liveSubtitleModel(): string;
+  /**
+   * `Follow global subtitle setting`
+   */
+  liveSubtitleModelFollow(): string;
+  /**
+   * `Qwen3-ASR is heavy on CPU and may lag behind live delay. SenseVoice Small is recommended for live radio.`
+   */
+  liveSubtitleSlowModelWarn(): string;
+  /**
+   * `Toggle live synchronized subtitles`
+   */
+  liveSubtitleToggle(): string;
+  /**
+   * `Buffering live subtitles ({buffered}s / {target}s)…`
+   */
+  liveSubtitleBuffering(buffered: string, target: string): string;
+  /**
+   * `Live · {secs}s delay`
+   */
+  liveSubtitleDelayBadge(secs: string): string;
+  /**
+   * `Behind live · {secs}s`
+   */
+  liveSubtitleBehindBadge(secs: string): string;
+  /**
+   * `Back to live`
+   */
+  liveSubtitleJumpToLive(): string;
+  /**
+   * `Pause buffer exceeded — jumped back to live`
+   */
+  liveSubtitleOverflowNotice(): string;
+  /**
+   * `Exit delayed mode`
+   */
+  liveSubtitleExitDelay(): string;
+  /**
+   * `Listening for speech…`
+   */
+  liveSubtitleListening(): string;
+  /**
+   * `{secs}s`
+   */
+  liveSubtitleSeconds(secs: string): string;
 }
 
 const catalog = createCatalog<Messages>({
@@ -3268,6 +3344,25 @@ const catalog = createCatalog<Messages>({
     "localAudioImportSkippedToast": ["count"],
     "localAudioSortRecent": [],
     "localAudioDropHint": [],
+    "liveSubtitleGroup": [],
+    "liveSubtitleEnable": [],
+    "liveSubtitleEnableHint": [],
+    "liveSubtitleDelay": [],
+    "liveSubtitleDelayHint": [],
+    "liveSubtitlePauseBuffer": [],
+    "liveSubtitlePauseBufferHint": [],
+    "liveSubtitleModel": [],
+    "liveSubtitleModelFollow": [],
+    "liveSubtitleSlowModelWarn": [],
+    "liveSubtitleToggle": [],
+    "liveSubtitleBuffering": ["buffered", "target"],
+    "liveSubtitleDelayBadge": ["secs"],
+    "liveSubtitleBehindBadge": ["secs"],
+    "liveSubtitleJumpToLive": [],
+    "liveSubtitleOverflowNotice": [],
+    "liveSubtitleExitDelay": [],
+    "liveSubtitleListening": [],
+    "liveSubtitleSeconds": ["secs"],
   },
   messages: {
     "en": {
@@ -3922,6 +4017,25 @@ const catalog = createCatalog<Messages>({
       "localAudioImportSkippedToast": "Skipped {count, number} unsupported or unreadable file(s).",
       "localAudioSortRecent": "Recently played",
       "localAudioDropHint": "Drop audio files here to import",
+      "liveSubtitleGroup": "Live radio subtitles",
+      "liveSubtitleEnable": "Enable synchronized live subtitles",
+      "liveSubtitleEnableHint": "Buffer live radio audio locally so local speech recognition stays synchronized with playback.",
+      "liveSubtitleDelay": "Playback delay",
+      "liveSubtitleDelayHint": "Higher delay gives local speech recognition and translation more headroom (4–20 seconds).",
+      "liveSubtitlePauseBuffer": "Pause timeshift buffer",
+      "liveSubtitlePauseBufferHint": "How much live audio to keep in memory while paused (15–120 seconds).",
+      "liveSubtitleModel": "Live speech model",
+      "liveSubtitleModelFollow": "Follow global subtitle setting",
+      "liveSubtitleSlowModelWarn": "Qwen3-ASR is heavy on CPU and may lag behind live delay. SenseVoice Small is recommended for live radio.",
+      "liveSubtitleToggle": "Toggle live synchronized subtitles",
+      "liveSubtitleBuffering": "Buffering live subtitles ({buffered}s / {target}s)…",
+      "liveSubtitleDelayBadge": "Live · {secs}s delay",
+      "liveSubtitleBehindBadge": "Behind live · {secs}s",
+      "liveSubtitleJumpToLive": "Back to live",
+      "liveSubtitleOverflowNotice": "Pause buffer exceeded — jumped back to live",
+      "liveSubtitleExitDelay": "Exit delayed mode",
+      "liveSubtitleListening": "Listening for speech…",
+      "liveSubtitleSeconds": "{secs}s",
     },
     "zh-CN": {
       "errorDetails": "错误详情",
@@ -4575,6 +4689,25 @@ const catalog = createCatalog<Messages>({
       "localAudioImportSkippedToast": "已跳过 {count, number} 个不支持或无法读取的文件。",
       "localAudioSortRecent": "最近收听",
       "localAudioDropHint": "拖放音频文件到此处导入",
+      "liveSubtitleGroup": "电台直播字幕",
+      "liveSubtitleEnable": "启用同步直播字幕",
+      "liveSubtitleEnableHint": "在本地缓冲电台直播音频，使本地语音识别字幕与播音保持同步。",
+      "liveSubtitleDelay": "播音延迟",
+      "liveSubtitleDelayHint": "更大的延迟可为本地语音识别与离线翻译留出更充裕的时间（4～20 秒）。",
+      "liveSubtitlePauseBuffer": "暂停时移缓冲",
+      "liveSubtitlePauseBufferHint": "暂停时在内存中保留的直播音频时长（15～120 秒）。",
+      "liveSubtitleModel": "直播字幕模型",
+      "liveSubtitleModelFollow": "跟随全局字幕设置",
+      "liveSubtitleSlowModelWarn": "Qwen3-ASR 在 CPU 上推理较慢，直播时可能落后于延迟窗口。电台直播推荐使用 SenseVoice Small。",
+      "liveSubtitleToggle": "切换电台同步字幕",
+      "liveSubtitleBuffering": "正在缓冲同步字幕（{buffered}s / {target}s）…",
+      "liveSubtitleDelayBadge": "直播 · 延迟 {secs} 秒",
+      "liveSubtitleBehindBadge": "落后直播 {secs} 秒",
+      "liveSubtitleJumpToLive": "回到直播",
+      "liveSubtitleOverflowNotice": "暂停缓冲已满，已跳回直播",
+      "liveSubtitleExitDelay": "退出延迟播放",
+      "liveSubtitleListening": "正在监听语音…",
+      "liveSubtitleSeconds": "{secs} 秒",
     },
   },
 });

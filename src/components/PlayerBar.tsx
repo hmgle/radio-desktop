@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useRadio } from "../store";
 import { useSettings } from "../settings";
+import { useLiveSubtitles } from "../stores/liveSubtitles";
 import { usePlaybackTime } from "../stores/playbackTime";
 import { usePodcast } from "../stores/podcast";
 import { EqBars, HeartIcon, RadioIcon, CountryFlag } from "./ui";
@@ -146,6 +147,45 @@ function PodcastSubtitleButton({ episodeId }: { episodeId: string }) {
   );
 }
 
+function LiveRadioSubtitleButton() {
+  const { liveEnabled, showBar } = useSettings(
+    useShallow((s) => ({
+      liveEnabled: s.value.liveSubtitleEnabled,
+      showBar: s.value.subtitleShowBar,
+    })),
+  );
+  const liveState = useLiveSubtitles((s) => s.state);
+  const toggleLiveSubtitles = useRadio((s) => s.toggleLiveSubtitles);
+  const active = liveEnabled && liveState.active;
+  const pressed = liveEnabled && (showBar || !liveState.active);
+  const busy = active && (liveState.state === "buffering" || liveState.asrStatus === "loading" || liveState.asrStatus === "decoding");
+
+  return (
+    <button
+      type="button"
+      onClick={() => void toggleLiveSubtitles()}
+      aria-label={m.liveSubtitleToggle()}
+      aria-pressed={pressed}
+      title={m.liveSubtitleToggle()}
+      className={`relative rounded-lg border px-2 py-1 text-xs font-semibold transition-colors ${
+        pressed
+          ? "border-[var(--accent)] bg-[var(--accent)]/12 text-[var(--accent)]"
+          : active
+            ? "border-[var(--accent)]/50 text-[var(--accent)] hover:bg-[var(--accent)]/10"
+            : "border-neutral-300 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+      }`}
+    >
+      CC
+      {busy && (
+        <span
+          aria-hidden="true"
+          className="absolute -right-0.5 -top-0.5 h-2 w-2 animate-pulse rounded-full bg-[var(--accent)]"
+        />
+      )}
+    </button>
+  );
+}
+
 export function PlayerBar() {
   const STATE_LABEL: Record<string, string> = {
     connecting: m.connecting(),
@@ -198,18 +238,36 @@ export function PlayerBar() {
     })),
   );
   const openNowPlaying = useRadio((s) => s.openNowPlaying);
+  const liveState = useLiveSubtitles((s) => s.state);
 
   const isPodcast = mediaKind === "podcast" && episode !== null;
+  const liveDelayActive = !isPodcast && liveState.active;
   const playing = playState === "playing";
   const active = playing || playState === "connecting";
   const disabled = isPodcast ? !episode : !station;
 
+  const liveStatusSuffix = (() => {
+    if (!liveDelayActive) return "";
+    if (liveState.state === "buffering") {
+      const bufSec = Math.round(liveState.bufferedMs / 1000);
+      const targetSec = Math.max(1, Math.round(liveState.targetDelayMs / 1000));
+      return m.liveSubtitleBuffering(String(bufSec), String(targetSec));
+    }
+    const targetSec = Math.max(1, Math.round(liveState.targetDelayMs / 1000));
+    const lagSec = Math.round(liveState.lagMs / 1000);
+    if (lagSec > targetSec + 3) {
+      return m.liveSubtitleBehindBadge(String(lagSec));
+    }
+    return m.liveSubtitleDelayBadge(String(targetSec));
+  })();
+
   const headline = isPodcast ? episode.title : station?.name || m.noStation();
-  const radioSubtitle =
+  const baseRadioSubtitle =
     (playState === "failed" ? errorText(playbackError) : "") ||
     (playing || playState === "connecting"
-      ? title || (icyName && station && icyName !== station.name ? icyName : "") || "—"
-      : STATE_LABEL[playState] || "—");
+      ? title || (icyName && station && icyName !== station.name ? icyName : "") || ""
+      : STATE_LABEL[playState] || "");
+  const radioSubtitle = [baseRadioSubtitle, liveStatusSuffix].filter(Boolean).join(" · ") || "—";
   const podcastSubtitle =
     playState === "failed"
       ? errorText(playbackError) || m.failed()
@@ -335,6 +393,8 @@ export function PlayerBar() {
               {!podcastEphemeral && <PodcastSubtitleButton episodeId={episode.id} />}
             </>
           )}
+
+          {!isPodcast && station && <LiveRadioSubtitleButton />}
 
           <button
             type="button"

@@ -1,13 +1,14 @@
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { useCaptionModel } from "../../hooks/useCaptionModel";
+import { deriveCaptionSnapshot, useCaptionModel } from "../../hooks/useCaptionModel";
 import { errorText } from "../../i18n";
 import { messages as m } from "../../locales";
 import { useSettings } from "../../settings";
 import { useRadio } from "../../store";
+import { useLiveSubtitles } from "../../stores/liveSubtitles";
 import { usePlaybackTime } from "../../stores/playbackTime";
 import { usePodcast } from "../../stores/podcast";
-import { isSpeechSetupError, subtitleTextStyle } from "../../utils/subtitles";
+import { getSubtitleIndex, isSpeechSetupError, normalizeTranslationMode, subtitleTextStyle } from "../../utils/subtitles";
 import { CaptionLines } from "./CaptionLines";
 import { formatTimeSec } from "./format";
 
@@ -16,6 +17,194 @@ function openSubtitleSettings() {
   requestAnimationFrame(() => {
     document.getElementById("subtitle-settings")?.scrollIntoView?.({ behavior: "smooth", block: "start" });
   });
+}
+
+function LiveRadioSubtitleBar() {
+  const { showBar, fontSize, fontFamily, translationModeRaw } = useSettings(
+    useShallow((s) => ({
+      showBar: s.value.subtitleShowBar,
+      fontSize: s.value.subtitleFontSize,
+      fontFamily: s.value.subtitleFontFamily,
+      translationModeRaw: s.value.subtitleTranslationMode,
+    })),
+  );
+  const { openZen, exitLiveSubtitles } = useRadio(
+    useShallow((s) => ({ openZen: s.openZen, exitLiveSubtitles: s.exitLiveSubtitles })),
+  );
+  const { state, cues, translations, overflowNoticeAt, jumpToLive, dismissOverflowNotice } = useLiveSubtitles(
+    useShallow((s) => ({
+      state: s.state,
+      cues: s.cues,
+      translations: s.translations,
+      overflowNoticeAt: s.overflowNoticeAt,
+      jumpToLive: s.jumpToLive,
+      dismissOverflowNotice: s.dismissOverflowNotice,
+    })),
+  );
+
+  const captionStyle = useMemo(
+    () => subtitleTextStyle(fontSize, fontFamily, "bar"),
+    [fontSize, fontFamily],
+  );
+  const translationMode = normalizeTranslationMode(translationModeRaw);
+  const index = useMemo(() => getSubtitleIndex(cues), [cues]);
+  const snap = useMemo(
+    () =>
+      deriveCaptionSnapshot(cues, state.positionMs, {
+        episodeId: state.active ? `live:${state.sessionId}` : "",
+        loading: state.state === "connecting" || state.state === "buffering",
+        error: state.asrError || "",
+        job: null,
+        index,
+        translationMode,
+        translationEntries: translations,
+      }),
+    [cues, state.positionMs, state.active, state.sessionId, state.state, state.asrError, index, translationMode, translations],
+  );
+
+  if (!showBar || !state.active) return null;
+
+  const targetSec = Math.max(1, Math.round(state.targetDelayMs / 1000));
+  const bufSec = Math.min(targetSec, Math.round(state.bufferedMs / 1000));
+  const lagSec = Math.round(state.lagMs / 1000);
+  const isBuffering = state.state === "connecting" || state.state === "buffering";
+  const isBehind = !isBuffering && lagSec > targetSec + 3;
+  const showOverflow = overflowNoticeAt > 0;
+  const asrFailed = state.asrStatus === "failed";
+  const asrLoading = state.asrStatus === "loading";
+
+  return (
+    <section
+      aria-label={m.liveSubtitleGroup()}
+      data-testid="live-subtitle-bar"
+      className="flex shrink-0 items-center gap-3 border-t border-neutral-200 bg-neutral-100/90 px-4 py-2 backdrop-blur dark:border-neutral-800 dark:bg-neutral-950/85"
+    >
+      {/* Left live delay / buffering / behind-live badge */}
+      <div className="flex shrink-0 items-center gap-2">
+        <div
+          className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium tabular-nums ${
+            isBehind
+              ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+              : "bg-[var(--accent)]/12 text-[var(--accent)]"
+          }`}
+        >
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${isBehind ? "bg-amber-500" : "animate-pulse bg-[var(--accent)]"}`}
+            aria-hidden="true"
+          />
+          <span>
+            {isBuffering
+              ? m.liveSubtitleBuffering(String(bufSec), String(targetSec))
+              : isBehind
+                ? m.liveSubtitleBehindBadge(String(lagSec))
+                : m.liveSubtitleDelayBadge(String(targetSec))}
+          </span>
+        </div>
+        {isBehind && (
+          <button
+            type="button"
+            onClick={() => void jumpToLive()}
+            className="rounded-lg bg-[var(--accent)] px-2 py-1 text-[11px] font-medium text-white hover:opacity-90"
+          >
+            {m.liveSubtitleJumpToLive()}
+          </button>
+        )}
+        {showOverflow && (
+          <button
+            type="button"
+            onClick={dismissOverflowNotice}
+            className="rounded-lg bg-amber-500/15 px-2 py-1 text-[11px] text-amber-700 hover:bg-amber-500/25 dark:text-amber-300"
+          >
+            {m.liveSubtitleOverflowNotice()}
+          </button>
+        )}
+      </div>
+
+      {/* Center: live caption or status */}
+      <div className="min-w-0 flex-1">
+        {asrFailed ? (
+          <div className="flex flex-wrap items-center justify-center gap-2 text-xs">
+            <span className="text-amber-700 dark:text-amber-300">
+              {errorText(state.asrError || "radio:subtitleModel")}
+            </span>
+            <button
+              type="button"
+              onClick={openSubtitleSettings}
+              className="rounded-lg bg-[var(--accent)] px-2.5 py-1 text-xs font-medium text-white hover:opacity-90"
+            >
+              {m.podcastSubtitleConfigure()}
+            </button>
+          </div>
+        ) : cues.length > 0 ? (
+          <CaptionLines
+            primaryText={snap.primaryText}
+            primarySubText={snap.primarySubText}
+            isActiveCue={snap.isActiveCue}
+            isGenerating={state.asrStatus === "decoding" || state.asrStatus === "listening"}
+            isLoadingModel={asrLoading}
+            style={captionStyle}
+          />
+        ) : (
+          <p className="text-center text-xs text-neutral-500 dark:text-neutral-400">
+            {asrLoading
+              ? m.podcastSubtitleLoadingModel()
+              : isBuffering
+                ? m.liveSubtitleBuffering(String(bufSec), String(targetSec))
+                : m.liveSubtitleListening()}
+          </p>
+        )}
+      </div>
+
+      {/* Right quick controls */}
+      <div className="flex shrink-0 items-center gap-1">
+        <select
+          aria-label={m.translationMode()}
+          value={translationMode}
+          onChange={(e) => void useSettings.getState().update({ subtitleTranslationMode: e.target.value })}
+          className="rounded-lg border border-neutral-300 bg-white px-1.5 py-1 text-xs text-neutral-700 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200"
+        >
+          <option value="off">{m.translationModeOff()}</option>
+          <option value="bilingual">{m.translationModeBilingual()}</option>
+          <option value="translated">{m.translationModeTranslated()}</option>
+        </select>
+        <button
+          type="button"
+          onClick={() => {
+            const cur = useSettings.getState().value.captionOverlayEnabled;
+            void useSettings.getState().update({ captionOverlayEnabled: !cur });
+          }}
+          className="rounded-lg px-2 py-1 text-xs font-medium text-neutral-600 hover:bg-neutral-200/70 dark:text-neutral-300 dark:hover:bg-neutral-800"
+        >
+          {m.desktopCaptions()}
+        </button>
+        <button
+          type="button"
+          onClick={() => openZen(true)}
+          className="rounded-lg px-2 py-1 text-xs font-medium text-neutral-600 hover:bg-neutral-200/70 dark:text-neutral-300 dark:hover:bg-neutral-800"
+        >
+          {m.zenMode()}
+        </button>
+        <button
+          type="button"
+          onClick={() => void exitLiveSubtitles()}
+          className="rounded-lg px-2 py-1 text-xs font-medium text-neutral-500 hover:bg-neutral-200/70 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+        >
+          {m.liveSubtitleExitDelay()}
+        </button>
+        <button
+          type="button"
+          onClick={() => void useSettings.getState().update({ subtitleShowBar: false })}
+          aria-label={m.podcastCloseSubtitleBar()}
+          title={m.podcastCloseSubtitleBar()}
+          className="rounded-lg p-1 text-neutral-400 hover:bg-neutral-200/70 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-3.5 w-3.5" aria-hidden="true">
+            <path d="M6 6l12 12M18 6L6 18" strokeLinecap="round" />
+          </svg>
+        </button>
+      </div>
+    </section>
+  );
 }
 
 export function PodcastSubtitleBar() {
@@ -41,6 +230,7 @@ export function PodcastSubtitleBar() {
   );
 
   const episodeId = mediaKind === "podcast" && episode && !podcastEphemeral ? episode.id : "";
+  const liveActive = useLiveSubtitles((s) => s.state.active);
   const {
     cues,
     loading,
@@ -57,6 +247,9 @@ export function PodcastSubtitleBar() {
     translationJob,
   } = useCaptionModel(episodeId, { autoLoad: Boolean(showBar && episodeId) });
 
+  if (mediaKind === "radio" && liveActive) {
+    return <LiveRadioSubtitleBar />;
+  }
   if (!showBar || !episodeId) return null;
   const pct = progressPct ?? null;
 

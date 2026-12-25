@@ -23,6 +23,7 @@ import { notifyError, notifyInfo } from "./notifications";
 import { messages as m } from "./locales";
 import { formatTimeSec } from "./components/podcast/format";
 import { callWithSignal, isAbortError } from "./cancellable";
+import { useLiveSubtitles } from "./stores/liveSubtitles";
 import { usePlaybackTime } from "./stores/playbackTime";
 import { setPodcastStoreHooks, usePodcast } from "./stores/podcast";
 
@@ -150,6 +151,8 @@ interface RadioState {
   setPodcastRate: (rate: number) => void;
   flushPodcastProgress: (completed?: boolean) => Promise<void>;
   togglePlay: () => void;
+  toggleLiveSubtitles: () => Promise<void>;
+  exitLiveSubtitles: () => Promise<void>;
   setVolume: (v: number) => void;
   setMuted: (muted: boolean) => void;
   toggleMute: () => void;
@@ -512,6 +515,11 @@ async function startPlayback(load: () => Promise<PlayInfo>, failedStation?: Stat
     podcastSessionEnded = false;
     pendingReadySeek = null;
     const station = mergeFavorite(info.station, favorites);
+    const liveEnabled = useSettings.getState().value.liveSubtitleEnabled;
+    if (liveEnabled) {
+      // Stop WebView audio before updating sessionId so its idle snapshot cannot clear the new live session.
+      player.stop();
+    }
     usePlaybackTime.getState().reset();
     useRadio.setState({
       mediaKind: "radio",
@@ -527,13 +535,20 @@ async function startPlayback(load: () => Promise<PlayInfo>, failedStation?: Stat
       podcastQueueMode: false,
       podcastExplicitNextIds: [],
       sessionId: info.sessionId,
-      sourceId: 0,
+      sourceId: liveEnabled ? 1 : 0,
       title: "",
       icyName: "",
       artworkUrl: "",
       playbackError: "",
+      ...(liveEnabled ? { playState: "connecting" as PlayState } : {}),
     });
-    player.play({ ...info, station });
+    if (liveEnabled) {
+      const { volume, muted } = useRadio.getState();
+      useLiveSubtitles.getState().setVolume(volume, muted);
+      await useLiveSubtitles.getState().startForSession(info.sessionId);
+    } else {
+      player.play({ ...info, station });
+    }
   } catch (e) {
     if (seq !== playSeq) return;
     pendingPlayback = false;
@@ -1027,7 +1042,10 @@ export const useRadio = create<RadioState>((set, get) => ({
   openSettings: (settingsOpen) => set({ settingsOpen, nowPlayingOpen: false, zenOpen: false, dialog: null }),
   openZen: (zenOpen) =>
     set((s) => ({
-      zenOpen: zenOpen && s.mediaKind === "podcast" && s.episode !== null,
+      zenOpen:
+        zenOpen &&
+        ((s.mediaKind === "podcast" && s.episode !== null) ||
+          (s.mediaKind === "radio" && s.station !== null && useLiveSubtitles.getState().state.active)),
       nowPlayingOpen: zenOpen ? false : s.nowPlayingOpen,
       settingsOpen: zenOpen ? false : s.settingsOpen,
     })),
@@ -1166,6 +1184,7 @@ export const useRadio = create<RadioState>((set, get) => ({
         pendingPlayback = false;
         activeControlRequestId = null;
         player.stop();
+        void useLiveSubtitles.getState().stop();
         usePlaybackTime.getState().reset();
         void usePodcast.getState().cancelTranslation("");
         set({
@@ -1559,7 +1578,58 @@ export const useRadio = create<RadioState>((set, get) => ({
     if (s.mediaKind === "podcast" && s.playState === "playing") {
       void s.flushPodcastProgress(false);
     }
+    if (s.mediaKind === "radio" && useLiveSubtitles.getState().state.active) {
+      void useLiveSubtitles.getState().togglePause();
+      return;
+    }
     player.toggle();
+  },
+
+  toggleLiveSubtitles: async () => {
+    const settings = useSettings.getState().value;
+    const live = useLiveSubtitles.getState();
+    const s = get();
+
+    // Distinguish hiding the caption bar from exiting delayed playback:
+    // if delayed playback is already active with the bar hidden, reveal the bar first.
+    if (settings.liveSubtitleEnabled && live.state.active && !settings.subtitleShowBar) {
+      await useSettings.getState().update({ subtitleShowBar: true });
+      return;
+    }
+    if (settings.liveSubtitleEnabled) {
+      await get().exitLiveSubtitles();
+      return;
+    }
+
+    await useSettings.getState().update({ liveSubtitleEnabled: true, subtitleShowBar: true });
+    if (s.mediaKind !== "radio" || !s.station) return;
+    if (s.playState === "playing" || s.playState === "connecting" || s.playState === "paused") {
+      if (s.station.stationuuid) {
+        await get().playStation(s.station);
+      } else if (s.station.url) {
+        await get().playURL(s.station.url);
+      }
+    }
+  },
+
+  exitLiveSubtitles: async () => {
+    const s = get();
+    const wasPlaying =
+      s.mediaKind === "radio" &&
+      s.station !== null &&
+      (s.playState === "playing" || s.playState === "connecting");
+    await useSettings.getState().update({ liveSubtitleEnabled: false });
+    if (s.mediaKind === "radio" && s.zenOpen) {
+      set({ zenOpen: false });
+    }
+    await useLiveSubtitles.getState().stop();
+    if (wasPlaying && s.station) {
+      if (s.station.stationuuid) {
+        await get().playStation(s.station);
+      } else if (s.station.url) {
+        await get().playURL(s.station.url);
+      }
+    }
   },
 
   setVolume: (volume) => {
@@ -1571,6 +1641,7 @@ export const useRadio = create<RadioState>((set, get) => ({
     set({ volume, muted: volume === 0 });
     player.setMuted(volume === 0);
     player.setVolume(volume);
+    useLiveSubtitles.getState().setVolume(volume, volume === 0);
     try { localStorage.setItem(VOLUME_KEY, String(volume)); } catch { /* storage may be unavailable */ }
     if (volumeTimer) clearTimeout(volumeTimer);
     volumeTimer = setTimeout(() => void get().flushVolume(), 500);
@@ -1583,6 +1654,7 @@ export const useRadio = create<RadioState>((set, get) => ({
       if (s.volume > 0) lastNonZeroVolume = s.volume;
       set({ muted: true });
       player.setMuted(true);
+      useLiveSubtitles.getState().setVolume(s.volume, true);
       return;
     }
     if (s.volume === 0) {
@@ -1590,6 +1662,7 @@ export const useRadio = create<RadioState>((set, get) => ({
     } else {
       set({ muted: false });
       player.setMuted(false);
+      useLiveSubtitles.getState().setVolume(s.volume, false);
     }
   },
 
@@ -1668,6 +1741,37 @@ export const useRadio = create<RadioState>((set, get) => ({
     initialized = true;
     const restore = restoreSeq;
     usePodcast.getState().initListeners();
+    useLiveSubtitles.getState().init();
+
+    let prevLiveActive = false;
+    let prevLiveState = "";
+    useLiveSubtitles.subscribe((live) => {
+      const st = live.state;
+      if (st.active === prevLiveActive && st.state === prevLiveState) return;
+      const wasActive = prevLiveActive;
+      prevLiveActive = st.active;
+      prevLiveState = st.state;
+      const s = get();
+      if (s.mediaKind !== "radio") return;
+      if (!st.active) {
+        if (wasActive && s.sessionId === st.sessionId && st.sessionId !== 0) {
+          set({ playState: "idle", playbackError: "" });
+        }
+        return;
+      }
+      const mapped: PlayState =
+        st.state === "playing"
+          ? "playing"
+          : st.state === "paused"
+            ? "paused"
+            : st.state === "failed"
+              ? "failed"
+              : "connecting";
+      set({
+        playState: mapped,
+        playbackError: st.state === "failed" ? st.error || "radio:errorDisconnected" : "",
+      });
+    });
 
     player.onSource = (sessionId, sourceId, candidate, station) => {
       if (sessionId !== get().sessionId) return;
@@ -1711,6 +1815,10 @@ export const useRadio = create<RadioState>((set, get) => ({
           episode: nextEpisode,
         });
       } else {
+        // Ignore WebView player snapshots while the Go delayed live engine owns radio playback.
+        if (s.mediaKind === "radio" && useLiveSubtitles.getState().state.active) {
+          return;
+        }
         const current = s.station;
         const identity = snap.station?.stationuuid || snap.station?.url;
         const sameStation = identity && (identity === (current?.stationuuid || current?.url)

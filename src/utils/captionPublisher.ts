@@ -3,6 +3,7 @@ import { deriveCaptionSnapshot } from "../hooks/useCaptionModel";
 import { Service, events, type CaptionFrame, type PodcastSubtitleState, type PodcastTranscriptCue } from "../mygo";
 import { useSettings } from "../settings";
 import { useRadio } from "../store";
+import { useLiveSubtitles } from "../stores/liveSubtitles";
 import { usePlaybackTime } from "../stores/playbackTime";
 import { usePodcast } from "../stores/podcast";
 import { computeCueKey, getSubtitleIndex, normalizeTranslationMode, type SubtitleIndex, type TranslationDisplayMode } from "./subtitles";
@@ -107,8 +108,45 @@ export function CaptionPublisher() {
       const r = useRadio.getState();
       const pt = usePlaybackTime.getState();
       const pod = usePodcast.getState();
+      const live = useLiveSubtitles.getState();
       const st = useSettings.getState().value;
       const translationMode = normalizeTranslationMode(st.subtitleTranslationMode);
+
+      if (r.mediaKind === "radio" && live.state.active) {
+        const cues = live.cues;
+        const isLoading = live.state.asrStatus === "loading" || live.state.state === "buffering" || live.state.state === "connecting";
+        const isGenerating = live.state.asrStatus === "listening" || live.state.asrStatus === "decoding";
+        const frame = buildCaptionFrame({
+          publisherId,
+          seq: ++seq.current,
+          episodeId: `live:${live.state.sessionId}`,
+          title: r.title || r.station?.name || live.state.stationName || "",
+          playing: live.state.state === "playing",
+          positionMs: live.state.positionMs,
+          rate: 1,
+          cues,
+          loading: false,
+          error: live.state.asrError || "",
+          job: isLoading || isGenerating
+            ? {
+                revision: live.state.revision,
+                episodeId: `live:${live.state.sessionId}`,
+                episodeTitle: live.state.stationName,
+                status: isLoading ? "loading" : "generating",
+                positionMs: live.state.positionMs,
+                coveredWindows: 0,
+                totalWindows: 0,
+                cueCount: cues.length,
+              }
+            : null,
+          index: getSubtitleIndex(cues),
+          translationMode,
+          translationEntries: live.translations,
+        });
+        void Service.publishCaptionFrame?.(frame)?.catch(() => {});
+        return;
+      }
+
       const episodeId = r.mediaKind === "podcast" && r.episode && !r.podcastEphemeral ? r.episode.id : "";
       if (episodeId && pod.transcriptEpisodeId !== episodeId && !pod.transcriptLoading && lastLoadedEpisodeId !== episodeId) {
         lastLoadedEpisodeId = episodeId;
@@ -156,6 +194,10 @@ export function CaptionPublisher() {
     let lastTransEntries = initPod.translationEntries;
     let lastTransEp = initPod.translationEpisodeId;
     let lastTransMode = useSettings.getState().value.subtitleTranslationMode;
+    const initLive = useLiveSubtitles.getState();
+    let lastLiveRev = initLive.state.revision;
+    let lastLiveCuesVer = initLive.cuesVersion;
+    let lastLiveTranslations = initLive.translations;
 
     const unsubRadio = useRadio.subscribe((s) => {
       const epId = s.episode?.id ?? "";
@@ -197,6 +239,19 @@ export function CaptionPublisher() {
       }
     });
 
+    const unsubLive = useLiveSubtitles.subscribe((l) => {
+      if (
+        l.state.revision !== lastLiveRev ||
+        l.cuesVersion !== lastLiveCuesVer ||
+        l.translations !== lastLiveTranslations
+      ) {
+        lastLiveRev = l.state.revision;
+        lastLiveCuesVer = l.cuesVersion;
+        lastLiveTranslations = l.translations;
+        publish();
+      }
+    });
+
     const unsubSettings = useSettings.subscribe((s) => {
       if (s.value.subtitleTranslationMode !== lastTransMode) {
         lastTransMode = s.value.subtitleTranslationMode;
@@ -226,6 +281,7 @@ export function CaptionPublisher() {
     return () => {
       unsubRadio();
       unsubPod();
+      unsubLive();
       unsubSettings();
       unsubTime();
       window.clearInterval(timer);
