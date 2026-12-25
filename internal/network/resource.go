@@ -146,7 +146,11 @@ func (r *relay) request(req *http.Request, target *url.URL, kind resourceKind) (
 			upstream.Header.Set(key, value)
 		}
 	}
-	if !playlistURL(target) && req.Header.Get("Icy-MetaData") == "1" {
+	// Only forward Icy-MetaData: 1 when explicitly opted in by Go's inline-ICY
+	// demuxer (X-Radio-Inline-Icy: 1). Ordinary WebView/GStreamer <audio>
+	// players often send Icy-MetaData: 1 automatically and must not receive
+	// Shoutcast interleaved metadata through the relay.
+	if !playlistURL(target) && req.Header.Get("Icy-MetaData") == "1" && req.Header.Get("X-Radio-Inline-Icy") == "1" {
 		upstream.Header.Set("Icy-MetaData", "1")
 	}
 	upstream.Header.Set("User-Agent", buildinfo.UserAgent())

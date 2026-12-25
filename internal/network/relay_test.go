@@ -294,9 +294,10 @@ func TestUnsolicitedPartialResponseRequiresCompleteObject(t *testing.T) {
 }
 
 func TestRelayStreamURLAndICYHeaders(t *testing.T) {
-	var gotICYReq string
+	var gotICYReq, gotInternalReq string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		gotICYReq = req.Header.Get("Icy-MetaData")
+		gotInternalReq = req.Header.Get("X-Radio-Inline-Icy")
 		w.Header().Set("Content-Type", "audio/mpeg")
 		w.Header().Set("icy-metaint", "8192")
 		w.Header().Set("icy-name", "Test Radio")
@@ -311,11 +312,31 @@ func TestRelayStreamURLAndICYHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RelayStreamURL failed: %v", err)
 	}
+
+	// Ordinary WebView/GStreamer request sending Icy-MetaData: 1 without the
+	// explicit inline-ICY opt-in must NOT forward Icy-MetaData upstream.
+	plainReq, err := http.NewRequest(http.MethodGet, relayed, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainReq.Header.Set("Icy-MetaData", "1")
+	plainResp, err := http.DefaultClient.Do(plainReq)
+	if err != nil {
+		t.Fatalf("GET relayed stream (plain): %v", err)
+	}
+	_ = plainResp.Body.Close()
+	if gotICYReq != "" {
+		t.Fatalf("expected plain Icy-MetaData not forwarded upstream, got %q", gotICYReq)
+	}
+
+	// Explicit inline-ICY opt-in (used by Go native MP3 ingest) forwards
+	// Icy-MetaData: 1 upstream without leaking the internal opt-in header.
 	req, err := http.NewRequest(http.MethodGet, relayed, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Header.Set("Icy-MetaData", "1")
+	req.Header.Set("X-Radio-Inline-Icy", "1")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("GET relayed stream: %v", err)
@@ -323,6 +344,9 @@ func TestRelayStreamURLAndICYHeaders(t *testing.T) {
 	defer resp.Body.Close()
 	if gotICYReq != "1" {
 		t.Fatalf("expected Icy-MetaData=1 forwarded upstream, got %q", gotICYReq)
+	}
+	if gotInternalReq != "" {
+		t.Fatalf("expected internal opt-in header stripped upstream, got %q", gotInternalReq)
 	}
 	if resp.Header.Get("Icy-Metaint") != "8192" || resp.Header.Get("Icy-Name") != "Test Radio" {
 		t.Fatalf("expected ICY headers forwarded downstream, got %v", resp.Header)

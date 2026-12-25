@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -67,6 +68,11 @@ func StartNativeMP3Ingest(parent context.Context, cfg NativeMP3Config) (*NativeM
 		return nil, err
 	}
 	req.Header.Set("Icy-MetaData", "1")
+	if u, perr := url.Parse(cfg.URL); perr == nil && u.Hostname() == "127.0.0.1" {
+		// Opt into relay Icy-MetaData forwarding only for our local loopback relay;
+		// never send this internal header to public stream servers.
+		req.Header.Set("X-Radio-Inline-Icy", "1")
+	}
 	req.Header.Set("Accept-Encoding", "identity")
 	if cfg.UserAgent != "" {
 		req.Header.Set("User-Agent", cfg.UserAgent)
