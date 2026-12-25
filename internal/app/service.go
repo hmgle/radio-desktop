@@ -574,7 +574,9 @@ func (s *Service) ReportPlaybackState(state string, sessionID uint64) {
 		s.np.setState(mygo.PlaybackPaused)
 	default: // idle, failed
 		sc = s.stopPlaybackLocked()
+		nextSessionID := s.sessionID
 		s.mu.Unlock()
+		s.stopLiveSubtitleBeforeSession(nextSessionID)
 		s.cancelActiveTranslation("")
 		s.clearSleepEnd()
 		stopSidecar(sc)

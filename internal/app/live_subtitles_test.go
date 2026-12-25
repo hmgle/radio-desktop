@@ -824,3 +824,45 @@ func TestLiveSubtitleNormalEOFFlushesFinalSegment(t *testing.T) {
 		t.Fatal("final flushed segment was dropped before delivery")
 	}
 }
+
+func TestLiveSubtitleReportIdleStopsLateStartedSession(t *testing.T) {
+	svc := newLiveTestService(t)
+	delay := 4
+	if _, err := svc.UpdateSettings(SettingsPatch{LiveSubtitleDelaySecs: &delay}); err != nil {
+		t.Fatal(err)
+	}
+	ctrl := svc.ensureLiveSubtitles()
+	ctrl.ingestFactory = func(_ context.Context, req liveIngestRequest) (liveaudio.Ingest, error) {
+		ring := liveaudio.NewSharedRing(req.Tuning.RingCapacityFrames())
+		ring.PushStereoFloat32(make([]float32, liveaudio.PlaybackRate*5*liveaudio.PlaybackChannels))
+		return &fakeLiveIngest{ring: ring, started: time.Now()}, nil
+	}
+	ctrl.backendFactory = func(dec audio.Decoder) liveaudio.PlaybackBackend {
+		return &fakeLiveBackend{dec: dec}
+	}
+	ctrl.recognizerFactory = func(_ context.Context, _ speech.Config, _ speech.LiveStartOptions) (liveRecognizerHandle, error) {
+		return &fakeLiveRecognizer{events: make(chan speech.LiveEvent)}, nil
+	}
+
+	infoB, err := svc.PlayURL("https://example.test/b.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate MyGo goroutine reordering on Stop: StopLiveSubtitlePlayback(B)
+	// runs before StartLiveSubtitlePlayback(B), followed by ReportPlaybackState("idle", B).
+	if err := svc.StopLiveSubtitlePlayback(infoB.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.StartLiveSubtitlePlayback(infoB.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	svc.ReportPlaybackState("idle", infoB.SessionID)
+
+	snap := svc.GetLiveSubtitleSnapshot()
+	if snap.State.Active || snap.State.State != livePlaybackStateIdle {
+		t.Fatalf("expected ReportPlaybackState(idle, B) to stop late-started live session B, got %+v", snap.State)
+	}
+	if ShouldKeepRunning(svc) {
+		t.Fatalf("expected ShouldKeepRunning=false after stopping late-started session B")
+	}
+}
