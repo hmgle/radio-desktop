@@ -4,6 +4,7 @@ import { errorText } from "../i18n";
 import { messages as m } from "../locales";
 import { Service } from "../mygo";
 import { useSettings } from "../settings";
+import { useRadio } from "../store";
 import { usePodcast } from "../stores/podcast";
 import {
   clampSubtitleFontSize,
@@ -1133,7 +1134,7 @@ export function SubtitleSettings() {
             type="checkbox"
             aria-label={m.liveSubtitleEnable()}
             checked={value.liveSubtitleEnabled}
-            onChange={(e) => void update({ liveSubtitleEnabled: e.target.checked })}
+            onChange={(e) => void useRadio.getState().setLiveSubtitleEnabled(e.target.checked)}
             className="h-4 w-4 accent-[var(--accent)]"
           />
         </SettingsRow>
