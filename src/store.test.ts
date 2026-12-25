@@ -1351,5 +1351,60 @@ describe("podcast progress persistence and playback intent races", () => {
     await exitP;
     expect(useRadio.getState().playState).toBe("paused");
     expect(player.play).not.toHaveBeenCalled();
+
+    // 4. Pause command arriving during exitLiveSubtitles's FIRST await (updateSettings)
+    // with a delayed toggleLiveSubtitlePause reply must also prevent WebView play.
+    useSettings.setState({
+      value: { ...defaultSettings, liveSubtitleEnabled: true, subtitleShowBar: true },
+      ready: true,
+    });
+    vi.mocked(Service.playStation).mockResolvedValueOnce({
+      sessionId: 11,
+      station: stationA,
+      candidates: [stationA.url],
+    } as PlayInfo);
+    vi.mocked(Service.startLiveSubtitlePlayback).mockResolvedValueOnce({
+      state: { ...EMPTY_LIVE_STATE, revision: 1, sessionId: 11, stationUuid: "st-a", active: true, state: "playing" },
+      cues: [],
+      translations: {},
+    });
+    await useRadio.getState().playStation(stationA);
+    expect(useRadio.getState().playState).toBe("playing");
+
+    const settingsGate = deferred<typeof defaultSettings>();
+    const pauseReplyGate = deferred<typeof EMPTY_LIVE_STATE>();
+    vi.mocked(Service.updateSettings).mockReturnValueOnce(settingsGate.promise);
+    vi.mocked(Service.toggleLiveSubtitlePause).mockReturnValueOnce(pauseReplyGate.promise);
+    vi.mocked(Service.stopLiveSubtitlePlayback).mockResolvedValueOnce(undefined);
+    vi.mocked(player.play).mockClear();
+
+    const exitFirstAwait = useRadio.getState().exitLiveSubtitles();
+    useRadio.getState().handleUICommand("pause");
+    expect(useRadio.getState().playState).toBe("paused");
+
+    // Settings and stop resolve BEFORE toggleLiveSubtitlePause replies.
+    settingsGate.resolve({ ...defaultSettings, liveSubtitleEnabled: false, subtitleShowBar: true });
+    await exitFirstAwait;
+    expect(useRadio.getState().playState).toBe("paused");
+    expect(player.play).not.toHaveBeenCalled();
+
+    // Late toggleLiveSubtitlePause reply is blocked by clearLocal().
+    pauseReplyGate.resolve({
+      ...EMPTY_LIVE_STATE,
+      revision: 2,
+      sessionId: 11,
+      stationUuid: "st-a",
+      active: true,
+      state: "paused",
+    });
+    await Promise.resolve();
+    expect(useLiveSubtitles.getState().state.active).toBe(false);
+
+    // 5. Idle handleUICommand("stop") must NOT emit a spurious stopLiveSubtitlePlayback(0).
+    vi.mocked(Service.stopLiveSubtitlePlayback).mockClear();
+    useLiveSubtitles.setState({ state: EMPTY_LIVE_STATE, expectedSessionId: 0, blockedSessionId: 0 });
+    useRadio.setState({ playState: "idle", sessionId: 0 });
+    useRadio.getState().handleUICommand("stop");
+    expect(Service.stopLiveSubtitlePlayback).not.toHaveBeenCalled();
   });
 });

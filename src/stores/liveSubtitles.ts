@@ -333,7 +333,9 @@ export const useLiveSubtitles = create<LiveSubtitlesStore>((set, get) => ({
     const cur = get();
     const sessionToStop = targetSessionId ?? (cur.state.sessionId || cur.expectedSessionId);
     get().clearLocal();
-    await Service.stopLiveSubtitlePlayback?.(sessionToStop)?.catch(() => {});
+    if (sessionToStop > 0) {
+      await Service.stopLiveSubtitlePlayback?.(sessionToStop)?.catch(() => {});
+    }
   },
 
   togglePause: async () => {

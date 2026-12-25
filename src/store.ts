@@ -1230,7 +1230,13 @@ export const useRadio = create<RadioState>((set, get) => ({
         const prevSessionId = s.sessionId;
         liveEngineOwnsRadio = false;
         player.stop();
-        void useLiveSubtitles.getState().stop();
+        const liveStopId =
+          useLiveSubtitles.getState().state.sessionId ||
+          useLiveSubtitles.getState().expectedSessionId ||
+          (wasLiveOwned ? prevSessionId : 0);
+        if (liveStopId > 0 || useLiveSubtitles.getState().state.active) {
+          void useLiveSubtitles.getState().stop(liveStopId);
+        }
         if (wasLiveOwned && prevSessionId > 0) {
           reportPlayback(() => Service.reportPlaybackState("idle", prevSessionId));
         }
@@ -1605,17 +1611,24 @@ export const useRadio = create<RadioState>((set, get) => ({
   togglePlay: () => {
     restoreSeq++;
     const s = get();
-    // Capture pause/resume intent arriving while exitLiveSubtitles is awaiting
-    // Go stop() so the handoff never loses a user pause and auto-plays WebView.
+    // Capture pause/resume intent arriving anywhere during exitLiveSubtitles
+    // (both updateSettings and Go stop()) so the handoff never loses a user
+    // pause and auto-plays WebView.
     if (s.mediaKind === "radio" && liveExitInFlightOpSeq !== 0 && liveExitInFlightOpSeq === liveModeOpSeq) {
       if (s.playState === "playing" || s.playState === "connecting") {
         liveExitIntent = "pause";
         set({ playState: "paused" });
+        if (liveEngineOwnsRadio && useLiveSubtitles.getState().state.active) {
+          void useLiveSubtitles.getState().togglePause().catch(() => {});
+        }
         return;
       }
       if (s.playState === "paused") {
         liveExitIntent = "play";
         set({ playState: "connecting" });
+        if (liveEngineOwnsRadio && useLiveSubtitles.getState().state.active) {
+          void useLiveSubtitles.getState().togglePause().catch(() => {});
+        }
         return;
       }
     }
@@ -1709,24 +1722,31 @@ export const useRadio = create<RadioState>((set, get) => ({
     const myPlaySeq = playSeq;
     const myStationKey = s.station ? s.station.stationuuid || s.station.url : "";
 
-    await useSettings.getState().update({ liveSubtitleEnabled: false });
-    if (opSeq !== liveModeOpSeq || myPlaySeq !== playSeq) return;
-    if (useSettings.getState().value.liveSubtitleEnabled) return;
-
-    const afterSettings = get();
-    const afterKey = afterSettings.station ? afterSettings.station.stationuuid || afterSettings.station.url : "";
-    if (afterSettings.mediaKind !== "radio" || !afterSettings.station || afterKey !== myStationKey) return;
-
-    const wasPlaying =
-      afterSettings.playState === "playing" || afterSettings.playState === "connecting";
-    const wasPaused = afterSettings.playState === "paused";
-    if (afterSettings.zenOpen) {
-      set({ zenOpen: false });
-    }
-    liveEngineOwnsRadio = false;
     liveExitInFlightOpSeq = opSeq;
-    liveExitIntent = wasPlaying ? "play" : wasPaused ? "pause" : "none";
+    liveExitIntent =
+      s.playState === "playing" || s.playState === "connecting"
+        ? "play"
+        : s.playState === "paused"
+          ? "pause"
+          : "none";
     try {
+      await useSettings.getState().update({ liveSubtitleEnabled: false });
+      if (opSeq !== liveModeOpSeq || myPlaySeq !== playSeq) return;
+      if (useSettings.getState().value.liveSubtitleEnabled) return;
+
+      const afterSettings = get();
+      const afterKey = afterSettings.station ? afterSettings.station.stationuuid || afterSettings.station.url : "";
+      if (afterSettings.mediaKind !== "radio" || !afterSettings.station || afterKey !== myStationKey) return;
+
+      // Respect a Go-side pause (e.g. OS media key) that arrived while saving
+      // settings without overriding an explicit user pause already recorded above.
+      if (liveExitIntent === "play" && afterSettings.playState === "paused") {
+        liveExitIntent = "pause";
+      }
+      if (afterSettings.zenOpen) {
+        set({ zenOpen: false });
+      }
+      liveEngineOwnsRadio = false;
       await useLiveSubtitles.getState().stop();
       if (opSeq !== liveModeOpSeq || myPlaySeq !== playSeq) return;
       if (useSettings.getState().value.liveSubtitleEnabled) return;
