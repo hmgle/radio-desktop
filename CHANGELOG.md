@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.10.0 — 2026-12-25
+
+### 直播电台延迟同步字幕与离线流式双语翻译
+
+- **直播电台本地实时字幕（可调 6–12 秒同步延迟）**：
+  - 播放直播电台时，点击播放栏 **CC** 按钮、按 `C` 键或在「设置 → 字幕与语音识别 → 直播电台实时字幕」开启后，应用自动切换至延迟同步播放通道，使字幕在本地完成语音识别与翻译后与播音精准对齐（默认 8 秒延迟，支持 6–12 秒及单独指定直播语音模型）。
+  - 全链路内置原生 MP3 流解码与内联 ICY 曲名/封面解复用，针对 AAC、HLS、Opus 等流自动回退可选 FFmpeg 并将流经签名回环中继（保留受控媒体分片扩展名以兼容 HLS），遵循应用网络代理策略；引入无锁/有界共享环形缓冲、抗混叠 FIR 降采样与独立 ASR 追赶消费者，ASR 冷启动或过载绝不阻塞播音，支持暂停跨重连保活、音画对齐「跳回直播」与异常退避后完整资源回收。
+  - 在原生 `sherpa-onnx` + Silero VAD Worker 中新增流式 `--live` 帧协议模式：支持句首 pre-roll 保护、连续无停顿讲话时的有界强切与右边界 holdback、基于共享音频时间窗的跨段中英文重叠对齐（避免漏词与跨段重复，同时保护真实叠词与暂存尾词）以及静音零额外解码和正常 EOF 尾段平滑冲刷。
+- **统一字幕交互、沉浸模式、桌面悬浮字幕与离线双语翻译**：
+  - 直播电台无缝复用悬浮实时字幕条（`C`，含延迟状态、缓冲溢出提示与「跳回直播」）、窗口内大字号沉浸模式（`Z`）与独立置顶桌面悬浮字幕窗口，并接入随包内置的离线 Rust 翻译 Worker 实现直播流式英↔简中双语字幕（译文缓存随 10 分钟/800 条滑动窗口自动裁剪）。
+  - 统一 WebView 与延迟直播引擎的播放所有权、系统媒体控制（Now Playing）、电源保活及会话隔离（`Stop`、`Pause`、`JumpToLive` 显式携带会话 ID），确保切台、播客切换失败回保、以及退出直播字幕交接期间的暂停/恢复/停止操作行为一致。
+- **CI 构建精简**：
+  - 合并 GitHub Actions 的 macOS 打包为单台 `macos-15` 同时产出 `arm64` 与 `amd64` 镜像并启用 Cargo 缓存；在 Linux 侧补充跨平台 Go 编译检查并跳过 macOS 打包任务中的重复单元测试；`Release draft` 并行执行 `checks` 与 `build` 且消除 `v*` 标签重复触发 `Checks`。
+
+### 升级前请注意
+
+- **数据库结构不变（schema v6）**：从 `0.9.0` / `0.9.1` 升级无需数据库迁移；从 `0.8.1` 或更早版本升级时仍会单向迁移至 **schema v6**，建议升级前先按[备份说明](https://github.com/hmgle/radio-desktop/blob/v0.10.0/docs/user-guide.zh-CN.md)备份整个数据目录。
+- **直播电台字幕依赖本地语音模型**：日常直接收听电台仍走系统 WebView 无需额外下载；开启直播字幕前需在「设置 → 字幕与语音识别」准备 `sherpa-onnx` 运行时与语音模型（推荐 `sensevoice-small-int8` 或 `sensevoice-small-yue-int8`），收听 AAC/HLS/Opus 直播字幕时需系统已配置可选 FFmpeg。
+
+**Before upgrading** — The local database remains **schema v6** when upgrading from `0.9.0` or `0.9.1` (upgrading from `0.8.1` or earlier still performs the one-way migration to schema v6; [back up the entire data directory](https://github.com/hmgle/radio-desktop/blob/v0.10.0/docs/user-guide.md) beforehand to preserve downgrade capability). Everyday radio listening continues to use the system WebView without extra downloads; enabling live radio subtitles requires installing the on-device `sherpa-onnx` runtime and a speech model in **Settings → Subtitles & Speech Recognition** (plus optional FFmpeg for AAC/HLS/Opus live streams).
+
+### 验证范围
+
+- 本地完成 Rust 翻译 Worker（portable 与 SIMD 特性 `--locked`）、Go 格式化、`go vet`、`mygo vet`、Linux 侧 `darwin/arm64`、`darwin/amd64`、`windows/amd64` 跨平台编译校验、全量 Go 单元测试（含 `RADIO_AUDIO_TEST=1`、`-race` 竞态回归及真实 HLS 经中继→FFmpeg 集成测试）、真实 `SenseVoice small int8` 英文连续语音与粤语实录多场景流式 `--live` 切段回归、生成代码与第三方许可声明校验、发布元数据校验，以及前端 `bun run lint`、`bun run typecheck`、`bun run test`（429 项）与 `bun run build:web`；四平台（Linux x86_64、macOS arm64/amd64、Windows x64）打包、Linux 桌面冒烟测试与发布产物由 GitHub Actions 执行。Windows 本地控制传输暂未实现，Windows 安装程序未签名，macOS 未配置 Developer ID 签名与公证，macOS/Windows 实机安装包、桌面多窗口高频交错操作及各类真实电台长播体感仍建议升级后实机确认。
+
 ## 0.9.1 — 2026-12-24
 
 ### 本地语音转写分段与语音检测优化

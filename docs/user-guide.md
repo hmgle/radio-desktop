@@ -29,7 +29,7 @@ Use the **Podcasts** section in the sidebar to browse **Subscriptions**, **Disco
 
 ## Subtitles, transcription, Zen mode, and desktop captions
 
-Podcast captions follow a local-first pipeline supporting RSS `<podcast:transcript>` feeds, local `.vtt`/`.srt` import and export, and optional on-device progressive speech recognition. Subtitles, Zen mode, and desktop captions apply to subscribed/library podcast episodes (not ephemeral unsubscribed auditions).
+Podcast and local audio captions follow a local-first pipeline supporting RSS `<podcast:transcript>` feeds, local `.vtt`/`.srt` import and export, and optional on-device progressive speech recognition. **Live radio streams** also support optional **delayed synchronized subtitles** (with streaming offline bilingual translation): when enabled via the player bar **CC** button, `C`, or Settings, Radio Desktop buffers a short configurable delay (default 8 s, 6–12 s) so on-device speech recognition and translation finish before audio plays—using built-in MP3/ICY decoding or optional FFmpeg for AAC/HLS/Opus. Subtitles, Zen mode, and desktop captions apply to subscribed/library podcast episodes, Local Audio items, and live radio streams when live subtitles are enabled (not ephemeral unsubscribed podcast auditions).
 
 ### First-time local transcription setup
 
@@ -52,8 +52,8 @@ Everyday listening works without FFmpeg. Transcription uses a separate audio dec
 
 ### Live subtitle bar, Zen mode, and desktop captions
 
-- **Live subtitle bar:** Click **CC** in the player bar (or press `C` during non-ephemeral podcast playback) to show a live caption strip above the player bar, start or cancel local transcription, or open full subtitles, Zen mode, or desktop captions.
-- **Zen mode (in-app):** Press `Z` during non-ephemeral podcast playback, use **View → Zen mode**, or click **Zen mode** in the subtitle bar for a distraction-free, large-type auto-following transcript inside the main window. Click any line to seek, press `F` or double-click the background for native full screen, press `Esc` to exit full screen then Zen mode, and optionally toggle **Keep display awake** while playing.
+- **Live subtitle bar:** Click **CC** in the player bar (or press `C` during non-ephemeral podcast playback, Local Audio, or live radio) to show a live caption strip above the player bar, toggle delayed live radio subtitles (with delay badge and **Jump to live**), start or cancel podcast transcription, or open full subtitles, Zen mode, or desktop captions.
+- **Zen mode (in-app):** Press `Z` during non-ephemeral podcast playback, Local Audio, or active live radio subtitles, use **View → Zen mode**, or click **Zen mode** in the subtitle bar for a distraction-free, large-type auto-following transcript inside the main window. Click any line to seek (for podcasts/Local Audio), press `F` or double-click the background for native full screen, press `Esc` to exit full screen then Zen mode, and optionally toggle **Keep display awake** while playing.
 - **Desktop caption overlay:** Toggle manually from the subtitle bar, tray menu, **View → Desktop captions**, **Settings → Subtitles & Speech Recognition**, or an optional global shortcut. Visibility, lock state, position, font size, opacity, background plate, and line mode are remembered across restarts. Hover when unlocked to drag, resize, adjust typography/opacity, or control playback. Lock the overlay to enable click-through (only the small unlock handle remains interactive, or unlock via tray/menu/shortcut).
 
 #### Platform notes (Desktop caption overlay)
@@ -261,7 +261,7 @@ Settings persist locally. Network proxy changes require fully quitting and reope
 | Playback animation | Enabled by default; disable to reduce CPU use |
 | Sleep timer & On startup | Countdown or End of episode timer; start fresh, restore selection (default), or restore and play (volume is always remembered; cold-start deep links take precedence) |
 | Podcasts | Default region, default playback speed, auto-play next in queue, background refresh interval, and OPML 2.0 import/export |
-| Subtitles & Speech Recognition | On-device native `sherpa-onnx` runtime and model setup, optional FFmpeg path, model & language selection, threads, max caption duration (2–8 s), speech detection sensitivity (standard conservative or high recall for default SenseVoice), custom mirror, live subtitle bar toggle, subtitle font size (12–24 px) & font presets (System, Serif, Monospace), offline bilingual subtitle translation (display mode, auto/en-zh/zh-en direction, Mozilla Firefox Translations `base-memory` full-vocabulary MPL-2.0 packs, optional mirror), plus Desktop captions & Zen mode appearance, keep-awake, and optional global shortcuts |
+| Subtitles & Speech Recognition | On-device native `sherpa-onnx` runtime and model setup, optional FFmpeg path, model & language selection, threads, max caption duration (2–8 s), speech detection sensitivity (standard conservative or high recall for default SenseVoice), live radio subtitles (enable toggle, 6–12 s sync delay, optional dedicated live model), custom mirror, live subtitle bar toggle, subtitle font size (12–24 px) & font presets (System, Serif, Monospace), offline bilingual subtitle translation (display mode, auto/en-zh/zh-en direction, Mozilla Firefox Translations `base-memory` full-vocabulary MPL-2.0 packs, optional mirror), plus Desktop captions & Zen mode appearance, keep-awake, and optional global shortcuts |
 | Storage & Cache | Real-time disk usage breakdown across offline podcast audio, speech models/runtime, subtitle cache, translation models, and translation cache; configurable offline audio storage cap with oldest-played auto-eviction (protecting unplayed downloads); one-click cleanup for played episodes, incomplete/stale audio cache, subtitle cache (with confirmation), translation cache, and all offline audio (protecting active playback, transcription, and user-imported Local Audio originals) |
 | Network proxy | Automatic (default), manual proxy, or direct; restart after applying changes |
 | Catalog and data | Clear listening history, automatic catalog update interval (default 7 days; 0 disables automatic updates except the initial download), and manual catalog sync |
@@ -280,8 +280,8 @@ Use **Cmd** on macOS and **Ctrl** on Linux and Windows. Shortcuts outside modals
 | Cmd/Ctrl+F | Focus the active search box (closing Settings or station/episode details) |
 | Alt+← / Alt+→ | Skip backward or forward during podcast playback |
 | `[` / `]` | Decrease or increase podcast playback speed by 0.25x (outside interactive controls) |
-| C | Toggle the live subtitle bar during non-ephemeral podcast playback (outside interactive controls, with Settings closed) |
-| Z | Toggle Zen mode during non-ephemeral podcast playback (outside interactive controls, with Settings closed) |
+| C | Toggle the live subtitle bar during non-ephemeral podcast playback, Local Audio, or live radio (outside interactive controls, with Settings closed) |
+| Z | Toggle Zen mode during non-ephemeral podcast playback, Local Audio, or active live radio subtitles (outside interactive controls, with Settings closed) |
 | Cmd/Ctrl+N | Add a custom station |
 | Cmd/Ctrl+L | Play a URL |
 | Cmd/Ctrl+, | Open Settings |
@@ -326,7 +326,7 @@ Inside that directory:
 
 ### Offline bilingual translation & Local Audio boundaries
 
-- **Offline translation:** Runs completely locally in an isolated native Rust worker (`fxtranslate 0.5.0`) bundled with the app. At runtime, Radio Desktop selects the SIMD worker when supported by the CPU (AVX2 on x86_64, `FEAT_I8MM` on arm64) and falls back cleanly to the portable scalar worker otherwise. Original subtitles appear immediately while translations stream in around your playback position (and on seek). Untranslated lines or missing models fall back to original text, and bilingual/translated `.vtt`/`.srt` exports never silently drop untranslated cues. Translation applies to subscribed podcasts and imported Local Audio files; live radio streams and transient unsubscribed previews are excluded.
+- **Offline translation:** Runs completely locally in an isolated native Rust worker (`fxtranslate 0.5.0`) bundled with the app. At runtime, Radio Desktop selects the SIMD worker when supported by the CPU (AVX2 on x86_64, `FEAT_I8MM` on arm64) and falls back cleanly to the portable scalar worker otherwise. Original subtitles appear immediately while translations stream in around your playback position (and on seek, or in real time as live radio cues arrive). Untranslated lines or missing models fall back to original text, and bilingual/translated `.vtt`/`.srt` exports never silently drop untranslated cues. Translation applies to subscribed podcasts, imported Local Audio files, and active live radio subtitles (transient unsubscribed podcast previews are excluded).
 - **Local Audio privacy & original file protection:** Original files are opened read-only through per-session authenticated loopback tokens and re-verified against file size and modification time on playback and transcription. Removing a Local Audio entry deletes its progress, bookmarks, and cached captions from Radio Desktop while **never** modifying or deleting your original audio file. Local Audio file paths, transcripts, and bookmarks are excluded from CLI/MCP podcast queries and `radiodesktop://` share links.
 
 To back up or restore, **quit the app completely** (hiding the window to the tray is not quitting) and copy the entire data directory — including any remaining `radio.db-wal` and `radio.db-shm` files, plus your custom download folder if you use one. Podcast subscriptions can also be exported and imported via OPML 2.0.
@@ -369,7 +369,7 @@ For full RSS access, configure DNS to return real public addresses for the feed 
 | HLS fails | The WebView needs native HLS or MediaSource plus a compatible codec. Bundled hls.js cannot supply missing decoders. |
 | An episode plays but transcription reports FFmpeg unavailable | Check the error details. For `SBR (HE-AAC)`, [configure FFmpeg for transcription](#ffmpeg-for-podcast-transcription). |
 | Downloaded episode will not play offline | Check **Settings → Storage & Cache** to confirm the file was not evicted by a storage cap or moved; re-download it in **Podcasts → Downloads**. |
-| `C` or `Z` does nothing | Confirm a subscribed/library podcast episode is loaded (not a live radio station or ephemeral unsubscribed audition), focus is outside form inputs, and Settings is closed. |
+| `C` or `Z` does nothing | Confirm a subscribed/library podcast episode, Local Audio item, or live radio station is loaded (for live radio, `Z` requires live subtitles to be enabled; ephemeral unsubscribed podcast auditions are excluded), focus is outside form inputs, and Settings is closed. |
 | Desktop caption overlay is opaque or cannot stay on top (Linux) | On X11 without a compositor, choose the **Solid** background plate. On GNOME Wayland, Mutter restricts client always-on-top and positioning; wlroots/KDE Wayland requires `libgtk-layer-shell0`. |
 | `ctl` or `mcp` reports `unsupported` on Windows | Local control IPC currently supports Linux and macOS only; Windows local control transport is not yet implemented. |
 | Linux app does not start | Install WebKitGTK 4.1, GTK 3, and libpulse; run from a terminal for diagnostics. Use a graphical session. |
