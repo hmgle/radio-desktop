@@ -30,9 +30,9 @@ type Station struct {
 	Codec         string   `json:"codec"`
 	Bitrate       uint32   `json:"bitrate"`
 	// HLS is 0/1 in the Radio Browser API (not a bool).
-	HLS        uint8  `json:"hls"`
-	Votes      uint64 `json:"votes"`
-	ClickCount uint64 `json:"clickcount"`
+	HLS         uint8  `json:"hls"`
+	Votes       uint64 `json:"votes"`
+	ClickCount  uint64 `json:"clickcount"`
 	Custom      bool   `json:"custom"`
 	Favorite    bool   `json:"favorite"`
 	Inactive    bool   `json:"inactive"` // absent from the latest directory or source, not a playback failure

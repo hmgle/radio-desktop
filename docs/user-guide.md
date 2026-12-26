@@ -18,6 +18,8 @@ Switching streams or reconnecting clears the previous song and cover immediately
 
 **Play URL** previews an HTTP(S) stream without saving it. Use a direct audio or HLS URL, rather than a station's website. **Add station** saves a name, stream URL, and optional homepage to **My stations**. Temporary URL previews cannot be favorited; save them as a custom station first. Deleting a custom station removes its saved entry.
 
+Use **Subscriptions** under **Radio** to subscribe to remote extended M3U playlists over HTTP(S) (detected by content, including `.txt` or extensionless paths). Preview shows the editable source name, parsed station count, and a per-source **Auto-refresh daily (24h)** toggle (enabled by default; disable for manual refresh only). Subscribing to an existing URL opens that subscription instead of creating a duplicate. Subscribed sources preserve original playlist order, station logos, and groups, stay isolated from Radio Browser discovery and directory sync, and keep favorited or played stations archived if removed or unsubscribed. Single-station HLS manifests are rejected with guidance to use **Add station** or **Play URL**.
+
 ## Podcasts
 
 Use the **Podcasts** section in the sidebar to browse **Subscriptions**, **Discover**, **Library**, **Queue**, and **Downloads**:
@@ -315,14 +317,14 @@ No Radio Desktop account is required. Local state is split between the SQLite da
 
 Inside that directory:
 
-- `radio.db` (plus any `radio.db-wal` / `radio.db-shm` files): SQLite **schema v6** database storing the Radio Browser catalog, favorites, custom stations, listening history, podcast subscriptions/progress/queue/bookmarks, Local Audio metadata/progress/bookmarks, volume, and preferences.
+- `radio.db` (plus any `radio.db-wal` / `radio.db-shm` files): SQLite **schema v7** database storing the Radio Browser catalog, remote M3U playlist subscriptions (`station_sources`), favorites, custom stations, listening history, podcast subscriptions/progress/queue/bookmarks, Local Audio metadata/progress/bookmarks, volume, and preferences.
 - `podcasts/`: Downloaded offline podcast audio files by default (with `.staging/*.part` temporary files during active downloads). If you configured a custom download directory (`podcastDownloadDir` in saved preferences), downloaded audio is stored at that custom path instead — **remember to back up that directory separately**. User-imported **Local Audio** files stay at their original disk locations read-only and are never copied here or removed by download cleanup.
 - `podcasts/transcripts/`: Cached RSS, imported, and local ASR transcripts (`.json` and `.partial.json` checkpoints).
 - `podcasts/translations/`: Cached per-cue offline subtitle translations (`.json`) keyed by cue timestamp/text digest and model pack version.
 - `speech/`: On-demand native `sherpa-onnx` runtime binaries and downloaded speech models (can be re-downloaded later if you prefer smaller backups).
 - `translation/`: On-demand Mozilla Firefox Translations `base-memory` model packs (`en-zh` v3.0 and `zh-en` v3.1, MPL-2.0, full vocabulary) verified with dual compressed and decompressed SHA-256 digests.
 
-**Upgrading to schema v6** automatically migrates `radio.db` on first launch to add the `local_audio_items` table. This upgrade is **one-way**: earlier versions of Radio Desktop (schema v5 and older) refuse to open an upgraded schema v6 database. To keep the option to downgrade, back up the data directory before upgrading. Restoring an older backup discards changes made after the backup.
+**Upgrading to schema v7** automatically migrates `radio.db` on first launch to add the `station_sources` table and station subscription columns. This upgrade is **one-way**: earlier versions of Radio Desktop (schema v6 and older) refuse to open an upgraded schema v7 database. To keep the option to downgrade, back up the data directory before upgrading. Restoring an older backup discards changes made after the backup.
 
 ### Offline bilingual translation & Local Audio boundaries
 
