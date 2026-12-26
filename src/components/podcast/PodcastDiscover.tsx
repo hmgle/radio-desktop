@@ -35,6 +35,37 @@ function escapeAttrValue(value: string): string {
   return value.replace(/["\\]/g, "\\$&");
 }
 
+function gridColumnsForWidth(width: number): number {
+  if (width >= 1024) return 3;
+  if (width >= 640) return 2;
+  return 1;
+}
+
+function findFirstVisibleChartCardId(scroller: HTMLElement): string {
+  const rootRect = scroller.getBoundingClientRect();
+  if (rootRect.height <= 0) return "";
+  const cards = scroller.querySelectorAll<HTMLElement>("[data-chart-card-id]");
+  for (const card of cards) {
+    const rect = card.getBoundingClientRect();
+    if (rect.height > 0 && rect.bottom > rootRect.top) {
+      return card.dataset.chartCardId ?? "";
+    }
+  }
+  return "";
+}
+
+function focusCardPrimaryAction(scroller: HTMLElement, cardId: string): boolean {
+  if (!cardId) return false;
+  const card = scroller.querySelector<HTMLElement>(`[data-chart-card-id="${escapeAttrValue(cardId)}"]`);
+  if (!card) return false;
+  const target =
+    card.querySelector<HTMLButtonElement>('[data-chart-primary-action="true"]:not(:disabled)') ??
+    card.querySelector<HTMLButtonElement>("button:not(:disabled)");
+  if (!target) return false;
+  target.focus({ preventScroll: true });
+  return true;
+}
+
 export function PodcastDiscover() {
   const locale = useLocale();
   const zh = locale.toLowerCase().startsWith("zh");
@@ -60,6 +91,14 @@ export function PodcastDiscover() {
   const loadMoreSentinelRef = useRef<HTMLDivElement>(null);
   const scrollTopRef = useRef(0);
   const containerWidthRef = useRef(0);
+  const visibleAnchorIdRef = useRef("");
+  const explicitAnchorRef = useRef<{ viewSeq: number; anchorId: string } | null>(null);
+  const pendingHideFocusRef = useRef<{
+    removedId: string;
+    nextId: string;
+    prevId: string;
+    triggerEl: Element | null;
+  } | null>(null);
   const restoredForMountRef = useRef(false);
   const prevViewSeqRef = useRef(discoverViewSeq);
   const prevChannelIdRef = useRef<string | null>(activeChannel?.id ?? null);
@@ -106,19 +145,24 @@ export function PodcastDiscover() {
     return buckets.length >= 2 ? buckets : [];
   }, [isChartMode, displayItems]);
 
-  const persistChartScroll = useCallback((anchorId?: string) => {
+  const persistChartScroll = useCallback((anchorId?: string, focusAnchor = false) => {
     const meta = latestMetaRef.current;
     if (meta.mode === "search") return;
     const scroller = scrollContainerRef.current;
     const scrollTop = scroller ? scroller.scrollTop : scrollTopRef.current;
     const containerWidth = scroller ? scroller.clientWidth : containerWidthRef.current;
+    const resolvedAnchor =
+      anchorId !== undefined ? anchorId : scroller ? findFirstVisibleChartCardId(scroller) : visibleAnchorIdRef.current;
     scrollTopRef.current = scrollTop;
     containerWidthRef.current = containerWidth;
+    visibleAnchorIdRef.current = resolvedAnchor;
+    explicitAnchorRef.current = resolvedAnchor ? { viewSeq: meta.discoverViewSeq, anchorId: resolvedAnchor } : null;
     usePodcast.getState().saveDiscoverChartScroll({
       viewSeq: meta.discoverViewSeq,
       scrollTop,
-      anchorId,
+      anchorId: resolvedAnchor,
       containerWidth,
+      focusAnchor: Boolean(focusAnchor && resolvedAnchor),
     });
   }, []);
 
@@ -131,10 +175,15 @@ export function PodcastDiscover() {
     return () => {
       const meta = latestMetaRef.current;
       if (meta.mode !== "search" && !meta.browseShowUrl) {
+        const explicit = explicitAnchorRef.current;
+        const preserveExplicit = explicit && explicit.viewSeq === meta.discoverViewSeq;
+        if (preserveExplicit) return;
         usePodcast.getState().saveDiscoverChartScroll({
           viewSeq: meta.discoverViewSeq,
           scrollTop: scrollTopRef.current,
+          anchorId: visibleAnchorIdRef.current,
           containerWidth: containerWidthRef.current,
+          focusAnchor: false,
         });
       }
     };
@@ -162,6 +211,8 @@ export function PodcastDiscover() {
     if (viewChanged || channelChanged) {
       scroller.scrollTop = 0;
       scrollTopRef.current = 0;
+      visibleAnchorIdRef.current = "";
+      explicitAnchorRef.current = null;
       setShowBackToTop(false);
       restoredForMountRef.current = false;
       return;
@@ -172,11 +223,14 @@ export function PodcastDiscover() {
       if (st.discoverChartScrollViewSeq === discoverViewSeq) {
         scroller.scrollTop = st.discoverChartScrollTop;
         scrollTopRef.current = st.discoverChartScrollTop;
-        const widthChanged =
-          st.discoverChartAnchorWidth > 0 &&
-          scroller.clientWidth > 0 &&
-          Math.abs(scroller.clientWidth - st.discoverChartAnchorWidth) > 40;
-        if (widthChanged && st.discoverChartAnchorId) {
+        containerWidthRef.current = scroller.clientWidth;
+        const savedWidth = st.discoverChartAnchorWidth;
+        const currWidth = scroller.clientWidth;
+        const layoutChanged =
+          savedWidth > 0 &&
+          currWidth > 0 &&
+          (gridColumnsForWidth(savedWidth) !== gridColumnsForWidth(currWidth) || Math.abs(currWidth - savedWidth) > 40);
+        if (layoutChanged && st.discoverChartAnchorId) {
           const card = scroller.querySelector<HTMLElement>(
             `[data-chart-card-id="${escapeAttrValue(st.discoverChartAnchorId)}"]`,
           );
@@ -185,6 +239,11 @@ export function PodcastDiscover() {
             scrollTopRef.current = scroller.scrollTop;
           }
         }
+        if (st.discoverChartFocusAnchor && st.discoverChartAnchorId) {
+          focusCardPrimaryAction(scroller, st.discoverChartAnchorId);
+          st.clearDiscoverChartFocusAnchor();
+        }
+        visibleAnchorIdRef.current = findFirstVisibleChartCardId(scroller);
         setShowBackToTop(scroller.scrollTop > 600);
         restoredForMountRef.current = true;
       }
@@ -204,27 +263,76 @@ export function PodcastDiscover() {
     } else {
       scroller.scrollTop = Math.max(0, card.offsetTop);
     }
+    focusCardPrimaryAction(scroller, targetId);
     scrollTopRef.current = scroller.scrollTop;
+    visibleAnchorIdRef.current = targetId;
+    explicitAnchorRef.current = null;
     setShowBackToTop(scroller.scrollTop > 600);
   }, [effectiveVisibleCount, jumpTick]);
+
+  useLayoutEffect(() => {
+    const pending = pendingHideFocusRef.current;
+    if (!pending) return;
+    if (!hideSubscribed) {
+      pendingHideFocusRef.current = null;
+      return;
+    }
+    const stillPresent = displayItems.some((it) => it.collectionId === pending.removedId);
+    if (stillPresent) return;
+
+    pendingHideFocusRef.current = null;
+    const scroller = scrollContainerRef.current;
+    if (!scroller) return;
+    const active = document.activeElement;
+    const focusWasLost =
+      !active ||
+      active === document.body ||
+      active === pending.triggerEl ||
+      !active.isConnected;
+    if (!focusWasLost) return;
+
+    if (displayItems.length === 0) {
+      scroller.querySelector<HTMLButtonElement>('[data-testid="show-subscribed-recovery"]')?.focus({ preventScroll: true });
+      return;
+    }
+    if (!focusCardPrimaryAction(scroller, pending.nextId)) {
+      if (!focusCardPrimaryAction(scroller, pending.prevId)) {
+        focusCardPrimaryAction(scroller, displayItems[0]!.collectionId);
+      }
+    }
+  }, [displayItems, hideSubscribed]);
 
   useEffect(() => {
     if (!isChartMode || loading || Boolean(error) || !hasMoreCharts || browseShowUrl) return;
     const sentinel = loadMoreSentinelRef.current;
     const root = scrollContainerRef.current;
     if (!sentinel || !root || typeof IntersectionObserver !== "function") return;
+    let disposed = false;
     const capturedViewSeq = discoverViewSeq;
     const io = new IntersectionObserver(
       (entries) => {
+        if (disposed) return;
         if (!entries.some((e) => e.isIntersecting)) return;
         const st = usePodcast.getState();
-        if (st.discoverViewSeq !== capturedViewSeq || st.discoverMode !== "charts" || st.discoverLoading) return;
+        if (
+          st.discoverViewSeq !== capturedViewSeq ||
+          st.discoverMode !== "charts" ||
+          st.discoverLoading ||
+          Boolean(st.browseShowUrl)
+        ) {
+          return;
+        }
+        disposed = true;
+        io.disconnect();
         st.loadMoreDiscoverCharts(PODCAST_CHART_BATCH_SIZE);
       },
       { root, rootMargin: CHART_PREFETCH_MARGIN, threshold: 0 },
     );
     io.observe(sentinel);
-    return () => io.disconnect();
+    return () => {
+      disposed = true;
+      io.disconnect();
+    };
   }, [isChartMode, loading, error, hasMoreCharts, discoverViewSeq, effectiveVisibleCount, browseShowUrl]);
 
   const scrollToTop = useCallback(() => {
@@ -236,14 +344,18 @@ export function PodcastDiscover() {
       scroller.scrollTop = 0;
     }
     scrollTopRef.current = 0;
+    visibleAnchorIdRef.current = "";
+    explicitAnchorRef.current = null;
     setShowBackToTop(false);
   }, []);
 
   const jumpToRankBucket = useCallback(
     (bucket: { start: number; end: number; firstIdx: number; targetId: string }) => {
       if (bucket.start <= 1) {
-        pendingJumpIdRef.current = null;
         scrollToTop();
+        const scroller = scrollContainerRef.current;
+        if (scroller) focusCardPrimaryAction(scroller, bucket.targetId);
+        pendingJumpIdRef.current = null;
         return;
       }
       usePodcast.getState().ensureDiscoverChartVisible(bucket.firstIdx + PODCAST_CHART_BATCH_SIZE);
@@ -253,9 +365,24 @@ export function PodcastDiscover() {
     [scrollToTop],
   );
 
+  const handleQuickSubscribe = useCallback(
+    (cardId: string) => {
+      if (!hideSubscribed) return;
+      const idx = displayItems.findIndex((it) => it.collectionId === cardId);
+      if (idx < 0) return;
+      pendingHideFocusRef.current = {
+        removedId: cardId,
+        nextId: displayItems[idx + 1]?.collectionId ?? "",
+        prevId: displayItems[idx - 1]?.collectionId ?? "",
+        triggerEl: document.activeElement,
+      };
+    },
+    [hideSubscribed, displayItems],
+  );
+
   const openSubscribedShow = useCallback(
     async (feedId: string, anchorId?: string) => {
-      persistChartScroll(anchorId);
+      persistChartScroll(anchorId, true);
       useRadio.getState().setSource("podcast-subscriptions");
       await usePodcast.getState().openShow(feedId);
     },
@@ -265,7 +392,7 @@ export function PodcastDiscover() {
   const openShowPreview = useCallback(
     (targetUrl: string, fallbackUrl = "", anchorId?: string) => {
       if (!targetUrl) return;
-      persistChartScroll(anchorId);
+      persistChartScroll(anchorId, true);
       void usePodcast.getState().openBrowseShow(targetUrl, fallbackUrl);
     },
     [persistChartScroll],
@@ -409,6 +536,10 @@ export function PodcastDiscover() {
             const el = e.currentTarget;
             scrollTopRef.current = el.scrollTop;
             containerWidthRef.current = el.clientWidth;
+            explicitAnchorRef.current = null;
+            if (mode !== "search") {
+              visibleAnchorIdRef.current = findFirstVisibleChartCardId(el);
+            }
             const shouldShow = mode !== "search" && el.scrollTop > 600;
             setShowBackToTop((prev) => (prev === shouldShow ? prev : shouldShow));
           }}
@@ -651,6 +782,7 @@ export function PodcastDiscover() {
                 </p>
                 <button
                   type="button"
+                  data-testid="show-subscribed-recovery"
                   onClick={() => usePodcast.getState().setDiscoverChartHideSubscribed(false)}
                   className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
                 >
@@ -667,6 +799,7 @@ export function PodcastDiscover() {
                       softRank={isRandomMode}
                       onOpenSubscribed={openSubscribedShow}
                       onPreview={openShowPreview}
+                      onQuickSubscribe={handleQuickSubscribe}
                     />
                   ))}
                 </div>
@@ -828,17 +961,20 @@ function QuickSubscribeButton({
   targetUrl,
   fallbackUrl = "",
   item,
+  onSubscribeStart,
 }: {
   targetUrl: string;
   fallbackUrl?: string;
   item?: PodcastDirectoryItem;
+  onSubscribeStart?: (cardId: string) => void;
 }) {
   const subscribing = usePodcast((s) => isAnyUrlSubscribing(s.subscribingUrls, [targetUrl, fallbackUrl]));
   return (
     <button
       type="button"
       disabled={!targetUrl || subscribing}
-      onClick={() =>
+      onClick={() => {
+        if (item?.collectionId) onSubscribeStart?.(item.collectionId);
         void usePodcast.getState().subscribeShowByUrl(
           targetUrl,
           fallbackUrl,
@@ -851,8 +987,8 @@ function QuickSubscribeButton({
                 description: item.description || undefined,
               }
             : undefined,
-        )
-      }
+        );
+      }}
       aria-label={subscribing ? m.podcastSubscribing() : m.podcastSubscribe()}
       title={subscribing ? m.podcastSubscribing() : m.podcastSubscribe()}
       className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--accent)]/40 bg-[var(--accent)]/10 text-[var(--accent)] transition-colors hover:bg-[var(--accent)] hover:text-white disabled:opacity-40"
@@ -875,11 +1011,13 @@ function ShowCardActions({
   item,
   onOpenSubscribed,
   onPreview,
+  onQuickSubscribe,
   compact = false,
 }: {
   item: PodcastDirectoryItem;
   onOpenSubscribed: (feedId: string, anchorId?: string) => Promise<void>;
   onPreview: (url: string, fallbackUrl?: string, anchorId?: string) => void;
+  onQuickSubscribe?: (cardId: string) => void;
   compact?: boolean;
 }) {
   const targetUrl = item.feedUrl || item.collectionViewUrl || "";
@@ -888,6 +1026,7 @@ function ShowCardActions({
     return (
       <button
         type="button"
+        data-chart-primary-action="true"
         onClick={() => void onOpenSubscribed(item.localFeedId!, item.collectionId)}
         className={`${compact ? "w-full px-2" : "px-2.5"} rounded-lg bg-emerald-500/15 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-400`}
       >
@@ -899,13 +1038,19 @@ function ShowCardActions({
     <>
       <button
         type="button"
+        data-chart-primary-action="true"
         disabled={!targetUrl}
         onClick={() => onPreview(targetUrl, fallbackUrl, item.collectionId)}
         className={`${compact ? "min-w-0 flex-1 px-2" : "px-2.5"} rounded-lg border border-neutral-300 py-1 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800`}
       >
         {m.podcastViewShow()}
       </button>
-      <QuickSubscribeButton targetUrl={targetUrl} fallbackUrl={fallbackUrl} item={item} />
+      <QuickSubscribeButton
+        targetUrl={targetUrl}
+        fallbackUrl={fallbackUrl}
+        item={item}
+        onSubscribeStart={onQuickSubscribe}
+      />
     </>
   );
 }
@@ -915,11 +1060,13 @@ function ShowGridCard({
   softRank = false,
   onOpenSubscribed,
   onPreview,
+  onQuickSubscribe,
 }: {
   item: PodcastDirectoryItem;
   softRank?: boolean;
   onOpenSubscribed: (feedId: string, anchorId?: string) => Promise<void>;
   onPreview: (url: string, fallbackUrl?: string, anchorId?: string) => void;
+  onQuickSubscribe?: (cardId: string) => void;
 }) {
   return (
     <div
@@ -949,7 +1096,12 @@ function ShowGridCard({
           <p className="mt-0.5 truncate text-[11px] text-neutral-400">{item.primaryGenreName}</p>
         )}
         <div className="mt-2 flex items-center gap-1.5">
-          <ShowCardActions item={item} onOpenSubscribed={onOpenSubscribed} onPreview={onPreview} />
+          <ShowCardActions
+            item={item}
+            onOpenSubscribed={onOpenSubscribed}
+            onPreview={onPreview}
+            onQuickSubscribe={onQuickSubscribe}
+          />
         </div>
       </div>
     </div>

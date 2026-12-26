@@ -192,6 +192,7 @@ beforeEach(() => {
     discoverChartScrollViewSeq: -1,
     discoverChartAnchorId: "",
     discoverChartAnchorWidth: 0,
+    discoverChartFocusAnchor: false,
     discoverChartHideSubscribed: false,
     discoverMode: "charts",
     discoverLoading: false,
@@ -1144,8 +1145,13 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
   });
 
   it("progressively loads Top 200 charts via IntersectionObserver and Load more, supports rank jump, hide subscribed, and restores scroll position", async () => {
-    const observers: { cb: IntersectionObserverCallback; disconnect: ReturnType<typeof vi.fn> }[] = [];
+    const observers: {
+      cb: IntersectionObserverCallback;
+      options?: IntersectionObserverInit;
+      disconnect: ReturnType<typeof vi.fn>;
+    }[] = [];
     const OriginalIO = globalThis.IntersectionObserver;
+    const origScrollIntoViewDesc = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
     class MockIO implements IntersectionObserver {
       readonly root = null;
       readonly rootMargin = "";
@@ -1155,8 +1161,8 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
       observe = vi.fn();
       takeRecords = () => [];
       unobserve = vi.fn();
-      constructor(cb: IntersectionObserverCallback) {
-        observers.push({ cb, disconnect: this.disconnect });
+      constructor(cb: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+        observers.push({ cb, options, disconnect: this.disconnect });
       }
     }
     globalThis.IntersectionObserver = MockIO as unknown as typeof IntersectionObserver;
@@ -1196,31 +1202,48 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
       expect(firstImg.getAttribute("loading")).toBe("lazy");
       expect(firstImg.getAttribute("decoding")).toBe("async");
 
-      // Trigger IntersectionObserver -> loads next 24 (48 total) without extra IPC call.
+      // Observer binds to actual scroll container with 400px prefetch margin.
       expect(observers.length).toBeGreaterThan(0);
+      const firstObs = observers[observers.length - 1]!;
+      expect(firstObs.options?.root).toBe(document.querySelector('[data-discover-scroller="true"]'));
+      expect(firstObs.options?.rootMargin).toBe("0px 0px 400px 0px");
+
+      // Trigger IntersectionObserver -> disconnects old observer and loads next 24 (48 total) without extra IPC call.
       act(() => {
-        observers[observers.length - 1]!.cb(
-          [{ isIntersecting: true } as IntersectionObserverEntry],
-          {} as IntersectionObserver,
-        );
+        firstObs.cb([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
       });
       await waitFor(() => expect(document.querySelectorAll("[data-chart-card-id]").length).toBe(48));
+      expect(firstObs.disconnect).toHaveBeenCalled();
       expect(serviceMock.podcastCharts).toHaveBeenCalledTimes(1);
+
+      // Re-firing the already-disposed observer must be a no-op.
+      act(() => {
+        firstObs.cb([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+      });
+      expect(document.querySelectorAll("[data-chart-card-id]").length).toBe(48);
 
       // Manual "Load more" fallback -> 72 total.
       fireEvent.click(screen.getByRole("button", { name: "Load more" }));
       expect(document.querySelectorAll("[data-chart-card-id]").length).toBe(72);
 
-      // Rank jump to 101–150 expands list to include rank #101 and scrolls to it.
+      // Rank jump to 101–150 expands list to include rank #101, scrolls specifically card #101 (id 2100), and focuses its primary action.
       const jumpBtn = screen.getByRole("button", { name: "101–150" });
-      const scrollIntoViewSpy = vi.fn();
-      Element.prototype.scrollIntoView = scrollIntoViewSpy;
+      const scrolledCardIds: string[] = [];
+      Object.defineProperty(Element.prototype, "scrollIntoView", {
+        configurable: true,
+        writable: true,
+        value: vi.fn(function (this: Element) {
+          scrolledCardIds.push(this.getAttribute("data-chart-card-id") ?? "");
+        }),
+      });
       fireEvent.click(jumpBtn);
       await waitFor(() => expect(screen.getByText("Top Show 101")).toBeTruthy());
       expect(document.querySelectorAll("[data-chart-card-id]").length).toBeGreaterThanOrEqual(124);
-      expect(scrollIntoViewSpy).toHaveBeenCalled();
+      expect(scrolledCardIds).toContain("2100");
+      const card101 = document.querySelector('[data-chart-card-id="2100"]') as HTMLElement;
+      expect(document.activeElement).toBe(within(card101).getByRole("button", { name: "View show" }));
 
-      // Scroll deeply -> floating Back to top button appears; entering unsubscribed detail and returning restores scrollTop & count.
+      // Scroll deeply -> floating Back to top button appears; entering unsubscribed detail and returning restores scrollTop, count, and focus.
       const scroller = document.querySelector('[data-discover-scroller="true"]') as HTMLDivElement;
       scroller.scrollTop = 1850;
       fireEvent.scroll(scroller);
@@ -1235,8 +1258,10 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
       const restoredScroller = document.querySelector('[data-discover-scroller="true"]') as HTMLDivElement;
       expect(restoredScroller.scrollTop).toBe(1850);
       expect(document.querySelectorAll("[data-chart-card-id]").length).toBeGreaterThanOrEqual(124);
+      const restoredCard102 = document.querySelector('[data-chart-card-id="2101"]') as HTMLElement;
+      expect(document.activeElement).toBe(within(restoredCard102).getByRole("button", { name: "View show" }));
 
-      // Entering a subscribed show (unmounts PodcastDiscover) and switching back also restores scrollTop & count.
+      // Entering a subscribed show (unmounts PodcastDiscover) and switching back also restores scrollTop, count, and focus.
       const card105 = document.querySelector('[data-chart-card-id="2104"]') as HTMLElement;
       fireEvent.click(within(card105).getByRole("button", { name: /Subscribed/i }));
       await waitFor(() => expect(useRadio.getState().source).toBe("podcast-subscriptions"));
@@ -1246,6 +1271,8 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
       await waitFor(() => expect(screen.getByText("Top Show 105")).toBeTruthy());
       const remountedScroller = document.querySelector('[data-discover-scroller="true"]') as HTMLDivElement;
       expect(remountedScroller.scrollTop).toBe(1850);
+      const remountedCard105 = document.querySelector('[data-chart-card-id="2104"]') as HTMLElement;
+      expect(document.activeElement).toBe(within(remountedCard105).getByRole("button", { name: /Subscribed/i }));
 
       // Hide subscribed filters out the 2 subscribed items (200 -> 198 shows) and hides Top Show 1 & Top Show 105.
       fireEvent.click(screen.getByLabelText("Hide subscribed"));
@@ -1255,6 +1282,136 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
       expect(screen.getByText("Top Show 2")).toBeTruthy();
     } finally {
       globalThis.IntersectionObserver = OriginalIO;
+      if (origScrollIntoViewDesc) {
+        Object.defineProperty(Element.prototype, "scrollIntoView", origScrollIntoViewDesc);
+      } else {
+        delete (Element.prototype as Partial<Element>).scrollIntoView;
+      }
+    }
+  });
+
+  it("ignores disposed StrictMode observers, invalidates stale detail anchors on re-scroll, and moves focus on hide-subscribed quick subscribe", async () => {
+    const observers: { cb: IntersectionObserverCallback; disconnect: ReturnType<typeof vi.fn> }[] = [];
+    const OriginalIO = globalThis.IntersectionObserver;
+    const origScrollIntoViewDesc = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+    const scrolledCardIds: string[] = [];
+    class MockIO implements IntersectionObserver {
+      readonly root = null;
+      readonly rootMargin = "";
+      readonly scrollMargin = "";
+      readonly thresholds = [0];
+      disconnect = vi.fn();
+      observe = vi.fn();
+      takeRecords = () => [];
+      unobserve = vi.fn();
+      constructor(cb: IntersectionObserverCallback) {
+        observers.push({ cb, disconnect: this.disconnect });
+      }
+    }
+    globalThis.IntersectionObserver = MockIO as unknown as typeof IntersectionObserver;
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      writable: true,
+      value: vi.fn(function (this: Element) {
+        scrolledCardIds.push(this.getAttribute("data-chart-card-id") ?? "");
+      }),
+    });
+
+    try {
+      const items60 = Array.from({ length: 60 }, (_, i) => ({
+        collectionId: String(6000 + i),
+        collectionName: `Strict Show ${i + 1}`,
+        artistName: `Host ${i + 1}`,
+        collectionViewUrl: `https://podcasts.apple.com/us/podcast/id${6000 + i}`,
+        chartRank: i + 1,
+      }));
+      serviceMock.podcastPreview.mockResolvedValue({
+        feed: { ...sampleFeed, id: "", subscribed: false, title: "Strict Show 2", url: "https://example.test/6001.xml" },
+        subscriptionUrl: "https://podcasts.apple.com/us/podcast/id6001",
+        episodes: [],
+      });
+
+      useRadio.setState({ source: "podcast-discover" });
+      usePodcast.setState({
+        discoverMode: "charts",
+        discoverItems: items60,
+        discoverViewSeq: 1,
+        discoverChartVisibleCount: 24,
+        discoverLoading: false,
+      });
+      render(
+        <StrictMode>
+          <PodcastView />
+        </StrictMode>,
+      );
+
+      expect(screen.getByText("Strict Show 1")).toBeTruthy();
+      expect(document.querySelectorAll("[data-chart-card-id]").length).toBe(24);
+      // StrictMode creates and disposes an initial observer before mounting the live one.
+      expect(observers.length).toBeGreaterThanOrEqual(2);
+      const staleObs = observers[0]!;
+      expect(staleObs.disconnect).toHaveBeenCalled();
+
+      // Firing the disposed StrictMode observer callback must NOT append items.
+      act(() => {
+        staleObs.cb([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+      });
+      expect(document.querySelectorAll("[data-chart-card-id]").length).toBe(24);
+
+      // 1. Click card #2 (id 6001) into detail, then return -> scroll further down, leave via sidebar, resize across lg breakpoint (1030 -> 1010px) -> must NOT jump back to stale card #2.
+      const card2 = document.querySelector('[data-chart-card-id="6001"]') as HTMLElement;
+      fireEvent.click(within(card2).getByRole("button", { name: "View show" }));
+      await waitFor(() => expect(screen.getByRole("button", { name: /Back to Discover/i })).toBeTruthy());
+      fireEvent.click(screen.getByRole("button", { name: /Back to Discover/i }));
+      await waitFor(() => expect(screen.getByText("Strict Show 2")).toBeTruthy());
+
+      const scroller = document.querySelector('[data-discover-scroller="true"]') as HTMLDivElement;
+      Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 1030 });
+      scroller.scrollTop = 900;
+      fireEvent.scroll(scroller);
+
+      // Switch sidebar away (unmounts PodcastDiscover) and back with narrower width crossing lg breakpoint (1030 -> 1010).
+      act(() => {
+        useRadio.getState().setSource("podcast-subscriptions");
+      });
+      // Stale observer callback after unmount must NOT mutate store visibleCount.
+      const lastLiveObs = observers[observers.length - 1]!;
+      act(() => {
+        lastLiveObs.cb([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+      });
+      expect(usePodcast.getState().discoverChartVisibleCount).toBe(24);
+      expect(usePodcast.getState().discoverChartAnchorId).toBe("");
+
+      act(() => {
+        useRadio.getState().setSource("podcast-discover");
+      });
+      await waitFor(() => expect(screen.getByText("Strict Show 2")).toBeTruthy());
+      expect(scrolledCardIds).not.toContain("6001");
+      expect((document.querySelector('[data-discover-scroller="true"]') as HTMLDivElement).scrollTop).toBe(900);
+
+      // 2. Hide-subscribed + quick subscribe on card #1 (6000) moves keyboard focus to card #2 (6001).
+      fireEvent.click(screen.getByLabelText("Hide subscribed"));
+      serviceMock.podcastSubscribe.mockResolvedValueOnce({
+        ...sampleFeed,
+        id: "feed-6000",
+        url: "https://example.test/6000.xml",
+        aliasUrls: ["https://podcasts.apple.com/us/podcast/id6000"],
+      });
+      const card1 = document.querySelector('[data-chart-card-id="6000"]') as HTMLElement;
+      const subBtn = within(card1).getByRole("button", { name: "Subscribe" });
+      subBtn.focus();
+      fireEvent.click(subBtn);
+
+      await waitFor(() => expect(screen.queryByText("Strict Show 1")).toBeNull());
+      const nextCard = document.querySelector('[data-chart-card-id="6001"]') as HTMLElement;
+      expect(document.activeElement).toBe(within(nextCard).getByRole("button", { name: "View show" }));
+    } finally {
+      globalThis.IntersectionObserver = OriginalIO;
+      if (origScrollIntoViewDesc) {
+        Object.defineProperty(Element.prototype, "scrollIntoView", origScrollIntoViewDesc);
+      } else {
+        delete (Element.prototype as Partial<Element>).scrollIntoView;
+      }
     }
   });
 

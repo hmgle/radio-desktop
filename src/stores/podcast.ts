@@ -171,6 +171,7 @@ interface PodcastState {
   discoverChartScrollViewSeq: number;
   discoverChartAnchorId: string;
   discoverChartAnchorWidth: number;
+  discoverChartFocusAnchor: boolean;
   discoverChartHideSubscribed: boolean;
   discoverLoading: boolean;
   discoverError: string;
@@ -284,7 +285,9 @@ interface PodcastState {
     scrollTop: number;
     anchorId?: string;
     containerWidth?: number;
+    focusAnchor?: boolean;
   }) => void;
+  clearDiscoverChartFocusAnchor: () => void;
   searchDirectory: (query: string, country?: string) => Promise<void>;
   openChannel: (channel: PodcastDirectoryChannel | null) => Promise<void>;
   openBrowseShow: (rawURL: string | null, fallbackURL?: string) => Promise<void>;
@@ -1120,6 +1123,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   discoverChartScrollViewSeq: -1,
   discoverChartAnchorId: "",
   discoverChartAnchorWidth: 0,
+  discoverChartFocusAnchor: false,
   discoverChartHideSubscribed: false,
   discoverLoading: false,
   discoverError: "",
@@ -1838,6 +1842,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       discoverChartScrollViewSeq: -1,
       discoverChartAnchorId: "",
       discoverChartAnchorWidth: 0,
+      discoverChartFocusAnchor: false,
       discoverLoading: true,
       discoverError: "",
       ...EMPTY_CHANNEL_AND_BROWSE_STATE,
@@ -1911,22 +1916,19 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     });
   },
 
-  saveDiscoverChartScroll: ({ viewSeq, scrollTop, anchorId, containerWidth }) => {
+  saveDiscoverChartScroll: ({ viewSeq, scrollTop, anchorId = "", containerWidth = 0, focusAnchor = false }) => {
     set((s) => {
       if (s.discoverViewSeq !== viewSeq || s.discoverMode === "search") return s;
       const nextScrollTop = Math.max(0, scrollTop);
-      const nextAnchorId =
-        anchorId !== undefined
-          ? anchorId
-          : s.discoverChartScrollViewSeq === viewSeq
-            ? s.discoverChartAnchorId
-            : "";
-      const nextWidth = containerWidth ?? s.discoverChartAnchorWidth;
+      const nextAnchorId = anchorId;
+      const nextWidth = containerWidth;
+      const nextFocusAnchor = Boolean(focusAnchor && nextAnchorId);
       if (
         s.discoverChartScrollViewSeq === viewSeq &&
         s.discoverChartScrollTop === nextScrollTop &&
         s.discoverChartAnchorId === nextAnchorId &&
-        s.discoverChartAnchorWidth === nextWidth
+        s.discoverChartAnchorWidth === nextWidth &&
+        s.discoverChartFocusAnchor === nextFocusAnchor
       ) {
         return s;
       }
@@ -1935,8 +1937,13 @@ export const usePodcast = create<PodcastState>((set, get) => ({
         discoverChartScrollTop: nextScrollTop,
         discoverChartAnchorId: nextAnchorId,
         discoverChartAnchorWidth: nextWidth,
+        discoverChartFocusAnchor: nextFocusAnchor,
       };
     });
+  },
+
+  clearDiscoverChartFocusAnchor: () => {
+    set((s) => (s.discoverChartFocusAnchor ? { discoverChartFocusAnchor: false } : s));
   },
 
   searchDirectory: async (query, country) => {
@@ -1966,6 +1973,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       discoverChartScrollViewSeq: -1,
       discoverChartAnchorId: "",
       discoverChartAnchorWidth: 0,
+      discoverChartFocusAnchor: false,
       discoverLoading: true,
       discoverError: "",
       ...EMPTY_CHANNEL_AND_BROWSE_STATE,
