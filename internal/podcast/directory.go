@@ -1006,7 +1006,12 @@ func matchScore(text, normQuery string) int {
 	return 0
 }
 
-// Charts fetches regional Apple Podcasts top-100 charts, optionally filtered by
+const (
+	maxChartItems     = 200
+	defaultChartLimit = 25
+)
+
+// Charts fetches regional Apple Podcasts top-200 charts, optionally filtered by
 // category and optionally shuffled for "Surprise Me" discovery.
 func (c *Client) Charts(ctx context.Context, country, category string, limit int, random bool, subscribed map[string]string) (model.PodcastChartResult, error) {
 	cc, err := NormalizeCountry(country, "US")
@@ -1017,14 +1022,14 @@ func (c *Client) Charts(ctx context.Context, country, category string, limit int
 	if err != nil {
 		return model.PodcastChartResult{}, err
 	}
-	if limit <= 0 || limit > 100 {
-		limit = 25
+	if limit <= 0 || limit > maxChartItems {
+		limit = defaultChartLimit
 	}
 	genrePart := ""
 	if genreID != "" {
 		genrePart = "/genre=" + genreID
 	}
-	chartPath := fmt.Sprintf("%s/rss/toppodcasts/limit=100%s/json", strings.ToLower(cc), genrePart)
+	chartPath := fmt.Sprintf("%s/rss/toppodcasts/limit=%d%s/json", strings.ToLower(cc), maxChartItems, genrePart)
 
 	rows, err := c.fetchChart(ctx, chartPath, cc)
 	if err != nil {
@@ -1117,9 +1122,9 @@ func parseChartJSON(data []byte, country string) ([]model.PodcastDirectoryItem, 
 		return nil, ErrInvalidFeed
 	}
 	seen := make(map[string]struct{})
-	out := make([]model.PodcastDirectoryItem, 0, min(len(entries), 100))
+	out := make([]model.PodcastDirectoryItem, 0, min(len(entries), maxChartItems))
 	for i, item := range entries {
-		if i >= 100 {
+		if i >= maxChartItems {
 			break
 		}
 		m, ok := item.(map[string]any)

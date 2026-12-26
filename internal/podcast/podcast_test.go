@@ -227,6 +227,118 @@ func TestDirectoryChartsSearchCacheAndCooldown(t *testing.T) {
 	}
 }
 
+func TestDirectoryChartsTop200LimitsAndFiltering(t *testing.T) {
+	makeEntries := func(count int, mutate func(idx int) string) string {
+		var b strings.Builder
+		b.WriteString(`{"feed":{"entry":[`)
+		for i := 0; i < count; i++ {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			if mutate != nil {
+				if custom := mutate(i); custom != "" {
+					b.WriteString(custom)
+					continue
+				}
+			}
+			fmt.Fprintf(&b, `{"id":{"attributes":{"im:id":"%d"}},"im:name":{"label":"Show %d"},"im:artist":{"label":"Host %d"}}`, 1000+i, i+1, i+1)
+		}
+		b.WriteString(`]}}`)
+		return b.String()
+	}
+
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		switch r.URL.Path {
+		case "/us/rss/toppodcasts/limit=200/json":
+			// Provide 205 entries to confirm maxChartItems=200 truncation.
+			io.WriteString(w, makeEntries(205, nil))
+		case "/cn/rss/toppodcasts/limit=200/genre=1511/json":
+			// Real-world short chart (e.g., CN Government with 41 entries).
+			io.WriteString(w, makeEntries(41, nil))
+		case "/gb/rss/toppodcasts/limit=200/json":
+			// Empty chart feed.
+			io.WriteString(w, `{"feed":{}}`)
+		case "/jp/rss/toppodcasts/limit=200/json":
+			// Entry 2 invalid (non-numeric ID), entry 3 duplicate of entry 1, entry 4 valid -> ChartRank 1 and 4.
+			io.WriteString(w, makeEntries(4, func(i int) string {
+				switch i {
+				case 1:
+					return `{"id":{"attributes":{"im:id":"bad"}},"im:name":{"label":"Invalid"}}`
+				case 2:
+					return `{"id":{"attributes":{"im:id":"1000"}},"im:name":{"label":"Dup Show"}}`
+				default:
+					return ""
+				}
+			}))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.Client().Transport)
+	c.appleBase = srv.URL
+	ctx := t.Context()
+
+	// 1. Requesting 200 items returns all 200 with ranks 1..200.
+	top200, err := c.Charts(ctx, "US", "", 200, false, nil)
+	if err != nil {
+		t.Fatalf("Charts(200): %v", err)
+	}
+	if len(top200.Items) != 200 || top200.Items[0].ChartRank != 1 || top200.Items[199].ChartRank != 200 {
+		t.Fatalf("unexpected top200: len=%d first=%+v last=%+v", len(top200.Items), top200.Items[0], top200.Items[len(top200.Items)-1])
+	}
+
+	// 2. Default limit (0 or >200) falls back to 25 and hits cache.
+	defZero, err := c.Charts(ctx, "US", "", 0, false, nil)
+	if err != nil || len(defZero.Items) != 25 {
+		t.Fatalf("Charts(0): len=%d err=%v", len(defZero.Items), err)
+	}
+	defOver, err := c.Charts(ctx, "US", "", 201, false, nil)
+	if err != nil || len(defOver.Items) != 25 {
+		t.Fatalf("Charts(201): len=%d err=%v", len(defOver.Items), err)
+	}
+
+	// 3. Random mode on 200 items returns 200 unique items without drops or duplicates.
+	rand200, err := c.Charts(ctx, "US", "", 200, true, nil)
+	if err != nil || len(rand200.Items) != 200 {
+		t.Fatalf("Charts(200, random): len=%d err=%v", len(rand200.Items), err)
+	}
+	seenIDs := make(map[string]struct{}, 200)
+	for _, it := range rand200.Items {
+		if _, dup := seenIDs[it.CollectionID]; dup {
+			t.Fatalf("duplicate collection ID %s in random 200", it.CollectionID)
+		}
+		seenIDs[it.CollectionID] = struct{}{}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected 1 upstream call for cached US chart, got %d", calls.Load())
+	}
+
+	// 4. Short chart (41 items) returns all 41 cleanly.
+	shortRes, err := c.Charts(ctx, "CN", "government", 200, false, nil)
+	if err != nil || len(shortRes.Items) != 41 || shortRes.Items[40].ChartRank != 41 {
+		t.Fatalf("short chart: len=%d err=%v", len(shortRes.Items), err)
+	}
+
+	// 5. Empty chart returns empty slice without error.
+	emptyRes, err := c.Charts(ctx, "GB", "", 200, false, nil)
+	if err != nil || len(emptyRes.Items) != 0 {
+		t.Fatalf("empty chart: len=%d err=%v", len(emptyRes.Items), err)
+	}
+
+	// 6. Invalid/duplicate entries are filtered while preserving original ChartRank.
+	filteredRes, err := c.Charts(ctx, "JP", "", 200, false, nil)
+	if err != nil || len(filteredRes.Items) != 2 {
+		t.Fatalf("filtered chart: len=%d err=%v", len(filteredRes.Items), err)
+	}
+	if filteredRes.Items[0].ChartRank != 1 || filteredRes.Items[1].ChartRank != 4 {
+		t.Fatalf("expected preserved ranks [1, 4], got [%d, %d]", filteredRes.Items[0].ChartRank, filteredRes.Items[1].ChartRank)
+	}
+}
+
 func TestSearchGroupedChannelsTopResultsAndArtistLookup(t *testing.T) {
 	var failEpisodes atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
