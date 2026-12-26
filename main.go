@@ -280,6 +280,7 @@ func run() error {
 		syncTray(tray, svc)
 
 		app.StartPodcasts(svc)
+		app.StartStationSources(svc)
 		app.StartupSync(svc)
 	})
 
