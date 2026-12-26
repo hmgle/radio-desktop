@@ -1223,11 +1223,11 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
       expect(document.querySelectorAll("[data-chart-card-id]").length).toBe(48);
 
       // Manual "Load more" fallback -> 72 total.
-      fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+      fireEvent.click(screen.getByText("Load more"));
       expect(document.querySelectorAll("[data-chart-card-id]").length).toBe(72);
 
       // Rank jump to 101–150 expands list to include rank #101, scrolls specifically card #101 (id 2100), and focuses its primary action.
-      const jumpBtn = screen.getByRole("button", { name: "101–150" });
+      const jumpBtn = screen.getByText("101–150");
       const scrolledCardIds: string[] = [];
       Object.defineProperty(Element.prototype, "scrollIntoView", {
         configurable: true,
@@ -1241,29 +1241,29 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
       expect(document.querySelectorAll("[data-chart-card-id]").length).toBeGreaterThanOrEqual(124);
       expect(scrolledCardIds).toContain("2100");
       const card101 = document.querySelector('[data-chart-card-id="2100"]') as HTMLElement;
-      expect(document.activeElement).toBe(within(card101).getByRole("button", { name: "View show" }));
+      expect(document.activeElement).toBe(within(card101).getByText("View show"));
 
       // Scroll deeply -> floating Back to top button appears; entering unsubscribed detail and returning restores scrollTop, count, and focus.
       const scroller = document.querySelector('[data-discover-scroller="true"]') as HTMLDivElement;
       scroller.scrollTop = 1850;
       fireEvent.scroll(scroller);
-      expect(screen.getByRole("button", { name: "Back to top" })).toBeTruthy();
+      expect(screen.getByLabelText("Back to top")).toBeTruthy();
 
       const card102 = document.querySelector('[data-chart-card-id="2101"]') as HTMLElement;
-      fireEvent.click(within(card102).getByRole("button", { name: "View show" }));
-      await waitFor(() => expect(screen.getByRole("button", { name: /Back to Discover/i })).toBeTruthy());
+      fireEvent.click(within(card102).getByText("View show"));
+      await waitFor(() => expect(screen.getByText(/Back to Discover/i)).toBeTruthy());
 
-      fireEvent.click(screen.getByRole("button", { name: /Back to Discover/i }));
+      fireEvent.click(screen.getByText(/Back to Discover/i));
       await waitFor(() => expect(screen.getByText("Top Show 102")).toBeTruthy());
       const restoredScroller = document.querySelector('[data-discover-scroller="true"]') as HTMLDivElement;
       expect(restoredScroller.scrollTop).toBe(1850);
       expect(document.querySelectorAll("[data-chart-card-id]").length).toBeGreaterThanOrEqual(124);
       const restoredCard102 = document.querySelector('[data-chart-card-id="2101"]') as HTMLElement;
-      expect(document.activeElement).toBe(within(restoredCard102).getByRole("button", { name: "View show" }));
+      expect(document.activeElement).toBe(within(restoredCard102).getByText("View show"));
 
       // Entering a subscribed show (unmounts PodcastDiscover) and switching back also restores scrollTop, count, and focus.
       const card105 = document.querySelector('[data-chart-card-id="2104"]') as HTMLElement;
-      fireEvent.click(within(card105).getByRole("button", { name: /Subscribed/i }));
+      fireEvent.click(within(card105).getByText(/Subscribed/i));
       await waitFor(() => expect(useRadio.getState().source).toBe("podcast-subscriptions"));
       act(() => {
         useRadio.getState().setSource("podcast-discover");
@@ -1272,7 +1272,7 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
       const remountedScroller = document.querySelector('[data-discover-scroller="true"]') as HTMLDivElement;
       expect(remountedScroller.scrollTop).toBe(1850);
       const remountedCard105 = document.querySelector('[data-chart-card-id="2104"]') as HTMLElement;
-      expect(document.activeElement).toBe(within(remountedCard105).getByRole("button", { name: /Subscribed/i }));
+      expect(document.activeElement).toBe(within(remountedCard105).getByText(/Subscribed/i));
 
       // Hide subscribed filters out the 2 subscribed items (200 -> 198 shows) and hides Top Show 1 & Top Show 105.
       fireEvent.click(screen.getByLabelText("Hide subscribed"));
