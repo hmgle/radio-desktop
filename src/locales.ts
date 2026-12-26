@@ -2683,6 +2683,154 @@ export interface Messages {
    * `{secs}s`
    */
   liveSubtitleSeconds(secs: string): string;
+  /**
+   * `Subscriptions`
+   */
+  stationSubscriptions(): string;
+  /**
+   * `Subscribe M3U`
+   */
+  subscribePlaylist(): string;
+  /**
+   * `Subscribe to M3U playlist`
+   */
+  subscribePlaylistTitle(): string;
+  /**
+   * `Playlist URL (http:// or https://)`
+   */
+  playlistURL(): string;
+  /**
+   * `https://example.com/radio.m3u`
+   */
+  playlistURLPlaceholder(): string;
+  /**
+   * `Preview`
+   */
+  playlistPreview(): string;
+  /**
+   * `Checking playlist…`
+   */
+  playlistPreviewing(): string;
+  /**
+   * `Subscription name`
+   */
+  playlistSourceName(): string;
+  /**
+   * `{count, number} stations found`
+   */
+  playlistStationsFound(count: number): string;
+  /**
+   * `Auto-refresh daily (24h)`
+   */
+  playlistAutoRefresh(): string;
+  /**
+   * `Automatically checks for updates on startup and while running in the background. Turn off for manual refresh only.`
+   */
+  playlistAutoRefreshHint(): string;
+  /**
+   * `Subscribe`
+   */
+  playlistSubscribeAction(): string;
+  /**
+   * `Subscribing…`
+   */
+  playlistSubscribing(): string;
+  /**
+   * `This playlist URL is already subscribed.`
+   */
+  playlistAlreadyExistsNotice(): string;
+  /**
+   * `Open existing`
+   */
+  playlistOpenExisting(): string;
+  /**
+   * `All sources`
+   */
+  playlistAllSources(): string;
+  /**
+   * `No remote M3U playlists subscribed yet.`
+   */
+  playlistEmptyState(): string;
+  /**
+   * `Subscribe to an extended M3U playlist URL to keep your radio stations up to date automatically.`
+   */
+  playlistEmptyHint(): string;
+  /**
+   * `Refresh`
+   */
+  playlistRefresh(): string;
+  /**
+   * `Refreshing…`
+   */
+  playlistRefreshing(): string;
+  /**
+   * `Unsubscribe`
+   */
+  playlistUnsubscribe(): string;
+  /**
+   * `Unsubscribe from "{name}"? Favorited and played stations remain archived.`
+   */
+  playlistUnsubscribeConfirm(name: string): string;
+  /**
+   * `Updated {time}`
+   */
+  playlistLastSynced(time: string): string;
+  /**
+   * `Not synced yet`
+   */
+  playlistNeverSynced(): string;
+  /**
+   * `Search subscribed stations…`
+   */
+  playlistSearchPlaceholder(): string;
+  /**
+   * `{count, number} stations`
+   */
+  playlistCountBadge(count: number): string;
+  /**
+   * `No longer in the subscribed playlist. You can still try playing this station.`
+   */
+  inactiveSubscriptionHint(): string;
+  /**
+   * `URL does not point to a valid extended M3U playlist`
+   */
+  playlistNotM3U(): string;
+  /**
+   * `This looks like a single-station HLS stream, not a station list. Use Add station or Play URL instead.`
+   */
+  playlistIsHLS(): string;
+  /**
+   * `No playable HTTP(S) stations found in this playlist`
+   */
+  playlistEmpty(): string;
+  /**
+   * `Playlist exceeds the maximum allowed size`
+   */
+  playlistTooLarge(): string;
+  /**
+   * `Playlist exceeds the maximum allowed station count`
+   */
+  playlistTooManyEntries(): string;
+  /**
+   * `Too many redirects while fetching playlist`
+   */
+  playlistTooManyRedirects(): string;
+  /**
+   * `Redirect to a private or local address was blocked`
+   */
+  playlistRedirectBlocked(): string;
+  /**
+   * `Already subscribed to this playlist URL`
+   */
+  playlistAlreadySubscribed(): string;
+  /**
+   * `Subscription source not found`
+   */
+  playlistNotFound(): string;
+  /**
+   * `Failed to fetch playlist`
+   */
+  playlistFetchFailed(): string;
 }
 
 const catalog = createCatalog<Messages>({
@@ -3363,6 +3511,43 @@ const catalog = createCatalog<Messages>({
     "liveSubtitleExitDelay": [],
     "liveSubtitleListening": [],
     "liveSubtitleSeconds": ["secs"],
+    "stationSubscriptions": [],
+    "subscribePlaylist": [],
+    "subscribePlaylistTitle": [],
+    "playlistURL": [],
+    "playlistURLPlaceholder": [],
+    "playlistPreview": [],
+    "playlistPreviewing": [],
+    "playlistSourceName": [],
+    "playlistStationsFound": ["count"],
+    "playlistAutoRefresh": [],
+    "playlistAutoRefreshHint": [],
+    "playlistSubscribeAction": [],
+    "playlistSubscribing": [],
+    "playlistAlreadyExistsNotice": [],
+    "playlistOpenExisting": [],
+    "playlistAllSources": [],
+    "playlistEmptyState": [],
+    "playlistEmptyHint": [],
+    "playlistRefresh": [],
+    "playlistRefreshing": [],
+    "playlistUnsubscribe": [],
+    "playlistUnsubscribeConfirm": ["name"],
+    "playlistLastSynced": ["time"],
+    "playlistNeverSynced": [],
+    "playlistSearchPlaceholder": [],
+    "playlistCountBadge": ["count"],
+    "inactiveSubscriptionHint": [],
+    "playlistNotM3U": [],
+    "playlistIsHLS": [],
+    "playlistEmpty": [],
+    "playlistTooLarge": [],
+    "playlistTooManyEntries": [],
+    "playlistTooManyRedirects": [],
+    "playlistRedirectBlocked": [],
+    "playlistAlreadySubscribed": [],
+    "playlistNotFound": [],
+    "playlistFetchFailed": [],
   },
   messages: {
     "en": {
@@ -4036,6 +4221,43 @@ const catalog = createCatalog<Messages>({
       "liveSubtitleExitDelay": "Exit delayed mode",
       "liveSubtitleListening": "Listening for speech…",
       "liveSubtitleSeconds": "{secs}s",
+      "stationSubscriptions": "Subscriptions",
+      "subscribePlaylist": "Subscribe M3U",
+      "subscribePlaylistTitle": "Subscribe to M3U playlist",
+      "playlistURL": "Playlist URL (http:// or https://)",
+      "playlistURLPlaceholder": "https://example.com/radio.m3u",
+      "playlistPreview": "Preview",
+      "playlistPreviewing": "Checking playlist…",
+      "playlistSourceName": "Subscription name",
+      "playlistStationsFound": "{count, number} stations found",
+      "playlistAutoRefresh": "Auto-refresh daily (24h)",
+      "playlistAutoRefreshHint": "Automatically checks for updates on startup and while running in the background. Turn off for manual refresh only.",
+      "playlistSubscribeAction": "Subscribe",
+      "playlistSubscribing": "Subscribing…",
+      "playlistAlreadyExistsNotice": "This playlist URL is already subscribed.",
+      "playlistOpenExisting": "Open existing",
+      "playlistAllSources": "All sources",
+      "playlistEmptyState": "No remote M3U playlists subscribed yet.",
+      "playlistEmptyHint": "Subscribe to an extended M3U playlist URL to keep your radio stations up to date automatically.",
+      "playlistRefresh": "Refresh",
+      "playlistRefreshing": "Refreshing…",
+      "playlistUnsubscribe": "Unsubscribe",
+      "playlistUnsubscribeConfirm": "Unsubscribe from \"{name}\"? Favorited and played stations remain archived.",
+      "playlistLastSynced": "Updated {time}",
+      "playlistNeverSynced": "Not synced yet",
+      "playlistSearchPlaceholder": "Search subscribed stations…",
+      "playlistCountBadge": "{count, number} stations",
+      "inactiveSubscriptionHint": "No longer in the subscribed playlist. You can still try playing this station.",
+      "playlistNotM3U": "URL does not point to a valid extended M3U playlist",
+      "playlistIsHLS": "This looks like a single-station HLS stream, not a station list. Use Add station or Play URL instead.",
+      "playlistEmpty": "No playable HTTP(S) stations found in this playlist",
+      "playlistTooLarge": "Playlist exceeds the maximum allowed size",
+      "playlistTooManyEntries": "Playlist exceeds the maximum allowed station count",
+      "playlistTooManyRedirects": "Too many redirects while fetching playlist",
+      "playlistRedirectBlocked": "Redirect to a private or local address was blocked",
+      "playlistAlreadySubscribed": "Already subscribed to this playlist URL",
+      "playlistNotFound": "Subscription source not found",
+      "playlistFetchFailed": "Failed to fetch playlist",
     },
     "zh-CN": {
       "errorDetails": "错误详情",
@@ -4708,6 +4930,43 @@ const catalog = createCatalog<Messages>({
       "liveSubtitleExitDelay": "退出延迟播放",
       "liveSubtitleListening": "正在监听语音…",
       "liveSubtitleSeconds": "{secs} 秒",
+      "stationSubscriptions": "电台订阅",
+      "subscribePlaylist": "订阅 M3U",
+      "subscribePlaylistTitle": "订阅远程 M3U 电台列表",
+      "playlistURL": "播放列表地址（http:// 或 https://）",
+      "playlistURLPlaceholder": "https://example.com/radio.m3u",
+      "playlistPreview": "预览",
+      "playlistPreviewing": "正在解析列表…",
+      "playlistSourceName": "订阅名称",
+      "playlistStationsFound": "共解析到 {count, number} 个电台",
+      "playlistAutoRefresh": "每 24 小时自动更新",
+      "playlistAutoRefreshHint": "启动及托盘常驻时按 24 小时周期自动更新；关闭后仅手动刷新。",
+      "playlistSubscribeAction": "订阅",
+      "playlistSubscribing": "正在订阅…",
+      "playlistAlreadyExistsNotice": "该播放列表地址已订阅。",
+      "playlistOpenExisting": "打开已有订阅",
+      "playlistAllSources": "全部订阅",
+      "playlistEmptyState": "暂未订阅远程 M3U 电台列表。",
+      "playlistEmptyHint": "输入远程扩展 M3U 地址，自动同步并保持电台列表更新。",
+      "playlistRefresh": "刷新",
+      "playlistRefreshing": "刷新中…",
+      "playlistUnsubscribe": "退订",
+      "playlistUnsubscribeConfirm": "确定退订“{name}”？已收藏和收听过的电台仍会保留为归档记录。",
+      "playlistLastSynced": "更新于 {time}",
+      "playlistNeverSynced": "尚未同步",
+      "playlistSearchPlaceholder": "搜索订阅电台…",
+      "playlistCountBadge": "{count, number} 个电台",
+      "inactiveSubscriptionHint": "电台已不在订阅列表中，仍可尝试播放。",
+      "playlistNotM3U": "该地址不是有效的扩展 M3U 播放列表",
+      "playlistIsHLS": "这是一个单台 HLS 播放流，而非电台列表，请改用“添加电台”或“播放链接”。",
+      "playlistEmpty": "该列表中未找到可播放的 HTTP(S) 电台",
+      "playlistTooLarge": "播放列表体积超过上限",
+      "playlistTooManyEntries": "播放列表电台数量超过上限",
+      "playlistTooManyRedirects": "获取播放列表时重定向次数过多",
+      "playlistRedirectBlocked": "已阻止重定向到内网或本地地址",
+      "playlistAlreadySubscribed": "已订阅该播放列表地址",
+      "playlistNotFound": "未找到该订阅源",
+      "playlistFetchFailed": "获取播放列表失败",
     },
   },
 });

@@ -12,6 +12,8 @@ import { StationList } from "./components/StationList";
 import { PlayerBar } from "./components/PlayerBar";
 import { PodcastSubtitleBar } from "./components/podcast/PodcastSubtitleBar";
 import { AddStationDialog, DeepLinkConfirmDialog, PlayURLDialog } from "./components/Dialogs";
+import { StationSubscriptionsView } from "./components/StationSubscriptionsView";
+import { SubscribeM3UDialog } from "./components/SubscribeM3UDialog";
 import { NowPlayingLayer } from "./components/NowPlayingLayer";
 import { ZenMode } from "./components/ZenMode";
 import { CaptionPublisher } from "./utils/captionPublisher";
@@ -32,6 +34,7 @@ export default function App() {
   const dialog = useRadio((s) => s.dialog);
   const openDialog = useRadio((s) => s.openDialog);
   const podcastViewActive = isPodcastSource(source);
+  const subscriptionsViewActive = source === "subscriptions";
 
   useEffect(() => {
     void init();
@@ -209,10 +212,11 @@ export default function App() {
           onAddPodcast={() => openDialog("add-podcast")}
         />
         <main tabIndex={-1} className="flex min-w-0 flex-1 flex-col">
-          <div className="flex min-h-0 flex-1 flex-col" hidden={settingsOpen || podcastViewActive}>
+          <div className="flex min-h-0 flex-1 flex-col" hidden={settingsOpen || podcastViewActive || subscriptionsViewActive}>
             <FilterBar />
             <StationList />
           </div>
+          {!settingsOpen && subscriptionsViewActive && <StationSubscriptionsView />}
           {!settingsOpen && podcastViewActive && <PodcastView />}
           {settingsOpen && <SettingsPage />}
         </main>
@@ -226,6 +230,7 @@ export default function App() {
       {dialog === "add" && <AddStationDialog onClose={() => openDialog(null)} />}
       {dialog === "url" && <PlayURLDialog onClose={() => openDialog(null)} />}
       {dialog === "add-podcast" && <AddPodcastDialog onClose={() => openDialog(null)} />}
+      {dialog === "add-playlist" && <SubscribeM3UDialog onClose={() => openDialog(null)} />}
       <PodcastPreviewDialog />
       <PodcastShowSettingsDialog />
       <DeepLinkConfirmDialog />

@@ -14,6 +14,7 @@ import type {
   PodcastTransientEpisode,
   Progress,
   Station,
+  StationSource,
   Status,
   SyncResult,
   SleepTimer,
@@ -27,7 +28,7 @@ import { useLiveSubtitles } from "./stores/liveSubtitles";
 import { usePlaybackTime } from "./stores/playbackTime";
 import { setPodcastStoreHooks, usePodcast } from "./stores/podcast";
 
-export type RadioSource = "all" | "favorites" | "history" | "custom";
+export type RadioSource = "all" | "favorites" | "history" | "custom" | "subscriptions";
 export type PodcastNavSource =
   | "podcast-subscriptions"
   | "podcast-discover"
@@ -81,12 +82,16 @@ interface RadioState {
   loading: boolean;
   loadingMore: boolean;
   searchError: string;
+  stationSources: StationSource[];
+  selectedSourceId: string;
+  stationSourcesLoading: boolean;
+  refreshingSourceIds: Record<string, boolean>;
 
   // app status
   status: Status | null;
   syncProgress: Progress | null;
   lastSyncResult: SyncResult | null;
-  dialog: "add" | "url" | "add-podcast" | null;
+  dialog: "add" | "url" | "add-podcast" | "add-playlist" | null;
   pendingDeepLink: DeepLinkTarget | null;
   resolvedDeepLinkEpisode: PodcastTransientEpisode | null;
   deepLinkBusy: boolean;
@@ -127,7 +132,12 @@ interface RadioState {
   muted: boolean;
 
   // actions
-  openDialog: (d: "add" | "url" | "add-podcast" | null) => void;
+  openDialog: (d: "add" | "url" | "add-podcast" | "add-playlist" | null) => void;
+  loadStationSources: () => Promise<void>;
+  selectStationSource: (sourceId: string) => void;
+  refreshStationSource: (sourceId: string) => Promise<void>;
+  setStationSourceAutoRefresh: (sourceId: string, enabled: boolean) => Promise<void>;
+  unsubscribeStationSource: (sourceId: string) => Promise<void>;
   openNowPlaying: (v: boolean, tab?: NowPlayingTab) => void;
   setNowPlayingTab: (tab: NowPlayingTab) => void;
   handleUICommand: (action: string) => void;
@@ -1083,6 +1093,10 @@ export const useRadio = create<RadioState>((set, get) => ({
   loading: false,
   loadingMore: false,
   searchError: "",
+  stationSources: [],
+  selectedSourceId: "",
+  stationSourcesLoading: false,
+  refreshingSourceIds: {},
 
   status: null,
   syncProgress: null,
@@ -1318,7 +1332,84 @@ export const useRadio = create<RadioState>((set, get) => ({
       return;
     }
     set({ source, settingsOpen: false });
+    if (source === "subscriptions") {
+      void get().loadStationSources();
+    }
     void get().refresh();
+  },
+
+  loadStationSources: async () => {
+    set({ stationSourcesLoading: true });
+    try {
+      const list = await Service.listStationSources();
+      set((s) => ({
+        stationSources: list,
+        stationSourcesLoading: false,
+        selectedSourceId:
+          s.selectedSourceId && !list.some((item) => item.id === s.selectedSourceId)
+            ? ""
+            : s.selectedSourceId,
+      }));
+    } catch (e) {
+      set({ stationSourcesLoading: false });
+      notifyError(e, () => get().loadStationSources());
+    }
+  },
+
+  selectStationSource: (selectedSourceId) => {
+    restoreSeq++;
+    set({ selectedSourceId, settingsOpen: false });
+    if (get().source !== "subscriptions") {
+      get().setSource("subscriptions");
+      return;
+    }
+    void get().refresh();
+  },
+
+  refreshStationSource: async (sourceId) => {
+    set((s) => ({ refreshingSourceIds: { ...s.refreshingSourceIds, [sourceId]: true } }));
+    try {
+      const updated = await Service.refreshStationSource(sourceId);
+      set((s) => ({
+        stationSources: s.stationSources.map((src) => (src.id === updated.id ? updated : src)),
+      }));
+      if (get().source === "subscriptions") void get().refresh(true);
+    } catch (e) {
+      notifyError(e, () => get().refreshStationSource(sourceId));
+      void get().loadStationSources();
+    } finally {
+      set((s) => {
+        const next = { ...s.refreshingSourceIds };
+        delete next[sourceId];
+        return { refreshingSourceIds: next };
+      });
+    }
+  },
+
+  setStationSourceAutoRefresh: async (sourceId, enabled) => {
+    try {
+      const updated = await Service.setStationSourceAutoRefresh(sourceId, enabled);
+      set((s) => ({
+        stationSources: s.stationSources.map((src) => (src.id === updated.id ? updated : src)),
+      }));
+    } catch (e) {
+      notifyError(e);
+    }
+  },
+
+  unsubscribeStationSource: async (sourceId) => {
+    try {
+      await Service.unsubscribeStationSource(sourceId);
+      set((s) => ({
+        stationSources: s.stationSources.filter((src) => src.id !== sourceId),
+        selectedSourceId: s.selectedSourceId === sourceId ? "" : s.selectedSourceId,
+      }));
+      if (get().source === "subscriptions" || get().source === "favorites" || get().source === "history") {
+        void get().refresh(true);
+      }
+    } catch (e) {
+      notifyError(e);
+    }
   },
 
   setQuery: (query) => {
@@ -1358,14 +1449,16 @@ export const useRadio = create<RadioState>((set, get) => ({
       set({ loading: true, loadingMore: false, searchError: "", items: [], total: 0 });
     }
     try {
+      const isSub = s.source === "subscriptions";
       const res = await callWithSignal(Service.search, controller.signal, {
         query: s.query,
-        country: s.country,
-        language: s.language,
-        tag: s.tag,
-        minBitrate: s.minBitrate,
-        sort: s.sort,
+        country: isSub ? "" : s.country,
+        language: isSub ? "" : s.language,
+        tag: isSub ? "" : s.tag,
+        minBitrate: isSub ? 0 : s.minBitrate,
+        sort: isSub ? "" : s.sort,
         source: s.source,
+        sourceId: isSub ? s.selectedSourceId : "",
         limit: PAGE_SIZE,
         offset: 0,
       });
@@ -1393,14 +1486,16 @@ export const useRadio = create<RadioState>((set, get) => ({
     const favorites = trackFavoriteRead("search");
     set({ loadingMore: true, searchError: "" });
     try {
+      const isSub = s.source === "subscriptions";
       const res = await callWithSignal(Service.search, controller.signal, {
         query: s.query,
-        country: s.country,
-        language: s.language,
-        tag: s.tag,
-        minBitrate: s.minBitrate,
-        sort: s.sort,
+        country: isSub ? "" : s.country,
+        language: isSub ? "" : s.language,
+        tag: isSub ? "" : s.tag,
+        minBitrate: isSub ? 0 : s.minBitrate,
+        sort: isSub ? "" : s.sort,
         source: s.source,
+        sourceId: isSub ? s.selectedSourceId : "",
         limit: PAGE_SIZE,
         offset: s.items.length,
       });
@@ -2144,6 +2239,10 @@ export const useRadio = create<RadioState>((set, get) => ({
     });
 
     events.icyMeta.on(applyMetadata);
+    events.stationSourcesChanged?.on(() => {
+      void get().loadStationSources();
+      if (get().source === "subscriptions") void get().refresh(true);
+    });
     events.radioLibraryChanged?.on(({ kind, stationUuid }) => {
       if (kind === "removed" && stationUuid) {
         catalogRevision++;
@@ -2225,12 +2324,13 @@ export const useRadio = create<RadioState>((set, get) => ({
       }
 
       const validSources: Source[] = [
-        "all", "favorites", "history", "custom",
+        "all", "favorites", "history", "custom", "subscriptions",
         "podcast-subscriptions", "podcast-discover", "podcast-library", "podcast-queue", "podcast-downloads", "podcast-local",
       ];
       if (resume !== "off" && restore === restoreSeq) {
         const source = status.lastSource as Source;
         if (validSources.includes(source)) set({ source });
+        if (source === "subscriptions") void get().loadStationSources();
       }
       // Drain cold-start deep links BEFORE auto-resume so a launched link wins
       // without the last station blipping on first.

@@ -35,6 +35,12 @@ const ICONS = {
       <path d="M13.5 3.5l3 3L7 16H4v-3l9.5-9.5z" strokeLinejoin="round" />
     </svg>
   ),
+  playlist: (
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" className="h-4 w-4">
+      <path d="M3.5 5.5h13M3.5 10h9.5M3.5 14.5h7.5" strokeLinecap="round" />
+      <circle cx="15" cy="13.5" r="2" />
+    </svg>
+  ),
   podcast: (
     <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" className="h-4 w-4">
       <circle cx="10" cy="9" r="1.8" fill="currentColor" stroke="none" />
@@ -96,6 +102,7 @@ export function Sidebar(props: {
     { key: "favorites", label: m.favorite(), icon: ICONS.heart },
     { key: "history", label: m.history(), icon: ICONS.clock },
     { key: "custom", label: m.customStations(), icon: ICONS.edit },
+    { key: "subscriptions", label: m.stationSubscriptions(), icon: ICONS.playlist },
   ];
 
   const queueCount = usePodcast((s) => s.queue.length);
