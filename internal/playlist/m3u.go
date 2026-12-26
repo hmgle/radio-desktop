@@ -76,9 +76,18 @@ func ParseM3U(data []byte, baseURL *url.URL) ([]model.Station, error) {
 		group     string
 	}
 
+	type dedupeKey struct {
+		tvgID   string
+		url     string
+		group   string
+		name    string
+		favicon string
+	}
+
 	var (
 		stations []model.Station
 		pending  pendingMeta
+		seen     = make(map[dedupeKey]struct{})
 	)
 
 	for _, raw := range rawLines {
@@ -105,15 +114,11 @@ func ParseM3U(data []byte, baseURL *url.URL) ([]model.Station, error) {
 			continue
 		}
 
-		streamURL, ok := resolveHTTPURL(line, baseURL)
 		meta := pending
 		pending = pendingMeta{}
+		streamURL, ok := resolveStreamURL(line, baseURL, meta.hasExtInf)
 		if !ok {
 			continue
-		}
-
-		if len(stations) >= MaxPlaylistEntries {
-			return nil, ErrTooManyEntries
 		}
 
 		name := strings.TrimSpace(meta.title)
@@ -130,6 +135,22 @@ func ParseM3U(data []byte, baseURL *url.URL) ([]model.Station, error) {
 		}
 		group := strings.TrimSpace(meta.group)
 		tvgID := strings.TrimSpace(meta.tvgID)
+
+		key := dedupeKey{
+			tvgID:   tvgID,
+			url:     streamURL,
+			group:   group,
+			name:    name,
+			favicon: logo,
+		}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+
+		if len(stations) >= MaxPlaylistEntries {
+			return nil, ErrTooManyEntries
+		}
 
 		st := model.Station{
 			Name:        name,
@@ -311,9 +332,55 @@ func parseExtInf(rest string) extInfMeta {
 	return out
 }
 
+func hasDisallowedURIChar(raw string) bool {
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c <= 0x20 || c == 0x7f {
+			return true
+		}
+		switch c {
+		case '<', '>', '"', '{', '}', '|', '\\', '^', '`':
+			return true
+		}
+	}
+	return false
+}
+
+// resolveStreamURL validates a playlist stream line, rejecting error prose such
+// as "Service temporarily unavailable" while still accepting valid relative URIs.
+func resolveStreamURL(raw string, baseURL *url.URL, hasExtInf bool) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > MaxURLBytes || hasDisallowedURIChar(raw) {
+		return "", false
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", false
+	}
+	if !u.IsAbs() {
+		if baseURL == nil {
+			return "", false
+		}
+		// A bare token with no #EXTINF and no path/extension structure is more
+		// likely an error status word than a stream URI.
+		if !hasExtInf && !strings.ContainsAny(raw, "/.") {
+			return "", false
+		}
+		u = baseURL.ResolveReference(u)
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return "", false
+	}
+	out := u.String()
+	if len(out) > MaxURLBytes {
+		return "", false
+	}
+	return out, true
+}
+
 func resolveHTTPURL(raw string, baseURL *url.URL) (string, bool) {
 	raw = strings.TrimSpace(raw)
-	if raw == "" || len(raw) > MaxURLBytes {
+	if raw == "" || len(raw) > MaxURLBytes || hasDisallowedURIChar(raw) {
 		return "", false
 	}
 	u, err := url.Parse(raw)

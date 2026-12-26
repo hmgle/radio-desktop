@@ -61,6 +61,74 @@ func TestParseM3URejectsInvalidAndEmpty(t *testing.T) {
 	if _, err := ParseM3U([]byte("#EXTM3U\n#EXTINF:-1,No URL\nftp://example.org/a.mp3\n"), nil); !errors.Is(err, ErrEmptyPlaylist) {
 		t.Fatalf("non-http only err = %v, want ErrEmptyPlaylist", err)
 	}
+	base, _ := url.Parse("https://example.org/list.m3u")
+	if _, err := ParseM3U([]byte("#EXTM3U\nService temporarily unavailable\n"), base); !errors.Is(err, ErrEmptyPlaylist) {
+		t.Fatalf("error text after header err = %v, want ErrEmptyPlaylist", err)
+	}
+	if _, err := ParseM3U([]byte("#EXTM3U\n<html><body>502 Bad Gateway</body></html>\n"), base); !errors.Is(err, ErrEmptyPlaylist) {
+		t.Fatalf("html error body err = %v, want ErrEmptyPlaylist", err)
+	}
+	if _, err := ParseM3U([]byte("#EXTM3U\nUnavailable\n"), base); !errors.Is(err, ErrEmptyPlaylist) {
+		t.Fatalf("bare word error body err = %v, want ErrEmptyPlaylist", err)
+	}
+	// Legitimate relative stream URIs still resolve against the playlist URL.
+	rel, err := ParseM3U([]byte("#EXTM3U\n#EXTINF:-1,Local Stream\nstreams/radio1.m3u8\n/live/radio2.mp3\n"), base)
+	if err != nil || len(rel) != 2 {
+		t.Fatalf("relative URIs = (%+v, %v), want 2 stations", rel, err)
+	}
+	if rel[0].URL != "https://example.org/streams/radio1.m3u8" || rel[1].URL != "https://example.org/live/radio2.mp3" {
+		t.Fatalf("resolved relative URLs = (%q, %q)", rel[0].URL, rel[1].URL)
+	}
+}
+
+func TestParseM3UDedupesIdenticalEntriesOnly(t *testing.T) {
+	raw := "#EXTM3U\n" +
+		"#EXTINF:-1 tvg-id=\"A\" group-title=\"G1\",Radio\nhttps://example.org/live1\n" +
+		"#EXTINF:-1 tvg-id=\"A\" group-title=\"G1\",Radio\nhttps://example.org/live1\n" +
+		"#EXTINF:-1 tvg-id=\"\" group-title=\"G1\",Radio\nhttps://example.org/live2\n"
+	stations, err := ParseM3U([]byte(raw), nil)
+	if err != nil {
+		t.Fatalf("ParseM3U: %v", err)
+	}
+	if len(stations) != 2 {
+		t.Fatalf("got %d stations, want 2 (exact duplicate collapsed, distinct line kept)", len(stations))
+	}
+	if stations[0].URL != "https://example.org/live1" || stations[0].SourceOrder != 1 {
+		t.Fatalf("station[0] = %+v", stations[0])
+	}
+	if stations[1].URL != "https://example.org/live2" || stations[1].SourceOrder != 2 {
+		t.Fatalf("station[1] = %+v", stations[1])
+	}
+}
+
+func TestMatchSourceStationsRetainsLastTvgIDAcrossBlankRefresh(t *testing.T) {
+	initial := []model.Station{
+		{StationUUID: "sub-a", Name: "Radio", URL: "https://example.org/live", SourceTvgID: "A"},
+	}
+	// Refresh 1 omits tvg-id on the same stream URL.
+	mid, err := MatchSourceStations("src-1", initial, []model.Station{
+		{Name: "Radio", URL: "https://example.org/live", SourceTvgID: ""},
+	}, nil)
+	if err != nil {
+		t.Fatalf("mid match: %v", err)
+	}
+	if mid.Upserts[0].StationUUID != "sub-a" || mid.Upserts[0].SourceTvgID != "A" {
+		t.Fatalf("expected sub-a to retain SourceTvgID=A, got %+v", mid.Upserts[0])
+	}
+
+	// Refresh 2 assigns conflicting tvg-id B to the same URL: must not inherit sub-a.
+	final, err := MatchSourceStations("src-1", mid.Upserts, []model.Station{
+		{Name: "Radio", URL: "https://example.org/live", SourceTvgID: "B"},
+	}, func() (string, error) { return "sub-b", nil })
+	if err != nil {
+		t.Fatalf("final match: %v", err)
+	}
+	if final.Upserts[0].StationUUID != "sub-b" || final.Upserts[0].SourceTvgID != "B" {
+		t.Fatalf("expected fresh UUID sub-b for conflicting tvg-id, got %+v", final.Upserts[0])
+	}
+	if len(final.DeactivateUUIDs) != 1 || final.DeactivateUUIDs[0] != "sub-a" {
+		t.Fatalf("expected sub-a deactivated, got %v", final.DeactivateUUIDs)
+	}
 }
 
 func TestParseM3UEntryCap(t *testing.T) {

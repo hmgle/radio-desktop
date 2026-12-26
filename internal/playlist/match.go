@@ -30,6 +30,10 @@ func MatchSourceStations(sourceID string, existing, incoming []model.Station, ne
 	matchedOld := make([]bool, len(existing))
 	matchedNew := make([]bool, len(incoming))
 	resolvedUUID := make([]string, len(incoming))
+	matchedOldIdx := make([]int, len(incoming))
+	for i := range matchedOldIdx {
+		matchedOldIdx[i] = -1
+	}
 
 	matchRound := func(keyOld func(model.Station) string, keyNew func(model.Station) string, checkIDConflict bool) {
 		oldCounts := make(map[string]int, len(existing))
@@ -69,6 +73,7 @@ func MatchSourceStations(sourceID string, existing, incoming []model.Station, ne
 			matchedOld[oi] = true
 			matchedNew[ni] = true
 			resolvedUUID[ni] = existing[oi].StationUUID
+			matchedOldIdx[ni] = oi
 		}
 	}
 
@@ -104,6 +109,10 @@ func MatchSourceStations(sourceID string, existing, incoming []model.Station, ne
 			if err != nil {
 				return MatchResult{}, err
 			}
+		} else if st.SourceTvgID == "" && matchedOldIdx[i] >= 0 && existing[matchedOldIdx[i]].SourceTvgID != "" {
+			// Retain the last known non-empty tvg-id when a refresh temporarily
+			// omits it, preventing a later conflicting ID from inheriting the station.
+			st.SourceTvgID = existing[matchedOldIdx[i]].SourceTvgID
 		}
 		st.StationUUID = uuid
 		st.SourceID = sourceID
