@@ -224,3 +224,148 @@ func TestStationSourcesDueCheckRespectsAutoRefreshToggle(t *testing.T) {
 		t.Fatalf("expected srcOff untouched, got %d != %d", gotOff.LastSyncedAt, staleAt)
 	}
 }
+
+func TestStationSourcesDueCheckReverifiesBeforeNextSource(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+
+	svc := New(st, nil)
+	t.Cleanup(func() { Close(svc) })
+
+	var hitsB atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/A":
+			if _, err := svc.SetStationSourceAutoRefresh("src-b", false); err != nil {
+				t.Errorf("disable src-b during A refresh: %v", err)
+			}
+		case "/B":
+			hitsB.Add(1)
+		}
+		_, _ = w.Write([]byte("#EXTM3U\n#EXTINF:-1,Fresh\nhttps://example.com/live\n"))
+	}))
+	defer srv.Close()
+
+	staleAt := time.Now().Add(-48 * time.Hour).Unix()
+	for i, spec := range []struct {
+		id   string
+		path string
+	}{
+		{"src-a", "/A"},
+		{"src-b", "/B"},
+	} {
+		src := model.StationSource{
+			ID:           spec.id,
+			Name:         spec.id,
+			URL:          srv.URL + spec.path,
+			AutoRefresh:  true,
+			CreatedAt:    int64(i + 1),
+			LastSyncedAt: staleAt,
+		}
+		if err := st.CreateStationSource(&src, []model.Station{{Name: "Old", URL: "https://example.com/live"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	svc.checkDueStationSources(context.Background())
+	if got := hitsB.Load(); got != 0 {
+		t.Fatalf("disabled src-b during src-a refresh, but src-b was still fetched %d time(s)", got)
+	}
+
+	// Manual refresh still works independently even when auto-refresh is disabled.
+	if _, err := svc.RefreshStationSource(context.Background(), "src-b"); err != nil {
+		t.Fatalf("manual RefreshStationSource on disabled auto-refresh source: %v", err)
+	}
+	if got := hitsB.Load(); got != 1 {
+		t.Fatalf("manual refresh hits = %d, want 1", got)
+	}
+}
+
+func TestStationSourcesRefreshRetentionEdgeCases(t *testing.T) {
+	for _, tc := range []string{"errorProseBody", "conflictingTvgIDAfterBlank", "identicalDuplicates"} {
+		t.Run(tc, func(t *testing.T) {
+			st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { st.Close() })
+
+			svc := New(st, nil)
+			t.Cleanup(func() { Close(svc) })
+
+			var hits atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				n := hits.Add(1)
+				entry := "#EXTINF:-1 tvg-id=\"A\",Radio\nhttps://example.com/live\n"
+				switch tc {
+				case "errorProseBody":
+					if n > 1 {
+						entry = "Service temporarily unavailable\n"
+					}
+				case "conflictingTvgIDAfterBlank":
+					if n == 2 {
+						entry = "#EXTINF:-1,Radio\nhttps://example.com/live\n"
+					} else if n == 3 {
+						entry = "#EXTINF:-1 tvg-id=\"B\",Radio\nhttps://example.com/live\n"
+					}
+				case "identicalDuplicates":
+					entry += entry
+				}
+				_, _ = w.Write([]byte("#EXTM3U\n" + entry))
+			}))
+			defer srv.Close()
+
+			ctx := context.Background()
+			src, err := svc.SubscribeStationSource(ctx, "Test", srv.URL, true)
+			if err != nil {
+				t.Fatalf("SubscribeStationSource: %v", err)
+			}
+			rows, err := st.ListSourceStations(src.ID)
+			if err != nil || len(rows) == 0 {
+				t.Fatalf("ListSourceStations = (%+v, %v)", rows, err)
+			}
+			firstUUID := rows[0].StationUUID
+			if err := svc.AddFavorite(firstUUID); err != nil {
+				t.Fatalf("AddFavorite: %v", err)
+			}
+
+			for i := 0; i < 2; i++ {
+				_, rErr := svc.RefreshStationSource(ctx, src.ID)
+				if tc == "errorProseBody" {
+					if rErr == nil {
+						t.Fatalf("refresh %d on error prose unexpectedly succeeded", i+1)
+					}
+				} else if rErr != nil {
+					t.Fatalf("refresh %d unexpected error: %v", i+1, rErr)
+				}
+			}
+
+			rows, err = st.ListSourceStations(src.ID)
+			if err != nil {
+				t.Fatalf("ListSourceStations after refreshes: %v", err)
+			}
+			orig, err := svc.GetStation(firstUUID)
+			if err != nil {
+				t.Fatalf("GetStation: %v", err)
+			}
+
+			switch tc {
+			case "errorProseBody":
+				if orig.Inactive {
+					t.Fatalf("error prose archived previous station: rows=%+v", rows)
+				}
+			case "conflictingTvgIDAfterBlank":
+				if !orig.Inactive || orig.SourceTvgID != "A" {
+					t.Fatalf("expected original A station archived with tvg-id A, got %+v", orig)
+				}
+			case "identicalDuplicates":
+				if len(rows) != 1 || orig.Inactive {
+					t.Fatalf("identical duplicates grew or archived favorite: len=%d orig=%+v", len(rows), orig)
+				}
+			}
+		})
+	}
+}

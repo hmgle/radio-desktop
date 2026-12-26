@@ -82,20 +82,24 @@ func (s *Service) checkDueStationSources(ctx context.Context) {
 		}
 		return
 	}
-	now := time.Now()
-	for _, src := range sources {
+	for _, entry := range sources {
 		if ctx.Err() != nil {
 			return
 		}
-		s.sourceMu.Lock()
-		_, running := s.sourceFlights[src.ID]
-		lastAttempt := s.sourceLastAttempt[src.ID]
-		s.sourceMu.Unlock()
-		if running || !sourceDueForRefresh(src, lastAttempt, now) {
+		latest, found, err := s.store.GetStationSource(entry.ID)
+		if err != nil || !found {
 			continue
 		}
-		if _, err := s.refreshStationSource(ctx, src.ID); err != nil && ctx.Err() == nil && !errors.Is(err, store.ErrStationSourceNotFound) {
-			log.Printf("station source auto-refresh %s: %v", src.ID, err)
+		now := time.Now()
+		s.sourceMu.Lock()
+		_, running := s.sourceFlights[latest.ID]
+		lastAttempt := s.sourceLastAttempt[latest.ID]
+		s.sourceMu.Unlock()
+		if running || !sourceDueForRefresh(latest, lastAttempt, now) {
+			continue
+		}
+		if _, err := s.refreshStationSource(ctx, latest.ID, true); err != nil && ctx.Err() == nil && !errors.Is(err, store.ErrStationSourceNotFound) {
+			log.Printf("station source auto-refresh %s: %v", latest.ID, err)
 		}
 	}
 }
@@ -190,10 +194,10 @@ func (s *Service) SubscribeStationSource(ctx context.Context, name, rawURL strin
 
 // RefreshStationSource manually refreshes one subscribed playlist source.
 func (s *Service) RefreshStationSource(ctx context.Context, sourceID string) (model.StationSource, error) {
-	return s.refreshStationSource(ctx, strings.TrimSpace(sourceID))
+	return s.refreshStationSource(ctx, strings.TrimSpace(sourceID), false)
 }
 
-func (s *Service) refreshStationSource(ctx context.Context, sourceID string) (model.StationSource, error) {
+func (s *Service) refreshStationSource(ctx context.Context, sourceID string, requireDue bool) (model.StationSource, error) {
 	if sourceID == "" {
 		return model.StationSource{}, errors.New("radio:playlistNotFound")
 	}
@@ -215,6 +219,7 @@ func (s *Service) refreshStationSource(ctx context.Context, sourceID string) (mo
 		}
 	}
 
+	prevAttempt := s.sourceLastAttempt[sourceID]
 	if !s.beginJob() {
 		s.sourceMu.Unlock()
 		return model.StationSource{}, context.Canceled
@@ -225,7 +230,9 @@ func (s *Service) refreshStationSource(ctx context.Context, sourceID string) (mo
 		cancel: cancel,
 	}
 	s.sourceFlights[sourceID] = flight
-	s.sourceLastAttempt[sourceID] = time.Now()
+	if !requireDue {
+		s.sourceLastAttempt[sourceID] = time.Now()
+	}
 	s.sourceMu.Unlock()
 
 	go func() {
@@ -248,6 +255,16 @@ func (s *Service) refreshStationSource(ctx context.Context, sourceID string) (mo
 		if !found {
 			flight.err = errors.New("radio:playlistNotFound")
 			return
+		}
+		if requireDue {
+			now := time.Now()
+			if !sourceDueForRefresh(src, prevAttempt, now) {
+				flight.result = src
+				return
+			}
+			s.sourceMu.Lock()
+			s.sourceLastAttempt[sourceID] = now
+			s.sourceMu.Unlock()
 		}
 
 		incoming, err := s.getPlaylistFetcher().Fetch(refreshCtx, src.URL)
