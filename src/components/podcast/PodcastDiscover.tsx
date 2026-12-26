@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { messages as m } from "../../locales";
 import { errorText, useLocale } from "../../i18n";
 import type {
@@ -8,12 +8,63 @@ import type {
   PodcastTopResult,
 } from "../../mygo";
 import { isMatchingPodcastEpisode, useRadio } from "../../store";
-import { isAnyUrlSubscribing, usePodcast } from "../../stores/podcast";
+import {
+  isAnyUrlSubscribing,
+  PODCAST_CHART_BATCH_SIZE,
+  PODCAST_RANDOM_BATCH_SIZE,
+  usePodcast,
+} from "../../stores/podcast";
 import { EqBars } from "../ui";
 import { PodcastIcon } from "./EpisodeRow";
 import { HorizontalShelf } from "./HorizontalShelf";
 import { PodcastBrowseShowDetail } from "./PodcastBrowseShowDetail";
 import { formatDurationMs, formatPublished, REGION_PRESETS } from "./format";
+
+const CHART_PREFETCH_MARGIN = "0px 0px 400px 0px";
+const RANK_BUCKETS: readonly [number, number][] = [
+  [1, 50],
+  [51, 100],
+  [101, 150],
+  [151, 200],
+];
+
+function escapeAttrValue(value: string): string {
+  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+    return CSS.escape(value);
+  }
+  return value.replace(/["\\]/g, "\\$&");
+}
+
+function gridColumnsForWidth(width: number): number {
+  if (width >= 1024) return 3;
+  if (width >= 640) return 2;
+  return 1;
+}
+
+function findFirstVisibleChartCardId(scroller: HTMLElement): string {
+  const rootRect = scroller.getBoundingClientRect();
+  if (rootRect.height <= 0) return "";
+  const cards = scroller.querySelectorAll<HTMLElement>("[data-chart-card-id]");
+  for (const card of cards) {
+    const rect = card.getBoundingClientRect();
+    if (rect.height > 0 && rect.bottom > rootRect.top) {
+      return card.dataset.chartCardId ?? "";
+    }
+  }
+  return "";
+}
+
+function focusCardPrimaryAction(scroller: HTMLElement, cardId: string): boolean {
+  if (!cardId) return false;
+  const card = scroller.querySelector<HTMLElement>(`[data-chart-card-id="${escapeAttrValue(cardId)}"]`);
+  if (!card) return false;
+  const target =
+    card.querySelector<HTMLButtonElement>('[data-chart-primary-action="true"]:not(:disabled)') ??
+    card.querySelector<HTMLButtonElement>("button:not(:disabled)");
+  if (!target) return false;
+  target.focus({ preventScroll: true });
+  return true;
+}
 
 export function PodcastDiscover() {
   const locale = useLocale();
@@ -26,6 +77,8 @@ export function PodcastDiscover() {
   const items = usePodcast((s) => s.discoverItems);
   const searchResult = usePodcast((s) => s.discoverSearch);
   const discoverViewSeq = usePodcast((s) => s.discoverViewSeq);
+  const chartVisibleCount = usePodcast((s) => s.discoverChartVisibleCount);
+  const hideSubscribed = usePodcast((s) => s.discoverChartHideSubscribed);
   const loading = usePodcast((s) => s.discoverLoading);
   const error = usePodcast((s) => s.discoverError);
   const activeChannel = usePodcast((s) => s.activeChannel);
@@ -35,8 +88,88 @@ export function PodcastDiscover() {
   const browseShowUrl = usePodcast((s) => s.browseShowUrl);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const loadMoreSentinelRef = useRef<HTMLDivElement>(null);
+  const scrollTopRef = useRef(0);
+  const containerWidthRef = useRef(0);
+  const visibleAnchorIdRef = useRef("");
+  const explicitAnchorRef = useRef<{ viewSeq: number; anchorId: string } | null>(null);
+  const pendingHideFocusRef = useRef<{
+    removedId: string;
+    nextId: string;
+    prevId: string;
+    triggerEl: Element | null;
+  } | null>(null);
+  const restoredForMountRef = useRef(false);
+  const prevViewSeqRef = useRef(discoverViewSeq);
+  const prevChannelIdRef = useRef<string | null>(activeChannel?.id ?? null);
+  const pendingJumpIdRef = useRef<string | null>(null);
+  const latestMetaRef = useRef({ discoverViewSeq, mode, browseShowUrl });
+  latestMetaRef.current = { discoverViewSeq, mode, browseShowUrl };
+
   const [expandedShows, setExpandedShows] = useState(false);
   const [expandedChannels, setExpandedChannels] = useState(false);
+  const [showBackToTop, setShowBackToTop] = useState(false);
+  const [jumpTick, setJumpTick] = useState(0);
+
+  const isChartMode = mode === "charts";
+  const isRandomMode = mode === "random";
+
+  const displayItems = useMemo(
+    () => (hideSubscribed && mode !== "search" ? items.filter((it) => !it.localFeedId) : items),
+    [items, hideSubscribed, mode],
+  );
+  const effectiveVisibleCount = Math.min(displayItems.length, chartVisibleCount);
+  const visibleChartItems = useMemo(
+    () => (mode === "search" ? [] : displayItems.slice(0, effectiveVisibleCount)),
+    [mode, displayItems, effectiveVisibleCount],
+  );
+  const hasMoreCharts = mode !== "search" && effectiveVisibleCount < displayItems.length;
+
+  const rankBuckets = useMemo(() => {
+    if (!isChartMode || displayItems.length <= PODCAST_CHART_BATCH_SIZE) return [];
+    const buckets: { start: number; end: number; firstIdx: number; targetId: string }[] = [];
+    for (const [start, end] of RANK_BUCKETS) {
+      let firstIdx = -1;
+      let maxRank = 0;
+      for (let idx = 0; idx < displayItems.length; idx++) {
+        const rank = displayItems[idx]!.chartRank ?? idx + 1;
+        if (rank >= start && rank <= end) {
+          if (firstIdx < 0) firstIdx = idx;
+          if (rank > maxRank) maxRank = rank;
+        }
+      }
+      if (firstIdx >= 0) {
+        buckets.push({
+          start,
+          end: maxRank || end,
+          firstIdx,
+          targetId: displayItems[firstIdx]!.collectionId,
+        });
+      }
+    }
+    return buckets.length >= 2 ? buckets : [];
+  }, [isChartMode, displayItems]);
+
+  const persistChartScroll = useCallback((anchorId?: string, focusAnchor = false) => {
+    const meta = latestMetaRef.current;
+    if (meta.mode === "search") return;
+    const scroller = scrollContainerRef.current;
+    const scrollTop = scroller ? scroller.scrollTop : scrollTopRef.current;
+    const containerWidth = scroller ? scroller.clientWidth : containerWidthRef.current;
+    const resolvedAnchor =
+      anchorId !== undefined ? anchorId : scroller ? findFirstVisibleChartCardId(scroller) : visibleAnchorIdRef.current;
+    scrollTopRef.current = scrollTop;
+    containerWidthRef.current = containerWidth;
+    visibleAnchorIdRef.current = resolvedAnchor;
+    explicitAnchorRef.current = resolvedAnchor ? { viewSeq: meta.discoverViewSeq, anchorId: resolvedAnchor } : null;
+    usePodcast.getState().saveDiscoverChartScroll({
+      viewSeq: meta.discoverViewSeq,
+      scrollTop,
+      anchorId: resolvedAnchor,
+      containerWidth,
+      focusAnchor: Boolean(focusAnchor && resolvedAnchor),
+    });
+  }, []);
 
   useEffect(() => {
     void usePodcast.getState().loadCategories();
@@ -44,6 +177,21 @@ export function PodcastDiscover() {
     if (st.discoverMode !== "search" && !st.discoverLoading && st.discoverItems.length === 0) {
       void st.loadCharts({ random: st.discoverMode === "random" });
     }
+    return () => {
+      const meta = latestMetaRef.current;
+      if (meta.mode !== "search" && !meta.browseShowUrl) {
+        const explicit = explicitAnchorRef.current;
+        const preserveExplicit = explicit && explicit.viewSeq === meta.discoverViewSeq;
+        if (preserveExplicit) return;
+        usePodcast.getState().saveDiscoverChartScroll({
+          viewSeq: meta.discoverViewSeq,
+          scrollTop: scrollTopRef.current,
+          anchorId: visibleAnchorIdRef.current,
+          containerWidth: containerWidthRef.current,
+          focusAnchor: false,
+        });
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -52,21 +200,208 @@ export function PodcastDiscover() {
   }, [discoverViewSeq]);
 
   const activeChannelId = activeChannel?.id ?? null;
-  useEffect(() => {
-    if (scrollContainerRef.current) {
-      scrollContainerRef.current.scrollTop = 0;
+  useLayoutEffect(() => {
+    if (browseShowUrl) {
+      restoredForMountRef.current = false;
+      return;
     }
-  }, [discoverViewSeq, activeChannelId]);
+    const scroller = scrollContainerRef.current;
+    if (!scroller) return;
 
-  const openSubscribedShow = async (feedId: string) => {
-    useRadio.getState().setSource("podcast-subscriptions");
-    await usePodcast.getState().openShow(feedId);
-  };
+    const viewChanged = prevViewSeqRef.current !== discoverViewSeq;
+    const channelChanged = prevChannelIdRef.current !== activeChannelId;
+    prevViewSeqRef.current = discoverViewSeq;
+    prevChannelIdRef.current = activeChannelId;
 
-  const openShowPreview = (targetUrl: string, fallbackUrl = "") => {
-    if (!targetUrl) return;
-    void usePodcast.getState().openBrowseShow(targetUrl, fallbackUrl);
-  };
+    if (viewChanged || channelChanged) {
+      scroller.scrollTop = 0;
+      scrollTopRef.current = 0;
+      visibleAnchorIdRef.current = "";
+      explicitAnchorRef.current = null;
+      setShowBackToTop(false);
+      restoredForMountRef.current = false;
+      return;
+    }
+
+    if (mode !== "search" && !restoredForMountRef.current) {
+      const st = usePodcast.getState();
+      if (st.discoverChartScrollViewSeq === discoverViewSeq) {
+        scroller.scrollTop = st.discoverChartScrollTop;
+        scrollTopRef.current = st.discoverChartScrollTop;
+        containerWidthRef.current = scroller.clientWidth;
+        const savedWidth = st.discoverChartAnchorWidth;
+        const currWidth = scroller.clientWidth;
+        const layoutChanged =
+          savedWidth > 0 &&
+          currWidth > 0 &&
+          (gridColumnsForWidth(savedWidth) !== gridColumnsForWidth(currWidth) || Math.abs(currWidth - savedWidth) > 40);
+        if (layoutChanged && st.discoverChartAnchorId) {
+          const card = scroller.querySelector<HTMLElement>(
+            `[data-chart-card-id="${escapeAttrValue(st.discoverChartAnchorId)}"]`,
+          );
+          if (card && typeof card.scrollIntoView === "function") {
+            card.scrollIntoView({ block: "nearest" });
+            scrollTopRef.current = scroller.scrollTop;
+          }
+        }
+        if (st.discoverChartFocusAnchor && st.discoverChartAnchorId) {
+          focusCardPrimaryAction(scroller, st.discoverChartAnchorId);
+          st.clearDiscoverChartFocusAnchor();
+        }
+        visibleAnchorIdRef.current = findFirstVisibleChartCardId(scroller);
+        setShowBackToTop(scroller.scrollTop > 600);
+        restoredForMountRef.current = true;
+      }
+    }
+  }, [discoverViewSeq, activeChannelId, browseShowUrl, mode]);
+
+  useLayoutEffect(() => {
+    const targetId = pendingJumpIdRef.current;
+    if (!targetId) return;
+    const scroller = scrollContainerRef.current;
+    if (!scroller) return;
+    const card = scroller.querySelector<HTMLElement>(`[data-chart-card-id="${escapeAttrValue(targetId)}"]`);
+    if (!card) return;
+    pendingJumpIdRef.current = null;
+    if (typeof card.scrollIntoView === "function") {
+      card.scrollIntoView({ block: "start" });
+    } else {
+      scroller.scrollTop = Math.max(0, card.offsetTop);
+    }
+    focusCardPrimaryAction(scroller, targetId);
+    scrollTopRef.current = scroller.scrollTop;
+    visibleAnchorIdRef.current = targetId;
+    explicitAnchorRef.current = null;
+    setShowBackToTop(scroller.scrollTop > 600);
+  }, [effectiveVisibleCount, jumpTick]);
+
+  useLayoutEffect(() => {
+    const pending = pendingHideFocusRef.current;
+    if (!pending) return;
+    if (!hideSubscribed) {
+      pendingHideFocusRef.current = null;
+      return;
+    }
+    const stillPresent = displayItems.some((it) => it.collectionId === pending.removedId);
+    if (stillPresent) return;
+
+    pendingHideFocusRef.current = null;
+    const scroller = scrollContainerRef.current;
+    if (!scroller) return;
+    const active = document.activeElement;
+    const focusWasLost =
+      !active ||
+      active === document.body ||
+      active === pending.triggerEl ||
+      !active.isConnected;
+    if (!focusWasLost) return;
+
+    if (displayItems.length === 0) {
+      scroller.querySelector<HTMLButtonElement>('[data-testid="show-subscribed-recovery"]')?.focus({ preventScroll: true });
+      return;
+    }
+    if (!focusCardPrimaryAction(scroller, pending.nextId)) {
+      if (!focusCardPrimaryAction(scroller, pending.prevId)) {
+        focusCardPrimaryAction(scroller, displayItems[0]!.collectionId);
+      }
+    }
+  }, [displayItems, hideSubscribed]);
+
+  useEffect(() => {
+    if (!isChartMode || loading || Boolean(error) || !hasMoreCharts || browseShowUrl) return;
+    const sentinel = loadMoreSentinelRef.current;
+    const root = scrollContainerRef.current;
+    if (!sentinel || !root || typeof IntersectionObserver !== "function") return;
+    let disposed = false;
+    const capturedViewSeq = discoverViewSeq;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (disposed) return;
+        if (!entries.some((e) => e.isIntersecting)) return;
+        const st = usePodcast.getState();
+        if (
+          st.discoverViewSeq !== capturedViewSeq ||
+          st.discoverMode !== "charts" ||
+          st.discoverLoading ||
+          Boolean(st.browseShowUrl)
+        ) {
+          return;
+        }
+        disposed = true;
+        io.disconnect();
+        st.loadMoreDiscoverCharts(PODCAST_CHART_BATCH_SIZE);
+      },
+      { root, rootMargin: CHART_PREFETCH_MARGIN, threshold: 0 },
+    );
+    io.observe(sentinel);
+    return () => {
+      disposed = true;
+      io.disconnect();
+    };
+  }, [isChartMode, loading, error, hasMoreCharts, discoverViewSeq, effectiveVisibleCount, browseShowUrl]);
+
+  const scrollToTop = useCallback(() => {
+    const scroller = scrollContainerRef.current;
+    if (!scroller) return;
+    if (typeof scroller.scrollTo === "function") {
+      scroller.scrollTo({ top: 0, behavior: "smooth" });
+    } else {
+      scroller.scrollTop = 0;
+    }
+    scrollTopRef.current = 0;
+    visibleAnchorIdRef.current = "";
+    explicitAnchorRef.current = null;
+    setShowBackToTop(false);
+  }, []);
+
+  const jumpToRankBucket = useCallback(
+    (bucket: { start: number; end: number; firstIdx: number; targetId: string }) => {
+      if (bucket.start <= 1) {
+        scrollToTop();
+        const scroller = scrollContainerRef.current;
+        if (scroller) focusCardPrimaryAction(scroller, bucket.targetId);
+        pendingJumpIdRef.current = null;
+        return;
+      }
+      usePodcast.getState().ensureDiscoverChartVisible(bucket.firstIdx + PODCAST_CHART_BATCH_SIZE);
+      pendingJumpIdRef.current = bucket.targetId;
+      setJumpTick((n) => n + 1);
+    },
+    [scrollToTop],
+  );
+
+  const handleQuickSubscribe = useCallback(
+    (cardId: string) => {
+      if (!hideSubscribed) return;
+      const idx = displayItems.findIndex((it) => it.collectionId === cardId);
+      if (idx < 0) return;
+      pendingHideFocusRef.current = {
+        removedId: cardId,
+        nextId: displayItems[idx + 1]?.collectionId ?? "",
+        prevId: displayItems[idx - 1]?.collectionId ?? "",
+        triggerEl: document.activeElement,
+      };
+    },
+    [hideSubscribed, displayItems],
+  );
+
+  const openSubscribedShow = useCallback(
+    async (feedId: string, anchorId?: string) => {
+      persistChartScroll(anchorId, true);
+      useRadio.getState().setSource("podcast-subscriptions");
+      await usePodcast.getState().openShow(feedId);
+    },
+    [persistChartScroll],
+  );
+
+  const openShowPreview = useCallback(
+    (targetUrl: string, fallbackUrl = "", anchorId?: string) => {
+      if (!targetUrl) return;
+      persistChartScroll(anchorId, true);
+      void usePodcast.getState().openBrowseShow(targetUrl, fallbackUrl);
+    },
+    [persistChartScroll],
+  );
 
   if (browseShowUrl) {
     return <PodcastBrowseShowDetail />;
@@ -198,7 +533,23 @@ export function PodcastDiscover() {
         </div>
       </div>
 
-      <div ref={scrollContainerRef} data-discover-scroller="true" className="min-h-0 flex-1 overflow-y-auto p-4">
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div
+          ref={scrollContainerRef}
+          data-discover-scroller="true"
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            scrollTopRef.current = el.scrollTop;
+            containerWidthRef.current = el.clientWidth;
+            explicitAnchorRef.current = null;
+            if (mode !== "search") {
+              visibleAnchorIdRef.current = findFirstVisibleChartCardId(el);
+            }
+            const shouldShow = mode !== "search" && el.scrollTop > 600;
+            setShowBackToTop((prev) => (prev === shouldShow ? prev : shouldShow));
+          }}
+          className="min-h-0 flex-1 overflow-y-auto p-4"
+        >
         {error && (
           <div
             role="alert"
@@ -363,17 +714,193 @@ export function PodcastDiscover() {
               <div key={i} className="h-24 animate-pulse rounded-xl bg-neutral-200/60 dark:bg-neutral-800/60" />
             ))}
           </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {items.map((item) => (
-              <ShowGridCard
-                key={`${item.collectionId}-${item.chartRank ?? 0}`}
-                item={item}
-                onOpenSubscribed={openSubscribedShow}
-                onPreview={openShowPreview}
-              />
-            ))}
+        ) : error && items.length === 0 ? null : items.length === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-neutral-300 px-6 py-12 text-center dark:border-neutral-700">
+            <p className="max-w-md text-sm text-neutral-600 dark:text-neutral-300">{m.podcastChartsEmpty()}</p>
+            {category !== "" && (
+              <button
+                type="button"
+                onClick={() => void usePodcast.getState().loadCharts({ category: "", random: isRandomMode })}
+                className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
+              >
+                {m.podcastAllCategories()}
+              </button>
+            )}
           </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-semibold tracking-tight text-neutral-900 dark:text-neutral-100">
+                  {isRandomMode ? m.podcastSurpriseMe() : m.podcastTopCharts()}
+                </h2>
+                <span className="rounded-full bg-neutral-200/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400">
+                  {m.podcastChartsTotal(displayItems.length)}
+                </span>
+                {rankBuckets.length > 0 && (
+                  <div
+                    role="group"
+                    aria-label={m.podcastChartJumpTo()}
+                    className="flex flex-wrap items-center gap-1"
+                  >
+                    {rankBuckets.map((bucket) => (
+                      <button
+                        key={`${bucket.start}-${bucket.end}`}
+                        type="button"
+                        onClick={() => jumpToRankBucket(bucket)}
+                        className="rounded-md border border-neutral-300/80 bg-white px-2 py-0.5 text-[11px] tabular-nums text-neutral-600 transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-300"
+                      >
+                        {bucket.start === bucket.end ? `${bucket.start}` : `${bucket.start}–${bucket.end}`}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <label className="flex cursor-pointer select-none items-center gap-1.5 text-xs text-neutral-600 dark:text-neutral-300">
+                  <input
+                    type="checkbox"
+                    checked={hideSubscribed}
+                    onChange={(e) => usePodcast.getState().setDiscoverChartHideSubscribed(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-neutral-300 accent-[var(--accent)]"
+                  />
+                  <span>{m.podcastHideSubscribed()}</span>
+                </label>
+                {isRandomMode && (
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void usePodcast.getState().loadCharts({ random: true })}
+                    className="rounded-lg border border-neutral-300 px-2.5 py-1 text-xs font-medium hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                  >
+                    {m.podcastRandomReshuffle()}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {displayItems.length === 0 ? (
+              <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-neutral-300 px-6 py-10 text-center dark:border-neutral-700">
+                <p className="text-sm text-neutral-600 dark:text-neutral-300">
+                  {m.podcastAllSubscribedHidden(items.length)}
+                </p>
+                <button
+                  type="button"
+                  data-testid="show-subscribed-recovery"
+                  onClick={() => usePodcast.getState().setDiscoverChartHideSubscribed(false)}
+                  className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
+                >
+                  {m.podcastShowSubscribed()}
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {visibleChartItems.map((item) => (
+                    <ShowGridCard
+                      key={`${item.collectionId}-${item.chartRank ?? 0}`}
+                      item={item}
+                      softRank={isRandomMode}
+                      onOpenSubscribed={openSubscribedShow}
+                      onPreview={openShowPreview}
+                      onQuickSubscribe={handleQuickSubscribe}
+                    />
+                  ))}
+                </div>
+
+                {isChartMode && hasMoreCharts && (
+                  <div ref={loadMoreSentinelRef} data-testid="chart-load-more-sentinel" className="h-1" />
+                )}
+
+                <div className="flex flex-col items-center gap-2.5 py-3 text-center">
+                  {isChartMode ? (
+                    hasMoreCharts ? (
+                      <>
+                        <p className="text-xs tabular-nums text-neutral-500 dark:text-neutral-400">
+                          {m.podcastChartsShownProgress(visibleChartItems.length, displayItems.length)}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => usePodcast.getState().loadMoreDiscoverCharts(PODCAST_CHART_BATCH_SIZE)}
+                          className="rounded-lg border border-neutral-300 px-3.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                        >
+                          {m.podcastChartsLoadMore()}
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                          {m.podcastChartsAllShown(displayItems.length)}
+                        </p>
+                        {!showBackToTop && displayItems.length > PODCAST_CHART_BATCH_SIZE && (
+                          <button
+                            type="button"
+                            onClick={scrollToTop}
+                            className="rounded-lg border border-neutral-300 px-3 py-1.5 text-xs hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                          >
+                            {m.podcastBackToTop()}
+                          </button>
+                        )}
+                      </>
+                    )
+                  ) : hasMoreCharts ? (
+                    <>
+                      <p className="text-xs tabular-nums text-neutral-500 dark:text-neutral-400">
+                        {m.podcastRandomExplored(visibleChartItems.length, displayItems.length)}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => usePodcast.getState().loadMoreDiscoverCharts(PODCAST_RANDOM_BATCH_SIZE)}
+                        className="rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90"
+                      >
+                        {m.podcastRandomLoadMore(
+                          Math.min(PODCAST_RANDOM_BATCH_SIZE, displayItems.length - visibleChartItems.length),
+                        )}
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                        {m.podcastRandomExhausted(displayItems.length)}
+                      </p>
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void usePodcast.getState().loadCharts({ random: true })}
+                          className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
+                        >
+                          {m.podcastRandomReshuffle()}
+                        </button>
+                        {!showBackToTop && displayItems.length > PODCAST_RANDOM_BATCH_SIZE && (
+                          <button
+                            type="button"
+                            onClick={scrollToTop}
+                            className="rounded-lg border border-neutral-300 px-3 py-1.5 text-xs hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                          >
+                            {m.podcastBackToTop()}
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+        </div>
+
+        {showBackToTop && mode !== "search" && (
+          <button
+            type="button"
+            onClick={scrollToTop}
+            aria-label={m.podcastBackToTop()}
+            title={m.podcastBackToTop()}
+            className="absolute bottom-4 right-5 z-10 rounded-full border border-neutral-300 bg-white/95 px-3 py-1.5 text-xs font-medium text-neutral-700 shadow-md backdrop-blur transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] dark:border-neutral-700 dark:bg-neutral-900/95 dark:text-neutral-200"
+          >
+            ↑ {m.podcastBackToTop()}
+          </button>
         )}
       </div>
     </div>
@@ -423,24 +950,36 @@ function CoverImage({
   if (!src || failed) {
     return <PodcastIcon className={iconClassName} />;
   }
-  return <img src={src} alt="" onError={() => setFailed(true)} className={className} />;
+  return (
+    <img
+      src={src}
+      alt=""
+      loading="lazy"
+      decoding="async"
+      onError={() => setFailed(true)}
+      className={className}
+    />
+  );
 }
 
 function QuickSubscribeButton({
   targetUrl,
   fallbackUrl = "",
   item,
+  onSubscribeStart,
 }: {
   targetUrl: string;
   fallbackUrl?: string;
   item?: PodcastDirectoryItem;
+  onSubscribeStart?: (cardId: string) => void;
 }) {
   const subscribing = usePodcast((s) => isAnyUrlSubscribing(s.subscribingUrls, [targetUrl, fallbackUrl]));
   return (
     <button
       type="button"
       disabled={!targetUrl || subscribing}
-      onClick={() =>
+      onClick={() => {
+        if (item?.collectionId) onSubscribeStart?.(item.collectionId);
         void usePodcast.getState().subscribeShowByUrl(
           targetUrl,
           fallbackUrl,
@@ -453,8 +992,8 @@ function QuickSubscribeButton({
                 description: item.description || undefined,
               }
             : undefined,
-        )
-      }
+        );
+      }}
       aria-label={subscribing ? m.podcastSubscribing() : m.podcastSubscribe()}
       title={subscribing ? m.podcastSubscribing() : m.podcastSubscribe()}
       className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--accent)]/40 bg-[var(--accent)]/10 text-[var(--accent)] transition-colors hover:bg-[var(--accent)] hover:text-white disabled:opacity-40"
@@ -477,11 +1016,13 @@ function ShowCardActions({
   item,
   onOpenSubscribed,
   onPreview,
+  onQuickSubscribe,
   compact = false,
 }: {
   item: PodcastDirectoryItem;
-  onOpenSubscribed: (feedId: string) => Promise<void>;
-  onPreview: (url: string, fallbackUrl?: string) => void;
+  onOpenSubscribed: (feedId: string, anchorId?: string) => Promise<void>;
+  onPreview: (url: string, fallbackUrl?: string, anchorId?: string) => void;
+  onQuickSubscribe?: (cardId: string) => void;
   compact?: boolean;
 }) {
   const targetUrl = item.feedUrl || item.collectionViewUrl || "";
@@ -490,7 +1031,8 @@ function ShowCardActions({
     return (
       <button
         type="button"
-        onClick={() => void onOpenSubscribed(item.localFeedId!)}
+        data-chart-primary-action="true"
+        onClick={() => void onOpenSubscribed(item.localFeedId!, item.collectionId)}
         className={`${compact ? "w-full px-2" : "px-2.5"} rounded-lg bg-emerald-500/15 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-400`}
       >
         {m.podcastSubscribed()} →
@@ -501,32 +1043,49 @@ function ShowCardActions({
     <>
       <button
         type="button"
+        data-chart-primary-action="true"
         disabled={!targetUrl}
-        onClick={() => onPreview(targetUrl, fallbackUrl)}
+        onClick={() => onPreview(targetUrl, fallbackUrl, item.collectionId)}
         className={`${compact ? "min-w-0 flex-1 px-2" : "px-2.5"} rounded-lg border border-neutral-300 py-1 text-xs hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800`}
       >
         {m.podcastViewShow()}
       </button>
-      <QuickSubscribeButton targetUrl={targetUrl} fallbackUrl={fallbackUrl} item={item} />
+      <QuickSubscribeButton
+        targetUrl={targetUrl}
+        fallbackUrl={fallbackUrl}
+        item={item}
+        onSubscribeStart={onQuickSubscribe}
+      />
     </>
   );
 }
 
 function ShowGridCard({
   item,
+  softRank = false,
   onOpenSubscribed,
   onPreview,
+  onQuickSubscribe,
 }: {
   item: PodcastDirectoryItem;
-  onOpenSubscribed: (feedId: string) => Promise<void>;
-  onPreview: (url: string, fallbackUrl?: string) => void;
+  softRank?: boolean;
+  onOpenSubscribed: (feedId: string, anchorId?: string) => Promise<void>;
+  onPreview: (url: string, fallbackUrl?: string, anchorId?: string) => void;
+  onQuickSubscribe?: (cardId: string) => void;
 }) {
   return (
-    <div className="flex items-start gap-3 rounded-xl border border-neutral-200 bg-white p-3 dark:border-neutral-800 dark:bg-neutral-900">
+    <div
+      data-chart-card-id={item.collectionId}
+      className="flex items-start gap-3 rounded-xl border border-neutral-200 bg-white p-3 dark:border-neutral-800 dark:bg-neutral-900"
+    >
       <div className="relative flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-neutral-200 dark:bg-neutral-800">
         <CoverImage src={item.artworkUrl} className="h-14 w-14 object-cover" />
         {item.chartRank && (
-          <span className="absolute left-1 top-1 rounded bg-black/70 px-1 text-[10px] font-semibold text-white">
+          <span
+            className={`absolute left-1 top-1 rounded px-1 text-[10px] font-semibold tabular-nums ${
+              softRank ? "bg-black/45 text-white/85" : "bg-black/70 text-white"
+            }`}
+          >
             #{item.chartRank}
           </span>
         )}
@@ -542,7 +1101,12 @@ function ShowGridCard({
           <p className="mt-0.5 truncate text-[11px] text-neutral-400">{item.primaryGenreName}</p>
         )}
         <div className="mt-2 flex items-center gap-1.5">
-          <ShowCardActions item={item} onOpenSubscribed={onOpenSubscribed} onPreview={onPreview} />
+          <ShowCardActions
+            item={item}
+            onOpenSubscribed={onOpenSubscribed}
+            onPreview={onPreview}
+            onQuickSubscribe={onQuickSubscribe}
+          />
         </div>
       </div>
     </div>
@@ -557,8 +1121,8 @@ function ShowShelfCard({
 }: {
   item: PodcastDirectoryItem;
   expanded: boolean;
-  onOpenSubscribed: (feedId: string) => Promise<void>;
-  onPreview: (url: string, fallbackUrl?: string) => void;
+  onOpenSubscribed: (feedId: string, anchorId?: string) => Promise<void>;
+  onPreview: (url: string, fallbackUrl?: string, anchorId?: string) => void;
 }) {
   return (
     <div
@@ -677,8 +1241,8 @@ function TopResultCard({
   onOpenChannel,
 }: {
   result: PodcastTopResult;
-  onOpenSubscribed: (feedId: string) => Promise<void>;
-  onPreview: (url: string, fallbackUrl?: string) => void;
+  onOpenSubscribed: (feedId: string, anchorId?: string) => Promise<void>;
+  onPreview: (url: string, fallbackUrl?: string, anchorId?: string) => void;
   onOpenChannel: (ch: PodcastDirectoryChannel) => void;
 }) {
   if (result.kind === "channel" && result.channel) {
@@ -785,8 +1349,8 @@ function DirectoryEpisodeCard({
 }: {
   ep: PodcastDirectoryEpisode;
   variant: "card" | "row";
-  onOpenSubscribed: (feedId: string) => Promise<void>;
-  onPreview: (url: string, fallbackUrl?: string) => void;
+  onOpenSubscribed: (feedId: string, anchorId?: string) => Promise<void>;
+  onPreview: (url: string, fallbackUrl?: string, anchorId?: string) => void;
 }) {
   const isCurrent = useRadio((s) =>
     isMatchingPodcastEpisode(s, { url: ep.episodeUrl, guid: ep.episodeGuid, feedId: ep.localFeedId }),

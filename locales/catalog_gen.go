@@ -3007,6 +3007,152 @@ func (msgs Messages) PodcastAllCategories() string {
 	return Catalog.Format(msgs.locale, "podcastAllCategories", nil)
 }
 
+// PodcastChartsTotal says "{count, plural, one {# show} other {# shows}}"
+// in the language the app shows.
+func PodcastChartsTotal(count int) string { return In(i18n.Locale()).PodcastChartsTotal(count) }
+
+// PodcastChartsTotal says "{count, plural, one {# show} other {# shows}}"
+// in the language of msgs.
+func (msgs Messages) PodcastChartsTotal(count int) string {
+	return Catalog.Format(msgs.locale, "podcastChartsTotal", map[string]any{"count": count})
+}
+
+// PodcastChartsShownProgress says "Showing {shown, number} of {total, number}"
+// in the language the app shows.
+func PodcastChartsShownProgress(shown int, total int) string {
+	return In(i18n.Locale()).PodcastChartsShownProgress(shown, total)
+}
+
+// PodcastChartsShownProgress says "Showing {shown, number} of {total, number}"
+// in the language of msgs.
+func (msgs Messages) PodcastChartsShownProgress(shown int, total int) string {
+	return Catalog.Format(msgs.locale, "podcastChartsShownProgress", map[string]any{"shown": shown, "total": total})
+}
+
+// PodcastChartsLoadMore says "Load more"
+// in the language the app shows.
+func PodcastChartsLoadMore() string { return In(i18n.Locale()).PodcastChartsLoadMore() }
+
+// PodcastChartsLoadMore says "Load more"
+// in the language of msgs.
+func (msgs Messages) PodcastChartsLoadMore() string {
+	return Catalog.Format(msgs.locale, "podcastChartsLoadMore", nil)
+}
+
+// PodcastChartsAllShown says "Showing all {count, plural, one {# show} other {# shows}} in this chart"
+// in the language the app shows.
+func PodcastChartsAllShown(count int) string { return In(i18n.Locale()).PodcastChartsAllShown(count) }
+
+// PodcastChartsAllShown says "Showing all {count, plural, one {# show} other {# shows}} in this chart"
+// in the language of msgs.
+func (msgs Messages) PodcastChartsAllShown(count int) string {
+	return Catalog.Format(msgs.locale, "podcastChartsAllShown", map[string]any{"count": count})
+}
+
+// PodcastChartsEmpty says "No chart entries available for this region and category. Try another category or region."
+// in the language the app shows.
+func PodcastChartsEmpty() string { return In(i18n.Locale()).PodcastChartsEmpty() }
+
+// PodcastChartsEmpty says "No chart entries available for this region and category. Try another category or region."
+// in the language of msgs.
+func (msgs Messages) PodcastChartsEmpty() string {
+	return Catalog.Format(msgs.locale, "podcastChartsEmpty", nil)
+}
+
+// PodcastRandomExplored says "Explored {shown, number} of {total, number} in this round"
+// in the language the app shows.
+func PodcastRandomExplored(shown int, total int) string {
+	return In(i18n.Locale()).PodcastRandomExplored(shown, total)
+}
+
+// PodcastRandomExplored says "Explored {shown, number} of {total, number} in this round"
+// in the language of msgs.
+func (msgs Messages) PodcastRandomExplored(shown int, total int) string {
+	return Catalog.Format(msgs.locale, "podcastRandomExplored", map[string]any{"shown": shown, "total": total})
+}
+
+// PodcastRandomLoadMore says "Show {count, number} more"
+// in the language the app shows.
+func PodcastRandomLoadMore(count int) string { return In(i18n.Locale()).PodcastRandomLoadMore(count) }
+
+// PodcastRandomLoadMore says "Show {count, number} more"
+// in the language of msgs.
+func (msgs Messages) PodcastRandomLoadMore(count int) string {
+	return Catalog.Format(msgs.locale, "podcastRandomLoadMore", map[string]any{"count": count})
+}
+
+// PodcastRandomReshuffle says "Reshuffle"
+// in the language the app shows.
+func PodcastRandomReshuffle() string { return In(i18n.Locale()).PodcastRandomReshuffle() }
+
+// PodcastRandomReshuffle says "Reshuffle"
+// in the language of msgs.
+func (msgs Messages) PodcastRandomReshuffle() string {
+	return Catalog.Format(msgs.locale, "podcastRandomReshuffle", nil)
+}
+
+// PodcastRandomExhausted says "You've seen {count, plural, one {the 1 show} other {all # shows}} in this round."
+// in the language the app shows.
+func PodcastRandomExhausted(count int) string { return In(i18n.Locale()).PodcastRandomExhausted(count) }
+
+// PodcastRandomExhausted says "You've seen {count, plural, one {the 1 show} other {all # shows}} in this round."
+// in the language of msgs.
+func (msgs Messages) PodcastRandomExhausted(count int) string {
+	return Catalog.Format(msgs.locale, "podcastRandomExhausted", map[string]any{"count": count})
+}
+
+// PodcastBackToTop says "Back to top"
+// in the language the app shows.
+func PodcastBackToTop() string { return In(i18n.Locale()).PodcastBackToTop() }
+
+// PodcastBackToTop says "Back to top"
+// in the language of msgs.
+func (msgs Messages) PodcastBackToTop() string {
+	return Catalog.Format(msgs.locale, "podcastBackToTop", nil)
+}
+
+// PodcastHideSubscribed says "Hide subscribed"
+// in the language the app shows.
+func PodcastHideSubscribed() string { return In(i18n.Locale()).PodcastHideSubscribed() }
+
+// PodcastHideSubscribed says "Hide subscribed"
+// in the language of msgs.
+func (msgs Messages) PodcastHideSubscribed() string {
+	return Catalog.Format(msgs.locale, "podcastHideSubscribed", nil)
+}
+
+// PodcastAllSubscribedHidden says "{count, plural, one {The 1 show in this chart is already subscribed.} other {All # shows in this chart are already su…"
+// in the language the app shows.
+func PodcastAllSubscribedHidden(count int) string {
+	return In(i18n.Locale()).PodcastAllSubscribedHidden(count)
+}
+
+// PodcastAllSubscribedHidden says "{count, plural, one {The 1 show in this chart is already subscribed.} other {All # shows in this chart are already su…"
+// in the language of msgs.
+func (msgs Messages) PodcastAllSubscribedHidden(count int) string {
+	return Catalog.Format(msgs.locale, "podcastAllSubscribedHidden", map[string]any{"count": count})
+}
+
+// PodcastShowSubscribed says "Show subscribed"
+// in the language the app shows.
+func PodcastShowSubscribed() string { return In(i18n.Locale()).PodcastShowSubscribed() }
+
+// PodcastShowSubscribed says "Show subscribed"
+// in the language of msgs.
+func (msgs Messages) PodcastShowSubscribed() string {
+	return Catalog.Format(msgs.locale, "podcastShowSubscribed", nil)
+}
+
+// PodcastChartJumpTo says "Jump to rank"
+// in the language the app shows.
+func PodcastChartJumpTo() string { return In(i18n.Locale()).PodcastChartJumpTo() }
+
+// PodcastChartJumpTo says "Jump to rank"
+// in the language of msgs.
+func (msgs Messages) PodcastChartJumpTo() string {
+	return Catalog.Format(msgs.locale, "podcastChartJumpTo", nil)
+}
+
 // PodcastRegion says "Region"
 // in the language the app shows.
 func PodcastRegion() string { return In(i18n.Locale()).PodcastRegion() }

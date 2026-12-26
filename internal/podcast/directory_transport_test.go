@@ -28,7 +28,7 @@ func TestPublicDirectoryWithFakeDNS(t *testing.T) {
 					io.WriteString(w, `{"results":[{"collectionId":123,"collectionName":"Story","trackName":"Chapter"}]}`)
 				case "/lookup":
 					io.WriteString(w, `{"results":[{"kind":"podcast","collectionName":"Story","feedUrl":"https://rss.example/feed"},{"kind":"podcast-episode","episodeUrl":"https://rss.example/audio"}]}`)
-				case "/cn/rss/toppodcasts/limit=100/json":
+				case "/cn/rss/toppodcasts/limit=200/json":
 					io.WriteString(w, `{"feed":{}}`)
 				default:
 					t.Errorf("unexpected request %s", r.URL)

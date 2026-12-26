@@ -117,7 +117,7 @@ func browseClient(t *testing.T) *podcast.Client {
 	return podcast.NewClient(roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		var body string
 		switch r.URL.Path {
-		case "/us/rss/toppodcasts/limit=100/genre=1301/json":
+		case "/us/rss/toppodcasts/limit=200/genre=1301/json":
 			body = `{"feed":{"entry":[{"id":{"attributes":{"im:id":"123"}},"im:name":{"label":"Story"}}]}}`
 		case "/lookup":
 			body = `{"results":[{"collectionId":123,"artistId":22,"collectionName":"Story","feedUrl":"https://shows.test/rss"}]}`

@@ -840,8 +840,209 @@ describe("podcast store", () => {
     expect(usePodcast.getState().discoverCountry).toBe("");
 
     await usePodcast.getState().loadCharts({ random: false });
-    expect(Service.podcastCharts).toHaveBeenCalledWith("", "", 50, false);
+    expect(Service.podcastCharts).toHaveBeenCalledWith("", "", 200, false);
     expect(usePodcast.getState().discoverCountry).toBe("");
+  });
+
+  it("manages Top 200 chart slicing, hide-subscribed clamping, scroll snapshot, and external feed sync on unrendered ranks", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast, PODCAST_CHART_BATCH_SIZE, PODCAST_RANDOM_BATCH_SIZE } = await import("./podcast");
+
+    const chart200 = Array.from({ length: 200 }, (_, i) => ({
+      collectionId: String(1000 + i),
+      collectionName: `Chart Show ${i + 1}`,
+      artistName: `Host ${i + 1}`,
+      collectionViewUrl: `https://podcasts.apple.com/us/podcast/id${1000 + i}`,
+      chartRank: i + 1,
+    }));
+
+    vi.mocked(Service.podcastCharts).mockResolvedValueOnce({
+      country: "US",
+      random: false,
+      items: chart200,
+    });
+
+    await usePodcast.getState().loadCharts({ country: "US", category: "", random: false });
+    expect(Service.podcastCharts).toHaveBeenCalledWith("US", "", 200, false);
+    expect(usePodcast.getState().discoverItems).toHaveLength(200);
+    expect(usePodcast.getState().discoverChartVisibleCount).toBe(PODCAST_CHART_BATCH_SIZE);
+
+    // Progressive batch increment & rank jump ensureVisible.
+    usePodcast.getState().loadMoreDiscoverCharts();
+    expect(usePodcast.getState().discoverChartVisibleCount).toBe(PODCAST_CHART_BATCH_SIZE * 2);
+    usePodcast.getState().ensureDiscoverChartVisible(150);
+    expect(usePodcast.getState().discoverChartVisibleCount).toBe(150);
+
+    // Save scroll snapshot for current viewSeq.
+    const seq = usePodcast.getState().discoverViewSeq;
+    usePodcast.getState().saveDiscoverChartScroll({ viewSeq: seq, scrollTop: 1450, anchorId: "1149", containerWidth: 900 });
+    expect(usePodcast.getState().discoverChartScrollTop).toBe(1450);
+    expect(usePodcast.getState().discoverChartAnchorId).toBe("1149");
+
+    // External subscribe to rank #150 via loadFeeds({ syncDiscover: true }) annotates rank #150.
+    vi.mocked(Service.podcastListFeeds).mockResolvedValueOnce([
+      {
+        ...sampleFeed,
+        id: "feed-150",
+        url: "https://example.test/150.xml",
+        aliasUrls: ["https://podcasts.apple.com/us/podcast/id1149"],
+        subscribed: true,
+      },
+    ]);
+    await usePodcast.getState().loadFeeds({ syncDiscover: true });
+    expect(usePodcast.getState().discoverItems[149]?.localFeedId).toBe("feed-150");
+
+    // External unsubscribe clears localFeedId on rank #150.
+    vi.mocked(Service.podcastListFeeds).mockResolvedValueOnce([]);
+    await usePodcast.getState().loadFeeds({ syncDiscover: true });
+    expect(usePodcast.getState().discoverItems[149]?.localFeedId).toBeUndefined();
+
+    // Random mode requests 200 pool and resets visible count to 12 and clears scroll snapshot.
+    vi.mocked(Service.podcastCharts).mockResolvedValueOnce({
+      country: "US",
+      random: true,
+      items: chart200,
+    });
+    await usePodcast.getState().loadCharts({ country: "US", category: "", random: true });
+    expect(Service.podcastCharts).toHaveBeenLastCalledWith("US", "", 200, true);
+    expect(usePodcast.getState().discoverChartVisibleCount).toBe(PODCAST_RANDOM_BATCH_SIZE);
+    expect(usePodcast.getState().discoverChartScrollViewSeq).toBe(-1);
+  });
+
+  it("handles external subscription races: superseded loadFeeds, late chart arrival, and full discover search/channel sync", async () => {
+    const { Service, events } = await import("../mygo");
+    const { usePodcast } = await import("./podcast");
+
+    const deferred = <T,>() => {
+      let resolve!: (v: T) => void;
+      const promise = new Promise<T>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+
+    const show150 = {
+      collectionId: "1149",
+      collectionName: "Chart Show 150",
+      artistName: "Host 150",
+      feedUrl: "https://example.test/150.xml",
+      collectionViewUrl: "https://podcasts.apple.com/us/podcast/id1149",
+      chartRank: 150,
+    };
+    const feed150: PodcastFeed = {
+      ...sampleFeed,
+      id: "feed-150",
+      title: "Chart Show 150",
+      url: "https://example.test/150.xml",
+      aliasUrls: ["https://podcasts.apple.com/us/podcast/id1149"],
+      subscribed: true,
+    };
+
+    usePodcast.getState().initListeners();
+    const onChanged = vi.mocked(events.podcastChanged.on).mock.calls[0]![0];
+
+    // 1. P1-1 + P2-4: podcastChanged("feeds") starts loadFeeds A (syncDiscover=true),
+    // ordinary loadFeeds B supersedes A and completes first -> B must STILL reconcile charts, search, channel, and browseShowData.
+    usePodcast.setState({
+      discoverItems: [show150],
+      discoverSearch: {
+        query: "150",
+        country: "US",
+        topResults: [{ kind: "show", show: show150 }],
+        shows: [show150],
+        channels: [{ id: "ch1", name: "Net", showCount: 1, shows: [show150] }],
+        episodes: [
+          {
+            trackId: "ep150",
+            trackName: "Ep 150",
+            collectionId: "1149",
+            collectionName: "Chart Show 150",
+            feedUrl: show150.feedUrl,
+            collectionViewUrl: show150.collectionViewUrl,
+          },
+        ],
+      },
+      activeChannel: { id: "ch1", name: "Net", showCount: 1, shows: [show150] },
+      activeChannelShows: [show150],
+      browseShowUrl: show150.collectionViewUrl,
+      browseShowData: {
+        feed: { ...feed150, id: "", subscribed: false },
+        subscriptionUrl: show150.collectionViewUrl,
+        episodes: [],
+      },
+    });
+
+    const feedsA = deferred<PodcastFeed[]>();
+    const feedsB = deferred<PodcastFeed[]>();
+    vi.mocked(Service.podcastListFeeds)
+      .mockReturnValueOnce(feedsA.promise)
+      .mockReturnValueOnce(feedsB.promise);
+    vi.mocked(Service.podcastLibrary).mockResolvedValue({ items: [], total: 0, offset: 0, hasMore: false });
+    vi.mocked(Service.podcastListQueue).mockResolvedValue([]);
+
+    onChanged("feeds"); // Starts Request A (syncDiscover=true)
+    const ordinaryLoad = usePodcast.getState().loadFeeds(); // Starts Request B (ordinary)
+    feedsB.resolve([feed150]);
+    await ordinaryLoad;
+    feedsA.resolve([]); // Stale Request A resolves later and must be ignored.
+    await Promise.resolve();
+
+    const afterRace1 = usePodcast.getState();
+    expect(afterRace1.discoverItems[0]?.localFeedId).toBe("feed-150");
+    expect(afterRace1.discoverSearch?.shows[0]?.localFeedId).toBe("feed-150");
+    expect(afterRace1.discoverSearch?.topResults[0]?.show?.localFeedId).toBe("feed-150");
+    expect(afterRace1.discoverSearch?.episodes[0]?.localFeedId).toBe("feed-150");
+    expect(afterRace1.discoverSearch?.channels[0]?.shows?.[0]?.localFeedId).toBe("feed-150");
+    expect(afterRace1.activeChannel?.shows?.[0]?.localFeedId).toBe("feed-150");
+    expect(afterRace1.activeChannelShows[0]?.localFeedId).toBe("feed-150");
+    expect(afterRace1.browseShowData?.feed.subscribed).toBe(true);
+    expect(afterRace1.browseShowData?.feed.id).toBe("feed-150");
+
+    // 2. P1-2 (subscribe): loadCharts starts while unsubscribed; external subscribe completes before late chart response arrives.
+    const lateCharts = deferred<{ country: string; random: boolean; items: import("../mygo").PodcastDirectoryItem[] }>();
+    const feed200: PodcastFeed = {
+      ...sampleFeed,
+      id: "feed-200",
+      url: "https://example.test/200.xml",
+      aliasUrls: ["https://podcasts.apple.com/us/podcast/id2000"],
+      subscribed: true,
+    };
+    const show200 = {
+      collectionId: "2000",
+      collectionName: "Late Chart Show",
+      artistName: "Host",
+      collectionViewUrl: "https://podcasts.apple.com/us/podcast/id2000",
+      chartRank: 150,
+    };
+    vi.mocked(Service.podcastCharts).mockReturnValueOnce(lateCharts.promise);
+    const chartPromise = usePodcast.getState().loadCharts({ country: "US", random: false });
+
+    // External subscribe arrives and commits while chart request is still in-flight (discoverItems is []).
+    vi.mocked(Service.podcastListFeeds).mockResolvedValueOnce([feed150, feed200]);
+    onChanged("feeds");
+    await vi.waitFor(() => expect(usePodcast.getState().feeds).toHaveLength(2));
+
+    // Late chart arrives WITHOUT feed-200 annotated -> must still show feed-200 as subscribed.
+    lateCharts.resolve({ country: "US", random: false, items: [show200] });
+    await chartPromise;
+    expect(usePodcast.getState().discoverItems[0]?.localFeedId).toBe("feed-200");
+
+    // 3. P1-2 (unsubscribe): late chart arrives WITH stale localFeedId after external unsubscribe already committed.
+    const lateUnsubCharts = deferred<{ country: string; random: boolean; items: import("../mygo").PodcastDirectoryItem[] }>();
+    vi.mocked(Service.podcastCharts).mockReturnValueOnce(lateUnsubCharts.promise);
+    const chartPromise2 = usePodcast.getState().loadCharts({ country: "US", random: false });
+
+    vi.mocked(Service.podcastListFeeds).mockResolvedValueOnce([]);
+    onChanged("feeds");
+    await vi.waitFor(() => expect(usePodcast.getState().feeds).toHaveLength(0));
+
+    lateUnsubCharts.resolve({
+      country: "US",
+      random: false,
+      items: [{ ...show200, localFeedId: "feed-200" }],
+    });
+    await chartPromise2;
+    expect(usePodcast.getState().discoverItems[0]?.localFeedId).toBeUndefined();
   });
 
   it("ignores stale search/charts retry callbacks after switching region or view, while preserving normal retry and country sync", async () => {
