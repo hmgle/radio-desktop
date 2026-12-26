@@ -378,6 +378,10 @@ let transcriptAbort: AbortController | null = null;
 let previewSeq = 0;
 let browseSeq = 0;
 let feedsLoadSeq = 0;
+let pendingDiscoverSyncSeq = 0;
+let appliedDiscoverSyncSeq = 0;
+let feedsCommitSeq = 0;
+let feedsCommitMutationSeq = 0;
 let showSettingsSeq = 0;
 let showSettingsReadSeq = 0;
 let chaptersSeq = 0;
@@ -540,6 +544,54 @@ function removeFeedFromUrlMap(
   return next;
 }
 
+function collectKnownFeedIdsFromDiscover(
+  s: Pick<PodcastState, "discoverItems" | "activeChannelShows" | "activeChannel" | "discoverSearch" | "browseShowData">,
+): Set<string> {
+  const ids = new Set<string>();
+  const add = (id?: string) => {
+    if (id) ids.add(id);
+  };
+  s.discoverItems.forEach((it) => add(it.localFeedId));
+  s.activeChannelShows.forEach((it) => add(it.localFeedId));
+  s.activeChannel?.shows?.forEach((it) => add(it.localFeedId));
+  if (s.discoverSearch) {
+    s.discoverSearch.shows.forEach((it) => add(it.localFeedId));
+    s.discoverSearch.episodes.forEach((it) => add(it.localFeedId));
+    s.discoverSearch.channels.forEach((ch) => ch.shows?.forEach((it) => add(it.localFeedId)));
+    s.discoverSearch.topResults.forEach((tr) => {
+      add(tr.show?.localFeedId);
+      add(tr.episode?.localFeedId);
+      tr.channel?.shows?.forEach((it) => add(it.localFeedId));
+    });
+  }
+  if (s.browseShowData?.feed.subscribed && s.browseShowData.feed.id) {
+    add(s.browseShowData.feed.id);
+  }
+  return ids;
+}
+
+function reconcileItemWithFeeds<T extends { feedUrl?: string; collectionViewUrl?: string; localFeedId?: string }>(
+  it: T,
+  subscribedByUrlKey: Record<string, string>,
+  activeFeedIds: Set<string>,
+  allowClear: boolean,
+): T {
+  let matchedId = "";
+  for (const k of expandPodcastUrlKeys([it.feedUrl, it.collectionViewUrl])) {
+    if (subscribedByUrlKey[k]) {
+      matchedId = subscribedByUrlKey[k]!;
+      break;
+    }
+  }
+  if (matchedId) {
+    return it.localFeedId === matchedId ? it : { ...it, localFeedId: matchedId };
+  }
+  if (allowClear && it.localFeedId && !activeFeedIds.has(it.localFeedId)) {
+    return { ...it, localFeedId: undefined };
+  }
+  return it;
+}
+
 function reconcileShowListWithFeeds(
   items: PodcastDirectoryItem[],
   subscribedByUrlKey: Record<string, string>,
@@ -548,23 +600,9 @@ function reconcileShowListWithFeeds(
 ): PodcastDirectoryItem[] {
   let changed = false;
   const next = items.map((it) => {
-    let matchedId = "";
-    for (const k of expandPodcastUrlKeys([it.feedUrl, it.collectionViewUrl])) {
-      if (subscribedByUrlKey[k]) {
-        matchedId = subscribedByUrlKey[k]!;
-        break;
-      }
-    }
-    if (matchedId) {
-      if (it.localFeedId === matchedId) return it;
-      changed = true;
-      return { ...it, localFeedId: matchedId };
-    }
-    if (allowClear && it.localFeedId && !activeFeedIds.has(it.localFeedId)) {
-      changed = true;
-      return { ...it, localFeedId: undefined };
-    }
-    return it;
+    const updated = reconcileItemWithFeeds(it, subscribedByUrlKey, activeFeedIds, allowClear);
+    if (updated !== it) changed = true;
+    return updated;
   });
   return changed ? next : items;
 }
@@ -1400,6 +1438,9 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   loadFeeds: async (opts) => {
     const syncDiscover = typeof opts === "object" && opts !== null && Boolean(opts.syncDiscover);
     const seq = ++feedsLoadSeq;
+    if (syncDiscover) {
+      pendingDiscoverSyncSeq = seq;
+    }
     const startSeq = subMutationSeq;
     set({ feedsLoading: true });
     try {
@@ -1408,8 +1449,11 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       const feeds = filterUnsubscribedFeeds(rawFeeds, startSeq);
       const subscribedByUrlKey = buildSubscribedByUrlKey(feeds, startSeq);
       const activeFeedIds = new Set(feeds.filter((f) => f.subscribed).map((f) => f.id));
+      const shouldSyncDiscover = pendingDiscoverSyncSeq > appliedDiscoverSyncSeq;
       set((s) => {
-        if (!syncDiscover) {
+        if (!shouldSyncDiscover) {
+          feedsCommitSeq++;
+          feedsCommitMutationSeq = subMutationSeq;
           return {
             feeds,
             feedsLoading: false,
@@ -1417,21 +1461,61 @@ export const usePodcast = create<PodcastState>((set, get) => ({
             subscribedByUrlKey,
           };
         }
-        const allowClear = s.feedsLoaded || s.feeds.length > 0 || feeds.length > 0;
-        const discoverItems = reconcileShowListWithFeeds(s.discoverItems, subscribedByUrlKey, activeFeedIds, allowClear);
-        const activeChannelShows = reconcileShowListWithFeeds(
-          s.activeChannelShows,
-          subscribedByUrlKey,
-          activeFeedIds,
-          allowClear,
-        );
+        appliedDiscoverSyncSeq = seq;
+        const mutationStartSeq = subMutationSeq;
+        const prevFeedIds = new Set(s.feeds.filter((f) => f.subscribed).map((f) => f.id));
+        for (const f of feeds) {
+          if (!f.subscribed) continue;
+          const urls = [f.url, ...(f.aliasUrls ?? [])].filter(Boolean);
+          const keys = expandPodcastUrlKeys(urls);
+          if (!prevFeedIds.has(f.id) || keys.some((k) => s.subscribedByUrlKey[k] !== f.id)) {
+            recordSubMutation("subscribe", f.id, urls);
+          }
+        }
+        for (const prev of s.feeds) {
+          if (prev.subscribed && !activeFeedIds.has(prev.id)) {
+            recordSubMutation("unsubscribe", prev.id, [prev.url, ...(prev.aliasUrls ?? [])].filter(Boolean));
+          }
+        }
+        for (const knownId of collectKnownFeedIdsFromDiscover(s)) {
+          if (!activeFeedIds.has(knownId)) {
+            recordSubMutation("unsubscribe", knownId, []);
+          }
+        }
+        feedsCommitSeq++;
+        feedsCommitMutationSeq = subMutationSeq;
+
+        const discoverItems = replaySubMutationsOnShows(s.discoverItems, mutationStartSeq);
+        const discoverSearch = s.discoverSearch
+          ? replaySubMutationsOnSearch(s.discoverSearch, mutationStartSeq)
+          : null;
+        const activeChannelShows = replaySubMutationsOnShows(s.activeChannelShows, mutationStartSeq);
+        const activeChannel =
+          s.activeChannel && s.activeChannel.shows
+            ? (() => {
+                const syncedShows = replaySubMutationsOnShows(s.activeChannel.shows, mutationStartSeq);
+                return syncedShows === s.activeChannel.shows
+                  ? s.activeChannel
+                  : { ...s.activeChannel, shows: syncedShows };
+              })()
+            : s.activeChannel;
+        const browseShowData = s.browseShowData
+          ? replaySubMutationsOnPreview(s.browseShowData, mutationStartSeq, [
+              s.browseShowUrl,
+              s.browseShowFallbackUrl,
+            ])
+          : null;
+
         return {
           feeds,
           feedsLoading: false,
           feedsLoaded: true,
           subscribedByUrlKey,
           discoverItems,
+          discoverSearch,
+          activeChannel,
           activeChannelShows,
+          browseShowData,
         };
       });
     } catch (e) {
@@ -1735,6 +1819,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     const ctrl = new AbortController();
     discoverAbort = ctrl;
     const startSeq = subMutationSeq;
+    const startFeedsCommitSeq = feedsCommitSeq;
     const s = get();
     const country = opts?.country !== undefined ? opts.country : s.discoverCountry;
     const category = opts?.category !== undefined ? opts.category : s.discoverCategory;
@@ -1767,9 +1852,17 @@ export const usePodcast = create<PodcastState>((set, get) => ({
         random,
       );
       if (ctrl.signal.aborted) return;
-      set({
-        discoverItems: replaySubMutationsOnShows(res.items, startSeq),
-        discoverLoading: false,
+      set((cur) => {
+        let nextItems = replaySubMutationsOnShows(res.items, startSeq);
+        if (feedsCommitSeq > startFeedsCommitSeq && appliedDiscoverSyncSeq > 0) {
+          const activeFeedIds = new Set(cur.feeds.filter((f) => f.subscribed).map((f) => f.id));
+          nextItems = reconcileShowListWithFeeds(nextItems, cur.subscribedByUrlKey, activeFeedIds, true);
+          nextItems = replaySubMutationsOnShows(nextItems, feedsCommitMutationSeq);
+        }
+        return {
+          discoverItems: nextItems,
+          discoverLoading: false,
+        };
       });
     } catch (e) {
       if (ctrl.signal.aborted || isAbortError(e)) return;
@@ -1858,6 +1951,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     const ctrl = new AbortController();
     discoverAbort = ctrl;
     const startSeq = subMutationSeq;
+    const startFeedsCommitSeq = feedsCommitSeq;
     const s = get();
     const cc = country !== undefined ? country : s.discoverCountry;
     const viewSeq = s.discoverViewSeq + 1;
@@ -1879,11 +1973,21 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     try {
       const res = await callWithSignal(Service.podcastSearchGrouped, ctrl.signal, trimmed, cc, 25);
       if (ctrl.signal.aborted) return;
-      const synced = replaySubMutationsOnSearch(res, startSeq);
-      set({
-        discoverSearch: synced,
-        discoverItems: synced.shows,
-        discoverLoading: false,
+      set((cur) => {
+        let synced = replaySubMutationsOnSearch(res, startSeq);
+        if (feedsCommitSeq > startFeedsCommitSeq && appliedDiscoverSyncSeq > 0) {
+          const activeFeedIds = new Set(cur.feeds.filter((f) => f.subscribed).map((f) => f.id));
+          synced =
+            mapDiscoverSearch(synced, (it) =>
+              reconcileItemWithFeeds(it, cur.subscribedByUrlKey, activeFeedIds, true),
+            ) ?? synced;
+          synced = replaySubMutationsOnSearch(synced, feedsCommitMutationSeq);
+        }
+        return {
+          discoverSearch: synced,
+          discoverItems: synced.shows,
+          discoverLoading: false,
+        };
       });
     } catch (e) {
       if (ctrl.signal.aborted || isAbortError(e)) return;
