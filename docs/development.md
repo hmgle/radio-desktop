@@ -163,7 +163,7 @@ flowchart TB
   Player -->|Offline| LocalFS["Loopback\nRange Server"]
 
   Relay --> Transport
-  Svc --> GoJobs["ICY · Directory\nPodcast · Updater"]
+  Svc --> GoJobs["ICY · Directory\nPlaylist · Podcast · Updater"]
   GoJobs --> Transport
   Transport --> Upstream
   LocalFS --> Disk[("Offline Audio")]
@@ -217,7 +217,7 @@ See `internal/control/methods.go` for the authoritative RPC/capability/MCP/timeo
 | --- | --- |
 | `main.go` | Early CLI/MCP/worker dispatch, single-instance lock, lifecycle, native menus, tray, global shortcuts, system media integration |
 | `cmd/radio-speech-worker/` | Isolated macOS helper binary for Hardened Runtime `sherpa-onnx` library loading |
-| `internal/app` | Bound application service, preferences, playback sessions, podcasts, live subtitles, caption overlay, storage governance, control bridge, deep links, updates, power/sleep/recovery |
+| `internal/app` | Bound application service, preferences, playback sessions, M3U playlist subscriptions, podcasts, live subtitles, caption overlay, storage governance, control bridge, deep links, updates, power/sleep/recovery |
 | `internal/buildinfo` | Shared package version and HTTP User-Agent from the embedded MyGo configuration |
 | `internal/control` | User-private local IPC server/client, `ctl`/`radioctl` CLI, stdio MCP bridge, JSON protocol and error codes |
 | `internal/media` | Audio header and HTTP Content-Range checks shared by playback and downloads |

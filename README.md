@@ -60,7 +60,7 @@ For everyday use, download a prebuilt package from [GitHub Releases](https://git
 
 1. Wait for the initial catalog, or select **Update catalog** in the sidebar.
 2. Search or filter the list, then click a station to play. Use the heart to save a favorite.
-3. Open **Play URL** to try a direct MP3/AAC/HLS stream, **Add station** to save one, or switch to **Podcasts** in the sidebar to discover, subscribe, queue, download, and caption shows.
+3. Open **Play URL** to try a direct MP3/AAC/HLS stream, **Add station** to save one, **Subscriptions** under **Radio** to follow remote extended M3U playlists, or switch to **Podcasts** in the sidebar to discover, subscribe, queue, download, and caption shows.
 4. Open **Settings** to choose a language, theme, startup/close behavior, subtitles, storage cap, and proxy. Closing the window hides it to the tray by default; use **Quit** in the tray or app menu to exit.
 
 ## Documentation
