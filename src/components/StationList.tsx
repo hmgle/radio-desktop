@@ -173,10 +173,10 @@ export function StationList() {
   const tag = useRadio((s) => s.tag);
   const minBitrate = useRadio((s) => s.minBitrate);
   const sort = useRadio((s) => s.sort);
-  const random = sort === "random" && source !== "history";
+  const random = sort === "random" && source !== "history" && source !== "subscriptions";
   const searchError = useRadio((s) => s.searchError);
   const clearSearch = useRadio((s) => s.clearSearch);
-  const filtered = !!(query || country || language || tag || minBitrate);
+  const filtered = source === "subscriptions" ? Boolean(query) : Boolean(query || country || language || tag || minBitrate);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [selectedIdx, setSelectedIdx] = useState(-1);

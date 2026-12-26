@@ -1447,6 +1447,8 @@ export const useRadio = create<RadioState>((set, get) => ({
     const favorites = trackFavoriteRead("search");
     if (!silent) {
       set({ loading: true, loadingMore: false, searchError: "", items: [], total: 0 });
+    } else if (s.loadingMore) {
+      set({ loadingMore: false });
     }
     try {
       const isSub = s.source === "subscriptions";
@@ -1463,12 +1465,18 @@ export const useRadio = create<RadioState>((set, get) => ({
         offset: 0,
       });
       if (seq === searchSeq) {
-        set({ items: res.items.map((item) => mergeFavorite(item, favorites)), total: res.total, loading: false, searchError: "" });
+        set({ items: res.items.map((item) => mergeFavorite(item, favorites)), total: res.total, loading: false, loadingMore: false, searchError: "" });
       }
     } catch (e) {
       if (controller.signal.aborted || isAbortError(e)) return;
-      if (seq === searchSeq && !silent) set({ loading: false, searchError: String(e) });
-      if (seq === searchSeq && !silent) notifyError(e, () => get().refresh());
+      if (seq === searchSeq) {
+        if (!silent) {
+          set({ loading: false, loadingMore: false, searchError: String(e) });
+          notifyError(e, () => get().refresh());
+        } else {
+          set({ loadingMore: false });
+        }
+      }
       console.error("search failed", e);
     } finally {
       if (searchAbort === controller) searchAbort = null;
@@ -1478,7 +1486,15 @@ export const useRadio = create<RadioState>((set, get) => ({
 
   loadMore: async () => {
     const s = get();
-    if (isPodcastSource(s.source) || s.loading || s.loadingMore || s.items.length >= s.total || (s.sort === "random" && s.source !== "history")) return;
+    if (
+      isPodcastSource(s.source) ||
+      s.loading ||
+      s.loadingMore ||
+      s.items.length >= s.total ||
+      (s.sort === "random" && s.source !== "history" && s.source !== "subscriptions")
+    ) {
+      return;
+    }
     searchAbort?.abort();
     const controller = new AbortController();
     searchAbort = controller;
@@ -1506,7 +1522,10 @@ export const useRadio = create<RadioState>((set, get) => ({
         }));
       }
     } catch (e) {
-      if (controller.signal.aborted || isAbortError(e)) return;
+      if (controller.signal.aborted || isAbortError(e)) {
+        if (seq === searchSeq) set({ loadingMore: false });
+        return;
+      }
       if (seq === searchSeq) set({ loadingMore: false, searchError: String(e) });
       if (seq === searchSeq) notifyError(e, () => get().loadMore());
       console.error("loadMore failed", e);

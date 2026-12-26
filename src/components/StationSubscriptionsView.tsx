@@ -29,7 +29,8 @@ function SourceToolbarCard(props: { source: StationSource }) {
   const refreshStationSource = useRadio((s) => s.refreshStationSource);
   const setStationSourceAutoRefresh = useRadio((s) => s.setStationSourceAutoRefresh);
   const unsubscribeStationSource = useRadio((s) => s.unsubscribeStationSource);
-  const [confirming, setConfirming] = useState(false);
+  const [confirmingSourceId, setConfirmingSourceId] = useState("");
+  const confirming = confirmingSourceId === source.id;
 
   return (
     <div className="flex flex-col gap-2 border-b border-neutral-200 bg-neutral-50/80 px-4 py-2.5 dark:border-neutral-800 dark:bg-neutral-900/40">
@@ -64,7 +65,7 @@ function SourceToolbarCard(props: { source: StationSource }) {
           {!confirming ? (
             <button
               type="button"
-              onClick={() => setConfirming(true)}
+              onClick={() => setConfirmingSourceId(source.id)}
               className="h-7 rounded-lg border border-red-300 px-2.5 text-xs text-red-600 hover:bg-red-50 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/30"
             >
               {m.playlistUnsubscribe()}
@@ -74,7 +75,7 @@ function SourceToolbarCard(props: { source: StationSource }) {
               <button
                 type="button"
                 onClick={() => {
-                  setConfirming(false);
+                  setConfirmingSourceId("");
                   void unsubscribeStationSource(source.id);
                 }}
                 className="h-7 rounded-lg bg-red-600 px-2.5 text-xs font-medium text-white hover:opacity-90"
@@ -83,7 +84,7 @@ function SourceToolbarCard(props: { source: StationSource }) {
               </button>
               <button
                 type="button"
-                onClick={() => setConfirming(false)}
+                onClick={() => setConfirmingSourceId("")}
                 className="h-7 rounded-lg border border-neutral-300 px-2 text-xs dark:border-neutral-700"
               >
                 {m.cancel()}
@@ -193,10 +194,10 @@ export function StationSubscriptionsView() {
         </div>
       )}
 
-      {activeSource && <SourceToolbarCard source={activeSource} />}
+      {activeSource && <SourceToolbarCard key={activeSource.id} source={activeSource} />}
 
       {!activeSource && stationSources.length === 1 && (
-        <SourceToolbarCard source={stationSources[0]!} />
+        <SourceToolbarCard key={stationSources[0]!.id} source={stationSources[0]!} />
       )}
 
       {!stationSourcesLoading && stationSources.length === 0 ? (
