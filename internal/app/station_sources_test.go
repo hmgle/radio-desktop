@@ -203,20 +203,33 @@ func TestStationSourcesDueCheckRespectsAutoRefreshToggle(t *testing.T) {
 	svc.sourceTickInterval = time.Hour
 	StartStationSources(svc)
 
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
+	var gotOn model.StationSource
 	for time.Now().Before(deadline) {
-		if hits.Load() >= 1 {
+		var found bool
+		gotOn, found, err = st.GetStationSource(srcOn.ID)
+		if err != nil {
+			Close(svc)
+			t.Fatalf("GetStationSource(srcOn): %v", err)
+		}
+		if found && gotOn.LastSyncedAt > staleAt {
 			break
 		}
-		time.Sleep(15 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 	}
 	Close(svc)
 
 	if got := hits.Load(); got != 1 {
 		t.Fatalf("expected exactly 1 auto-refresh hit (only auto_refresh=true source), got %d", got)
 	}
-	gotOn, _, _ := st.GetStationSource(srcOn.ID)
-	gotOff, _, _ := st.GetStationSource(srcOff.ID)
+	gotOn, foundOn, err := st.GetStationSource(srcOn.ID)
+	if err != nil || !foundOn {
+		t.Fatalf("GetStationSource(srcOn) = (%+v, %v, %v)", gotOn, foundOn, err)
+	}
+	gotOff, foundOff, err := st.GetStationSource(srcOff.ID)
+	if err != nil || !foundOff {
+		t.Fatalf("GetStationSource(srcOff) = (%+v, %v, %v)", gotOff, foundOff, err)
+	}
 	if gotOn.LastSyncedAt <= staleAt {
 		t.Fatalf("expected srcOn LastSyncedAt updated, got %d <= %d", gotOn.LastSyncedAt, staleAt)
 	}
