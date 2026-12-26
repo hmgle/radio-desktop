@@ -8,6 +8,7 @@ import (
 	"radio-desktop/internal/buildinfo"
 	"radio-desktop/internal/directory"
 	"radio-desktop/internal/network"
+	"radio-desktop/internal/playlist"
 )
 
 // StartNetwork initializes the persisted policy before any requests or UI
@@ -22,6 +23,7 @@ func StartNetwork(s *Service) (*network.Session, error) {
 	s.network = n
 	s.networkCfg = cfg
 	s.dir = directory.New(directory.Options{UserAgent: buildinfo.UserAgent(), Transport: n.Transport})
+	s.playlistFetcher = playlist.NewFetcher(n.Transport)
 	s.np.httpClient = &http.Client{Transport: n.Transport, Timeout: 10 * time.Second}
 	return n, nil
 }

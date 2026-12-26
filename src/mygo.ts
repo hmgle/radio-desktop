@@ -723,6 +723,7 @@ export interface SearchRequest {
   minBitrate: number;
   sort: string;
   source: string;
+  sourceId?: string;
   limit: number;
   offset: number;
 }
@@ -869,6 +870,29 @@ export interface Station {
   custom: boolean;
   favorite: boolean;
   inactive: boolean;
+  sourceId?: string;
+  sourceOrder?: number;
+  sourceTvgId?: string;
+  sourceGroup?: string;
+}
+
+export interface StationSource {
+  id: string;
+  name: string;
+  url: string;
+  autoRefresh: boolean;
+  stationCount: number;
+  lastSyncedAt: number;
+  lastError: string;
+  failures: number;
+  createdAt: number;
+}
+
+export interface StationSourcePreview {
+  url: string;
+  suggestedName: string;
+  stationCount: number;
+  existingSource?: StationSource;
 }
 
 /** Status is the startup snapshot for resuming the previous session. */
@@ -1085,6 +1109,8 @@ export const Service = {
   jumpLiveSubtitleToLive: bind<[number], LiveSubtitleState>("Service.JumpLiveSubtitleToLive", (sessionID: number) => [sessionID]),
   /** Languages lists language facets for the filter dropdown. */
   languages: bind<[string, string], Facet[]>("Service.Languages", (prefix: string, source: string) => [prefix, source]),
+  /** ListStationSources returns all subscribed remote M3U playlist sources. */
+  listStationSources: bind<[], StationSource[]>("Service.ListStationSources", () => []),
   /** LocalAudioGetPlayInfo prepares playback metadata for a local audio item without starting playback. */
   localAudioGetPlayInfo: bind<[string], PodcastPlayInfo>("Service.LocalAudioGetPlayInfo", (itemID: string) => [itemID]),
   /** LocalAudioImportDialog opens a native multi-file picker to import local audio files. */
@@ -1335,10 +1361,18 @@ export const Service = {
   /** PodcastUpdateShowSettings validates and saves per-show settings for feedID. */
   podcastUpdateShowSettings: bind<[string, PodcastShowSettings], PodcastShowSettings>("Service.PodcastUpdateShowSettings", (feedID: string, cfg: PodcastShowSettings) => [feedID, cfg]),
   /**
+   * PreviewStationSource validates and fetches a remote extended M3U playlist URL
+   * for preview before subscribing. If the trimmed exact URL is already subscribed,
+   * ExistingSource is populated without fetching again.
+   */
+  previewStationSource: bind<[string], StationSourcePreview>("Service.PreviewStationSource", (rawURL: string) => [rawURL]),
+  /**
    * PublishCaptionFrame receives a frame from the main page and forwards it only
    * to the overlay window.
    */
   publishCaptionFrame: bind<[CaptionFrame], void>("Service.PublishCaptionFrame", (frame: CaptionFrame) => [frame]),
+  /** RefreshStationSource manually refreshes one subscribed playlist source. */
+  refreshStationSource: bind<[string], StationSource>("Service.RefreshStationSource", (sourceID: string) => [sourceID]),
   /**
    * RegisterDeepLinkHandler explicitly registers radiodesktop:// with the OS
    * (called only from a user action, never automatically on startup).
@@ -1411,6 +1445,8 @@ export const Service = {
    * podcast session so armed/ready states are never silently cleared on start.
    */
   setSleepTimerEnd: bind<[], SleepTimer>("Service.SetSleepTimerEnd", () => []),
+  /** SetStationSourceAutoRefresh toggles daily automatic updates for one source. */
+  setStationSourceAutoRefresh: bind<[string, boolean], StationSource>("Service.SetStationSourceAutoRefresh", (sourceID: string, enabled: boolean) => [sourceID, enabled]),
   /** SetUpdateAutomaticChecks toggles background update checks. */
   setUpdateAutomaticChecks: bind<[boolean], UpdateState>("Service.SetUpdateAutomaticChecks", (on: boolean) => [on]),
   /** SetUpdateAutomaticDownloads toggles automatic background download and install. */
@@ -1462,6 +1498,11 @@ export const Service = {
    */
   storageGetSummary: bind<[], StorageSummary>("Service.StorageGetSummary", () => []),
   /**
+   * SubscribeStationSource fetches a remote M3U playlist and saves it as a
+   * subscription source.
+   */
+  subscribeStationSource: bind<[string, string, boolean], StationSource>("Service.SubscribeStationSource", (name: string, rawURL: string, autoRefresh: boolean) => [name, rawURL, autoRefresh]),
+  /**
    * SyncNow starts a background catalog sync. It returns immediately; the
    * UI follows progress via the syncProgress/syncDone events. On an empty
    * catalog the quick bootstrap lands first so stations are playable within
@@ -1495,6 +1536,11 @@ export const Service = {
   translateRemoveModel: bind<[string], void>("Service.TranslateRemoveModel", (packID: string) => [packID]),
   /** TranslateVerifyModel runs full SHA-256 verification on packID. */
   translateVerifyModel: bind<[string], void>("Service.TranslateVerifyModel", (packID: string) => [packID]),
+  /**
+   * UnsubscribeStationSource removes a subscription source, cancels any in-flight
+   * refresh for it, and preserves favorited/history stations as inactive archived rows.
+   */
+  unsubscribeStationSource: bind<[string], void>("Service.UnsubscribeStationSource", (sourceID: string) => [sourceID]),
   /**
    * UpdateSettings persists a validated patch before publishing it. Failed
    * writes leave the previous settings active.
@@ -1553,6 +1599,7 @@ export const events = {
   icyMeta: event<PlaybackMeta>("icyMeta"),
   syncStarted: event<boolean>("syncStarted"),
   radioLibraryChanged: event<RadioLibraryChange>("radioLibraryChanged"),
+  stationSourcesChanged: event<string>("stationSourcesChanged"),
   /** EventSyncProgress reports catalog sync page progress. */
   syncProgress: event<Progress>("syncProgress"),
   /** EventSyncDone fires when a sync finishes (Error == "" on success). */

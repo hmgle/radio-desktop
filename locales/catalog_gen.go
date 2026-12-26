@@ -6826,3 +6826,375 @@ func LiveSubtitleSeconds(secs string) string { return In(i18n.Locale()).LiveSubt
 func (msgs Messages) LiveSubtitleSeconds(secs string) string {
 	return Catalog.Format(msgs.locale, "liveSubtitleSeconds", map[string]any{"secs": secs})
 }
+
+// StationSubscriptions says "Subscriptions"
+// in the language the app shows.
+func StationSubscriptions() string { return In(i18n.Locale()).StationSubscriptions() }
+
+// StationSubscriptions says "Subscriptions"
+// in the language of msgs.
+func (msgs Messages) StationSubscriptions() string {
+	return Catalog.Format(msgs.locale, "stationSubscriptions", nil)
+}
+
+// SubscribePlaylist says "Subscribe M3U"
+// in the language the app shows.
+func SubscribePlaylist() string { return In(i18n.Locale()).SubscribePlaylist() }
+
+// SubscribePlaylist says "Subscribe M3U"
+// in the language of msgs.
+func (msgs Messages) SubscribePlaylist() string {
+	return Catalog.Format(msgs.locale, "subscribePlaylist", nil)
+}
+
+// SubscribePlaylistTitle says "Subscribe to M3U playlist"
+// in the language the app shows.
+func SubscribePlaylistTitle() string { return In(i18n.Locale()).SubscribePlaylistTitle() }
+
+// SubscribePlaylistTitle says "Subscribe to M3U playlist"
+// in the language of msgs.
+func (msgs Messages) SubscribePlaylistTitle() string {
+	return Catalog.Format(msgs.locale, "subscribePlaylistTitle", nil)
+}
+
+// PlaylistURL says "Playlist URL (http:// or https://)"
+// in the language the app shows.
+func PlaylistURL() string { return In(i18n.Locale()).PlaylistURL() }
+
+// PlaylistURL says "Playlist URL (http:// or https://)"
+// in the language of msgs.
+func (msgs Messages) PlaylistURL() string {
+	return Catalog.Format(msgs.locale, "playlistURL", nil)
+}
+
+// PlaylistURLPlaceholder says "https://example.com/radio.m3u"
+// in the language the app shows.
+func PlaylistURLPlaceholder() string { return In(i18n.Locale()).PlaylistURLPlaceholder() }
+
+// PlaylistURLPlaceholder says "https://example.com/radio.m3u"
+// in the language of msgs.
+func (msgs Messages) PlaylistURLPlaceholder() string {
+	return Catalog.Format(msgs.locale, "playlistURLPlaceholder", nil)
+}
+
+// PlaylistPreview says "Preview"
+// in the language the app shows.
+func PlaylistPreview() string { return In(i18n.Locale()).PlaylistPreview() }
+
+// PlaylistPreview says "Preview"
+// in the language of msgs.
+func (msgs Messages) PlaylistPreview() string {
+	return Catalog.Format(msgs.locale, "playlistPreview", nil)
+}
+
+// PlaylistPreviewing says "Checking playlist…"
+// in the language the app shows.
+func PlaylistPreviewing() string { return In(i18n.Locale()).PlaylistPreviewing() }
+
+// PlaylistPreviewing says "Checking playlist…"
+// in the language of msgs.
+func (msgs Messages) PlaylistPreviewing() string {
+	return Catalog.Format(msgs.locale, "playlistPreviewing", nil)
+}
+
+// PlaylistSourceName says "Subscription name"
+// in the language the app shows.
+func PlaylistSourceName() string { return In(i18n.Locale()).PlaylistSourceName() }
+
+// PlaylistSourceName says "Subscription name"
+// in the language of msgs.
+func (msgs Messages) PlaylistSourceName() string {
+	return Catalog.Format(msgs.locale, "playlistSourceName", nil)
+}
+
+// PlaylistStationsFound says "{count, number} stations found"
+// in the language the app shows.
+func PlaylistStationsFound(count int) string { return In(i18n.Locale()).PlaylistStationsFound(count) }
+
+// PlaylistStationsFound says "{count, number} stations found"
+// in the language of msgs.
+func (msgs Messages) PlaylistStationsFound(count int) string {
+	return Catalog.Format(msgs.locale, "playlistStationsFound", map[string]any{"count": count})
+}
+
+// PlaylistAutoRefresh says "Auto-refresh daily (24h)"
+// in the language the app shows.
+func PlaylistAutoRefresh() string { return In(i18n.Locale()).PlaylistAutoRefresh() }
+
+// PlaylistAutoRefresh says "Auto-refresh daily (24h)"
+// in the language of msgs.
+func (msgs Messages) PlaylistAutoRefresh() string {
+	return Catalog.Format(msgs.locale, "playlistAutoRefresh", nil)
+}
+
+// PlaylistAutoRefreshHint says "Automatically checks for updates on startup and while running in the background. Turn off for manual refresh only."
+// in the language the app shows.
+func PlaylistAutoRefreshHint() string { return In(i18n.Locale()).PlaylistAutoRefreshHint() }
+
+// PlaylistAutoRefreshHint says "Automatically checks for updates on startup and while running in the background. Turn off for manual refresh only."
+// in the language of msgs.
+func (msgs Messages) PlaylistAutoRefreshHint() string {
+	return Catalog.Format(msgs.locale, "playlistAutoRefreshHint", nil)
+}
+
+// PlaylistSubscribeAction says "Subscribe"
+// in the language the app shows.
+func PlaylistSubscribeAction() string { return In(i18n.Locale()).PlaylistSubscribeAction() }
+
+// PlaylistSubscribeAction says "Subscribe"
+// in the language of msgs.
+func (msgs Messages) PlaylistSubscribeAction() string {
+	return Catalog.Format(msgs.locale, "playlistSubscribeAction", nil)
+}
+
+// PlaylistSubscribing says "Subscribing…"
+// in the language the app shows.
+func PlaylistSubscribing() string { return In(i18n.Locale()).PlaylistSubscribing() }
+
+// PlaylistSubscribing says "Subscribing…"
+// in the language of msgs.
+func (msgs Messages) PlaylistSubscribing() string {
+	return Catalog.Format(msgs.locale, "playlistSubscribing", nil)
+}
+
+// PlaylistAlreadyExistsNotice says "This playlist URL is already subscribed."
+// in the language the app shows.
+func PlaylistAlreadyExistsNotice() string { return In(i18n.Locale()).PlaylistAlreadyExistsNotice() }
+
+// PlaylistAlreadyExistsNotice says "This playlist URL is already subscribed."
+// in the language of msgs.
+func (msgs Messages) PlaylistAlreadyExistsNotice() string {
+	return Catalog.Format(msgs.locale, "playlistAlreadyExistsNotice", nil)
+}
+
+// PlaylistOpenExisting says "Open existing"
+// in the language the app shows.
+func PlaylistOpenExisting() string { return In(i18n.Locale()).PlaylistOpenExisting() }
+
+// PlaylistOpenExisting says "Open existing"
+// in the language of msgs.
+func (msgs Messages) PlaylistOpenExisting() string {
+	return Catalog.Format(msgs.locale, "playlistOpenExisting", nil)
+}
+
+// PlaylistAllSources says "All sources"
+// in the language the app shows.
+func PlaylistAllSources() string { return In(i18n.Locale()).PlaylistAllSources() }
+
+// PlaylistAllSources says "All sources"
+// in the language of msgs.
+func (msgs Messages) PlaylistAllSources() string {
+	return Catalog.Format(msgs.locale, "playlistAllSources", nil)
+}
+
+// PlaylistEmptyState says "No remote M3U playlists subscribed yet."
+// in the language the app shows.
+func PlaylistEmptyState() string { return In(i18n.Locale()).PlaylistEmptyState() }
+
+// PlaylistEmptyState says "No remote M3U playlists subscribed yet."
+// in the language of msgs.
+func (msgs Messages) PlaylistEmptyState() string {
+	return Catalog.Format(msgs.locale, "playlistEmptyState", nil)
+}
+
+// PlaylistEmptyHint says "Subscribe to an extended M3U playlist URL to keep your radio stations up to date automatically."
+// in the language the app shows.
+func PlaylistEmptyHint() string { return In(i18n.Locale()).PlaylistEmptyHint() }
+
+// PlaylistEmptyHint says "Subscribe to an extended M3U playlist URL to keep your radio stations up to date automatically."
+// in the language of msgs.
+func (msgs Messages) PlaylistEmptyHint() string {
+	return Catalog.Format(msgs.locale, "playlistEmptyHint", nil)
+}
+
+// PlaylistRefresh says "Refresh"
+// in the language the app shows.
+func PlaylistRefresh() string { return In(i18n.Locale()).PlaylistRefresh() }
+
+// PlaylistRefresh says "Refresh"
+// in the language of msgs.
+func (msgs Messages) PlaylistRefresh() string {
+	return Catalog.Format(msgs.locale, "playlistRefresh", nil)
+}
+
+// PlaylistRefreshing says "Refreshing…"
+// in the language the app shows.
+func PlaylistRefreshing() string { return In(i18n.Locale()).PlaylistRefreshing() }
+
+// PlaylistRefreshing says "Refreshing…"
+// in the language of msgs.
+func (msgs Messages) PlaylistRefreshing() string {
+	return Catalog.Format(msgs.locale, "playlistRefreshing", nil)
+}
+
+// PlaylistUnsubscribe says "Unsubscribe"
+// in the language the app shows.
+func PlaylistUnsubscribe() string { return In(i18n.Locale()).PlaylistUnsubscribe() }
+
+// PlaylistUnsubscribe says "Unsubscribe"
+// in the language of msgs.
+func (msgs Messages) PlaylistUnsubscribe() string {
+	return Catalog.Format(msgs.locale, "playlistUnsubscribe", nil)
+}
+
+// PlaylistUnsubscribeConfirm says "Unsubscribe from \"{name}\"? Favorited and played stations remain archived."
+// in the language the app shows.
+func PlaylistUnsubscribeConfirm(name string) string {
+	return In(i18n.Locale()).PlaylistUnsubscribeConfirm(name)
+}
+
+// PlaylistUnsubscribeConfirm says "Unsubscribe from \"{name}\"? Favorited and played stations remain archived."
+// in the language of msgs.
+func (msgs Messages) PlaylistUnsubscribeConfirm(name string) string {
+	return Catalog.Format(msgs.locale, "playlistUnsubscribeConfirm", map[string]any{"name": name})
+}
+
+// PlaylistLastSynced says "Updated {time}"
+// in the language the app shows.
+func PlaylistLastSynced(time_ string) string { return In(i18n.Locale()).PlaylistLastSynced(time_) }
+
+// PlaylistLastSynced says "Updated {time}"
+// in the language of msgs.
+func (msgs Messages) PlaylistLastSynced(time_ string) string {
+	return Catalog.Format(msgs.locale, "playlistLastSynced", map[string]any{"time": time_})
+}
+
+// PlaylistNeverSynced says "Not synced yet"
+// in the language the app shows.
+func PlaylistNeverSynced() string { return In(i18n.Locale()).PlaylistNeverSynced() }
+
+// PlaylistNeverSynced says "Not synced yet"
+// in the language of msgs.
+func (msgs Messages) PlaylistNeverSynced() string {
+	return Catalog.Format(msgs.locale, "playlistNeverSynced", nil)
+}
+
+// PlaylistSearchPlaceholder says "Search subscribed stations…"
+// in the language the app shows.
+func PlaylistSearchPlaceholder() string { return In(i18n.Locale()).PlaylistSearchPlaceholder() }
+
+// PlaylistSearchPlaceholder says "Search subscribed stations…"
+// in the language of msgs.
+func (msgs Messages) PlaylistSearchPlaceholder() string {
+	return Catalog.Format(msgs.locale, "playlistSearchPlaceholder", nil)
+}
+
+// PlaylistCountBadge says "{count, number} stations"
+// in the language the app shows.
+func PlaylistCountBadge(count int) string { return In(i18n.Locale()).PlaylistCountBadge(count) }
+
+// PlaylistCountBadge says "{count, number} stations"
+// in the language of msgs.
+func (msgs Messages) PlaylistCountBadge(count int) string {
+	return Catalog.Format(msgs.locale, "playlistCountBadge", map[string]any{"count": count})
+}
+
+// InactiveSubscriptionHint says "No longer in the subscribed playlist. You can still try playing this station."
+// in the language the app shows.
+func InactiveSubscriptionHint() string { return In(i18n.Locale()).InactiveSubscriptionHint() }
+
+// InactiveSubscriptionHint says "No longer in the subscribed playlist. You can still try playing this station."
+// in the language of msgs.
+func (msgs Messages) InactiveSubscriptionHint() string {
+	return Catalog.Format(msgs.locale, "inactiveSubscriptionHint", nil)
+}
+
+// PlaylistNotM3U says "URL does not point to a valid extended M3U playlist"
+// in the language the app shows.
+func PlaylistNotM3U() string { return In(i18n.Locale()).PlaylistNotM3U() }
+
+// PlaylistNotM3U says "URL does not point to a valid extended M3U playlist"
+// in the language of msgs.
+func (msgs Messages) PlaylistNotM3U() string {
+	return Catalog.Format(msgs.locale, "playlistNotM3U", nil)
+}
+
+// PlaylistIsHLS says "This looks like a single-station HLS stream, not a station list. Use Add station or Play URL instead."
+// in the language the app shows.
+func PlaylistIsHLS() string { return In(i18n.Locale()).PlaylistIsHLS() }
+
+// PlaylistIsHLS says "This looks like a single-station HLS stream, not a station list. Use Add station or Play URL instead."
+// in the language of msgs.
+func (msgs Messages) PlaylistIsHLS() string {
+	return Catalog.Format(msgs.locale, "playlistIsHLS", nil)
+}
+
+// PlaylistEmpty says "No playable HTTP(S) stations found in this playlist"
+// in the language the app shows.
+func PlaylistEmpty() string { return In(i18n.Locale()).PlaylistEmpty() }
+
+// PlaylistEmpty says "No playable HTTP(S) stations found in this playlist"
+// in the language of msgs.
+func (msgs Messages) PlaylistEmpty() string {
+	return Catalog.Format(msgs.locale, "playlistEmpty", nil)
+}
+
+// PlaylistTooLarge says "Playlist exceeds the maximum allowed size"
+// in the language the app shows.
+func PlaylistTooLarge() string { return In(i18n.Locale()).PlaylistTooLarge() }
+
+// PlaylistTooLarge says "Playlist exceeds the maximum allowed size"
+// in the language of msgs.
+func (msgs Messages) PlaylistTooLarge() string {
+	return Catalog.Format(msgs.locale, "playlistTooLarge", nil)
+}
+
+// PlaylistTooManyEntries says "Playlist exceeds the maximum allowed station count"
+// in the language the app shows.
+func PlaylistTooManyEntries() string { return In(i18n.Locale()).PlaylistTooManyEntries() }
+
+// PlaylistTooManyEntries says "Playlist exceeds the maximum allowed station count"
+// in the language of msgs.
+func (msgs Messages) PlaylistTooManyEntries() string {
+	return Catalog.Format(msgs.locale, "playlistTooManyEntries", nil)
+}
+
+// PlaylistTooManyRedirects says "Too many redirects while fetching playlist"
+// in the language the app shows.
+func PlaylistTooManyRedirects() string { return In(i18n.Locale()).PlaylistTooManyRedirects() }
+
+// PlaylistTooManyRedirects says "Too many redirects while fetching playlist"
+// in the language of msgs.
+func (msgs Messages) PlaylistTooManyRedirects() string {
+	return Catalog.Format(msgs.locale, "playlistTooManyRedirects", nil)
+}
+
+// PlaylistRedirectBlocked says "Redirect to a private or local address was blocked"
+// in the language the app shows.
+func PlaylistRedirectBlocked() string { return In(i18n.Locale()).PlaylistRedirectBlocked() }
+
+// PlaylistRedirectBlocked says "Redirect to a private or local address was blocked"
+// in the language of msgs.
+func (msgs Messages) PlaylistRedirectBlocked() string {
+	return Catalog.Format(msgs.locale, "playlistRedirectBlocked", nil)
+}
+
+// PlaylistAlreadySubscribed says "Already subscribed to this playlist URL"
+// in the language the app shows.
+func PlaylistAlreadySubscribed() string { return In(i18n.Locale()).PlaylistAlreadySubscribed() }
+
+// PlaylistAlreadySubscribed says "Already subscribed to this playlist URL"
+// in the language of msgs.
+func (msgs Messages) PlaylistAlreadySubscribed() string {
+	return Catalog.Format(msgs.locale, "playlistAlreadySubscribed", nil)
+}
+
+// PlaylistNotFound says "Subscription source not found"
+// in the language the app shows.
+func PlaylistNotFound() string { return In(i18n.Locale()).PlaylistNotFound() }
+
+// PlaylistNotFound says "Subscription source not found"
+// in the language of msgs.
+func (msgs Messages) PlaylistNotFound() string {
+	return Catalog.Format(msgs.locale, "playlistNotFound", nil)
+}
+
+// PlaylistFetchFailed says "Failed to fetch playlist"
+// in the language the app shows.
+func PlaylistFetchFailed() string { return In(i18n.Locale()).PlaylistFetchFailed() }
+
+// PlaylistFetchFailed says "Failed to fetch playlist"
+// in the language of msgs.
+func (msgs Messages) PlaylistFetchFailed() string {
+	return Catalog.Format(msgs.locale, "playlistFetchFailed", nil)
+}

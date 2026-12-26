@@ -22,6 +22,7 @@ import (
 	"radio-desktop/internal/icy"
 	"radio-desktop/internal/model"
 	"radio-desktop/internal/network"
+	"radio-desktop/internal/playlist"
 	"radio-desktop/internal/podcast"
 	"radio-desktop/internal/speech"
 	"radio-desktop/internal/store"
@@ -34,9 +35,10 @@ const defaultVolume = 80
 // Events pushed to the frontend. Subscribe with the generated client.
 var (
 	// EventICYMeta carries ICY name/genre/title of the playing stream.
-	EventICYMeta             = mygo.NewEvent[PlaybackMeta]("icyMeta")
-	EventSyncStarted         = mygo.NewEvent[bool]("syncStarted")
-	EventRadioLibraryChanged = mygo.NewEvent[RadioLibraryChange]("radioLibraryChanged")
+	EventICYMeta               = mygo.NewEvent[PlaybackMeta]("icyMeta")
+	EventSyncStarted           = mygo.NewEvent[bool]("syncStarted")
+	EventRadioLibraryChanged   = mygo.NewEvent[RadioLibraryChange]("radioLibraryChanged")
+	EventStationSourcesChanged = mygo.NewEvent[string]("stationSourcesChanged")
 	// EventSyncProgress reports catalog sync page progress.
 	EventSyncProgress = mygo.NewEvent[directory.Progress]("syncProgress")
 	// EventSyncDone fires when a sync finishes (Error == "" on success).
@@ -100,11 +102,18 @@ type Service struct {
 	closeOnce sync.Once
 	mediaOff  func()
 
-	store      *store.Store
-	dir        *directory.Client
-	np         *nowPlaying
-	network    *network.Session
-	networkCfg network.Config
+	store           *store.Store
+	dir             *directory.Client
+	np              *nowPlaying
+	network         *network.Session
+	networkCfg      network.Config
+	playlistFetcher *playlist.Fetcher
+
+	sourceMu           sync.Mutex
+	sourceFlights      map[string]*sourceRefreshFlight
+	sourceLastAttempt  map[string]time.Time
+	sourceInitDelay    time.Duration
+	sourceTickInterval time.Duration
 
 	dataDir       string
 	podcastClient *podcast.Client
@@ -895,7 +904,7 @@ func hostOf(rawURL string) string {
 
 func validSource(source string) bool {
 	switch source {
-	case "all", "favorites", "history", "custom",
+	case "all", "favorites", "history", "custom", "subscriptions",
 		"podcast-subscriptions", "podcast-discover", "podcast-library", "podcast-queue", "podcast-downloads", "podcast-local":
 		return true
 	}

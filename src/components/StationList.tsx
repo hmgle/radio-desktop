@@ -77,7 +77,7 @@ export const StationRow = memo(function StationRow(props: {
         <p title={station.name} className={`truncate text-sm ${active ? "font-medium text-[var(--accent)]" : ""}`}>
           {station.name}
           {station.inactive && (
-            <span title={m.inactiveHint()} className="ml-2 inline-block rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-normal text-amber-700 dark:text-amber-400">
+            <span title={station.sourceId ? m.inactiveSubscriptionHint() : m.inactiveHint()} className="ml-2 inline-block rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-normal text-amber-700 dark:text-amber-400">
               {m.inactiveStation()}
             </span>
           )}
@@ -173,10 +173,10 @@ export function StationList() {
   const tag = useRadio((s) => s.tag);
   const minBitrate = useRadio((s) => s.minBitrate);
   const sort = useRadio((s) => s.sort);
-  const random = sort === "random" && source !== "history";
+  const random = sort === "random" && source !== "history" && source !== "subscriptions";
   const searchError = useRadio((s) => s.searchError);
   const clearSearch = useRadio((s) => s.clearSearch);
-  const filtered = !!(query || country || language || tag || minBitrate);
+  const filtered = source === "subscriptions" ? Boolean(query) : Boolean(query || country || language || tag || minBitrate);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [selectedIdx, setSelectedIdx] = useState(-1);
@@ -231,7 +231,9 @@ export function StationList() {
         ? m.emptyFavorites()
         : source === "history"
           ? m.emptyHistory()
-          : m.emptyCustom();
+          : source === "subscriptions"
+            ? m.playlistEmptyState()
+            : m.emptyCustom();
 
   const activeDescendant =
     selectedIdx >= 0 && items[selectedIdx] ? `station-opt-${items[selectedIdx]!.stationuuid}` : undefined;

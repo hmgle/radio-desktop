@@ -163,7 +163,7 @@ flowchart TB
   Player -->|Offline| LocalFS["Loopback\nRange Server"]
 
   Relay --> Transport
-  Svc --> GoJobs["ICY · Directory\nPodcast · Updater"]
+  Svc --> GoJobs["ICY · Directory\nPlaylist · Podcast · Updater"]
   GoJobs --> Transport
   Transport --> Upstream
   LocalFS --> Disk[("Offline Audio")]
@@ -188,7 +188,7 @@ flowchart TB
   OverlayGo -->|EventCaptionFrame| OverlayWin["Desktop Caption Overlay"]
 ```
 
-Structured metadata lives in SQLite (`radio.db`, schema v6); downloaded audio (`podcasts/`), transcript caches (`podcasts/transcripts/`), translation caches (`podcasts/translations/`), speech assets (`speech/`), and offline translation models (`translation/`) live separately on disk. Native `sherpa-onnx` + Silero VAD inference runs in an isolated subprocess (`--speech-worker` or macOS `cmd/radio-speech-worker`), and offline subtitle translation runs in an isolated Rust subprocess (`rust/radio-translate-worker`, bundled under `resources/<goos>-<goarch>/bin/`) so native faults never crash the GUI.
+Structured metadata lives in SQLite (`radio.db`, schema v7); downloaded audio (`podcasts/`), transcript caches (`podcasts/transcripts/`), translation caches (`podcasts/translations/`), speech assets (`speech/`), and offline translation models (`translation/`) live separately on disk. Native `sherpa-onnx` + Silero VAD inference runs in an isolated subprocess (`--speech-worker` or macOS `cmd/radio-speech-worker`), and offline subtitle translation runs in an isolated Rust subprocess (`rust/radio-translate-worker`, bundled under `resources/<goos>-<goarch>/bin/`) so native faults never crash the GUI.
 
 ### Background control, MCP, Agent Skills, and deep links
 
@@ -217,18 +217,19 @@ See `internal/control/methods.go` for the authoritative RPC/capability/MCP/timeo
 | --- | --- |
 | `main.go` | Early CLI/MCP/worker dispatch, single-instance lock, lifecycle, native menus, tray, global shortcuts, system media integration |
 | `cmd/radio-speech-worker/` | Isolated macOS helper binary for Hardened Runtime `sherpa-onnx` library loading |
-| `internal/app` | Bound application service, preferences, playback sessions, podcasts, live subtitles, caption overlay, storage governance, control bridge, deep links, updates, power/sleep/recovery |
+| `internal/app` | Bound application service, preferences, playback sessions, M3U playlist subscriptions, podcasts, live subtitles, caption overlay, storage governance, control bridge, deep links, updates, power/sleep/recovery |
 | `internal/buildinfo` | Shared package version and HTTP User-Agent from the embedded MyGo configuration |
 | `internal/control` | User-private local IPC server/client, `ctl`/`radioctl` CLI, stdio MCP bridge, JSON protocol and error codes |
 | `internal/media` | Audio header and HTTP Content-Range checks shared by playback and downloads |
 | `internal/model` | Shared station, podcast, download, transcript, and storage summary types |
 | `internal/directory` | Radio Browser discovery, failover, bootstrap, catalog synchronization |
+| `internal/playlist` | Remote extended M3U playlist fetcher, content-based parser, single-station HLS detection, and per-source 1:1 station matcher |
 | `internal/podcast` | RSS/Atom parser, Apple Podcasts directory, OPML 2.0, chapters/transcripts, progressive transcription, offline downloads, refresh scheduler |
 | `internal/speech` | Isolated `sherpa-onnx` + Silero VAD worker, SHA-256 runtime/model downloads, pure-Go audio window decoding with optional FFmpeg fallback |
 | `internal/translate` | Offline Mozilla Firefox Translations model manifest/downloads (`zstd` + dual SHA-256), CPU ISA worker selection, isolated Rust worker management, and per-cue translation cache |
 | `rust/radio-translate-worker/` | Isolated native Rust translation subprocess wrapping `fxtranslate 0.5.0` (portable + optional SIMD builds, full vocabulary) |
 | `internal/network` | Proxy routing, signed HTTP/HLS relay, authenticated loopback Range file server |
-| `internal/store` | SQLite (`schema v6`) catalog (FTS5 trigram search), podcast tables, `local_audio_items` table, queries, favorites, history, preferences |
+| `internal/store` | SQLite (`schema v7`) catalog (FTS5 trigram search), `station_sources` table, podcast tables, `local_audio_items` table, queries, favorites, history, preferences |
 | `internal/icy` | ICY track title/artwork parsing and reconnects |
 | `internal/liveaudio` | Delayed live radio single-connection ingest (pure-Go MP3 with inline ICY demux and FFmpeg fallback), 48 kHz PCM ring buffer, FIR downsampler, and `mygo/audio` delayed player |
 | `internal/audio` | Linux application volume isolation |
