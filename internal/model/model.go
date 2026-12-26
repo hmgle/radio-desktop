@@ -33,9 +33,13 @@ type Station struct {
 	HLS        uint8  `json:"hls"`
 	Votes      uint64 `json:"votes"`
 	ClickCount uint64 `json:"clickcount"`
-	Custom     bool   `json:"custom"`
-	Favorite   bool   `json:"favorite"`
-	Inactive   bool   `json:"inactive"` // absent from the latest directory, not a playback failure
+	Custom      bool   `json:"custom"`
+	Favorite    bool   `json:"favorite"`
+	Inactive    bool   `json:"inactive"` // absent from the latest directory or source, not a playback failure
+	SourceID    string `json:"sourceId,omitempty"`
+	SourceOrder int    `json:"sourceOrder,omitempty"`
+	SourceTvgID string `json:"sourceTvgId,omitempty"`
+	SourceGroup string `json:"sourceGroup,omitempty"`
 }
 
 // StreamCandidates lists playable URLs in priority order: resolved URL,
