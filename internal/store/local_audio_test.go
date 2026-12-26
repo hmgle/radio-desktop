@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -38,7 +39,7 @@ func TestSchemaV5ToV6MigrationAndDowngradeRejection(t *testing.T) {
 		t.Fatalf("local_audio_items missing after migration: %q %v", tbl, err)
 	}
 	// Simulate an older app rejecting a newer schema version.
-	if _, err := st.db.Exec("PRAGMA user_version = 7"); err != nil {
+	if _, err := st.db.Exec(fmt.Sprintf("PRAGMA user_version = %d", currentSchemaVersion+1)); err != nil {
 		st.Close()
 		t.Fatal(err)
 	}

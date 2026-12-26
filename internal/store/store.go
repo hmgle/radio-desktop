@@ -52,8 +52,9 @@ type SearchRequest struct {
 	Language   string `json:"language"` // lower-case token, exact match
 	Tag        string `json:"tag"`      // lower-case token, exact match
 	MinBitrate uint32 `json:"minBitrate"`
-	Sort       string `json:"sort"`   // popularity|votes|name|bitrate|random
-	Source     string `json:"source"` // all|favorites|history|custom
+	Sort       string `json:"sort"`               // popularity|votes|name|bitrate|random
+	Source     string `json:"source"`             // all|favorites|history|custom|subscriptions
+	SourceID   string `json:"sourceId,omitempty"` // optional filter when Source == "subscriptions"
 	Limit      int    `json:"limit"`
 	Offset     int    `json:"offset"`
 }
@@ -206,7 +207,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS stations_fts USING fts5(
 );
 `
 
-const currentSchemaVersion = 6
+const currentSchemaVersion = 7
 
 type tokenFacetIndex struct {
 	facets  []Facet // sorted by Count DESC, Value ASC
@@ -411,7 +412,7 @@ func stationRevision(ctx context.Context, tx *sql.Tx) (int64, error) {
 }
 
 func loadActiveRowIDs(ctx context.Context, tx *sql.Tx) ([]int64, error) {
-	rows, err := tx.QueryContext(ctx, "SELECT rowid FROM stations WHERE active = 1")
+	rows, err := tx.QueryContext(ctx, "SELECT rowid FROM stations WHERE active = 1 AND source_id = ''")
 	if err != nil {
 		return nil, err
 	}
@@ -560,6 +561,11 @@ func migrate(db *sql.DB) error {
 				return err
 			}
 		}
+		if version < 7 {
+			if err := migrateStationSources(tx); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", currentSchemaVersion)); err != nil {
 			return err
 		}
@@ -635,7 +641,7 @@ func (s *Store) SearchContext(ctx context.Context, req SearchRequest) (SearchRes
 		picked := sampleDistinctRowIDs(ids, k)
 		placeholders, args := inPlaceholdersInt64(picked)
 		rows, err := tx.QueryContext(ctx,
-			"SELECT rowid, json, (SELECT COUNT(*) FROM favorites f WHERE f.uuid = stations.uuid), active FROM stations WHERE rowid IN ("+placeholders+") AND +active = 1",
+			"SELECT rowid, json, (SELECT COUNT(*) FROM favorites f WHERE f.uuid = stations.uuid), active FROM stations WHERE rowid IN ("+placeholders+") AND +active = 1 AND source_id = ''",
 			args...)
 		if err != nil {
 			return SearchResult{}, err
@@ -865,6 +871,10 @@ func searchWhereWithRowIDs(req SearchRequest, rowIDs []int64) (string, []any) {
 	} else {
 		conds = append(conds, sourceCondition(req.Source))
 	}
+	if req.Source == "subscriptions" && strings.TrimSpace(req.SourceID) != "" {
+		conds = append(conds, "stations.source_id = ?")
+		args = append(args, strings.TrimSpace(req.SourceID))
+	}
 	if req.Query != "" {
 		if needle := strings.ToLower(strings.TrimSpace(req.Query)); needle != "" {
 			conds = append(conds, "instr(stations.search, ?) > 0")
@@ -898,9 +908,11 @@ func sourceCondition(source string) string {
 	case "history":
 		return "stations.uuid IN (SELECT uuid FROM history)"
 	case "custom":
-		return "stations.active = 1 AND stations.custom = 1"
+		return "stations.active = 1 AND stations.custom = 1 AND stations.source_id = ''"
+	case "subscriptions":
+		return "stations.active = 1 AND stations.source_id <> ''"
 	default:
-		return "stations.active = 1"
+		return "stations.active = 1 AND stations.source_id = ''"
 	}
 }
 
@@ -908,6 +920,9 @@ func searchOrder(req SearchRequest) string {
 	if req.Source == "history" {
 		return "ORDER BY (SELECT MAX(played_at) FROM history h WHERE h.uuid = stations.uuid) DESC, " +
 			"(SELECT id FROM history h WHERE h.uuid = stations.uuid ORDER BY played_at DESC, id DESC LIMIT 1) DESC"
+	}
+	if req.Source == "subscriptions" && (req.Sort == "" || req.Sort == "popularity") {
+		return "ORDER BY stations.source_id ASC, stations.source_order ASC, stations.name COLLATE NOCASE"
 	}
 	switch req.Sort {
 	case "votes":
@@ -1154,7 +1169,7 @@ func (s *Store) FindStationByStreamURL(rawURL string) (model.Station, bool, erro
 	rows, err := s.db.Query(
 		"SELECT json, (SELECT COUNT(*) FROM favorites f WHERE f.uuid = stations.uuid) FROM stations "+
 			"WHERE active = 1 AND (json_extract(json, '$.url') = ? OR json_extract(json, '$.url_resolved') = ?) "+
-			"ORDER BY custom ASC, uuid ASC LIMIT 1",
+			"ORDER BY (source_id <> '') ASC, custom ASC, uuid ASC LIMIT 1",
 		needle, needle,
 	)
 	if err != nil {
@@ -1191,14 +1206,14 @@ func (s *Store) RemoveCustomStation(uuid string) error {
 
 	var rowID int64
 	var oldSearch string
-	err = tx.QueryRow("SELECT rowid, search FROM stations WHERE uuid = ? AND custom = 1", uuid).Scan(&rowID, &oldSearch)
+	err = tx.QueryRow("SELECT rowid, search FROM stations WHERE uuid = ? AND custom = 1 AND source_id = ''", uuid).Scan(&rowID, &oldSearch)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrCustomStationNotFound
 	}
 	if err != nil {
 		return err
 	}
-	res, err := tx.Exec("DELETE FROM stations WHERE uuid = ? AND custom = 1", uuid)
+	res, err := tx.Exec("DELETE FROM stations WHERE uuid = ? AND custom = 1 AND source_id = ''", uuid)
 	if err != nil {
 		return err
 	}
@@ -1247,7 +1262,7 @@ func (s *Store) CountriesPage(ctx context.Context, prefix, source string, limit,
 		// Keep distinct names for a code separate until after prefix filtering.
 		pairs, err := s.countries.get(ctx, tx, func() ([]Facet, error) {
 			return scanFacets(tx.QueryContext(ctx, `SELECT country, countryname, COUNT(*) FROM stations
-				WHERE active = 1 AND country <> '' GROUP BY country, countryname ORDER BY country, countryname`))
+				WHERE active = 1 AND source_id = '' AND country <> '' GROUP BY country, countryname ORDER BY country, countryname`))
 		})
 		if err != nil {
 			return nil, err
@@ -1370,8 +1385,10 @@ func (s *Store) tokenFacets(ctx context.Context, table, column, prefix, source s
 			cache = &s.languages
 		}
 		idx, err := cache.get(ctx, tx, func() (tokenFacetIndex, error) {
-			q := "SELECT " + column + ", " + column + ", COUNT(DISTINCT uuid) n FROM " + table +
-				" WHERE " + column + " <> '' GROUP BY " + column + " ORDER BY n DESC, " + column
+			q := "SELECT t." + column + ", t." + column + ", COUNT(DISTINCT t.uuid) n FROM " + table + " t " +
+				"JOIN stations s ON s.uuid = t.uuid " +
+				"WHERE s.active = 1 AND s.source_id = '' AND t." + column + " <> '' " +
+				"GROUP BY t." + column + " ORDER BY n DESC, t." + column
 			facets, err := scanFacets(tx.QueryContext(ctx, q))
 			return buildTokenFacetIndex(facets), err
 		})
@@ -1475,10 +1492,10 @@ func (s *Store) SetMeta(key, value string) error {
 	return err
 }
 
-// CatalogSize returns the number of active catalog (non-custom) stations.
+// CatalogSize returns the number of active catalog (non-custom, non-subscribed) stations.
 func (s *Store) CatalogSize() (int, error) {
 	var n int
-	err := s.db.QueryRow("SELECT COUNT(*) FROM stations WHERE active = 1 AND custom = 0").Scan(&n)
+	err := s.db.QueryRow("SELECT COUNT(*) FROM stations WHERE active = 1 AND custom = 0 AND source_id = ''").Scan(&n)
 	return n, err
 }
 
@@ -1600,17 +1617,18 @@ func (s *Store) PublishCatalogContext(ctx context.Context, stations []model.Stat
 
 	// Perform shrink check inside the write transaction to avoid TOCTOU races.
 	var prev int
-	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM stations WHERE active = 1 AND custom = 0").Scan(&prev); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM stations WHERE active = 1 AND custom = 0 AND source_id = ''").Scan(&prev); err != nil {
 		return err
 	}
 	if prev > 0 && len(uniq) == 0 || prev > 1000 && len(uniq) < prev*3/4 {
 		return fmt.Errorf("%w: previous %d, incoming %d", ErrShrink, prev, len(uniq))
 	}
 
-	// Snapshot existing non-custom stations so warm re-publishes only touch
-	// added, changed, or delisted rows instead of rewriting all 30k-50k rows.
+	// Snapshot existing non-custom directory stations (including inactive rows) so
+	// warm re-publishes only touch added, changed, or delisted rows instead of
+	// rewriting all 30k-50k rows.
 	existing := make(map[string]existingStationState, prev)
-	rows, err := tx.QueryContext(ctx, "SELECT uuid, rowid, active, search, json FROM stations WHERE custom = 0")
+	rows, err := tx.QueryContext(ctx, "SELECT uuid, rowid, active, search, json FROM stations WHERE custom = 0 AND source_id = ''")
 	if err != nil {
 		return err
 	}
@@ -1699,7 +1717,7 @@ func (s *Store) PublishCatalogContext(ctx context.Context, stations []model.Stat
 
 	// Deactivate delisted stations and remove their active facet tokens.
 	if len(delisted) > 0 {
-		if err := execBatchedIDs(ctx, tx, "UPDATE stations SET active = 0 WHERE custom = 0 AND uuid IN (", ")", delisted); err != nil {
+		if err := execBatchedIDs(ctx, tx, "UPDATE stations SET active = 0 WHERE custom = 0 AND source_id = '' AND uuid IN (", ")", delisted); err != nil {
 			return err
 		}
 		for _, table := range []string{"station_lang", "station_tag"} {
@@ -1728,10 +1746,10 @@ func (s *Store) PublishCatalogContext(ctx context.Context, stations []model.Stat
 					return err
 				}
 			}
-			if _, err := tx.ExecContext(ctx, "DELETE FROM station_lang WHERE uuid IN (SELECT uuid FROM stations WHERE custom = 0)"); err != nil {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM station_lang WHERE uuid IN (SELECT uuid FROM stations WHERE custom = 0 AND source_id = '')"); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, "DELETE FROM station_tag WHERE uuid IN (SELECT uuid FROM stations WHERE custom = 0)"); err != nil {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM station_tag WHERE uuid IN (SELECT uuid FROM stations WHERE custom = 0 AND source_id = '')"); err != nil {
 				return err
 			}
 			langPairs := make([]facetPair, 0, len(order)*2)
