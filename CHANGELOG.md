@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.11.0 — 2026-12-26
+
+### 远程 M3U 电台列表订阅与播客发现 Top 200 渐进榜单
+
+- **远程扩展 M3U 电台列表订阅与每日自动更新（SQLite schema v7）**：
+  - 侧栏「电台」新增 **电台订阅** 视图，支持订阅远程 HTTP(S) 扩展 M3U 电台列表（按内容识别，兼容 `.txt` 或无后缀地址），自动识别并拒绝单台 HLS 清单并引导改用「添加电台」或「播放链接」。
+  - 订阅前预览支持编辑源名称、查看解析到的有效电台数与开关 **每 24 小时自动更新**（默认开启，支持按源独立关闭与手动刷新），重复订阅同一 URL 自动定位到已有源；遵循应用网络代理策略、阻止公网地址重定向至本机/内网，且不预抓条目音频流或 EPG。
+  - 新增 `station_sources` 表及订阅归属字段（`schema v7`），保留原始列表顺序、台标、`tvg-id` 与分组信息，按源 1:1 匹配更新并去重相同条目，与 Radio Browser 发现目录及目录同步严格隔离；列表下架或退订后自动保留已收藏与收听过的电台作为可搜索归档记录。
+- **播客发现页 Top 200 热门榜单渐进加载与浏览增强**：
+  - 将 Apple Podcasts 地区与 19 个分类榜单后端快照上限从 100 扩展至 **Top 200**（复用现有内存缓存并保留原始排名与跳号语义；CLI / MCP `podcasts.charts` 保持既有 `1..100` 参数契约不变）。
+  - 热门榜单采用每批 24 条的 `IntersectionObserver` 自动渐进滚动加载 +「加载更多」按钮兜底，支持短榜（如不足 200 条）与空榜清晰状态提示及封面图片懒加载；「随便看看」改为基于 Top 200 候选池单轮一次洗牌、每次追加 12 个不重复节目并支持「重新洗牌」。
+  - 新增 **排名区间快速跳转**（如 `1–50`、`51–100`、`101–150`、`151–200`，短榜按实际最高排名截断）、**「隐藏已订阅」开关**（全部隐藏时提供恢复入口）与滚动后的悬浮 **「回到顶部」** 按钮；进入未订阅内联详情、已订阅节目页或切换侧栏再返回发现页时，自动恢复已展开数量、滚动位置（跨响应式列数断点时按锚点对齐）与键盘焦点，并消除外部订阅同步竞态。
+
+**Summary** — Adds remote extended M3U radio playlist subscriptions with daily auto-refresh (SQLite `schema v7`, strict isolation from Radio Browser sync, and archive preservation for favorited/played stations) and upgrades Podcast Discover regional/category charts to Apple's Top 200 with progressive 24-item scroll loading, single-shuffle 12-item Surprise Me batches, rank range quick jumps, a Hide subscribed toggle, scroll/focus restoration on return from show details, and race-free external subscription synchronization (keeping CLI/MCP `1..100` contracts unchanged).
+
+### 升级前请注意
+
+- **数据库单向升级（schema v7）**：首次启动 `0.11.0` 会自动将 `radio.db` 升级至 **schema v7**（新增 `station_sources` 表及电台订阅字段）。**旧版 Radio Desktop（`0.10.1` / schema v6 及更早版本）将拒绝打开已升级的 v7 数据库**。如需保留回退能力，请在升级前完全退出应用，按[备份说明](https://github.com/hmgle/radio-desktop/blob/v0.11.0/docs/user-guide.zh-CN.md)备份整个数据目录。
+
+**Before upgrading** — First launch of `0.11.0` automatically migrates `radio.db` to **schema v7** (adding `station_sources` and subscription columns). This is a **one-way upgrade**: earlier versions (`0.10.1` / schema v6 and older) refuse to open an upgraded schema v7 database. Quit the app and [back up the entire data directory](https://github.com/hmgle/radio-desktop/blob/v0.11.0/docs/user-guide.md) beforehand to preserve downgrade capability.
+
+### 验证范围
+
+- 本地完成 Go 格式化、`CGO_ENABLED=0 go vet ./...`、`go tool mygo vet .`、Linux 侧 `darwin/arm64`、`darwin/amd64`、`windows/amd64` 跨平台编译校验、全量 Go 单元测试（含一致性校验与受影响包 `-race` 竞态回归）、Rust 翻译 Worker 测试（`--locked`）、发布元数据与说明提取校验（`tools/release`），以及前端 `bun run lint`（0 warning）、`bun run typecheck`、`bun run test`（43 个测试文件）与 `bun run build:web`；四平台（Linux x86_64、macOS arm64/amd64、Windows x64）打包与发布产物由 GitHub Actions `Release draft` 执行，Linux 桌面冒烟测试由 `Desktop smoke test` 执行。Windows 本地控制传输暂未实现，Windows 安装程序未签名，macOS 未配置 Developer ID 签名与公证，macOS/Windows 实机安装包、桌面多宽度缩放回位及跨版本应用内更新仍建议升级后实机确认。
+
 ## 0.10.1 — 2026-12-25
 
 ### 修复桌面 GUI 启动环境下直播电台字幕 FFmpeg 路径解析
