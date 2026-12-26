@@ -1188,6 +1188,62 @@ export interface Messages {
    */
   podcastAllCategories(): string;
   /**
+   * `{count, plural, one {# show} other {# shows}}`
+   */
+  podcastChartsTotal(count: number): string;
+  /**
+   * `Showing {shown, number} of {total, number}`
+   */
+  podcastChartsShownProgress(shown: number, total: number): string;
+  /**
+   * `Load more`
+   */
+  podcastChartsLoadMore(): string;
+  /**
+   * `Showing all {count, plural, one {# show} other {# shows}} in this chart`
+   */
+  podcastChartsAllShown(count: number): string;
+  /**
+   * `No chart entries available for this region and category. Try another category or region.`
+   */
+  podcastChartsEmpty(): string;
+  /**
+   * `Explored {shown, number} of {total, number} in this round`
+   */
+  podcastRandomExplored(shown: number, total: number): string;
+  /**
+   * `Show {count, number} more`
+   */
+  podcastRandomLoadMore(count: number): string;
+  /**
+   * `Reshuffle`
+   */
+  podcastRandomReshuffle(): string;
+  /**
+   * `You've seen all {count, number} shows in this round.`
+   */
+  podcastRandomExhausted(count: number): string;
+  /**
+   * `Back to top`
+   */
+  podcastBackToTop(): string;
+  /**
+   * `Hide subscribed`
+   */
+  podcastHideSubscribed(): string;
+  /**
+   * `All {count, number} shows in this chart are already subscribed.`
+   */
+  podcastAllSubscribedHidden(count: number): string;
+  /**
+   * `Show subscribed`
+   */
+  podcastShowSubscribed(): string;
+  /**
+   * `Jump to rank`
+   */
+  podcastChartJumpTo(): string;
+  /**
    * `Region`
    */
   podcastRegion(): string;
@@ -3137,6 +3193,20 @@ const catalog = createCatalog<Messages>({
     "podcastTopCharts": [],
     "podcastSurpriseMe": [],
     "podcastAllCategories": [],
+    "podcastChartsTotal": ["count"],
+    "podcastChartsShownProgress": ["shown", "total"],
+    "podcastChartsLoadMore": [],
+    "podcastChartsAllShown": ["count"],
+    "podcastChartsEmpty": [],
+    "podcastRandomExplored": ["shown", "total"],
+    "podcastRandomLoadMore": ["count"],
+    "podcastRandomReshuffle": [],
+    "podcastRandomExhausted": ["count"],
+    "podcastBackToTop": [],
+    "podcastHideSubscribed": [],
+    "podcastAllSubscribedHidden": ["count"],
+    "podcastShowSubscribed": [],
+    "podcastChartJumpTo": [],
     "podcastRegion": [],
     "podcastAutoRegion": [],
     "podcastInbox": [],
@@ -3847,6 +3917,20 @@ const catalog = createCatalog<Messages>({
       "podcastTopCharts": "Top charts",
       "podcastSurpriseMe": "Surprise me",
       "podcastAllCategories": "All categories",
+      "podcastChartsTotal": "{count, plural, one {# show} other {# shows}}",
+      "podcastChartsShownProgress": "Showing {shown, number} of {total, number}",
+      "podcastChartsLoadMore": "Load more",
+      "podcastChartsAllShown": "Showing all {count, plural, one {# show} other {# shows}} in this chart",
+      "podcastChartsEmpty": "No chart entries available for this region and category. Try another category or region.",
+      "podcastRandomExplored": "Explored {shown, number} of {total, number} in this round",
+      "podcastRandomLoadMore": "Show {count, number} more",
+      "podcastRandomReshuffle": "Reshuffle",
+      "podcastRandomExhausted": "You've seen all {count, number} shows in this round.",
+      "podcastBackToTop": "Back to top",
+      "podcastHideSubscribed": "Hide subscribed",
+      "podcastAllSubscribedHidden": "All {count, number} shows in this chart are already subscribed.",
+      "podcastShowSubscribed": "Show subscribed",
+      "podcastChartJumpTo": "Jump to rank",
       "podcastRegion": "Region",
       "podcastAutoRegion": "Auto",
       "podcastInbox": "Inbox",
@@ -4556,6 +4640,20 @@ const catalog = createCatalog<Messages>({
       "podcastTopCharts": "热门榜单",
       "podcastSurpriseMe": "随便看看",
       "podcastAllCategories": "全部分类",
+      "podcastChartsTotal": "共 {count, number} 个节目",
+      "podcastChartsShownProgress": "已显示 {shown, number} / {total, number}",
+      "podcastChartsLoadMore": "加载更多",
+      "podcastChartsAllShown": "已显示本榜全部 {count, number} 个节目",
+      "podcastChartsEmpty": "该地区与分类暂无榜单数据，试试切换其他分类或地区。",
+      "podcastRandomExplored": "本轮已探索 {shown, number} / {total, number}",
+      "podcastRandomLoadMore": "再看看 {count, number} 个",
+      "podcastRandomReshuffle": "重新洗牌",
+      "podcastRandomExhausted": "当前候选池的 {count, number} 个节目已全部看完。",
+      "podcastBackToTop": "回到顶部",
+      "podcastHideSubscribed": "隐藏已订阅",
+      "podcastAllSubscribedHidden": "本榜全部 {count, number} 个节目均已订阅。",
+      "podcastShowSubscribed": "显示已订阅",
+      "podcastChartJumpTo": "排名跳转",
       "podcastRegion": "地区",
       "podcastAutoRegion": "跟随语言",
       "podcastInbox": "收件箱",

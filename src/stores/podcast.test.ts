@@ -840,8 +840,73 @@ describe("podcast store", () => {
     expect(usePodcast.getState().discoverCountry).toBe("");
 
     await usePodcast.getState().loadCharts({ random: false });
-    expect(Service.podcastCharts).toHaveBeenCalledWith("", "", 50, false);
+    expect(Service.podcastCharts).toHaveBeenCalledWith("", "", 200, false);
     expect(usePodcast.getState().discoverCountry).toBe("");
+  });
+
+  it("manages Top 200 chart slicing, hide-subscribed clamping, scroll snapshot, and external feed sync on unrendered ranks", async () => {
+    const { Service } = await import("../mygo");
+    const { usePodcast, PODCAST_CHART_BATCH_SIZE, PODCAST_RANDOM_BATCH_SIZE } = await import("./podcast");
+
+    const chart200 = Array.from({ length: 200 }, (_, i) => ({
+      collectionId: String(1000 + i),
+      collectionName: `Chart Show ${i + 1}`,
+      artistName: `Host ${i + 1}`,
+      collectionViewUrl: `https://podcasts.apple.com/us/podcast/id${1000 + i}`,
+      chartRank: i + 1,
+    }));
+
+    vi.mocked(Service.podcastCharts).mockResolvedValueOnce({
+      country: "US",
+      random: false,
+      items: chart200,
+    });
+
+    await usePodcast.getState().loadCharts({ country: "US", category: "", random: false });
+    expect(Service.podcastCharts).toHaveBeenCalledWith("US", "", 200, false);
+    expect(usePodcast.getState().discoverItems).toHaveLength(200);
+    expect(usePodcast.getState().discoverChartVisibleCount).toBe(PODCAST_CHART_BATCH_SIZE);
+
+    // Progressive batch increment & rank jump ensureVisible.
+    usePodcast.getState().loadMoreDiscoverCharts();
+    expect(usePodcast.getState().discoverChartVisibleCount).toBe(PODCAST_CHART_BATCH_SIZE * 2);
+    usePodcast.getState().ensureDiscoverChartVisible(150);
+    expect(usePodcast.getState().discoverChartVisibleCount).toBe(150);
+
+    // Save scroll snapshot for current viewSeq.
+    const seq = usePodcast.getState().discoverViewSeq;
+    usePodcast.getState().saveDiscoverChartScroll({ viewSeq: seq, scrollTop: 1450, anchorId: "1149", containerWidth: 900 });
+    expect(usePodcast.getState().discoverChartScrollTop).toBe(1450);
+    expect(usePodcast.getState().discoverChartAnchorId).toBe("1149");
+
+    // External subscribe to rank #150 via loadFeeds({ syncDiscover: true }) annotates rank #150.
+    vi.mocked(Service.podcastListFeeds).mockResolvedValueOnce([
+      {
+        ...sampleFeed,
+        id: "feed-150",
+        url: "https://example.test/150.xml",
+        aliasUrls: ["https://podcasts.apple.com/us/podcast/id1149"],
+        subscribed: true,
+      },
+    ]);
+    await usePodcast.getState().loadFeeds({ syncDiscover: true });
+    expect(usePodcast.getState().discoverItems[149]?.localFeedId).toBe("feed-150");
+
+    // External unsubscribe clears localFeedId on rank #150.
+    vi.mocked(Service.podcastListFeeds).mockResolvedValueOnce([]);
+    await usePodcast.getState().loadFeeds({ syncDiscover: true });
+    expect(usePodcast.getState().discoverItems[149]?.localFeedId).toBeUndefined();
+
+    // Random mode requests 200 pool and resets visible count to 12 and clears scroll snapshot.
+    vi.mocked(Service.podcastCharts).mockResolvedValueOnce({
+      country: "US",
+      random: true,
+      items: chart200,
+    });
+    await usePodcast.getState().loadCharts({ country: "US", category: "", random: true });
+    expect(Service.podcastCharts).toHaveBeenLastCalledWith("US", "", 200, true);
+    expect(usePodcast.getState().discoverChartVisibleCount).toBe(PODCAST_RANDOM_BATCH_SIZE);
+    expect(usePodcast.getState().discoverChartScrollViewSeq).toBe(-1);
   });
 
   it("ignores stale search/charts retry callbacks after switching region or view, while preserving normal retry and country sync", async () => {

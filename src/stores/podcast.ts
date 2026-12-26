@@ -117,6 +117,10 @@ async function runSpeechOp(fn: () => Promise<unknown>): Promise<boolean> {
   }
 }
 
+export const PODCAST_CHART_LIMIT = 200;
+export const PODCAST_CHART_BATCH_SIZE = 24;
+export const PODCAST_RANDOM_BATCH_SIZE = 12;
+
 interface PodcastState {
   // Subscriptions & show detail
   feeds: PodcastFeed[];
@@ -162,6 +166,12 @@ interface PodcastState {
   discoverItems: PodcastDirectoryItem[];
   discoverSearch: PodcastSearchResult | null;
   discoverViewSeq: number;
+  discoverChartVisibleCount: number;
+  discoverChartScrollTop: number;
+  discoverChartScrollViewSeq: number;
+  discoverChartAnchorId: string;
+  discoverChartAnchorWidth: number;
+  discoverChartHideSubscribed: boolean;
   discoverLoading: boolean;
   discoverError: string;
   activeChannel: PodcastDirectoryChannel | null;
@@ -243,7 +253,7 @@ interface PodcastState {
 
   // Actions
   initListeners: () => void;
-  loadFeeds: (query?: string) => Promise<void>;
+  loadFeeds: (opts?: string | { query?: string; syncDiscover?: boolean }) => Promise<void>;
   setFeedsQuery: (q: string) => void;
   openShow: (feedId: string | null) => Promise<void>;
   loadShowEpisodes: (mode?: boolean | "preserve") => Promise<void>;
@@ -266,6 +276,15 @@ interface PodcastState {
 
   loadCategories: () => Promise<void>;
   loadCharts: (opts?: { country?: string; category?: string; random?: boolean }) => Promise<void>;
+  loadMoreDiscoverCharts: (step?: number) => void;
+  ensureDiscoverChartVisible: (minCount: number) => void;
+  setDiscoverChartHideSubscribed: (hide: boolean) => void;
+  saveDiscoverChartScroll: (snapshot: {
+    viewSeq: number;
+    scrollTop: number;
+    anchorId?: string;
+    containerWidth?: number;
+  }) => void;
   searchDirectory: (query: string, country?: string) => Promise<void>;
   openChannel: (channel: PodcastDirectoryChannel | null) => Promise<void>;
   openBrowseShow: (rawURL: string | null, fallbackURL?: string) => Promise<void>;
@@ -519,6 +538,35 @@ function removeFeedFromUrlMap(
     }
   }
   return next;
+}
+
+function reconcileShowListWithFeeds(
+  items: PodcastDirectoryItem[],
+  subscribedByUrlKey: Record<string, string>,
+  activeFeedIds: Set<string>,
+  allowClear: boolean,
+): PodcastDirectoryItem[] {
+  let changed = false;
+  const next = items.map((it) => {
+    let matchedId = "";
+    for (const k of expandPodcastUrlKeys([it.feedUrl, it.collectionViewUrl])) {
+      if (subscribedByUrlKey[k]) {
+        matchedId = subscribedByUrlKey[k]!;
+        break;
+      }
+    }
+    if (matchedId) {
+      if (it.localFeedId === matchedId) return it;
+      changed = true;
+      return { ...it, localFeedId: matchedId };
+    }
+    if (allowClear && it.localFeedId && !activeFeedIds.has(it.localFeedId)) {
+      changed = true;
+      return { ...it, localFeedId: undefined };
+    }
+    return it;
+  });
+  return changed ? next : items;
 }
 
 function browseShowUrlKeys(s: {
@@ -1029,6 +1077,12 @@ export const usePodcast = create<PodcastState>((set, get) => ({
   discoverItems: [],
   discoverSearch: null,
   discoverViewSeq: 0,
+  discoverChartVisibleCount: PODCAST_CHART_BATCH_SIZE,
+  discoverChartScrollTop: 0,
+  discoverChartScrollViewSeq: -1,
+  discoverChartAnchorId: "",
+  discoverChartAnchorWidth: 0,
+  discoverChartHideSubscribed: false,
   discoverLoading: false,
   discoverError: "",
   activeChannel: null,
@@ -1160,7 +1214,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
         Boolean(s.selectedFeedId) &&
         (reason === "feeds" || reason === "settings" || reason === "episodes" || isQueueChange || reason === "downloads");
       const reloadLibrary = reason === "episodes" || reason === "feeds" || isQueueChange || reason === "downloads";
-      if (reloadFeeds) void s.loadFeeds();
+      if (reloadFeeds) void s.loadFeeds({ syncDiscover: reason === "feeds" });
       if (reloadShow) void s.loadShowEpisodes("preserve");
       if (reloadLibrary) void s.loadLibrary("preserve");
       if (isQueueChange || reason === "episodes" || reason === "downloads" || reason === "feeds") void s.loadQueue();
@@ -1343,7 +1397,8 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       .catch(() => {});
   },
 
-  loadFeeds: async () => {
+  loadFeeds: async (opts) => {
+    const syncDiscover = typeof opts === "object" && opts !== null && Boolean(opts.syncDiscover);
     const seq = ++feedsLoadSeq;
     const startSeq = subMutationSeq;
     set({ feedsLoading: true });
@@ -1351,16 +1406,38 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       const rawFeeds = await Service.podcastListFeeds("");
       if (seq !== feedsLoadSeq) return;
       const feeds = filterUnsubscribedFeeds(rawFeeds, startSeq);
-      set({
-        feeds,
-        feedsLoading: false,
-        feedsLoaded: true,
-        subscribedByUrlKey: buildSubscribedByUrlKey(feeds, startSeq),
+      const subscribedByUrlKey = buildSubscribedByUrlKey(feeds, startSeq);
+      const activeFeedIds = new Set(feeds.filter((f) => f.subscribed).map((f) => f.id));
+      set((s) => {
+        if (!syncDiscover) {
+          return {
+            feeds,
+            feedsLoading: false,
+            feedsLoaded: true,
+            subscribedByUrlKey,
+          };
+        }
+        const allowClear = s.feedsLoaded || s.feeds.length > 0 || feeds.length > 0;
+        const discoverItems = reconcileShowListWithFeeds(s.discoverItems, subscribedByUrlKey, activeFeedIds, allowClear);
+        const activeChannelShows = reconcileShowListWithFeeds(
+          s.activeChannelShows,
+          subscribedByUrlKey,
+          activeFeedIds,
+          allowClear,
+        );
+        return {
+          feeds,
+          feedsLoading: false,
+          feedsLoaded: true,
+          subscribedByUrlKey,
+          discoverItems,
+          activeChannelShows,
+        };
       });
     } catch (e) {
       if (seq !== feedsLoadSeq) return;
       set({ feedsLoading: false });
-      notifyError(e, () => get().loadFeeds());
+      notifyError(e, () => get().loadFeeds(opts));
     }
   },
 
@@ -1663,6 +1740,7 @@ export const usePodcast = create<PodcastState>((set, get) => ({
     const category = opts?.category !== undefined ? opts.category : s.discoverCategory;
     const random = opts?.random ?? false;
     const viewSeq = s.discoverViewSeq + 1;
+    const initialVisible = random ? PODCAST_RANDOM_BATCH_SIZE : PODCAST_CHART_BATCH_SIZE;
     set({
       discoverCountry: country,
       discoverCategory: category,
@@ -1670,12 +1748,24 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       discoverItems: [],
       discoverSearch: null,
       discoverViewSeq: viewSeq,
+      discoverChartVisibleCount: initialVisible,
+      discoverChartScrollTop: 0,
+      discoverChartScrollViewSeq: -1,
+      discoverChartAnchorId: "",
+      discoverChartAnchorWidth: 0,
       discoverLoading: true,
       discoverError: "",
       ...EMPTY_CHANNEL_AND_BROWSE_STATE,
     });
     try {
-      const res = await callWithSignal(Service.podcastCharts, ctrl.signal, country, category, random ? 12 : 50, random);
+      const res = await callWithSignal(
+        Service.podcastCharts,
+        ctrl.signal,
+        country,
+        category,
+        PODCAST_CHART_LIMIT,
+        random,
+      );
       if (ctrl.signal.aborted) return;
       set({
         discoverItems: replaySubMutationsOnShows(res.items, startSeq),
@@ -1689,6 +1779,71 @@ export const usePodcast = create<PodcastState>((set, get) => ({
         return get().loadCharts({ country, category, random });
       });
     }
+  },
+
+  loadMoreDiscoverCharts: (step) => {
+    set((s) => {
+      if (s.discoverMode === "search") return s;
+      const available = s.discoverChartHideSubscribed
+        ? s.discoverItems.filter((it) => !it.localFeedId).length
+        : s.discoverItems.length;
+      if (s.discoverChartVisibleCount >= available) return s;
+      const batch = step ?? (s.discoverMode === "random" ? PODCAST_RANDOM_BATCH_SIZE : PODCAST_CHART_BATCH_SIZE);
+      return {
+        discoverChartVisibleCount: Math.min(available, s.discoverChartVisibleCount + Math.max(1, batch)),
+      };
+    });
+  },
+
+  ensureDiscoverChartVisible: (minCount) => {
+    set((s) => {
+      if (s.discoverMode === "search") return s;
+      const available = s.discoverChartHideSubscribed
+        ? s.discoverItems.filter((it) => !it.localFeedId).length
+        : s.discoverItems.length;
+      const target = Math.min(available, Math.max(s.discoverChartVisibleCount, minCount));
+      if (target <= s.discoverChartVisibleCount) return s;
+      return { discoverChartVisibleCount: target };
+    });
+  },
+
+  setDiscoverChartHideSubscribed: (hide) => {
+    set((s) => {
+      const batch = s.discoverMode === "random" ? PODCAST_RANDOM_BATCH_SIZE : PODCAST_CHART_BATCH_SIZE;
+      const available = hide ? s.discoverItems.filter((it) => !it.localFeedId).length : s.discoverItems.length;
+      return {
+        discoverChartHideSubscribed: hide,
+        discoverChartVisibleCount: Math.max(batch, Math.min(Math.max(available, batch), s.discoverChartVisibleCount)),
+      };
+    });
+  },
+
+  saveDiscoverChartScroll: ({ viewSeq, scrollTop, anchorId, containerWidth }) => {
+    set((s) => {
+      if (s.discoverViewSeq !== viewSeq || s.discoverMode === "search") return s;
+      const nextScrollTop = Math.max(0, scrollTop);
+      const nextAnchorId =
+        anchorId !== undefined
+          ? anchorId
+          : s.discoverChartScrollViewSeq === viewSeq
+            ? s.discoverChartAnchorId
+            : "";
+      const nextWidth = containerWidth ?? s.discoverChartAnchorWidth;
+      if (
+        s.discoverChartScrollViewSeq === viewSeq &&
+        s.discoverChartScrollTop === nextScrollTop &&
+        s.discoverChartAnchorId === nextAnchorId &&
+        s.discoverChartAnchorWidth === nextWidth
+      ) {
+        return s;
+      }
+      return {
+        discoverChartScrollViewSeq: viewSeq,
+        discoverChartScrollTop: nextScrollTop,
+        discoverChartAnchorId: nextAnchorId,
+        discoverChartAnchorWidth: nextWidth,
+      };
+    });
   },
 
   searchDirectory: async (query, country) => {
@@ -1713,6 +1868,10 @@ export const usePodcast = create<PodcastState>((set, get) => ({
       discoverItems: [],
       discoverSearch: null,
       discoverViewSeq: viewSeq,
+      discoverChartScrollTop: 0,
+      discoverChartScrollViewSeq: -1,
+      discoverChartAnchorId: "",
+      discoverChartAnchorWidth: 0,
       discoverLoading: true,
       discoverError: "",
       ...EMPTY_CHANNEL_AND_BROWSE_STATE,

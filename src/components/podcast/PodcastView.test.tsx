@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { StrictMode } from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   PodcastBookmark,
@@ -187,6 +187,12 @@ beforeEach(() => {
     discoverItems: [],
     discoverSearch: null,
     discoverViewSeq: 0,
+    discoverChartVisibleCount: 24,
+    discoverChartScrollTop: 0,
+    discoverChartScrollViewSeq: -1,
+    discoverChartAnchorId: "",
+    discoverChartAnchorWidth: 0,
+    discoverChartHideSubscribed: false,
     discoverMode: "charts",
     discoverLoading: false,
     discoverError: "",
@@ -699,7 +705,7 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Surprise me" }));
     expect(serviceMock.podcastCharts).toHaveBeenCalledTimes(1);
-    expect(serviceMock.podcastCharts).toHaveBeenLastCalledWith("", "", 12, true);
+    expect(serviceMock.podcastCharts).toHaveBeenLastCalledWith("", "", 200, true);
 
     // Switch away to Subscriptions and back to Discover while Surprise Me is still loading.
     act(() => {
@@ -1135,5 +1141,190 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
     await waitFor(() => {
       expect(serviceMock.podcastRefresh).toHaveBeenCalledWith(erroredFeed.id);
     });
+  });
+
+  it("progressively loads Top 200 charts via IntersectionObserver and Load more, supports rank jump, hide subscribed, and restores scroll position", async () => {
+    const observers: { cb: IntersectionObserverCallback; disconnect: ReturnType<typeof vi.fn> }[] = [];
+    const OriginalIO = globalThis.IntersectionObserver;
+    class MockIO implements IntersectionObserver {
+      readonly root = null;
+      readonly rootMargin = "";
+      readonly scrollMargin = "";
+      readonly thresholds = [0];
+      disconnect = vi.fn();
+      observe = vi.fn();
+      takeRecords = () => [];
+      unobserve = vi.fn();
+      constructor(cb: IntersectionObserverCallback) {
+        observers.push({ cb, disconnect: this.disconnect });
+      }
+    }
+    globalThis.IntersectionObserver = MockIO as unknown as typeof IntersectionObserver;
+
+    try {
+      const items200 = Array.from({ length: 200 }, (_, i) => ({
+        collectionId: String(2000 + i),
+        collectionName: `Top Show ${i + 1}`,
+        artistName: `Host ${i + 1}`,
+        artworkUrl: `https://cdn.example.test/art-${i + 1}.jpg`,
+        collectionViewUrl: `https://podcasts.apple.com/us/podcast/id${2000 + i}`,
+        chartRank: i + 1,
+        localFeedId: i === 0 || i === 104 ? `feed-${i + 1}` : undefined,
+      }));
+      serviceMock.podcastCharts.mockResolvedValueOnce({
+        country: "US",
+        random: false,
+        items: items200,
+      });
+      serviceMock.podcastPreview.mockResolvedValue({
+        feed: { ...sampleFeed, id: "", subscribed: false, title: "Top Show 102", url: "https://example.test/102.xml" },
+        subscriptionUrl: "https://podcasts.apple.com/us/podcast/id2101",
+        episodes: [],
+      });
+
+      useRadio.setState({ source: "podcast-discover" });
+      render(<PodcastView />);
+
+      // Initial render shows 24 of 200 with a single IPC request and lazy-loaded artwork.
+      await waitFor(() => expect(screen.getByText("Top Show 1")).toBeTruthy());
+      expect(serviceMock.podcastCharts).toHaveBeenCalledTimes(1);
+      expect(serviceMock.podcastCharts).toHaveBeenCalledWith("", "", 200, false);
+      expect(document.querySelectorAll("[data-chart-card-id]").length).toBe(24);
+      expect(screen.getByText("200 shows")).toBeTruthy();
+      expect(screen.getByText("Showing 24 of 200")).toBeTruthy();
+      const firstImg = document.querySelector("img") as HTMLImageElement;
+      expect(firstImg.getAttribute("loading")).toBe("lazy");
+      expect(firstImg.getAttribute("decoding")).toBe("async");
+
+      // Trigger IntersectionObserver -> loads next 24 (48 total) without extra IPC call.
+      expect(observers.length).toBeGreaterThan(0);
+      act(() => {
+        observers[observers.length - 1]!.cb(
+          [{ isIntersecting: true } as IntersectionObserverEntry],
+          {} as IntersectionObserver,
+        );
+      });
+      await waitFor(() => expect(document.querySelectorAll("[data-chart-card-id]").length).toBe(48));
+      expect(serviceMock.podcastCharts).toHaveBeenCalledTimes(1);
+
+      // Manual "Load more" fallback -> 72 total.
+      fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+      expect(document.querySelectorAll("[data-chart-card-id]").length).toBe(72);
+
+      // Rank jump to 101–150 expands list to include rank #101 and scrolls to it.
+      const jumpBtn = screen.getByRole("button", { name: "101–150" });
+      const scrollIntoViewSpy = vi.fn();
+      Element.prototype.scrollIntoView = scrollIntoViewSpy;
+      fireEvent.click(jumpBtn);
+      await waitFor(() => expect(screen.getByText("Top Show 101")).toBeTruthy());
+      expect(document.querySelectorAll("[data-chart-card-id]").length).toBeGreaterThanOrEqual(124);
+      expect(scrollIntoViewSpy).toHaveBeenCalled();
+
+      // Scroll deeply -> floating Back to top button appears; entering unsubscribed detail and returning restores scrollTop & count.
+      const scroller = document.querySelector('[data-discover-scroller="true"]') as HTMLDivElement;
+      scroller.scrollTop = 1850;
+      fireEvent.scroll(scroller);
+      expect(screen.getByRole("button", { name: "Back to top" })).toBeTruthy();
+
+      const card102 = document.querySelector('[data-chart-card-id="2101"]') as HTMLElement;
+      fireEvent.click(within(card102).getByRole("button", { name: "View show" }));
+      await waitFor(() => expect(screen.getByRole("button", { name: /Back to Discover/i })).toBeTruthy());
+
+      fireEvent.click(screen.getByRole("button", { name: /Back to Discover/i }));
+      await waitFor(() => expect(screen.getByText("Top Show 102")).toBeTruthy());
+      const restoredScroller = document.querySelector('[data-discover-scroller="true"]') as HTMLDivElement;
+      expect(restoredScroller.scrollTop).toBe(1850);
+      expect(document.querySelectorAll("[data-chart-card-id]").length).toBeGreaterThanOrEqual(124);
+
+      // Entering a subscribed show (unmounts PodcastDiscover) and switching back also restores scrollTop & count.
+      const card105 = document.querySelector('[data-chart-card-id="2104"]') as HTMLElement;
+      fireEvent.click(within(card105).getByRole("button", { name: /Subscribed/i }));
+      await waitFor(() => expect(useRadio.getState().source).toBe("podcast-subscriptions"));
+      act(() => {
+        useRadio.getState().setSource("podcast-discover");
+      });
+      await waitFor(() => expect(screen.getByText("Top Show 105")).toBeTruthy());
+      const remountedScroller = document.querySelector('[data-discover-scroller="true"]') as HTMLDivElement;
+      expect(remountedScroller.scrollTop).toBe(1850);
+
+      // Hide subscribed filters out the 2 subscribed items (200 -> 198 shows) and hides Top Show 1 & Top Show 105.
+      fireEvent.click(screen.getByLabelText("Hide subscribed"));
+      expect(screen.getByText("198 shows")).toBeTruthy();
+      expect(screen.queryByText("Top Show 1")).toBeNull();
+      expect(screen.queryByText("Top Show 105")).toBeNull();
+      expect(screen.getByText("Top Show 2")).toBeTruthy();
+    } finally {
+      globalThis.IntersectionObserver = OriginalIO;
+    }
+  });
+
+  it("handles short charts, empty charts, all-subscribed hidden state, and single-shuffle Surprise Me batches", async () => {
+    // 1. Short chart (41 items): 24 -> 41 with dynamic end notice.
+    const short41 = Array.from({ length: 41 }, (_, i) => ({
+      collectionId: String(3000 + i),
+      collectionName: `Gov Show ${i + 1}`,
+      artistName: "Gov Host",
+      chartRank: i + 1,
+    }));
+    serviceMock.podcastCharts.mockResolvedValueOnce({ country: "CN", category: "1511", random: false, items: short41 });
+
+    useRadio.setState({ source: "podcast-discover" });
+    render(<PodcastView />);
+
+    await waitFor(() => expect(screen.getByText("Showing 24 of 41")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(document.querySelectorAll("[data-chart-card-id]").length).toBe(41);
+    expect(screen.getByText("Showing all 41 shows in this chart")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+
+    // 2. Random mode: single 200-limit request (30 returned), 12 -> 24 -> 30 without extra requests, then reshuffle.
+    const random30 = Array.from({ length: 30 }, (_, i) => ({
+      collectionId: String(4000 + i),
+      collectionName: `Random Pick ${i + 1}`,
+      artistName: "Random Host",
+      chartRank: i + 1,
+    }));
+    serviceMock.podcastCharts.mockResolvedValueOnce({ country: "CN", random: true, items: random30 });
+    fireEvent.click(screen.getByRole("button", { name: "Surprise me" }));
+
+    await waitFor(() => expect(screen.getByText("Explored 12 of 30 in this round")).toBeTruthy());
+    expect(serviceMock.podcastCharts).toHaveBeenCalledTimes(2);
+    expect(serviceMock.podcastCharts).toHaveBeenLastCalledWith("", "", 200, true);
+    expect(document.querySelectorAll("[data-chart-card-id]").length).toBe(12);
+
+    fireEvent.click(screen.getByRole("button", { name: "Show 12 more" }));
+    expect(document.querySelectorAll("[data-chart-card-id]").length).toBe(24);
+    expect(serviceMock.podcastCharts).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Show 6 more" }));
+    expect(document.querySelectorAll("[data-chart-card-id]").length).toBe(30);
+    expect(screen.getByText("You've seen all 30 shows in this round.")).toBeTruthy();
+    expect(serviceMock.podcastCharts).toHaveBeenCalledTimes(2);
+
+    // Reshuffle triggers a fresh random request.
+    serviceMock.podcastCharts.mockResolvedValueOnce({
+      country: "CN",
+      random: true,
+      items: [{ collectionId: "5001", collectionName: "All Subbed", artistName: "Host", localFeedId: "f-sub", chartRank: 1 }],
+    });
+    const reshuffleButtons = screen.getAllByRole("button", { name: "Reshuffle" });
+    fireEvent.click(reshuffleButtons[0]!);
+    await waitFor(() => expect(screen.getByText("All Subbed")).toBeTruthy());
+    expect(serviceMock.podcastCharts).toHaveBeenCalledTimes(3);
+
+    // 3. All shows subscribed + Hide subscribed -> shows recovery state & button.
+    fireEvent.click(screen.getByLabelText("Hide subscribed"));
+    expect(screen.getByText("All 1 shows in this chart are already subscribed.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show subscribed" }));
+    expect(screen.getByText("All Subbed")).toBeTruthy();
+
+    // 4. Empty chart renders explicit empty state message.
+    serviceMock.podcastCharts.mockResolvedValueOnce({ country: "CN", random: false, items: [] });
+    fireEvent.click(screen.getByRole("button", { name: "Top charts" }));
+    await waitFor(() =>
+      expect(
+        screen.getByText("No chart entries available for this region and category. Try another category or region."),
+      ).toBeTruthy(),
+    );
   });
 });
