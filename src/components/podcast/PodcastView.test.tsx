@@ -1433,6 +1433,27 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
     expect(document.querySelectorAll("[data-chart-card-id]").length).toBe(41);
     expect(screen.getByText("Showing all 41 shows in this chart")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    // Only one "Back to top" button exists whether scrolled past 600px or not.
+    expect(screen.getAllByRole("button", { name: "Back to top" })).toHaveLength(1);
+    const shortScroller = document.querySelector('[data-discover-scroller="true"]') as HTMLDivElement;
+    shortScroller.scrollTop = 750;
+    fireEvent.scroll(shortScroller);
+    expect(screen.getAllByRole("button", { name: "Back to top" })).toHaveLength(1);
+
+    // 1b. Medium chart (146 items): final rank jump pill reflects actual max rank (101–146, not 101–150).
+    const chart146 = Array.from({ length: 146 }, (_, i) => ({
+      collectionId: String(3500 + i),
+      collectionName: `Fiction Show ${i + 1}`,
+      artistName: "Host",
+      chartRank: i + 1,
+    }));
+    serviceMock.podcastCharts.mockResolvedValueOnce({ country: "MO", random: false, items: chart146 });
+    fireEvent.click(screen.getByRole("button", { name: "Top charts" }));
+    await waitFor(() => expect(screen.getByText("146 shows")).toBeTruthy());
+    expect(screen.getByRole("button", { name: "1–50" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "51–100" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "101–146" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "101–150" })).toBeNull();
 
     // 2. Random mode: single 200-limit request (30 returned), 12 -> 24 -> 30 without extra requests, then reshuffle.
     const random30 = Array.from({ length: 30 }, (_, i) => ({
@@ -1445,20 +1466,20 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Surprise me" }));
 
     await waitFor(() => expect(screen.getByText("Explored 12 of 30 in this round")).toBeTruthy());
-    expect(serviceMock.podcastCharts).toHaveBeenCalledTimes(2);
+    expect(serviceMock.podcastCharts).toHaveBeenCalledTimes(3);
     expect(serviceMock.podcastCharts).toHaveBeenLastCalledWith("", "", 200, true);
     expect(document.querySelectorAll("[data-chart-card-id]").length).toBe(12);
 
     fireEvent.click(screen.getByRole("button", { name: "Show 12 more" }));
     expect(document.querySelectorAll("[data-chart-card-id]").length).toBe(24);
-    expect(serviceMock.podcastCharts).toHaveBeenCalledTimes(2);
+    expect(serviceMock.podcastCharts).toHaveBeenCalledTimes(3);
 
     fireEvent.click(screen.getByRole("button", { name: "Show 6 more" }));
     expect(document.querySelectorAll("[data-chart-card-id]").length).toBe(30);
     expect(screen.getByText("You've seen all 30 shows in this round.")).toBeTruthy();
-    expect(serviceMock.podcastCharts).toHaveBeenCalledTimes(2);
+    expect(serviceMock.podcastCharts).toHaveBeenCalledTimes(3);
 
-    // Reshuffle triggers a fresh random request.
+    // Reshuffle triggers a fresh random request; 1-item singular copy uses proper grammar.
     serviceMock.podcastCharts.mockResolvedValueOnce({
       country: "CN",
       random: true,
@@ -1467,11 +1488,12 @@ describe("Podcast PlayerBar, NowPlayingLayer and SleepTimer", () => {
     const reshuffleButtons = screen.getAllByRole("button", { name: "Reshuffle" });
     fireEvent.click(reshuffleButtons[0]!);
     await waitFor(() => expect(screen.getByText("All Subbed")).toBeTruthy());
-    expect(serviceMock.podcastCharts).toHaveBeenCalledTimes(3);
+    expect(serviceMock.podcastCharts).toHaveBeenCalledTimes(4);
+    expect(screen.getByText("You've seen the 1 show in this round.")).toBeTruthy();
 
-    // 3. All shows subscribed + Hide subscribed -> shows recovery state & button.
+    // 3. All shows subscribed + Hide subscribed -> shows grammatical singular recovery state & button.
     fireEvent.click(screen.getByLabelText("Hide subscribed"));
-    expect(screen.getByText("All 1 shows in this chart are already subscribed.")).toBeTruthy();
+    expect(screen.getByText("The 1 show in this chart is already subscribed.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Show subscribed" }));
     expect(screen.getByText("All Subbed")).toBeTruthy();
 

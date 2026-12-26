@@ -1220,7 +1220,7 @@ export interface Messages {
    */
   podcastRandomReshuffle(): string;
   /**
-   * `You've seen all {count, number} shows in this round.`
+   * `You've seen {count, plural, one {the 1 show} other {all # shows}} in this round.`
    */
   podcastRandomExhausted(count: number): string;
   /**
@@ -1232,7 +1232,7 @@ export interface Messages {
    */
   podcastHideSubscribed(): string;
   /**
-   * `All {count, number} shows in this chart are already subscribed.`
+   * `{count, plural, one {The 1 show in this chart is already subscribed.} other {All # shows in this chart are already subscribed.}}`
    */
   podcastAllSubscribedHidden(count: number): string;
   /**
@@ -3925,10 +3925,10 @@ const catalog = createCatalog<Messages>({
       "podcastRandomExplored": "Explored {shown, number} of {total, number} in this round",
       "podcastRandomLoadMore": "Show {count, number} more",
       "podcastRandomReshuffle": "Reshuffle",
-      "podcastRandomExhausted": "You've seen all {count, number} shows in this round.",
+      "podcastRandomExhausted": "You've seen {count, plural, one {the 1 show} other {all # shows}} in this round.",
       "podcastBackToTop": "Back to top",
       "podcastHideSubscribed": "Hide subscribed",
-      "podcastAllSubscribedHidden": "All {count, number} shows in this chart are already subscribed.",
+      "podcastAllSubscribedHidden": "{count, plural, one {The 1 show in this chart is already subscribed.} other {All # shows in this chart are already subscribed.}}",
       "podcastShowSubscribed": "Show subscribed",
       "podcastChartJumpTo": "Jump to rank",
       "podcastRegion": "Region",

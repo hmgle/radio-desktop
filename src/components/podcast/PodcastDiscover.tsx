@@ -129,14 +129,19 @@ export function PodcastDiscover() {
     if (!isChartMode || displayItems.length <= PODCAST_CHART_BATCH_SIZE) return [];
     const buckets: { start: number; end: number; firstIdx: number; targetId: string }[] = [];
     for (const [start, end] of RANK_BUCKETS) {
-      const firstIdx = displayItems.findIndex((it, idx) => {
-        const rank = it.chartRank ?? idx + 1;
-        return rank >= start && rank <= end;
-      });
+      let firstIdx = -1;
+      let maxRank = 0;
+      for (let idx = 0; idx < displayItems.length; idx++) {
+        const rank = displayItems[idx]!.chartRank ?? idx + 1;
+        if (rank >= start && rank <= end) {
+          if (firstIdx < 0) firstIdx = idx;
+          if (rank > maxRank) maxRank = rank;
+        }
+      }
       if (firstIdx >= 0) {
         buckets.push({
           start,
-          end,
+          end: maxRank || end,
           firstIdx,
           targetId: displayItems[firstIdx]!.collectionId,
         });
@@ -745,7 +750,7 @@ export function PodcastDiscover() {
                         onClick={() => jumpToRankBucket(bucket)}
                         className="rounded-md border border-neutral-300/80 bg-white px-2 py-0.5 text-[11px] tabular-nums text-neutral-600 transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-300"
                       >
-                        {bucket.start}–{bucket.end}
+                        {bucket.start === bucket.end ? `${bucket.start}` : `${bucket.start}–${bucket.end}`}
                       </button>
                     ))}
                   </div>
@@ -828,7 +833,7 @@ export function PodcastDiscover() {
                         <p className="text-xs text-neutral-500 dark:text-neutral-400">
                           {m.podcastChartsAllShown(displayItems.length)}
                         </p>
-                        {displayItems.length > PODCAST_CHART_BATCH_SIZE && (
+                        {!showBackToTop && displayItems.length > PODCAST_CHART_BATCH_SIZE && (
                           <button
                             type="button"
                             onClick={scrollToTop}
@@ -867,7 +872,7 @@ export function PodcastDiscover() {
                         >
                           {m.podcastRandomReshuffle()}
                         </button>
-                        {displayItems.length > PODCAST_RANDOM_BATCH_SIZE && (
+                        {!showBackToTop && displayItems.length > PODCAST_RANDOM_BATCH_SIZE && (
                           <button
                             type="button"
                             onClick={scrollToTop}

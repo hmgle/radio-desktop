@@ -3091,11 +3091,11 @@ func (msgs Messages) PodcastRandomReshuffle() string {
 	return Catalog.Format(msgs.locale, "podcastRandomReshuffle", nil)
 }
 
-// PodcastRandomExhausted says "You've seen all {count, number} shows in this round."
+// PodcastRandomExhausted says "You've seen {count, plural, one {the 1 show} other {all # shows}} in this round."
 // in the language the app shows.
 func PodcastRandomExhausted(count int) string { return In(i18n.Locale()).PodcastRandomExhausted(count) }
 
-// PodcastRandomExhausted says "You've seen all {count, number} shows in this round."
+// PodcastRandomExhausted says "You've seen {count, plural, one {the 1 show} other {all # shows}} in this round."
 // in the language of msgs.
 func (msgs Messages) PodcastRandomExhausted(count int) string {
 	return Catalog.Format(msgs.locale, "podcastRandomExhausted", map[string]any{"count": count})
@@ -3121,13 +3121,13 @@ func (msgs Messages) PodcastHideSubscribed() string {
 	return Catalog.Format(msgs.locale, "podcastHideSubscribed", nil)
 }
 
-// PodcastAllSubscribedHidden says "All {count, number} shows in this chart are already subscribed."
+// PodcastAllSubscribedHidden says "{count, plural, one {The 1 show in this chart is already subscribed.} other {All # shows in this chart are already su…"
 // in the language the app shows.
 func PodcastAllSubscribedHidden(count int) string {
 	return In(i18n.Locale()).PodcastAllSubscribedHidden(count)
 }
 
-// PodcastAllSubscribedHidden says "All {count, number} shows in this chart are already subscribed."
+// PodcastAllSubscribedHidden says "{count, plural, one {The 1 show in this chart is already subscribed.} other {All # shows in this chart are already su…"
 // in the language of msgs.
 func (msgs Messages) PodcastAllSubscribedHidden(count int) string {
 	return Catalog.Format(msgs.locale, "podcastAllSubscribedHidden", map[string]any{"count": count})
