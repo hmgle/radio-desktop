@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.11.1 — 2026-12-27
+
+### 修复 macOS 程序坞窗口恢复、完善原生窗口菜单与桌面字幕关闭同步
+
+- **macOS 程序坞（Dock）点击与原生最小化主窗口恢复**：
+  - 修复关闭主窗口隐藏到托盘后，点击 macOS 程序坞图标无法重新显示主窗口的问题：注册 macOS `App.OnActivate` 回调并显式通过主窗口句柄恢复，不依赖 `hasVisibleWindows`（避免桌面字幕浮窗可见或主窗口原生最小化时被误判），并在应用退出过程中安全跳过恢复。
+  - 在主窗口统一恢复路径中补充 `IsMinimized()` → `Restore()`，使点击程序坞图标、托盘菜单、`Cmd+0` 与深链接均可正确还原通过黄色按钮或 `Cmd+M` 最小化的主窗口。
+- **补全 macOS 原生菜单、快捷恢复入口与程序坞右键菜单**：
+  - 保持 macOS 原生应用切换语义：`Cmd+Tab` 切回 Radio Desktop 时保持已关闭的主窗口隐藏，避免打断后台收听；在窗口菜单新增 **显示主窗口（`Cmd+0`）**，在应用菜单补齐标准 **`Cmd+H`**（隐藏整个应用，含桌面字幕浮窗）、隐藏其他与显示全部，在文件菜单补齐 **`Cmd/Ctrl+W`**（关闭当前窗口）。
+  - 将托盘菜单的「显示主窗口」调整至第一项，并在 macOS 上同步维护程序坞图标右键菜单（提供显示主窗口、播放控制与桌面字幕开关）。
+- **桌面字幕浮窗原生关闭同步与生命周期加固**：
+  - 为桌面字幕浮窗接入 `OnClose` / `OnClosed` 处理：当焦点位于字幕浮窗并按下 `Cmd/Ctrl+W` 时拦截原生销毁并同步更新持久化设置，持久化失败时保持窗口与设置一致，退出销毁时保留原有开启偏好，并避免旧关闭回调覆盖并发到达的新开启请求或被旧窗口关闭通知误影响。
+  - 为桌面字幕 `OnReadyToShow` 增加控制器开启状态与当前窗口身份校验，防止窗口尚未加载完成就被关闭后又被延迟的 ready 回调重新弹出。
+
+**Summary** — Fixes macOS Dock icon click failing to reopen a hidden or natively minimized main window (handling `App.OnActivate` via the explicit main window handle regardless of visible caption overlay state, plus `Restore()` for minimized windows), completes standard macOS menu roles (`Cmd+H`, `Cmd/Ctrl+W`, and Window → Show main window `Cmd+0`), puts Show main window first in the tray menu with a synced macOS Dock context menu, and hardens desktop caption overlay close/ready synchronization against persistence failures, stale window callbacks, and concurrent reopens.
+
+### 升级前请注意
+
+- **数据库结构不变（schema v7）**：从 `0.11.0` 升级无需数据库迁移；从 `0.10.1`（schema v6）或更早版本升级时仍会单向迁移至 **schema v7**（旧版将拒绝打开升级后的数据库），如需保留回退能力，请在升级前完全退出应用并按[备份说明](https://github.com/hmgle/radio-desktop/blob/v0.11.1/docs/user-guide.zh-CN.md)备份整个数据目录。
+
+**Before upgrading** — The local database remains **schema v7** when upgrading from `0.11.0` (upgrading from `0.10.1` / schema v6 or earlier still performs the one-way migration to schema v7; quit the app and [back up the entire data directory](https://github.com/hmgle/radio-desktop/blob/v0.11.1/docs/user-guide.md) beforehand to preserve downgrade capability).
+
+### 验证范围
+
+- 本地完成 Go 格式化、`CGO_ENABLED=0 go vet ./...`、`go tool mygo vet .`、Linux 侧 `darwin/arm64`、`darwin/amd64`、`windows/amd64` 跨平台编译校验、全量 Go 单元测试（含 `RADIO_AUDIO_TEST=1`、一致性校验与受影响包 `-race` 竞态回归）、Rust 翻译 Worker 测试（`--locked` portable 与 SIMD）、生成代码与第三方许可声明校验、发布元数据与说明提取校验（`tools/release`），以及前端 `bun run lint`（0 warning）、`bun run typecheck`、`bun run test` 与 `bun run build:web`；四平台（Linux x86_64、macOS arm64/amd64、Windows x64）打包与发布产物由 GitHub Actions `Release draft` 执行，Linux 桌面冒烟测试由 `Desktop smoke test` 执行。Windows 本地控制传输暂未实现，Windows 安装程序未签名，macOS 未配置 Developer ID 签名与公证，macOS 实机 Dock 恢复/`Cmd+0`/`Cmd+H`/`Cmd+W`/桌面字幕交互、Windows 实机安装包及跨版本应用内更新仍建议升级后实机确认。
+
 ## 0.11.0 — 2026-12-26
 
 ### 远程 M3U 电台列表订阅与播客发现 Top 200 渐进榜单
