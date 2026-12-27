@@ -210,6 +210,7 @@ func TestCaptionOverlayCloseRequestAndUnexpectedClosed(t *testing.T) {
 
 	var created []*fakeOverlayWin
 	var broadcasts []OverlayStateEvent
+	userCloseCalls := 0
 	displays := []mygo.Display{{WorkArea: mygo.Rectangle{X: 0, Y: 0, Width: 1920, Height: 1080}}}
 
 	ctrl := &CaptionOverlayController{
@@ -224,6 +225,7 @@ func TestCaptionOverlayCloseRequestAndUnexpectedClosed(t *testing.T) {
 			broadcasts = append(broadcasts, ev)
 		},
 		onUserClose: func() error {
+			userCloseCalls++
 			return svc.CaptionOverlayCommand("close", 0)
 		},
 	}
@@ -239,11 +241,16 @@ func TestCaptionOverlayCloseRequestAndUnexpectedClosed(t *testing.T) {
 		t.Fatalf("expected overlay open with 1 window, state=%+v created=%d", ctrl.State(), len(created))
 	}
 
-	// Ready callback while open shows the current window; closing before ready
-	// must prevent a late ready callback from re-showing the overlay.
+	// Ready callback while open shows the current window; an unrelated live
+	// window must not be shown (exercises the c.win == ready identity check).
 	ctrl.HandleReadyToShow(created[0])
 	if created[0].shownInactive != 1 {
 		t.Fatalf("expected HandleReadyToShow to show open overlay once, got %d", created[0].shownInactive)
+	}
+	unrelatedWin := &fakeOverlayWin{}
+	ctrl.HandleReadyToShow(unrelatedWin)
+	if unrelatedWin.shownInactive != 0 {
+		t.Fatalf("HandleReadyToShow for non-owned live window must be ignored, got %d", unrelatedWin.shownInactive)
 	}
 
 	// User-initiated close (e.g. Cmd+W on focused overlay) must prevent native
@@ -299,26 +306,106 @@ func TestCaptionOverlayCloseRequestAndUnexpectedClosed(t *testing.T) {
 		t.Fatalf("stale callback from old window must not close active overlay: settings=%v state=%+v hidden=%d", svc.GetSettings().CaptionOverlayEnabled, ctrl.State(), win2.hidden)
 	}
 
-	// Simulate persistence failure (closed SQLite store): HandleCloseRequest must
-	// prevent native destruction while leaving window, state, and settings aligned.
-	if err := st.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if prevented := ctrl.HandleCloseRequest(); !prevented {
-		t.Fatal("expected HandleCloseRequest to prevent default close on persistence error")
-	}
-	if win2.hidden != 0 || !ctrl.State().Open || !svc.GetSettings().CaptionOverlayEnabled {
-		t.Fatalf("persistence failure must keep overlay window and state consistent: hidden=%d state=%+v settings=%v", win2.hidden, ctrl.State(), svc.GetSettings().CaptionOverlayEnabled)
-	}
-
-	// Tear down for app quit: Destroy() + subsequent close/closed callbacks must
-	// preserve CaptionOverlayEnabled=true for next launch.
+	// Tear down for app quit while SQLite is still live: Destroy() + subsequent
+	// close/closed callbacks must NOT invoke onUserClose and must preserve
+	// CaptionOverlayEnabled=true for next launch.
+	callsBeforeQuit := userCloseCalls
 	ctrl.Destroy()
 	if prevented := ctrl.HandleCloseRequest(); prevented {
 		t.Fatal("HandleCloseRequest during/after Destroy must allow native close")
 	}
 	ctrl.HandleWindowClosed(win2)
+	if userCloseCalls != callsBeforeQuit {
+		t.Fatalf("quit teardown must not invoke onUserClose: before=%d after=%d", callsBeforeQuit, userCloseCalls)
+	}
 	if !svc.GetSettings().CaptionOverlayEnabled {
 		t.Fatal("quit teardown must preserve persisted CaptionOverlayEnabled=true")
 	}
+}
+
+func TestCaptionOverlayClosePersistenceFailureAndReentrantReopen(t *testing.T) {
+	t.Run("persistence failure keeps window and settings consistent", func(t *testing.T) {
+		st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc := New(st, nil)
+		defer Close(svc)
+
+		var win *fakeOverlayWin
+		displays := []mygo.Display{{WorkArea: mygo.Rectangle{X: 0, Y: 0, Width: 1920, Height: 1080}}}
+		ctrl := &CaptionOverlayController{
+			createWin: func(r mygo.Rectangle) OverlayWindowHandle {
+				win = &fakeOverlayWin{bounds: r}
+				return win
+			},
+			displaysFn:  func() []mygo.Display { return displays },
+			primaryFn:   func() mygo.Display { return displays[0] },
+			onUserClose: func() error { return svc.CaptionOverlayCommand("close", 0) },
+		}
+		ConfigureCaptionOverlay(svc, ctrl)
+		svc.OnSettingsChange = func(v Settings) {
+			ctrl.Sync(v.CaptionOverlayEnabled, v.CaptionOverlayLocked)
+		}
+
+		if err := svc.CaptionOverlayCommand("show", 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if prevented := ctrl.HandleCloseRequest(); !prevented {
+			t.Fatal("expected HandleCloseRequest to prevent default close on persistence error")
+		}
+		if win.hidden != 0 || !ctrl.State().Open || !svc.GetSettings().CaptionOverlayEnabled {
+			t.Fatalf("persistence failure must keep overlay window and state consistent: hidden=%d state=%+v settings=%v", win.hidden, ctrl.State(), svc.GetSettings().CaptionOverlayEnabled)
+		}
+	})
+
+	t.Run("newer reopen request during close wins", func(t *testing.T) {
+		st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		svc := New(st, nil)
+		defer Close(svc)
+
+		var win *fakeOverlayWin
+		displays := []mygo.Display{{WorkArea: mygo.Rectangle{X: 0, Y: 0, Width: 1920, Height: 1080}}}
+		ctrl := &CaptionOverlayController{
+			createWin: func(r mygo.Rectangle) OverlayWindowHandle {
+				win = &fakeOverlayWin{bounds: r}
+				return win
+			},
+			displaysFn:  func() []mygo.Display { return displays },
+			primaryFn:   func() mygo.Display { return displays[0] },
+			onUserClose: func() error { return svc.CaptionOverlayCommand("close", 0) },
+		}
+		ConfigureCaptionOverlay(svc, ctrl)
+
+		reopen := true
+		svc.OnSettingsChange = func(v Settings) {
+			ctrl.Sync(v.CaptionOverlayEnabled, v.CaptionOverlayLocked)
+			if reopen && !v.CaptionOverlayEnabled {
+				reopen = false
+				if err := svc.CaptionOverlayCommand("show", 0); err != nil {
+					t.Errorf("reentrant show: %v", err)
+				}
+			}
+		}
+
+		if err := svc.CaptionOverlayCommand("show", 0); err != nil {
+			t.Fatal(err)
+		}
+		if prevented := ctrl.HandleCloseRequest(); !prevented {
+			t.Fatal("expected HandleCloseRequest to prevent default close")
+		}
+		if !svc.GetSettings().CaptionOverlayEnabled || !ctrl.State().Open {
+			t.Fatalf("a newer reopen request must win over the older close: settings=%v state=%+v", svc.GetSettings().CaptionOverlayEnabled, ctrl.State())
+		}
+		if win.shownInactive == 0 {
+			t.Fatalf("expected reopened overlay window to be shown again, got %+v", win)
+		}
+	})
 }

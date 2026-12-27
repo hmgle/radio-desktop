@@ -249,7 +249,7 @@ Failed actions show a message for four seconds, with error details and a retry w
 
 The sleep timer stops playback at the deadline, including after switching stations. During active podcast playback, **End of episode** stops playback when the current episode finishes (taking precedence over queue auto-next). It resets when you quit the app.
 
-Closing a window usually leaves playback running. Use the tray to reopen it, control playback, or quit. On macOS, **Cmd+Tab** switches to Radio Desktop while keeping a closed main window hidden; click the Dock icon or press **Cmd+0** after switching to reopen it, or use **Cmd+H** to hide the entire app (including the desktop caption overlay) so **Cmd+Tab** restores it automatically. If the desktop has no usable tray, the app quits on close. Media key and Now Playing availability varies by platform and desktop environment.
+Closing a window usually leaves playback running. Use the tray to reopen it, control playback, or quit. On macOS, **Cmd+Tab** switches to Radio Desktop while keeping a closed main window hidden; click the Dock icon or press **Cmd+0** after switching to reopen it, or use **Cmd+H** to hide the entire app (including the desktop caption overlay) so **Cmd+Tab** restores previously visible windows automatically. If the desktop has no usable tray, the app quits on close. Media key and Now Playing availability varies by platform and desktop environment.
 
 After the system wakes or the network returns, an active or connecting station retries with the usual delay and candidate URL limits. Recovery signals do not restart paused, stopped, or failed playback. If retries are exhausted, click Play to try again; a network connection does not guarantee that a station is reachable.
 
@@ -271,7 +271,7 @@ Settings persist locally. Network proxy changes require fully quitting and reope
 
 ## Keyboard shortcuts
 
-Use **Cmd** on macOS and **Ctrl** on Linux and Windows. Page-level playback and view shortcuts outside modals are ignored while typing in form inputs or interactive controls; native menu shortcuts (such as **Cmd/Ctrl+W**, **Cmd+0**, and **Cmd+H**) remain available.
+Use **Cmd** on macOS and **Ctrl** on Linux and Windows. Some page-level shortcuts (such as Space for play/pause) are ignored while typing in form inputs or interactive controls; native menu shortcuts (such as **Cmd/Ctrl+W**, **Cmd+0**, and **Cmd+H**) remain available.
 
 ### Main window
 
@@ -289,7 +289,7 @@ Use **Cmd** on macOS and **Ctrl** on Linux and Windows. Page-level playback and 
 | Cmd/Ctrl+, | Open Settings |
 | Cmd/Ctrl+W | Close the active window (hides the main window to the tray by default, or closes the desktop caption overlay when focused) |
 | Cmd+0 (macOS) | Show and focus the main window |
-| Cmd+H (macOS) | Hide Radio Desktop (including the desktop caption overlay; restores automatically when switching back with Cmd+Tab) |
+| Cmd+H (macOS) | Hide Radio Desktop (including the desktop caption overlay; restores previously visible windows automatically when switching back with Cmd+Tab) |
 | Esc | Close a dialog, station/episode details, or Settings |
 
 ### Inside Zen mode

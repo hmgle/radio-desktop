@@ -376,10 +376,6 @@ func (c *CaptionOverlayController) HandleCloseRequest() bool {
 	if onUserClose != nil {
 		if err := onUserClose(); err != nil {
 			log.Printf("caption overlay close: %v", err)
-			return true
-		}
-		if st := c.State(); st.Open {
-			c.Sync(false, st.Locked)
 		}
 	} else {
 		c.Sync(false, c.State().Locked)
