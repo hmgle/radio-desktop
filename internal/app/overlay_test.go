@@ -198,3 +198,214 @@ func TestCaptionPublisherOrderAcrossEpisodesAndRemounts(t *testing.T) {
 		t.Fatalf("late frame replaced C: %+v", got)
 	}
 }
+
+func TestCaptionOverlayCloseRequestAndUnexpectedClosed(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := New(st, nil)
+	defer Close(svc)
+
+	var created []*fakeOverlayWin
+	var broadcasts []OverlayStateEvent
+	userCloseCalls := 0
+	displays := []mygo.Display{{WorkArea: mygo.Rectangle{X: 0, Y: 0, Width: 1920, Height: 1080}}}
+
+	ctrl := &CaptionOverlayController{
+		createWin: func(r mygo.Rectangle) OverlayWindowHandle {
+			w := &fakeOverlayWin{bounds: r}
+			created = append(created, w)
+			return w
+		},
+		displaysFn: func() []mygo.Display { return displays },
+		primaryFn:  func() mygo.Display { return displays[0] },
+		broadcastSt: func(ev OverlayStateEvent) {
+			broadcasts = append(broadcasts, ev)
+		},
+		onUserClose: func() error {
+			userCloseCalls++
+			return svc.CaptionOverlayCommand("close", 0)
+		},
+	}
+	ConfigureCaptionOverlay(svc, ctrl)
+	svc.OnSettingsChange = func(v Settings) {
+		ctrl.Sync(v.CaptionOverlayEnabled, v.CaptionOverlayLocked)
+	}
+
+	if err := svc.CaptionOverlayCommand("show", 0); err != nil {
+		t.Fatal(err)
+	}
+	if !ctrl.State().Open || len(created) != 1 {
+		t.Fatalf("expected overlay open with 1 window, state=%+v created=%d", ctrl.State(), len(created))
+	}
+
+	// Ready callback while open shows the current window; an unrelated live
+	// window must not be shown (exercises the c.win == ready identity check).
+	ctrl.HandleReadyToShow(created[0])
+	if created[0].shownInactive != 1 {
+		t.Fatalf("expected HandleReadyToShow to show open overlay once, got %d", created[0].shownInactive)
+	}
+	unrelatedWin := &fakeOverlayWin{}
+	ctrl.HandleReadyToShow(unrelatedWin)
+	if unrelatedWin.shownInactive != 0 {
+		t.Fatalf("HandleReadyToShow for non-owned live window must be ignored, got %d", unrelatedWin.shownInactive)
+	}
+
+	// User-initiated close (e.g. Cmd+W on focused overlay) must prevent native
+	// destruction, hide via settings sync, and persist CaptionOverlayEnabled=false.
+	if prevented := ctrl.HandleCloseRequest(); !prevented {
+		t.Fatal("expected HandleCloseRequest to prevent default close while running")
+	}
+	if created[0].destroyed {
+		t.Fatal("overlay window should be hidden, not destroyed on user close")
+	}
+	if created[0].hidden == 0 {
+		t.Fatal("expected overlay window to hide on close request")
+	}
+	if svc.GetSettings().CaptionOverlayEnabled {
+		t.Fatal("expected persisted CaptionOverlayEnabled=false after user close")
+	}
+	if ctrl.State().Open {
+		t.Fatal("expected controller state closed after user close")
+	}
+	if last := broadcasts[len(broadcasts)-1]; last.Open {
+		t.Fatalf("expected closed overlay broadcast, got %+v", last)
+	}
+
+	// Late OnReadyToShow after close must NOT re-show the overlay window.
+	ctrl.HandleReadyToShow(created[0])
+	if created[0].shownInactive != 1 {
+		t.Fatalf("late HandleReadyToShow after close must not show window, got %d", created[0].shownInactive)
+	}
+
+	// Re-open, then simulate unexpected native window closure outside Destroy().
+	if err := svc.CaptionOverlayCommand("show", 0); err != nil {
+		t.Fatal(err)
+	}
+	win1 := created[0]
+	win1.destroyed = true
+	ctrl.HandleWindowClosed(win1)
+	if svc.GetSettings().CaptionOverlayEnabled || ctrl.State().Open {
+		t.Fatalf("unexpected native close must sync settings and state: settings=%v state=%+v", svc.GetSettings().CaptionOverlayEnabled, ctrl.State())
+	}
+
+	// Re-open (creating win2), then verify a stale close/ready callback from win1
+	// does NOT affect win2 or persisted settings.
+	if err := svc.CaptionOverlayCommand("show", 0); err != nil {
+		t.Fatal(err)
+	}
+	if len(created) != 2 {
+		t.Fatalf("expected new overlay window after previous destruction, got %d", len(created))
+	}
+	win2 := created[1]
+	ctrl.HandleWindowClosed(win1)
+	ctrl.HandleReadyToShow(win1)
+	if !svc.GetSettings().CaptionOverlayEnabled || !ctrl.State().Open || win2.hidden != 0 {
+		t.Fatalf("stale callback from old window must not close active overlay: settings=%v state=%+v hidden=%d", svc.GetSettings().CaptionOverlayEnabled, ctrl.State(), win2.hidden)
+	}
+
+	// Tear down for app quit while SQLite is still live: Destroy() + subsequent
+	// close/closed callbacks must NOT invoke onUserClose and must preserve
+	// CaptionOverlayEnabled=true for next launch.
+	callsBeforeQuit := userCloseCalls
+	ctrl.Destroy()
+	if prevented := ctrl.HandleCloseRequest(); prevented {
+		t.Fatal("HandleCloseRequest during/after Destroy must allow native close")
+	}
+	ctrl.HandleWindowClosed(win2)
+	if userCloseCalls != callsBeforeQuit {
+		t.Fatalf("quit teardown must not invoke onUserClose: before=%d after=%d", callsBeforeQuit, userCloseCalls)
+	}
+	if !svc.GetSettings().CaptionOverlayEnabled {
+		t.Fatal("quit teardown must preserve persisted CaptionOverlayEnabled=true")
+	}
+}
+
+func TestCaptionOverlayClosePersistenceFailureAndReentrantReopen(t *testing.T) {
+	t.Run("persistence failure keeps window and settings consistent", func(t *testing.T) {
+		st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc := New(st, nil)
+		defer Close(svc)
+
+		var win *fakeOverlayWin
+		displays := []mygo.Display{{WorkArea: mygo.Rectangle{X: 0, Y: 0, Width: 1920, Height: 1080}}}
+		ctrl := &CaptionOverlayController{
+			createWin: func(r mygo.Rectangle) OverlayWindowHandle {
+				win = &fakeOverlayWin{bounds: r}
+				return win
+			},
+			displaysFn:  func() []mygo.Display { return displays },
+			primaryFn:   func() mygo.Display { return displays[0] },
+			onUserClose: func() error { return svc.CaptionOverlayCommand("close", 0) },
+		}
+		ConfigureCaptionOverlay(svc, ctrl)
+		svc.OnSettingsChange = func(v Settings) {
+			ctrl.Sync(v.CaptionOverlayEnabled, v.CaptionOverlayLocked)
+		}
+
+		if err := svc.CaptionOverlayCommand("show", 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if prevented := ctrl.HandleCloseRequest(); !prevented {
+			t.Fatal("expected HandleCloseRequest to prevent default close on persistence error")
+		}
+		if win.hidden != 0 || !ctrl.State().Open || !svc.GetSettings().CaptionOverlayEnabled {
+			t.Fatalf("persistence failure must keep overlay window and state consistent: hidden=%d state=%+v settings=%v", win.hidden, ctrl.State(), svc.GetSettings().CaptionOverlayEnabled)
+		}
+	})
+
+	t.Run("newer reopen request during close wins", func(t *testing.T) {
+		st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		svc := New(st, nil)
+		defer Close(svc)
+
+		var win *fakeOverlayWin
+		displays := []mygo.Display{{WorkArea: mygo.Rectangle{X: 0, Y: 0, Width: 1920, Height: 1080}}}
+		ctrl := &CaptionOverlayController{
+			createWin: func(r mygo.Rectangle) OverlayWindowHandle {
+				win = &fakeOverlayWin{bounds: r}
+				return win
+			},
+			displaysFn:  func() []mygo.Display { return displays },
+			primaryFn:   func() mygo.Display { return displays[0] },
+			onUserClose: func() error { return svc.CaptionOverlayCommand("close", 0) },
+		}
+		ConfigureCaptionOverlay(svc, ctrl)
+
+		reopen := true
+		svc.OnSettingsChange = func(v Settings) {
+			ctrl.Sync(v.CaptionOverlayEnabled, v.CaptionOverlayLocked)
+			if reopen && !v.CaptionOverlayEnabled {
+				reopen = false
+				if err := svc.CaptionOverlayCommand("show", 0); err != nil {
+					t.Errorf("reentrant show: %v", err)
+				}
+			}
+		}
+
+		if err := svc.CaptionOverlayCommand("show", 0); err != nil {
+			t.Fatal(err)
+		}
+		if prevented := ctrl.HandleCloseRequest(); !prevented {
+			t.Fatal("expected HandleCloseRequest to prevent default close")
+		}
+		if !svc.GetSettings().CaptionOverlayEnabled || !ctrl.State().Open {
+			t.Fatalf("a newer reopen request must win over the older close: settings=%v state=%+v", svc.GetSettings().CaptionOverlayEnabled, ctrl.State())
+		}
+		if win.shownInactive == 0 {
+			t.Fatalf("expected reopened overlay window to be shown again, got %+v", win)
+		}
+	})
+}

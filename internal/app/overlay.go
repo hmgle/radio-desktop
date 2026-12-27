@@ -93,44 +93,54 @@ type CaptionOverlayController struct {
 	primaryFn   func() mygo.Display
 	broadcastSt func(OverlayStateEvent)
 	onOpenMain  func()
+	onUserClose func() error
 }
 
 // NewCaptionOverlayController creates a controller wired to real MyGo window APIs.
-func NewCaptionOverlayController(onOpenMain func()) *CaptionOverlayController {
-	return &CaptionOverlayController{
-		createWin: func(initialBounds mygo.Rectangle) OverlayWindowHandle {
-			opts := mygo.WindowOptions{
-				Title:         "Radio Desktop Captions",
-				URL:           "/overlay.html",
-				Width:         initialBounds.Width,
-				Height:        initialBounds.Height,
-				X:             initialBounds.X,
-				Y:             initialBounds.Y,
-				MinWidth:      320,
-				MinHeight:     72,
-				Hidden:        true,
-				Frameless:     true,
-				Transparent:   true,
-				AlwaysOnTop:   true,
-				SkipTaskbar:   true,
-				DisableShadow: true,
-				StateKey:      "caption-overlay",
-			}
-			w := mygo.NewWindow(opts)
-			w.OnReadyToShow(func() {
-				if !w.IsDestroyed() {
-					w.ShowInactive()
-				}
-			})
-			return mygoOverlayWindow{win: w}
-		},
+func NewCaptionOverlayController(onOpenMain func(), onUserClose func() error) *CaptionOverlayController {
+	c := &CaptionOverlayController{
 		displaysFn: mygo.Screen.Displays,
 		primaryFn:  mygo.Screen.PrimaryDisplay,
 		broadcastSt: func(ev OverlayStateEvent) {
 			_ = EventOverlayState.Broadcast(ev)
 		},
-		onOpenMain: onOpenMain,
+		onOpenMain:  onOpenMain,
+		onUserClose: onUserClose,
 	}
+	c.createWin = func(initialBounds mygo.Rectangle) OverlayWindowHandle {
+		opts := mygo.WindowOptions{
+			Title:         "Radio Desktop Captions",
+			URL:           "/overlay.html",
+			Width:         initialBounds.Width,
+			Height:        initialBounds.Height,
+			X:             initialBounds.X,
+			Y:             initialBounds.Y,
+			MinWidth:      320,
+			MinHeight:     72,
+			Hidden:        true,
+			Frameless:     true,
+			Transparent:   true,
+			AlwaysOnTop:   true,
+			SkipTaskbar:   true,
+			DisableShadow: true,
+			StateKey:      "caption-overlay",
+		}
+		w := mygo.NewWindow(opts)
+		handle := mygoOverlayWindow{win: w}
+		w.OnReadyToShow(func() {
+			c.HandleReadyToShow(handle)
+		})
+		w.OnClose(func(e *mygo.CloseEvent) {
+			if c.HandleCloseRequest() {
+				e.PreventDefault()
+			}
+		})
+		w.OnClosed(func() {
+			c.HandleWindowClosed(handle)
+		})
+		return handle
+	}
+	return c
 }
 
 // DefaultOverlayBounds computes a centered bottom strip (~60% width) on the
@@ -329,6 +339,82 @@ func (c *CaptionOverlayController) PublishFrame(frame CaptionFrame) {
 			c.win = nil
 		}
 		c.mu.Unlock()
+	}
+}
+
+// HandleReadyToShow reveals the overlay window once its WebView finishes
+// loading, only if the controller is still open and still owns that window.
+func (c *CaptionOverlayController) HandleReadyToShow(ready OverlayWindowHandle) {
+	if c == nil || ready == nil {
+		return
+	}
+	c.mu.Lock()
+	shouldShow := !c.destroyed && c.open && c.win == ready
+	c.mu.Unlock()
+	if shouldShow && !ready.IsDestroyed() {
+		ready.ShowInactive()
+	}
+}
+
+// HandleCloseRequest intercepts a user-initiated close on the overlay window
+// (such as Cmd+W / Ctrl+W / Alt+F4 while focused). When the controller is not
+// being torn down for quit, it prevents native destruction and delegates
+// hiding/state updates through onUserClose so persisted settings and window
+// visibility stay consistent even if persistence fails.
+func (c *CaptionOverlayController) HandleCloseRequest() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	if c.destroyed {
+		c.mu.Unlock()
+		return false
+	}
+	onUserClose := c.onUserClose
+	c.mu.Unlock()
+
+	if onUserClose != nil {
+		if err := onUserClose(); err != nil {
+			log.Printf("caption overlay close: %v", err)
+		}
+	} else {
+		c.Sync(false, c.State().Locked)
+	}
+	return true
+}
+
+// HandleWindowClosed cleans up controller state if the native overlay window
+// is destroyed outside Destroy(), keeping overlay visibility in sync while
+// ignoring stale close notifications from superseded windows.
+func (c *CaptionOverlayController) HandleWindowClosed(closed OverlayWindowHandle) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.win != nil && c.win != closed {
+		c.mu.Unlock()
+		return
+	}
+	if c.win == closed {
+		c.win = nil
+	}
+	if c.destroyed || !c.open {
+		c.mu.Unlock()
+		return
+	}
+	c.open = false
+	st := OverlayStateEvent{Open: false, Locked: c.locked}
+	broadcast := c.broadcastSt
+	onUserClose := c.onUserClose
+	c.mu.Unlock()
+
+	if broadcast != nil {
+		broadcast(st)
+	}
+	if onUserClose != nil {
+		if err := onUserClose(); err != nil {
+			log.Printf("caption overlay closed sync: %v", err)
+		}
 	}
 }
 
