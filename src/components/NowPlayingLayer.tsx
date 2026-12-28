@@ -40,7 +40,7 @@ import {
 import { Modal } from "./Dialogs";
 import { EqBars, HeartIcon, RadioIcon, CountryFlag } from "./ui";
 import { PodcastIcon } from "./podcast/EpisodeRow";
-import { formatDurationMs, formatPublished, formatTimeSec, SPEED_PRESETS } from "./podcast/format";
+import { formatDurationMs, formatPublished, formatTimeSec, resolveScrubberSeekSec, SPEED_PRESETS } from "./podcast/format";
 
 export function NowPlayingLayer() {
   const open = useRadio((s) => s.nowPlayingOpen);
@@ -301,19 +301,19 @@ function EpisodeScrubber({
         onChange={(e) => setScrub(Number(e.target.value))}
         onMouseUp={() => {
           if (scrub !== null) {
-            seekPodcast(scrub);
+            seekPodcast(resolveScrubberSeekSec(scrub, duration));
             setScrub(null);
           }
         }}
         onKeyUp={() => {
           if (scrub !== null) {
-            seekPodcast(scrub);
+            seekPodcast(resolveScrubberSeekSec(scrub, duration));
             setScrub(null);
           }
         }}
         onTouchEnd={() => {
           if (scrub !== null) {
-            seekPodcast(scrub);
+            seekPodcast(resolveScrubberSeekSec(scrub, duration));
             setScrub(null);
           }
         }}

@@ -16,7 +16,7 @@ import {
   SUBTITLE_FONT_STACKS,
 } from "../utils/subtitles";
 import { ZenTranscript } from "./ZenTranscript";
-import { formatTimeSec } from "./podcast/format";
+import { formatTimeSec, resolveScrubberSeekSec } from "./podcast/format";
 
 const CHROME_IDLE_MS = 3000;
 
@@ -61,12 +61,12 @@ function ZenScrubber({
         }}
         onChange={(e) => {
           const value = e.currentTarget.valueAsNumber;
-          if (pointer.current === null) seekPodcast(value);
+          if (pointer.current === null) seekPodcast(resolveScrubberSeekSec(value, duration));
           else setDragging(value);
         }}
         onPointerUp={(e) => {
           if (pointer.current !== e.pointerId) return;
-          if (dragging !== null) seekPodcast(dragging);
+          if (dragging !== null) seekPodcast(resolveScrubberSeekSec(dragging, duration));
           cancelDrag();
         }}
         onPointerCancel={cancelDrag}

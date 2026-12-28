@@ -31,6 +31,18 @@ export function formatDurationMs(ms?: number): string {
   return formatTimeSec(ms / 1000);
 }
 
+/**
+ * Maps a step=1 range input value at its rightmost reachable integer step back
+ * to the exact fractional duration so dragging to the end reaches true EOF.
+ */
+export function resolveScrubberSeekSec(value: number, duration: number): number {
+  const maxStep = Math.floor(duration);
+  if (Number.isFinite(duration) && duration > 0 && maxStep > 0 && value >= maxStep) {
+    return duration;
+  }
+  return value;
+}
+
 export function formatBytes(bytes?: number): string {
   if (!bytes || bytes <= 0) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];

@@ -395,6 +395,15 @@ it("hides download/bookmarks/subtitles for ephemeral episodes and allows subscri
   fireEvent.click(screen.getByRole("button", { name: "Play from start" }));
   expect(seekPodcast).toHaveBeenCalledWith(0);
 
+  // Dragging the step=1 scrubber to its rightmost integer step maps to exact fractional duration.
+  act(() => {
+    usePlaybackTime.setState({ currentTime: 585, duration: 600.4, playbackRate: 1 });
+  });
+  const slider = screen.getByRole("slider", { name: "Episode details" });
+  fireEvent.change(slider, { target: { value: "600" } });
+  fireEvent.mouseUp(slider);
+  expect(seekPodcast).toHaveBeenLastCalledWith(600.4);
+
   // Clicking "Subscribe to show" subscribes without stopping playback.
   fireEvent.click(screen.getByRole("button", { name: "Subscribe to show" }));
   await waitFor(() => {

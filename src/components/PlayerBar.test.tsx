@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest";
 import { PlayerBar } from "./PlayerBar";
 import { useRadio } from "../store";
+import { usePlaybackTime } from "../stores/playbackTime";
 import { player } from "../player";
 import type { Station } from "../mygo";
 
@@ -53,4 +54,40 @@ it("shows Preview label and hides CC subtitle toggle for ephemeral podcast playb
   render(<PlayerBar />);
   expect(screen.getByText("Preview Show · Preview")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Toggle live subtitles" })).toBeNull();
+});
+
+it("maps dragging the mini scrubber to the rightmost integer step onto the exact fractional duration", () => {
+  const seekPodcast = vi.fn();
+  usePlaybackTime.setState({ currentTime: 585, duration: 600.4, playbackRate: 1 });
+  useRadio.setState({
+    mediaKind: "podcast",
+    station: null,
+    episode: {
+      id: "ep-frac",
+      feedId: "feed-1",
+      title: "Fractional Ep",
+      description: "",
+      url: "https://example.test/ep.mp3",
+      positionMs: 0,
+      durationMs: 600_400,
+      completed: true,
+      sourceOrder: 0,
+      feedTitle: "Show",
+      feedAuthor: "Host",
+      feedImage: "",
+      saved: false,
+      queued: false,
+      inInbox: false,
+      offlineAvailable: false,
+    },
+    podcastEphemeral: false,
+    playState: "idle",
+    sessionId: 0,
+    seekPodcast,
+  });
+  render(<PlayerBar />);
+  const slider = screen.getByRole("slider", { name: "Episode details" });
+  fireEvent.change(slider, { target: { value: "600" } });
+  fireEvent.mouseUp(slider);
+  expect(seekPodcast).toHaveBeenCalledExactlyOnceWith(600.4);
 });

@@ -10,7 +10,7 @@ import { usePlaybackTime } from "../stores/playbackTime";
 import { usePodcast } from "../stores/podcast";
 import { EqBars, HeartIcon, RadioIcon, CountryFlag } from "./ui";
 import { PodcastIcon } from "./podcast/EpisodeRow";
-import { formatTimeSec, SPEED_PRESETS } from "./podcast/format";
+import { formatTimeSec, resolveScrubberSeekSec, SPEED_PRESETS } from "./podcast/format";
 
 /**
  * Cover image with a fallback chain: track artwork → station/show image →
@@ -72,19 +72,19 @@ function PodcastMiniScrubber() {
         onChange={(e) => setDragging(Number(e.target.value))}
         onMouseUp={() => {
           if (dragging !== null) {
-            seekPodcast(dragging);
+            seekPodcast(resolveScrubberSeekSec(dragging, duration));
             setDragging(null);
           }
         }}
         onKeyUp={() => {
           if (dragging !== null) {
-            seekPodcast(dragging);
+            seekPodcast(resolveScrubberSeekSec(dragging, duration));
             setDragging(null);
           }
         }}
         onTouchEnd={() => {
           if (dragging !== null) {
-            seekPodcast(dragging);
+            seekPodcast(resolveScrubberSeekSec(dragging, duration));
             setDragging(null);
           }
         }}

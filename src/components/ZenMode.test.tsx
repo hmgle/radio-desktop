@@ -435,6 +435,17 @@ describe("ZenMode", () => {
     fireEvent.blur(slider);
     expect(skipSpy).not.toHaveBeenCalled();
     expect(seekSpy.mock.calls).toEqual([[26], [27]]);
+
+    // Dragging or stepping to the rightmost integer step maps to exact fractional duration.
+    act(() => {
+      usePlaybackTime.setState({ currentTime: 585, duration: 600.4, playbackRate: 1 });
+    });
+    seekSpy.mockClear();
+    fireEvent.pointerDown(slider, { pointerId: 3, button: 0 });
+    fireEvent.change(slider, { target: { value: "600" } });
+    fireEvent.pointerUp(slider, { pointerId: 3 });
+    fireEvent.change(slider, { target: { value: "600" } });
+    expect(seekSpy.mock.calls).toEqual([[600.4], [600.4]]);
   });
 
   it("toggles full screen on F and leaves full screen before exiting Zen on Esc", () => {
