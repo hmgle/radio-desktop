@@ -94,6 +94,7 @@ vi.mock("./mygo", () => ({
       "settingsChanged",
       "sleepTimerChanged",
       "podcastBookmarksChanged",
+      "podcastEpisodesMarked",
       "podcastChanged",
       "podcastDownloadProgress",
       "liveSubtitleState",
@@ -1190,9 +1191,11 @@ describe("podcast progress persistence and playback intent races", () => {
 
     const ep1 = makePodcastPlayInfo("ep-ready", 60);
     const ep2 = makePodcastPlayInfo("ep-other", 61);
+    vi.mocked(Service.podcastPlayEpisodeAt)
+      .mockReset()
+      .mockImplementationOnce(async (id, startMs) => ({ ...makePodcastPlayInfo(id, 60), startMs }));
     vi.mocked(Service.podcastPlayEpisode)
       .mockReset()
-      .mockResolvedValueOnce(ep1)
       .mockResolvedValueOnce(ep1)
       .mockResolvedValueOnce(ep2);
     vi.mocked(Service.podcastReportProgress).mockClear();
@@ -1203,8 +1206,9 @@ describe("podcast progress persistence and playback intent races", () => {
     useRadio.getState().seekPodcast(1.2);
     expect(Service.podcastReportProgress).not.toHaveBeenCalled();
 
-    // Pressing play on the same armed episode starts at 1200ms, not 0.
+    // Pressing play on the same armed episode syncs the seeked start to backend & player.
     await useRadio.getState().playPodcastEpisode("ep-ready");
+    expect(Service.podcastPlayEpisodeAt).toHaveBeenCalledExactlyOnceWith("ep-ready", 1200);
     expect(player.playVod).toHaveBeenLastCalledWith(expect.objectContaining({ startMs: 1200 }));
 
     // Re-arm and seek, then explicitly play from start -> ignores ready seek.
@@ -1212,6 +1216,7 @@ describe("podcast progress persistence and playback intent races", () => {
     vi.mocked(player.currentTimeSec).mockReturnValue(55);
     useRadio.getState().seekPodcast(55);
     await useRadio.getState().playPodcastEpisode("ep-ready", { fromStart: true });
+    expect(Service.podcastPlayEpisode).toHaveBeenCalledWith("ep-ready", true);
     expect(player.playVod).toHaveBeenLastCalledWith(expect.objectContaining({ startMs: 0 }));
 
     // Re-arm and seek on ep1, then play ep2 -> ignores ep1's ready seek.
@@ -1219,7 +1224,187 @@ describe("podcast progress persistence and playback intent races", () => {
     vi.mocked(player.currentTimeSec).mockReturnValue(88);
     useRadio.getState().seekPodcast(88);
     await useRadio.getState().playPodcastEpisode("ep-other");
+    expect(Service.podcastPlayEpisode).toHaveBeenLastCalledWith("ep-other", false);
     expect(player.playVod).toHaveBeenLastCalledWith(expect.objectContaining({ startMs: 0 }));
+  });
+
+  it("clears pending EOF seek on skip/scrub back to end, explicit mark, or Stop, and handles in-flight seek without leaking", async () => {
+    const { Service, events } = await import("./mygo");
+    const { player } = await import("./player");
+    const { useRadio } = await import("./store");
+    const { useNotifications } = await import("./notifications");
+    vi.mocked(Service.getStatus).mockResolvedValue({
+      volume: 80, lastSource: "all", lastStationUUID: "", lastMediaKind: "radio", lastEpisodeId: "", podcastSpeed: 1, lastSyncAt: 0, catalogSize: 0, syncing: false,
+    });
+    vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
+    await useRadio.getState().init();
+
+    const { episode } = makePodcastPlayInfo("ep-edge", 90);
+    const durSec = 600.4;
+    let position = durSec;
+    vi.mocked(player.durationSec).mockImplementation(() => durSec);
+    vi.mocked(player.currentTimeSec).mockImplementation(() => position);
+    vi.mocked(player.skipBy).mockImplementation((delta) => {
+      position = Math.min(durSec, Math.max(0, position + delta));
+    });
+    vi.mocked(player.seek).mockImplementation((sec) => {
+      position = Math.min(durSec, Math.max(0, sec));
+    });
+
+    // 1. -15s then +15s back to fractional EOF restores normal replay.
+    useRadio.setState({ mediaKind: "podcast", episode, sessionId: 90, playState: "idle" });
+    player.onVodEnded!(episode, 90);
+    useRadio.getState().skipPodcast(-15);
+    useRadio.getState().skipPodcast(15);
+    vi.mocked(Service.podcastPlayEpisode).mockResolvedValueOnce(makePodcastPlayInfo(episode.id, 91));
+    await useRadio.getState().playPodcastEpisode(episode.id);
+    expect(Service.podcastPlayEpisodeAt).not.toHaveBeenCalled();
+    expect(Service.podcastPlayEpisode).toHaveBeenLastCalledWith(episode.id, false);
+
+    // 2. Scrubbing back and then all the way to fractional EOF (600.4s) restores normal replay.
+    useRadio.setState({ playState: "idle" });
+    player.onVodEnded!(episode, 91);
+    useRadio.getState().seekPodcast(585);
+    useRadio.getState().seekPodcast(durSec);
+    vi.mocked(Service.podcastPlayEpisode).mockResolvedValueOnce(makePodcastPlayInfo(episode.id, 92));
+    await useRadio.getState().playPodcastEpisode(episode.id);
+    expect(Service.podcastPlayEpisodeAt).not.toHaveBeenCalled();
+
+    // 3. In-flight seek during start RPC honors the latest seek and does not leak to the next EOF.
+    useRadio.setState({ playState: "idle" });
+    player.onVodEnded!(episode, 92);
+    position = durSec;
+    useRadio.getState().skipPodcast(-15); // 585.4s
+    const inflight = deferred<ReturnType<typeof makePodcastPlayInfo>>();
+    vi.mocked(Service.podcastPlayEpisodeAt).mockReturnValueOnce(inflight.promise);
+    const playPromise = useRadio.getState().playPodcastEpisode(episode.id);
+    useRadio.getState().skipPodcast(-15); // 570.4s while RPC is in flight
+    inflight.resolve({ ...makePodcastPlayInfo(episode.id, 93), startMs: 585_400 });
+    await playPromise;
+    expect(Service.podcastPlayEpisodeAt).toHaveBeenLastCalledWith(episode.id, 585_400);
+    expect(player.playVod).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 93, startMs: 570_400 }));
+
+    position = durSec;
+    useRadio.setState({ playState: "idle" });
+    player.onVodEnded!(episode, 93);
+    vi.mocked(Service.podcastPlayEpisode).mockResolvedValueOnce(makePodcastPlayInfo(episode.id, 94));
+    await useRadio.getState().playPodcastEpisode(episode.id);
+    expect(Service.podcastPlayEpisodeAt).toHaveBeenCalledTimes(1);
+    expect(player.playVod).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 94, startMs: 0 }));
+
+    // 4. Failed start restores pending seek for retry without deep-link toast, and newer seek supersedes it.
+    useRadio.setState({ playState: "idle" });
+    player.onVodEnded!(episode, 94);
+    position = durSec;
+    useRadio.getState().skipPodcast(-15); // 585.4s
+    vi.mocked(Service.podcastPlayEpisodeAt).mockRejectedValueOnce(new Error("busy"));
+    await useRadio.getState().playPodcastEpisode(episode.id);
+    const retryAfterFail = useNotifications.getState().notice?.retry;
+    expect(retryAfterFail).toBeTypeOf("function");
+
+    useNotifications.setState({ notice: null });
+    vi.mocked(Service.podcastPlayEpisodeAt).mockResolvedValueOnce({
+      ...makePodcastPlayInfo(episode.id, 95),
+      startMs: 585_400,
+      previousPositionMs: 600_400,
+    });
+    await retryAfterFail!();
+    expect(Service.podcastPlayEpisodeAt).toHaveBeenLastCalledWith(episode.id, 585_400);
+    expect(useNotifications.getState().notice).toBeNull();
+
+    // Failure followed by a newer seek before retry uses the newer position.
+    useRadio.setState({ playState: "idle" });
+    player.onVodEnded!(episode, 95);
+    position = durSec;
+    useRadio.getState().skipPodcast(-15);
+    vi.mocked(Service.podcastPlayEpisodeAt).mockRejectedValueOnce(new Error("busy-2"));
+    await useRadio.getState().playPodcastEpisode(episode.id);
+    const retryAfterFail2 = useNotifications.getState().notice?.retry;
+    useRadio.getState().seekPodcast(500);
+    vi.mocked(Service.podcastPlayEpisodeAt).mockResolvedValueOnce({
+      ...makePodcastPlayInfo(episode.id, 96),
+      startMs: 500_000,
+    });
+    await retryAfterFail2!();
+    expect(Service.podcastPlayEpisodeAt).toHaveBeenLastCalledWith(episode.id, 500_000);
+
+    // 5. Explicit mark unplayed clears pending seek for that episode.
+    const onMarked = vi.mocked(events.podcastEpisodesMarked.on).mock.calls.at(-1)?.[0];
+    expect(onMarked).toBeTypeOf("function");
+    useRadio.setState({ playState: "idle" });
+    player.onVodEnded!(episode, 96);
+    position = durSec;
+    useRadio.getState().skipPodcast(-15);
+    onMarked!({ episodeIds: ["unrelated-ep"], played: false });
+    onMarked!({ episodeIds: [episode.id], played: false });
+    vi.mocked(Service.podcastPlayEpisode).mockResolvedValueOnce(makePodcastPlayInfo(episode.id, 97));
+    await useRadio.getState().playPodcastEpisode(episode.id);
+    expect(Service.podcastPlayEpisode).toHaveBeenLastCalledWith(episode.id, false);
+
+    // 6. Manual Stop clears VOD duration; skipping while stopped must not override saved progress with 0.
+    useRadio.setState({ playState: "playing", sessionId: 97 });
+    useRadio.getState().handleUICommand("stop");
+    vi.mocked(player.durationSec).mockReturnValue(0);
+    vi.mocked(player.currentTimeSec).mockReturnValue(0);
+    useRadio.getState().skipPodcast(-15);
+    vi.mocked(Service.podcastPlayEpisode).mockResolvedValueOnce({
+      ...makePodcastPlayInfo(episode.id, 98),
+      startMs: 240_000,
+    });
+    await useRadio.getState().playPodcastEpisode(episode.id);
+    expect(Service.podcastPlayEpisode).toHaveBeenLastCalledWith(episode.id, false);
+    expect(player.playVod).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 98, startMs: 240_000 }));
+  });
+
+  it("honors seek in failed state and avoids false deep-link toast when transient episode resolves after EOF skip", async () => {
+    const { Service } = await import("./mygo");
+    const { player } = await import("./player");
+    const { useRadio } = await import("./store");
+    const { useNotifications } = await import("./notifications");
+
+    const { episode } = makePodcastPlayInfo("ep-failed", 101);
+    useRadio.setState({ mediaKind: "podcast", episode, sessionId: 101, playState: "failed" });
+    vi.mocked(player.durationSec).mockReturnValue(600);
+    vi.mocked(player.currentTimeSec).mockReturnValue(300);
+    useRadio.getState().seekPodcast(300);
+    vi.mocked(Service.podcastPlayEpisodeAt).mockResolvedValueOnce({
+      ...makePodcastPlayInfo(episode.id, 102),
+      startMs: 300_000,
+    });
+    useRadio.getState().togglePlay();
+    await Promise.resolve();
+    expect(Service.podcastPlayEpisodeAt).toHaveBeenCalledExactlyOnceWith(episode.id, 300_000);
+    expect(player.playVod).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 102, startMs: 300_000 }));
+
+    // Deep-link transient episode subscribed mid-play: replaying after EOF skip must not show deepLinkStartedAt toast.
+    useNotifications.setState({ notice: null });
+    const req = {
+      title: "Deep Link Preview",
+      feedTitle: "Show",
+      url: "https://example.test/dl.mp3",
+      startAtMs: 120_000,
+    };
+    vi.mocked(Service.podcastPlayTransient).mockResolvedValueOnce({
+      ...makePodcastPlayInfo("ephemeral:dl", 103),
+      ephemeral: true,
+      startMs: 120_000,
+    });
+    await useRadio.getState().playTransientPodcastEpisode(req);
+
+    useRadio.setState({ playState: "idle" });
+    vi.mocked(player.durationSec).mockReturnValue(600);
+    vi.mocked(player.currentTimeSec).mockReturnValue(585);
+    useRadio.getState().skipPodcast(-15);
+    vi.mocked(Service.podcastPlayTransient).mockResolvedValueOnce({
+      ...makePodcastPlayInfo("local-sub-ep", 104),
+      ephemeral: false,
+      startMs: 585_000,
+      previousPositionMs: 120_000,
+    });
+    useRadio.getState().togglePlay();
+    await Promise.resolve();
+    expect(Service.podcastPlayTransient).toHaveBeenLastCalledWith({ ...req, startAtMs: 585_000 });
+    expect(useNotifications.getState().notice).toBeNull();
   });
 
   it("plays transient podcast episodes without saving, subtitle auto-load, or queue auto-next, and replays from idle", async () => {
