@@ -127,6 +127,13 @@ func supportsTokenTimestampSplit(modelID string) bool {
 	return modelID == "sensevoice-small-int8" || modelID == "sensevoice-small-yue-int8"
 }
 
+func supportsVADContextPadding(modelID string) bool {
+	if strings.TrimSpace(modelID) == "" {
+		modelID = DefaultModelID
+	}
+	return modelID == DefaultModelID
+}
+
 // IsSlowForLive reports whether modelID is an autoregressive or heavy model
 // that may exceed live subtitle delay budgets on typical CPUs.
 func IsSlowForLive(modelID string) bool {
@@ -140,7 +147,10 @@ func IsSlowForLive(modelID string) bool {
 func (c Config) SourceKey() string {
 	n := c.normalized()
 	tag := "clip1"
-	if supportsTokenTimestampSplit(n.Model) {
+	switch {
+	case supportsVADContextPadding(n.Model):
+		tag = "clip3"
+	case supportsTokenTimestampSplit(n.Model):
 		tag = "clip2"
 	}
 	key := n.Model + ":" + n.Language + ":" + strconv.Itoa(n.MaxSegmentSecs) + ":" + tag

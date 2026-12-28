@@ -57,16 +57,22 @@ func TestManifestAndValidation(t *testing.T) {
 		t.Fatalf("expected MaxSegmentSecs == 8, got %d", MaxSegmentSecs)
 	}
 	cfg := Config{Model: DefaultModelID, Language: "zh", MaxSegmentSecs: 6}
-	if got := cfg.SourceKey(); got != "sensevoice-small-int8:zh:6:clip2:vad-high-recall" {
+	if got := cfg.SourceKey(); got != "sensevoice-small-int8:zh:6:clip3:vad-high-recall" {
 		t.Fatalf("unexpected default SourceKey: %q", got)
 	}
 	stdCfg := Config{Model: DefaultModelID, Language: "zh", MaxSegmentSecs: 6, VADProfile: VADProfileStandard}
-	if got := stdCfg.SourceKey(); got != "sensevoice-small-int8:zh:6:clip2" {
+	if got := stdCfg.SourceKey(); got != "sensevoice-small-int8:zh:6:clip3" {
 		t.Fatalf("unexpected standard SourceKey: %q", got)
 	}
 	highRecallCfg := Config{Model: DefaultModelID, Language: "zh", MaxSegmentSecs: 6, VADProfile: VADProfileHighRecall}
-	if got := highRecallCfg.SourceKey(); got != "sensevoice-small-int8:zh:6:clip2:vad-high-recall" {
+	if got := highRecallCfg.SourceKey(); got != "sensevoice-small-int8:zh:6:clip3:vad-high-recall" {
 		t.Fatalf("unexpected high-recall SourceKey: %q", got)
+	}
+	if !supportsVADContextPadding(DefaultModelID) || !supportsVADContextPadding("") {
+		t.Fatalf("expected official SenseVoice to enable VAD context padding")
+	}
+	if supportsVADContextPadding("sensevoice-small-yue-int8") || supportsVADContextPadding("qwen3-asr-0.6b-int8") {
+		t.Fatalf("expected non-default models to keep VAD context padding disabled")
 	}
 	yueCfg := Config{Model: "sensevoice-small-yue-int8", Language: "yue", MaxSegmentSecs: 8, VADProfile: VADProfileHighRecall}
 	if got := yueCfg.SourceKey(); got != "sensevoice-small-yue-int8:yue:8:clip2" {

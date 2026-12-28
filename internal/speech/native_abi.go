@@ -469,12 +469,17 @@ func newNativeEngine(ctx context.Context, cfg nativeWorkerConfig) (*nativeEngine
 		return nil, errors.New("failed to initialize silero voice activity detector")
 	}
 
+	padSamples := 0
+	if supportsVADContextPadding(cfg.Model) {
+		padSamples = nativeVADContextPadSamples
+	}
+
 	return &nativeEngine{
 		api:           api,
 		recognizer:    rec,
 		vad:           vad,
 		maxSegSecs:    maxSeg,
-		vadPadSamples: nativeVADContextPadSamples,
+		vadPadSamples: padSamples,
 	}, nil
 }
 

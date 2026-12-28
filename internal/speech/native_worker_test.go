@@ -665,16 +665,24 @@ func TestProcessPCMFileSplitsLongSegmentByTokenTimestamps(t *testing.T) {
 }
 
 func TestProcessPCMFileAppliesVADContextPaddingWithoutOverlapOrClipLeak(t *testing.T) {
-	// 8s PCM filled with distinct position-coded samples so we can verify
-	// exact left/right context slices copied around each Silero VAD cut.
-	pcm := make([]float32, 8*nativeSampleRate)
+	// 8s PCM (+100 samples to also test 512-frame EOF zero-pad clamping) filled
+	// with distinct position-coded samples, except [5.0s..5.5s] set to all-zero.
+	pcm := make([]float32, 8*nativeSampleRate+100)
 	for i := range pcm {
 		pcm[i] = float32(i+1) * 1e-6
+	}
+	// Make [5.0s..5.5s] genuinely all-zero inside pcm so post-clip zero check skips it.
+	for i := 80000; i < 88000; i++ {
+		pcm[i] = 0
 	}
 
 	makeCore := func(start, length int) []float32 {
 		out := make([]float32, length)
-		copy(out, pcm[start:start+length])
+		for i := range out {
+			if start+i < len(pcm) {
+				out[i] = pcm[start+i]
+			}
+		}
 		return out
 	}
 
@@ -682,15 +690,16 @@ func TestProcessPCMFileAppliesVADContextPaddingWithoutOverlapOrClipLeak(t *testi
 		start   int64
 		samples []float32
 	}
-	// 1) Before clipLo [0.1s..0.8s] -> must be excluded (never pulled in by padding).
-	// 2) Inside clip [2.0s..3.0s] -> padded to [1.75s..3.25s] (250ms left + right).
-	// 3) Adjacent segment [3.35s..4.0s] (gap=350ms < 2*250ms) -> left clamped to 3.25s (no overlap!), right padded to 4.25s.
-	// 4) All-zero segment [5.0s..5.5s] -> skipped BEFORE padding.
-	// 5) Near clipHi [5.9s..6.2s] with clipHi=6.0s -> clipped to [5.9s..6.0s], right clamped at 6.0s.
+	// 1) Before clipLo [0.1s..0.8s] -> excluded (never pulled in by padding).
+	// 2) Inside clip [2.0s..3.0s] (32000..48000) followed by a SHORT 76ms gap (< 250ms pad!)
+	//    to seg 3 [3.076s..3.8s] (49216..60800): midpoint = 48000 + (49216-48000)/2 = 48608 (3038ms).
+	//    Seg 2 -> [28000..48608) (1750..3038ms), Seg 3 -> [48608..64800) (3038..4050ms). ZERO overlap!
+	// 4) All-zero segment [5.0s..5.5s] (80000..88000) -> skipped!
+	// 5) Straddles clipHi=6.0s [5.9s..6.2s] -> clipped to [5.9s..6.0s], left padded to 5.65s (90400), right clamped at clipHi (96000).
 	queued := []fakeSeg{
 		{start: 1600, samples: makeCore(1600, 11200)},
 		{start: 32000, samples: makeCore(32000, 16000)},
-		{start: 53600, samples: makeCore(53600, 10400)},
+		{start: 49216, samples: makeCore(49216, 11584)},
 		{start: 80000, samples: make([]float32, 8000)},
 		{start: 94400, samples: makeCore(94400, 4800)},
 	}
@@ -758,19 +767,45 @@ func TestProcessPCMFileAppliesVADContextPaddingWithoutOverlapOrClipLeak(t *testi
 	if len(segs) != 3 {
 		t.Fatalf("expected 3 segments (out-of-clip and all-zero skipped), got %d: %+v", len(segs), segs)
 	}
-	// Seg 1: [1750ms..3250ms] (24000 samples = 4000 left + 16000 core + 4000 right), starting at pcm[28000]
-	if segs[0].StartMs != 1750 || segs[0].EndMs != 3250 || decodedLens[0] != 24000 || decodedFirsts[0] != pcm[28000] {
-		t.Fatalf("seg[0] mismatch: ev=%+v len=%d first=%v wantStart=1750 end=3250 len=24000 first=%v",
+	// Seg 1: [1750ms..3038ms] (28000..48608 = 20608 samples), midpoint-clamped against 76ms gap!
+	if segs[0].StartMs != 1750 || segs[0].EndMs != 3038 || decodedLens[0] != 20608 || decodedFirsts[0] != pcm[28000] {
+		t.Fatalf("seg[0] mismatch: ev=%+v len=%d first=%v wantStart=1750 end=3038 len=20608 first=%v",
 			segs[0], decodedLens[0], decodedFirsts[0], pcm[28000])
 	}
-	// Seg 2: left clamped at 3250ms (52000) so zero overlap with seg[0], right padded to 4250ms (68000)
-	if segs[1].StartMs != 3250 || segs[1].EndMs != 4250 || decodedLens[1] != 16000 || decodedFirsts[1] != pcm[52000] {
-		t.Fatalf("seg[1] mismatch: ev=%+v len=%d first=%v wantStart=3250 end=4250 len=16000 first=%v",
-			segs[1], decodedLens[1], decodedFirsts[1], pcm[52000])
+	// Seg 2: [3038ms..4050ms] (48608..64800 = 16192 samples), ZERO overlap with seg[0]!
+	if segs[1].StartMs != 3038 || segs[1].EndMs != 4050 || decodedLens[1] != 16192 || decodedFirsts[1] != pcm[48608] {
+		t.Fatalf("seg[1] mismatch: ev=%+v len=%d first=%v wantStart=3038 end=4050 len=16192 first=%v",
+			segs[1], decodedLens[1], decodedFirsts[1], pcm[48608])
 	}
-	// Seg 3: [5900ms..6200ms] clipped to [5900ms..6000ms], padded left to 5650ms (90400), right clamped at clipHi 6000ms (96000)
+	// Seg 3: [5650ms..6000ms] (90400..96000 = 5600 samples), clamped at clipHi 6000ms
 	if segs[2].StartMs != 5650 || segs[2].EndMs != 6000 || decodedLens[2] != 5600 || decodedFirsts[2] != pcm[90400] {
 		t.Fatalf("seg[2] mismatch: ev=%+v len=%d first=%v wantStart=5650 end=6000 len=5600 first=%v",
 			segs[2], decodedLens[2], decodedFirsts[2], pcm[90400])
+	}
+
+	// Verify 512-frame EOF zero-pad overrun (segEnd > len(pcm)) is clamped to len(pcm).
+	shortPCM := make([]float32, nativeSampleRate+100) // 16100 samples = 1006ms
+	for i := range shortPCM {
+		shortPCM[i] = 0.1
+	}
+	overrunSeg := make([]float32, 16384-8000) // ends at 16384 > 16100
+	for i := range overrunSeg {
+		overrunSeg[i] = 0.1
+	}
+	queued = []fakeSeg{{start: 8000, samples: overrunSeg}}
+	flushed = false
+	decodedLens = nil
+	segs = nil
+	if err := processPCMSamples(eng, shortPCM, nil, nil, func(ev workerEvent) error {
+		if ev.Type == "segment" {
+			segs = append(segs, ev)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("processPCMSamples EOF overrun: %v", err)
+	}
+	// Core [8000..16100) padded left by 4000 -> [4000..16100) = 12100 samples, end_ms = 1006ms (never > len(shortPCM)).
+	if len(segs) != 1 || segs[0].StartMs != 250 || segs[0].EndMs != 1006 || decodedLens[0] != 12100 {
+		t.Fatalf("EOF overrun clamp mismatch: segs=%+v lens=%v", segs, decodedLens)
 	}
 }
