@@ -670,8 +670,8 @@ export function SubtitleSettings() {
             value={isQwen3 || isYueOnly ? "standard" : value.subtitleVADProfile}
             onChange={(e) => void update({ subtitleVADProfile: e.target.value })}
           >
-            <option value="standard">{m.subtitleVADProfileStandard()}</option>
             <option value="high-recall">{m.subtitleVADProfileHighRecall()}</option>
+            <option value="standard">{m.subtitleVADProfileStandard()}</option>
           </select>
         </SettingsRow>
 

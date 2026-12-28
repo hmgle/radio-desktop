@@ -57,8 +57,12 @@ func TestManifestAndValidation(t *testing.T) {
 		t.Fatalf("expected MaxSegmentSecs == 8, got %d", MaxSegmentSecs)
 	}
 	cfg := Config{Model: DefaultModelID, Language: "zh", MaxSegmentSecs: 6}
-	if got := cfg.SourceKey(); got != "sensevoice-small-int8:zh:6:clip2" {
-		t.Fatalf("unexpected SourceKey: %q", got)
+	if got := cfg.SourceKey(); got != "sensevoice-small-int8:zh:6:clip2:vad-high-recall" {
+		t.Fatalf("unexpected default SourceKey: %q", got)
+	}
+	stdCfg := Config{Model: DefaultModelID, Language: "zh", MaxSegmentSecs: 6, VADProfile: VADProfileStandard}
+	if got := stdCfg.SourceKey(); got != "sensevoice-small-int8:zh:6:clip2" {
+		t.Fatalf("unexpected standard SourceKey: %q", got)
 	}
 	highRecallCfg := Config{Model: DefaultModelID, Language: "zh", MaxSegmentSecs: 6, VADProfile: VADProfileHighRecall}
 	if got := highRecallCfg.SourceKey(); got != "sensevoice-small-int8:zh:6:clip2:vad-high-recall" {
@@ -84,15 +88,18 @@ func TestManifestAndValidation(t *testing.T) {
 	if err := ValidateVADProfile("aggressive"); !errors.Is(err, ErrSettings) {
 		t.Fatalf("expected ErrSettings for unknown VADProfile, got %v", err)
 	}
-	if th, msil, msp := sileroVADParams(DefaultModelID, VADProfileHighRecall); th != 0.30 || msil != 0.5 || msp != 0.12 {
-		t.Fatalf("official SenseVoice high-recall VAD params = (%v, %v, %v), want (0.30, 0.5, 0.12)", th, msil, msp)
+	for _, profile := range []string{"", VADProfileHighRecall} {
+		if th, msil, msp := sileroVADParams(DefaultModelID, profile); th != 0.30 || msil != 0.5 || msp != 0.12 {
+			t.Fatalf("official SenseVoice (%q) VAD params = (%v, %v, %v), want (0.30, 0.5, 0.12)", profile, th, msil, msp)
+		}
 	}
 	for _, tc := range []struct {
 		model, profile string
 	}{
 		{DefaultModelID, VADProfileStandard},
-		{DefaultModelID, ""},
+		{"sensevoice-small-yue-int8", ""},
 		{"sensevoice-small-yue-int8", VADProfileHighRecall},
+		{"qwen3-asr-0.6b-int8", ""},
 		{"qwen3-asr-0.6b-int8", VADProfileHighRecall},
 	} {
 		if th, msil, msp := sileroVADParams(tc.model, tc.profile); th != 0.5 || msil != 0.5 || msp != 0.25 {

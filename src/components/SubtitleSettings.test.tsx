@@ -199,10 +199,10 @@ describe("SubtitleSettings", () => {
     await waitFor(() => expect(screen.getByText("sensevoice-small-int8")).toBeTruthy());
     const vadSelect = screen.getByLabelText("Speech detection sensitivity") as HTMLSelectElement;
     expect(vadSelect.disabled).toBe(false);
-    expect(vadSelect.value).toBe("standard");
+    expect(vadSelect.value).toBe("high-recall");
 
-    fireEvent.change(vadSelect, { target: { value: "high-recall" } });
-    await waitFor(() => expect(Service.updateSettings).toHaveBeenCalledWith({ subtitleVADProfile: "high-recall" }));
+    fireEvent.change(vadSelect, { target: { value: "standard" } });
+    await waitFor(() => expect(Service.updateSettings).toHaveBeenCalledWith({ subtitleVADProfile: "standard" }));
   });
 
   it("focuses ffmpeg executable when FFmpeg check fails and allows native runtime setup without uv", async () => {

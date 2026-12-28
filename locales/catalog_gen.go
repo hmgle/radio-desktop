@@ -4987,11 +4987,11 @@ func (msgs Messages) SubtitleVADProfile() string {
 	return Catalog.Format(msgs.locale, "subtitleVADProfile", nil)
 }
 
-// SubtitleVADProfileHint says "Applies to the default SenseVoice model. Standard stays conservative for noisy intros; High recall reduces missed sof…"
+// SubtitleVADProfileHint says "Applies to the default SenseVoice model. High recall (default) reduces clipped utterance starts and missed soft speec…"
 // in the language the app shows.
 func SubtitleVADProfileHint() string { return In(i18n.Locale()).SubtitleVADProfileHint() }
 
-// SubtitleVADProfileHint says "Applies to the default SenseVoice model. Standard stays conservative for noisy intros; High recall reduces missed sof…"
+// SubtitleVADProfileHint says "Applies to the default SenseVoice model. High recall (default) reduces clipped utterance starts and missed soft speec…"
 // in the language of msgs.
 func (msgs Messages) SubtitleVADProfileHint() string {
 	return Catalog.Format(msgs.locale, "subtitleVADProfileHint", nil)
@@ -5007,11 +5007,11 @@ func (msgs Messages) SubtitleVADProfileStandard() string {
 	return Catalog.Format(msgs.locale, "subtitleVADProfileStandard", nil)
 }
 
-// SubtitleVADProfileHighRecall says "High recall (SenseVoice)"
+// SubtitleVADProfileHighRecall says "High recall (default, SenseVoice)"
 // in the language the app shows.
 func SubtitleVADProfileHighRecall() string { return In(i18n.Locale()).SubtitleVADProfileHighRecall() }
 
-// SubtitleVADProfileHighRecall says "High recall (SenseVoice)"
+// SubtitleVADProfileHighRecall says "High recall (default, SenseVoice)"
 // in the language of msgs.
 func (msgs Messages) SubtitleVADProfileHighRecall() string {
 	return Catalog.Format(msgs.locale, "subtitleVADProfileHighRecall", nil)
