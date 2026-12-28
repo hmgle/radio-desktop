@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.11.3 — 2026-12-28
+
+### 提升默认本地语音识别召回率与 Silero VAD 边界完整性
+
+- **默认 SenseVoice 模型增加有界 VAD 上下文留白（Context Padding）**：
+  - 在原生 `sherpa-onnx` + Silero VAD 分段识别路径（`--chunks`）中，针对官方默认 `sensevoice-small-int8` 为每个检测到的语音核心段左右各补齐最多 **250 ms**（`4000` 采样点）的声学上下文，显著减少弱起音、句首爆破音与句尾收音被 VAD 裁切导致的漏词和吞字。
+  - 先收集并裁剪全部有效 VAD 核心段至真实 PCM 边界（去除 Silero VAD 512 采样帧末尾补零越界）及有效窗口 `[clipLo, clipHi)`（裁剪后若全零则跳过），再按相邻语音段中点钳制左右留白边界，从根源避免相邻段重叠和跨段重复字词，同时省去留白路径上的冗余 VAD 缓冲区拷贝。
+  - 严格限定在官方 `sensevoice-small-int8` 启用，并将对应分段转写断点标识（`SourceKey`）升至 `:clip3`，自动隔离旧 `:clip2` 未完成断点并保留已完成字幕缓存，不改变粤语专用 `sensevoice-small-yue-int8` 与 `qwen3-asr-0.6b-int8` 既有行为。
+- **默认语音检测灵敏度切换为高召回并完善设置与文档联动**：
+  - 将官方 `sensevoice-small-int8` 的默认 Silero VAD 灵敏度从标准保守（`0.50 / 0.25 s`）切换为 **高召回（`0.30 / 0.12 s`）**，改善弱音英语、中英混说与快速切换语句的检出率；保留「标准（保守）」选项，并完整保留升级前已显式保存为 `standard` 的用户偏好。
+  - 在「设置 → 字幕与语音识别」中，当全局模型或「直播专用模型」任一选用官方 `sensevoice-small-int8` 时均保持「语音检测灵敏度」可调，并同步更新中英文界面提示、用户指南与 README 中的默认灵敏度及直播同步延迟（4–20 秒）说明。
+
+**Summary** — Improves local speech recognition recall and utterance boundary preservation for the default `sensevoice-small-int8` model by adding bounded 250 ms left/right acoustic context padding around Silero VAD segments in `--chunks` mode—clamped at adjacent-segment midpoints to prevent cross-segment overlaps and duplicates, stripped of 512-frame EOF zero-padding overrun, re-checked for post-clip silence, isolated from older `:clip2` partial checkpoints via `:clip3` (leaving completed transcript caches untouched), and avoiding redundant VAD buffer copies. Switches the default official SenseVoice VAD profile from conservative `standard` (`0.50 / 0.25 s`) to `high-recall` (`0.30 / 0.12 s`) while preserving explicitly saved `standard` preferences and keeping `sensevoice-small-yue-int8` and `qwen3-asr-0.6b-int8` unchanged, keeps the VAD sensitivity control enabled whenever either the global or dedicated live model is official SenseVoice, and aligns bilingual UI copy, user guides, and READMEs (including the 4–20 s live delay range).
+
+### 升级前请注意
+
+- **数据库结构不变（schema v7）**：从 `0.11.0` / `0.11.1` / `0.11.2` 升级无需数据库迁移；从 `0.10.1`（schema v6）或更早版本升级时仍会单向迁移至 **schema v7**（旧版将拒绝打开升级后的数据库），如需保留回退能力，请在升级前完全退出应用并按[备份说明](https://github.com/hmgle/radio-desktop/blob/v0.11.3/docs/user-guide.zh-CN.md)备份整个数据目录。
+
+**Before upgrading** — The local database remains **schema v7** when upgrading from `0.11.0`, `0.11.1`, or `0.11.2` (upgrading from `0.10.1` / schema v6 or earlier still performs the one-way migration to schema v7; quit the app and [back up the entire data directory](https://github.com/hmgle/radio-desktop/blob/v0.11.3/docs/user-guide.md) beforehand to preserve downgrade capability).
+
+### 验证范围
+
+- 本地完成 Go 格式化、`CGO_ENABLED=0 go vet ./...`、`go tool mygo vet .`、Linux 侧 `darwin/arm64`、`darwin/amd64`、`windows/amd64` 跨平台编译校验、全量 Go 单元测试（含 `RADIO_AUDIO_TEST=1`、一致性校验与受影响包 `-race` 竞态回归）、真实 `cmd/radio-speech-worker` 多语种音频边界与无重叠端到端实测、Rust 翻译 Worker 测试（`--locked` portable 与 SIMD）、生成代码与第三方许可声明校验、发布元数据与说明提取校验（`tools/release`），以及前端 `bun run lint`（0 warning）、`bun run typecheck`、`bun run test`（43 个测试文件、446 项测试）与 `bun run build:web`；四平台（Linux x86_64、macOS arm64/amd64、Windows x64）打包与发布产物由 GitHub Actions `Release draft` 执行，Linux 桌面冒烟测试由 `Desktop smoke test` 执行。Windows 本地控制传输暂未实现，Windows 安装程序未签名，macOS 未配置 Developer ID 签名与公证，macOS/Windows 实机安装包、长播客/直播实机转写体感及跨版本应用内更新仍建议升级后实机确认。
+
 ## 0.11.2 — 2026-12-28
 
 ### 修复播客播完后回退再播放起点重置与进度条小数秒末尾映射
