@@ -733,6 +733,9 @@ it("preserves measured audio duration on finishVod even when episode lacks RSS d
   audio.dispatch("ended");
   expect(durInCallback).toBe(100);
   expect(playerApi.durationSec()).toBe(100);
+  playerApi.skipBy(-15);
+  expect(playerApi.currentTimeSec()).toBe(85);
+  expect(playerApi.state).toBe("idle");
 });
 
 it("does not trigger finishVod when audio ends during pause fade-out", () => {

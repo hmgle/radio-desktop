@@ -1147,6 +1147,42 @@ describe("podcast progress persistence and playback intent races", () => {
     expect(player.setMuted).toHaveBeenLastCalledWith(false);
   });
 
+  it("replays from a skip after completion only once, without overwriting the finished session", async () => {
+    vi.useFakeTimers();
+    const { Service } = await import("./mygo");
+    const { player } = await import("./player");
+    const { useRadio } = await import("./store");
+    vi.mocked(Service.getStatus).mockResolvedValue({
+      volume: 80, lastSource: "all", lastStationUUID: "", lastMediaKind: "radio", lastEpisodeId: "", podcastSpeed: 1, lastSyncAt: 0, catalogSize: 0, syncing: false,
+    });
+    vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
+    await useRadio.getState().init();
+
+    const { episode } = makePodcastPlayInfo("ep-ended", 70);
+    vi.mocked(Service.podcastPlayEpisodeAt).mockImplementationOnce(async (id, startMs) => ({
+      ...makePodcastPlayInfo(id, 71), startMs,
+    }));
+    vi.mocked(Service.podcastPlayEpisode).mockResolvedValueOnce(makePodcastPlayInfo(episode.id, 72));
+    useRadio.setState({ mediaKind: "podcast", episode, sessionId: 70, playState: "idle" });
+    vi.mocked(player.durationSec).mockReturnValue(600);
+    player.onVodEnded!(episode, 70);
+    let position = 600;
+    vi.mocked(player.currentTimeSec).mockImplementation(() => position);
+    vi.mocked(player.skipBy).mockImplementationOnce((delta) => { position += delta; });
+    useRadio.getState().skipPodcast(-15);
+    useRadio.getState().togglePlay();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(Service.podcastReportProgress).toHaveBeenCalledExactlyOnceWith(70, episode.id, 600_000, 600_000, true, 1);
+    expect(Service.podcastPlayEpisodeAt).toHaveBeenCalledExactlyOnceWith(episode.id, 585_000);
+    expect(player.playVod).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 71, startMs: 585_000 }));
+
+    position = 600;
+    player.onVodEnded!(episode, 71);
+    useRadio.getState().togglePlay();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(player.playVod).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 72, startMs: 0 }));
+  });
+
   it("preserves explicit seek while armed/ready for same-episode play without reporting session 0, and ignores it for fromStart or another episode", async () => {
     const { Service } = await import("./mygo");
     const { player } = await import("./player");
@@ -1188,6 +1224,7 @@ describe("podcast progress persistence and playback intent races", () => {
 
   it("plays transient podcast episodes without saving, subtitle auto-load, or queue auto-next, and replays from idle", async () => {
     const { Service } = await import("./mygo");
+    const { player } = await import("./player");
     const { useRadio } = await import("./store");
     const { useSettings } = await import("./settings");
     const { usePodcast } = await import("./stores/podcast");
@@ -1224,9 +1261,14 @@ describe("podcast progress persistence and playback intent races", () => {
     // Replaying from idle re-invokes podcastPlayTransient instead of podcastPlayEpisode.
     vi.mocked(Service.podcastPlayEpisode).mockClear();
     useRadio.setState({ playState: "idle" });
+    vi.mocked(player.durationSec).mockReturnValue(600);
+    vi.mocked(player.currentTimeSec).mockReturnValue(585);
+    useRadio.getState().skipPodcast(-15);
     useRadio.getState().togglePlay();
     await Promise.resolve();
     expect(Service.podcastPlayTransient).toHaveBeenCalledTimes(2);
+    expect(Service.podcastPlayTransient).toHaveBeenLastCalledWith({ ...req, startAtMs: 585_000 });
+    expect(useRadio.getState().podcastTransientRequest).toEqual(req);
     expect(Service.podcastPlayEpisode).not.toHaveBeenCalled();
 
     // When backend resolves a subscribed local episode (ephemeral: false), podcastEphemeral clears.

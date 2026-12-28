@@ -151,7 +151,7 @@ interface RadioState {
   playLastStation: () => Promise<void>;
   playURL: (url: string) => Promise<void>;
   playPodcastEpisode: (episodeId: string, opts?: { fromStart?: boolean; queueMode?: boolean; startAtMs?: number }) => Promise<void>;
-  playTransientPodcastEpisode: (req: PodcastTransientEpisode) => Promise<void>;
+  playTransientPodcastEpisode: (req: PodcastTransientEpisode, resumeAtMs?: number) => Promise<void>;
   openDeepLink: (raw: string) => Promise<void>;
   confirmDeepLink: (mode?: "play" | "save") => Promise<void>;
   playResolvedDeepLinkEpisode: () => Promise<void>;
@@ -211,7 +211,7 @@ let podcastProgressQueue: Promise<void> = Promise.resolve();
 let podcastProgressPending = 0;
 let podcastSessionCompleted = false;
 let podcastSessionEnded = false;
-let pendingReadySeek: { episodeId: string; positionMs: number } | null = null;
+let pendingPodcastSeek: { episodeId: string; positionMs: number } | null = null;
 let lastNonZeroVolume = 80;
 let volumeTouched = false;
 let mutedTouched = false;
@@ -417,6 +417,10 @@ function findStation(state: RadioState, uuid: string) {
   return state.station?.stationuuid === uuid ? state.station : state.items.find((item) => item.stationuuid === uuid);
 }
 
+function podcastReplayPositionMs(episodeId: string): number | undefined {
+  return pendingPodcastSeek?.episodeId === episodeId ? pendingPodcastSeek.positionMs : undefined;
+}
+
 function runPodcastSeek(get: () => RadioState, op: () => void) {
   const s = get();
   if (s.mediaKind !== "podcast" || !s.episode) return;
@@ -426,8 +430,11 @@ function runPodcastSeek(get: () => RadioState, op: () => void) {
   if (!s.podcastEphemeral) {
     usePodcast.getState().followSubtitlePosition(s.episode.id, targetMs);
   }
-  if (s.playState === "ready") {
-    pendingReadySeek = { episodeId: s.episode.id, positionMs: targetMs };
+  if (s.playState === "ready" || s.playState === "idle") {
+    // After EOF, only a seek away from the end overrides normal replay.
+    pendingPodcastSeek = s.playState === "ready" || targetMs < Math.round(player.durationSec() * 1000)
+      ? { episodeId: s.episode.id, positionMs: targetMs }
+      : null;
     return;
   }
   void s.flushPodcastProgress(false);
@@ -550,7 +557,7 @@ async function startPlayback(load: () => Promise<PlayInfo>, failedStation?: Stat
     stopProgressTimer();
     podcastSessionCompleted = false;
     podcastSessionEnded = false;
-    pendingReadySeek = null;
+    pendingPodcastSeek = null;
     const station = mergeFavorite(info.station, favorites);
     const liveEnabled = useSettings.getState().value.liveSubtitleEnabled;
     if (liveEnabled) {
@@ -649,8 +656,8 @@ async function startPodcastPlayback(
   liveModeOpSeq++;
   const seq = ++playSeq;
   pendingPlayback = true;
-  const readySeek = pendingReadySeek;
-  pendingReadySeek = null;
+  const readySeek = useRadio.getState().playState === "ready" ? pendingPodcastSeek : null;
+  pendingPodcastSeek = null;
   try {
     // Wait for active podcast flush (or in-flight stop/end commit) after claiming
     // playSeq so a concurrent stop or newer selection can never be hijacked.
@@ -1261,7 +1268,7 @@ export const useRadio = create<RadioState>((set, get) => ({
           podcastSessionEnded = true;
         }
         stopProgressTimer();
-        pendingReadySeek = null;
+        pendingPodcastSeek = null;
         restoreSeq++;
         liveModeOpSeq++;
         playSeq++;
@@ -1581,11 +1588,17 @@ export const useRadio = create<RadioState>((set, get) => ({
     const fromStart = Boolean(opts?.fromStart);
     const queueMode = Boolean(opts?.queueMode);
     const hasStartAt = opts?.startAtMs !== undefined && Number.isFinite(opts.startAtMs);
+    let startAtMs: number | undefined;
+    if (hasStartAt) {
+      startAtMs = Math.max(0, Math.round(opts.startAtMs!));
+    } else if (!fromStart && get().playState === "idle") {
+      startAtMs = podcastReplayPositionMs(episodeId);
+    }
     try {
       await startPodcastPlayback(
         () =>
-          hasStartAt
-            ? Service.podcastPlayEpisodeAt(episodeId, Math.max(0, Math.round(opts!.startAtMs!)))
+          startAtMs !== undefined
+            ? Service.podcastPlayEpisodeAt(episodeId, startAtMs)
             : Service.podcastPlayEpisode(episodeId, fromStart),
         queueMode,
         fromStart,
@@ -1598,12 +1611,12 @@ export const useRadio = create<RadioState>((set, get) => ({
     }
   },
 
-  playTransientPodcastEpisode: async (req) => {
+  playTransientPodcastEpisode: async (req, resumeAtMs) => {
     void usePodcast.getState().cancelTranslation("");
     usePodcast.getState().clearEpisodeTranscriptState();
     try {
       await startPodcastPlayback(
-        () => Service.podcastPlayTransient(req),
+        () => Service.podcastPlayTransient(resumeAtMs === undefined ? req : { ...req, startAtMs: resumeAtMs }),
         false,
         false,
         req,
@@ -1611,7 +1624,7 @@ export const useRadio = create<RadioState>((set, get) => ({
       );
     } catch (e) {
       console.error("playTransientPodcastEpisode failed", e);
-      notifyError(e, () => get().playTransientPodcastEpisode(req));
+      notifyError(e, () => get().playTransientPodcastEpisode(req, resumeAtMs));
     }
   },
 
@@ -1776,7 +1789,7 @@ export const useRadio = create<RadioState>((set, get) => ({
     if (s.playState === "idle" || s.playState === "failed" || s.playState === "ready") {
       if (s.mediaKind === "podcast" && s.episode) {
         if (s.podcastEphemeral && s.podcastTransientRequest) {
-          void s.playTransientPodcastEpisode(s.podcastTransientRequest);
+          void s.playTransientPodcastEpisode(s.podcastTransientRequest, podcastReplayPositionMs(s.episode.id));
         } else {
           void s.playPodcastEpisode(s.episode.id, { queueMode: s.podcastQueueMode });
         }
@@ -2475,7 +2488,7 @@ setPodcastStoreHooks({
     podcastProgressSuppressed = true;
     podcastSessionEnded = true;
     stopProgressTimer();
-    pendingReadySeek = null;
+    pendingPodcastSeek = null;
     restoreSeq++;
     playSeq++;
     pendingPlayback = false;
