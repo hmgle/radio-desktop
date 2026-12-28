@@ -564,11 +564,34 @@ func (p *liveStreamProcessor) drainVADCount(maxEndSample int64) (int, error) {
 				decodeStart = p.speechStart
 				decodeSamples = combined
 			}
-		} else if len(p.pendingTail) > 0 {
-			if err := p.flushPendingTail(); err != nil {
-				return count, err
+		} else {
+			if len(p.pendingTail) > 0 {
+				if err := p.flushPendingTail(); err != nil {
+					return count, err
+				}
+				clipStartMs = p.committedEndMs
 			}
-			clipStartMs = p.committedEndMs
+			// Also attach contiguous pre-roll when a short utterance pops directly
+			// from Silero VAD without an intervening Detected() window.
+			if count == 0 && !p.speechActive && len(p.preRoll) > 0 {
+				preEnd := p.preRollStart + int64(len(p.preRoll))
+				if p.preRollStart < absStart && preEnd >= absStart {
+					minStart := clipStartMs * nativeSampleRate / 1000
+					preStart := max(p.preRollStart, minStart)
+					if preStart < absStart {
+						lo := int(preStart - p.preRollStart)
+						hi := int(absStart - p.preRollStart)
+						if lo < hi && hi <= len(p.preRoll) {
+							prefix := p.preRoll[lo:hi]
+							combined := make([]float32, len(prefix)+len(samples))
+							copy(combined, prefix)
+							copy(combined[len(prefix):], samples)
+							decodeStart = preStart
+							decodeSamples = combined
+						}
+					}
+				}
+			}
 		}
 		if _, err := p.decodeRange(decodeStart, decodeSamples, clipStartMs, 0); err != nil {
 			return count, err

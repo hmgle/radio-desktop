@@ -663,3 +663,114 @@ func TestProcessPCMFileSplitsLongSegmentByTokenTimestamps(t *testing.T) {
 		}
 	}
 }
+
+func TestProcessPCMFileAppliesVADContextPaddingWithoutOverlapOrClipLeak(t *testing.T) {
+	// 8s PCM filled with distinct position-coded samples so we can verify
+	// exact left/right context slices copied around each Silero VAD cut.
+	pcm := make([]float32, 8*nativeSampleRate)
+	for i := range pcm {
+		pcm[i] = float32(i+1) * 1e-6
+	}
+
+	makeCore := func(start, length int) []float32 {
+		out := make([]float32, length)
+		copy(out, pcm[start:start+length])
+		return out
+	}
+
+	type fakeSeg struct {
+		start   int64
+		samples []float32
+	}
+	// 1) Before clipLo [0.1s..0.8s] -> must be excluded (never pulled in by padding).
+	// 2) Inside clip [2.0s..3.0s] -> padded to [1.75s..3.25s] (250ms left + right).
+	// 3) Adjacent segment [3.35s..4.0s] (gap=350ms < 2*250ms) -> left clamped to 3.25s (no overlap!), right padded to 4.25s.
+	// 4) All-zero segment [5.0s..5.5s] -> skipped BEFORE padding.
+	// 5) Near clipHi [5.9s..6.2s] with clipHi=6.0s -> clipped to [5.9s..6.0s], right clamped at 6.0s.
+	queued := []fakeSeg{
+		{start: 1600, samples: makeCore(1600, 11200)},
+		{start: 32000, samples: makeCore(32000, 16000)},
+		{start: 53600, samples: makeCore(53600, 10400)},
+		{start: 80000, samples: make([]float32, 8000)},
+		{start: 94400, samples: makeCore(94400, 4800)},
+	}
+
+	flushed := false
+	var decodedLens []int
+	var decodedFirsts []float32
+	var cStrs [][]byte
+
+	eng := &nativeEngine{
+		recognizer:    1,
+		vad:           1,
+		maxSegSecs:    8,
+		vadPadSamples: nativeVADContextPadSamples, // 4000 samples (250ms)
+		api: &sherpaNativeAPI{
+			vadAcceptWaveform: func(uintptr, *float32, int32) {},
+			vadFlush:          func(uintptr) { flushed = true },
+			vadEmpty: func(uintptr) int32 {
+				if !flushed || len(queued) == 0 {
+					return 1
+				}
+				return 0
+			},
+			vadFront: func(uintptr) *cSherpaSpeechSegment {
+				q := queued[0]
+				return &cSherpaSpeechSegment{
+					start:   q.start,
+					samples: &q.samples[0],
+					n:       int32(len(q.samples)),
+				}
+			},
+			vadPop:               func(uintptr) { queued = queued[1:] },
+			destroySpeechSegment: func(*cSherpaSpeechSegment) {},
+			createOfflineStream:  func(uintptr) uintptr { return 1 },
+			destroyOfflineStream: func(uintptr) {},
+			acceptWaveformOffline: func(_ uintptr, _ int32, samples *float32, n int32) {
+				sl := unsafe.Slice(samples, int(n))
+				decodedLens = append(decodedLens, int(n))
+				decodedFirsts = append(decodedFirsts, sl[0])
+			},
+			decodeOfflineStream: func(uintptr, uintptr) {},
+			getOfflineStreamResult: func(uintptr) *cSherpaOfflineRecognizerResult {
+				b := append([]byte("ok"), 0)
+				cStrs = append(cStrs, b)
+				return &cSherpaOfflineRecognizerResult{text: &b[0]}
+			},
+			destroyOfflineRecognizerResult: func(*cSherpaOfflineRecognizerResult) {},
+		},
+	}
+
+	clipStart := int64(1000) // 1.0s (16000)
+	clipEnd := int64(6000)   // 6.0s (96000)
+	var segs []workerEvent
+	err := processPCMFile(eng, writeFloat32PCM(t, pcm), &clipStart, &clipEnd, func(ev workerEvent) error {
+		if ev.Type == "segment" {
+			segs = append(segs, ev)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("processPCMFile: %v", err)
+	}
+	_ = cStrs
+
+	if len(segs) != 3 {
+		t.Fatalf("expected 3 segments (out-of-clip and all-zero skipped), got %d: %+v", len(segs), segs)
+	}
+	// Seg 1: [1750ms..3250ms] (24000 samples = 4000 left + 16000 core + 4000 right), starting at pcm[28000]
+	if segs[0].StartMs != 1750 || segs[0].EndMs != 3250 || decodedLens[0] != 24000 || decodedFirsts[0] != pcm[28000] {
+		t.Fatalf("seg[0] mismatch: ev=%+v len=%d first=%v wantStart=1750 end=3250 len=24000 first=%v",
+			segs[0], decodedLens[0], decodedFirsts[0], pcm[28000])
+	}
+	// Seg 2: left clamped at 3250ms (52000) so zero overlap with seg[0], right padded to 4250ms (68000)
+	if segs[1].StartMs != 3250 || segs[1].EndMs != 4250 || decodedLens[1] != 16000 || decodedFirsts[1] != pcm[52000] {
+		t.Fatalf("seg[1] mismatch: ev=%+v len=%d first=%v wantStart=3250 end=4250 len=16000 first=%v",
+			segs[1], decodedLens[1], decodedFirsts[1], pcm[52000])
+	}
+	// Seg 3: [5900ms..6200ms] clipped to [5900ms..6000ms], padded left to 5650ms (90400), right clamped at clipHi 6000ms (96000)
+	if segs[2].StartMs != 5650 || segs[2].EndMs != 6000 || decodedLens[2] != 5600 || decodedFirsts[2] != pcm[90400] {
+		t.Fatalf("seg[2] mismatch: ev=%+v len=%d first=%v wantStart=5650 end=6000 len=5600 first=%v",
+			segs[2], decodedLens[2], decodedFirsts[2], pcm[90400])
+	}
+}

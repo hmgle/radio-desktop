@@ -21,11 +21,13 @@ const (
 	// WorkerFlag selects the isolated native speech worker mode when self-executing.
 	WorkerFlag = "--speech-worker"
 
-	nativeSampleRate     = 16000
-	nativeVADWindow      = 512
-	nativeMaxSliceSecs   = 20
-	maxChunkRequestBytes = 16384
-	maxPCMChunkBytes     = 32*nativeSampleRate*4 + 2048
+	nativeSampleRate           = 16000
+	nativeVADWindow            = 512
+	nativeVADContextPadMs      = 250
+	nativeVADContextPadSamples = nativeVADContextPadMs * nativeSampleRate / 1000
+	nativeMaxSliceSecs         = 20
+	maxChunkRequestBytes       = 16384
+	maxPCMChunkBytes           = 32*nativeSampleRate*4 + 2048
 )
 
 // workerCommandFactory allows tests to substitute worker invocation cleanly.
@@ -213,22 +215,62 @@ func runNativeChunks(ctx context.Context, cfg nativeWorkerConfig, stdin io.Reade
 	}
 }
 
+func readPCMFloat32File(pcmPath string) ([]float32, error) {
+	f, err := os.Open(pcmPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > maxPCMChunkBytes {
+		return nil, errors.New("oversized PCM chunk")
+	}
+	if info.Size()%4 != 0 {
+		return nil, errors.New("truncated PCM sample")
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(f, maxPCMChunkBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > maxPCMChunkBytes {
+		return nil, errors.New("oversized PCM chunk")
+	}
+	if len(raw)%4 != 0 {
+		return nil, errors.New("truncated PCM sample")
+	}
+	nSamples := len(raw) / 4
+	pcm := make([]float32, nSamples)
+	for i := range nSamples {
+		v := math.Float32frombits(binary.LittleEndian.Uint32(raw[i*4 : i*4+4]))
+		if v-v != 0 {
+			return nil, errors.New("invalid PCM sample")
+		}
+		pcm[i] = v
+	}
+	return pcm, nil
+}
+
 func processPCMFile(
 	eng *nativeEngine,
 	pcmPath string,
 	clipStartMs, clipEndMs *int64,
 	emit func(workerEvent) error,
 ) error {
-	f, err := os.Open(pcmPath)
+	pcm, err := readPCMFloat32File(pcmPath)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
 
 	var (
-		hasClip bool
-		clipLo  int64
-		clipHi  int64
+		hasClip        bool
+		clipLo         int64
+		clipHi         int64
+		prevEmittedEnd int64
 	)
 	if clipStartMs != nil && clipEndMs != nil {
 		hasClip = true
@@ -253,11 +295,11 @@ func processPCMFile(
 			eng.api.destroySpeechSegment(seg)
 			eng.api.vadPop(eng.vad)
 
-			if len(samples) == 0 || start < 0 {
+			if len(samples) == 0 || start < 0 || isAllZeroSamples(samples) {
 				continue
 			}
+			segEnd := start + int64(len(samples))
 			if hasClip {
-				segEnd := start + int64(len(samples))
 				effStart := max(start, clipLo)
 				effEnd := min(segEnd, clipHi)
 				if effEnd <= effStart {
@@ -265,6 +307,56 @@ func processPCMFile(
 				}
 				samples = samples[effStart-start : effEnd-start]
 				start = effStart
+				segEnd = effEnd
+			}
+
+			// Attach bounded acoustic context padding around Silero VAD cuts so
+			// soft/unstressed utterance onsets and word tails decode cleanly
+			// without overlapping prior segments or crossing clip boundaries.
+			if eng.vadPadSamples > 0 && len(pcm) > 0 {
+				pad := int64(eng.vadPadSamples)
+				minBound := prevEmittedEnd
+				maxBound := int64(len(pcm))
+				if hasClip {
+					if clipLo > minBound {
+						minBound = clipLo
+					}
+					if clipHi < maxBound {
+						maxBound = clipHi
+					}
+				}
+				extStart := start
+				if start <= int64(len(pcm)) {
+					cand := max(minBound, start-pad)
+					if cand < start {
+						extStart = cand
+					}
+				}
+				extEnd := segEnd
+				if segEnd < maxBound {
+					cand := min(maxBound, segEnd+pad)
+					if cand > segEnd {
+						extEnd = cand
+					}
+				}
+				if extStart < start || extEnd > segEnd {
+					leftLen := int(start - extStart)
+					rightLen := int(extEnd - segEnd)
+					padded := make([]float32, leftLen+len(samples)+rightLen)
+					if leftLen > 0 {
+						copy(padded[:leftLen], pcm[extStart:start])
+					}
+					copy(padded[leftLen:leftLen+len(samples)], samples)
+					if rightLen > 0 {
+						copy(padded[leftLen+len(samples):], pcm[segEnd:extEnd])
+					}
+					samples = padded
+					start = extStart
+					segEnd = extEnd
+				}
+			}
+			if segEnd > prevEmittedEnd {
+				prevEmittedEnd = segEnd
 			}
 
 			maxDurMs := int64(eng.maxSegSecs) * 1000
@@ -303,36 +395,15 @@ func processPCMFile(
 		return nil
 	}
 
-	br := bufio.NewReaderSize(f, 64*1024)
-	rawBuf := make([]byte, nativeVADWindow*4)
 	frame := make([]float32, nativeVADWindow)
-	for {
-		nBytes, rerr := io.ReadFull(br, rawBuf)
-		if nBytes > 0 {
-			if nBytes%4 != 0 {
-				return errors.New("truncated PCM sample")
-			}
-			nSamples := nBytes / 4
-			for i := range nSamples {
-				v := math.Float32frombits(binary.LittleEndian.Uint32(rawBuf[i*4 : i*4+4]))
-				if v-v != 0 {
-					return errors.New("invalid PCM sample")
-				}
-				frame[i] = v
-			}
-			for i := nSamples; i < nativeVADWindow; i++ {
-				frame[i] = 0
-			}
-			eng.api.vadAcceptWaveform(eng.vad, &frame[0], nativeVADWindow)
-			if err := drain(); err != nil {
-				return err
-			}
+	for pos := 0; pos < len(pcm); pos += nativeVADWindow {
+		nSamples := copy(frame, pcm[pos:])
+		for i := nSamples; i < nativeVADWindow; i++ {
+			frame[i] = 0
 		}
-		if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
-			break
-		}
-		if rerr != nil {
-			return rerr
+		eng.api.vadAcceptWaveform(eng.vad, &frame[0], nativeVADWindow)
+		if err := drain(); err != nil {
+			return err
 		}
 	}
 
