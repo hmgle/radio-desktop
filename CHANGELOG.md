@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.11.2 — 2026-12-28
+
+### 修复播客播完后回退再播放起点重置与进度条小数秒末尾映射
+
+- **播客播完后回退或拖动再播放保持选定位置**：
+  - 修复播客单集自然播完进入空闲态后，点击「-15s」、使用方向键回退或拖动进度条再点击播放时，新建会话忽略回退位置并跳回开头的问题：将手动定位后的位置通过 `PodcastPlayEpisodeAt` / `PodcastPlayTransient` 同步传给新会话（同时保持系统媒体控件 Now Playing 起点与前端进度一致），而播完后直接点击播放仍按原有逻辑从头重播。
+  - 统一 `idle`、`ready` 与 `failed` 状态下的待播放定位生命周期：起播 RPC 期间追加的新 seek 以最后一次操作为准且在提交时清理，不再向下一轮播完重播泄漏；起播失败时保留待播放定位以支持错误提示重试与再次点击播放（且不误触发深链提示，也不覆盖用户随后产生的新 seek）；手动标记「已播/未播」、执行「停止」或自然播完均自动清理对应待播放定位，同时保持「手动停止」后不破坏原有已保存进度。
+- **统一三处播客进度条的小数秒末尾映射**：
+  - 在底栏迷你进度条、正在播放详情页与沉浸模式（Zen Mode）中统一通过 `resolveScrubberSeekSec` 将 `step=1` 滑块最右端可达整数步长映射回精确音频时长，修复带小数秒时长（如 `600.4s`）的剧集播完后回拖再拖回最右端无法清除回退定位的问题，同时不影响字幕、书签与章节的精确跳转。
+
+**Summary** — Fixes podcast replay after natural completion resetting to the start when seeking back (e.g. `-15s`, arrow keys, or scrubber drag) before pressing Play, passing the chosen position to the new session (`PodcastPlayEpisodeAt` / `PodcastPlayTransient`) so backend progress and OS Now Playing stay in sync while keeping direct replay unchanged. Unifies pending-seek handling across `idle`, `ready`, and `failed` states—clearing on session commit, EOF, stop, and explicit played/unplayed marks, honoring in-flight seeks without leaking to subsequent replays, restoring pending seeks across start failures without triggering false deep-link notices, and mapping the rightmost `step=1` scrubber tick in PlayerBar, Now Playing, and Zen Mode back to exact fractional durations.
+
+### 升级前请注意
+
+- **数据库结构不变（schema v7）**：从 `0.11.0` / `0.11.1` 升级无需数据库迁移；从 `0.10.1`（schema v6）或更早版本升级时仍会单向迁移至 **schema v7**（旧版将拒绝打开升级后的数据库），如需保留回退能力，请在升级前完全退出应用并按[备份说明](https://github.com/hmgle/radio-desktop/blob/v0.11.2/docs/user-guide.zh-CN.md)备份整个数据目录。
+
+**Before upgrading** — The local database remains **schema v7** when upgrading from `0.11.0` or `0.11.1` (upgrading from `0.10.1` / schema v6 or earlier still performs the one-way migration to schema v7; quit the app and [back up the entire data directory](https://github.com/hmgle/radio-desktop/blob/v0.11.2/docs/user-guide.md) beforehand to preserve downgrade capability).
+
+### 验证范围
+
+- 本地完成 Go 格式化、`CGO_ENABLED=0 go vet ./...`、`go tool mygo vet .`、Linux 侧 `darwin/arm64`、`darwin/amd64`、`windows/amd64` 跨平台编译校验、全量 Go 单元测试（含 `RADIO_AUDIO_TEST=1` 与一致性校验）、Rust 翻译 Worker 测试（`--locked` portable 与 SIMD）、生成代码与第三方许可声明校验、发布元数据与说明提取校验（`tools/release`），以及前端 `bun run lint`（0 warning）、`bun run typecheck`、`bun run test`（43 个测试文件、445 项测试）与 `bun run build:web`；四平台（Linux x86_64、macOS arm64/amd64、Windows x64）打包与发布产物由 GitHub Actions `Release draft` 执行，Linux 桌面冒烟测试由 `Desktop smoke test` 执行。Windows 本地控制传输暂未实现，Windows 安装程序未签名，macOS 未配置 Developer ID 签名与公证，桌面客户端实机播完回退试听及跨版本应用内更新仍建议升级后实机确认。
+
 ## 0.11.1 — 2026-12-27
 
 ### 修复 macOS 程序坞窗口恢复、完善原生窗口菜单与桌面字幕关闭同步
