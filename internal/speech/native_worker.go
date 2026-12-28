@@ -304,18 +304,19 @@ func processPCMSamples(
 			}
 			start := seg.start
 			n := int(seg.n)
+			hasSamples := n > 0 && seg.samples != nil
 			var rawSamples []float32
-			if n > 0 && seg.samples != nil {
+			if hasSamples && eng.vadPadSamples == 0 {
 				rawSamples = make([]float32, n)
 				copy(rawSamples, unsafe.Slice(seg.samples, n))
 			}
 			eng.api.destroySpeechSegment(seg)
 			eng.api.vadPop(eng.vad)
 
-			if len(rawSamples) == 0 || start < 0 {
+			if !hasSamples || start < 0 {
 				continue
 			}
-			segEnd := start + int64(len(rawSamples))
+			segEnd := start + int64(n)
 
 			if eng.vadPadSamples > 0 {
 				// Clamp core segment to actual PCM length (stripping 512-frame EOF zero-pad)
