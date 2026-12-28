@@ -1972,7 +1972,7 @@ export interface Messages {
    */
   subtitleVADProfile(): string;
   /**
-   * `Applies to the default SenseVoice model. Standard stays conservative for noisy intros; High recall reduces missed soft or continuous speech, but may add occasional false captions in noise or music.`
+   * `Applies to the default SenseVoice model. High recall (default) reduces clipped utterance starts and missed soft speech; Standard stays conservative for music-heavy or noisy streams.`
    */
   subtitleVADProfileHint(): string;
   /**
@@ -1980,7 +1980,7 @@ export interface Messages {
    */
   subtitleVADProfileStandard(): string;
   /**
-   * `High recall (SenseVoice)`
+   * `High recall (default, SenseVoice)`
    */
   subtitleVADProfileHighRecall(): string;
   /**
@@ -4113,9 +4113,9 @@ const catalog = createCatalog<Messages>({
       "subtitleMaxSegmentSecs": "Max caption duration (seconds)",
       "subtitleMaxSegmentSecsHint": "Maximum caption duration for SenseVoice (2–8 seconds, default 8; intact words, numbers, or segments without reliable timestamps may exceed it); target duration for Qwen3.",
       "subtitleVADProfile": "Speech detection sensitivity",
-      "subtitleVADProfileHint": "Applies to the default SenseVoice model. Standard stays conservative for noisy intros; High recall reduces missed soft or continuous speech, but may add occasional false captions in noise or music.",
+      "subtitleVADProfileHint": "Applies to the default SenseVoice model. High recall (default) reduces clipped utterance starts and missed soft speech; Standard stays conservative for music-heavy or noisy streams.",
       "subtitleVADProfileStandard": "Standard (conservative)",
-      "subtitleVADProfileHighRecall": "High recall (SenseVoice)",
+      "subtitleVADProfileHighRecall": "High recall (default, SenseVoice)",
       "subtitleAdvanced": "Advanced paths & mirror",
       "subtitleModelMirror": "Model download mirror URL",
       "subtitleModelMirrorHint": "Optional HTTP(S) base URL (<base>/<model-id>/<file> and <base>/runtime/<archive>). Falls back to canonical source on error; SHA-256 is always verified.",
@@ -4836,9 +4836,9 @@ const catalog = createCatalog<Messages>({
       "subtitleMaxSegmentSecs": "单条字幕最大时长（秒）",
       "subtitleMaxSegmentSecsHint": "SenseVoice 单条字幕最大时长（2–8 秒，默认 8 秒；不可拆分的完整词/数字或缺少可靠时间戳时可能略超）；Qwen3 为目标时长。",
       "subtitleVADProfile": "语音检测灵敏度",
-      "subtitleVADProfileHint": "仅适用于默认 SenseVoice 模型。标准模式在片头与环境声中更保守；高召回模式可减少轻声或连续讲话的漏字，但在噪声或背景音下可能偶发误识别。",
+      "subtitleVADProfileHint": "仅适用于默认 SenseVoice 模型。高召回（默认）可减少句首弱音节裁切与轻声漏字；标准模式在音乐较多或嘈杂环境中更保守。",
       "subtitleVADProfileStandard": "标准（保守）",
-      "subtitleVADProfileHighRecall": "高召回（SenseVoice）",
+      "subtitleVADProfileHighRecall": "高召回（默认，SenseVoice）",
       "subtitleAdvanced": "高级路径与下载镜像",
       "subtitleModelMirror": "模型下载镜像地址",
       "subtitleModelMirrorHint": "可选 HTTP(S) 基础地址（模型布局 <base>/<model-id>/<file>，运行时布局 <base>/runtime/<archive>），失败时自动回退官方源，仍强制校验 SHA-256。",

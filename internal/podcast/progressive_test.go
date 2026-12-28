@@ -1149,4 +1149,47 @@ func TestProgressiveSourceKeyIsolationOnSegmentationUpgrade(t *testing.T) {
 	if len(hrCues) != 2 || hrCues[0].Text != "high-recall-win0" {
 		t.Fatalf("unexpected high-recall cues: %+v", hrCues)
 	}
+
+	// 4. Legacy SenseVoice :clip2:vad-high-recall partial checkpoint must NOT mix with :clip3 padded windows.
+	epClip2 := model.PodcastEpisode{ID: "ep-sv-clip2-upgrade", Title: "SV Clip2", URL: "https://example.test/sv-clip2.mp3", DurationMs: totalAudioMs}
+	clip2Partial := &partialTranscript{
+		Version: partialTranscriptVersion,
+		Media:   epClip2.Media(),
+		Source:  "sensevoice-small-int8:auto:8:clip2:vad-high-recall",
+		Windows: []int64{0},
+		Segments: []model.PodcastTranscriptCue{
+			{StartMs: 1_000, EndMs: 5_000, Text: "legacy-clip2-unpadded-win0"},
+		},
+	}
+	if err := savePartialTranscript(dir, epClip2, clip2Partial); err != nil {
+		t.Fatal(err)
+	}
+	var clip3Starts []int64
+	clip3Cues, err := GenerateProgressiveTranscript(context.Background(), ProgressiveParams{
+		DataDir:      dir,
+		SpeechConfig: speech.Config{DataDir: dir, Model: speech.DefaultModelID, Language: "auto", MaxSegmentSecs: 8, VADProfile: speech.VADProfileHighRecall},
+		Episode:      epClip2,
+		DecodeChunkFn: func(_ context.Context, _ speech.Config, _ string, startMs, durationMs int64) (*speech.DecodedChunk, error) {
+			clip3Starts = append(clip3Starts, startMs)
+			avail := min(durationMs, max(int64(0), totalAudioMs-startMs))
+			return &speech.DecodedChunk{StartMs: startMs, DurationMs: avail, ReachedEOF: avail < durationMs}, nil
+		},
+		StartRecognizerFn: func(_ context.Context, _ speech.Config, _ *speech.Manager) (ChunkRecognizerIface, error) {
+			return &stubRecognizer{
+				segmentsByStart: map[int64][]speech.Segment{
+					0:      {{StartMs: 1_000, EndMs: 5_000, Text: "fresh-clip3-win0"}},
+					14_000: {{StartMs: 16_000, EndMs: 22_000, Text: "fresh-clip3-win1"}},
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("GenerateProgressiveTranscript(clip2->clip3): %v", err)
+	}
+	if len(clip3Starts) != 2 || clip3Starts[0] != 0 || clip3Starts[1] != 14_000 {
+		t.Fatalf("expected SenseVoice to re-decode window 0 after :clip2->:clip3, got starts %v", clip3Starts)
+	}
+	if len(clip3Cues) != 2 || clip3Cues[0].Text != "fresh-clip3-win0" {
+		t.Fatalf("unexpected fresh clip3 cues: %+v", clip3Cues)
+	}
 }

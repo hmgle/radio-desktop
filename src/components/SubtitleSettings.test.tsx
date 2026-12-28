@@ -199,10 +199,27 @@ describe("SubtitleSettings", () => {
     await waitFor(() => expect(screen.getByText("sensevoice-small-int8")).toBeTruthy());
     const vadSelect = screen.getByLabelText("Speech detection sensitivity") as HTMLSelectElement;
     expect(vadSelect.disabled).toBe(false);
-    expect(vadSelect.value).toBe("standard");
+    expect(vadSelect.value).toBe("high-recall");
 
-    fireEvent.change(vadSelect, { target: { value: "high-recall" } });
-    await waitFor(() => expect(Service.updateSettings).toHaveBeenCalledWith({ subtitleVADProfile: "high-recall" }));
+    fireEvent.change(vadSelect, { target: { value: "standard" } });
+    await waitFor(() => expect(Service.updateSettings).toHaveBeenCalledWith({ subtitleVADProfile: "standard" }));
+  });
+
+  it("keeps speech detection sensitivity editable when dedicated live model is official SenseVoice", async () => {
+    useSettings.setState({
+      value: {
+        ...defaultSettings,
+        subtitleModel: "qwen3-asr-0.6b-int8",
+        liveSubtitleModel: "sensevoice-small-int8",
+        subtitleVADProfile: "high-recall",
+      },
+      ready: true,
+    });
+    render(<SubtitleSettings />);
+    await waitFor(() => expect(screen.getByText("qwen3-asr-0.6b-int8")).toBeTruthy());
+    const vadSelect = screen.getByLabelText("Speech detection sensitivity") as HTMLSelectElement;
+    expect(vadSelect.disabled).toBe(false);
+    expect(vadSelect.value).toBe("high-recall");
   });
 
   it("focuses ffmpeg executable when FFmpeg check fails and allows native runtime setup without uv", async () => {

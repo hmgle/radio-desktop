@@ -352,10 +352,11 @@ func copyCString(p *byte) string {
 }
 
 type nativeEngine struct {
-	api        *sherpaNativeAPI
-	recognizer uintptr
-	vad        uintptr
-	maxSegSecs int
+	api           *sherpaNativeAPI
+	recognizer    uintptr
+	vad           uintptr
+	maxSegSecs    int
+	vadPadSamples int
 }
 
 type nativeWorkerConfig struct {
@@ -468,11 +469,17 @@ func newNativeEngine(ctx context.Context, cfg nativeWorkerConfig) (*nativeEngine
 		return nil, errors.New("failed to initialize silero voice activity detector")
 	}
 
+	padSamples := 0
+	if supportsVADContextPadding(cfg.Model) {
+		padSamples = nativeVADContextPadSamples
+	}
+
 	return &nativeEngine{
-		api:        api,
-		recognizer: rec,
-		vad:        vad,
-		maxSegSecs: maxSeg,
+		api:           api,
+		recognizer:    rec,
+		vad:           vad,
+		maxSegSecs:    maxSeg,
+		vadPadSamples: padSamples,
 	}, nil
 }
 

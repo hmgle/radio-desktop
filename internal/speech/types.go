@@ -22,7 +22,7 @@ const (
 	MaxSegmentSecs        = 8
 	VADProfileStandard    = "standard"
 	VADProfileHighRecall  = "high-recall"
-	DefaultVADProfile     = VADProfileStandard
+	DefaultVADProfile     = VADProfileHighRecall
 	MaxThreads            = 32
 	RuntimeDirName        = NativeRuntimeDirName
 	VADModelID            = "silero-vad"
@@ -96,13 +96,18 @@ func EffectiveThreads(threads int) int {
 }
 
 // EffectiveVADProfile returns the active Silero VAD sensitivity profile for modelID.
-// High-recall detection is strictly scoped to the official SenseVoice model so
-// untested models (SenseVoice-Yue, Qwen3) always retain conservative defaults.
+// High-recall detection is the default for the official SenseVoice model and is
+// strictly scoped to it so untested models (SenseVoice-Yue, Qwen3) always retain
+// conservative defaults.
 func EffectiveVADProfile(modelID, profile string) string {
 	if strings.TrimSpace(modelID) == "" {
 		modelID = DefaultModelID
 	}
-	if modelID == DefaultModelID && strings.TrimSpace(profile) == VADProfileHighRecall {
+	p := strings.TrimSpace(profile)
+	if p == "" {
+		p = DefaultVADProfile
+	}
+	if modelID == DefaultModelID && p == VADProfileHighRecall {
 		return VADProfileHighRecall
 	}
 	return VADProfileStandard
@@ -122,6 +127,13 @@ func supportsTokenTimestampSplit(modelID string) bool {
 	return modelID == "sensevoice-small-int8" || modelID == "sensevoice-small-yue-int8"
 }
 
+func supportsVADContextPadding(modelID string) bool {
+	if strings.TrimSpace(modelID) == "" {
+		modelID = DefaultModelID
+	}
+	return modelID == DefaultModelID
+}
+
 // IsSlowForLive reports whether modelID is an autoregressive or heavy model
 // that may exceed live subtitle delay budgets on typical CPUs.
 func IsSlowForLive(modelID string) bool {
@@ -135,7 +147,10 @@ func IsSlowForLive(modelID string) bool {
 func (c Config) SourceKey() string {
 	n := c.normalized()
 	tag := "clip1"
-	if supportsTokenTimestampSplit(n.Model) {
+	switch {
+	case supportsVADContextPadding(n.Model):
+		tag = "clip3"
+	case supportsTokenTimestampSplit(n.Model):
 		tag = "clip2"
 	}
 	key := n.Model + ":" + n.Language + ":" + strconv.Itoa(n.MaxSegmentSecs) + ":" + tag

@@ -21,11 +21,13 @@ const (
 	// WorkerFlag selects the isolated native speech worker mode when self-executing.
 	WorkerFlag = "--speech-worker"
 
-	nativeSampleRate     = 16000
-	nativeVADWindow      = 512
-	nativeMaxSliceSecs   = 20
-	maxChunkRequestBytes = 16384
-	maxPCMChunkBytes     = 32*nativeSampleRate*4 + 2048
+	nativeSampleRate           = 16000
+	nativeVADWindow            = 512
+	nativeVADContextPadMs      = 250
+	nativeVADContextPadSamples = nativeVADContextPadMs * nativeSampleRate / 1000
+	nativeMaxSliceSecs         = 20
+	maxChunkRequestBytes       = 16384
+	maxPCMChunkBytes           = 32*nativeSampleRate*4 + 2048
 )
 
 // workerCommandFactory allows tests to substitute worker invocation cleanly.
@@ -213,18 +215,71 @@ func runNativeChunks(ctx context.Context, cfg nativeWorkerConfig, stdin io.Reade
 	}
 }
 
+func readPCMFloat32File(pcmPath string) ([]float32, error) {
+	f, err := os.Open(pcmPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > maxPCMChunkBytes {
+		return nil, errors.New("oversized PCM chunk")
+	}
+	if info.Size()%4 != 0 {
+		return nil, errors.New("truncated PCM sample")
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(f, maxPCMChunkBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > maxPCMChunkBytes {
+		return nil, errors.New("oversized PCM chunk")
+	}
+	if len(raw)%4 != 0 {
+		return nil, errors.New("truncated PCM sample")
+	}
+	nSamples := len(raw) / 4
+	pcm := make([]float32, nSamples)
+	for i := range nSamples {
+		v := math.Float32frombits(binary.LittleEndian.Uint32(raw[i*4 : i*4+4]))
+		if v-v != 0 {
+			return nil, errors.New("invalid PCM sample")
+		}
+		pcm[i] = v
+	}
+	return pcm, nil
+}
+
 func processPCMFile(
 	eng *nativeEngine,
 	pcmPath string,
 	clipStartMs, clipEndMs *int64,
 	emit func(workerEvent) error,
 ) error {
-	f, err := os.Open(pcmPath)
+	pcm, err := readPCMFloat32File(pcmPath)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	return processPCMSamples(eng, pcm, clipStartMs, clipEndMs, emit)
+}
 
+type collectedVADCore struct {
+	start   int64
+	end     int64
+	samples []float32 // populated only when vadPadSamples == 0 (preserves VAD buffer directly)
+}
+
+func processPCMSamples(
+	eng *nativeEngine,
+	pcm []float32,
+	clipStartMs, clipEndMs *int64,
+	emit func(workerEvent) error,
+) error {
 	var (
 		hasClip bool
 		clipLo  int64
@@ -236,7 +291,11 @@ func processPCMFile(
 		clipHi = (*clipEndMs * nativeSampleRate) / 1000
 	}
 
-	drain := func() error {
+	var cores []collectedVADCore
+	pcmLen := int64(len(pcm))
+	var prevCoreEnd int64
+
+	collect := func() {
 		for eng.api.vadEmpty(eng.vad) == 0 {
 			seg := eng.api.vadFront(eng.vad)
 			if seg == nil {
@@ -245,101 +304,136 @@ func processPCMFile(
 			}
 			start := seg.start
 			n := int(seg.n)
-			var samples []float32
-			if n > 0 && seg.samples != nil {
-				samples = make([]float32, n)
-				copy(samples, unsafe.Slice(seg.samples, n))
+			hasSamples := n > 0 && seg.samples != nil
+			var rawSamples []float32
+			if hasSamples && eng.vadPadSamples == 0 {
+				rawSamples = make([]float32, n)
+				copy(rawSamples, unsafe.Slice(seg.samples, n))
 			}
 			eng.api.destroySpeechSegment(seg)
 			eng.api.vadPop(eng.vad)
 
-			if len(samples) == 0 || start < 0 {
+			if !hasSamples || start < 0 {
 				continue
 			}
+			segEnd := start + int64(n)
+
+			if eng.vadPadSamples > 0 {
+				// Clamp core segment to actual PCM length (stripping 512-frame EOF zero-pad)
+				// and to [clipLo, clipHi) when progressive window clipping is active.
+				coreStart := max(int64(0), start, prevCoreEnd)
+				coreEnd := min(pcmLen, segEnd)
+				if hasClip {
+					coreStart = max(coreStart, clipLo)
+					coreEnd = min(coreEnd, clipHi)
+				}
+				if coreEnd <= coreStart {
+					continue
+				}
+				if isAllZeroSamples(pcm[coreStart:coreEnd]) {
+					continue
+				}
+				cores = append(cores, collectedVADCore{start: coreStart, end: coreEnd})
+				prevCoreEnd = coreEnd
+				continue
+			}
+
+			// Non-padded path (non-default models and synthetic unit tests):
+			// preserve VAD's returned sample buffer directly.
 			if hasClip {
-				segEnd := start + int64(len(samples))
 				effStart := max(start, clipLo)
 				effEnd := min(segEnd, clipHi)
 				if effEnd <= effStart {
 					continue
 				}
-				samples = samples[effStart-start : effEnd-start]
+				rawSamples = rawSamples[effStart-start : effEnd-start]
 				start = effStart
+				segEnd = effEnd
 			}
-
-			maxDurMs := int64(eng.maxSegSecs) * 1000
-			const maxSliceSamples = nativeMaxSliceSecs * nativeSampleRate
-			for cut := 0; cut < len(samples); cut += maxSliceSamples {
-				endIdx := min(cut+maxSliceSamples, len(samples))
-				slice := samples[cut:endIdx]
-				if isAllZeroSamples(slice) {
-					continue
-				}
-				if err := emit(workerEvent{Type: "decoding"}); err != nil {
-					return err
-				}
-				res, err := eng.decodeSamples(slice)
-				if err != nil {
-					return err
-				}
-				startMs := (start + int64(cut)) * 1000 / nativeSampleRate
-				endMs := max(startMs+1, (start+int64(endIdx))*1000/nativeSampleRate)
-				for _, seg := range splitSegmentByTimestamps(startMs, endMs, maxDurMs, res) {
-					if err := emit(workerEvent{
-						Type:    "segment",
-						StartMs: seg.StartMs,
-						EndMs:   seg.EndMs,
-						Text:    seg.Text,
-						LagMs:   0,
-					}); err != nil {
-						return err
-					}
-				}
-				if err := emit(workerEvent{Type: "listening"}); err != nil {
-					return err
-				}
+			if isAllZeroSamples(rawSamples) {
+				continue
 			}
+			cores = append(cores, collectedVADCore{start: start, end: segEnd, samples: rawSamples})
 		}
-		return nil
 	}
 
-	br := bufio.NewReaderSize(f, 64*1024)
-	rawBuf := make([]byte, nativeVADWindow*4)
 	frame := make([]float32, nativeVADWindow)
-	for {
-		nBytes, rerr := io.ReadFull(br, rawBuf)
-		if nBytes > 0 {
-			if nBytes%4 != 0 {
-				return errors.New("truncated PCM sample")
+	for pos := 0; pos < len(pcm); pos += nativeVADWindow {
+		nSamples := copy(frame, pcm[pos:])
+		for i := nSamples; i < nativeVADWindow; i++ {
+			frame[i] = 0
+		}
+		eng.api.vadAcceptWaveform(eng.vad, &frame[0], nativeVADWindow)
+		collect()
+	}
+	eng.api.vadFlush(eng.vad)
+	collect()
+
+	minBound := int64(0)
+	maxBound := pcmLen
+	if hasClip {
+		minBound = max(minBound, clipLo)
+		maxBound = min(maxBound, clipHi)
+	}
+	pad := int64(eng.vadPadSamples)
+	maxDurMs := int64(eng.maxSegSecs) * 1000
+	const maxSliceSamples = nativeMaxSliceSecs * nativeSampleRate
+
+	for i, core := range cores {
+		start := core.start
+		samples := core.samples
+		if eng.vadPadSamples > 0 {
+			leftLimit := minBound
+			if i > 0 {
+				prevEnd := cores[i-1].end
+				leftLimit = max(minBound, prevEnd+(core.start-prevEnd)/2)
 			}
-			nSamples := nBytes / 4
-			for i := range nSamples {
-				v := math.Float32frombits(binary.LittleEndian.Uint32(rawBuf[i*4 : i*4+4]))
-				if v-v != 0 {
-					return errors.New("invalid PCM sample")
+			rightLimit := maxBound
+			if i+1 < len(cores) {
+				nextStart := cores[i+1].start
+				rightLimit = min(maxBound, core.end+(nextStart-core.end)/2)
+			}
+			extStart := max(leftLimit, core.start-pad)
+			extEnd := min(rightLimit, core.end+pad)
+			if extEnd <= extStart {
+				continue
+			}
+			start = extStart
+			samples = pcm[extStart:extEnd]
+		}
+
+		for cut := 0; cut < len(samples); cut += maxSliceSamples {
+			endIdx := min(cut+maxSliceSamples, len(samples))
+			slice := samples[cut:endIdx]
+			if isAllZeroSamples(slice) {
+				continue
+			}
+			if err := emit(workerEvent{Type: "decoding"}); err != nil {
+				return err
+			}
+			res, err := eng.decodeSamples(slice)
+			if err != nil {
+				return err
+			}
+			startMs := (start + int64(cut)) * 1000 / nativeSampleRate
+			endMs := max(startMs+1, (start+int64(endIdx))*1000/nativeSampleRate)
+			for _, seg := range splitSegmentByTimestamps(startMs, endMs, maxDurMs, res) {
+				if err := emit(workerEvent{
+					Type:    "segment",
+					StartMs: seg.StartMs,
+					EndMs:   seg.EndMs,
+					Text:    seg.Text,
+					LagMs:   0,
+				}); err != nil {
+					return err
 				}
-				frame[i] = v
 			}
-			for i := nSamples; i < nativeVADWindow; i++ {
-				frame[i] = 0
-			}
-			eng.api.vadAcceptWaveform(eng.vad, &frame[0], nativeVADWindow)
-			if err := drain(); err != nil {
+			if err := emit(workerEvent{Type: "listening"}); err != nil {
 				return err
 			}
 		}
-		if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
-			break
-		}
-		if rerr != nil {
-			return rerr
-		}
 	}
 
-	eng.api.vadFlush(eng.vad)
-	if err := drain(); err != nil {
-		return err
-	}
 	return emit(workerEvent{Type: "done"})
 }
 

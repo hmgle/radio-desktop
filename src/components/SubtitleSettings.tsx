@@ -122,6 +122,9 @@ export function SubtitleSettings() {
   const platformSupported = doctor ? doctor.platformSupported : true;
   const isQwen3 = value.subtitleModel === "qwen3-asr-0.6b-int8";
   const isYueOnly = value.subtitleModel === "sensevoice-small-yue-int8";
+  const effectiveLiveModel = value.liveSubtitleModel || value.subtitleModel;
+  const vadProfileActive =
+    value.subtitleModel === "sensevoice-small-int8" || effectiveLiveModel === "sensevoice-small-int8";
   const selectedModel = models.find((item) => item.id === value.subtitleModel);
   const ffmpegCheckFailed = Boolean(doctor && doctor.platformSupported && !doctor.ffmpegOk);
   const ffmpegErrorDetail = doctor && !doctor.ffmpegOk ? diagnosticDetail(doctor.ffmpegDetail) : "";
@@ -666,12 +669,12 @@ export function SubtitleSettings() {
           <select
             aria-label={m.subtitleVADProfile()}
             className={settingsControl}
-            disabled={isQwen3 || isYueOnly}
-            value={isQwen3 || isYueOnly ? "standard" : value.subtitleVADProfile}
+            disabled={!vadProfileActive}
+            value={vadProfileActive ? value.subtitleVADProfile : "standard"}
             onChange={(e) => void update({ subtitleVADProfile: e.target.value })}
           >
-            <option value="standard">{m.subtitleVADProfileStandard()}</option>
             <option value="high-recall">{m.subtitleVADProfileHighRecall()}</option>
+            <option value="standard">{m.subtitleVADProfileStandard()}</option>
           </select>
         </SettingsRow>
 
