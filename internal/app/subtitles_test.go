@@ -75,11 +75,12 @@ func TestSubtitleSettingsValidationAndDefaults(t *testing.T) {
 		SubtitleVADProfile:     strPtr(speech.VADProfileStandard),
 		SubtitleModelMirror:    strPtr("https://mirror.example.com/models"),
 		SubtitleShowBar:        boolPtr(true),
+		SubtitleWordHighlight:  boolPtr(true),
 	})
 	if err != nil {
 		t.Fatalf("UpdateSettings valid: %v", err)
 	}
-	if updated.SubtitleLanguage != "en" || updated.SubtitleThreads != 2 || updated.SubtitleMaxSegmentSecs != 6 || updated.SubtitleVADProfile != speech.VADProfileStandard || !updated.SubtitleShowBar {
+	if updated.SubtitleLanguage != "en" || updated.SubtitleThreads != 2 || updated.SubtitleMaxSegmentSecs != 6 || updated.SubtitleVADProfile != speech.VADProfileStandard || !updated.SubtitleShowBar || !updated.SubtitleWordHighlight {
 		t.Fatalf("unexpected updated settings: %+v", updated)
 	}
 	if gotCfg := svc.speechConfig(); gotCfg.VADProfile != speech.VADProfileStandard {

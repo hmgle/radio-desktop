@@ -42,6 +42,7 @@ type Settings struct {
 	SubtitleUvPath               string  `json:"subtitleUvPath"`
 	SubtitleFfmpegPath           string  `json:"subtitleFfmpegPath"`
 	SubtitleShowBar              bool    `json:"subtitleShowBar"`
+	SubtitleWordHighlight        bool    `json:"subtitleWordHighlight"`
 	SubtitleFontSize             int     `json:"subtitleFontSize"`
 	SubtitleFontFamily           string  `json:"subtitleFontFamily"`
 	SubtitleTranslationMode      string  `json:"subtitleTranslationMode"`
@@ -93,6 +94,7 @@ func defaultSettings() Settings {
 		SubtitleVADProfile:           speech.DefaultVADProfile,
 		SubtitleUvPath:               "uv",
 		SubtitleFfmpegPath:           "ffmpeg",
+		SubtitleWordHighlight:        false,
 		SubtitleFontSize:             14,
 		SubtitleFontFamily:           "system",
 		SubtitleTranslationMode:      translate.ModeOff,
@@ -314,6 +316,7 @@ func (s *Service) persistSettingsLocked(p SettingsPatch) (Settings, error) {
 	applyTrim(&next.SubtitleUvPath, p.SubtitleUvPath, "uv")
 	applyTrim(&next.SubtitleFfmpegPath, p.SubtitleFfmpegPath, "ffmpeg")
 	applyPtr(&next.SubtitleShowBar, p.SubtitleShowBar)
+	applyPtr(&next.SubtitleWordHighlight, p.SubtitleWordHighlight)
 	applyPtr(&next.SubtitleFontSize, p.SubtitleFontSize)
 	applyTrim(&next.SubtitleFontFamily, p.SubtitleFontFamily, "")
 	applyTrim(&next.SubtitleTranslationMode, p.SubtitleTranslationMode, translate.ModeOff)

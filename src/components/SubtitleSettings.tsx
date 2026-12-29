@@ -585,6 +585,17 @@ export function SubtitleSettings() {
           </div>
         </div>
 
+        {/* SenseVoice Word-level Highlight */}
+        <SettingsRow label={m.subtitleWordHighlight()} hint={m.subtitleWordHighlightHint()}>
+          <input
+            type="checkbox"
+            aria-label={m.subtitleWordHighlight()}
+            checked={Boolean(value.subtitleWordHighlight)}
+            onChange={(e) => void update({ subtitleWordHighlight: e.target.checked })}
+            className="h-4 w-4 cursor-pointer accent-[var(--accent)]"
+          />
+        </SettingsRow>
+
         {/* Language */}
         <SettingsRow label={m.subtitleLanguage()} hint={m.subtitleLanguageHint()}>
           <select

@@ -26,6 +26,7 @@ type SettingsPatch struct {
 	SubtitleUvPath               *string  `json:"subtitleUvPath,omitempty"`
 	SubtitleFfmpegPath           *string  `json:"subtitleFfmpegPath,omitempty"`
 	SubtitleShowBar              *bool    `json:"subtitleShowBar,omitempty"`
+	SubtitleWordHighlight        *bool    `json:"subtitleWordHighlight,omitempty"`
 	SubtitleFontSize             *int     `json:"subtitleFontSize,omitempty"`
 	SubtitleFontFamily           *string  `json:"subtitleFontFamily,omitempty"`
 	SubtitleTranslationMode      *string  `json:"subtitleTranslationMode,omitempty"`

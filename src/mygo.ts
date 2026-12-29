@@ -634,6 +634,7 @@ export interface PodcastTranscriptCue {
   startMs: number;
   endMs: number;
   text: string;
+  words?: number[];
 }
 
 export interface PodcastTranscriptRef {
@@ -761,6 +762,7 @@ export interface Settings {
   subtitleUvPath: string;
   subtitleFfmpegPath: string;
   subtitleShowBar: boolean;
+  subtitleWordHighlight: boolean;
   subtitleFontSize: number;
   subtitleFontFamily: string;
   subtitleTranslationMode: string;
@@ -806,6 +808,7 @@ export interface SettingsPatch {
   subtitleUvPath?: string;
   subtitleFfmpegPath?: string;
   subtitleShowBar?: boolean;
+  subtitleWordHighlight?: boolean;
   subtitleFontSize?: number;
   subtitleFontFamily?: string;
   subtitleTranslationMode?: string;

@@ -4987,6 +4987,26 @@ func (msgs Messages) SubtitleVADProfileHint() string {
 	return Catalog.Format(msgs.locale, "subtitleVADProfileHint", nil)
 }
 
+// SubtitleWordHighlight says "Word-level highlight (SenseVoice)"
+// in the language the app shows.
+func SubtitleWordHighlight() string { return In(i18n.Locale()).SubtitleWordHighlight() }
+
+// SubtitleWordHighlight says "Word-level highlight (SenseVoice)"
+// in the language of msgs.
+func (msgs Messages) SubtitleWordHighlight() string {
+	return Catalog.Format(msgs.locale, "subtitleWordHighlight", nil)
+}
+
+// SubtitleWordHighlightHint says "Progressively highlights spoken words or characters on SenseVoice original transcripts. Automatically falls back to f…"
+// in the language the app shows.
+func SubtitleWordHighlightHint() string { return In(i18n.Locale()).SubtitleWordHighlightHint() }
+
+// SubtitleWordHighlightHint says "Progressively highlights spoken words or characters on SenseVoice original transcripts. Automatically falls back to f…"
+// in the language of msgs.
+func (msgs Messages) SubtitleWordHighlightHint() string {
+	return Catalog.Format(msgs.locale, "subtitleWordHighlightHint", nil)
+}
+
 // SubtitleVADProfileStandard says "Standard (conservative)"
 // in the language the app shows.
 func SubtitleVADProfileStandard() string { return In(i18n.Locale()).SubtitleVADProfileStandard() }

@@ -1972,6 +1972,14 @@ export interface Messages {
    */
   subtitleVADProfileHint(): string;
   /**
+   * `Word-level highlight (SenseVoice)`
+   */
+  subtitleWordHighlight(): string;
+  /**
+   * `Progressively highlights spoken words or characters on SenseVoice original transcripts. Automatically falls back to full-line captions for Qwen3, imported subtitles, translations, or Reduced Motion.`
+   */
+  subtitleWordHighlightHint(): string;
+  /**
    * `Standard (conservative)`
    */
   subtitleVADProfileStandard(): string;
@@ -3385,6 +3393,8 @@ const catalog = createCatalog<Messages>({
     "subtitleMaxSegmentSecsHint": [],
     "subtitleVADProfile": [],
     "subtitleVADProfileHint": [],
+    "subtitleWordHighlight": [],
+    "subtitleWordHighlightHint": [],
     "subtitleVADProfileStandard": [],
     "subtitleVADProfileHighRecall": [],
     "subtitleAdvanced": [],
@@ -4108,6 +4118,8 @@ const catalog = createCatalog<Messages>({
       "subtitleMaxSegmentSecsHint": "Maximum caption duration for SenseVoice (2–8 seconds, default 8; intact words, numbers, or segments without reliable timestamps may exceed it); target duration for Qwen3.",
       "subtitleVADProfile": "Speech detection sensitivity",
       "subtitleVADProfileHint": "Applies to the default SenseVoice model. High recall (default) reduces clipped utterance starts and missed soft speech; Standard stays conservative for music-heavy or noisy streams.",
+      "subtitleWordHighlight": "Word-level highlight (SenseVoice)",
+      "subtitleWordHighlightHint": "Progressively highlights spoken words or characters on SenseVoice original transcripts. Automatically falls back to full-line captions for Qwen3, imported subtitles, translations, or Reduced Motion.",
       "subtitleVADProfileStandard": "Standard (conservative)",
       "subtitleVADProfileHighRecall": "High recall (default, SenseVoice)",
       "subtitleAdvanced": "Advanced paths & mirror",
@@ -4830,6 +4842,8 @@ const catalog = createCatalog<Messages>({
       "subtitleMaxSegmentSecsHint": "SenseVoice 单条字幕最大时长（2–8 秒，默认 8 秒；不可拆分的完整词/数字或缺少可靠时间戳时可能略超）；Qwen3 为目标时长。",
       "subtitleVADProfile": "语音检测灵敏度",
       "subtitleVADProfileHint": "仅适用于默认 SenseVoice 模型。高召回（默认）可减少句首弱音节裁切与轻声漏字；标准模式在音乐较多或嘈杂环境中更保守。",
+      "subtitleWordHighlight": "逐字 / 逐词跟读高亮（SenseVoice）",
+      "subtitleWordHighlightHint": "为 SenseVoice 生成的原文字幕开启渐进式逐字/逐词高亮。使用 Qwen3、外部导入字幕、译文或系统开启「减少动态效果」时自动回退为整句高亮。",
       "subtitleVADProfileStandard": "标准（保守）",
       "subtitleVADProfileHighRecall": "高召回（默认，SenseVoice）",
       "subtitleAdvanced": "高级路径与下载镜像",

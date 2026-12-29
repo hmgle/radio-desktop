@@ -191,6 +191,11 @@ describe("SubtitleSettings", () => {
 
     fireEvent.change(vadSelect, { target: { value: "standard" } });
     await waitFor(() => expect(Service.updateSettings).toHaveBeenCalledWith({ subtitleVADProfile: "standard" }));
+
+    const wordHighlightToggle = screen.getByLabelText("Word-level highlight (SenseVoice)") as HTMLInputElement;
+    expect(wordHighlightToggle.checked).toBe(false);
+    fireEvent.click(wordHighlightToggle);
+    await waitFor(() => expect(Service.updateSettings).toHaveBeenCalledWith({ subtitleWordHighlight: true }));
   });
 
   it("keeps speech detection sensitivity editable when dedicated live model is official SenseVoice", async () => {
