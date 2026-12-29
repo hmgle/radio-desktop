@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -64,17 +65,46 @@ func httpURL(raw string) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
-// splitList splits a comma-separated radio-browser field, dropping blanks
+// toLowerFast lower-cases s without allocating when it is already lowercase ASCII.
+func toLowerFast(s string) string {
+	for i := range len(s) {
+		c := s[i]
+		if c >= 0x80 || (c >= 'A' && c <= 'Z') {
+			return strings.ToLower(s)
+		}
+	}
+	return s
+}
+
+// splitList splits a comma-separated radio-browser field, dropping blanks,
 // lower-casing the tokens, and keeping only the first occurrence.
 func splitList(s string) []string {
-	parts := strings.Split(s, ",")
-	out := make([]string, 0, len(parts))
-	seen := make(map[string]bool, len(parts))
-	for _, p := range parts {
-		if p = strings.ToLower(strings.TrimSpace(p)); p != "" && !seen[p] {
-			seen[p] = true
-			out = append(out, p)
+	if s == "" {
+		return []string{}
+	}
+	out := make([]string, 0, 4)
+	var seen map[string]struct{}
+	for p := range strings.SplitSeq(s, ",") {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
 		}
+		p = toLowerFast(p)
+		if seen != nil {
+			if _, ok := seen[p]; ok {
+				continue
+			}
+			seen[p] = struct{}{}
+		} else if slices.Contains(out, p) {
+			continue
+		} else if len(out) == 8 {
+			seen = make(map[string]struct{}, 16)
+			for _, v := range out {
+				seen[v] = struct{}{}
+			}
+			seen[p] = struct{}{}
+		}
+		out = append(out, p)
 	}
 	return out
 }
@@ -82,6 +112,12 @@ func splitList(s string) []string {
 // Languages returns the station's languages as lower-case tokens,
 // combining the human-readable and ISO fields.
 func (s *Station) Languages() []string {
+	if s.LanguageCodes == "" {
+		return splitList(s.Language)
+	}
+	if s.Language == "" {
+		return splitList(s.LanguageCodes)
+	}
 	return splitList(s.Language + "," + s.LanguageCodes)
 }
 
@@ -92,19 +128,34 @@ func (s *Station) TagList() []string {
 
 // SearchText builds the normalized text the store's LIKE search runs over.
 func (s *Station) SearchText() string {
-	return strings.ToLower(strings.Join([]string{
-		s.Name, s.Country, s.CountryCode, s.State, s.Language, s.LanguageCodes, s.Tags,
-	}, " "))
+	fields := [7]string{s.Name, s.Country, s.CountryCode, s.State, s.Language, s.LanguageCodes, s.Tags}
+	n := 6
+	for _, f := range fields {
+		n += len(f)
+	}
+	var b strings.Builder
+	b.Grow(n)
+	for i, f := range fields {
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(toLowerFast(f))
+	}
+	return b.String()
+}
+
+func newPrefixedID(prefix string) (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return prefix + hex.EncodeToString(b[:]), nil
 }
 
 // NewCustomUUID returns a uuid for user-added stations, namespaced so it
 // can never collide with a Radio Browser uuid.
 func NewCustomUUID() (string, error) {
-	var b [8]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", err
-	}
-	return "custom-" + hex.EncodeToString(b[:]), nil
+	return newPrefixedID("custom-")
 }
 
 // ValidUUID reports whether s looks like a Radio Browser stationuuid.

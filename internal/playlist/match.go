@@ -35,19 +35,17 @@ func MatchSourceStations(sourceID string, existing, incoming []model.Station, ne
 		matchedOldIdx[i] = -1
 	}
 
-	matchRound := func(keyOld func(model.Station) string, keyNew func(model.Station) string, checkIDConflict bool) {
+	matchRound := func(key func(model.Station) string, checkIDConflict bool) {
 		oldCounts := make(map[string]int, len(existing))
 		oldIdx := make(map[string]int, len(existing))
 		for i, st := range existing {
 			if matchedOld[i] {
 				continue
 			}
-			k := keyOld(st)
-			if k == "" {
-				continue
+			if k := key(st); k != "" {
+				oldCounts[k]++
+				oldIdx[k] = i
 			}
-			oldCounts[k]++
-			oldIdx[k] = i
 		}
 		newCounts := make(map[string]int, len(incoming))
 		newIdx := make(map[string]int, len(incoming))
@@ -55,12 +53,10 @@ func MatchSourceStations(sourceID string, existing, incoming []model.Station, ne
 			if matchedNew[j] {
 				continue
 			}
-			k := keyNew(st)
-			if k == "" {
-				continue
+			if k := key(st); k != "" {
+				newCounts[k]++
+				newIdx[k] = j
 			}
-			newCounts[k]++
-			newIdx[k] = j
 		}
 		for k, oi := range oldIdx {
 			if oldCounts[k] != 1 || newCounts[k] != 1 {
@@ -78,27 +74,18 @@ func MatchSourceStations(sourceID string, existing, incoming []model.Station, ne
 	}
 
 	// Round 1: unique non-empty tvg-id on both sides.
-	matchRound(
-		func(st model.Station) string { return st.SourceTvgID },
-		func(st model.Station) string { return st.SourceTvgID },
-		false,
-	)
+	matchRound(func(st model.Station) string { return st.SourceTvgID }, false)
 
 	// Round 2: unique exact stream URL on both sides.
-	matchRound(
-		func(st model.Station) string { return st.URL },
-		func(st model.Station) string { return st.URL },
-		true,
-	)
+	matchRound(func(st model.Station) string { return st.URL }, true)
 
 	// Round 3: unique (group, name) pair on both sides.
-	groupNameKey := func(st model.Station) string {
+	matchRound(func(st model.Station) string {
 		if st.Name == "" {
 			return ""
 		}
 		return st.SourceGroup + "\x00" + st.Name
-	}
-	matchRound(groupNameKey, groupNameKey, true)
+	}, true)
 
 	upserts := make([]model.Station, len(incoming))
 	for i, st := range incoming {

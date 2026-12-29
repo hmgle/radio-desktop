@@ -61,6 +61,14 @@ func (s *localFileServer) fileURL(rootDir, filePath, contentType string) (string
 	return s.base + "/local/" + sig + "/" + rootEnc + "/" + fileEnc + "/" + mimeEnc, nil
 }
 
+func canonicalPath(p string) (string, error) {
+	canon, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Abs(canon)
+}
+
 // registerApprovedFile registers one explicitly authorized regular audio file
 // for itemID. Re-registering increments the generation so prior playback tokens
 // for relocated or modified files are immediately invalidated.
@@ -68,11 +76,7 @@ func (s *localFileServer) registerApprovedFile(itemID, filePath, contentType str
 	if strings.TrimSpace(itemID) == "" || strings.TrimSpace(filePath) == "" {
 		return "", errors.New("invalid approved local file")
 	}
-	canonFile, err := filepath.EvalSymlinks(filePath)
-	if err != nil {
-		return "", err
-	}
-	canonFile, err = filepath.Abs(canonFile)
+	canonFile, err := canonicalPath(filePath)
 	if err != nil {
 		return "", err
 	}
@@ -121,19 +125,11 @@ func verifyContainedFile(rootDir, filePath string) (string, string, error) {
 	if rootDir == "" || filePath == "" {
 		return "", "", errors.New("invalid local file path")
 	}
-	canonRoot, err := filepath.EvalSymlinks(rootDir)
+	canonRoot, err := canonicalPath(rootDir)
 	if err != nil {
 		return "", "", err
 	}
-	canonRoot, err = filepath.Abs(canonRoot)
-	if err != nil {
-		return "", "", err
-	}
-	canonFile, err := filepath.EvalSymlinks(filePath)
-	if err != nil {
-		return "", "", err
-	}
-	canonFile, err = filepath.Abs(canonFile)
+	canonFile, err := canonicalPath(filePath)
 	if err != nil {
 		return "", "", err
 	}

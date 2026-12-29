@@ -1,10 +1,5 @@
 package model
 
-import (
-	"crypto/rand"
-	"encoding/hex"
-)
-
 // StationSource represents a subscribed remote M3U playlist source.
 type StationSource struct {
 	ID           string `json:"id"`
@@ -27,20 +22,8 @@ type StationSourcePreview struct {
 }
 
 // NewSourceID returns a unique identifier for a station playlist subscription source.
-func NewSourceID() (string, error) {
-	var b [8]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", err
-	}
-	return "src-" + hex.EncodeToString(b[:]), nil
-}
+func NewSourceID() (string, error) { return newPrefixedID("src-") }
 
 // NewSubscriptionUUID returns a prefixed UUID for a station imported from a
 // subscribed playlist so it can never collide with Radio Browser or custom UUIDs.
-func NewSubscriptionUUID() (string, error) {
-	var b [8]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", err
-	}
-	return "sub-" + hex.EncodeToString(b[:]), nil
-}
+func NewSubscriptionUUID() (string, error) { return newPrefixedID("sub-") }

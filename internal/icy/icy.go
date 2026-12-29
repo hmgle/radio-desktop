@@ -39,7 +39,9 @@ type Sidecar struct {
 
 	mu       sync.Mutex
 	stopped  bool
-	lastRead atomic.Int64
+	clonedTr *http.Transport
+	client   *http.Client
+	reads    atomic.Uint64
 	cancel   context.CancelFunc
 	done     chan struct{}
 }
@@ -47,12 +49,7 @@ type Sidecar struct {
 // Start launches the sidecar goroutine for url. onMeta is called from
 // that goroutine (never from the caller's).
 func Start(url, userAgent string, onMeta func(Meta)) *Sidecar {
-	return StartWithTransport(url, userAgent, onMeta, netproxy.Transport())
-}
-
-// StartWithTransport watches a stream using the application's network policy.
-func StartWithTransport(url, userAgent string, onMeta func(Meta), transport *http.Transport) *Sidecar {
-	return StartWithContext(context.Background(), url, userAgent, onMeta, transport)
+	return StartWithContext(context.Background(), url, userAgent, onMeta, netproxy.Transport())
 }
 
 // StartWithContext stops when the application or this sidecar is cancelled.
@@ -86,10 +83,35 @@ func (s *Sidecar) isStopped() bool {
 	return s.stopped
 }
 
+func (s *Sidecar) httpClient() *http.Client {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.client == nil {
+		// Clone once per sidecar so reconnects reuse the configured transport.
+		base := s.transport
+		if base == nil {
+			base = netproxy.Transport()
+		}
+		tr := base.Clone()
+		tr.ResponseHeaderTimeout = 15 * time.Second
+		s.clonedTr = tr
+		s.client = &http.Client{Transport: tr} // no overall stream timeout
+	}
+	return s.client
+}
+
 // run reconnects with capped backoff until stopped. A stream without
 // icy-metaint cannot carry in-band titles; the header info is pushed once
 // and the sidecar quits quietly.
 func (s *Sidecar) run(ctx context.Context) {
+	defer func() {
+		s.mu.Lock()
+		tr := s.clonedTr
+		s.mu.Unlock()
+		if tr != nil {
+			tr.CloseIdleConnections()
+		}
+	}()
 	backoff := 1 * time.Second
 	for {
 		if ctx.Err() != nil || s.isStopped() {
@@ -136,17 +158,7 @@ func (s *Sidecar) connect(ctx context.Context) error {
 	// Transparent gzip would shift every frame and misalign metaint.
 	req.Header.Set("Accept-Encoding", "identity")
 
-	// Use the same system/environment proxy policy as HLS and the directory.
-	// Clone because this long-lived stream owns its header timeout and pool.
-	base := s.transport
-	if base == nil {
-		base = netproxy.Transport()
-	}
-	transport := base.Clone()
-	transport.ResponseHeaderTimeout = 15 * time.Second
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport} // no overall stream timeout
-	resp, err := client.Do(req)
+	resp, err := s.httpClient().Do(req)
 	if err != nil {
 		return err
 	}
@@ -175,22 +187,27 @@ func (s *Sidecar) connect(ctx context.Context) error {
 	if metaint <= 0 {
 		return errNoMetaInt
 	}
-	s.lastRead.Store(time.Now().UnixNano())
 
 	// Idle watchdog: streams can hang mid-frame; force a reconnect.
+	// Track read progress via an atomic counter to avoid time.Now() on every Read.
+	startReads := s.reads.Load()
 	watchdogDone := make(chan struct{})
 	defer func() { connCancel(); <-watchdogDone }()
 	go func() {
 		defer close(watchdogDone)
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
+		lastSeen := startReads
+		lastChange := time.Now()
 		for {
 			select {
 			case <-connCtx.Done():
 				return
 			case t := <-ticker.C:
-				last := s.lastRead.Load()
-				if last > 0 && t.Sub(time.Unix(0, last)) > 30*time.Second {
+				if cur := s.reads.Load(); cur != lastSeen {
+					lastSeen = cur
+					lastChange = t
+				} else if t.Sub(lastChange) > 30*time.Second {
 					connCancel()
 					return
 				}
@@ -200,9 +217,7 @@ func (s *Sidecar) connect(ctx context.Context) error {
 
 	title := ""
 	artwork := meta.ArtworkURL
-	reader := activityReader{Reader: resp.Body, onRead: func() {
-		s.lastRead.Store(time.Now().UnixNano())
-	}}
+	reader := activityReader{Reader: resp.Body, reads: &s.reads}
 	metaLen := make([]byte, 1)
 	var blockBuf []byte
 	for {
@@ -246,13 +261,13 @@ func (s *Sidecar) connect(ctx context.Context) error {
 
 type activityReader struct {
 	io.Reader
-	onRead func()
+	reads *atomic.Uint64
 }
 
 func (r activityReader) Read(p []byte) (int, error) {
 	n, err := r.Reader.Read(p)
 	if n > 0 {
-		r.onRead()
+		r.reads.Add(1)
 	}
 	return n, err
 }

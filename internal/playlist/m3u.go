@@ -35,36 +35,8 @@ var (
 // ErrHLSPlaylist.
 func ParseM3U(data []byte, baseURL *url.URL) ([]model.Station, error) {
 	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
-	if len(data) == 0 {
+	if len(data) == 0 || !utf8.Valid(data) {
 		return nil, ErrNotM3U
-	}
-	if !utf8.Valid(data) {
-		return nil, ErrNotM3U
-	}
-
-	rawLines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
-	headerSeen := false
-	for _, raw := range rawLines {
-		line := strings.TrimSpace(raw)
-		if line == "" {
-			continue
-		}
-		if !isExtM3UHeader(line) {
-			return nil, ErrNotM3U
-		}
-		headerSeen = true
-		break
-	}
-	if !headerSeen {
-		return nil, ErrNotM3U
-	}
-
-	// Distinguish single-station HLS media/master manifests from M3U catalogs.
-	for _, raw := range rawLines {
-		line := strings.TrimSpace(raw)
-		if isHLSMediaTag(line) {
-			return nil, ErrHLSPlaylist
-		}
 	}
 
 	type pendingMeta struct {
@@ -75,29 +47,42 @@ func ParseM3U(data []byte, baseURL *url.URL) ([]model.Station, error) {
 		tvgLogo   string
 		group     string
 	}
-
 	type dedupeKey struct {
-		tvgID   string
-		url     string
-		group   string
-		name    string
-		favicon string
+		tvgID, url, group, name, favicon string
 	}
 
 	var (
-		stations []model.Station
-		pending  pendingMeta
-		seen     = make(map[dedupeKey]struct{})
+		headerSeen bool
+		stations   []model.Station
+		pending    pendingMeta
+		seen       = make(map[dedupeKey]struct{})
+		text       = string(data)
 	)
 
-	for _, raw := range rawLines {
+	for rest := text; len(rest) > 0; {
+		var raw string
+		if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
+			raw, rest = rest[:nl], rest[nl+1:]
+		} else {
+			raw, rest = rest, ""
+		}
 		line := strings.TrimSpace(raw)
 		if line == "" {
 			continue
 		}
-		if strings.HasPrefix(line, "#") {
-			if rest, ok := cutTagPrefix(line, "#EXTINF:"); ok {
-				meta := parseExtInf(rest)
+		if !headerSeen {
+			if !isExtM3UHeader(line) {
+				return nil, ErrNotM3U
+			}
+			headerSeen = true
+			continue
+		}
+		if line[0] == '#' {
+			if isHLSMediaTag(line) {
+				return nil, ErrHLSPlaylist
+			}
+			if tail, ok := cutTagPrefix(line, "#EXTINF:"); ok {
+				meta := parseExtInf(tail)
 				pending.hasExtInf = true
 				pending.title = meta.title
 				pending.tvgID = meta.tvgID
@@ -106,8 +91,8 @@ func ParseM3U(data []byte, baseURL *url.URL) ([]model.Station, error) {
 				if meta.group != "" {
 					pending.group = meta.group
 				}
-			} else if rest, ok := cutTagPrefix(line, "#EXTGRP:"); ok {
-				if grp := strings.TrimSpace(rest); grp != "" {
+			} else if tail, ok := cutTagPrefix(line, "#EXTGRP:"); ok {
+				if grp := strings.TrimSpace(tail); grp != "" {
 					pending.group = grp
 				}
 			}
@@ -116,7 +101,7 @@ func ParseM3U(data []byte, baseURL *url.URL) ([]model.Station, error) {
 
 		meta := pending
 		pending = pendingMeta{}
-		streamURL, ok := resolveStreamURL(line, baseURL, meta.hasExtInf)
+		streamURL, ok := resolvePlaylistURL(line, baseURL, !meta.hasExtInf)
 		if !ok {
 			continue
 		}
@@ -129,20 +114,11 @@ func ParseM3U(data []byte, baseURL *url.URL) ([]model.Station, error) {
 			name = fallbackStationName(streamURL)
 		}
 
-		logo := ""
-		if resolvedLogo, ok := resolveHTTPURL(meta.tvgLogo, baseURL); ok {
-			logo = resolvedLogo
-		}
+		logo, _ := resolvePlaylistURL(meta.tvgLogo, baseURL, false)
 		group := strings.TrimSpace(meta.group)
 		tvgID := strings.TrimSpace(meta.tvgID)
 
-		key := dedupeKey{
-			tvgID:   tvgID,
-			url:     streamURL,
-			group:   group,
-			name:    name,
-			favicon: logo,
-		}
+		key := dedupeKey{tvgID: tvgID, url: streamURL, group: group, name: name, favicon: logo}
 		if _, dup := seen[key]; dup {
 			continue
 		}
@@ -166,6 +142,9 @@ func ParseM3U(data []byte, baseURL *url.URL) ([]model.Station, error) {
 		stations = append(stations, st)
 	}
 
+	if !headerSeen {
+		return nil, ErrNotM3U
+	}
 	if len(stations) == 0 {
 		return nil, ErrEmptyPlaylist
 	}
@@ -346,9 +325,10 @@ func hasDisallowedURIChar(raw string) bool {
 	return false
 }
 
-// resolveStreamURL validates a playlist stream line, rejecting error prose such
-// as "Service temporarily unavailable" while still accepting valid relative URIs.
-func resolveStreamURL(raw string, baseURL *url.URL, hasExtInf bool) (string, bool) {
+// resolvePlaylistURL validates and resolves a stream or artwork HTTP(S) URI.
+// When rejectBareRelative is true, bare single-word relative tokens (such as
+// HTTP error prose) without path/extension separators are rejected.
+func resolvePlaylistURL(raw string, baseURL *url.URL, rejectBareRelative bool) (string, bool) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || len(raw) > MaxURLBytes || hasDisallowedURIChar(raw) {
 		return "", false
@@ -361,33 +341,9 @@ func resolveStreamURL(raw string, baseURL *url.URL, hasExtInf bool) (string, boo
 		if baseURL == nil {
 			return "", false
 		}
-		// A bare token with no #EXTINF and no path/extension structure is more
-		// likely an error status word than a stream URI.
-		if !hasExtInf && !strings.ContainsAny(raw, "/.") {
+		if rejectBareRelative && !strings.ContainsAny(raw, "/.") {
 			return "", false
 		}
-		u = baseURL.ResolveReference(u)
-	}
-	if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-		return "", false
-	}
-	out := u.String()
-	if len(out) > MaxURLBytes {
-		return "", false
-	}
-	return out, true
-}
-
-func resolveHTTPURL(raw string, baseURL *url.URL) (string, bool) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" || len(raw) > MaxURLBytes || hasDisallowedURIChar(raw) {
-		return "", false
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return "", false
-	}
-	if !u.IsAbs() && baseURL != nil {
 		u = baseURL.ResolveReference(u)
 	}
 	if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {

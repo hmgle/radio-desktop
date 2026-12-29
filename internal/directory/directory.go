@@ -88,6 +88,15 @@ type serverEntry struct {
 	Name string `json:"name"`
 }
 
+func (c *Client) newRequest(ctx context.Context, method, rawURL string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", c.opts.UserAgent)
+	return req, nil
+}
+
 func (c *Client) serverList(ctx context.Context) ([]string, error) {
 	if c.opts.APIURL != "" {
 		return []string{strings.TrimRight(c.opts.APIURL, "/")}, nil
@@ -100,11 +109,10 @@ func (c *Client) serverList(ctx context.Context) ([]string, error) {
 	}
 	c.mu.Unlock()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.opts.ServersURL, nil)
+	req, err := c.newRequest(ctx, http.MethodGet, c.opts.ServersURL)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", c.opts.UserAgent)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return nil, err
@@ -159,11 +167,10 @@ func (c *Client) getJSON(ctx context.Context, path string, out any) error {
 		}
 		idx := (start + try) % len(servers)
 		base := servers[idx]
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
+		req, err := c.newRequest(ctx, http.MethodGet, base+path)
 		if err != nil {
 			return err
 		}
-		req.Header.Set("User-Agent", c.opts.UserAgent)
 		resp, err := c.httpClient.Do(req)
 		if err != nil {
 			lastErr = err
@@ -215,13 +222,21 @@ func valid(st model.Station) bool {
 	return strings.TrimSpace(st.Name) != "" && model.ValidUUID(st.StationUUID)
 }
 
+func appendValid(dst, src []model.Station) []model.Station {
+	for _, st := range src {
+		if valid(st) {
+			dst = append(dst, st)
+		}
+	}
+	return dst
+}
+
 // FetchByUUIDs fetches specific catalog stations by stationuuid from Radio
 // Browser's /json/stations/byuuid endpoint through the sticky-server failover path.
 func (c *Client) FetchByUUIDs(ctx context.Context, uuids []string) ([]model.Station, error) {
 	cleaned := make([]string, 0, len(uuids))
 	for _, id := range uuids {
-		id = strings.TrimSpace(id)
-		if model.ValidUUID(id) {
+		if id = strings.TrimSpace(id); model.ValidUUID(id) {
 			cleaned = append(cleaned, id)
 		}
 	}
@@ -234,13 +249,7 @@ func (c *Client) FetchByUUIDs(ctx context.Context, uuids []string) ([]model.Stat
 	if err := c.getJSON(ctx, "/json/stations/byuuid?"+q.Encode(), &stations); err != nil {
 		return nil, err
 	}
-	out := make([]model.Station, 0, len(stations))
-	for _, st := range stations {
-		if valid(st) {
-			out = append(out, st)
-		}
-	}
-	return out, nil
+	return appendValid(make([]model.Station, 0, len(stations)), stations), nil
 }
 
 // Bootstrap fetches the top PageSize stations by click count so a fresh
@@ -250,13 +259,7 @@ func (c *Client) Bootstrap(ctx context.Context) ([]model.Station, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([]model.Station, 0, len(page))
-	for _, st := range page {
-		if valid(st) {
-			out = append(out, st)
-		}
-	}
-	return out, nil
+	return appendValid(make([]model.Station, 0, len(page)), page), nil
 }
 
 // FetchAll walks the whole directory ordered by name (stable pagination)
@@ -265,28 +268,63 @@ func (c *Client) Bootstrap(ctx context.Context) ([]model.Station, error) {
 func (c *Client) FetchAll(ctx context.Context, onProgress func(Progress)) ([]model.Station, error) {
 	var all []model.Station
 	seen := 0
-	for offset := 0; offset < MaxRows; offset += PageSize {
-		page, err := c.fetchPage(ctx, "name", false, offset)
-		if err != nil {
-			return nil, err
-		}
+	consume := func(offset int, page []model.Station) (bool, error) {
 		if len(page) > PageSize {
-			return nil, fmt.Errorf("directory: page at offset %d returned %d rows (pagination error)", offset, len(page))
+			return false, fmt.Errorf("directory: page at offset %d returned %d rows (pagination error)", offset, len(page))
 		}
-		for _, st := range page {
-			if valid(st) {
-				all = append(all, st)
-			}
-		}
+		all = appendValid(all, page)
 		seen += len(page)
 		if onProgress != nil {
 			onProgress(Progress{Pages: offset/PageSize + 1, Fetched: seen, Accepted: len(all)})
 		}
-		if len(page) < PageSize {
-			break
+		return len(page) < PageSize, nil
+	}
+
+	// Fetch page 0 first to pin a healthy sticky server and handle small catalogs in one hop.
+	page0, err := c.fetchPage(ctx, "name", false, 0)
+	if err != nil {
+		return nil, err
+	}
+	done, err := consume(0, page0)
+	if err != nil || done {
+		return all, err
+	}
+
+	const fetchWorkers = 4
+	type wavePage struct {
+		offset int
+		rows   []model.Station
+		err    error
+	}
+	for base := PageSize; base < MaxRows; base += fetchWorkers * PageSize {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		n := min(fetchWorkers, (MaxRows-base+PageSize-1)/PageSize)
+		results := make([]wavePage, n)
+		var wg sync.WaitGroup
+		for i := range n {
+			off := base + i*PageSize
+			results[i].offset = off
+			wg.Add(1)
+			go func(idx, offset int) {
+				defer wg.Done()
+				rows, ferr := c.fetchPage(ctx, "name", false, offset)
+				results[idx].rows, results[idx].err = rows, ferr
+			}(i, off)
+		}
+		wg.Wait()
+		for _, r := range results {
+			if r.err != nil {
+				return nil, r.err
+			}
+			done, err := consume(r.offset, r.rows)
+			if err != nil {
+				return nil, err
+			}
+			if done {
+				return all, nil
+			}
 		}
 	}
 	return all, nil
@@ -310,12 +348,10 @@ func (c *Client) ReportClickContext(parent context.Context, uuid string) {
 	base := servers[c.current%len(servers)]
 	c.mu.Unlock()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		base+"/json/url/"+url.PathEscape(uuid), nil)
+	req, err := c.newRequest(ctx, http.MethodPost, base+"/json/url/"+url.PathEscape(uuid))
 	if err != nil {
 		return
 	}
-	req.Header.Set("User-Agent", c.opts.UserAgent)
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return

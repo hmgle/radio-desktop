@@ -113,6 +113,16 @@ func (r *relay) signature(target string, kind resourceKind, ext string) []byte {
 	return hmacSign(&r.secret, string(kind), target)
 }
 
+func isAllowedRelayExt(ext string) bool {
+	switch ext {
+	case ".ts", ".m2ts", ".m4s", ".mp4", ".m4a",
+		".aac", ".mp3", ".ogg", ".oga", ".opus", ".flac", ".wav",
+		".vtt", ".webvtt", ".key", ".cmfa", ".cmfv":
+		return true
+	}
+	return false
+}
+
 // allowedRelayExt returns a controlled, lowercase media extension derived from
 // the upstream URL path so media tools like FFmpeg HLS demuxer accept relayed
 // segments without relaxing global extension checks. Playlists already carry
@@ -123,11 +133,7 @@ func allowedRelayExt(u *url.URL, kind resourceKind) string {
 	}
 	p := strings.ToLower(u.Path)
 	if dot := strings.LastIndexByte(p, '.'); dot >= 0 && dot > strings.LastIndexByte(p, '/') {
-		ext := p[dot:]
-		switch ext {
-		case ".ts", ".m2ts", ".m4s", ".mp4", ".m4a",
-			".aac", ".mp3", ".ogg", ".oga", ".opus", ".flac", ".wav",
-			".vtt", ".webvtt", ".key", ".cmfa", ".cmfv":
+		if ext := p[dot:]; isAllowedRelayExt(ext) {
 			return ext
 		}
 	}
@@ -144,18 +150,10 @@ func parseKindAndExt(segment string) (resourceKind, string, bool) {
 		return "", "", false
 	}
 	kind := resourceKind(segment[:dot])
-	if kind != resourceUnknown && kind != resourceBinary {
-		return "", "", false
+	if (kind == resourceUnknown || kind == resourceBinary) && isAllowedRelayExt(segment[dot:]) {
+		return kind, segment[dot:], true
 	}
-	ext := segment[dot:]
-	switch ext {
-	case ".ts", ".m2ts", ".m4s", ".mp4", ".m4a",
-		".aac", ".mp3", ".ogg", ".oga", ".opus", ".flac", ".wav",
-		".vtt", ".webvtt", ".key", ".cmfa", ".cmfv":
-		return kind, ext, true
-	default:
-		return "", "", false
-	}
+	return "", "", false
 }
 
 func (r *relay) mediaURL(raw string) string {
@@ -182,6 +180,27 @@ func (r *relay) isSignedURL(raw string, wantKind resourceKind) bool {
 	return ok
 }
 
+func (r *relay) verifySignedParts(parts []string) (resourceKind, string, *url.URL, int, string) {
+	kind, ext, ok := parseKindAndExt(parts[2])
+	if !ok {
+		return "", "", nil, http.StatusForbidden, "invalid media type"
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil || !hmac.Equal(sig, r.signature(parts[1], kind, ext)) {
+		return "", "", nil, http.StatusForbidden, "invalid media token"
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", "", nil, http.StatusBadRequest, "invalid media target"
+	}
+	target := string(decoded)
+	u, err := remoteURL(target)
+	if err != nil {
+		return "", "", nil, http.StatusBadRequest, "invalid media target"
+	}
+	return kind, target, u, 0, ""
+}
+
 func (r *relay) decodeSignedURL(raw string, wantKind resourceKind) (string, bool) {
 	if !strings.HasPrefix(raw, r.base+"/") {
 		return "", false
@@ -190,20 +209,8 @@ func (r *relay) decodeSignedURL(raw string, wantKind resourceKind) (string, bool
 	if len(parts) != 3 {
 		return "", false
 	}
-	kind, ext, ok := parseKindAndExt(parts[2])
-	if !ok || kind != wantKind {
-		return "", false
-	}
-	sig, err := base64.RawURLEncoding.DecodeString(parts[0])
-	if err != nil || !hmac.Equal(sig, r.signature(parts[1], wantKind, ext)) {
-		return "", false
-	}
-	decoded, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return "", false
-	}
-	target := string(decoded)
-	if _, err := remoteURL(target); err != nil {
+	kind, target, _, status, _ := r.verifySignedParts(parts)
+	if status != 0 || kind != wantKind {
 		return "", false
 	}
 	return target, true
@@ -229,24 +236,9 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.NotFound(w, req)
 		return
 	}
-	kind, ext, ok := parseKindAndExt(parts[2])
-	if !ok {
-		http.Error(w, "invalid media type", http.StatusForbidden)
-		return
-	}
-	sig, err := base64.RawURLEncoding.DecodeString(parts[0])
-	if err != nil || !hmac.Equal(sig, r.signature(parts[1], kind, ext)) {
-		http.Error(w, "invalid media token", http.StatusForbidden)
-		return
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		http.Error(w, "invalid media target", http.StatusBadRequest)
-		return
-	}
-	u, err := remoteURL(string(raw))
-	if err != nil {
-		http.Error(w, "invalid media target", http.StatusBadRequest)
+	kind, rawTarget, u, errStatus, errMsg := r.verifySignedParts(parts)
+	if errStatus != 0 {
+		http.Error(w, errMsg, errStatus)
 		return
 	}
 	if kind != resourceBinary {
@@ -258,7 +250,7 @@ func (r *relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "invalid HLS delivery directives", http.StatusBadRequest)
 		return
 	}
-	attempt.target = string(raw)
+	attempt.target = rawTarget
 	record := func(result PlaybackFallback) {
 		if attempt.load != 0 && req.Context().Err() == nil {
 			r.recordDiagnostic(attempt, req.Method, result)

@@ -14,6 +14,7 @@ import (
 
 	"radio-desktop/internal/buildinfo"
 	"radio-desktop/internal/model"
+	"radio-desktop/internal/network"
 )
 
 const (
@@ -93,11 +94,11 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL string) ([]model.Station, er
 			}
 			hopClass := f.classifyTarget(req.Context(), req.URL)
 			// Public initial URLs must never redirect to private/loopback targets.
-			if initialClass == targetPublic && hopClass != targetPublic {
+			if initialClass == network.IPPublic && hopClass != network.IPPublic {
 				return ErrRedirectBlocked
 			}
 			// Non-loopback initial URLs must never redirect to loopback targets.
-			if initialClass != targetLoopback && hopClass == targetLoopback {
+			if initialClass != network.IPLoopback && hopClass == network.IPLoopback {
 				return ErrRedirectBlocked
 			}
 			return nil
@@ -142,80 +143,36 @@ func (f *Fetcher) Fetch(ctx context.Context, rawURL string) ([]model.Station, er
 	return ParseM3U(data, base)
 }
 
-type targetClass int
-
-const (
-	targetPublic targetClass = iota
-	targetPrivate
-	targetLoopback
-)
-
-var excludedPublicPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("192.88.99.0/24"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("198.51.100.0/24"),
-	netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("2001::/23"),
-	netip.MustParsePrefix("2001:db8::/32"),
-	netip.MustParsePrefix("2002::/16"),
-}
-
-func (f *Fetcher) classifyTarget(ctx context.Context, u *url.URL) targetClass {
+func (f *Fetcher) classifyTarget(ctx context.Context, u *url.URL) network.IPClass {
 	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
 	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
-		return targetLoopback
+		return network.IPLoopback
 	}
 	if ip, err := netip.ParseAddr(host); err == nil {
-		return classifyIP(ip)
+		return network.ClassifyIP(ip)
 	}
 	if strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
-		return targetPrivate
+		return network.IPPrivate
 	}
 	if f.lookup == nil {
-		return targetPublic
+		return network.IPPublic
 	}
 	lookupCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	ips, err := f.lookup(lookupCtx, "ip", host)
 	if err != nil || len(ips) == 0 {
 		// When proxied or offline, DNS resolution may fail locally; treat
-		// non-literal public-looking hostnames conservatively as public for
-		// initial classification, and non-public if lookup fails on a redirect.
-		return targetPublic
+		// non-literal public-looking hostnames conservatively as public.
+		return network.IPPublic
 	}
-	worst := targetPublic
+	worst := network.IPPublic
 	for _, ip := range ips {
-		c := classifyIP(ip)
-		if c == targetLoopback {
-			return targetLoopback
-		}
-		if c == targetPrivate {
-			worst = targetPrivate
+		switch network.ClassifyIP(ip) {
+		case network.IPLoopback:
+			return network.IPLoopback
+		case network.IPPrivate:
+			worst = network.IPPrivate
 		}
 	}
 	return worst
-}
-
-func classifyIP(ip netip.Addr) targetClass {
-	ip = ip.Unmap()
-	if ip.IsLoopback() || ip.IsUnspecified() {
-		return targetLoopback
-	}
-	if ip.Zone() != "" || !ip.IsGlobalUnicast() || ip.IsPrivate() {
-		return targetPrivate
-	}
-	if ip.Is6() && ip.As16()[0]&0xe0 != 0x20 {
-		return targetPrivate
-	}
-	for _, prefix := range excludedPublicPrefixes {
-		if prefix.Contains(ip) {
-			return targetPrivate
-		}
-	}
-	return targetPublic
 }
