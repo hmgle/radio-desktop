@@ -4747,16 +4747,6 @@ func (msgs Messages) SubtitleModelDefault() string {
 	return Catalog.Format(msgs.locale, "subtitleModelDefault", nil)
 }
 
-// SubtitleModelYue says "Cantonese fine-tune (WenetSpeech-Yue), no punctuation"
-// in the language the app shows.
-func SubtitleModelYue() string { return In(i18n.Locale()).SubtitleModelYue() }
-
-// SubtitleModelYue says "Cantonese fine-tune (WenetSpeech-Yue), no punctuation"
-// in the language of msgs.
-func (msgs Messages) SubtitleModelYue() string {
-	return Catalog.Format(msgs.locale, "subtitleModelYue", nil)
-}
-
 // SubtitleModelQwen3 says "Broad multilingual (Qwen3-ASR 0.6B), higher memory usage"
 // in the language the app shows.
 func SubtitleModelQwen3() string { return In(i18n.Locale()).SubtitleModelQwen3() }
@@ -4867,11 +4857,11 @@ func (msgs Messages) SubtitleLanguage() string {
 	return Catalog.Format(msgs.locale, "subtitleLanguage", nil)
 }
 
-// SubtitleLanguageHint says "Used by SenseVoice multilingual model. Qwen3 uses auto detection; SenseVoice-Yue uses Cantonese (yue)."
+// SubtitleLanguageHint says "Used by SenseVoice multilingual model. Qwen3 uses auto detection."
 // in the language the app shows.
 func SubtitleLanguageHint() string { return In(i18n.Locale()).SubtitleLanguageHint() }
 
-// SubtitleLanguageHint says "Used by SenseVoice multilingual model. Qwen3 uses auto detection; SenseVoice-Yue uses Cantonese (yue)."
+// SubtitleLanguageHint says "Used by SenseVoice multilingual model. Qwen3 uses auto detection."
 // in the language of msgs.
 func (msgs Messages) SubtitleLanguageHint() string {
 	return Catalog.Format(msgs.locale, "subtitleLanguageHint", nil)
@@ -4995,6 +4985,26 @@ func SubtitleVADProfileHint() string { return In(i18n.Locale()).SubtitleVADProfi
 // in the language of msgs.
 func (msgs Messages) SubtitleVADProfileHint() string {
 	return Catalog.Format(msgs.locale, "subtitleVADProfileHint", nil)
+}
+
+// SubtitleWordHighlight says "Word-level highlight (SenseVoice)"
+// in the language the app shows.
+func SubtitleWordHighlight() string { return In(i18n.Locale()).SubtitleWordHighlight() }
+
+// SubtitleWordHighlight says "Word-level highlight (SenseVoice)"
+// in the language of msgs.
+func (msgs Messages) SubtitleWordHighlight() string {
+	return Catalog.Format(msgs.locale, "subtitleWordHighlight", nil)
+}
+
+// SubtitleWordHighlightHint says "Progressively highlights spoken words or characters on SenseVoice original transcripts. Automatically falls back to f…"
+// in the language the app shows.
+func SubtitleWordHighlightHint() string { return In(i18n.Locale()).SubtitleWordHighlightHint() }
+
+// SubtitleWordHighlightHint says "Progressively highlights spoken words or characters on SenseVoice original transcripts. Automatically falls back to f…"
+// in the language of msgs.
+func (msgs Messages) SubtitleWordHighlightHint() string {
+	return Catalog.Format(msgs.locale, "subtitleWordHighlightHint", nil)
 }
 
 // SubtitleVADProfileStandard says "Standard (conservative)"

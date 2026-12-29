@@ -4,17 +4,48 @@ import {
   resolveCueTranslationDisplay,
   SubtitleIndex,
 } from "../utils/subtitles";
+import {
+  LIVE_MAX_EXTRAPOLATE_MS,
+  VOD_MAX_EXTRAPOLATE_MS,
+  type HighlightClockReading,
+} from "../utils/wordHighlight";
+
+/**
+ * Computes bounded playback position and advancing status for the overlay.
+ * Caps extrapolation at LIVE_MAX_EXTRAPOLATE_MS (450ms) for live radio and
+ * VOD_MAX_EXTRAPOLATE_MS (1800ms) for VOD so stalls or missed heartbeats
+ * freeze cleanly without running through future cues or spinning timers.
+ */
+export function readOverlayClock(
+  clock: CaptionClock,
+  receivedAtMs: number,
+  nowMs: number,
+  isLive = false,
+): HighlightClockReading {
+  const base = Math.max(0, clock.positionMs);
+  const clockAdvancing = clock.advancing ?? clock.playing;
+  if (!clockAdvancing) return { positionMs: base, advancing: false };
+  const rawElapsed = Math.max(0, nowMs - receivedAtMs);
+  const maxExtrap = isLive ? LIVE_MAX_EXTRAPOLATE_MS : VOD_MAX_EXTRAPOLATE_MS;
+  const elapsed = Math.min(maxExtrap, rawElapsed);
+  const rate = Number.isFinite(clock.rate) && clock.rate > 0 ? clock.rate : 1;
+  return {
+    positionMs: base + elapsed * rate,
+    advancing: rawElapsed < maxExtrap,
+  };
+}
 
 /**
  * Computes the interpolated playback position in ms using monotonic wall time.
  * Returns clock.positionMs directly when paused so no drift occurs.
  */
-export function extrapolatePositionMs(clock: CaptionClock, receivedAtMs: number, nowMs: number): number {
-  const base = Math.max(0, clock.positionMs);
-  if (!clock.playing) return base;
-  const elapsed = Math.max(0, nowMs - receivedAtMs);
-  const rate = Number.isFinite(clock.rate) && clock.rate > 0 ? clock.rate : 1;
-  return base + elapsed * rate;
+export function extrapolatePositionMs(
+  clock: CaptionClock,
+  receivedAtMs: number,
+  nowMs: number,
+  isLive = false,
+): number {
+  return readOverlayClock(clock, receivedAtMs, nowMs, isLive).positionMs;
 }
 
 /**
@@ -46,6 +77,8 @@ export function nextCueBoundaryDelayMs(
 }
 
 export interface OverlayRenderedCue {
+  activeCue: PodcastTranscriptCue | null;
+  showingOriginal: boolean;
   primaryText: string;
   primarySubText: string;
   secondaryPrevText: string;
@@ -100,6 +133,8 @@ export function resolveOverlayCue(
   const nextIdx = lastIdx >= 0 && lastIdx + 1 < cues.length ? lastIdx + 1 : lastIdx < 0 && cues.length > 0 ? 0 : -1;
 
   return {
+    activeCue: activeIndices.length === 1 ? (cues[activeIndices[0]!] ?? null) : null,
+    showingOriginal: mode !== "translated",
     primaryText: display.main,
     primarySubText: display.sub,
     secondaryPrevText: prevIdx >= 0 ? textAt(prevIdx) : "",

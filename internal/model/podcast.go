@@ -1,11 +1,14 @@
 package model
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"math"
 	"net/url"
 	"os"
 	"strings"
+	"unicode/utf8"
 )
 
 // ApplePodcastID identifies the same show across storefronts and URL slugs.
@@ -41,11 +44,153 @@ type PodcastTranscriptRef struct {
 	Language string `json:"language,omitempty"`
 }
 
+// MaxCueWordUnits bounds per-cue highlight entries to prevent pathological
+// payloads or excessive DOM nodes from malformed caches.
+const (
+	MaxCueWordUnits      = 1024
+	maxCueWordsJSONBytes = 32 * 1024
+)
+
+// CueWords stores optional flat [relStartMs, endUTF16, ...] highlight units
+// relative to a cue's StartMs and Text. UnmarshalJSON fails open to nil on
+// malformed, null-element, or oversized values so corrupt highlight metadata
+// never invalidates a cue or transcript cache.
+type CueWords []uint32
+
+// UnmarshalJSON decodes optional word timings fail-open with pre-decode size
+// and null-element guards.
+func (w *CueWords) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || len(trimmed) > maxCueWordsJSONBytes || bytes.Equal(trimmed, []byte("null")) || bytes.Contains(trimmed, []byte("null")) {
+		*w = nil
+		return nil
+	}
+	var vals []uint32
+	if err := json.Unmarshal(trimmed, &vals); err != nil || len(vals) > MaxCueWordUnits*2 {
+		*w = nil
+		return nil
+	}
+	*w = vals
+	return nil
+}
+
 // PodcastTranscriptCue is one timed caption segment in media time.
+// Words optionally stores flat [relStartMs, endUTF16, ...] pairs for
+// word/character-level highlighting relative to StartMs and Text.
 type PodcastTranscriptCue struct {
-	StartMs int64  `json:"startMs"`
-	EndMs   int64  `json:"endMs"`
-	Text    string `json:"text"`
+	StartMs int64    `json:"startMs"`
+	EndMs   int64    `json:"endMs"`
+	Text    string   `json:"text"`
+	Words   CueWords `json:"words,omitempty"`
+}
+
+// UTF16Len returns the UTF-16 code unit length of s (matching JavaScript String.length).
+func UTF16Len(s string) uint32 {
+	var n uint32
+	for _, r := range s {
+		if r >= 0x10000 {
+			n += 2
+		} else {
+			n++
+		}
+	}
+	return n
+}
+
+// SanitizeCueWords validates, clamps, and deduplicates flat [relMs, endUTF16, ...]
+// highlight timings against text and durMs. Returns nil if timings are malformed,
+// split a UTF-16 surrogate pair, exceed MaxCueWordUnits, or collapse to < 2 units.
+func SanitizeCueWords(text string, durMs int64, words []uint32) CueWords {
+	return RebaseCueWords(text, 0, 0, durMs, words)
+}
+
+// RebaseCueWords shifts cue-relative word timings when a cue's StartMs/EndMs
+// bounds are clipped, preserving strict relMs < durMs activation, UTF-16
+// surrogate safety, and monotonicity. Trailing units landing at/past newEndMs
+// merge into the preceding valid unit; returns nil on failure or < 2 units.
+func RebaseCueWords(text string, origStartMs, newStartMs, newEndMs int64, words []uint32) CueWords {
+	newDur := newEndMs - newStartMs
+	if newDur <= 0 || len(words) < 4 || len(words)%2 != 0 || len(words) > MaxCueWordUnits*2 || text == "" {
+		return nil
+	}
+	shift := origStartMs - newStartMs
+	out := make(CueWords, 0, len(words))
+	var prevRawMs uint32
+	var prevEnd uint32
+
+	// Walk UTF-8 runes in lockstep with cumulative UTF-16 end positions to
+	// guarantee no split ever lands inside a UTF-16 surrogate pair.
+	bytePos := 0
+	var utf16Cursor uint32
+
+	for i := 0; i < len(words); i += 2 {
+		rawMs := words[i]
+		end := words[i+1]
+		if end <= prevEnd {
+			return nil
+		}
+		if i > 0 && rawMs < prevRawMs {
+			return nil
+		}
+		for utf16Cursor < end && bytePos < len(text) {
+			r, sz := utf8.DecodeRuneInString(text[bytePos:])
+			bytePos += sz
+			if r >= 0x10000 {
+				utf16Cursor += 2
+			} else {
+				utf16Cursor++
+			}
+		}
+		if utf16Cursor != end {
+			return nil
+		}
+		prevRawMs = rawMs
+		prevEnd = end
+
+		shifted := int64(rawMs) + shift
+		if shifted < 0 {
+			shifted = 0
+		}
+		// Units at/past cue end can never activate inside [StartMs, EndMs);
+		// merge them into the preceding valid unit instead of stranding them.
+		if shifted >= newDur {
+			if len(out) == 0 {
+				return nil
+			}
+			out[len(out)-1] = end
+			continue
+		}
+		relMs := uint32(min(shifted, int64(math.MaxUint32)))
+		if len(out) >= 2 && relMs == out[len(out)-2] {
+			out[len(out)-1] = end
+			continue
+		}
+		out = append(out, relMs, end)
+	}
+	if bytePos != len(text) || len(out) < 4 {
+		return nil
+	}
+	return out
+}
+
+// StripCueWords returns a shallow copy of cues with optional Words removed.
+func StripCueWords(cues []PodcastTranscriptCue) []PodcastTranscriptCue {
+	out := make([]PodcastTranscriptCue, len(cues))
+	copy(out, cues)
+	for i := range out {
+		out[i].Words = nil
+	}
+	return out
+}
+
+// HasAnyCueWords reports whether any cue carries optional word timings.
+func HasAnyCueWords(cues []PodcastTranscriptCue) bool {
+	for i := range cues {
+		if len(cues[i].Words) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // PodcastChapter is a chapter marker in media time.

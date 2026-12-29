@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { deriveCaptionSnapshot } from "../hooks/useCaptionModel";
+import { readVodPositionMs } from "../hooks/useWordHighlight";
 import { Service, events, type CaptionFrame, type PodcastSubtitleState, type PodcastTranscriptCue } from "../mygo";
 import { useSettings } from "../settings";
 import { useRadio } from "../store";
@@ -33,6 +34,7 @@ export function buildCaptionFrame(params: {
   episodeId: string;
   title: string;
   playing: boolean;
+  advancing?: boolean;
   positionMs: number;
   rate: number;
   cues: PodcastTranscriptCue[];
@@ -71,6 +73,7 @@ export function buildCaptionFrame(params: {
       positionMs: Math.max(0, Math.round(params.positionMs)),
       rate: Number.isFinite(params.rate) && params.rate > 0 ? params.rate : 1,
       playing: params.playing,
+      advancing: params.advancing ?? params.playing,
     },
     cues: sliced,
     translationMode,
@@ -122,6 +125,7 @@ export function CaptionPublisher() {
           episodeId: `live:${live.state.sessionId}`,
           title: r.title || r.station?.name || live.state.stationName || "",
           playing: live.state.state === "playing",
+          advancing: live.state.state === "playing" && !live.clockAnchor.stalled,
           positionMs: live.state.positionMs,
           rate: 1,
           cues,
@@ -161,8 +165,11 @@ export function CaptionPublisher() {
         seq: ++seq.current,
         episodeId,
         title: episodeId && r.episode ? r.episode.title : "",
+        // Keep playing reflecting playback intent (for Play/Pause button), while
+        // advancing stops overlay extrapolation during seeking or buffering.
         playing: r.playState === "playing",
-        positionMs: pt.currentTime * 1000,
+        advancing: r.playState === "playing" && !pt.seeking && !pt.buffering,
+        positionMs: readVodPositionMs(),
         rate: pt.playbackRate,
         cues,
         loading: episodeId !== "" && pod.transcriptEpisodeId === episodeId && pod.transcriptLoading,
@@ -184,6 +191,9 @@ export function CaptionPublisher() {
     let lastMediaKind = useRadio.getState().mediaKind;
     let lastRate = usePlaybackTime.getState().playbackRate;
     let lastTimeSec = usePlaybackTime.getState().currentTime;
+    let lastTimeWallMs = performance.now();
+    let lastSeeking = usePlaybackTime.getState().seeking;
+    let lastBuffering = Boolean(usePlaybackTime.getState().buffering);
 
     const initPod = usePodcast.getState();
     let lastTranscript = initPod.transcript;
@@ -260,13 +270,26 @@ export function CaptionPublisher() {
     });
 
     const unsubTime = usePlaybackTime.subscribe((t) => {
+      const nowWallMs = performance.now();
+      const elapsedWallSec = Math.max(0, (nowWallMs - lastTimeWallMs) / 1000);
       const rateChanged = t.playbackRate !== lastRate;
+      const seekingChanged = t.seeking !== lastSeeking;
+      const bufferingChanged = Boolean(t.buffering) !== lastBuffering;
       const timeChanged = t.currentTime !== lastTimeSec;
-      const jumped = Math.abs(t.currentTime - lastTimeSec) > 1.5;
-      const pausedSeek = timeChanged && useRadio.getState().playState !== "playing";
+      const playingNow = useRadio.getState().playState === "playing";
+      // Compare actual media advancement against expected wall-time advancement so
+      // 1.5x–3.0x normal playback does not trigger false seek IPC bursts, while
+      // fine scrubs (>0.35s off expected) still sync immediately.
+      const deltaMedia = t.currentTime - lastTimeSec;
+      const expectedMedia = playingNow && !lastSeeking && !lastBuffering ? elapsedWallSec * lastRate : 0;
+      const jumped = timeChanged && Math.abs(deltaMedia - expectedMedia) > 0.35;
+      const pausedSeek = timeChanged && !playingNow;
       lastRate = t.playbackRate;
+      lastSeeking = t.seeking;
+      lastBuffering = Boolean(t.buffering);
       lastTimeSec = t.currentTime;
-      if (rateChanged || jumped || pausedSeek) {
+      lastTimeWallMs = nowWallMs;
+      if (rateChanged || seekingChanged || bufferingChanged || jumped || pausedSeek) {
         publish();
       }
     });

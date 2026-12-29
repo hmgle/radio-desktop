@@ -20,8 +20,6 @@ function modelDescription(id: string): string {
   switch (id) {
     case "sensevoice-small-int8":
       return m.subtitleModelDefault();
-    case "sensevoice-small-yue-int8":
-      return m.subtitleModelYue();
     case "qwen3-asr-0.6b-int8":
       return m.subtitleModelQwen3();
     default:
@@ -121,7 +119,6 @@ export function SubtitleSettings() {
   const busy = taskRunning || transcribing;
   const platformSupported = doctor ? doctor.platformSupported : true;
   const isQwen3 = value.subtitleModel === "qwen3-asr-0.6b-int8";
-  const isYueOnly = value.subtitleModel === "sensevoice-small-yue-int8";
   const effectiveLiveModel = value.liveSubtitleModel || value.subtitleModel;
   const vadProfileActive =
     value.subtitleModel === "sensevoice-small-int8" || effectiveLiveModel === "sensevoice-small-int8";
@@ -588,13 +585,24 @@ export function SubtitleSettings() {
           </div>
         </div>
 
+        {/* SenseVoice Word-level Highlight */}
+        <SettingsRow label={m.subtitleWordHighlight()} hint={m.subtitleWordHighlightHint()}>
+          <input
+            type="checkbox"
+            aria-label={m.subtitleWordHighlight()}
+            checked={Boolean(value.subtitleWordHighlight)}
+            onChange={(e) => void update({ subtitleWordHighlight: e.target.checked })}
+            className="h-4 w-4 cursor-pointer accent-[var(--accent)]"
+          />
+        </SettingsRow>
+
         {/* Language */}
         <SettingsRow label={m.subtitleLanguage()} hint={m.subtitleLanguageHint()}>
           <select
             aria-label={m.subtitleLanguage()}
             className={settingsControl}
-            disabled={isQwen3 || isYueOnly}
-            value={isQwen3 ? "auto" : isYueOnly ? "yue" : value.subtitleLanguage}
+            disabled={isQwen3}
+            value={isQwen3 ? "auto" : value.subtitleLanguage}
             onChange={(e) => void update({ subtitleLanguage: e.target.value })}
           >
             <option value="auto">{m.subtitleLangAuto()}</option>

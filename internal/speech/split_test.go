@@ -4,6 +4,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"unicode/utf16"
 )
 
 func TestSplitSegmentByTimestampsEnglishBPEAndPunctuation(t *testing.T) {
@@ -89,7 +90,7 @@ func TestSplitSegmentByTimestampsChineseSentenceAndClausePriority(t *testing.T) 
 }
 
 func TestSplitSegmentByTimestampsUnpunctuatedPauseAndBalance(t *testing.T) {
-	// Models like sensevoice-small-yue-int8 emit no punctuation; splitter must
+	// When transcripts emit no punctuation, splitter must
 	// prefer a pause gap first, and otherwise balance evenly across <= maxDurMs.
 	tokens := make([]string, 20)
 	ts := make([]float32, 20)
@@ -401,5 +402,102 @@ func TestSplitSegmentByTimestampsAllValidSettingsTwoToEightSeconds(t *testing.T)
 		if recon.String() != full {
 			t.Fatalf("maxSec=%d text mismatch: got %q want %q", maxSec, recon.String(), full)
 		}
+	}
+}
+
+func sliceUTF16(s string, start, end uint32) string {
+	u := utf16.Encode([]rune(s))
+	return string(utf16.Decode(u[start:end]))
+}
+
+func TestSplitSegmentByTimestampsWordTimingsShortAndSplit(t *testing.T) {
+	// 1. Short sentence (<= maxDurMs) must STILL attach word timings on fast path.
+	enTokens := []string{"Today", " we", " test", "ing", " 3", ".", "14", " don", "'", "t", " fail", "!"}
+	enTS := []float32{0.10, 0.36, 0.60, 0.78, 1.10, 1.24, 1.38, 1.72, 1.84, 1.92, 2.20, 2.40}
+	enText := strings.Join(enTokens, "")
+	gotShort := splitSegmentByTimestamps(1_000, 4_000, 8_000, decodedResult{
+		text:       enText,
+		tokens:     enTokens,
+		timestamps: enTS,
+	})
+	if len(gotShort) != 1 {
+		t.Fatalf("expected 1 short segment, got %+v", gotShort)
+	}
+	words := gotShort[0].Words
+	if len(words) == 0 || len(words)%2 != 0 {
+		t.Fatalf("expected valid Words on short segment, got %v", words)
+	}
+	var pieces []string
+	var prevEnd uint32
+	for i := 0; i < len(words); i += 2 {
+		if i > 0 && words[i] <= words[i-2] {
+			t.Fatalf("expected strictly increasing relMs, got %v", words)
+		}
+		pieces = append(pieces, sliceUTF16(gotShort[0].Text, prevEnd, words[i+1]))
+		prevEnd = words[i+1]
+	}
+	wantPieces := []string{"Today", " we", " testing", " 3.14", " don't", " fail!"}
+	if strings.Join(pieces, "|") != strings.Join(wantPieces, "|") {
+		t.Fatalf("short EN pieces = %q, want %q", pieces, wantPieces)
+	}
+	if words[0] != 100 || words[2] != 360 || words[4] != 600 {
+		t.Fatalf("unexpected relative start timings: %v", words)
+	}
+
+	// 2. CJK with opening/closing quotes, astral rune, and co-timed merge.
+	cjkTokens := []string{"“", "今", "天", "”", "𠀀", "好", "。"}
+	cjkTS := []float32{0.06, 0.12, 0.12, 0.30, 0.60, 0.90, 1.02}
+	cjkText := strings.Join(cjkTokens, "")
+	gotCJK := splitSegmentByTimestamps(0, 1_500, 8_000, decodedResult{
+		text:       cjkText,
+		tokens:     cjkTokens,
+		timestamps: cjkTS,
+	})
+	if len(gotCJK) != 1 || len(gotCJK[0].Words) == 0 {
+		t.Fatalf("expected CJK Words, got %+v", gotCJK)
+	}
+	var cjkPieces []string
+	prevEnd = 0
+	for i := 0; i < len(gotCJK[0].Words); i += 2 {
+		cjkPieces = append(cjkPieces, sliceUTF16(gotCJK[0].Text, prevEnd, gotCJK[0].Words[i+1]))
+		prevEnd = gotCJK[0].Words[i+1]
+	}
+	// "今" and "天" share 0.12s so they merge into one co-timed unit ("“今天”");
+	// "𠀀" is a 2-unit UTF-16 surrogate pair; "。" attaches to "好".
+	wantCJK := []string{"“今天”", "𠀀", "好。"}
+	if strings.Join(cjkPieces, "|") != strings.Join(wantCJK, "|") {
+		t.Fatalf("CJK pieces = %q, want %q (words=%v)", cjkPieces, wantCJK, gotCJK[0].Words)
+	}
+
+	// 3. Split segments each receive re-anchored Words aligned to their own StartMs and Text.
+	splitTokens := []string{"一", "二", "三", "。", "四", "五", "六", "。"}
+	splitTS := []float32{0.10, 0.50, 0.90, 1.10, 2.20, 2.60, 3.00, 3.20}
+	gotSplit := splitSegmentByTimestamps(5_000, 8_500, 2_000, decodedResult{
+		text:       strings.Join(splitTokens, ""),
+		tokens:     splitTokens,
+		timestamps: splitTS,
+	})
+	if len(gotSplit) != 2 {
+		t.Fatalf("expected 2 split segments, got %+v", gotSplit)
+	}
+	for idx, seg := range gotSplit {
+		if len(seg.Words) < 4 {
+			t.Fatalf("split seg[%d] missing Words: %+v", idx, seg)
+		}
+		var recon strings.Builder
+		var pe uint32
+		for i := 0; i < len(seg.Words); i += 2 {
+			recon.WriteString(sliceUTF16(seg.Text, pe, seg.Words[i+1]))
+			pe = seg.Words[i+1]
+		}
+		if recon.String() != seg.Text {
+			t.Fatalf("split seg[%d] word slices %q != %q", idx, recon.String(), seg.Text)
+		}
+	}
+
+	// 4. Models without token timestamps (Qwen3) must leave Words nil.
+	gotNoTS := splitSegmentByTimestamps(0, 3_000, 8_000, decodedResult{text: "Hello world"})
+	if len(gotNoTS) != 1 || gotNoTS[0].Words != nil {
+		t.Fatalf("expected nil Words without timestamps, got %+v", gotNoTS)
 	}
 }

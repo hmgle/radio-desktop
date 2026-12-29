@@ -28,9 +28,9 @@ func TestControlSettings(t *testing.T) {
 			t.Error("notification before persistence")
 		}
 	}
-	body := `{"patch":{"proxyMode":"manual","proxyURL":" http://localhost:8888 ","podcastDownloadDir":"/tmp/new","podcastCountry":"us","subtitleUvPath":"/path/to/uv","subtitleFfmpegPath":"/path/to/ffmpeg","subtitleModel":"sensevoice-small-yue-int8","playbackAnimations":false,"podcastRefreshHours":0}}`
+	body := `{"patch":{"proxyMode":"manual","proxyURL":" http://localhost:8888 ","podcastDownloadDir":"/tmp/new","podcastCountry":"us","subtitleUvPath":"/path/to/uv","subtitleFfmpegPath":"/path/to/ffmpeg","subtitleModel":"sensevoice-small-int8","subtitleLanguage":"yue","playbackAnimations":false,"podcastRefreshHours":0}}`
 	res, err := s.controlUpdateSettings(t.Context(), []byte(body))
-	if err != nil || !res.RestartRequired || !slices.Equal(res.RestartRequiredFields, []string{"proxyMode", "proxyURL"}) || !slices.Equal(res.ChangedFields, []string{"playbackAnimations", "podcastCountry", "podcastDownloadDir", "podcastRefreshHours", "proxyMode", "proxyURL", "subtitleFfmpegPath", "subtitleLanguage", "subtitleModel", "subtitleUvPath"}) {
+	if err != nil || !res.RestartRequired || !slices.Equal(res.RestartRequiredFields, []string{"proxyMode", "proxyURL"}) || !slices.Equal(res.ChangedFields, []string{"playbackAnimations", "podcastCountry", "podcastDownloadDir", "podcastRefreshHours", "proxyMode", "proxyURL", "subtitleFfmpegPath", "subtitleLanguage", "subtitleUvPath"}) {
 		t.Fatal(res, err)
 	}
 	if res.Settings.PodcastCountry != "US" || res.Settings.ProxyURL != "http://localhost:8888" || res.Settings.SubtitleLanguage != "yue" || res.Settings.SubtitleUvPath != "/path/to/uv" || res.Settings.SubtitleFfmpegPath != "/path/to/ffmpeg" || res.Settings.PodcastDownloadDir != "/tmp/new" {

@@ -158,8 +158,6 @@ func modelLanguages(id string) []string {
 	switch id {
 	case "sensevoice-small-int8":
 		return []string{"auto", "zh", "yue", "en", "ja", "ko"}
-	case "sensevoice-small-yue-int8":
-		return []string{"yue"}
 	case "qwen3-asr-0.6b-int8":
 		return []string{"auto"}
 	default:

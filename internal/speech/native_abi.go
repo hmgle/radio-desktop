@@ -410,7 +410,7 @@ func newNativeEngine(ctx context.Context, cfg nativeWorkerConfig) (*nativeEngine
 	mc.provider = arena.add("cpu")
 
 	switch cfg.Model {
-	case "sensevoice-small-int8", "sensevoice-small-yue-int8":
+	case "sensevoice-small-int8":
 		lang := cfg.Language
 		if lang == "" {
 			lang = DefaultLanguage

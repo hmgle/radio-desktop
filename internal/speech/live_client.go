@@ -10,6 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"radio-desktop/internal/model"
 )
 
 const (
@@ -389,12 +391,17 @@ func (r *LiveRecognizer) readerLoop(rawEvents <-chan eventResult) {
 		case "segment":
 			text := CleanText(ev.Text)
 			if HasSpeechContent(text) && ev.EndMs > ev.StartMs {
+				var words model.CueWords
+				if text == ev.Text && len(ev.Words) > 0 {
+					words = model.SanitizeCueWords(text, ev.EndMs-ev.StartMs, ev.Words)
+				}
 				r.sendEvent(LiveEvent{
 					Type: LiveEventSegment,
 					Segment: Segment{
 						StartMs: ev.StartMs,
 						EndMs:   ev.EndMs,
 						Text:    text,
+						Words:   words,
 					},
 					LagMs: ev.LagMs,
 				})

@@ -9,6 +9,12 @@ import {
   type PodcastTranscriptCue,
 } from "../mygo";
 import { computeCueKey } from "../utils/subtitles";
+import {
+  computeBoundedLiveClock,
+  LIVE_MAX_EXTRAPOLATE_MS,
+  type HighlightClockReading,
+  type LiveClockAnchor,
+} from "../utils/wordHighlight";
 import { usePlaybackTime } from "./playbackTime";
 
 const MAX_LIVE_TRANSLATIONS = 1200;
@@ -54,6 +60,8 @@ export const EMPTY_LIVE_STATE: LiveSubtitleState = {
 
 interface LiveSubtitlesStore {
   state: LiveSubtitleState;
+  clockAnchor: LiveClockAnchor;
+  timelineEpoch: number;
   expectedSessionId: number;
   // Sessions <= blockedSessionId were explicitly stopped locally and must
   // never resurrect via late active events arriving after stop().
@@ -110,10 +118,78 @@ function shouldAcceptState(cur: LiveSubtitlesStore, next: LiveSubtitleState): bo
   return true;
 }
 
+const EMPTY_CLOCK_ANCHOR: LiveClockAnchor = {
+  positionMs: 0,
+  receivedAtMs: 0,
+  playing: false,
+  stalled: false,
+};
+
+function nowMs(): number {
+  return typeof performance !== "undefined" ? performance.now() : Date.now();
+}
+
+function nextLiveClockAnchor(
+  cur: LiveSubtitlesStore,
+  next: LiveSubtitleState,
+): { clockAnchor: LiveClockAnchor; timelineEpoch: number } {
+  const now = nowMs();
+  const prev = cur.state;
+  const resetTimeline =
+    !next.active ||
+    next.sessionId !== prev.sessionId ||
+    next.positionMs < prev.positionMs ||
+    next.overflowCount > prev.overflowCount;
+  const timelineEpoch = resetTimeline ? cur.timelineEpoch + 1 : cur.timelineEpoch;
+
+  if (!next.active || next.state !== "playing") {
+    return {
+      timelineEpoch,
+      clockAnchor: {
+        positionMs: Math.max(0, next.positionMs),
+        receivedAtMs: now,
+        playing: false,
+        stalled: false,
+      },
+    };
+  }
+
+  const advanced =
+    resetTimeline ||
+    prev.state !== "playing" ||
+    next.positionMs > prev.positionMs;
+  if (advanced) {
+    return {
+      timelineEpoch,
+      clockAnchor: {
+        positionMs: Math.max(0, next.positionMs),
+        receivedAtMs: now,
+        playing: true,
+        stalled: false,
+      },
+    };
+  }
+
+  // Position did not advance while playing: preserve prior receivedAtMs and
+  // freeze extrapolation once LIVE_MAX_EXTRAPOLATE_MS has elapsed (underrun stall).
+  const stalled = now - cur.clockAnchor.receivedAtMs >= LIVE_MAX_EXTRAPOLATE_MS;
+  return {
+    timelineEpoch,
+    clockAnchor: {
+      positionMs: Math.max(0, next.positionMs),
+      receivedAtMs: cur.clockAnchor.receivedAtMs,
+      playing: true,
+      stalled,
+    },
+  };
+}
+
 let listenersBound = false;
 
 export const useLiveSubtitles = create<LiveSubtitlesStore>((set, get) => ({
   state: EMPTY_LIVE_STATE,
+  clockAnchor: EMPTY_CLOCK_ANCHOR,
+  timelineEpoch: 0,
   expectedSessionId: 0,
   blockedSessionId: 0,
   cues: [],
@@ -131,8 +207,11 @@ export const useLiveSubtitles = create<LiveSubtitlesStore>((set, get) => ({
     }
     const overflowJumped =
       next.active && next.overflowCount > 0 && next.overflowCount > cur.lastOverflowSeen;
+    const { clockAnchor, timelineEpoch } = nextLiveClockAnchor(cur, next);
     set({
       state: next,
+      clockAnchor,
+      timelineEpoch,
       expectedSessionId: next.active
         ? next.sessionId
         : cur.expectedSessionId === next.sessionId
@@ -162,8 +241,11 @@ export const useLiveSubtitles = create<LiveSubtitlesStore>((set, get) => ({
       // without letting the older snapshot regress it.
       return;
     }
+    const { clockAnchor, timelineEpoch } = nextLiveClockAnchor(cur, snap.state);
     set({
       state: snap.state,
+      clockAnchor,
+      timelineEpoch,
       expectedSessionId: snap.state.active ? snap.state.sessionId : 0,
       cues: snap.cues ?? [],
       cuesVersion: cur.cuesVersion + 1,
@@ -185,6 +267,7 @@ export const useLiveSubtitles = create<LiveSubtitlesStore>((set, get) => ({
       set({
         cues: nextCues,
         cuesVersion: cur.cuesVersion + 1,
+        timelineEpoch: nextCues.length === 0 ? cur.timelineEpoch + 1 : cur.timelineEpoch,
         translations: pruneTranslationsToCues(cur.translations, nextCues),
       });
       return;
@@ -314,6 +397,8 @@ export const useLiveSubtitles = create<LiveSubtitlesStore>((set, get) => ({
       return {
         expectedSessionId: 0,
         blockedSessionId: blocked,
+        clockAnchor: EMPTY_CLOCK_ANCHOR,
+        timelineEpoch: cur.timelineEpoch + 1,
         state: {
           ...EMPTY_LIVE_STATE,
           revision: cur.state.revision + 1,
@@ -359,3 +444,19 @@ export const useLiveSubtitles = create<LiveSubtitlesStore>((set, get) => ({
 
   dismissOverflowNotice: () => set({ overflowNoticeAt: 0 }),
 }));
+
+/**
+ * Returns the bounded live radio clock reading (positionMs + advancing flag),
+ * freezing monotonically at base + min(450ms, elapsed) when stalled so main
+ * window and desktop overlay stay aligned without rewinding or spinning timers.
+ */
+export function readLiveClock(): HighlightClockReading {
+  return computeBoundedLiveClock(useLiveSubtitles.getState().clockAnchor, nowMs());
+}
+
+/**
+ * Returns the bounded live radio playback position in ms.
+ */
+export function readLivePositionMs(): number {
+  return readLiveClock().positionMs;
+}

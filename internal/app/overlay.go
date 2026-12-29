@@ -10,10 +10,13 @@ import (
 )
 
 // CaptionClock carries playback timeline state for local overlay interpolation.
+// Playing reflects playback intent (for UI controls); Advancing indicates
+// whether media time is actively progressing (false while buffering or seeking).
 type CaptionClock struct {
 	PositionMs int64   `json:"positionMs"`
 	Rate       float64 `json:"rate"`
 	Playing    bool    `json:"playing"`
+	Advancing  *bool   `json:"advancing,omitempty"`
 }
 
 // CaptionFrame is pushed from the main window to the overlay window via Go.

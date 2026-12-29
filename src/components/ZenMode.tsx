@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { EMPTY_CAPTION_CUES } from "../hooks/useCaptionModel";
+import { readVodClock, useVodClockRevision } from "../hooks/useWordHighlight";
 import { errorText } from "../i18n";
 import { messages as m } from "../locales";
 import { Service } from "../mygo";
 import { useSettings } from "../settings";
 import { useRadio } from "../store";
-import { useLiveSubtitles } from "../stores/liveSubtitles";
+import { readLiveClock, useLiveSubtitles } from "../stores/liveSubtitles";
 import { usePlaybackTime } from "../stores/playbackTime";
 import { usePodcast } from "../stores/podcast";
 import {
@@ -15,6 +16,7 @@ import {
   normalizeTranslationMode,
   SUBTITLE_FONT_STACKS,
 } from "../utils/subtitles";
+import { nextSortedCueBoundaryDelayMs } from "../utils/wordHighlight";
 import { ZenTranscript } from "./ZenTranscript";
 import { formatTimeSec, resolveScrubberSeekSec } from "./podcast/format";
 
@@ -114,24 +116,28 @@ export function ZenMode() {
     })),
   );
 
-  const { liveState, liveCues, liveTranslations, jumpToLive } = useLiveSubtitles(
+  const { liveState, liveTimelineEpoch, liveCues, liveTranslations, jumpToLive } = useLiveSubtitles(
     useShallow((s) => ({
       liveState: s.state,
+      liveTimelineEpoch: s.timelineEpoch,
       liveCues: s.cues,
       liveTranslations: s.translations,
       jumpToLive: s.jumpToLive,
     })),
   );
 
-  const { zenFontScale, zenKeepAwake, fontFamily, subtitleTranslationMode, subtitleTranslationDirection } = useSettings(
+  const { zenFontScale, zenKeepAwake, fontFamily, subtitleTranslationMode, subtitleTranslationDirection, subtitleWordHighlight } = useSettings(
     useShallow((s) => ({
       zenFontScale: s.value.zenFontScale,
       zenKeepAwake: s.value.zenKeepAwake,
       fontFamily: s.value.subtitleFontFamily,
       subtitleTranslationMode: s.value.subtitleTranslationMode,
       subtitleTranslationDirection: s.value.subtitleTranslationDirection,
+      subtitleWordHighlight: Boolean(s.value.subtitleWordHighlight),
     })),
   );
+  const playbackRate = usePlaybackTime((s) => s.playbackRate);
+  const [boundaryTick, setBoundaryTick] = useState(0);
 
   const translationMode = normalizeTranslationMode(subtitleTranslationMode);
   const isLiveRadioZen = Boolean(zenOpen && mediaKind === "radio" && station && liveState.active);
@@ -178,13 +184,67 @@ export function ZenMode() {
     return `${activeIndices.join(",")}:${anchorIndex}`;
   });
 
+  const vodPlaying = Boolean(zenVisible && !isLiveRadioZen && playState === "playing");
+  const vodClockRev = useVodClockRevision(Boolean(zenVisible && !isLiveRadioZen), vodPlaying);
+  const liveClockRev = `${liveTimelineEpoch}:${liveState.revision}`;
+
   const { activeIndices, anchorIndex } = useMemo(() => {
+    if (!zenVisible || cues.length === 0) return { activeIndices: [] as number[], anchorIndex: -1 };
+    if (subtitleWordHighlight) {
+      const posMs = isLiveRadioZen ? readLiveClock().positionMs : readVodClock(vodPlaying).positionMs;
+      return index.query(posMs);
+    }
     if (!cueKey) return { activeIndices: [] as number[], anchorIndex: -1 };
     const [activePart, anchorPart] = cueKey.split(":");
     const active = activePart ? activePart.split(",").map(Number) : [];
     const anchor = Number(anchorPart ?? -1);
     return { activeIndices: active, anchorIndex: Number.isNaN(anchor) ? -1 : anchor };
-  }, [cueKey]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [zenVisible, cues.length, isLiveRadioZen, subtitleWordHighlight, vodPlaying, vodClockRev, liveClockRev, index, cueKey, boundaryTick]);
+
+  // Schedule a single timer for exact VOD or live cue boundaries when word
+  // highlighting is active, stopping cleanly when paused, buffering, or stalled.
+  useEffect(() => {
+    if (!zenVisible || !subtitleWordHighlight || cues.length === 0) return;
+    const isPlayingNow = isLiveRadioZen ? liveState.state === "playing" : vodPlaying;
+    if (!isPlayingNow) return;
+    const nowReading = isLiveRadioZen ? readLiveClock() : readVodClock(vodPlaying);
+    const nowLookup = index.query(nowReading.positionMs);
+    if (
+      nowLookup.anchorIndex !== anchorIndex ||
+      nowLookup.activeIndices.length !== activeIndices.length ||
+      nowLookup.activeIndices.some((v, idx) => v !== activeIndices[idx])
+    ) {
+      const id = window.setTimeout(() => setBoundaryTick((n) => n + 1), 0);
+      return () => window.clearTimeout(id);
+    }
+    const rate = isLiveRadioZen ? 1 : playbackRate;
+    const delay = nextSortedCueBoundaryDelayMs(
+      cues,
+      activeIndices,
+      nowReading.positionMs,
+      rate,
+      nowReading.advancing,
+    );
+    if (delay === null) return;
+    const id = window.setTimeout(() => setBoundaryTick((n) => n + 1), delay);
+    return () => window.clearTimeout(id);
+  }, [
+    zenVisible,
+    isLiveRadioZen,
+    liveState.state,
+    vodPlaying,
+    subtitleWordHighlight,
+    cues,
+    index,
+    activeIndices,
+    anchorIndex,
+    playbackRate,
+    vodClockRev,
+    liveClockRev,
+    boundaryTick,
+    cueKey,
+  ]);
 
   const jobForThis = job?.episodeId === episodeId ? job : null;
   const isLoadingModel = isLiveRadioZen ? liveState.asrStatus === "loading" : jobForThis?.status === "loading";
@@ -447,6 +507,11 @@ export function ZenMode() {
           seekPodcast={isLiveRadioZen ? noopSeek : seekPodcast}
           translationMode={translationMode}
           translationEntries={translationEntries}
+          wordHighlight={Boolean(subtitleWordHighlight)}
+          playing={isLiveRadioZen ? liveState.state === "playing" : vodPlaying}
+          playbackRate={isLiveRadioZen ? 1 : playbackRate}
+          readClock={isLiveRadioZen ? readLiveClock : undefined}
+          clockRevision={isLiveRadioZen ? liveClockRev : vodClockRev}
         />
       ) : (
         <div className="relative z-10 flex-1 overflow-y-auto px-6 py-[24vh] sm:px-14" style={{ fontFamily: fontStack }}>

@@ -122,7 +122,7 @@ func TestExportWebVTTAndSRTRoundTrip(t *testing.T) {
 		t.Fatalf("VTT round-trip len mismatch: got %d want %d (%+v)", len(parsedVTT), len(cues), parsedVTT)
 	}
 	for i := range cues {
-		if parsedVTT[i] != cues[i] {
+		if parsedVTT[i].StartMs != cues[i].StartMs || parsedVTT[i].EndMs != cues[i].EndMs || parsedVTT[i].Text != cues[i].Text {
 			t.Fatalf("VTT round-trip mismatch at %d: got %+v want %+v", i, parsedVTT[i], cues[i])
 		}
 	}
@@ -143,7 +143,7 @@ func TestExportWebVTTAndSRTRoundTrip(t *testing.T) {
 		t.Fatalf("SRT round-trip len mismatch: got %d want %d (%+v)", len(parsedSRT), len(cues), parsedSRT)
 	}
 	for i := range cues {
-		if parsedSRT[i] != cues[i] {
+		if parsedSRT[i].StartMs != cues[i].StartMs || parsedSRT[i].EndMs != cues[i].EndMs || parsedSRT[i].Text != cues[i].Text {
 			t.Fatalf("SRT round-trip mismatch at %d: got %+v want %+v", i, parsedSRT[i], cues[i])
 		}
 	}
@@ -1191,5 +1191,104 @@ func TestProgressiveSourceKeyIsolationOnSegmentationUpgrade(t *testing.T) {
 	}
 	if len(clip3Cues) != 2 || clip3Cues[0].Text != "fresh-clip3-win0" {
 		t.Fatalf("unexpected fresh clip3 cues: %+v", clip3Cues)
+	}
+}
+
+func TestProgressiveTranscriptPreservesRebasesAndFailsOpenOnWordTimings(t *testing.T) {
+	dir := t.TempDir()
+	const totalAudioMs = 20_000
+	ep := model.PodcastEpisode{
+		ID:         "ep-word-timings",
+		Title:      "Word Timings",
+		URL:        "https://example.test/words.mp3",
+		DurationMs: totalAudioMs,
+	}
+
+	cues, err := GenerateProgressiveTranscript(context.Background(), ProgressiveParams{
+		DataDir:      dir,
+		SpeechConfig: speech.Config{DataDir: dir, Model: speech.DefaultModelID, Language: "en", MaxSegmentSecs: 8},
+		Episode:      ep,
+		DecodeChunkFn: func(_ context.Context, _ speech.Config, _ string, startMs, durationMs int64) (*speech.DecodedChunk, error) {
+			avail := min(durationMs, max(int64(0), totalAudioMs-startMs))
+			return &speech.DecodedChunk{StartMs: startMs, DurationMs: avail, ReachedEOF: avail < durationMs}, nil
+		},
+		StartRecognizerFn: func(_ context.Context, _ speech.Config, _ *speech.Manager) (ChunkRecognizerIface, error) {
+			return &stubRecognizer{
+				segmentsByStart: map[int64][]speech.Segment{
+					// Window 0 [0, 15000): intact cue with valid words.
+					0: {{
+						StartMs: 1_000,
+						EndMs:   2_500,
+						Text:    "Hello world",
+						Words:   []uint32{100, 5, 700, 11},
+					}},
+					// Window 1 [15000, 20000): segment starts 200ms before origin=15000,
+					// so RebaseCueWords must shift relative timings by -200ms.
+					14_000: {{
+						StartMs: 14_800,
+						EndMs:   16_200,
+						Text:    "Good morning",
+						Words:   []uint32{100, 4, 500, 12},
+					}},
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("GenerateProgressiveTranscript: %v", err)
+	}
+	if len(cues) != 2 {
+		t.Fatalf("expected 2 cues, got %+v", cues)
+	}
+	if want := []uint32{100, 5, 700, 11}; len(cues[0].Words) != len(want) || cues[0].Words[0] != want[0] || cues[0].Words[2] != want[2] {
+		t.Fatalf("cue[0].Words = %v, want %v", cues[0].Words, want)
+	}
+	if want := []uint32{0, 4, 300, 12}; len(cues[1].Words) != len(want) || cues[1].Words[0] != want[0] || cues[1].Words[2] != want[2] {
+		t.Fatalf("cue[1].Words = %v, want %v (rebased across window clip)", cues[1].Words, want)
+	}
+
+	// Reload from complete cache and verify Words survive JSON round-trip.
+	loaded, ok := readCachedTranscript(dir, ep)
+	if !ok || !loaded.Complete || len(loaded.Cues) != 2 || len(loaded.Cues[0].Words) != 4 || len(loaded.Cues[1].Words) != 4 {
+		t.Fatalf("cached round-trip lost Words: ok=%v loaded=%+v", ok, loaded)
+	}
+
+	// Malformed Words in persisted raw JSON (negative, string, uint32 overflow) must
+	// fail open to nil on full cache, partial header, and partial append records
+	// without losing the transcript text or covered windows.
+	epRawFull := model.PodcastEpisode{ID: "ep-raw-bad-full", Title: "Raw Bad Full", URL: "https://example.test/raw-full.mp3"}
+	if err := os.MkdirAll(transcriptCacheDir(dir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rawFull := `{"version":1,"media":{"url":"https://example.test/raw-full.mp3"},"source":"local-asr","segments":[` +
+		`{"startMs":0,"endMs":1000,"text":"Neg words","words":[0,3,-1,9]},` +
+		`{"startMs":1000,"endMs":2000,"text":"Str words","words":"bad"},` +
+		`{"startMs":2000,"endMs":3000,"text":"Big words","words":[0,3,4294967296,9]}` +
+		`]}`
+	if err := os.WriteFile(transcriptCachePath(dir, epRawFull.ID), []byte(rawFull), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loadedRaw, ok := readCachedTranscript(dir, epRawFull)
+	if !ok || !loadedRaw.Complete || len(loadedRaw.Cues) != 3 {
+		t.Fatalf("readCachedTranscript with malformed raw JSON words failed: ok=%v loaded=%+v", ok, loadedRaw)
+	}
+	for i, c := range loadedRaw.Cues {
+		if c.Words != nil {
+			t.Fatalf("cue[%d] expected nil Words after fail-open decode, got %v", i, c.Words)
+		}
+	}
+
+	epRawPartial := model.PodcastEpisode{ID: "ep-raw-bad-partial", Title: "Raw Bad Partial", URL: "https://example.test/raw-partial.mp3"}
+	rawPartial := `{"version":3,"media":{"url":"https://example.test/raw-partial.mp3"},"source":"s","windows":[0],"segments":[{"startMs":0,"endMs":1000,"text":"Hdr cue","words":"corrupt"}]}` + "\n" +
+		`[1,null,[{"startMs":15000,"endMs":16000,"text":"App cue","words":[0,3,-5,7]}]]` + "\n"
+	if err := os.WriteFile(partialTranscriptPath(dir, epRawPartial.ID), []byte(rawPartial), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	partialLoaded, pok, perr := readPartialTranscript(dir, epRawPartial)
+	if perr != nil || !pok || len(partialLoaded.Segments) != 2 || len(partialLoaded.Windows) != 2 {
+		t.Fatalf("readPartialTranscript with malformed raw JSON words failed: ok=%v err=%v partial=%+v", pok, perr, partialLoaded)
+	}
+	if partialLoaded.Segments[0].Words != nil || partialLoaded.Segments[1].Words != nil {
+		t.Fatalf("expected partial malformed words sanitized to nil, got %+v", partialLoaded.Segments)
 	}
 }

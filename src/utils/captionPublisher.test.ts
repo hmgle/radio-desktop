@@ -79,7 +79,7 @@ describe("captionPublisher frame derivation and paused seek publishing", () => {
     });
     expect(frame.seq).toBe(3);
     expect(frame.status).toBe("ready");
-    expect(frame.clock).toEqual({ positionMs: 12345, rate: 1.5, playing: true });
+    expect(frame.clock).toEqual({ positionMs: 12345, rate: 1.5, playing: true, advancing: true });
     expect(frame.cues.length).toBeGreaterThan(0);
   });
 
@@ -156,5 +156,44 @@ describe("captionPublisher frame derivation and paused seek publishing", () => {
 
     expect(publishFrameMock.mock.calls.length).toBeGreaterThan(beforeCount);
     expect(publishFrameMock.mock.calls.at(-1)?.[0].clock.positionMs).toBe(4500);
+  });
+
+  it("publishes fine playing scrubs (>0.35s off expected), buffering pauses, and avoids false seek bursts at 2x-3x speed (P1-2, P2-6)", async () => {
+    vi.useFakeTimers();
+    try {
+      useRadio.setState({ playState: "playing" });
+      usePlaybackTime.setState({ currentTime: 2.0, duration: 100, playbackRate: 3, seeking: false, buffering: false });
+
+      render(createElement(CaptionPublisher));
+      await act(async () => {
+        overlayListener?.({ open: true, locked: false });
+      });
+      const afterMount = publishFrameMock.mock.calls.length;
+
+      // Normal 250ms tick at 3x speed advances media by 0.75s (matches 0.25s * 3 = 0.75s) -> NO extra seek IPC!
+      act(() => {
+        vi.advanceTimersByTime(250);
+        usePlaybackTime.setState({ currentTime: 2.75 });
+      });
+      expect(publishFrameMock.mock.calls.length).toBe(afterMount);
+
+      // Actual 0.6s scrub off expected position -> publishes immediately.
+      act(() => {
+        vi.advanceTimersByTime(50);
+        usePlaybackTime.setState({ currentTime: 3.5 });
+      });
+      expect(publishFrameMock.mock.calls.length).toBeGreaterThan(afterMount);
+      expect(publishFrameMock.mock.calls.at(-1)?.[0].clock.positionMs).toBe(3500);
+
+      // Entering buffering keeps playing=true (playback intent for Play/Pause button)
+      // while setting advancing=false so overlay stops extrapolating.
+      act(() => {
+        usePlaybackTime.setState({ buffering: true });
+      });
+      expect(publishFrameMock.mock.calls.at(-1)?.[0].clock.playing).toBe(true);
+      expect(publishFrameMock.mock.calls.at(-1)?.[0].clock.advancing).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

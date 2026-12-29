@@ -335,7 +335,7 @@ func TestBuildWorkerCommandFiltersMygoAutomationEnv(t *testing.T) {
 }
 
 // TestLiveNativeModelsEndToEnd verifies real sherpa-onnx v2.0.1 C API loading
-// and inference across SenseVoice, SenseVoice-Yue, Qwen3-ASR, and Silero VAD
+// and inference across SenseVoice, Qwen3-ASR, and Silero VAD
 // when RADIO_SPEECH_E2E_AUDIO and RADIO_SPEECH_E2E_MODELS_DIR are set.
 func TestLiveNativeModelsEndToEnd(t *testing.T) {
 	audioPath := os.Getenv("RADIO_SPEECH_E2E_AUDIO")
@@ -378,7 +378,6 @@ func TestLiveNativeModelsEndToEnd(t *testing.T) {
 		lang  string
 	}{
 		{"sensevoice-small-int8", "en"},
-		{"sensevoice-small-yue-int8", "yue"},
 		{"qwen3-asr-0.6b-int8", "auto"},
 	}
 	for _, tc := range cases {

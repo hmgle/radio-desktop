@@ -42,6 +42,7 @@ type Settings struct {
 	SubtitleUvPath               string  `json:"subtitleUvPath"`
 	SubtitleFfmpegPath           string  `json:"subtitleFfmpegPath"`
 	SubtitleShowBar              bool    `json:"subtitleShowBar"`
+	SubtitleWordHighlight        bool    `json:"subtitleWordHighlight"`
 	SubtitleFontSize             int     `json:"subtitleFontSize"`
 	SubtitleFontFamily           string  `json:"subtitleFontFamily"`
 	SubtitleTranslationMode      string  `json:"subtitleTranslationMode"`
@@ -93,6 +94,7 @@ func defaultSettings() Settings {
 		SubtitleVADProfile:           speech.DefaultVADProfile,
 		SubtitleUvPath:               "uv",
 		SubtitleFfmpegPath:           "ffmpeg",
+		SubtitleWordHighlight:        false,
 		SubtitleFontSize:             14,
 		SubtitleFontFamily:           "system",
 		SubtitleTranslationMode:      translate.ModeOff,
@@ -137,8 +139,15 @@ func loadSettings(st *store.Store) Settings {
 	if saved.SubtitleMaxSegmentSecs > speech.MaxSegmentSecs && saved.SubtitleMaxSegmentSecs <= 20 {
 		saved.SubtitleMaxSegmentSecs = speech.MaxSegmentSecs
 	}
-	if saved.SubtitleModel == "sensevoice-small-yue-int8" && saved.SubtitleLanguage != "yue" {
+	if saved.SubtitleModel == "sensevoice-small-yue-int8" {
+		saved.SubtitleModel = speech.DefaultModelID
+		// Legacy Cantonese-only model always targeted Cantonese; preserve/normalize to yue.
 		saved.SubtitleLanguage = "yue"
+	}
+	if saved.LiveSubtitleModel == "sensevoice-small-yue-int8" {
+		// Migrate explicitly to default SenseVoice instead of "" so users with
+		// global Qwen3 do not accidentally switch live radio onto slow Qwen3.
+		saved.LiveSubtitleModel = speech.DefaultModelID
 	}
 	if strings.TrimSpace(saved.SubtitleVADProfile) == "" {
 		saved.SubtitleVADProfile = speech.DefaultVADProfile
@@ -296,13 +305,8 @@ func (s *Service) persistSettingsLocked(p SettingsPatch) (Settings, error) {
 	applyPtr(&next.PodcastMaxStorageMB, p.PodcastMaxStorageMB)
 	if p.SubtitleModel != nil {
 		next.SubtitleModel = strings.TrimSpace(*p.SubtitleModel)
-		if p.SubtitleLanguage == nil {
-			switch next.SubtitleModel {
-			case "qwen3-asr-0.6b-int8":
-				next.SubtitleLanguage = "auto"
-			case "sensevoice-small-yue-int8":
-				next.SubtitleLanguage = "yue"
-			}
+		if p.SubtitleLanguage == nil && next.SubtitleModel == "qwen3-asr-0.6b-int8" {
+			next.SubtitleLanguage = "auto"
 		}
 	}
 	applyTrim(&next.SubtitleLanguage, p.SubtitleLanguage, "")
@@ -313,6 +317,7 @@ func (s *Service) persistSettingsLocked(p SettingsPatch) (Settings, error) {
 	applyTrim(&next.SubtitleUvPath, p.SubtitleUvPath, "uv")
 	applyTrim(&next.SubtitleFfmpegPath, p.SubtitleFfmpegPath, "ffmpeg")
 	applyPtr(&next.SubtitleShowBar, p.SubtitleShowBar)
+	applyPtr(&next.SubtitleWordHighlight, p.SubtitleWordHighlight)
 	applyPtr(&next.SubtitleFontSize, p.SubtitleFontSize)
 	applyTrim(&next.SubtitleFontFamily, p.SubtitleFontFamily, "")
 	applyTrim(&next.SubtitleTranslationMode, p.SubtitleTranslationMode, translate.ModeOff)

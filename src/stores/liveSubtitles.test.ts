@@ -6,7 +6,7 @@ import { defaultSettings, useSettings } from "../settings";
 import { useRadio } from "../store";
 import { buildCaptionFrame } from "../utils/captionPublisher";
 import { computeCueKey } from "../utils/subtitles";
-import { EMPTY_LIVE_STATE, useLiveSubtitles } from "./liveSubtitles";
+import { EMPTY_LIVE_STATE, readLiveClock, readLivePositionMs, useLiveSubtitles } from "./liveSubtitles";
 
 const testStation: Station = {
   stationuuid: "st-live-1",
@@ -491,5 +491,58 @@ describe("live radio subtitles store and caption frame", () => {
       entries: { [oldKey]: "迟到旧译文", [keptKey]: "更新后的近期译文" },
     });
     expect(useLiveSubtitles.getState().translations).toEqual({ [keptKey]: "更新后的近期译文" });
+  });
+
+  it("tracks bounded live clock extrapolation, freezes on underrun stall, and bumps timelineEpoch on reconnect", () => {
+    vi.useFakeTimers();
+    try {
+      useLiveSubtitles.setState({
+        expectedSessionId: 601,
+        state: { ...EMPTY_LIVE_STATE, revision: 1, sessionId: 601, active: true, state: "buffering", positionMs: 0 },
+        timelineEpoch: 0,
+      });
+
+      // Normal advancing live sample.
+      useLiveSubtitles.getState().applyStateEvent({
+        ...EMPTY_LIVE_STATE,
+        revision: 2,
+        sessionId: 601,
+        active: true,
+        state: "playing",
+        positionMs: 5000,
+      });
+      const epoch0 = useLiveSubtitles.getState().timelineEpoch;
+      vi.advanceTimersByTime(200);
+      expect(readLivePositionMs()).toBe(5200);
+
+      // Network underrun freezes positionMs at 5000 even across later state polls:
+      // must freeze monotonically at base + 450ms (matching overlay, NO rewind to 5000ms)
+      // and report advancing=false so timers stop spinning.
+      vi.advanceTimersByTime(600);
+      useLiveSubtitles.getState().applyStateEvent({
+        ...EMPTY_LIVE_STATE,
+        revision: 3,
+        sessionId: 601,
+        active: true,
+        state: "playing",
+        positionMs: 5000,
+      });
+      expect(useLiveSubtitles.getState().clockAnchor.stalled).toBe(true);
+      expect(readLiveClock()).toEqual({ positionMs: 5450, advancing: false });
+
+      // Reconnect resets positionMs back to 0 within the same sessionId.
+      useLiveSubtitles.getState().applyStateEvent({
+        ...EMPTY_LIVE_STATE,
+        revision: 4,
+        sessionId: 601,
+        active: true,
+        state: "playing",
+        positionMs: 0,
+      });
+      expect(useLiveSubtitles.getState().timelineEpoch).toBeGreaterThan(epoch0);
+      expect(readLiveClock()).toEqual({ positionMs: 0, advancing: true });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

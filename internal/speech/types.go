@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"radio-desktop/internal/model"
 )
 
 const (
@@ -97,8 +99,7 @@ func EffectiveThreads(threads int) int {
 
 // EffectiveVADProfile returns the active Silero VAD sensitivity profile for modelID.
 // High-recall detection is the default for the official SenseVoice model and is
-// strictly scoped to it so untested models (SenseVoice-Yue, Qwen3) always retain
-// conservative defaults.
+// strictly scoped to it so other models (Qwen3) always retain conservative defaults.
 func EffectiveVADProfile(modelID, profile string) string {
 	if strings.TrimSpace(modelID) == "" {
 		modelID = DefaultModelID
@@ -124,7 +125,10 @@ func ValidateVADProfile(profile string) error {
 }
 
 func supportsTokenTimestampSplit(modelID string) bool {
-	return modelID == "sensevoice-small-int8" || modelID == "sensevoice-small-yue-int8"
+	if strings.TrimSpace(modelID) == "" {
+		modelID = DefaultModelID
+	}
+	return modelID == DefaultModelID
 }
 
 func supportsVADContextPadding(modelID string) bool {
@@ -217,10 +221,12 @@ type TaskProgress struct {
 }
 
 // Segment is one recognized speech utterance in media time (milliseconds).
+// Words optionally carries flat [relStartMs, endUTF16, ...] highlight units.
 type Segment struct {
-	StartMs int64  `json:"startMs"`
-	EndMs   int64  `json:"endMs"`
-	Text    string `json:"text"`
+	StartMs int64          `json:"startMs"`
+	EndMs   int64          `json:"endMs"`
+	Text    string         `json:"text"`
+	Words   model.CueWords `json:"words,omitempty"`
 }
 
 // ValidateModel reports whether id is a selectable ASR model in the embedded manifest.

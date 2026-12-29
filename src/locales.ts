@@ -1876,10 +1876,6 @@ export interface Messages {
    */
   subtitleModelDefault(): string;
   /**
-   * `Cantonese fine-tune (WenetSpeech-Yue), no punctuation`
-   */
-  subtitleModelYue(): string;
-  /**
    * `Broad multilingual (Qwen3-ASR 0.6B), higher memory usage`
    */
   subtitleModelQwen3(): string;
@@ -1924,7 +1920,7 @@ export interface Messages {
    */
   subtitleLanguage(): string;
   /**
-   * `Used by SenseVoice multilingual model. Qwen3 uses auto detection; SenseVoice-Yue uses Cantonese (yue).`
+   * `Used by SenseVoice multilingual model. Qwen3 uses auto detection.`
    */
   subtitleLanguageHint(): string;
   /**
@@ -1975,6 +1971,14 @@ export interface Messages {
    * `Applies to the default SenseVoice model. High recall (default) reduces clipped utterance starts and missed soft speech; Standard stays conservative for music-heavy or noisy streams.`
    */
   subtitleVADProfileHint(): string;
+  /**
+   * `Word-level highlight (SenseVoice)`
+   */
+  subtitleWordHighlight(): string;
+  /**
+   * `Progressively highlights spoken words or characters on SenseVoice original transcripts. Automatically falls back to full-line captions for Qwen3, imported subtitles, translations, or Reduced Motion.`
+   */
+  subtitleWordHighlightHint(): string;
   /**
    * `Standard (conservative)`
    */
@@ -3365,7 +3369,6 @@ const catalog = createCatalog<Messages>({
     "subtitleModelsTitle": [],
     "subtitleModelsHint": [],
     "subtitleModelDefault": [],
-    "subtitleModelYue": [],
     "subtitleModelQwen3": [],
     "subtitleModelInstalled": [],
     "subtitleModelNotInstalled": [],
@@ -3390,6 +3393,8 @@ const catalog = createCatalog<Messages>({
     "subtitleMaxSegmentSecsHint": [],
     "subtitleVADProfile": [],
     "subtitleVADProfileHint": [],
+    "subtitleWordHighlight": [],
+    "subtitleWordHighlightHint": [],
     "subtitleVADProfileStandard": [],
     "subtitleVADProfileHighRecall": [],
     "subtitleAdvanced": [],
@@ -4089,7 +4094,6 @@ const catalog = createCatalog<Messages>({
       "subtitleModelsTitle": "Speech models",
       "subtitleModelsHint": "Models are downloaded on demand with SHA-256 verification and stored locally. Silero VAD (~0.6 MB) is installed automatically.",
       "subtitleModelDefault": "Multilingual (zh / yue / en / ja / ko), punctuation & ITN",
-      "subtitleModelYue": "Cantonese fine-tune (WenetSpeech-Yue), no punctuation",
       "subtitleModelQwen3": "Broad multilingual (Qwen3-ASR 0.6B), higher memory usage",
       "subtitleModelInstalled": "Installed",
       "subtitleModelNotInstalled": "Not installed",
@@ -4101,7 +4105,7 @@ const catalog = createCatalog<Messages>({
       "subtitleModelRemove": "Remove",
       "subtitleLicense": "License",
       "subtitleLanguage": "Recognition language",
-      "subtitleLanguageHint": "Used by SenseVoice multilingual model. Qwen3 uses auto detection; SenseVoice-Yue uses Cantonese (yue).",
+      "subtitleLanguageHint": "Used by SenseVoice multilingual model. Qwen3 uses auto detection.",
       "subtitleLangAuto": "Auto detect",
       "subtitleLangZh": "Mandarin Chinese (zh)",
       "subtitleLangYue": "Cantonese (yue)",
@@ -4114,6 +4118,8 @@ const catalog = createCatalog<Messages>({
       "subtitleMaxSegmentSecsHint": "Maximum caption duration for SenseVoice (2–8 seconds, default 8; intact words, numbers, or segments without reliable timestamps may exceed it); target duration for Qwen3.",
       "subtitleVADProfile": "Speech detection sensitivity",
       "subtitleVADProfileHint": "Applies to the default SenseVoice model. High recall (default) reduces clipped utterance starts and missed soft speech; Standard stays conservative for music-heavy or noisy streams.",
+      "subtitleWordHighlight": "Word-level highlight (SenseVoice)",
+      "subtitleWordHighlightHint": "Progressively highlights spoken words or characters on SenseVoice original transcripts. Automatically falls back to full-line captions for Qwen3, imported subtitles, translations, or Reduced Motion.",
       "subtitleVADProfileStandard": "Standard (conservative)",
       "subtitleVADProfileHighRecall": "High recall (default, SenseVoice)",
       "subtitleAdvanced": "Advanced paths & mirror",
@@ -4812,7 +4818,6 @@ const catalog = createCatalog<Messages>({
       "subtitleModelsTitle": "语音识别模型",
       "subtitleModelsHint": "模型按需下载并进行 SHA-256 校验后保存在本地，Silero VAD（约 0.6 MB）会自动一并安装。",
       "subtitleModelDefault": "多语言（普通话 / 粤语 / 英语 / 日语 / 韩语），支持标点与数字规范化",
-      "subtitleModelYue": "粤语微调版（WenetSpeech-Yue），仅粤语、无标点",
       "subtitleModelQwen3": "广泛多语言（Qwen3-ASR 0.6B），体积和内存占用较大",
       "subtitleModelInstalled": "已安装",
       "subtitleModelNotInstalled": "未安装",
@@ -4824,7 +4829,7 @@ const catalog = createCatalog<Messages>({
       "subtitleModelRemove": "删除",
       "subtitleLicense": "许可协议",
       "subtitleLanguage": "识别语言",
-      "subtitleLanguageHint": "适用于 SenseVoice 多语言模型；Qwen3 固定为自动检测，粤语微调版固定为粤语（yue）。",
+      "subtitleLanguageHint": "适用于 SenseVoice 多语言模型；Qwen3 固定为自动检测。",
       "subtitleLangAuto": "自动检测",
       "subtitleLangZh": "普通话 (zh)",
       "subtitleLangYue": "粤语 (yue)",
@@ -4837,6 +4842,8 @@ const catalog = createCatalog<Messages>({
       "subtitleMaxSegmentSecsHint": "SenseVoice 单条字幕最大时长（2–8 秒，默认 8 秒；不可拆分的完整词/数字或缺少可靠时间戳时可能略超）；Qwen3 为目标时长。",
       "subtitleVADProfile": "语音检测灵敏度",
       "subtitleVADProfileHint": "仅适用于默认 SenseVoice 模型。高召回（默认）可减少句首弱音节裁切与轻声漏字；标准模式在音乐较多或嘈杂环境中更保守。",
+      "subtitleWordHighlight": "逐字 / 逐词跟读高亮（SenseVoice）",
+      "subtitleWordHighlightHint": "为 SenseVoice 生成的原文字幕开启渐进式逐字/逐词高亮。使用 Qwen3、外部导入字幕、译文或系统开启「减少动态效果」时自动回退为整句高亮。",
       "subtitleVADProfileStandard": "标准（保守）",
       "subtitleVADProfileHighRecall": "高召回（默认，SenseVoice）",
       "subtitleAdvanced": "高级路径与下载镜像",

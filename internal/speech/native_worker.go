@@ -169,6 +169,13 @@ func runNativeChunks(ctx context.Context, cfg nativeWorkerConfig, stdin io.Reade
 		if err != nil {
 			return err
 		}
+		if len(raw)+1 > maxProtocolLineBytes && len(ev.Words) > 0 {
+			ev.Words = nil
+			raw, err = json.Marshal(ev)
+			if err != nil {
+				return err
+			}
+		}
 		raw = append(raw, '\n')
 		_, err = stdout.Write(raw)
 		return err
@@ -423,6 +430,7 @@ func processPCMSamples(
 					StartMs: seg.StartMs,
 					EndMs:   seg.EndMs,
 					Text:    seg.Text,
+					Words:   seg.Words,
 					LagMs:   0,
 				}); err != nil {
 					return err

@@ -12,6 +12,7 @@ const initial: PlaybackTimeSnapshot = {
   bufferedEnd: 0,
   playbackRate: 1.0,
   seeking: false,
+  buffering: false,
 };
 
 /**

@@ -1,16 +1,52 @@
-import { useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { deriveCaptionSnapshot, useCaptionModel } from "../../hooks/useCaptionModel";
+import { readVodClock, useVodClockRevision } from "../../hooks/useWordHighlight";
 import { errorText } from "../../i18n";
 import { messages as m } from "../../locales";
+import type { PodcastTranscriptCue } from "../../mygo";
 import { useSettings } from "../../settings";
 import { useRadio } from "../../store";
-import { useLiveSubtitles } from "../../stores/liveSubtitles";
+import { readLiveClock, useLiveSubtitles } from "../../stores/liveSubtitles";
 import { usePlaybackTime } from "../../stores/playbackTime";
 import { usePodcast } from "../../stores/podcast";
 import { getSubtitleIndex, isSpeechSetupError, normalizeTranslationMode, subtitleTextStyle } from "../../utils/subtitles";
+import { canHighlightCueWords, nextSortedCueBoundaryDelayMs } from "../../utils/wordHighlight";
 import { CaptionLines } from "./CaptionLines";
+import { TimedCaptionText } from "./TimedCaptionText";
 import { formatTimeSec } from "./format";
+
+function VodBarTimedCaption({
+  cue,
+  enabled,
+  playing,
+  rate,
+  clockRevision,
+  containerEl,
+  layoutKey,
+}: {
+  cue: PodcastTranscriptCue;
+  enabled: boolean;
+  playing: boolean;
+  rate: number;
+  clockRevision: number;
+  containerEl: HTMLParagraphElement | null;
+  layoutKey: string;
+}) {
+  const readClock = useCallback(() => readVodClock(playing), [playing]);
+  return (
+    <TimedCaptionText
+      cue={cue}
+      enabled={enabled}
+      rate={rate}
+      readClock={readClock}
+      clockRevision={clockRevision}
+      variant="bar"
+      containerEl={containerEl}
+      layoutKey={layoutKey}
+    />
+  );
+}
 
 function openSubtitleSettings() {
   useRadio.getState().openSettings(true);
@@ -20,20 +56,22 @@ function openSubtitleSettings() {
 }
 
 function LiveRadioSubtitleBar() {
-  const { showBar, fontSize, fontFamily, translationModeRaw } = useSettings(
+  const { showBar, fontSize, fontFamily, translationModeRaw, wordHighlight } = useSettings(
     useShallow((s) => ({
       showBar: s.value.subtitleShowBar,
       fontSize: s.value.subtitleFontSize,
       fontFamily: s.value.subtitleFontFamily,
       translationModeRaw: s.value.subtitleTranslationMode,
+      wordHighlight: Boolean(s.value.subtitleWordHighlight),
     })),
   );
   const { openZen, exitLiveSubtitles } = useRadio(
     useShallow((s) => ({ openZen: s.openZen, exitLiveSubtitles: s.exitLiveSubtitles })),
   );
-  const { state, cues, translations, overflowNoticeAt, jumpToLive, dismissOverflowNotice } = useLiveSubtitles(
+  const { state, timelineEpoch, cues, translations, overflowNoticeAt, jumpToLive, dismissOverflowNotice } = useLiveSubtitles(
     useShallow((s) => ({
       state: s.state,
+      timelineEpoch: s.timelineEpoch,
       cues: s.cues,
       translations: s.translations,
       overflowNoticeAt: s.overflowNoticeAt,
@@ -41,6 +79,8 @@ function LiveRadioSubtitleBar() {
       dismissOverflowNotice: s.dismissOverflowNotice,
     })),
   );
+  const [liveCaptionEl, setLiveCaptionEl] = useState<HTMLParagraphElement | null>(null);
+  const [liveBoundaryTick, setLiveBoundaryTick] = useState(0);
 
   const captionStyle = useMemo(
     () => subtitleTextStyle(fontSize, fontFamily, "bar"),
@@ -48,9 +88,10 @@ function LiveRadioSubtitleBar() {
   );
   const translationMode = normalizeTranslationMode(translationModeRaw);
   const index = useMemo(() => getSubtitleIndex(cues), [cues]);
+  const livePosMs = wordHighlight && showBar && state.active ? readLiveClock().positionMs : state.positionMs;
   const snap = useMemo(
     () =>
-      deriveCaptionSnapshot(cues, state.positionMs, {
+      deriveCaptionSnapshot(cues, livePosMs, {
         episodeId: state.active ? `live:${state.sessionId}` : "",
         loading: state.state === "connecting" || state.state === "buffering",
         error: state.asrError || "",
@@ -59,8 +100,33 @@ function LiveRadioSubtitleBar() {
         translationMode,
         translationEntries: translations,
       }),
-    [cues, state.positionMs, state.active, state.sessionId, state.state, state.asrError, index, translationMode, translations],
+    [cues, livePosMs, state.active, state.sessionId, state.state, state.asrError, index, translationMode, translations],
   );
+
+  // Schedule exact live cue boundaries using the bounded live clock when word highlighting is enabled.
+  useEffect(() => {
+    if (!showBar || !state.active || !wordHighlight || state.state !== "playing" || cues.length === 0) return;
+    const nowReading = readLiveClock();
+    const nowLookup = index.query(nowReading.positionMs);
+    if (
+      nowLookup.anchorIndex !== snap.anchorIndex ||
+      nowLookup.activeIndices.length !== snap.activeIndices.length ||
+      nowLookup.activeIndices.some((v, idx) => v !== snap.activeIndices[idx])
+    ) {
+      const id = window.setTimeout(() => setLiveBoundaryTick((n) => n + 1), 0);
+      return () => window.clearTimeout(id);
+    }
+    const delay = nextSortedCueBoundaryDelayMs(
+      cues,
+      snap.activeIndices,
+      nowReading.positionMs,
+      1,
+      nowReading.advancing,
+    );
+    if (delay === null) return;
+    const id = window.setTimeout(() => setLiveBoundaryTick((n) => n + 1), delay);
+    return () => window.clearTimeout(id);
+  }, [showBar, state.active, state.state, state.revision, timelineEpoch, wordHighlight, cues, index, snap.activeIndices, snap.anchorIndex, liveBoundaryTick]);
 
   if (!showBar || !state.active) return null;
 
@@ -138,6 +204,27 @@ function LiveRadioSubtitleBar() {
         ) : cues.length > 0 ? (
           <CaptionLines
             primaryText={snap.primaryText}
+            primaryRef={setLiveCaptionEl}
+            primaryNode={
+              canHighlightCueWords({
+                enabled: wordHighlight,
+                reducedMotion: false,
+                activeCount: snap.activeIndices.length,
+                showingOriginal: snap.showingOriginal,
+                cue: snap.activeCue,
+              }) && snap.activeCue ? (
+                <TimedCaptionText
+                  cue={snap.activeCue}
+                  enabled={wordHighlight}
+                  rate={1}
+                  readClock={readLiveClock}
+                  clockRevision={`${timelineEpoch}:${state.revision}`}
+                  variant="bar"
+                  containerEl={liveCaptionEl}
+                  layoutKey={`${fontSize}:${fontFamily}`}
+                />
+              ) : undefined
+            }
             primarySubText={snap.primarySubText}
             isActiveCue={snap.isActiveCue}
             isGenerating={state.asrStatus === "decoding" || state.asrStatus === "listening"}
@@ -219,11 +306,12 @@ export function PodcastSubtitleBar() {
     () => subtitleTextStyle(fontSize, fontFamily, "bar"),
     [fontSize, fontFamily],
   );
-  const { mediaKind, episode, podcastEphemeral, openNowPlaying, openZen } = useRadio(
+  const { mediaKind, episode, podcastEphemeral, playState, openNowPlaying, openZen } = useRadio(
     useShallow((s) => ({
       mediaKind: s.mediaKind,
       episode: s.episode,
       podcastEphemeral: s.podcastEphemeral,
+      playState: s.playState,
       openNowPlaying: s.openNowPlaying,
       openZen: s.openZen,
     })),
@@ -231,11 +319,19 @@ export function PodcastSubtitleBar() {
 
   const episodeId = mediaKind === "podcast" && episode && !podcastEphemeral ? episode.id : "";
   const liveActive = useLiveSubtitles((s) => s.state.active);
+  const [primaryCaptionEl, setPrimaryCaptionEl] = useState<HTMLParagraphElement | null>(null);
+  const barVisibleForVod = Boolean(showBar && episodeId && !(mediaKind === "radio" && liveActive));
+  const vodPlaying = barVisibleForVod && playState === "playing";
+  const vodClockRev = useVodClockRevision(barVisibleForVod, vodPlaying);
+  const readBarVodClock = useCallback(() => readVodClock(vodPlaying), [vodPlaying]);
   const {
     cues,
     loading,
     error,
     job: jobForThis,
+    activeIndices,
+    activeCue,
+    showingOriginal,
     primaryText,
     primarySubText,
     isActiveCue,
@@ -245,7 +341,15 @@ export function PodcastSubtitleBar() {
     progressPct,
     translationMode,
     translationJob,
-  } = useCaptionModel(episodeId, { autoLoad: Boolean(showBar && episodeId) });
+    wordHighlight,
+    playing,
+    playbackRate,
+  } = useCaptionModel(episodeId, {
+    autoLoad: barVisibleForVod,
+    playing: vodPlaying,
+    readClock: readBarVodClock,
+    clockRevision: vodClockRev,
+  });
 
   if (mediaKind === "radio" && liveActive) {
     return <LiveRadioSubtitleBar />;
@@ -292,6 +396,26 @@ export function PodcastSubtitleBar() {
         {cues.length > 0 || jobActive ? (
           <CaptionLines
             primaryText={primaryText}
+            primaryRef={setPrimaryCaptionEl}
+            primaryNode={
+              canHighlightCueWords({
+                enabled: wordHighlight,
+                reducedMotion: false,
+                activeCount: activeIndices.length,
+                showingOriginal,
+                cue: activeCue,
+              }) && activeCue ? (
+                <VodBarTimedCaption
+                  cue={activeCue}
+                  enabled={wordHighlight}
+                  playing={playing}
+                  rate={playbackRate}
+                  clockRevision={vodClockRev}
+                  containerEl={primaryCaptionEl}
+                  layoutKey={`${fontSize}:${fontFamily}`}
+                />
+              ) : undefined
+            }
             primarySubText={primarySubText}
             isActiveCue={isActiveCue}
             isGenerating={isGenerating}

@@ -1,9 +1,13 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { PodcastSubtitleState, PodcastTranscriptCue, PodcastTranslationState } from "../mygo";
 import { useSettings } from "../settings";
 import { usePlaybackTime } from "../stores/playbackTime";
 import { usePodcast } from "../stores/podcast";
+import {
+  nextSortedCueBoundaryDelayMs,
+  type HighlightClockReading,
+} from "../utils/wordHighlight";
 import {
   computeCueKey,
   getSubtitleIndex,
@@ -30,6 +34,10 @@ export interface CaptionSnapshot {
   status: CaptionModelStatus;
   activeIndices: number[];
   anchorIndex: number;
+  /** Non-null only when exactly one cue is strictly active (startMs <= posMs < endMs). */
+  activeCue: PodcastTranscriptCue | null;
+  /** True when the primary caption line displays the original transcript text (not translated-only). */
+  showingOriginal: boolean;
   primaryText: string;
   primarySubText: string;
   secondaryPrevText: string;
@@ -62,6 +70,8 @@ export function deriveCaptionSnapshot(
       status: "idle",
       activeIndices: [],
       anchorIndex: -1,
+      activeCue: null,
+      showingOriginal: true,
       primaryText: "",
       primarySubText: "",
       secondaryPrevText: "",
@@ -147,6 +157,8 @@ export function deriveCaptionSnapshot(
     status,
     activeIndices,
     anchorIndex,
+    activeCue: activeIndices.length === 1 ? (cues[activeIndices[0]!] ?? null) : null,
+    showingOriginal: translationMode !== "translated",
     primaryText,
     primarySubText,
     secondaryPrevText,
@@ -159,15 +171,44 @@ export function deriveCaptionSnapshot(
   };
 }
 
-export function useCaptionModel(episodeId: string, opts: { autoLoad?: boolean } = {}) {
-  const { autoLoad = false } = opts;
-  const { translationModeRaw, translationDirection } = useSettings(
+const defaultReadClock = (): HighlightClockReading => ({
+  positionMs: Math.max(0, usePlaybackTime.getState().currentTime * 1000),
+  advancing: false,
+});
+
+function sameCueSelection(a: number[], aAnchor: number, b: number[], bAnchor: number): boolean {
+  if (aAnchor !== bAnchor || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+export function useCaptionModel(
+  episodeId: string,
+  opts: {
+    autoLoad?: boolean;
+    playing?: boolean;
+    readClock?: () => HighlightClockReading;
+    clockRevision?: number | string;
+  } = {},
+) {
+  const {
+    autoLoad = false,
+    playing = false,
+    readClock = defaultReadClock,
+    clockRevision = 0,
+  } = opts;
+  const { translationModeRaw, translationDirection, wordHighlight } = useSettings(
     useShallow((s) => ({
       translationModeRaw: s.value.subtitleTranslationMode,
       translationDirection: s.value.subtitleTranslationDirection,
+      wordHighlight: Boolean(s.value.subtitleWordHighlight),
     })),
   );
   const translationMode = normalizeTranslationMode(translationModeRaw);
+  const playbackRate = usePlaybackTime((s) => s.playbackRate);
+  const [boundaryTick, setBoundaryTick] = useState(0);
 
   const { cues, transcriptVersion, loading, error, job, translationEntries, translationJob } = usePodcast(
     useShallow((s) => ({
@@ -205,7 +246,7 @@ export function useCaptionModel(episodeId: string, opts: { autoLoad?: boolean } 
     return `${activeIndices.join(",")}|${anchorIndex}`;
   });
   const snapshot = useMemo(() => {
-    const posMs = usePlaybackTime.getState().currentTime * 1000;
+    const posMs = readClock().positionMs;
     return deriveCaptionSnapshot(cues, posMs, {
       episodeId,
       loading,
@@ -216,7 +257,44 @@ export function useCaptionModel(episodeId: string, opts: { autoLoad?: boolean } 
       translationEntries,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cues, cueSig, episodeId, loading, error, job, index, translationMode, translationEntries]);
+  }, [cues, cueSig, clockRevision, boundaryTick, episodeId, loading, error, job, index, translationMode, translationEntries, readClock]);
+
+  // When word-level highlighting is enabled, schedule a single timer at the exact
+  // next cue boundary while advancing so new cues start immediately instead of
+  // waiting up to ~250ms for the next timeupdate event. Also catches boundaries
+  // crossed between render and effect execution.
+  useEffect(() => {
+    if (!wordHighlight || !playing || !episodeId || cues.length === 0) return;
+    const nowReading = readClock();
+    const nowLookup = index.query(nowReading.positionMs);
+    if (!sameCueSelection(nowLookup.activeIndices, nowLookup.anchorIndex, snapshot.activeIndices, snapshot.anchorIndex)) {
+      const id = window.setTimeout(() => setBoundaryTick((n) => n + 1), 0);
+      return () => window.clearTimeout(id);
+    }
+    const delay = nextSortedCueBoundaryDelayMs(
+      cues,
+      snapshot.activeIndices,
+      nowReading.positionMs,
+      playbackRate,
+      nowReading.advancing,
+    );
+    if (delay === null) return;
+    const id = window.setTimeout(() => setBoundaryTick((n) => n + 1), delay);
+    return () => window.clearTimeout(id);
+  }, [
+    wordHighlight,
+    playing,
+    episodeId,
+    cues,
+    index,
+    snapshot.activeIndices,
+    snapshot.anchorIndex,
+    playbackRate,
+    clockRevision,
+    boundaryTick,
+    cueSig,
+    readClock,
+  ]);
 
   return {
     cues,
@@ -228,6 +306,9 @@ export function useCaptionModel(episodeId: string, opts: { autoLoad?: boolean } 
     translationDirection,
     translationEntries,
     translationJob,
+    wordHighlight,
+    playing,
+    playbackRate,
     ...snapshot,
   };
 }

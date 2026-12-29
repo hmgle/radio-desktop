@@ -672,9 +672,7 @@ func (c *liveSubtitleController) runSession(
 
 		speechCfg := c.svc.speechConfig()
 		speechCfg.Model = modelID
-		if modelID == "sensevoice-small-yue-int8" {
-			speechCfg.Language = "yue"
-		} else if modelID == "qwen3-asr-0.6b-int8" {
+		if modelID == "qwen3-asr-0.6b-int8" {
 			speechCfg.Language = "auto"
 		}
 
@@ -1039,6 +1037,7 @@ func (c *liveSubtitleController) runASRLoop(
 					StartMs: ev.Segment.StartMs,
 					EndMs:   ev.Segment.EndMs,
 					Text:    ev.Segment.Text,
+					Words:   ev.Segment.Words,
 				}, trCh)
 			case speech.LiveEventError:
 				if ev.Err != nil && ctx.Err() == nil {

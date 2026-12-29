@@ -4,11 +4,16 @@ import { bind, event } from "mygo-runtime";
 
 // ---- Types ----
 
-/** CaptionClock carries playback timeline state for local overlay interpolation. */
+/**
+ * CaptionClock carries playback timeline state for local overlay interpolation.
+ * Playing reflects playback intent (for UI controls); Advancing indicates
+ * whether media time is actively progressing (false while buffering or seeking).
+ */
 export interface CaptionClock {
   positionMs: number;
   rate: number;
   playing: boolean;
+  advancing?: boolean;
 }
 
 /** CaptionFrame is pushed from the main window to the overlay window via Go. */
@@ -62,6 +67,8 @@ export interface ControlFrontendResponse {
   accepted?: boolean;
   status?: PlaybackStatus;
 }
+
+export type CueWords = number[];
 
 /** DeepLinkRegistrationStatus reports whether the OS URL scheme handler is registered. */
 export interface DeepLinkRegistrationStatus {
@@ -634,6 +641,7 @@ export interface PodcastTranscriptCue {
   startMs: number;
   endMs: number;
   text: string;
+  words?: CueWords;
 }
 
 export interface PodcastTranscriptRef {
@@ -761,6 +769,7 @@ export interface Settings {
   subtitleUvPath: string;
   subtitleFfmpegPath: string;
   subtitleShowBar: boolean;
+  subtitleWordHighlight: boolean;
   subtitleFontSize: number;
   subtitleFontFamily: string;
   subtitleTranslationMode: string;
@@ -806,6 +815,7 @@ export interface SettingsPatch {
   subtitleUvPath?: string;
   subtitleFfmpegPath?: string;
   subtitleShowBar?: boolean;
+  subtitleWordHighlight?: boolean;
   subtitleFontSize?: number;
   subtitleFontFamily?: string;
   subtitleTranslationMode?: string;
