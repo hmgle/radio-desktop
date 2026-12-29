@@ -26,11 +26,14 @@ func sha256Hex(b []byte) string {
 
 func TestManifestAndValidation(t *testing.T) {
 	m := Manifest()
-	if len(m) < 4 {
-		t.Fatalf("expected at least 4 manifest entries, got %d", len(m))
+	if len(m) < 3 {
+		t.Fatalf("expected at least 3 manifest entries, got %d", len(m))
 	}
 	if err := ValidateModel(DefaultModelID); err != nil {
 		t.Fatalf("ValidateModel default: %v", err)
+	}
+	if err := ValidateModel("sensevoice-small-yue-int8"); !errors.Is(err, ErrModel) {
+		t.Fatalf("expected ErrModel for removed sensevoice-small-yue-int8, got %v", err)
 	}
 	if err := ValidateModel(VADModelID); !errors.Is(err, ErrModel) {
 		t.Fatalf("expected ErrModel for vad-only id, got %v", err)
@@ -46,12 +49,6 @@ func TestManifestAndValidation(t *testing.T) {
 	}
 	if err := ValidateLanguage(DefaultModelID, "yue"); err != nil {
 		t.Fatalf("sensevoice should accept yue, got %v", err)
-	}
-	if err := ValidateLanguage("sensevoice-small-yue-int8", "yue"); err != nil {
-		t.Fatalf("sensevoice-yue should accept yue, got %v", err)
-	}
-	if err := ValidateLanguage("sensevoice-small-yue-int8", "en"); !errors.Is(err, ErrSettings) {
-		t.Fatalf("sensevoice-yue should reject en, got %v", err)
 	}
 	if MaxSegmentSecs != 8 {
 		t.Fatalf("expected MaxSegmentSecs == 8, got %d", MaxSegmentSecs)
@@ -71,12 +68,8 @@ func TestManifestAndValidation(t *testing.T) {
 	if !supportsVADContextPadding(DefaultModelID) || !supportsVADContextPadding("") {
 		t.Fatalf("expected official SenseVoice to enable VAD context padding")
 	}
-	if supportsVADContextPadding("sensevoice-small-yue-int8") || supportsVADContextPadding("qwen3-asr-0.6b-int8") {
+	if supportsVADContextPadding("qwen3-asr-0.6b-int8") {
 		t.Fatalf("expected non-default models to keep VAD context padding disabled")
-	}
-	yueCfg := Config{Model: "sensevoice-small-yue-int8", Language: "yue", MaxSegmentSecs: 8, VADProfile: VADProfileHighRecall}
-	if got := yueCfg.SourceKey(); got != "sensevoice-small-yue-int8:yue:8:clip2" {
-		t.Fatalf("unexpected SenseVoice-Yue SourceKey (must ignore high-recall): %q", got)
 	}
 	qwenCfg := Config{Model: "qwen3-asr-0.6b-int8", Language: "auto", MaxSegmentSecs: 8, VADProfile: VADProfileHighRecall}
 	if got := qwenCfg.SourceKey(); got != "qwen3-asr-0.6b-int8:auto:8:clip1" {
@@ -103,8 +96,6 @@ func TestManifestAndValidation(t *testing.T) {
 		model, profile string
 	}{
 		{DefaultModelID, VADProfileStandard},
-		{"sensevoice-small-yue-int8", ""},
-		{"sensevoice-small-yue-int8", VADProfileHighRecall},
 		{"qwen3-asr-0.6b-int8", ""},
 		{"qwen3-asr-0.6b-int8", VADProfileHighRecall},
 	} {
@@ -113,10 +104,8 @@ func TestManifestAndValidation(t *testing.T) {
 		}
 	}
 	for _, secs := range []int{2, 3, 5, 8} {
-		for _, svModel := range []string{DefaultModelID, "sensevoice-small-yue-int8"} {
-			if got := sileroMaxSpeechDuration(svModel, secs); got != float32(DefaultMaxSegmentSecs) {
-				t.Fatalf("sileroMaxSpeechDuration(%q, %d) = %v, want %v", svModel, secs, got, float32(DefaultMaxSegmentSecs))
-			}
+		if got := sileroMaxSpeechDuration(DefaultModelID, secs); got != float32(DefaultMaxSegmentSecs) {
+			t.Fatalf("sileroMaxSpeechDuration(%q, %d) = %v, want %v", DefaultModelID, secs, got, float32(DefaultMaxSegmentSecs))
 		}
 		if got := sileroMaxSpeechDuration("qwen3-asr-0.6b-int8", secs); got != float32(secs) {
 			t.Fatalf("sileroMaxSpeechDuration(qwen3, %d) = %v, want %v", secs, got, float32(secs))

@@ -89,7 +89,7 @@ func TestSplitSegmentByTimestampsChineseSentenceAndClausePriority(t *testing.T) 
 }
 
 func TestSplitSegmentByTimestampsUnpunctuatedPauseAndBalance(t *testing.T) {
-	// Models like sensevoice-small-yue-int8 emit no punctuation; splitter must
+	// When transcripts emit no punctuation, splitter must
 	// prefer a pause gap first, and otherwise balance evenly across <= maxDurMs.
 	tokens := make([]string, 20)
 	ts := make([]float32, 20)

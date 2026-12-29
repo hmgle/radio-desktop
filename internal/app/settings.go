@@ -137,8 +137,14 @@ func loadSettings(st *store.Store) Settings {
 	if saved.SubtitleMaxSegmentSecs > speech.MaxSegmentSecs && saved.SubtitleMaxSegmentSecs <= 20 {
 		saved.SubtitleMaxSegmentSecs = speech.MaxSegmentSecs
 	}
-	if saved.SubtitleModel == "sensevoice-small-yue-int8" && saved.SubtitleLanguage != "yue" {
-		saved.SubtitleLanguage = "yue"
+	if saved.SubtitleModel == "sensevoice-small-yue-int8" {
+		saved.SubtitleModel = speech.DefaultModelID
+		if saved.SubtitleLanguage == "" || speech.ValidateLanguage(saved.SubtitleModel, saved.SubtitleLanguage) != nil {
+			saved.SubtitleLanguage = "yue"
+		}
+	}
+	if saved.LiveSubtitleModel == "sensevoice-small-yue-int8" {
+		saved.LiveSubtitleModel = ""
 	}
 	if strings.TrimSpace(saved.SubtitleVADProfile) == "" {
 		saved.SubtitleVADProfile = speech.DefaultVADProfile
@@ -296,13 +302,8 @@ func (s *Service) persistSettingsLocked(p SettingsPatch) (Settings, error) {
 	applyPtr(&next.PodcastMaxStorageMB, p.PodcastMaxStorageMB)
 	if p.SubtitleModel != nil {
 		next.SubtitleModel = strings.TrimSpace(*p.SubtitleModel)
-		if p.SubtitleLanguage == nil {
-			switch next.SubtitleModel {
-			case "qwen3-asr-0.6b-int8":
-				next.SubtitleLanguage = "auto"
-			case "sensevoice-small-yue-int8":
-				next.SubtitleLanguage = "yue"
-			}
+		if p.SubtitleLanguage == nil && next.SubtitleModel == "qwen3-asr-0.6b-int8" {
+			next.SubtitleLanguage = "auto"
 		}
 	}
 	applyTrim(&next.SubtitleLanguage, p.SubtitleLanguage, "")

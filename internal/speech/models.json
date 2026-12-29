@@ -19,25 +19,6 @@
     ]
   },
   {
-    "id": "sensevoice-small-yue-int8",
-    "license": "Apache-2.0",
-    "license_url": "https://huggingface.co/jackuh02/WenetSpeech-Yue-ASR-ONNX/blob/2071548ac2b7db392984569f046df193061df496/LICENSE",
-    "files": [
-      {
-        "path": "model.int8.onnx",
-        "url": "https://huggingface.co/jackuh02/WenetSpeech-Yue-ASR-ONNX/resolve/2071548ac2b7db392984569f046df193061df496/sensevoice-small-yue/model.int8.onnx",
-        "size": 241161214,
-        "sha256": "f3ff73c9b37a23f884935dcfa04260c98043ee97540ce8ffa5de5af8a635e866"
-      },
-      {
-        "path": "tokens.txt",
-        "url": "https://huggingface.co/jackuh02/WenetSpeech-Yue-ASR-ONNX/resolve/2071548ac2b7db392984569f046df193061df496/sensevoice-small-yue/tokens.txt",
-        "size": 315894,
-        "sha256": "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"
-      }
-    ]
-  },
-  {
     "id": "qwen3-asr-0.6b-int8",
     "license": "Apache-2.0",
     "license_url": "https://huggingface.co/Qwen/Qwen3-ASR-0.6B/blob/main/LICENSE",

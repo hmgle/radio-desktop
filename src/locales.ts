@@ -1876,10 +1876,6 @@ export interface Messages {
    */
   subtitleModelDefault(): string;
   /**
-   * `Cantonese fine-tune (WenetSpeech-Yue), no punctuation`
-   */
-  subtitleModelYue(): string;
-  /**
    * `Broad multilingual (Qwen3-ASR 0.6B), higher memory usage`
    */
   subtitleModelQwen3(): string;
@@ -1924,7 +1920,7 @@ export interface Messages {
    */
   subtitleLanguage(): string;
   /**
-   * `Used by SenseVoice multilingual model. Qwen3 uses auto detection; SenseVoice-Yue uses Cantonese (yue).`
+   * `Used by SenseVoice multilingual model. Qwen3 uses auto detection.`
    */
   subtitleLanguageHint(): string;
   /**
@@ -3365,7 +3361,6 @@ const catalog = createCatalog<Messages>({
     "subtitleModelsTitle": [],
     "subtitleModelsHint": [],
     "subtitleModelDefault": [],
-    "subtitleModelYue": [],
     "subtitleModelQwen3": [],
     "subtitleModelInstalled": [],
     "subtitleModelNotInstalled": [],
@@ -4089,7 +4084,6 @@ const catalog = createCatalog<Messages>({
       "subtitleModelsTitle": "Speech models",
       "subtitleModelsHint": "Models are downloaded on demand with SHA-256 verification and stored locally. Silero VAD (~0.6 MB) is installed automatically.",
       "subtitleModelDefault": "Multilingual (zh / yue / en / ja / ko), punctuation & ITN",
-      "subtitleModelYue": "Cantonese fine-tune (WenetSpeech-Yue), no punctuation",
       "subtitleModelQwen3": "Broad multilingual (Qwen3-ASR 0.6B), higher memory usage",
       "subtitleModelInstalled": "Installed",
       "subtitleModelNotInstalled": "Not installed",
@@ -4101,7 +4095,7 @@ const catalog = createCatalog<Messages>({
       "subtitleModelRemove": "Remove",
       "subtitleLicense": "License",
       "subtitleLanguage": "Recognition language",
-      "subtitleLanguageHint": "Used by SenseVoice multilingual model. Qwen3 uses auto detection; SenseVoice-Yue uses Cantonese (yue).",
+      "subtitleLanguageHint": "Used by SenseVoice multilingual model. Qwen3 uses auto detection.",
       "subtitleLangAuto": "Auto detect",
       "subtitleLangZh": "Mandarin Chinese (zh)",
       "subtitleLangYue": "Cantonese (yue)",
@@ -4812,7 +4806,6 @@ const catalog = createCatalog<Messages>({
       "subtitleModelsTitle": "语音识别模型",
       "subtitleModelsHint": "模型按需下载并进行 SHA-256 校验后保存在本地，Silero VAD（约 0.6 MB）会自动一并安装。",
       "subtitleModelDefault": "多语言（普通话 / 粤语 / 英语 / 日语 / 韩语），支持标点与数字规范化",
-      "subtitleModelYue": "粤语微调版（WenetSpeech-Yue），仅粤语、无标点",
       "subtitleModelQwen3": "广泛多语言（Qwen3-ASR 0.6B），体积和内存占用较大",
       "subtitleModelInstalled": "已安装",
       "subtitleModelNotInstalled": "未安装",
@@ -4824,7 +4817,7 @@ const catalog = createCatalog<Messages>({
       "subtitleModelRemove": "删除",
       "subtitleLicense": "许可协议",
       "subtitleLanguage": "识别语言",
-      "subtitleLanguageHint": "适用于 SenseVoice 多语言模型；Qwen3 固定为自动检测，粤语微调版固定为粤语（yue）。",
+      "subtitleLanguageHint": "适用于 SenseVoice 多语言模型；Qwen3 固定为自动检测。",
       "subtitleLangAuto": "自动检测",
       "subtitleLangZh": "普通话 (zh)",
       "subtitleLangYue": "粤语 (yue)",

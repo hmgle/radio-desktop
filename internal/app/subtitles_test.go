@@ -86,20 +86,11 @@ func TestSubtitleSettingsValidationAndDefaults(t *testing.T) {
 		t.Fatalf("speechConfig().VADProfile = %q, want %q", gotCfg.VADProfile, speech.VADProfileStandard)
 	}
 
-	// Switching from "en" to Cantonese-only model auto-switches language to "yue".
-	updated, err = svc.UpdateSettings(SettingsPatch{
-		SubtitleModel: strPtr("sensevoice-small-yue-int8"),
-	})
-	if err != nil {
-		t.Fatalf("UpdateSettings switch to sensevoice-yue: %v", err)
-	}
-	if updated.SubtitleLanguage != "yue" {
-		t.Fatalf("expected language auto-switched to yue for sensevoice-yue, got %q", updated.SubtitleLanguage)
-	}
+	// Removed sensevoice-small-yue-int8 must be rejected on updates.
 	if _, err := svc.UpdateSettings(SettingsPatch{
-		SubtitleLanguage: strPtr("en"),
+		SubtitleModel: strPtr("sensevoice-small-yue-int8"),
 	}); err == nil {
-		t.Fatal("expected error when setting en on sensevoice-small-yue-int8")
+		t.Fatal("expected error when setting removed sensevoice-small-yue-int8")
 	}
 
 	// Switching to Qwen3 without specifying language auto-resets language to "auto".
@@ -133,16 +124,22 @@ func TestSubtitleSettingsValidationAndDefaults(t *testing.T) {
 		}
 	}
 
-	// Legacy persisted settings (max segment > 8 and yue-only model with "en") normalize on load.
-	if err := st.SetMeta("pref_settings", `{"version":1,"subtitleModel":"sensevoice-small-yue-int8","subtitleLanguage":"en","subtitleMaxSegmentSecs":12}`); err != nil {
+	// Legacy persisted settings (max segment > 8 and removed yue-only model) migrate cleanly on load.
+	if err := st.SetMeta("pref_settings", `{"version":1,"subtitleModel":"sensevoice-small-yue-int8","liveSubtitleModel":"sensevoice-small-yue-int8","subtitleLanguage":"yue","subtitleMaxSegmentSecs":12}`); err != nil {
 		t.Fatal(err)
 	}
 	loaded := loadSettings(st)
+	if loaded.SubtitleModel != speech.DefaultModelID {
+		t.Fatalf("expected removed yue-only model migrated to %q, got %q", speech.DefaultModelID, loaded.SubtitleModel)
+	}
+	if loaded.LiveSubtitleModel != "" {
+		t.Fatalf("expected removed live yue-only model cleared, got %q", loaded.LiveSubtitleModel)
+	}
 	if loaded.SubtitleMaxSegmentSecs != speech.MaxSegmentSecs {
 		t.Fatalf("expected legacy maxSegmentSecs 12 normalized to %d, got %d", speech.MaxSegmentSecs, loaded.SubtitleMaxSegmentSecs)
 	}
 	if loaded.SubtitleLanguage != "yue" {
-		t.Fatalf("expected legacy yue-only model language normalized to yue, got %q", loaded.SubtitleLanguage)
+		t.Fatalf("expected legacy yue language preserved on default SenseVoice, got %q", loaded.SubtitleLanguage)
 	}
 	if loaded.SubtitleVADProfile != speech.DefaultVADProfile {
 		t.Fatalf("expected missing legacy subtitleVADProfile defaulted to %q, got %q", speech.DefaultVADProfile, loaded.SubtitleVADProfile)

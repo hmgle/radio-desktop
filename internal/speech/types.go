@@ -97,8 +97,7 @@ func EffectiveThreads(threads int) int {
 
 // EffectiveVADProfile returns the active Silero VAD sensitivity profile for modelID.
 // High-recall detection is the default for the official SenseVoice model and is
-// strictly scoped to it so untested models (SenseVoice-Yue, Qwen3) always retain
-// conservative defaults.
+// strictly scoped to it so other models (Qwen3) always retain conservative defaults.
 func EffectiveVADProfile(modelID, profile string) string {
 	if strings.TrimSpace(modelID) == "" {
 		modelID = DefaultModelID
@@ -124,7 +123,10 @@ func ValidateVADProfile(profile string) error {
 }
 
 func supportsTokenTimestampSplit(modelID string) bool {
-	return modelID == "sensevoice-small-int8" || modelID == "sensevoice-small-yue-int8"
+	if strings.TrimSpace(modelID) == "" {
+		modelID = DefaultModelID
+	}
+	return modelID == DefaultModelID
 }
 
 func supportsVADContextPadding(modelID string) bool {
