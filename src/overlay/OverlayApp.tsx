@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { TimedCaptionText } from "../components/podcast/TimedCaptionText";
 import { useLocale } from "../i18n";
 import { messages as m } from "../locales";
 import {
@@ -39,6 +40,7 @@ export function OverlayApp() {
     captionOverlayBackground: "translucent",
     captionOverlayLines: "currentNext",
     subtitleFontFamily: "system",
+    subtitleWordHighlight: false,
   });
   const [hovered, setHovered] = useState(false);
   const [tick, setTick] = useState(0);
@@ -49,19 +51,29 @@ export function OverlayApp() {
 
   const plateRef = useRef<HTMLDivElement>(null);
   const captionBoxRef = useRef<HTMLDivElement>(null);
+  const primaryParaRef = useRef<HTMLParagraphElement>(null);
   const unlockBtnRef = useRef<HTMLButtonElement>(null);
 
   // Subscribe exclusively to captionFrame, overlayState, and settingsChanged.
   useEffect(() => {
     const applyFrame = (frame: CaptionFrame) => {
-      const receivedAt = performance.now();
+      const now = performance.now();
       setTimed((prev) => {
         if (
           frame.seq === 0 ||
           frame.publisherId < prev.frame.publisherId ||
           (frame.publisherId === prev.frame.publisherId && frame.seq <= prev.frame.seq)
         ) return prev;
-        return { frame, receivedAt };
+        // Preserve the prior clock anchor when a non-clock update (such as a late
+        // translation or live stall) arrives with the exact same playing position,
+        // preventing word-level highlight rewinds.
+        const samePlayingClock =
+          frame.episodeId === prev.frame.episodeId &&
+          frame.clock.playing &&
+          prev.frame.clock.playing &&
+          frame.clock.rate === prev.frame.clock.rate &&
+          frame.clock.positionMs === prev.frame.clock.positionMs;
+        return { frame, receivedAt: samePlayingClock ? prev.receivedAt : now };
       });
     };
     const offFrame = events.captionFrame.on(applyFrame);
@@ -76,12 +88,17 @@ export function OverlayApp() {
   }, []);
 
   const cues = timed.frame.cues ?? EMPTY_FRAME.cues;
+  const isLive = timed.frame.episodeId.startsWith("live:");
   const index = useMemo(() => getSubtitleIndex(cues), [cues]);
+  const getOverlayPosMs = useCallback(
+    () => extrapolatePositionMs(timed.frame.clock, timed.receivedAt, performance.now(), isLive),
+    [timed, isLive],
+  );
   const posMs = useMemo(
-    () => extrapolatePositionMs(timed.frame.clock, timed.receivedAt, performance.now()),
+    () => getOverlayPosMs(),
     // Re-evaluate only on new frame or scheduled cue-boundary tick.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [timed, tick],
+    [getOverlayPosMs, tick],
   );
   const rendered = useMemo(
     () => resolveOverlayCue(cues, index, posMs, timed.frame.translationMode, timed.frame.translatedCues),
@@ -119,6 +136,7 @@ export function OverlayApp() {
   const opacity = (settings.captionOverlayOpacity ?? 90) / 100;
   const background = settings.captionOverlayBackground ?? "translucent";
   const lineMode = settings.captionOverlayLines ?? "currentNext";
+  const wordHighlight = Boolean(settings.subtitleWordHighlight);
   const fontStack = SUBTITLE_FONT_STACKS[normalizeSubtitleFontFamily(settings.subtitleFontFamily ?? "system")];
 
   // Track real overlay content viewport size on resize (works on GTK/WebKitGTK, macOS, Windows).
@@ -350,11 +368,26 @@ export function OverlayApp() {
               </p>
             )}
             <p
+              ref={primaryParaRef}
               data-overlay-role="primary"
               style={{ fontSize: `${fitPlan.primaryFontPx}px`, lineHeight: fitPlan.lineHeight }}
               className={`${fitPlan.primaryLines === 1 ? "line-clamp-1" : "line-clamp-2"} w-full overflow-hidden font-semibold ${rendered.isActive ? "text-white" : "text-white/80"}`}
             >
-              {rendered.primaryText}
+              {wordHighlight && rendered.activeCue && rendered.showingOriginal ? (
+                <TimedCaptionText
+                  cue={rendered.activeCue}
+                  enabled={wordHighlight}
+                  playing={timed.frame.clock.playing}
+                  rate={timed.frame.clock.rate}
+                  getPositionMs={getOverlayPosMs}
+                  clockRevision={`${timed.frame.publisherId}:${timed.frame.seq}:${tick}`}
+                  variant="overlay"
+                  containerRef={primaryParaRef}
+                  layoutKey={`${fitPlan.primaryFontPx}:${fitPlan.primaryLines}:${viewport.width}:${viewport.height}`}
+                />
+              ) : (
+                rendered.primaryText
+              )}
             </p>
             {rendered.primarySubText && (
               <p

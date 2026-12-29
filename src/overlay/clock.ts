@@ -4,15 +4,24 @@ import {
   resolveCueTranslationDisplay,
   SubtitleIndex,
 } from "../utils/subtitles";
+import { LIVE_MAX_EXTRAPOLATE_MS } from "../utils/wordHighlight";
 
 /**
  * Computes the interpolated playback position in ms using monotonic wall time.
  * Returns clock.positionMs directly when paused so no drift occurs.
+ * For delayed live radio streams (isLive=true), caps extrapolation to
+ * LIVE_MAX_EXTRAPOLATE_MS so network underruns freeze instead of running ahead.
  */
-export function extrapolatePositionMs(clock: CaptionClock, receivedAtMs: number, nowMs: number): number {
+export function extrapolatePositionMs(
+  clock: CaptionClock,
+  receivedAtMs: number,
+  nowMs: number,
+  isLive = false,
+): number {
   const base = Math.max(0, clock.positionMs);
   if (!clock.playing) return base;
-  const elapsed = Math.max(0, nowMs - receivedAtMs);
+  const rawElapsed = Math.max(0, nowMs - receivedAtMs);
+  const elapsed = isLive ? Math.min(LIVE_MAX_EXTRAPOLATE_MS, rawElapsed) : rawElapsed;
   const rate = Number.isFinite(clock.rate) && clock.rate > 0 ? clock.rate : 1;
   return base + elapsed * rate;
 }
@@ -46,6 +55,8 @@ export function nextCueBoundaryDelayMs(
 }
 
 export interface OverlayRenderedCue {
+  activeCue: PodcastTranscriptCue | null;
+  showingOriginal: boolean;
   primaryText: string;
   primarySubText: string;
   secondaryPrevText: string;
@@ -100,6 +111,8 @@ export function resolveOverlayCue(
   const nextIdx = lastIdx >= 0 && lastIdx + 1 < cues.length ? lastIdx + 1 : lastIdx < 0 && cues.length > 0 ? 0 : -1;
 
   return {
+    activeCue: activeIndices.length === 1 ? (cues[activeIndices[0]!] ?? null) : null,
+    showingOriginal: mode !== "translated",
     primaryText: display.main,
     primarySubText: display.sub,
     secondaryPrevText: prevIdx >= 0 ? textAt(prevIdx) : "",

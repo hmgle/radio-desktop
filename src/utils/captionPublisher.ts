@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { deriveCaptionSnapshot } from "../hooks/useCaptionModel";
+import { readVodPositionMs } from "../hooks/useWordHighlight";
 import { Service, events, type CaptionFrame, type PodcastSubtitleState, type PodcastTranscriptCue } from "../mygo";
 import { useSettings } from "../settings";
 import { useRadio } from "../store";
@@ -162,7 +163,7 @@ export function CaptionPublisher() {
         episodeId,
         title: episodeId && r.episode ? r.episode.title : "",
         playing: r.playState === "playing",
-        positionMs: pt.currentTime * 1000,
+        positionMs: readVodPositionMs(),
         rate: pt.playbackRate,
         cues,
         loading: episodeId !== "" && pod.transcriptEpisodeId === episodeId && pod.transcriptLoading,
@@ -184,6 +185,7 @@ export function CaptionPublisher() {
     let lastMediaKind = useRadio.getState().mediaKind;
     let lastRate = usePlaybackTime.getState().playbackRate;
     let lastTimeSec = usePlaybackTime.getState().currentTime;
+    let lastSeeking = usePlaybackTime.getState().seeking;
 
     const initPod = usePodcast.getState();
     let lastTranscript = initPod.transcript;
@@ -261,12 +263,16 @@ export function CaptionPublisher() {
 
     const unsubTime = usePlaybackTime.subscribe((t) => {
       const rateChanged = t.playbackRate !== lastRate;
+      const seekingChanged = t.seeking !== lastSeeking;
       const timeChanged = t.currentTime !== lastTimeSec;
-      const jumped = Math.abs(t.currentTime - lastTimeSec) > 1.5;
+      // Publish fine scrubs (>= 0.35s) and seeked transitions immediately so
+      // word-level overlay highlighting stays tight during language study.
+      const jumped = Math.abs(t.currentTime - lastTimeSec) > 0.35;
       const pausedSeek = timeChanged && useRadio.getState().playState !== "playing";
       lastRate = t.playbackRate;
+      lastSeeking = t.seeking;
       lastTimeSec = t.currentTime;
-      if (rateChanged || jumped || pausedSeek) {
+      if (rateChanged || seekingChanged || jumped || pausedSeek) {
         publish();
       }
     });

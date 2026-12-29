@@ -5,6 +5,7 @@ import type { CaptionFrame } from "../mygo";
 import { OverlayApp } from "./OverlayApp";
 
 let emit: (frame: CaptionFrame) => void;
+let emitSettings: (st: Record<string, unknown>) => void;
 let resolveStartup: (frame: CaptionFrame) => void;
 
 vi.mock("../i18n", () => ({ useLocale: () => {} }));
@@ -17,7 +18,7 @@ vi.mock("../mygo", () => ({
   events: {
     captionFrame: { on: (fn: typeof emit) => { emit = fn; return vi.fn(); } },
     overlayState: { on: () => vi.fn() },
-    settingsChanged: { on: () => vi.fn() },
+    settingsChanged: { on: (fn: typeof emitSettings) => { emitSettings = fn; return vi.fn(); } },
   },
 }));
 
@@ -142,5 +143,89 @@ it("drops preview line and fits bilingual captions without overflow in compact 7
   } finally {
     Object.defineProperty(window, "innerWidth", { value: prevW, configurable: true });
     Object.defineProperty(window, "innerHeight", { value: prevH, configurable: true });
+  }
+});
+
+it("highlights SenseVoice words in overlay without rewinding clock on non-clock translation updates", async () => {
+  vi.useFakeTimers();
+  try {
+    const view = render(<OverlayApp />);
+    act(() => {
+      emitSettings({ subtitleWordHighlight: true });
+      emit({
+        publisherId: 5,
+        seq: 1,
+        episodeId: "ep-words",
+        title: "Word Overlay",
+        status: "ready",
+        clock: { playing: true, rate: 1, positionMs: 100 },
+        cues: [{ startMs: 0, endMs: 3000, text: "Hello world now", words: [0, 5, 500, 11, 1200, 15] }],
+        translationMode: "bilingual",
+        translatedCues: [""],
+      });
+    });
+
+    const states = () =>
+      Array.from(view.container.querySelectorAll("[data-word-state]")).map((el) => [
+        el.textContent,
+        el.getAttribute("data-word-state"),
+      ]);
+    expect(states()).toEqual([
+      ["Hello", "active"],
+      [" world", "unread"],
+      [" now", "unread"],
+    ]);
+
+    // Advance 500ms (extrapolated position = 600ms -> " world" is active).
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(states()).toEqual([
+      ["Hello", "read"],
+      [" world", "active"],
+      [" now", "unread"],
+    ]);
+
+    // A late translation arrives carrying the stale 100ms clock snapshot:
+    // OverlayApp must preserve the original anchor and NOT rewind to "Hello".
+    act(() => {
+      emit({
+        publisherId: 5,
+        seq: 2,
+        episodeId: "ep-words",
+        title: "Word Overlay",
+        status: "ready",
+        clock: { playing: true, rate: 1, positionMs: 100 },
+        cues: [{ startMs: 0, endMs: 3000, text: "Hello world now", words: [0, 5, 500, 11, 1200, 15] }],
+        translationMode: "bilingual",
+        translatedCues: ["你好世界"],
+      });
+    });
+    expect(states()).toEqual([
+      ["Hello", "read"],
+      [" world", "active"],
+      [" now", "unread"],
+    ]);
+    expect(screen.getByText("你好世界")).toBeTruthy();
+
+    // Switching to translated-only mode falls back to plain translated line.
+    act(() => {
+      emit({
+        publisherId: 5,
+        seq: 3,
+        episodeId: "ep-words",
+        title: "Word Overlay",
+        status: "ready",
+        clock: { playing: true, rate: 1, positionMs: 700 },
+        cues: [{ startMs: 0, endMs: 3000, text: "Hello world now", words: [0, 5, 500, 11, 1200, 15] }],
+        translationMode: "translated",
+        translatedCues: ["你好世界"],
+      });
+    });
+    expect(view.container.querySelectorAll("[data-word-state]").length).toBe(0);
+    expect(screen.getByText("你好世界")).toBeTruthy();
+    view.unmount();
+  } finally {
+    vi.useRealTimers();
   }
 });

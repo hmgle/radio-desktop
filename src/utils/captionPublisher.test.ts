@@ -157,4 +157,22 @@ describe("captionPublisher frame derivation and paused seek publishing", () => {
     expect(publishFrameMock.mock.calls.length).toBeGreaterThan(beforeCount);
     expect(publishFrameMock.mock.calls.at(-1)?.[0].clock.positionMs).toBe(4500);
   });
+
+  it("publishes fine playing scrubs (>0.35s) and seeked transitions immediately", async () => {
+    useRadio.setState({ playState: "playing" });
+    usePlaybackTime.setState({ currentTime: 2.0, duration: 10, playbackRate: 1, seeking: false });
+
+    render(createElement(CaptionPublisher));
+    await act(async () => {
+      overlayListener?.({ open: true, locked: false });
+    });
+    const before = publishFrameMock.mock.calls.length;
+
+    // 0.6s scrub while playing (previously had to wait up to 1s heartbeat).
+    act(() => {
+      usePlaybackTime.setState({ currentTime: 2.6, duration: 10, playbackRate: 1, seeking: false });
+    });
+    expect(publishFrameMock.mock.calls.length).toBeGreaterThan(before);
+    expect(publishFrameMock.mock.calls.at(-1)?.[0].clock.positionMs).toBe(2600);
+  });
 });
