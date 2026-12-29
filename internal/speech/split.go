@@ -5,6 +5,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"radio-desktop/internal/model"
 )
 
 const (
@@ -41,44 +43,54 @@ type decodedResult struct {
 // at most maxDurMs using reliable per-token timestamps from the recognizer.
 // When maxDurMs <= 0, the utterance already fits, or token timestamps are
 // absent/unreliable (e.g. models without token timestamps), it returns the
-// intact utterance as a single Segment without modifying text.
+// intact utterance as a single Segment without modifying text or timing bounds.
+// Reliable per-token timestamps also attach compact word/character highlight
+// timings (Words) to both unsplit short segments and split segments.
 func splitSegmentByTimestamps(segStartMs, segEndMs, maxDurMs int64, res decodedResult) []Segment {
 	fullText := CleanText(res.text)
 	if !HasSpeechContent(fullText) || segEndMs <= segStartMs {
 		return nil
 	}
-	if maxDurMs <= 0 || segEndMs-segStartMs <= maxDurMs {
+
+	segDurSecs := float64(segEndMs-segStartMs) / 1000.0
+	reliableTS := hasReliableTokenTimestamps(res, fullText, segDurSecs)
+	var tokMs []int64
+	if reliableTS {
+		n := len(res.tokens)
+		tokMs = make([]int64, n)
+		for i, ts := range res.timestamps {
+			ms := segStartMs + int64(math.Round(float64(ts)*1000.0))
+			if ms < segStartMs {
+				ms = segStartMs
+			}
+			if ms > segEndMs {
+				ms = segEndMs
+			}
+			if i > 0 && ms < tokMs[i-1] {
+				ms = tokMs[i-1]
+			}
+			tokMs[i] = ms
+		}
+	}
+
+	intactSegment := func(startMs, endMs int64) []Segment {
+		var words []uint32
+		if reliableTS {
+			words = buildWordTimings(startMs, endMs, fullText, res.tokens, tokMs)
+		}
 		return []Segment{{
-			StartMs: segStartMs,
-			EndMs:   segEndMs,
+			StartMs: startMs,
+			EndMs:   endMs,
 			Text:    fullText,
+			Words:   words,
 		}}
 	}
 
-	segDurSecs := float64(segEndMs-segStartMs) / 1000.0
-	if !hasReliableTokenTimestamps(res, fullText, segDurSecs) {
-		return []Segment{{
-			StartMs: segStartMs,
-			EndMs:   segEndMs,
-			Text:    fullText,
-		}}
+	if maxDurMs <= 0 || segEndMs-segStartMs <= maxDurMs || !reliableTS {
+		return intactSegment(segStartMs, segEndMs)
 	}
 
 	n := len(res.tokens)
-	tokMs := make([]int64, n)
-	for i, ts := range res.timestamps {
-		ms := segStartMs + int64(math.Round(float64(ts)*1000.0))
-		if ms < segStartMs {
-			ms = segStartMs
-		}
-		if ms > segEndMs {
-			ms = segEndMs
-		}
-		if i > 0 && ms < tokMs[i-1] {
-			ms = tokMs[i-1]
-		}
-		tokMs[i] = ms
-	}
 
 	hasSpeech := make([]bool, n)
 	speechPrefix := make([]int, n+1)
@@ -119,11 +131,7 @@ func splitSegmentByTimestamps(segStartMs, segEndMs, maxDurMs int64, res decodedR
 		effEndMs = segEndMs
 	}
 	if effEndMs-effStartMs <= maxDurMs {
-		return []Segment{{
-			StartMs: effStartMs,
-			EndMs:   effEndMs,
-			Text:    fullText,
-		}}
+		return intactSegment(effStartMs, effEndMs)
 	}
 
 	hasSpeechRange := func(lo, hi int) bool {
@@ -146,11 +154,7 @@ func splitSegmentByTimestamps(segStartMs, segEndMs, maxDurMs int64, res decodedR
 
 	m := len(cuts) - 1
 	if m <= 1 {
-		return []Segment{{
-			StartMs: effStartMs,
-			EndMs:   effEndMs,
-			Text:    fullText,
-		}}
+		return intactSegment(effStartMs, effEndMs)
 	}
 
 	pauseThreshMs := adaptivePauseThresholdMs(tokMs)
@@ -295,35 +299,27 @@ func splitSegmentByTimestamps(segStartMs, segEndMs, maxDurMs int64, res decodedR
 	}
 
 	if nextCut[0] < 0 {
-		return []Segment{{
-			StartMs: effStartMs,
-			EndMs:   effEndMs,
-			Text:    fullText,
-		}}
+		return intactSegment(effStartMs, effEndMs)
 	}
 
 	var out []Segment
 	for i := 0; i < m; {
 		j := nextCut[i]
 		if j <= i || j > m {
-			out = appendSplitSegment(out, bStartMs[i], effEndMs, effEndMs, res.tokens[cuts[i]:n])
+			out = appendSplitSegment(out, bStartMs[i], effEndMs, effEndMs, res.tokens[cuts[i]:n], tokMs[cuts[i]:n])
 			break
 		}
-		out = appendSplitSegment(out, bStartMs[i], nextEnd[i], effEndMs, res.tokens[cuts[i]:cuts[j]])
+		out = appendSplitSegment(out, bStartMs[i], nextEnd[i], effEndMs, res.tokens[cuts[i]:cuts[j]], tokMs[cuts[i]:cuts[j]])
 		i = j
 	}
 
 	if len(out) == 0 {
-		return []Segment{{
-			StartMs: segStartMs,
-			EndMs:   segEndMs,
-			Text:    fullText,
-		}}
+		return intactSegment(segStartMs, segEndMs)
 	}
 	return out
 }
 
-func appendSplitSegment(out []Segment, startMs, endMs, boundEndMs int64, tokens []string) []Segment {
+func appendSplitSegment(out []Segment, startMs, endMs, boundEndMs int64, tokens []string, tokAbsMs []int64) []Segment {
 	text := CleanText(strings.Join(tokens, ""))
 	if !HasSpeechContent(text) {
 		return out
@@ -346,7 +342,150 @@ func appendSplitSegment(out []Segment, startMs, endMs, boundEndMs int64, tokens 
 		StartMs: startMs,
 		EndMs:   endMs,
 		Text:    text,
+		Words:   buildWordTimings(startMs, endMs, text, tokens, tokAbsMs),
 	})
+}
+
+// buildWordTimings aggregates reliable per-token timestamps into compact
+// [relStartMs, endUTF16, ...] highlight units aligned to the final cleaned text.
+// CJK characters remain per-character while Latin words, contractions, numbers,
+// and adjacent punctuation stay grouped via isWordSafeBoundary.
+// Returns nil whenever timings cannot be mapped cleanly or collapse to < 2 units.
+func buildWordTimings(segStartMs, segEndMs int64, text string, tokens []string, tokAbsMs []int64) []uint32 {
+	n := len(tokens)
+	durMs := segEndMs - segStartMs
+	if durMs <= 0 || n < 2 || len(tokAbsMs) != n || text == "" {
+		return nil
+	}
+
+	type tokGroup struct {
+		start int
+		end   int
+	}
+
+	// Partition tokens at word-safe boundaries.
+	groups := make([]tokGroup, 0, n)
+	gStart := 0
+	for c := 1; c < n; c++ {
+		if isWordSafeBoundary(tokens, c) {
+			groups = append(groups, tokGroup{start: gStart, end: c})
+			gStart = c
+		}
+	}
+	groups = append(groups, tokGroup{start: gStart, end: n})
+
+	// Merge punctuation/whitespace-only groups into adjacent speech groups so
+	// trailing or leading symbols never blink independently.
+	merged := make([]tokGroup, 0, len(groups))
+	for i := 0; i < len(groups); i++ {
+		g := groups[i]
+		hasSpeech := false
+		for k := g.start; k < g.end; k++ {
+			if HasSpeechContent(tokens[k]) {
+				hasSpeech = true
+				break
+			}
+		}
+		if hasSpeech {
+			merged = append(merged, g)
+			continue
+		}
+		if len(merged) > 0 {
+			merged[len(merged)-1].end = g.end
+		} else if i+1 < len(groups) {
+			groups[i+1].start = g.start
+		} else {
+			return nil
+		}
+	}
+	if len(merged) < 2 {
+		return nil
+	}
+
+	// Replay CleanText across groups to obtain exact UTF-16 cumulative end indices
+	// matching JavaScript String.prototype.slice().
+	var cleaned strings.Builder
+	cleaned.Grow(len(text))
+	lastSpace := true
+	var utf16Pos uint32
+
+	type rawUnit struct {
+		relMs    uint32
+		endUTF16 uint32
+	}
+	units := make([]rawUnit, 0, len(merged))
+	maxRel := uint32(min(durMs, int64(math.MaxUint32)))
+	var prevRel uint32
+
+	for _, g := range merged {
+		unitAbsMs := tokAbsMs[g.start]
+		for k := g.start; k < g.end; k++ {
+			if HasSpeechContent(tokens[k]) {
+				unitAbsMs = tokAbsMs[k]
+				break
+			}
+		}
+		for k := g.start; k < g.end; k++ {
+			for _, r := range tokens[k] {
+				if r == '\r' || r == '\n' || r == '\t' || unicode.IsSpace(r) {
+					if !lastSpace {
+						cleaned.WriteByte(' ')
+						utf16Pos++
+						lastSpace = true
+					}
+					continue
+				}
+				if unicode.IsControl(r) {
+					continue
+				}
+				cleaned.WriteRune(r)
+				if r >= 0x10000 {
+					utf16Pos += 2
+				} else {
+					utf16Pos++
+				}
+				lastSpace = false
+			}
+		}
+
+		rel := unitAbsMs - segStartMs
+		if rel < 0 {
+			rel = 0
+		}
+		if rel > durMs {
+			rel = durMs
+		}
+		relU := uint32(min(rel, int64(maxRel)))
+		if relU < prevRel {
+			relU = prevRel
+		}
+		prevRel = relU
+		units = append(units, rawUnit{relMs: relU, endUTF16: utf16Pos})
+	}
+
+	reconstructed := cleaned.String()
+	trimmedLen := utf16Pos
+	if strings.HasSuffix(reconstructed, " ") {
+		reconstructed = reconstructed[:len(reconstructed)-1]
+		if trimmedLen > 0 {
+			trimmedLen--
+		}
+	}
+	if reconstructed != text || trimmedLen == 0 {
+		return nil
+	}
+
+	rawWords := make([]uint32, 0, len(units)*2)
+	var prevEnd uint32
+	for _, u := range units {
+		end := min(u.endUTF16, trimmedLen)
+		if end <= prevEnd {
+			continue
+		}
+		prevEnd = end
+		rawWords = append(rawWords, u.relMs, end)
+	}
+	return model.SanitizeCueWords(text, durMs, rawWords)
 }
 
 func hasReliableTokenTimestamps(res decodedResult, cleanFullText string, segDurSecs float64) bool {

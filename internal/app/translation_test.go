@@ -901,7 +901,7 @@ func TestTranslationIncrementalAppendAndOutOfOrderMerge(t *testing.T) {
 		t.Fatalf("merged cue len = %d, want %d", len(ctrl.cues), len(expected))
 	}
 	for i := range expected {
-		if ctrl.cues[i].cue != expected[i] {
+		if ctrl.cues[i].cue.StartMs != expected[i].StartMs || ctrl.cues[i].cue.EndMs != expected[i].EndMs || ctrl.cues[i].cue.Text != expected[i].Text {
 			t.Fatalf("cue[%d] = %+v, want %+v", i, ctrl.cues[i].cue, expected[i])
 		}
 		if ctrl.cues[i].key != translate.CueKey(expected[i]) {

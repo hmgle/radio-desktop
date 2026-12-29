@@ -1037,6 +1037,7 @@ func (c *liveSubtitleController) runASRLoop(
 					StartMs: ev.Segment.StartMs,
 					EndMs:   ev.Segment.EndMs,
 					Text:    ev.Segment.Text,
+					Words:   ev.Segment.Words,
 				}, trCh)
 			case speech.LiveEventError:
 				if ev.Err != nil && ctx.Err() == nil {

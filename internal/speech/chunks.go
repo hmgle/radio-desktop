@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"radio-desktop/internal/model"
 )
 
 const (
@@ -232,13 +234,14 @@ func probeFFmpegHasAudio(ctx context.Context, cfg Config, input string, startMs 
 }
 
 type workerEvent struct {
-	V       int    `json:"v"`
-	Epoch   uint64 `json:"epoch"`
-	Type    string `json:"type"`
-	StartMs int64  `json:"start_ms"`
-	EndMs   int64  `json:"end_ms"`
-	LagMs   int64  `json:"lag_ms"`
-	Text    string `json:"text"`
+	V       int      `json:"v"`
+	Epoch   uint64   `json:"epoch"`
+	Type    string   `json:"type"`
+	StartMs int64    `json:"start_ms"`
+	EndMs   int64    `json:"end_ms"`
+	LagMs   int64    `json:"lag_ms"`
+	Text    string   `json:"text"`
+	Words   []uint32 `json:"words,omitempty"`
 }
 
 type eventResult struct {
@@ -509,10 +512,15 @@ func (r *ChunkRecognizer) Recognize(ctx context.Context, chunk *DecodedChunk, on
 				if endMs > chunk.DurationMs {
 					endMs = chunk.DurationMs
 				}
+				var words []uint32
+				if text == ev.Text && len(ev.Words) > 0 {
+					words = model.SanitizeCueWords(text, endMs-ev.StartMs, ev.Words)
+				}
 				seg := Segment{
 					StartMs: chunk.StartMs + ev.StartMs,
 					EndMs:   chunk.StartMs + endMs,
 					Text:    text,
+					Words:   words,
 				}
 				if onSegment != nil {
 					if err := onSegment(seg); err != nil {

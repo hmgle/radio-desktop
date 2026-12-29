@@ -360,6 +360,14 @@ func savePartialTranscript(dataDir string, ep model.PodcastEpisode, p *partialTr
 		return err
 	}
 	data = append(data, '\n')
+	if int64(len(data)) > maxTranscriptBytes && model.HasAnyCueWords(p.Segments) {
+		p.Segments = model.StripCueWords(p.Segments)
+		data, err = json.Marshal(p)
+		if err != nil {
+			return err
+		}
+		data = append(data, '\n')
+	}
 	if int64(len(data)) > maxTranscriptBytes {
 		return ErrSubtitleInvalid
 	}
@@ -375,6 +383,14 @@ func appendPartialWindow(dataDir string, ep model.PodcastEpisode, p *partialTran
 		return err
 	}
 	record = append(record, '\n')
+	if int64(len(record)) > maxTranscriptBytes && model.HasAnyCueWords(cues) {
+		cues = model.StripCueWords(cues)
+		record, err = json.Marshal([]any{idx, p.EndMs, cues})
+		if err != nil {
+			return err
+		}
+		record = append(record, '\n')
+	}
 
 	mergeSortedCues(&p.Segments, cues)
 	p.addWindow(idx)
@@ -663,13 +679,19 @@ func GenerateProgressiveTranscript(ctx context.Context, params ProgressiveParams
 					if eMs <= sMs {
 						return nil
 					}
+					cleanText := collapseWhitespace(seg.Text)
+					if cleanText == "" {
+						return nil
+					}
+					var words []uint32
+					if cleanText == seg.Text && len(seg.Words) > 0 {
+						words = model.RebaseCueWords(cleanText, seg.StartMs, sMs, eMs, seg.Words)
+					}
 					cue := model.PodcastTranscriptCue{
 						StartMs: sMs,
 						EndMs:   eMs,
-						Text:    collapseWhitespace(seg.Text),
-					}
-					if cue.Text == "" {
-						return nil
+						Text:    cleanText,
+						Words:   words,
 					}
 					if len(partial.Segments)+len(received) >= maxTranscriptCues {
 						return ErrSubtitleInvalid

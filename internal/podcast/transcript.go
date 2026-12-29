@@ -229,9 +229,17 @@ func validateCues(cues []model.PodcastTranscriptCue) error {
 		if cues[i].EndMs <= cues[i].StartMs {
 			return ErrSubtitleInvalid
 		}
-		cues[i].Text = collapseWhitespace(cues[i].Text)
+		origText := cues[i].Text
+		cues[i].Text = collapseWhitespace(origText)
 		if cues[i].Text == "" {
 			return ErrSubtitleInvalid
+		}
+		if len(cues[i].Words) > 0 {
+			if cues[i].Text != origText {
+				cues[i].Words = nil
+			} else {
+				cues[i].Words = model.SanitizeCueWords(cues[i].Text, cues[i].EndMs-cues[i].StartMs, cues[i].Words)
+			}
 		}
 	}
 	sort.Slice(cues, func(i, j int) bool {
@@ -484,6 +492,14 @@ func writeTranscriptCache(dataDir string, ep model.PodcastEpisode, header transc
 	payload, err := json.Marshal(header)
 	if err != nil {
 		return nil, err
+	}
+	if int64(len(payload)) > maxTranscriptBytes && model.HasAnyCueWords(cp) {
+		cp = model.StripCueWords(cp)
+		header.Segments = cp
+		payload, err = json.Marshal(header)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if int64(len(payload)) > maxTranscriptBytes {
 		return nil, ErrSubtitleInvalid

@@ -591,6 +591,7 @@ func (p *liveStreamProcessor) emitCue(cue Segment) error {
 		StartMs: cue.StartMs,
 		EndMs:   cue.EndMs,
 		Text:    cue.Text,
+		Words:   cue.Words,
 		LagMs:   lagMs,
 	}); err != nil {
 		return err
@@ -1037,6 +1038,13 @@ func runNativeLive(ctx context.Context, cfg nativeWorkerConfig, stdin io.Reader,
 		raw, err := json.Marshal(ev)
 		if err != nil {
 			return err
+		}
+		if len(raw)+1 > maxProtocolLineBytes && len(ev.Words) > 0 {
+			ev.Words = nil
+			raw, err = json.Marshal(ev)
+			if err != nil {
+				return err
+			}
 		}
 		raw = append(raw, '\n')
 		_, err = stdout.Write(raw)
