@@ -7,7 +7,7 @@ import { messages as m } from "../locales";
 import { Service } from "../mygo";
 import { useSettings } from "../settings";
 import { useRadio } from "../store";
-import { useLiveSubtitles } from "../stores/liveSubtitles";
+import { readLivePositionMs, useLiveSubtitles } from "../stores/liveSubtitles";
 import { usePlaybackTime } from "../stores/playbackTime";
 import { usePodcast } from "../stores/podcast";
 import {
@@ -116,9 +116,10 @@ export function ZenMode() {
     })),
   );
 
-  const { liveState, liveCues, liveTranslations, jumpToLive } = useLiveSubtitles(
+  const { liveState, liveTimelineEpoch, liveCues, liveTranslations, jumpToLive } = useLiveSubtitles(
     useShallow((s) => ({
       liveState: s.state,
+      liveTimelineEpoch: s.timelineEpoch,
       liveCues: s.cues,
       liveTranslations: s.translations,
       jumpToLive: s.jumpToLive,
@@ -466,9 +467,11 @@ export function ZenMode() {
           seekPodcast={isLiveRadioZen ? noopSeek : seekPodcast}
           translationMode={translationMode}
           translationEntries={translationEntries}
-          wordHighlight={Boolean(subtitleWordHighlight && !isLiveRadioZen)}
-          playing={playState === "playing"}
-          playbackRate={playbackRate}
+          wordHighlight={Boolean(subtitleWordHighlight)}
+          playing={isLiveRadioZen ? liveState.state === "playing" : playState === "playing"}
+          playbackRate={isLiveRadioZen ? 1 : playbackRate}
+          getPositionMs={isLiveRadioZen ? readLivePositionMs : undefined}
+          clockRevision={isLiveRadioZen ? `${liveTimelineEpoch}:${liveState.revision}` : undefined}
         />
       ) : (
         <div className="relative z-10 flex-1 overflow-y-auto px-6 py-[24vh] sm:px-14" style={{ fontFamily: fontStack }}>

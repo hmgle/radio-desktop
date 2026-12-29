@@ -7,7 +7,7 @@ import { messages as m } from "../../locales";
 import type { PodcastTranscriptCue } from "../../mygo";
 import { useSettings } from "../../settings";
 import { useRadio } from "../../store";
-import { useLiveSubtitles } from "../../stores/liveSubtitles";
+import { readLivePositionMs, useLiveSubtitles } from "../../stores/liveSubtitles";
 import { usePlaybackTime } from "../../stores/playbackTime";
 import { usePodcast } from "../../stores/podcast";
 import { getSubtitleIndex, isSpeechSetupError, normalizeTranslationMode, subtitleTextStyle } from "../../utils/subtitles";
@@ -54,20 +54,22 @@ function openSubtitleSettings() {
 }
 
 function LiveRadioSubtitleBar() {
-  const { showBar, fontSize, fontFamily, translationModeRaw } = useSettings(
+  const { showBar, fontSize, fontFamily, translationModeRaw, wordHighlight } = useSettings(
     useShallow((s) => ({
       showBar: s.value.subtitleShowBar,
       fontSize: s.value.subtitleFontSize,
       fontFamily: s.value.subtitleFontFamily,
       translationModeRaw: s.value.subtitleTranslationMode,
+      wordHighlight: Boolean(s.value.subtitleWordHighlight),
     })),
   );
   const { openZen, exitLiveSubtitles } = useRadio(
     useShallow((s) => ({ openZen: s.openZen, exitLiveSubtitles: s.exitLiveSubtitles })),
   );
-  const { state, cues, translations, overflowNoticeAt, jumpToLive, dismissOverflowNotice } = useLiveSubtitles(
+  const { state, timelineEpoch, cues, translations, overflowNoticeAt, jumpToLive, dismissOverflowNotice } = useLiveSubtitles(
     useShallow((s) => ({
       state: s.state,
+      timelineEpoch: s.timelineEpoch,
       cues: s.cues,
       translations: s.translations,
       overflowNoticeAt: s.overflowNoticeAt,
@@ -75,6 +77,7 @@ function LiveRadioSubtitleBar() {
       dismissOverflowNotice: s.dismissOverflowNotice,
     })),
   );
+  const liveCaptionRef = useRef<HTMLParagraphElement | null>(null);
 
   const captionStyle = useMemo(
     () => subtitleTextStyle(fontSize, fontFamily, "bar"),
@@ -172,6 +175,22 @@ function LiveRadioSubtitleBar() {
         ) : cues.length > 0 ? (
           <CaptionLines
             primaryText={snap.primaryText}
+            primaryRef={liveCaptionRef}
+            primaryNode={
+              wordHighlight && snap.activeCue && snap.showingOriginal ? (
+                <TimedCaptionText
+                  cue={snap.activeCue}
+                  enabled={wordHighlight}
+                  playing={state.state === "playing"}
+                  rate={1}
+                  getPositionMs={readLivePositionMs}
+                  clockRevision={`${timelineEpoch}:${state.revision}`}
+                  variant="bar"
+                  containerRef={liveCaptionRef}
+                  layoutKey={`${fontSize}:${fontFamily}`}
+                />
+              ) : undefined
+            }
             primarySubText={snap.primarySubText}
             isActiveCue={snap.isActiveCue}
             isGenerating={state.asrStatus === "decoding" || state.asrStatus === "listening"}

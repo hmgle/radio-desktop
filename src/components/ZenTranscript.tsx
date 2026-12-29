@@ -43,6 +43,8 @@ interface ZenCueRowProps {
   isWordTimed: boolean;
   playing: boolean;
   playbackRate: number;
+  getPositionMs?: () => number;
+  clockRevision?: number | string;
   showTimestamps: boolean;
   fontSizePx: number;
   onSelect: (startMs: number) => void;
@@ -57,6 +59,8 @@ const ZenCueRow = memo(function ZenCueRow({
   isWordTimed,
   playing,
   playbackRate,
+  getPositionMs,
+  clockRevision,
   showTimestamps,
   fontSizePx,
   onSelect,
@@ -83,7 +87,23 @@ const ZenCueRow = memo(function ZenCueRow({
         </span>
       )}
       <span className="align-middle">
-        {isWordTimed ? <ZenVodTimedText cue={cue} playing={playing} rate={playbackRate} /> : mainText}
+        {isWordTimed ? (
+          getPositionMs ? (
+            <TimedCaptionText
+              cue={cue}
+              enabled
+              playing={playing}
+              rate={playbackRate}
+              getPositionMs={getPositionMs}
+              clockRevision={clockRevision ?? 0}
+              variant="zen"
+            />
+          ) : (
+            <ZenVodTimedText cue={cue} playing={playing} rate={playbackRate} />
+          )
+        ) : (
+          mainText
+        )}
       </span>
       {subText && (
         <span
@@ -141,6 +161,8 @@ interface ZenTranscriptProps {
   wordHighlight?: boolean;
   playing?: boolean;
   playbackRate?: number;
+  getPositionMs?: () => number;
+  clockRevision?: number | string;
 }
 
 type ReadingAnchor = "end" | { key: string; index: number; offset: number; rowHeight: number };
@@ -158,6 +180,8 @@ export const ZenTranscript = memo(function ZenTranscript({
   wordHighlight = false,
   playing = false,
   playbackRate = 1,
+  getPositionMs,
+  clockRevision,
 }: ZenTranscriptProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
@@ -414,6 +438,8 @@ export const ZenTranscript = memo(function ZenTranscript({
                 isWordTimed={isWordTimed}
                 playing={playing}
                 playbackRate={playbackRate}
+                getPositionMs={getPositionMs}
+                clockRevision={clockRevision}
                 showTimestamps={showTimestamps}
                 fontSizePx={current ? basePx : inactivePx}
                 onSelect={select}
