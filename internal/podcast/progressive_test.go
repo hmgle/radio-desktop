@@ -1253,15 +1253,42 @@ func TestProgressiveTranscriptPreservesRebasesAndFailsOpenOnWordTimings(t *testi
 		t.Fatalf("cached round-trip lost Words: ok=%v loaded=%+v", ok, loaded)
 	}
 
-	// Malformed Words in persisted JSON must fail open to nil without failing cache load.
-	epBad := model.PodcastEpisode{ID: "ep-bad-words", Title: "Bad Words", URL: "https://example.test/bad-words.mp3"}
-	saved, err := saveCachedTranscript(dir, epBad, "local-asr", []model.PodcastTranscriptCue{
-		{StartMs: 0, EndMs: 1000, Text: "Hello world", Words: []uint32{500, 5, 100, 999}},
-	})
-	if err != nil {
-		t.Fatalf("saveCachedTranscript with malformed words should fail-open: %v", err)
+	// Malformed Words in persisted raw JSON (negative, string, uint32 overflow) must
+	// fail open to nil on full cache, partial header, and partial append records
+	// without losing the transcript text or covered windows.
+	epRawFull := model.PodcastEpisode{ID: "ep-raw-bad-full", Title: "Raw Bad Full", URL: "https://example.test/raw-full.mp3"}
+	if err := os.MkdirAll(transcriptCacheDir(dir), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if saved[0].Words != nil {
-		t.Fatalf("expected malformed words sanitized to nil, got %v", saved[0].Words)
+	rawFull := `{"version":1,"media":{"url":"https://example.test/raw-full.mp3"},"source":"local-asr","segments":[` +
+		`{"startMs":0,"endMs":1000,"text":"Neg words","words":[0,3,-1,9]},` +
+		`{"startMs":1000,"endMs":2000,"text":"Str words","words":"bad"},` +
+		`{"startMs":2000,"endMs":3000,"text":"Big words","words":[0,3,4294967296,9]}` +
+		`]}`
+	if err := os.WriteFile(transcriptCachePath(dir, epRawFull.ID), []byte(rawFull), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loadedRaw, ok := readCachedTranscript(dir, epRawFull)
+	if !ok || !loadedRaw.Complete || len(loadedRaw.Cues) != 3 {
+		t.Fatalf("readCachedTranscript with malformed raw JSON words failed: ok=%v loaded=%+v", ok, loadedRaw)
+	}
+	for i, c := range loadedRaw.Cues {
+		if c.Words != nil {
+			t.Fatalf("cue[%d] expected nil Words after fail-open decode, got %v", i, c.Words)
+		}
+	}
+
+	epRawPartial := model.PodcastEpisode{ID: "ep-raw-bad-partial", Title: "Raw Bad Partial", URL: "https://example.test/raw-partial.mp3"}
+	rawPartial := `{"version":3,"media":{"url":"https://example.test/raw-partial.mp3"},"source":"s","windows":[0],"segments":[{"startMs":0,"endMs":1000,"text":"Hdr cue","words":"corrupt"}]}` + "\n" +
+		`[1,null,[{"startMs":15000,"endMs":16000,"text":"App cue","words":[0,3,-5,7]}]]` + "\n"
+	if err := os.WriteFile(partialTranscriptPath(dir, epRawPartial.ID), []byte(rawPartial), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	partialLoaded, pok, perr := readPartialTranscript(dir, epRawPartial)
+	if perr != nil || !pok || len(partialLoaded.Segments) != 2 || len(partialLoaded.Windows) != 2 {
+		t.Fatalf("readPartialTranscript with malformed raw JSON words failed: ok=%v err=%v partial=%+v", pok, perr, partialLoaded)
+	}
+	if partialLoaded.Segments[0].Words != nil || partialLoaded.Segments[1].Words != nil {
+		t.Fatalf("expected partial malformed words sanitized to nil, got %+v", partialLoaded.Segments)
 	}
 }

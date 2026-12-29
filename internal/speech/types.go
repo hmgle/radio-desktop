@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"radio-desktop/internal/model"
 )
 
 const (
@@ -221,10 +223,10 @@ type TaskProgress struct {
 // Segment is one recognized speech utterance in media time (milliseconds).
 // Words optionally carries flat [relStartMs, endUTF16, ...] highlight units.
 type Segment struct {
-	StartMs int64    `json:"startMs"`
-	EndMs   int64    `json:"endMs"`
-	Text    string   `json:"text"`
-	Words   []uint32 `json:"words,omitempty"`
+	StartMs int64          `json:"startMs"`
+	EndMs   int64          `json:"endMs"`
+	Text    string         `json:"text"`
+	Words   model.CueWords `json:"words,omitempty"`
 }
 
 // ValidateModel reports whether id is a selectable ASR model in the embedded manifest.

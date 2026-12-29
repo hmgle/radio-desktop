@@ -125,22 +125,31 @@ func TestSubtitleSettingsValidationAndDefaults(t *testing.T) {
 		}
 	}
 
-	// Legacy persisted settings (max segment > 8 and removed yue-only model) migrate cleanly on load.
-	if err := st.SetMeta("pref_settings", `{"version":1,"subtitleModel":"sensevoice-small-yue-int8","liveSubtitleModel":"sensevoice-small-yue-int8","subtitleLanguage":"yue","subtitleMaxSegmentSecs":12}`); err != nil {
+	// Legacy persisted settings (max segment > 8 and removed yue-only model with invalid "en"
+	// language, plus global Qwen3 + live yue-only model) migrate cleanly on load.
+	if err := st.SetMeta("pref_settings", `{"version":1,"subtitleModel":"sensevoice-small-yue-int8","liveSubtitleModel":"sensevoice-small-yue-int8","subtitleLanguage":"en","subtitleMaxSegmentSecs":12}`); err != nil {
 		t.Fatal(err)
 	}
 	loaded := loadSettings(st)
 	if loaded.SubtitleModel != speech.DefaultModelID {
 		t.Fatalf("expected removed yue-only model migrated to %q, got %q", speech.DefaultModelID, loaded.SubtitleModel)
 	}
-	if loaded.LiveSubtitleModel != "" {
-		t.Fatalf("expected removed live yue-only model cleared, got %q", loaded.LiveSubtitleModel)
+	if loaded.LiveSubtitleModel != speech.DefaultModelID {
+		t.Fatalf("expected removed live yue-only model migrated to %q, got %q", speech.DefaultModelID, loaded.LiveSubtitleModel)
 	}
 	if loaded.SubtitleMaxSegmentSecs != speech.MaxSegmentSecs {
 		t.Fatalf("expected legacy maxSegmentSecs 12 normalized to %d, got %d", speech.MaxSegmentSecs, loaded.SubtitleMaxSegmentSecs)
 	}
 	if loaded.SubtitleLanguage != "yue" {
-		t.Fatalf("expected legacy yue language preserved on default SenseVoice, got %q", loaded.SubtitleLanguage)
+		t.Fatalf("expected legacy yue-only model language normalized to yue, got %q", loaded.SubtitleLanguage)
+	}
+	// Global Qwen3 + legacy live yue-only model must keep live on SenseVoice instead of falling back to slow Qwen3.
+	if err := st.SetMeta("pref_settings", `{"version":1,"subtitleModel":"qwen3-asr-0.6b-int8","subtitleLanguage":"auto","liveSubtitleModel":"sensevoice-small-yue-int8"}`); err != nil {
+		t.Fatal(err)
+	}
+	loadedQwenLive := loadSettings(st)
+	if loadedQwenLive.SubtitleModel != "qwen3-asr-0.6b-int8" || loadedQwenLive.LiveSubtitleModel != speech.DefaultModelID {
+		t.Fatalf("expected global qwen3 + live sensevoice migration, got %+v", loadedQwenLive)
 	}
 	if loaded.SubtitleVADProfile != speech.DefaultVADProfile {
 		t.Fatalf("expected missing legacy subtitleVADProfile defaulted to %q, got %q", speech.DefaultVADProfile, loaded.SubtitleVADProfile)

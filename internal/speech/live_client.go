@@ -391,7 +391,7 @@ func (r *LiveRecognizer) readerLoop(rawEvents <-chan eventResult) {
 		case "segment":
 			text := CleanText(ev.Text)
 			if HasSpeechContent(text) && ev.EndMs > ev.StartMs {
-				var words []uint32
+				var words model.CueWords
 				if text == ev.Text && len(ev.Words) > 0 {
 					words = model.SanitizeCueWords(text, ev.EndMs-ev.StartMs, ev.Words)
 				}

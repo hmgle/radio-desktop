@@ -63,6 +63,8 @@ export interface ControlFrontendResponse {
   status?: PlaybackStatus;
 }
 
+export type CueWords = number[];
+
 /** DeepLinkRegistrationStatus reports whether the OS URL scheme handler is registered. */
 export interface DeepLinkRegistrationStatus {
   scheme: string;
@@ -634,7 +636,7 @@ export interface PodcastTranscriptCue {
   startMs: number;
   endMs: number;
   text: string;
-  words?: number[];
+  words?: CueWords;
 }
 
 export interface PodcastTranscriptRef {

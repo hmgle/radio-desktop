@@ -141,12 +141,13 @@ func loadSettings(st *store.Store) Settings {
 	}
 	if saved.SubtitleModel == "sensevoice-small-yue-int8" {
 		saved.SubtitleModel = speech.DefaultModelID
-		if saved.SubtitleLanguage == "" || speech.ValidateLanguage(saved.SubtitleModel, saved.SubtitleLanguage) != nil {
-			saved.SubtitleLanguage = "yue"
-		}
+		// Legacy Cantonese-only model always targeted Cantonese; preserve/normalize to yue.
+		saved.SubtitleLanguage = "yue"
 	}
 	if saved.LiveSubtitleModel == "sensevoice-small-yue-int8" {
-		saved.LiveSubtitleModel = ""
+		// Migrate explicitly to default SenseVoice instead of "" so users with
+		// global Qwen3 do not accidentally switch live radio onto slow Qwen3.
+		saved.LiveSubtitleModel = speech.DefaultModelID
 	}
 	if strings.TrimSpace(saved.SubtitleVADProfile) == "" {
 		saved.SubtitleVADProfile = speech.DefaultVADProfile

@@ -1,11 +1,13 @@
 package model
 
 import (
+	"encoding/json"
 	"errors"
 	"math"
 	"net/url"
 	"os"
 	"strings"
+	"unicode/utf8"
 )
 
 // ApplePodcastID identifies the same show across storefronts and URL slugs.
@@ -41,6 +43,27 @@ type PodcastTranscriptRef struct {
 	Language string `json:"language,omitempty"`
 }
 
+// MaxCueWordUnits bounds per-cue highlight entries to prevent pathological
+// payloads or excessive DOM nodes from malformed caches.
+const MaxCueWordUnits = 1024
+
+// CueWords stores optional flat [relStartMs, endUTF16, ...] highlight units
+// relative to a cue's StartMs and Text. UnmarshalJSON fails open to nil on
+// malformed values so corrupt highlight metadata never invalidates a cue or
+// transcript cache.
+type CueWords []uint32
+
+// UnmarshalJSON decodes optional word timings fail-open.
+func (w *CueWords) UnmarshalJSON(data []byte) error {
+	var vals []uint32
+	if err := json.Unmarshal(data, &vals); err != nil {
+		*w = nil
+		return nil
+	}
+	*w = vals
+	return nil
+}
+
 // PodcastTranscriptCue is one timed caption segment in media time.
 // Words optionally stores flat [relStartMs, endUTF16, ...] pairs for
 // word/character-level highlighting relative to StartMs and Text.
@@ -48,7 +71,7 @@ type PodcastTranscriptCue struct {
 	StartMs int64    `json:"startMs"`
 	EndMs   int64    `json:"endMs"`
 	Text    string   `json:"text"`
-	Words   []uint32 `json:"words,omitempty"`
+	Words   CueWords `json:"words,omitempty"`
 }
 
 // UTF16Len returns the UTF-16 code unit length of s (matching JavaScript String.length).
@@ -65,68 +88,50 @@ func UTF16Len(s string) uint32 {
 }
 
 // SanitizeCueWords validates, clamps, and deduplicates flat [relMs, endUTF16, ...]
-// highlight timings against text and durMs. Returns nil if timings are malformed
-// or collapse to fewer than 2 distinct units (fail-open).
-func SanitizeCueWords(text string, durMs int64, words []uint32) []uint32 {
-	if durMs <= 0 || len(words) < 4 || len(words)%2 != 0 {
-		return nil
-	}
-	textLen := UTF16Len(text)
-	if textLen == 0 {
-		return nil
-	}
-	maxRel := uint32(min(durMs, int64(math.MaxUint32)))
-	out := make([]uint32, 0, len(words))
-	var prevRawMs uint32
-	var prevEnd uint32
-	for i := 0; i < len(words); i += 2 {
-		rawMs := words[i]
-		end := words[i+1]
-		if end <= prevEnd || end > textLen {
-			return nil
-		}
-		if i > 0 && rawMs < prevRawMs {
-			return nil
-		}
-		prevRawMs = rawMs
-		prevEnd = end
-
-		relMs := min(rawMs, maxRel)
-		if len(out) >= 2 && relMs == out[len(out)-2] {
-			out[len(out)-1] = end
-			continue
-		}
-		out = append(out, relMs, end)
-	}
-	if prevEnd != textLen || len(out) < 4 {
-		return nil
-	}
-	return out
+// highlight timings against text and durMs. Returns nil if timings are malformed,
+// split a UTF-16 surrogate pair, exceed MaxCueWordUnits, or collapse to < 2 units.
+func SanitizeCueWords(text string, durMs int64, words []uint32) CueWords {
+	return RebaseCueWords(text, 0, 0, durMs, words)
 }
 
 // RebaseCueWords shifts cue-relative word timings when a cue's StartMs/EndMs
-// bounds are clipped, preserving validity or returning nil on failure.
-func RebaseCueWords(text string, origStartMs, newStartMs, newEndMs int64, words []uint32) []uint32 {
+// bounds are clipped, preserving strict relMs < durMs activation, UTF-16
+// surrogate safety, and monotonicity. Trailing units landing at/past newEndMs
+// merge into the preceding valid unit; returns nil on failure or < 2 units.
+func RebaseCueWords(text string, origStartMs, newStartMs, newEndMs int64, words []uint32) CueWords {
 	newDur := newEndMs - newStartMs
-	if newDur <= 0 || len(words) < 4 || len(words)%2 != 0 {
-		return nil
-	}
-	textLen := UTF16Len(text)
-	if textLen == 0 {
+	if newDur <= 0 || len(words) < 4 || len(words)%2 != 0 || len(words) > MaxCueWordUnits*2 || text == "" {
 		return nil
 	}
 	shift := origStartMs - newStartMs
-	maxRel := uint32(min(newDur, int64(math.MaxUint32)))
-	out := make([]uint32, 0, len(words))
+	out := make(CueWords, 0, len(words))
 	var prevRawMs uint32
 	var prevEnd uint32
+
+	// Walk UTF-8 runes in lockstep with cumulative UTF-16 end positions to
+	// guarantee no split ever lands inside a UTF-16 surrogate pair.
+	bytePos := 0
+	var utf16Cursor uint32
+
 	for i := 0; i < len(words); i += 2 {
 		rawMs := words[i]
 		end := words[i+1]
-		if end <= prevEnd || end > textLen {
+		if end <= prevEnd {
 			return nil
 		}
 		if i > 0 && rawMs < prevRawMs {
+			return nil
+		}
+		for utf16Cursor < end && bytePos < len(text) {
+			r, sz := utf8.DecodeRuneInString(text[bytePos:])
+			bytePos += sz
+			if r >= 0x10000 {
+				utf16Cursor += 2
+			} else {
+				utf16Cursor++
+			}
+		}
+		if utf16Cursor != end {
 			return nil
 		}
 		prevRawMs = rawMs
@@ -136,14 +141,23 @@ func RebaseCueWords(text string, origStartMs, newStartMs, newEndMs int64, words 
 		if shifted < 0 {
 			shifted = 0
 		}
-		relMs := uint32(min(shifted, int64(maxRel)))
+		// Units at/past cue end can never activate inside [StartMs, EndMs);
+		// merge them into the preceding valid unit instead of stranding them.
+		if shifted >= newDur {
+			if len(out) == 0 {
+				return nil
+			}
+			out[len(out)-1] = end
+			continue
+		}
+		relMs := uint32(min(shifted, int64(math.MaxUint32)))
 		if len(out) >= 2 && relMs == out[len(out)-2] {
 			out[len(out)-1] = end
 			continue
 		}
 		out = append(out, relMs, end)
 	}
-	if prevEnd != textLen || len(out) < 4 {
+	if bytePos != len(text) || len(out) < 4 {
 		return nil
 	}
 	return out

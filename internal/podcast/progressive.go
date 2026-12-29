@@ -683,7 +683,7 @@ func GenerateProgressiveTranscript(ctx context.Context, params ProgressiveParams
 					if cleanText == "" {
 						return nil
 					}
-					var words []uint32
+					var words model.CueWords
 					if cleanText == seg.Text && len(seg.Words) > 0 {
 						words = model.RebaseCueWords(cleanText, seg.StartMs, sMs, eMs, seg.Words)
 					}

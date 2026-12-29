@@ -74,7 +74,7 @@ func splitSegmentByTimestamps(segStartMs, segEndMs, maxDurMs int64, res decodedR
 	}
 
 	intactSegment := func(startMs, endMs int64) []Segment {
-		var words []uint32
+		var words model.CueWords
 		if reliableTS {
 			words = buildWordTimings(startMs, endMs, fullText, res.tokens, tokMs)
 		}
@@ -351,7 +351,7 @@ func appendSplitSegment(out []Segment, startMs, endMs, boundEndMs int64, tokens 
 // CJK characters remain per-character while Latin words, contractions, numbers,
 // and adjacent punctuation stay grouped via isWordSafeBoundary.
 // Returns nil whenever timings cannot be mapped cleanly or collapse to < 2 units.
-func buildWordTimings(segStartMs, segEndMs int64, text string, tokens []string, tokAbsMs []int64) []uint32 {
+func buildWordTimings(segStartMs, segEndMs int64, text string, tokens []string, tokAbsMs []int64) model.CueWords {
 	n := len(tokens)
 	durMs := segEndMs - segStartMs
 	if durMs <= 0 || n < 2 || len(tokAbsMs) != n || text == "" {
