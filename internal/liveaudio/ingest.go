@@ -4,16 +4,16 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"radio-desktop/internal/media"
 )
 
 // IngestKind identifies which backend decoder is feeding SharedRing.
@@ -149,7 +149,7 @@ func StartFFmpegIngest(parent context.Context, cfg FFmpegConfig) (*FFmpegIngest,
 		defer ing.wg.Done()
 		br := bufio.NewReaderSize(stderr, 16*1024)
 		for {
-			line, rerr := readLineBounded(br, 16*1024)
+			line, rerr := media.ReadLineBounded(br, 16*1024, true)
 			if len(line) > 0 {
 				if title, ok := ParseFFmpegICYTitle(line); ok {
 					ring.PushTitle(title)
@@ -171,48 +171,44 @@ func StartFFmpegIngest(parent context.Context, cfg FFmpegConfig) (*FFmpegIngest,
 	go func() {
 		defer ing.wg.Done()
 		const bytesPerFrame = PlaybackChannels * 4
-		rawBuf := make([]byte, 8192)
-		var carry [bytesPerFrame]byte
+		rawBuf := make([]byte, bytesPerFrame+8192)
 		carryLen := 0
-		floatBuf := make([]float32, (len(rawBuf)+bytesPerFrame)/4)
+		floatBuf := make([]float32, len(rawBuf)/4)
 		var readErr error
 		for {
-			n, rerr := stdout.Read(rawBuf)
+			n, rerr := stdout.Read(rawBuf[carryLen:])
 			if n > 0 {
-				var chunk []byte
-				if carryLen > 0 {
-					combined := make([]byte, carryLen+n)
-					copy(combined, carry[:carryLen])
-					copy(combined[carryLen:], rawBuf[:n])
-					chunk = combined
-					carryLen = 0
-				} else {
-					chunk = rawBuf[:n]
-				}
-				aligned := len(chunk) - (len(chunk) % bytesPerFrame)
-				if rem := len(chunk) - aligned; rem > 0 {
-					copy(carry[:rem], chunk[aligned:])
-					carryLen = rem
-				}
+				total := carryLen + n
+				aligned := total - (total % bytesPerFrame)
 				if aligned > 0 {
-					nSamples := aligned / 4
-					if cap(floatBuf) < nSamples {
-						floatBuf = make([]float32, nSamples)
-					}
-					out := floatBuf[:nSamples]
-					for i := 0; i < nSamples; i++ {
-						v := math.Float32frombits(binary.LittleEndian.Uint32(chunk[i*4 : i*4+4]))
-						if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
-							v = 0
-						} else if v > 1 {
-							v = 1
-						} else if v < -1 {
-							v = -1
+					out, finite := media.LEBytesToFloat32s(floatBuf, rawBuf[:aligned])
+					floatBuf = out
+					if !finite {
+						for i, v := range out {
+							if v-v != 0 {
+								out[i] = 0
+							} else if v > 1 {
+								out[i] = 1
+							} else if v < -1 {
+								out[i] = -1
+							}
 						}
-						out[i] = v
+					} else {
+						for i, v := range out {
+							if v > 1 {
+								out[i] = 1
+							} else if v < -1 {
+								out[i] = -1
+							}
+						}
 					}
 					ring.PushStereoFloat32(out)
 				}
+				rem := total - aligned
+				if rem > 0 {
+					copy(rawBuf[:rem], rawBuf[aligned:total])
+				}
+				carryLen = rem
 			}
 			if rerr != nil {
 				if !errors.Is(rerr, io.EOF) {
@@ -285,19 +281,4 @@ func ParseFFmpegICYTitle(line []byte) (string, bool) {
 	raw := bytes.TrimRight(line[idx+len(ffmpegStreamTitleMarker):], "\r\n")
 	title := strings.TrimSpace(string(raw))
 	return title, true
-}
-
-func readLineBounded(br *bufio.Reader, maxBytes int) ([]byte, error) {
-	var line []byte
-	for {
-		frag, err := br.ReadSlice('\n')
-		if len(line) < maxBytes {
-			take := min(len(frag), maxBytes-len(line))
-			line = append(line, frag[:take]...)
-		}
-		if errors.Is(err, bufio.ErrBufferFull) {
-			continue
-		}
-		return line, err
-	}
 }

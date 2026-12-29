@@ -146,7 +146,6 @@ type metaEntry struct {
 // Writers are never backpressured by slow readers.
 type SharedRing struct {
 	mu                 sync.Mutex
-	cond               *sync.Cond
 	buf                []float32 // capacityFrames * PlaybackChannels
 	capacityFrames     int64
 	writtenFrames      int64
@@ -167,17 +166,14 @@ func NewSharedRing(capacityFrames int64) *SharedRing {
 	if capacityFrames < 1 {
 		capacityFrames = 1
 	}
-	r := &SharedRing{
+	return &SharedRing{
 		buf:            make([]float32, capacityFrames*PlaybackChannels),
 		capacityFrames: capacityFrames,
 		notifyCh:       make(chan struct{}),
 	}
-	r.cond = sync.NewCond(&r.mu)
-	return r
 }
 
 func (r *SharedRing) broadcastLocked() {
-	r.cond.Broadcast()
 	// Allocate a fresh notification channel only when at least one reader is
 	// actually waiting, avoiding per-write channel churn on steady-state pushes.
 	if r.waiters > 0 {

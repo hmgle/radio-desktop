@@ -19,8 +19,8 @@ import (
 )
 
 // WindowDecoder decodes bounded [startMs, startMs+durationMs) windows into
-// temporary 16 kHz mono float32le PCM files across a progressive transcription
-// session without re-probing or re-reading the entire media on every window.
+// 16 kHz mono float32 PCM chunks across a progressive transcription session
+// without re-probing or re-reading the entire media on every window.
 type WindowDecoder interface {
 	DecodeWindow(ctx context.Context, startMs, durationMs int64) (*DecodedChunk, error)
 	Close() error
@@ -51,11 +51,7 @@ func OpenWindowDecoder(ctx context.Context, cfg Config, input string) (WindowDec
 		}
 		return nil, nativeErr
 	}
-	return &fallbackWindowDecoder{
-		cfg:    cfg,
-		input:  input,
-		native: native,
-	}, nil
+	return &fallbackWindowDecoder{cfg: cfg, input: input, native: native}, nil
 }
 
 func isHTTPURL(raw string) bool {
@@ -72,10 +68,8 @@ func looksLikeHLSURL(raw string) bool {
 }
 
 func shouldFallbackToFFmpeg(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return false
-	}
-	if errors.Is(err, errHTTPStatus) || errors.Is(err, errMediaNetwork) || errors.Is(err, ErrTimeout) {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, errHTTPStatus) || errors.Is(err, errMediaNetwork) || errors.Is(err, ErrTimeout) {
 		return false
 	}
 	var netErr net.Error
@@ -83,10 +77,7 @@ func shouldFallbackToFFmpeg(err error) bool {
 		return false
 	}
 	var pe *os.PathError
-	if errors.As(err, &pe) && os.IsNotExist(err) {
-		return false
-	}
-	return true
+	return !(errors.As(err, &pe) && os.IsNotExist(err))
 }
 
 func openFFmpegFallbackDecoder(ctx context.Context, cfg Config, input, reason string) (WindowDecoder, error) {
@@ -122,14 +113,11 @@ func (d *fallbackWindowDecoder) DecodeWindow(ctx context.Context, startMs, durat
 		return d.fallback.DecodeWindow(ctx, startMs, durationMs)
 	}
 	chunk, err := d.native.DecodeWindow(ctx, startMs, durationMs)
-	if err == nil {
-		return chunk, nil
-	}
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if !shouldFallbackToFFmpeg(err) {
-		return nil, err
+	if err == nil || ctx.Err() != nil || !shouldFallbackToFFmpeg(err) {
+		if err != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return chunk, err
 	}
 	fb, fbErr := openFFmpegFallbackDecoder(ctx, d.cfg, d.input, err.Error())
 	if fbErr != nil {
@@ -163,7 +151,7 @@ func openNativeWindowDecoder(ctx context.Context, cfg Config, input string) (Win
 			return nil, err
 		}
 		if looksLikeMP3Probe(hr.initialBytes()) {
-			mp3Dec, mp3Err := openRemoteMP3Decoder(ctx, cfg.DataDir, hr)
+			mp3Dec, mp3Err := openRemoteMP3Decoder(ctx, hr)
 			if mp3Err == nil {
 				return mp3Dec, nil
 			}
@@ -175,7 +163,6 @@ func openNativeWindowDecoder(ctx context.Context, cfg Config, input string) (Win
 				_ = hr.Close()
 				return nil, mp3Err
 			}
-			// If MP3 probe failed (e.g. ID3-prefixed FLAC/AAC), rewind and fall through to mygo/audio.
 			hr.clearLastErr()
 			if _, serr := hr.Seek(0, io.SeekStart); serr != nil {
 				_ = hr.Close()
@@ -192,7 +179,7 @@ func openNativeWindowDecoder(ctx context.Context, cfg Config, input string) (Win
 			}
 			return nil, err
 		}
-		return newMyGoWindowDecoder(cfg.DataDir, dec, hr, hr)
+		return newMyGoWindowDecoder(dec, hr, hr)
 	}
 
 	f, err := os.Open(input)
@@ -204,35 +191,155 @@ func openNativeWindowDecoder(ctx context.Context, cfg Config, input string) (Win
 		_ = f.Close()
 		return nil, err
 	}
-	return newMyGoWindowDecoder(cfg.DataDir, dec, nil, f)
+	return newMyGoWindowDecoder(dec, nil, f)
+}
+
+// windowSession implements the shared contiguous overlap-ring windowing engine
+// used by both mygoWindowDecoder and remoteMP3Decoder.
+type windowSession struct {
+	ring           *overlapRing
+	maxForwardSkip int64
+	cursorSamp     int64
+	cursorValid    bool
+	cursorEOF      bool
+	stepScratch    []float32
+}
+
+func newWindowSession(ringSecs, maxForwardSkipSecs int) windowSession {
+	return windowSession{
+		ring:           newOverlapRing(targetSampleRate * ringSecs),
+		maxForwardSkip: int64(maxForwardSkipSecs) * targetSampleRate,
+	}
+}
+
+func (s *windowSession) setCursor(wantStart int64, eof bool) {
+	s.ring.reset(wantStart)
+	s.cursorSamp = wantStart
+	s.cursorValid = true
+	s.cursorEOF = eof
+}
+
+func (s *windowSession) decode(
+	ctx context.Context,
+	startMs, durationMs int64,
+	seekFn func(wantStart int64) error,
+	stepFn func(out []float32) ([]float32, bool, error),
+) (*DecodedChunk, error) {
+	wantStart := startMs * targetSampleRate / 1000
+	wantCount := int(durationMs * targetSampleRate / 1000)
+	if wantCount <= 0 {
+		return nil, errors.New("invalid audio window")
+	}
+	if s.cursorValid && s.cursorEOF && wantStart >= s.cursorSamp {
+		return newMemoryPCMChunk(startMs, nil, true)
+	}
+
+	needSeek := !s.cursorValid || wantStart < s.ring.startSamp || wantStart > s.cursorSamp+s.maxForwardSkip
+	if needSeek {
+		if err := seekFn(wantStart); err != nil {
+			return nil, err
+		}
+		if s.cursorValid && s.cursorEOF && wantStart >= s.cursorSamp {
+			return newMemoryPCMChunk(startMs, nil, true)
+		}
+	}
+
+	var out []float32
+	if s.ring.contains(wantStart) {
+		cached := s.ring.sliceFrom(wantStart)
+		if len(cached) >= wantCount {
+			return newMemoryPCMChunk(startMs, cached[:wantCount], false)
+		}
+		out = cached
+	} else if wantStart > s.cursorSamp && !s.cursorEOF {
+		if err := s.advance(ctx, wantStart-s.cursorSamp, nil, stepFn); err != nil {
+			return nil, err
+		}
+		// Recover any samples >= wantStart decoded during the final buffer overshoot.
+		if s.ring.contains(wantStart) {
+			cached := s.ring.sliceFrom(wantStart)
+			if len(cached) >= wantCount {
+				return newMemoryPCMChunk(startMs, cached[:wantCount], false)
+			}
+			out = cached
+		}
+	}
+
+	if needMore := wantCount - len(out); needMore > 0 && !s.cursorEOF {
+		if len(out) == 0 {
+			out = make([]float32, 0, wantCount)
+		}
+		if err := s.advance(ctx, int64(needMore), &out, stepFn); err != nil {
+			return nil, err
+		}
+	}
+	if len(out) > wantCount {
+		out = out[:wantCount]
+	}
+	return newMemoryPCMChunk(startMs, out, s.cursorEOF && len(out) < wantCount)
+}
+
+func (s *windowSession) advance(
+	ctx context.Context,
+	count int64,
+	dst *[]float32,
+	stepFn func(out []float32) ([]float32, bool, error),
+) error {
+	var collected int64
+	outBuf := s.stepScratch
+	for collected < count && !s.cursorEOF {
+		if err := ctx.Err(); err != nil {
+			s.stepScratch = outBuf
+			return err
+		}
+		var eof bool
+		var err error
+		outBuf, eof, err = stepFn(outBuf[:0])
+		if err != nil {
+			s.stepScratch = outBuf
+			return err
+		}
+		if eof {
+			s.cursorEOF = true
+		}
+		if len(outBuf) > 0 {
+			s.ring.append(outBuf)
+			s.cursorSamp += int64(len(outBuf))
+			take := outBuf
+			if collected+int64(len(take)) > count {
+				take = take[:count-collected]
+			}
+			if dst != nil {
+				*dst = append(*dst, take...)
+			}
+			collected += int64(len(take))
+		}
+	}
+	s.stepScratch = outBuf
+	return nil
 }
 
 type mygoWindowDecoder struct {
-	dataDir     string
-	dec         audio.Decoder
-	hr          *httpRangeReader
-	closer      io.Closer
-	rs          *monoResampler
-	ring        *overlapRing
-	cursorSamp  int64
-	cursorValid bool
-	cursorEOF   bool
-	inScratch   []float32
+	dec       audio.Decoder
+	hr        *httpRangeReader
+	closer    io.Closer
+	rs        *monoResampler
+	sess      windowSession
+	inScratch []float32
 }
 
-func newMyGoWindowDecoder(dataDir string, dec audio.Decoder, hr *httpRangeReader, closer io.Closer) (*mygoWindowDecoder, error) {
+func newMyGoWindowDecoder(dec audio.Decoder, hr *httpRangeReader, closer io.Closer) (*mygoWindowDecoder, error) {
 	rs, err := newMonoResampler(dec.SampleRate(), dec.Channels())
 	if err != nil {
 		_ = closer.Close()
 		return nil, err
 	}
 	return &mygoWindowDecoder{
-		dataDir:   dataDir,
 		dec:       dec,
 		hr:        hr,
 		closer:    closer,
 		rs:        rs,
-		ring:      newOverlapRing(targetSampleRate * 6),
+		sess:      newWindowSession(6, 2),
 		inScratch: make([]float32, 4096*max(dec.Channels(), 1)),
 	}, nil
 }
@@ -258,126 +365,55 @@ func (d *mygoWindowDecoder) DecodeWindow(ctx context.Context, startMs, durationM
 		d.hr.clearLastErr()
 	}
 
-	wantStart := startMs * targetSampleRate / 1000
-	wantCount := int(durationMs * targetSampleRate / 1000)
-
-	if d.cursorValid && d.cursorEOF && wantStart >= d.cursorSamp {
-		return writePCMChunk(d.dataDir, startMs, nil, true)
-	}
-
-	// Reuse contiguous stream cursor + overlap ring whenever possible.
-	const maxForwardSkip = 2 * targetSampleRate
-	needSeek := !d.cursorValid || wantStart < d.ring.startSamp || wantStart > d.cursorSamp+maxForwardSkip
-	if needSeek {
-		targetFrame := startMs * int64(d.dec.SampleRate()) / 1000
-		if totalFrames := d.dec.Len(); totalFrames >= 0 && targetFrame >= totalFrames {
-			d.cursorValid = true
-			d.cursorEOF = true
-			d.cursorSamp = wantStart
-			d.ring.reset(wantStart)
-			return writePCMChunk(d.dataDir, startMs, nil, true)
-		}
-		if err := safeSetPositionMyGo(d.dec, targetFrame); err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
+	return d.sess.decode(ctx, startMs, durationMs,
+		func(wantStart int64) error {
+			targetFrame := startMs * int64(d.dec.SampleRate()) / 1000
+			if totalFrames := d.dec.Len(); totalFrames >= 0 && targetFrame >= totalFrames {
+				d.sess.setCursor(wantStart, true)
+				return nil
+			}
+			if err := safeSetPositionMyGo(d.dec, targetFrame); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if hrErr := d.hr.lastErr(); hrErr != nil {
+					return hrErr
+				}
+				if errors.Is(err, io.EOF) {
+					d.sess.setCursor(wantStart, true)
+					return nil
+				}
+				return err
+			}
+			d.rs.reset()
+			d.sess.setCursor(wantStart, false)
+			return nil
+		},
+		func(outBuf []float32) ([]float32, bool, error) {
+			n, rerr := safeReadMyGo(d.dec, d.inScratch)
+			if n > 0 {
+				outBuf = d.rs.push(outBuf, d.inScratch[:n])
 			}
 			if hrErr := d.hr.lastErr(); hrErr != nil {
-				return nil, hrErr
+				d.sess.cursorValid = false
+				if ctx.Err() != nil {
+					return outBuf, false, ctx.Err()
+				}
+				return outBuf, false, hrErr
 			}
-			if errors.Is(err, io.EOF) {
-				d.cursorValid = true
-				d.cursorEOF = true
-				d.cursorSamp = wantStart
-				d.ring.reset(wantStart)
-				return writePCMChunk(d.dataDir, startMs, nil, true)
+			if rerr == io.EOF {
+				return d.rs.flush(outBuf), true, nil
 			}
-			return nil, err
-		}
-		d.rs.reset()
-		d.ring.reset(wantStart)
-		d.cursorSamp = wantStart
-		d.cursorValid = true
-		d.cursorEOF = false
-	}
-
-	var out []float32
-	if d.ring.contains(wantStart) {
-		cached := d.ring.sliceFrom(wantStart)
-		if len(cached) >= wantCount {
-			return writePCMChunk(d.dataDir, startMs, cached[:wantCount], false)
-		}
-		out = append(out, cached...)
-	} else if wantStart > d.cursorSamp {
-		if err := d.advance(ctx, wantStart-d.cursorSamp, nil); err != nil {
-			return nil, err
-		}
-		// Recover any samples >= wantStart decoded during the final buffer read.
-		if d.ring.contains(wantStart) {
-			cached := d.ring.sliceFrom(wantStart)
-			if len(cached) >= wantCount {
-				return writePCMChunk(d.dataDir, startMs, cached[:wantCount], false)
+			if rerr != nil {
+				d.sess.cursorValid = false
+				if ctx.Err() != nil {
+					return outBuf, false, ctx.Err()
+				}
+				return outBuf, false, rerr
 			}
-			out = append(out, cached...)
-		}
-	}
-
-	needMore := wantCount - len(out)
-	if needMore > 0 && !d.cursorEOF {
-		if err := d.advance(ctx, int64(needMore), &out); err != nil {
-			return nil, err
-		}
-	}
-	if len(out) > wantCount {
-		out = out[:wantCount]
-	}
-	reachedEOF := d.cursorEOF && len(out) < wantCount
-	return writePCMChunk(d.dataDir, startMs, out, reachedEOF)
-}
-
-func (d *mygoWindowDecoder) advance(ctx context.Context, count int64, dst *[]float32) error {
-	var collected int64
-	var outBuf []float32
-	for collected < count && !d.cursorEOF {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		n, rerr := safeReadMyGo(d.dec, d.inScratch)
-		if n > 0 {
-			outBuf = d.rs.push(outBuf[:0], d.inScratch[:n])
-		} else {
-			outBuf = outBuf[:0]
-		}
-		if hrErr := d.hr.lastErr(); hrErr != nil {
-			d.cursorValid = false
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return hrErr
-		}
-		if rerr == io.EOF {
-			outBuf = d.rs.flush(outBuf)
-			d.cursorEOF = true
-		} else if rerr != nil {
-			d.cursorValid = false
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return rerr
-		}
-		if len(outBuf) > 0 {
-			d.ring.append(outBuf)
-			d.cursorSamp += int64(len(outBuf))
-			take := outBuf
-			if collected+int64(len(take)) > count {
-				take = take[:count-collected]
-			}
-			if dst != nil {
-				*dst = append(*dst, take...)
-			}
-			collected += int64(len(take))
-		}
-	}
-	return nil
+			return outBuf, false, nil
+		},
+	)
 }
 
 func safeOpenMyGoDecoder(r io.ReadSeeker) (dec audio.Decoder, err error) {

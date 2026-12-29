@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+
+	"radio-desktop/internal/media"
 )
 
 const (
@@ -46,6 +48,17 @@ type workerResponse struct {
 	Items        []BatchItem `json:"items,omitempty"`
 	Error        string      `json:"error,omitempty"`
 }
+
+type probeCacheKey struct {
+	path    string
+	size    int64
+	modNsec int64
+}
+
+var (
+	probeCacheMu sync.Mutex
+	probeCache   = map[probeCacheKey]workerResponse{}
+)
 
 func workerBinaryName(base string) string {
 	if runtime.GOOS == "windows" {
@@ -115,6 +128,19 @@ func findExecutable(base string) string {
 }
 
 func probeWorkerBinary(ctx context.Context, path string) (workerResponse, error) {
+	var key probeCacheKey
+	hasKey := false
+	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+		key = probeCacheKey{path: path, size: info.Size(), modNsec: info.ModTime().UnixNano()}
+		hasKey = true
+		probeCacheMu.Lock()
+		if cached, ok := probeCache[key]; ok {
+			probeCacheMu.Unlock()
+			return cached, nil
+		}
+		probeCacheMu.Unlock()
+	}
+
 	pctx, cancel := context.WithTimeout(ctx, workerProbeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(pctx, path, "--probe")
@@ -129,6 +155,11 @@ func probeWorkerBinary(ctx context.Context, path string) (workerResponse, error)
 	}
 	if !resp.OK {
 		return resp, errors.New("probe returned not ok")
+	}
+	if hasKey {
+		probeCacheMu.Lock()
+		probeCache[key] = resp
+		probeCacheMu.Unlock()
 	}
 	return resp, nil
 }
@@ -177,18 +208,26 @@ func minimalWorkerEnv() []string {
 	return env
 }
 
+type workerLineResult struct {
+	line []byte
+	err  error
+}
+
 // Worker manages a single lazy, idle-reclaimed native translation subprocess.
 type Worker struct {
 	mu          sync.Mutex
 	cmd         *exec.Cmd
 	stdin       io.WriteCloser
-	stdout      *bufio.Reader
+	lines       <-chan workerLineResult
+	readerStop  chan struct{}
+	readerDone  <-chan struct{}
 	loadedPack  string
 	backend     string
 	simd        bool
 	idleTimeout time.Duration
 	idleTimer   *time.Timer
 	reqSeq      atomic.Uint64
+	memo        *textMemoCache
 	selectFn    func(context.Context) (workerSelection, error) // test hook
 }
 
@@ -196,6 +235,7 @@ type Worker struct {
 func NewWorker() *Worker {
 	return &Worker{
 		idleTimeout: defaultIdleTimeout,
+		memo:        newTextMemoCache(maxTextMemoEntries),
 	}
 }
 
@@ -233,7 +273,16 @@ func (w *Worker) stopLocked() {
 		}
 		w.cmd = nil
 	}
-	w.stdout = nil
+	if w.readerStop != nil {
+		close(w.readerStop)
+		w.readerStop = nil
+	}
+	if w.readerDone != nil {
+		// Process is already reaped and readerStop is closed, so reader exits promptly.
+		<-w.readerDone
+		w.readerDone = nil
+	}
+	w.lines = nil
 	w.loadedPack = ""
 }
 
@@ -275,9 +324,32 @@ func (w *Worker) ensureStartedLocked(ctx context.Context) error {
 		_ = stdin.Close()
 		return fmt.Errorf("%w: start: %v", ErrWorkerFailed, err)
 	}
+
+	lines := make(chan workerLineResult, 1)
+	readerStop := make(chan struct{})
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		defer close(lines)
+		br := bufio.NewReaderSize(stdout, 64*1024)
+		for {
+			line, rerr := media.ReadLineBounded(br, maxWorkerLineBytes, false)
+			select {
+			case lines <- workerLineResult{line: line, err: rerr}:
+			case <-readerStop:
+				return
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+
 	w.cmd = cmd
 	w.stdin = stdin
-	w.stdout = bufio.NewReaderSize(stdout, 64*1024)
+	w.lines = lines
+	w.readerStop = readerStop
+	w.readerDone = readerDone
 	w.backend = sel.backend
 	w.simd = sel.simd
 	w.loadedPack = ""
@@ -295,24 +367,17 @@ func (w *Worker) roundTripLocked(ctx context.Context, payload any, timeout time.
 		return workerResponse{}, fmt.Errorf("%w: write: %v", ErrWorkerFailed, err)
 	}
 
-	type readResult struct {
-		line []byte
-		err  error
-	}
-	ch := make(chan readResult, 1)
-	reader := w.stdout
-	go func() {
-		line, rerr := readLineBounded(reader, maxWorkerLineBytes)
-		ch <- readResult{line, rerr}
-	}()
-
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
-	case res := <-ch:
-		if res.err != nil {
+	case res, ok := <-w.lines:
+		if !ok || res.err != nil {
+			rerr := res.err
+			if rerr == nil {
+				rerr = io.EOF
+			}
 			w.stopLocked()
-			return workerResponse{}, fmt.Errorf("%w: read: %v", ErrWorkerFailed, res.err)
+			return workerResponse{}, fmt.Errorf("%w: read: %v", ErrWorkerFailed, rerr)
 		}
 		var resp workerResponse
 		if err := json.Unmarshal(res.line, &resp); err != nil {
@@ -332,29 +397,66 @@ func (w *Worker) roundTripLocked(ctx context.Context, payload any, timeout time.
 	}
 }
 
-func readLineBounded(r *bufio.Reader, limit int) ([]byte, error) {
-	var out []byte
-	for {
-		frag, isPrefix, err := r.ReadLine()
-		if err != nil {
-			return nil, err
-		}
-		if len(out)+len(frag) > limit {
-			return nil, errors.New("worker response exceeds size limit")
-		}
-		out = append(out, frag...)
-		if !isPrefix {
-			return out, nil
-		}
-	}
-}
-
 // TranslateBatch ensures packID is loaded and translates items in one worker call.
-// Retries once on transient worker crash before surfacing an error.
+// Repeated normalized texts are served from an in-memory bounded LRU cache without
+// invoking the NMT subprocess. Retries once on transient worker crash.
 func (w *Worker) TranslateBatch(ctx context.Context, packID, modelPath, srcVocabPath, trgVocabPath string, items []BatchItem) ([]BatchItem, error) {
 	if len(items) == 0 {
 		return nil, nil
 	}
+
+	out := make([]BatchItem, len(items))
+	var pending []BatchItem
+	pendingNorms := make([]string, 0, len(items))
+	pendingIdxByNorm := make(map[string][]int, len(items))
+
+	for i, it := range items {
+		out[i].Key = it.Key
+		norm := normalizeCueText(it.Text)
+		if norm == "" {
+			continue
+		}
+		if w.memo != nil {
+			if cached, ok := w.memo.get(textMemoKey{packID: packID, modelPath: modelPath, text: norm}); ok {
+				out[i].Text = cached
+				continue
+			}
+		}
+		if _, dup := pendingIdxByNorm[norm]; !dup {
+			pending = append(pending, it)
+			pendingNorms = append(pendingNorms, norm)
+		}
+		pendingIdxByNorm[norm] = append(pendingIdxByNorm[norm], i)
+	}
+	if len(pending) == 0 {
+		return out, nil
+	}
+
+	translated, err := w.translateUncached(ctx, packID, modelPath, srcVocabPath, trgVocabPath, pending)
+	if err != nil {
+		return nil, err
+	}
+	byKey := make(map[string]string, len(translated))
+	for _, r := range translated {
+		byKey[r.Key] = r.Text
+	}
+	for i, reqItem := range pending {
+		text, ok := byKey[reqItem.Key]
+		if !ok && i < len(translated) {
+			text = translated[i].Text
+		}
+		norm := pendingNorms[i]
+		if w.memo != nil && text != "" {
+			w.memo.put(textMemoKey{packID: packID, modelPath: modelPath, text: norm}, text)
+		}
+		for _, outIdx := range pendingIdxByNorm[norm] {
+			out[outIdx].Text = text
+		}
+	}
+	return out, nil
+}
+
+func (w *Worker) translateUncached(ctx context.Context, packID, modelPath, srcVocabPath, trgVocabPath string, items []BatchItem) ([]BatchItem, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
@@ -412,6 +514,9 @@ func (w *Worker) TranslateBatch(ctx context.Context, packID, modelPath, srcVocab
 
 // UnloadIfLoaded releases the loaded model when packID matches (or packID == "").
 func (w *Worker) UnloadIfLoaded(packID string) {
+	if w.memo != nil {
+		w.memo.clearPack(packID)
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.cmd == nil {

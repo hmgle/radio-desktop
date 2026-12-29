@@ -3,18 +3,18 @@ package speech
 import (
 	"bufio"
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"unsafe"
+
+	"radio-desktop/internal/media"
 )
 
 const (
@@ -45,8 +45,6 @@ func defaultWorkerCommand(args ...string) (*exec.Cmd, error) {
 // On macOS packaged bundles (.app/Contents/MacOS/radio-desktop), it prefers
 // the dedicated signed helper at Contents/Resources/bin/radio-speech-worker so
 // the main GUI executable keeps strict Hardened Runtime library validation.
-// On Linux, Windows, and macOS development runs without the helper, it falls
-// back to self-executing with WorkerFlag.
 func buildWorkerCommandFor(goos, exePath string, args ...string) (*exec.Cmd, error) {
 	var cmd *exec.Cmd
 	if goos == "darwin" {
@@ -64,20 +62,13 @@ func buildWorkerCommandFor(goos, exePath string, args ...string) (*exec.Cmd, err
 	return cmd, nil
 }
 
-// sanitizeWorkerEnv strips parent-only automation hooks (such as MYGO_AUTOMATION)
-// so self-executed speech workers never try to bind the GUI's automation socket
-// or emit spurious init diagnostics on stderr.
 func sanitizeWorkerEnv(environ []string) []string {
 	out := make([]string, 0, len(environ))
 	for _, entry := range environ {
-		key := entry
-		if eq := strings.IndexByte(entry, '='); eq >= 0 {
-			key = entry[:eq]
+		key, _, _ := strings.Cut(entry, "=")
+		if !strings.EqualFold(key, "MYGO_AUTOMATION") {
+			out = append(out, entry)
 		}
-		if strings.EqualFold(key, "MYGO_AUTOMATION") {
-			continue
-		}
-		out = append(out, entry)
 	}
 	return out
 }
@@ -107,10 +98,6 @@ func bundledMacOSHelperPath(exePath string) string {
 }
 
 // RunWorkerMain executes the isolated native sherpa-onnx worker CLI.
-// Supported invocations:
-//
-//	--check-runtime <runtimeDir>
-//	--chunks <jsonConfig>
 func RunWorkerMain(args []string) int {
 	if err := runWorkerCLI(args, os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
@@ -129,19 +116,15 @@ func runWorkerCLI(args []string, stdin io.Reader, stdout io.Writer) error {
 		if err != nil {
 			return err
 		}
-		ver := strings.TrimSpace(copyCString(api.getVersionStr()))
-		_, err = fmt.Fprintln(stdout, ver)
+		_, err = fmt.Fprintln(stdout, strings.TrimSpace(copyCString(api.getVersionStr())))
 		return err
-	case "--chunks":
+	case "--chunks", "--live":
 		var cfg nativeWorkerConfig
 		if err := json.Unmarshal([]byte(args[1]), &cfg); err != nil {
 			return fmt.Errorf("invalid speech worker config: %w", err)
 		}
-		return runNativeChunks(context.Background(), cfg, stdin, stdout)
-	case "--live":
-		var cfg nativeWorkerConfig
-		if err := json.Unmarshal([]byte(args[1]), &cfg); err != nil {
-			return fmt.Errorf("invalid speech worker config: %w", err)
+		if args[0] == "--chunks" {
+			return runNativeChunks(context.Background(), cfg, stdin, stdout)
 		}
 		return runNativeLive(context.Background(), cfg, stdin, stdout)
 	default:
@@ -149,22 +132,10 @@ func runWorkerCLI(args []string, stdin io.Reader, stdout io.Writer) error {
 	}
 }
 
-type chunkRequest struct {
-	Path        string `json:"path"`
-	ClipStartMs *int64 `json:"clip_start_ms,omitempty"`
-	ClipEndMs   *int64 `json:"clip_end_ms,omitempty"`
-}
-
-func runNativeChunks(ctx context.Context, cfg nativeWorkerConfig, stdin io.Reader, stdout io.Writer) error {
-	eng, err := newNativeEngine(ctx, cfg)
-	if err != nil {
-		return err
-	}
-	defer eng.close()
-
-	emit := func(ev workerEvent) error {
+func newEventEmitter(epoch uint64, stdout io.Writer) func(workerEvent) error {
+	return func(ev workerEvent) error {
 		ev.V = 1
-		ev.Epoch = cfg.Epoch
+		ev.Epoch = epoch
 		raw, err := json.Marshal(ev)
 		if err != nil {
 			return err
@@ -180,14 +151,32 @@ func runNativeChunks(ctx context.Context, cfg nativeWorkerConfig, stdin io.Reade
 		_, err = stdout.Write(raw)
 		return err
 	}
+}
 
+type chunkRequest struct {
+	Path        string `json:"path,omitempty"`
+	PCMSamples  int    `json:"pcm_samples,omitempty"`
+	ClipStartMs *int64 `json:"clip_start_ms,omitempty"`
+	ClipEndMs   *int64 `json:"clip_end_ms,omitempty"`
+}
+
+func runNativeChunks(ctx context.Context, cfg nativeWorkerConfig, stdin io.Reader, stdout io.Writer) error {
+	eng, err := newNativeEngine(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer eng.close()
+
+	emit := newEventEmitter(cfg.Epoch, stdout)
 	if err := emit(workerEvent{Type: "ready"}); err != nil {
 		return err
 	}
 
-	br := bufio.NewReaderSize(stdin, 8192)
+	br := bufio.NewReaderSize(stdin, 64*1024)
+	var rawBuf []byte
+	var pcmBuf []float32
 	for {
-		line, err := readBoundedLine(br, maxChunkRequestBytes)
+		line, err := media.ReadLineBounded(br, maxChunkRequestBytes, false)
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				return nil
@@ -202,21 +191,37 @@ func runNativeChunks(ctx context.Context, cfg nativeWorkerConfig, stdin io.Reade
 		if err := json.Unmarshal([]byte(trimmed), &req); err != nil {
 			return fmt.Errorf("invalid chunk request: %w", err)
 		}
-		if req.Path == "" {
+
+		var pcm []float32
+		if req.PCMSamples > 0 {
+			byteLen := int64(req.PCMSamples) * 4
+			if byteLen > maxPCMChunkBytes {
+				return errors.New("oversized PCM chunk")
+			}
+			if cap(rawBuf) < int(byteLen) {
+				rawBuf = make([]byte, byteLen)
+			}
+			raw := rawBuf[:byteLen]
+			if _, err := io.ReadFull(br, raw); err != nil {
+				return err
+			}
+			var ok bool
+			pcmBuf, ok = media.LEBytesToFloat32s(pcmBuf, raw)
+			if !ok {
+				return errors.New("invalid PCM sample")
+			}
+			pcm = pcmBuf
+		} else if req.Path != "" {
+			pcm, err = readPCMFloat32File(req.Path)
+			if err != nil {
+				return err
+			}
+		} else {
 			return errors.New("missing chunk path")
 		}
-		info, err := os.Stat(req.Path)
-		if err != nil {
-			return err
-		}
-		if info.Size() > maxPCMChunkBytes {
-			return errors.New("oversized PCM chunk")
-		}
-		if info.Size()%4 != 0 {
-			return errors.New("truncated PCM sample")
-		}
+
 		eng.api.vadReset(eng.vad)
-		if err := processPCMFile(eng, req.Path, req.ClipStartMs, req.ClipEndMs, emit); err != nil {
+		if err := processPCMSamples(eng, pcm, req.ClipStartMs, req.ClipEndMs, emit); err != nil {
 			return err
 		}
 	}
@@ -250,24 +255,14 @@ func readPCMFloat32File(pcmPath string) ([]float32, error) {
 	if len(raw)%4 != 0 {
 		return nil, errors.New("truncated PCM sample")
 	}
-	nSamples := len(raw) / 4
-	pcm := make([]float32, nSamples)
-	for i := range nSamples {
-		v := math.Float32frombits(binary.LittleEndian.Uint32(raw[i*4 : i*4+4]))
-		if v-v != 0 {
-			return nil, errors.New("invalid PCM sample")
-		}
-		pcm[i] = v
+	pcm, ok := media.LEBytesToFloat32s(nil, raw)
+	if !ok {
+		return nil, errors.New("invalid PCM sample")
 	}
 	return pcm, nil
 }
 
-func processPCMFile(
-	eng *nativeEngine,
-	pcmPath string,
-	clipStartMs, clipEndMs *int64,
-	emit func(workerEvent) error,
-) error {
+func processPCMFile(eng *nativeEngine, pcmPath string, clipStartMs, clipEndMs *int64, emit func(workerEvent) error) error {
 	pcm, err := readPCMFloat32File(pcmPath)
 	if err != nil {
 		return err
@@ -326,18 +321,13 @@ func processPCMSamples(
 			segEnd := start + int64(n)
 
 			if eng.vadPadSamples > 0 {
-				// Clamp core segment to actual PCM length (stripping 512-frame EOF zero-pad)
-				// and to [clipLo, clipHi) when progressive window clipping is active.
 				coreStart := max(int64(0), start, prevCoreEnd)
 				coreEnd := min(pcmLen, segEnd)
 				if hasClip {
 					coreStart = max(coreStart, clipLo)
 					coreEnd = min(coreEnd, clipHi)
 				}
-				if coreEnd <= coreStart {
-					continue
-				}
-				if isAllZeroSamples(pcm[coreStart:coreEnd]) {
+				if coreEnd <= coreStart || isAllZeroSamples(pcm[coreStart:coreEnd]) {
 					continue
 				}
 				cores = append(cores, collectedVADCore{start: coreStart, end: coreEnd})
@@ -345,8 +335,6 @@ func processPCMSamples(
 				continue
 			}
 
-			// Non-padded path (non-default models and synthetic unit tests):
-			// preserve VAD's returned sample buffer directly.
 			if hasClip {
 				effStart := max(start, clipLo)
 				effEnd := min(segEnd, clipHi)
@@ -354,8 +342,7 @@ func processPCMSamples(
 					continue
 				}
 				rawSamples = rawSamples[effStart-start : effEnd-start]
-				start = effStart
-				segEnd = effEnd
+				start, segEnd = effStart, effEnd
 			}
 			if isAllZeroSamples(rawSamples) {
 				continue
@@ -364,20 +351,22 @@ func processPCMSamples(
 		}
 	}
 
-	frame := make([]float32, nativeVADWindow)
-	for pos := 0; pos < len(pcm); pos += nativeVADWindow {
-		nSamples := copy(frame, pcm[pos:])
-		for i := nSamples; i < nativeVADWindow; i++ {
-			frame[i] = 0
-		}
-		eng.api.vadAcceptWaveform(eng.vad, &frame[0], nativeVADWindow)
+	// Pass full 512-sample windows directly without copying; zero-pad only a partial tail.
+	fullEnd := len(pcm) - (len(pcm) % nativeVADWindow)
+	for pos := 0; pos < fullEnd; pos += nativeVADWindow {
+		eng.api.vadAcceptWaveform(eng.vad, &pcm[pos], nativeVADWindow)
+		collect()
+	}
+	if fullEnd < len(pcm) {
+		var tail [nativeVADWindow]float32
+		copy(tail[:], pcm[fullEnd:])
+		eng.api.vadAcceptWaveform(eng.vad, &tail[0], nativeVADWindow)
 		collect()
 	}
 	eng.api.vadFlush(eng.vad)
 	collect()
 
-	minBound := int64(0)
-	maxBound := pcmLen
+	minBound, maxBound := int64(0), pcmLen
 	if hasClip {
 		minBound = max(minBound, clipLo)
 		maxBound = min(maxBound, clipHi)
@@ -387,8 +376,7 @@ func processPCMSamples(
 	const maxSliceSamples = nativeMaxSliceSecs * nativeSampleRate
 
 	for i, core := range cores {
-		start := core.start
-		samples := core.samples
+		start, samples := core.start, core.samples
 		if eng.vadPadSamples > 0 {
 			leftLimit := minBound
 			if i > 0 {
@@ -405,8 +393,7 @@ func processPCMSamples(
 			if extEnd <= extStart {
 				continue
 			}
-			start = extStart
-			samples = pcm[extStart:extEnd]
+			start, samples = extStart, pcm[extStart:extEnd]
 		}
 
 		for cut := 0; cut < len(samples); cut += maxSliceSamples {
@@ -431,7 +418,6 @@ func processPCMSamples(
 					EndMs:   seg.EndMs,
 					Text:    seg.Text,
 					Words:   seg.Words,
-					LagMs:   0,
 				}); err != nil {
 					return err
 				}

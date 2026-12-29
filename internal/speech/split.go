@@ -2,6 +2,7 @@ package speech
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -570,16 +571,7 @@ func adaptivePauseThresholdMs(tokMs []int64) int64 {
 	if len(steps) == 0 {
 		return splitMinPauseMs
 	}
-	// Insertion sort on small token slice avoids extra imports and allocations.
-	for i := 1; i < len(steps); i++ {
-		v := steps[i]
-		j := i - 1
-		for j >= 0 && steps[j] > v {
-			steps[j+1] = steps[j]
-			j--
-		}
-		steps[j+1] = v
-	}
+	slices.Sort(steps)
 	median := steps[len(steps)/2]
 	return max(int64(splitMinPauseMs), median+splitPauseMarginMs)
 }

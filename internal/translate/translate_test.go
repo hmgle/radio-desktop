@@ -513,3 +513,119 @@ func TestDownloadWithResume416RangeValidationAndRetry(t *testing.T) {
 		}
 	})
 }
+
+func TestSelectWorkerBinaryProbeCacheAndMemoization(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX sh mock worker test")
+	}
+	dir := t.TempDir()
+	probeCountFile := filepath.Join(dir, "probe.count")
+	translateCountFile := filepath.Join(dir, "translate.count")
+	mockBin := filepath.Join(dir, "mock-worker.sh")
+	script := `#!/bin/sh
+if [ "$1" = "--probe" ]; then
+  echo x >> "` + probeCountFile + `"
+  echo '{"ok":true,"version":"1","backend":"scalar","simdCompiled":false,"vocabMode":"full"}'
+  exit 0
+fi
+while IFS= read -r line; do
+  case "$line" in
+    *'"op":"load"'*)
+      echo '{"ok":true,"backend":"scalar","packId":"en-zh"}'
+      ;;
+    *'"op":"translate"'*)
+      echo x >> "` + translateCountFile + `"
+      req=$(echo "$line" | sed -n 's/.*"reqId":"\([^"]*\)".*/\1/p')
+      echo "{\"ok\":true,\"reqId\":\"$req\",\"packId\":\"en-zh\",\"items\":[{\"key\":\"k1\",\"text\":\"好的\"}]}"
+      ;;
+    *'"op":"shutdown"'*)
+      echo '{"ok":true}'
+      exit 0
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(mockBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RADIO_TRANSLATE_WORKER", mockBin)
+
+	// 1. selectWorkerBinary caches --probe across repeated calls.
+	for range 5 {
+		sel, err := selectWorkerBinary(context.Background())
+		if err != nil || sel.path != mockBin || sel.backend != "scalar" {
+			t.Fatalf("selectWorkerBinary unexpected: sel=%+v err=%v", sel, err)
+		}
+	}
+	rawCount, err := os.ReadFile(probeCountFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(strings.Split(strings.TrimSpace(string(rawCount)), "\n")); got != 1 {
+		t.Fatalf("expected 1 --probe execution across 5 calls, got %d", got)
+	}
+
+	// 2. Worker.TranslateBatch deduplicates in-batch and serves repeats from LRU memo cache.
+	w := NewWorker()
+	defer w.Close()
+	out1, err := w.TranslateBatch(context.Background(), PackEnZh, "m1", "s1", "t1", []BatchItem{
+		{Key: "k1", Text: "Yeah."},
+		{Key: "k2", Text: "  Yeah.  "},
+	})
+	if err != nil || len(out1) != 2 || out1[0].Text != "好的" || out1[1].Text != "好的" {
+		t.Fatalf("first batch unexpected: out=%+v err=%v", out1, err)
+	}
+	out2, err := w.TranslateBatch(context.Background(), PackEnZh, "m1", "s1", "t1", []BatchItem{
+		{Key: "k3", Text: "Yeah."},
+	})
+	if err != nil || len(out2) != 1 || out2[0].Text != "好的" {
+		t.Fatalf("second memoized batch unexpected: out=%+v err=%v", out2, err)
+	}
+	tCountRaw, err := os.ReadFile(translateCountFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(strings.Split(strings.TrimSpace(string(tCountRaw)), "\n")); got != 1 {
+		t.Fatalf("expected 1 worker translate call across duplicate+repeat batches, got %d", got)
+	}
+}
+
+func BenchmarkSelectWorkerBinaryCached(b *testing.B) {
+	if runtime.GOOS == "windows" {
+		b.Skip("POSIX sh mock worker")
+	}
+	mockBin := filepath.Join(b.TempDir(), "mock-worker.sh")
+	script := "#!/bin/sh\necho '{\"ok\":true,\"version\":\"1\",\"backend\":\"scalar\",\"simdCompiled\":false,\"vocabMode\":\"full\"}'\n"
+	if err := os.WriteFile(mockBin, []byte(script), 0o755); err != nil {
+		b.Fatal(err)
+	}
+	b.Setenv("RADIO_TRANSLATE_WORKER", mockBin)
+	if _, err := selectWorkerBinary(context.Background()); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := selectWorkerBinary(context.Background()); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkTranslateBatchMemoHit(b *testing.B) {
+	w := NewWorker()
+	defer w.Close()
+	w.memo.put(textMemoKey{packID: PackEnZh, modelPath: "m", text: "Thank you."}, "谢谢。")
+	items := []BatchItem{
+		{Key: "k1", Text: "Thank you."},
+		{Key: "k2", Text: "  Thank  you. "},
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		out, err := w.TranslateBatch(context.Background(), PackEnZh, "m", "s", "t", items)
+		if err != nil || len(out) != 2 || out[0].Text != "谢谢。" {
+			b.Fatalf("unexpected: out=%+v err=%v", out, err)
+		}
+	}
+}

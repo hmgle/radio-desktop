@@ -1,6 +1,7 @@
 package translate
 
 import (
+	"container/list"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -18,16 +19,28 @@ import (
 const (
 	translationCacheVersion = 2
 	maxTranslationCacheSize = 16 << 20 // 16 MiB
+	maxTextMemoEntries      = 4096
 )
 
-var cacheWriteMu sync.Mutex
+var (
+	cacheWriteMu    sync.Mutex
+	lastSavedDigest = map[string]savedDigest{}
+)
+
+type savedDigest struct {
+	hash [32]byte
+	size int64
+}
+
+func normalizeCueText(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
 
 // CueKey returns a stable per-cue identity key derived from timing and
 // normalized cue text so incremental ASR and subtitle edits never map stale
 // translations onto changed source lines.
 func CueKey(cue model.PodcastTranscriptCue) string {
-	norm := strings.Join(strings.Fields(cue.Text), " ")
-	raw := fmt.Sprintf("%d|%d|%s", cue.StartMs, cue.EndMs, norm)
+	raw := fmt.Sprintf("%d|%d|%s", cue.StartMs, cue.EndMs, normalizeCueText(cue.Text))
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:8])
 }
@@ -77,12 +90,11 @@ func parseCacheFileName(name string) (itemHash, packID string, ok bool) {
 	if dot != 64 {
 		return "", "", false
 	}
-	itemHash = stem[:dot]
-	packID = stem[dot+1:]
+	itemHash, packID = stem[:dot], stem[dot+1:]
 	if !ValidatePackID(packID) {
 		return "", "", false
 	}
-	for i := 0; i < len(itemHash); i++ {
+	for i := range len(itemHash) {
 		c := itemHash[i]
 		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
 			return "", "", false
@@ -121,8 +133,7 @@ func LoadCache(dataDir, itemID, packID string, media model.PodcastEpisodeMedia) 
 	}
 	sanMedia := SanitizeCacheMedia(media, nil)
 	wantModelVer := packModelVersion(packID)
-	p := CachePath(dataDir, itemID, packID)
-	f, err := os.Open(p)
+	f, err := os.Open(CachePath(dataDir, itemID, packID))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, false, nil
@@ -167,10 +178,6 @@ func SaveCacheIf(dataDir, itemID, packID string, media model.PodcastEpisodeMedia
 		return nil
 	}
 
-	dir := CacheDir(dataDir)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
 	cp := make(map[string]string, len(entries))
 	for k, v := range entries {
 		if k != "" && v != "" {
@@ -190,7 +197,19 @@ func SaveCacheIf(dataDir, itemID, packID string, media model.PodcastEpisodeMedia
 	if err != nil {
 		return err
 	}
+
 	dest := CachePath(dataDir, itemID, packID)
+	sum := savedDigest{hash: sha256.Sum256(data), size: int64(len(data))}
+	if prev, ok := lastSavedDigest[dest]; ok && prev == sum {
+		if info, serr := os.Stat(dest); serr == nil && info.Size() == sum.size {
+			return nil
+		}
+	}
+
+	dir := CacheDir(dataDir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
 	tmp, err := os.CreateTemp(dir, ".trans-*.tmp")
 	if err != nil {
 		return err
@@ -209,6 +228,7 @@ func SaveCacheIf(dataDir, itemID, packID string, media model.PodcastEpisodeMedia
 		_ = os.Remove(tmpPath)
 		return err
 	}
+	lastSavedDigest[dest] = sum
 	return nil
 }
 
@@ -223,6 +243,7 @@ func RemoveItemCaches(dataDir, itemID string) error {
 	var firstErr error
 	for _, packID := range []string{PackEnZh, PackZhEn} {
 		p := CachePath(dataDir, itemID, packID)
+		delete(lastSavedDigest, p)
 		if err := os.Remove(p); err != nil && !os.IsNotExist(err) && firstErr == nil {
 			firstErr = err
 		}
@@ -230,51 +251,11 @@ func RemoveItemCaches(dataDir, itemID string) error {
 	return firstErr
 }
 
-// CacheStats returns total and reclaimable counts and bytes for managed
-// translation caches under <dataDir>/podcasts/translations/.
-func CacheStats(dataDir string, protectedItemIDs ...string) (totalCount int, totalBytes int64, reclaimCount int, reclaimBytes int64) {
-	entries, err := os.ReadDir(CacheDir(dataDir))
-	if err != nil {
-		return 0, 0, 0, 0
-	}
-	protected := make(map[string]bool, len(protectedItemIDs))
-	for _, id := range protectedItemIDs {
-		if id != "" {
-			protected[itemIDHash(id)] = true
-		}
-	}
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		hash, _, ok := parseCacheFileName(entry.Name())
-		if !ok {
-			continue
-		}
-		info, err := entry.Info()
-		if err != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		sz := info.Size()
-		totalCount++
-		totalBytes += sz
-		if !protected[hash] {
-			reclaimCount++
-			reclaimBytes += sz
-		}
-	}
-	return totalCount, totalBytes, reclaimCount, reclaimBytes
-}
-
-// CleanupCache removes managed translation cache files excluding protectedItemIDs.
-func CleanupCache(dataDir string, protectedItemIDs ...string) (removed int, freedBytes int64, skipped int, firstErr error) {
-	cacheWriteMu.Lock()
-	defer cacheWriteMu.Unlock()
-
+func walkManagedCaches(dataDir string, protectedItemIDs []string, fn func(path string, sz int64, protected bool)) {
 	dir := CacheDir(dataDir)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return 0, 0, 0, nil
+		return
 	}
 	protected := make(map[string]bool, len(protectedItemIDs))
 	for _, id := range protectedItemIDs {
@@ -291,25 +272,116 @@ func CleanupCache(dataDir string, protectedItemIDs ...string) (removed int, free
 		if !ok {
 			continue
 		}
-		if protected[hash] {
-			skipped++
-			continue
-		}
 		info, err := entry.Info()
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		if err := os.Remove(filepath.Join(dir, name)); err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-			if firstErr == nil {
+		fn(filepath.Join(dir, name), info.Size(), protected[hash])
+	}
+}
+
+// CacheStats returns total and reclaimable counts and bytes for managed
+// translation caches under <dataDir>/podcasts/translations/.
+func CacheStats(dataDir string, protectedItemIDs ...string) (totalCount int, totalBytes int64, reclaimCount int, reclaimBytes int64) {
+	walkManagedCaches(dataDir, protectedItemIDs, func(_ string, sz int64, isProtected bool) {
+		totalCount++
+		totalBytes += sz
+		if !isProtected {
+			reclaimCount++
+			reclaimBytes += sz
+		}
+	})
+	return totalCount, totalBytes, reclaimCount, reclaimBytes
+}
+
+// CleanupCache removes managed translation cache files excluding protectedItemIDs.
+func CleanupCache(dataDir string, protectedItemIDs ...string) (removed int, freedBytes int64, skipped int, firstErr error) {
+	cacheWriteMu.Lock()
+	defer cacheWriteMu.Unlock()
+
+	walkManagedCaches(dataDir, protectedItemIDs, func(fullPath string, sz int64, isProtected bool) {
+		if isProtected {
+			skipped++
+			return
+		}
+		delete(lastSavedDigest, fullPath)
+		if err := os.Remove(fullPath); err != nil {
+			if !os.IsNotExist(err) && firstErr == nil {
 				firstErr = err
 			}
-			continue
+			return
 		}
 		removed++
-		freedBytes += info.Size()
-	}
+		freedBytes += sz
+	})
 	return removed, freedBytes, skipped, firstErr
+}
+
+// textMemoCache is a bounded LRU cache mapping (packID, modelPath, normalizedText)
+// to translated output so repeated utterances skip NMT subprocess round-trips.
+type textMemoKey struct {
+	packID    string
+	modelPath string
+	text      string
+}
+
+type textMemoEntry struct {
+	key textMemoKey
+	val string
+}
+
+type textMemoCache struct {
+	mu    sync.Mutex
+	max   int
+	items map[textMemoKey]*list.Element
+	order *list.List
+}
+
+func newTextMemoCache(maxEntries int) *textMemoCache {
+	return &textMemoCache{
+		max:   maxEntries,
+		items: make(map[textMemoKey]*list.Element, min(maxEntries, 256)),
+		order: list.New(),
+	}
+}
+
+func (c *textMemoCache) get(k textMemoKey) (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.items[k]; ok {
+		c.order.MoveToFront(el)
+		return el.Value.(*textMemoEntry).val, true
+	}
+	return "", false
+}
+
+func (c *textMemoCache) put(k textMemoKey, val string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.items[k]; ok {
+		el.Value.(*textMemoEntry).val = val
+		c.order.MoveToFront(el)
+		return
+	}
+	el := c.order.PushFront(&textMemoEntry{key: k, val: val})
+	c.items[k] = el
+	for len(c.items) > c.max {
+		back := c.order.Back()
+		if back == nil {
+			break
+		}
+		c.order.Remove(back)
+		delete(c.items, back.Value.(*textMemoEntry).key)
+	}
+}
+
+func (c *textMemoCache) clearPack(packID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k, el := range c.items {
+		if packID == "" || k.packID == packID {
+			c.order.Remove(el)
+			delete(c.items, k)
+		}
+	}
 }

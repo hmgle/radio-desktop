@@ -12,9 +12,12 @@ import (
 	"testing"
 )
 
-func readPCMFile(t *testing.T, path string) []float32 {
+func readChunkPCM(t *testing.T, ch *DecodedChunk) []float32 {
 	t.Helper()
-	raw, err := os.ReadFile(path)
+	if len(ch.Samples) > 0 {
+		return ch.Samples
+	}
+	raw, err := os.ReadFile(ch.Path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +60,7 @@ func TestInvariantC1_ForwardSkipOvershootPreservesAlignment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DecodeWindow 1: %v", err)
 	}
-	defer os.Remove(c1.Path)
+	defer c1.Close()
 
 	// Window 2: forward-skip within maxForwardSkip (2s) to 1500ms (sample 24000),
 	// which is not a multiple of the 4096-sample scratch buffer (24000 % 4096 == 3520),
@@ -66,11 +69,11 @@ func TestInvariantC1_ForwardSkipOvershootPreservesAlignment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DecodeWindow 2: %v", err)
 	}
-	defer os.Remove(c2.Path)
+	defer c2.Close()
 	if c2.ReachedEOF {
 		t.Fatalf("unexpected EOF on middle window")
 	}
-	s2 := readPCMFile(t, c2.Path)
+	s2 := readChunkPCM(t, c2)
 	if len(s2) != 8000 {
 		t.Fatalf("window 2 len = %d, want 8000", len(s2))
 	}
@@ -87,16 +90,11 @@ func TestInvariantC1_ForwardSkipOvershootPreservesAlignment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DecodeWindow 3: %v", err)
 	}
-	if c3.Path != "" {
-		defer os.Remove(c3.Path)
-	}
+	defer c3.Close()
 	if !c3.ReachedEOF {
 		t.Fatalf("expected ReachedEOF=true on tail window")
 	}
-	if c3.Path == "" {
-		t.Fatalf("C1 tail truncation detected: returned empty PCM instead of final 1600 samples")
-	}
-	s3 := readPCMFile(t, c3.Path)
+	s3 := readChunkPCM(t, c3)
 	if len(s3) != 1600 {
 		t.Fatalf("tail window len = %d, want 1600", len(s3))
 	}

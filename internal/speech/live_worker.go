@@ -4,13 +4,14 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"io"
 	"math"
 	"strings"
 	"unicode"
 	"unsafe"
+
+	"radio-desktop/internal/media"
 )
 
 const (
@@ -56,9 +57,7 @@ func EncodeFramedPCM(startSample16k uint64, samples []float32, dst []byte) []byt
 	}
 	binary.LittleEndian.PutUint64(dst[0:8], startSample16k)
 	binary.LittleEndian.PutUint32(dst[8:12], uint32(len(samples)))
-	for i, s := range samples {
-		binary.LittleEndian.PutUint32(dst[framedHeaderSize+i*4:], math.Float32bits(s))
-	}
+	media.Float32sToLEBytes(dst[framedHeaderSize:], samples, false)
 	return dst
 }
 
@@ -148,8 +147,7 @@ type liveStreamProcessor struct {
 	expectedSample   int64
 	vadBaseSample    int64
 	pending          []float32
-	preRollStart     int64
-	preRoll          []float32
+	preRoll          *overlapRing
 	overlapPrefix    []float32
 	overlapStart     int64
 	overlapCutEnd    int64
@@ -191,6 +189,7 @@ func newLiveStreamProcessor(
 		forceSegSamples: forceSegSecs * nativeSampleRate,
 		overlapSamples:  overlapMs * nativeSampleRate / 1000,
 		maxSegDurMs:     int64(maxSegSecs) * 1000,
+		preRoll:         newOverlapRing(livePreRollSamples),
 	}
 }
 
@@ -291,8 +290,7 @@ func (p *liveStreamProcessor) flushAndReset(nextStart int64) error {
 	p.vad.Reset()
 	p.resetSpeechBuf()
 	p.clearOverlapPrefix()
-	p.preRoll = p.preRoll[:0]
-	p.preRollStart = nextStart
+	p.preRoll.reset(nextStart)
 	p.vadBaseSample = nextStart
 	p.expectedSample = nextStart
 	p.lastEmittedText = ""
@@ -340,16 +338,10 @@ func (p *liveStreamProcessor) clearOverlapPrefix() {
 }
 
 func (p *liveStreamProcessor) pushPreRoll(winStart int64, win []float32) {
-	if len(p.preRoll) == 0 {
-		p.preRollStart = winStart
+	if p.preRoll.count == 0 {
+		p.preRoll.reset(winStart)
 	}
-	p.preRoll = append(p.preRoll, win...)
-	if len(p.preRoll) > livePreRollSamples {
-		drop := len(p.preRoll) - livePreRollSamples
-		copy(p.preRoll, p.preRoll[drop:])
-		p.preRoll = p.preRoll[:livePreRollSamples]
-		p.preRollStart += int64(drop)
-	}
+	p.preRoll.append(win)
 }
 
 func (p *liveStreamProcessor) processWindow(winStart int64, win []float32) error {
@@ -361,7 +353,7 @@ func (p *liveStreamProcessor) processWindow(winStart int64, win []float32) error
 	if emitted > 0 {
 		p.resetSpeechBuf()
 		p.clearOverlapPrefix()
-		p.preRoll = p.preRoll[:0]
+		p.preRoll.reset(0)
 		return nil
 	}
 	if p.vad.Detected() {
@@ -374,45 +366,31 @@ func (p *liveStreamProcessor) processWindow(winStart int64, win []float32) error
 				p.speechStart = p.overlapStart
 				p.speechBuf = append(p.speechBuf[:0], p.overlapPrefix...)
 				// Include any brief windows between overlapCutEnd and winStart from preRoll.
-				if len(p.preRoll) > 0 {
-					pre := p.preRoll
-					start := p.preRollStart
-					if start < p.overlapCutEnd {
-						trim := int(min(int64(len(pre)), p.overlapCutEnd-start))
-						pre = pre[trim:]
-					}
-					if len(pre) > 0 {
-						p.speechBuf = append(p.speechBuf, pre...)
-					}
+				if p.preRoll.count > 0 {
+					from := max(p.preRoll.startSamp, p.overlapCutEnd)
+					p.speechBuf = p.preRoll.appendFrom(p.speechBuf, from)
 				}
 				p.speechBuf = append(p.speechBuf, win...)
 				p.speechNewSamples = len(win)
 				p.clearOverlapPrefix()
-				p.preRoll = p.preRoll[:0]
-			} else if len(p.preRoll) > 0 {
+				p.preRoll.reset(0)
+			} else if p.preRoll.count > 0 {
 				if err := p.flushPendingTail(); err != nil {
 					return err
 				}
 				p.clearOverlapPrefix()
-				pre := p.preRoll
-				start := p.preRollStart
-				minStart := p.committedEndMs * nativeSampleRate / 1000
-				if start < minStart {
-					trim := int(min(int64(len(pre)), minStart-start))
-					pre = pre[trim:]
-					start += int64(trim)
-				}
-				if len(pre) > 0 {
-					p.speechStart = start
-					p.speechBuf = append(p.speechBuf[:0], pre...)
+				from := max(p.preRoll.startSamp, p.committedEndMs*nativeSampleRate/1000)
+				if p.preRoll.contains(from) && from < p.preRoll.endSamp() {
+					p.speechStart = from
+					p.speechBuf = p.preRoll.appendFrom(p.speechBuf[:0], from)
 					p.speechBuf = append(p.speechBuf, win...)
-					p.speechNewSamples = len(pre) + len(win)
+					p.speechNewSamples = len(p.speechBuf)
 				} else {
 					p.speechStart = winStart
 					p.speechBuf = append(p.speechBuf[:0], win...)
 					p.speechNewSamples = len(win)
 				}
-				p.preRoll = p.preRoll[:0]
+				p.preRoll.reset(0)
 			} else {
 				if err := p.flushPendingTail(); err != nil {
 					return err
@@ -512,7 +490,7 @@ func (p *liveStreamProcessor) forceCut(cutEndSample int64) error {
 		p.clearOverlapPrefix()
 	}
 	p.resetSpeechBuf()
-	p.preRoll = p.preRoll[:0]
+	p.preRoll.reset(cutEndSample)
 	p.vad.Reset()
 	p.vadBaseSample = cutEndSample
 	return nil
@@ -1032,25 +1010,7 @@ func runNativeLive(ctx context.Context, cfg nativeWorkerConfig, stdin io.Reader,
 	}
 	defer eng.close()
 
-	emit := func(ev workerEvent) error {
-		ev.V = 1
-		ev.Epoch = cfg.Epoch
-		raw, err := json.Marshal(ev)
-		if err != nil {
-			return err
-		}
-		if len(raw)+1 > maxProtocolLineBytes && len(ev.Words) > 0 {
-			ev.Words = nil
-			raw, err = json.Marshal(ev)
-			if err != nil {
-				return err
-			}
-		}
-		raw = append(raw, '\n')
-		_, err = stdout.Write(raw)
-		return err
-	}
-
+	emit := newEventEmitter(cfg.Epoch, stdout)
 	if err := emit(workerEvent{Type: "ready"}); err != nil {
 		return err
 	}
@@ -1069,8 +1029,7 @@ func runNativeLive(ctx context.Context, cfg nativeWorkerConfig, stdin io.Reader,
 	var rawBuf []byte
 	var samples []float32
 	for {
-		_, err := io.ReadFull(br, hdr[:])
-		if err != nil {
+		if _, err := io.ReadFull(br, hdr[:]); err != nil {
 			if errors.Is(err, io.EOF) {
 				break
 			}
@@ -1092,19 +1051,8 @@ func runNativeLive(ctx context.Context, cfg nativeWorkerConfig, stdin io.Reader,
 		if _, err := io.ReadFull(br, raw); err != nil {
 			return err
 		}
-		if cap(samples) < int(count) {
-			samples = make([]float32, int(count))
-		}
-		samples = samples[:int(count)]
-		valid := true
-		for i := 0; i < int(count); i++ {
-			v := math.Float32frombits(binary.LittleEndian.Uint32(raw[i*4 : i*4+4]))
-			if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
-				valid = false
-				break
-			}
-			samples[i] = v
-		}
+		var valid bool
+		samples, valid = media.LEBytesToFloat32s(samples, raw)
 		if !valid {
 			if err := emit(workerEvent{Type: "gap"}); err != nil {
 				return err

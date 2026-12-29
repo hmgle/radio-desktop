@@ -2,13 +2,10 @@ package speech
 
 import (
 	"context"
-	"crypto/sha256"
 	_ "embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"radio-desktop/internal/media"
 )
 
 //go:embed models.json
@@ -105,20 +104,6 @@ type StorageUsage struct {
 	TempBytes       int64
 }
 
-func dirRegularBytes(root string) int64 {
-	var total int64
-	_ = filepath.WalkDir(root, func(_ string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !d.Type().IsRegular() {
-			return nil
-		}
-		if info, ierr := d.Info(); ierr == nil {
-			total += info.Size()
-		}
-		return nil
-	})
-	return total
-}
-
 // StorageUsage scans the speech directories without taking exclusive locks.
 func (m *Manager) StorageUsage(cfg Config) StorageUsage {
 	cfg = cfg.normalized()
@@ -127,14 +112,14 @@ func (m *Manager) StorageUsage(cfg Config) StorageUsage {
 	if entries, err := os.ReadDir(root); err == nil {
 		for _, entry := range entries {
 			if entry.IsDir() && strings.HasPrefix(entry.Name(), "runtime") {
-				runtimeBytes += dirRegularBytes(filepath.Join(root, entry.Name()))
+				runtimeBytes += media.DirRegularBytes(filepath.Join(root, entry.Name()))
 			}
 		}
 	}
 	u := StorageUsage{
-		ModelsBytes:  dirRegularBytes(filepath.Join(root, "models")),
+		ModelsBytes:  media.DirRegularBytes(filepath.Join(root, "models")),
 		RuntimeBytes: runtimeBytes,
-		TempBytes:    dirRegularBytes(TempDir(cfg.DataDir)),
+		TempBytes:    media.DirRegularBytes(TempDir(cfg.DataDir)),
 	}
 	if models, err := m.ListModels(cfg); err == nil {
 		for _, item := range models {
@@ -212,7 +197,7 @@ func (c *VerificationCache) validAt(ctx context.Context, filePath string, spec M
 	c.hashes++
 	c.mu.Unlock()
 
-	sum, err := sha256File(ctx, filePath)
+	sum, err := media.SHA256File(ctx, filePath)
 	if err != nil {
 		return false, err
 	}
@@ -244,22 +229,8 @@ func (c *VerificationCache) deletePrefix(prefix string) {
 	c.mu.Unlock()
 }
 
-var sha256BufPool = sync.Pool{
-	New: func() any {
-		b := make([]byte, 1<<20)
-		return &b
-	},
-}
-
 func filePresent(filePath string, spec ModelFile) (bool, error) {
-	info, err := os.Lstat(filePath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, err
-	}
-	return info.Mode().IsRegular() && info.Size() == spec.Size, nil
+	return media.FilePresent(filePath, spec.Size)
 }
 
 func fileValid(ctx context.Context, filePath string, spec ModelFile) (bool, error) {
@@ -270,39 +241,11 @@ func fileValid(ctx context.Context, filePath string, spec ModelFile) (bool, erro
 	if err != nil || !ok {
 		return false, err
 	}
-	sum, err := sha256File(ctx, filePath)
+	sum, err := media.SHA256File(ctx, filePath)
 	if err != nil {
 		return false, err
 	}
 	return sum == spec.SHA256, nil
-}
-
-func sha256File(ctx context.Context, filePath string) (string, error) {
-	f, err := os.Open(filePath)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	bufPtr := sha256BufPool.Get().(*[]byte)
-	defer sha256BufPool.Put(bufPtr)
-	buf := *bufPtr
-	for {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		n, rerr := f.Read(buf)
-		if n > 0 {
-			_, _ = h.Write(buf[:n])
-		}
-		if rerr == io.EOF {
-			break
-		}
-		if rerr != nil {
-			return "", rerr
-		}
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // Manager coordinates runtime setup, model downloads/verification, and
@@ -630,9 +573,6 @@ func buildSubprocessEnv(cfg Config) []string {
 	for _, kv := range raw {
 		k, _, _ := strings.Cut(kv, "=")
 		upper := strings.ToUpper(k)
-		if upper == "UV_EXCLUDE_NEWER" {
-			continue
-		}
 		if stripProxy && (upper == "HTTP_PROXY" || upper == "HTTPS_PROXY" || upper == "ALL_PROXY") {
 			continue
 		}
@@ -694,13 +634,13 @@ func (m *Manager) installModelLocked(
 	if err := os.MkdirAll(RootDir(cfg.DataDir), 0o755); err != nil {
 		return err
 	}
-	if avail, aerr := availableDiskSpace(RootDir(cfg.DataDir)); aerr == nil {
+	if avail, aerr := media.AvailableDiskSpace(RootDir(cfg.DataDir)); aerr == nil {
 		if err := checkSpace(pending, avail); err != nil {
 			return err
 		}
 	}
 
-	client := newDownloadHTTPClient(cfg.Transport)
+	client := media.DownloadHTTPClient(cfg.Transport)
 	doneBefore := totalBytes - pending
 	if onProgress != nil {
 		onProgress(TaskProgress{
@@ -873,24 +813,6 @@ func (m *Manager) verifyModelFiles(ctx context.Context, dataDir, modelID string,
 	return nil
 }
 
-func newDownloadHTTPClient(rt http.RoundTripper) *http.Client {
-	var transport http.RoundTripper
-	if rt != nil {
-		if t, ok := rt.(*http.Transport); ok {
-			cloned := t.Clone()
-			cloned.DisableCompression = true
-			transport = cloned
-		} else {
-			transport = rt
-		}
-	} else {
-		t := http.DefaultTransport.(*http.Transport).Clone()
-		t.DisableCompression = true
-		transport = t
-	}
-	return &http.Client{Transport: transport}
-}
-
 func partialSize(p string) (int64, error) {
 	info, err := os.Lstat(p)
 	if err != nil {
@@ -970,26 +892,28 @@ func candidateURLs(mirror, modelID string, f ModelFile) ([]string, error) {
 	return urls, nil
 }
 
-func installModelFile(ctx context.Context, cfg Config, client *http.Client, modelID string, f ModelFile, onProgress func(have int64)) error {
-	dest := modelFilePath(cfg.DataDir, modelID, f.Path)
-	urls, err := candidateURLs(cfg.ModelMirror, modelID, f)
-	if err != nil {
-		return err
-	}
+func downloadWithMirrorFallback(
+	ctx context.Context,
+	cfg Config,
+	client *http.Client,
+	label, dest string,
+	spec ModelFile,
+	urls []string,
+	onProgress func(have int64),
+) error {
 	var lastErr error
 	var failures []string
 	for _, rawURL := range urls {
-		source := f
+		source := spec
 		source.URL = rawURL
-		part := partialPath(dest)
 		resumed := false
-		if sz, serr := partialSize(part); serr == nil && sz > 0 {
+		if sz, serr := partialSize(partialPath(dest)); serr == nil && sz > 0 {
 			resumed = true
 		}
-		err := downloadModelFile(ctx, cfg, client, modelID, dest, source, onProgress)
-		if resumed && rawURL == f.URL && errors.Is(err, ErrIntegrity) {
+		err := downloadModelFile(ctx, cfg, client, label, dest, source, onProgress)
+		if resumed && rawURL == spec.URL && errors.Is(err, ErrIntegrity) {
 			// A failed mirror may have left a corrupt prefix; retry canonical from scratch once.
-			err = downloadModelFile(ctx, cfg, client, modelID, dest, source, onProgress)
+			err = downloadModelFile(ctx, cfg, client, label, dest, source, onProgress)
 		}
 		if err == nil {
 			return nil
@@ -1004,6 +928,14 @@ func installModelFile(ctx context.Context, cfg Config, client *http.Client, mode
 		lastErr = err
 	}
 	return fmt.Errorf("%w (%s)", lastErr, strings.Join(failures, "; "))
+}
+
+func installModelFile(ctx context.Context, cfg Config, client *http.Client, modelID string, f ModelFile, onProgress func(have int64)) error {
+	urls, err := candidateURLs(cfg.ModelMirror, modelID, f)
+	if err != nil {
+		return err
+	}
+	return downloadWithMirrorFallback(ctx, cfg, client, modelID, modelFilePath(cfg.DataDir, modelID, f.Path), f, urls, onProgress)
 }
 
 func isLocalFSError(err error) bool {
@@ -1041,136 +973,39 @@ func downloadModelFile(ctx context.Context, cfg Config, client *http.Client, mod
 			}
 			return nil
 		}
-		have = 0
+		_ = os.Remove(part)
 	} else if have > spec.Size {
-		have = 0
+		_ = os.Remove(part)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return downloadModelBody(ctx, cfg, client, modelID, dest, part, have, spec, onProgress)
-}
-
-func downloadModelBody(ctx context.Context, cfg Config, client *http.Client, modelID, dest, part string, have int64, spec ModelFile, onProgress func(have int64)) error {
-	dlCtx, dlCancel := context.WithCancel(ctx)
-	defer dlCancel()
-
-	// Stall watchdog cancels dlCtx whenever no bytes arrive for downloadStallTimeout.
-	watchdog := time.AfterFunc(downloadStallTimeout, dlCancel)
-	defer watchdog.Stop()
-
-	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, spec.URL, nil)
+	inlineSHA, err := media.DownloadResumable(ctx, media.DownloadConfig{
+		Client:          client,
+		UserAgent:       cfg.UserAgent,
+		URL:             spec.URL,
+		PartPath:        part,
+		ExpectedSize:    spec.Size,
+		StallTimeout:    downloadStallTimeout,
+		MaxAttempts:     1,
+		ProgressMinStep: 250 * time.Millisecond,
+		CheckSpace: func(need int64) error {
+			if avail, aerr := media.AvailableDiskSpace(filepath.Dir(dest)); aerr == nil {
+				return checkSpace(need, avail)
+			}
+			return nil
+		},
+		ErrTimeout:   errors.New("model download stalled"),
+		ErrIntegrity: ErrIntegrity,
+		OnProgress:   onProgress,
+	})
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", cfg.UserAgent)
-	req.Header.Set("Accept-Encoding", "identity")
-	if have > 0 {
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", have))
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if dlCtx.Err() != nil {
-			return errors.New("model download stalled")
-		}
-		return err
-	}
-	defer resp.Body.Close()
 
-	switch resp.StatusCode {
-	case http.StatusPartialContent:
-		expected := fmt.Sprintf("bytes %d-%d/%d", have, spec.Size-1, spec.Size)
-		if resp.Header.Get("Content-Range") != expected {
-			return fmt.Errorf("invalid Content-Range: %q", resp.Header.Get("Content-Range"))
-		}
-	case http.StatusOK:
-		have = 0
-	default:
-		return fmt.Errorf("unexpected model download status: %d", resp.StatusCode)
-	}
-
-	flags := os.O_CREATE | os.O_WRONLY
-	if have == 0 {
-		flags |= os.O_TRUNC
-	} else {
-		flags |= os.O_APPEND
-	}
-	out, err := os.OpenFile(part, flags, 0o644)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if out != nil {
-			_ = out.Close()
-		}
-	}()
-
-	if avail, aerr := availableDiskSpace(filepath.Dir(dest)); aerr == nil {
-		if err := checkSpace(spec.Size-have, avail); err != nil {
-			return err
-		}
-	}
-
-	buf := make([]byte, 64*1024)
-	var hasher = sha256.New()
-	hashInline := have == 0
-	lastReport := time.Now().Add(-time.Second)
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		watchdog.Reset(downloadStallTimeout)
-		n, rerr := resp.Body.Read(buf)
-		if n > 0 {
-			if have+int64(n) > spec.Size {
-				_ = out.Close()
-				out = nil
-				_ = os.Remove(part)
-				return errors.New("model download exceeds manifest size")
-			}
-			if _, werr := out.Write(buf[:n]); werr != nil {
-				return werr
-			}
-			if hashInline {
-				_, _ = hasher.Write(buf[:n])
-			}
-			have += int64(n)
-			if onProgress != nil && time.Since(lastReport) >= 250*time.Millisecond {
-				onProgress(have)
-				lastReport = time.Now()
-			}
-		}
-		if rerr == io.EOF {
-			break
-		}
-		if rerr != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if dlCtx.Err() != nil {
-				return errors.New("model download stalled")
-			}
-			return rerr
-		}
-	}
-	if err := out.Sync(); err != nil {
-		return err
-	}
-	if err := out.Close(); err != nil {
-		out = nil
-		return err
-	}
-	out = nil
-
-	if have != spec.Size {
-		return fmt.Errorf("model download truncated: %d/%d", have, spec.Size)
-	}
 	var ok bool
-	if hashInline {
-		ok = hex.EncodeToString(hasher.Sum(nil)) == spec.SHA256
+	if inlineSHA != "" {
+		ok = inlineSHA == spec.SHA256
 	} else {
 		ok, err = fileValid(ctx, part, spec)
 		if err != nil {

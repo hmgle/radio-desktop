@@ -21,11 +21,19 @@ import (
 	"time"
 )
 
-func readPCMFloat32(t *testing.T, p string) []float32 {
+func readChunkSamples(t *testing.T, ch *DecodedChunk) []float32 {
 	t.Helper()
-	raw, err := os.ReadFile(p)
+	if len(ch.Samples) > 0 {
+		for i, v := range ch.Samples {
+			if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+				t.Fatalf("non-finite sample at %d", i)
+			}
+		}
+		return ch.Samples
+	}
+	raw, err := os.ReadFile(ch.Path)
 	if err != nil {
-		t.Fatalf("read pcm %s: %v", p, err)
+		t.Fatalf("read pcm %s: %v", ch.Path, err)
 	}
 	if len(raw)%4 != 0 {
 		t.Fatalf("pcm size %d not divisible by 4", len(raw))
@@ -176,7 +184,7 @@ func TestBuiltInDecoderLocalAndRemoteWithoutFFmpeg(t *testing.T) {
 			if c0.DurationMs < 15_900 || c0.ReachedEOF {
 				t.Fatalf("window 0 unexpected duration=%d eof=%v", c0.DurationMs, c0.ReachedEOF)
 			}
-			if r := rms(readPCMFloat32(t, c0.Path)); r < 0.04 {
+			if r := rms(readChunkSamples(t, c0)); r < 0.04 {
 				t.Fatalf("window 0 unexpected silent rms=%f", r)
 			}
 
@@ -276,7 +284,7 @@ func TestBuiltInDecoderLocalAndRemoteWithoutFFmpeg(t *testing.T) {
 			if cJump.DurationMs < 3_900 || cJump.ReachedEOF {
 				t.Fatalf("jump window duration=%d eof=%v", cJump.DurationMs, cJump.ReachedEOF)
 			}
-			if r := rms(readPCMFloat32(t, cJump.Path)); r < 0.04 {
+			if r := rms(readChunkSamples(t, cJump)); r < 0.04 {
 				t.Fatalf("jump window silent rms=%f", r)
 			}
 			// Verify contiguous next window [23s..27s] reuses open stream/cache with minimal extra HTTP traffic.
@@ -481,7 +489,7 @@ func TestBuiltInDecoderFallsBackToFFmpegForUnsupportedFormats(t *testing.T) {
 		t.Fatalf("Opus fallback DecodeWindow: %v", err)
 	}
 	defer chunk.Close()
-	if chunk.DurationMs < 1_900 || rms(readPCMFloat32(t, chunk.Path)) < 0.04 {
+	if chunk.DurationMs < 1_900 || rms(readChunkSamples(t, chunk)) < 0.04 {
 		t.Fatalf("unexpected Opus fallback output: dur=%d", chunk.DurationMs)
 	}
 
@@ -745,7 +753,7 @@ func TestProgressiveOverlapAndAccurateVBRNoTOCSeeking(t *testing.T) {
 
 	assertBandAt := func(t *testing.T, chunk *DecodedChunk, absTimeMs int64) {
 		t.Helper()
-		samples := readPCMFloat32(t, chunk.Path)
+		samples := readChunkSamples(t, chunk)
 		relMs := absTimeMs - chunk.StartMs
 		lo := int((relMs - 200) * targetSampleRate / 1000)
 		hi := int((relMs + 200) * targetSampleRate / 1000)
@@ -914,4 +922,149 @@ func TestReadBodyOnceSuccessDisarmsWatchdogs(t *testing.T) {
 			t.Fatalf("read = %d, %v, aborted = %v", n, err, aborted.Load())
 		}
 	})
+}
+
+func makeSyntheticMP3(numFrames int, withXingTOC bool) []byte {
+	// MPEG1 Layer III, 128 kbps, 44.1 kHz, stereo, no CRC, no padding -> 417 bytes/frame (~26.122ms/frame).
+	const frameSize = 417
+	var frame [frameSize]byte
+	frame[0] = 0xff
+	frame[1] = 0xfb
+	frame[2] = 0x90
+	frame[3] = 0x00
+
+	totalFrames := numFrames
+	if withXingTOC {
+		totalFrames++
+	}
+	out := make([]byte, 0, totalFrames*frameSize)
+	if withXingTOC {
+		var xing [frameSize]byte
+		copy(xing[:4], frame[:4])
+		// MPEG1 stereo sideInfo = 32 bytes -> Xing tag at offset 4 + 32 = 36.
+		copy(xing[36:40], "Xing")
+		binary.BigEndian.PutUint32(xing[40:44], 0x07) // frames + bytes + TOC
+		binary.BigEndian.PutUint32(xing[44:48], uint32(numFrames))
+		binary.BigEndian.PutUint32(xing[48:52], uint32(numFrames*frameSize))
+		for i := range 100 {
+			xing[52+i] = byte(i * 256 / 100)
+		}
+		out = append(out, xing[:]...)
+	}
+	for range numFrames {
+		out = append(out, frame[:]...)
+	}
+	return out
+}
+
+func TestRemoteMP3FastRangeSeekByteReduction(t *testing.T) {
+	// 32,000 frames @ 44.1kHz (~836s, ~13.3 MiB). Seeking to 760s (~91%) should
+	// jump directly via HTTP Range instead of scanning 12+ MiB linearly.
+	for _, tc := range []struct {
+		name    string
+		xingTOC bool
+	}{
+		{"cbr", false},
+		{"xing-toc", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := makeSyntheticMP3(32_000, tc.xingTOC)
+			var bytesServed atomic.Int64
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				rng := r.Header.Get("Range")
+				spec := strings.TrimPrefix(rng, "bytes=")
+				parts := strings.SplitN(spec, "-", 2)
+				start, _ := strconv.ParseInt(parts[0], 10, 64)
+				end := int64(len(data)) - 1
+				if len(parts) == 2 && parts[1] != "" {
+					if e, err := strconv.ParseInt(parts[1], 10, 64); err == nil && e < end {
+						end = e
+					}
+				}
+				// Cap each 206 response at 64 KiB so loopback TCP kernel send buffers
+				// do not inflate bytesServed past what the decoder actually consumes.
+				end = min(end, start+64*1024-1)
+				slice := data[start : end+1]
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
+				w.Header().Set("Content-Length", strconv.Itoa(len(slice)))
+				w.WriteHeader(http.StatusPartialContent)
+				n, _ := w.Write(slice)
+				bytesServed.Add(int64(n))
+			}))
+			defer srv.Close()
+
+			cfg := Config{DataDir: t.TempDir(), FfmpegPath: filepath.Join(t.TempDir(), "missing-ffmpeg")}
+			dec, err := OpenWindowDecoder(context.Background(), cfg, srv.URL+"/long.mp3")
+			if err != nil {
+				t.Fatalf("OpenWindowDecoder: %v", err)
+			}
+			defer dec.Close()
+
+			ch, err := dec.DecodeWindow(context.Background(), 760_000, 2_000)
+			if err != nil {
+				t.Fatalf("DecodeWindow(760s): %v", err)
+			}
+			defer ch.Close()
+			if ch.ReachedEOF || ch.DurationMs < 1_900 {
+				t.Fatalf("unexpected chunk dur=%d eof=%v", ch.DurationMs, ch.ReachedEOF)
+			}
+			if ch.Path != "" || len(ch.Samples) == 0 {
+				t.Fatalf("expected in-memory samples with no temp file")
+			}
+
+			_ = dec.Close()
+			served := bytesServed.Load()
+			// Linear scan to 760s would transfer ~12.1 MiB; fast Range jump fetches ~128 KiB (>90x reduction).
+			if served > int64(len(data))/50 {
+				t.Fatalf("%s fast seek transferred too many bytes: %d / %d (%.2f%%)",
+					tc.name, served, len(data), float64(served)*100/float64(len(data)))
+			}
+			t.Logf("%s seek to 760s: transferred %d / %d bytes (%.2f%%, %.1fx reduction)",
+				tc.name, served, len(data), float64(served)*100/float64(len(data)), float64(len(data))/float64(max(served, 1)))
+		})
+	}
+}
+
+func BenchmarkRemoteMP3FastRangeSeek(b *testing.B) {
+	data := makeSyntheticMP3(16_000, false)
+	var totalBytes atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rng := r.Header.Get("Range")
+		spec := strings.TrimPrefix(rng, "bytes=")
+		parts := strings.SplitN(spec, "-", 2)
+		start, _ := strconv.ParseInt(parts[0], 10, 64)
+		end := int64(len(data)) - 1
+		if len(parts) == 2 && parts[1] != "" {
+			if e, err := strconv.ParseInt(parts[1], 10, 64); err == nil && e < end {
+				end = e
+			}
+		}
+		// Cap each 206 segment at 64 KiB so bytesServed accurately reflects decoded consumption.
+		end = min(end, start+64*1024-1)
+		slice := data[start : end+1]
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
+		w.Header().Set("Content-Length", strconv.Itoa(len(slice)))
+		w.WriteHeader(http.StatusPartialContent)
+		n, _ := w.Write(slice)
+		totalBytes.Add(int64(n))
+	}))
+	defer srv.Close()
+
+	cfg := Config{DataDir: b.TempDir(), FfmpegPath: filepath.Join(b.TempDir(), "missing-ffmpeg")}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		dec, err := OpenWindowDecoder(context.Background(), cfg, srv.URL+"/bench.mp3")
+		if err != nil {
+			b.Fatal(err)
+		}
+		ch, err := dec.DecodeWindow(context.Background(), 380_000, 2_000)
+		if err != nil {
+			_ = dec.Close()
+			b.Fatal(err)
+		}
+		ch.Close()
+		_ = dec.Close()
+	}
+	b.ReportMetric(float64(totalBytes.Load())/float64(b.N), "net-B/op")
 }

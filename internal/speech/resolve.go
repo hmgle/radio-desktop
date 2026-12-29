@@ -18,31 +18,25 @@ func (c Config) ResolvedFFmpegPath() string {
 	return resolveToolPath(bin)
 }
 
-// resolveToolPath resolves an executable setting.
-//
-// Explicit paths (including leading "~/" home-relative paths) are honored
-// without falling back to other directories. Bare executable names (such as
-// "uv" or "ffmpeg") check $PATH first and then common per-platform install
-// directories so GUI app launches with a minimal PATH (notably macOS launchd)
-// still locate user-installed tools.
 func resolveToolPath(bin string) string {
 	home, _ := os.UserHomeDir()
 	return resolveToolPathWith(bin, runtime.GOOS, home, os.Getenv, exec.LookPath)
 }
 
-func resolveToolPathWith(
-	bin string,
-	goos string,
-	home string,
-	getenv func(string) string,
-	lookPath func(string) (string, error),
-) string {
+func resolveToolPathWith(bin, goos, home string, getenv func(string) string, lookPath func(string) (string, error)) string {
 	bin = strings.TrimSpace(bin)
 	if bin == "" {
 		return ""
 	}
 	explicit := hasPathSeparator(bin, goos)
-	bin = expandHomePath(bin, goos, home)
+	home = strings.TrimSpace(home)
+	if isAbsForOS(home, goos) {
+		if bin == "~" {
+			bin = home
+		} else if strings.HasPrefix(bin, "~/") || (goos == "windows" && strings.HasPrefix(bin, `~\`)) {
+			bin = joinForOS(goos, home, bin[2:])
+		}
+	}
 	if explicit || hasPathSeparator(bin, goos) {
 		return bin
 	}
@@ -50,170 +44,105 @@ func resolveToolPathWith(
 		return resolved
 	}
 	for _, dir := range commonToolDirs(goos, home, getenv) {
-		candidate := joinForOS(goos, dir, bin)
-		if resolved, err := lookPath(candidate); err == nil && resolved != "" {
+		if resolved, err := lookPath(joinForOS(goos, dir, bin)); err == nil && resolved != "" {
 			return resolved
 		}
 	}
 	return bin
 }
 
-func expandHomePath(p, goos, home string) string {
-	home = strings.TrimSpace(home)
-	if !isAbsForOS(home, goos) {
-		return p
-	}
-	if p == "~" {
-		return home
-	}
-	if strings.HasPrefix(p, "~/") || (goos == "windows" && strings.HasPrefix(p, `~\`)) {
-		return joinForOS(goos, home, p[2:])
-	}
-	return p
-}
-
 func hasPathSeparator(p, goos string) bool {
-	if strings.ContainsRune(p, '/') {
-		return true
-	}
-	if goos == "windows" {
-		if strings.ContainsRune(p, '\\') {
-			return true
-		}
-		if len(p) >= 2 && p[1] == ':' && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) {
-			return true
-		}
-	}
-	return false
+	return strings.ContainsRune(p, '/') || (goos == "windows" && (strings.ContainsRune(p, '\\') ||
+		(len(p) >= 2 && p[1] == ':' && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')))))
 }
 
 func isAbsForOS(p, goos string) bool {
-	if p == "" {
-		return false
-	}
 	if goos == "windows" {
-		if strings.HasPrefix(p, `\\`) || strings.HasPrefix(p, `//`) {
-			return true
-		}
-		return len(p) >= 3 && p[1] == ':' && (p[2] == '\\' || p[2] == '/') &&
-			((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z'))
+		return strings.HasPrefix(p, `\\`) || strings.HasPrefix(p, `//`) ||
+			(len(p) >= 3 && p[1] == ':' && (p[2] == '\\' || p[2] == '/') &&
+				((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')))
 	}
 	return strings.HasPrefix(p, "/")
 }
 
 func joinForOS(goos string, parts ...string) string {
-	if goos == "windows" {
-		cleaned := make([]string, 0, len(parts))
-		for _, part := range parts {
-			part = strings.TrimSpace(part)
-			if part == "" {
-				continue
-			}
-			part = strings.ReplaceAll(part, "/", `\`)
-			if len(cleaned) == 0 {
-				cleaned = append(cleaned, strings.TrimRight(part, `\`))
-			} else {
-				cleaned = append(cleaned, strings.Trim(part, `\`))
-			}
-		}
-		return strings.Join(cleaned, `\`)
+	if goos != "windows" {
+		return path.Join(parts...)
 	}
-	return path.Join(parts...)
+	var out string
+	for _, p := range parts {
+		if p = strings.ReplaceAll(strings.TrimSpace(p), "/", `\`); p == "" {
+			continue
+		}
+		if out == "" {
+			out = strings.TrimRight(p, `\`)
+		} else {
+			out += `\` + strings.Trim(p, `\`)
+		}
+	}
+	return out
 }
 
 func commonToolDirs(goos, home string, getenv func(string) string) []string {
 	if getenv == nil {
 		getenv = func(string) string { return "" }
 	}
-	home = strings.TrimSpace(home)
 	if !isAbsForOS(home, goos) {
 		home = ""
 	}
-
-	var raw []string
-	add := func(dir string) {
-		dir = strings.TrimSpace(dir)
-		if isAbsForOS(dir, goos) {
-			raw = append(raw, dir)
+	var out []string
+	seen := map[string]struct{}{}
+	add := func(base string, parts ...string) {
+		if base = strings.TrimSpace(base); !isAbsForOS(base, goos) {
+			return
 		}
-	}
-	addHome := func(parts ...string) {
-		if home != "" {
-			add(joinForOS(goos, append([]string{home}, parts...)...))
-		}
-	}
-	addEnvSub := func(envKey string, parts ...string) {
-		if base := strings.TrimSpace(getenv(envKey)); isAbsForOS(base, goos) {
-			add(joinForOS(goos, append([]string{base}, parts...)...))
-		}
-	}
-
-	if goos == "windows" {
-		addHome(".local", "bin")
-		addEnvSub("CARGO_HOME", "bin")
-		addHome(".cargo", "bin")
-		addEnvSub("LOCALAPPDATA", "Microsoft", "WinGet", "Links")
-		addEnvSub("ProgramData", "chocolatey", "bin")
-		addHome("scoop", "shims")
-	} else {
-		add(getenv("XDG_BIN_HOME"))
-		addHome(".local", "bin")
-		addEnvSub("CARGO_HOME", "bin")
-		addHome(".cargo", "bin")
-		addHome("bin")
-		if goos == "darwin" {
-			add("/opt/homebrew/bin")
-			add("/opt/homebrew/sbin")
-			add("/usr/local/bin")
-			add("/usr/local/sbin")
-			add("/opt/local/bin")
-			add("/opt/local/sbin")
-		} else {
-			add("/usr/local/bin")
-			add("/usr/local/sbin")
-			add("/home/linuxbrew/.linuxbrew/bin")
-			add("/snap/bin")
-		}
-		addHome(".nix-profile", "bin")
-		add("/nix/var/nix/profiles/default/bin")
-		if goos == "darwin" {
-			add("/run/current-system/sw/bin")
-		}
-		add("/usr/bin")
-		add("/bin")
-		add("/usr/sbin")
-		add("/sbin")
-	}
-
-	seen := make(map[string]struct{}, len(raw))
-	out := make([]string, 0, len(raw))
-	for _, dir := range raw {
+		dir := joinForOS(goos, append([]string{base}, parts...)...)
 		key := dir
 		if goos == "windows" {
-			dir = strings.ReplaceAll(dir, "/", `\`)
 			key = strings.ToLower(strings.TrimRight(dir, `\`))
 		} else {
 			dir = path.Clean(dir)
 			key = dir
 		}
-		if _, dup := seen[key]; dup {
-			continue
+		if _, dup := seen[key]; !dup {
+			seen[key] = struct{}{}
+			out = append(out, dir)
 		}
-		seen[key] = struct{}{}
-		out = append(out, dir)
+	}
+
+	if goos == "windows" {
+		add(home, ".local", "bin")
+		add(getenv("LOCALAPPDATA"), "Microsoft", "WinGet", "Links")
+		add(getenv("ProgramData"), "chocolatey", "bin")
+		add(home, "scoop", "shims")
+		return out
+	}
+	add(getenv("XDG_BIN_HOME"))
+	add(home, ".local", "bin")
+	add(home, "bin")
+	if goos == "darwin" {
+		for _, d := range []string{"/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/local/sbin", "/opt/local/bin", "/opt/local/sbin", "/run/current-system/sw/bin"} {
+			add(d)
+		}
+	} else {
+		for _, d := range []string{"/usr/local/bin", "/usr/local/sbin", "/home/linuxbrew/.linuxbrew/bin", "/snap/bin"} {
+			add(d)
+		}
+	}
+	add(home, ".nix-profile", "bin")
+	for _, d := range []string{"/nix/var/nix/profiles/default/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"} {
+		add(d)
 	}
 	return out
 }
 
 func formatToolDetail(version, resolved string) string {
-	version = strings.TrimSpace(version)
-	resolved = strings.TrimSpace(resolved)
-	switch {
-	case version != "" && resolved != "":
+	version, resolved = strings.TrimSpace(version), strings.TrimSpace(resolved)
+	if version != "" && resolved != "" {
 		return version + " (" + resolved + ")"
-	case version != "":
-		return version
-	default:
-		return resolved
 	}
+	if version != "" {
+		return version
+	}
+	return resolved
 }

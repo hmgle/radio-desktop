@@ -14,12 +14,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
+
+	"radio-desktop/internal/media"
 )
 
 //go:embed models.json
@@ -64,9 +65,7 @@ func LookupSpec(packID string) (ModelSpec, error) {
 }
 
 // RootDir returns <dataDir>/translation.
-func RootDir(dataDir string) string {
-	return filepath.Join(dataDir, "translation")
-}
+func RootDir(dataDir string) string { return filepath.Join(dataDir, "translation") }
 
 // ModelDir returns <dataDir>/translation/models/<packID>.
 func ModelDir(dataDir, packID string) string {
@@ -74,9 +73,7 @@ func ModelDir(dataDir, packID string) string {
 }
 
 // StagingDir returns <dataDir>/translation/.staging.
-func StagingDir(dataDir string) string {
-	return filepath.Join(RootDir(dataDir), ".staging")
-}
+func StagingDir(dataDir string) string { return filepath.Join(RootDir(dataDir), ".staging") }
 
 // Manager coordinates translation model installation, verification, removal,
 // diagnostics, and worker lifecycle.
@@ -87,9 +84,7 @@ type Manager struct {
 }
 
 // NewManager creates a Manager.
-func NewManager() *Manager {
-	return &Manager{}
-}
+func NewManager() *Manager { return &Manager{} }
 
 func (m *Manager) specs() []ModelSpec {
 	if m != nil && m.specsFn != nil {
@@ -114,10 +109,7 @@ func modelFilePath(dataDir, packID, rel string) string {
 // ModelPresent reports whether all files for packID exist with expected sizes.
 func (m *Manager) ModelPresent(cfg Config, packID string) bool {
 	spec, err := m.lookupSpec(packID)
-	if err != nil {
-		return false
-	}
-	return specPresent(cfg.DataDir, spec)
+	return err == nil && specPresent(cfg.DataDir, spec)
 }
 
 func specPresent(dataDir string, spec ModelSpec) bool {
@@ -125,8 +117,8 @@ func specPresent(dataDir string, spec ModelSpec) bool {
 		return false
 	}
 	for _, f := range spec.Files {
-		info, err := os.Stat(modelFilePath(dataDir, spec.ID, f.Path))
-		if err != nil || !info.Mode().IsRegular() || info.Size() != f.Size {
+		ok, err := media.FilePresent(modelFilePath(dataDir, spec.ID, f.Path), f.Size)
+		if err != nil || !ok {
 			return false
 		}
 	}
@@ -153,8 +145,7 @@ func (m *Manager) ModelPaths(cfg Config, packID string) (modelPath, srcVocabPath
 		case "trgvocab":
 			trgVocabPath = p
 		case "vocab":
-			srcVocabPath = p
-			trgVocabPath = p
+			srcVocabPath, trgVocabPath = p, p
 		}
 	}
 	if modelPath == "" || srcVocabPath == "" || trgVocabPath == "" {
@@ -224,7 +215,7 @@ func (m *Manager) VerifyModel(ctx context.Context, cfg Config, packID string) er
 			return err
 		}
 		p := modelFilePath(cfg.DataDir, spec.ID, f.Path)
-		if err := verifyFileSHA256(ctx, p, f.Size, f.SHA256); err != nil {
+		if err := media.VerifyFileSHA256(ctx, p, f.Size, f.SHA256); err != nil {
 			return fmt.Errorf("%w: %s (%v)", ErrIntegrity, f.Path, err)
 		}
 	}
@@ -271,14 +262,14 @@ func (m *Manager) InstallModel(ctx context.Context, cfg Config, packID string, e
 	}
 
 	var completedBytes int64
-	client := &http.Client{Transport: cfg.Transport}
+	client := media.DownloadHTTPClient(cfg.Transport)
 
 	for _, f := range spec.Files {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		finalPath := modelFilePath(cfg.DataDir, spec.ID, f.Path)
-		if verifyFileSHA256(ctx, finalPath, f.Size, f.SHA256) == nil {
+		if media.VerifyFileSHA256(ctx, finalPath, f.Size, f.SHA256) == nil {
 			completedBytes += f.CompressedSize
 			report("verifying", f.Path, completedBytes)
 			continue
@@ -292,7 +283,7 @@ func (m *Manager) InstallModel(ctx context.Context, cfg Config, packID string, e
 				report("downloading", f.Path, completedBytes+fileDone)
 			})
 			if dlErr == nil {
-				if verr := verifyFileSHA256(ctx, partPath, f.CompressedSize, f.CompressedSHA256); verr != nil {
+				if verr := media.VerifyFileSHA256(ctx, partPath, f.CompressedSize, f.CompressedSHA256); verr != nil {
 					_ = os.Remove(partPath)
 					dlErr = fmt.Errorf("%w: compressed %s mismatch", ErrIntegrity, f.Path)
 					if i+1 < len(urls) {
@@ -305,7 +296,6 @@ func (m *Manager) InstallModel(ctx context.Context, cfg Config, packID string, e
 			if errors.Is(dlErr, context.Canceled) || errors.Is(dlErr, context.DeadlineExceeded) {
 				return dlErr
 			}
-			// If mirror failed, fall back to primary URL; reset partial on mirror switch.
 			if i+1 < len(urls) {
 				_ = os.Remove(partPath)
 				continue
@@ -342,10 +332,8 @@ func (m *Manager) RemoveModel(cfg Config, packID string) (bool, error) {
 	}
 	m.UnloadIfLoaded(packID)
 
-	modelDir := ModelDir(cfg.DataDir, packID)
-	stageDir := filepath.Join(StagingDir(cfg.DataDir), packID)
 	changed := false
-	for _, dir := range []string{modelDir, stageDir} {
+	for _, dir := range []string{ModelDir(cfg.DataDir, packID), filepath.Join(StagingDir(cfg.DataDir), packID)} {
 		if _, err := os.Stat(dir); err == nil {
 			if err := os.RemoveAll(dir); err != nil {
 				return changed, err
@@ -360,8 +348,8 @@ func (m *Manager) RemoveModel(cfg Config, packID string) (bool, error) {
 func (m *Manager) StorageUsage(cfg Config) StorageUsage {
 	cfg = cfg.normalized()
 	u := StorageUsage{
-		ModelsBytes: dirRegularBytes(filepath.Join(RootDir(cfg.DataDir), "models")),
-		TempBytes:   dirRegularBytes(StagingDir(cfg.DataDir)),
+		ModelsBytes: media.DirRegularBytes(filepath.Join(RootDir(cfg.DataDir), "models")),
+		TempBytes:   media.DirRegularBytes(StagingDir(cfg.DataDir)),
 	}
 	if models, err := m.ListModels(cfg); err == nil {
 		for _, item := range models {
@@ -371,20 +359,6 @@ func (m *Manager) StorageUsage(cfg Config) StorageUsage {
 		}
 	}
 	return u
-}
-
-func dirRegularBytes(root string) int64 {
-	var total int64
-	_ = filepath.WalkDir(root, func(_ string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !d.Type().IsRegular() {
-			return nil
-		}
-		if info, ierr := d.Info(); ierr == nil {
-			total += info.Size()
-		}
-		return nil
-	})
-	return total
 }
 
 func candidateURLs(primary, mirror string) []string {
@@ -409,54 +383,10 @@ func rewriteMirrorURL(primary, mirror string) string {
 		return ""
 	}
 	if strings.EqualFold(u.Host, "huggingface.co") {
-		basePath := strings.TrimRight(mu.Path, "/")
-		mu.Path = basePath + u.Path
+		mu.Path = strings.TrimRight(mu.Path, "/") + u.Path
 		return mu.String()
 	}
 	return strings.TrimRight(mirror, "/") + "/" + filepath.Base(u.Path)
-}
-
-type downloadAttemptOutcome struct {
-	retry      bool
-	resetPart  bool
-	resetOn416 bool
-	err        error
-}
-
-// parseContentRange validates an HTTP 206 Content-Range header of the form
-// "bytes <start>-<end>/<total|*>".
-func parseContentRange(header string) (start, end, total int64, hasTotal bool, ok bool) {
-	header = strings.TrimSpace(header)
-	if !strings.HasPrefix(header, "bytes ") {
-		return 0, 0, 0, false, false
-	}
-	spec := strings.TrimSpace(strings.TrimPrefix(header, "bytes "))
-	rangePart, totalPart, found := strings.Cut(spec, "/")
-	if !found {
-		return 0, 0, 0, false, false
-	}
-	startStr, endStr, found := strings.Cut(rangePart, "-")
-	if !found {
-		return 0, 0, 0, false, false
-	}
-	var err error
-	start, err = strconv.ParseInt(strings.TrimSpace(startStr), 10, 64)
-	if err != nil || start < 0 {
-		return 0, 0, 0, false, false
-	}
-	end, err = strconv.ParseInt(strings.TrimSpace(endStr), 10, 64)
-	if err != nil || end < start {
-		return 0, 0, 0, false, false
-	}
-	totalPart = strings.TrimSpace(totalPart)
-	if totalPart != "*" {
-		total, err = strconv.ParseInt(totalPart, 10, 64)
-		if err != nil || total <= end {
-			return 0, 0, 0, false, false
-		}
-		hasTotal = true
-	}
-	return start, end, total, hasTotal, true
 }
 
 func downloadWithResume(
@@ -466,246 +396,20 @@ func downloadWithResume(
 	expectedSize int64,
 	onProgress func(done int64),
 ) error {
-	resetOn416Used := false
-	var lastErr error
-
-	for attempt := 0; attempt < maxDownloadAttempts; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		out := downloadAttempt(ctx, client, userAgent, rawURL, partPath, expectedSize, onProgress, resetOn416Used)
-		if out.err == nil {
-			return nil
-		}
-		lastErr = out.err
-		if errors.Is(out.err, context.Canceled) || errors.Is(out.err, context.DeadlineExceeded) {
-			return out.err
-		}
-		if out.resetPart {
-			_ = os.Remove(partPath)
-		}
-		if out.resetOn416 {
-			resetOn416Used = true
-		}
-		if !out.retry {
-			return out.err
-		}
-	}
-	return lastErr
-}
-
-func downloadAttempt(
-	ctx context.Context,
-	client *http.Client,
-	userAgent, rawURL, partPath string,
-	expectedSize int64,
-	onProgress func(done int64),
-	resetOn416Used bool,
-) downloadAttemptOutcome {
-	var existing int64
-	if info, err := os.Stat(partPath); err == nil && info.Mode().IsRegular() {
-		existing = info.Size()
-		if existing == expectedSize && expectedSize > 0 {
-			if onProgress != nil {
-				onProgress(existing)
-			}
-			return downloadAttemptOutcome{}
-		}
-		if expectedSize > 0 && existing > expectedSize {
-			_ = os.Remove(partPath)
-			existing = 0
-		}
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return downloadAttemptOutcome{err: err}
-	}
-	req.Header.Set("User-Agent", userAgent)
-	sentRange := existing > 0
-	if sentRange {
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", existing))
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return downloadAttemptOutcome{retry: true, err: err}
-	}
-	defer resp.Body.Close()
-
-	flags := os.O_CREATE | os.O_WRONLY
-	switch resp.StatusCode {
-	case http.StatusPartialContent:
-		start, end, total, hasTotal, ok := parseContentRange(resp.Header.Get("Content-Range"))
-		if !ok {
-			return downloadAttemptOutcome{
-				retry:     sentRange,
-				resetPart: true,
-				err:       fmt.Errorf("%w: invalid Content-Range header", ErrIntegrity),
-			}
-		}
-		if start != existing {
-			return downloadAttemptOutcome{
-				retry:     sentRange,
-				resetPart: true,
-				err:       fmt.Errorf("%w: Content-Range start %d != requested %d", ErrIntegrity, start, existing),
-			}
-		}
-		if expectedSize > 0 {
-			if hasTotal && total != expectedSize {
-				return downloadAttemptOutcome{
-					resetPart: true,
-					err:       fmt.Errorf("%w: Content-Range total %d != expected %d", ErrIntegrity, total, expectedSize),
-				}
-			}
-			if end+1 > expectedSize {
-				return downloadAttemptOutcome{
-					resetPart: true,
-					err:       fmt.Errorf("%w: Content-Range end %d exceeds expected %d", ErrIntegrity, end, expectedSize),
-				}
-			}
-		}
-		if existing == 0 {
-			flags |= os.O_TRUNC
-		} else {
-			flags |= os.O_APPEND
-		}
-	case http.StatusOK:
-		existing = 0
-		flags |= os.O_TRUNC
-	case http.StatusRequestedRangeNotSatisfiable:
-		if sentRange && !resetOn416Used {
-			// Discard stale partial file once and retry cleanly from byte 0.
-			return downloadAttemptOutcome{
-				retry:      true,
-				resetPart:  true,
-				resetOn416: true,
-				err:        fmt.Errorf("HTTP %d downloading model", resp.StatusCode),
-			}
-		}
-		// Never retry 416 when no Range header was sent (or after one reset).
-		return downloadAttemptOutcome{
-			resetPart: sentRange,
-			err:       fmt.Errorf("HTTP %d downloading model", resp.StatusCode),
-		}
-	default:
-		retryable := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
-		return downloadAttemptOutcome{
-			retry: retryable,
-			err:   fmt.Errorf("HTTP %d downloading model", resp.StatusCode),
-		}
-	}
-
-	f, err := os.OpenFile(partPath, flags, 0o644)
-	if err != nil {
-		return downloadAttemptOutcome{err: err}
-	}
-	defer f.Close()
-
-	buf := make([]byte, 64*1024)
-	done := existing
-	var lastEmit time.Time
-	for {
-		n, rerr := readWithStallTimeout(ctx, resp.Body, buf, downloadStallTimeout)
-		if n > 0 {
-			if expectedSize > 0 && done+int64(n) > expectedSize {
-				return downloadAttemptOutcome{
-					resetPart: true,
-					err:       fmt.Errorf("%w: download exceeded expected size", ErrIntegrity),
-				}
-			}
-			if _, werr := f.Write(buf[:n]); werr != nil {
-				return downloadAttemptOutcome{err: werr}
-			}
-			done += int64(n)
-			if onProgress != nil && time.Since(lastEmit) >= 100*time.Millisecond {
-				lastEmit = time.Now()
-				onProgress(done)
-			}
-		}
-		if rerr != nil {
-			if errors.Is(rerr, io.EOF) {
-				break
-			}
-			_ = f.Sync()
-			return downloadAttemptOutcome{retry: true, err: rerr}
-		}
-	}
-	if err := f.Sync(); err != nil {
-		return downloadAttemptOutcome{err: err}
-	}
-	if expectedSize > 0 && done < expectedSize {
-		return downloadAttemptOutcome{
-			retry: true,
-			err:   fmt.Errorf("%w: truncated download (%d/%d bytes)", io.ErrUnexpectedEOF, done, expectedSize),
-		}
-	}
-	if onProgress != nil {
-		onProgress(done)
-	}
-	return downloadAttemptOutcome{}
-}
-
-func readWithStallTimeout(ctx context.Context, r io.Reader, buf []byte, timeout time.Duration) (int, error) {
-	type res struct {
-		n   int
-		err error
-	}
-	ch := make(chan res, 1)
-	go func() {
-		n, err := r.Read(buf)
-		ch <- res{n, err}
-	}()
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case out := <-ch:
-		return out.n, out.err
-	case <-ctx.Done():
-		return 0, ctx.Err()
-	case <-timer.C:
-		return 0, ErrTimeout
-	}
-}
-
-func verifyFileSHA256(ctx context.Context, filePath string, expectedSize int64, expectedHex string) error {
-	info, err := os.Stat(filePath)
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return errors.New("not a regular file")
-	}
-	if expectedSize > 0 && info.Size() != expectedSize {
-		return fmt.Errorf("size %d != expected %d", info.Size(), expectedSize)
-	}
-	f, err := os.Open(filePath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	h := sha256.New()
-	buf := make([]byte, 128*1024)
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		n, rerr := f.Read(buf)
-		if n > 0 {
-			_, _ = h.Write(buf[:n])
-		}
-		if rerr != nil {
-			if errors.Is(rerr, io.EOF) {
-				break
-			}
-			return rerr
-		}
-	}
-	got := hex.EncodeToString(h.Sum(nil))
-	if !strings.EqualFold(got, expectedHex) {
-		return fmt.Errorf("sha256 mismatch")
-	}
-	return nil
+	_, err := media.DownloadResumable(ctx, media.DownloadConfig{
+		Client:          client,
+		UserAgent:       userAgent,
+		URL:             rawURL,
+		PartPath:        partPath,
+		ExpectedSize:    expectedSize,
+		StallTimeout:    downloadStallTimeout,
+		MaxAttempts:     maxDownloadAttempts,
+		ProgressMinStep: 100 * time.Millisecond,
+		ErrTimeout:      ErrTimeout,
+		ErrIntegrity:    ErrIntegrity,
+		OnProgress:      onProgress,
+	})
+	return err
 }
 
 func decompressZstdAndVerify(ctx context.Context, srcPath, dstPath string, expectedSize int64, expectedHex string) error {

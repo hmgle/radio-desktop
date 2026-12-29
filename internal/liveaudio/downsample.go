@@ -2,28 +2,25 @@ package liveaudio
 
 // 15-tap Hamming-windowed sinc low-pass FIR filter (fc = 7.2 kHz at fs = 48 kHz),
 // normalized to unity DC gain for anti-aliased 3:1 decimation to 16 kHz.
-var firTaps = [15]float32{
-	0.0011183,
-	-0.0038948,
-	-0.0160349,
-	-0.0203638,
-	0.0209518,
-	0.1244978,
-	0.2445068,
-	0.2984374,
-	0.2445068,
-	0.1244978,
-	0.0209518,
-	-0.0203638,
-	-0.0160349,
-	-0.0038948,
-	0.0011183,
-}
+const (
+	firTapsLen = 15
+	firHistLen = firTapsLen - 1 // 14
+
+	firT0 float32 = 0.0011183
+	firT1 float32 = -0.0038948
+	firT2 float32 = -0.0160349
+	firT3 float32 = -0.0203638
+	firT4 float32 = 0.0209518
+	firT5 float32 = 0.1244978
+	firT6 float32 = 0.2445068
+	firT7 float32 = 0.2984374
+)
 
 // Downsampler performs anti-aliased 3:1 decimation from 48 kHz interleaved
 // stereo float32 PCM to 16 kHz mono float32 PCM.
 type Downsampler struct {
-	history [len(firTaps)]float32
+	history [firHistLen]float32
+	monoBuf []float32
 	phase   int
 }
 
@@ -47,19 +44,36 @@ func (d *Downsampler) ProcessStereoFloat32(stereo []float32, dst []float32) []fl
 	if frames <= 0 {
 		return out
 	}
-	for f := 0; f < frames; f++ {
-		l := stereo[f*2]
-		r := stereo[f*2+1]
-		mono := (l + r) * 0.5
-		copy(d.history[:], d.history[1:])
-		d.history[len(firTaps)-1] = mono
-		d.phase++
-		if d.phase == DecimationFactor {
-			d.phase = 0
-			var acc float32
-			for i, tap := range firTaps {
-				acc += d.history[i] * tap
-			}
+
+	need := firHistLen + frames
+	if cap(d.monoBuf) < need {
+		d.monoBuf = make([]float32, need)
+	}
+	work := d.monoBuf[:need]
+	copy(work[:firHistLen], d.history[:])
+
+	_ = stereo[frames*2-1]
+	for f := range frames {
+		work[firHistLen+f] = (stereo[f*2] + stereo[f*2+1]) * 0.5
+	}
+
+	first := DecimationFactor - 1 - d.phase
+	if first < frames {
+		est := (frames-1-first)/DecimationFactor + 1
+		if cap(out) < est {
+			out = make([]float32, 0, est)
+		}
+		for f := first; f < frames; f += DecimationFactor {
+			w := work[f : f+firTapsLen]
+			_ = w[14]
+			acc := w[7]*firT7 +
+				(w[6]+w[8])*firT6 +
+				(w[5]+w[9])*firT5 +
+				(w[4]+w[10])*firT4 +
+				(w[3]+w[11])*firT3 +
+				(w[2]+w[12])*firT2 +
+				(w[1]+w[13])*firT1 +
+				(w[0]+w[14])*firT0
 			if acc > 1 {
 				acc = 1
 			} else if acc < -1 {
@@ -68,6 +82,9 @@ func (d *Downsampler) ProcessStereoFloat32(stereo []float32, dst []float32) []fl
 			out = append(out, acc)
 		}
 	}
+
+	copy(d.history[:], work[frames:frames+firHistLen])
+	d.phase = (d.phase + frames) % DecimationFactor
 	return out
 }
 

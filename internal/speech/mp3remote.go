@@ -2,6 +2,7 @@ package speech
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -12,8 +13,10 @@ import (
 )
 
 const (
-	mp3OverlapRingSecs = 6 // retain 6s of 16 kHz output (covers 2s progressive overlap + block overshoot)
-	mp3SeekPreroll     = 2 // exact MPEG frames to decode ahead of target for bit-reservoir warmup
+	mp3OverlapRingSecs   = 6         // retain 6s of 16 kHz output (covers 2s progressive overlap + overshoot)
+	mp3SeekPreroll       = 2         // MPEG frames decoded ahead of target for bit-reservoir warmup
+	mp3FastSeekMinBytes  = 32 * 1024 // jump directly via HTTP Range when target is >32 KiB ahead
+	mp3CBRProbeFrames    = 12        // consecutive equal-bitrate frames confirming CBR
 )
 
 type mp3FrameEntry struct {
@@ -29,45 +32,113 @@ type mp3ProbeMeta struct {
 	sampleRate       int
 	channels         int
 	samplesPerFrame  int
+
+	// Fast Range seek metadata (parsed from Xing/Info/VBRI or constant probe bitrates).
+	hasXingTOC     bool
+	xingTOC        [100]byte
+	totalFrames    int64 // >0 when Xing/Info/VBRI specifies total audio frames
+	totalBytes     int64 // >0 when Xing/Info/VBRI specifies total audio bytes
+	vbriOffsets    []int64
+	vbriFramesStep int64
+	isCBR          bool
+	cbrBitrateKbps int
+}
+
+// estimateByteOffset maps targetSrc (source samples) to an approximate byte
+// offset for O(1) HTTP Range seeking using VBRI table, Xing TOC, or CBR bitrate.
+// Returns ok=false for VBR-without-TOC streams so callers fall back to linear scan.
+func (m *mp3ProbeMeta) estimateByteOffset(targetSrc, fileTotalSize int64) (byteOff int64, avgFrameBytes float64, ok bool) {
+	if targetSrc <= 0 || m.sampleRate <= 0 || m.samplesPerFrame <= 0 {
+		return m.firstFrameOffset, 0, false
+	}
+	targetFrame := float64(targetSrc) / float64(m.samplesPerFrame)
+
+	// 1. CBR (from "Info" tag or constant frame bitrates during probe): sub-frame accurate.
+	if m.isCBR && m.cbrBitrateKbps > 0 {
+		avg := float64(m.samplesPerFrame) / 8.0 * float64(m.cbrBitrateKbps) * 1000.0 / float64(m.sampleRate)
+		off := m.firstFrameOffset + int64(math.Round(targetFrame*avg))
+		return off, avg, true
+	}
+
+	// 2. VBRI seek table: exact cumulative byte offsets per vbriFramesStep frames.
+	if len(m.vbriOffsets) >= 2 && m.vbriFramesStep > 0 {
+		fIdx := targetFrame / float64(m.vbriFramesStep)
+		idx := int(fIdx)
+		frac := fIdx - float64(idx)
+		if idx >= len(m.vbriOffsets)-1 {
+			last := m.vbriOffsets[len(m.vbriOffsets)-1]
+			avg := float64(last-m.firstFrameOffset) / max(1.0, float64((len(m.vbriOffsets)-1)*int(m.vbriFramesStep)))
+			return last, avg, true
+		}
+		o0, o1 := m.vbriOffsets[idx], m.vbriOffsets[idx+1]
+		off := o0 + int64(math.Round(frac*float64(o1-o0)))
+		avg := float64(o1-o0) / float64(m.vbriFramesStep)
+		return off, max(avg, 64), true
+	}
+
+	// 3. Xing 100-entry TOC (1% resolution with linear interpolation).
+	if m.hasXingTOC && m.totalFrames > 0 {
+		audioBytes := m.totalBytes
+		if audioBytes <= 0 && fileTotalSize > m.firstFrameOffset {
+			audioBytes = fileTotalSize - m.firstFrameOffset
+		}
+		if audioBytes <= 0 {
+			return 0, 0, false
+		}
+		pct := (targetFrame / float64(m.totalFrames)) * 100.0
+		var fa, fb float64
+		if pct <= 0 {
+			fa, fb = float64(m.xingTOC[0]), float64(m.xingTOC[0])
+		} else if pct >= 100.0 {
+			fa, fb = 256.0, 256.0
+		} else {
+			idx := int(pct)
+			fa = float64(m.xingTOC[idx])
+			if idx < 99 {
+				fb = float64(m.xingTOC[idx+1])
+			} else {
+				fb = 256.0
+			}
+			frac := pct - float64(idx)
+			fa = fa + frac*(fb-fa)
+		}
+		off := m.firstFrameOffset + int64(math.Round((fa/256.0)*float64(audioBytes)))
+		avg := float64(audioBytes) / float64(m.totalFrames)
+		return off, max(avg, 64), true
+	}
+
+	return 0, 0, false
 }
 
 // remoteMP3Decoder decodes progressive audio windows from a remote HTTP MP3
-// without triggering go-mp3's full-file frame scan. Adjacent progressive
-// windows continue on the same open HTTP stream using a 6-second overlap ring;
-// frames are indexed on demand as they stream or scan so forward and backward
-// seeks land at sample-exact MPEG frame boundaries for CBR, VBR+Xing, and
-// VBR-without-TOC files alike.
+// without triggering go-mp3's full-file frame scan. Contiguous windows stay on
+// one open HTTP stream with a 6s overlap ring; distant seeks on CBR/Xing/VBRI
+// streams jump directly via HTTP Range while VBR-without-TOC falls back cleanly
+// to on-demand frame header scanning.
 type remoteMP3Decoder struct {
-	dataDir string
-	hr      *httpRangeReader
-	meta    mp3ProbeMeta
+	hr   *httpRangeReader
+	meta mp3ProbeMeta
 
-	// On-demand sample-exact MPEG Layer III frame index.
+	// On-demand sample-exact contiguous MPEG Layer III frame index.
 	frames         []mp3FrameEntry
 	indexedByteEnd int64
 	indexedSamples int64
 	indexComplete  bool
 
 	// Active sequential decoding cursor.
-	streamMu    sync.Mutex
-	stream      mediaStream
-	scanner     *mp3FrameScanner
-	feeder      *mp3FrameFeeder
-	dec         *gomp3.Decoder
-	rs          *monoResampler
-	ring        *overlapRing
-	cursorSamp  int64 // total 16 kHz output samples decoded into ring end
-	cursorValid bool
-	cursorEOF   bool
-	pcmScratch  []byte
+	streamMu   sync.Mutex
+	stream     mediaStream
+	frameStrm  *mp3FrameStream
+	dec        *gomp3.Decoder
+	rs         *monoResampler
+	sess       windowSession
+	pcmScratch []byte
 }
 
 func looksLikeMP3Probe(b []byte) bool {
 	if len(b) < 4 {
 		return false
 	}
-	// Exclude known non-MP3 container signatures immediately so random 0xFF 0xE0
-	// payload bytes inside MP4/WAV/Ogg/FLAC are never mistaken for MPEG sync.
 	if string(b[:4]) == "RIFF" || string(b[:4]) == "OggS" || string(b[:4]) == "fLaC" {
 		return false
 	}
@@ -77,23 +148,21 @@ func looksLikeMP3Probe(b []byte) bool {
 	if string(b[:3]) == "ID3" {
 		return true
 	}
-	probeLen := min(len(b), 4096)
-	_, _, ok := findMPEGFrameSync(b[:probeLen], 0)
+	_, _, ok := findMPEGFrameSync(b[:min(len(b), 4096)], 0)
 	return ok
 }
 
-func openRemoteMP3Decoder(ctx context.Context, dataDir string, hr *httpRangeReader) (*remoteMP3Decoder, error) {
+func openRemoteMP3Decoder(ctx context.Context, hr *httpRangeReader) (*remoteMP3Decoder, error) {
 	hr.setContext(ctx)
 	meta, err := probeRemoteMP3(ctx, hr)
 	if err != nil {
 		return nil, err
 	}
 	return &remoteMP3Decoder{
-		dataDir:        dataDir,
 		hr:             hr,
 		meta:           meta,
 		indexedByteEnd: meta.firstFrameOffset,
-		ring:           newOverlapRing(targetSampleRate * mp3OverlapRingSecs),
+		sess:           newWindowSession(mp3OverlapRingSecs, 5),
 		pcmScratch:     make([]byte, 32*1024),
 	}, nil
 }
@@ -106,7 +175,6 @@ func probeRemoteMP3(ctx context.Context, hr *httpRangeReader) (mp3ProbeMeta, err
 	}
 
 	audioStart := int64(0)
-	// Skip one or more leading ID3v2 tags.
 	for range 4 {
 		var hdrBuf [10]byte
 		if audioStart+10 <= int64(len(head)) {
@@ -130,7 +198,7 @@ func probeRemoteMP3(ctx context.Context, hr *httpRangeReader) (mp3ProbeMeta, err
 		tagSize := int64(hdrBuf[6])<<21 | int64(hdrBuf[7])<<14 | int64(hdrBuf[8])<<7 | int64(hdrBuf[9])
 		next := audioStart + 10 + tagSize
 		if hdrBuf[5]&0x10 != 0 {
-			next += 10 // ID3v2 footer
+			next += 10
 		}
 		if next <= audioStart {
 			break
@@ -159,28 +227,116 @@ func probeRemoteMP3(ctx context.Context, hr *httpRangeReader) (mp3ProbeMeta, err
 		return mp3ProbeMeta{}, errors.New("no valid MPEG Layer III frame found")
 	}
 
-	firstFrameOffset := audioStart + int64(off)
-	// Skip non-audio Xing/Info/VBRI header frame when present so it is not
-	// decoded as a leading frame of silence.
-	frameEnd := off + hdr.frameSize
-	if frameEnd <= len(scanBuf) && isXingOrVBRIFrame(scanBuf[off:frameEnd], hdr) {
-		if frameEnd+4 <= len(scanBuf) {
-			if nh, nok := parseMPEGHeader(scanBuf[frameEnd:]); nok && nh.sampleRate == hdr.sampleRate && nh.mpeg1 == hdr.mpeg1 {
-				firstFrameOffset += int64(hdr.frameSize)
-				hdr = nh
-			}
-		} else {
-			firstFrameOffset += int64(hdr.frameSize)
-		}
-	}
-
-	return mp3ProbeMeta{
-		firstFrameOffset: firstFrameOffset,
+	meta := mp3ProbeMeta{
+		firstFrameOffset: audioStart + int64(off),
 		mpeg1:            hdr.mpeg1,
 		sampleRate:       hdr.sampleRate,
 		channels:         hdr.channels,
 		samplesPerFrame:  hdr.samplesPerFrame,
-	}, nil
+	}
+
+	// Parse Xing/Info/VBRI seek header if present and advance past it so it is
+	// not decoded as a leading frame of silence.
+	scanPos := off
+	frameEnd := off + hdr.frameSize
+	if frameEnd <= len(scanBuf) && parseXingOrVBRI(scanBuf[off:frameEnd], hdr, &meta) {
+		meta.firstFrameOffset += int64(hdr.frameSize)
+		scanPos = frameEnd
+		if frameEnd+4 <= len(scanBuf) {
+			if nh, nok := parseMPEGHeader(scanBuf[frameEnd:]); nok && nh.sampleRate == hdr.sampleRate && nh.mpeg1 == hdr.mpeg1 {
+				hdr = nh
+				meta.channels = nh.channels
+				meta.samplesPerFrame = nh.samplesPerFrame
+			}
+		}
+	}
+
+	// Detect CBR over initial probe frames (also covers "Info" CBR files).
+	if !meta.hasXingTOC && len(meta.vbriOffsets) == 0 {
+		detectCBRFromProbe(scanBuf[scanPos:], hdr, &meta)
+	}
+	if meta.isCBR && meta.cbrBitrateKbps == 0 {
+		meta.cbrBitrateKbps = hdr.bitrateKbps
+	}
+	return meta, nil
+}
+
+func detectCBRFromProbe(b []byte, first mpegFrameHeader, meta *mp3ProbeMeta) {
+	pos, count := 0, 0
+	br := first.bitrateKbps
+	for pos+4 <= len(b) && count < mp3CBRProbeFrames {
+		h, ok := parseMPEGHeader(b[pos:])
+		if !ok || h.sampleRate != first.sampleRate || h.mpeg1 != first.mpeg1 {
+			break
+		}
+		if h.bitrateKbps != br {
+			meta.isCBR = false
+			return
+		}
+		count++
+		pos += h.frameSize
+	}
+	if count >= mp3CBRProbeFrames || (meta.isCBR && count >= 1) {
+		meta.isCBR = true
+		meta.cbrBitrateKbps = br
+	}
+}
+
+func parseXingOrVBRI(frame []byte, hdr mpegFrameHeader, meta *mp3ProbeMeta) bool {
+	xingOff := 4 + hdr.sideInfoSize
+	if hdr.hasCRC {
+		xingOff += 2
+	}
+	if xingOff+8 <= len(frame) {
+		tag := string(frame[xingOff : xingOff+4])
+		if tag == "Xing" || tag == "Info" {
+			if tag == "Info" {
+				meta.isCBR = true
+			}
+			flags := binary.BigEndian.Uint32(frame[xingOff+4 : xingOff+8])
+			p := xingOff + 8
+			if flags&0x01 != 0 && p+4 <= len(frame) {
+				meta.totalFrames = int64(binary.BigEndian.Uint32(frame[p : p+4]))
+				p += 4
+			}
+			if flags&0x02 != 0 && p+4 <= len(frame) {
+				meta.totalBytes = int64(binary.BigEndian.Uint32(frame[p : p+4]))
+				p += 4
+			}
+			if flags&0x04 != 0 && p+100 <= len(frame) {
+				copy(meta.xingTOC[:], frame[p:p+100])
+				meta.hasXingTOC = true
+			}
+			return true
+		}
+	}
+	if len(frame) >= 62 && string(frame[36:40]) == "VBRI" {
+		meta.totalBytes = int64(binary.BigEndian.Uint32(frame[46:50]))
+		meta.totalFrames = int64(binary.BigEndian.Uint32(frame[50:54]))
+		numEntries := int(binary.BigEndian.Uint16(frame[54:56]))
+		scale := int64(binary.BigEndian.Uint16(frame[56:58]))
+		entryBytes := int(binary.BigEndian.Uint16(frame[58:60]))
+		framesPerEntry := int64(binary.BigEndian.Uint16(frame[60:62]))
+		if numEntries > 0 && framesPerEntry > 0 && entryBytes >= 1 && entryBytes <= 4 && 62+numEntries*entryBytes <= len(frame) {
+			offsets := make([]int64, numEntries+1)
+			cum := meta.firstFrameOffset + int64(hdr.frameSize)
+			offsets[0] = cum
+			p := 62
+			for i := range numEntries {
+				var v int64
+				for range entryBytes {
+					v = (v << 8) | int64(frame[p])
+					p++
+				}
+				cum += v * scale
+				offsets[i+1] = cum
+			}
+			meta.vbriOffsets = offsets
+			meta.vbriFramesStep = framesPerEntry
+		}
+		return true
+	}
+	return false
 }
 
 func (d *remoteMP3Decoder) abortActiveStream() {
@@ -206,12 +362,11 @@ func (d *remoteMP3Decoder) closeStream() {
 	if st != nil {
 		_ = st.Close()
 	}
-	d.scanner = nil
-	d.feeder = nil
+	d.frameStrm = nil
 	d.dec = nil
 	d.rs = nil
-	d.cursorValid = false
-	d.cursorEOF = false
+	d.sess.cursorValid = false
+	d.sess.cursorEOF = false
 }
 
 func (d *remoteMP3Decoder) Close() error {
@@ -235,7 +390,6 @@ func (d *remoteMP3Decoder) recordFrame(offset int64, hdr mpegFrameHeader) (int, 
 		d.indexedSamples += int64(hdr.samplesPerFrame)
 		return len(d.frames) - 1, entry
 	}
-	// Re-reading an already-indexed frame after a seek; binary search by offset.
 	lo, hi := 0, len(d.frames)-1
 	for lo <= hi {
 		mid := (lo + hi) / 2
@@ -248,16 +402,11 @@ func (d *remoteMP3Decoder) recordFrame(offset int64, hdr mpegFrameHeader) (int, 
 			hi = mid - 1
 		}
 	}
-	return -1, mp3FrameEntry{
-		offset:  offset,
-		samples: int32(hdr.samplesPerFrame),
-		size:    int32(hdr.frameSize),
-	}
+	return -1, mp3FrameEntry{offset: offset, samples: int32(hdr.samplesPerFrame), size: int32(hdr.frameSize)}
 }
 
 func (d *remoteMP3Decoder) findFrameForSample(targetSrc int64) int {
-	lo, hi := 0, len(d.frames)-1
-	ans := 0
+	lo, hi, ans := 0, len(d.frames)-1, 0
 	for lo <= hi {
 		mid := (lo + hi) / 2
 		if d.frames[mid].startSample <= targetSrc {
@@ -277,85 +426,56 @@ func (d *remoteMP3Decoder) DecodeWindow(ctx context.Context, startMs, durationMs
 	if durationMs <= 0 || durationMs > maxWindowDecodeMs || startMs < 0 {
 		return nil, errors.New("invalid audio window")
 	}
-	wantStart := startMs * targetSampleRate / 1000
-	wantCount := int(durationMs * targetSampleRate / 1000)
-	if wantCount <= 0 {
-		return nil, errors.New("invalid audio window")
-	}
 
 	d.hr.setContext(ctx)
 	d.hr.clearLastErr()
 	if d.stream != nil {
 		d.stream.SetContext(ctx)
 	}
-
-	// Cancel any blocked HTTP stream read immediately if the caller's ctx cancels.
 	stopCancel := context.AfterFunc(ctx, d.abortActiveStream)
 	defer stopCancel()
 
-	// If we already reached genuine EOF before or at wantStart, return empty EOF immediately.
-	if d.cursorValid && d.cursorEOF && wantStart >= d.cursorSamp {
-		return writePCMChunk(d.dataDir, startMs, nil, true)
-	}
+	wantStart := startMs * targetSampleRate / 1000
 	targetSrc := int64(math.Round(float64(wantStart) * float64(d.meta.sampleRate) / float64(targetSampleRate)))
 	if d.indexComplete && targetSrc >= d.indexedSamples {
-		return writePCMChunk(d.dataDir, startMs, nil, true)
+		return newMemoryPCMChunk(startMs, nil, true)
 	}
 
-	// Reuse active streaming cursor when wantStart is inside our overlap ring
-	// or just ahead of cursorSamp (up to 5s forward skip without re-syncing).
-	const maxForwardSkip = 5 * targetSampleRate
-	needSeek := !d.cursorValid ||
-		(wantStart < d.ring.startSamp) ||
-		(wantStart > d.cursorSamp+maxForwardSkip)
-
-	if needSeek {
-		if err := d.seekStream(ctx, wantStart, targetSrc); err != nil {
-			return nil, err
-		}
-	}
-
-	var out []float32
-	if d.ring.contains(wantStart) {
-		cached := d.ring.sliceFrom(wantStart)
-		if len(cached) >= wantCount {
-			return writePCMChunk(d.dataDir, startMs, cached[:wantCount], false)
-		}
-		out = append(out, cached...)
-	} else if wantStart > d.cursorSamp && !d.cursorEOF {
-		// Advance sequentially by discarding samples up to wantStart.
-		skip := wantStart - d.cursorSamp
-		if err := d.advanceSamples(ctx, skip, nil); err != nil {
-			return nil, err
-		}
-		// Recover any samples >= wantStart decoded during the final buffer read
-		// (which can overshoot wantStart by up to one scratch buffer).
-		if d.ring.contains(wantStart) {
-			cached := d.ring.sliceFrom(wantStart)
-			if len(cached) >= wantCount {
-				return writePCMChunk(d.dataDir, startMs, cached[:wantCount], false)
+	return d.sess.decode(ctx, startMs, durationMs,
+		func(wantStart int64) error {
+			return d.seekStream(ctx, wantStart, targetSrc)
+		},
+		func(outBuf []float32) ([]float32, bool, error) {
+			n, rerr := safeReadGoMP3(d.dec, d.pcmScratch)
+			if tErr := d.activeTransportErr(d.frameStrm, d.stream); tErr != nil {
+				d.closeStream()
+				if ctx.Err() != nil {
+					return outBuf, false, ctx.Err()
+				}
+				return outBuf, false, tErr
 			}
-			out = append(out, cached...)
-		}
-	}
-
-	needMore := wantCount - len(out)
-	if needMore > 0 && !d.cursorEOF {
-		if err := d.advanceSamples(ctx, int64(needMore), &out); err != nil {
-			return nil, err
-		}
-	}
-	if len(out) > wantCount {
-		out = out[:wantCount]
-	}
-	reachedEOF := d.cursorEOF && len(out) < wantCount
-	return writePCMChunk(d.dataDir, startMs, out, reachedEOF)
+			if n > 0 {
+				aligned := n - (n % 4)
+				outBuf = d.rs.pushStereoS16LE(outBuf, d.pcmScratch[:aligned])
+			}
+			if rerr == io.EOF {
+				return d.rs.flush(outBuf), true, nil
+			}
+			if rerr != nil {
+				d.closeStream()
+				if ctx.Err() != nil {
+					return outBuf, false, ctx.Err()
+				}
+				return outBuf, false, rerr
+			}
+			return outBuf, false, nil
+		},
+	)
 }
 
 func (d *remoteMP3Decoder) seekStream(ctx context.Context, wantStart, targetSrc int64) error {
-	// Fast initial start at 0:00 before any frames are indexed.
 	if wantStart == 0 && len(d.frames) == 0 && !d.indexComplete {
-		return d.openDecoderAt(ctx, d.meta.firstFrameOffset, nil, 0, 0)
+		return d.openDecoderAt(ctx, d.meta.firstFrameOffset, nil, 0, 0, true, true)
 	}
 
 	// Case A: targetSrc is already covered by our exact frame index.
@@ -363,32 +483,43 @@ func (d *remoteMP3Decoder) seekStream(ctx context.Context, wantStart, targetSrc 
 		idx := d.findFrameForSample(targetSrc)
 		seekIdx := max(0, idx-mp3SeekPreroll)
 		skipSrc := targetSrc - d.frames[seekIdx].startSample
-		return d.openDecoderAt(ctx, d.frames[seekIdx].offset, nil, skipSrc, wantStart)
+		return d.openDecoderAt(ctx, d.frames[seekIdx].offset, nil, skipSrc, wantStart, true, true)
 	}
 
 	// Case B: targetSrc is at or past known EOF.
 	if d.indexComplete {
 		d.closeStream()
-		d.ring.reset(wantStart)
-		d.cursorSamp = wantStart
-		d.cursorValid = true
-		d.cursorEOF = true
+		d.sess.setCursor(wantStart, true)
 		return nil
 	}
 
-	// Case C: scan MPEG frame headers on demand from indexedByteEnd forward until
-	// we reach targetSrc (or genuine EOF), reusing the active stream if aligned.
-	var sc *mp3FrameScanner
+	// Case C-Fast: direct O(1) HTTP Range jump using CBR / VBRI / Xing TOC.
+	if d.hr.supportsRange {
+		if estOff, avgFrameBytes, ok := d.meta.estimateByteOffset(targetSrc, d.hr.totalSize); ok && estOff > d.indexedByteEnd+mp3FastSeekMinBytes {
+			prerollBytes := int64(math.Ceil(float64(mp3SeekPreroll) * avgFrameBytes))
+			seekOff := max(d.meta.firstFrameOffset, estOff-prerollBytes)
+			if d.hr.totalSize > 0 && seekOff >= d.hr.totalSize {
+				d.closeStream()
+				d.sess.setCursor(wantStart, true)
+				return nil
+			}
+			skipSrc := int64(mp3SeekPreroll * d.meta.samplesPerFrame)
+			if estOff-d.meta.firstFrameOffset < prerollBytes {
+				skipSrc = int64(math.Round(float64(estOff-seekOff) / max(avgFrameBytes, 1.0) * float64(d.meta.samplesPerFrame)))
+			}
+			return d.openDecoderAt(ctx, seekOff, nil, skipSrc, wantStart, false, false)
+		}
+	}
+
+	// Case C-Fallback (VBR without TOC, or short forward seek, or non-Range server):
+	// scan MPEG frame headers from indexedByteEnd forward to targetSrc.
+	var fs *mp3FrameStream
 	var st mediaStream
-	if d.scanner != nil && d.scanner.err == nil && !d.scanner.eof && d.scanner.streamPos == d.indexedByteEnd {
-		sc = d.scanner
-		st = d.stream
-		// Detach old decoder state while keeping the open HTTP stream alive.
-		d.dec = nil
-		d.rs = nil
-		d.feeder = nil
-		d.cursorValid = false
-		d.cursorEOF = false
+	if d.frameStrm != nil && d.frameStrm.contiguous && d.frameStrm.err == nil && !d.frameStrm.eof && d.frameStrm.streamPos == d.indexedByteEnd {
+		fs, st = d.frameStrm, d.stream
+		d.dec, d.rs = nil, nil
+		d.sess.cursorValid, d.sess.cursorEOF = false, false
+		fs.pending = nil
 		st.SetContext(ctx)
 	} else {
 		d.closeStream()
@@ -398,8 +529,8 @@ func (d *remoteMP3Decoder) seekStream(ctx context.Context, wantStart, targetSrc 
 			return err
 		}
 		d.setStream(st)
-		sc = newMP3FrameScanner(d, st, d.indexedByteEnd)
-		d.scanner = sc
+		fs = newMP3FrameStream(d, st, d.indexedByteEnd, true, true)
+		d.frameStrm = fs
 	}
 
 	type scannedFrame struct {
@@ -407,26 +538,22 @@ func (d *remoteMP3Decoder) seekStream(ctx context.Context, wantStart, targetSrc 
 		raw []byte
 	}
 	var tail []scannedFrame
-	var targetIdx int = -1
-
+	targetIdx := -1
 	for {
 		if err := ctx.Err(); err != nil {
 			d.closeStream()
 			return err
 		}
-		idx, entry, rawView, err := sc.nextFrame()
+		idx, entry, rawView, err := fs.nextFrame()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				if serr := sc.transportErr(); serr != nil {
+				if serr := fs.transportErr(); serr != nil {
 					d.closeStream()
 					return serr
 				}
 				d.indexComplete = true
 				d.closeStream()
-				d.ring.reset(wantStart)
-				d.cursorSamp = wantStart
-				d.cursorValid = true
-				d.cursorEOF = true
+				d.sess.setCursor(wantStart, true)
 				return nil
 			}
 			d.closeStream()
@@ -435,8 +562,6 @@ func (d *remoteMP3Decoder) seekStream(ctx context.Context, wantStart, targetSrc 
 			}
 			return err
 		}
-		// Only retain copies of the final mp3SeekPreroll+1 frames near targetSrc;
-		// earlier frames during long scans allocate zero bytes.
 		if entry.startSample+int64(entry.samples)*(mp3SeekPreroll+2) > targetSrc {
 			cp := make([]byte, len(rawView))
 			copy(cp, rawView)
@@ -453,9 +578,6 @@ func (d *remoteMP3Decoder) seekStream(ctx context.Context, wantStart, targetSrc 
 
 	seekIdx := max(0, targetIdx-mp3SeekPreroll)
 	skipSrc := targetSrc - d.frames[seekIdx].startSample
-
-	// If our sliding tail holds every frame from seekIdx..targetIdx, start go-mp3
-	// directly on the already-open stream with zero extra HTTP requests.
 	if len(tail) > 0 && tail[0].idx <= seekIdx {
 		var preloaded []byte
 		for _, sf := range tail {
@@ -463,15 +585,12 @@ func (d *remoteMP3Decoder) seekStream(ctx context.Context, wantStart, targetSrc 
 				preloaded = append(preloaded, sf.raw...)
 			}
 		}
-		return d.initDecoderOnScanner(ctx, st, sc, preloaded, skipSrc, wantStart)
+		return d.initDecoderOnStream(ctx, st, fs, preloaded, skipSrc, wantStart)
 	}
-
-	// Rare boundary case (target was <2 frames past previous indexedByteEnd):
-	// seekIdx is already in d.frames, so open cleanly at seekIdx's exact offset.
-	return d.openDecoderAt(ctx, d.frames[seekIdx].offset, nil, skipSrc, wantStart)
+	return d.openDecoderAt(ctx, d.frames[seekIdx].offset, nil, skipSrc, wantStart, true, true)
 }
 
-func (d *remoteMP3Decoder) openDecoderAt(ctx context.Context, byteOffset int64, preloaded []byte, skipSrc, wantStart int64) error {
+func (d *remoteMP3Decoder) openDecoderAt(ctx context.Context, byteOffset int64, preloaded []byte, skipSrc, wantStart int64, atBoundary, contiguous bool) error {
 	d.closeStream()
 	st, err := d.hr.openRangeStream(ctx, byteOffset)
 	if err != nil {
@@ -481,19 +600,16 @@ func (d *remoteMP3Decoder) openDecoderAt(ctx context.Context, byteOffset int64, 
 		return err
 	}
 	d.setStream(st)
-	sc := newMP3FrameScanner(d, st, byteOffset)
-	d.scanner = sc
-	return d.initDecoderOnScanner(ctx, st, sc, preloaded, skipSrc, wantStart)
+	fs := newMP3FrameStream(d, st, byteOffset, atBoundary, contiguous)
+	d.frameStrm = fs
+	return d.initDecoderOnStream(ctx, st, fs, preloaded, skipSrc, wantStart)
 }
 
-func (d *remoteMP3Decoder) initDecoderOnScanner(ctx context.Context, st mediaStream, sc *mp3FrameScanner, preloaded []byte, skipSrc, wantStart int64) error {
-	feeder := &mp3FrameFeeder{
-		scanner: sc,
-		pending: preloaded,
-	}
-	dec, err := safeNewGoMP3Decoder(feeder)
+func (d *remoteMP3Decoder) initDecoderOnStream(ctx context.Context, st mediaStream, fs *mp3FrameStream, preloaded []byte, skipSrc, wantStart int64) error {
+	fs.pending = preloaded
+	dec, err := safeNewGoMP3Decoder(fs)
 	if err != nil {
-		tErr := d.activeTransportErr(feeder, st)
+		tErr := d.activeTransportErr(fs, st)
 		d.closeStream()
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -502,11 +618,10 @@ func (d *remoteMP3Decoder) initDecoderOnScanner(ctx context.Context, st mediaStr
 			return tErr
 		}
 		if errors.Is(err, io.EOF) {
-			d.indexComplete = true
-			d.ring.reset(wantStart)
-			d.cursorSamp = wantStart
-			d.cursorValid = true
-			d.cursorEOF = true
+			if fs.contiguous {
+				d.indexComplete = true
+			}
+			d.sess.setCursor(wantStart, true)
 			return nil
 		}
 		return err
@@ -519,16 +634,11 @@ func (d *remoteMP3Decoder) initDecoderOnScanner(ctx context.Context, st mediaStr
 	}
 
 	d.setStream(st)
-	d.scanner = sc
-	d.feeder = feeder
+	d.frameStrm = fs
 	d.dec = dec
 	d.rs = rs
-	d.cursorValid = true
-	d.cursorEOF = false
-	d.cursorSamp = wantStart
-	d.ring.reset(wantStart)
+	d.sess.setCursor(wantStart, false)
 
-	// Discard exact preroll source samples (4 bytes per stereo S16LE frame) before resampling.
 	if skipSrc > 0 {
 		remBytes := skipSrc * 4
 		for remBytes > 0 {
@@ -536,12 +646,9 @@ func (d *remoteMP3Decoder) initDecoderOnScanner(ctx context.Context, st mediaStr
 				d.closeStream()
 				return err
 			}
-			chunk := len(d.pcmScratch)
-			if remBytes < int64(chunk) {
-				chunk = int(remBytes)
-			}
+			chunk := int(min(remBytes, int64(len(d.pcmScratch))))
 			n, rerr := safeReadGoMP3(d.dec, d.pcmScratch[:chunk])
-			if tErr := d.activeTransportErr(d.feeder, d.stream); tErr != nil {
+			if tErr := d.activeTransportErr(d.frameStrm, d.stream); tErr != nil {
 				d.closeStream()
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -550,7 +657,7 @@ func (d *remoteMP3Decoder) initDecoderOnScanner(ctx context.Context, st mediaStr
 			}
 			remBytes -= int64(n)
 			if rerr == io.EOF {
-				d.cursorEOF = true
+				d.sess.cursorEOF = true
 				break
 			}
 			if rerr != nil {
@@ -565,97 +672,47 @@ func (d *remoteMP3Decoder) initDecoderOnScanner(ctx context.Context, st mediaStr
 	return nil
 }
 
-func (d *remoteMP3Decoder) activeTransportErr(feeder *mp3FrameFeeder, st mediaStream) error {
-	if feeder != nil && feeder.sticky != nil {
-		return feeder.sticky
-	}
-	if feeder != nil && feeder.scanner != nil {
-		if err := feeder.scanner.transportErr(); err != nil {
+func (d *remoteMP3Decoder) activeTransportErr(fs *mp3FrameStream, st mediaStream) error {
+	if fs != nil {
+		if err := fs.transportErr(); err != nil {
 			return err
 		}
 	}
 	if st != nil {
-		if err := st.Err(); err != nil {
-			return err
-		}
+		return st.Err()
 	}
 	return nil
 }
 
-func (d *remoteMP3Decoder) advanceSamples(ctx context.Context, count int64, dst *[]float32) error {
-	var collected int64
-	var outBuf []float32
-	for collected < count && !d.cursorEOF {
-		if err := ctx.Err(); err != nil {
-			d.closeStream()
-			return err
-		}
-		n, rerr := safeReadGoMP3(d.dec, d.pcmScratch)
-		if tErr := d.activeTransportErr(d.feeder, d.stream); tErr != nil {
-			d.closeStream()
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return tErr
-		}
-		if n > 0 {
-			aligned := n - (n % 4) // S16LE stereo = 4 bytes/frame
-			outBuf = d.rs.pushStereoS16LE(outBuf[:0], d.pcmScratch[:aligned])
-		} else {
-			outBuf = outBuf[:0]
-		}
-		if rerr == io.EOF {
-			outBuf = d.rs.flush(outBuf)
-			d.cursorEOF = true
-		} else if rerr != nil {
-			d.closeStream()
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return rerr
-		}
+// ---- Merged MPEG Layer III frame scanner & batched go-mp3 io.Reader ----
 
-		if len(outBuf) > 0 {
-			d.ring.append(outBuf)
-			d.cursorSamp += int64(len(outBuf))
-			take := outBuf
-			if collected+int64(len(take)) > count {
-				take = take[:count-collected]
-			}
-			if dst != nil {
-				*dst = append(*dst, take...)
-			}
-			collected += int64(len(take))
-		}
-	}
-	return nil
-}
-
-// ---- Exact MPEG Layer III frame scanner & go-mp3 feeder ----
-
-type mp3FrameScanner struct {
+type mp3FrameStream struct {
 	owner      *remoteMP3Decoder
 	stream     mediaStream
-	streamPos  int64 // file byte offset of buf[bufPos]
+	streamPos  int64
 	buf        []byte
 	bufPos     int
 	atBoundary bool
+	contiguous bool
 	eof        bool
 	err        error
 	readTmp    []byte
+	pending    []byte
+	frameBuf   []byte
 }
 
-func newMP3FrameScanner(owner *remoteMP3Decoder, stream mediaStream, startOffset int64) *mp3FrameScanner {
-	return &mp3FrameScanner{
+func newMP3FrameStream(owner *remoteMP3Decoder, stream mediaStream, startOffset int64, atBoundary, contiguous bool) *mp3FrameStream {
+	return &mp3FrameStream{
 		owner:      owner,
 		stream:     stream,
 		streamPos:  startOffset,
-		atBoundary: true,
+		atBoundary: atBoundary,
+		contiguous: contiguous,
 		readTmp:    make([]byte, 16*1024),
 	}
 }
 
-func (s *mp3FrameScanner) transportErr() error {
+func (s *mp3FrameStream) transportErr() error {
 	if s.err != nil {
 		return s.err
 	}
@@ -665,11 +722,9 @@ func (s *mp3FrameScanner) transportErr() error {
 	return nil
 }
 
-func (s *mp3FrameScanner) avail() int {
-	return len(s.buf) - s.bufPos
-}
+func (s *mp3FrameStream) avail() int { return len(s.buf) - s.bufPos }
 
-func (s *mp3FrameScanner) fill(need int) error {
+func (s *mp3FrameStream) fill(need int) error {
 	if s.err != nil {
 		return s.err
 	}
@@ -702,7 +757,7 @@ func (s *mp3FrameScanner) fill(need int) error {
 	return nil
 }
 
-func (s *mp3FrameScanner) nextFrame() (int, mp3FrameEntry, []byte, error) {
+func (s *mp3FrameStream) nextFrame() (int, mp3FrameEntry, []byte, error) {
 	for {
 		if err := s.fill(4); err != nil {
 			return -1, mp3FrameEntry{}, nil, err
@@ -727,7 +782,6 @@ func (s *mp3FrameScanner) nextFrame() (int, mp3FrameEntry, []byte, error) {
 			return -1, mp3FrameEntry{}, nil, err
 		}
 		if s.avail() < hdr.frameSize {
-			// Incomplete trailing frame at genuine EOF.
 			return -1, mp3FrameEntry{}, nil, io.EOF
 		}
 		if !s.atBoundary && s.avail() >= hdr.frameSize+4 {
@@ -742,54 +796,77 @@ func (s *mp3FrameScanner) nextFrame() (int, mp3FrameEntry, []byte, error) {
 		}
 
 		frameOff := s.streamPos
-		// Return a zero-copy view into s.buf; valid until the next fill().
 		raw := s.buf[s.bufPos : s.bufPos+hdr.frameSize]
 		s.bufPos += hdr.frameSize
 		s.streamPos += int64(hdr.frameSize)
 		s.atBoundary = true
 
-		idx, entry := s.owner.recordFrame(frameOff, hdr)
-		return idx, entry, raw, nil
+		if s.contiguous {
+			idx, entry := s.owner.recordFrame(frameOff, hdr)
+			return idx, entry, raw, nil
+		}
+		return -1, mp3FrameEntry{offset: frameOff, samples: int32(hdr.samplesPerFrame), size: int32(hdr.frameSize)}, raw, nil
 	}
 }
 
-type mp3FrameFeeder struct {
-	scanner  *mp3FrameScanner
-	pending  []byte
-	frameBuf []byte
-	sticky   error
-}
-
-func (f *mp3FrameFeeder) Read(p []byte) (int, error) {
+// Read fills p with as many already-buffered valid MPEG frames as fit per call,
+// cutting go-mp3 Read() calls 10x-40x without triggering extra blocking reads.
+func (s *mp3FrameStream) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	if f.sticky != nil {
-		return 0, f.sticky
+	if s.err != nil {
+		return 0, s.err
 	}
-	if len(f.pending) == 0 {
-		_, _, raw, err := f.scanner.nextFrame()
+	written := 0
+	if len(s.pending) > 0 {
+		n := copy(p, s.pending)
+		s.pending = s.pending[n:]
+		written += n
+		if written == len(p) {
+			return written, nil
+		}
+	}
+	for written < len(p) {
+		// Once we have delivered at least one frame, only pull additional
+		// frames that are already buffered in s.buf (no extra blocking I/O).
+		if written > 0 {
+			if s.avail() < 4 {
+				break
+			}
+			hdr, ok := parseMPEGHeader(s.buf[s.bufPos:])
+			if !ok || hdr.sampleRate != s.owner.meta.sampleRate || hdr.mpeg1 != s.owner.meta.mpeg1 || s.avail() < hdr.frameSize || hdr.frameSize > len(p)-written {
+				break
+			}
+		}
+		_, _, raw, err := s.nextFrame()
 		if err != nil {
+			if written > 0 {
+				return written, nil
+			}
 			if errors.Is(err, io.EOF) {
-				if serr := f.scanner.transportErr(); serr != nil {
-					f.sticky = serr
+				if serr := s.transportErr(); serr != nil {
+					s.err = serr
 					return 0, serr
 				}
-				f.scanner.owner.indexComplete = true
+				if s.contiguous {
+					s.owner.indexComplete = true
+				}
 				return 0, io.EOF
 			}
-			f.sticky = err
+			s.err = err
 			return 0, err
 		}
-		if len(raw) <= len(p) {
-			return copy(p, raw), nil
+		if len(raw) <= len(p)-written {
+			written += copy(p[written:], raw)
+		} else {
+			n := copy(p[written:], raw)
+			s.frameBuf = append(s.frameBuf[:0], raw[n:]...)
+			s.pending = s.frameBuf
+			return written + n, nil
 		}
-		f.frameBuf = append(f.frameBuf[:0], raw...)
-		f.pending = f.frameBuf
 	}
-	n := copy(p, f.pending)
-	f.pending = f.pending[n:]
-	return n, nil
+	return written, nil
 }
 
 func safeNewGoMP3Decoder(r io.Reader) (dec *gomp3.Decoder, err error) {
@@ -812,12 +889,11 @@ func safeReadGoMP3(dec *gomp3.Decoder, buf []byte) (n int, err error) {
 	return dec.Read(buf)
 }
 
-// ---- Minimal MPEG Audio Layer III frame & Xing/VBRI parser ----
+// ---- Minimal MPEG Audio Layer III frame parser ----
 
 type mpegFrameHeader struct {
 	mpeg1           bool
 	hasCRC          bool
-	layer           int
 	bitrateKbps     int
 	sampleRate      int
 	channels        int
@@ -839,46 +915,34 @@ func parseMPEGHeader(b []byte) (mpegFrameHeader, bool) {
 		return mpegFrameHeader{}, false
 	}
 	verBits := (b[1] >> 3) & 0x03
-	layerBits := (b[1] >> 1) & 0x03
-	if verBits == 1 || layerBits != 1 { // Require Layer III (01) and non-reserved version
+	if verBits == 1 || ((b[1]>>1)&0x03) != 1 {
 		return mpegFrameHeader{}, false
 	}
-	hasCRC := (b[1] & 0x01) == 0
-	brIdx := (b[2] >> 4) & 0x0f
-	srIdx := (b[2] >> 2) & 0x03
-	pad := int((b[2] >> 1) & 0x01)
-	chanMode := (b[3] >> 6) & 0x03
-
+	brIdx, srIdx := (b[2]>>4)&0x0f, (b[2]>>2)&0x03
 	if brIdx == 0 || brIdx == 15 || srIdx == 3 {
 		return mpegFrameHeader{}, false
 	}
-	mpeg1 := verBits == 3
-	var br, sr, spf, side int
+	pad := int((b[2] >> 1) & 0x01)
 	channels := 2
-	if chanMode == 3 {
+	if (b[3]>>6)&0x03 == 3 {
 		channels = 1
 	}
+	mpeg1 := verBits == 3
+	var br, sr, spf, side int
 	if mpeg1 {
-		br = mpeg1L3Bitrates[brIdx]
-		sr = mpeg1Rates[srIdx]
-		spf = 1152
+		br, sr, spf, side = mpeg1L3Bitrates[brIdx], mpeg1Rates[srIdx], 1152, 32
 		if channels == 1 {
 			side = 17
-		} else {
-			side = 32
 		}
 	} else {
-		br = mpeg2L3Bitrates[brIdx]
+		br, spf, side = mpeg2L3Bitrates[brIdx], 576, 17
 		if verBits == 2 {
 			sr = mpeg2Rates[srIdx]
 		} else {
 			sr = mpeg25Rates[srIdx]
 		}
-		spf = 576
 		if channels == 1 {
 			side = 9
-		} else {
-			side = 17
 		}
 	}
 	if br == 0 || sr == 0 {
@@ -890,8 +954,7 @@ func parseMPEGHeader(b []byte) (mpegFrameHeader, bool) {
 	}
 	return mpegFrameHeader{
 		mpeg1:           mpeg1,
-		hasCRC:          hasCRC,
-		layer:           3,
+		hasCRC:          (b[1] & 0x01) == 0,
 		bitrateKbps:     br,
 		sampleRate:      sr,
 		channels:        channels,
@@ -909,8 +972,6 @@ func findMPEGFrameSync(b []byte, from int) (int, mpegFrameHeader, bool) {
 		}
 		next := i + h1.frameSize
 		if next+4 > len(b) {
-			// Accept a single unverified frame only if the buffer starts right at it
-			// and is too small to hold a second frame (e.g. tiny 1-frame clip).
 			if i == from && next <= len(b) {
 				return i, h1, true
 			}
@@ -921,21 +982,4 @@ func findMPEGFrameSync(b []byte, from int) (int, mpegFrameHeader, bool) {
 		}
 	}
 	return 0, mpegFrameHeader{}, false
-}
-
-func isXingOrVBRIFrame(frame []byte, hdr mpegFrameHeader) bool {
-	xingOff := 4 + hdr.sideInfoSize
-	if hdr.hasCRC {
-		xingOff += 2
-	}
-	if xingOff+4 <= len(frame) {
-		tag := string(frame[xingOff : xingOff+4])
-		if tag == "Xing" || tag == "Info" {
-			return true
-		}
-	}
-	if len(frame) >= 40 && string(frame[36:40]) == "VBRI" {
-		return true
-	}
-	return false
 }

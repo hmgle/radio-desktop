@@ -59,18 +59,6 @@ func acquireLock(rootDir string, exclusive bool) (*ResourceLock, error) {
 	return &ResourceLock{f: f}, nil
 }
 
-func availableDiskSpace(dir string) (uint64, error) {
-	ptr, err := windows.UTF16PtrFromString(dir)
-	if err != nil {
-		return 0, err
-	}
-	var freeBytesAvailable, totalBytes, totalFreeBytes uint64
-	if err := windows.GetDiskFreeSpaceEx(ptr, &freeBytesAvailable, &totalBytes, &totalFreeBytes); err != nil {
-		return 0, err
-	}
-	return freeBytesAvailable, nil
-}
-
 type fileStamp struct {
 	size      int64
 	modSec    int64

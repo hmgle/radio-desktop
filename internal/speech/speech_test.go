@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"radio-desktop/internal/media"
 )
 
 func sha256Hex(b []byte) string {
@@ -260,7 +262,7 @@ func TestInstallModelResumesAndFallsBackFromCorruptMirror(t *testing.T) {
 
 	// InstallModel calls ensurePlatform(); test installModelFile + verifyModelFiles directly so
 	// this test runs identically on Windows CI as well as Linux/macOS.
-	client := newDownloadHTTPClient(nil)
+	client := media.DownloadHTTPClient(nil)
 	for _, spec := range mgr.manifest {
 		for _, f := range spec.Files {
 			if err := installModelFile(context.Background(), cfg, client, spec.ID, f, nil); err != nil {
@@ -378,10 +380,12 @@ func TestDecodeChunkWithLocalWav(t *testing.T) {
 	if chunk.StartMs != 200 || chunk.DurationMs < 490 || chunk.DurationMs > 510 {
 		t.Fatalf("unexpected decoded chunk bounds: %+v", chunk)
 	}
-	p := chunk.Path
+	if chunk.Path != "" || len(chunk.Samples) == 0 {
+		t.Fatalf("expected in-memory PCM samples with no temp file, got path=%q samples=%d", chunk.Path, len(chunk.Samples))
+	}
 	chunk.Close()
-	if _, err := os.Stat(p); !os.IsNotExist(err) {
-		t.Fatalf("expected temporary PCM removed on Close, err=%v", err)
+	if chunk.Samples != nil {
+		t.Fatalf("expected samples cleared on Close")
 	}
 }
 
@@ -488,74 +492,64 @@ func TestResolveToolPathAcrossPlatforms(t *testing.T) {
 		}
 	}
 
-	// macOS restricted PATH: finds uv in $HOME/.cargo/bin and ffmpeg in /usr/local/bin.
+	// macOS restricted PATH: finds ffmpeg in /usr/local/bin.
 	macLookup := lookupFrom(map[string]string{
-		"/Users/alice/.cargo/bin/uv": "/Users/alice/.cargo/bin/uv",
-		"/usr/local/bin/ffmpeg":      "/usr/local/bin/ffmpeg",
+		"/usr/local/bin/ffmpeg": "/usr/local/bin/ffmpeg",
 	})
-	if got := resolveToolPathWith("uv", "darwin", "/Users/alice", nil, macLookup); got != "/Users/alice/.cargo/bin/uv" {
-		t.Fatalf("darwin uv fallback = %q, want /Users/alice/.cargo/bin/uv", got)
-	}
 	if got := resolveToolPathWith("ffmpeg", "darwin", "/Users/alice", nil, macLookup); got != "/usr/local/bin/ffmpeg" {
 		t.Fatalf("darwin ffmpeg fallback = %q, want /usr/local/bin/ffmpeg", got)
 	}
 
-	// macOS priority: $HOME/.local/bin beats $HOME/.cargo/bin, /opt/homebrew/bin beats /usr/local/bin.
+	// macOS priority: /opt/homebrew/bin beats /usr/local/bin.
 	macBoth := lookupFrom(map[string]string{
-		"/Users/alice/.local/bin/uv": "/Users/alice/.local/bin/uv",
-		"/Users/alice/.cargo/bin/uv": "/Users/alice/.cargo/bin/uv",
-		"/opt/homebrew/bin/ffmpeg":   "/opt/homebrew/bin/ffmpeg",
-		"/usr/local/bin/ffmpeg":      "/usr/local/bin/ffmpeg",
+		"/opt/homebrew/bin/ffmpeg": "/opt/homebrew/bin/ffmpeg",
+		"/usr/local/bin/ffmpeg":    "/usr/local/bin/ffmpeg",
 	})
-	if got := resolveToolPathWith("uv", "darwin", "/Users/alice", nil, macBoth); got != "/Users/alice/.local/bin/uv" {
-		t.Fatalf("expected .local/bin priority over .cargo/bin, got %q", got)
-	}
 	if got := resolveToolPathWith("ffmpeg", "darwin", "/Users/alice", nil, macBoth); got != "/opt/homebrew/bin/ffmpeg" {
 		t.Fatalf("expected /opt/homebrew/bin priority over /usr/local/bin, got %q", got)
 	}
 
 	// PATH hit takes precedence over fallback dirs.
 	pathHit := lookupFrom(map[string]string{
-		"uv":                         "/custom/path/uv",
-		"/Users/alice/.local/bin/uv": "/Users/alice/.local/bin/uv",
+		"ffmpeg":                         "/custom/path/ffmpeg",
+		"/Users/alice/.local/bin/ffmpeg": "/Users/alice/.local/bin/ffmpeg",
 	})
-	if got := resolveToolPathWith("uv", "darwin", "/Users/alice", nil, pathHit); got != "/custom/path/uv" {
+	if got := resolveToolPathWith("ffmpeg", "darwin", "/Users/alice", nil, pathHit); got != "/custom/path/ffmpeg" {
 		t.Fatalf("expected PATH hit to win over fallback, got %q", got)
 	}
 
-	// Absolute XDG_BIN_HOME / CARGO_HOME are honored; relative values are ignored.
+	// Absolute XDG_BIN_HOME is honored; relative values are ignored.
 	envWithDirs := map[string]string{
 		"XDG_BIN_HOME": "relative/bin",
-		"CARGO_HOME":   "/opt/cargo",
 	}
 	envLookup := lookupFrom(map[string]string{
-		"relative/bin/uv":   "relative/bin/uv",
-		"/opt/cargo/bin/uv": "/opt/cargo/bin/uv",
+		"relative/bin/ffmpeg":            "relative/bin/ffmpeg",
+		"/Users/alice/.local/bin/ffmpeg": "/Users/alice/.local/bin/ffmpeg",
 	})
-	if got := resolveToolPathWith("uv", "darwin", "/Users/alice", func(k string) string { return envWithDirs[k] }, envLookup); got != "/opt/cargo/bin/uv" {
-		t.Fatalf("expected relative XDG_BIN_HOME ignored and absolute CARGO_HOME honored, got %q", got)
+	if got := resolveToolPathWith("ffmpeg", "darwin", "/Users/alice", func(k string) string { return envWithDirs[k] }, envLookup); got != "/Users/alice/.local/bin/ffmpeg" {
+		t.Fatalf("expected relative XDG_BIN_HOME ignored and .local/bin honored, got %q", got)
 	}
 
 	// Explicit paths and ~/ paths do not fall back to common directories.
-	if got := resolveToolPathWith("/nonexistent/uv", "darwin", "/Users/alice", nil, macBoth); got != "/nonexistent/uv" {
+	if got := resolveToolPathWith("/nonexistent/ffmpeg", "darwin", "/Users/alice", nil, macBoth); got != "/nonexistent/ffmpeg" {
 		t.Fatalf("explicit path should not fall back, got %q", got)
 	}
-	if got := resolveToolPathWith("~/.cargo/bin/uv", "darwin", "/Users/alice", nil, lookupFrom(nil)); got != "/Users/alice/.cargo/bin/uv" {
+	if got := resolveToolPathWith("~/.local/bin/ffmpeg", "darwin", "/Users/alice", nil, lookupFrom(nil)); got != "/Users/alice/.local/bin/ffmpeg" {
 		t.Fatalf("expected ~/ expansion, got %q", got)
 	}
 
-	// Relative HOME (e.g. ".") must NOT collapse "~/uv" into bare "uv" or fall back to PATH/common dirs.
+	// Relative HOME (e.g. ".") must NOT collapse "~/ffmpeg" into bare "ffmpeg" or fall back to PATH/common dirs.
 	called := false
 	failIfCalled := func(string) (string, error) {
 		called = true
-		return "/unexpected/uv", nil
+		return "/unexpected/ffmpeg", nil
 	}
-	if got := resolveToolPathWith("~/uv", "darwin", ".", nil, failIfCalled); got != "~/uv" || called {
-		t.Fatalf("relative HOME must preserve ~/uv without fallback, got=%q called=%v", got, called)
+	if got := resolveToolPathWith("~/ffmpeg", "darwin", ".", nil, failIfCalled); got != "~/ffmpeg" || called {
+		t.Fatalf("relative HOME must preserve ~/ffmpeg without fallback, got=%q called=%v", got, called)
 	}
 
 	// Unknown tool returns original bare name when not found anywhere.
-	if got := resolveToolPathWith("uv", "darwin", "/Users/alice", nil, lookupFrom(nil)); got != "uv" {
+	if got := resolveToolPathWith("ffmpeg", "darwin", "/Users/alice", nil, lookupFrom(nil)); got != "ffmpeg" {
 		t.Fatalf("missing tool should return original bare name, got %q", got)
 	}
 
@@ -571,23 +565,23 @@ func TestResolveToolPathAcrossPlatforms(t *testing.T) {
 	var winOrder []string
 	winLookup := func(candidate string) (string, error) {
 		winOrder = append(winOrder, candidate)
-		if candidate == `C:\Users\bob\.cargo\bin\uv` {
-			return `C:\Users\bob\.cargo\bin\uv.exe`, nil
+		if candidate == `C:\Users\bob\scoop\shims\ffmpeg` {
+			return `C:\Users\bob\scoop\shims\ffmpeg.exe`, nil
 		}
 		return "", exec.ErrNotFound
 	}
-	if got := resolveToolPathWith("uv", "windows", `C:\Users\bob`, nil, winLookup); got != `C:\Users\bob\.cargo\bin\uv.exe` {
-		t.Fatalf("windows uv fallback = %q, want C:\\Users\\bob\\.cargo\\bin\\uv.exe", got)
+	if got := resolveToolPathWith("ffmpeg", "windows", `C:\Users\bob`, nil, winLookup); got != `C:\Users\bob\scoop\shims\ffmpeg.exe` {
+		t.Fatalf("windows ffmpeg fallback = %q, want C:\\Users\\bob\\scoop\\shims\\ffmpeg.exe", got)
 	}
-	if len(winOrder) < 3 || winOrder[0] != "uv" || winOrder[1] != `C:\Users\bob\.local\bin\uv` || winOrder[2] != `C:\Users\bob\.cargo\bin\uv` {
+	if len(winOrder) < 3 || winOrder[0] != "ffmpeg" || winOrder[1] != `C:\Users\bob\.local\bin\ffmpeg` || winOrder[2] != `C:\Users\bob\scoop\shims\ffmpeg` {
 		t.Fatalf("unexpected windows lookup order: %v", winOrder)
 	}
 
 	// Windows ~\ expansion and explicit drive-path preservation.
-	if got := resolveToolPathWith(`~\.cargo\bin\uv.exe`, "windows", `C:\Users\bob`, nil, lookupFrom(nil)); got != `C:\Users\bob\.cargo\bin\uv.exe` {
+	if got := resolveToolPathWith(`~\.local\bin\ffmpeg.exe`, "windows", `C:\Users\bob`, nil, lookupFrom(nil)); got != `C:\Users\bob\.local\bin\ffmpeg.exe` {
 		t.Fatalf("windows ~\\ expansion = %q", got)
 	}
-	if got := resolveToolPathWith(`C:\custom\missing\uv.exe`, "windows", `C:\Users\bob`, nil, winLookup); got != `C:\custom\missing\uv.exe` {
+	if got := resolveToolPathWith(`C:\custom\missing\ffmpeg.exe`, "windows", `C:\Users\bob`, nil, winLookup); got != `C:\custom\missing\ffmpeg.exe` {
 		t.Fatalf("windows explicit path should not fall back, got %q", got)
 	}
 }
@@ -961,5 +955,59 @@ func TestChunkRecognizerFiltersPunctuationOnlySegments(t *testing.T) {
 	}
 	if len(got) != 2 || got[0].Text != "嗯" || got[1].Text != "对。" {
 		t.Fatalf("unexpected filtered segments: %+v", got)
+	}
+}
+
+func TestChunkRecognizerInlineBinaryPCMHandoff(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX sh fake worker test")
+	}
+	dataDir := t.TempDir()
+	lock, err := acquireLock(RootDir(dataDir), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	captureFile := filepath.Join(dataDir, "capture.bin")
+	// Fake worker reads one JSON line containing pcm_samples, drains exact 4*N binary bytes, and emits a segment.
+	script := fmt.Sprintf(`printf '%%s\n' '{"v":1,"epoch":0,"type":"ready"}'
+IFS= read -r hdr
+printf '%%s\n' "$hdr" > %q
+dd bs=1 count=16 >> %q 2>/dev/null
+printf '%%s\n' '{"v":1,"epoch":0,"type":"segment","start_ms":0,"end_ms":50,"text":"inline ok"}'
+printf '%%s\n' '{"v":1,"epoch":0,"type":"done"}'
+`, captureFile, captureFile)
+	cmd := exec.Command("sh", "-c", script)
+	rec, err := spawnChunkRecognizer(context.Background(), cmd, lock)
+	if err != nil {
+		t.Fatalf("spawnChunkRecognizer: %v", err)
+	}
+	defer rec.Close()
+
+	chunk := &DecodedChunk{
+		Samples:    []float32{0.25, -0.5, 0.75, 1.0},
+		StartMs:    1000,
+		DurationMs: 100,
+	}
+	var got []Segment
+	if err := rec.Recognize(context.Background(), chunk, func(seg Segment) error {
+		got = append(got, seg)
+		return nil
+	}); err != nil {
+		t.Fatalf("Recognize inline PCM: %v", err)
+	}
+	if len(got) != 1 || got[0].Text != "inline ok" || got[0].StartMs != 1000 {
+		t.Fatalf("unexpected inline segments: %+v", got)
+	}
+	raw, err := os.ReadFile(captureFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"pcm_samples":4`) {
+		t.Fatalf("expected pcm_samples header, got %q", string(raw))
+	}
+	// Verify no temp .pcm files were created on disk.
+	entries, _ := os.ReadDir(TempDir(dataDir))
+	if len(entries) != 0 {
+		t.Fatalf("expected 0 temp files in speech/tmp, found %d", len(entries))
 	}
 }

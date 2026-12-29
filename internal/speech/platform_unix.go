@@ -83,14 +83,6 @@ func acquireLock(rootDir string, exclusive bool) (*ResourceLock, error) {
 	return &ResourceLock{f: f}, nil
 }
 
-func availableDiskSpace(dir string) (uint64, error) {
-	var stat unix.Statfs_t
-	if err := unix.Statfs(dir, &stat); err != nil {
-		return 0, err
-	}
-	return stat.Bavail * uint64(stat.Bsize), nil
-}
-
 func configureProcessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }

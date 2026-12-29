@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"radio-desktop/internal/media"
 	"radio-desktop/internal/model"
 )
 
@@ -33,12 +34,14 @@ const (
 	ffmpegEOFProbeDurationMs  = 2_000
 )
 
-// DecodedChunk holds a temporary 16 kHz mono float32le PCM window.
+// DecodedChunk holds a 16 kHz mono float32 PCM window (in memory via Samples
+// for the built-in decoder, or on disk via Path for FFmpeg fallback).
 // When ClipEndMs > ClipStartMs, only PCM samples within [ClipStartMs, ClipEndMs)
 // (relative to chunk start 0) are decoded by ASR while VAD still observes the full chunk.
 // ReachedEOF is true only when the underlying decoder observed genuine end-of-media.
 type DecodedChunk struct {
 	Path        string
+	Samples     []float32
 	StartMs     int64
 	DurationMs  int64
 	ClipStartMs int64
@@ -46,13 +49,16 @@ type DecodedChunk struct {
 	ReachedEOF  bool
 }
 
-// Close removes the temporary PCM file from disk.
+// Close releases in-memory samples and removes any temporary PCM file from disk.
 func (c *DecodedChunk) Close() {
-	if c == nil || c.Path == "" {
+	if c == nil {
 		return
 	}
-	_ = os.Remove(c.Path)
-	c.Path = ""
+	c.Samples = nil
+	if c.Path != "" {
+		_ = os.Remove(c.Path)
+		c.Path = ""
+	}
 }
 
 // CleanupTempChunks sweeps any leftover captions-*.pcm and captions-spool-*.audio files from previous runs.
@@ -75,7 +81,7 @@ func CleanupTempChunks(dataDir string) {
 }
 
 // DecodeChunk decodes [startMs, startMs+durationMs) of input into a 16 kHz mono
-// float32le PCM file using the built-in decoder with automatic FFmpeg fallback.
+// float32 PCM chunk using the built-in decoder with automatic FFmpeg fallback.
 func DecodeChunk(ctx context.Context, cfg Config, input string, startMs, durationMs int64) (*DecodedChunk, error) {
 	dec, err := OpenWindowDecoder(ctx, cfg, input)
 	if err != nil {
@@ -85,8 +91,27 @@ func DecodeChunk(ctx context.Context, cfg Config, input string, startMs, duratio
 	return dec.DecodeWindow(ctx, startMs, durationMs)
 }
 
-// decodeChunkFFmpeg uses external FFmpeg to decode only [startMs, startMs+durationMs)
-// of input into a 16 kHz mono float32le PCM file.
+func ffmpegWindowArgs(cfg Config, input string, startMs, durationMs int64, output string, overwrite bool) []string {
+	args := []string{"-hide_banner", "-nostdin", "-loglevel", "error", "-xerror"}
+	if overwrite {
+		args = append(args, "-y")
+	}
+	if isHTTPURL(input) {
+		args = append(args,
+			"-rw_timeout", strconv.FormatInt(int64(20*time.Second/time.Microsecond), 10),
+			"-user_agent", cfg.UserAgent,
+		)
+	}
+	if startMs > 0 {
+		args = append(args, "-ss", fmt.Sprintf("%.3f", float64(startMs)/1000.0))
+	}
+	return append(args,
+		"-i", input,
+		"-t", fmt.Sprintf("%.3f", float64(durationMs)/1000.0),
+		"-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", output,
+	)
+}
+
 func decodeChunkFFmpeg(ctx context.Context, cfg Config, input string, startMs, durationMs int64) (*DecodedChunk, error) {
 	cfg = cfg.normalized()
 	if durationMs <= 0 || durationMs > maxWindowDecodeMs || startMs < 0 {
@@ -100,7 +125,6 @@ func decodeChunkFFmpeg(ctx context.Context, cfg Config, input string, startMs, d
 		return nil, err
 	}
 	pcmPath := filepath.Join(tmpDir, "captions-"+uuid.NewString()+".pcm")
-	// Reserve the unique path before invoking FFmpeg.
 	reserved, err := os.OpenFile(pcmPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return nil, err
@@ -115,34 +139,7 @@ func decodeChunkFFmpeg(ctx context.Context, cfg Config, input string, startMs, d
 		}
 	}()
 
-	args := []string{
-		"-hide_banner",
-		"-nostdin",
-		"-loglevel", "error",
-		"-xerror",
-		"-y",
-	}
-	if strings.HasPrefix(input, "http://") || strings.HasPrefix(input, "https://") {
-		args = append(args,
-			"-rw_timeout", strconv.FormatInt(int64(20*time.Second/time.Microsecond), 10),
-			"-user_agent", cfg.UserAgent,
-		)
-	}
-	if startMs > 0 {
-		args = append(args, "-ss", fmt.Sprintf("%.3f", float64(startMs)/1000.0))
-	}
-	args = append(args,
-		"-i", input,
-		"-t", fmt.Sprintf("%.3f", float64(durationMs)/1000.0),
-		"-map", "0:a:0",
-		"-vn",
-		"-ac", "1",
-		"-ar", "16000",
-		"-f", "f32le",
-		pcmPath,
-	)
-
-	cmd := exec.Command(cfg.ResolvedFFmpegPath(), args...)
+	cmd := exec.Command(cfg.ResolvedFFmpegPath(), ffmpegWindowArgs(cfg, input, startMs, durationMs, pcmPath, true)...)
 	cmd.Stdin = nil
 	if env := ffmpegSubprocessEnv(cfg, input); env != nil {
 		cmd.Env = env
@@ -165,17 +162,8 @@ func decodeChunkFFmpeg(ctx context.Context, cfg Config, input string, startMs, d
 	if size < 0 || size%4 != 0 || size > durationMs*64+2048 {
 		return nil, errors.New("invalid decoded audio window")
 	}
-	chunk.DurationMs = size / 64
-	if chunk.DurationMs == 0 && size > 0 {
-		chunk.DurationMs = 1
-	}
-	// FFmpeg fast-seeking (-ss before -i) on codecs such as HE-AAC (SBR) can
-	// legitimately decode tens of milliseconds to ~1s less than -t in the middle
-	// of a long file. Never infer EOF from small shortfalls; only confirm EOF
-	// via a follow-up probe when a window is substantially short.
-	shortfall := durationMs - chunk.DurationMs
-	probeThreshold := min(int64(ffmpegShortWindowMarginMs), durationMs/2)
-	if shortfall > probeThreshold {
+	chunk.DurationMs = max(int64(1), size/64)
+	if shortfall := durationMs - chunk.DurationMs; shortfall > min(int64(ffmpegShortWindowMarginMs), durationMs/2) {
 		hasMore, perr := probeFFmpegHasAudio(ctx, cfg, input, startMs+chunk.DurationMs+ffmpegEOFProbeOffsetMs)
 		if perr != nil {
 			return nil, perr
@@ -193,32 +181,7 @@ func probeFFmpegHasAudio(ctx context.Context, cfg Config, input string, startMs 
 	if startMs < 0 {
 		startMs = 0
 	}
-	args := []string{
-		"-hide_banner",
-		"-nostdin",
-		"-loglevel", "error",
-		"-xerror",
-	}
-	if strings.HasPrefix(input, "http://") || strings.HasPrefix(input, "https://") {
-		args = append(args,
-			"-rw_timeout", strconv.FormatInt(int64(20*time.Second/time.Microsecond), 10),
-			"-user_agent", cfg.UserAgent,
-		)
-	}
-	if startMs > 0 {
-		args = append(args, "-ss", fmt.Sprintf("%.3f", float64(startMs)/1000.0))
-	}
-	args = append(args,
-		"-i", input,
-		"-t", fmt.Sprintf("%.3f", float64(ffmpegEOFProbeDurationMs)/1000.0),
-		"-map", "0:a:0",
-		"-vn",
-		"-ac", "1",
-		"-ar", "16000",
-		"-f", "f32le",
-		"pipe:1",
-	)
-	cmd := exec.Command(cfg.ResolvedFFmpegPath(), args...)
+	cmd := exec.Command(cfg.ResolvedFFmpegPath(), ffmpegWindowArgs(cfg, input, startMs, ffmpegEOFProbeDurationMs, "pipe:1", false)...)
 	cmd.Stdin = nil
 	if env := ffmpegSubprocessEnv(cfg, input); env != nil {
 		cmd.Env = env
@@ -249,20 +212,112 @@ type eventResult struct {
 	err   error
 }
 
+// workerProcess encapsulates shared subprocess spawn, pipe wiring, bounded
+// stderr collection, and process-group reaping for ChunkRecognizer & LiveRecognizer.
+type workerProcess struct {
+	cmd        *exec.Cmd
+	stdin      io.WriteCloser
+	stderrCh   <-chan []byte
+	stderrOnce sync.Once
+	stderrText string
+	lock       *ResourceLock
+	reapOnce   sync.Once
+}
+
+func (p *workerProcess) start(cmd *exec.Cmd, lock *ResourceLock) (<-chan eventResult, error) {
+	unlock := func() {
+		if lock != nil {
+			lock.Unlock()
+		}
+	}
+	configureProcessGroup(cmd)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdin.Close()
+		unlock()
+		return nil, err
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		_ = stdin.Close()
+		unlock()
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		unlock()
+		return nil, err
+	}
+	p.cmd = cmd
+	p.stdin = stdin
+	p.stderrCh = drainBounded(stderr, 16384)
+	p.lock = lock
+	return startEventReader(stdout), nil
+}
+
+func (p *workerProcess) reapProcess() {
+	p.reapOnce.Do(func() {
+		if p.cmd != nil {
+			killProcessGroup(p.cmd)
+			_ = p.cmd.Wait()
+		}
+	})
+}
+
+func (p *workerProcess) collectStderr() string {
+	p.reapProcess()
+	p.stderrOnce.Do(func() {
+		if p.stderrCh != nil {
+			p.stderrText = CleanText(RedactURLs(string(<-p.stderrCh)))
+		}
+	})
+	return p.stderrText
+}
+
+func (p *workerProcess) releaseLock() {
+	if p.lock != nil {
+		p.lock.Unlock()
+		p.lock = nil
+	}
+}
+
+func startEventReader(stdout io.Reader) <-chan eventResult {
+	ch := make(chan eventResult, 64)
+	go func() {
+		defer close(ch)
+		br := bufio.NewReaderSize(stdout, 8192)
+		for {
+			line, err := media.ReadLineBounded(br, maxProtocolLineBytes, false)
+			if err != nil {
+				if !errors.Is(err, io.EOF) {
+					ch <- eventResult{err: err}
+				}
+				return
+			}
+			var ev workerEvent
+			if jerr := json.Unmarshal(line, &ev); jerr != nil {
+				ch <- eventResult{err: jerr}
+				return
+			}
+			ch <- eventResult{event: ev}
+		}
+	}()
+	return ch
+}
+
 // ChunkRecognizer keeps a warm native sherpa-onnx worker subprocess alive
 // across bounded seekable audio windows, streaming segments as soon as each
 // utterance decodes.
 type ChunkRecognizer struct {
-	cmd        *exec.Cmd
-	stdin      io.WriteCloser
-	events     <-chan eventResult
-	stderrCh   <-chan []byte
-	stderrOnce sync.Once
-	stderrText string
-	poisoned   bool
-	lock       *ResourceLock
-	closeOnce  sync.Once
-	reapOnce   sync.Once
+	workerProcess
+	events    <-chan eventResult
+	poisoned  bool
+	closeOnce sync.Once
 }
 
 // StartChunkRecognizer prepares the speech runtime, verifies the model, and
@@ -298,8 +353,6 @@ func isLoopbackHTTPURL(raw string) bool {
 }
 
 func ffmpegSubprocessEnv(cfg Config, input string) []string {
-	// Loopback relay URLs must never be sent through an environment proxy even
-	// when http_proxy is set and no_proxy is empty.
 	if isLoopbackHTTPURL(input) || cfg.ProxyMode == "direct" {
 		return buildSubprocessEnv(Config{ProxyMode: "direct"})
 	}
@@ -330,39 +383,12 @@ func workerCommand(cfg Config) (*exec.Cmd, error) {
 }
 
 func spawnChunkRecognizer(ctx context.Context, cmd *exec.Cmd, lock *ResourceLock) (*ChunkRecognizer, error) {
-	configureProcessGroup(cmd)
-	stdin, err := cmd.StdinPipe()
+	rec := &ChunkRecognizer{}
+	events, err := rec.workerProcess.start(cmd, lock)
 	if err != nil {
-		lock.Unlock()
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		_ = stdin.Close()
-		lock.Unlock()
-		return nil, err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		_ = stdin.Close()
-		lock.Unlock()
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		lock.Unlock()
-		return nil, err
-	}
-
-	stderrCh := drainBounded(stderr, 16384)
-	events := startEventReader(stdout)
-	rec := &ChunkRecognizer{
-		cmd:      cmd,
-		stdin:    stdin,
-		events:   events,
-		stderrCh: stderrCh,
-		lock:     lock,
-	}
+	rec.events = events
 	ev, err := rec.nextEvent(ctx, workerReadyTimeout)
 	if err != nil {
 		_ = rec.Close()
@@ -375,51 +401,6 @@ func spawnChunkRecognizer(ctx context.Context, cmd *exec.Cmd, lock *ResourceLock
 	return rec, nil
 }
 
-func startEventReader(stdout io.Reader) <-chan eventResult {
-	ch := make(chan eventResult, 64)
-	go func() {
-		defer close(ch)
-		br := bufio.NewReaderSize(stdout, 8192)
-		for {
-			line, err := readBoundedLine(br, maxProtocolLineBytes)
-			if err != nil {
-				if !errors.Is(err, io.EOF) {
-					ch <- eventResult{err: err}
-				}
-				return
-			}
-			var ev workerEvent
-			if jerr := json.Unmarshal(line, &ev); jerr != nil {
-				ch <- eventResult{err: jerr}
-				return
-			}
-			ch <- eventResult{event: ev}
-		}
-	}()
-	return ch
-}
-
-func readBoundedLine(br *bufio.Reader, limit int) ([]byte, error) {
-	var out []byte
-	for {
-		frag, err := br.ReadSlice('\n')
-		out = append(out, frag...)
-		if len(out) > limit {
-			return nil, errors.New("invalid speech protocol line: exceeds 64 KiB")
-		}
-		if err == nil {
-			return out, nil
-		}
-		if errors.Is(err, bufio.ErrBufferFull) {
-			continue
-		}
-		if errors.Is(err, io.EOF) && len(out) > 0 {
-			return out, nil
-		}
-		return nil, err
-	}
-}
-
 func (r *ChunkRecognizer) nextEvent(ctx context.Context, timeout time.Duration) (workerEvent, error) {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -430,8 +411,7 @@ func (r *ChunkRecognizer) nextEvent(ctx context.Context, timeout time.Duration) 
 		return workerEvent{}, ErrTimeout
 	case res, ok := <-r.events:
 		if !ok {
-			diag := r.collectStderr()
-			if diag != "" {
+			if diag := r.collectStderr(); diag != "" {
 				return workerEvent{}, fmt.Errorf("speech worker closed its output: %s", diag)
 			}
 			return workerEvent{}, errors.New("speech worker closed its output")
@@ -446,28 +426,9 @@ func (r *ChunkRecognizer) nextEvent(ctx context.Context, timeout time.Duration) 
 	}
 }
 
-func (r *ChunkRecognizer) reapProcess() {
-	r.reapOnce.Do(func() {
-		if r.cmd != nil {
-			killProcessGroup(r.cmd)
-			_ = r.cmd.Wait()
-		}
-	})
-}
-
-func (r *ChunkRecognizer) collectStderr() string {
-	r.reapProcess()
-	r.stderrOnce.Do(func() {
-		if r.stderrCh != nil {
-			data := <-r.stderrCh
-			r.stderrText = CleanText(RedactURLs(string(data)))
-		}
-	})
-	return r.stderrText
-}
-
-// Recognize sends one decoded PCM window to the warm worker and invokes onSegment
-// for every non-empty recognized utterance before the window completes.
+// Recognize sends one decoded PCM window to the warm worker (inline binary PCM
+// over stdin when Samples is populated, or JSON file path fallback) and invokes
+// onSegment for every non-empty recognized utterance before the window completes.
 func (r *ChunkRecognizer) Recognize(ctx context.Context, chunk *DecodedChunk, onSegment func(Segment) error) (retErr error) {
 	if r.poisoned {
 		return errors.New("speech worker desynchronized after prior error")
@@ -477,10 +438,16 @@ func (r *ChunkRecognizer) Recognize(ctx context.Context, chunk *DecodedChunk, on
 			r.poisoned = true
 		}
 	}()
-	if chunk == nil || chunk.Path == "" {
+	if chunk == nil || (len(chunk.Samples) == 0 && chunk.Path == "") {
 		return errors.New("missing decoded audio chunk")
 	}
-	reqPayload := map[string]any{"path": chunk.Path}
+	reqPayload := map[string]any{}
+	inlinePCM := len(chunk.Samples) > 0
+	if inlinePCM {
+		reqPayload["pcm_samples"] = len(chunk.Samples)
+	} else {
+		reqPayload["path"] = chunk.Path
+	}
 	if chunk.ClipEndMs > chunk.ClipStartMs {
 		reqPayload["clip_start_ms"] = chunk.ClipStartMs
 		reqPayload["clip_end_ms"] = chunk.ClipEndMs
@@ -492,6 +459,11 @@ func (r *ChunkRecognizer) Recognize(ctx context.Context, chunk *DecodedChunk, on
 	reqLine = append(reqLine, '\n')
 	if _, err := r.stdin.Write(reqLine); err != nil {
 		return err
+	}
+	if inlinePCM {
+		if _, err := r.stdin.Write(media.Float32sAsLEBytes(chunk.Samples)); err != nil {
+			return err
+		}
 	}
 
 	for {
@@ -508,22 +480,18 @@ func (r *ChunkRecognizer) Recognize(ctx context.Context, chunk *DecodedChunk, on
 			}
 			text := CleanText(ev.Text)
 			if HasSpeechContent(text) && ev.StartMs < chunk.DurationMs {
-				endMs := ev.EndMs
-				if endMs > chunk.DurationMs {
-					endMs = chunk.DurationMs
-				}
+				endMs := min(ev.EndMs, chunk.DurationMs)
 				var words model.CueWords
 				if text == ev.Text && len(ev.Words) > 0 {
 					words = model.SanitizeCueWords(text, endMs-ev.StartMs, ev.Words)
 				}
-				seg := Segment{
-					StartMs: chunk.StartMs + ev.StartMs,
-					EndMs:   chunk.StartMs + endMs,
-					Text:    text,
-					Words:   words,
-				}
 				if onSegment != nil {
-					if err := onSegment(seg); err != nil {
+					if err := onSegment(Segment{
+						StartMs: chunk.StartMs + ev.StartMs,
+						EndMs:   chunk.StartMs + endMs,
+						Text:    text,
+						Words:   words,
+					}); err != nil {
 						return err
 					}
 				}
@@ -546,10 +514,7 @@ func (r *ChunkRecognizer) Close() error {
 			_ = r.stdin.Close()
 		}
 		r.collectStderr()
-		if r.lock != nil {
-			r.lock.Unlock()
-			r.lock = nil
-		}
+		r.releaseLock()
 	})
 	return nil
 }

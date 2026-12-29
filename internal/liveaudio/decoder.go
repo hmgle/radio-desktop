@@ -84,24 +84,6 @@ func (d *RingDecoder) Close() error {
 	return nil
 }
 
-// JumpToLive repositions the ring read cursor to writtenFrames - delayFrames
-// (clamped to oldestFrame) so playback catches up to the target live delay.
-// Returns the new ring cursor frame.
-func (d *RingDecoder) JumpToLive() int64 {
-	snap := d.ring.Snapshot()
-	target := max(snap.OldestFrame, snap.WrittenFrames-d.delayFrames)
-	d.mu.Lock()
-	d.ringCursor = target
-	d.underrun = false
-	d.appendAnchorLocked(timelineAnchor{
-		decoderFrame: d.decoderFrames,
-		ringFrame:    target,
-		frozen:       false,
-	})
-	d.mu.Unlock()
-	return target
-}
-
 // RingCursor returns the current read cursor in the ring buffer (ahead of heard
 // audio by mygo's prebuffer + output latency).
 func (d *RingDecoder) RingCursor() int64 {
@@ -192,11 +174,6 @@ func (d *RingDecoder) Read(buf []float32) (int, error) {
 			if d.closed {
 				d.mu.Unlock()
 				return 0, io.EOF
-			}
-			// If a JumpToLive happened concurrently, ignore the stale read and retry.
-			if d.ringCursor != cursor {
-				d.mu.Unlock()
-				continue
 			}
 			if d.underrun {
 				d.underrun = false

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os/exec"
 	"sync"
 	"sync/atomic"
@@ -14,10 +13,7 @@ import (
 	"radio-desktop/internal/model"
 )
 
-const (
-	liveFeedQueueSize    = 160 // ~5.1s of 512-sample (32ms) frames for smooth cold-start catch-up
-	liveWriteTimeoutHint = 2 * time.Second
-)
+const liveFeedQueueSize = 160 // ~5.1s of 512-sample (32ms) frames for smooth cold-start catch-up
 
 // LiveEventType identifies an asynchronous event emitted by LiveRecognizer.
 type LiveEventType string
@@ -43,33 +39,54 @@ type LiveEvent struct {
 type liveFeedPacket struct {
 	startSample uint64
 	samples     []float32
+	pooled      bool
+}
+
+var liveFeedBufPool = sync.Pool{
+	New: func() any {
+		b := make([]float32, nativeVADWindow)
+		return &b
+	},
+}
+
+func makeFeedPacket(startSample uint64, samples []float32) liveFeedPacket {
+	if len(samples) <= nativeVADWindow {
+		bp := liveFeedBufPool.Get().(*[]float32)
+		buf := (*bp)[:len(samples)]
+		copy(buf, samples)
+		return liveFeedPacket{startSample: startSample, samples: buf, pooled: true}
+	}
+	cp := make([]float32, len(samples))
+	copy(cp, samples)
+	return liveFeedPacket{startSample: startSample, samples: cp}
+}
+
+func releaseFeedPacket(pkt liveFeedPacket) {
+	if pkt.pooled && cap(pkt.samples) == nativeVADWindow {
+		b := pkt.samples[:nativeVADWindow]
+		liveFeedBufPool.Put(&b)
+	}
 }
 
 // LiveRecognizer manages a long-running isolated `--live` sherpa-onnx worker.
 // Feed() is non-blocking, while FeedContext() provides bounded backpressure on
 // a dedicated ASR goroutine and unblocks immediately on cancellation, writer
-// failure, or Close().
+// failure, Finish(), or Close().
 type LiveRecognizer struct {
-	cmd         *exec.Cmd
-	stdin       io.WriteCloser
-	lock        *ResourceLock
-	epoch       uint64
-	feedCh      chan liveFeedPacket
-	events      chan LiveEvent
-	stderrCh    <-chan []byte
-	closedCh    chan struct{}
-	readerDone  chan struct{}
-	dropped     atomic.Uint64
-	closed      atomic.Bool
-	finishing   atomic.Bool
-	feedMu      sync.Mutex
-	feedClosed  bool
-	closeChOnce sync.Once
-	closeOnce   sync.Once
-	reapOnce    sync.Once
-	stderrOnce  sync.Once
-	stderrText  string
-	wg          sync.WaitGroup
+	workerProcess
+	epoch        uint64
+	feedCh       chan liveFeedPacket
+	events       chan LiveEvent
+	closedCh     chan struct{}
+	finishCh     chan struct{}
+	readerDone   chan struct{}
+	dropped      atomic.Uint64
+	closed       atomic.Bool
+	finishing    atomic.Bool
+	closeChOnce  sync.Once
+	finishChOnce sync.Once
+	closeOnce    sync.Once
+	wg           sync.WaitGroup
 }
 
 // LiveStartOptions configures a streaming live ASR worker session.
@@ -127,53 +144,19 @@ func (m *Manager) OpenLiveRecognizer(ctx context.Context, cfg Config, opts LiveS
 }
 
 func spawnLiveRecognizer(ctx context.Context, cmd *exec.Cmd, lock *ResourceLock, epoch uint64) (*LiveRecognizer, error) {
-	configureProcessGroup(cmd)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		if lock != nil {
-			lock.Unlock()
-		}
-		return nil, err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		_ = stdin.Close()
-		if lock != nil {
-			lock.Unlock()
-		}
-		return nil, err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		_ = stdin.Close()
-		if lock != nil {
-			lock.Unlock()
-		}
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		if lock != nil {
-			lock.Unlock()
-		}
-		return nil, err
-	}
-
-	stderrCh := drainBounded(stderr, 16384)
-	rawEvents := startEventReader(stdout)
 	rec := &LiveRecognizer{
-		cmd:        cmd,
-		stdin:      stdin,
-		lock:       lock,
 		epoch:      epoch,
 		feedCh:     make(chan liveFeedPacket, liveFeedQueueSize),
 		events:     make(chan LiveEvent, 64),
-		stderrCh:   stderrCh,
 		closedCh:   make(chan struct{}),
+		finishCh:   make(chan struct{}),
 		readerDone: make(chan struct{}),
 	}
+	rawEvents, err := rec.workerProcess.start(cmd, lock)
+	if err != nil {
+		return nil, err
+	}
 
-	// Wait for worker "ready" before starting the steady-state reader/writer loops.
 	timer := time.NewTimer(workerReadyTimeout)
 	defer timer.Stop()
 	select {
@@ -209,75 +192,33 @@ func spawnLiveRecognizer(ctx context.Context, cmd *exec.Cmd, lock *ResourceLock,
 }
 
 func (r *LiveRecognizer) signalClosed() {
-	r.closeChOnce.Do(func() {
-		close(r.closedCh)
-	})
+	r.closeChOnce.Do(func() { close(r.closedCh) })
 }
 
-func (r *LiveRecognizer) closeFeed() {
-	r.feedMu.Lock()
-	if !r.feedClosed {
-		r.feedClosed = true
-		close(r.feedCh)
-	}
-	r.feedMu.Unlock()
+func (r *LiveRecognizer) signalFinish() {
+	r.finishChOnce.Do(func() { close(r.finishCh) })
 }
 
-// FeedContext enqueues 16 kHz mono float32 samples with bounded backpressure
-// on the caller's dedicated ASR goroutine (never called from playback). Returns
-// false immediately on cancellation, writer failure, Finish(), or Close().
+// FeedContext enqueues 16 kHz mono float32 samples with event-driven bounded
+// backpressure (no polling timers). Returns false immediately on cancellation,
+// writer failure, Finish(), or Close().
 func (r *LiveRecognizer) FeedContext(ctx context.Context, startSample16k uint64, samples []float32) bool {
 	if r == nil || r.closed.Load() || r.finishing.Load() || len(samples) == 0 {
 		return false
 	}
-	cp := make([]float32, len(samples))
-	copy(cp, samples)
-	pkt := liveFeedPacket{startSample: startSample16k, samples: cp}
-
-	r.feedMu.Lock()
-	if r.feedClosed {
-		r.feedMu.Unlock()
-		return false
-	}
-	// Fast non-blocking path under feedMu so Close/Finish cannot race close(feedCh).
+	pkt := makeFeedPacket(startSample16k, samples)
 	select {
 	case r.feedCh <- pkt:
-		r.feedMu.Unlock()
 		return true
-	default:
-	}
-	r.feedMu.Unlock()
-
-	for {
-		select {
-		case <-r.closedCh:
-			return false
-		case <-ctx.Done():
-			return false
-		default:
-		}
-		r.feedMu.Lock()
-		if r.feedClosed {
-			r.feedMu.Unlock()
-			return false
-		}
-		select {
-		case r.feedCh <- pkt:
-			r.feedMu.Unlock()
-			return true
-		default:
-			r.feedMu.Unlock()
-		}
-		timer := time.NewTimer(10 * time.Millisecond)
-		select {
-		case <-r.closedCh:
-			timer.Stop()
-			return false
-		case <-ctx.Done():
-			timer.Stop()
-			return false
-		case <-timer.C:
-		}
+	case <-r.closedCh:
+		releaseFeedPacket(pkt)
+		return false
+	case <-r.finishCh:
+		releaseFeedPacket(pkt)
+		return false
+	case <-ctx.Done():
+		releaseFeedPacket(pkt)
+		return false
 	}
 }
 
@@ -287,41 +228,40 @@ func (r *LiveRecognizer) Feed(startSample16k uint64, samples []float32) bool {
 	if r == nil || r.closed.Load() || r.finishing.Load() || len(samples) == 0 {
 		return false
 	}
-	cp := make([]float32, len(samples))
-	copy(cp, samples)
-	pkt := liveFeedPacket{startSample: startSample16k, samples: cp}
-	r.feedMu.Lock()
-	defer r.feedMu.Unlock()
-	if r.feedClosed {
-		return false
-	}
+	pkt := makeFeedPacket(startSample16k, samples)
 	for {
 		select {
 		case r.feedCh <- pkt:
 			return true
+		case <-r.closedCh:
+			releaseFeedPacket(pkt)
+			return false
+		case <-r.finishCh:
+			releaseFeedPacket(pkt)
+			return false
 		default:
 			select {
-			case <-r.feedCh:
+			case old := <-r.feedCh:
+				releaseFeedPacket(old)
 				r.dropped.Add(1)
 			default:
 			}
-			if r.closed.Load() || r.feedClosed {
+			if r.closed.Load() || r.finishing.Load() {
+				releaseFeedPacket(pkt)
 				return false
 			}
 		}
 	}
 }
 
-// Finish signals graceful EOF to the live worker (draining queued frames,
-// sending the count=0 EOF sentinel, and closing stdin) and waits up to ctx's
-// deadline for final flushed segments before returning. Always closes the
-// worker afterward if ctx expires.
+// Finish signals graceful EOF to the live worker and waits up to ctx's deadline
+// for final flushed segments before returning.
 func (r *LiveRecognizer) Finish(ctx context.Context) error {
 	if r == nil || r.closed.Load() {
 		return nil
 	}
 	r.finishing.Store(true)
-	r.closeFeed()
+	r.signalFinish()
 	select {
 	case <-r.readerDone:
 		return nil
@@ -340,29 +280,48 @@ func (r *LiveRecognizer) DroppedPackets() uint64 {
 }
 
 // Events returns the read-only stream of live ASR events. Closed when the worker exits.
-func (r *LiveRecognizer) Events() <-chan LiveEvent {
-	return r.events
-}
+func (r *LiveRecognizer) Events() <-chan LiveEvent { return r.events }
 
 func (r *LiveRecognizer) writerLoop() {
 	defer r.wg.Done()
 	var buf []byte
-	for pkt := range r.feedCh {
-		if r.closed.Load() {
-			return
-		}
+	writePacket := func(pkt liveFeedPacket) bool {
 		buf = EncodeFramedPCM(pkt.startSample, pkt.samples, buf)
+		releaseFeedPacket(pkt)
 		if _, err := r.stdin.Write(buf); err != nil {
 			r.signalClosed()
-			return
+			return false
 		}
+		return true
 	}
-	// Graceful Finish(): write count=0 EOF sentinel and close stdin so the
-	// worker flushes remaining VAD/speech audio before exiting cleanly.
-	if r.finishing.Load() && !r.closed.Load() {
-		var eofSentinel [framedHeaderSize]byte
-		_, _ = r.stdin.Write(eofSentinel[:])
-		_ = r.stdin.Close()
+
+	for {
+		select {
+		case <-r.closedCh:
+			return
+		case pkt := <-r.feedCh:
+			if r.closed.Load() || !writePacket(pkt) {
+				return
+			}
+		case <-r.finishCh:
+			for {
+				select {
+				case <-r.closedCh:
+					return
+				case pkt := <-r.feedCh:
+					if r.closed.Load() || !writePacket(pkt) {
+						return
+					}
+				default:
+					if !r.closed.Load() {
+						var eofSentinel [framedHeaderSize]byte
+						_, _ = r.stdin.Write(eofSentinel[:])
+						_ = r.stdin.Close()
+					}
+					return
+				}
+			}
+		}
 	}
 }
 
@@ -396,14 +355,9 @@ func (r *LiveRecognizer) readerLoop(rawEvents <-chan eventResult) {
 					words = model.SanitizeCueWords(text, ev.EndMs-ev.StartMs, ev.Words)
 				}
 				r.sendEvent(LiveEvent{
-					Type: LiveEventSegment,
-					Segment: Segment{
-						StartMs: ev.StartMs,
-						EndMs:   ev.EndMs,
-						Text:    text,
-						Words:   words,
-					},
-					LagMs: ev.LagMs,
+					Type:    LiveEventSegment,
+					Segment: Segment{StartMs: ev.StartMs, EndMs: ev.EndMs, Text: text, Words: words},
+					LagMs:   ev.LagMs,
 				})
 			}
 		case "done":
@@ -412,8 +366,7 @@ func (r *LiveRecognizer) readerLoop(rawEvents <-chan eventResult) {
 		}
 	}
 	if !r.closed.Load() && !r.finishing.Load() {
-		diag := r.collectStderr()
-		if diag != "" {
+		if diag := r.collectStderr(); diag != "" {
 			r.sendEvent(LiveEvent{Type: LiveEventError, Err: fmt.Errorf("live speech worker exited: %s", diag)})
 		} else {
 			r.sendEvent(LiveEvent{Type: LiveEventError, Err: errors.New("live speech worker exited unexpectedly")})
@@ -441,26 +394,6 @@ func (r *LiveRecognizer) sendEvent(ev LiveEvent) {
 	}
 }
 
-func (r *LiveRecognizer) reapProcess() {
-	r.reapOnce.Do(func() {
-		if r.cmd != nil {
-			killProcessGroup(r.cmd)
-			_ = r.cmd.Wait()
-		}
-	})
-}
-
-func (r *LiveRecognizer) collectStderr() string {
-	r.reapProcess()
-	r.stderrOnce.Do(func() {
-		if r.stderrCh != nil {
-			data := <-r.stderrCh
-			r.stderrText = CleanText(RedactURLs(string(data)))
-		}
-	})
-	return r.stderrText
-}
-
 // Close terminates the live worker process group and releases its resource lock.
 func (r *LiveRecognizer) Close() error {
 	if r == nil {
@@ -469,16 +402,13 @@ func (r *LiveRecognizer) Close() error {
 	r.closeOnce.Do(func() {
 		r.closed.Store(true)
 		r.signalClosed()
-		r.closeFeed()
+		r.signalFinish()
 		if r.stdin != nil {
 			_ = r.stdin.Close()
 		}
 		r.collectStderr()
 		r.wg.Wait()
-		if r.lock != nil {
-			r.lock.Unlock()
-			r.lock = nil
-		}
+		r.releaseLock()
 	})
 	return nil
 }

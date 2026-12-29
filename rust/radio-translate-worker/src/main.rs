@@ -38,7 +38,7 @@ struct TranslateItem {
     text: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 struct Response {
     ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -87,23 +87,26 @@ fn probe_response(loaded_pack: Option<&str>) -> Response {
         simd_compiled: Some(is_simd_compiled()),
         vocab_mode: Some(VOCAB_MODE),
         pack_id: loaded_pack.map(str::to_string),
-        req_id: None,
-        items: None,
-        error: None,
+        ..Default::default()
+    }
+}
+
+fn loaded_response(pack_id: String) -> Response {
+    Response {
+        ok: true,
+        backend: Some(current_backend()),
+        simd_compiled: Some(is_simd_compiled()),
+        vocab_mode: Some(VOCAB_MODE),
+        pack_id: Some(pack_id),
+        ..Default::default()
     }
 }
 
 fn error_response(req_id: Option<String>, msg: impl Into<String>) -> Response {
     Response {
-        ok: false,
-        version: None,
-        backend: None,
-        simd_compiled: None,
-        vocab_mode: None,
-        pack_id: None,
         req_id,
-        items: None,
         error: Some(msg.into()),
+        ..Default::default()
     }
 }
 
@@ -112,9 +115,7 @@ fn load_engine(
     src_vocab_path: &str,
     trg_vocab_path: &str,
 ) -> Result<Engine, String> {
-    let mp = Path::new(model_path);
-    let sv = Path::new(src_vocab_path);
-    let tv = Path::new(trg_vocab_path);
+    let (mp, sv, tv) = (Path::new(model_path), Path::new(src_vocab_path), Path::new(trg_vocab_path));
     // Prefer memory-mapped weights for lower settled RSS, falling back to owned load.
     // Intentionally omit lexical shortlist so full vocabulary decoding is always used.
     Engine::load_mmapped(mp, sv, tv).or_else(|_| Engine::load(mp, sv, tv))
@@ -128,12 +129,44 @@ fn translate_text(engine: &Engine, raw: &str) -> String {
     engine.translate_long(trimmed)
 }
 
+fn translate_batch(engine: &Engine, items: Vec<TranslateItem>) -> Vec<TranslateItem> {
+    let workers = std::thread::available_parallelism()
+        .map(|n| (n.get() / 2).clamp(1, 4))
+        .unwrap_or(1)
+        .min(items.len());
+    if workers <= 1 {
+        return items
+            .into_iter()
+            .map(|item| TranslateItem {
+                text: translate_text(engine, &item.text),
+                key: item.key,
+            })
+            .collect();
+    }
+    let chunk_size = items.len().div_ceil(workers);
+    let mut results: Vec<Option<String>> = vec![None; items.len()];
+    std::thread::scope(|s| {
+        for (item_chunk, out_chunk) in items.chunks(chunk_size).zip(results.chunks_mut(chunk_size)) {
+            s.spawn(move || {
+                for (item, slot) in item_chunk.iter().zip(out_chunk.iter_mut()) {
+                    *slot = Some(translate_text(engine, &item.text));
+                }
+            });
+        }
+    });
+    items
+        .into_iter()
+        .zip(results)
+        .map(|(item, text)| TranslateItem {
+            key: item.key,
+            text: text.unwrap_or_default(),
+        })
+        .collect()
+}
+
 fn handle_request(req: Request, state: &mut Option<LoadedModel>) -> (Response, bool) {
     match req {
-        Request::Probe => (
-            probe_response(state.as_ref().map(|m| m.pack_id.as_str())),
-            false,
-        ),
+        Request::Probe => (probe_response(state.as_ref().map(|m| m.pack_id.as_str())), false),
         Request::Load {
             pack_id,
             model_path,
@@ -144,111 +177,44 @@ fn handle_request(req: Request, state: &mut Option<LoadedModel>) -> (Response, b
                 return (error_response(None, "empty packId"), false);
             }
             if state.as_ref().is_some_and(|m| m.pack_id == pack_id) {
-                return (
-                    Response {
-                        ok: true,
-                        version: None,
-                        backend: Some(current_backend()),
-                        simd_compiled: Some(is_simd_compiled()),
-                        vocab_mode: Some(VOCAB_MODE),
-                        pack_id: Some(pack_id),
-                        req_id: None,
-                        items: None,
-                        error: None,
-                    },
-                    false,
-                );
+                return (loaded_response(pack_id), false);
             }
             // Drop the previous engine before mapping the new one to keep peak RSS bounded.
             *state = None;
             match load_engine(&model_path, &src_vocab_path, &trg_vocab_path) {
                 Ok(engine) => {
-                    *state = Some(LoadedModel {
-                        pack_id: pack_id.clone(),
-                        engine,
-                    });
-                    (
-                        Response {
-                            ok: true,
-                            version: None,
-                            backend: Some(current_backend()),
-                            simd_compiled: Some(is_simd_compiled()),
-                            vocab_mode: Some(VOCAB_MODE),
-                            pack_id: Some(pack_id),
-                            req_id: None,
-                            items: None,
-                            error: None,
-                        },
-                        false,
-                    )
+                    *state = Some(LoadedModel { pack_id: pack_id.clone(), engine });
+                    (loaded_response(pack_id), false)
                 }
                 Err(err) => (error_response(None, format!("load failed: {err}")), false),
             }
         }
         Request::Translate { req_id, items } => {
             if items.len() > MAX_BATCH_ITEMS {
-                return (
-                    error_response(Some(req_id), "batch exceeds maximum item count"),
-                    false,
-                );
+                return (error_response(Some(req_id), "batch exceeds maximum item count"), false);
             }
             let Some(loaded) = state.as_ref() else {
                 return (error_response(Some(req_id), "no model loaded"), false);
             };
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                let translated = translate_text(&loaded.engine, &item.text);
-                out.push(TranslateItem {
-                    key: item.key,
-                    text: translated,
-                });
-            }
+            let out = translate_batch(&loaded.engine, items);
             (
                 Response {
                     ok: true,
-                    version: None,
-                    backend: None,
-                    simd_compiled: None,
-                    vocab_mode: None,
                     pack_id: Some(loaded.pack_id.clone()),
                     req_id: Some(req_id),
                     items: Some(out),
-                    error: None,
+                    ..Default::default()
                 },
                 false,
             )
         }
-        Request::Unload => {
-            *state = None;
-            (
-                Response {
-                    ok: true,
-                    version: None,
-                    backend: None,
-                    simd_compiled: None,
-                    vocab_mode: None,
-                    pack_id: None,
-                    req_id: None,
-                    items: None,
-                    error: None,
-                },
-                false,
-            )
+        Request::Unload | Request::Shutdown => {
+            let exit = matches!(req, Request::Shutdown);
+            if !exit {
+                *state = None;
+            }
+            (Response { ok: true, ..Default::default() }, exit)
         }
-        Request::Shutdown => (
-            Response {
-                ok: true,
-                version: None,
-                backend: None,
-                simd_compiled: None,
-                vocab_mode: None,
-                pack_id: None,
-                req_id: None,
-                items: None,
-                error: None,
-            },
-            true,
-        ),
     }
 }
 
@@ -272,11 +238,10 @@ fn read_bounded_line(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result
         }
         if let Some(pos) = available.iter().position(|&b| b == b'\n') {
             if !overflow {
-                let take = pos;
-                if buf.len() + take > MAX_LINE_BYTES {
+                if buf.len() + pos > MAX_LINE_BYTES {
                     overflow = true;
                 } else {
-                    buf.extend_from_slice(&available[..take]);
+                    buf.extend_from_slice(&available[..pos]);
                 }
             }
             reader.consume(pos + 1);
@@ -296,8 +261,7 @@ fn read_bounded_line(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    if args.iter().any(|a| a == "--probe") {
+    if std::env::args().any(|a| a == "--probe") {
         let mut stdout = io::stdout().lock();
         if write_response(&mut stdout, &probe_response(None)).is_err() {
             std::process::exit(1);
@@ -313,25 +277,20 @@ fn main() {
 
     loop {
         match read_bounded_line(&mut reader, &mut buf) {
-            Ok(None) => break,
+            Ok(None) | Err(_) => break,
             Ok(Some(true)) => {
-                if write_response(&mut stdout, &error_response(None, "request line too large"))
-                    .is_err()
-                {
+                if write_response(&mut stdout, &error_response(None, "request line too large")).is_err() {
                     break;
                 }
                 continue;
             }
             Ok(Some(false)) => {}
-            Err(_) => break,
         }
 
         let trimmed = match std::str::from_utf8(&buf) {
             Ok(s) => s.trim(),
             Err(_) => {
-                if write_response(&mut stdout, &error_response(None, "invalid UTF-8 request"))
-                    .is_err()
-                {
+                if write_response(&mut stdout, &error_response(None, "invalid UTF-8 request")).is_err() {
                     break;
                 }
                 continue;
@@ -345,10 +304,7 @@ fn main() {
             Ok(req) => handle_request(req, &mut state),
             Err(err) => (error_response(None, format!("invalid request: {err}")), false),
         };
-        if write_response(&mut stdout, &resp).is_err() {
-            break;
-        }
-        if should_exit {
+        if write_response(&mut stdout, &resp).is_err() || should_exit {
             break;
         }
     }
@@ -373,10 +329,7 @@ mod tests {
         let (resp, exit) = handle_request(
             Request::Translate {
                 req_id: "r1".into(),
-                items: vec![TranslateItem {
-                    key: "k1".into(),
-                    text: "hello".into(),
-                }],
+                items: vec![TranslateItem { key: "k1".into(), text: "hello".into() }],
             },
             &mut state,
         );

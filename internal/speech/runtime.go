@@ -18,6 +18,8 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+
+	"radio-desktop/internal/media"
 )
 
 //go:embed runtime_manifest.json
@@ -198,13 +200,13 @@ func installNativeRuntime(
 	} else if have, serr := partialSize(partialPath(archiveDest)); serr == nil && have > 0 && have < spec.Size {
 		needDownloadBytes = spec.Size - have
 	}
-	if avail, aerr := availableDiskSpace(rtDir); aerr == nil {
+	if avail, aerr := media.AvailableDiskSpace(rtDir); aerr == nil {
 		if err := checkSpace(needDownloadBytes+spec.extractedBytes(), avail); err != nil {
 			return err
 		}
 	}
 
-	client := newDownloadHTTPClient(cfg.Transport)
+	client := media.DownloadHTTPClient(cfg.Transport)
 	urls, err := candidateRuntimeURLs(cfg.ModelMirror, spec)
 	if err != nil {
 		return err
@@ -220,60 +222,19 @@ func installNativeRuntime(
 		})
 	}
 
-	var (
-		lastErr  error
-		failures []string
-	)
-	downloaded := false
-	for _, rawURL := range urls {
-		src := archiveSpec
-		src.URL = rawURL
-		part := partialPath(archiveDest)
-		resumed := false
-		if sz, serr := partialSize(part); serr == nil && sz > 0 {
-			resumed = true
-		}
-		dlErr := downloadModelFile(ctx, cfg, client, "runtime", archiveDest, src, func(have int64) {
-			if onProgress != nil {
-				onProgress(TaskProgress{
-					Kind:       "setup",
-					Stage:      "downloading",
-					File:       spec.Archive,
-					DoneBytes:  have,
-					TotalBytes: spec.Size,
-					Running:    true,
-				})
-			}
-		})
-		if resumed && rawURL == spec.URL && errors.Is(dlErr, ErrIntegrity) {
-			dlErr = downloadModelFile(ctx, cfg, client, "runtime", archiveDest, src, func(have int64) {
-				if onProgress != nil {
-					onProgress(TaskProgress{
-						Kind:       "setup",
-						Stage:      "downloading",
-						File:       spec.Archive,
-						DoneBytes:  have,
-						TotalBytes: spec.Size,
-						Running:    true,
-					})
-				}
+	if err := downloadWithMirrorFallback(ctx, cfg, client, "runtime", archiveDest, archiveSpec, urls, func(have int64) {
+		if onProgress != nil {
+			onProgress(TaskProgress{
+				Kind:       "setup",
+				Stage:      "downloading",
+				File:       spec.Archive,
+				DoneBytes:  have,
+				TotalBytes: spec.Size,
+				Running:    true,
 			})
 		}
-		if dlErr == nil {
-			downloaded = true
-			break
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		failures = append(failures, RedactURLs(fmt.Sprintf("%s: %v", rawURL, dlErr)))
-		if errors.Is(dlErr, ErrSpace) || isLocalFSError(dlErr) {
-			return fmt.Errorf("%w (%s)", dlErr, strings.Join(failures, "; "))
-		}
-		lastErr = dlErr
-	}
-	if !downloaded {
-		return fmt.Errorf("%w (%s)", lastErr, strings.Join(failures, "; "))
+	}); err != nil {
+		return err
 	}
 
 	if onProgress != nil {

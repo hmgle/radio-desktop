@@ -187,10 +187,9 @@ func StartNativeMP3Ingest(parent context.Context, cfg NativeMP3Config) (*NativeM
 			transport.CloseIdleConnections()
 		}()
 		resampler := newStereoLinearResampler(srcRate, PlaybackRate)
-		rawBuf := make([]byte, 8192)
+		rawBuf := make([]byte, 4+8192)
 		inFloat := make([]float32, len(rawBuf)/2)
 		var outFloat []float32
-		var carry [4]byte
 		carryLen := 0
 		burstAllowance := cfg.Tuning.DelayFrames() + int64(nativeMP3BurstMargin/time.Second)*PlaybackRate
 		var pacedStart time.Time
@@ -200,32 +199,22 @@ func StartNativeMP3Ingest(parent context.Context, cfg NativeMP3Config) (*NativeM
 				ring.Cancel()
 				return
 			}
-			n, rerr := dec.Read(rawBuf)
+			n, rerr := dec.Read(rawBuf[carryLen:])
 			if n > 0 {
-				var chunk []byte
-				if carryLen > 0 {
-					combined := make([]byte, carryLen+n)
-					copy(combined, carry[:carryLen])
-					copy(combined[carryLen:], rawBuf[:n])
-					chunk = combined
-					carryLen = 0
-				} else {
-					chunk = rawBuf[:n]
-				}
-				aligned := len(chunk) - (len(chunk) % 4)
-				if rem := len(chunk) - aligned; rem > 0 {
-					copy(carry[:rem], chunk[aligned:])
-					carryLen = rem
-				}
+				total := carryLen + n
+				aligned := total - (total % 4)
 				if aligned > 0 {
 					samples := aligned / 2
 					if cap(inFloat) < samples {
 						inFloat = make([]float32, samples)
 					}
 					in := inFloat[:samples]
-					for i := 0; i < samples; i++ {
+					chunk := rawBuf[:aligned]
+					_ = chunk[aligned-1]
+					const inv32768 = float32(1.0 / 32768.0)
+					for i := range samples {
 						s := int16(binary.LittleEndian.Uint16(chunk[i*2 : i*2+2]))
-						in[i] = float32(s) / 32768.0
+						in[i] = float32(s) * inv32768
 					}
 					outFloat = resampler.Process(in, outFloat)
 					ring.PushStereoFloat32(outFloat)
@@ -257,6 +246,11 @@ func StartNativeMP3Ingest(parent context.Context, cfg NativeMP3Config) (*NativeM
 						}
 					}
 				}
+				rem := total - aligned
+				if rem > 0 {
+					copy(rawBuf[:rem], rawBuf[aligned:total])
+				}
+				carryLen = rem
 			}
 			if rerr != nil {
 				if ctx.Err() != nil {
@@ -468,26 +462,29 @@ func (r *stereoLinearResampler) Process(in []float32, dst []float32) []float32 {
 		r.pos = 0
 	}
 
-	sampleAt := func(idx int) (float32, float32) {
-		if idx < 0 {
-			return r.prevL, r.prevR
+	limit := float64(inFrames - 1)
+	if r.pos < limit {
+		est := (int((limit-r.pos)/r.ratio) + 2) * 2
+		if cap(out) < est {
+			out = make([]float32, 0, est)
 		}
-		if idx >= inFrames {
-			idx = inFrames - 1
+		_ = in[inFrames*2-1]
+		pos := r.pos
+		ratio := r.ratio
+		for pos < 0 {
+			frac := float32(pos + 1)
+			out = append(out, r.prevL+(in[0]-r.prevL)*frac, r.prevR+(in[1]-r.prevR)*frac)
+			pos += ratio
 		}
-		return in[idx*2], in[idx*2+1]
-	}
-
-	for r.pos < float64(inFrames-1) {
-		i0 := int(r.pos)
-		if r.pos < 0 {
-			i0 = -1
+		for pos < limit {
+			i0 := int(pos)
+			frac := float32(pos - float64(i0))
+			off := i0 * 2
+			l0, r0 := in[off], in[off+1]
+			out = append(out, l0+(in[off+2]-l0)*frac, r0+(in[off+3]-r0)*frac)
+			pos += ratio
 		}
-		frac := float32(r.pos - float64(i0))
-		l0, r0 := sampleAt(i0)
-		l1, r1 := sampleAt(i0 + 1)
-		out = append(out, l0+(l1-l0)*frac, r0+(r1-r0)*frac)
-		r.pos += r.ratio
+		r.pos = pos
 	}
 
 	r.prevL = in[(inFrames-1)*2]
