@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PodcastTranscriptCue } from "../../mygo";
 import { usePrefersReducedMotion } from "../../hooks/useReducedMotion";
 import {
@@ -70,6 +70,12 @@ export function TimedCaptionText({
   const units = enabled && !reducedMotion ? getValidatedWordUnits(cue) : null;
   const [truncated, setTruncated] = useState(false);
   const [tick, setTick] = useState(0);
+  const stallRef = useRef<{ posMs: number; count: number; rev: number | string; cue: PodcastTranscriptCue | null }>({
+    posMs: -1,
+    count: 0,
+    rev: clockRevision,
+    cue: null,
+  });
 
   // Detect line-clamp truncation on mount, cue/layout change, and container resize
   // (never during per-word ticks).
@@ -93,21 +99,33 @@ export function TimedCaptionText({
   // Schedule a single timer for the exact next word boundary after the rendered
   // activeIdx. If playback crossed a boundary between render and effect, fire
   // immediately (0ms) so the final word is never skipped; if advancing is false
-  // (paused, buffering, or stalled), stop scheduling timers completely.
+  // (paused, buffering, or stalled), stop scheduling timers completely. If the
+  // clock silently stalls without updating position across consecutive wakes,
+  // back off cleanly instead of spinning at 12ms.
   useEffect(() => {
     if (!activeUnits) return;
     const nowReading = readClock();
-    const delay = nextWordBoundaryDelayMs(
+    const baseDelay = nextWordBoundaryDelayMs(
       activeUnits,
       activeIdx,
       nowReading.positionMs,
       rate,
       nowReading.advancing,
     );
-    if (delay === null) return;
+    if (baseDelay === null) {
+      stallRef.current = { posMs: -1, count: 0, rev: clockRevision, cue };
+      return;
+    }
+    const prev = stallRef.current;
+    let stallCount = 0;
+    if (prev.cue === cue && prev.rev === clockRevision && prev.posMs === nowReading.positionMs) {
+      stallCount = prev.count + 1;
+    }
+    stallRef.current = { posMs: nowReading.positionMs, count: stallCount, rev: clockRevision, cue };
+    const delay = stallCount >= 3 ? Math.max(baseDelay, 250) : stallCount >= 2 ? Math.max(baseDelay, 100) : baseDelay;
     const id = window.setTimeout(() => setTick((n) => n + 1), delay);
     return () => window.clearTimeout(id);
-  }, [activeUnits, activeIdx, rate, clockRevision, tick, readClock]);
+  }, [activeUnits, activeIdx, rate, clockRevision, tick, readClock, cue]);
 
   if (!activeUnits) {
     return <>{cue.text}</>;

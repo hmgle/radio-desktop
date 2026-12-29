@@ -230,7 +230,7 @@ it("highlights SenseVoice words in overlay without rewinding clock on non-clock 
   }
 });
 
-it("caps VOD extrapolation during stalled playing heartbeats so overlay does not run into future cues (P1-2)", () => {
+it("caps VOD extrapolation within budget during stalled playing heartbeats and stops advancing while buffering (P1-2, P2-3)", () => {
   vi.useFakeTimers();
   try {
     const view = render(<OverlayApp />);
@@ -247,7 +247,7 @@ it("caps VOD extrapolation during stalled playing heartbeats so overlay does not
           episodeId: "ep-stall",
           title: "Stall Ep",
           status: "ready",
-          clock: { playing: true, rate: 1, positionMs: 0 },
+          clock: { playing: true, advancing: true, rate: 1, positionMs: 0 },
           cues,
         });
       });
@@ -255,9 +255,24 @@ it("caps VOD extrapolation during stalled playing heartbeats so overlay does not
         vi.advanceTimersByTime(1000);
       });
     }
-    // VOD extrapolation caps at 1800ms -> primary stays on First cue (Second cue is only preview) instead of advancing to Second/Third cue.
+    // VOD extrapolation caps at 1800ms -> primary stays on First cue (within budget) instead of drifting into Second/Third cue.
     expect(view.container.querySelector('[data-overlay-role="primary"]')?.textContent).toBe("First cue");
     expect(screen.queryByText("Third cue")).toBeNull();
+
+    // Buffering frame (playing: true, advancing: false) freezes position while preserving playing intent.
+    act(() => {
+      emit({
+        publisherId: 6,
+        seq: 6,
+        episodeId: "ep-stall",
+        title: "Stall Ep",
+        status: "ready",
+        clock: { playing: true, advancing: false, rate: 1, positionMs: 500 },
+        cues,
+      });
+      vi.advanceTimersByTime(3000);
+    });
+    expect(view.container.querySelector('[data-overlay-role="primary"]')?.textContent).toBe("First cue");
     view.unmount();
   } finally {
     vi.useRealTimers();

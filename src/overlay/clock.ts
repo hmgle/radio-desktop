@@ -23,7 +23,8 @@ export function readOverlayClock(
   isLive = false,
 ): HighlightClockReading {
   const base = Math.max(0, clock.positionMs);
-  if (!clock.playing) return { positionMs: base, advancing: false };
+  const clockAdvancing = clock.advancing ?? clock.playing;
+  if (!clockAdvancing) return { positionMs: base, advancing: false };
   const rawElapsed = Math.max(0, nowMs - receivedAtMs);
   const maxExtrap = isLive ? LIVE_MAX_EXTRAPOLATE_MS : VOD_MAX_EXTRAPOLATE_MS;
   const elapsed = Math.min(maxExtrap, rawElapsed);

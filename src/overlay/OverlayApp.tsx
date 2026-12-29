@@ -68,10 +68,12 @@ export function OverlayApp() {
         // Preserve the prior clock anchor when a non-clock update (such as a late
         // translation or live stall) arrives with the exact same playing position,
         // preventing word-level highlight rewinds.
+        const frameAdvancing = frame.clock.advancing ?? frame.clock.playing;
+        const prevAdvancing = prev.frame.clock.advancing ?? prev.frame.clock.playing;
         const samePlayingClock =
           frame.episodeId === prev.frame.episodeId &&
-          frame.clock.playing &&
-          prev.frame.clock.playing &&
+          frameAdvancing &&
+          prevAdvancing &&
           frame.clock.rate === prev.frame.clock.rate &&
           frame.clock.positionMs === prev.frame.clock.positionMs;
         return { frame, receivedAt: samePlayingClock ? prev.receivedAt : now };

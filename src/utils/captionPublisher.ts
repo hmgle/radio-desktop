@@ -34,6 +34,7 @@ export function buildCaptionFrame(params: {
   episodeId: string;
   title: string;
   playing: boolean;
+  advancing?: boolean;
   positionMs: number;
   rate: number;
   cues: PodcastTranscriptCue[];
@@ -72,6 +73,7 @@ export function buildCaptionFrame(params: {
       positionMs: Math.max(0, Math.round(params.positionMs)),
       rate: Number.isFinite(params.rate) && params.rate > 0 ? params.rate : 1,
       playing: params.playing,
+      advancing: params.advancing ?? params.playing,
     },
     cues: sliced,
     translationMode,
@@ -123,6 +125,7 @@ export function CaptionPublisher() {
           episodeId: `live:${live.state.sessionId}`,
           title: r.title || r.station?.name || live.state.stationName || "",
           playing: live.state.state === "playing",
+          advancing: live.state.state === "playing" && !live.clockAnchor.stalled,
           positionMs: live.state.positionMs,
           rate: 1,
           cues,
@@ -162,9 +165,10 @@ export function CaptionPublisher() {
         seq: ++seq.current,
         episodeId,
         title: episodeId && r.episode ? r.episode.title : "",
-        // Stop overlay extrapolation while seeking or buffering so captions never
-        // drift ahead during network stalls.
-        playing: r.playState === "playing" && !pt.seeking && !pt.buffering,
+        // Keep playing reflecting playback intent (for Play/Pause button), while
+        // advancing stops overlay extrapolation during seeking or buffering.
+        playing: r.playState === "playing",
+        advancing: r.playState === "playing" && !pt.seeking && !pt.buffering,
         positionMs: readVodPositionMs(),
         rate: pt.playbackRate,
         cues,

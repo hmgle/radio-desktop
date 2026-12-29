@@ -4,11 +4,16 @@ import { bind, event } from "mygo-runtime";
 
 // ---- Types ----
 
-/** CaptionClock carries playback timeline state for local overlay interpolation. */
+/**
+ * CaptionClock carries playback timeline state for local overlay interpolation.
+ * Playing reflects playback intent (for UI controls); Advancing indicates
+ * whether media time is actively progressing (false while buffering or seeking).
+ */
 export interface CaptionClock {
   positionMs: number;
   rate: number;
   playing: boolean;
+  advancing?: boolean;
 }
 
 /** CaptionFrame is pushed from the main window to the overlay window via Go. */

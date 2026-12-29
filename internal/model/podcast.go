@@ -1,6 +1,7 @@
 package model
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"math"
@@ -45,18 +46,27 @@ type PodcastTranscriptRef struct {
 
 // MaxCueWordUnits bounds per-cue highlight entries to prevent pathological
 // payloads or excessive DOM nodes from malformed caches.
-const MaxCueWordUnits = 1024
+const (
+	MaxCueWordUnits      = 1024
+	maxCueWordsJSONBytes = 32 * 1024
+)
 
 // CueWords stores optional flat [relStartMs, endUTF16, ...] highlight units
 // relative to a cue's StartMs and Text. UnmarshalJSON fails open to nil on
-// malformed values so corrupt highlight metadata never invalidates a cue or
-// transcript cache.
+// malformed, null-element, or oversized values so corrupt highlight metadata
+// never invalidates a cue or transcript cache.
 type CueWords []uint32
 
-// UnmarshalJSON decodes optional word timings fail-open.
+// UnmarshalJSON decodes optional word timings fail-open with pre-decode size
+// and null-element guards.
 func (w *CueWords) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || len(trimmed) > maxCueWordsJSONBytes || bytes.Equal(trimmed, []byte("null")) || bytes.Contains(trimmed, []byte("null")) {
+		*w = nil
+		return nil
+	}
 	var vals []uint32
-	if err := json.Unmarshal(data, &vals); err != nil {
+	if err := json.Unmarshal(trimmed, &vals); err != nil || len(vals) > MaxCueWordUnits*2 {
 		*w = nil
 		return nil
 	}

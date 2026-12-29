@@ -109,8 +109,8 @@ describe("TimedCaptionText", () => {
     ).toEqual(["read", "active"]);
   });
 
-  it("stops scheduling timers completely when frozen 1ms before a word boundary (P1-3)", () => {
-    const { container } = render(
+  it("stops scheduling timers completely when frozen 1ms before a word boundary (P1-3) and backs off on silent stall (P2-2)", () => {
+    const { container, unmount } = render(
       <TimedCaptionText
         cue={sampleCue}
         enabled
@@ -122,6 +122,32 @@ describe("TimedCaptionText", () => {
     );
     expect(container.querySelectorAll("[data-word-state]").length).toBe(3);
     expect(vi.getTimerCount()).toBe(0);
+    unmount();
+
+    // Silent stall where advancing stays true but position stays stuck at 1499ms:
+    // timer wakes must back off to >= 250ms instead of spinning at 12ms (~83Hz).
+    let reads = 0;
+    const stallView = render(
+      <TimedCaptionText
+        cue={sampleCue}
+        enabled
+        rate={1}
+        readClock={() => {
+          reads++;
+          return { positionMs: 1499, advancing: true };
+        }}
+        clockRevision={0}
+        variant="bar"
+      />,
+    );
+    const readsAfterMount = reads;
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    // Without backoff, 1000ms / 12ms would trigger ~83 wakes (~166 reads).
+    // With 12 -> 100 -> 250ms backoff, total additional reads stay well under 20.
+    expect(reads - readsAfterMount).toBeLessThan(20);
+    stallView.unmount();
   });
 
   it("detects truncation on first real parent-child mount and reacts to ResizeObserver (P2-4)", () => {

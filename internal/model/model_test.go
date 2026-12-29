@@ -72,18 +72,22 @@ func TestCueWordTimingsSanitizeAndRebase(t *testing.T) {
 		t.Fatalf("valid surrogate boundary = %v, want [0 2 300 3]", w)
 	}
 
-	// Malformed JSON words (negative, string, uint32 overflow) must fail open during UnmarshalJSON.
+	// Malformed JSON words (negative, string, uint32 overflow, null element, oversized payload)
+	// must fail open during UnmarshalJSON.
+	oversized := `{"startMs":0,"endMs":1000,"text":"Hello world","words":[` + strings.Repeat("1,2,", 9000) + `3,4]}`
 	for _, raw := range []string{
 		`{"startMs":0,"endMs":1000,"text":"Hello world","words":[0,5,-1,11]}`,
 		`{"startMs":0,"endMs":1000,"text":"Hello world","words":[0,5,4294967296,11]}`,
+		`{"startMs":0,"endMs":1000,"text":"Hello world","words":[null,5,500,11]}`,
 		`{"startMs":0,"endMs":1000,"text":"Hello world","words":"invalid"}`,
+		oversized,
 	} {
 		var cue PodcastTranscriptCue
 		if err := json.Unmarshal([]byte(raw), &cue); err != nil {
-			t.Fatalf("Unmarshal(%s) failed: %v", raw, err)
+			t.Fatalf("Unmarshal failed: %v", err)
 		}
 		if cue.Text != "Hello world" || cue.Words != nil {
-			t.Fatalf("Unmarshal(%s) = %+v, want Text intact and nil Words", raw, cue)
+			t.Fatalf("Unmarshal = %+v, want Text intact and nil Words", cue)
 		}
 	}
 

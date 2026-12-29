@@ -79,7 +79,7 @@ describe("captionPublisher frame derivation and paused seek publishing", () => {
     });
     expect(frame.seq).toBe(3);
     expect(frame.status).toBe("ready");
-    expect(frame.clock).toEqual({ positionMs: 12345, rate: 1.5, playing: true });
+    expect(frame.clock).toEqual({ positionMs: 12345, rate: 1.5, playing: true, advancing: true });
     expect(frame.cues.length).toBeGreaterThan(0);
   });
 
@@ -185,11 +185,13 @@ describe("captionPublisher frame derivation and paused seek publishing", () => {
       expect(publishFrameMock.mock.calls.length).toBeGreaterThan(afterMount);
       expect(publishFrameMock.mock.calls.at(-1)?.[0].clock.positionMs).toBe(3500);
 
-      // Entering buffering immediately publishes clock.playing = false so overlay freezes.
+      // Entering buffering keeps playing=true (playback intent for Play/Pause button)
+      // while setting advancing=false so overlay stops extrapolating.
       act(() => {
         usePlaybackTime.setState({ buffering: true });
       });
-      expect(publishFrameMock.mock.calls.at(-1)?.[0].clock.playing).toBe(false);
+      expect(publishFrameMock.mock.calls.at(-1)?.[0].clock.playing).toBe(true);
+      expect(publishFrameMock.mock.calls.at(-1)?.[0].clock.advancing).toBe(false);
     } finally {
       vi.useRealTimers();
     }
