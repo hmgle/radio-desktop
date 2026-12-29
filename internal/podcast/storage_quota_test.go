@@ -121,7 +121,7 @@ func TestQuotaRejectsChunkedUnknownLengthOverCap(t *testing.T) {
 	if failed.Error != ErrStorageLimitExceeded.Error() {
 		t.Fatalf("big error = %q, want %q", failed.Error, ErrStorageLimitExceeded.Error())
 	}
-	if sz := fileSizeRegular(stagingPath(mgr.DownloadDir(), eps["big"].ID)); sz != 0 {
+	if sz := sumPathsBytes([]string{stagingPath(mgr.DownloadDir(), eps["big"].ID)}); sz != 0 {
 		t.Fatalf("expected aborted chunked .part removed, got %d bytes", sz)
 	}
 

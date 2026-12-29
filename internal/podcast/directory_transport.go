@@ -15,12 +15,8 @@ var (
 	ErrDirectoryResponse = errors.New("invalid podcast directory response")
 )
 
-// directoryGet accepts only paths built by the search, lookup and chart code.
-// Keep the configured proxy and TLS verification, even when the system resolver
-// returns synthetic addresses. URLs in directory results remain untrusted.
 func (c *Client) directoryGet(ctx context.Context, path string) (*http.Response, error) {
-	target := strings.TrimRight(c.appleBase, "/") + "/" + path
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.appleBase, "/")+"/"+path, nil)
 	if err != nil {
 		return nil, ErrDirectoryRequest
 	}
@@ -36,7 +32,6 @@ func (c *Client) directoryGet(ctx context.Context, path string) (*http.Response,
 	return resp, nil
 }
 
-// Never expose request URLs, malformed Location values or transport details.
 func directoryRequestError(err error) error {
 	switch {
 	case errors.Is(err, context.Canceled):

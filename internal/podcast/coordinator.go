@@ -3,20 +3,12 @@ package podcast
 import "sync"
 
 // EpisodeOpKind classifies per-episode resource reservations so downloads,
-// progressive transcription, and local transcript imports cannot race on the
-// same episode's audio or transcript files.
+// progressive transcription, and local transcript imports cannot race.
 type EpisodeOpKind int
 
 const (
-	// OpDownload covers download workers, enqueue, pause, cancel, remove, and
-	// auto-cleanup. Multiple download-side operations may overlap (e.g. a user
-	// pausing or removing an active download), so OpDownload is ref-counted.
 	OpDownload EpisodeOpKind = iota + 1
-	// OpTranscription covers preflight checks through progressive ASR completion.
-	// Mutually exclusive with OpDownload, OpImport, and another OpTranscription.
 	OpTranscription
-	// OpImport covers writing an imported VTT/SRT file to the transcript cache.
-	// Mutually exclusive with OpTranscription and another OpImport.
 	OpImport
 )
 
@@ -26,9 +18,8 @@ type episodeReservation struct {
 	importing     bool
 }
 
-// EpisodeCoordinator is a leaf lock (it never acquires any other lock or runs
-// callbacks while held) coordinating per-episode download, transcription, and
-// transcript import reservations.
+// EpisodeCoordinator is a leaf lock coordinating per-episode download,
+// transcription, and transcript import reservations.
 type EpisodeCoordinator struct {
 	mu  sync.Mutex
 	ops map[string]*episodeReservation
@@ -50,17 +41,19 @@ func (c *EpisodeCoordinator) TryAcquire(episodeID string, kind EpisodeOpKind) er
 		c.ops = make(map[string]*episodeReservation)
 	}
 	res := c.ops[episodeID]
+	ensure := func() *episodeReservation {
+		if res == nil {
+			res = &episodeReservation{}
+			c.ops[episodeID] = res
+		}
+		return res
+	}
 	switch kind {
 	case OpDownload:
 		if res != nil && res.transcription {
 			return ErrSubtitleBusy
 		}
-		if res == nil {
-			res = &episodeReservation{}
-			c.ops[episodeID] = res
-		}
-		res.downloads++
-		return nil
+		ensure().downloads++
 	case OpTranscription:
 		if res != nil {
 			if res.downloads > 0 {
@@ -70,25 +63,14 @@ func (c *EpisodeCoordinator) TryAcquire(episodeID string, kind EpisodeOpKind) er
 				return ErrSubtitleBusy
 			}
 		}
-		if res == nil {
-			res = &episodeReservation{}
-			c.ops[episodeID] = res
-		}
-		res.transcription = true
-		return nil
+		ensure().transcription = true
 	case OpImport:
 		if res != nil && (res.transcription || res.importing) {
 			return ErrSubtitleBusy
 		}
-		if res == nil {
-			res = &episodeReservation{}
-			c.ops[episodeID] = res
-		}
-		res.importing = true
-		return nil
-	default:
-		return nil
+		ensure().importing = true
 	}
+	return nil
 }
 
 // Release frees a previously acquired reservation of kind on episodeID.
