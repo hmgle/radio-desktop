@@ -1,10 +1,11 @@
-import { useEffect, useLayoutEffect, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import type { PodcastTranscriptCue } from "../../mygo";
-import { usePrefersReducedMotion } from "../../hooks/useWordHighlight";
+import { usePrefersReducedMotion } from "../../hooks/useReducedMotion";
 import {
   getValidatedWordUnits,
   nextWordBoundaryDelayMs,
   resolveActiveWordIndex,
+  type HighlightClockReading,
 } from "../../utils/wordHighlight";
 
 export type TimedCaptionVariant = "bar" | "zen" | "overlay";
@@ -12,15 +13,14 @@ export type TimedCaptionVariant = "bar" | "zen" | "overlay";
 export interface TimedCaptionTextProps {
   cue: PodcastTranscriptCue;
   enabled: boolean;
-  playing: boolean;
   rate: number;
-  getPositionMs: () => number;
-  /** Changes whenever an external seek, pause, rate change, or live clock update occurs. */
+  readClock: () => HighlightClockReading;
+  /** Changes whenever an external seek, pause, buffering, rate change, or live update occurs. */
   clockRevision: number | string;
   variant: TimedCaptionVariant;
-  /** Optional ref to the enclosing line-clamped paragraph for truncation fallback. */
-  containerRef?: RefObject<HTMLElement | null>;
-  /** Extra layout dependency (e.g. font size or viewport width) to re-check truncation. */
+  /** Enclosing line-clamped paragraph element (via callback ref) for truncation fallback. */
+  containerEl?: HTMLElement | null;
+  /** Extra layout dependency (e.g. font size or viewport dimensions) to re-check truncation. */
   layoutKey?: number | string;
 }
 
@@ -42,6 +42,13 @@ const VARIANT_CLASSES: Record<TimedCaptionVariant, { read: string; active: strin
   },
 };
 
+function isElementClamped(el: HTMLElement): boolean {
+  return (
+    (el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 2) ||
+    (el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 2)
+  );
+}
+
 /**
  * Renders a single active caption cue with cumulative word/character-level
  * highlighting driven by a single per-boundary setTimeout isolated to this
@@ -52,12 +59,11 @@ const VARIANT_CLASSES: Record<TimedCaptionVariant, { read: string; active: strin
 export function TimedCaptionText({
   cue,
   enabled,
-  playing,
   rate,
-  getPositionMs,
+  readClock,
   clockRevision,
   variant,
-  containerRef,
+  containerEl,
   layoutKey,
 }: TimedCaptionTextProps) {
   const reducedMotion = usePrefersReducedMotion();
@@ -65,32 +71,43 @@ export function TimedCaptionText({
   const [truncated, setTruncated] = useState(false);
   const [tick, setTick] = useState(0);
 
-  // Detect line-clamp truncation only when cue text or container layout changes.
+  // Detect line-clamp truncation on mount, cue/layout change, and container resize
+  // (never during per-word ticks).
   useLayoutEffect(() => {
-    const el = containerRef?.current;
-    if (!el || !units) {
+    if (!containerEl || !units) {
       setTruncated(false);
       return;
     }
-    const isClamped =
-      (el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 2) ||
-      (el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 2);
-    setTruncated(isClamped);
-  }, [containerRef, cue, units, layoutKey]);
+    const measure = () => setTruncated(isElementClamped(containerEl));
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(containerEl);
+    return () => ro.disconnect();
+  }, [containerEl, cue, units, layoutKey]);
 
   const activeUnits = units && !truncated ? units : null;
-  const posMs = activeUnits ? getPositionMs() : 0;
-  const activeIdx = activeUnits ? resolveActiveWordIndex(activeUnits, posMs) : -1;
+  const reading = activeUnits ? readClock() : null;
+  const activeIdx = activeUnits && reading ? resolveActiveWordIndex(activeUnits, reading.positionMs) : -1;
 
-  // Schedule a single timer for the exact next word boundary while playing.
-  // Including `tick` guarantees rescheduling even if a timer fires 1-2ms early.
+  // Schedule a single timer for the exact next word boundary after the rendered
+  // activeIdx. If playback crossed a boundary between render and effect, fire
+  // immediately (0ms) so the final word is never skipped; if advancing is false
+  // (paused, buffering, or stalled), stop scheduling timers completely.
   useEffect(() => {
-    if (!activeUnits || !playing) return;
-    const delay = nextWordBoundaryDelayMs(activeUnits, getPositionMs(), rate, playing);
+    if (!activeUnits) return;
+    const nowReading = readClock();
+    const delay = nextWordBoundaryDelayMs(
+      activeUnits,
+      activeIdx,
+      nowReading.positionMs,
+      rate,
+      nowReading.advancing,
+    );
     if (delay === null) return;
     const id = window.setTimeout(() => setTick((n) => n + 1), delay);
     return () => window.clearTimeout(id);
-  }, [activeUnits, playing, rate, activeIdx, clockRevision, tick, getPositionMs]);
+  }, [activeUnits, activeIdx, rate, clockRevision, tick, readClock]);
 
   if (!activeUnits) {
     return <>{cue.text}</>;

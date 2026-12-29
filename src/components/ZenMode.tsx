@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { EMPTY_CAPTION_CUES } from "../hooks/useCaptionModel";
-import { readVodPositionMs } from "../hooks/useWordHighlight";
+import { readVodClock, useVodClockRevision } from "../hooks/useWordHighlight";
 import { errorText } from "../i18n";
 import { messages as m } from "../locales";
 import { Service } from "../mygo";
 import { useSettings } from "../settings";
 import { useRadio } from "../store";
-import { readLivePositionMs, useLiveSubtitles } from "../stores/liveSubtitles";
+import { readLiveClock, useLiveSubtitles } from "../stores/liveSubtitles";
 import { usePlaybackTime } from "../stores/playbackTime";
 import { usePodcast } from "../stores/podcast";
 import {
@@ -184,10 +184,15 @@ export function ZenMode() {
     return `${activeIndices.join(",")}:${anchorIndex}`;
   });
 
+  const vodPlaying = Boolean(zenVisible && !isLiveRadioZen && playState === "playing");
+  const vodClockRev = useVodClockRevision(Boolean(zenVisible && !isLiveRadioZen), vodPlaying);
+  const liveClockRev = `${liveTimelineEpoch}:${liveState.revision}`;
+
   const { activeIndices, anchorIndex } = useMemo(() => {
     if (!zenVisible || cues.length === 0) return { activeIndices: [] as number[], anchorIndex: -1 };
-    if (!isLiveRadioZen && subtitleWordHighlight) {
-      return index.query(readVodPositionMs());
+    if (subtitleWordHighlight) {
+      const posMs = isLiveRadioZen ? readLiveClock().positionMs : readVodClock(vodPlaying).positionMs;
+      return index.query(posMs);
     }
     if (!cueKey) return { activeIndices: [] as number[], anchorIndex: -1 };
     const [activePart, anchorPart] = cueKey.split(":");
@@ -195,16 +200,51 @@ export function ZenMode() {
     const anchor = Number(anchorPart ?? -1);
     return { activeIndices: active, anchorIndex: Number.isNaN(anchor) ? -1 : anchor };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [zenVisible, cues.length, isLiveRadioZen, subtitleWordHighlight, index, cueKey, boundaryTick]);
+  }, [zenVisible, cues.length, isLiveRadioZen, subtitleWordHighlight, vodPlaying, vodClockRev, liveClockRev, index, cueKey, boundaryTick]);
 
-  // Schedule a single timer for exact VOD cue boundaries when word highlighting is active.
+  // Schedule a single timer for exact VOD or live cue boundaries when word
+  // highlighting is active, stopping cleanly when paused, buffering, or stalled.
   useEffect(() => {
-    if (!zenVisible || isLiveRadioZen || !subtitleWordHighlight || playState !== "playing" || cues.length === 0) return;
-    const delay = nextSortedCueBoundaryDelayMs(cues, activeIndices, readVodPositionMs(), playbackRate, true);
+    if (!zenVisible || !subtitleWordHighlight || cues.length === 0) return;
+    const isPlayingNow = isLiveRadioZen ? liveState.state === "playing" : vodPlaying;
+    if (!isPlayingNow) return;
+    const nowReading = isLiveRadioZen ? readLiveClock() : readVodClock(vodPlaying);
+    const nowLookup = index.query(nowReading.positionMs);
+    if (
+      nowLookup.anchorIndex !== anchorIndex ||
+      nowLookup.activeIndices.length !== activeIndices.length ||
+      nowLookup.activeIndices.some((v, idx) => v !== activeIndices[idx])
+    ) {
+      const id = window.setTimeout(() => setBoundaryTick((n) => n + 1), 0);
+      return () => window.clearTimeout(id);
+    }
+    const rate = isLiveRadioZen ? 1 : playbackRate;
+    const delay = nextSortedCueBoundaryDelayMs(
+      cues,
+      activeIndices,
+      nowReading.positionMs,
+      rate,
+      nowReading.advancing,
+    );
     if (delay === null) return;
     const id = window.setTimeout(() => setBoundaryTick((n) => n + 1), delay);
     return () => window.clearTimeout(id);
-  }, [zenVisible, isLiveRadioZen, subtitleWordHighlight, playState, cues, activeIndices, playbackRate, boundaryTick, cueKey]);
+  }, [
+    zenVisible,
+    isLiveRadioZen,
+    liveState.state,
+    vodPlaying,
+    subtitleWordHighlight,
+    cues,
+    index,
+    activeIndices,
+    anchorIndex,
+    playbackRate,
+    vodClockRev,
+    liveClockRev,
+    boundaryTick,
+    cueKey,
+  ]);
 
   const jobForThis = job?.episodeId === episodeId ? job : null;
   const isLoadingModel = isLiveRadioZen ? liveState.asrStatus === "loading" : jobForThis?.status === "loading";
@@ -468,10 +508,10 @@ export function ZenMode() {
           translationMode={translationMode}
           translationEntries={translationEntries}
           wordHighlight={Boolean(subtitleWordHighlight)}
-          playing={isLiveRadioZen ? liveState.state === "playing" : playState === "playing"}
+          playing={isLiveRadioZen ? liveState.state === "playing" : vodPlaying}
           playbackRate={isLiveRadioZen ? 1 : playbackRate}
-          getPositionMs={isLiveRadioZen ? readLivePositionMs : undefined}
-          clockRevision={isLiveRadioZen ? `${liveTimelineEpoch}:${liveState.revision}` : undefined}
+          readClock={isLiveRadioZen ? readLiveClock : undefined}
+          clockRevision={isLiveRadioZen ? liveClockRev : vodClockRev}
         />
       ) : (
         <div className="relative z-10 flex-1 overflow-y-auto px-6 py-[24vh] sm:px-14" style={{ fontFamily: fontStack }}>

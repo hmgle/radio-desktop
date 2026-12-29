@@ -4,7 +4,10 @@ import type { PodcastSubtitleState, PodcastTranscriptCue, PodcastTranslationStat
 import { useSettings } from "../settings";
 import { usePlaybackTime } from "../stores/playbackTime";
 import { usePodcast } from "../stores/podcast";
-import { nextSortedCueBoundaryDelayMs } from "../utils/wordHighlight";
+import {
+  nextSortedCueBoundaryDelayMs,
+  type HighlightClockReading,
+} from "../utils/wordHighlight";
 import {
   computeCueKey,
   getSubtitleIndex,
@@ -168,13 +171,34 @@ export function deriveCaptionSnapshot(
   };
 }
 
-const defaultReadPositionMs = () => Math.max(0, usePlaybackTime.getState().currentTime * 1000);
+const defaultReadClock = (): HighlightClockReading => ({
+  positionMs: Math.max(0, usePlaybackTime.getState().currentTime * 1000),
+  advancing: false,
+});
+
+function sameCueSelection(a: number[], aAnchor: number, b: number[], bAnchor: number): boolean {
+  if (aAnchor !== bAnchor || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
 
 export function useCaptionModel(
   episodeId: string,
-  opts: { autoLoad?: boolean; playing?: boolean; getPositionMs?: () => number } = {},
+  opts: {
+    autoLoad?: boolean;
+    playing?: boolean;
+    readClock?: () => HighlightClockReading;
+    clockRevision?: number | string;
+  } = {},
 ) {
-  const { autoLoad = false, playing = false, getPositionMs = defaultReadPositionMs } = opts;
+  const {
+    autoLoad = false,
+    playing = false,
+    readClock = defaultReadClock,
+    clockRevision = 0,
+  } = opts;
   const { translationModeRaw, translationDirection, wordHighlight } = useSettings(
     useShallow((s) => ({
       translationModeRaw: s.value.subtitleTranslationMode,
@@ -222,7 +246,7 @@ export function useCaptionModel(
     return `${activeIndices.join(",")}|${anchorIndex}`;
   });
   const snapshot = useMemo(() => {
-    const posMs = getPositionMs();
+    const posMs = readClock().positionMs;
     return deriveCaptionSnapshot(cues, posMs, {
       episodeId,
       loading,
@@ -233,18 +257,44 @@ export function useCaptionModel(
       translationEntries,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cues, cueSig, boundaryTick, episodeId, loading, error, job, index, translationMode, translationEntries, getPositionMs]);
+  }, [cues, cueSig, clockRevision, boundaryTick, episodeId, loading, error, job, index, translationMode, translationEntries, readClock]);
 
   // When word-level highlighting is enabled, schedule a single timer at the exact
-  // next cue boundary while playing so new cues start immediately instead of
-  // waiting up to ~250ms for the next HTMLAudioElement timeupdate event.
+  // next cue boundary while advancing so new cues start immediately instead of
+  // waiting up to ~250ms for the next timeupdate event. Also catches boundaries
+  // crossed between render and effect execution.
   useEffect(() => {
     if (!wordHighlight || !playing || !episodeId || cues.length === 0) return;
-    const delay = nextSortedCueBoundaryDelayMs(cues, snapshot.activeIndices, getPositionMs(), playbackRate, playing);
+    const nowReading = readClock();
+    const nowLookup = index.query(nowReading.positionMs);
+    if (!sameCueSelection(nowLookup.activeIndices, nowLookup.anchorIndex, snapshot.activeIndices, snapshot.anchorIndex)) {
+      const id = window.setTimeout(() => setBoundaryTick((n) => n + 1), 0);
+      return () => window.clearTimeout(id);
+    }
+    const delay = nextSortedCueBoundaryDelayMs(
+      cues,
+      snapshot.activeIndices,
+      nowReading.positionMs,
+      playbackRate,
+      nowReading.advancing,
+    );
     if (delay === null) return;
     const id = window.setTimeout(() => setBoundaryTick((n) => n + 1), delay);
     return () => window.clearTimeout(id);
-  }, [wordHighlight, playing, episodeId, cues, snapshot.activeIndices, playbackRate, boundaryTick, cueSig, getPositionMs]);
+  }, [
+    wordHighlight,
+    playing,
+    episodeId,
+    cues,
+    index,
+    snapshot.activeIndices,
+    snapshot.anchorIndex,
+    playbackRate,
+    clockRevision,
+    boundaryTick,
+    cueSig,
+    readClock,
+  ]);
 
   return {
     cues,

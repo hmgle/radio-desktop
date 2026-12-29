@@ -11,7 +11,8 @@ import {
 } from "../mygo";
 import { getSubtitleIndex, normalizeSubtitleFontFamily, SUBTITLE_FONT_STACKS } from "../utils/subtitles";
 import { subscribeWithSnapshot } from "../utils/subscribeWithSnapshot";
-import { extrapolatePositionMs, nextCueBoundaryDelayMs, resolveOverlayCue } from "./clock";
+import { canHighlightCueWords } from "../utils/wordHighlight";
+import { nextCueBoundaryDelayMs, readOverlayClock, resolveOverlayCue } from "./clock";
 import { computeOverlayFitPlan, shrinkOverlayFitPlan, type OverlayFitPlan } from "./fitLayout";
 
 interface TimedFrame {
@@ -51,7 +52,7 @@ export function OverlayApp() {
 
   const plateRef = useRef<HTMLDivElement>(null);
   const captionBoxRef = useRef<HTMLDivElement>(null);
-  const primaryParaRef = useRef<HTMLParagraphElement>(null);
+  const [primaryParaEl, setPrimaryParaEl] = useState<HTMLParagraphElement | null>(null);
   const unlockBtnRef = useRef<HTMLButtonElement>(null);
 
   // Subscribe exclusively to captionFrame, overlayState, and settingsChanged.
@@ -90,28 +91,40 @@ export function OverlayApp() {
   const cues = timed.frame.cues ?? EMPTY_FRAME.cues;
   const isLive = timed.frame.episodeId.startsWith("live:");
   const index = useMemo(() => getSubtitleIndex(cues), [cues]);
-  const getOverlayPosMs = useCallback(
-    () => extrapolatePositionMs(timed.frame.clock, timed.receivedAt, performance.now(), isLive),
+  const readOverlayClockNow = useCallback(
+    () => readOverlayClock(timed.frame.clock, timed.receivedAt, performance.now(), isLive),
     [timed, isLive],
   );
   const posMs = useMemo(
-    () => getOverlayPosMs(),
+    () => readOverlayClockNow().positionMs,
     // Re-evaluate only on new frame or scheduled cue-boundary tick.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [getOverlayPosMs, tick],
+    [readOverlayClockNow, tick],
   );
   const rendered = useMemo(
     () => resolveOverlayCue(cues, index, posMs, timed.frame.translationMode, timed.frame.translatedCues),
     [cues, index, posMs, timed.frame.translationMode, timed.frame.translatedCues],
   );
 
-  // Schedule a single timer at the exact next cue boundary while playing (zero rAF, zero idle work).
+  // Schedule a single timer at the exact next cue boundary while actively advancing
+  // (zero rAF, zero idle work, and stops cleanly if extrapolation budget expires).
   useEffect(() => {
-    const delay = nextCueBoundaryDelayMs(cues, posMs, timed.frame.clock.rate, timed.frame.clock.playing);
+    const nowReading = readOverlayClockNow();
+    const nowLookup = index.query(nowReading.positionMs);
+    const renderedLookup = index.query(posMs);
+    if (
+      nowLookup.anchorIndex !== renderedLookup.anchorIndex ||
+      nowLookup.activeIndices.length !== renderedLookup.activeIndices.length ||
+      nowLookup.activeIndices.some((v, idx) => v !== renderedLookup.activeIndices[idx])
+    ) {
+      const id = window.setTimeout(() => setTick((n) => n + 1), 0);
+      return () => window.clearTimeout(id);
+    }
+    const delay = nextCueBoundaryDelayMs(cues, nowReading.positionMs, timed.frame.clock.rate, nowReading.advancing);
     if (delay === null) return;
     const id = window.setTimeout(() => setTick((n) => n + 1), delay);
     return () => window.clearTimeout(id);
-  }, [cues, posMs, timed.frame.clock.rate, timed.frame.clock.playing]);
+  }, [cues, index, posMs, timed.frame.clock.rate, readOverlayClockNow, tick]);
 
   // Report unlock-handle bounding rect to Go whenever locked state or window size changes.
   useEffect(() => {
@@ -368,21 +381,26 @@ export function OverlayApp() {
               </p>
             )}
             <p
-              ref={primaryParaRef}
+              ref={setPrimaryParaEl}
               data-overlay-role="primary"
               style={{ fontSize: `${fitPlan.primaryFontPx}px`, lineHeight: fitPlan.lineHeight }}
               className={`${fitPlan.primaryLines === 1 ? "line-clamp-1" : "line-clamp-2"} w-full overflow-hidden font-semibold ${rendered.isActive ? "text-white" : "text-white/80"}`}
             >
-              {wordHighlight && rendered.activeCue && rendered.showingOriginal ? (
+              {canHighlightCueWords({
+                enabled: wordHighlight,
+                reducedMotion: false,
+                activeCount: rendered.activeCue ? 1 : 0,
+                showingOriginal: rendered.showingOriginal,
+                cue: rendered.activeCue,
+              }) && rendered.activeCue ? (
                 <TimedCaptionText
                   cue={rendered.activeCue}
                   enabled={wordHighlight}
-                  playing={timed.frame.clock.playing}
                   rate={timed.frame.clock.rate}
-                  getPositionMs={getOverlayPosMs}
+                  readClock={readOverlayClockNow}
                   clockRevision={`${timed.frame.publisherId}:${timed.frame.seq}:${tick}`}
                   variant="overlay"
-                  containerRef={primaryParaRef}
+                  containerEl={primaryParaEl}
                   layoutKey={`${fitPlan.primaryFontPx}:${fitPlan.primaryLines}:${viewport.width}:${viewport.height}`}
                 />
               ) : (

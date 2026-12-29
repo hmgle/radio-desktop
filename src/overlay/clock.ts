@@ -4,13 +4,39 @@ import {
   resolveCueTranslationDisplay,
   SubtitleIndex,
 } from "../utils/subtitles";
-import { LIVE_MAX_EXTRAPOLATE_MS } from "../utils/wordHighlight";
+import {
+  LIVE_MAX_EXTRAPOLATE_MS,
+  VOD_MAX_EXTRAPOLATE_MS,
+  type HighlightClockReading,
+} from "../utils/wordHighlight";
+
+/**
+ * Computes bounded playback position and advancing status for the overlay.
+ * Caps extrapolation at LIVE_MAX_EXTRAPOLATE_MS (450ms) for live radio and
+ * VOD_MAX_EXTRAPOLATE_MS (1800ms) for VOD so stalls or missed heartbeats
+ * freeze cleanly without running through future cues or spinning timers.
+ */
+export function readOverlayClock(
+  clock: CaptionClock,
+  receivedAtMs: number,
+  nowMs: number,
+  isLive = false,
+): HighlightClockReading {
+  const base = Math.max(0, clock.positionMs);
+  if (!clock.playing) return { positionMs: base, advancing: false };
+  const rawElapsed = Math.max(0, nowMs - receivedAtMs);
+  const maxExtrap = isLive ? LIVE_MAX_EXTRAPOLATE_MS : VOD_MAX_EXTRAPOLATE_MS;
+  const elapsed = Math.min(maxExtrap, rawElapsed);
+  const rate = Number.isFinite(clock.rate) && clock.rate > 0 ? clock.rate : 1;
+  return {
+    positionMs: base + elapsed * rate,
+    advancing: rawElapsed < maxExtrap,
+  };
+}
 
 /**
  * Computes the interpolated playback position in ms using monotonic wall time.
  * Returns clock.positionMs directly when paused so no drift occurs.
- * For delayed live radio streams (isLive=true), caps extrapolation to
- * LIVE_MAX_EXTRAPOLATE_MS so network underruns freeze instead of running ahead.
  */
 export function extrapolatePositionMs(
   clock: CaptionClock,
@@ -18,12 +44,7 @@ export function extrapolatePositionMs(
   nowMs: number,
   isLive = false,
 ): number {
-  const base = Math.max(0, clock.positionMs);
-  if (!clock.playing) return base;
-  const rawElapsed = Math.max(0, nowMs - receivedAtMs);
-  const elapsed = isLive ? Math.min(LIVE_MAX_EXTRAPOLATE_MS, rawElapsed) : rawElapsed;
-  const rate = Number.isFinite(clock.rate) && clock.rate > 0 ? clock.rate : 1;
-  return base + elapsed * rate;
+  return readOverlayClock(clock, receivedAtMs, nowMs, isLive).positionMs;
 }
 
 /**

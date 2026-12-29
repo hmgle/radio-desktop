@@ -45,5 +45,8 @@ describe("overlay clock interpolation and scheduling", () => {
         expect(re.test(content), `${file} must not import main app player/store`).toBe(false);
       }
     }
+    // Shared TimedCaptionText used by OverlayApp must stay transitively free of player.ts.
+    const timedCaptionSrc = readFileSync(join(overlayDir, "../components/podcast/TimedCaptionText.tsx"), "utf8");
+    expect(timedCaptionSrc).not.toMatch(/useWordHighlight|\.\.\/player/);
   });
 });

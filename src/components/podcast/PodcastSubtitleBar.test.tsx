@@ -349,4 +349,48 @@ describe("PodcastSubtitleBar", () => {
     expect(container.querySelectorAll("[data-word-state]").length).toBe(0);
     expect(screen.getByText("今天世界你好")).toBeTruthy();
   });
+
+  it("restores the earlier cue after cue-boundary timer fires and user seeks back and pauses (P1-4)", async () => {
+    vi.useFakeTimers();
+    const { player } = await import("../../player");
+    let liveSec = 0.89;
+    const liveSpy = vi.spyOn(player, "liveVodTimeSec").mockImplementation(() => liveSec);
+    try {
+      useSettings.setState({
+        value: { ...defaultSettings, subtitleShowBar: true, subtitleWordHighlight: true },
+        ready: true,
+      });
+      useRadio.setState({ playState: "playing" });
+      usePlaybackTime.setState({ currentTime: 0.89, duration: 120, bufferedEnd: 60, playbackRate: 1, seeking: false, buffering: false });
+      usePodcast.setState({
+        transcriptEpisodeId: "ep-1",
+        transcript: [
+          { startMs: 0, endMs: 1000, text: "甲乙", words: [0, 1, 500, 2] },
+          { startMs: 1000, endMs: 2000, text: "丙丁", words: [0, 1, 500, 2] },
+        ],
+      });
+
+      const { container } = render(<PodcastSubtitleBar />);
+      expect(container.textContent).toContain("甲乙");
+
+      // Exact cue-boundary timer fires at 1004ms while Zustand currentTime is still 0.89s.
+      liveSec = 1.004;
+      act(() => {
+        vi.advanceTimersByTime(120);
+      });
+      expect(container.textContent).toContain("丙丁");
+
+      // User immediately scrubs back to 0.65s (still inside cue 0, same cueSig as 0.89s) and pauses.
+      liveSec = 0.65;
+      act(() => {
+        usePlaybackTime.setState({ currentTime: 0.65 });
+        useRadio.setState({ playState: "paused" });
+      });
+      expect(container.textContent).toContain("甲乙");
+      expect(container.textContent).not.toContain("丙丁");
+    } finally {
+      liveSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });

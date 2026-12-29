@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
-import { readVodPositionMs, useVodClockRevision } from "../hooks/useWordHighlight";
+import { readVodClock } from "../hooks/useWordHighlight";
 import { messages as m } from "../locales";
 import type { PodcastTranscriptCue } from "../mygo";
 import {
@@ -8,6 +8,7 @@ import {
   resolveCueTranslationDisplay,
   type TranslationDisplayMode,
 } from "../utils/subtitles";
+import { canHighlightCueWords, type HighlightClockReading } from "../utils/wordHighlight";
 import { VirtualHeightIndex } from "../utils/virtualHeightIndex";
 import { TimedCaptionText } from "./podcast/TimedCaptionText";
 import { formatTimeSec } from "./podcast/format";
@@ -16,20 +17,21 @@ function ZenVodTimedText({
   cue,
   playing,
   rate,
+  clockRevision,
 }: {
   cue: PodcastTranscriptCue;
   playing: boolean;
   rate: number;
+  clockRevision: number | string;
 }) {
-  const clockRev = useVodClockRevision(true, playing);
+  const readClock = useCallback(() => readVodClock(playing), [playing]);
   return (
     <TimedCaptionText
       cue={cue}
       enabled
-      playing={playing}
       rate={rate}
-      getPositionMs={readVodPositionMs}
-      clockRevision={clockRev}
+      readClock={readClock}
+      clockRevision={clockRevision}
       variant="zen"
     />
   );
@@ -43,7 +45,7 @@ interface ZenCueRowProps {
   isWordTimed: boolean;
   playing: boolean;
   playbackRate: number;
-  getPositionMs?: () => number;
+  readClock?: () => HighlightClockReading;
   clockRevision?: number | string;
   showTimestamps: boolean;
   fontSizePx: number;
@@ -59,7 +61,7 @@ const ZenCueRow = memo(function ZenCueRow({
   isWordTimed,
   playing,
   playbackRate,
-  getPositionMs,
+  readClock,
   clockRevision,
   showTimestamps,
   fontSizePx,
@@ -88,18 +90,22 @@ const ZenCueRow = memo(function ZenCueRow({
       )}
       <span className="align-middle">
         {isWordTimed ? (
-          getPositionMs ? (
+          readClock ? (
             <TimedCaptionText
               cue={cue}
               enabled
-              playing={playing}
               rate={playbackRate}
-              getPositionMs={getPositionMs}
+              readClock={readClock}
               clockRevision={clockRevision ?? 0}
               variant="zen"
             />
           ) : (
-            <ZenVodTimedText cue={cue} playing={playing} rate={playbackRate} />
+            <ZenVodTimedText
+              cue={cue}
+              playing={playing}
+              rate={playbackRate}
+              clockRevision={clockRevision ?? 0}
+            />
           )
         ) : (
           mainText
@@ -161,7 +167,7 @@ interface ZenTranscriptProps {
   wordHighlight?: boolean;
   playing?: boolean;
   playbackRate?: number;
-  getPositionMs?: () => number;
+  readClock?: () => HighlightClockReading;
   clockRevision?: number | string;
 }
 
@@ -180,7 +186,7 @@ export const ZenTranscript = memo(function ZenTranscript({
   wordHighlight = false,
   playing = false,
   playbackRate = 1,
-  getPositionMs,
+  readClock,
   clockRevision,
 }: ZenTranscriptProps) {
   const listRef = useRef<HTMLDivElement>(null);
@@ -417,12 +423,16 @@ export const ZenTranscript = memo(function ZenTranscript({
           {cues.slice(start, end).map((cue, offset) => {
             const i = start + offset;
             const current = active.has(i);
-            const isWordTimed = Boolean(
-              wordHighlight &&
-                activeIndices.length === 1 &&
-                activeIndices[0] === i &&
-                translationMode !== "translated",
-            );
+            const isWordTimed =
+              activeIndices.length === 1 &&
+              activeIndices[0] === i &&
+              canHighlightCueWords({
+                enabled: wordHighlight,
+                reducedMotion: false,
+                activeCount: activeIndices.length,
+                showingOriginal: translationMode !== "translated",
+                cue,
+              });
             const display = resolveCueTranslationDisplay(
               cue.text,
               translationMode !== "off" ? translationEntries?.[computeCueKey(cue)] : undefined,
@@ -436,10 +446,10 @@ export const ZenTranscript = memo(function ZenTranscript({
                 subText={display.sub}
                 isCurrent={current}
                 isWordTimed={isWordTimed}
-                playing={playing}
-                playbackRate={playbackRate}
-                getPositionMs={getPositionMs}
-                clockRevision={clockRevision}
+                playing={isWordTimed ? playing : false}
+                playbackRate={isWordTimed ? playbackRate : 1}
+                readClock={isWordTimed ? readClock : undefined}
+                clockRevision={isWordTimed ? clockRevision : undefined}
                 showTimestamps={showTimestamps}
                 fontSizePx={current ? basePx : inactivePx}
                 onSelect={select}

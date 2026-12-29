@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useState } from "react";
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PodcastTranscriptCue } from "../../mygo";
@@ -29,13 +30,13 @@ describe("TimedCaptionText", () => {
 
   it("renders cumulative read/active/unread word states and advances via scheduled boundary timers", () => {
     let posMs = 1100;
+    const readClock = () => ({ positionMs: posMs, advancing: true });
     const { container } = render(
       <TimedCaptionText
         cue={sampleCue}
         enabled
-        playing
         rate={1}
-        getPositionMs={() => posMs}
+        readClock={readClock}
         clockRevision={0}
         variant="zen"
       />,
@@ -76,7 +77,113 @@ describe("TimedCaptionText", () => {
     ]);
   });
 
-  it("falls back to plain text when disabled, reduced motion is active, or container truncates", () => {
+  it("never skips the final word if clock crosses boundary between render and effect (P1-1)", () => {
+    const twoWordCue: PodcastTranscriptCue = {
+      startMs: 0,
+      endMs: 1000,
+      text: "Hello world",
+      words: [0, 5, 500, 11],
+    };
+    let reads = 0;
+    // Render reads 499ms (first word active); effect immediately reads 500ms (crossed last word!).
+    const readClock = () => {
+      reads++;
+      return { positionMs: reads === 1 ? 499 : 500, advancing: true };
+    };
+    const { container } = render(
+      <TimedCaptionText
+        cue={twoWordCue}
+        enabled
+        rate={1}
+        readClock={readClock}
+        clockRevision={0}
+        variant="bar"
+      />,
+    );
+    expect(vi.getTimerCount()).toBe(1);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(
+      Array.from(container.querySelectorAll("[data-word-state]")).map((el) => el.getAttribute("data-word-state")),
+    ).toEqual(["read", "active"]);
+  });
+
+  it("stops scheduling timers completely when frozen 1ms before a word boundary (P1-3)", () => {
+    const { container } = render(
+      <TimedCaptionText
+        cue={sampleCue}
+        enabled
+        rate={1}
+        readClock={() => ({ positionMs: 1499, advancing: false })}
+        clockRevision={0}
+        variant="overlay"
+      />,
+    );
+    expect(container.querySelectorAll("[data-word-state]").length).toBe(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("detects truncation on first real parent-child mount and reacts to ResizeObserver (P2-4)", () => {
+    let roCallback: (() => void) | null = null;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(cb: () => void) {
+          roCallback = cb;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+
+    let clamped = true;
+    function Parent() {
+      const [el, setEl] = useState<HTMLParagraphElement | null>(null);
+      return (
+        <p
+          ref={(node) => {
+            if (node) {
+              Object.defineProperty(node, "clientHeight", { get: () => 40, configurable: true });
+              Object.defineProperty(node, "scrollHeight", { get: () => (clamped ? 90 : 40), configurable: true });
+            }
+            setEl(node);
+          }}
+        >
+          <TimedCaptionText
+            cue={sampleCue}
+            enabled
+            rate={1}
+            readClock={() => ({ positionMs: 1600, advancing: false })}
+            clockRevision={0}
+            variant="bar"
+            containerEl={el}
+          />
+        </p>
+      );
+    }
+
+    const { container } = render(<Parent />);
+    // Truncated on very first mount -> falls back to plain text.
+    expect(container.querySelectorAll("[data-word-state]").length).toBe(0);
+    expect(container.textContent).toBe("Hello world today");
+
+    // Window widens so text no longer clamps -> ResizeObserver restores word spans.
+    clamped = false;
+    act(() => {
+      roCallback?.();
+    });
+    expect(container.querySelectorAll("[data-word-state]").length).toBe(3);
+
+    // Window narrows again -> falls back to plain text.
+    clamped = true;
+    act(() => {
+      roCallback?.();
+    });
+    expect(container.querySelectorAll("[data-word-state]").length).toBe(0);
+  });
+
+  it("falls back to plain text when disabled or reduced motion toggles on", () => {
     let reducedMatches = false;
     let onMediaChange: (() => void) | null = null;
     vi.stubGlobal("matchMedia", () => ({
@@ -93,60 +200,30 @@ describe("TimedCaptionText", () => {
       <TimedCaptionText
         cue={sampleCue}
         enabled={false}
-        playing
         rate={1}
-        getPositionMs={() => 1600}
+        readClock={() => ({ positionMs: 1600, advancing: false })}
         clockRevision={0}
         variant="bar"
       />,
     );
     expect(container.querySelectorAll("[data-word-state]").length).toBe(0);
-    expect(container.textContent).toBe("Hello world today");
 
-    // Enabling word highlighting works when reduced motion is off.
     rerender(
       <TimedCaptionText
         cue={sampleCue}
         enabled
-        playing
         rate={1}
-        getPositionMs={() => 1600}
+        readClock={() => ({ positionMs: 1600, advancing: false })}
         clockRevision={1}
         variant="bar"
       />,
     );
     expect(container.querySelectorAll("[data-word-state]").length).toBe(3);
 
-    // Live OS Reduced Motion toggle immediately forces plain text.
     reducedMatches = true;
     act(() => {
       onMediaChange?.();
     });
     expect(container.querySelectorAll("[data-word-state]").length).toBe(0);
-
-    // Turning reduced motion off restores spans; line-clamp overflow falls back to plain text.
-    reducedMatches = false;
-    act(() => {
-      onMediaChange?.();
-    });
-    expect(container.querySelectorAll("[data-word-state]").length).toBe(3);
-
-    const clampedEl = document.createElement("p");
-    Object.defineProperty(clampedEl, "clientHeight", { value: 40 });
-    Object.defineProperty(clampedEl, "scrollHeight", { value: 84 });
-    rerender(
-      <TimedCaptionText
-        cue={sampleCue}
-        enabled
-        playing
-        rate={1}
-        getPositionMs={() => 1600}
-        clockRevision={2}
-        variant="overlay"
-        containerRef={{ current: clampedEl }}
-      />,
-    );
-    expect(container.querySelectorAll("[data-word-state]").length).toBe(0);
-    expect(container.textContent).toBe("Hello world today");
   });
 });

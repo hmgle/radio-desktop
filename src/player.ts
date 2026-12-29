@@ -38,6 +38,7 @@ export interface PlaybackTimeSnapshot {
   bufferedEnd: number;
   playbackRate: number;
   seeking: boolean;
+  buffering?: boolean;
 }
 
 // Reconnect policy mirrors radio-cli's PlaybackController: backoff
@@ -161,6 +162,7 @@ class RadioPlayer {
         route.played = true;
         route.diagnostic = "";
       }
+      const wasBuffering = this.buffering;
       this.buffering = false;
       this.seeking = false;
       this.seekStartedAt = 0;
@@ -170,7 +172,10 @@ class RadioPlayer {
         this.applyPlaybackRate();
         this.applyPendingSeek();
       }
-      if (this.lastState === "playing") return;
+      if (this.lastState === "playing") {
+        if (wasBuffering && this.mode === "vod") this.emitTime();
+        return;
+      }
       this.candidateFails = 0;
       this.emit("playing");
       if (this.level < 1) this.fade(1, FADE_IN_MS);
@@ -277,6 +282,7 @@ class RadioPlayer {
     a.addEventListener("waiting", () => {
       if (this.attachedGen !== this.gen) return;
       this.buffering = true;
+      if (this.mode === "vod") this.emitTime();
     });
   }
 
@@ -972,6 +978,7 @@ class RadioPlayer {
       bufferedEnd: this.mode === "vod" && this.attachedGen === this.gen ? bufferedEndFor(this.audio) : 0,
       playbackRate: this.playbackRate,
       seeking: this.seeking,
+      buffering: this.buffering,
     });
   }
 

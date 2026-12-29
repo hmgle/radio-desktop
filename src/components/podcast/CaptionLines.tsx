@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode, RefObject } from "react";
+import type { CSSProperties, ReactNode, Ref } from "react";
 import { messages as m } from "../../locales";
 
 export type CaptionLineMode = "current" | "currentNext" | "prevCurrent";
@@ -6,7 +6,7 @@ export type CaptionLineMode = "current" | "currentNext" | "prevCurrent";
 export interface CaptionLinesProps {
   primaryText: string;
   primaryNode?: ReactNode;
-  primaryRef?: RefObject<HTMLParagraphElement | null>;
+  primaryRef?: Ref<HTMLParagraphElement>;
   primarySubText?: string;
   secondaryPrevText?: string;
   secondaryNextText?: string;

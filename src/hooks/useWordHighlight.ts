@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import { player } from "../player";
 import { usePlaybackTime } from "../stores/playbackTime";
+import type { HighlightClockReading } from "../utils/wordHighlight";
+
+export { usePrefersReducedMotion } from "./useReducedMotion";
 
 /**
  * Reads the most accurate available VOD playback position in milliseconds:
@@ -16,63 +19,70 @@ export function readVodPositionMs(): number {
 }
 
 /**
- * Subscribes inside a single active caption component to detect VOD seeks,
- * rate changes, paused scrubs, or synthetic test time updates without causing
- * parent lists/bars to re-render on steady 4Hz playing timeupdate ticks.
+ * Returns the live VOD clock reading along with whether playback is actively
+ * advancing (false while paused, seeking, buffering, or without live <audio>).
+ */
+export function readVodClock(playing: boolean): HighlightClockReading {
+  const pt = usePlaybackTime.getState();
+  const liveSec = typeof player.liveVodTimeSec === "function" ? player.liveVodTimeSec() : null;
+  const positionMs = liveSec !== null ? liveSec * 1000 : Math.max(0, pt.currentTime * 1000);
+  const advancing = playing && !pt.seeking && !pt.buffering && liveSec !== null;
+  return { positionMs, advancing };
+}
+
+/**
+ * Subscribes to playback clock discontinuities (seeks, rate changes, buffering,
+ * pause/resume transitions, paused scrubs, or synthetic test time updates)
+ * without re-rendering on steady 4Hz playing timeupdate ticks at 0.5x–3.0x speed.
  */
 export function useVodClockRevision(active: boolean, playing: boolean): number {
   const [rev, setRev] = useState(0);
 
+  // Re-evaluate cue and word position whenever playing toggles (e.g. seek + pause).
   useEffect(() => {
     if (!active) return;
-    let lastTime = usePlaybackTime.getState().currentTime;
-    let lastRate = usePlaybackTime.getState().playbackRate;
-    let lastSeeking = usePlaybackTime.getState().seeking;
+    setRev((n) => n + 1);
+  }, [active, playing]);
+
+  useEffect(() => {
+    if (!active) return;
+    const init = usePlaybackTime.getState();
+    let lastTime = init.currentTime;
+    let lastWallMs = performance.now();
+    let lastRate = init.playbackRate;
+    let lastSeeking = init.seeking;
+    let lastBuffering = Boolean(init.buffering);
 
     return usePlaybackTime.subscribe((snap) => {
+      const nowWallMs = performance.now();
+      const elapsedWallSec = Math.max(0, (nowWallMs - lastWallMs) / 1000);
       const rateChanged = snap.playbackRate !== lastRate;
       const seekingChanged = snap.seeking !== lastSeeking;
+      const bufferingChanged = Boolean(snap.buffering) !== lastBuffering;
       const timeChanged = snap.currentTime !== lastTime;
       const hasLiveAudio = typeof player.liveVodTimeSec === "function" && player.liveVodTimeSec() !== null;
-      const jumped = Math.abs(snap.currentTime - lastTime) > 0.35;
+      // Compare actual media delta against expected wall-time advancement so
+      // 1.5x–3.0x normal playback is never misclassified as a scrub.
+      const deltaMedia = snap.currentTime - lastTime;
+      const expectedMedia = playing && !lastSeeking && !lastBuffering ? elapsedWallSec * lastRate : 0;
+      const jumped = timeChanged && Math.abs(deltaMedia - expectedMedia) > 0.35;
 
       lastTime = snap.currentTime;
+      lastWallMs = nowWallMs;
       lastRate = snap.playbackRate;
       lastSeeking = snap.seeking;
+      lastBuffering = Boolean(snap.buffering);
 
-      if (rateChanged || seekingChanged || (timeChanged && (!playing || !hasLiveAudio || jumped))) {
+      if (
+        rateChanged ||
+        seekingChanged ||
+        bufferingChanged ||
+        (timeChanged && (!playing || !hasLiveAudio || jumped))
+      ) {
         setRev((n) => n + 1);
       }
     });
   }, [active, playing]);
 
   return rev;
-}
-
-function readReducedMotion(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-    return false;
-  }
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
-
-/**
- * Reactively tracks the OS/browser prefers-reduced-motion preference.
- */
-export function usePrefersReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(readReducedMotion);
-
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const onChange = () => setReduced(mq.matches);
-    onChange();
-    if (typeof mq.addEventListener === "function") {
-      mq.addEventListener("change", onChange);
-      return () => mq.removeEventListener("change", onChange);
-    }
-    return undefined;
-  }, []);
-
-  return reduced;
 }

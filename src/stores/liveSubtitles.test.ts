@@ -6,7 +6,7 @@ import { defaultSettings, useSettings } from "../settings";
 import { useRadio } from "../store";
 import { buildCaptionFrame } from "../utils/captionPublisher";
 import { computeCueKey } from "../utils/subtitles";
-import { EMPTY_LIVE_STATE, readLivePositionMs, useLiveSubtitles } from "./liveSubtitles";
+import { EMPTY_LIVE_STATE, readLiveClock, readLivePositionMs, useLiveSubtitles } from "./liveSubtitles";
 
 const testStation: Station = {
   stationuuid: "st-live-1",
@@ -515,7 +515,9 @@ describe("live radio subtitles store and caption frame", () => {
       vi.advanceTimersByTime(200);
       expect(readLivePositionMs()).toBe(5200);
 
-      // Network underrun freezes positionMs at 5000 even across later state polls.
+      // Network underrun freezes positionMs at 5000 even across later state polls:
+      // must freeze monotonically at base + 450ms (matching overlay, NO rewind to 5000ms)
+      // and report advancing=false so timers stop spinning.
       vi.advanceTimersByTime(600);
       useLiveSubtitles.getState().applyStateEvent({
         ...EMPTY_LIVE_STATE,
@@ -526,7 +528,7 @@ describe("live radio subtitles store and caption frame", () => {
         positionMs: 5000,
       });
       expect(useLiveSubtitles.getState().clockAnchor.stalled).toBe(true);
-      expect(readLivePositionMs()).toBe(5000);
+      expect(readLiveClock()).toEqual({ positionMs: 5450, advancing: false });
 
       // Reconnect resets positionMs back to 0 within the same sessionId.
       useLiveSubtitles.getState().applyStateEvent({
@@ -538,7 +540,7 @@ describe("live radio subtitles store and caption frame", () => {
         positionMs: 0,
       });
       expect(useLiveSubtitles.getState().timelineEpoch).toBeGreaterThan(epoch0);
-      expect(readLivePositionMs()).toBe(0);
+      expect(readLiveClock()).toEqual({ positionMs: 0, advancing: true });
     } finally {
       vi.useRealTimers();
     }

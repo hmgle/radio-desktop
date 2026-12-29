@@ -162,7 +162,9 @@ export function CaptionPublisher() {
         seq: ++seq.current,
         episodeId,
         title: episodeId && r.episode ? r.episode.title : "",
-        playing: r.playState === "playing",
+        // Stop overlay extrapolation while seeking or buffering so captions never
+        // drift ahead during network stalls.
+        playing: r.playState === "playing" && !pt.seeking && !pt.buffering,
         positionMs: readVodPositionMs(),
         rate: pt.playbackRate,
         cues,
@@ -185,7 +187,9 @@ export function CaptionPublisher() {
     let lastMediaKind = useRadio.getState().mediaKind;
     let lastRate = usePlaybackTime.getState().playbackRate;
     let lastTimeSec = usePlaybackTime.getState().currentTime;
+    let lastTimeWallMs = performance.now();
     let lastSeeking = usePlaybackTime.getState().seeking;
+    let lastBuffering = Boolean(usePlaybackTime.getState().buffering);
 
     const initPod = usePodcast.getState();
     let lastTranscript = initPod.transcript;
@@ -262,17 +266,26 @@ export function CaptionPublisher() {
     });
 
     const unsubTime = usePlaybackTime.subscribe((t) => {
+      const nowWallMs = performance.now();
+      const elapsedWallSec = Math.max(0, (nowWallMs - lastTimeWallMs) / 1000);
       const rateChanged = t.playbackRate !== lastRate;
       const seekingChanged = t.seeking !== lastSeeking;
+      const bufferingChanged = Boolean(t.buffering) !== lastBuffering;
       const timeChanged = t.currentTime !== lastTimeSec;
-      // Publish fine scrubs (>= 0.35s) and seeked transitions immediately so
-      // word-level overlay highlighting stays tight during language study.
-      const jumped = Math.abs(t.currentTime - lastTimeSec) > 0.35;
-      const pausedSeek = timeChanged && useRadio.getState().playState !== "playing";
+      const playingNow = useRadio.getState().playState === "playing";
+      // Compare actual media advancement against expected wall-time advancement so
+      // 1.5x–3.0x normal playback does not trigger false seek IPC bursts, while
+      // fine scrubs (>0.35s off expected) still sync immediately.
+      const deltaMedia = t.currentTime - lastTimeSec;
+      const expectedMedia = playingNow && !lastSeeking && !lastBuffering ? elapsedWallSec * lastRate : 0;
+      const jumped = timeChanged && Math.abs(deltaMedia - expectedMedia) > 0.35;
+      const pausedSeek = timeChanged && !playingNow;
       lastRate = t.playbackRate;
       lastSeeking = t.seeking;
+      lastBuffering = Boolean(t.buffering);
       lastTimeSec = t.currentTime;
-      if (rateChanged || seekingChanged || jumped || pausedSeek) {
+      lastTimeWallMs = nowWallMs;
+      if (rateChanged || seekingChanged || bufferingChanged || jumped || pausedSeek) {
         publish();
       }
     });

@@ -229,3 +229,37 @@ it("highlights SenseVoice words in overlay without rewinding clock on non-clock 
     vi.useRealTimers();
   }
 });
+
+it("caps VOD extrapolation during stalled playing heartbeats so overlay does not run into future cues (P1-2)", () => {
+  vi.useFakeTimers();
+  try {
+    const view = render(<OverlayApp />);
+    const cues = [
+      { startMs: 0, endMs: 2000, text: "First cue" },
+      { startMs: 2000, endMs: 4000, text: "Second cue" },
+      { startMs: 4000, endMs: 6000, text: "Third cue" },
+    ];
+    for (let seq = 1; seq <= 5; seq++) {
+      act(() => {
+        emit({
+          publisherId: 6,
+          seq,
+          episodeId: "ep-stall",
+          title: "Stall Ep",
+          status: "ready",
+          clock: { playing: true, rate: 1, positionMs: 0 },
+          cues,
+        });
+      });
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+    }
+    // VOD extrapolation caps at 1800ms -> primary stays on First cue (Second cue is only preview) instead of advancing to Second/Third cue.
+    expect(view.container.querySelector('[data-overlay-role="primary"]')?.textContent).toBe("First cue");
+    expect(screen.queryByText("Third cue")).toBeNull();
+    view.unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+});

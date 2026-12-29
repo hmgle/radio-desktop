@@ -10,8 +10,9 @@ import {
 } from "../mygo";
 import { computeCueKey } from "../utils/subtitles";
 import {
-  computeBoundedLivePositionMs,
+  computeBoundedLiveClock,
   LIVE_MAX_EXTRAPOLATE_MS,
+  type HighlightClockReading,
   type LiveClockAnchor,
 } from "../utils/wordHighlight";
 import { usePlaybackTime } from "./playbackTime";
@@ -176,7 +177,7 @@ function nextLiveClockAnchor(
     timelineEpoch,
     clockAnchor: {
       positionMs: Math.max(0, next.positionMs),
-      receivedAtMs: cur.clockAnchor.receivedAtMs || now,
+      receivedAtMs: cur.clockAnchor.receivedAtMs,
       playing: true,
       stalled,
     },
@@ -445,9 +446,17 @@ export const useLiveSubtitles = create<LiveSubtitlesStore>((set, get) => ({
 }));
 
 /**
- * Returns the bounded live radio playback position in ms, freezing automatically
- * when paused or when network underrun stalls the backend ring timeline.
+ * Returns the bounded live radio clock reading (positionMs + advancing flag),
+ * freezing monotonically at base + min(450ms, elapsed) when stalled so main
+ * window and desktop overlay stay aligned without rewinding or spinning timers.
+ */
+export function readLiveClock(): HighlightClockReading {
+  return computeBoundedLiveClock(useLiveSubtitles.getState().clockAnchor, nowMs());
+}
+
+/**
+ * Returns the bounded live radio playback position in ms.
  */
 export function readLivePositionMs(): number {
-  return computeBoundedLivePositionMs(useLiveSubtitles.getState().clockAnchor, nowMs());
+  return readLiveClock().positionMs;
 }
