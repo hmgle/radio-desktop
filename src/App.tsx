@@ -16,26 +16,13 @@ import { SubscribeM3UDialog } from "./components/SubscribeM3UDialog";
 import { CaptionPublisher } from "./utils/captionPublisher";
 import { TitleBar } from "./components/TitleBar";
 import { Toast } from "./components/Toast";
-import {
-  AddPodcastDialog,
-  PodcastPreviewDialog,
-  PodcastShowSettingsDialog,
-} from "./components/podcast/PodcastDialogs";
+import { AddPodcastDialog, PodcastPreviewDialog, PodcastShowSettingsDialog } from "./components/podcast/PodcastDialogs";
 
-const LazySettingsPage = lazy(() =>
-  import("./components/SettingsPage").then((m) => ({ default: m.SettingsPage })),
-);
-const LazyNowPlayingLayer = lazy(() =>
-  import("./components/NowPlayingLayer").then((m) => ({ default: m.NowPlayingLayer })),
-);
-const LazyZenMode = lazy(() =>
-  import("./components/ZenMode").then((m) => ({ default: m.ZenMode })),
-);
-const LazyPodcastView = lazy(() =>
-  import("./components/podcast/PodcastView").then((m) => ({ default: m.PodcastView })),
-);
+const LazySettingsPage = lazy(() => import("./components/SettingsPage").then((m) => ({ default: m.SettingsPage })));
+const LazyNowPlayingLayer = lazy(() => import("./components/NowPlayingLayer").then((m) => ({ default: m.NowPlayingLayer })));
+const LazyZenMode = lazy(() => import("./components/ZenMode").then((m) => ({ default: m.ZenMode })));
+const LazyPodcastView = lazy(() => import("./components/podcast/PodcastView").then((m) => ({ default: m.PodcastView })));
 
-/** 0-DOM leaf component so ICY track title & playState changes never re-render <App>. */
 function WindowTitleSync() {
   const mediaKind = useRadio((s) => s.mediaKind);
   const titleStation = useRadio((s) => s.station?.name);
@@ -45,37 +32,23 @@ function WindowTitleSync() {
   const titlePlaying = useRadio((s) => s.playState === "playing");
 
   useEffect(() => {
-    let title = "Radio Desktop";
-    if (mediaKind === "podcast" && titleEpisode) {
-      title = titleShow ? `${titleEpisode} - ${titleShow} — Radio Desktop` : `${titleEpisode} — Radio Desktop`;
-    } else if (titleStation) {
-      title = titlePlaying && titleTrack ? `${titleTrack} - ${titleStation}` : titleStation;
-      title += " — Radio Desktop";
-    }
+    const title =
+      mediaKind === "podcast" && titleEpisode
+        ? titleShow ? `${titleEpisode} - ${titleShow} — Radio Desktop` : `${titleEpisode} — Radio Desktop`
+        : titleStation
+          ? `${titlePlaying && titleTrack ? `${titleTrack} - ${titleStation}` : titleStation} — Radio Desktop`
+          : "Radio Desktop";
     currentWindow.setTitle(title).catch(() => {});
   }, [mediaKind, titleStation, titleEpisode, titleShow, titleTrack, titlePlaying]);
-
   return null;
 }
 
 function NowPlayingHost() {
-  const open = useRadio((s) => s.nowPlayingOpen);
-  if (!open) return null;
-  return (
-    <Suspense fallback={null}>
-      <LazyNowPlayingLayer />
-    </Suspense>
-  );
+  return useRadio((s) => s.nowPlayingOpen) ? <Suspense fallback={null}><LazyNowPlayingLayer /></Suspense> : null;
 }
 
 function ZenModeHost() {
-  const open = useRadio((s) => s.zenOpen);
-  if (!open) return null;
-  return (
-    <Suspense fallback={null}>
-      <LazyZenMode />
-    </Suspense>
-  );
+  return useRadio((s) => s.zenOpen) ? <Suspense fallback={null}><LazyZenMode /></Suspense> : null;
 }
 
 export default function App() {
@@ -92,130 +65,62 @@ export default function App() {
     void init();
   }, [init]);
 
-  // Global shortcuts: Space play/pause, Cmd/Ctrl+F search (also dismisses Now Playing),
-  // Cmd/Ctrl+,/N/L navigation, Alt+Left/Right & [/] podcast seek/speed.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement;
-      const interactive =
-        el.closest?.('input, textarea, select, button, summary, a[href], [role="button"]') || el.isContentEditable;
-      const state = useRadio.getState();
+      const interactive = Boolean(
+        el.closest?.('input, textarea, select, button, summary, a[href], [role="button"]') || el.isContentEditable,
+      );
+      const st = useRadio.getState();
       const key = e.key.toLowerCase();
+      const noMods = !e.metaKey && !e.ctrlKey && !e.altKey;
       const command = (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey;
-      const navigation = command && [",", "n", "l", "f"].includes(key);
-      const closeSettings = e.key === "Escape" && state.settingsOpen;
-      const togglePlayback = e.code === "Space" && !interactive && !state.settingsOpen;
-      const podcastSkip =
-        state.mediaKind === "podcast" &&
-        state.episode &&
-        e.altKey &&
-        !e.metaKey &&
-        !e.ctrlKey &&
-        (e.key === "ArrowLeft" || e.key === "ArrowRight");
-      const podcastSpeed =
-        state.mediaKind === "podcast" &&
-        state.episode &&
-        !interactive &&
-        !e.metaKey &&
-        !e.ctrlKey &&
-        !e.altKey &&
-        (e.key === "[" || e.key === "]");
-      const podcastSubtitles =
-        state.mediaKind === "podcast" &&
-        state.episode &&
-        !state.podcastEphemeral &&
-        !interactive &&
-        !state.settingsOpen &&
-        !e.metaKey &&
-        !e.ctrlKey &&
-        !e.altKey &&
-        !e.shiftKey &&
-        (key === "c" || key === "z");
+      const hasPod = st.mediaKind === "podcast" && Boolean(st.episode);
+
+      const podcastSkip = hasPod && e.altKey && !e.metaKey && !e.ctrlKey && (e.key === "ArrowLeft" || e.key === "ArrowRight");
+      const podcastSpeed = hasPod && !interactive && noMods && (e.key === "[" || e.key === "]");
+      const subKey = !interactive && !st.settingsOpen && noMods && !e.shiftKey;
+      const podcastSubtitles = hasPod && !st.podcastEphemeral && subKey && (key === "c" || key === "z");
       const liveRadioSubtitles =
-        state.mediaKind === "radio" &&
-        state.station !== null &&
-        !interactive &&
-        !state.settingsOpen &&
-        !e.metaKey &&
-        !e.ctrlKey &&
-        !e.altKey &&
-        !e.shiftKey &&
-        (key === "c" || (key === "z" && useLiveSubtitles.getState().state.active));
+        st.mediaKind === "radio" && st.station !== null && subKey && (key === "c" || (key === "z" && useLiveSubtitles.getState().state.active));
+      const navigation = command && [",", "n", "l", "f"].includes(key);
+      const closeSettings = e.key === "Escape" && st.settingsOpen;
+      const togglePlayback = e.code === "Space" && !interactive && !st.settingsOpen;
 
-      if (
-        !navigation &&
-        !closeSettings &&
-        !togglePlayback &&
-        !podcastSkip &&
-        !podcastSpeed &&
-        !podcastSubtitles &&
-        !liveRadioSubtitles
-      )
-        return;
-
-      // Allow Cmd/Ctrl+F (and other top-level navigation commands) to dismiss NowPlayingLayer,
-      // while blocking when a real form/confirmation modal dialog is open.
-      const blockingModal = document.querySelector('[role="dialog"][aria-modal="true"]:not([data-now-playing="true"])');
-      if (state.dialog || blockingModal) return;
+      if (!navigation && !closeSettings && !togglePlayback && !podcastSkip && !podcastSpeed && !podcastSubtitles && !liveRadioSubtitles) return;
+      if (st.dialog || document.querySelector('[role="dialog"][aria-modal="true"]:not([data-now-playing="true"])')) return;
 
       if (podcastSkip) {
         e.preventDefault();
-        state.skipPodcast(e.key === "ArrowLeft" ? -state.skipBack : state.skipForward);
-        return;
-      }
-      if (podcastSpeed) {
+        st.skipPodcast(e.key === "ArrowLeft" ? -st.skipBack : st.skipForward);
+      } else if (podcastSpeed) {
         e.preventDefault();
-        const cur = player.getPlaybackRate();
-        state.setPodcastRate(e.key === "[" ? cur - 0.25 : cur + 0.25);
-        return;
-      }
-      if (podcastSubtitles) {
+        st.setPodcastRate(player.getPlaybackRate() + (e.key === "[" ? -0.25 : 0.25));
+      } else if (podcastSubtitles || liveRadioSubtitles) {
         e.preventDefault();
-        if (key === "z") {
-          state.openZen(!state.zenOpen);
-          return;
-        }
-        const cur = useSettings.getState().value.subtitleShowBar;
-        void useSettings.getState().update({ subtitleShowBar: !cur });
-        return;
-      }
-      if (liveRadioSubtitles) {
+        if (key === "z") st.openZen(!st.zenOpen);
+        else if (podcastSubtitles) void useSettings.getState().update({ subtitleShowBar: !useSettings.getState().value.subtitleShowBar });
+        else void st.toggleLiveSubtitles();
+      } else if (command && key === ",") {
         e.preventDefault();
-        if (key === "z") {
-          state.openZen(!state.zenOpen);
-          return;
-        }
-        void state.toggleLiveSubtitles();
-        return;
-      }
-      if (command && key === ",") {
+        st.openSettings(true);
+      } else if (command && (key === "n" || key === "l")) {
         e.preventDefault();
-        state.openSettings(true);
-        return;
-      }
-      if (command && (key === "n" || key === "l")) {
+        st.openDialog(key === "n" ? "add" : "url");
+      } else if (closeSettings) {
+        st.openSettings(false);
+      } else if (togglePlayback && !st.nowPlayingOpen) {
         e.preventDefault();
-        state.openDialog(key === "n" ? "add" : "url");
-        return;
-      }
-      if (closeSettings) {
-        state.openSettings(false);
-        return;
-      }
-      if (togglePlayback && !state.nowPlayingOpen) {
+        st.togglePlay();
+      } else if (command && key === "f") {
         e.preventDefault();
-        useRadio.getState().togglePlay();
-        return;
-      }
-      if (command && key === "f") {
-        e.preventDefault();
-        state.openSettings(false);
+        st.openSettings(false);
         requestAnimationFrame(() => {
-          const current = useRadio.getState();
-          const modal = document.querySelector('[role="dialog"][aria-modal="true"]');
-          if (current.settingsOpen || current.nowPlayingOpen || current.dialog || modal) return;
-          const inputs = [...document.querySelectorAll<HTMLInputElement>('input[data-search-input="true"], #search-input')];
-          const input = inputs.find((el) => !el.closest("[hidden]") && !el.disabled) ?? null;
+          const cur = useRadio.getState();
+          if (cur.settingsOpen || cur.nowPlayingOpen || cur.dialog || document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+          const input = [...document.querySelectorAll<HTMLInputElement>('input[data-search-input="true"], #search-input')].find(
+            (i) => !i.closest("[hidden]") && !i.disabled,
+          );
           input?.focus();
           input?.select();
         });
@@ -225,7 +130,6 @@ export default function App() {
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
-  // Flush pending preferences & podcast progress when unloading.
   useEffect(() => {
     const onBeforeUnload = () => {
       void useRadio.getState().flushVolume();
@@ -241,27 +145,15 @@ export default function App() {
       <WindowTitleSync />
       <TitleBar />
       <div className="flex min-h-0 flex-1">
-        <Sidebar
-          onAddStation={() => openDialog("add")}
-          onPlayURL={() => openDialog("url")}
-          onAddPodcast={() => openDialog("add-podcast")}
-        />
+        <Sidebar onAddStation={() => openDialog("add")} onPlayURL={() => openDialog("url")} onAddPodcast={() => openDialog("add-podcast")} />
         <main tabIndex={-1} className="flex min-w-0 flex-1 flex-col">
           <div className="flex min-h-0 flex-1 flex-col" hidden={settingsOpen || podcastViewActive || subscriptionsViewActive}>
             <FilterBar />
             {!podcastViewActive && !subscriptionsViewActive && <StationList />}
           </div>
           {!settingsOpen && subscriptionsViewActive && <StationSubscriptionsView />}
-          {!settingsOpen && podcastViewActive && (
-            <Suspense fallback={null}>
-              <LazyPodcastView />
-            </Suspense>
-          )}
-          {settingsOpen && (
-            <Suspense fallback={null}>
-              <LazySettingsPage />
-            </Suspense>
-          )}
+          {!settingsOpen && podcastViewActive && <Suspense fallback={null}><LazyPodcastView /></Suspense>}
+          {settingsOpen && <Suspense fallback={null}><LazySettingsPage /></Suspense>}
         </main>
       </div>
       <PodcastSubtitleBar />

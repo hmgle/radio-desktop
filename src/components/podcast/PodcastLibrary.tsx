@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { useVirtualList } from "../../hooks/useVirtualList";
 import { messages as m } from "../../locales";
 import {
   usePodcast,
@@ -6,24 +8,29 @@ import {
   type PodcastSortKey,
   type PodcastStatusFilter,
 } from "../../stores/podcast";
-import { useVirtualList } from "../../hooks/useVirtualList";
+import { EpisodeFilterBar, SkeletonList } from "../shared";
 import { BatchSelectBar, EPISODE_ROW_STRIDE, EpisodeRow } from "./EpisodeRow";
 
 const EMPTY_IDS: string[] = [];
 
 export function PodcastLibrary() {
-  const view = usePodcast((s) => s.libraryView);
-  const feeds = usePodcast((s) => s.feeds);
-  const feedId = usePodcast((s) => s.libraryFeedId);
-  const query = usePodcast((s) => s.libraryQuery);
-  const status = usePodcast((s) => s.libraryStatus);
-  const sort = usePodcast((s) => s.librarySort);
-  const downloadedOnly = usePodcast((s) => s.libraryDownloadedOnly);
-  const items = usePodcast((s) => s.libraryItems);
-  const total = usePodcast((s) => s.libraryTotal);
-  const loading = usePodcast((s) => s.libraryLoading);
-  const loadingMore = usePodcast((s) => s.libraryLoadingMore);
-  const selectedIds = usePodcast((s) => (s.selectionScope === "library" ? s.selectedEpisodeIds : EMPTY_IDS));
+  const { view, feeds, feedId, query, status, sort, downloadedOnly, items, total, loading, loadingMore, selectedIds } =
+    usePodcast(
+      useShallow((s) => ({
+        view: s.libraryView,
+        feeds: s.feeds,
+        feedId: s.libraryFeedId,
+        query: s.libraryQuery,
+        status: s.libraryStatus,
+        sort: s.librarySort,
+        downloadedOnly: s.libraryDownloadedOnly,
+        items: s.libraryItems,
+        total: s.libraryTotal,
+        loading: s.libraryLoading,
+        loadingMore: s.libraryLoadingMore,
+        selectedIds: s.selectionScope === "library" ? s.selectedEpisodeIds : EMPTY_IDS,
+      })),
+    );
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const onToggleCheck = useCallback((id: string) => usePodcast.getState().toggleEpisodeSelected(id, "library"), []);
 
@@ -80,78 +87,39 @@ export function PodcastLibrary() {
           <span className="ml-auto text-xs text-neutral-400">{m.results(total)}</span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            data-search-input="true"
-            value={query}
-            onChange={(e) => usePodcast.getState().setLibraryFilter({ libraryQuery: e.target.value })}
-            placeholder={m.podcastSearchEpisodes()}
-            aria-label={m.podcastSearchEpisodes()}
-            className="h-8 min-w-44 flex-1 rounded-lg border border-neutral-300 bg-white px-2.5 text-xs outline-none focus:border-[var(--accent)] dark:border-neutral-700 dark:bg-neutral-900"
-          />
-          {feeds.length > 0 && (
-            <select
-              aria-label={m.podcastSubscriptions()}
-              value={feedId}
-              onChange={(e) => usePodcast.getState().setLibraryFilter({ libraryFeedId: e.target.value })}
-              className="h-8 max-w-44 rounded-lg border border-neutral-300 bg-white px-2 text-xs dark:border-neutral-700 dark:bg-neutral-900"
-            >
-              <option value="">{m.podcastBackToShows()}</option>
-              {feeds.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.title}
-                </option>
-              ))}
-            </select>
-          )}
-          <select
-            aria-label={m.podcastStatusAll()}
-            value={status}
-            onChange={(e) => usePodcast.getState().setLibraryFilter({ libraryStatus: e.target.value as PodcastStatusFilter })}
-            className="h-8 rounded-lg border border-neutral-300 bg-white px-2 text-xs dark:border-neutral-700 dark:bg-neutral-900"
-          >
-            <option value="all">{m.podcastStatusAll()}</option>
-            <option value="unplayed">{m.podcastStatusUnplayed()}</option>
-            <option value="progress">{m.podcastStatusInProgress()}</option>
-            <option value="played">{m.podcastStatusPlayed()}</option>
-          </select>
-          {view !== "history" && view !== "continue" && (
-            <select
-              aria-label={m.sortOrder()}
-              value={sort}
-              onChange={(e) => usePodcast.getState().setLibraryFilter({ librarySort: e.target.value as PodcastSortKey })}
-              className="h-8 rounded-lg border border-neutral-300 bg-white px-2 text-xs dark:border-neutral-700 dark:bg-neutral-900"
-            >
-              <option value="newest">{m.podcastSortNewest()}</option>
-              <option value="oldest">{m.podcastSortOldest()}</option>
-              <option value="title">{m.podcastSortTitle()}</option>
-            </select>
-          )}
-          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-neutral-600 dark:text-neutral-300">
-            <input
-              type="checkbox"
-              checked={downloadedOnly}
-              onChange={(e) => usePodcast.getState().setLibraryFilter({ libraryDownloadedOnly: e.target.checked })}
-              className="accent-[var(--accent)]"
-            />
-            {m.podcastDownloadedOnly()}
-          </label>
-        </div>
-
+        <EpisodeFilterBar
+          query={query}
+          onQueryChange={(v) => usePodcast.getState().setLibraryFilter({ libraryQuery: v })}
+          status={status}
+          onStatusChange={(v) => usePodcast.getState().setLibraryFilter({ libraryStatus: v as PodcastStatusFilter })}
+          sort={view !== "history" && view !== "continue" ? sort : undefined}
+          onSortChange={(v) => usePodcast.getState().setLibraryFilter({ librarySort: v as PodcastSortKey })}
+          downloadedOnly={downloadedOnly}
+          onDownloadedOnlyChange={(v) => usePodcast.getState().setLibraryFilter({ libraryDownloadedOnly: v })}
+          extraBeforeStatus={
+            feeds.length > 0 ? (
+              <select
+                aria-label={m.podcastSubscriptions()}
+                value={feedId}
+                onChange={(e) => usePodcast.getState().setLibraryFilter({ libraryFeedId: e.target.value })}
+                className="h-8 max-w-44 rounded-lg border border-neutral-300 bg-white px-2 text-xs dark:border-neutral-700 dark:bg-neutral-900"
+              >
+                <option value="">{m.podcastBackToShows()}</option>
+                {feeds.map((f) => (
+                  <option key={f.id} value={f.id}>{f.title}</option>
+                ))}
+              </select>
+            ) : undefined
+          }
+        />
         <BatchSelectBar selectedIds={selectedIds} scope="library" />
       </div>
 
       <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
         {loading && items.length === 0 ? (
-          <div className="flex flex-col gap-2">
-            {Array.from({ length: 8 }, (_, i) => (
-              <div key={i} className="h-16 animate-pulse rounded-xl bg-neutral-200/60 dark:bg-neutral-800/60" />
-            ))}
-          </div>
+          <SkeletonList count={8} />
         ) : items.length === 0 ? (
-          <div className="flex h-full items-center justify-center text-xs text-neutral-500">
-            {m.podcastEmptyEpisodes()}
-          </div>
+          <div className="flex h-full items-center justify-center text-xs text-neutral-500">{m.podcastEmptyEpisodes()}</div>
         ) : (
           <>
             <div style={{ paddingTop: virtual.paddingTop, paddingBottom: virtual.paddingBottom }} className="flex flex-col gap-1">

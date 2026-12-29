@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { messages as m } from "../locales";
 import { events, Service, type UpdateState } from "../mygo";
 import { notifyError } from "../notifications";
-import { SettingsGroup, SettingsRow, settingsControl } from "./SettingsPage";
+import { SettingsGroup, SettingsRow, SettingsSelectRow, settingsControl } from "./SettingsPage";
 
 const initialUpdateState: UpdateState = {
   version: "",
@@ -17,8 +17,7 @@ function statusHint(state: UpdateState): string {
   if (state.installed) return m.updateInstalledHint();
   if (state.availableVersion) return m.updateAvailableHint(state.availableVersion);
   if (!state.enabled) return m.updateUnavailableHint();
-  if (state.lastCheckAt > 0) return m.updateLastChecked(new Date(state.lastCheckAt * 1000));
-  return m.updateNotChecked();
+  return state.lastCheckAt > 0 ? m.updateLastChecked(new Date(state.lastCheckAt * 1000)) : m.updateNotChecked();
 }
 
 export function UpdateSettings() {
@@ -28,25 +27,15 @@ export function UpdateSettings() {
 
   useEffect(() => {
     let active = true;
-    const off = typeof events.updateStateChanged?.on === "function"
-      ? events.updateStateChanged.on((next) => {
-          if (active) {
-            setState(next);
-            setLoaded(true);
-          }
-        })
-      : undefined;
+    const apply = (next: UpdateState) => {
+      if (active) {
+        setState(next);
+        setLoaded(true);
+      }
+    };
+    const off = typeof events.updateStateChanged?.on === "function" ? events.updateStateChanged.on(apply) : undefined;
     if (typeof Service.getUpdateState === "function") {
-      void Service.getUpdateState()
-        .then((next) => {
-          if (active) {
-            setState(next);
-            setLoaded(true);
-          }
-        })
-        .catch(() => {
-          if (active) setLoaded(true);
-        });
+      void Service.getUpdateState().then(apply).catch(() => active && setLoaded(true));
     } else {
       setLoaded(true);
     }
@@ -56,11 +45,11 @@ export function UpdateSettings() {
     };
   }, []);
 
-  const updateChecks = async (on: boolean) => {
-    if (typeof Service.setUpdateAutomaticChecks !== "function") return;
+  const toggle = async (fn: ((on: boolean) => Promise<UpdateState>) | undefined, on: boolean) => {
+    if (typeof fn !== "function") return;
     setSaving(true);
     try {
-      setState(await Service.setUpdateAutomaticChecks(on));
+      setState(await fn(on));
     } catch (e) {
       notifyError(e);
     } finally {
@@ -68,56 +57,42 @@ export function UpdateSettings() {
     }
   };
 
-  const updateDownloads = async (on: boolean) => {
-    if (typeof Service.setUpdateAutomaticDownloads !== "function") return;
-    setSaving(true);
-    try {
-      setState(await Service.setUpdateAutomaticDownloads(on));
-    } catch (e) {
-      notifyError(e);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const checkNow = () => {
-    if (typeof Service.checkForUpdates !== "function") return;
-    void Service.checkForUpdates().catch((e) => notifyError(e));
-  };
-
-  const versionLabel = state.version ? m.appVersion(state.version) : "Radio Desktop";
+  const boolOptions = [
+    { value: "false", label: m.disabled() },
+    { value: "true", label: m.enabled() },
+  ] as const;
 
   return (
     <SettingsGroup title={m.updatesGroup()}>
-      <SettingsRow label={versionLabel} hint={loaded ? statusHint(state) : m.loading()}>
-        <button type="button" className={settingsControl} disabled={!loaded} onClick={checkNow}>
+      <SettingsRow
+        label={state.version ? m.appVersion(state.version) : "Radio Desktop"}
+        hint={loaded ? statusHint(state) : m.loading()}
+      >
+        <button
+          type="button"
+          className={settingsControl}
+          disabled={!loaded}
+          onClick={() => void Service.checkForUpdates?.().catch((e) => notifyError(e))}
+        >
           {m.checkForUpdates()}
         </button>
       </SettingsRow>
-      <SettingsRow label={m.updateAutoCheck()} hint={m.updateAutoCheckHint()}>
-        <select
-          aria-label={m.updateAutoCheck()}
-          className={settingsControl}
-          disabled={!loaded || !state.enabled || saving}
-          value={String(state.automaticChecks)}
-          onChange={(e) => void updateChecks(e.target.value === "true")}
-        >
-          <option value="false">{m.disabled()}</option>
-          <option value="true">{m.enabled()}</option>
-        </select>
-      </SettingsRow>
-      <SettingsRow label={m.updateAutoDownload()} hint={m.updateAutoDownloadHint()}>
-        <select
-          aria-label={m.updateAutoDownload()}
-          className={settingsControl}
-          disabled={!loaded || !state.enabled || !state.automaticChecks || saving}
-          value={String(state.automaticDownloads)}
-          onChange={(e) => void updateDownloads(e.target.value === "true")}
-        >
-          <option value="false">{m.disabled()}</option>
-          <option value="true">{m.enabled()}</option>
-        </select>
-      </SettingsRow>
+      <SettingsSelectRow
+        label={m.updateAutoCheck()}
+        hint={m.updateAutoCheckHint()}
+        disabled={!loaded || !state.enabled || saving}
+        value={String(state.automaticChecks)}
+        onChange={(v) => void toggle(Service.setUpdateAutomaticChecks, v === "true")}
+        options={boolOptions}
+      />
+      <SettingsSelectRow
+        label={m.updateAutoDownload()}
+        hint={m.updateAutoDownloadHint()}
+        disabled={!loaded || !state.enabled || !state.automaticChecks || saving}
+        value={String(state.automaticDownloads)}
+        onChange={(v) => void toggle(Service.setUpdateAutomaticDownloads, v === "true")}
+        options={boolOptions}
+      />
     </SettingsGroup>
   );
 }
