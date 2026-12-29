@@ -154,16 +154,22 @@ function LiveRadioSubtitleButton() {
       showBar: s.value.subtitleShowBar,
     })),
   );
-  const liveState = useLiveSubtitles((s) => s.state);
-  const toggleLiveSubtitles = useRadio((s) => s.toggleLiveSubtitles);
-  const active = liveEnabled && liveState.active;
-  const pressed = liveEnabled && (showBar || !liveState.active);
-  const busy = active && (liveState.state === "buffering" || liveState.asrStatus === "loading" || liveState.asrStatus === "decoding");
+  const { liveActive, liveBusy } = useLiveSubtitles(
+    useShallow((s) => ({
+      liveActive: s.state.active,
+      liveBusy:
+        s.state.active &&
+        (s.state.state === "buffering" || s.state.asrStatus === "loading" || s.state.asrStatus === "decoding"),
+    })),
+  );
+  const active = liveEnabled && liveActive;
+  const pressed = liveEnabled && (showBar || !liveActive);
+  const busy = active && liveBusy;
 
   return (
     <button
       type="button"
-      onClick={() => void toggleLiveSubtitles()}
+      onClick={() => void useRadio.getState().toggleLiveSubtitles()}
       aria-label={m.liveSubtitleToggle()}
       aria-pressed={pressed}
       title={m.liveSubtitleToggle()}
@@ -238,27 +244,31 @@ export function PlayerBar() {
     })),
   );
   const openNowPlaying = useRadio((s) => s.openNowPlaying);
-  const liveState = useLiveSubtitles((s) => s.state);
+  const liveBadgeToken = useLiveSubtitles((s) => {
+    const st = s.state;
+    if (!st.active) return "";
+    const targetSec = Math.max(1, Math.round(st.targetDelayMs / 1000));
+    if (st.state === "buffering") {
+      return `b:${Math.round(st.bufferedMs / 1000)}:${targetSec}`;
+    }
+    const lagSec = Math.round(st.lagMs / 1000);
+    if (lagSec > targetSec + 3) {
+      return `l:${lagSec}`;
+    }
+    return `d:${targetSec}`;
+  });
 
   const isPodcast = mediaKind === "podcast" && episode !== null;
-  const liveDelayActive = !isPodcast && liveState.active;
   const playing = playState === "playing";
   const active = playing || playState === "connecting";
   const disabled = isPodcast ? !episode : !station;
 
   const liveStatusSuffix = (() => {
-    if (!liveDelayActive) return "";
-    if (liveState.state === "buffering") {
-      const bufSec = Math.round(liveState.bufferedMs / 1000);
-      const targetSec = Math.max(1, Math.round(liveState.targetDelayMs / 1000));
-      return m.liveSubtitleBuffering(String(bufSec), String(targetSec));
-    }
-    const targetSec = Math.max(1, Math.round(liveState.targetDelayMs / 1000));
-    const lagSec = Math.round(liveState.lagMs / 1000);
-    if (lagSec > targetSec + 3) {
-      return m.liveSubtitleBehindBadge(String(lagSec));
-    }
-    return m.liveSubtitleDelayBadge(String(targetSec));
+    if (isPodcast || !liveBadgeToken) return "";
+    const parts = liveBadgeToken.split(":");
+    if (parts[0] === "b") return m.liveSubtitleBuffering(parts[1]!, parts[2]!);
+    if (parts[0] === "l") return m.liveSubtitleBehindBadge(parts[1]!);
+    return m.liveSubtitleDelayBadge(parts[1]!);
   })();
 
   const headline = isPodcast ? episode.title : station?.name || m.noStation();

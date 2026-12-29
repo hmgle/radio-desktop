@@ -1,6 +1,6 @@
 import { fetch as nativeFetch } from "@mygo-plugins/fetch";
 import { USER_AGENT } from "./user-agent";
-import { BaseLoader, type LoaderResponse } from "hls.js";
+import { BaseLoader, type LoaderResponse } from "hls.js/dist/hls.light.mjs";
 
 // A redirect or misleading playlist MIME can lead back to a whole episode.
 // Match the Go relay's playlist limit even for chunked or endless responses.

@@ -202,26 +202,109 @@ export const ZenTranscript = memo(function ZenTranscript({
   const keys = useMemo(() => buildStableCueKeys(cues), [cues]);
   const indices = useMemo(() => new Map(keys.map((key, i) => [key, i])), [keys]);
 
-  // Keep normal-size measurements across streamed updates. Cue transitions
-  // patch only the old/new highlights and the mounted window, never rebuild.
+  const translationEntriesRef = useRef(translationEntries);
+  translationEntriesRef.current = translationEntries;
+  const prevTranslationEntriesRef = useRef<Record<string, string> | undefined>(translationEntries);
+
+  // Lazy cueKey -> cue indices lookup used only when translationMode !== "off"
+  // so streaming translation batches patch ONLY the changed rows in O(k log N).
+  const cueKeyToIndices = useMemo(() => {
+    if (translationMode === "off") return null;
+    const map = new Map<string, number[]>();
+    for (let i = 0; i < cues.length; i++) {
+      const ck = computeCueKey(cues[i]!);
+      let arr = map.get(ck);
+      if (!arr) {
+        arr = [];
+        map.set(ck, arr);
+      }
+      arr.push(i);
+    }
+    return map;
+  }, [cues, translationMode]);
+
+  // Keep normal-size measurements across streamed cue & translation updates.
+  // Cue transitions and translation batches patch only affected rows, never rebuild.
   const layout = useMemo(() => ({
     measured: new Map<string, number>(),
     style: { fontFamily: fontStack, overflowAnchor: "none" } as const,
     estimate: (cue: PodcastTranscriptCue, bold: boolean) => {
       const display = resolveCueTranslationDisplay(
         cue.text,
-        translationMode !== "off" ? translationEntries?.[computeCueKey(cue)] : undefined,
+        translationMode !== "off" ? translationEntriesRef.current?.[computeCueKey(cue)] : undefined,
         translationMode,
       );
       return estimateHeight(cue, display.main, display.sub, width, bold ? basePx : inactivePx, bold, showTimestamps);
     },
-  }), [width, basePx, inactivePx, fontStack, showTimestamps, translationMode, translationEntries]);
+  }), [width, basePx, inactivePx, fontStack, showTimestamps, translationMode]);
+  const prevModelStateRef = useRef<{
+    layout: typeof layout;
+    cues: PodcastTranscriptCue[];
+    model: { table: VirtualHeightIndex; normal: (i: number) => number; highlights: Set<number> };
+  } | null>(null);
+
   const model = useMemo(() => {
     const normal = (i: number) => layout.measured.get(keys[i]!) ?? layout.estimate(cues[i]!, false);
+    const prev = prevModelStateRef.current;
+    if (prev && prev.layout === layout && cues.length > prev.cues.length && prev.cues.length > 0) {
+      let strictAppend = true;
+      for (let i = 0; i < prev.cues.length; i++) {
+        if (cues[i] !== prev.cues[i]) {
+          strictAppend = false;
+          break;
+        }
+      }
+      if (strictAppend) {
+        const addCount = cues.length - prev.cues.length;
+        const extra = new Float64Array(addCount);
+        for (let j = 0; j < addCount; j++) {
+          extra[j] = normal(prev.cues.length + j);
+        }
+        prev.model.table.append(extra);
+        const nextModel = { table: prev.model.table, normal, highlights: prev.model.highlights };
+        prevModelStateRef.current = { layout, cues, model: nextModel };
+        return nextModel;
+      }
+    }
     const table = new VirtualHeightIndex(cues.map((_, i) => normal(i)), GAP);
-    return { table, normal, highlights: new Set<number>() };
+    const nextModel = { table, normal, highlights: new Set<number>() };
+    prevModelStateRef.current = { layout, cues, model: nextModel };
+    return nextModel;
   }, [cues, keys, layout]);
   const { table } = model;
+
+  // Incrementally patch only rows whose translated text actually changed.
+  const prevTableRef = useRef(table);
+  if (prevTableRef.current !== table) {
+    prevTableRef.current = table;
+    prevTranslationEntriesRef.current = translationEntries;
+  } else if (translationMode !== "off" && translationEntries !== prevTranslationEntriesRef.current) {
+    const prevMap = prevTranslationEntriesRef.current;
+    const nextMap = translationEntries;
+    prevTranslationEntriesRef.current = nextMap;
+    if (cueKeyToIndices) {
+      const patchKey = (ck: string) => {
+        const list = cueKeyToIndices.get(ck);
+        if (!list) return;
+        for (let j = 0; j < list.length; j++) {
+          const i = list[j]!;
+          layout.measured.delete(keys[i]!);
+          const isBold = model.highlights.has(i);
+          table.setHeight(i, layout.estimate(cues[i]!, isBold));
+        }
+      };
+      if (nextMap) {
+        for (const ck in nextMap) {
+          if (nextMap[ck] !== prevMap?.[ck]) patchKey(ck);
+        }
+      }
+      if (prevMap) {
+        for (const ck in prevMap) {
+          if (!nextMap || !(ck in nextMap)) patchKey(ck);
+        }
+      }
+    }
+  }
   const maxTop = Math.max(0, table.totalHeight() + padding * 2 - height);
   const clamp = (top: number) => Math.min(maxTop, Math.max(0, top));
   let top = 0;

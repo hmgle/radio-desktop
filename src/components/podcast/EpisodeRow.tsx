@@ -35,10 +35,8 @@ export const EpisodeRow = memo(function EpisodeRow(props: EpisodeRowProps) {
     queueTotal = 0,
   } = props;
 
-  const isCurrent = useRadio((s) => s.mediaKind === "podcast" && s.episode?.id === episode.id);
   const playState = useRadio((s) => (s.mediaKind === "podcast" && s.episode?.id === episode.id ? s.playState : null));
-  const playPodcastEpisode = useRadio((s) => s.playPodcastEpisode);
-  const togglePlay = useRadio((s) => s.togglePlay);
+  const isCurrent = playState !== null;
 
   const [imgErr, setImgErr] = useState(false);
   useEffect(() => setImgErr(false), [episode.feedImage]);
@@ -54,9 +52,9 @@ export const EpisodeRow = memo(function EpisodeRow(props: EpisodeRowProps) {
 
   const onPrimaryClick = () => {
     if (isCurrent) {
-      togglePlay();
+      useRadio.getState().togglePlay();
     } else {
-      void playPodcastEpisode(episode.id, { queueMode });
+      void useRadio.getState().playPodcastEpisode(episode.id, { queueMode });
     }
   };
 
@@ -193,7 +191,7 @@ export const EpisodeRow = memo(function EpisodeRow(props: EpisodeRowProps) {
             {episode.positionMs > 0 && (
               <button
                 type="button"
-                onClick={() => void playPodcastEpisode(episode.id, { fromStart: true })}
+                onClick={() => void useRadio.getState().playPodcastEpisode(episode.id, { fromStart: true })}
                 aria-label={m.podcastPlayFromStart()}
                 title={m.podcastPlayFromStart()}
                 className="rounded-lg px-1.5 py-1 text-[11px] text-neutral-500 hover:bg-neutral-200 dark:hover:bg-neutral-700"

@@ -12,17 +12,19 @@ export interface DynamicVirtualRange {
  * O(log N) offset-to-index lookup without DOM traversal or full-list scans.
  */
 export class VirtualHeightIndex {
-  readonly length: number;
+  length: number;
   readonly gap: number;
-  private readonly heights: Float64Array;
-  private readonly bit: Float64Array;
-  private readonly highBit: number;
+  private capacity: number;
+  private heights: Float64Array;
+  private bit: Float64Array;
+  private highBit: number;
   private total: number;
 
   constructor(heights: ArrayLike<number>, gap = 0) {
     const n = heights.length;
     this.length = n;
     this.gap = Math.max(0, gap);
+    this.capacity = n;
     this.heights = new Float64Array(n);
     this.bit = new Float64Array(n + 1);
 
@@ -44,6 +46,71 @@ export class VirtualHeightIndex {
       }
     }
     this.total = total;
+  }
+
+  /**
+   * Appends `extraHeights` to the end of the index in amortized O(k log N)
+   * without rebuilding the Fenwick tree unless capacity grows.
+   */
+  append(extraHeights: ArrayLike<number>): void {
+    const add = extraHeights.length;
+    if (add === 0) return;
+    const prevLen = this.length;
+    const nextLen = prevLen + add;
+
+    if (nextLen > this.capacity) {
+      let nextCap = Math.max(16, this.capacity * 2);
+      while (nextCap < nextLen) nextCap *= 2;
+      const nextHeights = new Float64Array(nextCap);
+      nextHeights.set(this.heights.subarray(0, prevLen));
+      for (let i = 0; i < add; i++) {
+        nextHeights[prevLen + i] = sanitizeHeight(extraHeights[i]!);
+      }
+      const nextBit = new Float64Array(nextCap + 1);
+      let total = 0;
+      for (let idx = 1; idx <= nextCap; idx++) {
+        if (idx <= nextLen) {
+          const slot = nextHeights[idx - 1]! + (idx < nextLen ? this.gap : 0);
+          total += slot;
+          nextBit[idx] = nextBit[idx]! + slot;
+        }
+        const parent = idx + (idx & -idx);
+        if (parent <= nextCap) {
+          nextBit[parent] = nextBit[parent]! + nextBit[idx]!;
+        }
+      }
+      this.capacity = nextCap;
+      this.heights = nextHeights;
+      this.bit = nextBit;
+      this.length = nextLen;
+      this.total = total;
+      let hb = 1;
+      while (hb * 2 <= nextLen) hb <<= 1;
+      this.highBit = hb;
+      return;
+    }
+
+    // Add inter-row gap after the previous last element if it now has a successor.
+    if (prevLen > 0 && this.gap > 0) {
+      this.total += this.gap;
+      for (let i = prevLen; i <= this.capacity; i += i & -i) {
+        this.bit[i] = this.bit[i]! + this.gap;
+      }
+    }
+    for (let j = 0; j < add; j++) {
+      const idx0 = prevLen + j;
+      const h = sanitizeHeight(extraHeights[j]!);
+      this.heights[idx0] = h;
+      const slot = h + (idx0 < nextLen - 1 ? this.gap : 0);
+      this.total += slot;
+      for (let i = idx0 + 1; i <= this.capacity; i += i & -i) {
+        this.bit[i] = this.bit[i]! + slot;
+      }
+    }
+    this.length = nextLen;
+    let hb = this.highBit || 1;
+    while (hb * 2 <= nextLen) hb <<= 1;
+    this.highBit = hb;
   }
 
   heightOf(index: number): number {
@@ -75,7 +142,7 @@ export class VirtualHeightIndex {
     if (delta === 0) return 0;
     this.heights[index] = sanitized;
     this.total += delta;
-    for (let i = index + 1; i <= this.length; i += i & -i) {
+    for (let i = index + 1; i <= this.capacity; i += i & -i) {
       this.bit[i] = this.bit[i]! + delta;
     }
     return delta;

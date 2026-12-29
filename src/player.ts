@@ -142,6 +142,7 @@ class RadioPlayer {
   private loadID = 0;
   private error = "";
   private sourceID = 0;
+  private lastEmittedTime: PlaybackTimeSnapshot | null = null;
 
   onSource: ((sessionId: number, sourceId: number, candidate: number, station: Station) => void) | null = null;
   onSnapshot: ((s: PlayerSnapshot) => void) | null = null;
@@ -173,14 +174,14 @@ class RadioPlayer {
         this.applyPendingSeek();
       }
       if (this.lastState === "playing") {
-        if (wasBuffering && this.mode === "vod") this.emitTime();
+        if (wasBuffering && this.mode === "vod") this.emitTime(true);
         return;
       }
       this.candidateFails = 0;
       this.emit("playing");
       if (this.level < 1) this.fade(1, FADE_IN_MS);
       if (this.mode === "vod") {
-        this.emitTime();
+        this.emitTime(true);
         return;
       }
       if (this.reported) return;
@@ -214,7 +215,7 @@ class RadioPlayer {
       if (this.attachedGen !== this.gen || this.mode !== "vod") return;
       this.seeking = true;
       this.seekStartedAt = Date.now();
-      this.emitTime();
+      this.emitTime(true);
     });
 
     a.addEventListener("seeked", () => {
@@ -223,7 +224,7 @@ class RadioPlayer {
       this.seekStartedAt = 0;
       this.vodResumeSec = Math.max(0, a.currentTime || 0);
       this.lastPlaybackTimeSec = this.vodResumeSec;
-      this.emitTime();
+      this.emitTime(true);
     });
 
     a.addEventListener("timeupdate", () => {
@@ -289,6 +290,7 @@ class RadioPlayer {
   private resetSessionFields(mode: PlaybackMode) {
     this.fadingOut = false;
     this.mode = mode;
+    this.lastEmittedTime = null;
     this.vodResumeSec = 0;
     this.vodMeasuredDurationSec = 0;
     this.pendingSeekSec = null;
@@ -355,7 +357,7 @@ class RadioPlayer {
     this.vodCompletedNearEnd = false;
     this.lastPlaybackTimeSec = this.vodResumeSec;
     this.userJustSeeked = false;
-    this.emitTime();
+    this.emitTime(true);
     if ((prevState === "playing" || prevState === "connecting") && prevLevel > 0) {
       this.fadingOut = true;
       this.fade(0, VOD_FADE_OUT_MS, () => {
@@ -382,7 +384,7 @@ class RadioPlayer {
     this.fadeGen++;
     this.level = 1;
     this.applyVolume();
-    this.emitTime();
+    this.emitTime(true);
     this.emit("ready");
   }
 
@@ -459,7 +461,7 @@ class RadioPlayer {
     } else {
       this.pendingSeekSec = target;
     }
-    this.emitTime();
+    this.emitTime(true);
   }
 
   skipBy(deltaSeconds: number) {
@@ -471,7 +473,7 @@ class RadioPlayer {
     this.playbackRate = clampRate(rate);
     if (this.mode === "vod") {
       this.applyPlaybackRate();
-      this.emitTime();
+      this.emitTime(true);
     }
   }
 
@@ -531,7 +533,8 @@ class RadioPlayer {
     this.fadeGen++;
     this.level = 1;
     this.applyVolume();
-    this.emitTime();
+    this.lastEmittedTime = null;
+    this.emitTime(true);
     this.emit("idle");
   }
 
@@ -613,7 +616,7 @@ class RadioPlayer {
     this.attachedGen = 0;
     this.seeking = false;
     this.seekStartedAt = 0;
-    this.emitTime();
+    this.emitTime(true);
     this.emit("idle");
     this.onVodEnded?.(finished.episode, finished.sessionId);
   }
@@ -971,15 +974,30 @@ class RadioPlayer {
     this.watchdog = setTimeout(check, STALL_MS);
   }
 
-  private emitTime() {
-    this.onTime?.({
+  private emitTime(force = false) {
+    const snap: PlaybackTimeSnapshot = {
       currentTime: this.currentTimeSec(),
       duration: this.durationSec(),
       bufferedEnd: this.mode === "vod" && this.attachedGen === this.gen ? bufferedEndFor(this.audio) : 0,
       playbackRate: this.playbackRate,
       seeking: this.seeking,
       buffering: this.buffering,
-    });
+    };
+    const prev = this.lastEmittedTime;
+    if (
+      !force &&
+      prev !== null &&
+      prev.duration === snap.duration &&
+      prev.bufferedEnd === snap.bufferedEnd &&
+      prev.playbackRate === snap.playbackRate &&
+      prev.seeking === snap.seeking &&
+      prev.buffering === snap.buffering &&
+      Math.abs(prev.currentTime - snap.currentTime) < 0.02
+    ) {
+      return;
+    }
+    this.lastEmittedTime = snap;
+    this.onTime?.(snap);
   }
 
   private emit(state: PlayState) {

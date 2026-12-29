@@ -1,10 +1,39 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { messages as m } from "../../locales";
 import { errorText } from "../../i18n";
+import type { PodcastEpisodeDetail } from "../../mygo";
 import { useRadio } from "../../store";
 import { usePodcast } from "../../stores/podcast";
 import { formatBytes } from "./format";
 import { PodcastIcon } from "./EpisodeRow";
+
+/** Isolates high-frequency live download byte/speed ticks to the single downloading row. */
+const DownloadRowProgress = memo(function DownloadRowProgress({ ep }: { ep: PodcastEpisodeDetail }) {
+  const live = usePodcast((s) => s.downloadProgressById[ep.id]);
+  const st = live?.state ?? ep.downloadState ?? "";
+  const bytes = live ? live.bytes : (ep.downloadBytes ?? 0);
+  const total = live ? live.totalBytes : (ep.downloadTotalBytes ?? 0);
+  const speed = live ? live.bytesPerSecond : (ep.downloadSpeed ?? 0);
+  const pct = total > 0 ? Math.min(100, Math.round((bytes / total) * 100)) : null;
+
+  return (
+    <>
+      <p className="mt-0.5 truncate text-xs text-neutral-500 dark:text-neutral-400">
+        {ep.feedTitle}
+        {" · "}
+        {formatBytes(bytes)}
+        {total > 0 ? ` / ${formatBytes(total)}` : ""}
+        {pct !== null ? ` (${pct}%)` : ""}
+        {st === "downloading" && speed > 0 ? ` · ${formatBytes(speed)}/s` : ""}
+      </p>
+      {st === "downloading" && pct !== null && (
+        <div className="mt-1.5 h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-neutral-200 dark:bg-neutral-800">
+          <div className="h-full rounded-full bg-[var(--accent)] transition-all" style={{ width: `${pct}%` }} />
+        </div>
+      )}
+    </>
+  );
+});
 
 function openStorageSettings() {
   useRadio.getState().openSettings(true);
@@ -118,10 +147,6 @@ export function PodcastDownloads() {
           <div className="flex flex-col gap-2">
             {downloads.map((ep) => {
               const st = ep.downloadState ?? "";
-              const bytes = ep.downloadBytes ?? 0;
-              const total = ep.downloadTotalBytes ?? 0;
-              const speed = ep.downloadSpeed ?? 0;
-              const pct = total > 0 ? Math.min(100, Math.round((bytes / total) * 100)) : null;
 
               return (
                 <div
@@ -151,19 +176,7 @@ export function PodcastDownloads() {
                         {stateLabel(st)}
                       </span>
                     </div>
-                    <p className="mt-0.5 truncate text-xs text-neutral-500 dark:text-neutral-400">
-                      {ep.feedTitle}
-                      {" · "}
-                      {formatBytes(bytes)}
-                      {total > 0 ? ` / ${formatBytes(total)}` : ""}
-                      {pct !== null ? ` (${pct}%)` : ""}
-                      {st === "downloading" && speed > 0 ? ` · ${formatBytes(speed)}/s` : ""}
-                    </p>
-                    {st === "downloading" && pct !== null && (
-                      <div className="mt-1.5 h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-neutral-200 dark:bg-neutral-800">
-                        <div className="h-full rounded-full bg-[var(--accent)] transition-all" style={{ width: `${pct}%` }} />
-                      </div>
-                    )}
+                    <DownloadRowProgress ep={ep} />
                     {ep.downloadError && (
                       <p className="mt-1 text-xs text-red-500">{errorText(ep.downloadError)}</p>
                     )}

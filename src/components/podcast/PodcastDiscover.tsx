@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { messages as m } from "../../locales";
 import { errorText, useLocale } from "../../i18n";
 import type {
@@ -9,7 +9,8 @@ import type {
 } from "../../mygo";
 import { isMatchingPodcastEpisode, useRadio } from "../../store";
 import {
-  isAnyUrlSubscribing,
+  expandPodcastUrlKeys,
+  isAnyKeySubscribing,
   PODCAST_CHART_BATCH_SIZE,
   PODCAST_RANDOM_BATCH_SIZE,
   usePodcast,
@@ -66,13 +67,54 @@ function focusCardPrimaryAction(scroller: HTMLElement, cardId: string): boolean 
   return true;
 }
 
+function DiscoverSearchForm() {
+  const query = usePodcast((s) => s.discoverQuery);
+  const loading = usePodcast((s) => s.discoverLoading);
+  return (
+    <form
+      className="flex min-w-52 flex-1 gap-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void usePodcast.getState().searchDirectory(query);
+      }}
+    >
+      <div className="relative flex min-w-0 flex-1 items-center">
+        <input
+          data-search-input="true"
+          value={query}
+          onChange={(e) => usePodcast.getState().setDiscoverQuery(e.target.value)}
+          placeholder={m.podcastSearchDirectory()}
+          aria-label={m.podcastSearchDirectory()}
+          className="h-9 min-w-0 flex-1 rounded-xl border border-neutral-300 bg-white pl-3 pr-8 text-sm outline-none focus:border-[var(--accent)] dark:border-neutral-700 dark:bg-neutral-900"
+        />
+        {query && (
+          <button
+            type="button"
+            aria-label={m.clear()}
+            onClick={() => void usePodcast.getState().searchDirectory("")}
+            className="absolute right-2 flex h-5 w-5 items-center justify-center rounded-full text-xs text-neutral-400 hover:bg-neutral-200/80 hover:text-neutral-700 dark:hover:bg-neutral-700 dark:hover:text-neutral-200"
+          >
+            ×
+          </button>
+        )}
+      </div>
+      <button
+        type="submit"
+        disabled={loading}
+        className="h-9 rounded-lg bg-[var(--accent)] px-3 text-xs font-medium text-white disabled:opacity-50"
+      >
+        {m.podcastDiscover()}
+      </button>
+    </form>
+  );
+}
+
 export function PodcastDiscover() {
   const locale = useLocale();
   const zh = locale.toLowerCase().startsWith("zh");
   const categories = usePodcast((s) => s.categories);
   const country = usePodcast((s) => s.discoverCountry);
   const category = usePodcast((s) => s.discoverCategory);
-  const query = usePodcast((s) => s.discoverQuery);
   const mode = usePodcast((s) => s.discoverMode);
   const items = usePodcast((s) => s.discoverItems);
   const searchResult = usePodcast((s) => s.discoverSearch);
@@ -92,6 +134,7 @@ export function PodcastDiscover() {
   const scrollTopRef = useRef(0);
   const containerWidthRef = useRef(0);
   const visibleAnchorIdRef = useRef("");
+  const anchorDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const explicitAnchorRef = useRef<{ viewSeq: number; anchorId: string } | null>(null);
   const pendingHideFocusRef = useRef<{
     removedId: string;
@@ -178,16 +221,22 @@ export function PodcastDiscover() {
       void st.loadCharts({ random: st.discoverMode === "random" });
     }
     return () => {
+      if (anchorDebounceRef.current !== null) {
+        clearTimeout(anchorDebounceRef.current);
+        anchorDebounceRef.current = null;
+      }
       const meta = latestMetaRef.current;
       if (meta.mode !== "search" && !meta.browseShowUrl) {
         const explicit = explicitAnchorRef.current;
         const preserveExplicit = explicit && explicit.viewSeq === meta.discoverViewSeq;
         if (preserveExplicit) return;
+        const scroller = scrollContainerRef.current;
+        const resolvedAnchor = scroller ? findFirstVisibleChartCardId(scroller) : visibleAnchorIdRef.current;
         usePodcast.getState().saveDiscoverChartScroll({
           viewSeq: meta.discoverViewSeq,
-          scrollTop: scrollTopRef.current,
-          anchorId: visibleAnchorIdRef.current,
-          containerWidth: containerWidthRef.current,
+          scrollTop: scroller ? scroller.scrollTop : scrollTopRef.current,
+          anchorId: resolvedAnchor,
+          containerWidth: scroller ? scroller.clientWidth : containerWidthRef.current,
           focusAnchor: false,
         });
       }
@@ -403,6 +452,10 @@ export function PodcastDiscover() {
     [persistChartScroll],
   );
 
+  const openChannel = useCallback((ch: PodcastDirectoryChannel) => {
+    void usePodcast.getState().openChannel(ch);
+  }, []);
+
   if (browseShowUrl) {
     return <PodcastBrowseShowDetail />;
   }
@@ -419,41 +472,7 @@ export function PodcastDiscover() {
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex flex-col gap-2.5 border-b border-neutral-200 bg-white/70 px-4 py-3 dark:border-neutral-800 dark:bg-neutral-900/50">
         <div className="flex flex-wrap items-center gap-2">
-          <form
-            className="flex min-w-52 flex-1 gap-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void usePodcast.getState().searchDirectory(query);
-            }}
-          >
-            <div className="relative flex min-w-0 flex-1 items-center">
-              <input
-                data-search-input="true"
-                value={query}
-                onChange={(e) => usePodcast.getState().setDiscoverQuery(e.target.value)}
-                placeholder={m.podcastSearchDirectory()}
-                aria-label={m.podcastSearchDirectory()}
-                className="h-9 min-w-0 flex-1 rounded-xl border border-neutral-300 bg-white pl-3 pr-8 text-sm outline-none focus:border-[var(--accent)] dark:border-neutral-700 dark:bg-neutral-900"
-              />
-              {query && (
-                <button
-                  type="button"
-                  aria-label={m.clear()}
-                  onClick={() => void usePodcast.getState().searchDirectory("")}
-                  className="absolute right-2 flex h-5 w-5 items-center justify-center rounded-full text-xs text-neutral-400 hover:bg-neutral-200/80 hover:text-neutral-700 dark:hover:bg-neutral-700 dark:hover:text-neutral-200"
-                >
-                  ×
-                </button>
-              )}
-            </div>
-            <button
-              type="submit"
-              disabled={loading}
-              className="h-9 rounded-lg bg-[var(--accent)] px-3 text-xs font-medium text-white disabled:opacity-50"
-            >
-              {m.podcastDiscover()}
-            </button>
-          </form>
+          <DiscoverSearchForm />
 
           <select
             aria-label={m.podcastRegion()}
@@ -543,7 +562,14 @@ export function PodcastDiscover() {
             containerWidthRef.current = el.clientWidth;
             explicitAnchorRef.current = null;
             if (mode !== "search") {
-              visibleAnchorIdRef.current = findFirstVisibleChartCardId(el);
+              if (anchorDebounceRef.current !== null) clearTimeout(anchorDebounceRef.current);
+              anchorDebounceRef.current = setTimeout(() => {
+                anchorDebounceRef.current = null;
+                const scroller = scrollContainerRef.current;
+                if (scroller && latestMetaRef.current.mode !== "search") {
+                  visibleAnchorIdRef.current = findFirstVisibleChartCardId(scroller);
+                }
+              }, 150);
             }
             const shouldShow = mode !== "search" && el.scrollTop > 600;
             setShowBackToTop((prev) => (prev === shouldShow ? prev : shouldShow));
@@ -634,7 +660,7 @@ export function PodcastDiscover() {
                       result={tr}
                       onOpenSubscribed={openSubscribedShow}
                       onPreview={openShowPreview}
-                      onOpenChannel={(ch) => void usePodcast.getState().openChannel(ch)}
+                      onOpenChannel={openChannel}
                     />
                   ))}
                 </HorizontalShelf>
@@ -677,7 +703,7 @@ export function PodcastDiscover() {
                       key={ch.id}
                       channel={ch}
                       expanded={expandedChannels}
-                      onOpen={(c) => void usePodcast.getState().openChannel(c)}
+                      onOpen={openChannel}
                     />
                   ))}
                 </HorizontalShelf>
@@ -973,7 +999,11 @@ function QuickSubscribeButton({
   item?: PodcastDirectoryItem;
   onSubscribeStart?: (cardId: string) => void;
 }) {
-  const subscribing = usePodcast((s) => isAnyUrlSubscribing(s.subscribingUrls, [targetUrl, fallbackUrl]));
+  const expandedKeys = useMemo(
+    () => expandPodcastUrlKeys([targetUrl, fallbackUrl]),
+    [targetUrl, fallbackUrl],
+  );
+  const subscribing = usePodcast((s) => isAnyKeySubscribing(s.subscribingUrls, expandedKeys));
   return (
     <button
       type="button"
@@ -1060,7 +1090,7 @@ function ShowCardActions({
   );
 }
 
-function ShowGridCard({
+const ShowGridCard = memo(function ShowGridCard({
   item,
   softRank = false,
   onOpenSubscribed,
@@ -1111,9 +1141,9 @@ function ShowGridCard({
       </div>
     </div>
   );
-}
+});
 
-function ShowShelfCard({
+const ShowShelfCard = memo(function ShowShelfCard({
   item,
   expanded,
   onOpenSubscribed,
@@ -1149,7 +1179,7 @@ function ShowShelfCard({
       </div>
     </div>
   );
-}
+});
 
 function ChannelArtwork({ channel }: { channel: PodcastDirectoryChannel }) {
   const arts = (channel.artworks && channel.artworks.length > 0
@@ -1183,7 +1213,7 @@ function ChannelArtwork({ channel }: { channel: PodcastDirectoryChannel }) {
   );
 }
 
-function ChannelCard({
+const ChannelCard = memo(function ChannelCard({
   channel,
   expanded,
   onOpen,
@@ -1232,9 +1262,9 @@ function ChannelCard({
       </div>
     </div>
   );
-}
+});
 
-function TopResultCard({
+const TopResultCard = memo(function TopResultCard({
   result,
   onOpenSubscribed,
   onPreview,
@@ -1311,7 +1341,7 @@ function TopResultCard({
   }
 
   return null;
-}
+});
 
 function playDirectoryEpisode(ep: PodcastDirectoryEpisode) {
   if (!ep.episodeUrl) return;
@@ -1341,7 +1371,7 @@ function playDirectoryEpisode(ep: PodcastDirectoryEpisode) {
   });
 }
 
-function DirectoryEpisodeCard({
+const DirectoryEpisodeCard = memo(function DirectoryEpisodeCard({
   ep,
   variant,
   onOpenSubscribed,
@@ -1480,4 +1510,4 @@ function DirectoryEpisodeCard({
       {!isCard && <div className="flex shrink-0 items-center gap-1.5 self-center">{actions}</div>}
     </div>
   );
-}
+});

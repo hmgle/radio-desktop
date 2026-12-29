@@ -82,8 +82,13 @@ function ZenScrubber({
 }
 
 export function ZenMode() {
+  const zenOpen = useRadio((s) => s.zenOpen);
+  if (!zenOpen) return null;
+  return <ZenModeContent />;
+}
+
+function ZenModeContent() {
   const {
-    zenOpen,
     openZen,
     mediaKind,
     station,
@@ -99,7 +104,6 @@ export function ZenMode() {
     skipPodcast,
   } = useRadio(
     useShallow((s) => ({
-      zenOpen: s.zenOpen,
       openZen: s.openZen,
       mediaKind: s.mediaKind,
       station: s.station,
@@ -140,8 +144,8 @@ export function ZenMode() {
   const [boundaryTick, setBoundaryTick] = useState(0);
 
   const translationMode = normalizeTranslationMode(subtitleTranslationMode);
-  const isLiveRadioZen = Boolean(zenOpen && mediaKind === "radio" && station && liveState.active);
-  const zenVisible = Boolean((zenOpen && episode && mediaKind === "podcast") || isLiveRadioZen);
+  const isLiveRadioZen = Boolean(mediaKind === "radio" && station && liveState.active);
+  const zenVisible = Boolean((episode && mediaKind === "podcast") || isLiveRadioZen);
   const episodeId = !isLiveRadioZen && zenVisible && episode && !podcastEphemeral ? episode.id : "";
 
   const { cues: podCues, transcriptVersion, loading: podLoading, error: podError, job, translationEntries: podTranslations } = usePodcast(

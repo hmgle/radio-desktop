@@ -3,7 +3,7 @@ import {
   normalizeTranslationMode,
   resolveCueTranslationDisplay,
   SubtitleIndex,
-} from "../utils/subtitles";
+} from "../utils/subtitleCore";
 import {
   LIVE_MAX_EXTRAPOLATE_MS,
   VOD_MAX_EXTRAPOLATE_MS,

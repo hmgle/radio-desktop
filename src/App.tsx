@@ -1,7 +1,6 @@
-import { SettingsPage } from "./components/SettingsPage";
-import { useLocale } from "./i18n";
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { currentWindow } from "mygo-runtime";
+import { useLocale } from "./i18n";
 import { isPodcastSource, useRadio } from "./store";
 import { useSettings } from "./settings";
 import { useLiveSubtitles } from "./stores/liveSubtitles";
@@ -14,17 +13,70 @@ import { PodcastSubtitleBar } from "./components/podcast/PodcastSubtitleBar";
 import { AddStationDialog, DeepLinkConfirmDialog, PlayURLDialog } from "./components/Dialogs";
 import { StationSubscriptionsView } from "./components/StationSubscriptionsView";
 import { SubscribeM3UDialog } from "./components/SubscribeM3UDialog";
-import { NowPlayingLayer } from "./components/NowPlayingLayer";
-import { ZenMode } from "./components/ZenMode";
 import { CaptionPublisher } from "./utils/captionPublisher";
 import { TitleBar } from "./components/TitleBar";
 import { Toast } from "./components/Toast";
-import { PodcastView } from "./components/podcast/PodcastView";
 import {
   AddPodcastDialog,
   PodcastPreviewDialog,
   PodcastShowSettingsDialog,
 } from "./components/podcast/PodcastDialogs";
+
+const LazySettingsPage = lazy(() =>
+  import("./components/SettingsPage").then((m) => ({ default: m.SettingsPage })),
+);
+const LazyNowPlayingLayer = lazy(() =>
+  import("./components/NowPlayingLayer").then((m) => ({ default: m.NowPlayingLayer })),
+);
+const LazyZenMode = lazy(() =>
+  import("./components/ZenMode").then((m) => ({ default: m.ZenMode })),
+);
+const LazyPodcastView = lazy(() =>
+  import("./components/podcast/PodcastView").then((m) => ({ default: m.PodcastView })),
+);
+
+/** 0-DOM leaf component so ICY track title & playState changes never re-render <App>. */
+function WindowTitleSync() {
+  const mediaKind = useRadio((s) => s.mediaKind);
+  const titleStation = useRadio((s) => s.station?.name);
+  const titleEpisode = useRadio((s) => s.episode?.title);
+  const titleShow = useRadio((s) => s.episode?.feedTitle);
+  const titleTrack = useRadio((s) => s.title);
+  const titlePlaying = useRadio((s) => s.playState === "playing");
+
+  useEffect(() => {
+    let title = "Radio Desktop";
+    if (mediaKind === "podcast" && titleEpisode) {
+      title = titleShow ? `${titleEpisode} - ${titleShow} — Radio Desktop` : `${titleEpisode} — Radio Desktop`;
+    } else if (titleStation) {
+      title = titlePlaying && titleTrack ? `${titleTrack} - ${titleStation}` : titleStation;
+      title += " — Radio Desktop";
+    }
+    currentWindow.setTitle(title).catch(() => {});
+  }, [mediaKind, titleStation, titleEpisode, titleShow, titleTrack, titlePlaying]);
+
+  return null;
+}
+
+function NowPlayingHost() {
+  const open = useRadio((s) => s.nowPlayingOpen);
+  if (!open) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyNowPlayingLayer />
+    </Suspense>
+  );
+}
+
+function ZenModeHost() {
+  const open = useRadio((s) => s.zenOpen);
+  if (!open) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyZenMode />
+    </Suspense>
+  );
+}
 
 export default function App() {
   useLocale();
@@ -173,24 +225,6 @@ export default function App() {
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
-  // Native window title reflects active station or podcast episode.
-  const mediaKind = useRadio((s) => s.mediaKind);
-  const titleStation = useRadio((s) => s.station?.name);
-  const titleEpisode = useRadio((s) => s.episode?.title);
-  const titleShow = useRadio((s) => s.episode?.feedTitle);
-  const titleTrack = useRadio((s) => s.title);
-  const titlePlaying = useRadio((s) => s.playState === "playing");
-  useEffect(() => {
-    let title = "Radio Desktop";
-    if (mediaKind === "podcast" && titleEpisode) {
-      title = titleShow ? `${titleEpisode} - ${titleShow} — Radio Desktop` : `${titleEpisode} — Radio Desktop`;
-    } else if (titleStation) {
-      title = titlePlaying && titleTrack ? `${titleTrack} - ${titleStation}` : titleStation;
-      title += " — Radio Desktop";
-    }
-    currentWindow.setTitle(title).catch(() => {});
-  }, [mediaKind, titleStation, titleEpisode, titleShow, titleTrack, titlePlaying]);
-
   // Flush pending preferences & podcast progress when unloading.
   useEffect(() => {
     const onBeforeUnload = () => {
@@ -204,6 +238,7 @@ export default function App() {
 
   return (
     <div className="flex h-full flex-col">
+      <WindowTitleSync />
       <TitleBar />
       <div className="flex min-h-0 flex-1">
         <Sidebar
@@ -214,17 +249,25 @@ export default function App() {
         <main tabIndex={-1} className="flex min-w-0 flex-1 flex-col">
           <div className="flex min-h-0 flex-1 flex-col" hidden={settingsOpen || podcastViewActive || subscriptionsViewActive}>
             <FilterBar />
-            <StationList />
+            {!podcastViewActive && !subscriptionsViewActive && <StationList />}
           </div>
           {!settingsOpen && subscriptionsViewActive && <StationSubscriptionsView />}
-          {!settingsOpen && podcastViewActive && <PodcastView />}
-          {settingsOpen && <SettingsPage />}
+          {!settingsOpen && podcastViewActive && (
+            <Suspense fallback={null}>
+              <LazyPodcastView />
+            </Suspense>
+          )}
+          {settingsOpen && (
+            <Suspense fallback={null}>
+              <LazySettingsPage />
+            </Suspense>
+          )}
         </main>
       </div>
       <PodcastSubtitleBar />
       <PlayerBar />
-      <NowPlayingLayer />
-      <ZenMode />
+      <NowPlayingHost />
+      <ZenModeHost />
       <CaptionPublisher />
       <Toast />
       {dialog === "add" && <AddStationDialog onClose={() => openDialog(null)} />}

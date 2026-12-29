@@ -19,14 +19,10 @@ export const StationRow = memo(function StationRow(props: {
 }) {
   useLocaleTag();
   const { station, selected, optionId, index, onSelect } = props;
-  const playStation = useRadio((s) => s.playStation);
-  const toggleFavorite = useRadio((s) => s.toggleFavorite);
   const playState = useRadio((s) => (s.mediaKind === "radio" && s.station?.stationuuid === station.stationuuid ? s.playState : null));
   const active = playState !== null;
   const playing = active && playState === "playing";
   const history = useRadio((s) => s.source === "history");
-  const removeHistory = useRadio((s) => s.removeHistory);
-  const removeCustomStation = useRadio((s) => s.removeCustomStation);
 
   const [failedFavicon, setFailedFavicon] = useState("");
   const imgFailed = failedFavicon !== "" && failedFavicon === station.favicon;
@@ -45,7 +41,7 @@ export const StationRow = memo(function StationRow(props: {
       data-uuid={station.stationuuid}
       onClick={() => {
         if (index !== undefined) onSelect?.(index);
-        void playStation(station);
+        void useRadio.getState().playStation(station);
       }}
       className={`group flex h-[60px] shrink-0 cursor-pointer items-center gap-3 rounded-xl px-3 transition-colors ${
         active
@@ -105,7 +101,7 @@ export const StationRow = memo(function StationRow(props: {
         type="button"
         onClick={(e) => {
           e.stopPropagation();
-          void toggleFavorite(station);
+          void useRadio.getState().toggleFavorite(station);
         }}
         aria-label={station.favorite ? m.unfavorite() : m.favorite()}
         aria-pressed={station.favorite}
@@ -126,7 +122,7 @@ export const StationRow = memo(function StationRow(props: {
           title={m.removeHistory()}
           onClick={(e) => {
             e.stopPropagation();
-            void removeHistory(station);
+            void useRadio.getState().removeHistory(station);
           }}
           className="shrink-0 rounded-lg p-1.5 text-neutral-400 hover:text-red-500"
         >
@@ -139,7 +135,7 @@ export const StationRow = memo(function StationRow(props: {
           type="button"
           onClick={(e) => {
             e.stopPropagation();
-            void removeCustomStation(station);
+            void useRadio.getState().removeCustomStation(station);
           }}
           aria-label={m.removeCustom()}
           className="shrink-0 rounded-lg p-1.5 text-neutral-400 opacity-0 transition-colors hover:text-red-500 group-hover:opacity-100 group-focus-within:opacity-100 dark:text-neutral-500"

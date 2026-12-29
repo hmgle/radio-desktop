@@ -64,7 +64,38 @@ function StatusBadge({
 }
 
 export function SubtitleSettings() {
-  const { value, update } = useSettings();
+  const value = useSettings(
+    useShallow((s) => ({
+      subtitleModel: s.value.subtitleModel,
+      subtitleFfmpegPath: s.value.subtitleFfmpegPath,
+      translationModelMirror: s.value.translationModelMirror,
+      liveSubtitleModel: s.value.liveSubtitleModel,
+      subtitleFontSize: s.value.subtitleFontSize,
+      subtitleFontFamily: s.value.subtitleFontFamily,
+      subtitleWordHighlight: s.value.subtitleWordHighlight,
+      subtitleLanguage: s.value.subtitleLanguage,
+      subtitleThreads: s.value.subtitleThreads,
+      subtitleMaxSegmentSecs: s.value.subtitleMaxSegmentSecs,
+      subtitleVADProfile: s.value.subtitleVADProfile,
+      subtitleModelMirror: s.value.subtitleModelMirror,
+      captionOverlayOpacity: s.value.captionOverlayOpacity,
+      captionOverlayBackground: s.value.captionOverlayBackground,
+      captionOverlayFontSize: s.value.captionOverlayFontSize,
+      captionOverlayLines: s.value.captionOverlayLines,
+      captionOverlayEnabled: s.value.captionOverlayEnabled,
+      captionOverlayLocked: s.value.captionOverlayLocked,
+      zenKeepAwake: s.value.zenKeepAwake,
+      captionOverlayToggleShortcut: s.value.captionOverlayToggleShortcut,
+      captionOverlayLockShortcut: s.value.captionOverlayLockShortcut,
+      subtitleTranslationMode: s.value.subtitleTranslationMode,
+      subtitleTranslationDirection: s.value.subtitleTranslationDirection,
+      liveSubtitleEnabled: s.value.liveSubtitleEnabled,
+      liveSubtitleDelaySecs: s.value.liveSubtitleDelaySecs,
+      liveSubtitlePauseBufferSecs: s.value.liveSubtitlePauseBufferSecs,
+    })),
+  );
+  const update = (patch: Parameters<ReturnType<typeof useSettings.getState>["update"]>[0]) =>
+    useSettings.getState().update(patch);
   const {
     doctor,
     doctorLoading,

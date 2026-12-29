@@ -106,9 +106,14 @@ export function Sidebar(props: {
   ];
 
   const queueCount = usePodcast((s) => s.queue.length);
-  const activeDownloads = usePodcast((s) =>
-    s.downloads.filter((d) => d.downloadState === "downloading" || d.downloadState === "queued").length,
-  );
+  const activeDownloads = usePodcast((s) => {
+    let count = 0;
+    for (let i = 0; i < s.downloads.length; i++) {
+      const st = s.downloads[i]!.downloadState;
+      if (st === "downloading" || st === "queued") count++;
+    }
+    return count;
+  });
 
   const PODCAST_SOURCES: { key: Source; label: string; icon: ReactNode; badge?: number }[] = [
     { key: "podcast-subscriptions", label: m.podcastSubscriptions(), icon: ICONS.podcast },

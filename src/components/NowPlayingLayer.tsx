@@ -44,13 +44,22 @@ import { formatDurationMs, formatPublished, formatTimeSec, resolveScrubberSeekSe
 
 export function NowPlayingLayer() {
   const open = useRadio((s) => s.nowPlayingOpen);
-  const mediaKind = useRadio((s) => s.mediaKind);
-  const station = useRadio((s) => s.station);
-  const episode = useRadio((s) => s.episode);
-  const openNowPlaying = useRadio((s) => s.openNowPlaying);
+  if (!open) return null;
+  return <NowPlayingLayerContent />;
+}
+
+function NowPlayingLayerContent() {
+  const { mediaKind, station, episode, openNowPlaying } = useRadio(
+    useShallow((s) => ({
+      mediaKind: s.mediaKind,
+      station: s.station,
+      episode: s.episode,
+      openNowPlaying: s.openNowPlaying,
+    })),
+  );
 
   const isPodcast = mediaKind === "podcast" && episode !== null;
-  if (!open || (!station && !isPodcast)) return null;
+  if (!station && !isPodcast) return null;
 
   return (
     <Modal
@@ -653,14 +662,21 @@ function ChaptersPanel({ episodeId }: { episodeId: string }) {
   const chapters = usePodcast((s) => (s.chaptersEpisodeId === episodeId ? s.chapters : EMPTY_CHAPTERS));
   const loading = usePodcast((s) => s.chaptersEpisodeId === episodeId && s.chaptersLoading);
   const seekPodcast = useRadio((s) => s.seekPodcast);
-  // Derive activeIdx inside selector so playback ticks only re-render on chapter boundaries.
+  // Derive activeIdx inside selector via binary search so playback ticks only
+  // re-render on chapter boundaries in O(log N).
   const activeIdx = usePlaybackTime((s) => {
+    const len = chapters.length;
+    if (len === 0) return -1;
     const curMs = s.currentTime * 1000;
-    let idx = -1;
-    for (let i = 0; i < chapters.length; i++) {
-      if (chapters[i]!.positionMs <= curMs) idx = i;
+    if (chapters[0]!.positionMs > curMs) return -1;
+    let lo = 0;
+    let hi = len - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >>> 1;
+      if (chapters[mid]!.positionMs <= curMs) lo = mid;
+      else hi = mid - 1;
     }
-    return idx;
+    return lo;
   });
 
   if (loading) return <p className="text-xs text-neutral-500">{m.loading()}</p>;
@@ -689,9 +705,17 @@ function ChaptersPanel({ episodeId }: { episodeId: string }) {
   );
 }
 
+function AddBookmarkSubmitButton() {
+  const currentSec = usePlaybackTime((s) => Math.floor(Math.max(0, s.currentTime)));
+  return (
+    <button type="submit" className="h-8 rounded-lg bg-[var(--accent)] px-3 text-xs font-medium text-white">
+      {m.podcastAddBookmark()} ({formatTimeSec(currentSec)})
+    </button>
+  );
+}
+
 function BookmarksPanel({ episodeId }: { episodeId: string }) {
   const bookmarks = usePodcast((s) => (s.bookmarksEpisodeId === episodeId ? s.bookmarks : EMPTY_BOOKMARKS));
-  const currentSec = usePlaybackTime((s) => Math.floor(Math.max(0, s.currentTime)));
   const seekPodcast = useRadio((s) => s.seekPodcast);
   const [note, setNote] = useState("");
 
@@ -712,9 +736,7 @@ function BookmarksPanel({ episodeId }: { episodeId: string }) {
           aria-label={m.podcastBookmarkNote()}
           className="h-8 min-w-0 flex-1 rounded-lg border border-neutral-300 bg-white px-2.5 text-xs outline-none focus:border-[var(--accent)] dark:border-neutral-700 dark:bg-neutral-800"
         />
-        <button type="submit" className="h-8 rounded-lg bg-[var(--accent)] px-3 text-xs font-medium text-white">
-          {m.podcastAddBookmark()} ({formatTimeSec(currentSec)})
-        </button>
+        <AddBookmarkSubmitButton />
       </form>
 
       {bookmarks.length === 0 ? (
@@ -937,6 +959,7 @@ const SubtitlesPanel = memo(function SubtitlesPanel({
   }, [activeSig]);
 
   const trimmedSearch = search.trim().toLowerCase();
+  const searchTranslations = trimmedSearch && translationMode !== "off" ? translationEntries : EMPTY_TRANSLATION_MAP;
   const { visibleItems, keyToIndex } = useMemo(() => {
     const items: { cue: PodcastTranscriptCue; idx: number; key: string }[] = [];
     const indexByKey = new Map<string, number>();
@@ -949,7 +972,7 @@ const SubtitlesPanel = memo(function SubtitlesPanel({
     } else {
       for (let i = 0; i < cues.length; i++) {
         const cue = cues[i]!;
-        const tr = translationMode !== "off" ? translationEntries[computeCueKey(cue)] : "";
+        const tr = translationMode !== "off" ? searchTranslations[computeCueKey(cue)] : "";
         if (cue.text.toLowerCase().includes(trimmedSearch) || (tr && tr.toLowerCase().includes(trimmedSearch))) {
           const key = stableKeys[i]!;
           indexByKey.set(key, items.length);
@@ -958,10 +981,51 @@ const SubtitlesPanel = memo(function SubtitlesPanel({
       }
     }
     return { visibleItems: items, keyToIndex: indexByKey };
-  }, [cues, stableKeys, trimmedSearch, translationMode, translationEntries]);
+  }, [cues, stableKeys, trimmedSearch, translationMode, searchTranslations]);
 
   const primaryVisibleIdx =
     !trimmedSearch && primaryIdx >= 0 && primaryIdx < visibleItems.length ? primaryIdx : -1;
+
+  const translationEntriesRef = useRef(translationEntries);
+  translationEntriesRef.current = translationEntries;
+  const prevTranslationEntriesRef = useRef(translationEntries);
+
+  const cueKeyToVisibleIndices = useMemo(() => {
+    if (translationMode === "off") return null;
+    const map = new Map<string, number[]>();
+    for (let i = 0; i < visibleItems.length; i++) {
+      const ck = computeCueKey(visibleItems[i]!.cue);
+      let arr = map.get(ck);
+      if (!arr) {
+        arr = [];
+        map.set(ck, arr);
+      }
+      arr.push(i);
+    }
+    return map;
+  }, [visibleItems, translationMode]);
+
+  const estimateRowHeight = useCallback(
+    (cue: PodcastTranscriptCue, entries: Record<string, string>) => {
+      const display = resolveCueTranslationDisplay(
+        cue.text,
+        translationMode !== "off" ? entries[computeCueKey(cue)] : undefined,
+        translationMode,
+      );
+      let h = estimateSubtitleCueHeight(display.main, clampedFontSize, contentWidth);
+      if (display.sub) {
+        h += estimateSubtitleCueHeight(display.sub, Math.max(11, clampedFontSize - 1), contentWidth) - 8;
+      }
+      return h;
+    },
+    [translationMode, clampedFontSize, contentWidth],
+  );
+
+  const prevTableStateRef = useRef<{
+    layoutSig: string;
+    items: { cue: PodcastTranscriptCue; idx: number; key: string }[];
+    table: VirtualHeightIndex;
+  } | null>(null);
 
   const widthBucket = contentWidth > 0 ? Math.round(contentWidth / 8) * 8 : 0;
   const layoutSig = `${clampedFontSize}|${subtitleFontFamily}|${widthBucket}|${translationMode}`;
@@ -971,27 +1035,71 @@ const SubtitlesPanel = memo(function SubtitlesPanel({
       layoutSigRef.current = layoutSig;
     }
     const measured = measuredHeightsRef.current;
+    const entries = translationEntriesRef.current;
+    const prev = prevTableStateRef.current;
+    if (prev && prev.layoutSig === layoutSig && visibleItems.length > prev.items.length && prev.items.length > 0) {
+      let strictAppend = true;
+      for (let i = 0; i < prev.items.length; i++) {
+        if (visibleItems[i]!.key !== prev.items[i]!.key) {
+          strictAppend = false;
+          break;
+        }
+      }
+      if (strictAppend) {
+        const addCount = visibleItems.length - prev.items.length;
+        const extra = new Float64Array(addCount);
+        for (let j = 0; j < addCount; j++) {
+          const item = visibleItems[prev.items.length + j]!;
+          const cached = measured.get(item.key);
+          extra[j] = cached !== undefined ? cached : estimateRowHeight(item.cue, entries);
+        }
+        prev.table.append(extra);
+        prevTableStateRef.current = { layoutSig, items: visibleItems, table: prev.table };
+        return prev.table;
+      }
+    }
     const heights = new Float64Array(visibleItems.length);
     for (let i = 0; i < visibleItems.length; i++) {
       const item = visibleItems[i]!;
       const cached = measured.get(item.key);
-      if (cached !== undefined) {
-        heights[i] = cached;
-      } else {
-        const display = resolveCueTranslationDisplay(
-          item.cue.text,
-          translationMode !== "off" ? translationEntries[computeCueKey(item.cue)] : undefined,
-          translationMode,
-        );
-        let h = estimateSubtitleCueHeight(display.main, clampedFontSize, contentWidth);
-        if (display.sub) {
-          h += estimateSubtitleCueHeight(display.sub, Math.max(11, clampedFontSize - 1), contentWidth) - 8;
+      heights[i] = cached !== undefined ? cached : estimateRowHeight(item.cue, entries);
+    }
+    const table = new VirtualHeightIndex(heights, SUBTITLE_ROW_GAP);
+    prevTableStateRef.current = { layoutSig, items: visibleItems, table };
+    return table;
+  }, [visibleItems, layoutSig, estimateRowHeight]);
+
+  // Incrementally patch only cues whose translation changed without rebuilding
+  // the Fenwick tree or wiping cached row measurements.
+  const prevHeightTableRef = useRef(heightTable);
+  let translationsPatchedThisRender = false;
+  if (prevHeightTableRef.current !== heightTable) {
+    prevHeightTableRef.current = heightTable;
+    prevTranslationEntriesRef.current = translationEntries;
+  } else if (translationMode !== "off" && translationEntries !== prevTranslationEntriesRef.current) {
+    const prevMap = prevTranslationEntriesRef.current;
+    const nextMap = translationEntries;
+    prevTranslationEntriesRef.current = nextMap;
+    if (cueKeyToVisibleIndices) {
+      const patchKey = (ck: string) => {
+        const list = cueKeyToVisibleIndices.get(ck);
+        if (!list) return;
+        for (let j = 0; j < list.length; j++) {
+          const i = list[j]!;
+          const item = visibleItems[i]!;
+          measuredHeightsRef.current.delete(item.key);
+          heightTable.setHeight(i, estimateRowHeight(item.cue, nextMap));
+          translationsPatchedThisRender = true;
         }
-        heights[i] = h;
+      };
+      for (const ck in nextMap) {
+        if (nextMap[ck] !== prevMap[ck]) patchKey(ck);
+      }
+      for (const ck in prevMap) {
+        if (!(ck in nextMap)) patchKey(ck);
       }
     }
-    return new VirtualHeightIndex(heights, SUBTITLE_ROW_GAP);
-  }, [visibleItems, layoutSig, clampedFontSize, contentWidth, translationMode, translationEntries]);
+  }
 
   const heightTableRef = useRef(heightTable);
   heightTableRef.current = heightTable;
@@ -1242,7 +1350,12 @@ const SubtitlesPanel = memo(function SubtitlesPanel({
     // ResizeObserver tracks rows retained across scrolls. Only newly
     // mounted rows need a synchronous read when moving the window.
     const previous = committedRangeRef.current;
-    const reuseMeasurements = rowResizeObserverRef.current && !itemsChanged && !layoutChanged && !primaryChanged;
+    const reuseMeasurements =
+      rowResizeObserverRef.current &&
+      !itemsChanged &&
+      !layoutChanged &&
+      !primaryChanged &&
+      !translationsPatchedThisRender;
     let anyHeightChanged = false;
     let centerChanged = false;
     let deltaAboveAnchor = 0;
@@ -1368,6 +1481,7 @@ const SubtitlesPanel = memo(function SubtitlesPanel({
     captureVirtualAnchor,
     needsFollowJump,
     effectiveViewportHeight,
+    translationEntries,
   ]);
 
   useEffect(() => {
@@ -1908,6 +2022,35 @@ function CoverBig({ artwork, favicon, isPodcast = false }: { artwork?: string; f
   );
 }
 
+function CopyLinkAtTimeButton({
+  feedUrl,
+  episode,
+}: {
+  feedUrl: string;
+  episode: import("../mygo").PodcastEpisodeDetail;
+}) {
+  const sec = usePlaybackTime((s) => Math.floor(Math.max(0, s.currentTime)));
+  if (sec <= 0) return null;
+  return (
+    <button
+      type="button"
+      onClick={async () => {
+        const uri = buildPodcastEpisodeShareLink({
+          feedUrl,
+          episode,
+          timestampSec: sec,
+        });
+        if (await copyToClipboard(uri)) {
+          notifyInfo(m.shareLinkCopied());
+        }
+      }}
+      className="h-8 rounded-lg border border-neutral-300 px-2.5 text-xs tabular-nums hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+    >
+      {m.shareCopyLinkAtTime(formatTimeSec(sec))}
+    </button>
+  );
+}
+
 function EpisodeShareButtons({
   episode,
   subscriptionUrl,
@@ -1915,20 +2058,19 @@ function EpisodeShareButtons({
   episode: import("../mygo").PodcastEpisodeDetail;
   subscriptionUrl: string;
 }) {
-  const sec = usePlaybackTime((s) => Math.floor(Math.max(0, s.currentTime)));
   const feedUrl = usePodcast((s) => s.feeds.find((f) => f.id === episode.feedId)?.url) || subscriptionUrl;
   if (!feedUrl) return null;
-  const copyLink = async (withTime: boolean) => {
+  const copyLink = async () => {
     const uri = buildPodcastEpisodeShareLink({
       feedUrl,
       episode,
-      timestampSec: withTime && sec > 0 ? sec : undefined,
     });
     if (await copyToClipboard(uri)) {
       notifyInfo(m.shareLinkCopied());
     }
   };
   const copyText = async () => {
+    const sec = Math.floor(Math.max(0, usePlaybackTime.getState().currentTime));
     const text = buildPodcastEpisodeShareText({
       feedUrl,
       episode,
@@ -1943,20 +2085,12 @@ function EpisodeShareButtons({
     <>
       <button
         type="button"
-        onClick={() => void copyLink(false)}
+        onClick={() => void copyLink()}
         className="h-8 rounded-lg border border-neutral-300 px-2.5 text-xs hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
       >
         {m.shareCopyLink()}
       </button>
-      {sec > 0 && (
-        <button
-          type="button"
-          onClick={() => void copyLink(true)}
-          className="h-8 rounded-lg border border-neutral-300 px-2.5 text-xs tabular-nums hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
-        >
-          {m.shareCopyLinkAtTime(formatTimeSec(sec))}
-        </button>
-      )}
+      <CopyLinkAtTimeButton feedUrl={feedUrl} episode={episode} />
       <button
         type="button"
         onClick={() => void copyText()}

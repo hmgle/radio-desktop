@@ -1,19 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { TimedCaptionText } from "../components/podcast/TimedCaptionText";
-import { useLocale } from "../i18n";
-import { messages as m } from "../locales";
-import {
-  Service,
-  events,
-  type CaptionFrame,
-  type OverlayStateEvent,
-  type Settings,
-} from "../mygo";
-import { getSubtitleIndex, normalizeSubtitleFontFamily, SUBTITLE_FONT_STACKS } from "../utils/subtitles";
+import type { CaptionFrame, OverlayStateEvent, Settings } from "../mygo";
+import { useLocale } from "../utils/localeHook";
+import { getSubtitleIndex, normalizeSubtitleFontFamily, SUBTITLE_FONT_STACKS } from "../utils/subtitleCore";
 import { subscribeWithSnapshot } from "../utils/subscribeWithSnapshot";
 import { canHighlightCueWords } from "../utils/wordHighlight";
 import { nextCueBoundaryDelayMs, readOverlayClock, resolveOverlayCue } from "./clock";
 import { computeOverlayFitPlan, shrinkOverlayFitPlan, type OverlayFitPlan } from "./fitLayout";
+import { overlayEvents, OverlayService } from "./runtime";
+import { overlayMessages as m } from "./strings";
 
 interface TimedFrame {
   frame: CaptionFrame;
@@ -79,10 +74,10 @@ export function OverlayApp() {
         return { frame, receivedAt: samePlayingClock ? prev.receivedAt : now };
       });
     };
-    const offFrame = events.captionFrame.on(applyFrame);
-    const offState = subscribeWithSnapshot(events.overlayState, Service.getCaptionOverlayState, setOverlayState);
-    const offSettings = subscribeWithSnapshot(events.settingsChanged, Service.getSettings, setSettings);
-    void Service.getCaptionOverlayFrame().then(applyFrame).catch(() => {});
+    const offFrame = overlayEvents.captionFrame.on(applyFrame);
+    const offState = subscribeWithSnapshot(overlayEvents.overlayState, OverlayService.getCaptionOverlayState, setOverlayState);
+    const offSettings = subscribeWithSnapshot(overlayEvents.settingsChanged, OverlayService.getSettings, setSettings);
+    void OverlayService.getCaptionOverlayFrame().then(applyFrame).catch(() => {});
     return () => {
       offFrame();
       offState();
@@ -135,7 +130,7 @@ export function OverlayApp() {
       const el = unlockBtnRef.current;
       if (!el) return;
       const r = el.getBoundingClientRect();
-      void Service.setCaptionOverlayInputRegion({
+      void OverlayService.setCaptionOverlayInputRegion({
         x: Math.max(0, Math.floor(r.left)),
         y: Math.max(0, Math.floor(r.top)),
         width: Math.max(1, Math.ceil(r.width)),
@@ -241,13 +236,13 @@ export function OverlayApp() {
     return "";
   })();
 
-  const cmd = (name: string, arg = 0) => void Service.captionOverlayCommand(name, arg).catch(() => {});
+  const cmd = (name: string, arg = 0) => void OverlayService.captionOverlayCommand(name, arg).catch(() => {});
   const adjustFont = (delta: number) => {
     const next = Math.max(16, Math.min(64, fontSize + delta));
-    void Service.updateSettings({ captionOverlayFontSize: next }).catch(() => {});
+    void OverlayService.updateSettings({ captionOverlayFontSize: next }).catch(() => {});
   };
   const adjustOpacity = (nextPct: number) => {
-    void Service.updateSettings({ captionOverlayOpacity: Math.max(20, Math.min(100, nextPct)) }).catch(() => {});
+    void OverlayService.updateSettings({ captionOverlayOpacity: Math.max(20, Math.min(100, nextPct)) }).catch(() => {});
   };
 
   return (

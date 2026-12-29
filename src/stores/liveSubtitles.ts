@@ -19,28 +19,66 @@ import { usePlaybackTime } from "./playbackTime";
 
 const MAX_LIVE_TRANSLATIONS = 1200;
 
+// Persistent incremental caches keyed by current store array/object identity.
+// Falls back cleanly to a one-time sync if external code (e.g. tests) mutates
+// cues or translations directly via setState.
+let trackedCuesRef: PodcastTranscriptCue[] | null = null;
+let trackedCueKeySet = new Set<string>();
+let trackedTranslationsRef: Record<string, string> | null = null;
+let trackedTranslationCount = 0;
+
+function getCueKeySet(cues: PodcastTranscriptCue[]): Set<string> {
+  if (cues === trackedCuesRef) return trackedCueKeySet;
+  const next = new Set<string>();
+  for (let i = 0; i < cues.length; i++) {
+    next.add(computeCueKey(cues[i]!));
+  }
+  trackedCuesRef = cues;
+  trackedCueKeySet = next;
+  return next;
+}
+
+function getTranslationCount(translations: Record<string, string>): number {
+  if (translations === trackedTranslationsRef) return trackedTranslationCount;
+  let count = 0;
+  for (const _ in translations) count++;
+  trackedTranslationsRef = translations;
+  trackedTranslationCount = count;
+  return count;
+}
+
+function setTrackedTranslations(translations: Record<string, string>, count: number) {
+  trackedTranslationsRef = translations;
+  trackedTranslationCount = count;
+}
+
 function pruneTranslationsToCues(
   translations: Record<string, string>,
   cues: PodcastTranscriptCue[],
-): Record<string, string> {
-  const keys = Object.keys(translations);
-  if (keys.length === 0) return translations;
-  if (cues.length === 0) return {};
-  const keep = new Set<string>();
-  for (let i = 0; i < cues.length; i++) {
-    keep.add(computeCueKey(cues[i]!));
+  keepSet?: Set<string>,
+): { map: Record<string, string>; count: number } {
+  const prevCount = getTranslationCount(translations);
+  if (prevCount === 0) return { map: translations, count: 0 };
+  if (cues.length === 0) {
+    const empty: Record<string, string> = {};
+    setTrackedTranslations(empty, 0);
+    return { map: empty, count: 0 };
   }
+  const keep = keepSet ?? getCueKeySet(cues);
   let changed = false;
+  let nextCount = 0;
   const next: Record<string, string> = {};
-  for (let i = 0; i < keys.length; i++) {
-    const k = keys[i]!;
+  for (const k in translations) {
     if (keep.has(k)) {
       next[k] = translations[k]!;
+      nextCount++;
     } else {
       changed = true;
     }
   }
-  return changed ? next : translations;
+  if (!changed) return { map: translations, count: prevCount };
+  setTrackedTranslations(next, nextCount);
+  return { map: next, count: nextCount };
 }
 
 export const EMPTY_LIVE_STATE: LiveSubtitleState = {
@@ -264,17 +302,31 @@ export const useLiveSubtitles = create<LiveSubtitlesStore>((set, get) => ({
     }
     if (ev.reset) {
       const nextCues = ev.cues ?? [];
+      const nextKeep = new Set<string>();
+      for (let i = 0; i < nextCues.length; i++) {
+        nextKeep.add(computeCueKey(nextCues[i]!));
+      }
+      trackedCuesRef = nextCues;
+      trackedCueKeySet = nextKeep;
+      const pruned = pruneTranslationsToCues(cur.translations, nextCues, nextKeep);
       set({
         cues: nextCues,
         cuesVersion: cur.cuesVersion + 1,
         timelineEpoch: nextCues.length === 0 ? cur.timelineEpoch + 1 : cur.timelineEpoch,
-        translations: pruneTranslationsToCues(cur.translations, nextCues),
+        translations: pruned.map,
       });
       return;
     }
     if (!ev.cues || ev.cues.length === 0) return;
+    const keySet = getCueKeySet(cur.cues);
+    for (let i = 0; i < ev.cues.length; i++) {
+      keySet.add(computeCueKey(ev.cues[i]!));
+    }
+    const nextCues = [...cur.cues, ...ev.cues];
+    trackedCuesRef = nextCues;
+    trackedCueKeySet = keySet;
     set({
-      cues: [...cur.cues, ...ev.cues],
+      cues: nextCues,
       cuesVersion: cur.cuesVersion + 1,
     });
   },
@@ -286,32 +338,45 @@ export const useLiveSubtitles = create<LiveSubtitlesStore>((set, get) => ({
     }
     if (ev.reset) {
       const base = ev.entries ?? {};
+      const nextTranslations =
+        cur.cues.length > 0 ? pruneTranslationsToCues(base, cur.cues).map : base;
+      setTrackedTranslations(nextTranslations, Object.keys(nextTranslations).length);
       set({
-        translations: cur.cues.length > 0 ? pruneTranslationsToCues(base, cur.cues) : base,
+        translations: nextTranslations,
         translationPackId: ev.packId ?? "",
       });
       return;
     }
-    if (!ev.entries || Object.keys(ev.entries).length === 0) return;
+    if (!ev.entries) return;
+    let hasIncoming = false;
+    for (const _ in ev.entries) {
+      hasIncoming = true;
+      break;
+    }
+    if (!hasIncoming) return;
     // Ignore late translations for cues already trimmed out of the active window
     // while keeping translations for all cues currently retained in memory.
-    const validKeys = new Set<string>();
-    for (let i = 0; i < cur.cues.length; i++) {
-      validKeys.add(computeCueKey(cur.cues[i]!));
-    }
+    const validKeys = getCueKeySet(cur.cues);
+    let count = getTranslationCount(cur.translations);
     let added = false;
     let merged: Record<string, string> = cur.translations;
-    for (const [k, v] of Object.entries(ev.entries)) {
+    for (const k in ev.entries) {
       if (validKeys.size > 0 && !validKeys.has(k)) continue;
+      const v = ev.entries[k]!;
       if (merged === cur.translations) {
         merged = { ...cur.translations };
       }
+      if (!(k in merged)) count++;
       merged[k] = v;
       added = true;
     }
     if (!added) return;
-    if (Object.keys(merged).length > MAX_LIVE_TRANSLATIONS) {
-      merged = pruneTranslationsToCues(merged, cur.cues);
+    if (count > MAX_LIVE_TRANSLATIONS) {
+      const pruned = pruneTranslationsToCues(merged, cur.cues, validKeys);
+      merged = pruned.map;
+      count = pruned.count;
+    } else {
+      setTrackedTranslations(merged, count);
     }
     set({
       translations: merged,

@@ -27,7 +27,14 @@ function cleanupFeedback(res: StorageCleanupResult): string {
 }
 
 export function StorageSettings() {
-  const { value, update } = useSettings();
+  const value = useSettings(
+    useShallow((s) => ({
+      podcastMaxStorageMB: s.value.podcastMaxStorageMB,
+      podcastDownloadDir: s.value.podcastDownloadDir,
+    })),
+  );
+  const update = (patch: Parameters<ReturnType<typeof useSettings.getState>["update"]>[0]) =>
+    useSettings.getState().update(patch);
   const { summary, loading, cleanupBusy } = usePodcast(
     useShallow((s) => ({
       summary: s.storageSummary,

@@ -295,9 +295,26 @@ function LiveRadioSubtitleBar() {
 }
 
 export function PodcastSubtitleBar() {
-  const { showBar, fontSize, fontFamily } = useSettings(
+  const showBar = useSettings((s) => s.value.subtitleShowBar);
+  const { mediaKind, episodeId } = useRadio(
     useShallow((s) => ({
-      showBar: s.value.subtitleShowBar,
+      mediaKind: s.mediaKind,
+      episodeId: s.mediaKind === "podcast" && s.episode && !s.podcastEphemeral ? s.episode.id : "",
+    })),
+  );
+  const liveActive = useLiveSubtitles((s) => s.state.active);
+
+  if (!showBar) return null;
+  if (mediaKind === "radio" && liveActive) {
+    return <LiveRadioSubtitleBar />;
+  }
+  if (!episodeId) return null;
+  return <VodPodcastSubtitleBar episodeId={episodeId} />;
+}
+
+function VodPodcastSubtitleBar({ episodeId }: { episodeId: string }) {
+  const { fontSize, fontFamily } = useSettings(
+    useShallow((s) => ({
       fontSize: s.value.subtitleFontSize,
       fontFamily: s.value.subtitleFontFamily,
     })),
@@ -306,23 +323,17 @@ export function PodcastSubtitleBar() {
     () => subtitleTextStyle(fontSize, fontFamily, "bar"),
     [fontSize, fontFamily],
   );
-  const { mediaKind, episode, podcastEphemeral, playState, openNowPlaying, openZen } = useRadio(
+  const { playState, openNowPlaying, openZen } = useRadio(
     useShallow((s) => ({
-      mediaKind: s.mediaKind,
-      episode: s.episode,
-      podcastEphemeral: s.podcastEphemeral,
       playState: s.playState,
       openNowPlaying: s.openNowPlaying,
       openZen: s.openZen,
     })),
   );
 
-  const episodeId = mediaKind === "podcast" && episode && !podcastEphemeral ? episode.id : "";
-  const liveActive = useLiveSubtitles((s) => s.state.active);
   const [primaryCaptionEl, setPrimaryCaptionEl] = useState<HTMLParagraphElement | null>(null);
-  const barVisibleForVod = Boolean(showBar && episodeId && !(mediaKind === "radio" && liveActive));
-  const vodPlaying = barVisibleForVod && playState === "playing";
-  const vodClockRev = useVodClockRevision(barVisibleForVod, vodPlaying);
+  const vodPlaying = playState === "playing";
+  const vodClockRev = useVodClockRevision(true, vodPlaying);
   const readBarVodClock = useCallback(() => readVodClock(vodPlaying), [vodPlaying]);
   const {
     cues,
@@ -345,16 +356,12 @@ export function PodcastSubtitleBar() {
     playing,
     playbackRate,
   } = useCaptionModel(episodeId, {
-    autoLoad: barVisibleForVod,
+    autoLoad: true,
     playing: vodPlaying,
     readClock: readBarVodClock,
     clockRevision: vodClockRev,
   });
 
-  if (mediaKind === "radio" && liveActive) {
-    return <LiveRadioSubtitleBar />;
-  }
-  if (!showBar || !episodeId) return null;
   const pct = progressPct ?? null;
 
   const handleGenerate = () => {

@@ -8,14 +8,14 @@ let emit: (frame: CaptionFrame) => void;
 let emitSettings: (st: Record<string, unknown>) => void;
 let resolveStartup: (frame: CaptionFrame) => void;
 
-vi.mock("../i18n", () => ({ useLocale: () => {} }));
-vi.mock("../mygo", () => ({
-  Service: {
+vi.mock("../utils/localeHook", () => ({ useLocale: () => "en" }));
+vi.mock("./runtime", () => ({
+  OverlayService: {
     getSettings: async () => ({}),
     getCaptionOverlayState: async () => ({ open: true, locked: false }),
     getCaptionOverlayFrame: () => new Promise((resolve) => { resolveStartup = resolve; }),
   },
-  events: {
+  overlayEvents: {
     captionFrame: { on: (fn: typeof emit) => { emit = fn; return vi.fn(); } },
     overlayState: { on: () => vi.fn() },
     settingsChanged: { on: (fn: typeof emitSettings) => { emitSettings = fn; return vi.fn(); } },

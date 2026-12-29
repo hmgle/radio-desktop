@@ -7,6 +7,7 @@ import { SubtitleSettings } from "./SubtitleSettings";
 import { LocalControlSettings } from "./LocalControlSettings";
 import { UpdateSettings } from "./UpdateSettings";
 import { useState, type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { messages as m } from "../locales";
 import { useLocale } from "../i18n";
 import { useSettings } from "../settings";
@@ -44,7 +45,52 @@ export function SettingsPage() {
   const locale = useLocale();
   const zh = locale.toLowerCase().startsWith("zh");
   const catalogSize = useRadio((s) => s.status?.catalogSize ?? 0);
-  const { value, ready, saving, error, load, update } = useSettings();
+  const {
+    language,
+    closeBehavior,
+    appearance,
+    playbackAnimations,
+    resume,
+    podcastCountry,
+    podcastSpeed,
+    podcastAutoNext,
+    podcastRefreshHours,
+    autoSyncDays,
+    ready,
+    saving,
+    error,
+  } = useSettings(
+    useShallow((s) => ({
+      language: s.value.language,
+      closeBehavior: s.value.closeBehavior,
+      appearance: s.value.appearance,
+      playbackAnimations: s.value.playbackAnimations,
+      resume: s.value.resume,
+      podcastCountry: s.value.podcastCountry,
+      podcastSpeed: s.value.podcastSpeed,
+      podcastAutoNext: s.value.podcastAutoNext,
+      podcastRefreshHours: s.value.podcastRefreshHours,
+      autoSyncDays: s.value.autoSyncDays,
+      ready: s.ready,
+      saving: s.saving,
+      error: s.error,
+    })),
+  );
+  const update = (patch: Parameters<ReturnType<typeof useSettings.getState>["update"]>[0]) =>
+    useSettings.getState().update(patch);
+  const load = () => useSettings.getState().load();
+  const value = {
+    language,
+    closeBehavior,
+    appearance,
+    playbackAnimations,
+    resume,
+    podcastCountry,
+    podcastSpeed,
+    podcastAutoNext,
+    podcastRefreshHours,
+    autoSyncDays,
+  };
   const [daysReset, setDaysReset] = useState(0);
   const [refreshReset, setRefreshReset] = useState(0);
 
