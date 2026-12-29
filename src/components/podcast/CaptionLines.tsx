@@ -1,10 +1,12 @@
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode, RefObject } from "react";
 import { messages as m } from "../../locales";
 
 export type CaptionLineMode = "current" | "currentNext" | "prevCurrent";
 
 export interface CaptionLinesProps {
   primaryText: string;
+  primaryNode?: ReactNode;
+  primaryRef?: RefObject<HTMLParagraphElement | null>;
   primarySubText?: string;
   secondaryPrevText?: string;
   secondaryNextText?: string;
@@ -22,6 +24,8 @@ export interface CaptionLinesProps {
 
 export function CaptionLines({
   primaryText,
+  primaryNode,
+  primaryRef,
   primarySubText = "",
   secondaryPrevText = "",
   secondaryNextText = "",
@@ -63,8 +67,8 @@ export function CaptionLines({
           {secondaryPrevText}
         </p>
       )}
-      <p style={style} className={resolvedPrimaryClass} title={primaryText}>
-        {primaryText}
+      <p ref={primaryRef} style={style} className={resolvedPrimaryClass} title={primaryText}>
+        {primaryNode ?? primaryText}
       </p>
       {primarySubText && (
         <p

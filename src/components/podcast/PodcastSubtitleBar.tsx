@@ -1,8 +1,10 @@
-import { useMemo } from "react";
+import { useMemo, useRef, type RefObject } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { deriveCaptionSnapshot, useCaptionModel } from "../../hooks/useCaptionModel";
+import { readVodPositionMs, useVodClockRevision } from "../../hooks/useWordHighlight";
 import { errorText } from "../../i18n";
 import { messages as m } from "../../locales";
+import type { PodcastTranscriptCue } from "../../mygo";
 import { useSettings } from "../../settings";
 import { useRadio } from "../../store";
 import { useLiveSubtitles } from "../../stores/liveSubtitles";
@@ -10,7 +12,39 @@ import { usePlaybackTime } from "../../stores/playbackTime";
 import { usePodcast } from "../../stores/podcast";
 import { getSubtitleIndex, isSpeechSetupError, normalizeTranslationMode, subtitleTextStyle } from "../../utils/subtitles";
 import { CaptionLines } from "./CaptionLines";
+import { TimedCaptionText } from "./TimedCaptionText";
 import { formatTimeSec } from "./format";
+
+function VodBarTimedCaption({
+  cue,
+  enabled,
+  playing,
+  rate,
+  containerRef,
+  layoutKey,
+}: {
+  cue: PodcastTranscriptCue;
+  enabled: boolean;
+  playing: boolean;
+  rate: number;
+  containerRef: RefObject<HTMLParagraphElement | null>;
+  layoutKey: string;
+}) {
+  const clockRev = useVodClockRevision(enabled, playing);
+  return (
+    <TimedCaptionText
+      cue={cue}
+      enabled={enabled}
+      playing={playing}
+      rate={rate}
+      getPositionMs={readVodPositionMs}
+      clockRevision={clockRev}
+      variant="bar"
+      containerRef={containerRef}
+      layoutKey={layoutKey}
+    />
+  );
+}
 
 function openSubtitleSettings() {
   useRadio.getState().openSettings(true);
@@ -219,11 +253,12 @@ export function PodcastSubtitleBar() {
     () => subtitleTextStyle(fontSize, fontFamily, "bar"),
     [fontSize, fontFamily],
   );
-  const { mediaKind, episode, podcastEphemeral, openNowPlaying, openZen } = useRadio(
+  const { mediaKind, episode, podcastEphemeral, playState, openNowPlaying, openZen } = useRadio(
     useShallow((s) => ({
       mediaKind: s.mediaKind,
       episode: s.episode,
       podcastEphemeral: s.podcastEphemeral,
+      playState: s.playState,
       openNowPlaying: s.openNowPlaying,
       openZen: s.openZen,
     })),
@@ -231,11 +266,14 @@ export function PodcastSubtitleBar() {
 
   const episodeId = mediaKind === "podcast" && episode && !podcastEphemeral ? episode.id : "";
   const liveActive = useLiveSubtitles((s) => s.state.active);
+  const primaryCaptionRef = useRef<HTMLParagraphElement | null>(null);
   const {
     cues,
     loading,
     error,
     job: jobForThis,
+    activeCue,
+    showingOriginal,
     primaryText,
     primarySubText,
     isActiveCue,
@@ -245,7 +283,14 @@ export function PodcastSubtitleBar() {
     progressPct,
     translationMode,
     translationJob,
-  } = useCaptionModel(episodeId, { autoLoad: Boolean(showBar && episodeId) });
+    wordHighlight,
+    playing,
+    playbackRate,
+  } = useCaptionModel(episodeId, {
+    autoLoad: Boolean(showBar && episodeId),
+    playing: playState === "playing",
+    getPositionMs: readVodPositionMs,
+  });
 
   if (mediaKind === "radio" && liveActive) {
     return <LiveRadioSubtitleBar />;
@@ -292,6 +337,19 @@ export function PodcastSubtitleBar() {
         {cues.length > 0 || jobActive ? (
           <CaptionLines
             primaryText={primaryText}
+            primaryRef={primaryCaptionRef}
+            primaryNode={
+              wordHighlight && activeCue && showingOriginal ? (
+                <VodBarTimedCaption
+                  cue={activeCue}
+                  enabled={wordHighlight}
+                  playing={playing}
+                  rate={playbackRate}
+                  containerRef={primaryCaptionRef}
+                  layoutKey={`${fontSize}:${fontFamily}`}
+                />
+              ) : undefined
+            }
             primarySubText={primarySubText}
             isActiveCue={isActiveCue}
             isGenerating={isGenerating}

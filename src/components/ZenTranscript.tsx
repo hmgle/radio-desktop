@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { readVodPositionMs, useVodClockRevision } from "../hooks/useWordHighlight";
 import { messages as m } from "../locales";
 import type { PodcastTranscriptCue } from "../mygo";
 import {
@@ -8,13 +9,40 @@ import {
   type TranslationDisplayMode,
 } from "../utils/subtitles";
 import { VirtualHeightIndex } from "../utils/virtualHeightIndex";
+import { TimedCaptionText } from "./podcast/TimedCaptionText";
 import { formatTimeSec } from "./podcast/format";
+
+function ZenVodTimedText({
+  cue,
+  playing,
+  rate,
+}: {
+  cue: PodcastTranscriptCue;
+  playing: boolean;
+  rate: number;
+}) {
+  const clockRev = useVodClockRevision(true, playing);
+  return (
+    <TimedCaptionText
+      cue={cue}
+      enabled
+      playing={playing}
+      rate={rate}
+      getPositionMs={readVodPositionMs}
+      clockRevision={clockRev}
+      variant="zen"
+    />
+  );
+}
 
 interface ZenCueRowProps {
   cue: PodcastTranscriptCue;
   mainText: string;
   subText: string;
   isCurrent: boolean;
+  isWordTimed: boolean;
+  playing: boolean;
+  playbackRate: number;
   showTimestamps: boolean;
   fontSizePx: number;
   onSelect: (startMs: number) => void;
@@ -26,6 +54,9 @@ const ZenCueRow = memo(function ZenCueRow({
   mainText,
   subText,
   isCurrent,
+  isWordTimed,
+  playing,
+  playbackRate,
   showTimestamps,
   fontSizePx,
   onSelect,
@@ -51,7 +82,9 @@ const ZenCueRow = memo(function ZenCueRow({
           {formatTimeSec(cue.startMs / 1000)}
         </span>
       )}
-      <span className="align-middle">{mainText}</span>
+      <span className="align-middle">
+        {isWordTimed ? <ZenVodTimedText cue={cue} playing={playing} rate={playbackRate} /> : mainText}
+      </span>
       {subText && (
         <span
           data-testid="zen-cue-translation"
@@ -105,6 +138,9 @@ interface ZenTranscriptProps {
   seekPodcast: (seconds: number) => void;
   translationMode?: TranslationDisplayMode;
   translationEntries?: Record<string, string>;
+  wordHighlight?: boolean;
+  playing?: boolean;
+  playbackRate?: number;
 }
 
 type ReadingAnchor = "end" | { key: string; index: number; offset: number; rowHeight: number };
@@ -119,6 +155,9 @@ export const ZenTranscript = memo(function ZenTranscript({
   seekPodcast,
   translationMode = "off",
   translationEntries,
+  wordHighlight = false,
+  playing = false,
+  playbackRate = 1,
 }: ZenTranscriptProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
@@ -354,6 +393,12 @@ export const ZenTranscript = memo(function ZenTranscript({
           {cues.slice(start, end).map((cue, offset) => {
             const i = start + offset;
             const current = active.has(i);
+            const isWordTimed = Boolean(
+              wordHighlight &&
+                activeIndices.length === 1 &&
+                activeIndices[0] === i &&
+                translationMode !== "translated",
+            );
             const display = resolveCueTranslationDisplay(
               cue.text,
               translationMode !== "off" ? translationEntries?.[computeCueKey(cue)] : undefined,
@@ -366,6 +411,9 @@ export const ZenTranscript = memo(function ZenTranscript({
                 mainText={display.main}
                 subText={display.sub}
                 isCurrent={current}
+                isWordTimed={isWordTimed}
+                playing={playing}
+                playbackRate={playbackRate}
                 showTimestamps={showTimestamps}
                 fontSizePx={current ? basePx : inactivePx}
                 onSelect={select}

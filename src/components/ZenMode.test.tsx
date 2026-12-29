@@ -488,4 +488,39 @@ describe("ZenMode", () => {
     });
     expect(setFullScreenMock).not.toHaveBeenCalledWith(false);
   });
+
+  it("highlights words only on a strictly active single cue in Zen mode and falls back during silence pauses", () => {
+    useSettings.setState({
+      value: { ...defaultSettings, subtitleWordHighlight: true },
+      ready: true,
+    });
+    useRadio.setState({ playState: "playing" });
+    usePodcast.setState({
+      transcriptEpisodeId: "ep-1",
+      transcript: [
+        { startMs: 0, endMs: 3000, text: "Hello world", words: [0, 5, 1000, 11] },
+        { startMs: 6000, endMs: 9000, text: "Second line", words: [0, 6, 1000, 11] },
+      ],
+    });
+    usePlaybackTime.setState({ currentTime: 1.5, duration: 120, bufferedEnd: 60, playbackRate: 1, seeking: false });
+
+    const { container } = render(<ZenMode />);
+    expect(
+      Array.from(container.querySelectorAll("[data-word-state]")).map((el) => [
+        el.textContent,
+        el.getAttribute("data-word-state"),
+      ]),
+    ).toEqual([
+      ["Hello", "read"],
+      [" world", "active"],
+    ]);
+
+    // During the silence gap (4.5s between 3s and 6s), cue 0 is only the visual anchor,
+    // not strictly active — word highlighting must fall back to whole-line display.
+    act(() => {
+      usePlaybackTime.setState({ currentTime: 4.5 });
+    });
+    expect(container.querySelectorAll("[data-word-state]").length).toBe(0);
+    expect(screen.getByText("Hello world")).toBeTruthy();
+  });
 });

@@ -294,4 +294,59 @@ describe("PodcastSubtitleBar", () => {
     rerender(<PodcastSubtitleBar />);
     expect(screen.getByText("Live subtitle caption line")).toBeTruthy();
   });
+
+  it("highlights SenseVoice words progressively when enabled and falls back in translated-only mode", () => {
+    const timedCue = {
+      startMs: 10000,
+      endMs: 15000,
+      text: "Hello world today",
+      words: [0, 5, 1000, 11, 2500, 17],
+    };
+    const key = computeCueKey(timedCue);
+
+    useSettings.setState({
+      value: {
+        ...defaultSettings,
+        subtitleShowBar: true,
+        subtitleWordHighlight: true,
+        subtitleTranslationMode: "bilingual",
+      },
+      ready: true,
+    });
+    useRadio.setState({ playState: "playing" });
+    usePlaybackTime.setState({ currentTime: 11.5, duration: 120, bufferedEnd: 60, playbackRate: 1, seeking: false });
+    usePodcast.setState({
+      transcriptEpisodeId: "ep-1",
+      transcript: [timedCue],
+      translationEpisodeId: "ep-1",
+      translationPackId: "en-zh",
+      translationEntries: { [key]: "今天世界你好" },
+    });
+
+    const { container, rerender } = render(<PodcastSubtitleBar />);
+    const wordEls = Array.from(container.querySelectorAll("[data-word-state]"));
+    expect(wordEls.map((el) => [el.textContent, el.getAttribute("data-word-state")])).toEqual([
+      ["Hello", "read"],
+      [" world", "active"],
+      [" today", "unread"],
+    ]);
+    // Bilingual translation remains static full-line text.
+    expect(screen.getByText("今天世界你好")).toBeTruthy();
+
+    // Switching to translated-only mode disables word spans.
+    act(() => {
+      useSettings.setState({
+        value: {
+          ...defaultSettings,
+          subtitleShowBar: true,
+          subtitleWordHighlight: true,
+          subtitleTranslationMode: "translated",
+        },
+        ready: true,
+      });
+    });
+    rerender(<PodcastSubtitleBar />);
+    expect(container.querySelectorAll("[data-word-state]").length).toBe(0);
+    expect(screen.getByText("今天世界你好")).toBeTruthy();
+  });
 });

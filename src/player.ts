@@ -478,6 +478,19 @@ class RadioPlayer {
     return this.vodResumeSec;
   }
 
+  /**
+   * Returns the live <audio> playback position in seconds when actively attached
+   * to a loaded VOD stream, or null otherwise so callers can fall back to the
+   * store snapshot without stale-zero reads.
+   */
+  liveVodTimeSec(): number | null {
+    if (this.mode !== "vod" || !this.vodInfo || this.pendingSeekSec !== null) return null;
+    if (this.attachedGen === this.gen && Number.isFinite(this.audio.currentTime) && this.audio.readyState >= 1) {
+      return Math.max(0, this.audio.currentTime);
+    }
+    return null;
+  }
+
   durationSec(): number {
     if (this.mode !== "vod") return 0;
     const fallback =

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { EMPTY_CAPTION_CUES } from "../hooks/useCaptionModel";
+import { readVodPositionMs } from "../hooks/useWordHighlight";
 import { errorText } from "../i18n";
 import { messages as m } from "../locales";
 import { Service } from "../mygo";
@@ -15,6 +16,7 @@ import {
   normalizeTranslationMode,
   SUBTITLE_FONT_STACKS,
 } from "../utils/subtitles";
+import { nextSortedCueBoundaryDelayMs } from "../utils/wordHighlight";
 import { ZenTranscript } from "./ZenTranscript";
 import { formatTimeSec, resolveScrubberSeekSec } from "./podcast/format";
 
@@ -123,15 +125,18 @@ export function ZenMode() {
     })),
   );
 
-  const { zenFontScale, zenKeepAwake, fontFamily, subtitleTranslationMode, subtitleTranslationDirection } = useSettings(
+  const { zenFontScale, zenKeepAwake, fontFamily, subtitleTranslationMode, subtitleTranslationDirection, subtitleWordHighlight } = useSettings(
     useShallow((s) => ({
       zenFontScale: s.value.zenFontScale,
       zenKeepAwake: s.value.zenKeepAwake,
       fontFamily: s.value.subtitleFontFamily,
       subtitleTranslationMode: s.value.subtitleTranslationMode,
       subtitleTranslationDirection: s.value.subtitleTranslationDirection,
+      subtitleWordHighlight: Boolean(s.value.subtitleWordHighlight),
     })),
   );
+  const playbackRate = usePlaybackTime((s) => s.playbackRate);
+  const [boundaryTick, setBoundaryTick] = useState(0);
 
   const translationMode = normalizeTranslationMode(subtitleTranslationMode);
   const isLiveRadioZen = Boolean(zenOpen && mediaKind === "radio" && station && liveState.active);
@@ -179,12 +184,26 @@ export function ZenMode() {
   });
 
   const { activeIndices, anchorIndex } = useMemo(() => {
+    if (!zenVisible || cues.length === 0) return { activeIndices: [] as number[], anchorIndex: -1 };
+    if (!isLiveRadioZen && subtitleWordHighlight) {
+      return index.query(readVodPositionMs());
+    }
     if (!cueKey) return { activeIndices: [] as number[], anchorIndex: -1 };
     const [activePart, anchorPart] = cueKey.split(":");
     const active = activePart ? activePart.split(",").map(Number) : [];
     const anchor = Number(anchorPart ?? -1);
     return { activeIndices: active, anchorIndex: Number.isNaN(anchor) ? -1 : anchor };
-  }, [cueKey]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [zenVisible, cues.length, isLiveRadioZen, subtitleWordHighlight, index, cueKey, boundaryTick]);
+
+  // Schedule a single timer for exact VOD cue boundaries when word highlighting is active.
+  useEffect(() => {
+    if (!zenVisible || isLiveRadioZen || !subtitleWordHighlight || playState !== "playing" || cues.length === 0) return;
+    const delay = nextSortedCueBoundaryDelayMs(cues, activeIndices, readVodPositionMs(), playbackRate, true);
+    if (delay === null) return;
+    const id = window.setTimeout(() => setBoundaryTick((n) => n + 1), delay);
+    return () => window.clearTimeout(id);
+  }, [zenVisible, isLiveRadioZen, subtitleWordHighlight, playState, cues, activeIndices, playbackRate, boundaryTick, cueKey]);
 
   const jobForThis = job?.episodeId === episodeId ? job : null;
   const isLoadingModel = isLiveRadioZen ? liveState.asrStatus === "loading" : jobForThis?.status === "loading";
@@ -447,6 +466,9 @@ export function ZenMode() {
           seekPodcast={isLiveRadioZen ? noopSeek : seekPodcast}
           translationMode={translationMode}
           translationEntries={translationEntries}
+          wordHighlight={Boolean(subtitleWordHighlight && !isLiveRadioZen)}
+          playing={playState === "playing"}
+          playbackRate={playbackRate}
         />
       ) : (
         <div className="relative z-10 flex-1 overflow-y-auto px-6 py-[24vh] sm:px-14" style={{ fontFamily: fontStack }}>
