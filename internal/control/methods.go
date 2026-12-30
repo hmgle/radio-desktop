@@ -16,11 +16,10 @@ import (
 )
 
 type methodSpec struct {
-	capability string
-	tool       string
-	timeout    time.Duration
-	slow       bool
-	decode     func(json.RawMessage) (any, error)
+	capability, tool string
+	timeout          time.Duration
+	slow             bool
+	decode           func(json.RawMessage) (any, error)
 }
 
 func decEmpty(raw json.RawMessage) (any, error) { return &struct{}{}, DecodeParams(raw, &struct{}{}) }
@@ -32,12 +31,17 @@ func decPtrOf[T any](raw json.RawMessage) (any, error) {
 	var p T
 	return &p, DecodeParams(raw, &p)
 }
-func decValid[T interface{ Validate() error }](raw json.RawMessage) (any, error) {
-	var p T
-	if err := DecodeParams(raw, &p); err != nil {
-		return nil, err
+func decCheck[T any](fn func(*T) error) func(json.RawMessage) (any, error) {
+	return func(raw json.RawMessage) (any, error) {
+		var p T
+		if err := DecodeParams(raw, &p); err != nil {
+			return nil, err
+		}
+		return p, fn(&p)
 	}
-	return p, p.Validate()
+}
+func decValid[T interface{ Validate() error }](raw json.RawMessage) (any, error) {
+	return decCheck(func(p *T) error { return (*p).Validate() })(raw)
 }
 func decPtrValid[T interface{ Validate() error }](raw json.RawMessage) (any, error) {
 	var p T
@@ -46,124 +50,105 @@ func decPtrValid[T interface{ Validate() error }](raw json.RawMessage) (any, err
 	}
 	return &p, p.Validate()
 }
-func decByMethod[T any](fn func(string, json.RawMessage) (T, error), method string) func(json.RawMessage) (any, error) {
-	return func(raw json.RawMessage) (any, error) { return fn(method, raw) }
+func decByMethod[T any](fn func(string, json.RawMessage) (T, error), m string) func(json.RawMessage) (any, error) {
+	return func(raw json.RawMessage) (any, error) { return fn(m, raw) }
 }
 func loc(cap, tool string, dec func(json.RawMessage) (any, error)) methodSpec {
-	return methodSpec{capability: cap, tool: tool, timeout: 5 * time.Second, decode: dec}
+	return methodSpec{cap, tool, 5 * time.Second, false, dec}
 }
 func slw(cap, tool string, t time.Duration, dec func(json.RawMessage) (any, error)) methodSpec {
-	return methodSpec{capability: cap, tool: tool, timeout: t, slow: true, decode: dec}
+	return methodSpec{cap, tool, t, true, dec}
 }
 
+func errIf(cond bool, msg string) error { return pick[error](cond, invalidArgument(msg), nil) }
+
+var (
+	decEpID = decCheck(func(p *EpisodeParams) error {
+		return errIf(strings.TrimSpace(p.EpisodeID) == "", "episodeId is required")
+	})
+	decDlEp = decCheck(func(p *DownloadEpisodeParams) error {
+		return errIf(strings.TrimSpace(p.EpisodeID) == "", "episodeId is required")
+	})
+	decVolume = decCheck(func(p *VolumeCommandParams) error {
+		return errIf(p.Volume == nil || *p.Volume < 0 || *p.Volume > 100, "volume must be an integer between 0 and 100")
+	})
+	decMute             = decCheck(func(p *MuteCommandParams) error { return errIf(p.Muted == nil, "muted boolean is required") })
+	decDlList           = decCheck(func(p *DownloadListParams) error { return errIf(!IsValidDownloadStateFilter(p.State), "invalid state") })
+	decTranscriptSearch = decCheck(func(p *TranscriptSearchParams) error {
+		return errIf(p.EpisodeIDs != nil && len(p.EpisodeIDs) == 0, "episodeIds must not be empty")
+	})
+	decStationID     = decCheck(validateStationIDPtr)
+	decCustomStation = decCheck(validateCustomStationPtr)
+	decFacet         = func(raw json.RawMessage) (any, error) {
+		p := FacetParams{Limit: 50}
+		if err := DecodeParams(raw, &p); err != nil {
+			return nil, err
+		}
+		return validateFacetParams(p)
+	}
+)
+
 var methods = map[string]methodSpec{
-	"hello":                   loc("", "get_capabilities", decEmpty),
-	"status":                  loc("playback", "get_playback", decEmpty),
-	"status.follow":           {capability: "status.follow"},
-	"playback.toggle":         loc("playback", "", nil),
-	"playback.play":           loc("playback", "play", nil),
-	"playback.pause":          loc("playback", "pause", nil),
-	"playback.stop":           loc("playback", "stop", nil),
-	"playback.seek":           loc("playback", "seek_relative", nil),
-	"playback.seek_to":        loc("playback", "seek_to", nil),
-	"playback.rate":           loc("playback", "set_rate", nil),
-	"playback.volume":         loc("playback.volume", "set_volume", decVolume),
-	"playback.mute":           loc("playback.mute", "set_muted", decMute),
-	"settings.get":            loc("settings.get", "get_settings", decEmpty),
-	"settings.update":         loc("settings.update", "update_settings", func(r json.RawMessage) (any, error) { return DecodeSettingsUpdate(r) }),
-	"sleep.get":               loc("sleep", "get_sleep_timer", decEmpty),
-	"sleep.set":               loc("sleep", "set_sleep_timer", decPtrValid[SleepSetParams]),
-	"sleep.cancel":            loc("sleep", "cancel_sleep_timer", decPtrOf[SleepCancelParams]),
-	"bookmarks.list":          loc("bookmarks.list", "list_bookmarks", decPtrValid[BookmarkListParams]),
-	"bookmarks.add":           loc("bookmarks.add", "add_bookmark", decPtrValid[BookmarkAddParams]),
-	"bookmarks.edit":          loc("bookmarks.edit", "edit_bookmark", decPtrValid[BookmarkEditParams]),
-	"bookmarks.delete":        loc("bookmarks.delete", "delete_bookmark", decPtrValid[BookmarkDeleteParams]),
-	"links.resolve":           loc("links.resolve", "resolve_link", decOf[LinkParams]),
-	"stations.get":            loc("stations.get", "get_station", decStationID),
-	"stations.countries":      loc("stations.countries", "list_station_countries", decFacet),
-	"stations.languages":      loc("stations.languages", "list_station_languages", decFacet),
-	"stations.tags":           loc("stations.tags", "list_station_tags", decFacet),
-	"catalog.status":          loc("catalog.status", "get_catalog_status", decEmpty),
-	"catalog.sync":            loc("catalog.sync", "sync_catalog", decEmpty),
-	"stations.custom.add":     loc("stations.custom.add", "add_custom_station", decCustomStation),
-	"stations.custom.remove":  loc("stations.custom.remove", "remove_custom_station", decStationID),
-	"history.remove":          loc("history.remove", "remove_station_history", decStationID),
-	"history.clear":           loc("history.clear", "clear_station_history", decEmpty),
+	"hello": loc("", "get_capabilities", decEmpty), "status": loc("playback", "get_playback", decEmpty), "status.follow": {capability: "status.follow"},
+	"playback.toggle": loc("playback", "", nil), "playback.play": loc("playback", "play", nil), "playback.pause": loc("playback", "pause", nil),
+	"playback.stop": loc("playback", "stop", nil), "playback.seek": loc("playback", "seek_relative", nil), "playback.seek_to": loc("playback", "seek_to", nil),
+	"playback.rate": loc("playback", "set_rate", nil), "playback.volume": loc("playback.volume", "set_volume", decVolume), "playback.mute": loc("playback.mute", "set_muted", decMute),
+	"settings.get": loc("settings.get", "get_settings", decEmpty), "settings.update": loc("settings.update", "update_settings", func(r json.RawMessage) (any, error) { return DecodeSettingsUpdate(r) }),
+	"sleep.get": loc("sleep", "get_sleep_timer", decEmpty), "sleep.set": loc("sleep", "set_sleep_timer", decPtrValid[SleepSetParams]), "sleep.cancel": loc("sleep", "cancel_sleep_timer", decPtrOf[SleepCancelParams]),
+	"bookmarks.list": loc("bookmarks.list", "list_bookmarks", decPtrValid[BookmarkListParams]), "bookmarks.add": loc("bookmarks.add", "add_bookmark", decPtrValid[BookmarkAddParams]),
+	"bookmarks.edit": loc("bookmarks.edit", "edit_bookmark", decPtrValid[BookmarkEditParams]), "bookmarks.delete": loc("bookmarks.delete", "delete_bookmark", decPtrValid[BookmarkDeleteParams]),
+	"links.resolve": loc("links.resolve", "resolve_link", decOf[LinkParams]), "stations.get": loc("stations.get", "get_station", decStationID),
+	"stations.countries": loc("stations.countries", "list_station_countries", decFacet), "stations.languages": loc("stations.languages", "list_station_languages", decFacet), "stations.tags": loc("stations.tags", "list_station_tags", decFacet),
+	"catalog.status": loc("catalog.status", "get_catalog_status", decEmpty), "catalog.sync": loc("catalog.sync", "sync_catalog", decEmpty),
+	"stations.custom.add": loc("stations.custom.add", "add_custom_station", decCustomStation), "stations.custom.remove": loc("stations.custom.remove", "remove_custom_station", decStationID),
+	"history.remove": loc("history.remove", "remove_station_history", decStationID), "history.clear": loc("history.clear", "clear_station_history", decEmpty),
 	"podcasts.categories":     loc("podcasts.categories", "list_podcast_categories", decEmpty),
 	"podcasts.charts":         slw("podcasts.charts", "get_podcast_charts", 30*time.Second, decByMethod(DecodeBrowseParams, "podcasts.charts")),
 	"podcasts.channel_shows":  slw("podcasts.channel_shows", "list_channel_shows", 30*time.Second, decByMethod(DecodeBrowseParams, "podcasts.channel_shows")),
 	"podcasts.discover":       slw("podcasts.discover", "discover_podcast", 65*time.Second, decByMethod(DecodeBrowseParams, "podcasts.discover")),
 	"stations.play_url":       loc("stations.play_url", "play_url", decByMethod(DecodeTemporaryPlay, "stations.play_url")),
 	"episodes.play_transient": loc("episodes.play_transient", "play_transient_episode", decByMethod(DecodeTemporaryPlay, "episodes.play_transient")),
-	"stations.search":         loc("stations.search", "search_stations", decOf[SearchParams]),
-	"stations.play":           loc("stations.play", "play_station", nil),
-	"favorites.list":          loc("favorites", "list_favorites", decOf[SearchParams]),
-	"favorites.add":           loc("favorites", "add_favorite", decOf[FavoriteMutationParams]),
-	"favorites.remove":        loc("favorites", "remove_favorite", decOf[FavoriteMutationParams]),
-	"feeds.list":              loc("feeds.list", "list_feeds", decOf[SearchParams]),
-	"feeds.refresh":           slw("feeds.refresh", "refresh_feeds", 5*time.Minute, decByMethod(DecodeFeedMaintenance, "feeds.refresh")),
-	"feeds.unsubscribe":       loc("feeds.unsubscribe", "unsubscribe_feed", decByMethod(DecodeFeedMaintenance, "feeds.unsubscribe")),
-	"feeds.settings.get":      loc("feeds.settings.get", "get_feed_settings", decByMethod(DecodeFeedMaintenance, "feeds.settings.get")),
-	"feeds.settings.update":   loc("feeds.settings.update", "update_feed_settings", decByMethod(DecodeFeedMaintenance, "feeds.settings.update")),
-	"feeds.get":               loc("feeds.get", "get_feed", decOf[FeedParams]),
-	"episodes.search":         loc("episodes.search", "search_episodes", decValid[EpisodeSearchParams]),
-	"episodes.query":          loc("episodes.query", "search_episodes", decValid[EpisodeSearchParams]),
-	"episodes.get":            loc("episodes.get", "get_episode", decEpID),
-	"episodes.play":           loc("episodes.play", "play_episode", decValid[PlayEpisodeParams]),
-	"episodes.save":           loc("episodes.save", "save_episode", decPtrValid[EpisodeSaveParams]),
-	"episodes.mark":           loc("episodes.mark", "mark_episodes", decPtrValid[EpisodeMarkParams]),
-	"episodes.dismiss_inbox":  loc("episodes.dismiss_inbox", "dismiss_inbox", decPtrValid[EpisodeDismissInboxParams]),
-	"queue.list":              loc("queue", "list_queue", decOf[SearchParams]),
-	"queue.add":               loc("queue", "queue_add", decOf[QueueMutationParams]),
-	"queue.play_next":         loc("queue", "queue_play_next", decOf[QueueMutationParams]),
-	"queue.move":              loc("queue", "queue_move", decOf[QueueMutationParams]),
-	"queue.remove":            loc("queue", "queue_remove", decOf[QueueMutationParams]),
-	"queue.clear":             loc("queue.clear", "queue_clear", decEmpty),
-	"downloads.stats":         slw("downloads.stats", "get_download_stats", 30*time.Second, decEmpty),
-	"downloads.remove":        slw("downloads.remove", "download_remove", 30*time.Second, decEpID),
-	"downloads.list":          loc("downloads", "list_downloads", decDlList),
-	"downloads.status":        loc("downloads", "get_download", decDlEp),
-	"downloads.enqueue":       loc("downloads", "download_enqueue", decDlEp),
-	"downloads.pause":         loc("downloads", "download_pause", decDlEp),
-	"downloads.cancel":        loc("downloads", "download_cancel", decDlEp),
-	"speech.task.status":      loc("speech.task.status", "get_speech_task", decEmpty),
-	"speech.task.cancel":      loc("speech.task.cancel", "cancel_speech_task", decEmpty),
-	"speech.runtime.setup":    loc("speech.runtime.setup", "setup_speech_runtime", decEmpty),
-	"speech.model.prepare":    loc("speech.model.prepare", "prepare_speech_model", decByMethod(DecodeSpeechParams, "speech.model.prepare")),
-	"speech.model.install":    loc("speech.model.install", "install_speech_model", decByMethod(DecodeSpeechParams, "speech.model.install")),
-	"speech.model.verify":     slw("speech.model.verify", "verify_speech_model", 180*time.Second, decByMethod(DecodeSpeechParams, "speech.model.verify")),
-	"speech.model.remove":     slw("speech.model.remove", "remove_speech_model", 30*time.Second, decByMethod(DecodeSpeechParams, "speech.model.remove")),
-	"speech.models":           loc("speech.models", "list_speech_models", decEmpty),
-	"speech.doctor":           slw("speech.doctor", "speech_doctor", 90*time.Second, decEmpty),
-	"transcription.status":    loc("transcription.status", "get_transcription_status", decEpID),
-	"transcription.cancel":    loc("transcription.cancel", "cancel_transcription", decEpID),
-	"transcription.start":     slw("transcription.start", "start_transcription", 90*time.Second, decEpID),
-	"transcription.fetch":     slw("transcription.fetch", "fetch_feed_transcript", 90*time.Second, decEpID),
-	"transcript.get":          loc("transcript.read", "get_transcript", decOf[TranscriptQueryParams]),
-	"transcript.search":       slw("transcript.search", "search_transcripts", 20*time.Second, decTranscriptSearch),
-	"podcasts.search":         slw("podcasts.search", "search_podcasts", 30*time.Second, decOf[DirectoryParams]),
-	"podcasts.preview":        slw("podcasts.preview", "preview_podcast", 65*time.Second, decOf[CandidateParams]),
-	"podcasts.subscribe":      slw("podcasts.subscribe", "subscribe_podcast", 65*time.Second, decOf[PreviewParams]),
-}
-
-var toolMethods = func() map[string]string {
-	out := make(map[string]string, len(methods))
-	for m, spec := range methods {
-		if spec.tool != "" && m != "episodes.query" {
-			out[spec.tool] = m
-		}
-	}
-	return out
-}()
-
-func methodTimeout(method string) time.Duration {
-	if spec, ok := methods[method]; ok {
-		return spec.timeout
-	}
-	return 5 * time.Second
+	"stations.search":         loc("stations.search", "search_stations", decOf[SearchParams]), "stations.play": loc("stations.play", "play_station", nil),
+	"favorites.list": loc("favorites", "list_favorites", decOf[SearchParams]), "favorites.add": loc("favorites", "add_favorite", decOf[FavoriteMutationParams]), "favorites.remove": loc("favorites", "remove_favorite", decOf[FavoriteMutationParams]),
+	"feeds.list": loc("feeds.list", "list_feeds", decOf[SearchParams]), "feeds.get": loc("feeds.get", "get_feed", decOf[FeedParams]),
+	"feeds.refresh":         slw("feeds.refresh", "refresh_feeds", 5*time.Minute, decByMethod(DecodeFeedMaintenance, "feeds.refresh")),
+	"feeds.unsubscribe":     loc("feeds.unsubscribe", "unsubscribe_feed", decByMethod(DecodeFeedMaintenance, "feeds.unsubscribe")),
+	"feeds.settings.get":    loc("feeds.settings.get", "get_feed_settings", decByMethod(DecodeFeedMaintenance, "feeds.settings.get")),
+	"feeds.settings.update": loc("feeds.settings.update", "update_feed_settings", decByMethod(DecodeFeedMaintenance, "feeds.settings.update")),
+	"episodes.search":       loc("episodes.search", "search_episodes", decValid[EpisodeSearchParams]), "episodes.query": loc("episodes.query", "search_episodes", decValid[EpisodeSearchParams]),
+	"episodes.get": loc("episodes.get", "get_episode", decEpID), "episodes.play": loc("episodes.play", "play_episode", decValid[PlayEpisodeParams]),
+	"episodes.save": loc("episodes.save", "save_episode", decPtrValid[EpisodeSaveParams]), "episodes.mark": loc("episodes.mark", "mark_episodes", decPtrValid[EpisodeMarkParams]),
+	"episodes.dismiss_inbox": loc("episodes.dismiss_inbox", "dismiss_inbox", decPtrValid[EpisodeDismissInboxParams]),
+	"queue.list":             loc("queue", "list_queue", decOf[SearchParams]), "queue.add": loc("queue", "queue_add", decOf[QueueMutationParams]),
+	"queue.play_next": loc("queue", "queue_play_next", decOf[QueueMutationParams]), "queue.move": loc("queue", "queue_move", decOf[QueueMutationParams]),
+	"queue.remove": loc("queue", "queue_remove", decOf[QueueMutationParams]), "queue.clear": loc("queue.clear", "queue_clear", decEmpty),
+	"downloads.stats": slw("downloads.stats", "get_download_stats", 30*time.Second, decEmpty), "downloads.remove": slw("downloads.remove", "download_remove", 30*time.Second, decEpID),
+	"downloads.list": loc("downloads", "list_downloads", decDlList), "downloads.status": loc("downloads", "get_download", decDlEp),
+	"downloads.enqueue": loc("downloads", "download_enqueue", decDlEp), "downloads.pause": loc("downloads", "download_pause", decDlEp), "downloads.cancel": loc("downloads", "download_cancel", decDlEp),
+	"speech.task.status": loc("speech.task.status", "get_speech_task", decEmpty), "speech.task.cancel": loc("speech.task.cancel", "cancel_speech_task", decEmpty),
+	"speech.runtime.setup": loc("speech.runtime.setup", "setup_speech_runtime", decEmpty), "speech.models": loc("speech.models", "list_speech_models", decEmpty),
+	"speech.doctor":        slw("speech.doctor", "speech_doctor", 90*time.Second, decEmpty),
+	"speech.model.prepare": loc("speech.model.prepare", "prepare_speech_model", decByMethod(DecodeSpeechParams, "speech.model.prepare")),
+	"speech.model.install": loc("speech.model.install", "install_speech_model", decByMethod(DecodeSpeechParams, "speech.model.install")),
+	"speech.model.verify":  slw("speech.model.verify", "verify_speech_model", 180*time.Second, decByMethod(DecodeSpeechParams, "speech.model.verify")),
+	"speech.model.remove":  slw("speech.model.remove", "remove_speech_model", 30*time.Second, decByMethod(DecodeSpeechParams, "speech.model.remove")),
+	"transcription.status": loc("transcription.status", "get_transcription_status", decEpID), "transcription.cancel": loc("transcription.cancel", "cancel_transcription", decEpID),
+	"transcription.start": slw("transcription.start", "start_transcription", 90*time.Second, decEpID), "transcription.fetch": slw("transcription.fetch", "fetch_feed_transcript", 90*time.Second, decEpID),
+	"transcript.get": loc("transcript.read", "get_transcript", decOf[TranscriptQueryParams]), "transcript.search": slw("transcript.search", "search_transcripts", 20*time.Second, decTranscriptSearch),
+	"podcasts.search":  slw("podcasts.search", "search_podcasts", 30*time.Second, decOf[DirectoryParams]),
+	"podcasts.preview": slw("podcasts.preview", "preview_podcast", 65*time.Second, decOf[CandidateParams]), "podcasts.subscribe": slw("podcasts.subscribe", "subscribe_podcast", 65*time.Second, decOf[PreviewParams]),
 }
 
 var (
+	toolMethods = func() map[string]string {
+		out := make(map[string]string, len(methods))
+		for m, spec := range methods {
+			if spec.tool != "" && m != "episodes.query" {
+				out[spec.tool] = m
+			}
+		}
+		return out
+	}()
 	cachedMethodCapabilities = func() []string {
 		names := map[string]bool{"guards.session": true, "guards.ifIdle": true}
 		for _, spec := range methods {
@@ -179,6 +164,12 @@ var (
 	nullLiteral             = []byte("null")
 )
 
+func methodTimeout(method string) time.Duration {
+	if spec, ok := methods[method]; ok {
+		return spec.timeout
+	}
+	return 5 * time.Second
+}
 func MethodCapabilities() []string { return slices.Clone(cachedMethodCapabilities) }
 func RegisteredMethods() []string  { return slices.Clone(cachedRegisteredMethods) }
 
@@ -193,10 +184,11 @@ func structFieldIndex(t reflect.Type) map[string][]int {
 }
 
 func collectStructFields(t reflect.Type, prefix []int, out map[string][]int) {
-	var embeds []struct {
+	type emb struct {
 		typ reflect.Type
 		idx []int
 	}
+	var embeds []emb
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
 		tag := f.Tag.Get("json")
@@ -206,10 +198,7 @@ func collectStructFields(t reflect.Type, prefix []int, out map[string][]int) {
 		idx := append(slices.Clone(prefix), i)
 		name, _, _ := strings.Cut(tag, ",")
 		if f.Anonymous && name == "" && f.Type.Kind() == reflect.Struct {
-			embeds = append(embeds, struct {
-				typ reflect.Type
-				idx []int
-			}{f.Type, idx})
+			embeds = append(embeds, emb{f.Type, idx})
 			continue
 		}
 		if name == "" {
@@ -224,7 +213,10 @@ func collectStructFields(t reflect.Type, prefix []int, out map[string][]int) {
 	}
 }
 
-func DecodeParams(raw json.RawMessage, dst any) error { _, err := decodeParamsCount(raw, dst); return err }
+func DecodeParams(raw json.RawMessage, dst any) error {
+	_, err := decodeParamsCount(raw, dst)
+	return err
+}
 
 func decodeParamsCount(raw json.RawMessage, dst any) (int, error) {
 	bad := NewError(CodeInvalidArgument, "invalid or unknown argument")
@@ -236,8 +228,7 @@ func decodeParamsCount(raw json.RawMessage, dst any) (int, error) {
 		return 0, bad
 	}
 	rv = rv.Elem()
-	fields := structFieldIndex(rv.Type())
-	dec := json.NewDecoder(bytes.NewReader(raw))
+	fields, dec := structFieldIndex(rv.Type()), json.NewDecoder(bytes.NewReader(raw))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		return 0, bad
 	}
@@ -285,175 +276,61 @@ func decodeParamsCount(raw json.RawMessage, dst any) (int, error) {
 }
 
 func decodePatch(raw json.RawMessage, dst any) error {
-	if len(raw) == 0 {
-		return invalidArgument("non-empty patch required")
-	}
 	if n, err := decodeParamsCount(raw, dst); err != nil {
 		return err
-	} else if n == 0 {
+	} else if len(raw) == 0 || n == 0 {
 		return invalidArgument("non-empty patch required")
 	}
 	return nil
 }
-
 func decodeSettingsPatch(raw json.RawMessage) (model.SettingsPatch, error) {
 	var patch model.SettingsPatch
 	return patch, decodePatch(raw, &patch)
 }
-
-func DecodeMethod(method string, raw json.RawMessage) (any, error) { return decodeMethodParams(method, raw) }
-
+func DecodeMethod(method string, raw json.RawMessage) (any, error) {
+	return decodeMethodParams(method, raw)
+}
 func decodeMethodParams(method string, raw json.RawMessage) (any, error) {
 	if spec, ok := methods[method]; ok && spec.decode != nil {
 		return spec.decode(raw)
 	}
 	return nil, NewError(CodeUnsupported, method)
 }
-
-func decEpID(raw json.RawMessage) (any, error) {
-	var p EpisodeParams
-	if err := DecodeParams(raw, &p); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(p.EpisodeID) == "" {
-		return nil, invalidArgument("episodeId is required")
-	}
-	return p, nil
+func validateStationIDPtr(p *FavoriteMutationParams) error {
+	p.StationUUID = strings.TrimSpace(p.StationUUID)
+	return errIf(p.StationUUID == "", "stationUuid required")
 }
-
-func decDlEp(raw json.RawMessage) (any, error) {
-	v, err := decEpID(raw)
-	if err != nil {
-		return nil, err
-	}
-	return DownloadEpisodeParams{EpisodeID: v.(EpisodeParams).EpisodeID}, nil
-}
-
-func decVolume(raw json.RawMessage) (any, error) {
-	var p VolumeCommandParams
-	if err := DecodeParams(raw, &p); err != nil {
-		return nil, err
-	}
-	if p.Volume == nil || *p.Volume < 0 || *p.Volume > 100 {
-		return nil, invalidArgument("volume must be an integer between 0 and 100")
-	}
-	return p, nil
-}
-
-func decMute(raw json.RawMessage) (any, error) {
-	var p MuteCommandParams
-	if err := DecodeParams(raw, &p); err != nil {
-		return nil, err
-	}
-	if p.Muted == nil {
-		return nil, invalidArgument("muted boolean is required")
-	}
-	return p, nil
-}
-
-func decDlList(raw json.RawMessage) (any, error) {
-	var p DownloadListParams
-	if err := DecodeParams(raw, &p); err != nil {
-		return nil, err
-	}
-	if !IsValidDownloadStateFilter(p.State) {
-		return nil, invalidArgument("invalid state")
-	}
-	return p, nil
-}
-
-func decTranscriptSearch(raw json.RawMessage) (any, error) {
-	var p TranscriptSearchParams
-	if err := DecodeParams(raw, &p); err != nil {
-		return nil, err
-	}
-	if p.EpisodeIDs != nil && len(p.EpisodeIDs) == 0 {
-		return nil, invalidArgument("episodeIds must not be empty")
-	}
-	return p, nil
-}
-
-func decStationID(raw json.RawMessage) (any, error) {
-	var p FavoriteMutationParams
-	if err := DecodeParams(raw, &p); err != nil {
-		return nil, err
-	}
-	return validateStationID(p)
-}
-
-func decCustomStation(raw json.RawMessage) (any, error) {
-	var p CustomStationParams
-	if err := DecodeParams(raw, &p); err != nil {
-		return nil, err
-	}
-	return validateCustomStation(p)
-}
-
-func decFacet(raw json.RawMessage) (any, error) {
-	p := FacetParams{Limit: 50}
-	if err := DecodeParams(raw, &p); err != nil {
-		return nil, err
-	}
-	return validateFacetParams(p)
-}
-
-func validateStationID(p FavoriteMutationParams) (FavoriteMutationParams, error) {
-	if p.StationUUID = strings.TrimSpace(p.StationUUID); p.StationUUID == "" {
-		return p, invalidArgument("stationUuid required")
-	}
-	return p, nil
-}
-
-func validateCustomStation(p CustomStationParams) (CustomStationParams, error) {
+func validateCustomStationPtr(p *CustomStationParams) error {
 	p.Name, p.URL, p.Homepage = strings.TrimSpace(p.Name), strings.TrimSpace(p.URL), strings.TrimSpace(p.Homepage)
-	if p.Name == "" || !validStreamURL(p.URL) || (p.Homepage != "" && !validStreamURL(p.Homepage)) {
-		return p, invalidArgument("expected name, HTTP(S) stream URL and optional HTTP(S) homepage")
-	}
-	return p, nil
+	return errIf(p.Name == "" || !validStreamURL(p.URL) || (p.Homepage != "" && !validStreamURL(p.Homepage)), "expected name, HTTP(S) stream URL and optional HTTP(S) homepage")
 }
-
 func validateFacetParams(p FacetParams) (FacetParams, error) {
-	switch p.Source {
-	case "", "all", "favorites", "history", "custom":
-	default:
+	if !slices.Contains([]string{"", "all", "favorites", "history", "custom"}, p.Source) {
 		return p, invalidArgument("invalid station source")
 	}
-	if p.Limit < 1 || p.Limit > 200 || p.Offset < 0 {
-		return p, invalidArgument("expected limit 1..200 and nonnegative offset")
-	}
-	return p, nil
+	return p, errIf(p.Limit < 1 || p.Limit > 200 || p.Offset < 0, "expected limit 1..200 and nonnegative offset")
 }
 
-func DecodeBookmarkRequest(method string, raw json.RawMessage) (BookmarkRequest, error) {
-	if !strings.HasPrefix(method, "bookmarks.") {
-		return nil, NewError(CodeUnsupported, "unsupported bookmark method")
+func decodeTyped[T any](method string, raw json.RawMessage, allowed bool, errMsg string) (T, error) {
+	var zero T
+	if !allowed {
+		return zero, NewError(CodeUnsupported, errMsg)
 	}
 	v, err := decodeMethodParams(method, raw)
 	if err != nil {
-		return nil, err
+		return zero, err
 	}
-	return v.(BookmarkRequest), nil
+	return v.(T), nil
 }
-
+func DecodeBookmarkRequest(method string, raw json.RawMessage) (BookmarkRequest, error) {
+	return decodeTyped[BookmarkRequest](method, raw, strings.HasPrefix(method, "bookmarks."), "unsupported bookmark method")
+}
 func DecodeLibraryOpRequest(method string, raw json.RawMessage) (LibraryOpRequest, error) {
-	switch method {
-	case "episodes.save", "episodes.mark", "episodes.dismiss_inbox":
-		v, err := decodeMethodParams(method, raw)
-		if err != nil {
-			return nil, err
-		}
-		return v.(LibraryOpRequest), nil
-	}
-	return nil, NewError(CodeUnsupported, "unsupported library operation")
+	return decodeTyped[LibraryOpRequest](method, raw, method == "episodes.save" || method == "episodes.mark" || method == "episodes.dismiss_inbox", "unsupported library operation")
 }
-
 func DecodeSleepRequest(method string, raw json.RawMessage) (any, error) {
-	if !strings.HasPrefix(method, "sleep.") {
-		return nil, NewError(CodeUnsupported, "unsupported sleep method")
-	}
-	return decodeMethodParams(method, raw)
+	return decodeTyped[any](method, raw, strings.HasPrefix(method, "sleep."), "unsupported sleep method")
 }
-
 func DecodeSpeechParams(method string, raw json.RawMessage) (SpeechModelParams, error) {
 	var p SpeechModelParams
 	switch method {
@@ -467,7 +344,6 @@ func DecodeSpeechParams(method string, raw json.RawMessage) (SpeechModelParams, 
 	}
 	return p, NewError(CodeUnsupported, "unsupported speech method")
 }
-
 func DecodeBrowseParams(method string, raw json.RawMessage) (any, error) {
 	var p any
 	switch method {
@@ -487,18 +363,15 @@ func DecodeBrowseParams(method string, raw json.RawMessage) (any, error) {
 	}
 	return p, validateBrowse(p)
 }
-
 func DecodeRadioRequest(method string, raw json.RawMessage) (any, error) {
 	switch method {
 	case "catalog.status", "catalog.sync", "history.clear":
 		return struct{}{}, DecodeParams(raw, &struct{}{})
-	case "stations.get", "stations.custom.remove", "history.remove", "stations.custom.add",
-		"stations.countries", "stations.languages", "stations.tags":
+	case "stations.get", "stations.custom.remove", "history.remove", "stations.custom.add", "stations.countries", "stations.languages", "stations.tags":
 		return decodeMethodParams(method, raw)
 	}
 	return nil, invalidArgument("unknown radio command")
 }
-
 func DecodeFeedMaintenance(method string, raw json.RawMessage) (FeedMaintenanceParams, error) {
 	var p FeedMaintenanceParams
 	var rawPatch json.RawMessage
@@ -520,7 +393,6 @@ func DecodeFeedMaintenance(method string, raw json.RawMessage) (FeedMaintenanceP
 	}
 	return p, p.validate(method, rawPatch)
 }
-
 func DecodeSettingsUpdate(raw json.RawMessage) (SettingsParams, error) {
 	var p struct {
 		Patch json.RawMessage `json:"patch"`
@@ -529,7 +401,7 @@ func DecodeSettingsUpdate(raw json.RawMessage) (SettingsParams, error) {
 		return SettingsParams{}, err
 	}
 	patch, err := decodeSettingsPatch(p.Patch)
-	return SettingsParams{Patch: patch}, err
+	return SettingsParams{patch}, err
 }
 
 func validateStreamParams(p StreamParams) (StreamParams, error) {
@@ -538,17 +410,15 @@ func validateStreamParams(p StreamParams) (StreamParams, error) {
 	}
 	return p, validatePlayPosition(p.ExpectedSessionID, nil)
 }
-
 func validateTransientParams(p TransientParams, rawChapters []json.RawMessage) (TransientParams, error) {
 	if p.URL = strings.TrimSpace(p.URL); p.URL == "" {
 		return p, invalidArgument("url or playbackId required")
 	}
 	for _, v := range []string{p.URL, p.FeedURL, p.SubscriptionURL, p.FeedImage, p.Website, p.ChaptersURL} {
-		if v == "" {
-			continue
-		}
-		if u, err := url.Parse(v); err != nil || u.User != nil || !validStreamURL(v) {
-			return p, invalidArgument("expected HTTP(S) podcast URLs without credentials")
+		if v != "" {
+			if u, err := url.Parse(v); err != nil || u.User != nil || !validStreamURL(v) {
+				return p, invalidArgument("expected HTTP(S) podcast URLs without credentials")
+			}
 		}
 	}
 	if p.DurationMs < 0 || p.DurationMs > 1<<53-1 || p.Bytes < 0 || p.Bytes > 1<<53-1 {
@@ -565,7 +435,6 @@ func validateTransientParams(p TransientParams, rawChapters []json.RawMessage) (
 	}
 	return p, validatePlayPosition(p.ExpectedSessionID, p.StartAtMs)
 }
-
 func DecodeTemporaryPlay(method string, raw json.RawMessage) (any, error) {
 	if method == "stations.play_url" {
 		var p StreamParams

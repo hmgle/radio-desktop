@@ -42,9 +42,6 @@ type UnixTransport struct {
 }
 
 func ResolveDefaultTransport(id Identity, stderr io.Writer) (*UnixTransport, error) {
-	if stderr == nil {
-		stderr = os.Stderr
-	}
 	if override := strings.TrimSpace(os.Getenv(EnvSocketPath)); override != "" {
 		return newUnixTransport(override, false, stderr)
 	}
@@ -63,13 +60,13 @@ func ResolveDefaultTransport(id Identity, stderr io.Writer) (*UnixTransport, err
 }
 
 func NewUnixTransport(path string, stderr io.Writer) (*UnixTransport, error) {
-	if stderr == nil {
-		stderr = os.Stderr
-	}
 	return newUnixTransport(path, false, stderr)
 }
 
 func newUnixTransport(path string, warnFallback bool, stderr io.Writer) (*UnixTransport, error) {
+	if stderr == nil {
+		stderr = os.Stderr
+	}
 	clean := filepath.Clean(path)
 	if !filepath.IsAbs(clean) {
 		var err error
@@ -85,25 +82,7 @@ func newUnixTransport(path string, warnFallback bool, stderr io.Writer) (*UnixTr
 
 func (t *UnixTransport) Endpoint() string { return t.path }
 
-func verifyOwnedPrivateDir(dir string, requirePerm bool) error {
-	fi, err := os.Lstat(dir)
-	if err != nil {
-		return err
-	}
-	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-		return fmt.Errorf("refusing unsafe control directory %s", dir)
-	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok || int(st.Uid) != os.Getuid() {
-		return fmt.Errorf("refusing control directory with invalid ownership: %s", dir)
-	}
-	if requirePerm && fi.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("refusing non-private control directory %s (mode %04o)", dir, fi.Mode().Perm())
-	}
-	return nil
-}
-
-func verifySafeSocketPath(path string, mustExist bool) error {
+func verifyOwnedPath(path string, wantDir, requirePerm, mustExist bool) error {
 	fi, err := os.Lstat(path)
 	if err != nil {
 		if !mustExist && os.IsNotExist(err) {
@@ -111,12 +90,14 @@ func verifySafeSocketPath(path string, mustExist bool) error {
 		}
 		return err
 	}
-	if fi.Mode()&os.ModeSymlink != 0 || fi.Mode()&os.ModeSocket == 0 {
-		return fmt.Errorf("refusing unsafe control socket path %s", path)
+	if fi.Mode()&os.ModeSymlink != 0 || (wantDir && !fi.IsDir()) || (!wantDir && fi.Mode()&os.ModeSocket == 0) {
+		return fmt.Errorf("refusing unsafe control path %s", path)
 	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok || int(st.Uid) != os.Getuid() {
-		return fmt.Errorf("refusing control socket with invalid ownership: %s", path)
+	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Getuid() {
+		return fmt.Errorf("refusing control path with invalid ownership: %s", path)
+	}
+	if requirePerm && fi.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("refusing non-private control directory %s (mode %04o)", path, fi.Mode().Perm())
 	}
 	return nil
 }
@@ -126,20 +107,16 @@ func (t *UnixTransport) Listen() (net.Listener, func(), error) {
 		t.warned = true
 		fmt.Fprintf(t.stderr, "radio-desktop: XDG_RUNTIME_DIR is unset; using fallback runtime directory %s\n", t.dir)
 	}
-	if err := os.MkdirAll(t.dir, 0o700); err != nil {
-		return nil, nil, err
-	}
-	if err := verifyOwnedPrivateDir(t.dir, false); err != nil {
-		return nil, nil, err
-	}
-	if err := os.Chmod(t.dir, 0o700); err != nil {
-		return nil, nil, err
-	}
-	if err := verifyOwnedPrivateDir(t.dir, true); err != nil {
-		return nil, nil, err
-	}
-	if err := verifySafeSocketPath(t.path, false); err != nil {
-		return nil, nil, err
+	for _, err := range []error{
+		os.MkdirAll(t.dir, 0o700),
+		verifyOwnedPath(t.dir, true, false, true),
+		os.Chmod(t.dir, 0o700),
+		verifyOwnedPath(t.dir, true, true, true),
+		verifyOwnedPath(t.path, false, false, false),
+	} {
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	if err := os.Remove(t.path); err != nil && !os.IsNotExist(err) {
 		return nil, nil, err
@@ -155,14 +132,14 @@ func (t *UnixTransport) Listen() (net.Listener, func(), error) {
 	}
 	return ln, func() {
 		_ = ln.Close()
-		if verifyOwnedPrivateDir(t.dir, true) == nil && verifySafeSocketPath(t.path, false) == nil {
+		if verifyOwnedPath(t.dir, true, true, true) == nil && verifyOwnedPath(t.path, false, false, false) == nil {
 			_ = os.Remove(t.path)
 		}
 	}, nil
 }
 
 func (t *UnixTransport) Dial(ctx context.Context) (net.Conn, error) {
-	for _, err := range []error{verifyOwnedPrivateDir(t.dir, true), verifySafeSocketPath(t.path, true)} {
+	for _, err := range []error{verifyOwnedPath(t.dir, true, true, true), verifyOwnedPath(t.path, false, false, true)} {
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil, notRunningError()

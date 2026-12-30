@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -30,41 +31,54 @@ type EpisodeSearchParams struct {
 }
 
 func (p EpisodeSearchParams) Method() string {
-	if p.FeedID != "" || p.View != "" || p.Status != "" || p.DownloadedOnly {
-		return "episodes.query"
-	}
-	return "episodes.search"
+	return pick(p.FeedID != "" || p.View != "" || p.Status != "" || p.DownloadedOnly, "episodes.query", "episodes.search")
 }
-
 func (p EpisodeSearchParams) Validate() error {
-	switch p.View {
-	case "", "all", "inbox", "continue", "history", "saved":
-	default:
+	if !slices.Contains([]string{"", "all", "inbox", "continue", "history", "saved"}, p.View) {
 		return invalidArgument("invalid view")
 	}
-	switch p.Status {
-	case "", "all", "played", "unplayed", "progress":
-	default:
+	if !slices.Contains([]string{"", "all", "played", "unplayed", "progress"}, p.Status) {
 		return invalidArgument("invalid status")
 	}
-	if p.FeedID != "" && strings.TrimSpace(p.FeedID) == "" {
-		return invalidArgument("invalid feedId")
-	}
-	return nil
+	return errIf(p.FeedID != "" && strings.TrimSpace(p.FeedID) == "", "invalid feedId")
 }
 
-type LinkParams struct{ Link string `json:"link"` }
-type FeedParams struct{ FeedID string `json:"feedId"` }
-type EpisodeParams struct{ EpisodeID string `json:"episodeId"` }
-type CandidateParams struct{ CandidateID string `json:"candidateId"` }
-type PreviewParams struct{ PreviewID string `json:"previewId"` }
-type DiscoverParams struct{ URL string `json:"url"` }
-type SpeechModelParams struct{ ModelID *string `json:"modelId,omitempty"` }
-type SettingsParams struct{ Patch model.SettingsPatch `json:"patch"` }
-type SleepCancelParams struct{ ExpectedGeneration *uint64 `json:"expectedGeneration,omitempty"` }
-type BookmarkDeleteParams struct{ BookmarkID string `json:"bookmarkId"` }
-type EpisodeDismissInboxParams struct{ EpisodeIDs []string `json:"episodeIds"` }
-type SpeechModels struct{ Items []SpeechModel `json:"items"` }
+type LinkParams struct {
+	Link string `json:"link"`
+}
+type FeedParams struct {
+	FeedID string `json:"feedId"`
+}
+type EpisodeParams struct {
+	EpisodeID string `json:"episodeId"`
+}
+type CandidateParams struct {
+	CandidateID string `json:"candidateId"`
+}
+type PreviewParams struct {
+	PreviewID string `json:"previewId"`
+}
+type DiscoverParams struct {
+	URL string `json:"url"`
+}
+type SpeechModelParams struct {
+	ModelID *string `json:"modelId,omitempty"`
+}
+type SettingsParams struct {
+	Patch model.SettingsPatch `json:"patch"`
+}
+type SleepCancelParams struct {
+	ExpectedGeneration *uint64 `json:"expectedGeneration,omitempty"`
+}
+type BookmarkDeleteParams struct {
+	BookmarkID string `json:"bookmarkId"`
+}
+type EpisodeDismissInboxParams struct {
+	EpisodeIDs []string `json:"episodeIds"`
+}
+type SpeechModels struct {
+	Items []SpeechModel `json:"items"`
+}
 type BookmarkRequest interface{ Validate() error }
 type LibraryOpRequest interface{ Validate() error }
 
@@ -76,7 +90,6 @@ type LinkMatch struct {
 	StationUUID string `json:"stationUuid,omitempty"`
 	StartAtMs   *int64 `json:"startAtMs,omitempty"`
 }
-
 type FeedSummary struct {
 	ID                 string `json:"id"`
 	Title              string `json:"title"`
@@ -88,17 +101,14 @@ type FeedSummary struct {
 	Subscribed         bool   `json:"subscribed"`
 	Error              string `json:"error,omitempty"`
 }
-
 type FeedPage struct {
 	PageMeta
 	Items []FeedSummary `json:"items"`
 }
-
 type Chapter struct {
 	Title      string `json:"title"`
 	PositionMs int64  `json:"positionMs"`
 }
-
 type EpisodeDetail struct {
 	TranscriptAvailability
 	EpisodeSummary
@@ -107,13 +117,11 @@ type EpisodeDetail struct {
 	ChaptersTruncated bool      `json:"chaptersTruncated"`
 	HasRemoteChapters bool      `json:"hasRemoteChapters"`
 }
-
 type DirectoryParams struct {
 	Query   string `json:"query"`
 	Country string `json:"country,omitempty"`
 	Limit   int    `json:"limit,omitempty"`
 }
-
 type DirectoryShow struct {
 	ArtistID    string `json:"artistId,omitempty"`
 	ChartRank   int    `json:"chartRank,omitempty"`
@@ -124,7 +132,6 @@ type DirectoryShow struct {
 	LocalFeedID string `json:"localFeedId,omitempty"`
 	Subscribed  bool   `json:"subscribed"`
 }
-
 type SampleEpisode struct {
 	PlaybackID        string `json:"playbackId,omitempty"`
 	Title             string `json:"title"`
@@ -133,13 +140,11 @@ type SampleEpisode struct {
 	PossibleDuplicate bool   `json:"possibleDuplicate,omitempty"`
 	LocalEpisodeID    string `json:"localEpisodeId,omitempty"`
 }
-
 type DirectoryEpisode struct {
 	SampleEpisode
 	Show        DirectoryShow `json:"show"`
 	Description string        `json:"description"`
 }
-
 type DirectoryResult struct {
 	Country        string             `json:"country"`
 	Warnings       []string           `json:"warnings"`
@@ -147,7 +152,6 @@ type DirectoryResult struct {
 	Shows          []DirectoryShow    `json:"shows"`
 	Episodes       []DirectoryEpisode `json:"episodes"`
 }
-
 type PreviewResult struct {
 	PreviewID          string          `json:"previewId,omitempty"`
 	Title              string          `json:"title"`
@@ -164,7 +168,6 @@ type PreviewResult struct {
 	EpisodesCap        int             `json:"episodesCap"`
 	LatestPublished    string          `json:"latestPublished"`
 }
-
 type SubscriptionResult struct {
 	Action             string      `json:"action"`
 	Changed            bool        `json:"changed"`
@@ -173,7 +176,6 @@ type SubscriptionResult struct {
 	InitialSyncPending bool        `json:"initialSyncPending"`
 	Feed               FeedSummary `json:"feed"`
 }
-
 type PlayEpisodeParams struct {
 	EpisodeID         string  `json:"episodeId"`
 	StartAtMs         *int64  `json:"startAtMs,omitempty"`
@@ -188,15 +190,11 @@ func (p PlayEpisodeParams) Validate() error {
 	}
 	return validatePlayPosition(p.ExpectedSessionID, p.StartAtMs)
 }
-
 func validatePlayPosition(session *uint64, start *int64) error {
 	if start != nil && (*start < 0 || *start > 1<<53-1) {
 		return invalidArgument("invalid start position")
 	}
-	if session != nil && (*session == 0 || *session > 1<<53-1) {
-		return invalidArgument("invalid session id")
-	}
-	return nil
+	return errIf(session != nil && (*session == 0 || *session > 1<<53-1), "invalid session id")
 }
 
 type TranscriptSearchParams struct {
@@ -206,7 +204,6 @@ type TranscriptSearchParams struct {
 	Scope       string   `json:"scope,omitempty"`
 	MaxEpisodes int      `json:"maxEpisodes,omitempty"`
 }
-
 type TranscriptHit struct {
 	EpisodeID    string `json:"episodeId"`
 	FeedID       string `json:"feedId"`
@@ -217,7 +214,6 @@ type TranscriptHit struct {
 	Text         string `json:"text"`
 	Source       string `json:"source"`
 }
-
 type TranscriptMatches struct {
 	PageMeta
 	Items              []TranscriptHit `json:"items"`
@@ -228,7 +224,6 @@ type TranscriptMatches struct {
 	UnreadableEpisodes int             `json:"unreadableEpisodes"`
 	Truncated          bool            `json:"truncated"`
 }
-
 type Bookmark struct {
 	ID         string `json:"id"`
 	EpisodeID  string `json:"episodeId"`
@@ -263,17 +258,10 @@ type BookmarkEditParams struct {
 }
 
 func validateNote(note string) error {
-	if !utf8.ValidString(note) || utf8.RuneCountInString(note) > maxNoteRunes {
-		return invalidArgument("note must be valid UTF-8 and at most 2048 characters")
-	}
-	return nil
+	return errIf(!utf8.ValidString(note) || utf8.RuneCountInString(note) > maxNoteRunes, "note must be valid UTF-8 and at most 2048 characters")
 }
-
 func (p BookmarkListParams) Validate() error {
-	if strings.TrimSpace(p.EpisodeID) == "" || (p.Limit != nil && (*p.Limit < 1 || *p.Limit > MaxBookmarkPage)) || p.Offset < 0 {
-		return invalidArgument("episodeId and valid pagination required")
-	}
-	return nil
+	return errIf(strings.TrimSpace(p.EpisodeID) == "" || (p.Limit != nil && (*p.Limit < 1 || *p.Limit > MaxBookmarkPage)) || p.Offset < 0, "episodeId and valid pagination required")
 }
 func (p BookmarkAddParams) Validate() error {
 	if strings.TrimSpace(p.EpisodeID) == "" || p.PositionMs == nil || *p.PositionMs < 0 || *p.PositionMs > maxBookmarkPositionMs {
@@ -288,10 +276,7 @@ func (p BookmarkEditParams) Validate() error {
 	return validateNote(*p.Note)
 }
 func (p BookmarkDeleteParams) Validate() error {
-	if strings.TrimSpace(p.BookmarkID) == "" {
-		return invalidArgument("bookmarkId required")
-	}
-	return nil
+	return errIf(strings.TrimSpace(p.BookmarkID) == "", "bookmarkId required")
 }
 
 type EpisodeSaveParams struct {
@@ -338,12 +323,8 @@ func validateEpisodeIDBatch(ids []string) error {
 	}
 	return nil
 }
-
 func (p EpisodeSaveParams) Validate() error {
-	if strings.TrimSpace(p.EpisodeID) == "" || p.Saved == nil {
-		return invalidArgument("episodeId and saved are required")
-	}
-	return nil
+	return errIf(strings.TrimSpace(p.EpisodeID) == "" || p.Saved == nil, "episodeId and saved are required")
 }
 func (p EpisodeMarkParams) Validate() error {
 	if p.Played == nil {
@@ -379,20 +360,13 @@ func (p SleepSetParams) Validate() error {
 	if hasMin && (*p.Minutes < 1 || *p.Minutes > maxSleepTimerMinutes || p.ExpectedSessionID != nil) {
 		return invalidArgument("invalid minutes or expectedSessionId")
 	}
-	if p.ExpectedSessionID != nil && *p.ExpectedSessionID == 0 {
-		return invalidArgument("expectedSessionId must be positive")
-	}
-	return nil
+	return errIf(p.ExpectedSessionID != nil && *p.ExpectedSessionID == 0, "expectedSessionId must be positive")
 }
-
 func (p SpeechModelParams) validate(method string) error {
 	if p.ModelID == nil && method == "speech.model.prepare" {
 		return nil
 	}
-	if p.ModelID == nil || speech.ValidateModel(*p.ModelID) != nil {
-		return invalidArgument("modelId must identify a selectable speech model")
-	}
-	return nil
+	return errIf(p.ModelID == nil || speech.ValidateModel(*p.ModelID) != nil, "modelId must identify a selectable speech model")
 }
 
 type SpeechTask struct {
@@ -500,25 +474,17 @@ func validStreamURL(raw string) bool {
 }
 
 func validateBrowse(params any) error {
-	var limit int
 	switch p := params.(type) {
 	case *DiscoverParams:
-		if p.URL = strings.TrimSpace(p.URL); !validStreamURL(p.URL) {
-			return invalidArgument("expected HTTP(S) page or feed URL")
-		}
-		return nil
+		p.URL = strings.TrimSpace(p.URL)
+		return errIf(!validStreamURL(p.URL), "expected HTTP(S) page or feed URL")
 	case *ChartParams:
-		limit = p.Limit
+		return errIf(p.Limit < 1 || p.Limit > 100, "expected limit 1..100")
 	case *ChannelParams:
 		if p.ArtistID = strings.TrimSpace(p.ArtistID); p.ArtistID == "" || strings.Trim(p.ArtistID, "0123456789") != "" {
 			return invalidArgument("expected numeric artistId")
 		}
-		limit = p.Limit
-	default:
-		return nil
-	}
-	if limit < 1 || limit > 100 {
-		return invalidArgument("expected limit 1..100")
+		return errIf(p.Limit < 1 || p.Limit > 100, "expected limit 1..100")
 	}
 	return nil
 }
@@ -534,9 +500,7 @@ func (p *FeedMaintenanceParams) validate(method string, rawPatch json.RawMessage
 		}
 		var cfg model.PodcastShowSettings
 		p.Patch.Apply(&cfg)
-		if cfg.Validate() != nil {
-			return invalidArgument("invalid show setting")
-		}
+		return errIf(cfg.Validate() != nil, "invalid show setting")
 	}
 	return nil
 }

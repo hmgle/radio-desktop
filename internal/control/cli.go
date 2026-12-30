@@ -3,38 +3,50 @@ package control
 import (
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"io"
 	"math"
 	"os"
 	"os/signal"
+	"reflect"
 	"strconv"
 	"strings"
 	"syscall"
+	"unicode"
 )
 
 type CLIOptions struct {
-	Transport Transport
-	Stdout    io.Writer
-	Stderr    io.Writer
-	Identity  Identity
+	Transport      Transport
+	Stdout, Stderr io.Writer
+	Identity       Identity
+}
+
+func pick[T any](cond bool, a, b T) T {
+	if cond {
+		return a
+	}
+	return b
+}
+func defaultWriters(stdout, stderr io.Writer) (io.Writer, io.Writer) {
+	return pick[io.Writer](stdout != nil, stdout, os.Stdout), pick[io.Writer](stderr != nil, stderr, os.Stderr)
+}
+func resolveTransport(tr Transport, id Identity, stderr io.Writer) (Transport, error) {
+	if tr != nil {
+		return tr, nil
+	}
+	if id.Identifier == "" && id.Name == "" {
+		id = DefaultIdentity()
+	}
+	return ResolveDefaultTransport(id, stderr)
 }
 
 func RunCLI(args []string, opts CLIOptions) int {
-	stdout, stderr := opts.Stdout, opts.Stderr
-	if stdout == nil {
-		stdout = os.Stdout
-	}
-	if stderr == nil {
-		stderr = os.Stderr
-	}
+	stdout, stderr := defaultWriters(opts.Stdout, opts.Stderr)
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		printCLIHelp(stdout)
 		return 0
 	}
-	jsonOut := false
-	cleaned := make([]string, 0, len(args))
+	jsonOut, cleaned := false, make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
 		if args[i] == "--json" {
 			if jsonOut {
@@ -52,16 +64,9 @@ func RunCLI(args []string, opts CLIOptions) int {
 	if len(cleaned) == 0 {
 		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "missing command"), 2)
 	}
-	tr := opts.Transport
-	if tr == nil {
-		id := opts.Identity
-		if id.Identifier == "" && id.Name == "" {
-			id = DefaultIdentity()
-		}
-		var err error
-		if tr, err = ResolveDefaultTransport(id, stderr); err != nil {
-			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInternalError, "cannot initialize control transport"), 1)
-		}
+	tr, err := resolveTransport(opts.Transport, opts.Identity, stderr)
+	if err != nil {
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInternalError, "cannot initialize control transport"), 1)
 	}
 	client := NewClient(tr)
 	defer client.Close()
@@ -106,27 +111,53 @@ func RunCLI(args []string, opts CLIOptions) int {
 	return 0
 }
 
-type flagOpts struct {
-	repeatable map[string]bool
-	literal    map[string]bool
-	singleDash bool
+type cliFlagOpts struct {
+	aliases                                         map[string]string
+	allow, posTime, nonEmpty, positive, nonNeg, lit map[string]bool
+	singleDash                                      bool
+	onRaw                                           func(name, val string) error
 }
 
-func uniqueFlags(fs *flag.FlagSet, args []string) ([]string, error) {
-	return parseFlags(fs, args, flagOpts{})
+func flagSet(names ...string) map[string]bool {
+	m := make(map[string]bool, len(names))
+	for _, n := range names {
+		m[n] = true
+	}
+	return m
+}
+func camelToKebab(s string) string {
+	var b strings.Builder
+	for i, r := range s {
+		if unicode.IsUpper(r) && i > 0 && (unicode.IsLower(rune(s[i-1])) || (i+1 < len(s) && unicode.IsLower(rune(s[i+1])))) {
+			b.WriteByte('-')
+		}
+		b.WriteRune(unicode.ToLower(r))
+	}
+	return b.String()
 }
 
-func parseFlags(fs *flag.FlagSet, args []string, opts flagOpts) ([]string, error) {
-	fs.SetOutput(io.Discard)
-	seen := map[string]bool{}
-	var pos []string
+func parseFlagsInto(args []string, dst any, opts cliFlagOpts) ([]string, map[string]bool, error) {
+	rv := reflect.ValueOf(dst).Elem()
+	fields := structFieldIndex(rv.Type())
+	byFlag := make(map[string][]int, len(fields)+len(opts.aliases))
+	for k, idx := range fields {
+		if kebab := camelToKebab(k); opts.allow == nil || opts.allow[kebab] {
+			byFlag[kebab] = idx
+		}
+	}
+	for f, k := range opts.aliases {
+		if idx, ok := fields[k]; ok {
+			byFlag[f] = idx
+		}
+	}
+	seen, pos := map[string]bool{}, []string(nil)
 	for len(args) > 0 {
 		arg := args[0]
 		args = args[1:]
 		if arg == "--" {
-			return append(pos, args...), nil
+			return append(pos, args...), seen, nil
 		}
-		var rawFlag string
+		rawFlag := ""
 		if strings.HasPrefix(arg, "--") {
 			rawFlag = arg[2:]
 		} else if opts.singleDash && len(arg) > 1 && arg[0] == '-' {
@@ -135,49 +166,90 @@ func parseFlags(fs *flag.FlagSet, args []string, opts flagOpts) ([]string, error
 			pos = append(pos, arg)
 			continue
 		}
-		name, value, assigned := strings.Cut(rawFlag, "=")
-		f := fs.Lookup(name)
-		if f == nil || (seen[name] && !opts.repeatable[name]) {
-			return nil, invalidArgument("unknown or duplicate flag --" + name)
+		name, val, assigned := strings.Cut(rawFlag, "=")
+		idx, ok := byFlag[name]
+		if !ok {
+			return nil, nil, invalidArgument("unknown flag --" + name)
+		}
+		fv := rv.FieldByIndex(idx)
+		if seen[name] && !(fv.Kind() == reflect.Slice && fv.Type().Elem().Kind() == reflect.String) {
+			return nil, nil, invalidArgument("duplicate flag --" + name)
 		}
 		seen[name] = true
 		if !assigned {
-			if b, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && b.IsBoolFlag() {
-				value = "true"
-			} else if len(args) > 0 && (opts.literal[name] || !strings.HasPrefix(args[0], "--")) {
-				value, args = args[0], args[1:]
+			if fv.Kind() == reflect.Bool {
+				val = "true"
+			} else if len(args) > 0 && (opts.lit[name] || !strings.HasPrefix(args[0], "--")) {
+				val, args = args[0], args[1:]
 			} else {
-				return nil, invalidArgument("missing value for --" + name)
+				return nil, nil, invalidArgument("missing value for --" + name)
 			}
 		}
-		if fs.Set(name, value) != nil {
-			return nil, invalidArgument("invalid --" + name)
+		if opts.onRaw != nil && opts.onRaw(name, val) != nil {
+			return nil, nil, invalidArgument("invalid --" + name)
+		}
+		if err := setFlagValue(fv, name, val, opts); err != nil {
+			return nil, nil, err
 		}
 	}
-	return pos, nil
+	return pos, seen, nil
 }
 
-func addSessionFlag(fs *flag.FlagSet, dst **uint64) {
-	fs.Func("session-id", "", func(raw string) error { id, err := strconv.ParseUint(raw, 10, 64); *dst = &id; return err })
-}
-
-func addPaginationFlags(fs *flag.FlagSet, limit, offset *int) {
-	fs.Func("limit", "", func(raw string) error {
-		v, err := strconv.Atoi(raw)
-		if err != nil || v <= 0 {
-			return invalidArgument("invalid --limit")
+func setFlagValue(fv reflect.Value, name, val string, opts cliFlagOpts) error {
+	bad := invalidArgument("invalid --" + name)
+	if fv.Kind() == reflect.Pointer {
+		elem := reflect.New(fv.Type().Elem())
+		if err := setFlagValue(elem.Elem(), name, val, opts); err != nil {
+			return err
 		}
-		*limit = v
+		fv.Set(elem)
 		return nil
-	})
-	fs.Func("offset", "", func(raw string) error {
-		v, err := strconv.Atoi(raw)
-		if err != nil || v < 0 {
-			return invalidArgument("invalid --offset")
+	}
+	switch fv.Kind() {
+	case reflect.Bool:
+		b, err := strconv.ParseBool(val)
+		if err != nil {
+			return bad
 		}
-		*offset = v
-		return nil
-	})
+		fv.SetBool(b)
+	case reflect.String:
+		if opts.nonEmpty[name] && strings.TrimSpace(val) == "" {
+			return bad
+		}
+		fv.SetString(val)
+	case reflect.Int:
+		v, err := strconv.Atoi(val)
+		if err != nil || (opts.positive[name] && v <= 0) || (opts.nonNeg[name] && v < 0) {
+			return bad
+		}
+		fv.SetInt(int64(v))
+	case reflect.Int64:
+		v, err := pick(opts.posTime[name], ParsePositionMs, func(s string) (int64, error) { return strconv.ParseInt(s, 10, 64) })(val)
+		if err != nil {
+			return bad
+		}
+		fv.SetInt(v)
+	case reflect.Uint64:
+		v, err := strconv.ParseUint(val, 10, 64)
+		if err != nil {
+			return bad
+		}
+		fv.SetUint(v)
+	case reflect.Slice:
+		if fv.Type().Elem().Kind() == reflect.String {
+			if strings.TrimSpace(val) == "" {
+				return bad
+			}
+			fv.Set(reflect.Append(fv, reflect.ValueOf(val)))
+			return nil
+		}
+		if json.Unmarshal([]byte(val), fv.Addr().Interface()) != nil {
+			return bad
+		}
+	default:
+		return bad
+	}
+	return nil
 }
 
 func patchFlag(args []string) json.RawMessage {
@@ -185,182 +257,215 @@ func patchFlag(args []string) json.RawMessage {
 		return json.RawMessage(args[1])
 	}
 	if len(args) == 1 {
-		if value, ok := strings.CutPrefix(args[0], "--patch="); ok {
-			return json.RawMessage(value)
+		if v, ok := strings.CutPrefix(args[0], "--patch="); ok {
+			return json.RawMessage(v)
 		}
 	}
 	return nil
 }
-
 func parsePodcastArgs(args []string) (string, any, error) { return parseCLIArgs(args) }
 
-var noArgMethods = map[string]string{
-	"capabilities": "hello", "status": "status", "sleep.get": "sleep.get", "queue.clear": "queue.clear",
-	"catalog.status": "catalog.status", "catalog.sync": "catalog.sync", "history.clear": "history.clear",
-	"settings.get": "settings.get", "downloads.stats": "downloads.stats", "speech.doctor": "speech.doctor",
-	"speech.models": "speech.models", "podcasts.categories": "podcasts.categories",
-	"speech.task.status": "speech.task.status", "speech.task.cancel": "speech.task.cancel",
-	"speech.runtime.setup": "speech.runtime.setup",
+type oneArgSpec struct {
+	method string
+	noDash bool
+	build  func(string) (any, error)
 }
 
-func parseCLIArgs(args []string) (string, any, error) {
-	bad := invalidArgument("invalid command or arguments (see ctl --help)")
-	if len(args) == 0 {
-		return "", nil, bad
+func oneStation(id string) (any, error) {
+	p := FavoriteMutationParams{id}
+	return p, validateStationIDPtr(&p)
+}
+func oneEpisode(id string) (any, error)  { return EpisodeParams{id}, nil }
+func oneQueue(id string) (any, error)    { return QueueMutationParams{EpisodeID: id}, nil }
+func oneDownload(id string) (any, error) { return DownloadEpisodeParams{id}, nil }
+func oneSave(saved bool) func(string) (any, error) {
+	return func(id string) (any, error) { p := EpisodeSaveParams{id, &saved}; return p, p.Validate() }
+}
+
+var (
+	cliBadArg    = invalidArgument("invalid command or arguments (see ctl --help)")
+	sessionAlias = map[string]string{"session-id": "expectedSessionId"}
+	pageOpts     = cliFlagOpts{allow: flagSet("limit", "offset"), positive: flagSet("limit"), nonNeg: flagSet("offset")}
+	noArgMethods = map[string]string{
+		"capabilities": "hello", "status": "status", "sleep.get": "sleep.get", "queue.clear": "queue.clear",
+		"catalog.status": "catalog.status", "catalog.sync": "catalog.sync", "history.clear": "history.clear",
+		"settings.get": "settings.get", "downloads.stats": "downloads.stats", "speech.doctor": "speech.doctor",
+		"speech.models": "speech.models", "podcasts.categories": "podcasts.categories",
+		"speech.task.status": "speech.task.status", "speech.task.cancel": "speech.task.cancel", "speech.runtime.setup": "speech.runtime.setup",
 	}
-	cmd, rest := args[0], args[1:]
+	oneArgMethods = map[string]oneArgSpec{
+		"resolve":      {"links.resolve", true, func(v string) (any, error) { return LinkParams{v}, nil }},
+		"stations.get": {"stations.get", false, oneStation}, "history.remove": {"history.remove", false, oneStation},
+		"favorites.add": {"favorites.add", false, oneStation}, "favorites.remove": {"favorites.remove", false, oneStation},
+		"stations.custom.remove": {"stations.custom.remove", false, oneStation},
+		"queue.add":              {"queue.add", false, oneQueue}, "queue.play-next": {"queue.play_next", false, oneQueue}, "queue.remove": {"queue.remove", false, oneQueue},
+		"downloads.status": {"downloads.status", false, oneDownload}, "downloads.add": {"downloads.enqueue", false, oneDownload},
+		"downloads.pause": {"downloads.pause", false, oneDownload}, "downloads.cancel": {"downloads.cancel", false, oneDownload},
+		"downloads.remove": {"downloads.remove", true, oneEpisode}, "feeds.get": {"feeds.get", false, func(v string) (any, error) { return FeedParams{v}, nil }},
+		"episodes.get": {"episodes.get", false, oneEpisode}, "episodes.save": {"episodes.save", false, oneSave(true)}, "episodes.unsave": {"episodes.save", false, oneSave(false)},
+		"transcription.start": {"transcription.start", false, oneEpisode}, "transcription.fetch": {"transcription.fetch", false, oneEpisode},
+		"transcription.cancel": {"transcription.cancel", false, oneEpisode}, "transcription.status": {"transcription.status", false, oneEpisode},
+		"podcasts.preview":   {"podcasts.preview", false, func(v string) (any, error) { return CandidateParams{v}, nil }},
+		"podcasts.subscribe": {"podcasts.subscribe", false, func(v string) (any, error) { return PreviewParams{v}, nil }},
+		"podcasts.discover":  {"podcasts.discover", false, func(v string) (any, error) { p := &DiscoverParams{v}; return p, validateBrowse(p) }},
+	}
+)
+
+func parseCLIArgs(args []string) (string, any, error) {
+	if len(args) == 0 {
+		return "", nil, cliBadArg
+	}
 	for n := 1; n <= min(3, len(args)); n++ {
-		if m, ok := noArgMethods[strings.Join(args[:n], ".")]; ok {
+		key := strings.Join(args[:n], ".")
+		if m, ok := noArgMethods[key]; ok {
 			if len(args) != n {
-				return "", nil, bad
+				return "", nil, cliBadArg
 			}
-			if n == 1 {
-				return m, nil, nil
+			return m, pick[any](n == 1, nil, struct{}{}), nil
+		}
+		if spec, ok := oneArgMethods[key]; ok {
+			tail := args[n:]
+			if len(tail) != 1 || strings.HasPrefix(tail[0], "--") || (spec.noDash && strings.HasPrefix(tail[0], "-")) || strings.TrimSpace(tail[0]) == "" {
+				return "", nil, cliBadArg
 			}
-			return m, struct{}{}, nil
+			p, err := spec.build(tail[0])
+			return spec.method, p, err
 		}
 	}
-
+	cmd, rest := args[0], args[1:]
 	switch cmd {
 	case "play", "pause", "stop", "toggle", "seek", "seek-to", "rate", "volume", "mute", "unmute":
 		return parsePlaybackCLI(cmd, rest)
 	case "sleep":
 		return parseSleepCLI(rest)
 	case "transcript":
-		return parseTranscriptCLI(rest)
-	case "resolve":
-		if len(rest) != 1 || strings.TrimSpace(rest[0]) == "" || strings.HasPrefix(rest[0], "-") {
-			return "", nil, bad
+		var p TranscriptQueryParams
+		pos, _, err := parseFlagsInto(rest, &p, cliFlagOpts{
+			allow: flagSet("limit", "offset"), aliases: map[string]string{"from": "fromMs", "to": "toMs", "around": "aroundMs", "window": "windowMs"},
+			posTime: flagSet("from", "to", "around", "window"), positive: flagSet("limit"), nonNeg: flagSet("offset"),
+		})
+		if err != nil || len(pos) > 1 {
+			return "", nil, invalidArgument("transcript accepts at most one episode_id and valid flags")
 		}
-		return "links.resolve", LinkParams{Link: rest[0]}, nil
+		if len(pos) == 1 {
+			p.EpisodeID = pos[0]
+		}
+		return "transcript.get", p, nil
 	case "bookmarks":
 		return parseBookmarkCommand(args)
 	}
 	if len(args) < 2 {
-		return "", nil, bad
+		return "", nil, cliBadArg
 	}
-	sub, tail := args[1], args[2:]
-	method := cmd + "." + sub
-
+	method, tail := cmd+"."+args[1], args[2:]
 	switch method {
-	case "stations.play-url":
-		return parseTemporaryPlay("stations.play_url", tail)
-	case "episodes.play-transient":
-		return parseTemporaryPlay("episodes.play_transient", tail)
-	case "stations.search", "favorites.list", "queue.list":
+	case "stations.play-url", "episodes.play-transient":
+		return parseTemporaryPlay(strings.ReplaceAll(method, "-", "_"), tail)
+	case "stations.search", "favorites.list", "queue.list", "feeds.list":
 		var p SearchParams
-		fs := flag.NewFlagSet(method, flag.ContinueOnError)
-		addPaginationFlags(fs, &p.Limit, &p.Offset)
-		pos, err := uniqueFlags(fs, tail)
-		if err != nil || (method == "queue.list" && len(pos) > 0) {
-			return "", nil, bad
+		if pos, _, err := parseFlagsInto(tail, &p, pageOpts); err == nil && (method != "queue.list" || len(pos) == 0) {
+			p.Query = pick(method == "feeds.list", strings.TrimSpace(strings.Join(pos, " ")), strings.Join(pos, " "))
+			return method, p, nil
 		}
-		p.Query = strings.Join(pos, " ")
-		return method, p, nil
 	case "stations.play":
-		p, pos, err := parseGuardFlags(tail, true)
-		if err != nil || len(pos) != 1 {
-			return "", nil, bad
+		var p PlaybackCommandParams
+		if pos, _, err := parseFlagsInto(tail, &p, cliFlagOpts{allow: flagSet("if-idle"), aliases: sessionAlias}); err == nil && len(pos) == 1 {
+			p.StationUUID = pos[0]
+			return method, p, nil
 		}
-		p.StationUUID = pos[0]
-		return method, p, nil
-	case "stations.get", "history.remove", "favorites.add", "favorites.remove":
-		if len(tail) != 1 || strings.HasPrefix(tail[0], "--") {
-			return "", nil, bad
-		}
-		p, err := validateStationID(FavoriteMutationParams{StationUUID: tail[0]})
-		return method, p, err
 	case "stations.custom":
-		if len(tail) == 2 && tail[0] == "remove" && !strings.HasPrefix(tail[1], "--") {
-			p, err := validateStationID(FavoriteMutationParams{StationUUID: tail[1]})
-			return "stations.custom.remove", p, err
-		}
 		if len(tail) >= 1 && tail[0] == "add" {
-			var custom CustomStationParams
-			fs := flag.NewFlagSet("stations.custom.add", flag.ContinueOnError)
-			fs.StringVar(&custom.Homepage, "homepage", "", "")
-			pos, err := uniqueFlags(fs, tail[1:])
-			if err != nil || len(pos) != 2 {
-				return "", nil, bad
+			var p CustomStationParams
+			if pos, _, err := parseFlagsInto(tail[1:], &p, cliFlagOpts{allow: flagSet("homepage")}); err == nil && len(pos) == 2 {
+				p.Name, p.URL = pos[0], pos[1]
+				return "stations.custom.add", p, validateCustomStationPtr(&p)
 			}
-			custom.Name, custom.URL = pos[0], pos[1]
-			p, err := validateCustomStation(custom)
-			return "stations.custom.add", p, err
 		}
-		return "", nil, bad
 	case "stations.countries", "stations.languages", "stations.tags":
-		facet := FacetParams{Limit: 50}
-		fs := flag.NewFlagSet(method, flag.ContinueOnError)
-		fs.StringVar(&facet.Source, "source", "", "")
-		fs.StringVar(&facet.Prefix, "prefix", "", "")
-		fs.IntVar(&facet.Limit, "limit", 50, "")
-		fs.IntVar(&facet.Offset, "offset", 0, "")
-		pos, err := uniqueFlags(fs, tail)
-		if err != nil || len(pos) != 0 || facet.Limit == 0 {
-			return "", nil, bad
+		p := FacetParams{Limit: 50}
+		if pos, _, err := parseFlagsInto(tail, &p, cliFlagOpts{positive: flagSet("limit"), nonNeg: flagSet("offset")}); err == nil && len(pos) == 0 {
+			res, err := validateFacetParams(p)
+			return method, res, err
 		}
-		p, err := validateFacetParams(facet)
-		return method, p, err
-	case "queue.add", "queue.play-next", "queue.remove", "downloads.status", "downloads.add", "downloads.pause", "downloads.cancel":
-		if len(tail) != 1 || strings.HasPrefix(tail[0], "--") {
-			return "", nil, bad
-		}
-		if cmd == "queue" {
-			return "queue." + strings.ReplaceAll(sub, "-", "_"), QueueMutationParams{EpisodeID: tail[0]}, nil
-		}
-		if sub == "add" {
-			method = "downloads.enqueue"
-		}
-		return method, DownloadEpisodeParams{EpisodeID: tail[0]}, nil
 	case "queue.move":
-		if len(tail) != 2 {
-			return "", nil, bad
+		if len(tail) == 2 {
+			if idx, err := strconv.Atoi(tail[1]); err == nil && idx >= 0 {
+				return method, QueueMutationParams{tail[0], &idx}, nil
+			}
 		}
-		idx, err := strconv.Atoi(tail[1])
-		if err != nil || idx < 0 {
-			return "", nil, bad
-		}
-		return method, QueueMutationParams{EpisodeID: tail[0], ToIndex: &idx}, nil
 	case "downloads.list":
 		var p DownloadListParams
-		fs := flag.NewFlagSet(method, flag.ContinueOnError)
-		fs.StringVar(&p.State, "state", "", "")
-		addPaginationFlags(fs, &p.Limit, &p.Offset)
-		if pos, err := uniqueFlags(fs, tail); err != nil || len(pos) > 0 {
-			return "", nil, bad
+		if pos, _, err := parseFlagsInto(tail, &p, cliFlagOpts{positive: flagSet("limit"), nonNeg: flagSet("offset")}); err == nil && len(pos) == 0 {
+			if p.State = strings.TrimSpace(p.State); !IsValidDownloadStateFilter(p.State) {
+				return "", nil, invalidArgument(fmt.Sprintf("invalid --state %q", p.State))
+			}
+			return method, p, nil
 		}
-		p.State = strings.TrimSpace(p.State)
-		if !IsValidDownloadStateFilter(p.State) {
-			return "", nil, invalidArgument(fmt.Sprintf("invalid --state %q", p.State))
-		}
-		return method, p, nil
-	case "downloads.remove":
-		if len(tail) != 1 || strings.HasPrefix(tail[0], "-") || strings.TrimSpace(tail[0]) == "" {
-			return "", nil, bad
-		}
-		return method, EpisodeParams{EpisodeID: tail[0]}, nil
 	case "settings.update":
 		patch, err := decodeSettingsPatch(patchFlag(tail))
-		return method, SettingsParams{Patch: patch}, err
-	case "podcasts.charts", "podcasts.channel-shows", "podcasts.discover":
-		return parseBrowseArgs(method, tail)
-	case "speech.model":
-		if len(tail) < 1 || len(tail) > 2 {
-			return "", nil, bad
+		return method, SettingsParams{patch}, err
+	case "podcasts.charts":
+		p := &ChartParams{Limit: 25}
+		if pos, _, err := parseFlagsInto(tail, p, cliFlagOpts{}); err != nil || len(pos) != 0 {
+			return "", nil, invalidArgument("unexpected number of discovery arguments")
 		}
-		m := "speech.model." + tail[0]
-		switch m {
-		case "speech.model.install", "speech.model.verify", "speech.model.remove", "speech.model.prepare":
-			var p SpeechModelParams
-			if len(tail) == 2 {
-				p.ModelID = &tail[1]
+		return method, p, validateBrowse(p)
+	case "podcasts.channel-shows":
+		p := &ChannelParams{Limit: 50}
+		pos, _, err := parseFlagsInto(tail, p, cliFlagOpts{allow: flagSet("country", "limit")})
+		if err != nil || len(pos) != 1 {
+			return "", nil, invalidArgument("unexpected number of discovery arguments")
+		}
+		p.ArtistID = pos[0]
+		return "podcasts.channel_shows", p, validateBrowse(p)
+	case "podcasts.search":
+		var p DirectoryParams
+		if pos, _, err := parseFlagsInto(tail, &p, cliFlagOpts{allow: flagSet("limit", "country"), positive: flagSet("limit"), nonEmpty: flagSet("country")}); err == nil {
+			if q := strings.TrimSpace(strings.Join(pos, " ")); q != "" && p.Limit <= 25 {
+				p.Query = q
+				return method, p, nil
 			}
-			return m, p, p.validate(m)
 		}
-		return "", nil, bad
+	case "episodes.search":
+		var p EpisodeSearchParams
+		if pos, _, err := parseFlagsInto(tail, &p, cliFlagOpts{
+			allow:    flagSet("limit", "offset", "feed-id", "view", "status", "downloaded-only"),
+			positive: flagSet("limit"), nonNeg: flagSet("offset"), nonEmpty: flagSet("feed-id", "view", "status"),
+		}); err == nil {
+			p.Query = strings.TrimSpace(strings.Join(pos, " "))
+			return p.Method(), p, p.Validate()
+		}
+	case "transcripts.search":
+		var p TranscriptSearchParams
+		if pos, _, err := parseFlagsInto(tail, &p, cliFlagOpts{
+			allow: flagSet("limit", "offset", "feed-id", "scope", "max-episodes"), aliases: map[string]string{"episode-id": "episodeIds"},
+			positive: flagSet("limit", "max-episodes"), nonNeg: flagSet("offset"), nonEmpty: flagSet("feed-id", "scope"),
+		}); err == nil {
+			if q := strings.TrimSpace(strings.Join(pos, " ")); q != "" && p.MaxEpisodes <= 200 {
+				p.Query = q
+				return "transcript.search", p, nil
+			}
+		}
+	case "episodes.play":
+		var p PlayEpisodeParams
+		if pos, _, err := parseFlagsInto(tail, &p, cliFlagOpts{allow: flagSet("from-start", "if-idle", "start-at-ms"), aliases: sessionAlias}); err == nil && len(pos) == 1 && strings.TrimSpace(pos[0]) != "" {
+			p.EpisodeID = strings.TrimSpace(pos[0])
+			return method, p, p.Validate()
+		}
+	case "speech.model":
+		if len(tail) == 1 || len(tail) == 2 {
+			switch m := "speech.model." + tail[0]; m {
+			case "speech.model.install", "speech.model.verify", "speech.model.remove", "speech.model.prepare":
+				var p SpeechModelParams
+				if len(tail) == 2 {
+					p.ModelID = &tail[1]
+				}
+				return m, p, p.validate(m)
+			}
+		}
 	case "feeds.settings":
 		if len(tail) == 0 || (tail[0] != "get" && tail[0] != "update") {
-			return "", nil, bad
+			return "", nil, cliBadArg
 		}
 		method, tail = "feeds.settings."+tail[0], tail[1:]
 		fallthrough
@@ -369,164 +474,51 @@ func parseCLIArgs(args []string) (string, any, error) {
 		var p FeedMaintenanceParams
 		if method == "feeds.settings.update" {
 			if len(tail) < 2 {
-				return "", nil, bad
+				return "", nil, cliBadArg
 			}
 			rawPatch, tail = patchFlag(tail[1:]), tail[:1]
 		}
 		if len(tail) == 1 && !strings.HasPrefix(tail[0], "-") {
 			p.FeedID = tail[0]
 		} else if len(tail) != 0 || method != "feeds.refresh" {
-			return "", nil, bad
+			return "", nil, cliBadArg
 		}
 		return method, p, p.validate(method, rawPatch)
 	case "episodes.mark":
-		var played, unplayed bool
-		fs := flag.NewFlagSet(method, flag.ContinueOnError)
-		fs.BoolVar(&played, "played", false, "")
-		fs.BoolVar(&unplayed, "unplayed", false, "")
-		ids, err := uniqueFlags(fs, tail)
-		if err != nil {
-			return "", nil, bad
+		var f struct {
+			Played   bool `json:"played"`
+			Unplayed bool `json:"unplayed"`
 		}
-		if played == unplayed {
-			return "", nil, invalidArgument("episodes mark requires exactly one of --played or --unplayed")
+		if ids, _, err := parseFlagsInto(tail, &f, cliFlagOpts{}); err == nil {
+			if f.Played == f.Unplayed {
+				return "", nil, invalidArgument("episodes mark requires exactly one of --played or --unplayed")
+			}
+			p := EpisodeMarkParams{ids, &f.Played}
+			return method, p, p.Validate()
 		}
-		p := EpisodeMarkParams{EpisodeIDs: ids, Played: &played}
-		return method, p, p.Validate()
 	case "episodes.dismiss-inbox":
-		ids, err := uniqueFlags(flag.NewFlagSet(method, flag.ContinueOnError), tail)
-		if err != nil {
-			return "", nil, bad
+		if ids, _, err := parseFlagsInto(tail, &struct{}{}, cliFlagOpts{}); err == nil {
+			p := EpisodeDismissInboxParams{ids}
+			return "episodes.dismiss_inbox", p, p.Validate()
 		}
-		p := EpisodeDismissInboxParams{EpisodeIDs: ids}
-		return "episodes.dismiss_inbox", p, p.Validate()
 	}
-
-	fs := flag.NewFlagSet(method, flag.ContinueOnError)
-	var search SearchParams
-	var episodes EpisodeSearchParams
-	var play PlayEpisodeParams
-	var transcript TranscriptSearchParams
-	var directory DirectoryParams
-	var one bool
-	opts := flagOpts{}
-
-	switch method {
-	case "feeds.list", "episodes.search", "transcripts.search":
-		fs.IntVar(&search.Limit, "limit", 0, "")
-		fs.IntVar(&search.Offset, "offset", 0, "")
-		if method == "episodes.search" {
-			fs.StringVar(&episodes.FeedID, "feed-id", "", "")
-			fs.StringVar(&episodes.View, "view", "", "")
-			fs.StringVar(&episodes.Status, "status", "", "")
-			fs.BoolVar(&episodes.DownloadedOnly, "downloaded-only", false, "")
-		} else if method == "transcripts.search" {
-			fs.StringVar(&transcript.FeedID, "feed-id", "", "")
-			fs.StringVar(&transcript.Scope, "scope", "", "")
-			fs.IntVar(&transcript.MaxEpisodes, "max-episodes", 0, "")
-			opts.repeatable = map[string]bool{"episode-id": true}
-			fs.Func("episode-id", "", func(id string) error {
-				if strings.TrimSpace(id) == "" {
-					return bad
-				}
-				transcript.EpisodeIDs = append(transcript.EpisodeIDs, id)
-				return nil
-			})
-		}
-	case "podcasts.search":
-		fs.IntVar(&directory.Limit, "limit", 0, "")
-		fs.StringVar(&directory.Country, "country", "", "")
-	case "episodes.play":
-		one = true
-		fs.BoolVar(&play.FromStart, "from-start", false, "")
-		fs.BoolVar(&play.IfIdle, "if-idle", false, "")
-		fs.Func("start-at-ms", "", func(raw string) error { n, err := strconv.ParseInt(raw, 10, 64); play.StartAtMs = &n; return err })
-		addSessionFlag(fs, &play.ExpectedSessionID)
-	case "episodes.save", "episodes.unsave", "transcription.start", "transcription.fetch", "transcription.cancel", "transcription.status",
-		"feeds.get", "episodes.get", "podcasts.preview", "podcasts.subscribe":
-		one = true
-	default:
-		return "", nil, bad
-	}
-
-	pos, err := parseFlags(fs, tail, opts)
-	if err != nil {
-		return "", nil, bad
-	}
-	q := strings.TrimSpace(strings.Join(pos, " "))
-	if one && (len(pos) != 1 || q == "") || search.Limit < 0 || search.Offset < 0 {
-		return "", nil, bad
-	}
-	var invalidFlag bool
-	fs.Visit(func(f *flag.Flag) {
-		switch f.Name {
-		case "feed-id", "scope", "view", "status", "country":
-			invalidFlag = invalidFlag || strings.TrimSpace(f.Value.String()) == ""
-		case "limit", "max-episodes":
-			invalidFlag = invalidFlag || f.Value.String() == "0"
-		}
-	})
-	if invalidFlag {
-		return "", nil, bad
-	}
-	search.Query = q
-	switch method {
-	case "episodes.play":
-		play.EpisodeID = q
-		return method, play, play.Validate()
-	case "episodes.search":
-		episodes.SearchParams = search
-		return episodes.Method(), episodes, episodes.Validate()
-	case "feeds.list":
-		return method, search, nil
-	case "feeds.get":
-		return method, FeedParams{FeedID: q}, nil
-	case "episodes.save", "episodes.unsave":
-		saved := method == "episodes.save"
-		p := EpisodeSaveParams{EpisodeID: q, Saved: &saved}
-		return "episodes.save", p, p.Validate()
-	case "transcription.start", "transcription.fetch", "transcription.cancel", "transcription.status", "episodes.get":
-		return method, EpisodeParams{EpisodeID: q}, nil
-	case "podcasts.preview":
-		return method, CandidateParams{CandidateID: q}, nil
-	case "podcasts.subscribe":
-		return method, PreviewParams{PreviewID: q}, nil
-	case "podcasts.search":
-		if q == "" || directory.Limit < 0 || directory.Limit > 25 {
-			return "", nil, bad
-		}
-		directory.Query = q
-		return method, directory, nil
-	case "transcripts.search":
-		if q == "" || transcript.MaxEpisodes < 0 || transcript.MaxEpisodes > 200 {
-			return "", nil, bad
-		}
-		transcript.SearchParams = search
-		return "transcript.search", transcript, nil
-	}
-	return "", nil, bad
-}
-
-func parseGuardFlags(args []string, allowIdle bool) (PlaybackCommandParams, []string, error) {
-	var p PlaybackCommandParams
-	fs := flag.NewFlagSet("guard", flag.ContinueOnError)
-	addSessionFlag(fs, &p.ExpectedSessionID)
-	if allowIdle {
-		fs.BoolVar(&p.IfIdle, "if-idle", false, "")
-	}
-	pos, err := uniqueFlags(fs, args)
-	return p, pos, err
+	return "", nil, cliBadArg
 }
 
 func parsePlaybackCLI(cmd string, args []string) (string, any, error) {
-	params, pos, err := parseGuardFlags(args, cmd == "play")
+	var params PlaybackCommandParams
+	pos, _, err := parseFlagsInto(args, &params, cliFlagOpts{allow: pick(cmd == "play", flagSet("if-idle"), flagSet()), aliases: sessionAlias})
 	if err != nil {
 		return "", nil, err
 	}
 	switch cmd {
-	case "play", "pause", "stop", "toggle":
+	case "play", "pause", "stop", "toggle", "mute", "unmute":
 		if len(pos) > 0 {
 			return "", nil, invalidArgument(cmd + " takes no positional arguments")
+		}
+		if cmd == "mute" || cmd == "unmute" {
+			muted := cmd == "mute"
+			return "playback.mute", MuteCommandParams{&muted, params.ExpectedSessionID}, nil
 		}
 		return "playback." + cmd, params, nil
 	case "seek":
@@ -553,7 +545,7 @@ func parsePlaybackCLI(cmd string, args []string) (string, any, error) {
 		}
 		params.Rate = &r
 		return "playback.rate", params, nil
-	case "volume":
+	default:
 		if len(pos) != 1 {
 			return "", nil, invalidArgument("volume requires an integer level 0..100")
 		}
@@ -561,197 +553,99 @@ func parsePlaybackCLI(cmd string, args []string) (string, any, error) {
 		if err != nil || v < 0 || v > 100 {
 			return "", nil, invalidArgument("volume must be 0..100")
 		}
-		return "playback.volume", VolumeCommandParams{Volume: &v, ExpectedSessionID: params.ExpectedSessionID}, nil
-	default:
-		if len(pos) > 0 {
-			return "", nil, invalidArgument("mute/unmute takes no positional arguments")
-		}
-		muted := cmd == "mute"
-		return "playback.mute", MuteCommandParams{Muted: &muted, ExpectedSessionID: params.ExpectedSessionID}, nil
+		return "playback.volume", VolumeCommandParams{&v, params.ExpectedSessionID}, nil
 	}
 }
 
 func parseSleepCLI(args []string) (string, any, error) {
-	if len(args) == 0 {
-		return "", nil, invalidArgument("sleep requires a subcommand: get | set | cancel")
-	}
-	fs := flag.NewFlagSet("sleep."+args[0], flag.ContinueOnError)
-	switch args[0] {
-	case "set":
+	if len(args) > 0 && args[0] == "set" {
 		var p SleepSetParams
-		fs.Func("minutes", "", func(raw string) error { v, err := strconv.Atoi(raw); p.Minutes = &v; return err })
-		fs.BoolVar(&p.EndOfEpisode, "end-of-episode", false, "")
-		addSessionFlag(fs, &p.ExpectedSessionID)
-		if pos, err := uniqueFlags(fs, args[1:]); err != nil || len(pos) > 0 {
+		if pos, _, err := parseFlagsInto(args[1:], &p, cliFlagOpts{allow: flagSet("minutes", "end-of-episode"), aliases: sessionAlias}); err != nil || len(pos) > 0 {
 			return "", nil, invalidArgument("invalid sleep set arguments")
 		}
 		return "sleep.set", p, p.Validate()
-	case "cancel":
+	}
+	if len(args) > 0 && args[0] == "cancel" {
 		var p SleepCancelParams
-		fs.Func("generation", "", func(raw string) error { g, err := strconv.ParseUint(raw, 10, 64); p.ExpectedGeneration = &g; return err })
-		if pos, err := uniqueFlags(fs, args[1:]); err != nil || len(pos) > 0 {
+		if pos, _, err := parseFlagsInto(args[1:], &p, cliFlagOpts{allow: flagSet(), aliases: map[string]string{"generation": "expectedGeneration"}}); err != nil || len(pos) > 0 {
 			return "", nil, invalidArgument("invalid sleep cancel arguments")
 		}
 		return "sleep.cancel", p, nil
-	default:
-		return "", nil, invalidArgument("unknown sleep subcommand")
 	}
-}
-
-func parseTranscriptCLI(args []string) (string, any, error) {
-	var p TranscriptQueryParams
-	fs := flag.NewFlagSet("transcript", flag.ContinueOnError)
-	addPaginationFlags(fs, &p.Limit, &p.Offset)
-	for _, spec := range []struct {
-		name string
-		dst  **int64
-	}{{"from", &p.FromMs}, {"to", &p.ToMs}, {"around", &p.AroundMs}, {"window", &p.WindowMs}} {
-		dst := spec.dst
-		fs.Func(spec.name, "", func(raw string) error { ms, err := ParsePositionMs(raw); *dst = &ms; return err })
-	}
-	pos, err := uniqueFlags(fs, args)
-	if err != nil || len(pos) > 1 {
-		return "", nil, invalidArgument("transcript accepts at most one episode_id and valid flags")
-	}
-	if len(pos) == 1 {
-		p.EpisodeID = pos[0]
-	}
-	return "transcript.get", p, nil
-}
-
-func parseBrowseArgs(method string, args []string) (string, any, error) {
-	method = strings.ReplaceAll(method, "-", "_")
-	fs := flag.NewFlagSet(method, flag.ContinueOnError)
-	var chart ChartParams
-	var channel ChannelParams
-	count := 1
-	switch method {
-	case "podcasts.charts":
-		count = 0
-		fs.StringVar(&chart.Country, "country", "", "")
-		fs.StringVar(&chart.Category, "category", "", "")
-		fs.IntVar(&chart.Limit, "limit", 25, "")
-		fs.BoolVar(&chart.Random, "random", false, "")
-	case "podcasts.channel_shows":
-		fs.StringVar(&channel.Country, "country", "", "")
-		fs.IntVar(&channel.Limit, "limit", 50, "")
-	}
-	pos, err := uniqueFlags(fs, args)
-	if err != nil || len(pos) != count {
-		return "", nil, invalidArgument("unexpected number of discovery arguments")
-	}
-	var params any = &chart
-	if method == "podcasts.channel_shows" {
-		channel.ArtistID = pos[0]
-		params = &channel
-	} else if method == "podcasts.discover" {
-		params = &DiscoverParams{URL: pos[0]}
-	}
-	return method, params, validateBrowse(params)
+	return "", nil, invalidArgument("sleep requires a subcommand: get | set | cancel")
 }
 
 func parseBookmarkCommand(args []string) (string, any, error) {
-	bad := invalidArgument("invalid bookmark command or arguments (see ctl --help)")
 	if len(args) < 3 || strings.TrimSpace(args[2]) == "" || strings.HasPrefix(args[2], "-") {
-		return "", nil, bad
+		return "", nil, cliBadArg
 	}
-	method, id := "bookmarks."+args[1], args[2]
-	fs := flag.NewFlagSet(method, flag.ContinueOnError)
+	method, id, opts := "bookmarks."+args[1], args[2], cliFlagOpts{lit: flagSet("note"), singleDash: true}
 	var req BookmarkRequest
-	var note *string
-	setNote := func(raw string) error { note = &raw; return nil }
 	switch method {
 	case "bookmarks.list":
-		p := &BookmarkListParams{EpisodeID: id}
-		fs.Func("limit", "", func(raw string) error { v, err := strconv.Atoi(raw); p.Limit = &v; return err })
-		fs.IntVar(&p.Offset, "offset", 0, "")
-		req = p
+		req, opts.allow = &BookmarkListParams{EpisodeID: id}, flagSet("limit", "offset")
 	case "bookmarks.add":
-		p := &BookmarkAddParams{EpisodeID: id}
-		fs.Func("at", "", func(raw string) error { at, err := ParsePositionMs(raw); p.PositionMs = &at; return err })
-		fs.Func("note", "", setNote)
-		fs.BoolVar(&p.AllowDuplicate, "allow-duplicate", false, "")
-		req = p
+		req, opts.allow, opts.aliases, opts.posTime = &BookmarkAddParams{EpisodeID: id}, flagSet("note", "allow-duplicate"), map[string]string{"at": "positionMs"}, flagSet("at")
 	case "bookmarks.edit":
-		req = &BookmarkEditParams{BookmarkID: id}
-		fs.Func("note", "", setNote)
+		req, opts.allow = &BookmarkEditParams{BookmarkID: id}, flagSet("note")
 	case "bookmarks.delete":
-		req = &BookmarkDeleteParams{BookmarkID: id}
+		req, opts.allow = &BookmarkDeleteParams{BookmarkID: id}, flagSet()
 	default:
-		return "", nil, bad
+		return "", nil, cliBadArg
 	}
-	if pos, err := parseFlags(fs, args[3:], flagOpts{literal: map[string]bool{"note": true}, singleDash: true}); err != nil || len(pos) != 0 {
-		return "", nil, bad
-	}
-	if p, ok := req.(*BookmarkAddParams); ok && note != nil {
-		p.Note = *note
-	} else if p, ok := req.(*BookmarkEditParams); ok {
-		p.Note = note
+	if pos, _, err := parseFlagsInto(args[3:], req, opts); err != nil || len(pos) != 0 {
+		return "", nil, cliBadArg
 	}
 	return method, req, req.Validate()
 }
 
 func parseTemporaryPlay(method string, args []string) (string, any, error) {
-	fs := flag.NewFlagSet(method, flag.ContinueOnError)
-	var guards PlayGuards
-	addSessionFlag(fs, &guards.ExpectedSessionID)
-	fs.BoolVar(&guards.IfIdle, "if-idle", false, "")
-	var p TransientParams
-	var playbackID *string
-	var rawChapters []json.RawMessage
-	hasDirectMeta := false
-	if method == "episodes.play_transient" {
-		fs.Func("playback-id", "", func(v string) error { playbackID = &v; return nil })
-		fs.Func("start-at-ms", "", func(v string) error { n, err := strconv.ParseInt(v, 10, 64); p.StartAtMs = &n; return err })
-		for name, dst := range map[string]*string{
-			"title": &p.Title, "feed-title": &p.FeedTitle, "feed-url": &p.FeedURL,
-			"subscription-url": &p.SubscriptionURL, "feed-author": &p.FeedAuthor,
-			"feed-image": &p.FeedImage, "local-feed-id": &p.LocalFeedID, "guid": &p.GUID,
-			"published": &p.Published, "description": &p.Description, "website": &p.Website,
-			"mime": &p.Mime, "chapters-url": &p.ChaptersURL,
-		} {
-			d := dst
-			fs.Func(name, "", func(v string) error { hasDirectMeta = true; *d = v; return nil })
-		}
-		for name, dst := range map[string]*int64{"bytes": &p.Bytes, "duration-ms": &p.DurationMs} {
-			d := dst
-			fs.Func(name, "", func(v string) error { hasDirectMeta = true; n, err := strconv.ParseInt(v, 10, 64); *d = n; return err })
-		}
-		fs.Func("chapters", "", func(v string) error {
-			hasDirectMeta = true
-			if err := json.Unmarshal([]byte(v), &p.Chapters); err != nil {
-				return err
-			}
-			return json.Unmarshal([]byte(v), &rawChapters)
-		})
+	var form struct {
+		TransientParams
+		PlaybackID *string `json:"playbackId"`
 	}
-	pos, err := uniqueFlags(fs, args)
+	var rawChapters []json.RawMessage
+	opts := cliFlagOpts{aliases: sessionAlias, allow: flagSet("if-idle")}
+	if method == "episodes.play_transient" {
+		opts.allow = flagSet("if-idle", "playback-id", "start-at-ms", "title", "feed-title", "feed-url", "subscription-url", "feed-author", "feed-image", "local-feed-id", "guid", "published", "description", "website", "mime", "chapters-url", "bytes", "duration-ms", "chapters")
+		opts.onRaw = func(name, val string) error {
+			if name == "chapters" {
+				return json.Unmarshal([]byte(val), &rawChapters)
+			}
+			return nil
+		}
+	}
+	pos, seen, err := parseFlagsInto(args, &form, opts)
 	if err != nil || len(pos) > 1 {
 		return "", nil, invalidArgument("expected a single URL or --playback-id")
 	}
 	if method == "stations.play_url" {
-		sp := StreamParams{PlayGuards: guards}
+		sp := StreamParams{PlayGuards: form.PlayGuards}
 		if len(pos) == 1 {
 			sp.URL = pos[0]
 		}
 		res, err := validateStreamParams(sp)
 		return method, res, err
 	}
-	if playbackID != nil {
-		if len(pos) > 0 || hasDirectMeta {
+	if form.PlaybackID != nil {
+		for k := range seen {
+			if k != "playback-id" && k != "session-id" && k != "if-idle" && k != "start-at-ms" {
+				return "", nil, invalidArgument("only guards and startAtMs may accompany playbackId")
+			}
+		}
+		if len(pos) > 0 {
 			return "", nil, invalidArgument("only guards and startAtMs may accompany playbackId")
 		}
-		id := strings.TrimSpace(*playbackID)
+		id := strings.TrimSpace(*form.PlaybackID)
 		if id == "" {
 			return "", nil, invalidArgument("playbackId required")
 		}
-		return method, PlaybackIDParams{PlayGuards: guards, PlaybackID: id, StartAtMs: p.StartAtMs}, validatePlayPosition(guards.ExpectedSessionID, p.StartAtMs)
+		return method, PlaybackIDParams{form.PlayGuards, id, form.StartAtMs}, validatePlayPosition(form.ExpectedSessionID, form.StartAtMs)
 	}
-	p.PlayGuards = guards
 	if len(pos) == 1 {
-		p.URL = pos[0]
+		form.URL = pos[0]
 	}
-	res, err := validateTransientParams(p, rawChapters)
+	res, err := validateTransientParams(form.TransientParams, rawChapters)
 	return method, res, err
 }
 
@@ -765,96 +659,86 @@ func fmtAs[T any](raw json.RawMessage, fn func(T)) bool {
 }
 
 func formatCLIOutput(w io.Writer, method string, raw json.RawMessage) error {
-	handled := false
+	var ok bool
 	switch method {
 	case "status":
-		handled = fmtAs(raw, func(st PlaybackStatus) { fmt.Fprintln(w, formatStatusLine(st)) })
+		ok = fmtAs(raw, func(st PlaybackStatus) { fmt.Fprintln(w, formatStatusLine(st)) })
 	case "playback.play", "playback.pause", "playback.stop", "playback.toggle", "playback.seek", "playback.seek_to", "playback.rate", "stations.play":
-		handled = fmtAs(raw, func(res PlaybackCommandResult) {
-			if res.Status != nil {
-				fmt.Fprintln(w, formatStatusLine(*res.Status))
+		ok = fmtAs(raw, func(r PlaybackCommandResult) {
+			if r.Status != nil {
+				fmt.Fprintln(w, formatStatusLine(*r.Status))
 			} else {
 				fmt.Fprintln(w, "ok")
 			}
 		})
 	case "playback.volume", "playback.mute":
-		handled = fmtAs(raw, func(res PlaybackCommandResult) {
-			if res.Status != nil && res.Status.Volume != nil && res.Status.Muted != nil {
-				fmt.Fprintf(w, "volume=%d muted=%t\n", *res.Status.Volume, *res.Status.Muted)
+		ok = fmtAs(raw, func(r PlaybackCommandResult) {
+			if r.Status != nil && r.Status.Volume != nil && r.Status.Muted != nil {
+				fmt.Fprintf(w, "volume=%d muted=%t\n", *r.Status.Volume, *r.Status.Muted)
 			}
 		})
 	case "sleep.get":
-		handled = fmtAs(raw, func(st SleepTimerStatus) { fmt.Fprintln(w, formatSleepStatusLine(st)) })
+		ok = fmtAs(raw, func(st SleepTimerStatus) { fmt.Fprintln(w, formatSleepStatusLine(st)) })
 	case "sleep.set", "sleep.cancel":
-		handled = fmtAs(raw, func(res SleepMutationResult) {
-			if method == "sleep.cancel" {
-				fmt.Fprintf(w, "%s (%s)\n", res.Action, formatSleepStatusLine(res.Timer))
-			} else {
-				fmt.Fprintln(w, formatSleepStatusLine(res.Timer))
-			}
+		ok = fmtAs(raw, func(r SleepMutationResult) {
+			fmt.Fprintf(w, pick(method == "sleep.cancel", "%s (%s)\n", "%.0s%s\n"), r.Action, formatSleepStatusLine(r.Timer))
 		})
 	case "stations.search", "favorites.list":
-		handled = fmtAs(raw, func(page StationPage) {
-			for _, st := range page.Items {
-				if method == "stations.search" {
-					fmt.Fprintf(w, "%s\t%s\t%s\n", st.StationUUID, st.Name, st.Country)
-				} else {
-					fmt.Fprintf(w, "%s\t%s\n", st.StationUUID, st.Name)
-				}
+		ok = fmtAs(raw, func(p StationPage) {
+			for _, st := range p.Items {
+				fmt.Fprintf(w, pick(method == "stations.search", "%s\t%s\t%s\n", "%s\t%s%.0s\n"), st.StationUUID, st.Name, st.Country)
 			}
 		})
 	case "favorites.add", "favorites.remove":
-		handled = fmtAs(raw, func(res FavoriteMutationResult) { fmt.Fprintf(w, "%s favorite=%v\n", res.StationUUID, res.Favorite) })
+		ok = fmtAs(raw, func(r FavoriteMutationResult) { fmt.Fprintf(w, "%s favorite=%v\n", r.StationUUID, r.Favorite) })
 	case "episodes.search", "episodes.query", "queue.list":
-		handled = fmtAs(raw, func(page EpisodePage) {
-			for i, ep := range page.Items {
+		ok = fmtAs(raw, func(p EpisodePage) {
+			for i, ep := range p.Items {
 				if method == "queue.list" {
-					fmt.Fprintf(w, "%d\t%s\t%s\n", page.Offset+i, ep.ID, ep.Title)
+					fmt.Fprintf(w, "%d\t%s\t%s\n", p.Offset+i, ep.ID, ep.Title)
 				} else {
 					fmt.Fprintf(w, "%s\t%s\t%s\n", ep.ID, ep.FeedTitle, ep.Title)
 				}
 			}
 		})
 	case "queue.add", "queue.play_next", "queue.remove", "queue.move":
-		handled = fmtAs(raw, func(res QueueMutationResult) { fmt.Fprintf(w, "%s %s (queue=%d)\n", res.Action, res.EpisodeID, res.Total) })
+		ok = fmtAs(raw, func(r QueueMutationResult) { fmt.Fprintf(w, "%s %s (queue=%d)\n", r.Action, r.EpisodeID, r.Total) })
 	case "queue.clear":
-		handled = fmtAs(raw, func(res QueueClearResult) { fmt.Fprintf(w, "cleared %d (queue=%d)\n", res.Cleared, res.Total) })
+		ok = fmtAs(raw, func(r QueueClearResult) { fmt.Fprintf(w, "cleared %d (queue=%d)\n", r.Cleared, r.Total) })
 	case "downloads.list":
-		handled = fmtAs(raw, func(page DownloadPage) {
-			for _, dl := range page.Items {
+		ok = fmtAs(raw, func(p DownloadPage) {
+			for _, dl := range p.Items {
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", dl.EpisodeID, dl.State, formatDownloadProgress(dl), dl.FeedTitle, dl.Title)
 			}
 		})
 	case "downloads.status":
-		handled = fmtAs(raw, func(dl DownloadSummary) {
-			if dl.Error != "" {
-				fmt.Fprintf(w, "%s\t%s\t%s\terror=%s\n", dl.EpisodeID, dl.State, formatDownloadProgress(dl), dl.Error)
-			} else {
-				fmt.Fprintf(w, "%s\t%s\t%s\n", dl.EpisodeID, dl.State, formatDownloadProgress(dl))
-			}
+		ok = fmtAs(raw, func(dl DownloadSummary) {
+			fmt.Fprintf(w, pick(dl.Error != "", "%s\t%s\t%s\terror=%s\n", "%s\t%s\t%s%.0s\n"), dl.EpisodeID, dl.State, formatDownloadProgress(dl), dl.Error)
 		})
 	case "downloads.enqueue", "downloads.pause", "downloads.cancel":
-		handled = fmtAs(raw, func(res DownloadMutationResult) { fmt.Fprintf(w, "%s %s (state=%s)\n", res.Action, res.EpisodeID, res.Download.State) })
+		ok = fmtAs(raw, func(r DownloadMutationResult) {
+			fmt.Fprintf(w, "%s %s (state=%s)\n", r.Action, r.EpisodeID, r.Download.State)
+		})
 	case "transcript.get":
-		var page struct {
+		var p struct {
 			Status string `json:"status"`
 			Items  []struct {
 				StartMs int64  `json:"start_ms"`
 				Text    string `json:"text"`
 			} `json:"items"`
 		}
-		if err := json.Unmarshal(raw, &page); err != nil {
+		if err := json.Unmarshal(raw, &p); err != nil {
 			return err
 		}
-		if len(page.Items) == 0 {
-			fmt.Fprintf(w, "(%s)\n", page.Status)
+		if len(p.Items) == 0 {
+			fmt.Fprintf(w, "(%s)\n", p.Status)
 		}
-		for _, item := range page.Items {
-			fmt.Fprintf(w, "[%s] %s\n", formatDurationShort(item.StartMs), item.Text)
+		for _, it := range p.Items {
+			fmt.Fprintf(w, "[%s] %s\n", formatDurationShort(it.StartMs), it.Text)
 		}
 		return nil
 	}
-	if handled {
+	if ok {
 		return nil
 	}
 	enc := json.NewEncoder(w)
@@ -885,11 +769,11 @@ func formatStatusLine(st PlaybackStatus) string {
 		parts = append(parts, "("+*st.ShowTitle+")")
 	}
 	if st.PositionMs != nil {
+		pos := formatDurationShort(*st.PositionMs)
 		if st.DurationMs != nil && *st.DurationMs > 0 {
-			parts = append(parts, formatDurationShort(*st.PositionMs)+"/"+formatDurationShort(*st.DurationMs))
-		} else {
-			parts = append(parts, formatDurationShort(*st.PositionMs))
+			pos += "/" + formatDurationShort(*st.DurationMs)
 		}
+		parts = append(parts, pos)
 	}
 	if st.Rate != nil && *st.Rate != 1.0 {
 		parts = append(parts, fmt.Sprintf("%.2gx", *st.Rate))
@@ -915,10 +799,7 @@ func formatSleepStatusLine(st SleepTimerStatus) string {
 	case "end":
 		return fmt.Sprintf("end-of-episode gen=%d", st.Generation)
 	default:
-		if st.Expired {
-			return fmt.Sprintf("off (expired) gen=%d", st.Generation)
-		}
-		return fmt.Sprintf("off gen=%d", st.Generation)
+		return fmt.Sprintf(pick(st.Expired, "off (expired) gen=%d", "off gen=%d"), st.Generation)
 	}
 }
 

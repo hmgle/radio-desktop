@@ -24,13 +24,11 @@ const (
 )
 
 type discoveryEntry struct {
-	episode       *model.PodcastTransientEpisode
-	expires       time.Time
-	rss, apple    string
-	title, author string
-	seed          *model.PodcastFeed
+	episode                   *model.PodcastTransientEpisode
+	expires                   time.Time
+	rss, apple, title, author string
+	seed                      *model.PodcastFeed
 }
-
 type discoveryState struct {
 	mu      sync.Mutex
 	entries map[string]discoveryEntry
@@ -45,13 +43,11 @@ func (d *discoveryState) put(e discoveryEntry) string {
 	}
 	now := time.Now()
 	if len(d.entries) >= 512 {
-		var oldest string
+		oldest := ""
 		for id, item := range d.entries {
 			if !item.expires.After(now) {
 				delete(d.entries, id)
-				continue
-			}
-			if oldest == "" || item.expires.Before(d.entries[oldest].expires) {
+			} else if oldest == "" || item.expires.Before(d.entries[oldest].expires) {
 				oldest = id
 			}
 		}
@@ -64,7 +60,6 @@ func (d *discoveryState) put(e discoveryEntry) string {
 	d.entries[id] = e
 	return id
 }
-
 func (d *discoveryState) get(id string, kind tokenKind) (discoveryEntry, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -77,7 +72,6 @@ func (d *discoveryState) get(id string, kind tokenKind) (discoveryEntry, error) 
 	}
 	return e, nil
 }
-
 func (s *Service) publicPodcasts() *podcast.Client {
 	d := &s.discovery
 	d.mu.Lock()
@@ -116,41 +110,32 @@ func (s *Service) controlDiscovery(ctx context.Context, method string, raw json.
 		}
 		return s.browsePodcasts(ctx, p)
 	case "podcasts.search":
-		p, err := decodeStrict[control.DirectoryParams](raw)
-		if err != nil {
-			return nil, err
-		}
-		if p.Query = strings.TrimSpace(p.Query); p.Query == "" || len(p.Query) > 512 || p.Limit < 0 || p.Limit > 25 {
-			return nil, invalid("expected query and limit up to 25")
-		}
-		country, err := podcast.NormalizeCountry(s.resolveCountry(p.Country), "US")
-		if err != nil {
-			return nil, invalid("invalid country")
-		}
-		if p.Limit == 0 {
-			p.Limit = 10
-		}
-		return s.searchDirectory(ctx, p.Query, country, p.Limit)
+		return ctrlStrict(raw, func(p control.DirectoryParams) (any, error) {
+			if p.Query = strings.TrimSpace(p.Query); p.Query == "" || len(p.Query) > 512 || p.Limit < 0 || p.Limit > 25 {
+				return nil, invalid("expected query and limit up to 25")
+			}
+			country, err := podcast.NormalizeCountry(s.resolveCountry(p.Country), "US")
+			if err != nil {
+				return nil, invalid("invalid country")
+			}
+			return s.searchDirectory(ctx, p.Query, country, pick(p.Limit > 0, p.Limit, 10))
+		})
 	case "podcasts.preview":
-		p, err := decodeStrict[control.CandidateParams](raw)
-		if err != nil {
-			return nil, err
-		}
-		entry, err := s.discovery.get(p.CandidateID, candidateToken)
-		if err != nil {
-			return nil, err
-		}
-		return s.previewCandidate(ctx, entry)
+		return ctrlStrict(raw, func(p control.CandidateParams) (any, error) {
+			e, err := s.discovery.get(p.CandidateID, candidateToken)
+			if err != nil {
+				return nil, err
+			}
+			return s.previewCandidate(ctx, e)
+		})
 	default:
-		p, err := decodeStrict[control.PreviewParams](raw)
-		if err != nil {
-			return nil, err
-		}
-		entry, err := s.discovery.get(p.PreviewID, previewToken)
-		if err != nil {
-			return nil, err
-		}
-		return s.subscribePreview(ctx, entry)
+		return ctrlStrict(raw, func(p control.PreviewParams) (any, error) {
+			e, err := s.discovery.get(p.PreviewID, previewToken)
+			if err != nil {
+				return nil, err
+			}
+			return s.subscribePreview(ctx, e)
+		})
 	}
 }
 
@@ -163,17 +148,13 @@ func (s *Service) searchDirectory(ctx context.Context, q, country string, limit 
 	if err != nil {
 		return nil, err
 	}
-	out := control.DirectoryResult{
-		Country: res.Country, PartialFailure: len(res.Warnings) > 0,
-		Warnings: append([]string{}, res.Warnings...), Shows: []control.DirectoryShow{}, Episodes: []control.DirectoryEpisode{},
-	}
+	out := control.DirectoryResult{res.Country, append([]string{}, res.Warnings...), len(res.Warnings) > 0, []control.DirectoryShow{}, []control.DirectoryEpisode{}}
 	for _, v := range res.Shows[:min(limit, len(res.Shows))] {
 		out.Shows = append(out.Shows, show(v))
 	}
 	for _, v := range res.Episodes[:min(limit, len(res.Episodes))] {
 		item := show(model.PodcastDirectoryItem{CollectionID: v.CollectionID, FeedURL: v.FeedURL, CollectionViewURL: v.CollectionViewURL, CollectionName: v.CollectionName})
 		out.Episodes = append(out.Episodes, control.DirectoryEpisode{
-			Show: item, Description: safeText(v.Description, 768),
 			SampleEpisode: control.SampleEpisode{
 				PlaybackID: s.playbackToken(model.PodcastTransientEpisode{
 					URL: v.EpisodeURL, Title: v.TrackName, FeedTitle: item.Title, FeedAuthor: item.Author,
@@ -183,6 +164,7 @@ func (s *Service) searchDirectory(ctx context.Context, q, country string, limit 
 				}),
 				Title: safeText(v.TrackName, 384), Published: safeText(v.Published, 64), DurationMs: v.DurationMs,
 			},
+			Show: item, Description: safeText(v.Description, 768),
 		})
 	}
 	return out, nil
@@ -195,15 +177,9 @@ func (s *Service) playbackToken(ep model.PodcastTransientEpisode) string {
 	}
 	ep.FeedURL, ep.SubscriptionURL, ep.FeedImage = validDiscoveryURL(ep.FeedURL), validDiscoveryURL(ep.SubscriptionURL), validDiscoveryURL(ep.FeedImage)
 	ep.Title, ep.FeedTitle, ep.FeedAuthor = safeText(ep.Title, 384), safeText(ep.FeedTitle, 384), safeText(ep.FeedAuthor, 256)
-	ep.Published, ep.Description = safeText(ep.Published, 64), safeText(ep.Description, 768)
-	if len(ep.GUID) > 4096 {
-		ep.GUID = ""
-	} else {
-		ep.GUID = strings.Clone(ep.GUID)
-	}
+	ep.Published, ep.Description, ep.GUID = safeText(ep.Published, 64), safeText(ep.Description, 768), pick(len(ep.GUID) <= 4096, strings.Clone(ep.GUID), "")
 	return s.discovery.put(discoveryEntry{episode: &ep})
 }
-
 func validDiscoveryURL(raw string) string {
 	if len(raw) <= 4096 {
 		if u, err := podcast.ValidateURL(raw, nil); err == nil {
@@ -243,10 +219,7 @@ func (s *Service) previewCandidate(ctx context.Context, e discoveryEntry) (any, 
 		if err == nil && preview != nil {
 			out.Source, out.RSSStatus = "rss", "ok"
 		} else {
-			out.RSSStatus = "unreachable"
-			if errors.Is(err, podcast.ErrPublicTarget) || errors.Is(err, podcast.ErrInvalidFeed) || errors.Is(err, podcast.ErrInvalidURL) || errors.Is(err, podcast.ErrLimit) {
-				out.RSSStatus = "invalid"
-			}
+			out.RSSStatus = pick(errors.Is(err, podcast.ErrPublicTarget) || errors.Is(err, podcast.ErrInvalidFeed) || errors.Is(err, podcast.ErrInvalidURL) || errors.Is(err, podcast.ErrLimit), "invalid", "unreachable")
 		}
 	}
 	if preview == nil && e.apple != "" && ctx.Err() == nil {
@@ -271,14 +244,9 @@ func (s *Service) previewCandidate(ctx context.Context, e discoveryEntry) (any, 
 	if err != nil {
 		return nil, discoveryError(err)
 	}
-	candidates := []model.PodcastDirectoryItem{{FeedURL: f.URL, CollectionViewURL: e.apple}, {FeedURL: e.rss}}
-	podcast.AnnotateDirectoryItems(candidates, local)
-	for _, v := range candidates {
-		if v.LocalFeedID != "" {
-			out.LocalFeedID = v.LocalFeedID
-			break
-		}
-	}
+	cands := []model.PodcastDirectoryItem{{FeedURL: f.URL, CollectionViewURL: e.apple}, {FeedURL: e.rss}}
+	podcast.AnnotateDirectoryItems(cands, local)
+	out.LocalFeedID = orStr(cands[0].LocalFeedID, cands[1].LocalFeedID)
 	out.AlreadySubscribed, out.Subscribable = out.LocalFeedID != "", true
 	out.Title, out.Author, out.Description = safeText(f.Title, 384), safeText(f.Author, 256), safeText(f.Description, 4096)
 	out.EpisodesTruncated, out.EpisodesCap = preview.EpisodesTruncated, preview.EpisodesCap
@@ -336,7 +304,7 @@ func (s *Service) subscribePreview(ctx context.Context, e discoveryEntry) (any, 
 	if err != nil {
 		return nil, err
 	}
-	return control.SubscriptionResult{Action: action, Changed: changed, FeedID: feed.ID, Subscribed: summary.Subscribed, InitialSyncPending: summary.InitialSyncPending, Feed: summary}, nil
+	return control.SubscriptionResult{action, changed, feed.ID, summary.Subscribed, summary.InitialSyncPending, summary}, nil
 }
 
 func (s *Service) directoryShowBuilder(country string) (func(model.PodcastDirectoryItem) control.DirectoryShow, error) {
@@ -346,15 +314,9 @@ func (s *Service) directoryShowBuilder(country string) (func(model.PodcastDirect
 	}
 	seen := map[string]control.DirectoryShow{}
 	return func(v model.PodcastDirectoryItem) control.DirectoryShow {
-		apple := podcast.DirectoryShowURL(v.CollectionID, country)
-		if apple == "" {
-			apple = podcast.CanonicalApplePodcastURL(v.CollectionViewURL)
-		}
+		apple := orStr(podcast.DirectoryShowURL(v.CollectionID, country), podcast.CanonicalApplePodcastURL(v.CollectionViewURL))
 		rss := validDiscoveryURL(v.FeedURL)
-		key := apple
-		if key == "" {
-			key = rss
-		}
+		key := orStr(apple, rss)
 		if prev, ok := seen[key]; ok {
 			return prev
 		}
@@ -396,16 +358,14 @@ func (s *Service) browsePodcasts(ctx context.Context, params any) (any, error) {
 		return nil, invalid("invalid country")
 	}
 	var items []model.PodcastDirectoryItem
-	result := map[string]any{"country": country}
-	client := s.publicPodcasts()
+	result, client := map[string]any{"country": country}, s.publicPodcasts()
 	if channel, ok := params.(*control.ChannelParams); ok {
 		items, err = client.LookupArtistShows(ctx, channel.ArtistID, country, limit, nil)
 		result["artistId"] = channel.ArtistID
 	} else {
 		var chart model.PodcastChartResult
 		chart, err = client.Charts(ctx, country, category, limit, random, nil)
-		items = chart.Items
-		result["category"], result["random"] = category, random
+		items, result["category"], result["random"] = chart.Items, category, random
 	}
 	if err != nil {
 		return nil, discoveryError(err)
@@ -434,8 +394,7 @@ func (s *Service) discoverFeeds(ctx context.Context, raw string) (any, error) {
 		FeedURL     string `json:"feedUrl"`
 		CandidateID string `json:"candidateId"`
 	}
-	items := []candidate{}
-	size, truncated := 0, false
+	items, size, truncated := []candidate{}, 0, false
 	for _, v := range urls {
 		rss := validDiscoveryURL(v)
 		if rss == "" || !podcast.PublicCandidate(rss) {
@@ -490,26 +449,18 @@ func (s *Service) controlRadio(ctx context.Context, method string, raw json.RawM
 		return map[string]bool{"started": started, "syncing": syncing}, nil
 	case "stations.get":
 		st, ok, err := s.store.GetStation(params.(control.FavoriteMutationParams).StationUUID)
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			return nil, control.NewError(control.CodeNotFound, "station not found")
+		if err != nil || !ok {
+			return nil, pick(err != nil, err, error(control.NewError(control.CodeNotFound, "station not found")))
 		}
 		return stationDetail(st), nil
 	case "stations.custom.add":
 		p := params.(control.CustomStationParams)
 		st, err := s.AddCustomStation(p.Name, p.URL, p.Homepage)
-		if err != nil {
-			return nil, err
-		}
-		return stationDetail(st), nil
+		return stationDetail(st), err
 	case "stations.custom.remove":
 		id := params.(control.FavoriteMutationParams).StationUUID
-		if err := s.RemoveCustomStation(id); errors.Is(err, store.ErrCustomStationNotFound) {
-			return nil, control.NewError(control.CodeNotFound, "custom station not found")
-		} else if err != nil {
-			return nil, err
+		if err := s.RemoveCustomStation(id); err != nil {
+			return nil, pick(errors.Is(err, store.ErrCustomStationNotFound), error(control.NewError(control.CodeNotFound, "custom station not found")), err)
 		}
 		return map[string]any{"stationUuid": id, "changed": true}, nil
 	case "history.clear", "history.remove":

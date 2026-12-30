@@ -47,20 +47,17 @@ type SyncResult struct {
 	UserRequested bool   `json:"userRequested"`
 	Phase         string `json:"phase"`
 }
-
 type PlayInfo struct {
 	SessionID        uint64        `json:"sessionId"`
 	Station          model.Station `json:"station"`
 	Candidates       []string      `json:"candidates"`
 	NativeCandidates []string      `json:"nativeCandidates,omitempty"`
 }
-
 type PlaybackMeta struct {
 	SessionID uint64   `json:"sessionId"`
 	SourceID  uint64   `json:"sourceId"`
 	Meta      icy.Meta `json:"meta"`
 }
-
 type Status struct {
 	Volume          int     `json:"volume"`
 	LastSource      string  `json:"lastSource"`
@@ -72,133 +69,121 @@ type Status struct {
 	CatalogSize     int     `json:"catalogSize"`
 	Syncing         bool    `json:"syncing"`
 }
-
 type podcastSessionSnapshot struct {
 	sessionID uint64
 	episodeID string
 	media     model.PodcastEpisodeMedia
 }
-
 type RadioLibraryChange struct {
 	Kind        string `json:"kind"`
 	StationUUID string `json:"stationUuid,omitempty"`
 }
 
+func pick[T any](cond bool, a, b T) T {
+	if cond {
+		return a
+	}
+	return b
+}
+func orStr(v, def string) string { return pick(v != "", v, def) }
+func callIf(fn func()) {
+	if fn != nil {
+		fn()
+	}
+}
+func sendLatest[T any](ch chan T, v T) {
+	select {
+	case ch <- v:
+	default:
+		select {
+		case <-ch:
+		default:
+		}
+		select {
+		case ch <- v:
+		default:
+		}
+	}
+}
+
 type Service struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	workers   sync.WaitGroup
-	closing   bool
-	closeOnce sync.Once
-	mediaOff  func()
-
-	store           *store.Store
-	dir             *directory.Client
-	np              *nowPlaying
-	network         *network.Session
-	networkCfg      network.Config
-	playlistFetcher *playlist.Fetcher
-
-	sourceMu           sync.Mutex
-	sourceFlights      map[string]*sourceRefreshFlight
-	sourceLastAttempt  map[string]time.Time
-	sourceInitDelay    time.Duration
-	sourceTickInterval time.Duration
-
-	dataDir       string
-	podcastClient *podcast.Client
-	discovery     discoveryState
-	podcastMgr    *podcast.Manager
-	podcastCoord  *podcast.EpisodeCoordinator
-	speechMgr     *speech.Manager
-	subtitles     *subtitleController
-	liveSubtitles *liveSubtitleController
-	translateMgr  *translate.Manager
-	translation   *translationController
-
-	browseCacheMu sync.Mutex
-	browseCache   map[string]podcastBrowseCacheEntry
-
-	subtitleCheckFn       func(context.Context, speech.Config) error
-	subtitleGenerateFn    func(context.Context, podcast.ProgressiveParams) ([]model.PodcastTranscriptCue, error)
-	bookmarkChangeHook    func(PodcastBookmarksChanged)
-	subtitleCuesHook      func(PodcastSubtitleCuesEvent)
-	subtitleStateHook     func(PodcastSubtitleState)
-	translationUpdateHook func(PodcastTranslationUpdateEvent)
-	translationStateHook  func(PodcastTranslationState)
-	translateDoctorFn     func(context.Context, translate.Config) translate.DoctorReport
-	translateBatchFn      func(context.Context, translate.Config, string, []translate.BatchItem) ([]translate.BatchItem, error)
-
-	OnUIStateChange      func()
-	OnPowerStateChange   func()
-	OnZenKeepAwakeChange func(active bool)
-	OnSettingsChange     func(Settings)
-
-	settingsMu      sync.Mutex
-	settingsPending []Settings
-	settings        Settings
-	settingsPtr     atomic.Pointer[Settings]
-
-	sleepMu                   sync.Mutex
-	sleepTimer                *time.Timer
-	sleepState                SleepTimer
-	sleepEndSessionID         uint64
-	consumedSleepEndSessionID uint64
-
-	deepLinkMu sync.Mutex
-	deepLinks  []string
-
-	updaterMu       sync.Mutex
-	updater         UpdateBackend
-	updateInstalled bool
-	updaterOff      func()
-
-	mu                  sync.Mutex
-	currentUUID         string
-	currentEpisodeID    string
-	currentEpisodeMedia model.PodcastEpisodeMedia
-	episodeRemoteIndex  int
-	transientEpisode    *model.PodcastEpisodeDetail
-	stoppedPodcast      podcastSessionSnapshot
-	sidecar             *icy.Sidecar
-	sessionID           uint64
-	syncing             bool
-	selected            PlayInfo
-	sourceID            uint64
-	candidate           int
-	lastStationMu       sync.Mutex
-	podcastProgressMu   sync.Mutex
-	localAudioOpMu      sync.Mutex
-	localAudioBusy      map[string]string
-	playbackState       string
-	control             *controlBridge
-	zenKeepAwakeActive  bool
-	overlay             *CaptionOverlayController
-	captionPublisherID  uint64
-
-	metaMu    sync.Mutex
-	metaEpoch uint64
+	ctx                                                   context.Context
+	cancel                                                context.CancelFunc
+	workers                                               sync.WaitGroup
+	closing, syncing, updateInstalled, zenKeepAwakeActive bool
+	closeOnce                                             sync.Once
+	mediaOff, updaterOff                                  func()
+	store                                                 *store.Store
+	dir                                                   *directory.Client
+	np                                                    *nowPlaying
+	network                                               *network.Session
+	networkCfg                                            network.Config
+	playlistFetcher                                       *playlist.Fetcher
+	sourceMu, browseCacheMu, settingsMu, sleepMu          sync.Mutex
+	deepLinkMu, updaterMu, mu, lastStationMu              sync.Mutex
+	podcastProgressMu, localAudioOpMu, metaMu             sync.Mutex
+	sourceFlights                                         map[string]*sourceRefreshFlight
+	sourceLastAttempt                                     map[string]time.Time
+	sourceInitDelay, sourceTickInterval                   time.Duration
+	dataDir, currentUUID, currentEpisodeID, playbackState string
+	podcastClient                                         *podcast.Client
+	discovery                                             discoveryState
+	podcastMgr                                            *podcast.Manager
+	podcastCoord                                          *podcast.EpisodeCoordinator
+	speechMgr                                             *speech.Manager
+	subtitles                                             *subtitleController
+	liveSubtitles                                         *liveSubtitleController
+	translateMgr                                          *translate.Manager
+	translation                                           *translationController
+	browseCache                                           map[string]podcastBrowseCacheEntry
+	subtitleCheckFn                                       func(context.Context, speech.Config) error
+	subtitleGenerateFn                                    func(context.Context, podcast.ProgressiveParams) ([]model.PodcastTranscriptCue, error)
+	bookmarkChangeHook                                    func(PodcastBookmarksChanged)
+	subtitleCuesHook                                      func(PodcastSubtitleCuesEvent)
+	subtitleStateHook                                     func(PodcastSubtitleState)
+	translationUpdateHook                                 func(PodcastTranslationUpdateEvent)
+	translationStateHook                                  func(PodcastTranslationState)
+	translateDoctorFn                                     func(context.Context, translate.Config) translate.DoctorReport
+	translateBatchFn                                      func(context.Context, translate.Config, string, []translate.BatchItem) ([]translate.BatchItem, error)
+	OnUIStateChange, OnPowerStateChange                   func()
+	OnZenKeepAwakeChange                                  func(active bool)
+	OnSettingsChange                                      func(Settings)
+	settingsPending                                       []Settings
+	settings                                              Settings
+	settingsPtr                                           atomic.Pointer[Settings]
+	sleepTimer                                            *time.Timer
+	sleepState                                            SleepTimer
+	sleepEndSessionID, consumedSleepEndSessionID          uint64
+	deepLinks                                             []string
+	updater                                               UpdateBackend
+	currentEpisodeMedia                                   model.PodcastEpisodeMedia
+	episodeRemoteIndex, candidate                         int
+	transientEpisode                                      *model.PodcastEpisodeDetail
+	stoppedPodcast                                        podcastSessionSnapshot
+	sidecar                                               *icy.Sidecar
+	sessionID, sourceID, captionPublisherID, metaEpoch    uint64
+	selected                                              PlayInfo
+	localAudioBusy                                        map[string]string
+	control                                               *controlBridge
+	overlay                                               *CaptionOverlayController
 }
 
 func (s *Service) uiChanged() {
-	if s.OnUIStateChange != nil {
-		s.OnUIStateChange()
-	}
+	callIf(s.OnUIStateChange)
 	s.notifyControlStatus()
 }
+func (s *Service) notifyPlaybackChanged() { s.np.announce(); s.powerChanged(); s.uiChanged() }
 
 func PlayingNow(s *Service) bool {
 	s.np.mu.Lock()
 	defer s.np.mu.Unlock()
 	return s.np.state == mygo.PlaybackPlaying
 }
-
 func CurrentStationName(s *Service) string {
 	s.np.mu.Lock()
 	defer s.np.mu.Unlock()
 	return s.np.station
 }
-
 func CurrentFavorite(s *Service) bool {
 	s.mu.Lock()
 	uuid, epID, transient := s.currentUUID, s.currentEpisodeID, s.transientEpisode != nil
@@ -227,6 +212,7 @@ func New(st *store.Store, dir *directory.Client) *Service {
 	}
 	s.liveSubtitles = newLiveSubtitleController(s)
 	s.storeSettings(loadSettings(st))
+	cmdMap := map[mygo.MediaCommand]string{mygo.MediaPlay: "play", mygo.MediaPause: "pause", mygo.MediaStop: "stop", mygo.MediaNext: "next", mygo.MediaPrevious: "previous"}
 	s.mediaOff = mygo.NowPlaying.OnCommand(func(cmd mygo.MediaCommand, pos time.Duration) {
 		if cmd == mygo.MediaSeek {
 			posMs := max(int64(0), pos.Milliseconds())
@@ -237,10 +223,7 @@ func New(st *store.Store, dir *directory.Client) *Service {
 			}
 			return
 		}
-		if action := map[mygo.MediaCommand]string{
-			mygo.MediaPlay: "play", mygo.MediaPause: "pause", mygo.MediaStop: "stop",
-			mygo.MediaNext: "next", mygo.MediaPrevious: "previous",
-		}[cmd]; action != "" {
+		if action := cmdMap[cmd]; action != "" {
 			if err := EventMediaCommand.Broadcast(action); err != nil {
 				log.Printf("media command: %v", err)
 			}
@@ -258,7 +241,6 @@ func (s *Service) beginJob() bool {
 	s.workers.Add(1)
 	return true
 }
-
 func (s *Service) runJob(work func(context.Context)) bool {
 	if !s.beginJob() {
 		return false
@@ -280,12 +262,8 @@ func BeginShutdown(s *Service) {
 	if live != nil {
 		live.stop()
 	}
-	if sub != nil {
-		sub.cancelAll()
-	}
-	if tr != nil {
-		tr.cancelAll()
-	}
+	sub.cancelAll()
+	tr.cancelAll()
 	s.sleepMu.Lock()
 	s.stopSleepTimerLocked()
 	s.sleepState = SleepTimer{Generation: s.sleepState.Generation + 1}
@@ -308,9 +286,7 @@ func Close(s *Service) {
 		if s.translateMgr != nil {
 			s.translateMgr.Close()
 		}
-		if s.mediaOff != nil {
-			s.mediaOff()
-		}
+		callIf(s.mediaOff)
 		s.closeUpdater()
 	})
 }
@@ -342,7 +318,6 @@ func StartNetwork(s *Service) (*network.Session, error) {
 }
 
 func (s *Service) mediaURL(raw string) string { return s.network.ResourceURL(raw) }
-
 func (s *Service) preparePlayInfo(info PlayInfo) PlayInfo {
 	info.Station.Favicon = s.mediaURL(info.Station.Favicon)
 	if s.network != nil {
@@ -353,7 +328,6 @@ func (s *Service) preparePlayInfo(info PlayInfo) PlayInfo {
 	}
 	return info
 }
-
 func (s *Service) playbackTarget(sessionID uint64, candidate int) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -371,28 +345,24 @@ func (s *Service) playbackTarget(sessionID uint64, candidate int) string {
 	}
 	return s.currentEpisodeMedia.URL
 }
-
 func (s *Service) ResolvePlaybackFallback(ctx context.Context, sessionID uint64, candidate int) network.PlaybackFallback {
 	raw := s.playbackTarget(sessionID, candidate)
 	if raw == "" {
 		return network.PlaybackFallback{Kind: "network-error"}
 	}
-	result := s.network.ResolvePlaybackFallback(ctx, raw)
+	res := s.network.ResolvePlaybackFallback(ctx, raw)
 	if ctx.Err() != nil || s.playbackTarget(sessionID, candidate) != raw {
 		return network.PlaybackFallback{Kind: "network-error"}
 	}
-	return result
+	return res
 }
-
 func (s *Service) PlaybackRelayFailure(sessionID uint64, candidate int, loadID uint64) network.PlaybackFallback {
 	if raw := s.playbackTarget(sessionID, candidate); raw != "" {
 		return s.network.RelayFailure(raw, sessionID, loadID)
 	}
 	return network.PlaybackFallback{}
 }
-
 func (s *Service) CopyText(text string) error { return mygo.Clipboard.Write(transfer.TextData(text)) }
-
 func (s *Service) OpenHomepage(rawURL string) error {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
@@ -400,7 +370,6 @@ func (s *Service) OpenHomepage(rawURL string) error {
 	}
 	return mygo.Shell.OpenExternal(u.String())
 }
-
 func (s *Service) SetFullScreen(ctx context.Context, on bool) error {
 	if win := mygo.CallerWindow(ctx); win != nil {
 		mygo.RunOnMain(func() {
@@ -411,7 +380,6 @@ func (s *Service) SetFullScreen(ctx context.Context, on bool) error {
 	}
 	return nil
 }
-
 func (s *Service) IsFullScreen(ctx context.Context) bool {
 	win := mygo.CallerWindow(ctx)
 	return win != nil && !win.IsDestroyed() && win.IsFullScreen()
@@ -434,25 +402,20 @@ func StartupSync(s *Service) {
 }
 
 func (s *Service) Search(ctx context.Context, req store.SearchRequest) (store.SearchResult, error) {
-	result, err := s.store.SearchContext(ctx, req)
-	for i := range result.Items {
-		result.Items[i].Favicon = s.mediaURL(result.Items[i].Favicon)
+	res, err := s.store.SearchContext(ctx, req)
+	for i := range res.Items {
+		res.Items[i].Favicon = s.mediaURL(res.Items[i].Favicon)
 	}
-	return result, err
+	return res, err
 }
-
 func (s *Service) GetStation(uuid string) (model.Station, error) {
 	st, ok, err := s.store.GetStation(uuid)
-	if err != nil {
-		return model.Station{}, err
-	}
-	if !ok {
-		return model.Station{}, fmt.Errorf("station %s not found", uuid)
+	if err != nil || !ok {
+		return model.Station{}, pick(err != nil, err, fmt.Errorf("station %s not found", uuid))
 	}
 	st.Favicon = s.mediaURL(st.Favicon)
 	return st, nil
 }
-
 func (s *Service) Countries(ctx context.Context, prefix, source string) ([]store.Facet, error) {
 	return s.store.CountriesContext(ctx, prefix, source, 300)
 }
@@ -462,27 +425,18 @@ func (s *Service) Languages(ctx context.Context, prefix, source string) ([]store
 func (s *Service) Tags(ctx context.Context, prefix, source string) ([]store.Facet, error) {
 	return s.store.TagsContext(ctx, prefix, source, 300)
 }
-
 func (s *Service) setFavorite(uuid string, add bool) error {
-	var err error
-	if add {
-		err = s.store.AddFavorite(uuid)
-	} else {
-		err = s.store.RemoveFavorite(uuid)
-	}
-	if err == nil && s.isCurrentStation(uuid) {
+	err := pick(add, s.store.AddFavorite, s.store.RemoveFavorite)(uuid)
+	s.mu.Lock()
+	cur := uuid != "" && s.currentUUID == uuid
+	s.mu.Unlock()
+	if err == nil && cur {
 		s.uiChanged()
 	}
 	return err
 }
 func (s *Service) AddFavorite(uuid string) error    { return s.setFavorite(uuid, true) }
 func (s *Service) RemoveFavorite(uuid string) error { return s.setFavorite(uuid, false) }
-
-func (s *Service) isCurrentStation(uuid string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return uuid != "" && s.currentUUID == uuid
-}
 
 func (s *Service) AddCustomStation(name, url, homepage string) (model.Station, error) {
 	name, url = strings.TrimSpace(name), strings.TrimSpace(url)
@@ -497,7 +451,7 @@ func (s *Service) AddCustomStation(name, url, homepage string) (model.Station, e
 		return model.Station{}, err
 	}
 	st.TagsList = st.TagList()
-	EventRadioLibraryChanged.Broadcast(RadioLibraryChange{Kind: "added", StationUUID: st.StationUUID})
+	EventRadioLibraryChanged.Broadcast(RadioLibraryChange{"added", st.StationUUID})
 	return st, nil
 }
 
@@ -508,18 +462,17 @@ func (s *Service) RemoveCustomStation(uuid string) error {
 		return err
 	}
 	s.mu.Lock()
-	current := s.currentUUID == uuid
-	if current {
+	cur := s.currentUUID == uuid
+	if cur {
 		s.currentUUID = ""
-		st := &s.selected.Station
-		st.StationUUID, st.Custom, st.Favorite = "", false, false
+		s.selected.Station.StationUUID, s.selected.Station.Custom, s.selected.Station.Favorite = "", false, false
 	}
 	s.mu.Unlock()
 	s.lastStationMu.Unlock()
-	if current {
+	if cur {
 		s.uiChanged()
 	}
-	EventRadioLibraryChanged.Broadcast(RadioLibraryChange{Kind: "removed", StationUUID: uuid})
+	EventRadioLibraryChanged.Broadcast(RadioLibraryChange{"removed", uuid})
 	return nil
 }
 
@@ -527,26 +480,19 @@ func (s *Service) GetPlayInfo(uuid string) (PlayInfo, error) {
 	info, err := s.playInfo(uuid)
 	return s.preparePlayInfo(info), err
 }
-
 func (s *Service) playInfo(uuid string) (PlayInfo, error) {
 	st, ok, err := s.store.GetStation(uuid)
-	if err != nil {
-		return PlayInfo{}, err
-	}
-	if !ok {
-		return PlayInfo{}, fmt.Errorf("station %s not found", uuid)
+	if err != nil || !ok {
+		return PlayInfo{}, pick(err != nil, err, fmt.Errorf("station %s not found", uuid))
 	}
 	return PlayInfo{Station: st, Candidates: st.StreamCandidates(nil)}, nil
 }
-
 func (s *Service) PlayStation(uuid string) (PlayInfo, error) {
 	info, err := s.selectStation(uuid)
 	if err != nil {
 		return PlayInfo{}, err
 	}
-	s.np.announce()
-	s.powerChanged()
-	s.uiChanged()
+	s.notifyPlaybackChanged()
 	return s.preparePlayInfo(info), nil
 }
 
@@ -586,9 +532,7 @@ func (s *Service) PlayURL(rawURL string) (PlayInfo, error) {
 	if err := s.selectPlayback(&info); err != nil {
 		return PlayInfo{}, err
 	}
-	s.np.announce()
-	s.powerChanged()
-	s.uiChanged()
+	s.notifyPlaybackChanged()
 	return s.preparePlayInfo(info), nil
 }
 
@@ -611,8 +555,7 @@ func (s *Service) ReportStarted(uuid string) error {
 
 func StopPlayback(s *Service) {
 	s.mu.Lock()
-	sc := s.stopPlaybackLocked()
-	sessionID := s.sessionID
+	sc, sessionID := s.stopPlaybackLocked(), s.sessionID
 	s.mu.Unlock()
 	s.stopLiveSubtitleBeforeSession(sessionID)
 	s.cancelOtherTranslations(sessionID)
@@ -624,7 +567,7 @@ func StopPlayback(s *Service) {
 
 func (s *Service) stopPlaybackLocked() *icy.Sidecar {
 	if s.currentEpisodeID != "" && s.transientEpisode == nil {
-		s.stoppedPodcast = podcastSessionSnapshot{sessionID: s.sessionID, episodeID: s.currentEpisodeID, media: s.currentEpisodeMedia}
+		s.stoppedPodcast = podcastSessionSnapshot{s.sessionID, s.currentEpisodeID, s.currentEpisodeMedia}
 	} else if s.currentUUID != "" || s.transientEpisode != nil {
 		s.stoppedPodcast = podcastSessionSnapshot{}
 	}
@@ -653,9 +596,9 @@ func (s *Service) ReportPlaybackState(state string, sessionID uint64) {
 		s.np.setState(mygo.PlaybackPaused)
 	default:
 		sc = s.stopPlaybackLocked()
-		nextSessionID := s.sessionID
+		nextID := s.sessionID
 		s.mu.Unlock()
-		s.stopLiveSubtitleBeforeSession(nextSessionID)
+		s.stopLiveSubtitleBeforeSession(nextID)
 		s.cancelActiveTranslation("")
 		s.clearSleepEnd()
 		stopSidecar(sc)
@@ -665,26 +608,11 @@ func (s *Service) ReportPlaybackState(state string, sessionID uint64) {
 	}
 	s.mu.Unlock()
 	stopSidecar(sc)
-	s.np.announce()
-	s.powerChanged()
-	s.uiChanged()
+	s.notifyPlaybackChanged()
 }
 
 func (s *Service) SetVolume(volume int) error {
 	return s.store.SetMeta("pref_volume", strconv.Itoa(min(100, max(0, volume))))
-}
-
-func (s *Service) lastSelection() (station, episode, kind string, err error) {
-	s.lastStationMu.Lock()
-	defer s.lastStationMu.Unlock()
-	if station, _, err = s.store.GetMeta("pref_last_station"); err != nil {
-		return
-	}
-	if episode, _, err = s.store.GetMeta("pref_last_episode"); err != nil {
-		return
-	}
-	kind, _, err = s.store.GetMeta("pref_last_media_kind")
-	return
 }
 
 func (s *Service) GetStatus() (Status, error) {
@@ -696,26 +624,15 @@ func (s *Service) GetStatus() (Status, error) {
 			vol = min(100, max(0, n))
 		}
 	}
-	lastUUID, lastEpisodeID, lastMediaKind, err := s.lastSelection()
-	if err != nil {
-		return Status{}, err
-	}
-	if lastMediaKind != "podcast" {
-		lastMediaKind = "radio"
-	}
-	lastSource, _, err := s.store.GetMeta("pref_last_source")
-	if err != nil {
-		return Status{}, err
-	}
-	if !validSource(lastSource) {
-		lastSource = "all"
-	}
-	size, err := s.store.CatalogSize()
-	if err != nil {
-		return Status{}, err
-	}
-	lastSync, err := s.lastSyncTime()
-	if err != nil {
+	s.lastStationMu.Lock()
+	lastUUID, _, err1 := s.store.GetMeta("pref_last_station")
+	lastEpisodeID, _, err2 := s.store.GetMeta("pref_last_episode")
+	lastMediaKind, _, err3 := s.store.GetMeta("pref_last_media_kind")
+	s.lastStationMu.Unlock()
+	lastSource, _, err4 := s.store.GetMeta("pref_last_source")
+	size, err5 := s.store.CatalogSize()
+	lastSync, err6 := s.lastSyncTime()
+	if err := errors.Join(err1, err2, err3, err4, err5, err6); err != nil {
 		return Status{}, err
 	}
 	var lastSyncAt int64
@@ -726,7 +643,8 @@ func (s *Service) GetStatus() (Status, error) {
 	syncing := s.syncing
 	s.mu.Unlock()
 	return Status{
-		Volume: vol, LastSource: lastSource, LastStationUUID: lastUUID, LastMediaKind: lastMediaKind,
+		Volume: vol, LastSource: pick(validSource(lastSource), lastSource, "all"),
+		LastStationUUID: lastUUID, LastMediaKind: pick(lastMediaKind == "podcast", "podcast", "radio"),
 		LastEpisodeID: lastEpisodeID, PodcastSpeed: s.GetSettings().PodcastSpeed,
 		LastSyncAt: lastSyncAt, CatalogSize: size, Syncing: syncing,
 	}, nil
@@ -746,23 +664,23 @@ func (s *Service) startSync(userRequested bool, done func(SyncResult)) bool {
 	s.mu.Unlock()
 	s.powerChanged()
 	EventSyncStarted.Broadcast(userRequested)
-	publish := func(result SyncResult) {
-		result.UserRequested = userRequested
+	publish := func(r SyncResult) {
+		r.UserRequested = userRequested
 		if s.ctx.Err() == nil {
-			done(result)
+			done(r)
 		}
 	}
 	go func() {
 		defer s.workers.Done()
-		result := s.sync(s.ctx, publish)
-		if result.Error != "" && s.ctx.Err() == nil {
-			log.Printf("sync: %s", result.Error)
+		res := s.sync(s.ctx, publish)
+		if res.Error != "" && s.ctx.Err() == nil {
+			log.Printf("sync: %s", res.Error)
 		}
 		s.mu.Lock()
 		s.syncing = false
 		s.mu.Unlock()
 		s.powerChanged()
-		publish(result)
+		publish(res)
 	}()
 	return true
 }
@@ -791,16 +709,10 @@ func (s *Service) sync(ctx context.Context, publish func(SyncResult)) SyncResult
 		}
 	})
 	if err != nil {
-		if ctx.Err() != nil {
-			return SyncResult{Error: "radio:syncCancelled"}
-		}
-		return SyncResult{Error: "radio:syncFailed: " + err.Error()}
+		return SyncResult{Error: pick(ctx.Err() != nil, "radio:syncCancelled", "radio:syncFailed: "+err.Error())}
 	}
 	if err := s.store.PublishCatalogContext(ctx, stations); err != nil {
-		if errors.Is(err, store.ErrShrink) {
-			return SyncResult{Error: "radio:syncShrink: " + err.Error()}
-		}
-		return SyncResult{Error: "radio:syncFailed: " + err.Error()}
+		return SyncResult{Error: pick(errors.Is(err, store.ErrShrink), "radio:syncShrink: ", "radio:syncFailed: ") + err.Error()}
 	}
 	if ctx.Err() != nil {
 		return SyncResult{Error: "radio:syncCancelled"}
@@ -860,18 +772,15 @@ func (s *Service) detachSidecarLocked() *icy.Sidecar {
 	s.sidecar = nil
 	return sc
 }
-
 func stopSidecar(sc *icy.Sidecar) {
 	if sc != nil {
 		sc.Stop()
 	}
 }
-
 func isHLSStreamURL(raw string) bool {
 	u, err := url.Parse(raw)
 	return err == nil && strings.HasSuffix(strings.ToLower(u.Path), ".m3u8")
 }
-
 func (s *Service) startSidecarLocked() {
 	if s.selected.Station.HLS == 1 || isHLSStreamURL(s.selected.Candidates[s.candidate]) {
 		return
@@ -888,14 +797,12 @@ func (s *Service) startSidecarLocked() {
 		s.applySidecarMeta(epoch, sessionID, sourceID, m)
 	}, tr)
 }
-
 func (s *Service) resumeSidecarLocked() {
 	if s.sidecar == nil && s.sourceID != 0 && s.candidate >= 0 && s.candidate < len(s.selected.Candidates) {
 		s.np.setMeta("", "")
 		s.startSidecarLocked()
 	}
 }
-
 func (s *Service) applySidecarMeta(epoch, sessionID, sourceID uint64, m icy.Meta) {
 	s.metaMu.Lock()
 	defer s.metaMu.Unlock()
@@ -904,7 +811,7 @@ func (s *Service) applySidecarMeta(epoch, sessionID, sourceID uint64, m icy.Meta
 	}
 	pub := m
 	pub.ArtworkURL = s.mediaURL(m.ArtworkURL)
-	EventICYMeta.Broadcast(PlaybackMeta{SessionID: sessionID, SourceID: sourceID, Meta: pub})
+	EventICYMeta.Broadcast(PlaybackMeta{sessionID, sourceID, pub})
 	s.np.setMeta(m.Title, m.ArtworkURL)
 	s.np.announce()
 }
@@ -914,20 +821,17 @@ func (s *Service) lastSyncTime() (time.Time, error) {
 	if err != nil || !ok {
 		return time.Time{}, err
 	}
-	sec, err := strconv.ParseInt(v, 10, 64)
-	if err != nil {
-		return time.Time{}, nil
+	if sec, err := strconv.ParseInt(v, 10, 64); err == nil {
+		return time.Unix(sec, 0), nil
 	}
-	return time.Unix(sec, 0), nil
+	return time.Time{}, nil
 }
-
 func hostOf(rawURL string) string {
 	if u, err := url.Parse(rawURL); err == nil && u.Host != "" {
 		return u.Host
 	}
 	return rawURL
 }
-
 func validSource(source string) bool {
 	switch source {
 	case "all", "favorites", "history", "custom", "subscriptions",
@@ -936,21 +840,17 @@ func validSource(source string) bool {
 	}
 	return false
 }
-
 func (s *Service) SetLastSource(source string) error {
 	if !validSource(source) {
 		return errors.New("radio:invalidSettings")
 	}
 	return s.store.SetMeta("pref_last_source", source)
 }
-
 func shouldStartupSync(size int, last time.Time, days int, now time.Time) bool {
 	return size == 0 || (days > 0 && now.Sub(last) > time.Duration(days)*24*time.Hour)
 }
-
 func (s *Service) ClearHistory() error             { _, err := s.deleteHistory(nil); return err }
 func (s *Service) RemoveHistory(uuid string) error { _, err := s.deleteHistory(&uuid); return err }
-
 func (s *Service) deleteHistory(uuid *string) (int64, error) {
 	n, err := s.store.DeleteHistory(uuid)
 	if err == nil && n > 0 {

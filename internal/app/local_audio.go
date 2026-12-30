@@ -41,14 +41,12 @@ type LocalAudioChangeEvent struct {
 	ItemID       string `json:"itemId,omitempty"`
 	MediaChanged bool   `json:"mediaChanged,omitempty"`
 }
-
 type LocalAudioImportReport struct {
 	Items   []model.LocalAudioItem `json:"items"`
 	Added   int                    `json:"added"`
 	Skipped int                    `json:"skipped"`
 	Errors  []string               `json:"errors,omitempty"`
 }
-
 type localAudioProbe struct {
 	canonPath, fileName, title, mime string
 	sizeBytes, mtimeNs, durationMs   int64
@@ -63,20 +61,14 @@ func probeLocalAudioFile(rawPath string) (localAudioProbe, error) {
 	}
 	canon, err := filepath.EvalSymlinks(rawPath)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return p, ErrLocalAudioMissing
-		}
-		return p, ErrLocalAudioInvalid
+		return p, pick(os.IsNotExist(err), ErrLocalAudioMissing, ErrLocalAudioInvalid)
 	}
 	if canon, err = filepath.Abs(canon); err != nil {
 		return p, ErrLocalAudioInvalid
 	}
 	info, err := os.Stat(canon)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return p, ErrLocalAudioMissing
-		}
-		return p, ErrLocalAudioInvalid
+		return p, pick(os.IsNotExist(err), ErrLocalAudioMissing, ErrLocalAudioInvalid)
 	}
 	if !info.Mode().IsRegular() {
 		return p, ErrLocalAudioInvalid
@@ -109,11 +101,8 @@ func probeLocalAudioFile(rawPath string) (localAudioProbe, error) {
 		}
 	}
 	fileName := filepath.Base(canon)
-	title := strings.TrimSpace(strings.TrimSuffix(fileName, filepath.Ext(fileName)))
-	if title == "" {
-		title = fileName
-	}
-	p.canonPath, p.fileName, p.title, p.mime, p.sizeBytes, p.mtimeNs = canon, fileName, title, mime, info.Size(), info.ModTime().UnixNano()
+	p.canonPath, p.fileName, p.title, p.mime = canon, fileName, orStr(strings.TrimSpace(strings.TrimSuffix(fileName, filepath.Ext(fileName))), fileName), mime
+	p.sizeBytes, p.mtimeNs = info.Size(), info.ModTime().UnixNano()
 	return p, nil
 }
 
@@ -143,25 +132,24 @@ func (s *Service) beginLocalAudioOp(itemID, op string) bool {
 	s.localAudioBusy[itemID] = op
 	return true
 }
-
 func (s *Service) isLocalAudioBusy(itemID string) (string, bool) {
 	s.localAudioOpMu.Lock()
 	defer s.localAudioOpMu.Unlock()
 	op, ok := s.localAudioBusy[itemID]
 	return op, ok
 }
-
 func (s *Service) endLocalAudioOp(itemID string) {
 	s.localAudioOpMu.Lock()
 	delete(s.localAudioBusy, itemID)
 	s.localAudioOpMu.Unlock()
 }
-
 func (s *Service) localAudioBusyErr(op string) error {
-	if op == "removing" {
-		return ErrLocalAudioMissing
+	return pick(op == "removing", ErrLocalAudioMissing, ErrLocalAudioChanged)
+}
+func (s *Service) revokeLocalFile(itemID string) {
+	if s.network != nil {
+		s.network.RevokeApprovedLocalFile(itemID)
 	}
-	return ErrLocalAudioChanged
 }
 
 func (s *Service) stopActiveLocalPlayback(itemID string, clearLastEpisode bool) {
@@ -196,32 +184,31 @@ func (s *Service) importLocalAudioPaths(paths []string) LocalAudioImportReport {
 	rep := LocalAudioImportReport{Items: make([]model.LocalAudioItem, 0, len(paths))}
 	for _, raw := range paths {
 		p, err := probeLocalAudioFile(raw)
-		if err != nil {
-			rep.Skipped++
-			rep.Errors = append(rep.Errors, err.Error())
-			continue
-		}
-		saved, created, err := s.store.InsertOrGetLocalAudio(model.LocalAudioItem{
-			FilePath: p.canonPath, FileName: p.fileName, Title: p.title, Mime: p.mime,
-			SizeBytes: p.sizeBytes, MtimeNs: p.mtimeNs, DurationMs: p.durationMs,
-		})
-		if err == nil && !created {
-			if saved, _, err = s.refreshLocalAudioFile(saved.ID); err == nil && saved.FilePath != p.canonPath {
-				err = ErrLocalAudioChanged
+		if err == nil {
+			var saved model.LocalAudioItem
+			var created bool
+			saved, created, err = s.store.InsertOrGetLocalAudio(model.LocalAudioItem{
+				FilePath: p.canonPath, FileName: p.fileName, Title: p.title, Mime: p.mime,
+				SizeBytes: p.sizeBytes, MtimeNs: p.mtimeNs, DurationMs: p.durationMs,
+			})
+			if err == nil && !created {
+				if saved, _, err = s.refreshLocalAudioFile(saved.ID); err == nil && saved.FilePath != p.canonPath {
+					err = ErrLocalAudioChanged
+				}
+			}
+			if err == nil {
+				if created {
+					rep.Added++
+				}
+				rep.Items = append(rep.Items, saved)
+				continue
 			}
 		}
-		if err != nil {
-			rep.Skipped++
-			rep.Errors = append(rep.Errors, err.Error())
-			continue
-		}
-		if created {
-			rep.Added++
-		}
-		rep.Items = append(rep.Items, saved)
+		rep.Skipped++
+		rep.Errors = append(rep.Errors, err.Error())
 	}
-	if len(rep.Items) > 0 && s.ctx.Err() == nil {
-		_ = EventLocalAudioChanged.Broadcast(LocalAudioChangeEvent{Action: "import"})
+	if len(rep.Items) > 0 {
+		emitHooked(s.ctx, nil, EventLocalAudioChanged, LocalAudioChangeEvent{Action: "import"})
 	}
 	return rep
 }
@@ -245,10 +232,7 @@ func (s *Service) validateLocalCaptionMedia(ep model.PodcastEpisode) error {
 	if err != nil {
 		return err
 	}
-	if current.Media() != ep.Media() {
-		return ErrLocalAudioChanged
-	}
-	return nil
+	return pick(current.Media() != ep.Media(), ErrLocalAudioChanged, nil)
 }
 
 func (s *Service) refreshLocalAudioFile(itemID string) (model.LocalAudioItem, bool, error) {
@@ -263,9 +247,7 @@ func (s *Service) refreshLocalAudioFile(itemID string) (model.LocalAudioItem, bo
 	case nil:
 		return item, false, nil
 	case ErrLocalAudioMissing:
-		if s.network != nil {
-			s.network.RevokeApprovedLocalFile(item.ID)
-		}
+		s.revokeLocalFile(item.ID)
 		item.Missing = true
 		return item, false, ErrLocalAudioMissing
 	}
@@ -297,12 +279,9 @@ func (s *Service) updateLocalAudioSource(itemID, newPath string) (model.LocalAud
 	if validationErr != nil && action == "relocated" {
 		return prev, false, validationErr
 	}
-	if s.network != nil {
-		s.network.RevokeApprovedLocalFile(itemID)
-	}
+	s.revokeLocalFile(itemID)
 	s.stopActiveLocalPlayback(itemID, false)
-	changed := (p.contentInvalid && checkLocalAudioFile(prev) == ErrLocalAudioChanged) ||
-		(validationErr == nil && (prev.SizeBytes != p.sizeBytes || prev.MtimeNs != p.mtimeNs))
+	changed := (p.contentInvalid && checkLocalAudioFile(prev) == ErrLocalAudioChanged) || (validationErr == nil && (prev.SizeBytes != p.sizeBytes || prev.MtimeNs != p.mtimeNs))
 	if changed {
 		s.cancelAndWaitTranslationDiscard(itemID)
 	} else {
@@ -318,9 +297,7 @@ func (s *Service) updateLocalAudioSource(itemID, newPath string) (model.LocalAud
 		_ = podcast.RemoveTranscriptCaches(s.podcastDataDir(), itemID)
 		_ = translate.RemoveItemCaches(s.podcastDataDir(), itemID)
 	}
-	if s.ctx.Err() == nil {
-		_ = EventLocalAudioChanged.Broadcast(LocalAudioChangeEvent{Action: action, ItemID: itemID, MediaChanged: changed})
-	}
+	emitHooked(s.ctx, nil, EventLocalAudioChanged, LocalAudioChangeEvent{action, itemID, changed})
 	return updated, changed, validationErr
 }
 
@@ -359,28 +336,21 @@ func (s *Service) LocalAudioRemove(itemID string) error {
 		return ErrLocalAudioChanged
 	}
 	defer s.endLocalAudioOp(itemID)
-	if s.network != nil {
-		s.network.RevokeApprovedLocalFile(itemID)
-	}
+	s.revokeLocalFile(itemID)
 	s.stopActiveLocalPlayback(itemID, true)
 	s.cancelAndWaitTranscription(itemID)
 	s.cancelAndWaitTranslationDiscard(itemID)
-
 	deleted, err := s.store.DeleteLocalAudio(itemID)
 	if err != nil {
 		return err
 	}
-	if s.network != nil {
-		s.network.RevokeApprovedLocalFile(itemID)
-	}
+	s.revokeLocalFile(itemID)
 	s.stopActiveLocalPlayback(itemID, true)
 	if deleted {
 		_ = podcast.RemoveTranscriptCaches(s.podcastDataDir(), itemID)
 		_ = translate.RemoveItemCaches(s.podcastDataDir(), itemID)
-		if s.ctx.Err() == nil {
-			_ = EventLocalAudioChanged.Broadcast(LocalAudioChangeEvent{Action: "removed", ItemID: itemID, MediaChanged: true})
-			_ = EventPodcastChanged.Broadcast("storage")
-		}
+		emitHooked(s.ctx, nil, EventLocalAudioChanged, LocalAudioChangeEvent{"removed", itemID, true})
+		emitHooked(s.ctx, nil, EventPodcastChanged, "storage")
 	}
 	return nil
 }
@@ -390,9 +360,9 @@ func (s *Service) LocalAudioMark(itemID string, played bool) (model.LocalAudioIt
 		return model.LocalAudioItem{}, ErrLocalAudioInvalid
 	}
 	item, err := s.store.MarkLocalAudio(itemID, played)
-	if err == nil && s.ctx.Err() == nil {
-		_ = EventPodcastEpisodesMarked.Broadcast(PodcastEpisodesMarked{EpisodeIDs: []string{itemID}, Played: played})
-		_ = EventLocalAudioChanged.Broadcast(LocalAudioChangeEvent{Action: "marked", ItemID: itemID})
+	if err == nil {
+		emitHooked(s.ctx, nil, EventPodcastEpisodesMarked, PodcastEpisodesMarked{[]string{itemID}, played})
+		emitHooked(s.ctx, nil, EventLocalAudioChanged, LocalAudioChangeEvent{Action: "marked", ItemID: itemID})
 	}
 	return item, err
 }

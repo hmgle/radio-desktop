@@ -13,21 +13,11 @@ func (s *Service) protectedTranscriptEpisodeIDs() []string {
 	s.mu.Lock()
 	playingEp, ctrl, tctrl := s.currentEpisodeID, s.subtitles, s.translation
 	s.mu.Unlock()
-
-	seen := make(map[string]bool, 3)
-	ids := make([]string, 0, 3)
-	add := func(id string) {
+	seen, ids := make(map[string]bool, 3), make([]string, 0, 3)
+	for _, id := range []string{playingEp, ctrl.activeEpisodeID(), tctrl.activeEpisodeID()} {
 		if id != "" && !seen[id] {
-			seen[id] = true
-			ids = append(ids, id)
+			seen[id], ids = true, append(ids, id)
 		}
-	}
-	add(playingEp)
-	if ctrl != nil {
-		add(ctrl.activeEpisodeID())
-	}
-	if tctrl != nil {
-		add(tctrl.activeEpisodeID())
 	}
 	return ids
 }
@@ -40,27 +30,16 @@ func (s *Service) StorageGetSummary() (model.StorageSummary, error) {
 			return model.StorageSummary{}, err
 		}
 	} else {
-		summary.DataDir = s.podcastDataDir()
-		summary.MaxStorageBytes = int64(s.GetSettings().PodcastMaxStorageMB) << 20
+		summary.DataDir, summary.MaxStorageBytes = s.podcastDataDir(), int64(s.GetSettings().PodcastMaxStorageMB)<<20
 	}
-	dataDir := s.podcastDataDir()
-	protected := s.protectedTranscriptEpisodeIDs()
-
+	dataDir, protected := s.podcastDataDir(), s.protectedTranscriptEpisodeIDs()
 	su := s.ensureSpeechManager().StorageUsage(s.speechConfig())
-	summary.SpeechModelsBytes, summary.SpeechModelsInstalled = su.ModelsBytes, su.ModelsInstalled
-	summary.SpeechRuntimeBytes, summary.SpeechTempBytes = su.RuntimeBytes, su.TempBytes
-	summary.TranscriptCacheCount, summary.TranscriptCacheBytes, summary.TranscriptReclaimCount, summary.TranscriptReclaimBytes =
-		podcast.TranscriptCacheStats(dataDir, protected...)
-
+	summary.SpeechModelsBytes, summary.SpeechModelsInstalled, summary.SpeechRuntimeBytes, summary.SpeechTempBytes = su.ModelsBytes, su.ModelsInstalled, su.RuntimeBytes, su.TempBytes
+	summary.TranscriptCacheCount, summary.TranscriptCacheBytes, summary.TranscriptReclaimCount, summary.TranscriptReclaimBytes = podcast.TranscriptCacheStats(dataDir, protected...)
 	tu := s.ensureTranslateManager().StorageUsage(s.translateConfig())
-	summary.TranslationModelsBytes, summary.TranslationModelsInstalled, summary.TranslationTempBytes =
-		tu.ModelsBytes, tu.ModelsInstalled, tu.TempBytes
-	summary.TranslationCacheCount, summary.TranslationCacheBytes, summary.TranslationReclaimCount, summary.TranslationReclaimBytes =
-		translate.CacheStats(dataDir, protected...)
-
-	summary.TotalBytes = summary.AudioBytes + summary.SpeechModelsBytes + summary.SpeechRuntimeBytes +
-		summary.SpeechTempBytes + summary.TranscriptCacheBytes + summary.TranslationModelsBytes +
-		summary.TranslationTempBytes + summary.TranslationCacheBytes
+	summary.TranslationModelsBytes, summary.TranslationModelsInstalled, summary.TranslationTempBytes = tu.ModelsBytes, tu.ModelsInstalled, tu.TempBytes
+	summary.TranslationCacheCount, summary.TranslationCacheBytes, summary.TranslationReclaimCount, summary.TranslationReclaimBytes = translate.CacheStats(dataDir, protected...)
+	summary.TotalBytes = summary.AudioBytes + summary.SpeechModelsBytes + summary.SpeechRuntimeBytes + summary.SpeechTempBytes + summary.TranscriptCacheBytes + summary.TranslationModelsBytes + summary.TranslationTempBytes + summary.TranslationCacheBytes
 	return summary, nil
 }
 
@@ -81,10 +60,8 @@ func (s *Service) StorageCleanup(rule string) (model.StorageCleanupResult, error
 		return model.StorageCleanupResult{}, errors.New("radio:invalidSettings")
 	}
 	removed, freed, skipped, rmErr := cleanupFn(s.podcastDataDir(), s.protectedTranscriptEpisodeIDs()...)
-	if removed > 0 && s.ctx.Err() == nil {
-		_ = EventPodcastChanged.Broadcast("storage")
+	if removed > 0 {
+		emitHooked(s.ctx, nil, EventPodcastChanged, "storage")
 	}
-	return model.StorageCleanupResult{
-		Rule: rule, RemovedCount: removed, FreedBytes: freed, SkippedActive: skipped,
-	}, rmErr
+	return model.StorageCleanupResult{Rule: rule, RemovedCount: removed, FreedBytes: freed, SkippedActive: skipped}, rmErr
 }

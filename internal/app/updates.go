@@ -39,25 +39,16 @@ func ConfigureUpdater(s *Service, u UpdateBackend) {
 		return
 	}
 	s.updaterMu.Lock()
-	if s.updaterOff != nil {
-		s.updaterOff()
-	}
+	callIf(s.updaterOff)
 	s.updater, s.updateInstalled = u, false
-	offChange := u.OnChange(func() { s.publishUpdateState(s.GetUpdateState()) })
+	offChange := u.OnChange(func() { emitHooked(s.ctx, nil, EventUpdateStateChanged, s.GetUpdateState()) })
 	offInstalled := u.OnInstalled(func() {
 		s.updaterMu.Lock()
 		s.updateInstalled = true
 		s.updaterMu.Unlock()
-		s.publishUpdateState(s.GetUpdateState())
+		emitHooked(s.ctx, nil, EventUpdateStateChanged, s.GetUpdateState())
 	})
-	s.updaterOff = func() {
-		if offChange != nil {
-			offChange()
-		}
-		if offInstalled != nil {
-			offInstalled()
-		}
-	}
+	s.updaterOff = func() { callIf(offChange); callIf(offInstalled) }
 	s.updaterMu.Unlock()
 }
 
@@ -66,15 +57,7 @@ func (s *Service) closeUpdater() {
 	off := s.updaterOff
 	s.updaterOff = nil
 	s.updaterMu.Unlock()
-	if off != nil {
-		off()
-	}
-}
-
-func (s *Service) publishUpdateState(state UpdateState) {
-	if s.ctx.Err() == nil {
-		_ = EventUpdateStateChanged.Broadcast(state)
-	}
+	callIf(off)
 }
 
 func (s *Service) GetUpdateState() UpdateState {
@@ -84,22 +67,14 @@ func (s *Service) GetUpdateState() UpdateState {
 	if u == nil {
 		return UpdateState{Version: buildinfo.Version()}
 	}
-	version := u.Version()
-	if version == "" {
-		version = buildinfo.Version()
-	}
 	var lastCheckAt int64
 	if last := u.LastCheck(); !last.IsZero() {
 		lastCheckAt = last.Unix()
 	}
 	return UpdateState{
-		Version:            version,
-		Enabled:            u.Enabled(),
-		AutomaticChecks:    u.AutomaticChecks(),
-		AutomaticDownloads: u.AutomaticDownloads(),
-		LastCheckAt:        lastCheckAt,
-		AvailableVersion:   u.AvailableVersion(),
-		Installed:          installed,
+		Version: orStr(u.Version(), buildinfo.Version()), Enabled: u.Enabled(),
+		AutomaticChecks: u.AutomaticChecks(), AutomaticDownloads: u.AutomaticDownloads(),
+		LastCheckAt: lastCheckAt, AvailableVersion: u.AvailableVersion(), Installed: installed,
 	}
 }
 
@@ -111,18 +86,15 @@ func (s *Service) updateUpdaterPref(fn func(UpdateBackend)) UpdateState {
 		fn(u)
 	}
 	state := s.GetUpdateState()
-	s.publishUpdateState(state)
+	emitHooked(s.ctx, nil, EventUpdateStateChanged, state)
 	return state
 }
-
 func (s *Service) SetUpdateAutomaticChecks(on bool) UpdateState {
 	return s.updateUpdaterPref(func(u UpdateBackend) { u.SetAutomaticChecks(on) })
 }
-
 func (s *Service) SetUpdateAutomaticDownloads(on bool) UpdateState {
 	return s.updateUpdaterPref(func(u UpdateBackend) { u.SetAutomaticDownloads(on) })
 }
-
 func (s *Service) CheckForUpdates() {
 	s.updaterMu.Lock()
 	u := s.updater

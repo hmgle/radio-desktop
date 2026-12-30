@@ -19,34 +19,27 @@ type PlaybackBackend interface {
 	SubscribeStatus(ctx context.Context) (<-chan PlaybackStatus, func())
 	PlaybackCommand(ctx context.Context, method string, params PlaybackCommandParams) (PlaybackCommandResult, error)
 }
-
 type ExtendedHandler func(ctx context.Context, method string, rawParams json.RawMessage) (data any, handled bool, err error)
 
 type Server struct {
-	transport Transport
-	backend   PlaybackBackend
-	extra     ExtendedHandler
-
-	mu      sync.Mutex
-	ln      net.Listener
-	cleanup func()
-	closed  bool
-	ctx     context.Context
-	cancel  context.CancelFunc
-	conns   map[net.Conn]struct{}
-	wg      sync.WaitGroup
-
-	followMu     sync.Mutex
+	transport    Transport
+	backend      PlaybackBackend
+	extra        ExtendedHandler
+	mu, followMu sync.Mutex
+	ln           net.Listener
+	cleanup      func()
+	closed       bool
+	ctx          context.Context
+	cancel       context.CancelFunc
+	conns        map[net.Conn]struct{}
+	wg           sync.WaitGroup
 	followSubs   map[chan PlaybackStatus]struct{}
 	followCancel context.CancelFunc
 	followLatest *PlaybackStatus
 }
 
 func NewServer(transport Transport, backend PlaybackBackend, extra ExtendedHandler) *Server {
-	return &Server{
-		transport: transport, backend: backend, extra: extra,
-		conns: make(map[net.Conn]struct{}), followSubs: make(map[chan PlaybackStatus]struct{}),
-	}
+	return &Server{transport: transport, backend: backend, extra: extra, conns: map[net.Conn]struct{}{}, followSubs: map[chan PlaybackStatus]struct{}{}}
 }
 
 func (s *Server) Start() error {
@@ -63,9 +56,8 @@ func (s *Server) Start() error {
 		return errors.New("control server already closed")
 	}
 	s.ln, s.cleanup, s.ctx, s.cancel = ln, cleanup, ctx, cancel
-	s.wg.Add(1)
+	s.wg.Go(func() { s.acceptLoop(ctx, ln) })
 	s.mu.Unlock()
-	go s.acceptLoop(ctx, ln)
 	return nil
 }
 
@@ -105,7 +97,6 @@ func (s *Server) Endpoint() string {
 }
 
 func (s *Server) acceptLoop(ctx context.Context, ln net.Listener) {
-	defer s.wg.Done()
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -122,12 +113,10 @@ func (s *Server) acceptLoop(ctx context.Context, ln net.Listener) {
 		}
 		s.conns[conn] = struct{}{}
 		s.mu.Unlock()
-		s.wg.Add(1)
-		go func(c net.Conn) {
-			defer s.wg.Done()
-			defer func() { s.mu.Lock(); delete(s.conns, c); s.mu.Unlock(); _ = c.Close() }()
-			s.serveConn(ctx, c)
-		}(conn)
+		s.wg.Go(func() {
+			defer func() { s.mu.Lock(); delete(s.conns, conn); s.mu.Unlock(); _ = conn.Close() }()
+			s.serveConn(ctx, conn)
+		})
 	}
 }
 
@@ -191,14 +180,9 @@ func (s *Server) subscribeFollow(parentCtx context.Context) (*PlaybackStatus, <-
 		initial = &cp
 	}
 	if s.followCancel == nil {
-		base := s.ctx
-		if base == nil {
-			base = parentCtx
-		}
-		hubCtx, cancel := context.WithCancel(base)
+		hubCtx, cancel := context.WithCancel(pick[context.Context](s.ctx != nil, s.ctx, parentCtx))
 		s.followCancel = cancel
-		s.wg.Add(1)
-		go s.runFollowHub(hubCtx)
+		s.wg.Go(func() { s.runFollowHub(hubCtx) })
 	}
 	s.followMu.Unlock()
 	return initial, ch, func() {
@@ -213,7 +197,6 @@ func (s *Server) subscribeFollow(parentCtx context.Context) (*PlaybackStatus, <-
 }
 
 func (s *Server) runFollowHub(ctx context.Context) {
-	defer s.wg.Done()
 	ch, unsub := s.backend.SubscribeStatus(ctx)
 	defer unsub()
 	ticker := time.NewTicker(time.Second)
@@ -276,7 +259,6 @@ func (s *Server) handleFollow(ctx context.Context, conn net.Conn, enc *json.Enco
 	go func() { var buf [1]byte; _, _ = conn.Read(buf[:]); cancel() }()
 	initial, ch, unsub := s.subscribeFollow(followCtx)
 	defer unsub()
-
 	var lastSent *PlaybackStatus
 	send := func(st PlaybackStatus) bool {
 		if lastSent != nil && playbackStatusSemanticallyEqual(*lastSent, st) {
@@ -309,15 +291,11 @@ func (s *Server) dispatch(ctx context.Context, req rawRequest) Response {
 	switch req.Method {
 	case "hello":
 		caps := s.backend.Capabilities()
-		resp := s.okResponse(req.ID, HelloResult{ProtocolVersion: ProtocolVersion, AppVersion: s.backend.AppVersion(), Capabilities: caps})
+		resp := s.okResponse(req.ID, HelloResult{ProtocolVersion, s.backend.AppVersion(), caps})
 		resp.Capabilities = caps
 		return resp
 	case "status":
-		st, err := s.backend.Status(ctx)
-		if err != nil {
-			return s.errorResponse(req.ID, toAPIError(err))
-		}
-		return s.okResponse(req.ID, st)
+		return s.reply(req.ID, func() (any, error) { return s.backend.Status(ctx) })
 	case "playback.play", "playback.pause", "playback.stop", "playback.toggle", "playback.seek", "playback.seek_to", "playback.rate", "playback.volume", "playback.mute":
 		var params PlaybackCommandParams
 		if req.Method == "playback.volume" || req.Method == "playback.mute" {
@@ -333,24 +311,24 @@ func (s *Server) dispatch(ctx context.Context, req rawRequest) Response {
 		} else if len(req.Params) > 0 && string(req.Params) != "null" && json.Unmarshal(req.Params, &params) != nil {
 			return s.errorResponse(req.ID, NewError(CodeInvalidArgument, "invalid playback params"))
 		}
-		res, err := s.backend.PlaybackCommand(ctx, req.Method, params)
-		if err != nil {
-			return s.errorResponse(req.ID, toAPIError(err))
-		}
-		return s.okResponse(req.ID, res)
+		return s.reply(req.ID, func() (any, error) { return s.backend.PlaybackCommand(ctx, req.Method, params) })
 	default:
 		if s.extra != nil {
 			if data, handled, err := s.extra(ctx, req.Method, req.Params); handled {
-				if err != nil {
-					return s.errorResponse(req.ID, toAPIError(err))
-				}
-				return s.okResponse(req.ID, data)
+				return s.reply(req.ID, func() (any, error) { return data, err })
 			}
 		}
 		return s.errorResponse(req.ID, NewError(CodeUnsupported, fmt.Sprintf("unsupported method %q", req.Method)))
 	}
 }
 
+func (s *Server) reply(id string, fn func() (any, error)) Response {
+	data, err := fn()
+	if err != nil {
+		return s.errorResponse(id, toAPIError(err))
+	}
+	return s.okResponse(id, data)
+}
 func (s *Server) okResponse(id string, data any) Response {
 	raw, err := json.Marshal(data)
 	if err != nil || len(raw) > MaxResponseDataBytes {
@@ -358,7 +336,6 @@ func (s *Server) okResponse(id string, data any) Response {
 	}
 	return Response{ID: id, ProtocolVersion: ProtocolVersion, AppVersion: s.backend.AppVersion(), OK: true, Data: json.RawMessage(raw)}
 }
-
 func (s *Server) errorResponse(id string, apiErr *APIError) Response {
 	return Response{ID: id, ProtocolVersion: ProtocolVersion, AppVersion: s.backend.AppVersion(), OK: false, Error: apiErr}
 }
@@ -380,7 +357,9 @@ func toAPIError(err error) *APIError {
 	return NewError(CodeInternalError, "Radio Desktop operation failed")
 }
 
-func ptrEqual[T comparable](a, b *T) bool { return (a == nil && b == nil) || (a != nil && b != nil && *a == *b) }
+func ptrEqual[T comparable](a, b *T) bool {
+	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
+}
 
 func playbackStatusSemanticallyEqual(a, b PlaybackStatus) bool {
 	return a.State == b.State && a.Capabilities == b.Capabilities &&

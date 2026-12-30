@@ -24,7 +24,6 @@ type PodcastSubtitleCuesEvent struct {
 	Source    string                       `json:"source"`
 	Complete  bool                         `json:"complete"`
 }
-
 type PodcastSubtitleState struct {
 	Revision       uint64 `json:"revision"`
 	EpisodeID      string `json:"episodeId"`
@@ -36,7 +35,6 @@ type PodcastSubtitleState struct {
 	CueCount       int    `json:"cueCount"`
 	Error          string `json:"error,omitempty"`
 }
-
 type PodcastTranscriptSnapshot struct {
 	EpisodeID string                       `json:"episodeId"`
 	Cues      []model.PodcastTranscriptCue `json:"cues"`
@@ -55,14 +53,13 @@ var (
 )
 
 func taskFinalStage(err error) (string, string) {
-	switch {
-	case err == nil:
+	if err == nil {
 		return "done", ""
-	case errors.Is(err, context.Canceled):
-		return "cancelled", ""
-	default:
-		return "failed", err.Error()
 	}
+	if errors.Is(err, context.Canceled) {
+		return "cancelled", ""
+	}
+	return "failed", err.Error()
 }
 
 type modelTaskHooks[P any] struct {
@@ -71,7 +68,6 @@ type modelTaskHooks[P any] struct {
 	finalize    func(p *P, rev uint64, err error)
 	emit        func(P)
 }
-
 type modelTaskRunner[P any] struct {
 	active    bool
 	revision  uint64
@@ -81,10 +77,7 @@ type modelTaskRunner[P any] struct {
 	verifying int
 }
 
-func (r *modelTaskRunner[P]) run(
-	s *Service, mu *sync.Mutex, conflict func() error, hooks modelTaskHooks[P],
-	work func(context.Context, func(P)) error, async bool, onDone func(error),
-) (P, error) {
+func (r *modelTaskRunner[P]) run(s *Service, mu *sync.Mutex, conflict func() error, hooks modelTaskHooks[P], work func(context.Context, func(P)) error, async bool, onDone func(error)) (P, error) {
 	var zero P
 	if !s.beginJob() {
 		return zero, context.Canceled
@@ -103,7 +96,6 @@ func (r *modelTaskRunner[P]) run(
 	mu.Unlock()
 	s.powerChanged()
 	hooks.emit(initial)
-
 	exec := func() error {
 		defer s.workers.Done()
 		err := work(taskCtx, func(p P) {
@@ -166,30 +158,26 @@ func (r *modelTaskRunner[P]) verify(s *Service, mu *sync.Mutex, busyCheck func()
 }
 
 type subtitleController struct {
-	mu                 sync.Mutex
-	active, preparing  bool
-	revision           uint64
-	episodeID          string
-	media              model.PodcastEpisodeMedia
-	cancel             context.CancelFunc
-	doneCh             chan struct{}
-	follower           *podcast.ProgressiveFollower
-	state              PodcastSubtitleState
-	inFlightCues       []model.PodcastTranscriptCue
-	liveActive         bool
-	removing           bool
-	task               modelTaskRunner[speech.TaskProgress]
+	mu                                      sync.Mutex
+	active, preparing, liveActive, removing bool
+	revision                                uint64
+	episodeID                               string
+	media                                   model.PodcastEpisodeMedia
+	cancel                                  context.CancelFunc
+	doneCh                                  chan struct{}
+	follower                                *podcast.ProgressiveFollower
+	state                                   PodcastSubtitleState
+	inFlightCues                            []model.PodcastTranscriptCue
+	task                                    modelTaskRunner[speech.TaskProgress]
 }
 
 func newSubtitleController() *subtitleController {
 	return &subtitleController{state: PodcastSubtitleState{Status: "idle"}}
 }
-
 func (c *subtitleController) clearActiveLocked() {
 	c.active, c.preparing, c.episodeID, c.media = false, false, "", model.PodcastEpisodeMedia{}
 	c.cancel, c.doneCh, c.follower, c.inFlightCues = nil, nil, nil, nil
 }
-
 func (c *subtitleController) isSubtitleActive(episodeID string) bool {
 	if c == nil {
 		return false
@@ -198,7 +186,6 @@ func (c *subtitleController) isSubtitleActive(episodeID string) bool {
 	defer c.mu.Unlock()
 	return c.active && c.episodeID == episodeID
 }
-
 func (c *subtitleController) activeEpisodeID() string {
 	if c == nil {
 		return ""
@@ -210,7 +197,6 @@ func (c *subtitleController) activeEpisodeID() string {
 	}
 	return c.episodeID
 }
-
 func (c *subtitleController) setLiveActive(active bool) {
 	if c != nil {
 		c.mu.Lock()
@@ -218,7 +204,6 @@ func (c *subtitleController) setLiveActive(active bool) {
 		c.mu.Unlock()
 	}
 }
-
 func (c *subtitleController) hasActiveWork() bool {
 	if c == nil {
 		return false
@@ -227,7 +212,6 @@ func (c *subtitleController) hasActiveWork() bool {
 	defer c.mu.Unlock()
 	return c.active || c.task.active || c.liveActive
 }
-
 func (c *subtitleController) getState() PodcastSubtitleState {
 	if c == nil {
 		return PodcastSubtitleState{Status: "idle"}
@@ -236,7 +220,6 @@ func (c *subtitleController) getState() PodcastSubtitleState {
 	defer c.mu.Unlock()
 	return c.state
 }
-
 func (c *subtitleController) getInFlightSnapshot(episodeID string) ([]model.PodcastTranscriptCue, PodcastSubtitleState, bool) {
 	if c == nil {
 		return nil, PodcastSubtitleState{Status: "idle"}, false
@@ -248,19 +231,17 @@ func (c *subtitleController) getInFlightSnapshot(episodeID string) ([]model.Podc
 	}
 	return append([]model.PodcastTranscriptCue{}, c.inFlightCues...), c.state, true
 }
-
 func (c *subtitleController) follow(episodeID string, media model.PodcastEpisodeMedia, positionMs int64) {
 	if c == nil {
 		return
 	}
 	c.mu.Lock()
-	follower := c.follower
+	f := c.follower
 	c.mu.Unlock()
-	if follower != nil {
-		follower.Follow(episodeID, media, positionMs)
+	if f != nil {
+		f.Follow(episodeID, media, positionMs)
 	}
 }
-
 func (c *subtitleController) cancelAll() {
 	if c == nil {
 		return
@@ -275,6 +256,15 @@ func (c *subtitleController) cancelAll() {
 		tCancel()
 	}
 }
+func (c *subtitleController) speechWriteConflict() error {
+	if c.active || c.liveActive {
+		return podcast.ErrSubtitleBusy
+	}
+	if c.task.active || c.removing || c.task.verifying > 0 {
+		return speech.ErrBusy
+	}
+	return nil
+}
 
 func (s *Service) ensureSpeechManager() *speech.Manager {
 	s.mu.Lock()
@@ -284,7 +274,6 @@ func (s *Service) ensureSpeechManager() *speech.Manager {
 	}
 	return s.speechMgr
 }
-
 func (s *Service) ensureSubtitles() *subtitleController {
 	if s.subtitles != nil {
 		return s.subtitles
@@ -296,7 +285,6 @@ func (s *Service) ensureSubtitles() *subtitleController {
 	}
 	return s.subtitles
 }
-
 func (s *Service) ensureEpisodeCoordinator() *podcast.EpisodeCoordinator {
 	if s.podcastCoord != nil {
 		return s.podcastCoord
@@ -308,10 +296,8 @@ func (s *Service) ensureEpisodeCoordinator() *podcast.EpisodeCoordinator {
 	}
 	return s.podcastCoord
 }
-
 func (s *Service) isSubtitleActive(episodeID string) bool {
-	return (s.podcastCoord != nil && s.podcastCoord.IsTranscriptionActive(episodeID)) ||
-		(s.subtitles != nil && s.subtitles.isSubtitleActive(episodeID))
+	return (s.podcastCoord != nil && s.podcastCoord.IsTranscriptionActive(episodeID)) || (s.subtitles != nil && s.subtitles.isSubtitleActive(episodeID))
 }
 
 func (s *Service) speechConfig() speech.Config {
@@ -334,29 +320,14 @@ func (s *Service) speechConfig() speech.Config {
 }
 
 func (s *Service) emitSubtitleState(st PodcastSubtitleState) {
-	if s.subtitleStateHook != nil {
-		s.subtitleStateHook(st)
-	}
-	if s.ctx.Err() == nil {
-		_ = EventPodcastSubtitleState.Broadcast(st)
-	}
+	emitHooked(s.ctx, s.subtitleStateHook, EventPodcastSubtitleState, st)
 }
-
 func (s *Service) emitSubtitleCues(ev PodcastSubtitleCuesEvent) {
-	if s.subtitleCuesHook != nil {
-		s.subtitleCuesHook(ev)
-	}
-	if s.ctx.Err() == nil {
-		_ = EventPodcastSubtitleCues.Broadcast(ev)
-	}
+	emitHooked(s.ctx, s.subtitleCuesHook, EventPodcastSubtitleCues, ev)
 }
-
 func (s *Service) emitSpeechTask(p speech.TaskProgress) {
-	if s.ctx.Err() == nil {
-		_ = EventSpeechTaskProgress.Broadcast(p)
-	}
+	emitHooked(s.ctx, nil, EventSpeechTaskProgress, p)
 }
-
 func (s *Service) SpeechDoctor(ctx context.Context) speech.DoctorReport {
 	ctrl := s.ensureSubtitles()
 	ctrl.mu.Lock()
@@ -365,25 +336,17 @@ func (s *Service) SpeechDoctor(ctx context.Context) speech.DoctorReport {
 	defer func() { ctrl.mu.Lock(); ctrl.task.verifying--; ctrl.mu.Unlock() }()
 	return s.ensureSpeechManager().Doctor(ctx, s.speechConfig())
 }
-
 func (s *Service) SpeechListModels() ([]speech.ModelInfo, error) {
 	return s.ensureSpeechManager().ListModels(s.speechConfig())
 }
-func (s *Service) SpeechGetTaskProgress() speech.TaskProgress { p, _, _ := s.speechTaskSnapshot(false); return p }
-func (s *Service) SpeechCancelTask()                          { s.speechTaskSnapshot(true) }
+func (s *Service) SpeechGetTaskProgress() speech.TaskProgress {
+	p, _, _ := s.speechTaskSnapshot(false)
+	return p
+}
+func (s *Service) SpeechCancelTask() { s.speechTaskSnapshot(true) }
 func (s *Service) speechTaskSnapshot(cancel bool) (speech.TaskProgress, error, bool) {
 	ctrl := s.ensureSubtitles()
 	return ctrl.task.snapshot(&ctrl.mu, cancel)
-}
-
-func (c *subtitleController) speechWriteConflict() error {
-	if c.active || c.liveActive {
-		return podcast.ErrSubtitleBusy
-	}
-	if c.task.active || c.removing || c.task.verifying > 0 {
-		return speech.ErrBusy
-	}
-	return nil
 }
 
 type speechWork func(context.Context, func(speech.TaskProgress)) error
@@ -428,11 +391,22 @@ func (s *Service) startSpeechTask(kind, modelID string, async bool) (speech.Task
 	}, async)
 }
 
-func (s *Service) SpeechSetupRuntime() error             { _, err := s.startSpeechTask("setup", "", false); return err }
-func (s *Service) SpeechPrepare(modelID string) error    { _, err := s.startSpeechTask("prepare", modelID, false); return err }
-func (s *Service) SpeechInstallModel(modelID string) error { _, err := s.startSpeechTask("model-install", modelID, false); return err }
-func (s *Service) SpeechRemoveModel(modelID string) error { _, err := s.removeSpeechModel(modelID); return err }
-
+func (s *Service) SpeechSetupRuntime() error {
+	_, err := s.startSpeechTask("setup", "", false)
+	return err
+}
+func (s *Service) SpeechPrepare(modelID string) error {
+	_, err := s.startSpeechTask("prepare", modelID, false)
+	return err
+}
+func (s *Service) SpeechInstallModel(modelID string) error {
+	_, err := s.startSpeechTask("model-install", modelID, false)
+	return err
+}
+func (s *Service) SpeechRemoveModel(modelID string) error {
+	_, err := s.removeSpeechModel(modelID)
+	return err
+}
 func (s *Service) SpeechVerifyModel(ctx context.Context, modelID string) error {
 	ctrl := s.ensureSubtitles()
 	return ctrl.task.verify(s, &ctrl.mu, func() bool { return ctrl.removing }, speech.ErrBusy, func() error {
@@ -463,8 +437,9 @@ func (s *Service) removeSpeechModel(modelID string) (bool, error) {
 	return changed, err
 }
 
-func (s *Service) PodcastGetSubtitleState() PodcastSubtitleState { return s.ensureSubtitles().getState() }
-
+func (s *Service) PodcastGetSubtitleState() PodcastSubtitleState {
+	return s.ensureSubtitles().getState()
+}
 func (s *Service) PodcastLoadTranscriptDetailed(ctx context.Context, episodeID string) (PodcastTranscriptSnapshot, error) {
 	return s.loadTranscriptSnapshot(ctx, episodeID, false)
 }
@@ -479,7 +454,7 @@ func (s *Service) loadTranscriptSnapshot(ctx context.Context, episodeID string, 
 	}
 	ctrl := s.ensureSubtitles()
 	if inFlight, job, ok := ctrl.getInFlightSnapshot(episodeID); ok {
-		return PodcastTranscriptSnapshot{EpisodeID: episodeID, Cues: inFlight, Source: "partial", Job: job}, nil
+		return PodcastTranscriptSnapshot{episodeID, inFlight, "partial", false, job}, nil
 	}
 	coord := s.ensureEpisodeCoordinator()
 	if err := coord.TryAcquire(ep.ID, podcast.OpImport); err != nil {
@@ -501,7 +476,7 @@ func (s *Service) loadTranscriptSnapshot(ctx context.Context, episodeID string, 
 	if err != nil {
 		return PodcastTranscriptSnapshot{EpisodeID: episodeID, Job: ctrl.getState()}, err
 	}
-	return PodcastTranscriptSnapshot{EpisodeID: episodeID, Cues: res.Cues, Source: res.Source, Complete: res.Complete, Job: ctrl.getState()}, nil
+	return PodcastTranscriptSnapshot{episodeID, res.Cues, res.Source, res.Complete, ctrl.getState()}, nil
 }
 
 func (s *Service) PodcastStartTranscription(episodeID string, startPositionMs int64) (PodcastSubtitleState, error) {
@@ -535,8 +510,7 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 		if op, busy := s.isLocalAudioBusy(episodeID); busy {
 			return PodcastSubtitleState{}, s.localAudioBusyErr(op)
 		}
-		localItem = &refreshed
-		ep = refreshed.ToPodcastEpisodeDetail("Local Audio")
+		localItem, ep = &refreshed, refreshed.ToPodcastEpisodeDetail("Local Audio")
 	} else {
 		ep, err = s.store.GetPodcastEpisode(episodeID)
 	}
@@ -576,7 +550,6 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 		ctrl.mu.Unlock()
 		jobCancel()
 	}
-
 	if protectComplete {
 		if cache, found, err := podcast.CachedSearchCues(s.podcastDataDir(), ep.PodcastEpisode); err != nil {
 			releaseSlot()
@@ -588,9 +561,9 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 	}
 
 	cfg, mgr := s.speechConfig(), s.ensureSpeechManager()
-	checkFn := s.subtitleCheckFn
-	if checkFn == nil {
-		checkFn = mgr.CheckAvailable
+	checkFn := mgr.CheckAvailable
+	if s.subtitleCheckFn != nil {
+		checkFn = s.subtitleCheckFn
 	}
 	stop := context.AfterFunc(ctx, jobCancel)
 	err = checkFn(jobCtx, cfg)
@@ -608,8 +581,7 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 	if startPositionMs < 0 {
 		startPositionMs = ep.PositionMs
 	}
-	follower := podcast.NewProgressiveFollower(ep.PodcastEpisode, startPositionMs)
-	doneCh := make(chan struct{})
+	follower, doneCh := podcast.NewProgressiveFollower(ep.PodcastEpisode, startPositionMs), make(chan struct{})
 	ctrl.mu.Lock()
 	ctrl.revision++
 	initialState := PodcastSubtitleState{Revision: ctrl.revision, EpisodeID: ep.ID, EpisodeTitle: ep.Title, Status: "loading", PositionMs: follower.PositionMs()}
@@ -618,9 +590,9 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 
 	s.powerChanged()
 	s.emitSubtitleState(initialState)
-	generateFn := s.subtitleGenerateFn
-	if generateFn == nil {
-		generateFn = podcast.GenerateProgressiveTranscript
+	generateFn := podcast.GenerateProgressiveTranscript
+	if s.subtitleGenerateFn != nil {
+		generateFn = s.subtitleGenerateFn
 	}
 
 	handedOff = true
@@ -636,8 +608,7 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 		var verifyLocalFn func() error
 		if localItem != nil {
 			expected := *localItem
-			localInputPath = expected.FilePath
-			verifyLocalFn = func() error { return s.verifyLocalAudioForTranscription(ep.ID, expected) }
+			localInputPath, verifyLocalFn = expected.FilePath, func() error { return s.verifyLocalAudioForTranscription(ep.ID, expected) }
 		}
 		cues, genErr := generateFn(jobCtx, podcast.ProgressiveParams{
 			DataDir: s.podcastDataDir(), Store: s.store, SpeechConfig: cfg, SpeechManager: mgr,
@@ -660,7 +631,7 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 				if batch == nil {
 					batch = []model.PodcastTranscriptCue{}
 				}
-				s.emitSubtitleCues(PodcastSubtitleCuesEvent{EpisodeID: ep.ID, Reset: reset, Cues: batch, Source: "partial"})
+				s.emitSubtitleCues(PodcastSubtitleCuesEvent{ep.ID, reset, batch, "partial", false})
 				s.notifyTranslationCues(ep.ID, ep.Media(), reset, batch)
 				s.emitSubtitleState(st)
 			},
@@ -675,20 +646,18 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 			},
 		})
 
-		finalCuesEv := PodcastSubtitleCuesEvent{EpisodeID: ep.ID, Reset: true, Cues: cues, Source: "local-asr", Complete: true}
+		finalCuesEv := PodcastSubtitleCuesEvent{ep.ID, true, cues, "local-asr", true}
 		if genErr != nil || len(cues) == 0 {
 			latestEp := ep.PodcastEpisode
 			if refreshed, rerr := s.lookupAudioEpisodeReadOnly(ep.ID); rerr == nil {
 				latestEp = refreshed
 			}
 			restored, ok := podcast.LoadCachedOrPartialTranscript(s.podcastDataDir(), latestEp)
-			restoredCues := restored.Cues
-			if !ok || restoredCues == nil {
-				restoredCues = []model.PodcastTranscriptCue{}
+			if !ok || restored.Cues == nil {
+				restored.Cues = []model.PodcastTranscriptCue{}
 			}
-			finalCuesEv = PodcastSubtitleCuesEvent{EpisodeID: ep.ID, Reset: true, Cues: restoredCues, Source: restored.Source, Complete: restored.Complete}
+			finalCuesEv = PodcastSubtitleCuesEvent{ep.ID, true, restored.Cues, restored.Source, restored.Complete}
 		}
-
 		if localItem == nil || (!errors.Is(genErr, podcast.ErrSubtitleChanged) && s.verifyLocalAudioForTranscription(ep.ID, *localItem) == nil) {
 			s.emitSubtitleCues(finalCuesEv)
 			s.notifyTranslationCues(ep.ID, ep.Media(), true, finalCuesEv.Cues)
@@ -708,7 +677,6 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 		ctrl.state = final
 		ctrl.clearActiveLocked()
 		ctrl.mu.Unlock()
-
 		s.emitSubtitleState(final)
 		s.powerChanged()
 		if s.podcastMgr != nil {
@@ -722,8 +690,14 @@ func (s *Service) PodcastCancelTranscription(episodeID string) error {
 	_, err := s.cancelTranscription(episodeID)
 	return err
 }
-
 func (s *Service) cancelTranscription(episodeID string) (bool, error) {
+	return s.cancelSubtitles(episodeID, false)
+}
+func (s *Service) cancelAndWaitTranscription(episodeID string) {
+	_, _ = s.cancelSubtitles(episodeID, true)
+}
+
+func (s *Service) cancelSubtitles(episodeID string, wait bool) (bool, error) {
 	ctrl := s.ensureSubtitles()
 	ctrl.mu.Lock()
 	if !ctrl.active {
@@ -734,36 +708,16 @@ func (s *Service) cancelTranscription(episodeID string) (bool, error) {
 		ctrl.mu.Unlock()
 		return false, podcast.ErrSubtitleBusy
 	}
-	cancel := ctrl.cancel
-	ctrl.cancel = nil
-	ctrl.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	return cancel != nil, nil
-}
-
-func (s *Service) cancelAndWaitTranscription(episodeID string) {
-	ctrl := s.ensureSubtitles()
-	ctrl.mu.Lock()
-	if !ctrl.active || (episodeID != "" && ctrl.episodeID != episodeID) {
-		ctrl.mu.Unlock()
-		return
-	}
 	cancel, doneCh := ctrl.cancel, ctrl.doneCh
 	ctrl.cancel = nil
 	ctrl.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
-	if doneCh != nil {
-		timer := time.NewTimer(5 * time.Second)
-		defer timer.Stop()
-		select {
-		case <-doneCh:
-		case <-timer.C:
-		}
+	if wait {
+		waitDone(doneCh, 5*time.Second)
 	}
+	return cancel != nil, nil
 }
 
 func (s *Service) PodcastSubtitleFollow(episodeID string, positionMs int64) {
@@ -798,7 +752,6 @@ func sanitizeExportName(title string) string {
 	}
 	return "subtitles"
 }
-
 func insertSortedCues(dst, incoming []model.PodcastTranscriptCue) []model.PodcastTranscriptCue {
 	return podcast.MergeSortedCues(dst, incoming)
 }

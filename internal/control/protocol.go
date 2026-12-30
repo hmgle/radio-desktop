@@ -57,11 +57,9 @@ type Transport interface {
 	Dial(ctx context.Context) (net.Conn, error)
 }
 
-type Identity struct {
-	Identifier, Name string
-}
+type Identity struct{ Identifier, Name string }
 
-func DefaultIdentity() Identity { return Identity{Identifier: DefaultAppIdentifier, Name: DefaultAppName} }
+func DefaultIdentity() Identity { return Identity{DefaultAppIdentifier, DefaultAppName} }
 
 type DispatchMode string
 
@@ -81,13 +79,8 @@ func ShouldDispatch(args []string) (DispatchMode, []string) {
 		}
 		return DispatchCTL, args[1:]
 	}
-	if len(args) >= 2 {
-		if args[1] == "ctl" {
-			return DispatchCTL, args[2:]
-		}
-		if args[1] == "mcp" {
-			return DispatchMCP, args[2:]
-		}
+	if len(args) >= 2 && (args[1] == "ctl" || args[1] == "mcp") {
+		return DispatchMode(args[1]), args[2:]
 	}
 	return DispatchNone, nil
 }
@@ -252,7 +245,9 @@ type SearchParams struct {
 	Offset int    `json:"offset,omitempty"`
 }
 
-type FavoriteMutationParams struct{ StationUUID string `json:"stationUuid"` }
+type FavoriteMutationParams struct {
+	StationUUID string `json:"stationUuid"`
+}
 type FavoriteMutationResult struct {
 	StationUUID string `json:"stationUuid"`
 	Favorite    bool   `json:"favorite"`
@@ -266,7 +261,6 @@ type QueueMutationResult struct {
 	Action    string `json:"action"`
 	Total     int    `json:"total"`
 }
-
 type DownloadSummary struct {
 	EpisodeID        string `json:"episodeId"`
 	FeedID           string `json:"feedId,omitempty"`
@@ -279,27 +273,24 @@ type DownloadSummary struct {
 	OfflineAvailable bool   `json:"offlineAvailable"`
 	Error            string `json:"error,omitempty"`
 }
-
 type DownloadPage struct {
 	PageMeta
 	Items []DownloadSummary `json:"items"`
 }
-
 type DownloadListParams struct {
 	State  string `json:"state,omitempty"`
 	Limit  int    `json:"limit,omitempty"`
 	Offset int    `json:"offset,omitempty"`
 }
-
-type DownloadEpisodeParams struct{ EpisodeID string `json:"episodeId"` }
-
+type DownloadEpisodeParams struct {
+	EpisodeID string `json:"episodeId"`
+}
 type DownloadMutationResult struct {
 	EpisodeID string          `json:"episodeId"`
 	Action    string          `json:"action"`
 	Changed   bool            `json:"changed"`
 	Download  DownloadSummary `json:"download"`
 }
-
 type TranscriptQueryParams struct {
 	EpisodeID string `json:"episodeId,omitempty"`
 	FromMs    *int64 `json:"fromMs,omitempty"`
@@ -360,6 +351,8 @@ func SanitizeDownloadError(raw string) string {
 	return "download failed"
 }
 
+const maxDurationSec = 365 * 24 * 3600
+
 func ParseSignedOffsetMs(raw string) (int64, error) {
 	s := strings.TrimSpace(raw)
 	if len(s) < 2 || (s[0] != '+' && s[0] != '-') {
@@ -380,13 +373,11 @@ func ParsePositionMs(raw string) (int64, error) {
 	if s == "" || s[0] == '-' || s[0] == '+' {
 		return 0, invalidArgument(fmt.Sprintf("invalid absolute position %q", raw))
 	}
-	var ms int64
-	var err error
+	fn := parseUnsignedDurationMs
 	if strings.Contains(s, ":") {
-		ms, err = parseColonTimestampMs(s)
-	} else {
-		ms, err = parseUnsignedDurationMs(s)
+		fn = parseColonTimestampMs
 	}
+	ms, err := fn(s)
 	if err != nil {
 		return 0, invalidArgument(fmt.Sprintf("invalid position %q: %v", raw, err))
 	}
@@ -397,15 +388,26 @@ func parseUnsignedDurationMs(s string) (int64, error) {
 	if s == "" {
 		return 0, errors.New("empty duration")
 	}
-	if isPlainNumber(s) {
+	dots, digits, plain := 0, 0, true
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c >= '0' && c <= '9' {
+			digits++
+		} else if c == '.' && dots == 0 {
+			dots++
+		} else {
+			plain = false
+			break
+		}
+	}
+	if plain && digits > 0 {
 		sec, err := strconv.ParseFloat(s, 64)
-		if err != nil || math.IsNaN(sec) || math.IsInf(sec, 0) || sec < 0 || sec > 365*24*3600 {
+		if err != nil || math.IsNaN(sec) || math.IsInf(sec, 0) || sec < 0 || sec > maxDurationSec {
 			return 0, errors.New("out of range")
 		}
 		return int64(math.Round(sec * 1000)), nil
 	}
 	d, err := time.ParseDuration(s)
-	if err != nil || d < 0 || d > 365*24*time.Hour {
+	if err != nil || d < 0 || d > maxDurationSec*time.Second {
 		return 0, errors.New("expected seconds or Go duration")
 	}
 	return d.Milliseconds(), nil
@@ -417,42 +419,27 @@ func parseColonTimestampMs(s string) (int64, error) {
 		return 0, errors.New("expected MM:SS or HH:MM:SS")
 	}
 	var hours, mins int64
-	secIdx := len(parts) - 1
+	var err error
 	if len(parts) == 2 {
-		m, err := strconv.ParseInt(parts[0], 10, 64)
-		if err != nil || m < 0 || m > 365*24*60 {
+		mins, err = strconv.ParseInt(parts[0], 10, 64)
+		if err != nil || mins < 0 || mins > 365*24*60 {
 			return 0, errors.New("invalid minutes")
 		}
-		mins = m
 	} else {
-		h, err := strconv.ParseInt(parts[0], 10, 64)
-		m, merr := strconv.ParseInt(parts[1], 10, 64)
-		if err != nil || h < 0 || h > 9999 || merr != nil || m < 0 || m >= 60 {
+		var merr error
+		hours, err = strconv.ParseInt(parts[0], 10, 64)
+		mins, merr = strconv.ParseInt(parts[1], 10, 64)
+		if err != nil || hours < 0 || hours > 9999 || merr != nil || mins < 0 || mins >= 60 {
 			return 0, errors.New("invalid hours or minutes")
 		}
-		hours, mins = h, m
 	}
-	sec, err := strconv.ParseFloat(parts[secIdx], 64)
+	sec, err := strconv.ParseFloat(parts[len(parts)-1], 64)
 	if err != nil || math.IsNaN(sec) || math.IsInf(sec, 0) || sec < 0 || sec >= 60 {
 		return 0, errors.New("invalid seconds")
 	}
 	totalSec := float64(hours*3600+mins*60) + sec
-	if totalSec > 365*24*3600 {
+	if totalSec > maxDurationSec {
 		return 0, errors.New("out of range")
 	}
 	return int64(math.Round(totalSec * 1000)), nil
-}
-
-func isPlainNumber(s string) bool {
-	dots, digits := 0, 0
-	for i := 0; i < len(s); i++ {
-		if c := s[i]; c >= '0' && c <= '9' {
-			digits++
-		} else if c == '.' && dots == 0 {
-			dots++
-		} else {
-			return false
-		}
-	}
-	return digits > 0
 }

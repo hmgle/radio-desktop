@@ -58,7 +58,7 @@ func (c *Client) acquireConn(ctx context.Context) (*pooledConn, bool, error) {
 	}
 	enc := json.NewEncoder(conn)
 	enc.SetEscapeHTML(false)
-	return &pooledConn{conn: conn, reader: bufio.NewReaderSize(conn, 8192), enc: enc}, false, nil
+	return &pooledConn{conn, bufio.NewReaderSize(conn, 8192), enc}, false, nil
 }
 
 func (c *Client) releaseConn(pc *pooledConn) {
@@ -84,7 +84,7 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) (
 	req := Request{ID: fmt.Sprintf("req-%d", c.seq.Add(1)), ProtocolVersion: ProtocolVersion, Method: method, Params: params}
 
 	var line []byte
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := range 2 {
 		pc, reused, err := c.acquireConn(ctx)
 		if err != nil {
 			return Response{}, err
@@ -153,8 +153,7 @@ func (c *Client) FollowStatus(ctx context.Context, onStatus func(PlaybackStatus)
 		return err
 	}
 	defer conn.Close()
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
+	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
 
 	enc := json.NewEncoder(conn)
 	enc.SetEscapeHTML(false)

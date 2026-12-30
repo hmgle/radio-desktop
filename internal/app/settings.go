@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -17,7 +18,6 @@ import (
 	"radio-desktop/internal/translate"
 )
 
-// Settings contains the listener's persistent preferences.
 type Settings struct {
 	Language                     string  `json:"language"`
 	Appearance                   string  `json:"appearance"`
@@ -65,7 +65,6 @@ type Settings struct {
 }
 
 type SettingsPatch = model.SettingsPatch
-
 type savedSettings struct {
 	Version int `json:"version"`
 	Settings
@@ -78,17 +77,14 @@ var (
 
 func defaultSettings() Settings {
 	return Settings{
-		Language: "system", Appearance: "system", Resume: "selection", AutoSyncDays: 7,
-		CloseBehavior: "hide", PlaybackAnimations: true, ProxyMode: "auto",
-		PodcastRefreshHours: 6, PodcastSpeed: 1.0,
+		Language: "system", Appearance: "system", Resume: "selection", AutoSyncDays: 7, CloseBehavior: "hide",
+		PlaybackAnimations: true, ProxyMode: "auto", PodcastRefreshHours: 6, PodcastSpeed: 1.0,
 		SubtitleModel: speech.DefaultModelID, SubtitleLanguage: speech.DefaultLanguage,
 		SubtitleMaxSegmentSecs: speech.DefaultMaxSegmentSecs, SubtitleVADProfile: speech.DefaultVADProfile,
 		SubtitleUvPath: "uv", SubtitleFfmpegPath: "ffmpeg", SubtitleFontSize: 14, SubtitleFontFamily: "system",
 		SubtitleTranslationMode: translate.ModeOff, SubtitleTranslationDirection: translate.DirectionAuto,
-		CaptionOverlayFontSize: 28, CaptionOverlayOpacity: 90,
-		CaptionOverlayBackground: "translucent", CaptionOverlayLines: "currentNext",
-		ZenFontScale: 100, LiveSubtitleDelaySecs: liveaudio.DefaultDelaySecs,
-		LiveSubtitlePauseBufferSecs: liveaudio.DefaultPauseBufferSecs,
+		CaptionOverlayFontSize: 28, CaptionOverlayOpacity: 90, CaptionOverlayBackground: "translucent", CaptionOverlayLines: "currentNext",
+		ZenFontScale: 100, LiveSubtitleDelaySecs: liveaudio.DefaultDelaySecs, LiveSubtitlePauseBufferSecs: liveaudio.DefaultPauseBufferSecs,
 	}
 }
 
@@ -119,9 +115,7 @@ func loadSettings(st *store.Store) Settings {
 	if saved.LiveSubtitleModel == "sensevoice-small-yue-int8" {
 		saved.LiveSubtitleModel = speech.DefaultModelID
 	}
-	if strings.TrimSpace(saved.SubtitleVADProfile) == "" {
-		saved.SubtitleVADProfile = speech.DefaultVADProfile
-	}
+	saved.SubtitleVADProfile = orStr(strings.TrimSpace(saved.SubtitleVADProfile), speech.DefaultVADProfile)
 	if saved.LiveSubtitleDelaySecs == 0 {
 		saved.LiveSubtitleDelaySecs = liveaudio.DefaultDelaySecs
 	}
@@ -135,15 +129,6 @@ func loadSettings(st *store.Store) Settings {
 	return saved.Settings
 }
 
-func inSet(v string, allowed ...string) bool {
-	for _, a := range allowed {
-		if v == a {
-			return true
-		}
-	}
-	return false
-}
-
 func inRange(v, lo, hi int) bool { return v >= lo && v <= hi }
 
 func (v Settings) validate() error {
@@ -152,26 +137,19 @@ func (v Settings) validate() error {
 			return errInvalidSettings
 		}
 	}
-	if !inSet(v.Language, "system", "en", "zh-CN") ||
-		!inSet(v.Appearance, "system", "light", "dark") ||
-		!inSet(v.Resume, "off", "selection", "play") ||
-		!inSet(v.CloseBehavior, "hide", "quit") ||
-		!inSet(v.SubtitleFontFamily, "system", "serif", "mono") ||
-		!inSet(v.CaptionOverlayBackground, "none", "translucent", "solid") ||
-		!inSet(v.CaptionOverlayLines, "current", "currentNext", "prevCurrent") ||
-		!inRange(v.AutoSyncDays, 0, 365) ||
-		!inRange(v.PodcastRefreshHours, 0, 168) ||
-		!inRange(v.PodcastMaxStorageMB, 0, 1_048_576) ||
-		!inRange(v.SubtitleThreads, 0, speech.MaxThreads) ||
-		!inRange(v.SubtitleMaxSegmentSecs, speech.MinSegmentSecs, speech.MaxSegmentSecs) ||
-		!inRange(v.SubtitleFontSize, 12, 24) ||
-		!inRange(v.CaptionOverlayFontSize, 16, 64) ||
-		!inRange(v.CaptionOverlayOpacity, 20, 100) ||
-		!inRange(v.ZenFontScale, 75, 200) ||
-		!inRange(v.LiveSubtitleDelaySecs, liveaudio.MinDelaySecs, liveaudio.MaxDelaySecs) ||
+	if !slices.Contains([]string{"system", "en", "zh-CN"}, v.Language) ||
+		!slices.Contains([]string{"system", "light", "dark"}, v.Appearance) ||
+		!slices.Contains([]string{"off", "selection", "play"}, v.Resume) ||
+		!slices.Contains([]string{"hide", "quit"}, v.CloseBehavior) ||
+		!slices.Contains([]string{"system", "serif", "mono"}, v.SubtitleFontFamily) ||
+		!slices.Contains([]string{"none", "translucent", "solid"}, v.CaptionOverlayBackground) ||
+		!slices.Contains([]string{"current", "currentNext", "prevCurrent"}, v.CaptionOverlayLines) ||
+		!inRange(v.AutoSyncDays, 0, 365) || !inRange(v.PodcastRefreshHours, 0, 168) || !inRange(v.PodcastMaxStorageMB, 0, 1_048_576) ||
+		!inRange(v.SubtitleThreads, 0, speech.MaxThreads) || !inRange(v.SubtitleMaxSegmentSecs, speech.MinSegmentSecs, speech.MaxSegmentSecs) ||
+		!inRange(v.SubtitleFontSize, 12, 24) || !inRange(v.CaptionOverlayFontSize, 16, 64) || !inRange(v.CaptionOverlayOpacity, 20, 100) ||
+		!inRange(v.ZenFontScale, 75, 200) || !inRange(v.LiveSubtitleDelaySecs, liveaudio.MinDelaySecs, liveaudio.MaxDelaySecs) ||
 		!inRange(v.LiveSubtitlePauseBufferSecs, liveaudio.MinPauseBufferSecs, liveaudio.MaxPauseBufferSecs) ||
-		!model.ValidPodcastSpeed(v.PodcastSpeed) ||
-		len(v.CaptionOverlayToggleShortcut) > 64 || len(v.CaptionOverlayLockShortcut) > 64 {
+		!model.ValidPodcastSpeed(v.PodcastSpeed) || len(v.CaptionOverlayToggleShortcut) > 64 || len(v.CaptionOverlayLockShortcut) > 64 {
 		return errInvalidSettings
 	}
 	if v.PodcastCountry != "" {
@@ -179,14 +157,10 @@ func (v Settings) validate() error {
 			return errInvalidSettings
 		}
 	}
-	if speech.ValidateModel(v.SubtitleModel) != nil ||
-		(v.LiveSubtitleModel != "" && speech.ValidateModel(v.LiveSubtitleModel) != nil) ||
-		speech.ValidateLanguage(v.SubtitleModel, v.SubtitleLanguage) != nil ||
-		v.SubtitleVADProfile == "" ||
-		speech.ValidateVADProfile(v.SubtitleVADProfile) != nil ||
-		speech.ValidateMirrorURL(v.SubtitleModelMirror) != nil ||
-		!translate.ValidateMode(v.SubtitleTranslationMode) ||
-		!translate.ValidateDirection(v.SubtitleTranslationDirection) ||
+	if speech.ValidateModel(v.SubtitleModel) != nil || (v.LiveSubtitleModel != "" && speech.ValidateModel(v.LiveSubtitleModel) != nil) ||
+		speech.ValidateLanguage(v.SubtitleModel, v.SubtitleLanguage) != nil || v.SubtitleVADProfile == "" ||
+		speech.ValidateVADProfile(v.SubtitleVADProfile) != nil || speech.ValidateMirrorURL(v.SubtitleModelMirror) != nil ||
+		!translate.ValidateMode(v.SubtitleTranslationMode) || !translate.ValidateDirection(v.SubtitleTranslationDirection) ||
 		translate.ValidateMirror(v.TranslationModelMirror) != nil {
 		return errInvalidSettings
 	}
@@ -194,19 +168,17 @@ func (v Settings) validate() error {
 }
 
 type settingsFieldMap struct {
-	patchIdx    int
-	settingsIdx int
-	trim        bool
-	fallback    string
+	patchIdx, settingsIdx int
+	trim                  bool
+	fallback              string
 }
 
 var settingsPatchFields = func() []settingsFieldMap {
 	pt, st := reflect.TypeFor[SettingsPatch](), reflect.TypeFor[Settings]()
 	trimDefaults := map[string]string{
 		"ProxyURL": "", "PodcastDownloadDir": "", "SubtitleModel": "", "SubtitleLanguage": "",
-		"SubtitleVADProfile": speech.DefaultVADProfile, "SubtitleModelMirror": "",
-		"SubtitleUvPath": "uv", "SubtitleFfmpegPath": "ffmpeg", "SubtitleFontFamily": "",
-		"SubtitleTranslationMode": translate.ModeOff, "SubtitleTranslationDirection": translate.DirectionAuto,
+		"SubtitleVADProfile": speech.DefaultVADProfile, "SubtitleModelMirror": "", "SubtitleUvPath": "uv", "SubtitleFfmpegPath": "ffmpeg",
+		"SubtitleFontFamily": "", "SubtitleTranslationMode": translate.ModeOff, "SubtitleTranslationDirection": translate.DirectionAuto,
 		"TranslationModelMirror": "", "CaptionOverlayBackground": "", "CaptionOverlayLines": "",
 		"CaptionOverlayToggleShortcut": "", "CaptionOverlayLockShortcut": "", "LiveSubtitleModel": "",
 	}
@@ -218,26 +190,22 @@ var settingsPatchFields = func() []settingsFieldMap {
 			panic("settings patch field mismatch: " + pf.Name)
 		}
 		fb, trim := trimDefaults[pf.Name]
-		out = append(out, settingsFieldMap{patchIdx: i, settingsIdx: sf.Index[0], trim: trim, fallback: fb})
+		out = append(out, settingsFieldMap{i, sf.Index[0], trim, fb})
 	}
 	return out
 }()
 
-// GetSettings returns the current persisted settings lock-free via atomic.Pointer.
 func (s *Service) GetSettings() Settings {
 	if p := s.settingsPtr.Load(); p != nil {
 		return *p
 	}
 	return s.settings
 }
-
 func (s *Service) storeSettings(v Settings) {
 	s.settings = v
 	cp := v
 	s.settingsPtr.Store(&cp)
 }
-
-// UpdateSettings persists a validated patch before publishing it.
 func (s *Service) UpdateSettings(p SettingsPatch) (Settings, error) {
 	_, next, err := s.updateSettings(p)
 	return next, err
@@ -253,14 +221,12 @@ func (s *Service) updateSettings(p SettingsPatch) (Settings, Settings, error) {
 	}
 	s.settingsPending = append(s.settingsPending, next)
 	if len(s.settingsPending) == 1 {
-		prev := before
-		for len(s.settingsPending) > 0 {
-			current := s.settingsPending[0]
+		for prev := before; len(s.settingsPending) > 0; {
+			cur := s.settingsPending[0]
 			s.settingsMu.Unlock()
-			s.notifySettings(prev, current)
+			s.notifySettings(prev, cur)
 			s.settingsMu.Lock()
-			s.settingsPending = s.settingsPending[1:]
-			prev = current
+			s.settingsPending, prev = s.settingsPending[1:], cur
 		}
 		s.settingsPending = nil
 	}
@@ -269,25 +235,16 @@ func (s *Service) updateSettings(p SettingsPatch) (Settings, Settings, error) {
 }
 
 func (s *Service) persistSettingsLocked(p SettingsPatch) (Settings, error) {
-	before := s.settings
-	next := before
-	pv := reflect.ValueOf(&p).Elem()
-	nv := reflect.ValueOf(&next).Elem()
+	before, next := s.settings, s.settings
+	pv, nv := reflect.ValueOf(&p).Elem(), reflect.ValueOf(&next).Elem()
 	for _, fm := range settingsPatchFields {
-		src := pv.Field(fm.patchIdx)
-		if src.IsNil() {
-			continue
-		}
-		dst := nv.Field(fm.settingsIdx)
-		val := src.Elem()
-		if fm.trim {
-			if trimmed := strings.TrimSpace(val.String()); trimmed != "" {
-				dst.SetString(trimmed)
+		if src := pv.Field(fm.patchIdx); !src.IsNil() {
+			dst, val := nv.Field(fm.settingsIdx), src.Elem()
+			if fm.trim {
+				dst.SetString(orStr(strings.TrimSpace(val.String()), fm.fallback))
 			} else {
-				dst.SetString(fm.fallback)
+				dst.Set(val)
 			}
-		} else {
-			dst.Set(val)
 		}
 	}
 	if p.PodcastCountry != nil {
@@ -296,13 +253,13 @@ func (s *Service) persistSettingsLocked(p SettingsPatch) (Settings, error) {
 	if p.SubtitleModel != nil && p.SubtitleLanguage == nil && next.SubtitleModel == "qwen3-asr-0.6b-int8" {
 		next.SubtitleLanguage = "auto"
 	}
-	if err := next.validate(); err != nil {
+	if next.validate() != nil {
 		return before, errInvalidSettings
 	}
 	if next == before {
 		return next, nil
 	}
-	raw, err := json.Marshal(savedSettings{Version: 1, Settings: next})
+	raw, err := json.Marshal(savedSettings{1, next})
 	if err != nil {
 		return before, err
 	}
