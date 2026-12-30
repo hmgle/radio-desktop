@@ -1045,6 +1045,39 @@ func TestControlStatusFollowReceivesVolumeMutedWithoutPolling(t *testing.T) {
 		t.Fatalf("backendStatusSnapshot did not cache volume/muted: %+v", snap)
 	}
 
+	// A rapid volume drag should deliver only the last value.
+	for _, volume := range []int{60, 50, 42} {
+		if err := svc.SetLiveSubtitleVolume(volume, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case ev := <-events:
+		if ev.Volume == nil || *ev.Volume != 42 {
+			t.Fatalf("expected final volume 42, got %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for coalesced volume")
+	}
+
+	// The next event should be the paused UI seek, without resuming playback.
+	vol, pos, kind := 42, int64(60_000), "podcast"
+	svc.RespondControlRequest(ControlFrontendResponse{
+		OK: true,
+		Status: &control.PlaybackStatus{
+			MediaKind: &kind, State: "paused", PositionMs: &pos,
+			Volume: &vol, Muted: &pushMuted, Source: "frontend",
+		},
+	})
+	select {
+	case ev := <-events:
+		if ev.State != "paused" || ev.PositionMs == nil || *ev.PositionMs != pos {
+			t.Fatalf("expected paused seek to 60000ms, got %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for paused seek")
+	}
+
 	// Verify zero polling happened while paused/idle (only the single initial status request).
 	if got := statusDispatches.Load(); got != 1 {
 		t.Fatalf("expected exactly 1 frontend status dispatch (zero polling while paused), got %d", got)

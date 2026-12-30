@@ -269,9 +269,10 @@ function runPodcastSeek(get: () => RadioState, op: () => void) {
   if (!s.podcastEphemeral) usePodcast.getState().followSubtitlePosition(s.episode.id, targetMs);
   if (isPendingSeekState(s.playState)) {
     setPendingPodcastSeek(s.playState !== "idle" || targetMs < Math.round(player.durationSec() * 1000) ? { episodeId: s.episode.id, positionMs: targetMs } : null);
-    return;
+  } else {
+    void s.flushPodcastProgress(false);
   }
-  void s.flushPodcastProgress(false);
+  pushControlStatus();
 }
 
 function applyFavoriteState(uuid: string, favorite: boolean, save: { desired: boolean }) {

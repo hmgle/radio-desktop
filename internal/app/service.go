@@ -653,7 +653,7 @@ func (s *Service) SetVolume(volume int) error {
 	s.volume, s.volumeKnown = clamped, true
 	s.mu.Unlock()
 	if changed {
-		s.notifyControlStatus()
+		s.scheduleVolumeControlStatus()
 	}
 	return nil
 }

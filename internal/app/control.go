@@ -60,6 +60,7 @@ type controlBridge struct {
 	pending    map[string]pendingControl
 	subs       map[uint64]chan control.PlaybackStatus
 	subID      uint64
+	volTimer   *time.Timer
 	lastStatus *control.PlaybackStatus
 	dispatchFn func(ControlFrontendRequest) error
 }
@@ -221,6 +222,9 @@ func (s *Service) callFrontendOrFallback(ctx context.Context, req ControlFronten
 	}
 	return nil
 }
+
+const controlVolumeBroadcastDelay = 75 * time.Millisecond
+
 func (s *Service) notifyControlStatus() {
 	b := s.ensureControl()
 	b.subMu.Lock()
@@ -230,13 +234,49 @@ func (s *Service) notifyControlStatus() {
 		s.broadcastControlStatus(s.backendStatusSnapshot())
 	}
 }
+
+func (s *Service) scheduleVolumeControlStatus() {
+	b := s.ensureControl()
+	b.subMu.Lock()
+	defer b.subMu.Unlock()
+	if len(b.subs) == 0 || s.ctx.Err() != nil {
+		return
+	}
+	// Reuse a timer only when its callback hasn't started. An expired
+	// callback must not clear a newer timer or replace a frontend push.
+	if b.volTimer != nil && b.volTimer.Stop() {
+		b.volTimer.Reset(controlVolumeBroadcastDelay)
+		return
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(controlVolumeBroadcastDelay, func() {
+		st := s.backendStatusSnapshot()
+		b.subMu.Lock()
+		defer b.subMu.Unlock()
+		if b.volTimer != timer || s.ctx.Err() != nil {
+			return
+		}
+		b.volTimer = nil
+		b.broadcastLocked(st)
+	})
+	b.volTimer = timer
+}
+
 func (s *Service) broadcastControlStatus(st control.PlaybackStatus) {
 	b := s.ensureControl()
 	b.subMu.Lock()
+	defer b.subMu.Unlock()
+	b.broadcastLocked(st)
+}
+
+func (b *controlBridge) broadcastLocked(st control.PlaybackStatus) {
+	if b.volTimer != nil {
+		b.volTimer.Stop()
+		b.volTimer = nil
+	}
 	for _, ch := range b.subs {
 		sendLatest(ch, st)
 	}
-	b.subMu.Unlock()
 }
 func nonEmptyPtr(v string) *string {
 	if v == "" {
@@ -323,7 +363,17 @@ func (b *serviceControlBackend) SubscribeStatus(ctx context.Context) (<-chan con
 	cb.subs[id] = ch
 	cb.subMu.Unlock()
 	var once sync.Once
-	unsub := func() { once.Do(func() { cb.subMu.Lock(); delete(cb.subs, id); cb.subMu.Unlock() }) }
+	unsub := func() {
+		once.Do(func() {
+			cb.subMu.Lock()
+			delete(cb.subs, id)
+			if len(cb.subs) == 0 && cb.volTimer != nil {
+				cb.volTimer.Stop()
+				cb.volTimer = nil
+			}
+			cb.subMu.Unlock()
+		})
+	}
 	go func() { <-ctx.Done(); unsub() }()
 	return ch, unsub
 }

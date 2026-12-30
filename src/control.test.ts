@@ -531,7 +531,7 @@ describe("frontend control IPC handler", () => {
     expect(resRestore.status?.muted).toBe(false);
   });
 
-  it("pushes unsolicited control status on UI mute, rate, and coalesced volume changes once ready", async () => {
+  it("pushes control status on UI mute, rate, paused seek, and coalesced volume changes once ready", async () => {
     vi.useFakeTimers();
     try {
       const { useRadio } = await import("./store");
@@ -577,6 +577,30 @@ describe("frontend control IPC handler", () => {
           requestId: "",
           ok: true,
           status: expect.objectContaining({ rate: 1.75 }),
+        }),
+      );
+
+      // Immediate push on paused UI seek (seekPodcast & skipPodcast).
+      useRadio.setState({ mediaKind: "podcast", episode: sampleEpisode, playState: "paused", sessionId: 42 });
+      currentTime = 10;
+      vi.mocked(Service.respondControlRequest).mockClear();
+      useRadio.getState().seekPodcast(60);
+      expect(Service.respondControlRequest).toHaveBeenCalledTimes(1);
+      expect(Service.respondControlRequest).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          requestId: "",
+          ok: true,
+          status: expect.objectContaining({ state: "paused", positionMs: 60_000 }),
+        }),
+      );
+      vi.mocked(Service.respondControlRequest).mockClear();
+      useRadio.getState().skipPodcast(15);
+      expect(Service.respondControlRequest).toHaveBeenCalledTimes(1);
+      expect(Service.respondControlRequest).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          requestId: "",
+          ok: true,
+          status: expect.objectContaining({ state: "paused", positionMs: 75_000 }),
         }),
       );
 

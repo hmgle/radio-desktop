@@ -196,7 +196,7 @@ func (s *Service) SetLiveSubtitleVolume(volume int, muted bool) error {
 	s.muted, s.mutedKnown = muted, true
 	s.mu.Unlock()
 	if changed {
-		s.notifyControlStatus()
+		s.scheduleVolumeControlStatus()
 	}
 	return nil
 }
