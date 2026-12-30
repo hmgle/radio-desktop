@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -851,6 +852,99 @@ func TestCacheIncrementalDeltaAppendCompactionAndRecovery(t *testing.T) {
 	}
 	if _, err := os.Stat(deltaPath); !os.IsNotExist(err) {
 		t.Fatalf("delta sidecar not removed")
+	}
+}
+
+func TestCacheGenerationRejectsStaleDeltaOnIdenticalCanonicalContent(t *testing.T) {
+	dataDir := t.TempDir()
+	epMedia := model.PodcastEpisodeMedia{URL: "https://cdn.example/gen.mp3", Bytes: 2048, DurationMs: 60_000}
+	deltaPath := deltaCachePath(CachePath(dataDir, "ep-gen", PackEnZh))
+
+	// 1. Canonical {A}
+	if err := SaveCache(dataDir, "ep-gen", PackEnZh, epMedia, map[string]string{"A": "甲"}); err != nil {
+		t.Fatal(err)
+	}
+	// 2. Delta append {A, B}
+	if err := SaveCache(dataDir, "ep-gen", PackEnZh, epMedia, map[string]string{"A": "甲", "B": "乙"}); err != nil {
+		t.Fatal(err)
+	}
+	oldDelta, err := os.ReadFile(deltaPath)
+	if err != nil {
+		t.Fatalf("expected delta file: %v", err)
+	}
+	// 3. Delete B -> rewrites canonical with identical Entries {A}, but a new Generation.
+	if err := SaveCache(dataDir, "ep-gen", PackEnZh, epMedia, map[string]string{"A": "甲"}); err != nil {
+		t.Fatal(err)
+	}
+	// 4. Simulate crash before delta unlink by putting the old .delta back on disk.
+	if err := os.WriteFile(deltaPath, oldDelta, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := LoadCache(dataDir, "ep-gen", PackEnZh, epMedia)
+	if err != nil || !ok {
+		t.Fatalf("LoadCache: ok=%v err=%v", ok, err)
+	}
+	if got["A"] != "甲" || got["B"] != "" || len(got) != 1 {
+		t.Fatalf("stale delta resurrected deleted B on identical canonical content: %+v", got)
+	}
+}
+
+func TestCacheConcurrentLoadAndSaveCompactionConsistency(t *testing.T) {
+	dataDir := t.TempDir()
+	epMedia := model.PodcastEpisodeMedia{URL: "https://cdn.example/conc.mp3", Bytes: 4096, DurationMs: 120_000}
+
+	// Seed baseline with persisted key "A" and "B" (B in delta).
+	entries := map[string]string{"A": "甲"}
+	if err := SaveCache(dataDir, "ep-conc", PackEnZh, epMedia, entries); err != nil {
+		t.Fatal(err)
+	}
+	entries["B"] = "乙"
+	if err := SaveCache(dataDir, "ep-conc", PackEnZh, epMedia, entries); err != nil {
+		t.Fatal(err)
+	}
+
+	stop := make(chan struct{})
+	errCh := make(chan error, 4)
+	var wg sync.WaitGroup
+
+	// Concurrent readers must ALWAYS see both A and B (never lose B during compaction).
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				got, ok, err := LoadCache(dataDir, "ep-conc", PackEnZh, epMedia)
+				if err != nil || !ok {
+					errCh <- fmt.Errorf("LoadCache ok=%v err=%v", ok, err)
+					return
+				}
+				if got["A"] != "甲" || got["B"] != "乙" {
+					errCh <- fmt.Errorf("LoadCache lost persisted entry during compaction: len=%d A=%q B=%q", len(got), got["A"], got["B"])
+					return
+				}
+			}
+		}()
+	}
+
+	// Writer triggers multiple delta appends and compactions.
+	for i := range 320 {
+		entries[fmt.Sprintf("k%04d", i)] = fmt.Sprintf("译文-%04d", i)
+		if err := SaveCache(dataDir, "ep-conc", PackEnZh, epMedia, entries); err != nil {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("SaveCache %d: %v", i, err)
+		}
+	}
+	close(stop)
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
 	}
 }
 

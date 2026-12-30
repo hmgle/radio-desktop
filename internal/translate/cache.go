@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/google/uuid"
+
 	"radio-desktop/internal/media"
 	"radio-desktop/internal/model"
 )
@@ -33,6 +35,7 @@ const (
 type cacheWriteState struct {
 	media        model.PodcastEpisodeMedia
 	modelVersion string
+	generation   string
 	baseSha256   string
 	canonicalSz  int64
 	canonicalMod int64
@@ -44,6 +47,7 @@ type cacheWriteState struct {
 
 type deltaHeader struct {
 	Version      int                       `json:"v"`
+	Generation   string                    `json:"gen,omitempty"`
 	ItemHash     string                    `json:"itemHash"`
 	Media        model.PodcastEpisodeMedia `json:"media"`
 	PackID       string                    `json:"packId"`
@@ -72,6 +76,7 @@ func CueKey(cue model.PodcastTranscriptCue) string {
 
 type CacheRecord struct {
 	Version      int                       `json:"version"`
+	Generation   string                    `json:"generation,omitempty"`
 	ItemHash     string                    `json:"itemHash"`
 	Media        model.PodcastEpisodeMedia `json:"media"`
 	PackID       string                    `json:"packId"`
@@ -167,9 +172,10 @@ func applyDeltaFile(deltaPath string, rec *CacheRecord, baseHex string, budget i
 	if err := json.Unmarshal(bytes.TrimSpace(firstLine), &hdr); err != nil {
 		return 0, 0, false
 	}
-	if hdr.Version != translationCacheVersion || hdr.ItemHash != rec.ItemHash ||
-		hdr.PackID != rec.PackID || hdr.ModelVersion != rec.ModelVersion ||
-		hdr.VocabMode != VocabModeFull || hdr.Media != rec.Media || hdr.BaseSHA256 != baseHex {
+	if hdr.Version != translationCacheVersion || hdr.Generation != rec.Generation ||
+		hdr.ItemHash != rec.ItemHash || hdr.PackID != rec.PackID ||
+		hdr.ModelVersion != rec.ModelVersion || hdr.VocabMode != VocabModeFull ||
+		hdr.Media != rec.Media || hdr.BaseSHA256 != baseHex {
 		return 0, 0, false
 	}
 	for {
@@ -215,6 +221,9 @@ func LoadCache(dataDir, itemID, packID string, m model.PodcastEpisodeMedia) (map
 	if !ValidatePackID(packID) || strings.TrimSpace(itemID) == "" {
 		return nil, false, nil
 	}
+	cacheWriteMu.Lock()
+	defer cacheWriteMu.Unlock()
+
 	dest := CachePath(dataDir, itemID, packID)
 	f, err := os.Open(dest)
 	if err != nil {
@@ -248,12 +257,12 @@ func LoadCache(dataDir, itemID, packID string, m model.PodcastEpisodeMedia) (map
 	baseHex := hex.EncodeToString(sum[:])
 	applied, deltaBytes, cleanDelta := applyDeltaFile(deltaCachePath(dest), &rec, baseHex, maxTranslationCacheSize-int64(len(raw)))
 
-	cacheWriteMu.Lock()
 	if cleanDelta {
 		if info, serr := f.Stat(); serr == nil {
 			putCacheStateLocked(dest, &cacheWriteState{
 				media:        sanMedia,
 				modelVersion: modelVer,
+				generation:   rec.Generation,
 				baseSha256:   baseHex,
 				canonicalSz:  info.Size(),
 				canonicalMod: info.ModTime().UnixNano(),
@@ -265,7 +274,6 @@ func LoadCache(dataDir, itemID, packID string, m model.PodcastEpisodeMedia) (map
 	} else {
 		delete(cacheStates, dest)
 	}
-	cacheWriteMu.Unlock()
 	return rec.Entries, true, nil
 }
 
@@ -376,6 +384,7 @@ func SaveCacheIf(dataDir, itemID, packID string, m model.PodcastEpisodeMedia, en
 			createFresh := prev.deltaEntries == 0
 			hdr := deltaHeader{
 				Version:      translationCacheVersion,
+				Generation:   prev.generation,
 				ItemHash:     itemHash,
 				Media:        sanMedia,
 				PackID:       packID,
@@ -413,9 +422,16 @@ func SaveCacheIf(dataDir, itemID, packID string, m model.PodcastEpisodeMedia, en
 			cp[k] = v
 		}
 	}
+	gen := uuid.NewString()
 	data, err := json.Marshal(CacheRecord{
-		translationCacheVersion, itemHash, sanMedia,
-		packID, modelVer, VocabModeFull, cp,
+		Version:      translationCacheVersion,
+		Generation:   gen,
+		ItemHash:     itemHash,
+		Media:        sanMedia,
+		PackID:       packID,
+		ModelVersion: modelVer,
+		VocabMode:    VocabModeFull,
+		Entries:      cp,
 	})
 	if err != nil {
 		return err
@@ -423,7 +439,10 @@ func SaveCacheIf(dataDir, itemID, packID string, m model.PodcastEpisodeMedia, en
 	if err := media.WriteFileAtomic(CacheDir(dataDir), ".trans-*.tmp", dest, data); err != nil {
 		return err
 	}
-	_ = os.Remove(deltaPath)
+	if rerr := os.Remove(deltaPath); rerr != nil && !os.IsNotExist(rerr) {
+		delete(cacheStates, dest)
+		return rerr
+	}
 
 	sum := sha256.Sum256(data)
 	var modNano int64
@@ -433,6 +452,7 @@ func SaveCacheIf(dataDir, itemID, packID string, m model.PodcastEpisodeMedia, en
 	putCacheStateLocked(dest, &cacheWriteState{
 		media:        sanMedia,
 		modelVersion: modelVer,
+		generation:   gen,
 		baseSha256:   hex.EncodeToString(sum[:]),
 		canonicalSz:  int64(len(data)),
 		canonicalMod: modNano,
