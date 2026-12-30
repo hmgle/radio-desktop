@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.12.2 — 2026-12-30
+
+### 修复单集详情与沉浸模式字幕「恢复跟随」失效与按钮跳动
+
+- **修复点击「手动阅读 · 恢复跟随」偶发失效或需多次点击的问题**：
+  - 在共享虚拟化字幕滚动 Hook（`useVirtualizedTranscript`）中区分正常播放切换字幕与主动恢复跟随：仅在连续自动跟随期间的字幕切换启用平滑滚动，点击「恢复跟随」或沉浸模式「回到当前」改为直接瞬跳定位，同时使 `resumeFollow()` 在已处于自动跟随时保持幂等，避免沉浸模式平滑滚动中点击当前字幕误切回手动阅读。
+  - 统一对所有自动跟随目标位置取整（`Math.round`），保留手动阅读锚点与高度索引的浮点精度，修复 WebKit 引擎（WebKitGTK / WKWebView）在小数滚动目标末尾交替上报相邻两个整数帧导致 `onScroll` 误判为用户手动滚动的问题。
+  - 持续跟踪自动跟随稳定目标（`followTarget`）并设置 `±1px` 渲染误差容差，同时移除自动跟随末尾的相邻帧 `< 0.5px` 忽略分支，确保累计超过 `1px` 的连续亚像素手动滚动仍能及时退出自动跟随；将平滑动画被打断后的残留帧保护改为连续两帧 `requestAnimationFrame` 稳定后自动过期（并在每次纠正残留偏移后重新计时，明确用户输入或大幅滚动条拖动立即撤销保护）。
+- **稳定单集详情字幕跟随按钮布局**：
+  - 将「单集详情 → 字幕」工具栏中的「自动跟随 / 手动阅读 · 恢复跟随」按钮改为 `inline-grid` 同格双文案占位（非激活文案隐藏且标记 `aria-hidden`），切换状态时不再因按钮宽度变化引起工具栏折行跳动。
+  - 补充覆盖近距离恢复瞬跳、精确 `.5px` 目标取整、`±1px` 末帧抖动与连续亚像素滚动、跨帧动画打断保护、短列表 `domOffset` 与沉浸模式动画中点击当前句的回归测试。
+
+**Summary** — Fixes intermittent failures (or needing multiple clicks) when clicking **Manual reading · Resume follow** in **Episode Details → Subtitles** (and related Zen Mode click-during-smooth-scroll edge cases). `useVirtualizedTranscript` now restricts native smooth scrolling to continuous auto-follow cue transitions while jumping instantaneously on manual-to-follow resume, makes `resumeFollow()` idempotent when already following, uniformly rounds auto-follow scroll targets to integers to prevent WebKit fractional-target integer-neighbour oscillation, tracks a stable `followTarget` with `±1px` settle tolerance without swallowing cumulative subpixel manual scrolls, and guards interrupted smooth animations across two consecutive stable `requestAnimationFrame` ticks; the Episode Details follow toggle button also uses an `inline-grid` overlay so switching labels never reflows the toolbar.
+
+### 升级前请注意
+
+- **数据库结构不变（schema v8）**：从 `0.12.0` / `0.12.1` 升级无需数据库迁移；从 `0.11.3`（schema v7）或更早版本升级时仍会单向迁移至 **schema v8**（旧版将拒绝打开升级后的数据库），如需保留回退能力，请在升级前完全退出应用并按[备份说明](https://github.com/hmgle/radio-desktop/blob/v0.12.2/docs/user-guide.zh-CN.md)备份整个数据目录。
+
+**Before upgrading** — The local database remains **schema v8** when upgrading from `0.12.0` / `0.12.1` (upgrading from `0.11.3` / schema v7 or earlier still performs the one-way migration to schema v8; quit the app and [back up the entire data directory](https://github.com/hmgle/radio-desktop/blob/v0.12.2/docs/user-guide.md) beforehand to preserve downgrade capability).
+
+### 验证范围
+
+- 本地完成 Go 格式化、`CGO_ENABLED=0 go vet ./...`、`go tool mygo vet .`、Linux 侧 `darwin/arm64`、`darwin/amd64`、`windows/amd64` 跨平台编译及 `GOOS=windows`/`darwin` `go test -exec=true ./...` 校验、全量 Go 单元测试（含 `RADIO_AUDIO_TEST=1` 与一致性校验）、Rust 翻译 Worker 测试（`--locked` portable 与 SIMD）、生成代码（`country_names_gen.go`、`src/mygo.ts`、`src/locales.ts`、`locales/catalog_gen.go`）与第三方许可声明校验、发布元数据与说明提取校验（`tools/release`），以及前端 `bun run lint`（0 warning）、`bun run typecheck`、`bun run test`（46 个测试文件、477 项测试）与 `bun run build:web`；此外在离屏 WebKitGTK 2.54 环境下验证了平滑跟随时暂停再恢复、沉浸模式动画中点击当前字幕及中英文按钮布局稳定性。四平台（Linux x86_64、macOS arm64/amd64、Windows x64）打包与发布产物由 GitHub Actions `Release draft` 执行，Linux 桌面冒烟测试由 `Desktop smoke test` 执行。Windows 本地控制传输暂未实现，Windows 安装程序未签名，macOS 未配置 Developer ID 签名与公证，完整桌面应用及 macOS WKWebView 下的字幕跟随体感仍建议升级后实机确认。
+
 ## 0.12.1 — 2026-12-30
 
 ### 补齐单集详情完整字幕 SenseVoice 逐字/逐词跟读高亮与可读性优化
