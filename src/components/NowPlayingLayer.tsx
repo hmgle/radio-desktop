@@ -1,6 +1,8 @@
-import { memo, useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
+import { memo, useCallback, useEffect, useMemo, useReducer, useState, type CSSProperties } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { useCueBoundaryScheduler } from "../hooks/useCueBoundaryTick";
 import { useVirtualizedTranscript } from "../hooks/useVirtualizedTranscript";
+import { readVodClock, useVodClockRevision } from "../hooks/useWordHighlight";
 import { errorText } from "../i18n";
 import { messages as m } from "../locales";
 import { Service, type PodcastBookmark, type PodcastChapter, type PodcastEpisodeDetail, type PodcastTranscriptCue } from "../mygo";
@@ -15,7 +17,9 @@ import {
   normalizeTranslationMode, resolveCueTranslationDisplay, SUBTITLE_FONT_SIZE_MAX, SUBTITLE_FONT_SIZE_MIN, subtitleTextStyle,
 } from "../utils/subtitles";
 import { estimateSubtitleCueHeight } from "../utils/virtualHeightIndex";
+import { canHighlightCueWords } from "../utils/wordHighlight";
 import { Modal } from "./Dialogs";
+import { TimedCaptionText } from "./podcast/TimedCaptionText";
 import { formatPublished, formatTimeSec, SPEED_PRESETS } from "./podcast/format";
 import { CloseIcon, CLS, MediaCover, openSettingsSection, PlayPauseIcon, PodcastScrubber, StopIcon, TranslationControls, useFlashFlag } from "./shared";
 import { CountryFlag, EqBars, HeartIcon } from "./ui";
@@ -316,21 +320,28 @@ function BookmarksPanel({ episodeId }: { episodeId: string }) {
   );
 }
 
+function ListVodTimedText({ cue, playing, rate, clockRevision }: { cue: PodcastTranscriptCue; playing: boolean; rate: number; clockRevision: number }) {
+  const readClock = useCallback(() => readVodClock(playing), [playing]);
+  return <TimedCaptionText cue={cue} enabled rate={rate} readClock={readClock} clockRevision={clockRevision} variant="list" />;
+}
+
 const SubtitleCueRow = memo(function SubtitleCueRow({
-  cue, cueKey, mainText, subText, isActive, textStyle, onSeek, rowRef,
+  cue, cueKey, mainText, subText, isActive, isWordTimed, playing, playbackRate, clockRevision, textStyle, onSeek, rowRef,
 }: {
-  cue: PodcastTranscriptCue; cueKey: string; mainText: string; subText: string; isActive: boolean; textStyle: CSSProperties; onSeek: (sec: number) => void; rowRef: React.RefCallback<HTMLButtonElement>;
+  cue: PodcastTranscriptCue; cueKey: string; mainText: string; subText: string; isActive: boolean; isWordTimed: boolean;
+  playing: boolean; playbackRate: number; clockRevision: number; textStyle: CSSProperties; onSeek: (sec: number) => void; rowRef: React.RefCallback<HTMLButtonElement>;
 }) {
+  const mainNode = isWordTimed ? <ListVodTimedText cue={cue} playing={playing} rate={playbackRate} clockRevision={clockRevision} /> : mainText;
   return (
-    <button data-cue-key={cueKey} ref={rowRef} type="button" onClick={() => onSeek(cue.startMs / 1000)} className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-1.5 text-left leading-relaxed transition-colors ${isActive ? "bg-[var(--accent)]/12 font-semibold text-[var(--accent)]" : "text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"}`}>
+    <button data-cue-key={cueKey} ref={rowRef} type="button" aria-current={isActive ? "true" : undefined} onClick={() => onSeek(cue.startMs / 1000)} className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-1.5 text-left leading-relaxed transition-colors motion-reduce:transition-none ${isActive ? "bg-[var(--accent)]/12 font-semibold text-[var(--accent)]" : "text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"}`}>
       <span className="mt-0.5 w-12 shrink-0 font-mono text-[10px] tabular-nums text-neutral-400">{formatTimeSec(cue.startMs / 1000)}</span>
       <span style={textStyle} className="min-w-0 flex-1 select-text break-words">
         {subText ? (
           <>
-            <span style={textStyle} className="block">{mainText}</span>
+            <span style={textStyle} className="block">{mainNode}</span>
             <span data-testid="subtitle-cue-translation" style={{ fontSize: `${Math.max(11, parseInt(String(textStyle.fontSize || "14"), 10) - 1)}px` }} className={`mt-0.5 block font-normal ${isActive ? "text-[var(--accent)]/85" : "text-neutral-500 dark:text-neutral-400"}`}>{subText}</span>
           </>
-        ) : mainText}
+        ) : mainNode}
       </span>
     </button>
   );
@@ -350,12 +361,20 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId, isLocalAudio = 
       translationJob: s.translationJob,
     })),
   );
-  const { subtitleFontSize, subtitleFontFamily, subtitleTranslationMode, subtitleTranslationDirection } = useSettings(
-    useShallow((s) => ({ subtitleFontSize: s.value.subtitleFontSize, subtitleFontFamily: s.value.subtitleFontFamily, subtitleTranslationMode: s.value.subtitleTranslationMode, subtitleTranslationDirection: s.value.subtitleTranslationDirection })),
+  const { subtitleFontSize, subtitleFontFamily, subtitleTranslationMode, subtitleTranslationDirection, subtitleWordHighlight } = useSettings(
+    useShallow((s) => ({
+      subtitleFontSize: s.value.subtitleFontSize,
+      subtitleFontFamily: s.value.subtitleFontFamily,
+      subtitleTranslationMode: s.value.subtitleTranslationMode,
+      subtitleTranslationDirection: s.value.subtitleTranslationDirection,
+      subtitleWordHighlight: Boolean(s.value.subtitleWordHighlight),
+    })),
   );
   const translationMode = normalizeTranslationMode(subtitleTranslationMode), clampedFontSize = clampSubtitleFontSize(subtitleFontSize);
   const cueTextStyle = useMemo(() => subtitleTextStyle(subtitleFontSize, subtitleFontFamily, "list"), [subtitleFontSize, subtitleFontFamily]);
-  const seekPodcast = useRadio((s) => s.seekPodcast);
+  const { playState, seekPodcast } = useRadio(useShallow((s) => ({ playState: s.playState, seekPodcast: s.seekPodcast })));
+  const playbackRate = usePlaybackTime((s) => (subtitleWordHighlight ? s.playbackRate : 1));
+  const [boundaryTick, bumpBoundary] = useReducer((n: number) => n + 1, 0);
   const [search, setSearch] = useState(""), [exportedNote, flashExported] = useFlashFlag(2500);
 
   const hasCues = cues.length > 0;
@@ -365,11 +384,38 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId, isLocalAudio = 
 
   const index = useMemo(() => getSubtitleIndex(cues), [cues]);
   const stableKeys = useMemo(() => buildStableCueKeys(cues), [cues]);
-  const activeSig = usePlaybackTime((s) => { const r = index.query(s.currentTime * 1000); return `${r.activeIndices.join(",")}|${r.anchorIndex}`; });
-  const { activeSet, anchorIndex, primaryIdx } = useMemo(() => {
+  const activeSig = usePlaybackTime((s) => {
+    if (!cues.length) return "";
+    const r = index.query(s.currentTime * 1000);
+    return `${r.activeIndices.join(",")}|${r.anchorIndex}`;
+  });
+  const vodPlaying = playState === "playing";
+  const vodClockRev = useVodClockRevision(subtitleWordHighlight, vodPlaying);
+  const readSubtitlesVodClock = useCallback(() => readVodClock(vodPlaying), [vodPlaying]);
+  const { activeIndices, activeSet, anchorIndex, primaryIdx } = useMemo(() => {
+    if (!cues.length) return { activeIndices: [] as number[], activeSet: new Set<number>(), anchorIndex: -1, primaryIdx: -1 };
+    if (subtitleWordHighlight) {
+      const r = index.query(readSubtitlesVodClock().positionMs);
+      return { activeIndices: r.activeIndices, activeSet: new Set(r.activeIndices), anchorIndex: r.anchorIndex, primaryIdx: r.activeIndices[0] ?? r.anchorIndex };
+    }
+    if (!activeSig) return { activeIndices: [] as number[], activeSet: new Set<number>(), anchorIndex: -1, primaryIdx: -1 };
     const [activePart, anchorPart] = activeSig.split("|"), activeList = activePart ? activePart.split(",").map(Number) : [], anchor = Number(anchorPart ?? -1);
-    return { activeSet: new Set(activeList), anchorIndex: anchor, primaryIdx: activeList[0] ?? anchor };
-  }, [activeSig]);
+    const safeAnchor = Number.isNaN(anchor) ? -1 : anchor;
+    return { activeIndices: activeList, activeSet: new Set(activeList), anchorIndex: safeAnchor, primaryIdx: activeList[0] ?? safeAnchor };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cues.length, subtitleWordHighlight, readSubtitlesVodClock, vodClockRev, index, activeSig, boundaryTick]);
+
+  useCueBoundaryScheduler({
+    enabled: Boolean(subtitleWordHighlight && vodPlaying && cues.length > 0),
+    cues,
+    index,
+    activeIndices,
+    anchorIndex,
+    rate: playbackRate,
+    readClock: readSubtitlesVodClock,
+    onBoundary: bumpBoundary,
+    revision: `${vodClockRev}|${boundaryTick}|${activeSig}`,
+  });
 
   const trimmedSearch = search.trim().toLowerCase();
   const searchTranslations = trimmedSearch && translationMode !== "off" ? translationEntries : EMPTY_TRANSLATIONS;
@@ -499,7 +545,31 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId, isLocalAudio = 
             <div ref={innerRef} style={{ paddingTop: range.paddingTop, paddingBottom: range.paddingBottom }} className="space-y-1">
               {visibleItems.slice(range.start, range.end).map(({ cue, idx, key }) => {
                 const d = resolveCueTranslationDisplay(cue.text, translationMode !== "off" ? translationEntries[computeCueKey(cue)] : undefined, translationMode);
-                return <SubtitleCueRow key={key} cue={cue} cueKey={key} mainText={d.main} subText={d.sub} isActive={activeSet.has(idx) || (activeSet.size === 0 && idx === anchorIndex)} textStyle={cueTextStyle} onSeek={seekPodcast} rowRef={rowRef} />;
+                const isActive = activeSet.has(idx) || (activeSet.size === 0 && idx === anchorIndex);
+                const isWordTimed = activeIndices.length === 1 && activeIndices[0] === idx && canHighlightCueWords({
+                  enabled: subtitleWordHighlight,
+                  reducedMotion: false,
+                  activeCount: activeIndices.length,
+                  showingOriginal: translationMode !== "translated",
+                  cue,
+                });
+                return (
+                  <SubtitleCueRow
+                    key={key}
+                    cue={cue}
+                    cueKey={key}
+                    mainText={d.main}
+                    subText={d.sub}
+                    isActive={isActive}
+                    isWordTimed={isWordTimed}
+                    playing={isWordTimed ? vodPlaying : false}
+                    playbackRate={isWordTimed ? playbackRate : 1}
+                    clockRevision={isWordTimed ? vodClockRev : 0}
+                    textStyle={cueTextStyle}
+                    onSeek={seekPodcast}
+                    rowRef={rowRef}
+                  />
+                );
               })}
             </div>
           </div>

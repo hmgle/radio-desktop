@@ -252,4 +252,22 @@ describe("TimedCaptionText", () => {
     });
     expect(container.querySelectorAll("[data-word-state]").length).toBe(0);
   });
+
+  it("renders list variant classes for read, active, and unread words", () => {
+    const { container } = render(
+      <TimedCaptionText
+        cue={sampleCue}
+        enabled
+        rate={1}
+        readClock={() => ({ positionMs: 1600, advancing: false })}
+        clockRevision={0}
+        variant="list"
+      />,
+    );
+    const spans = Array.from(container.querySelectorAll("[data-word-state]"));
+    expect(spans.map((el) => el.getAttribute("data-word-state"))).toEqual(["read", "active", "unread"]);
+    expect(spans[0]!.className).toContain("text-[var(--accent)]/90");
+    expect(spans[1]!.className).toContain("text-[var(--accent)]");
+    expect(spans[2]!.className).toContain("text-neutral-500/75");
+  });
 });

@@ -8,7 +8,7 @@ import {
   type HighlightClockReading,
 } from "../../utils/wordHighlight";
 
-export type TimedCaptionVariant = "bar" | "zen" | "overlay";
+export type TimedCaptionVariant = "bar" | "zen" | "overlay" | "list";
 
 export interface TimedCaptionTextProps {
   cue: PodcastTranscriptCue;
@@ -39,6 +39,11 @@ const VARIANT_CLASSES: Record<TimedCaptionVariant, { read: string; active: strin
     read: "text-white/95",
     active: "text-white",
     unread: "text-white/50",
+  },
+  list: {
+    read: "text-[var(--accent)]/90",
+    active: "text-[var(--accent)]",
+    unread: "text-neutral-500/75 dark:text-neutral-400/60",
   },
 };
 

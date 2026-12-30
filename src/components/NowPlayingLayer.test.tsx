@@ -2,11 +2,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Service, type PodcastEpisodeDetail, type Station } from "../mygo";
+import { player } from "../player";
 import { defaultSettings, useSettings } from "../settings";
 import { useRadio } from "../store";
 import { usePodcast } from "../stores/podcast";
 import { usePlaybackTime } from "../stores/playbackTime";
 import { useNotifications } from "../notifications";
+import { computeCueKey } from "../utils/subtitles";
 import { NowPlayingLayer } from "./NowPlayingLayer";
 
 vi.mock("../player", () => ({ player: {} }));
@@ -1007,5 +1009,227 @@ it("virtualizes long variable-height subtitle lists without querySelectorAll on 
     else delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetHeight;
     if (origClientHeight) Object.defineProperty(HTMLElement.prototype, "clientHeight", origClientHeight);
     else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+  }
+});
+
+it("highlights words on the active cue in Episode Details subtitles and falls back cleanly for silence, overlaps, translated-only, and disabled states", () => {
+  const ep: PodcastEpisodeDetail = {
+    id: "ep-word-hl",
+    feedId: "feed-1",
+    title: "Word Highlight Episode",
+    description: "",
+    url: "https://example.test/word-hl.mp3",
+    positionMs: 1500,
+    durationMs: 60_000,
+    completed: false,
+    sourceOrder: 0,
+    feedTitle: "Show",
+    feedAuthor: "Host",
+    feedImage: "",
+    saved: false,
+    queued: false,
+    inInbox: false,
+    offlineAvailable: false,
+  };
+  const cue0 = { startMs: 0, endMs: 3000, text: "Hello world", words: [0, 5, 1000, 11] };
+  const cue1 = { startMs: 6000, endMs: 9000, text: "Second line", words: [0, 6, 1000, 11] };
+  const cue2 = { startMs: 8000, endMs: 10000, text: "Overlap line", words: [0, 7, 1000, 12] };
+  const cue3 = { startMs: 11000, endMs: 14000, text: "Plain cue without words" };
+
+  useSettings.setState({
+    value: { ...defaultSettings, subtitleWordHighlight: true, subtitleTranslationMode: "off" },
+    ready: true,
+  });
+  usePlaybackTime.setState({ currentTime: 1.5, duration: 60, bufferedEnd: 60, playbackRate: 1, seeking: false, buffering: false });
+  usePodcast.setState({
+    transcriptEpisodeId: ep.id,
+    transcript: [cue0, cue1, cue2, cue3],
+    transcriptSource: "local-asr",
+    transcriptComplete: true,
+    transcriptLoading: false,
+    transcriptError: "",
+    subtitleJob: null,
+    translationEpisodeId: ep.id,
+    translationEntries: { [computeCueKey(cue0)]: "你好世界" },
+    translationJob: null,
+    loadChapters: vi.fn(),
+    loadBookmarks: vi.fn(),
+    syncTranslation: vi.fn().mockResolvedValue(undefined),
+  });
+  useRadio.setState({
+    mediaKind: "podcast",
+    station: null,
+    episode: ep,
+    playState: "playing",
+    podcastEphemeral: false,
+    nowPlayingOpen: true,
+    nowPlayingTab: "subtitles",
+    seekPodcast: vi.fn(),
+  });
+
+  const { container } = render(<NowPlayingLayer />);
+  const wordStates = () =>
+    Array.from(container.querySelectorAll("[data-word-state]")).map((el) => [
+      el.textContent,
+      el.getAttribute("data-word-state"),
+    ]);
+
+  // 1. Active single cue renders cumulative word states.
+  expect(wordStates()).toEqual([
+    ["Hello", "read"],
+    [" world", "active"],
+  ]);
+
+  // 2. Bilingual mode keeps word highlight on original text and renders translation below.
+  act(() => {
+    useSettings.setState({
+      value: { ...useSettings.getState().value, subtitleTranslationMode: "bilingual" },
+    });
+  });
+  expect(wordStates()).toEqual([
+    ["Hello", "read"],
+    [" world", "active"],
+  ]);
+  expect(screen.getByTestId("subtitle-cue-translation").textContent).toBe("你好世界");
+
+  // 3. Translated-only mode falls back to full-line translated text.
+  act(() => {
+    useSettings.setState({
+      value: { ...useSettings.getState().value, subtitleTranslationMode: "translated" },
+    });
+  });
+  expect(wordStates()).toEqual([]);
+  expect(screen.getByText("你好世界")).toBeTruthy();
+
+  // Restore original mode.
+  act(() => {
+    useSettings.setState({
+      value: { ...useSettings.getState().value, subtitleTranslationMode: "off" },
+    });
+  });
+  expect(wordStates().length).toBe(2);
+
+  // 4. Silence gap between cue0 and cue1 falls back to whole-line anchor display.
+  act(() => {
+    usePlaybackTime.setState({ currentTime: 4.5 });
+  });
+  expect(wordStates()).toEqual([]);
+  expect(screen.getByText("Hello world").closest("button")!.className).toContain("font-semibold");
+
+  // 5. Overlapping cues (cue1 + cue2 at 8.5s) fall back to whole-line highlight.
+  act(() => {
+    usePlaybackTime.setState({ currentTime: 8.5 });
+  });
+  expect(wordStates()).toEqual([]);
+
+  // 6. Cue without word timings falls back cleanly.
+  act(() => {
+    usePlaybackTime.setState({ currentTime: 12.0 });
+  });
+  expect(wordStates()).toEqual([]);
+
+  // 7. Toggling subtitleWordHighlight off restores whole-line highlight immediately.
+  act(() => {
+    usePlaybackTime.setState({ currentTime: 1.5 });
+  });
+  expect(wordStates().length).toBe(2);
+  act(() => {
+    useSettings.setState({
+      value: { ...useSettings.getState().value, subtitleWordHighlight: false },
+    });
+  });
+  expect(wordStates()).toEqual([]);
+  expect(screen.getByText("Hello world")).toBeTruthy();
+});
+
+it("advances word and cue boundaries from the live VOD clock in Episode Details without waiting for timeupdate", () => {
+  vi.useFakeTimers();
+  let liveSec = 0.2;
+  const mockPlayer = player as { liveVodTimeSec?: () => number | null };
+  mockPlayer.liveVodTimeSec = () => liveSec;
+
+  try {
+    const ep: PodcastEpisodeDetail = {
+      id: "ep-word-live",
+      feedId: "feed-1",
+      title: "Live Clock Episode",
+      description: "",
+      url: "https://example.test/live.mp3",
+      positionMs: 200,
+      durationMs: 30_000,
+      completed: false,
+      sourceOrder: 0,
+      feedTitle: "Show",
+      feedAuthor: "Host",
+      feedImage: "",
+      saved: false,
+      queued: false,
+      inInbox: false,
+      offlineAvailable: false,
+    };
+    useSettings.setState({
+      value: { ...defaultSettings, subtitleWordHighlight: true, subtitleTranslationMode: "off" },
+      ready: true,
+    });
+    usePlaybackTime.setState({ currentTime: 0.2, duration: 30, bufferedEnd: 30, playbackRate: 1, seeking: false, buffering: false });
+    usePodcast.setState({
+      transcriptEpisodeId: ep.id,
+      transcript: [
+        { startMs: 0, endMs: 2000, text: "First two", words: [0, 5, 1000, 9] },
+        { startMs: 2000, endMs: 4000, text: "Next line", words: [0, 4, 1000, 9] },
+      ],
+      transcriptSource: "local-asr",
+      transcriptComplete: true,
+      transcriptLoading: false,
+      transcriptError: "",
+      subtitleJob: null,
+      loadChapters: vi.fn(),
+      loadBookmarks: vi.fn(),
+    });
+    useRadio.setState({
+      mediaKind: "podcast",
+      station: null,
+      episode: ep,
+      playState: "playing",
+      podcastEphemeral: false,
+      nowPlayingOpen: true,
+      nowPlayingTab: "subtitles",
+      seekPodcast: vi.fn(),
+    });
+
+    const { container } = render(<NowPlayingLayer />);
+    const wordStates = () =>
+      Array.from(container.querySelectorAll("[data-word-state]")).map((el) => [
+        el.textContent,
+        el.getAttribute("data-word-state"),
+      ]);
+
+    expect(wordStates()).toEqual([
+      ["First", "active"],
+      [" two", "unread"],
+    ]);
+
+    // Advance live audio past word boundary (1.0s) without updating usePlaybackTime.
+    liveSec = 1.1;
+    act(() => {
+      vi.advanceTimersByTime(850);
+    });
+    expect(wordStates()).toEqual([
+      ["First", "read"],
+      [" two", "active"],
+    ]);
+
+    // Advance live audio across cue boundary (2.0s; scheduled at 1804ms from 0.2s) without updating usePlaybackTime.
+    liveSec = 2.05;
+    act(() => {
+      vi.advanceTimersByTime(960);
+    });
+    expect(wordStates()).toEqual([
+      ["Next", "active"],
+      [" line", "unread"],
+    ]);
+  } finally {
+    delete mockPlayer.liveVodTimeSec;
+    vi.useRealTimers();
   }
 });
