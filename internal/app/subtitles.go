@@ -17,7 +17,6 @@ import (
 	"radio-desktop/internal/speech"
 )
 
-// PodcastSubtitleCuesEvent streams incremental or full cue updates for an episode.
 type PodcastSubtitleCuesEvent struct {
 	EpisodeID string                       `json:"episodeId"`
 	Reset     bool                         `json:"reset"`
@@ -26,14 +25,11 @@ type PodcastSubtitleCuesEvent struct {
 	Complete  bool                         `json:"complete"`
 }
 
-// PodcastSubtitleState reports the lifecycle & window coverage of the active
-// podcast transcription job. Revision is strictly monotonic across transitions
-// so late RPC snapshots can never regress newer event states.
 type PodcastSubtitleState struct {
 	Revision       uint64 `json:"revision"`
 	EpisodeID      string `json:"episodeId"`
 	EpisodeTitle   string `json:"episodeTitle"`
-	Status         string `json:"status"` // "idle" | "loading" | "generating" | "done" | "failed" | "cancelled"
+	Status         string `json:"status"`
 	PositionMs     int64  `json:"positionMs"`
 	CoveredWindows int    `json:"coveredWindows"`
 	TotalWindows   int    `json:"totalWindows"`
@@ -41,7 +37,6 @@ type PodcastSubtitleState struct {
 	Error          string `json:"error,omitempty"`
 }
 
-// PodcastTranscriptSnapshot combines loaded cues with provenance and active job state.
 type PodcastTranscriptSnapshot struct {
 	EpisodeID string                       `json:"episodeId"`
 	Cues      []model.PodcastTranscriptCue `json:"cues"`
@@ -50,41 +45,149 @@ type PodcastTranscriptSnapshot struct {
 	Job       PodcastSubtitleState         `json:"job"`
 }
 
-// Events pushed to the frontend for live subtitles and speech runtime/model tasks.
 var (
 	EventPodcastSubtitleCues  = mygo.NewEvent[PodcastSubtitleCuesEvent]("podcastSubtitleCues")
 	EventPodcastSubtitleState = mygo.NewEvent[PodcastSubtitleState]("podcastSubtitleState")
 	EventSpeechTaskProgress   = mygo.NewEvent[speech.TaskProgress]("speechTaskProgress")
+	errAlreadyTranscribing    = errors.New("already transcribing")
+	errAlreadyComplete        = errors.New("already complete")
+	errUnreadableTranscript   = errors.New("unreadable transcript")
 )
 
-type subtitleController struct {
-	mu           sync.Mutex
-	active       bool
-	preparing    bool
-	revision     uint64
-	episodeID    string
-	media        model.PodcastEpisodeMedia
-	cancel       context.CancelFunc
-	doneCh       chan struct{}
-	follower     *podcast.ProgressiveFollower
-	state        PodcastSubtitleState
-	inFlightCues []model.PodcastTranscriptCue
+func taskFinalStage(err error) (string, string) {
+	switch {
+	case err == nil:
+		return "done", ""
+	case errors.Is(err, context.Canceled):
+		return "cancelled", ""
+	default:
+		return "failed", err.Error()
+	}
+}
 
-	// mu also covers resource reservations across ASR preflight and handoff.
-	liveActive   bool
-	removing     bool
-	verifying    int
-	taskErr      error
-	taskActive   bool
-	taskRevision uint64
-	taskCancel   context.CancelFunc
-	taskState    speech.TaskProgress
+type modelTaskHooks[P any] struct {
+	makeInitial func(taskID uint64) P
+	stamp       func(p *P, taskID, rev uint64)
+	finalize    func(p *P, rev uint64, err error)
+	emit        func(P)
+}
+
+type modelTaskRunner[P any] struct {
+	active    bool
+	revision  uint64
+	cancel    context.CancelFunc
+	state     P
+	err       error
+	verifying int
+}
+
+func (r *modelTaskRunner[P]) run(
+	s *Service, mu *sync.Mutex, conflict func() error, hooks modelTaskHooks[P],
+	work func(context.Context, func(P)) error, async bool, onDone func(error),
+) (P, error) {
+	var zero P
+	if !s.beginJob() {
+		return zero, context.Canceled
+	}
+	mu.Lock()
+	if err := conflict(); err != nil {
+		mu.Unlock()
+		s.workers.Done()
+		return zero, err
+	}
+	taskCtx, taskCancel := context.WithCancel(s.ctx)
+	r.revision++
+	taskID := r.revision
+	initial := hooks.makeInitial(taskID)
+	r.active, r.cancel, r.state, r.err = true, taskCancel, initial, nil
+	mu.Unlock()
+	s.powerChanged()
+	hooks.emit(initial)
+
+	exec := func() error {
+		defer s.workers.Done()
+		err := work(taskCtx, func(p P) {
+			mu.Lock()
+			r.revision++
+			hooks.stamp(&p, taskID, r.revision)
+			r.state = p
+			mu.Unlock()
+			hooks.emit(p)
+		})
+		mu.Lock()
+		r.revision++
+		final := r.state
+		hooks.finalize(&final, r.revision, err)
+		r.state, r.err, r.active, r.cancel = final, err, false, nil
+		mu.Unlock()
+		taskCancel()
+		s.powerChanged()
+		hooks.emit(final)
+		if onDone != nil {
+			onDone(err)
+		}
+		return err
+	}
+	if async {
+		go exec()
+		return initial, nil
+	}
+	return initial, exec()
+}
+
+func (r *modelTaskRunner[P]) snapshot(mu *sync.Mutex, cancel bool) (P, error, bool) {
+	mu.Lock()
+	p, err := r.state, r.err
+	var stop context.CancelFunc
+	if cancel {
+		stop, r.cancel = r.cancel, nil
+	}
+	mu.Unlock()
+	if stop != nil {
+		stop()
+	}
+	return p, err, stop != nil
+}
+
+func (r *modelTaskRunner[P]) verify(s *Service, mu *sync.Mutex, busyCheck func() bool, busyErr error, fn func() error) error {
+	if !s.beginJob() {
+		return context.Canceled
+	}
+	defer s.workers.Done()
+	mu.Lock()
+	if r.active || busyCheck() {
+		mu.Unlock()
+		return busyErr
+	}
+	r.verifying++
+	mu.Unlock()
+	defer func() { mu.Lock(); r.verifying--; mu.Unlock() }()
+	return fn()
+}
+
+type subtitleController struct {
+	mu                 sync.Mutex
+	active, preparing  bool
+	revision           uint64
+	episodeID          string
+	media              model.PodcastEpisodeMedia
+	cancel             context.CancelFunc
+	doneCh             chan struct{}
+	follower           *podcast.ProgressiveFollower
+	state              PodcastSubtitleState
+	inFlightCues       []model.PodcastTranscriptCue
+	liveActive         bool
+	removing           bool
+	task               modelTaskRunner[speech.TaskProgress]
 }
 
 func newSubtitleController() *subtitleController {
-	return &subtitleController{
-		state: PodcastSubtitleState{Status: "idle"},
-	}
+	return &subtitleController{state: PodcastSubtitleState{Status: "idle"}}
+}
+
+func (c *subtitleController) clearActiveLocked() {
+	c.active, c.preparing, c.episodeID, c.media = false, false, "", model.PodcastEpisodeMedia{}
+	c.cancel, c.doneCh, c.follower, c.inFlightCues = nil, nil, nil, nil
 }
 
 func (c *subtitleController) isSubtitleActive(episodeID string) bool {
@@ -109,12 +212,11 @@ func (c *subtitleController) activeEpisodeID() string {
 }
 
 func (c *subtitleController) setLiveActive(active bool) {
-	if c == nil {
-		return
+	if c != nil {
+		c.mu.Lock()
+		c.liveActive = active
+		c.mu.Unlock()
 	}
-	c.mu.Lock()
-	c.liveActive = active
-	c.mu.Unlock()
 }
 
 func (c *subtitleController) hasActiveWork() bool {
@@ -123,7 +225,7 @@ func (c *subtitleController) hasActiveWork() bool {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.active || c.taskActive || c.liveActive
+	return c.active || c.task.active || c.liveActive
 }
 
 func (c *subtitleController) getState() PodcastSubtitleState {
@@ -144,9 +246,7 @@ func (c *subtitleController) getInFlightSnapshot(episodeID string) ([]model.Podc
 	if !c.active || c.preparing || c.episodeID != episodeID {
 		return nil, c.state, false
 	}
-	out := make([]model.PodcastTranscriptCue, len(c.inFlightCues))
-	copy(out, c.inFlightCues)
-	return out, c.state, true
+	return append([]model.PodcastTranscriptCue{}, c.inFlightCues...), c.state, true
 }
 
 func (c *subtitleController) follow(episodeID string, media model.PodcastEpisodeMedia, positionMs int64) {
@@ -166,12 +266,11 @@ func (c *subtitleController) cancelAll() {
 		return
 	}
 	c.mu.Lock()
-	subCancel, tCancel := c.cancel, c.taskCancel
+	subCancel, tCancel := c.cancel, c.task.cancel
 	c.mu.Unlock()
 	if subCancel != nil {
 		subCancel()
 	}
-
 	if tCancel != nil {
 		tCancel()
 	}
@@ -187,6 +286,9 @@ func (s *Service) ensureSpeechManager() *speech.Manager {
 }
 
 func (s *Service) ensureSubtitles() *subtitleController {
+	if s.subtitles != nil {
+		return s.subtitles
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.subtitles == nil {
@@ -196,6 +298,9 @@ func (s *Service) ensureSubtitles() *subtitleController {
 }
 
 func (s *Service) ensureEpisodeCoordinator() *podcast.EpisodeCoordinator {
+	if s.podcastCoord != nil {
+		return s.podcastCoord
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.podcastCoord == nil {
@@ -205,43 +310,26 @@ func (s *Service) ensureEpisodeCoordinator() *podcast.EpisodeCoordinator {
 }
 
 func (s *Service) isSubtitleActive(episodeID string) bool {
-	s.mu.Lock()
-	ctrl := s.subtitles
-	coord := s.podcastCoord
-	s.mu.Unlock()
-	if coord != nil && coord.IsTranscriptionActive(episodeID) {
-		return true
-	}
-	return ctrl != nil && ctrl.isSubtitleActive(episodeID)
+	return (s.podcastCoord != nil && s.podcastCoord.IsTranscriptionActive(episodeID)) ||
+		(s.subtitles != nil && s.subtitles.isSubtitleActive(episodeID))
 }
 
 func (s *Service) speechConfig() speech.Config {
 	st := s.GetSettings()
-	var transport http.RoundTripper = netproxy.Transport()
-	proxyMode := st.ProxyMode
-	proxyURL := st.ProxyURL
+	var tr http.RoundTripper = netproxy.Transport()
+	proxyMode, proxyURL := st.ProxyMode, st.ProxyURL
 	if s.network != nil {
 		if s.network.Transport != nil {
-			transport = s.network.Transport
+			tr = s.network.Transport
 		}
-		// Match StartNetwork's fixed process-lifetime proxy policy so edited-but-unrestarted
-		// proxy settings cannot split downloads/FFmpeg from the app's HTTP transport.
-		proxyMode = s.networkCfg.Mode
-		proxyURL = s.networkCfg.URL
+		proxyMode, proxyURL = s.networkCfg.Mode, s.networkCfg.URL
 	}
 	return speech.Config{
-		DataDir:        s.podcastDataDir(),
-		Model:          st.SubtitleModel,
-		Language:       st.SubtitleLanguage,
-		Threads:        st.SubtitleThreads,
-		MaxSegmentSecs: st.SubtitleMaxSegmentSecs,
-		VADProfile:     st.SubtitleVADProfile,
-		ModelMirror:    st.SubtitleModelMirror,
-		FfmpegPath:     st.SubtitleFfmpegPath,
-		UserAgent:      buildinfo.UserAgent(),
-		Transport:      transport,
-		ProxyMode:      proxyMode,
-		ProxyURL:       proxyURL,
+		DataDir: s.podcastDataDir(), Model: st.SubtitleModel, Language: st.SubtitleLanguage,
+		Threads: st.SubtitleThreads, MaxSegmentSecs: st.SubtitleMaxSegmentSecs,
+		VADProfile: st.SubtitleVADProfile, ModelMirror: st.SubtitleModelMirror,
+		FfmpegPath: st.SubtitleFfmpegPath, UserAgent: buildinfo.UserAgent(),
+		Transport: tr, ProxyMode: proxyMode, ProxyURL: proxyURL,
 	}
 }
 
@@ -269,41 +357,30 @@ func (s *Service) emitSpeechTask(p speech.TaskProgress) {
 	}
 }
 
-// ---- Speech Runtime & Models IPC ----
-
-// SpeechDoctor inspects platform support, ffmpeg, native sherpa-onnx runtime, and selected model.
 func (s *Service) SpeechDoctor(ctx context.Context) speech.DoctorReport {
-	// Register as a reader under ctrl.mu so async setup/install tasks do not race
-	// into spurious ErrBusy while Doctor holds the shared filesystem lock.
 	ctrl := s.ensureSubtitles()
 	ctrl.mu.Lock()
-	ctrl.verifying++
+	ctrl.task.verifying++
 	ctrl.mu.Unlock()
-	defer func() {
-		ctrl.mu.Lock()
-		ctrl.verifying--
-		ctrl.mu.Unlock()
-	}()
+	defer func() { ctrl.mu.Lock(); ctrl.task.verifying--; ctrl.mu.Unlock() }()
 	return s.ensureSpeechManager().Doctor(ctx, s.speechConfig())
 }
 
-// SpeechListModels lists all selectable local speech models and their local install status.
 func (s *Service) SpeechListModels() ([]speech.ModelInfo, error) {
 	return s.ensureSpeechManager().ListModels(s.speechConfig())
 }
-
-// SpeechGetTaskProgress returns the latest runtime setup or model download progress.
-func (s *Service) SpeechGetTaskProgress() speech.TaskProgress {
-	p, _, _ := s.speechTaskSnapshot(false)
-	return p
+func (s *Service) SpeechGetTaskProgress() speech.TaskProgress { p, _, _ := s.speechTaskSnapshot(false); return p }
+func (s *Service) SpeechCancelTask()                          { s.speechTaskSnapshot(true) }
+func (s *Service) speechTaskSnapshot(cancel bool) (speech.TaskProgress, error, bool) {
+	ctrl := s.ensureSubtitles()
+	return ctrl.task.snapshot(&ctrl.mu, cancel)
 }
 
-// Called with c.mu held. Resource file locks remain the cross-process guard.
 func (c *subtitleController) speechWriteConflict() error {
 	if c.active || c.liveActive {
 		return podcast.ErrSubtitleBusy
 	}
-	if c.taskActive || c.removing || c.verifying > 0 {
+	if c.task.active || c.removing || c.task.verifying > 0 {
 		return speech.ErrBusy
 	}
 	return nil
@@ -311,81 +388,24 @@ func (c *subtitleController) speechWriteConflict() error {
 
 type speechWork func(context.Context, func(speech.TaskProgress)) error
 
-// Reserve and publish before returning to the caller. Desktop bindings wait
-// for completion, whereas control clients receive the accepted snapshot.
 func (s *Service) runSpeechTask(kind, modelID string, work speechWork, async bool) (speech.TaskProgress, error) {
-	if !s.beginJob() {
-		return speech.TaskProgress{}, context.Canceled
-	}
 	ctrl := s.ensureSubtitles()
-	ctrl.mu.Lock()
-	if err := ctrl.speechWriteConflict(); err != nil {
-		ctrl.mu.Unlock()
-		s.workers.Done()
-		return speech.TaskProgress{}, err
+	hooks := modelTaskHooks[speech.TaskProgress]{
+		makeInitial: func(id uint64) speech.TaskProgress {
+			return speech.TaskProgress{TaskID: id, Revision: id, Kind: kind, ModelID: modelID, Stage: "starting", Running: true}
+		},
+		stamp: func(p *speech.TaskProgress, taskID, rev uint64) { p.TaskID, p.Revision = taskID, rev },
+		finalize: func(p *speech.TaskProgress, rev uint64, err error) {
+			p.Revision, p.Running = rev, false
+			p.Stage, p.Error = taskFinalStage(err)
+		},
+		emit: s.emitSpeechTask,
 	}
-	taskCtx, taskCancel := context.WithCancel(s.ctx)
-	ctrl.taskRevision++
-	initial := speech.TaskProgress{TaskID: ctrl.taskRevision, Revision: ctrl.taskRevision, Kind: kind, ModelID: modelID, Stage: "starting", Running: true}
-	ctrl.taskActive = true
-	ctrl.taskCancel = taskCancel
-	ctrl.taskState = initial
-	ctrl.taskErr = nil
-	ctrl.mu.Unlock()
-	s.powerChanged()
-	s.emitSpeechTask(initial)
-	run := func() error {
-		defer s.workers.Done()
-		emit := func(p speech.TaskProgress) {
-			ctrl.mu.Lock()
-			ctrl.taskRevision++
-			p.Revision = ctrl.taskRevision
-			p.TaskID = initial.TaskID
-			ctrl.taskState = p
-			ctrl.mu.Unlock()
-			s.emitSpeechTask(p)
-		}
-
-		err := work(taskCtx, emit)
-
-		ctrl.mu.Lock()
-		ctrl.taskRevision++
-		final := ctrl.taskState
-		final.Revision = ctrl.taskRevision
-		final.Running = false
-		if err != nil {
-			if errors.Is(err, context.Canceled) {
-				final.Stage = "cancelled"
-				final.Error = ""
-			} else {
-				final.Stage = "failed"
-				final.Error = err.Error()
-			}
-		} else {
-			final.Stage = "done"
-			final.Error = ""
-		}
-		ctrl.taskState = final
-		ctrl.taskErr = err
-		ctrl.taskActive = false
-		ctrl.taskCancel = nil
-		ctrl.mu.Unlock()
-
-		taskCancel()
-		s.powerChanged()
-		s.emitSpeechTask(final)
-		return err
-	}
-	if async {
-		go run()
-		return initial, nil
-	}
-	return initial, run()
+	return ctrl.task.run(s, &ctrl.mu, ctrl.speechWriteConflict, hooks, work, async, nil)
 }
 
 func (s *Service) startSpeechTask(kind, modelID string, async bool) (speech.TaskProgress, error) {
-	mgr := s.ensureSpeechManager()
-	cfg := s.speechConfig()
+	mgr, cfg := s.ensureSpeechManager(), s.speechConfig()
 	if kind == "prepare" && strings.TrimSpace(modelID) == "" {
 		modelID = cfg.Model
 	}
@@ -408,46 +428,16 @@ func (s *Service) startSpeechTask(kind, modelID string, async bool) (speech.Task
 	}, async)
 }
 
-// SpeechSetupRuntime downloads and verifies the native sherpa-onnx runtime.
-func (s *Service) SpeechSetupRuntime() error {
-	_, err := s.startSpeechTask("setup", "", false)
-	return err
-}
+func (s *Service) SpeechSetupRuntime() error             { _, err := s.startSpeechTask("setup", "", false); return err }
+func (s *Service) SpeechPrepare(modelID string) error    { _, err := s.startSpeechTask("prepare", modelID, false); return err }
+func (s *Service) SpeechInstallModel(modelID string) error { _, err := s.startSpeechTask("model-install", modelID, false); return err }
+func (s *Service) SpeechRemoveModel(modelID string) error { _, err := s.removeSpeechModel(modelID); return err }
 
-// SpeechPrepare downloads and verifies any missing native runtime and the selected model (+ silero-vad).
-func (s *Service) SpeechPrepare(modelID string) error {
-	_, err := s.startSpeechTask("prepare", modelID, false)
-	return err
-}
-
-// SpeechInstallModel downloads and verifies modelID plus silero-vad.
-func (s *Service) SpeechInstallModel(modelID string) error {
-	_, err := s.startSpeechTask("model-install", modelID, false)
-	return err
-}
-
-// SpeechVerifyModel runs full SHA-256 verification on modelID and silero-vad.
 func (s *Service) SpeechVerifyModel(ctx context.Context, modelID string) error {
-	if !s.beginJob() {
-		return context.Canceled
-	}
-	defer s.workers.Done()
 	ctrl := s.ensureSubtitles()
-	ctrl.mu.Lock()
-	if ctrl.taskActive || ctrl.removing {
-		ctrl.mu.Unlock()
-		return speech.ErrBusy
-	}
-	ctrl.verifying++
-	ctrl.mu.Unlock()
-	defer func() { ctrl.mu.Lock(); ctrl.verifying--; ctrl.mu.Unlock() }()
-	return s.ensureSpeechManager().VerifyModel(ctx, s.speechConfig(), modelID)
-}
-
-// SpeechRemoveModel deletes local files for modelID (retaining shared silero-vad).
-func (s *Service) SpeechRemoveModel(modelID string) error {
-	_, err := s.removeSpeechModel(modelID)
-	return err
+	return ctrl.task.verify(s, &ctrl.mu, func() bool { return ctrl.removing }, speech.ErrBusy, func() error {
+		return s.ensureSpeechManager().VerifyModel(ctx, s.speechConfig(), modelID)
+	})
 }
 
 func (s *Service) removeSpeechModel(modelID string) (bool, error) {
@@ -467,48 +457,17 @@ func (s *Service) removeSpeechModel(modelID string) (bool, error) {
 	ctrl.mu.Lock()
 	ctrl.removing = false
 	ctrl.mu.Unlock()
-	// Even a partial filesystem failure can change model presence.
 	if !errors.Is(err, speech.ErrBusy) && s.ctx.Err() == nil {
 		_ = EventPodcastChanged.Broadcast("speech")
 	}
 	return changed, err
 }
 
-// SpeechCancelTask cancels any running runtime setup or model download.
-func (s *Service) SpeechCancelTask() { s.speechTaskSnapshot(true) }
+func (s *Service) PodcastGetSubtitleState() PodcastSubtitleState { return s.ensureSubtitles().getState() }
 
-// Capture the exact task targeted by cancellation. The worker owns the
-// terminal transition and keeps the reservation until cleanup finishes.
-func (s *Service) speechTaskSnapshot(cancel bool) (speech.TaskProgress, error, bool) {
-	ctrl := s.ensureSubtitles()
-	ctrl.mu.Lock()
-	p, err := ctrl.taskState, ctrl.taskErr
-	var stop context.CancelFunc
-	if cancel {
-		stop = ctrl.taskCancel
-		ctrl.taskCancel = nil
-	}
-	ctrl.mu.Unlock()
-	if stop != nil {
-		stop()
-	}
-	return p, err, stop != nil
-}
-
-// ---- Podcast Live Subtitles IPC ----
-
-// PodcastGetSubtitleState returns the current progressive transcription job state.
-func (s *Service) PodcastGetSubtitleState() PodcastSubtitleState {
-	return s.ensureSubtitles().getState()
-}
-
-// PodcastLoadTranscriptDetailed returns cached, partial, in-flight, or RSS-linked captions.
 func (s *Service) PodcastLoadTranscriptDetailed(ctx context.Context, episodeID string) (PodcastTranscriptSnapshot, error) {
 	return s.loadTranscriptSnapshot(ctx, episodeID, false)
 }
-
-// PodcastLoadFeedTranscript fetches RSS captions while protecting existing
-// complete caches (e.g. explicit imports) and bypassing partial ASR checkpoints.
 func (s *Service) PodcastLoadFeedTranscript(ctx context.Context, episodeID string) (PodcastTranscriptSnapshot, error) {
 	return s.loadTranscriptSnapshot(ctx, episodeID, true)
 }
@@ -520,16 +479,8 @@ func (s *Service) loadTranscriptSnapshot(ctx context.Context, episodeID string, 
 	}
 	ctrl := s.ensureSubtitles()
 	if inFlight, job, ok := ctrl.getInFlightSnapshot(episodeID); ok {
-		return PodcastTranscriptSnapshot{
-			EpisodeID: episodeID,
-			Cues:      inFlight,
-			Source:    "partial",
-			Complete:  false,
-			Job:       job,
-		}, nil
+		return PodcastTranscriptSnapshot{EpisodeID: episodeID, Cues: inFlight, Source: "partial", Job: job}, nil
 	}
-	// Feed captions write the same cache as imports and ASR. Reserve it
-	// through the fetch so a late response cannot race a new transcription.
 	coord := s.ensureEpisodeCoordinator()
 	if err := coord.TryAcquire(ep.ID, podcast.OpImport); err != nil {
 		return PodcastTranscriptSnapshot{}, err
@@ -550,29 +501,13 @@ func (s *Service) loadTranscriptSnapshot(ctx context.Context, episodeID string, 
 	if err != nil {
 		return PodcastTranscriptSnapshot{EpisodeID: episodeID, Job: ctrl.getState()}, err
 	}
-	// Read job state AFTER the potentially slow network fetch so late responses
-	// do not report a stale pre-fetch status.
-	return PodcastTranscriptSnapshot{
-		EpisodeID: episodeID,
-		Cues:      res.Cues,
-		Source:    res.Source,
-		Complete:  res.Complete,
-		Job:       ctrl.getState(),
-	}, nil
+	return PodcastTranscriptSnapshot{EpisodeID: episodeID, Cues: res.Cues, Source: res.Source, Complete: res.Complete, Job: ctrl.getState()}, nil
 }
 
-// PodcastStartTranscription launches progressive seekable ASR for episodeID.
 func (s *Service) PodcastStartTranscription(episodeID string, startPositionMs int64) (PodcastSubtitleState, error) {
 	return s.startTranscription(s.ctx, episodeID, startPositionMs, false)
 }
 
-var (
-	errAlreadyTranscribing  = errors.New("already transcribing")
-	errAlreadyComplete      = errors.New("already complete")
-	errUnreadableTranscript = errors.New("unreadable transcript")
-)
-
-// Only the interactive UI may explicitly regenerate a complete transcript.
 func (s *Service) startTranscription(ctx context.Context, episodeID string, startPositionMs int64, protectComplete bool) (PodcastSubtitleState, error) {
 	if !s.beginJob() {
 		return PodcastSubtitleState{}, context.Canceled
@@ -588,7 +523,6 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 	var localItem *model.LocalAudioItem
 	var err error
 	if protectComplete {
-		// Control clients remain scoped to subscribed podcasts only.
 		ep, err = s.subscribedEpisode(ctx, episodeID)
 	} else if model.IsLocalAudioID(episodeID) {
 		if op, busy := s.isLocalAudioBusy(episodeID); busy {
@@ -610,17 +544,11 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 		return PodcastSubtitleState{}, err
 	}
 
-	ctrl := s.ensureSubtitles()
-	coord := s.ensureEpisodeCoordinator()
-
-	// Reserve the single global transcription slot AND the per-episode
-	// OpTranscription lock BEFORE running CheckAvailable so concurrent
-	// downloads, removals, auto-cleanup, or imports cannot race during preflight.
+	ctrl, coord := s.ensureSubtitles(), s.ensureEpisodeCoordinator()
 	jobCtx, jobCancel := context.WithCancel(s.ctx)
 	ctrl.mu.Lock()
 	if ctrl.active {
-		st := ctrl.state
-		err := podcast.ErrSubtitleBusy
+		st, err := ctrl.state, podcast.ErrSubtitleBusy
 		if protectComplete && ctrl.episodeID == ep.ID {
 			err = errAlreadyTranscribing
 		}
@@ -628,7 +556,7 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 		jobCancel()
 		return st, err
 	}
-	if ctrl.taskActive || ctrl.removing {
+	if ctrl.task.active || ctrl.removing {
 		ctrl.mu.Unlock()
 		jobCancel()
 		return PodcastSubtitleState{}, speech.ErrBusy
@@ -638,52 +566,32 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 		jobCancel()
 		return PodcastSubtitleState{}, err
 	}
-	ctrl.active = true
-	ctrl.preparing = true
-	ctrl.episodeID = ep.ID
-	ctrl.media = ep.Media()
-	ctrl.cancel = jobCancel
+	ctrl.active, ctrl.preparing, ctrl.episodeID, ctrl.media, ctrl.cancel = true, true, ep.ID, ep.Media(), jobCancel
 	ctrl.mu.Unlock()
 
 	releaseSlot := func() {
 		coord.Release(ep.ID, podcast.OpTranscription)
 		ctrl.mu.Lock()
-		ctrl.active = false
-		ctrl.preparing = false
-		ctrl.episodeID = ""
-		ctrl.media = model.PodcastEpisodeMedia{}
-		ctrl.cancel = nil
-		ctrl.doneCh = nil
-		ctrl.follower = nil
-		ctrl.inFlightCues = nil
+		ctrl.clearActiveLocked()
 		ctrl.mu.Unlock()
 		jobCancel()
 	}
 
-	// An import, feed fetch or earlier job could have finished since the
-	// initial control query. Recheck while holding the episode reservation.
 	if protectComplete {
-		cache, found, err := podcast.CachedSearchCues(s.podcastDataDir(), ep.PodcastEpisode)
-		if err != nil {
+		if cache, found, err := podcast.CachedSearchCues(s.podcastDataDir(), ep.PodcastEpisode); err != nil {
 			releaseSlot()
 			return PodcastSubtitleState{}, errUnreadableTranscript
-		}
-		if found && cache.Complete {
+		} else if found && cache.Complete {
 			releaseSlot()
 			return PodcastSubtitleState{}, errAlreadyComplete
 		}
 	}
 
-	cfg := s.speechConfig()
-	mgr := s.ensureSpeechManager()
+	cfg, mgr := s.speechConfig(), s.ensureSpeechManager()
 	checkFn := s.subtitleCheckFn
 	if checkFn == nil {
-		checkFn = func(ctx context.Context, c speech.Config) error {
-			return mgr.CheckAvailable(ctx, c)
-		}
+		checkFn = mgr.CheckAvailable
 	}
-	// Honor the caller deadline during preflight only. The accepted job
-	// belongs to the desktop and survives IPC request teardown.
 	stop := context.AfterFunc(ctx, jobCancel)
 	err = checkFn(jobCtx, cfg)
 	stop()
@@ -697,33 +605,19 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 		return PodcastSubtitleState{}, err
 	}
 
-	// Only fall back to persisted ep.PositionMs when caller omits position (< 0);
-	// explicit 0 must prioritize the start of the episode.
 	if startPositionMs < 0 {
 		startPositionMs = ep.PositionMs
 	}
 	follower := podcast.NewProgressiveFollower(ep.PodcastEpisode, startPositionMs)
-
+	doneCh := make(chan struct{})
 	ctrl.mu.Lock()
 	ctrl.revision++
-	initialState := PodcastSubtitleState{
-		Revision:     ctrl.revision,
-		EpisodeID:    ep.ID,
-		EpisodeTitle: ep.Title,
-		Status:       "loading",
-		PositionMs:   follower.PositionMs(),
-	}
-	doneCh := make(chan struct{})
-	ctrl.preparing = false
-	ctrl.doneCh = doneCh
-	ctrl.follower = follower
-	ctrl.state = initialState
-	ctrl.inFlightCues = nil
+	initialState := PodcastSubtitleState{Revision: ctrl.revision, EpisodeID: ep.ID, EpisodeTitle: ep.Title, Status: "loading", PositionMs: follower.PositionMs()}
+	ctrl.preparing, ctrl.doneCh, ctrl.follower, ctrl.state, ctrl.inFlightCues = false, doneCh, follower, initialState, nil
 	ctrl.mu.Unlock()
 
 	s.powerChanged()
 	s.emitSubtitleState(initialState)
-
 	generateFn := s.subtitleGenerateFn
 	if generateFn == nil {
 		generateFn = podcast.GenerateProgressiveTranscript
@@ -734,84 +628,54 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 		defer close(doneCh)
 		defer s.workers.Done()
 		defer jobCancel()
-
 		var resolveRemote func(string) string
 		if s.network != nil {
 			resolveRemote = s.network.MediaURL
 		}
-
 		var localInputPath string
 		var verifyLocalFn func() error
 		if localItem != nil {
 			expected := *localItem
 			localInputPath = expected.FilePath
-			verifyLocalFn = func() error {
-				return s.verifyLocalAudioForTranscription(ep.ID, expected)
-			}
+			verifyLocalFn = func() error { return s.verifyLocalAudioForTranscription(ep.ID, expected) }
 		}
-
 		cues, genErr := generateFn(jobCtx, podcast.ProgressiveParams{
-			DataDir:            s.podcastDataDir(),
-			Store:              s.store,
-			SpeechConfig:       cfg,
-			SpeechManager:      mgr,
-			Episode:            ep.PodcastEpisode,
-			Follower:           follower,
-			ResolveRemoteURL:   resolveRemote,
-			LocalInputPath:     localInputPath,
-			VerifyLocalMediaFn: verifyLocalFn,
+			DataDir: s.podcastDataDir(), Store: s.store, SpeechConfig: cfg, SpeechManager: mgr,
+			Episode: ep.PodcastEpisode, Follower: follower, ResolveRemoteURL: resolveRemote,
+			LocalInputPath: localInputPath, VerifyLocalMediaFn: verifyLocalFn,
 			OnCues: func(reset bool, batch []model.PodcastTranscriptCue) {
 				ctrl.mu.Lock()
 				if reset {
-					cp := make([]model.PodcastTranscriptCue, len(batch))
-					copy(cp, batch)
-					ctrl.inFlightCues = cp
+					ctrl.inFlightCues = append([]model.PodcastTranscriptCue(nil), batch...)
 				} else if len(batch) > 0 {
-					ctrl.inFlightCues = insertSortedCues(ctrl.inFlightCues, batch)
+					ctrl.inFlightCues = podcast.MergeSortedCues(ctrl.inFlightCues, batch)
 				}
 				ctrl.revision++
-				ctrl.state.Revision = ctrl.revision
-				ctrl.state.CueCount = len(ctrl.inFlightCues)
+				ctrl.state.Revision, ctrl.state.CueCount = ctrl.revision, len(ctrl.inFlightCues)
 				if !reset && ctrl.state.Status == "loading" {
 					ctrl.state.Status = "generating"
 				}
 				st := ctrl.state
 				ctrl.mu.Unlock()
-
-				emitBatch := batch
-				if emitBatch == nil {
-					emitBatch = []model.PodcastTranscriptCue{}
+				if batch == nil {
+					batch = []model.PodcastTranscriptCue{}
 				}
-				s.emitSubtitleCues(PodcastSubtitleCuesEvent{
-					EpisodeID: ep.ID,
-					Reset:     reset,
-					Cues:      emitBatch,
-					Source:    "partial",
-					Complete:  false,
-				})
-				s.notifyTranslationCues(ep.ID, ep.Media(), reset, emitBatch)
+				s.emitSubtitleCues(PodcastSubtitleCuesEvent{EpisodeID: ep.ID, Reset: reset, Cues: batch, Source: "partial"})
+				s.notifyTranslationCues(ep.ID, ep.Media(), reset, batch)
 				s.emitSubtitleState(st)
 			},
 			OnProgress: func(p podcast.ProgressiveProgress) {
 				ctrl.mu.Lock()
 				ctrl.revision++
-				ctrl.state.Revision = ctrl.revision
-				ctrl.state.Status = "generating"
-				ctrl.state.PositionMs = p.PositionMs
-				ctrl.state.CoveredWindows = p.CoveredWindows
-				ctrl.state.TotalWindows = p.TotalWindows
-				ctrl.state.CueCount = p.CueCount
+				ctrl.state.Revision, ctrl.state.Status = ctrl.revision, "generating"
+				ctrl.state.PositionMs, ctrl.state.CoveredWindows, ctrl.state.TotalWindows, ctrl.state.CueCount = p.PositionMs, p.CoveredWindows, p.TotalWindows, p.CueCount
 				st := ctrl.state
 				ctrl.mu.Unlock()
 				s.emitSubtitleState(st)
 			},
 		})
 
-		// Prepare the authoritative post-job cues while OpTranscription is still
-		// held so no concurrent import can interleave before restoration.
-		// All-silent ASR (genErr == nil && len(cues) == 0) does not overwrite an
-		// existing complete cache on disk, so restore whatever actually persisted.
-		var finalCuesEv PodcastSubtitleCuesEvent
+		finalCuesEv := PodcastSubtitleCuesEvent{EpisodeID: ep.ID, Reset: true, Cues: cues, Source: "local-asr", Complete: true}
 		if genErr != nil || len(cues) == 0 {
 			latestEp := ep.PodcastEpisode
 			if refreshed, rerr := s.lookupAudioEpisodeReadOnly(ep.ID); rerr == nil {
@@ -822,90 +686,38 @@ func (s *Service) startTranscription(ctx context.Context, episodeID string, star
 			if !ok || restoredCues == nil {
 				restoredCues = []model.PodcastTranscriptCue{}
 			}
-			finalCuesEv = PodcastSubtitleCuesEvent{
-				EpisodeID: ep.ID,
-				Reset:     true,
-				Cues:      restoredCues,
-				Source:    restored.Source,
-				Complete:  restored.Complete,
-			}
-		} else {
-			finalCuesEv = PodcastSubtitleCuesEvent{
-				EpisodeID: ep.ID,
-				Reset:     true,
-				Cues:      cues,
-				Source:    "local-asr",
-				Complete:  true,
-			}
+			finalCuesEv = PodcastSubtitleCuesEvent{EpisodeID: ep.ID, Reset: true, Cues: restoredCues, Source: restored.Source, Complete: restored.Complete}
 		}
 
-		// 1. Emit final Reset:true cues while OpTranscription and ctrl.active are
-		// still held (and ctrl.inFlightCues is still populated), so no concurrent
-		// import or new job can race ahead and get overwritten by finalCuesEv.
-		// If a local audio file changed/vanished during ASR, immediately tear down
-		// stale playback and translation without self-waiting on doneCh.
-		localStillValid := localItem == nil || (!errors.Is(genErr, podcast.ErrSubtitleChanged) && s.verifyLocalAudioForTranscription(ep.ID, *localItem) == nil)
-		if localStillValid {
+		if localItem == nil || (!errors.Is(genErr, podcast.ErrSubtitleChanged) && s.verifyLocalAudioForTranscription(ep.ID, *localItem) == nil) {
 			s.emitSubtitleCues(finalCuesEv)
 			s.notifyTranslationCues(ep.ID, ep.Media(), true, finalCuesEv.Cues)
 		} else {
 			s.handleLocalAudioChangedDuringASR(ep.ID)
 		}
 
-		// 2. Release OpTranscription BEFORE clearing ctrl.active so any caller
-		// observing Status=="done"/cancelled/failed can immediately start a new
-		// job without hitting a spurious ErrSubtitleBusy.
 		coord.Release(ep.ID, podcast.OpTranscription)
-
-		// 3. Atomically publish terminal state and mark the slot inactive so any
-		// reader observing the terminal state reads persisted cues instead of an
-		// empty in-flight snapshot.
 		ctrl.mu.Lock()
 		ctrl.revision++
 		final := ctrl.state
-		final.Revision = ctrl.revision
-		if genErr != nil {
-			if errors.Is(genErr, context.Canceled) {
-				final.Status = "cancelled"
-				final.Error = ""
-			} else {
-				final.Status = "failed"
-				final.Error = genErr.Error()
-			}
-			final.CueCount = len(finalCuesEv.Cues)
-		} else {
-			final.Status = "done"
-			final.CueCount = len(finalCuesEv.Cues)
-			final.Error = ""
-			if final.TotalWindows > 0 {
-				final.CoveredWindows = final.TotalWindows
-			}
+		final.Revision, final.CueCount = ctrl.revision, len(finalCuesEv.Cues)
+		final.Status, final.Error = taskFinalStage(genErr)
+		if genErr == nil && final.TotalWindows > 0 {
+			final.CoveredWindows = final.TotalWindows
 		}
 		ctrl.state = final
-		ctrl.active = false
-		ctrl.preparing = false
-		ctrl.episodeID = ""
-		ctrl.media = model.PodcastEpisodeMedia{}
-		ctrl.cancel = nil
-		ctrl.doneCh = nil
-		ctrl.follower = nil
-		ctrl.inFlightCues = nil
+		ctrl.clearActiveLocked()
 		ctrl.mu.Unlock()
 
-		// 4. Emit terminal state after the slot and coordinator lock are released.
 		s.emitSubtitleState(final)
-
 		s.powerChanged()
 		if s.podcastMgr != nil {
 			s.podcastMgr.Wake()
 		}
 	}()
-
 	return initialState, nil
 }
 
-// PodcastCancelTranscription cancels the active podcast transcription job.
-// If episodeID is non-empty, only cancels when it matches the active job.
 func (s *Service) PodcastCancelTranscription(episodeID string) error {
 	_, err := s.cancelTranscription(episodeID)
 	return err
@@ -938,8 +750,7 @@ func (s *Service) cancelAndWaitTranscription(episodeID string) {
 		ctrl.mu.Unlock()
 		return
 	}
-	cancel := ctrl.cancel
-	doneCh := ctrl.doneCh
+	cancel, doneCh := ctrl.cancel, ctrl.doneCh
 	ctrl.cancel = nil
 	ctrl.mu.Unlock()
 	if cancel != nil {
@@ -955,24 +766,17 @@ func (s *Service) cancelAndWaitTranscription(episodeID string) {
 	}
 }
 
-// PodcastSubtitleFollow updates the prioritized playback timestamp for both
-// active progressive transcription AND active real-time subtitle translation
-// (including when no ASR job is running, e.g. RSS/imported/completed captions).
 func (s *Service) PodcastSubtitleFollow(episodeID string, positionMs int64) {
 	s.ensureTranslation().follow(episodeID, positionMs)
 	ctrl := s.ensureSubtitles()
 	ctrl.mu.Lock()
-	active := ctrl.active && !ctrl.preparing && ctrl.episodeID == episodeID
-	follower := ctrl.follower
-	media := ctrl.media
+	active, follower, media := ctrl.active && !ctrl.preparing && ctrl.episodeID == episodeID, ctrl.follower, ctrl.media
 	ctrl.mu.Unlock()
 	if active && follower != nil {
 		follower.Follow(episodeID, media, positionMs)
 	}
 }
 
-// PodcastExportTranscriptDialog exports an episode's loaded/partial/in-flight
-// cues to a user-selected UTF-8 .vtt or .srt file. Returns "" if cancelled.
 func (s *Service) PodcastExportTranscriptDialog(episodeID string) (string, error) {
 	return s.PodcastExportTranscriptWithModeDialog(episodeID, "original", "")
 }
@@ -980,25 +784,21 @@ func (s *Service) PodcastExportTranscriptDialog(episodeID string) (string, error
 func sanitizeExportName(title string) string {
 	var b strings.Builder
 	for _, r := range strings.TrimSpace(title) {
-		switch r {
-		case '/', '\\', ':', '*', '?', '"', '<', '>', '|':
+		if strings.ContainsRune(`/\\:*?"<>|`, r) {
 			b.WriteByte('_')
-		default:
-			if r >= 0x20 {
-				b.WriteRune(r)
-			}
+		} else if r >= 0x20 {
+			b.WriteRune(r)
 		}
 		if b.Len() >= 80 {
 			break
 		}
 	}
-	out := strings.Trim(strings.TrimSpace(b.String()), ".")
-	if out == "" {
-		return "subtitles"
+	if out := strings.Trim(strings.TrimSpace(b.String()), "."); out != "" {
+		return out
 	}
-	return out
+	return "subtitles"
 }
 
-func insertSortedCues(dst []model.PodcastTranscriptCue, incoming []model.PodcastTranscriptCue) []model.PodcastTranscriptCue {
+func insertSortedCues(dst, incoming []model.PodcastTranscriptCue) []model.PodcastTranscriptCue {
 	return podcast.MergeSortedCues(dst, incoming)
 }

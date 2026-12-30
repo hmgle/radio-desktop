@@ -41,13 +41,9 @@ func (s *Service) getPlaylistFetcher() *playlist.Fetcher {
 	return s.playlistFetcher
 }
 
-// StartStationSources starts the background daily due-check scheduler for
-// subscribed M3U playlist sources (runs on startup and periodically during tray
-// residency). Kept outside the bound IPC surface.
 func StartStationSources(s *Service) {
 	s.runJob(func(ctx context.Context) {
-		initDelay := stationSourceInitialDelay
-		tickInterval := stationSourceCheckTick
+		initDelay, tickInterval := stationSourceInitialDelay, stationSourceCheckTick
 		s.sourceMu.Lock()
 		if s.sourceInitDelay > 0 {
 			initDelay = s.sourceInitDelay
@@ -90,12 +86,11 @@ func (s *Service) checkDueStationSources(ctx context.Context) {
 		if err != nil || !found {
 			continue
 		}
-		now := time.Now()
 		s.sourceMu.Lock()
 		_, running := s.sourceFlights[latest.ID]
 		lastAttempt := s.sourceLastAttempt[latest.ID]
 		s.sourceMu.Unlock()
-		if running || !sourceDueForRefresh(latest, lastAttempt, now) {
+		if running || !sourceDueForRefresh(latest, lastAttempt, time.Now()) {
 			continue
 		}
 		if _, err := s.refreshStationSource(ctx, latest.ID, true); err != nil && ctx.Err() == nil && !errors.Is(err, store.ErrStationSourceNotFound) {
@@ -109,26 +104,18 @@ func sourceDueForRefresh(src model.StationSource, lastAttempt, now time.Time) bo
 		return false
 	}
 	if src.LastError != "" && src.Failures > 0 && !lastAttempt.IsZero() {
-		shift := min(src.Failures-1, 6)
-		backoff := min(stationSourceBaseErrorBackoff<<shift, stationSourceRefreshInterval)
+		backoff := min(stationSourceBaseErrorBackoff<<min(src.Failures-1, 6), stationSourceRefreshInterval)
 		if now.Sub(lastAttempt) < backoff {
 			return false
 		}
 	}
-	if src.LastSyncedAt <= 0 {
-		return true
-	}
-	return now.Sub(time.Unix(src.LastSyncedAt, 0)) >= stationSourceRefreshInterval
+	return src.LastSyncedAt <= 0 || now.Sub(time.Unix(src.LastSyncedAt, 0)) >= stationSourceRefreshInterval
 }
 
-// ListStationSources returns all subscribed remote M3U playlist sources.
 func (s *Service) ListStationSources() ([]model.StationSource, error) {
 	return s.store.ListStationSources()
 }
 
-// PreviewStationSource validates and fetches a remote extended M3U playlist URL
-// for preview before subscribing. If the trimmed exact URL is already subscribed,
-// ExistingSource is populated without fetching again.
 func (s *Service) PreviewStationSource(ctx context.Context, rawURL string) (model.StationSourcePreview, error) {
 	trimmed, _, err := playlist.ValidatePlaylistURL(rawURL)
 	if err != nil {
@@ -138,26 +125,19 @@ func (s *Service) PreviewStationSource(ctx context.Context, rawURL string) (mode
 		return model.StationSourcePreview{}, err
 	} else if found {
 		return model.StationSourcePreview{
-			URL:            existing.URL,
-			SuggestedName:  existing.Name,
-			StationCount:   existing.StationCount,
-			ExistingSource: &existing,
+			URL: existing.URL, SuggestedName: existing.Name,
+			StationCount: existing.StationCount, ExistingSource: &existing,
 		}, nil
 	}
-
 	stations, err := s.getPlaylistFetcher().Fetch(ctx, trimmed)
 	if err != nil {
 		return model.StationSourcePreview{}, mapPlaylistError(err)
 	}
 	return model.StationSourcePreview{
-		URL:           trimmed,
-		SuggestedName: playlist.SuggestedName(trimmed),
-		StationCount:  len(stations),
+		URL: trimmed, SuggestedName: playlist.SuggestedName(trimmed), StationCount: len(stations),
 	}, nil
 }
 
-// SubscribeStationSource fetches a remote M3U playlist and saves it as a
-// subscription source.
 func (s *Service) SubscribeStationSource(ctx context.Context, name, rawURL string, autoRefresh bool) (model.StationSource, error) {
 	trimmed, _, err := playlist.ValidatePlaylistURL(rawURL)
 	if err != nil {
@@ -168,31 +148,29 @@ func (s *Service) SubscribeStationSource(ctx context.Context, name, rawURL strin
 	} else if found {
 		return model.StationSource{}, errors.New("radio:playlistAlreadySubscribed")
 	}
-
 	cleanName := strings.TrimSpace(name)
 	if cleanName == "" {
 		cleanName = playlist.SuggestedName(trimmed)
 	}
-
 	stations, err := s.getPlaylistFetcher().Fetch(ctx, trimmed)
 	if err != nil {
 		return model.StationSource{}, mapPlaylistError(err)
 	}
-
-	src := model.StationSource{
-		Name:        cleanName,
-		URL:         trimmed,
-		AutoRefresh: autoRefresh,
-	}
+	src := model.StationSource{Name: cleanName, URL: trimmed, AutoRefresh: autoRefresh}
 	if err := s.store.CreateStationSource(&src, stations); err != nil {
 		return model.StationSource{}, mapPlaylistError(err)
 	}
-	EventStationSourcesChanged.Broadcast(src.ID)
-	EventRadioLibraryChanged.Broadcast(RadioLibraryChange{Kind: "subscriptions"})
+	s.broadcastStationSourceChange(src.ID, true)
 	return src, nil
 }
 
-// RefreshStationSource manually refreshes one subscribed playlist source.
+func (s *Service) broadcastStationSourceChange(sourceID string, withLibrary bool) {
+	EventStationSourcesChanged.Broadcast(sourceID)
+	if withLibrary {
+		EventRadioLibraryChanged.Broadcast(RadioLibraryChange{Kind: "subscriptions"})
+	}
+}
+
 func (s *Service) RefreshStationSource(ctx context.Context, sourceID string) (model.StationSource, error) {
 	return s.refreshStationSource(ctx, strings.TrimSpace(sourceID), false)
 }
@@ -201,7 +179,6 @@ func (s *Service) refreshStationSource(ctx context.Context, sourceID string, req
 	if sourceID == "" {
 		return model.StationSource{}, errors.New("radio:playlistNotFound")
 	}
-
 	s.sourceMu.Lock()
 	if s.sourceFlights == nil {
 		s.sourceFlights = make(map[string]*sourceRefreshFlight)
@@ -218,17 +195,13 @@ func (s *Service) refreshStationSource(ctx context.Context, sourceID string, req
 			return model.StationSource{}, ctx.Err()
 		}
 	}
-
 	prevAttempt := s.sourceLastAttempt[sourceID]
 	if !s.beginJob() {
 		s.sourceMu.Unlock()
 		return model.StationSource{}, context.Canceled
 	}
 	refreshCtx, cancel := context.WithCancel(s.ctx)
-	flight := &sourceRefreshFlight{
-		done:   make(chan struct{}),
-		cancel: cancel,
-	}
+	flight := &sourceRefreshFlight{done: make(chan struct{}), cancel: cancel}
 	s.sourceFlights[sourceID] = flight
 	if !requireDue {
 		s.sourceLastAttempt[sourceID] = time.Now()
@@ -246,65 +219,7 @@ func (s *Service) refreshStationSource(ctx context.Context, sourceID string, req
 			s.sourceMu.Unlock()
 			close(flight.done)
 		}()
-
-		src, found, err := s.store.GetStationSource(sourceID)
-		if err != nil {
-			flight.err = err
-			return
-		}
-		if !found {
-			flight.err = errors.New("radio:playlistNotFound")
-			return
-		}
-		if requireDue {
-			now := time.Now()
-			if !sourceDueForRefresh(src, prevAttempt, now) {
-				flight.result = src
-				return
-			}
-			s.sourceMu.Lock()
-			s.sourceLastAttempt[sourceID] = now
-			s.sourceMu.Unlock()
-		}
-
-		incoming, err := s.getPlaylistFetcher().Fetch(refreshCtx, src.URL)
-		if err != nil {
-			if refreshCtx.Err() != nil {
-				flight.err = refreshCtx.Err()
-				return
-			}
-			mapped := mapPlaylistError(err)
-			if _, recErr := s.store.RecordStationSourceError(sourceID, mapped.Error()); recErr == nil {
-				EventStationSourcesChanged.Broadcast(sourceID)
-			}
-			flight.err = mapped
-			return
-		}
-
-		existingRows, err := s.store.ListSourceStations(sourceID)
-		if err != nil {
-			flight.err = err
-			return
-		}
-		matched, err := playlist.MatchSourceStations(sourceID, existingRows, incoming, nil)
-		if err != nil {
-			flight.err = err
-			return
-		}
-
-		updated, err := s.store.SyncStationSource(refreshCtx, sourceID, time.Now().Unix(), matched.Upserts, matched.DeactivateUUIDs)
-		if err != nil {
-			if errors.Is(err, store.ErrStationSourceNotFound) {
-				flight.err = errors.New("radio:playlistNotFound")
-				return
-			}
-			flight.err = err
-			return
-		}
-
-		flight.result = updated
-		EventStationSourcesChanged.Broadcast(sourceID)
-		EventRadioLibraryChanged.Broadcast(RadioLibraryChange{Kind: "subscriptions"})
+		flight.result, flight.err = s.runStationSourceRefresh(refreshCtx, sourceID, requireDue, prevAttempt)
 	}()
 
 	select {
@@ -315,18 +230,62 @@ func (s *Service) refreshStationSource(ctx context.Context, sourceID string, req
 	}
 }
 
-// SetStationSourceAutoRefresh toggles daily automatic updates for one source.
+func (s *Service) runStationSourceRefresh(ctx context.Context, sourceID string, requireDue bool, prevAttempt time.Time) (model.StationSource, error) {
+	src, found, err := s.store.GetStationSource(sourceID)
+	if err != nil {
+		return model.StationSource{}, err
+	}
+	if !found {
+		return model.StationSource{}, errors.New("radio:playlistNotFound")
+	}
+	if requireDue {
+		now := time.Now()
+		if !sourceDueForRefresh(src, prevAttempt, now) {
+			return src, nil
+		}
+		s.sourceMu.Lock()
+		s.sourceLastAttempt[sourceID] = now
+		s.sourceMu.Unlock()
+	}
+	incoming, err := s.getPlaylistFetcher().Fetch(ctx, src.URL)
+	if err != nil {
+		if ctx.Err() != nil {
+			return model.StationSource{}, ctx.Err()
+		}
+		mapped := mapPlaylistError(err)
+		if _, recErr := s.store.RecordStationSourceError(sourceID, mapped.Error()); recErr == nil {
+			s.broadcastStationSourceChange(sourceID, false)
+		}
+		return model.StationSource{}, mapped
+	}
+	existingRows, err := s.store.ListSourceStations(sourceID)
+	if err != nil {
+		return model.StationSource{}, err
+	}
+	matched, err := playlist.MatchSourceStations(sourceID, existingRows, incoming, nil)
+	if err != nil {
+		return model.StationSource{}, err
+	}
+	updated, err := s.store.SyncStationSource(ctx, sourceID, time.Now().Unix(), matched.Upserts, matched.DeactivateUUIDs)
+	if err != nil {
+		if errors.Is(err, store.ErrStationSourceNotFound) {
+			return model.StationSource{}, errors.New("radio:playlistNotFound")
+		}
+		return model.StationSource{}, err
+	}
+	s.broadcastStationSourceChange(sourceID, true)
+	return updated, nil
+}
+
 func (s *Service) SetStationSourceAutoRefresh(sourceID string, enabled bool) (model.StationSource, error) {
 	updated, err := s.store.SetStationSourceAutoRefresh(strings.TrimSpace(sourceID), enabled)
 	if err != nil {
 		return model.StationSource{}, mapPlaylistError(err)
 	}
-	EventStationSourcesChanged.Broadcast(updated.ID)
+	s.broadcastStationSourceChange(updated.ID, false)
 	return updated, nil
 }
 
-// UnsubscribeStationSource removes a subscription source, cancels any in-flight
-// refresh for it, and preserves favorited/history stations as inactive archived rows.
 func (s *Service) UnsubscribeStationSource(sourceID string) error {
 	sourceID = strings.TrimSpace(sourceID)
 	s.sourceMu.Lock()
@@ -335,40 +294,37 @@ func (s *Service) UnsubscribeStationSource(sourceID string) error {
 	}
 	delete(s.sourceLastAttempt, sourceID)
 	s.sourceMu.Unlock()
-
 	if err := s.store.UnsubscribeStationSource(sourceID); err != nil {
 		return mapPlaylistError(err)
 	}
-	EventStationSourcesChanged.Broadcast(sourceID)
-	EventRadioLibraryChanged.Broadcast(RadioLibraryChange{Kind: "subscriptions"})
+	s.broadcastStationSourceChange(sourceID, true)
 	return nil
 }
 
+var playlistErrorMap = []struct {
+	target error
+	code   string
+}{
+	{playlist.ErrInvalidURL, "radio:invalidURL"},
+	{playlist.ErrNotM3U, "radio:playlistNotM3U"},
+	{playlist.ErrHLSPlaylist, "radio:playlistIsHLS"},
+	{playlist.ErrEmptyPlaylist, "radio:playlistEmpty"},
+	{playlist.ErrTooLarge, "radio:playlistTooLarge"},
+	{playlist.ErrTooManyEntries, "radio:playlistTooManyEntries"},
+	{playlist.ErrTooManyRedirect, "radio:playlistTooManyRedirects"},
+	{playlist.ErrRedirectBlocked, "radio:playlistRedirectBlocked"},
+	{store.ErrStationSourceExists, "radio:playlistAlreadySubscribed"},
+	{store.ErrStationSourceNotFound, "radio:playlistNotFound"},
+}
+
 func mapPlaylistError(err error) error {
-	switch {
-	case err == nil:
+	if err == nil {
 		return nil
-	case errors.Is(err, playlist.ErrInvalidURL):
-		return errors.New("radio:invalidURL")
-	case errors.Is(err, playlist.ErrNotM3U):
-		return errors.New("radio:playlistNotM3U")
-	case errors.Is(err, playlist.ErrHLSPlaylist):
-		return errors.New("radio:playlistIsHLS")
-	case errors.Is(err, playlist.ErrEmptyPlaylist):
-		return errors.New("radio:playlistEmpty")
-	case errors.Is(err, playlist.ErrTooLarge):
-		return errors.New("radio:playlistTooLarge")
-	case errors.Is(err, playlist.ErrTooManyEntries):
-		return errors.New("radio:playlistTooManyEntries")
-	case errors.Is(err, playlist.ErrTooManyRedirect):
-		return errors.New("radio:playlistTooManyRedirects")
-	case errors.Is(err, playlist.ErrRedirectBlocked):
-		return errors.New("radio:playlistRedirectBlocked")
-	case errors.Is(err, store.ErrStationSourceExists):
-		return errors.New("radio:playlistAlreadySubscribed")
-	case errors.Is(err, store.ErrStationSourceNotFound):
-		return errors.New("radio:playlistNotFound")
-	default:
-		return fmt.Errorf("radio:playlistFetchFailed: %w", err)
 	}
+	for _, entry := range playlistErrorMap {
+		if errors.Is(err, entry.target) {
+			return errors.New(entry.code)
+		}
+	}
+	return fmt.Errorf("radio:playlistFetchFailed: %w", err)
 }

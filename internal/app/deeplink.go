@@ -7,13 +7,13 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
-	"strconv"
+	"slices"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/egoist/mygo"
 
+	"radio-desktop/internal/control"
 	"radio-desktop/internal/model"
 	"radio-desktop/internal/podcast"
 )
@@ -26,26 +26,19 @@ const (
 	maxDeepLinkTextLength = 512
 )
 
-// EventDeepLinkPending signals the frontend to drain Service.TakeDeepLinks().
-var EventDeepLinkPending = mygo.NewEvent[int]("deepLinkPending")
+var (
+	EventDeepLinkPending = mygo.NewEvent[int]("deepLinkPending")
+	ErrDeepLinkInvalid   = errors.New("radio:deepLinkInvalid")
+	ErrDeepLinkBlocked   = errors.New("radio:deepLinkBlockedHost")
+)
 
-// ParsedDeepLink represents a validated radiodesktop:// URI before resolution.
 type ParsedDeepLink struct {
-	Kind        string // "station" | "custom_station" | "podcast_show" | "podcast_episode"
-	StationUUID string
-	CustomName  string
-	CustomURL   string
-	Homepage    string
-	FeedURL     string
-	FallbackURL string
-	GUID        string
-	Enclosure   string
-	StartAtMs   *int64
+	Kind, StationUUID, CustomName, CustomURL, Homepage, FeedURL, FallbackURL, GUID, Enclosure string
+	StartAtMs                                                                                 *int64
 }
 
-// DeepLinkTarget is the resolved action returned to the frontend by ResolveDeepLink.
 type DeepLinkTarget struct {
-	Kind                string                         `json:"kind"` // "station" | "station_delisted" | "custom_station_confirm" | "podcast_show" | "podcast_show_confirm" | "podcast_episode" | "podcast_episode_confirm"
+	Kind                string                         `json:"kind"`
 	NeedsConfirmation   bool                           `json:"needsConfirmation"`
 	Host                string                         `json:"host,omitempty"`
 	Station             *model.Station                 `json:"station,omitempty"`
@@ -63,45 +56,27 @@ type DeepLinkTarget struct {
 	Transient           *model.PodcastTransientEpisode `json:"transient,omitempty"`
 }
 
-// DeepLinkRegistrationStatus reports whether the OS URL scheme handler is registered.
 type DeepLinkRegistrationStatus struct {
 	Scheme     string `json:"scheme"`
 	Packaged   bool   `json:"packaged"`
 	Registered bool   `json:"registered"`
 }
 
-var (
-	ErrDeepLinkInvalid = errors.New("radio:deepLinkInvalid")
-	ErrDeepLinkBlocked = errors.New("radio:deepLinkBlockedHost")
-)
-
-// EnqueueDeepLink validates and pushes a raw deep-link URI onto the bounded,
-// deduplicated pull queue and broadcasts EventDeepLinkPending so the frontend
-// drains it via Service.TakeDeepLinks(). Kept outside the bound IPC surface.
 func EnqueueDeepLink(s *Service, raw string) bool {
-	if s == nil {
-		return false
-	}
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || len(trimmed) > maxDeepLinkRawLength {
+	if s == nil || trimmed == "" || len(trimmed) > maxDeepLinkRawLength {
 		return false
 	}
 	if _, err := ParseDeepLink(trimmed); err != nil {
 		return false
 	}
 	s.deepLinkMu.Lock()
-	for _, existing := range s.deepLinks {
-		if existing == trimmed {
-			n := len(s.deepLinks)
-			s.deepLinkMu.Unlock()
-			_ = EventDeepLinkPending.Broadcast(n)
-			return true
+	if !slices.Contains(s.deepLinks, trimmed) {
+		if len(s.deepLinks) >= maxPendingDeepLinks {
+			s.deepLinks = append(s.deepLinks[1:], trimmed)
+		} else {
+			s.deepLinks = append(s.deepLinks, trimmed)
 		}
-	}
-	if len(s.deepLinks) >= maxPendingDeepLinks {
-		s.deepLinks = append(s.deepLinks[1:], trimmed)
-	} else {
-		s.deepLinks = append(s.deepLinks, trimmed)
 	}
 	n := len(s.deepLinks)
 	s.deepLinkMu.Unlock()
@@ -109,63 +84,46 @@ func EnqueueDeepLink(s *Service, raw string) bool {
 	return true
 }
 
-// TakeDeepLinks atomically consumes and clears all queued deep links.
-// Consuming prevents dev reloads from replaying cold-start links.
 func (s *Service) TakeDeepLinks() []string {
 	s.deepLinkMu.Lock()
-	if len(s.deepLinks) == 0 {
-		s.deepLinkMu.Unlock()
-		return []string{}
-	}
 	out := s.deepLinks
 	s.deepLinks = nil
 	s.deepLinkMu.Unlock()
+	if len(out) == 0 {
+		return []string{}
+	}
 	return out
 }
 
-// DeepLinkStatus reports whether the custom radiodesktop:// scheme is registered.
 func (s *Service) DeepLinkStatus() DeepLinkRegistrationStatus {
-	return DeepLinkRegistrationStatus{
-		Scheme:     DeepLinkScheme,
-		Packaged:   mygo.App.IsPackaged(),
-		Registered: mygo.App.IsURLSchemeRegistered(DeepLinkScheme),
-	}
+	return DeepLinkRegistrationStatus{Scheme: DeepLinkScheme, Packaged: mygo.App.IsPackaged(), Registered: mygo.App.IsURLSchemeRegistered(DeepLinkScheme)}
 }
 
-// RegisterDeepLinkHandler explicitly registers radiodesktop:// with the OS
-// (called only from a user action, never automatically on startup).
 func (s *Service) RegisterDeepLinkHandler() (DeepLinkRegistrationStatus, error) {
-	if err := mygo.App.RegisterURLScheme(DeepLinkScheme); err != nil {
-		return s.DeepLinkStatus(), err
-	}
-	return s.DeepLinkStatus(), nil
+	return s.DeepLinkStatus(), mygo.App.RegisterURLScheme(DeepLinkScheme)
 }
 
-// ParseDeepLink parses and strictly validates a radiodesktop:// URI.
-// Unknown query parameters (e.g. v=1) are ignored so the format can evolve.
 func ParseDeepLink(raw string) (ParsedDeepLink, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || len(raw) > maxDeepLinkRawLength {
 		return ParsedDeepLink{}, ErrDeepLinkInvalid
 	}
 	u, err := url.Parse(raw)
-	if err != nil {
+	if err != nil || !strings.EqualFold(u.Scheme, DeepLinkScheme) || u.User != nil {
 		return ParsedDeepLink{}, ErrDeepLinkInvalid
 	}
-	if !strings.EqualFold(u.Scheme, DeepLinkScheme) || u.User != nil {
-		return ParsedDeepLink{}, ErrDeepLinkInvalid
-	}
-
-	host := strings.ToLower(strings.TrimSpace(u.Host))
-	pathSegs := splitNonEmptyPath(u.Path)
-	q := u.Query()
-
-	switch host {
-	case "station":
-		if len(pathSegs) != 1 {
-			return ParsedDeepLink{}, ErrDeepLinkInvalid
+	var segs []string
+	for _, seg := range strings.Split(u.Path, "/") {
+		if seg != "" {
+			segs = append(segs, seg)
 		}
-		target := strings.TrimSpace(pathSegs[0])
+	}
+	if len(segs) != 1 {
+		return ParsedDeepLink{}, ErrDeepLinkInvalid
+	}
+	target, q := strings.TrimSpace(segs[0]), u.Query()
+	switch strings.ToLower(strings.TrimSpace(u.Host)) {
+	case "station":
 		if strings.EqualFold(target, "custom") {
 			streamURL, err := validateExternalDeepLinkURL(q.Get("url"))
 			if err != nil {
@@ -173,76 +131,42 @@ func ParseDeepLink(raw string) (ParsedDeepLink, error) {
 			}
 			name := sanitizeDisplayParam(q.Get("name"), maxDeepLinkTextLength)
 			if name == "" {
-				if parsed, perr := url.Parse(streamURL); perr == nil {
-					name = parsed.Hostname()
-				}
+				name = displayHost(streamURL)
 			}
-			var homepage string
-			if rawHome := strings.TrimSpace(q.Get("homepage")); rawHome != "" {
-				if validHome, herr := validateExternalDeepLinkURL(rawHome); herr == nil {
-					homepage = validHome
-				}
-			}
-			return ParsedDeepLink{
-				Kind:       "custom_station",
-				CustomName: name,
-				CustomURL:  streamURL,
-				Homepage:   homepage,
-			}, nil
+			homepage, _ := validateExternalDeepLinkURL(q.Get("homepage"))
+			return ParsedDeepLink{Kind: "custom_station", CustomName: name, CustomURL: streamURL, Homepage: homepage}, nil
 		}
 		if !model.ValidUUID(target) {
 			return ParsedDeepLink{}, ErrDeepLinkInvalid
 		}
-		return ParsedDeepLink{
-			Kind:        "station",
-			StationUUID: strings.ToLower(target),
-		}, nil
+		return ParsedDeepLink{Kind: "station", StationUUID: strings.ToLower(target)}, nil
 
 	case "podcast":
-		if len(pathSegs) != 1 {
-			return ParsedDeepLink{}, ErrDeepLinkInvalid
-		}
-		sub := strings.ToLower(pathSegs[0])
-		feedRaw := strings.TrimSpace(q.Get("feed"))
-		fallbackRaw := strings.TrimSpace(q.Get("fallback"))
 		var feedURL, fallbackURL string
-		if feedRaw != "" {
-			v, err := validateExternalDeepLinkURL(feedRaw)
-			if err != nil {
+		if rawFeed := strings.TrimSpace(q.Get("feed")); rawFeed != "" {
+			if feedURL, err = validateExternalDeepLinkURL(rawFeed); err != nil {
 				return ParsedDeepLink{}, err
 			}
-			feedURL = v
 		}
-		if fallbackRaw != "" {
-			v, err := validateExternalDeepLinkURL(fallbackRaw)
-			if err != nil {
+		if rawFB := strings.TrimSpace(q.Get("fallback")); rawFB != "" {
+			if fallbackURL, err = validateExternalDeepLinkURL(rawFB); err != nil {
 				return ParsedDeepLink{}, err
 			}
-			fallbackURL = v
 		}
 		if feedURL == "" && fallbackURL == "" {
 			return ParsedDeepLink{}, ErrDeepLinkInvalid
 		}
-
-		switch sub {
+		switch strings.ToLower(target) {
 		case "show":
-			return ParsedDeepLink{
-				Kind:        "podcast_show",
-				FeedURL:     feedURL,
-				FallbackURL: fallbackURL,
-			}, nil
+			return ParsedDeepLink{Kind: "podcast_show", FeedURL: feedURL, FallbackURL: fallbackURL}, nil
 		case "episode":
 			guid := sanitizeDisplayParam(q.Get("guid"), maxDeepLinkTextLength)
-			enclosureRaw := strings.TrimSpace(q.Get("enclosure"))
 			var enclosure string
-			if enclosureRaw != "" {
-				v, err := validateExternalDeepLinkURL(enclosureRaw)
-				if err != nil {
+			if encRaw := strings.TrimSpace(q.Get("enclosure")); encRaw != "" {
+				if enclosure, err = validateExternalDeepLinkURL(encRaw); err != nil {
 					return ParsedDeepLink{}, err
 				}
-				enclosure = v
 			}
-			// Backward compatibility if a caller passes legacy ep=.
 			if guid == "" && enclosure == "" {
 				if legacy := strings.TrimSpace(q.Get("ep")); legacy != "" {
 					if v, err := validateExternalDeepLinkURL(legacy); err == nil {
@@ -257,39 +181,20 @@ func ParseDeepLink(raw string) (ParsedDeepLink, error) {
 			}
 			var startAtMs *int64
 			if rawT := strings.TrimSpace(q.Get("t")); rawT != "" {
-				sec, ok := parseDeepLinkTimestampSeconds(rawT)
-				if !ok {
+				if len(rawT) > 32 {
 					return ParsedDeepLink{}, ErrDeepLinkInvalid
 				}
-				ms := sec * 1000
-				startAtMs = &ms
+				ms, err := control.ParsePositionMs(rawT)
+				if err != nil {
+					return ParsedDeepLink{}, ErrDeepLinkInvalid
+				}
+				secMs := (ms / 1000) * 1000
+				startAtMs = &secMs
 			}
-			return ParsedDeepLink{
-				Kind:        "podcast_episode",
-				FeedURL:     feedURL,
-				FallbackURL: fallbackURL,
-				GUID:        guid,
-				Enclosure:   enclosure,
-				StartAtMs:   startAtMs,
-			}, nil
-		default:
-			return ParsedDeepLink{}, ErrDeepLinkInvalid
-		}
-
-	default:
-		return ParsedDeepLink{}, ErrDeepLinkInvalid
-	}
-}
-
-func splitNonEmptyPath(p string) []string {
-	raw := strings.Split(p, "/")
-	out := make([]string, 0, len(raw))
-	for _, seg := range raw {
-		if seg != "" {
-			out = append(out, seg)
+			return ParsedDeepLink{Kind: "podcast_episode", FeedURL: feedURL, FallbackURL: fallbackURL, GUID: guid, Enclosure: enclosure, StartAtMs: startAtMs}, nil
 		}
 	}
-	return out
+	return ParsedDeepLink{}, ErrDeepLinkInvalid
 }
 
 func sanitizeDisplayParam(raw string, limit int) string {
@@ -307,9 +212,6 @@ func sanitizeDisplayParam(raw string, limit int) string {
 	return strings.TrimSpace(b.String())
 }
 
-// validateExternalDeepLinkURL enforces http(s), length cap, no userinfo, and
-// rejects loopback, private, link-local, and local mDNS hosts so untrusted web
-// links cannot trigger requests into the user's LAN or local media proxy.
 func validateExternalDeepLinkURL(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || len(raw) > maxDeepLinkURLLength {
@@ -319,8 +221,7 @@ func validateExternalDeepLinkURL(raw string) (string, error) {
 	if err != nil {
 		return "", ErrDeepLinkInvalid
 	}
-	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	if isBlockedDeepLinkHost(host) {
+	if isBlockedDeepLinkHost(strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))) {
 		return "", ErrDeepLinkBlocked
 	}
 	return u.String(), nil
@@ -330,111 +231,43 @@ func isBlockedDeepLinkHost(host string) bool {
 	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
 		return true
 	}
-	// Reject decimal/octal/hex single-label IP encodings or bare hostnames without a dot.
 	if addr, err := netip.ParseAddr(host); err == nil {
 		addr = addr.Unmap()
-		return addr.IsLoopback() ||
-			addr.IsPrivate() ||
-			addr.IsLinkLocalUnicast() ||
-			addr.IsLinkLocalMulticast() ||
-			addr.IsMulticast() ||
-			addr.IsUnspecified() ||
-			addr.IsInterfaceLocalMulticast()
+		return addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() || addr.IsInterfaceLocalMulticast()
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
 	}
-	if !strings.Contains(host, ".") {
-		return true
-	}
-	return false
-}
-
-// parseDeepLinkTimestampSeconds accepts integer seconds ("754"), duration
-// units ("12m34s", "1h2m3s"), or colon timestamps ("12:34", "00:12:34").
-func parseDeepLinkTimestampSeconds(raw string) (int64, bool) {
-	s := strings.TrimSpace(raw)
-	if s == "" || len(s) > 32 || strings.HasPrefix(s, "-") || strings.HasPrefix(s, "+") {
-		return 0, false
-	}
-	if secs, err := strconv.ParseInt(s, 10, 64); err == nil {
-		if secs < 0 || secs > 365*24*3600 {
-			return 0, false
-		}
-		return secs, true
-	}
-	if strings.Contains(s, ":") {
-		parts := strings.Split(s, ":")
-		if len(parts) != 2 && len(parts) != 3 {
-			return 0, false
-		}
-		var h, m, sec int64
-		var err error
-		if len(parts) == 2 {
-			m, err = strconv.ParseInt(parts[0], 10, 64)
-			if err != nil || m < 0 || m > 365*24*60 {
-				return 0, false
-			}
-			sec, err = strconv.ParseInt(parts[1], 10, 64)
-			if err != nil || sec < 0 || sec >= 60 {
-				return 0, false
-			}
-		} else {
-			h, err = strconv.ParseInt(parts[0], 10, 64)
-			if err != nil || h < 0 || h > 9999 {
-				return 0, false
-			}
-			m, err = strconv.ParseInt(parts[1], 10, 64)
-			if err != nil || m < 0 || m >= 60 {
-				return 0, false
-			}
-			sec, err = strconv.ParseInt(parts[2], 10, 64)
-			if err != nil || sec < 0 || sec >= 60 {
-				return 0, false
-			}
-		}
-		total := h*3600 + m*60 + sec
-		return total, total <= 365*24*3600
-	}
-	if d, err := time.ParseDuration(s); err == nil && d >= 0 && d <= 365*24*time.Hour {
-		return int64(d / time.Second), true
-	}
-	return 0, false
+	return !strings.Contains(host, ".")
 }
 
 func displayHost(rawURL string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return ""
+	if u, err := url.Parse(rawURL); err == nil {
+		return u.Hostname()
 	}
-	return u.Hostname()
+	return ""
 }
 
-// ResolveDeepLink parses, validates, and resolves a radiodesktop:// URI into a
-// concrete DeepLinkTarget. Unknown external feeds and custom stream URLs return
-// a confirmation target with Host populated BEFORE making any network fetch.
 func (s *Service) ResolveDeepLink(ctx context.Context, raw string) (DeepLinkTarget, error) {
 	parsed, err := ParseDeepLink(raw)
 	if err != nil {
 		return DeepLinkTarget{}, err
 	}
-
+	primary := parsed.FeedURL
+	if primary == "" {
+		primary = parsed.FallbackURL
+	}
 	switch parsed.Kind {
 	case "station":
 		if st, ok, err := s.store.GetStation(parsed.StationUUID); err != nil {
 			return DeepLinkTarget{}, err
 		} else if ok {
 			st.Favicon = s.mediaURL(st.Favicon)
+			kind := "station"
 			if st.Inactive {
-				return DeepLinkTarget{
-					Kind:    "station_delisted",
-					Station: &st,
-				}, nil
+				kind = "station_delisted"
 			}
-			return DeepLinkTarget{
-				Kind:    "station",
-				Station: &st,
-			}, nil
+			return DeepLinkTarget{Kind: kind, Station: &st}, nil
 		}
 		if s.dir == nil {
 			return DeepLinkTarget{}, fmt.Errorf("station %s not found", parsed.StationUUID)
@@ -450,81 +283,31 @@ func (s *Service) ResolveDeepLink(ctx context.Context, raw string) (DeepLinkTarg
 		if err := s.store.UpsertCatalogStation(st); err != nil {
 			return DeepLinkTarget{}, err
 		}
-		st.Favicon = s.mediaURL(st.Favicon)
-		st.TagsList = st.TagList()
-		return DeepLinkTarget{
-			Kind:    "station",
-			Station: &st,
-		}, nil
+		st.Favicon, st.TagsList = s.mediaURL(st.Favicon), st.TagList()
+		return DeepLinkTarget{Kind: "station", Station: &st}, nil
 
 	case "custom_station":
 		if existing, ok, err := s.store.FindStationByStreamURL(parsed.CustomURL); err == nil && ok {
 			existing.Favicon = s.mediaURL(existing.Favicon)
-			return DeepLinkTarget{
-				Kind:                "station",
-				ExistingStationUUID: existing.StationUUID,
-				Station:             &existing,
-			}, nil
+			return DeepLinkTarget{Kind: "station", ExistingStationUUID: existing.StationUUID, Station: &existing}, nil
 		}
-		return DeepLinkTarget{
-			Kind:              "custom_station_confirm",
-			NeedsConfirmation: true,
-			Host:              displayHost(parsed.CustomURL),
-			CustomName:        parsed.CustomName,
-			CustomURL:         parsed.CustomURL,
-			CustomHomepage:    parsed.Homepage,
-		}, nil
+		return DeepLinkTarget{Kind: "custom_station_confirm", NeedsConfirmation: true, Host: displayHost(parsed.CustomURL), CustomName: parsed.CustomName, CustomURL: parsed.CustomURL, CustomHomepage: parsed.Homepage}, nil
 
 	case "podcast_show":
 		if feed, ok := s.findSubscribedFeed(parsed.FeedURL, parsed.FallbackURL); ok {
-			return DeepLinkTarget{
-				Kind:        "podcast_show",
-				FeedID:      feed.ID,
-				FeedURL:     parsed.FeedURL,
-				FallbackURL: parsed.FallbackURL,
-			}, nil
+			return DeepLinkTarget{Kind: "podcast_show", FeedID: feed.ID, FeedURL: parsed.FeedURL, FallbackURL: parsed.FallbackURL}, nil
 		}
-		primary := parsed.FeedURL
-		if primary == "" {
-			primary = parsed.FallbackURL
-		}
-		return DeepLinkTarget{
-			Kind:              "podcast_show_confirm",
-			NeedsConfirmation: true,
-			Host:              displayHost(primary),
-			FeedURL:           parsed.FeedURL,
-			FallbackURL:       parsed.FallbackURL,
-		}, nil
+		return DeepLinkTarget{Kind: "podcast_show_confirm", NeedsConfirmation: true, Host: displayHost(primary), FeedURL: parsed.FeedURL, FallbackURL: parsed.FallbackURL}, nil
 
 	case "podcast_episode":
 		if feed, ok := s.findSubscribedFeed(parsed.FeedURL, parsed.FallbackURL); ok {
 			if epID, found, err := s.store.FindPodcastEpisodeID(feed.ID, parsed.GUID, parsed.Enclosure); err == nil && found {
-				return DeepLinkTarget{
-					Kind:      "podcast_episode",
-					FeedID:    feed.ID,
-					EpisodeID: epID,
-					StartAtMs: parsed.StartAtMs,
-				}, nil
+				return DeepLinkTarget{Kind: "podcast_episode", FeedID: feed.ID, EpisodeID: epID, StartAtMs: parsed.StartAtMs}, nil
 			}
 		}
-		primary := parsed.FeedURL
-		if primary == "" {
-			primary = parsed.FallbackURL
-		}
-		return DeepLinkTarget{
-			Kind:              "podcast_episode_confirm",
-			NeedsConfirmation: true,
-			Host:              displayHost(primary),
-			FeedURL:           parsed.FeedURL,
-			FallbackURL:       parsed.FallbackURL,
-			GUID:              parsed.GUID,
-			Enclosure:         parsed.Enclosure,
-			StartAtMs:         parsed.StartAtMs,
-		}, nil
-
-	default:
-		return DeepLinkTarget{}, ErrDeepLinkInvalid
+		return DeepLinkTarget{Kind: "podcast_episode_confirm", NeedsConfirmation: true, Host: displayHost(primary), FeedURL: parsed.FeedURL, FallbackURL: parsed.FallbackURL, GUID: parsed.GUID, Enclosure: parsed.Enclosure, StartAtMs: parsed.StartAtMs}, nil
 	}
+	return DeepLinkTarget{}, ErrDeepLinkInvalid
 }
 
 func (s *Service) findSubscribedFeed(candidates ...string) (model.PodcastFeed, bool) {
@@ -532,29 +315,19 @@ func (s *Service) findSubscribedFeed(candidates ...string) (model.PodcastFeed, b
 		return model.PodcastFeed{}, false
 	}
 	for _, raw := range candidates {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			continue
-		}
-		if feed, ok, err := s.store.PodcastFeedByURL(raw); err == nil && ok && feed.Subscribed {
-			return feed, true
+		if raw = strings.TrimSpace(raw); raw != "" {
+			if feed, ok, err := s.store.PodcastFeedByURL(raw); err == nil && ok && feed.Subscribed {
+				return feed, true
+			}
 		}
 	}
 	return model.PodcastFeed{}, false
 }
 
-// ResolveConfirmedPodcastEpisode fetches an unsubscribed feed AFTER user
-// confirmation, first with the default episode limit (50) and retrying with
-// limit=0 if an older episode is not in the initial page.
-func (s *Service) ResolveConfirmedPodcastEpisode(
-	ctx context.Context,
-	feedURL, fallbackURL, guid, enclosure string,
-	startAtMs *int64,
-) (model.PodcastTransientEpisode, error) {
+func (s *Service) ResolveConfirmedPodcastEpisode(ctx context.Context, feedURL, fallbackURL, guid, enclosure string, startAtMs *int64) (model.PodcastTransientEpisode, error) {
 	primary := strings.TrimSpace(feedURL)
 	if primary == "" {
-		primary = strings.TrimSpace(fallbackURL)
-		fallbackURL = ""
+		primary, fallbackURL = strings.TrimSpace(fallbackURL), ""
 	}
 	if _, err := validateExternalDeepLinkURL(primary); err != nil {
 		return model.PodcastTransientEpisode{}, err
@@ -564,24 +337,20 @@ func (s *Service) ResolveConfirmedPodcastEpisode(
 			return model.PodcastTransientEpisode{}, err
 		}
 	}
-
 	preview, err := s.PodcastBrowseShow(ctx, primary, fallbackURL, podcast.DefaultBrowseEpisodes)
 	if err != nil {
 		return model.PodcastTransientEpisode{}, err
 	}
 	ep, ok := matchPreviewEpisode(preview.Episodes, guid, enclosure)
 	if !ok && preview.EpisodesTruncated {
-		fullPreview, ferr := s.PodcastBrowseShow(ctx, primary, fallbackURL, 0)
-		if ferr != nil {
-			return model.PodcastTransientEpisode{}, ferr
+		if preview, err = s.PodcastBrowseShow(ctx, primary, fallbackURL, 0); err != nil {
+			return model.PodcastTransientEpisode{}, err
 		}
-		preview = fullPreview
 		ep, ok = matchPreviewEpisode(preview.Episodes, guid, enclosure)
 	}
 	if !ok {
 		return model.PodcastTransientEpisode{}, errors.New("radio:podcastEpisodeNotFound")
 	}
-
 	subURL := preview.SubscriptionURL
 	if subURL == "" {
 		subURL = preview.Feed.URL
@@ -590,38 +359,23 @@ func (s *Service) ResolveConfirmedPodcastEpisode(
 		subURL = primary
 	}
 	return model.PodcastTransientEpisode{
-		Title:           ep.Title,
-		FeedTitle:       preview.Feed.Title,
-		FeedAuthor:      preview.Feed.Author,
-		FeedImage:       preview.Feed.Image,
-		FeedURL:         preview.Feed.URL,
-		SubscriptionURL: subURL,
-		LocalFeedID:     preview.Feed.ID,
-		GUID:            ep.GUID,
-		Published:       ep.Published,
-		Description:     ep.Description,
-		Website:         ep.Website,
-		URL:             ep.URL,
-		Mime:            ep.Mime,
-		Bytes:           ep.Bytes,
-		DurationMs:      ep.DurationMs,
-		StartAtMs:       startAtMs,
-		Chapters:        ep.Chapters,
-		ChaptersURL:     ep.ChaptersURL,
+		Title: ep.Title, FeedTitle: preview.Feed.Title, FeedAuthor: preview.Feed.Author, FeedImage: preview.Feed.Image,
+		FeedURL: preview.Feed.URL, SubscriptionURL: subURL, LocalFeedID: preview.Feed.ID,
+		GUID: ep.GUID, Published: ep.Published, Description: ep.Description, Website: ep.Website,
+		URL: ep.URL, Mime: ep.Mime, Bytes: ep.Bytes, DurationMs: ep.DurationMs,
+		StartAtMs: startAtMs, Chapters: ep.Chapters, ChaptersURL: ep.ChaptersURL,
 	}, nil
 }
 
 func matchPreviewEpisode(episodes []model.PodcastEpisode, guid, enclosure string) (model.PodcastEpisode, bool) {
-	guid = strings.TrimSpace(guid)
-	enclosure = strings.TrimSpace(enclosure)
-	if guid != "" {
+	if guid = strings.TrimSpace(guid); guid != "" {
 		for _, ep := range episodes {
 			if strings.TrimSpace(ep.GUID) == guid {
 				return ep, true
 			}
 		}
 	}
-	if enclosure != "" {
+	if enclosure = strings.TrimSpace(enclosure); enclosure != "" {
 		for _, ep := range episodes {
 			if strings.TrimSpace(ep.URL) == enclosure {
 				return ep, true

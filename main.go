@@ -1,8 +1,4 @@
-// radio-desktop is an internet radio player for the desktop, the mygo
-// sibling of radio-cli: Go manages the catalog (Radio Browser sync into
-// SQLite), favorites, history, the ICY metadata sidecar and the system's
-// Now Playing, while the webview frontend plays the stream with an
-// <audio> element.
+// radio-desktop is an internet radio and podcast player for the desktop.
 package main
 
 import (
@@ -42,13 +38,9 @@ func main() {
 	}
 }
 
-func runMainApp() error {
-	return run()
-}
+func runMainApp() error { return run() }
 
-// dispatchEarly intercepts non-GUI subcommands (speech worker, ctl, mcp, and
-// radioctl symlink invocations) before RequestSingleInstanceLock(), audio
-// isolation, SQLite open, or WebView initialization.
+// dispatchEarly intercepts non-GUI subcommands before single-instance lock or GUI init.
 func dispatchEarly(args []string, _ func() error) (int, bool) {
 	if len(args) >= 2 && args[1] == speech.WorkerFlag {
 		return speech.RunWorkerMain(args[2:]), true
@@ -77,10 +69,8 @@ func controlIdentity() control.Identity {
 
 func run() error {
 	if !mygo.App.RequestSingleInstanceLock() {
-		return nil // a second launch forwarded to the running instance
+		return nil
 	}
-	// Binding generation runs main without opening a WebView and must work
-	// on build machines that have no native audio libraries installed.
 	if os.Getenv("MYGO_GENERATE") == "" {
 		if err := audio.Prepare(); err != nil {
 			log.Printf("audio isolation disabled: %v", err)
@@ -105,7 +95,7 @@ func run() error {
 	}
 	app.ConfigurePodcasts(svc, dataDir)
 	defer network.Close()
-	defer app.Close(svc) // wait before closing network and SQLite
+	defer app.Close(svc)
 
 	var ctlServer *control.Server
 	if os.Getenv("MYGO_GENERATE") == "" {
@@ -122,17 +112,11 @@ func run() error {
 		}
 	}
 	mygo.Bind(svc)
-	// HLS manifests, segments and keys use Go's HTTP client, including
-	// streams whose servers do not provide browser CORS headers.
 	mygo.Use(fetch.New(fetch.Options{Client: &http.Client{Transport: network.Transport}}))
-	// Route auto-update manifest and archive requests through the app's proxy policy.
 	mygo.Updater.SetHTTPClient(&http.Client{Transport: network.Transport})
 	mygo.Use(updater.Plugin)
 	app.ConfigureUpdater(svc, pluginUpdater{})
 
-	// Register OnOpenURL before App.Run() (not inside WhenReady) so MyGo
-	// delivers cold-start launch-argument URLs, and reveal the main window
-	// directly because macOS Apple Events do not fire OnSecondInstance.
 	mygo.App.OnOpenURL(func(rawURL string) {
 		if app.EnqueueDeepLink(svc, rawURL) {
 			mygo.RunOnMain(showMainWindow)
@@ -140,17 +124,15 @@ func run() error {
 	})
 
 	mygo.App.WhenReady(func() {
-		applySettings := func(v app.Settings) {
-			language := v.Language
-			if language == "system" {
-				language = ""
+		applyAppPrefs := func(v app.Settings) {
+			lang := v.Language
+			if lang == "system" {
+				lang = ""
 			}
-			mygo.App.SetLocale(language)
+			mygo.App.SetLocale(lang)
 			mygo.Theme.SetSource(mygo.ThemeSource(v.Appearance))
 		}
-		bindSettings(svc, applySettings, mygo.RunOnMain)
-		// NewWindow panics without a WebView. Use a native dialog before
-		// starting any UI that would keep the app running.
+		applyAppPrefs(svc.GetSettings())
 		if !mygo.WebViewAvailable() {
 			if showWebViewError(runtime.GOOS, locales.In(mygo.App.Locale()), mygo.Dialog.Message) {
 				if err := mygo.Shell.OpenExternal(webView2DownloadURL); err != nil {
@@ -160,8 +142,8 @@ func run() error {
 			mygo.App.Quit()
 			return
 		}
+
 		app.WatchPlaybackRecovery()
-		var tray *mygo.Tray
 		keepRunning := app.NewKeepRunningController(mygo.Power.KeepRunning)
 		keepAwake := app.NewKeepDisplayAwakeController(mygo.Power.KeepAwake)
 		overlayCtrl := app.NewCaptionOverlayController(showMainWindow, func() error {
@@ -169,101 +151,93 @@ func run() error {
 		})
 		shortcutMgr := app.NewOverlayShortcutManager(mygo.GlobalShortcut.Register, mygo.GlobalShortcut.Unregister)
 		app.ConfigureCaptionOverlay(svc, overlayCtrl)
+
+		tray := newTray()
 		syncKeepRunning := func() { keepRunning.Sync(app.ShouldKeepRunning(svc)) }
-		syncOverlay := func(v app.Settings) {
-			overlayCtrl.Sync(v.CaptionOverlayEnabled, v.CaptionOverlayLocked)
-			shortcutMgr.Sync(
-				v.CaptionOverlayToggleShortcut,
-				v.CaptionOverlayLockShortcut,
-				func() { _ = svc.CaptionOverlayCommand("toggleOverlay", 0) },
-				func() { _ = svc.CaptionOverlayCommand("toggleLock", 0) },
-			)
-		}
-		// Wire host callbacks and tray before creating the window so bound
-		// service goroutines never race on callback fields.
-		setMenuBar(svc)
-		tray = newTray(svc)
 		syncMenus := func() {
 			syncTray(tray, svc)
 			syncDockMenu(svc)
 		}
+		syncOverlay := func(v app.Settings) {
+			overlayCtrl.Sync(v.CaptionOverlayEnabled, v.CaptionOverlayLocked)
+			shortcutMgr.Sync(
+				v.CaptionOverlayToggleShortcut, v.CaptionOverlayLockShortcut,
+				func() { _ = svc.CaptionOverlayCommand("toggleOverlay", 0) },
+				func() { _ = svc.CaptionOverlayCommand("toggleLock", 0) },
+			)
+		}
+
+		type menuKey struct {
+			lang         string
+			open, locked bool
+		}
+		toMenuKey := func(v app.Settings) menuKey {
+			return menuKey{v.Language, v.CaptionOverlayEnabled, v.CaptionOverlayLocked}
+		}
+		initial := svc.GetSettings()
+		lastMenu := toMenuKey(initial)
+
+		menuRebuilt := false
 		svc.OnPowerStateChange = func() { mygo.RunOnMain(syncKeepRunning) }
 		svc.OnZenKeepAwakeChange = func(active bool) { mygo.RunOnMain(func() { keepAwake.Sync(active) }) }
 		svc.OnUIStateChange = func() { mygo.RunOnMain(syncMenus) }
-		mygo.App.OnLocaleChanged(func(string) { setMenuBar(svc); syncMenus() })
+		mygo.App.OnLocaleChanged(func(string) { menuRebuilt = true; setMenuBar(svc); syncMenus() })
 		mygo.Screen.OnDisplaysChanged(func() { mygo.RunOnMain(overlayCtrl.ClampToDisplays) })
-		prevSettingsChange := svc.OnSettingsChange
-		svc.OnSettingsChange = func(v app.Settings) {
-			if prevSettingsChange != nil {
-				prevSettingsChange(v)
-			}
+
+		svc.OnSettingsChange = func(app.Settings) {
 			mygo.RunOnMain(func() {
 				latest := svc.GetSettings()
+				menuRebuilt = false
+				applyAppPrefs(latest)
 				syncOverlay(latest)
-				setMenuBar(svc)
-				syncMenus()
+				if cur := toMenuKey(latest); cur != lastMenu {
+					lastMenu = cur
+					if !menuRebuilt {
+						setMenuBar(svc)
+						syncMenus()
+					}
+				}
 			})
 		}
-		syncOverlay(svc.GetSettings())
+
+		setMenuBar(svc)
+		syncMenus()
+		syncOverlay(initial)
 
 		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:     "Radio Desktop",
-			Width:     1000,
-			Height:    680,
-			MinWidth:  840,
-			MinHeight: 560,
-			// Keep native controls even when the window manager draws no title bar.
-			TitleBarStyle:   mygo.TitleBarHidden,
-			TitleBarHeight:  40,
-			BackgroundColor: "light-dark(#f6f7f9, #0f1115)",
-			StateKey:        "main",
-			URL:             "/",
-			Page: mygo.PageOptions{
-				Autoplay:             mygo.AutoplayAllow,
-				BackgroundThrottling: mygo.ThrottlingOff,
-			},
+			Title: "Radio Desktop", Width: 1000, Height: 680, MinWidth: 840, MinHeight: 560,
+			TitleBarStyle: mygo.TitleBarHidden, TitleBarHeight: 40,
+			BackgroundColor: "light-dark(#f6f7f9, #0f1115)", StateKey: "main", URL: "/",
+			Page: mygo.PageOptions{Autoplay: mygo.AutoplayAllow, BackgroundThrottling: mygo.ThrottlingOff},
 		})
 		mainWindow.Set(win)
 		win.OnClosed(func() { mainWindow.Clear(win) })
 
-		// Closing the window keeps the radio playing from the tray — but
-		// a quit (tray 退出, Cmd+Q, OS logout/shutdown) must not be vetoed
-		// by that handler, or the app can never exit. OnBeforeQuit arms
-		// the escape hatch; OnQuitCanceled disarms it if a quit is
-		// canceled; OnWillQuit begins shutting down once windows have
-		// closed. When the OS ends the session (SessionEnding), cancel
-		// background work immediately and flush shutdown synchronously in
-		// OnQuit before the OS terminates the process.
-		quitting := false
-		sessionEnding := false
+		quitting, sessionEnding := false, false
+		stopPower := func() { keepRunning.Sync(false); keepAwake.Sync(false) }
 		mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
 			quitting = true
 			shortcutMgr.UnregisterAll()
 			overlayCtrl.Destroy()
 			if e != nil && e.SessionEnding {
 				sessionEnding = true
-				keepRunning.Sync(false)
-				keepAwake.Sync(false)
+				stopPower()
 				app.BeginShutdown(svc)
 			}
 		})
-		mygo.App.OnQuitCanceled(func() {
-			quitting = false
-		})
+		mygo.App.OnQuitCanceled(func() { quitting = false })
 		mygo.App.OnWillQuit(func(e *mygo.QuitEvent) {
 			if e != nil && e.SessionEnding {
 				sessionEnding = true
 			}
-			keepRunning.Sync(false)
-			keepAwake.Sync(false)
+			stopPower()
 			if ctlServer != nil {
 				ctlServer.Close()
 			}
 			app.BeginShutdown(svc)
 		})
 		mygo.App.OnQuit(func() {
-			keepRunning.Sync(false)
-			keepAwake.Sync(false)
+			stopPower()
 			if sessionEnding {
 				app.Close(svc)
 			}
@@ -272,26 +246,18 @@ func run() error {
 			if quitting {
 				return
 			}
+			e.PreventDefault()
 			if svc.GetSettings().CloseBehavior == "quit" || tray == nil {
-				e.PreventDefault()
 				mygo.App.Quit()
 				return
 			}
-			e.PreventDefault()
 			win.Hide()
 		})
-
 		if runtime.GOOS == "darwin" {
-			// Ignore hasVisibleWindows: a visible desktop caption overlay or
-			// minimized main window counts as visible in AppKit, so always
-			// check the explicit mainWindow handle instead.
-			mygo.App.OnActivate(func(_ bool) {
-				mainWindow.activateWith(quitting, mygo.App.Focus)
-			})
+			mygo.App.OnActivate(func(_ bool) { mainWindow.activateWith(quitting, mygo.App.Focus) })
 		}
 		mygo.App.OnSecondInstance(func([]string, string) { showMainWindow() })
 		syncKeepRunning()
-		syncMenus()
 
 		app.StartPodcasts(svc)
 		app.StartStationSources(svc)
@@ -314,11 +280,7 @@ type mainWindowSlot struct {
 	win *mygo.Window
 }
 
-func (m *mainWindowSlot) Set(w *mygo.Window) {
-	m.mu.Lock()
-	m.win = w
-	m.mu.Unlock()
-}
+func (m *mainWindowSlot) Set(w *mygo.Window) { m.mu.Lock(); m.win = w; m.mu.Unlock() }
 
 func (m *mainWindowSlot) Clear(w *mygo.Window) {
 	m.mu.Lock()
@@ -338,39 +300,27 @@ func (m *mainWindowSlot) Get() *mygo.Window {
 	return w
 }
 
-func (m *mainWindowSlot) showWith(focusApp func()) {
-	var w focusableWindow
-	if win := m.Get(); win != nil {
-		w = win
+func (m *mainWindowSlot) focusable() focusableWindow {
+	if w := m.Get(); w != nil {
+		return w
 	}
-	showWindow(w, focusApp)
+	return nil
 }
 
+func (m *mainWindowSlot) showWith(focusApp func()) { showWindow(m.focusable(), focusApp) }
 func (m *mainWindowSlot) activateWith(quitting bool, focusApp func()) {
-	var w focusableWindow
-	if win := m.Get(); win != nil {
-		w = win
-	}
-	activateWindow(quitting, w, focusApp)
+	activateWindow(quitting, m.focusable(), focusApp)
 }
 
 func activateWindow(quitting bool, w focusableWindow, focusApp func()) {
-	if quitting || w == nil || w.IsDestroyed() {
-		return
+	if !quitting && w != nil && !w.IsDestroyed() {
+		showWindow(w, focusApp)
 	}
-	showWindow(w, focusApp)
 }
 
 var mainWindow mainWindowSlot
 
-// showMainWindow also reveals a hidden or natively minimized window:
-// App.Focus alone only activates a visible window on some platforms, and
-// Show on macOS does not deminiaturize a minimized window. Using an explicit
-// main-window handle avoids relying on mygo.Windows()[0] when secondary
-// windows (such as the caption overlay) exist.
-func showMainWindow() {
-	mainWindow.showWith(mygo.App.Focus)
-}
+func showMainWindow() { mainWindow.showWith(mygo.App.Focus) }
 
 func showWindow(w focusableWindow, focusApp func()) {
 	if w != nil && !w.IsDestroyed() {
@@ -385,11 +335,10 @@ func showWindow(w focusableWindow, focusApp func()) {
 	}
 }
 
-// ui sends an app action to the frontend, which owns the audio element
-// and the dialogs.
 func ui(action string) func(*mygo.MenuItem, *mygo.Window) {
 	return func(*mygo.MenuItem, *mygo.Window) {
-		if action == "settings" || action == "add" || action == "playURL" || action == "zen" || action == "openSubtitles" {
+		switch action {
+		case "settings", "add", "playURL", "zen", "openSubtitles":
 			showMainWindow()
 		}
 		if err := app.EventUICommand.Broadcast(action); err != nil {
@@ -398,101 +347,65 @@ func ui(action string) func(*mygo.MenuItem, *mygo.Window) {
 	}
 }
 
-// setMenuBar gives the app its menu bar with the edit roles
-// WebKit's text fields need for their keyboard shortcuts.
 func setMenuBar(svc *app.Service) {
 	mygo.App.SetMenu(mygo.NewMenu(buildMenuBarItems(runtime.GOOS, mygo.App.Name(), updater.MenuItem(), svc, showMainWindow)))
 }
 
-func buildMenuBarItems(goos, name string, updateItem *mygo.MenuItem, svc *app.Service, onShowMain func()) []*mygo.MenuItem {
-	appSubmenu := []*mygo.MenuItem{
-		{Role: mygo.RoleAbout},
-	}
-	if updateItem != nil {
-		appSubmenu = append(appSubmenu, updateItem)
-	}
-	appSubmenu = append(appSubmenu,
-		mygo.Separator(),
-		&mygo.MenuItem{Label: locales.Settings(), Accelerator: "CmdOrCtrl+,", Click: ui("settings")},
-	)
-	if goos == "darwin" {
-		appSubmenu = append(appSubmenu,
-			mygo.Separator(),
-			&mygo.MenuItem{Role: mygo.RoleHide},
-			&mygo.MenuItem{Role: mygo.RoleHideOthers},
-			&mygo.MenuItem{Role: mygo.RoleUnhide},
-		)
-	}
-	appSubmenu = append(appSubmenu,
-		mygo.Separator(),
-		&mygo.MenuItem{Role: mygo.RoleQuit},
-	)
+func overlayMenuClick(svc *app.Service, cmd string) func(*mygo.MenuItem, *mygo.Window) {
+	return func(*mygo.MenuItem, *mygo.Window) { _ = svc.CaptionOverlayCommand(cmd, 0) }
+}
 
-	var windowMenu []*mygo.MenuItem
+func buildMenuBarItems(goos, name string, updateItem *mygo.MenuItem, svc *app.Service, onShowMain func()) []*mygo.MenuItem {
+	appSub := []*mygo.MenuItem{{Role: mygo.RoleAbout}}
+	if updateItem != nil {
+		appSub = append(appSub, updateItem)
+	}
+	appSub = append(appSub, mygo.Separator(), &mygo.MenuItem{Label: locales.Settings(), Accelerator: "CmdOrCtrl+,", Click: ui("settings")})
 	if goos == "darwin" {
-		windowMenu = []*mygo.MenuItem{
-			{Role: mygo.RoleMinimize},
-			{Role: mygo.RoleZoom},
-			mygo.Separator(),
+		appSub = append(appSub, mygo.Separator(), &mygo.MenuItem{Role: mygo.RoleHide}, &mygo.MenuItem{Role: mygo.RoleHideOthers}, &mygo.MenuItem{Role: mygo.RoleUnhide})
+	}
+	appSub = append(appSub, mygo.Separator(), &mygo.MenuItem{Role: mygo.RoleQuit})
+
+	winMenu := []*mygo.MenuItem{{Role: mygo.RoleMinimize}}
+	if goos == "darwin" {
+		winMenu = []*mygo.MenuItem{
+			{Role: mygo.RoleMinimize}, {Role: mygo.RoleZoom}, mygo.Separator(),
 			{Label: locales.ShowWindow(), Accelerator: "Cmd+0", Click: func(*mygo.MenuItem, *mygo.Window) { onShowMain() }},
-			mygo.Separator(),
-			{Role: mygo.RoleFront},
+			mygo.Separator(), {Role: mygo.RoleFront},
 		}
-	} else {
-		windowMenu = []*mygo.MenuItem{{Role: mygo.RoleMinimize}}
 	}
 	return []*mygo.MenuItem{
-		{Label: name, Submenu: appSubmenu},
+		{Label: name, Submenu: appSub},
 		{Label: locales.MenuFile(), Submenu: []*mygo.MenuItem{
 			{Label: locales.MenuAdd(), Accelerator: "CmdOrCtrl+N", Click: ui("add")},
 			{Label: locales.MenuURL(), Accelerator: "CmdOrCtrl+L", Click: ui("playURL")},
-			mygo.Separator(),
-			{Role: mygo.RoleClose},
+			mygo.Separator(), {Role: mygo.RoleClose},
 		}},
 		{Label: locales.MenuEdit(), Submenu: []*mygo.MenuItem{
-			{Role: mygo.RoleUndo},
-			{Role: mygo.RoleRedo},
-			mygo.Separator(),
-			{Role: mygo.RoleCut},
-			{Role: mygo.RoleCopy},
-			{Role: mygo.RolePaste},
-			{Role: mygo.RoleSelectAll},
+			{Role: mygo.RoleUndo}, {Role: mygo.RoleRedo}, mygo.Separator(),
+			{Role: mygo.RoleCut}, {Role: mygo.RoleCopy}, {Role: mygo.RolePaste}, {Role: mygo.RoleSelectAll},
 		}},
 		{Label: locales.MenuControl(), Submenu: []*mygo.MenuItem{
 			{Label: locales.Toggle(), Click: ui("toggle")},
 			{Label: locales.Random(), Click: ui("random")},
 			{Label: locales.ToggleFavorite(), Click: ui("favorite")},
-			mygo.Separator(),
-			{Label: locales.Stop(), Click: ui("stop")},
+			mygo.Separator(), {Label: locales.Stop(), Click: ui("stop")},
 		}},
 		{Label: locales.MenuView(), Submenu: []*mygo.MenuItem{
-			{Label: locales.ZenMode(), Click: ui("zen")},
-			mygo.Separator(),
-			{
-				Label: locales.DesktopCaptions(),
-				Click: func(*mygo.MenuItem, *mygo.Window) { _ = svc.CaptionOverlayCommand("toggleOverlay", 0) },
-			},
-			{
-				Label: locales.DesktopCaptionsLock(),
-				Click: func(*mygo.MenuItem, *mygo.Window) { _ = svc.CaptionOverlayCommand("toggleLock", 0) },
-			},
+			{Label: locales.ZenMode(), Click: ui("zen")}, mygo.Separator(),
+			{Label: locales.DesktopCaptions(), Click: overlayMenuClick(svc, "toggleOverlay")},
+			{Label: locales.DesktopCaptionsLock(), Click: overlayMenuClick(svc, "toggleLock")},
 		}},
-		{Label: locales.MenuWindow(), Submenu: windowMenu},
+		{Label: locales.MenuWindow(), Submenu: winMenu},
 	}
 }
 
-// newTray adds the menu-bar icon whose menu mirrors what plays.
-func newTray(svc *app.Service) *mygo.Tray {
-	icon, template := trayIconPNG, false
+func newTray() *mygo.Tray {
+	icon, tmpl := trayIconPNG, false
 	if runtime.GOOS == "darwin" {
-		icon, template = trayTemplatePNG, true
+		icon, tmpl = trayTemplatePNG, true
 	}
-	tray, err := mygo.NewTray(mygo.TrayOptions{
-		ID:             "main",
-		Icon:           icon,
-		IconIsTemplate: template,
-		ToolTip:        "Radio Desktop",
-	})
+	tray, err := mygo.NewTray(mygo.TrayOptions{ID: "main", Icon: icon, IconIsTemplate: tmpl, ToolTip: "Radio Desktop"})
 	if err != nil {
 		log.Printf("tray: %v", err)
 		return nil
@@ -502,11 +415,10 @@ func newTray(svc *app.Service) *mygo.Tray {
 
 func buildPlaybackMenuItems(svc *app.Service) []*mygo.MenuItem {
 	if station := app.CurrentStationName(svc); station != "" {
-		playPause := locales.Play()
+		playPause, fav := locales.Play(), locales.FavoriteCurrent()
 		if app.PlayingNow(svc) {
 			playPause = locales.Pause()
 		}
-		fav := locales.FavoriteCurrent()
 		if app.CurrentFavorite(svc) {
 			fav = locales.UnfavoriteCurrent()
 		}
@@ -519,64 +431,52 @@ func buildPlaybackMenuItems(svc *app.Service) []*mygo.MenuItem {
 	return []*mygo.MenuItem{{Label: locales.RandomStart(), Click: ui("random")}}
 }
 
-func buildTrayMenuItems(svc *app.Service, onShowMain func()) []*mygo.MenuItem {
-	items := []*mygo.MenuItem{
-		{Label: locales.ShowWindow(), Click: func(*mygo.MenuItem, *mygo.Window) { onShowMain() }},
-		{Label: locales.Settings(), Click: ui("settings")},
-		mygo.Separator(),
+func buildStatusMenuItems(svc *app.Service, onShowMain func(), isTray bool) []*mygo.MenuItem {
+	items := []*mygo.MenuItem{{Label: locales.ShowWindow(), Click: func(*mygo.MenuItem, *mygo.Window) { onShowMain() }}}
+	if isTray {
+		items = append(items, &mygo.MenuItem{Label: locales.Settings(), Click: ui("settings")})
 	}
+	items = append(items, mygo.Separator())
 	items = append(items, buildPlaybackMenuItems(svc)...)
 	st := svc.GetSettings()
 	overlayLabel := locales.DesktopCaptionsShow()
 	if st.CaptionOverlayEnabled {
 		overlayLabel = locales.DesktopCaptionsHide()
 	}
-	lockLabel := locales.DesktopCaptionsLock()
-	if st.CaptionOverlayLocked {
-		lockLabel = locales.DesktopCaptionsUnlock()
+	items = append(items, mygo.Separator(), &mygo.MenuItem{Label: overlayLabel, Click: overlayMenuClick(svc, "toggleOverlay")})
+	if isTray {
+		lockLabel := locales.DesktopCaptionsLock()
+		if st.CaptionOverlayLocked {
+			lockLabel = locales.DesktopCaptionsUnlock()
+		}
+		items = append(items,
+			&mygo.MenuItem{Label: lockLabel, Click: overlayMenuClick(svc, "toggleLock")},
+			mygo.Separator(),
+			&mygo.MenuItem{Label: locales.Quit(), Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
+		)
 	}
-	return append(items,
-		mygo.Separator(),
-		&mygo.MenuItem{Label: overlayLabel, Click: func(*mygo.MenuItem, *mygo.Window) { _ = svc.CaptionOverlayCommand("toggleOverlay", 0) }},
-		&mygo.MenuItem{Label: lockLabel, Click: func(*mygo.MenuItem, *mygo.Window) { _ = svc.CaptionOverlayCommand("toggleLock", 0) }},
-		mygo.Separator(),
-		&mygo.MenuItem{Label: locales.Quit(), Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
-	)
+	return items
+}
+
+func buildTrayMenuItems(svc *app.Service, onShowMain func()) []*mygo.MenuItem {
+	return buildStatusMenuItems(svc, onShowMain, true)
 }
 
 func buildDockMenuItems(svc *app.Service, onShowMain func()) []*mygo.MenuItem {
-	items := []*mygo.MenuItem{
-		{Label: locales.ShowWindow(), Click: func(*mygo.MenuItem, *mygo.Window) { onShowMain() }},
-		mygo.Separator(),
-	}
-	items = append(items, buildPlaybackMenuItems(svc)...)
-	overlayLabel := locales.DesktopCaptionsShow()
-	if svc.GetSettings().CaptionOverlayEnabled {
-		overlayLabel = locales.DesktopCaptionsHide()
-	}
-	return append(items,
-		mygo.Separator(),
-		&mygo.MenuItem{Label: overlayLabel, Click: func(*mygo.MenuItem, *mygo.Window) { _ = svc.CaptionOverlayCommand("toggleOverlay", 0) }},
-	)
+	return buildStatusMenuItems(svc, onShowMain, false)
 }
 
-// syncDockMenu keeps the macOS Dock icon context menu aligned with playback
-// and locale changes. macOS appends standard items (including Quit) itself.
 func syncDockMenu(svc *app.Service) {
-	if runtime.GOOS != "darwin" {
-		return
+	if runtime.GOOS == "darwin" {
+		mygo.App.Dock.SetMenu(mygo.NewMenu(buildDockMenuItems(svc, showMainWindow)))
 	}
-	mygo.App.Dock.SetMenu(mygo.NewMenu(buildDockMenuItems(svc, showMainWindow)))
 }
 
-// syncTray rebuilds the tray's menu and title as playback changes.
 func syncTray(tray *mygo.Tray, svc *app.Service) {
 	if tray == nil {
 		return
 	}
 	tray.SetMenu(mygo.NewMenu(buildTrayMenuItems(svc, showMainWindow)))
-
-	// The station's name rides next to the icon on macOS.
 	title := ""
 	if app.PlayingNow(svc) {
 		title = app.CurrentStationName(svc)
@@ -593,19 +493,16 @@ func bindSettings(svc *app.Service, apply func(app.Settings), runOnMain func(fun
 
 const webView2DownloadURL = "https://developer.microsoft.com/microsoft-edge/webview2/"
 
-// showWebViewError reports whether the user requested the download page.
 func showWebViewError(goos string, msgs locales.Messages, show func(mygo.MessageOptions) (mygo.MessageResult, error)) bool {
 	opts := mygo.MessageOptions{
-		Type:    mygo.MessageError,
-		Title:   "Radio Desktop",
-		Message: msgs.WebViewMissingTitle(),
-		Buttons: []string{msgs.Quit()},
+		Type: mygo.MessageError, Title: "Radio Desktop",
+		Message: msgs.WebViewMissingTitle(), Buttons: []string{msgs.Quit()},
 	}
 	switch goos {
 	case "windows":
 		opts.Detail = msgs.WebViewMissingWindowsDetail(webView2DownloadURL)
 		opts.Buttons = []string{msgs.WebViewMissingDownload(), msgs.Quit()}
-		opts.CancelButton = 1 // Escape and closing the dialog must never open a browser.
+		opts.CancelButton = 1
 	case "linux":
 		opts.Detail = msgs.WebViewMissingLinuxDetail()
 	default:
@@ -621,14 +518,12 @@ func showWebViewError(goos string, msgs locales.Messages, show func(mygo.Message
 
 type pluginUpdater struct{}
 
-func (pluginUpdater) Version() string           { return mygo.App.Version() }
-func (pluginUpdater) Enabled() bool             { return mygo.Updater.Enabled() }
-func (pluginUpdater) AutomaticChecks() bool     { return updater.AutomaticChecks() }
-func (pluginUpdater) SetAutomaticChecks(v bool) { updater.SetAutomaticChecks(v) }
-func (pluginUpdater) AutomaticDownloads() bool  { return updater.AutomaticDownloads() }
-func (pluginUpdater) SetAutomaticDownloads(v bool) {
-	updater.SetAutomaticDownloads(v)
-}
+func (pluginUpdater) Version() string              { return mygo.App.Version() }
+func (pluginUpdater) Enabled() bool                { return mygo.Updater.Enabled() }
+func (pluginUpdater) AutomaticChecks() bool        { return updater.AutomaticChecks() }
+func (pluginUpdater) SetAutomaticChecks(v bool)    { updater.SetAutomaticChecks(v) }
+func (pluginUpdater) AutomaticDownloads() bool     { return updater.AutomaticDownloads() }
+func (pluginUpdater) SetAutomaticDownloads(v bool) { updater.SetAutomaticDownloads(v) }
 func (pluginUpdater) LastCheck() time.Time         { return updater.LastCheck() }
 func (pluginUpdater) AvailableVersion() string     { return updater.AvailableVersion() }
 func (pluginUpdater) CheckForUpdates()             { updater.CheckForUpdates() }

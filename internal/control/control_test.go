@@ -385,6 +385,7 @@ func TestCLIDownloadsCommandsAndValidation(t *testing.T) {
 		switch method {
 		case "downloads.list":
 			return DownloadPage{
+				PageMeta: PageMeta{Total: 1, Offset: 0, Limit: 10, HasMore: false},
 				Items: []DownloadSummary{{
 					EpisodeID:        "ep-17",
 					FeedID:           "feed-1",
@@ -396,10 +397,6 @@ func TestCLIDownloadsCommandsAndValidation(t *testing.T) {
 					BytesPerSecond:   128,
 					OfflineAvailable: false,
 				}},
-				Total:   1,
-				Offset:  0,
-				Limit:   10,
-				HasMore: false,
 			}, true, nil
 		case "downloads.status":
 			return DownloadSummary{

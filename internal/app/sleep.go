@@ -8,32 +8,37 @@ import (
 	"github.com/egoist/mygo"
 )
 
-// SleepTimer describes a timer for this process only. Generation orders
-// replies and events, including callbacks already queued before cancellation.
 type SleepTimer struct {
-	Deadline   int64  `json:"deadline"` // Unix milliseconds; zero means disabled or mode=="end"
+	Deadline   int64  `json:"deadline"`
 	Mode       string `json:"mode,omitempty"`
 	Generation uint64 `json:"generation"`
 	Expired    bool   `json:"expired"`
 }
 
-// SleepTimerConsumeResult reports whether an end-of-episode sleep timer was
-// consumed for the finished podcast session.
 type SleepTimerConsumeResult struct {
 	Timer    SleepTimer `json:"timer"`
 	Consumed bool       `json:"consumed"`
 }
 
-var EventSleepTimerChanged = mygo.NewEvent[SleepTimer]("sleepTimerChanged")
+var (
+	EventSleepTimerChanged = mygo.NewEvent[SleepTimer]("sleepTimerChanged")
+	errSleepNoPodcast      = errors.New("no active podcast playback")
+	errSleepStaleSession   = errors.New("sleep timer session mismatch")
+)
 
-// GetSleepTimer returns the active timer or its most recent expiration.
 func (s *Service) GetSleepTimer() SleepTimer {
 	s.sleepMu.Lock()
 	defer s.sleepMu.Unlock()
 	return s.sleepState
 }
 
-// SetSleepTimer replaces the countdown (1..1440 minutes). Zero cancels it.
+func (s *Service) stopSleepTimerLocked() {
+	if s.sleepTimer != nil {
+		s.sleepTimer.Stop()
+		s.sleepTimer = nil
+	}
+}
+
 func (s *Service) SetSleepTimer(minutes int) (SleepTimer, error) {
 	if minutes != 0 && (minutes < 1 || minutes > 1440) {
 		return SleepTimer{}, errors.New("radio:invalidSettings")
@@ -43,13 +48,9 @@ func (s *Service) SetSleepTimer(minutes int) (SleepTimer, error) {
 	if s.ctx.Err() != nil {
 		return SleepTimer{}, context.Canceled
 	}
-	if s.sleepTimer != nil {
-		s.sleepTimer.Stop()
-		s.sleepTimer = nil
-	}
+	s.stopSleepTimerLocked()
 	s.sleepState = SleepTimer{Generation: s.sleepState.Generation + 1}
-	s.sleepEndSessionID = 0
-	s.consumedSleepEndSessionID = 0
+	s.sleepEndSessionID, s.consumedSleepEndSessionID = 0, 0
 	if minutes > 0 {
 		now := time.Now()
 		s.sleepState.Mode = "timer"
@@ -60,17 +61,10 @@ func (s *Service) SetSleepTimer(minutes int) (SleepTimer, error) {
 	return s.sleepState, nil
 }
 
-// SetSleepTimerEnd arms the sleep timer to stop playback at the end of the
-// current podcast episode (blocking queue auto-next). Requires an active
-// podcast session so armed/ready states are never silently cleared on start.
-func (s *Service) SetSleepTimerEnd() (SleepTimer, error) {
-	return s.setSleepTimerEndChecked(nil)
-}
+func (s *Service) SetSleepTimerEnd() (SleepTimer, error) { return s.setSleepTimerEndChecked(nil) }
 
 func (s *Service) setSleepTimerEndChecked(expectedSessionID *uint64) (SleepTimer, error) {
-	// Acquire sleepMu before checking s.mu so a concurrent StopPlayback/PlayStation
-	// (which clears currentEpisodeID under s.mu, then calls clearSleepEnd under sleepMu)
-	// can never interleave and leave Mode=="end" armed after playback stops.
+	// Acquire sleepMu before s.mu to prevent interleaving with StopPlayback/PlayStation.
 	s.sleepMu.Lock()
 	defer s.sleepMu.Unlock()
 	if s.ctx.Err() != nil {
@@ -86,23 +80,13 @@ func (s *Service) setSleepTimerEndChecked(expectedSessionID *uint64) (SleepTimer
 	if !activePodcast {
 		return s.sleepState, errSleepNoPodcast
 	}
-	if s.sleepTimer != nil {
-		s.sleepTimer.Stop()
-		s.sleepTimer = nil
-	}
-	s.sleepState = SleepTimer{
-		Mode:       "end",
-		Generation: s.sleepState.Generation + 1,
-	}
-	s.sleepEndSessionID = sessionID
-	s.consumedSleepEndSessionID = 0
+	s.stopSleepTimerLocked()
+	s.sleepState = SleepTimer{Mode: "end", Generation: s.sleepState.Generation + 1}
+	s.sleepEndSessionID, s.consumedSleepEndSessionID = sessionID, 0
 	_ = EventSleepTimerChanged.Broadcast(s.sleepState)
 	return s.sleepState, nil
 }
 
-// ConsumeSleepTimerEnd authoritatively consumes an end-of-episode sleep timer
-// for sessionID (including one just cleared by the session's idle report),
-// without affecting newer countdowns or timers belonging to other sessions.
 func (s *Service) ConsumeSleepTimerEnd(sessionID uint64) (SleepTimerConsumeResult, error) {
 	s.sleepMu.Lock()
 	defer s.sleepMu.Unlock()
@@ -111,8 +95,7 @@ func (s *Service) ConsumeSleepTimerEnd(sessionID uint64) (SleepTimerConsumeResul
 	}
 	if s.sleepState.Mode == "end" && (s.sleepEndSessionID == 0 || s.sleepEndSessionID == sessionID) {
 		s.sleepState = SleepTimer{Generation: s.sleepState.Generation + 1}
-		s.sleepEndSessionID = 0
-		s.consumedSleepEndSessionID = 0
+		s.sleepEndSessionID, s.consumedSleepEndSessionID = 0, 0
 		_ = EventSleepTimerChanged.Broadcast(s.sleepState)
 		return SleepTimerConsumeResult{Timer: s.sleepState, Consumed: true}, nil
 	}
@@ -120,7 +103,7 @@ func (s *Service) ConsumeSleepTimerEnd(sessionID uint64) (SleepTimerConsumeResul
 		s.consumedSleepEndSessionID = 0
 		return SleepTimerConsumeResult{Timer: s.sleepState, Consumed: true}, nil
 	}
-	return SleepTimerConsumeResult{Timer: s.sleepState, Consumed: false}, nil
+	return SleepTimerConsumeResult{Timer: s.sleepState}, nil
 }
 
 func (s *Service) cancelSleepTimer(expectedGeneration *uint64) (SleepTimer, bool, error) {
@@ -136,38 +119,21 @@ func (s *Service) cancelSleepTimer(expectedGeneration *uint64) (SleepTimer, bool
 		s.consumedSleepEndSessionID = 0
 		return s.sleepState, false, nil
 	}
-	if s.sleepTimer != nil {
-		s.sleepTimer.Stop()
-		s.sleepTimer = nil
-	}
+	s.stopSleepTimerLocked()
 	s.sleepState = SleepTimer{Generation: s.sleepState.Generation + 1}
-	s.sleepEndSessionID = 0
-	s.consumedSleepEndSessionID = 0
+	s.sleepEndSessionID, s.consumedSleepEndSessionID = 0, 0
 	_ = EventSleepTimerChanged.Broadcast(s.sleepState)
 	return s.sleepState, true, nil
 }
 
-var (
-	errSleepNoPodcast    = errors.New("no active podcast playback")
-	errSleepStaleSession = errors.New("sleep timer session mismatch")
-)
-
-func (s *Service) clearSleepEnd() {
-	s.clearSleepEndForSession(0)
-}
+func (s *Service) clearSleepEnd() { s.clearSleepEndForSession(0) }
 
 func (s *Service) clearSleepEndForSession(keepSessionID uint64) {
 	s.sleepMu.Lock()
-	if s.sleepState.Mode != "end" {
+	if s.sleepState.Mode != "end" || (keepSessionID != 0 && s.sleepEndSessionID == keepSessionID) {
 		s.sleepMu.Unlock()
 		return
 	}
-	if keepSessionID != 0 && s.sleepEndSessionID == keepSessionID {
-		s.sleepMu.Unlock()
-		return
-	}
-	// Under sleepMu -> s.mu, never clear an end timer still owned by the live
-	// active podcast session (guards against late cleanup from an older session).
 	s.mu.Lock()
 	liveActivePodcast := s.currentEpisodeID != "" || s.transientEpisode != nil
 	liveSessionID := s.sessionID
@@ -194,16 +160,11 @@ func sleepCheckDelay(deadline int64, now time.Time) time.Duration {
 }
 
 func (s *Service) scheduleSleepCheck(generation uint64, now time.Time) {
-	delay := sleepCheckDelay(s.sleepState.Deadline, now)
-	s.sleepTimer = time.AfterFunc(delay, func() {
-		s.runJob(func(ctx context.Context) { s.checkSleepTimer(generation, time.Now()) })
+	s.sleepTimer = time.AfterFunc(sleepCheckDelay(s.sleepState.Deadline, now), func() {
+		s.runJob(func(context.Context) { s.checkSleepTimer(generation, time.Now()) })
 	})
 }
 
-// Recheck wall time at most every 30 seconds to limit wakeups. The final
-// check uses the remaining time so normal expiry is not rounded up. After
-// suspend, systems whose monotonic clock paused may take up to 30 seconds
-// to notice an elapsed deadline.
 func (s *Service) checkSleepTimer(generation uint64, now time.Time) {
 	s.sleepMu.Lock()
 	if s.ctx.Err() != nil || generation != s.sleepState.Generation || s.sleepState.Deadline == 0 {
@@ -215,14 +176,10 @@ func (s *Service) checkSleepTimer(generation uint64, now time.Time) {
 		s.sleepMu.Unlock()
 		return
 	}
-	s.sleepState.Deadline = 0
-	s.sleepState.Mode = ""
-	s.sleepState.Expired = true
+	s.sleepState.Deadline, s.sleepState.Mode, s.sleepState.Expired = 0, "", true
 	s.sleepTimer = nil
 	state := s.sleepState
 	s.sleepMu.Unlock()
 	_ = EventSleepTimerChanged.Broadcast(state)
-	// Enforce backend stop immediately rather than waiting for frontend round-trip.
 	StopPlayback(s)
-	return
 }
