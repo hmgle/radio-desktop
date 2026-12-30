@@ -19,266 +19,179 @@ import (
 )
 
 var (
-	// ErrPodcastNotFound indicates a missing feed, episode, download, or bookmark.
-	ErrPodcastNotFound = errors.New("radio:podcastNotFound")
-	// ErrPodcastURLConflict indicates a permanent redirect collided with another subscribed feed.
+	ErrPodcastNotFound    = errors.New("radio:podcastNotFound")
 	ErrPodcastURLConflict = errors.New("radio:podcastURLConflict")
+	progressStatusMap     = map[string]string{
+		"played":   "COALESCE(p.completed, 0) = 1",
+		"unplayed": "COALESCE(p.completed, 0) = 0",
+		"progress": "COALESCE(p.completed, 0) = 0 AND COALESCE(p.position_ms, 0) > 0",
+	}
+	podcastViewJoinMap = map[string]string{
+		"saved":    " JOIN podcast_saved sv ON sv.episode_id = e.id",
+		"inbox":    " JOIN podcast_inbox ib ON ib.episode_id = e.id",
+		"continue": " JOIN podcast_progress p ON p.episode_id = e.id",
+		"history":  " JOIN (SELECT episode_id, MAX(played_at) AS played_at FROM podcast_history GROUP BY episode_id) h ON h.episode_id = e.id",
+	}
+	podcastSortOrderMap = map[string]string{
+		"oldest": "ORDER BY (e.published = '') ASC, e.published ASC, e.source_order ASC, e.id ASC",
+		"title":  "ORDER BY e.title_lower ASC, e.id ASC",
+	}
 )
 
-func nowRFC3339() string {
-	return time.Now().UTC().Format(time.RFC3339Nano)
-}
-
+func nowRFC3339() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 func boolToInt(b bool) int {
 	if b {
 		return 1
 	}
 	return 0
 }
+func progressStatusClause(status string) string { return progressStatusMap[status] }
 
 // ---- show settings ----
 
-// PodcastShowSettings loads per-show settings (zero values mean inherit/off).
 func (s *Store) PodcastShowSettings(feedID string) (model.PodcastShowSettings, error) {
 	raw, ok, err := s.GetMeta("podcast_settings:" + feedID)
-	if err != nil || !ok {
-		return model.PodcastShowSettings{}, err
-	}
 	var cfg model.PodcastShowSettings
-	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
-		return model.PodcastShowSettings{}, nil
+	if err == nil && ok {
+		_ = json.Unmarshal([]byte(raw), &cfg)
 	}
-	return cfg, nil
+	return cfg, err
 }
-
-// PodcastShowSettingsBatch loads per-show settings for multiple feeds in batched SQL queries.
 func (s *Store) PodcastShowSettingsBatch(ctx context.Context, feedIDs []string) (map[string]model.PodcastShowSettings, error) {
 	ids := dedupeEpisodeIDs(feedIDs)
 	out := make(map[string]model.PodcastShowSettings, len(ids))
-	if len(ids) == 0 {
-		return out, nil
-	}
 	const prefix = "podcast_settings:"
-	const chunk = 400
-	for start := 0; start < len(ids); start += chunk {
-		batch := ids[start:min(start+chunk, len(ids))]
+	return out, forChunks(ids, 400, func(batch []string) error {
 		keys := make([]string, len(batch))
 		for i, id := range batch {
 			keys[i] = prefix + id
 		}
 		ph, args := inPlaceholders(keys)
-		rows, err := s.db.QueryContext(ctx, "SELECT key, value FROM meta WHERE key IN ("+ph+")", args...)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
+		return eachRow(ctx, s.db, "SELECT key, value FROM meta WHERE key IN ("+ph+")", args, func(sc sqlScanner) error {
 			var k, raw string
-			if err := rows.Scan(&k, &raw); err != nil {
-				rows.Close()
-				return nil, err
+			if err := sc.Scan(&k, &raw); err != nil {
+				return err
 			}
 			var cfg model.PodcastShowSettings
 			if json.Unmarshal([]byte(raw), &cfg) == nil {
 				out[strings.TrimPrefix(k, prefix)] = cfg
 			}
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		rows.Close()
-	}
-	return out, nil
+			return nil
+		})
+	})
 }
-
-// SavePodcastShowSettings validates and persists per-show settings atomically
-// for a subscribed feed (serialized with PatchPodcastShowSettings and Unsubscribe).
 func (s *Store) SavePodcastShowSettings(feedID string, cfg model.PodcastShowSettings) (model.PodcastShowSettings, error) {
 	if err := cfg.Validate(); err != nil {
 		return model.PodcastShowSettings{}, err
 	}
-	return s.writePodcastShowSettings(context.Background(), feedID, func(cur *model.PodcastShowSettings) {
-		*cur = cfg
-	})
+	return s.writePodcastShowSettings(context.Background(), feedID, func(cur *model.PodcastShowSettings) { *cur = cfg })
 }
-
-// PatchPodcastShowSettings serializes read-modify-write against other patches,
-// full saves and unsubscriptions using the store's immediate transactions.
 func (s *Store) PatchPodcastShowSettings(ctx context.Context, feedID string, patch model.PodcastShowSettingsPatch) (model.PodcastShowSettings, error) {
 	return s.writePodcastShowSettings(ctx, feedID, patch.Apply)
 }
-
 func (s *Store) writePodcastShowSettings(ctx context.Context, feedID string, mutate func(*model.PodcastShowSettings)) (model.PodcastShowSettings, error) {
-	var cfg model.PodcastShowSettings
-	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		feed, err := getPodcastFeedTx(tx, feedID)
-		if err != nil {
-			return err
-		}
-		if !feed.Subscribed {
-			return ErrPodcastNotFound
+	return withTxVal(s, ctx, false, func(tx *sql.Tx) (model.PodcastShowSettings, error) {
+		if feed, err := loadPodcastFeed(tx, feedID, false); err != nil {
+			return model.PodcastShowSettings{}, err
+		} else if !feed.Subscribed {
+			return model.PodcastShowSettings{}, ErrPodcastNotFound
 		}
 		key := "podcast_settings:" + feedID
+		var cfg model.PodcastShowSettings
 		var raw string
-		err = tx.QueryRow("SELECT value FROM meta WHERE key = ?", key).Scan(&raw)
-		if err == nil {
+		if err := tx.QueryRow("SELECT value FROM meta WHERE key = ?", key).Scan(&raw); err == nil {
 			if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
-				return err
+				return model.PodcastShowSettings{}, err
 			}
 		} else if !errors.Is(err, sql.ErrNoRows) {
-			return err
+			return model.PodcastShowSettings{}, err
 		}
 		mutate(&cfg)
 		if err := cfg.Validate(); err != nil {
-			return err
+			return model.PodcastShowSettings{}, err
 		}
 		data, err := json.Marshal(cfg)
 		if err != nil {
-			return err
+			return model.PodcastShowSettings{}, err
 		}
 		_, err = tx.Exec("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, string(data))
-		return err
+		return cfg, err
 	})
-	return cfg, err
 }
 
 // ---- feeds & subscriptions ----
 
-// ListPodcastFeeds returns all subscribed podcast feeds with unplayed counts.
 func (s *Store) ListPodcastFeeds(ctx context.Context, query string) ([]model.PodcastFeed, error) {
 	return s.listPodcastFeeds(ctx, query, "")
 }
-
-// SubscribedFeed returns live counts even when initial sync has no episodes.
 func (s *Store) SubscribedFeed(ctx context.Context, id string) (model.PodcastFeed, error) {
 	if id == "" {
 		return model.PodcastFeed{}, ErrPodcastNotFound
 	}
-	feeds, err := s.listPodcastFeeds(ctx, "", id)
-	if err != nil {
+	if feeds, err := s.listPodcastFeeds(ctx, "", id); err != nil {
 		return model.PodcastFeed{}, err
-	}
-	if len(feeds) == 0 {
+	} else if len(feeds) == 0 {
 		return model.PodcastFeed{}, ErrPodcastNotFound
+	} else {
+		return feeds[0], nil
 	}
-	return feeds[0], nil
 }
-
 func (s *Store) listPodcastFeeds(ctx context.Context, query, id string) ([]model.PodcastFeed, error) {
 	q := strings.ToLower(strings.TrimSpace(query))
-	var (
-		rows *sql.Rows
-		err  error
-	)
+	sqlStr, args := `SELECT f.json, COALESCE(t.total, 0) - COALESCE(c.played, 0), COALESCE(t.total, 0), COALESCE(m.value, '')
+		FROM podcast_feeds f
+		LEFT JOIN (SELECT feed_id, COUNT(*) AS total FROM podcast_episodes GROUP BY feed_id) t ON t.feed_id = f.id
+		LEFT JOIN (SELECT e.feed_id, COUNT(*) AS played FROM podcast_progress p JOIN podcast_episodes e ON e.id = p.episode_id WHERE p.completed = 1 GROUP BY e.feed_id) c ON c.feed_id = f.id
+		LEFT JOIN meta m ON m.key = 'podcast_settings:' || f.id WHERE f.subscribed = 1 ORDER BY f.id`, []any(nil)
 	if id != "" {
-		// Dedicated single-feed query uses idx_podcast_episodes_feed_order directly.
-		rows, err = s.db.QueryContext(ctx, `
-			SELECT f.json,
-			       (SELECT COUNT(*) FROM podcast_episodes e WHERE e.feed_id = f.id) -
-			       (SELECT COUNT(*) FROM podcast_episodes e JOIN podcast_progress p ON p.episode_id = e.id WHERE e.feed_id = f.id AND p.completed = 1),
-			       (SELECT COUNT(*) FROM podcast_episodes e WHERE e.feed_id = f.id),
-			       COALESCE(m.value, '')
-			FROM podcast_feeds f
-			LEFT JOIN meta m ON m.key = 'podcast_settings:' || f.id
-			WHERE f.subscribed = 1 AND f.id = ?
-		`, id)
-	} else {
-		// Split total (covering index on podcast_episodes) and completed (indexed on
-		// podcast_progress.completed=1) to avoid probing progress for every episode.
-		rows, err = s.db.QueryContext(ctx, `
-			SELECT f.json,
-			       COALESCE(t.total, 0) - COALESCE(c.played, 0),
-			       COALESCE(t.total, 0),
-			       COALESCE(m.value, '')
-			FROM podcast_feeds f
-			LEFT JOIN (
-				SELECT feed_id, COUNT(*) AS total FROM podcast_episodes GROUP BY feed_id
-			) t ON t.feed_id = f.id
-			LEFT JOIN (
-				SELECT e.feed_id, COUNT(*) AS played
-				FROM podcast_progress p
-				JOIN podcast_episodes e ON e.id = p.episode_id
-				WHERE p.completed = 1
-				GROUP BY e.feed_id
-			) c ON c.feed_id = f.id
-			LEFT JOIN meta m ON m.key = 'podcast_settings:' || f.id
-			WHERE f.subscribed = 1
-			ORDER BY f.id
-		`)
+		sqlStr, args = `SELECT f.json,
+			(SELECT COUNT(*) FROM podcast_episodes e WHERE e.feed_id = f.id) - (SELECT COUNT(*) FROM podcast_episodes e JOIN podcast_progress p ON p.episode_id = e.id WHERE e.feed_id = f.id AND p.completed = 1),
+			(SELECT COUNT(*) FROM podcast_episodes e WHERE e.feed_id = f.id), COALESCE(m.value, '')
+			FROM podcast_feeds f LEFT JOIN meta m ON m.key = 'podcast_settings:' || f.id WHERE f.subscribed = 1 AND f.id = ?`, []any{id}
 	}
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	feeds := make([]model.PodcastFeed, 0)
-	for rows.Next() {
+	feeds, err := queryList(ctx, s.db, 0, func(sc sqlScanner) (model.PodcastFeed, bool, error) {
 		var raw, settingsRaw string
 		var unplayed, total int
-		if err := rows.Scan(&raw, &unplayed, &total, &settingsRaw); err != nil {
-			return nil, err
+		if err := sc.Scan(&raw, &unplayed, &total, &settingsRaw); err != nil {
+			return model.PodcastFeed{}, false, err
 		}
 		var f model.PodcastFeed
-		if err := json.Unmarshal([]byte(raw), &f); err != nil {
-			continue
+		if json.Unmarshal([]byte(raw), &f) != nil || (q != "" && !strings.Contains(strings.ToLower(f.Title), q) && !strings.Contains(strings.ToLower(f.Author), q)) {
+			return f, false, nil
 		}
-		if q != "" && !strings.Contains(strings.ToLower(f.Title), q) && !strings.Contains(strings.ToLower(f.Author), q) {
-			continue
-		}
-		f.UnplayedCount = unplayed
-		f.EpisodeCount = total
+		f.UnplayedCount, f.EpisodeCount = unplayed, total
 		if settingsRaw != "" {
 			var cfg model.PodcastShowSettings
 			if json.Unmarshal([]byte(settingsRaw), &cfg) == nil {
 				f.Sort = cfg.Sort
 			}
 		}
-		feeds = append(feeds, f)
-	}
-	if err := rows.Err(); err != nil {
+		return f, true, nil
+	}, sqlStr, args...)
+	if err != nil {
 		return nil, err
 	}
 	if id == "" && len(feeds) > 0 {
-		aliasRows, aerr := s.db.QueryContext(ctx, `
-			SELECT a.feed_id, a.url
-			FROM podcast_aliases a
-			JOIN podcast_feeds f ON f.id = a.feed_id
-			WHERE f.subscribed = 1
-			ORDER BY a.feed_id, a.url
-		`)
-		if aerr != nil {
-			return nil, aerr
-		}
 		aliasByFeed := make(map[string][]string)
-		for aliasRows.Next() {
+		if err := eachRow(ctx, s.db, "SELECT a.feed_id, a.url FROM podcast_aliases a JOIN podcast_feeds f ON f.id = a.feed_id WHERE f.subscribed = 1 ORDER BY a.feed_id, a.url", nil, func(sc sqlScanner) error {
 			var fid, u string
-			if err := aliasRows.Scan(&fid, &u); err != nil {
-				aliasRows.Close()
-				return nil, err
-			}
+			err := sc.Scan(&fid, &u)
 			aliasByFeed[fid] = append(aliasByFeed[fid], u)
-		}
-		if err := aliasRows.Err(); err != nil {
-			aliasRows.Close()
+			return err
+		}); err != nil {
 			return nil, err
 		}
-		aliasRows.Close()
 		for i := range feeds {
 			if aliases := aliasByFeed[feeds[i].ID]; len(aliases) > 0 {
 				feeds[i].AliasURLs = aliases
 			}
 		}
 	}
-	// Stable case-insensitive sort by title then ID.
 	sortFeedsByTitle(feeds)
 	return feeds, nil
 }
-
-// compareLower compares strings equivalently to cmp.Compare(strings.ToLower(a), strings.ToLower(b))
-// with zero allocations for ASCII strings.
 func compareLower(a, b string) int {
-	n := min(len(a), len(b))
-	for i := range n {
+	for i := range min(len(a), len(b)) {
 		ca, cb := a[i], b[i]
 		if ca >= 0x80 || cb >= 0x80 {
 			return cmp.Compare(strings.ToLower(a[i:]), strings.ToLower(b[i:]))
@@ -290,27 +203,22 @@ func compareLower(a, b string) int {
 			cb += 'a' - 'A'
 		}
 		if ca != cb {
-			if ca < cb {
-				return -1
-			}
-			return 1
+			return cmp.Compare(ca, cb)
 		}
 	}
 	return cmp.Compare(len(a), len(b))
 }
-
 func sortFeedsByTitle(feeds []model.PodcastFeed) {
 	if len(feeds) < 2 {
 		return
 	}
 	type sortKey struct {
-		idx   int
-		title string
-		id    string
+		idx       int
+		title, id string
 	}
 	keys := make([]sortKey, len(feeds))
 	for i := range feeds {
-		keys[i] = sortKey{idx: i, title: feeds[i].Title, id: feeds[i].ID}
+		keys[i] = sortKey{i, feeds[i].Title, feeds[i].ID}
 	}
 	slices.SortFunc(keys, func(a, b sortKey) int {
 		if c := compareLower(a.title, b.title); c != 0 {
@@ -318,13 +226,11 @@ func sortFeedsByTitle(feeds []model.PodcastFeed) {
 		}
 		return cmp.Compare(a.id, b.id)
 	})
-	// Apply permutation in-place in O(N) moves (each 300B struct moved at most once).
 	for i := range keys {
 		if keys[i].idx == i || keys[i].idx < 0 {
 			continue
 		}
-		saved := feeds[i]
-		cur := i
+		saved, cur := feeds[i], i
 		for {
 			next := keys[cur].idx
 			keys[cur].idx = -1
@@ -332,47 +238,25 @@ func sortFeedsByTitle(feeds []model.PodcastFeed) {
 				feeds[cur] = saved
 				break
 			}
-			feeds[cur] = feeds[next]
-			cur = next
+			feeds[cur], cur = feeds[next], next
 		}
 	}
 }
-
 func queryStringSlice(q sqlQuerier, query string, args ...any) ([]string, error) {
-	rows, err := q.Query(query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]string, 0)
-	for rows.Next() {
+	return queryList(context.Background(), q, 0, func(sc sqlScanner) (string, bool, error) {
 		var v string
-		if err := rows.Scan(&v); err != nil {
-			return nil, err
-		}
-		if v != "" {
-			out = append(out, v)
-		}
-	}
-	return out, rows.Err()
+		err := sc.Scan(&v)
+		return v, v != "", err
+	}, query, args...)
 }
-
 func loadFeedAliases(q sqlQuerier, feedID string) ([]string, error) {
 	return queryStringSlice(q, "SELECT url FROM podcast_aliases WHERE feed_id = ? ORDER BY url", feedID)
 }
-
-type sqlQuerier interface {
-	QueryRow(query string, args ...any) *sql.Row
-	Query(query string, args ...any) (*sql.Rows, error)
-}
-
 func loadPodcastFeed(q sqlQuerier, feedID string, withAliases bool) (model.PodcastFeed, error) {
 	var raw string
-	err := q.QueryRow("SELECT json FROM podcast_feeds WHERE id = ?", feedID).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
+	if err := q.QueryRow("SELECT json FROM podcast_feeds WHERE id = ?", feedID).Scan(&raw); errors.Is(err, sql.ErrNoRows) {
 		return model.PodcastFeed{}, ErrPodcastNotFound
-	}
-	if err != nil {
+	} else if err != nil {
 		return model.PodcastFeed{}, err
 	}
 	var f model.PodcastFeed
@@ -380,95 +264,53 @@ func loadPodcastFeed(q sqlQuerier, feedID string, withAliases bool) (model.Podca
 		return model.PodcastFeed{}, err
 	}
 	if withAliases {
-		if aliases, aerr := loadFeedAliases(q, feedID); aerr == nil {
+		if aliases, err := loadFeedAliases(q, feedID); err == nil {
 			f.AliasURLs = aliases
 		}
 	}
 	return f, nil
 }
-
 func loadPodcastFeedByURL(q sqlQuerier, rawURL string, withAliases bool) (model.PodcastFeed, bool, error) {
 	var id string
-	err := q.QueryRow(`
-		SELECT id FROM podcast_feeds WHERE url = ?
-		UNION
-		SELECT feed_id FROM podcast_aliases WHERE url = ?
-		LIMIT 1
-	`, rawURL, rawURL).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
+	if err := q.QueryRow("SELECT id FROM podcast_feeds WHERE url = ? UNION SELECT feed_id FROM podcast_aliases WHERE url = ? LIMIT 1", rawURL, rawURL).Scan(&id); errors.Is(err, sql.ErrNoRows) {
 		return model.PodcastFeed{}, false, nil
-	}
-	if err != nil {
+	} else if err != nil {
 		return model.PodcastFeed{}, false, err
 	}
 	f, err := loadPodcastFeed(q, id, withAliases)
-	if err != nil {
-		return model.PodcastFeed{}, false, err
-	}
-	return f, true, nil
+	return f, err == nil, err
 }
-
-// GetPodcastFeed loads a single feed by ID.
 func (s *Store) GetPodcastFeed(feedID string) (model.PodcastFeed, error) {
 	return loadPodcastFeed(s.db, feedID, true)
 }
-
-// PodcastFeedByURL resolves a feed by canonical URL or any recorded alias URL.
 func (s *Store) PodcastFeedByURL(rawURL string) (model.PodcastFeed, bool, error) {
 	return loadPodcastFeedByURL(s.db, rawURL, true)
 }
-
-// SubscribedPodcastURLMap returns a map of subscribed feed URLs and aliases -> feed ID.
 func (s *Store) SubscribedPodcastURLMap() (map[string]string, error) {
-	rows, err := s.db.Query(`
-		SELECT url, id FROM podcast_feeds WHERE subscribed = 1
-		UNION ALL
-		SELECT a.url, f.id FROM podcast_aliases a
-		JOIN podcast_feeds f ON f.id = a.feed_id WHERE f.subscribed = 1
-	`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 	out := make(map[string]string)
-	for rows.Next() {
+	return out, eachRow(context.Background(), s.db, "SELECT url, id FROM podcast_feeds WHERE subscribed = 1 UNION ALL SELECT a.url, f.id FROM podcast_aliases a JOIN podcast_feeds f ON f.id = a.feed_id WHERE f.subscribed = 1", nil, func(sc sqlScanner) error {
 		var u, id string
-		if err := rows.Scan(&u, &id); err != nil {
-			return nil, err
+		if err := sc.Scan(&u, &id); err != nil {
+			return err
 		}
 		if _, exists := out[u]; !exists {
 			out[u] = id
 		}
-	}
-	return out, rows.Err()
+		return nil
+	})
 }
-
-// SubscribePodcast creates or re-subscribes a podcast feed from a fetched preview.
-// Initial subscription does NOT flood the inbox with historical episodes.
 func (s *Store) SubscribePodcast(preview model.PodcastPreview, requestedURL string) (model.PodcastFeed, error) {
-	return s.SubscribePodcastWithAliases(preview, requestedURL)
+	return s.subscribePodcast(preview, requestedURL, nil)
 }
-
-// SubscribePodcastWithAliases creates or re-subscribes a podcast feed and records
-// any additional alias URLs (such as an upstream RSS feedUrl alongside an Apple
-// Podcasts canonical URL) for deduplication and directory matching.
 func (s *Store) SubscribePodcastWithAliases(preview model.PodcastPreview, requestedURL string, extraAliases ...string) (model.PodcastFeed, error) {
 	return s.subscribePodcast(preview, requestedURL, nil, extraAliases...)
 }
-
-// SubscribePublicFeed atomically checks aliases and persists the approved
-// metadata seed. The manager fetches full episodes after commit.
 func (s *Store) SubscribePublicFeed(seed model.PodcastFeed, aliases ...string) (model.PodcastFeed, string, error) {
-	seed.InitialSyncPending = true
-	seed.PublicOnly = true
+	seed.InitialSyncPending, seed.PublicOnly = true, true
 	action := "subscribed"
 	feed, err := s.subscribePodcast(model.PodcastPreview{Feed: seed}, seed.URL, &action, aliases...)
 	return feed, action, err
 }
-
-// appleFeedOwnerTx includes inactive feeds so resubscribing in a different
-// storefront keeps the ID that owns show settings, progress and downloads.
-// Resolve inside the write transaction and reject ambiguous legacy aliases.
 func appleFeedOwnerTx(tx *sql.Tx, candidates []string) (string, error) {
 	ids := make(map[string]bool)
 	for _, raw := range candidates {
@@ -479,87 +321,63 @@ func appleFeedOwnerTx(tx *sql.Tx, candidates []string) (string, error) {
 	if len(ids) == 0 {
 		return "", nil
 	}
-	rows, err := tx.Query(`
-		SELECT id, url FROM podcast_feeds WHERE url LIKE '%apple.com%'
-		UNION ALL
-		SELECT feed_id, url FROM podcast_aliases WHERE url LIKE '%apple.com%'
-	`)
-	if err != nil {
-		return "", err
-	}
-	defer rows.Close()
 	var owner string
-	for rows.Next() {
+	return owner, eachRow(context.Background(), tx, "SELECT id, url FROM podcast_feeds WHERE url LIKE '%apple.com%' UNION ALL SELECT feed_id, url FROM podcast_aliases WHERE url LIKE '%apple.com%'", nil, func(sc sqlScanner) error {
 		var feedID, raw string
-		if err := rows.Scan(&feedID, &raw); err != nil {
-			return "", err
-		}
-		if !ids[model.ApplePodcastID(raw)] {
-			continue
-		}
-		if owner != "" && owner != feedID {
-			return "", ErrPodcastURLConflict
-		}
-		owner = feedID
-	}
-	return owner, rows.Err()
-}
-
-func mergeFeedMetadata(dst *model.PodcastFeed, fallback model.PodcastFeed) {
-	if dst.Title == "" {
-		dst.Title = fallback.Title
-	}
-	if dst.Author == "" {
-		dst.Author = fallback.Author
-	}
-	if dst.Description == "" {
-		dst.Description = fallback.Description
-	}
-	if dst.Image == "" {
-		dst.Image = fallback.Image
-	}
-	if dst.Website == "" {
-		dst.Website = fallback.Website
-	}
-}
-
-func insertFeedAliasesTx(tx *sql.Tx, feedID string, aliases []string) error {
-	for _, alias := range aliases {
-		if alias == "" {
-			continue
-		}
-		if _, err := tx.Exec("INSERT OR IGNORE INTO podcast_aliases(url, feed_id) VALUES(?, ?)", alias, feedID); err != nil {
+		if err := sc.Scan(&feedID, &raw); err != nil || !ids[model.ApplePodcastID(raw)] {
 			return err
 		}
+		if owner != "" && owner != feedID {
+			return ErrPodcastURLConflict
+		}
+		owner = feedID
+		return nil
+	})
+}
+func mergeFeedMetadata(dst *model.PodcastFeed, fb model.PodcastFeed) {
+	for _, p := range [5]struct {
+		d *string
+		s string
+	}{{&dst.Title, fb.Title}, {&dst.Author, fb.Author}, {&dst.Description, fb.Description}, {&dst.Image, fb.Image}, {&dst.Website, fb.Website}} {
+		if *p.d == "" {
+			*p.d = p.s
+		}
+	}
+}
+func insertFeedAliasesTx(tx *sql.Tx, feedID string, aliases []string) error {
+	r := sqlRunner{ctx: context.Background(), q: tx}
+	for _, alias := range aliases {
+		if alias != "" {
+			r.exec("INSERT OR IGNORE INTO podcast_aliases(url, feed_id) VALUES(?, ?)", alias, feedID)
+		}
+	}
+	return r.err
+}
+func checkFeedURLOwnerTx(tx *sql.Tx, feedID, feedURL string) error {
+	if feedURL == "" {
+		return nil
+	}
+	if owner, found, err := loadPodcastFeedByURL(tx, feedURL, false); err != nil {
+		return err
+	} else if found && owner.ID != feedID {
+		return ErrPodcastURLConflict
 	}
 	return nil
 }
-
 func (s *Store) subscribePodcast(preview model.PodcastPreview, requestedURL string, action *string, extraAliases ...string) (model.PodcastFeed, error) {
-	var feed model.PodcastFeed
-	err := s.withTx(context.Background(), func(tx *sql.Tx) error {
-		candidates := make([]string, 0, 2+len(extraAliases))
-		if requestedURL != "" {
-			candidates = append(candidates, requestedURL)
-		}
-		if preview.Feed.URL != "" && preview.Feed.URL != requestedURL {
-			candidates = append(candidates, preview.Feed.URL)
-		}
-		candidates = append(candidates, extraAliases...)
-
+	return withTxVal(s, context.Background(), false, func(tx *sql.Tx) (model.PodcastFeed, error) {
+		candidates := append([]string{requestedURL, preview.Feed.URL}, extraAliases...)
 		var existing model.PodcastFeed
 		var ok bool
 		for _, cand := range candidates {
 			if cand == "" {
 				continue
 			}
-			found, match, err := podcastFeedByURLTx(tx, cand)
-			if err != nil {
-				return err
-			}
-			if match {
+			if found, match, err := loadPodcastFeedByURL(tx, cand, false); err != nil {
+				return model.PodcastFeed{}, err
+			} else if match {
 				if ok && existing.ID != found.ID {
-					return ErrPodcastURLConflict
+					return model.PodcastFeed{}, ErrPodcastURLConflict
 				}
 				existing, ok = found, true
 				if action == nil {
@@ -568,107 +386,67 @@ func (s *Store) subscribePodcast(preview model.PodcastPreview, requestedURL stri
 			}
 		}
 		if owner, err := appleFeedOwnerTx(tx, candidates); err != nil {
-			return err
+			return model.PodcastFeed{}, err
 		} else if owner != "" {
 			if ok && owner != existing.ID {
-				return ErrPodcastURLConflict
+				return model.PodcastFeed{}, ErrPodcastURLConflict
 			}
 			if !ok {
-				existing, err = getPodcastFeedTx(tx, owner)
-				if err != nil {
-					return err
+				if existing, err = loadPodcastFeed(tx, owner, false); err != nil {
+					return model.PodcastFeed{}, err
 				}
 				ok = true
 			}
 		}
-		feed = preview.Feed
+		feed := preview.Feed
 		if action != nil && ok {
 			if existing.Subscribed {
 				*action = "already_subscribed"
-				feed = existing
-				return nil
+				return existing, nil
 			}
 			*action = "resubscribed"
 		}
 		if ok {
-			feed.PublicOnly = feed.PublicOnly || existing.PublicOnly
-			feed.ID = existing.ID
-			feed.Revision = existing.Revision + 1
+			feed.PublicOnly, feed.ID, feed.Revision = feed.PublicOnly || existing.PublicOnly, existing.ID, existing.Revision+1
 			mergeFeedMetadata(&feed, existing)
 		} else {
-			feed.ID = uuid.NewString()
-			feed.Revision = 1
+			feed.ID, feed.Revision = uuid.NewString(), 1
 		}
-		feed.Subscribed = true
-		feed.Error = ""
-		feed.Failures = 0
+		feed.Subscribed, feed.Error, feed.Failures = true, "", 0
 		if feed.InitialSyncPending {
 			feed.RefreshedAt = ""
 		} else if feed.RefreshedAt == "" {
 			feed.RefreshedAt = nowRFC3339()
 		}
-
-		if feed.URL != "" {
-			if owner, found, err := podcastFeedByURLTx(tx, feed.URL); err != nil {
-				return err
-			} else if found && owner.ID != feed.ID {
-				return ErrPodcastURLConflict
-			}
-		}
-		if err := writePodcastFeedTx(tx, feed); err != nil {
-			return err
-		}
-		if err := insertFeedAliasesTx(tx, feed.ID, candidates); err != nil {
-			return err
-		}
-		savedAliases, err := loadFeedAliases(tx, feed.ID)
-		if err != nil {
-			return err
-		}
-		if _, err := mergePodcastEpisodesTx(tx, feed.ID, preview.Episodes, false); err != nil {
-			return err
-		}
-		feed.AliasURLs = savedAliases
-		return nil
+		r := sqlRunner{ctx: context.Background(), q: tx}
+		r.do(func() error { return checkFeedURLOwnerTx(tx, feed.ID, feed.URL) })
+		r.do(func() error { return writePodcastFeedTx(tx, feed) })
+		r.do(func() error { return insertFeedAliasesTx(tx, feed.ID, candidates) })
+		r.do(func() error { var err error; feed.AliasURLs, err = loadFeedAliases(tx, feed.ID); return err })
+		r.do(func() error { _, err := mergePodcastEpisodesTx(tx, feed.ID, preview.Episodes, false); return err })
+		return feed, r.err
 	})
-	return feed, err
 }
-
-// ResubscribePodcast re-subscribes an existing feed locally without waiting for
-// a network fetch, preserving stored episodes, progress, downloads, and aliases.
 func (s *Store) ResubscribePodcast(feedID string, extraAliases ...string) (model.PodcastFeed, error) {
-	var feed model.PodcastFeed
-	err := s.withTx(context.Background(), func(tx *sql.Tx) error {
-		var err error
-		feed, err = getPodcastFeedTx(tx, feedID)
+	return withTxVal(s, context.Background(), false, func(tx *sql.Tx) (model.PodcastFeed, error) {
+		feed, err := loadPodcastFeed(tx, feedID, false)
 		if err != nil {
-			return err
+			return model.PodcastFeed{}, err
 		}
+		r := sqlRunner{ctx: context.Background(), q: tx}
 		if !feed.Subscribed {
-			feed.Subscribed = true
-			feed.InitialSyncPending = true
-			feed.Error = ""
-			feed.Failures = 0
-			feed.RefreshedAt = ""
+			feed.Subscribed, feed.InitialSyncPending, feed.Error, feed.Failures, feed.RefreshedAt = true, true, "", 0, ""
 			feed.Revision++
-			if err := writePodcastFeedTx(tx, feed); err != nil {
-				return err
-			}
+			r.do(func() error { return writePodcastFeedTx(tx, feed) })
 		}
-		if err := insertFeedAliasesTx(tx, feed.ID, extraAliases); err != nil {
-			return err
-		}
-		feed.AliasURLs, err = loadFeedAliases(tx, feed.ID)
-		return err
+		r.do(func() error { return insertFeedAliasesTx(tx, feed.ID, extraAliases) })
+		r.do(func() error { var err error; feed.AliasURLs, err = loadFeedAliases(tx, feed.ID); return err })
+		return feed, r.err
 	})
-	return feed, err
 }
-
-// UnsubscribePodcast marks a feed unsubscribed while preserving local progress,
-// bookmarks, history, and offline downloads (matching radio-cli).
 func (s *Store) UnsubscribePodcast(feedID string) error {
 	return s.withTx(context.Background(), func(tx *sql.Tx) error {
-		feed, err := getPodcastFeedTx(tx, feedID)
+		feed, err := loadPodcastFeed(tx, feedID, false)
 		if err != nil {
 			return err
 		}
@@ -680,195 +458,105 @@ func (s *Store) UnsubscribePodcast(feedID string) error {
 		return writePodcastFeedTx(tx, feed)
 	})
 }
-
-// RefreshMergePodcast atomically merges a feed refresh result using optimistic
-// revision checking. preview == nil means HTTP 304 Not Modified.
 func (s *Store) RefreshMergePodcast(old model.PodcastFeed, preview *model.PodcastPreview) (int, error) {
-	var newCount int
-	err := s.withTx(context.Background(), func(tx *sql.Tx) error {
-		current, err := getPodcastFeedTx(tx, old.ID)
-		if err != nil {
-			return err
+	return withTxVal(s, context.Background(), false, func(tx *sql.Tx) (int, error) {
+		current, err := loadPodcastFeed(tx, old.ID, false)
+		if err != nil || !current.Subscribed || current.Revision != old.Revision {
+			return 0, err
 		}
-		if !current.Subscribed || current.Revision != old.Revision {
-			return nil
-		}
-		baseline := !current.InitialSyncPending
-		feed := current
+		baseline, feed := !current.InitialSyncPending, current
 		if preview != nil {
 			feed = preview.Feed
 			mergeFeedMetadata(&feed, current)
 		}
-		feed.PublicOnly = current.PublicOnly
-		feed.ID = old.ID
-		feed.Subscribed = true
-		feed.InitialSyncPending = false
-		feed.Error = ""
-		feed.Failures = 0
-		feed.Revision = old.Revision + 1
-		feed.RefreshedAt = nowRFC3339()
-
-		if owner, found, err := podcastFeedByURLTx(tx, feed.URL); err != nil {
-			return err
-		} else if found && owner.ID != feed.ID {
-			return ErrPodcastURLConflict
+		feed.PublicOnly, feed.ID, feed.Subscribed, feed.InitialSyncPending = current.PublicOnly, old.ID, true, false
+		feed.Error, feed.Failures, feed.Revision, feed.RefreshedAt = "", 0, old.Revision+1, nowRFC3339()
+		r := sqlRunner{ctx: context.Background(), q: tx}
+		r.do(func() error { return checkFeedURLOwnerTx(tx, feed.ID, feed.URL) })
+		r.do(func() error { return writePodcastFeedTx(tx, feed) })
+		r.do(func() error { return insertFeedAliasesTx(tx, feed.ID, []string{feed.URL}) })
+		if r.err != nil || preview == nil {
+			return 0, r.err
 		}
-		if err := writePodcastFeedTx(tx, feed); err != nil {
-			return err
+		if err := insertFeedAliasesTx(tx, feed.ID, preview.Feed.AliasURLs); err != nil {
+			return 0, err
 		}
-		if err := insertFeedAliasesTx(tx, feed.ID, []string{feed.URL}); err != nil {
-			return err
-		}
-		if preview != nil {
-			if err := insertFeedAliasesTx(tx, feed.ID, preview.Feed.AliasURLs); err != nil {
-				return err
-			}
-			newCount, err = mergePodcastEpisodesTx(tx, feed.ID, preview.Episodes, baseline)
-			return err
-		}
-		return nil
+		return mergePodcastEpisodesTx(tx, feed.ID, preview.Episodes, baseline)
 	})
-	return newCount, err
 }
-
-// RecordPodcastRefreshError updates failure count and last error without altering
-// existing episodes.
 func (s *Store) RecordPodcastRefreshError(old model.PodcastFeed, errMsg string) error {
 	return s.withTx(context.Background(), func(tx *sql.Tx) error {
-		current, err := getPodcastFeedTx(tx, old.ID)
-		if err != nil {
+		current, err := loadPodcastFeed(tx, old.ID, false)
+		if err != nil || !current.Subscribed || current.Revision != old.Revision {
 			return err
 		}
-		if !current.Subscribed || current.Revision != old.Revision {
-			return nil
-		}
-		current.Error = errMsg
+		current.Error, current.RefreshedAt = errMsg, nowRFC3339()
 		current.Failures++
-		current.RefreshedAt = nowRFC3339()
 		return writePodcastFeedTx(tx, current)
 	})
 }
-
-func getPodcastFeedTx(tx *sql.Tx, feedID string) (model.PodcastFeed, error) {
-	return loadPodcastFeed(tx, feedID, false)
-}
-
-func podcastFeedByURLTx(tx *sql.Tx, rawURL string) (model.PodcastFeed, bool, error) {
-	return loadPodcastFeedByURL(tx, rawURL, false)
-}
-
 func writePodcastFeedTx(tx *sql.Tx, feed model.PodcastFeed) error {
-	// Zero derived counts before serializing canonical row JSON.
 	canonical := feed
-	canonical.UnplayedCount = 0
-	canonical.EpisodeCount = 0
-	canonical.Sort = ""
-	canonical.AliasURLs = nil
+	canonical.UnplayedCount, canonical.EpisodeCount, canonical.Sort, canonical.AliasURLs = 0, 0, "", nil
 	raw, err := json.Marshal(canonical)
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(`
-		INSERT INTO podcast_feeds(id, url, subscribed, json)
-		VALUES(?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET
-			url = excluded.url,
-			subscribed = excluded.subscribed,
-			json = excluded.json
-	`, feed.ID, feed.URL, boolToInt(feed.Subscribed), string(raw))
+	_, err = tx.Exec("INSERT INTO podcast_feeds(id, url, subscribed, json) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET url=excluded.url, subscribed=excluded.subscribed, json=excluded.json",
+		feed.ID, feed.URL, boolToInt(feed.Subscribed), string(raw))
 	return err
 }
-
-func loadShowSettingsTx(tx *sql.Tx, feedID string) model.PodcastShowSettings {
-	var raw string
-	if err := tx.QueryRow("SELECT value FROM meta WHERE key = ?", "podcast_settings:"+feedID).Scan(&raw); err != nil {
-		return model.PodcastShowSettings{}
-	}
-	var cfg model.PodcastShowSettings
-	_ = json.Unmarshal([]byte(raw), &cfg)
-	return cfg
-}
-
 func parseEpisodeTime(raw string) (time.Time, bool) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
+	if raw = strings.TrimSpace(raw); raw == "" {
 		return time.Time{}, false
 	}
 	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
 		return t, true
 	}
-	if t, err := time.Parse(time.RFC3339, raw); err == nil {
-		return t, true
-	}
-	return time.Time{}, false
+	t, err := time.Parse(time.RFC3339, raw)
+	return t, err == nil
 }
-
 func mergePodcastEpisodesTx(tx *sql.Tx, feedID string, episodes []model.PodcastEpisode, baseline bool) (int, error) {
-	settings := loadShowSettingsTx(tx, feedID)
-
-	type existingRow struct {
-		id  string
-		raw string
+	var settings model.PodcastShowSettings
+	var settingsRaw string
+	if tx.QueryRow("SELECT value FROM meta WHERE key = ?", "podcast_settings:"+feedID).Scan(&settingsRaw) == nil {
+		_ = json.Unmarshal([]byte(settingsRaw), &settings)
 	}
+	type existingRow struct{ id, raw string }
 	existing := make(map[string]existingRow)
 	var oldestExistingTime time.Time
-	hasOldestExisting := false
-	rows, err := tx.Query("SELECT identity, id, published, json FROM podcast_episodes WHERE feed_id = ?", feedID)
-	if err != nil {
-		return 0, err
-	}
-	for rows.Next() {
+	hasOldest := false
+	if err := eachRow(context.Background(), tx, "SELECT identity, id, published, json FROM podcast_episodes WHERE feed_id = ?", []any{feedID}, func(sc sqlScanner) error {
 		var ident, id, pub, raw string
-		if err := rows.Scan(&ident, &id, &pub, &raw); err != nil {
-			rows.Close()
-			return 0, err
+		if err := sc.Scan(&ident, &id, &pub, &raw); err != nil {
+			return err
 		}
-		existing[ident] = existingRow{id: id, raw: raw}
-		if t, ok := parseEpisodeTime(pub); ok {
-			if !hasOldestExisting || t.Before(oldestExistingTime) {
-				oldestExistingTime = t
-				hasOldestExisting = true
-			}
+		existing[ident] = existingRow{id, raw}
+		if t, ok := parseEpisodeTime(pub); ok && (!hasOldest || t.Before(oldestExistingTime)) {
+			oldestExistingTime, hasOldest = t, true
 		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
+		return nil
+	}); err != nil {
 		return 0, err
 	}
-	rows.Close()
-
-	upsert, err := tx.Prepare(`
-		INSERT INTO podcast_episodes(id, feed_id, identity, title_lower, published, source_order, enclosure_url, enclosure_bytes, enclosure_duration_ms, json)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(feed_id, identity) DO UPDATE SET
-			title_lower = excluded.title_lower,
-			published = excluded.published,
-			source_order = excluded.source_order,
-			enclosure_url = excluded.enclosure_url,
-			enclosure_bytes = excluded.enclosure_bytes,
-			enclosure_duration_ms = excluded.enclosure_duration_ms,
-			json = excluded.json
-	`)
+	upsert, err := tx.Prepare(`INSERT INTO podcast_episodes(id, feed_id, identity, title_lower, published, source_order, enclosure_url, enclosure_bytes, enclosure_duration_ms, json) VALUES(?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(feed_id, identity) DO UPDATE SET title_lower=excluded.title_lower, published=excluded.published, source_order=excluded.source_order,
+		enclosure_url=excluded.enclosure_url, enclosure_bytes=excluded.enclosure_bytes, enclosure_duration_ms=excluded.enclosure_duration_ms, json=excluded.json`)
 	if err != nil {
 		return 0, err
 	}
 	defer upsert.Close()
 
 	newCount := 0
-	for i, item := range episodes {
-		identity := "url:" + item.URL
-		if item.GUID != "" {
-			identity = "guid:" + item.GUID
+	for i, ep := range episodes {
+		identity := "url:" + ep.URL
+		if ep.GUID != "" {
+			identity = "guid:" + ep.GUID
 		}
-		ep := item
-		ep.FeedID = feedID
-		ep.PositionMs = 0
-		ep.ObservedDurationMs = 0
-		ep.Completed = false
+		ep.FeedID, ep.PositionMs, ep.ObservedDurationMs, ep.Completed = feedID, 0, 0, false
 		if ep.SourceOrder == 0 {
 			ep.SourceOrder = int64(i)
 		}
-
 		prev, exists := existing[identity]
 		if exists {
 			ep.ID = prev.id
@@ -886,14 +574,8 @@ func mergePodcastEpisodesTx(tx *sql.Tx, feedID string, episodes []model.PodcastE
 			}
 			var oldEp model.PodcastEpisode
 			if json.Unmarshal([]byte(prev.raw), &oldEp) == nil &&
-				(oldEp.URL != ep.URL ||
-					(oldEp.Bytes > 0 && ep.Bytes > 0 && oldEp.Bytes != ep.Bytes) ||
-					(oldEp.DurationMs > 0 && ep.DurationMs > 0 && oldEp.DurationMs != ep.DurationMs)) {
-				if ep.DurationMs > 0 {
-					if _, err := tx.Exec("UPDATE podcast_progress SET completed = 0, duration_ms = 0, position_ms = MIN(position_ms, ?) WHERE episode_id = ?", ep.DurationMs, ep.ID); err != nil {
-						return 0, err
-					}
-				} else if _, err := tx.Exec("UPDATE podcast_progress SET completed = 0, duration_ms = 0 WHERE episode_id = ?", ep.ID); err != nil {
+				(oldEp.URL != ep.URL || (oldEp.Bytes > 0 && ep.Bytes > 0 && oldEp.Bytes != ep.Bytes) || (oldEp.DurationMs > 0 && ep.DurationMs > 0 && oldEp.DurationMs != ep.DurationMs)) {
+				if _, err := tx.Exec("UPDATE podcast_progress SET completed = 0, duration_ms = 0, position_ms = CASE WHEN ? > 0 THEN MIN(position_ms, ?) ELSE position_ms END WHERE episode_id = ?", ep.DurationMs, ep.DurationMs, ep.ID); err != nil {
 					return 0, err
 				}
 			}
@@ -901,24 +583,21 @@ func mergePodcastEpisodesTx(tx *sql.Tx, feedID string, episodes []model.PodcastE
 		if _, err := upsert.Exec(ep.ID, feedID, identity, strings.ToLower(ep.Title), ep.Published, ep.SourceOrder, ep.URL, ep.Bytes, ep.DurationMs, newRaw); err != nil {
 			return 0, err
 		}
-		existing[identity] = existingRow{id: ep.ID, raw: newRaw}
-		if exists {
+		existing[identity] = existingRow{ep.ID, newRaw}
+		if exists || !baseline {
 			continue
 		}
-
-		// Historical backfill episodes (older than existing episodes) must not flood Inbox or AutoDownload.
-		if !baseline || (hasOldestExisting && func() bool { t, ok := parseEpisodeTime(ep.Published); return ok && t.Before(oldestExistingTime) }()) {
-			continue
+		if hasOldest {
+			if t, ok := parseEpisodeTime(ep.Published); ok && t.Before(oldestExistingTime) {
+				continue
+			}
 		}
 		newCount++
-
 		if _, err := tx.Exec("INSERT OR IGNORE INTO podcast_inbox(episode_id) VALUES(?)", ep.ID); err != nil {
 			return 0, err
 		}
 		if settings.AutoDownload {
-			if err := savePodcastDownloadTx(tx, model.PodcastDownload{
-				EpisodeID: ep.ID, State: model.DownloadQueued, EnqueuedAt: nowRFC3339(), Generation: 1,
-			}); err != nil {
+			if err := savePodcastDownloadTx(tx, model.PodcastDownload{EpisodeID: ep.ID, State: model.DownloadQueued, EnqueuedAt: nowRFC3339(), Generation: 1}); err != nil {
 				return 0, err
 			}
 		}
@@ -928,27 +607,19 @@ func mergePodcastEpisodesTx(tx *sql.Tx, feedID string, episodes []model.PodcastE
 
 // ---- episodes & library queries ----
 
-// offlineFileChecker deduplicates real-time filesystem stat checks within a
-// single query call without retaining any cross-query cache.
 type offlineFileChecker struct {
-	statFn           func(string) (os.FileInfo, error)
-	pathOK           map[string]bool
-	missingDir       map[string]bool
-	missingDirCounts map[string]int
+	statFn             func(string) (os.FileInfo, error)
+	pathOK, missingDir map[string]bool
+	missingDirCounts   map[string]int
 }
+type feedMeta struct{ title, author, image string }
 
 func newOfflineFileChecker(statFn func(string) (os.FileInfo, error)) *offlineFileChecker {
 	if statFn == nil {
 		statFn = os.Stat
 	}
-	return &offlineFileChecker{
-		statFn:           statFn,
-		pathOK:           make(map[string]bool),
-		missingDir:       make(map[string]bool),
-		missingDirCounts: make(map[string]int),
-	}
+	return &offlineFileChecker{statFn, make(map[string]bool), make(map[string]bool), make(map[string]int)}
 }
-
 func (c *offlineFileChecker) valid(path string) bool {
 	if path == "" {
 		return false
@@ -956,31 +627,25 @@ func (c *offlineFileChecker) valid(path string) bool {
 	if ok, seen := c.pathOK[path]; seen {
 		return ok
 	}
-	// Keep the literal directory prefix. Cleaning ".." may cross a symlink
-	// and group files from unrelated directories.
 	dir, _ := filepath.Split(path)
 	if c.missingDir[dir] {
 		c.pathOK[path] = false
 		return false
 	}
 	info, err := c.statFn(path)
-	if err == nil && !info.IsDir() && info.Size() > 0 {
-		c.pathOK[path] = true
-		return true
-	}
-	c.pathOK[path] = false
-	if err != nil && errors.Is(err, os.ErrNotExist) && dir != "" && dir != path {
+	ok := err == nil && !info.IsDir() && info.Size() > 0
+	c.pathOK[path] = ok
+	if !ok && errors.Is(err, os.ErrNotExist) && dir != "" && dir != path {
 		if _, checked := c.missingDir[dir]; !checked {
 			c.missingDirCounts[dir]++
 			if c.missingDirCounts[dir] >= 2 {
 				dinfo, derr := c.statFn(dir)
-				c.missingDir[dir] = (derr != nil && errors.Is(derr, os.ErrNotExist)) || (derr == nil && !dinfo.IsDir())
+				c.missingDir[dir] = errors.Is(derr, os.ErrNotExist) || (derr == nil && !dinfo.IsDir())
 			}
 		}
 	}
-	return false
+	return ok
 }
-
 func (c *offlineFileChecker) available(dl model.PodcastDownload, ep model.PodcastEpisode) bool {
 	if c == nil {
 		return dl.OfflinePath(ep) != ""
@@ -988,144 +653,101 @@ func (c *offlineFileChecker) available(dl model.PodcastDownload, ep model.Podcas
 	return dl.MatchesMedia(ep) && c.valid(dl.Path)
 }
 
-func decodeEpisodeDetail(
-	epRaw string,
-	posMs sql.NullInt64,
-	obsDurMs sql.NullInt64,
-	completed sql.NullInt64,
-	feedTitle, feedAuthor, feedImage string,
-	saved, queued, inInbox int,
-	dlRaw sql.NullString,
-	checker *offlineFileChecker,
-) (model.PodcastEpisodeDetail, error) {
+const (
+	episodeDetailSelectCols     = `SELECT e.feed_id, e.json, f.json, p.position_ms, p.duration_ms, p.completed, EXISTS(SELECT 1 FROM podcast_saved s WHERE s.episode_id = e.id), EXISTS(SELECT 1 FROM podcast_queue q WHERE q.episode_id = e.id), EXISTS(SELECT 1 FROM podcast_inbox i WHERE i.episode_id = e.id), d.json`
+	episodeDetailSingleFeedCols = `SELECT e.json, p.position_ms, p.duration_ms, p.completed, EXISTS(SELECT 1 FROM podcast_saved s WHERE s.episode_id = e.id), EXISTS(SELECT 1 FROM podcast_queue q WHERE q.episode_id = e.id), EXISTS(SELECT 1 FROM podcast_inbox i WHERE i.episode_id = e.id), d.json`
+	completeMediaMatchSQL       = `d.state = 'complete' AND d.file_path != '' AND d.download_url != '' AND d.download_url = e.enclosure_url AND d.media_url = e.enclosure_url AND d.media_bytes = e.enclosure_bytes AND d.media_duration_ms = e.enclosure_duration_ms`
+	downloadOrderSQL            = ` ORDER BY CASE d.state WHEN 'downloading' THEN 0 WHEN 'queued' THEN 1 WHEN 'paused' THEN 2 WHEN 'failed' THEN 3 WHEN 'complete' THEN 4 ELSE 5 END, d.enqueued_at DESC, d.episode_id ASC`
+	downloadUsageSelectSQL      = `SELECT d.json, COALESCE(p.completed, 0), EXISTS(SELECT 1 FROM podcast_queue q WHERE q.episode_id = d.episode_id) FROM podcast_downloads d LEFT JOIN podcast_progress p ON p.episode_id = d.episode_id`
+)
+
+func scanEpisodeDetail(sc sqlScanner, feedCache map[string]feedMeta, checker *offlineFileChecker, singleFeed *feedMeta) (model.PodcastEpisodeDetail, error) {
+	var feedID, epRaw, feedRaw string
+	var posMs, obsDurMs, completed sql.NullInt64
+	var saved, queued, inInbox int
+	var dlRaw sql.NullString
+	var meta feedMeta
+	if singleFeed != nil {
+		if err := sc.Scan(&epRaw, &posMs, &obsDurMs, &completed, &saved, &queued, &inInbox, &dlRaw); err != nil {
+			return model.PodcastEpisodeDetail{}, err
+		}
+		meta = *singleFeed
+	} else {
+		if err := sc.Scan(&feedID, &epRaw, &feedRaw, &posMs, &obsDurMs, &completed, &saved, &queued, &inInbox, &dlRaw); err != nil {
+			return model.PodcastEpisodeDetail{}, err
+		}
+		var ok bool
+		if meta, ok = feedCache[feedID]; !ok {
+			var feed model.PodcastFeed
+			_ = json.Unmarshal([]byte(feedRaw), &feed)
+			meta = feedMeta{feed.Title, feed.Author, feed.Image}
+			if feedCache != nil {
+				feedCache[feedID] = meta
+			}
+		}
+	}
 	var ep model.PodcastEpisode
 	if err := json.Unmarshal([]byte(epRaw), &ep); err != nil {
 		return model.PodcastEpisodeDetail{}, err
 	}
 	if posMs.Valid {
-		ep.PositionMs = posMs.Int64
-		ep.ObservedDurationMs = obsDurMs.Int64
-		ep.Completed = completed.Int64 != 0
+		ep.PositionMs, ep.ObservedDurationMs, ep.Completed = posMs.Int64, obsDurMs.Int64, completed.Int64 != 0
 	}
 	detail := model.PodcastEpisodeDetail{
-		PodcastEpisode: ep,
-		FeedTitle:      feedTitle,
-		FeedAuthor:     feedAuthor,
-		FeedImage:      feedImage,
-		Saved:          saved != 0,
-		Queued:         queued != 0,
-		InInbox:        inInbox != 0,
+		PodcastEpisode: ep, FeedTitle: meta.title, FeedAuthor: meta.author, FeedImage: meta.image,
+		Saved: saved != 0, Queued: queued != 0, InInbox: inInbox != 0,
 	}
 	if dlRaw.Valid && dlRaw.String != "" {
 		var dl model.PodcastDownload
 		if json.Unmarshal([]byte(dlRaw.String), &dl) == nil && dl.State != "" && dl.State != model.DownloadRemoved {
-			detail.DownloadBytes = dl.Bytes
-			detail.DownloadTotalBytes = dl.TotalBytes
-			detail.DownloadSpeed = dl.BytesPerSecond
-			detail.DownloadError = dl.Error
+			detail.DownloadBytes, detail.DownloadTotalBytes, detail.DownloadSpeed, detail.DownloadError, detail.DownloadState = dl.Bytes, dl.TotalBytes, dl.BytesPerSecond, dl.Error, dl.State
 			if dl.State == model.DownloadComplete {
 				if checker.available(dl, ep) {
-					detail.DownloadState = model.DownloadComplete
 					detail.OfflineAvailable = true
 				} else {
 					detail.DownloadState = model.DownloadStale
 				}
-			} else {
-				detail.DownloadState = dl.State
 			}
 		}
 	}
 	return detail, nil
 }
-
-const episodeDetailSelectCols = `
-		SELECT e.feed_id, e.json, f.json, p.position_ms, p.duration_ms, p.completed,
-		       EXISTS(SELECT 1 FROM podcast_saved s WHERE s.episode_id = e.id),
-		       EXISTS(SELECT 1 FROM podcast_queue q WHERE q.episode_id = e.id),
-		       EXISTS(SELECT 1 FROM podcast_inbox i WHERE i.episode_id = e.id),
-		       d.json`
-
-const episodeDetailSingleFeedCols = `
-		SELECT e.json, p.position_ms, p.duration_ms, p.completed,
-		       EXISTS(SELECT 1 FROM podcast_saved s WHERE s.episode_id = e.id),
-		       EXISTS(SELECT 1 FROM podcast_queue q WHERE q.episode_id = e.id),
-		       EXISTS(SELECT 1 FROM podcast_inbox i WHERE i.episode_id = e.id),
-		       d.json`
-
-const completeMediaMatchSQL = `d.state = 'complete'
-		AND d.file_path != ''
-		AND d.download_url != ''
-		AND d.download_url = e.enclosure_url
-		AND d.media_url = e.enclosure_url
-		AND d.media_bytes = e.enclosure_bytes
-		AND d.media_duration_ms = e.enclosure_duration_ms`
-
-const downloadOrderSQL = `
-		ORDER BY
-			CASE d.state
-				WHEN 'downloading' THEN 0
-				WHEN 'queued' THEN 1
-				WHEN 'paused' THEN 2
-				WHEN 'failed' THEN 3
-				WHEN 'complete' THEN 4
-				ELSE 5
-			END,
-			d.enqueued_at DESC,
-			d.episode_id ASC`
-
-func progressStatusClause(status string) string {
-	switch status {
-	case "played":
-		return "COALESCE(p.completed, 0) = 1"
-	case "unplayed":
-		return "COALESCE(p.completed, 0) = 0"
-	case "progress":
-		return "COALESCE(p.completed, 0) = 0 AND COALESCE(p.position_ms, 0) > 0"
-	default:
-		return ""
-	}
-}
-
-func scanEpisodeRows(rows *sql.Rows, capHint int, checker *offlineFileChecker, singleFeed *feedMeta) ([]model.PodcastEpisodeDetail, error) {
-	items := make([]model.PodcastEpisodeDetail, 0, capHint)
+func queryEpisodeDetails(ctx context.Context, q sqlQuerier, capHint int, checker *offlineFileChecker, singleFeed *feedMeta, query string, args ...any) ([]model.PodcastEpisodeDetail, error) {
 	var feedCache map[string]feedMeta
 	if singleFeed == nil {
 		feedCache = make(map[string]feedMeta)
 	}
-	for rows.Next() {
-		var d model.PodcastEpisodeDetail
-		var err error
-		if singleFeed != nil {
-			var epRaw string
-			var posMs, obsDurMs, completed sql.NullInt64
-			var saved, queued, inInbox int
-			var dlRaw sql.NullString
-			if err = rows.Scan(&epRaw, &posMs, &obsDurMs, &completed, &saved, &queued, &inInbox, &dlRaw); err != nil {
-				return nil, err
-			}
-			d, err = decodeEpisodeDetail(epRaw, posMs, obsDurMs, completed, singleFeed.title, singleFeed.author, singleFeed.image, saved, queued, inInbox, dlRaw, checker)
-		} else {
-			d, err = scanEpisodeRow(rows, feedCache, checker)
-		}
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, d)
-	}
-	return items, rows.Err()
+	return queryList(ctx, q, capHint, func(sc sqlScanner) (model.PodcastEpisodeDetail, bool, error) {
+		d, err := scanEpisodeDetail(sc, feedCache, checker, singleFeed)
+		return d, true, err
+	}, query, args...)
 }
-
-func hydrateEpisodePageByIDs(
-	ctx context.Context,
-	tx *sql.Tx,
-	pageIDs []string,
-	total, offset int,
-	feedTitle string,
-	checker *offlineFileChecker,
-	singleFeed *feedMeta,
-) (model.PodcastEpisodePage, error) {
+func makeEpisodePage(items []model.PodcastEpisodeDetail, total, offset int, feedTitle string) model.PodcastEpisodePage {
+	if items == nil {
+		items = []model.PodcastEpisodeDetail{}
+	}
+	return model.PodcastEpisodePage{Items: items, Total: total, Offset: offset, HasMore: offset+len(items) < total, FeedTitle: feedTitle}
+}
+func collectFilteredDownloadPage(ctx context.Context, tx *sql.Tx, checker *offlineFileChecker, limit, offset int, feedTitle string, singleFeed *feedMeta, query string, args []any, keep func(sqlScanner) (string, bool, error)) (model.PodcastEpisodePage, error) {
+	pageIDs, total := make([]string, 0, limit), 0
+	if err := eachRow(ctx, tx, query, args, func(sc sqlScanner) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if id, ok, err := keep(sc); err != nil || !ok {
+			return err
+		} else {
+			if total >= offset && len(pageIDs) < limit {
+				pageIDs = append(pageIDs, id)
+			}
+			total++
+		}
+		return nil
+	}); err != nil {
+		return model.PodcastEpisodePage{}, err
+	}
 	if len(pageIDs) == 0 || offset >= total {
-		return model.PodcastEpisodePage{Items: []model.PodcastEpisodeDetail{}, Total: total, Offset: offset, FeedTitle: feedTitle}, nil
+		return makeEpisodePage(nil, total, offset, feedTitle), nil
 	}
 	idsJSON, err := json.Marshal(pageIDs)
 	if err != nil {
@@ -1135,163 +757,79 @@ func hydrateEpisodePageByIDs(
 	if singleFeed != nil {
 		cols, feedJoin = episodeDetailSingleFeedCols, ""
 	}
-	rows, err := tx.QueryContext(ctx, cols+`
-		FROM json_each(?) page
-		CROSS JOIN podcast_episodes e ON e.id = page.value
-		`+feedJoin+`
-		LEFT JOIN podcast_progress p ON p.episode_id = e.id
-		JOIN podcast_downloads d ON d.episode_id = e.id
-		ORDER BY page.key
-	`, string(idsJSON))
-	if err != nil {
-		return model.PodcastEpisodePage{}, err
-	}
-	defer rows.Close()
-	items, err := scanEpisodeRows(rows, len(pageIDs), checker, singleFeed)
-	if err != nil {
-		return model.PodcastEpisodePage{}, err
-	}
-	return model.PodcastEpisodePage{
-		Items:     items,
-		Total:     total,
-		Offset:    offset,
-		HasMore:   offset+len(items) < total,
-		FeedTitle: feedTitle,
-	}, nil
+	items, err := queryEpisodeDetails(ctx, tx, len(pageIDs), checker, singleFeed,
+		cols+" FROM json_each(?) page CROSS JOIN podcast_episodes e ON e.id = page.value "+feedJoin+" LEFT JOIN podcast_progress p ON p.episode_id = e.id JOIN podcast_downloads d ON d.episode_id = e.id ORDER BY page.key", string(idsJSON))
+	return makeEpisodePage(items, total, offset, feedTitle), err
 }
-
-// GetPodcastEpisode returns one enriched episode by ID.
 func (s *Store) GetPodcastEpisode(episodeID string) (model.PodcastEpisodeDetail, error) {
-	var feedID, epRaw, feedRaw string
-	var posMs, obsDurMs, completed sql.NullInt64
-	var saved, queued, inInbox int
-	var dlRaw sql.NullString
-	err := s.db.QueryRow(episodeDetailSelectCols+`
-		FROM podcast_episodes e
-		JOIN podcast_feeds f ON f.id = e.feed_id
-		LEFT JOIN podcast_progress p ON p.episode_id = e.id
-		LEFT JOIN podcast_downloads d ON d.episode_id = e.id
-		WHERE e.id = ?
-	`, episodeID).Scan(&feedID, &epRaw, &feedRaw, &posMs, &obsDurMs, &completed, &saved, &queued, &inInbox, &dlRaw)
+	d, err := scanEpisodeDetail(s.db.QueryRow(episodeDetailSelectCols+" FROM podcast_episodes e JOIN podcast_feeds f ON f.id = e.feed_id LEFT JOIN podcast_progress p ON p.episode_id = e.id LEFT JOIN podcast_downloads d ON d.episode_id = e.id WHERE e.id = ?", episodeID), nil, nil, nil)
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.PodcastEpisodeDetail{}, ErrPodcastNotFound
 	}
-	if err != nil {
-		return model.PodcastEpisodeDetail{}, err
-	}
-	var feed model.PodcastFeed
-	_ = json.Unmarshal([]byte(feedRaw), &feed)
-	return decodeEpisodeDetail(epRaw, posMs, obsDurMs, completed, feed.Title, feed.Author, feed.Image, saved, queued, inInbox, dlRaw, nil)
+	return d, err
 }
-
-// FindPodcastEpisodeID looks up an existing local episode inside feedID using
-// reliable media identity only (GUID identity or enclosure URL). It never
-// falls back to title-only matching so newly published episodes with reused
-// titles are not aliased onto older episodes.
 func (s *Store) FindPodcastEpisodeID(feedID, guid, audioURL string) (string, bool, error) {
-	feedID = strings.TrimSpace(feedID)
+	feedID, guid, audioURL = strings.TrimSpace(feedID), strings.TrimSpace(guid), strings.TrimSpace(audioURL)
 	if feedID == "" {
 		return "", false, nil
 	}
-	guid = strings.TrimSpace(guid)
-	audioURL = strings.TrimSpace(audioURL)
-
-	lookupIdentity := func(ident string) (string, bool, error) {
-		var id string
-		err := s.db.QueryRow(
-			"SELECT id FROM podcast_episodes WHERE feed_id = ? AND identity = ? LIMIT 1",
-			feedID, ident,
-		).Scan(&id)
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", false, nil
-		}
-		if err != nil {
-			return "", false, err
-		}
-		return id, true, nil
+	lookup := func(ident string) (string, bool, error) {
+		return queryOne(context.Background(), s.db, func(sc sqlScanner) (string, error) { var id string; return id, sc.Scan(&id) },
+			"SELECT id FROM podcast_episodes WHERE feed_id = ? AND identity = ? LIMIT 1", feedID, ident)
 	}
-
 	if guid != "" {
-		if id, ok, err := lookupIdentity("guid:" + guid); err != nil || ok {
+		if id, ok, err := lookup("guid:" + guid); err != nil || ok {
 			return id, ok, err
 		}
 	}
-	if audioURL != "" {
-		if id, ok, err := lookupIdentity("url:" + audioURL); err != nil || ok {
-			return id, ok, err
-		}
-		// Episodes stored under a GUID identity still record their enclosure URL in
-		// the indexed enclosure_url column. Reject a URL match when both sides carry
-		// distinct non-empty GUIDs.
-		rows, err := s.db.Query(
-			"SELECT id, json FROM podcast_episodes WHERE feed_id = ? AND enclosure_url = ? ORDER BY published DESC, source_order ASC, id ASC",
-			feedID, audioURL,
-		)
-		if err != nil {
-			return "", false, err
-		}
-		var urlMatch string
-		for rows.Next() {
-			var id, raw string
-			if err := rows.Scan(&id, &raw); err != nil {
-				rows.Close()
-				return "", false, err
-			}
-			var ep model.PodcastEpisode
-			if json.Unmarshal([]byte(raw), &ep) == nil && ep.URL == audioURL {
-				if guid == "" || ep.GUID == "" || ep.GUID == guid {
-					urlMatch = id
-					break
-				}
-			}
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return "", false, err
-		}
-		rows.Close()
-		if urlMatch != "" {
-			return urlMatch, true, nil
-		}
+	if audioURL == "" {
+		return "", false, nil
 	}
-	return "", false, nil
+	if id, ok, err := lookup("url:" + audioURL); err != nil || ok {
+		return id, ok, err
+	}
+	var matchID string
+	err := eachRow(context.Background(), s.db, "SELECT id, json FROM podcast_episodes WHERE feed_id = ? AND enclosure_url = ? ORDER BY published DESC, source_order ASC, id ASC", []any{feedID, audioURL}, func(sc sqlScanner) error {
+		if matchID != "" {
+			return nil
+		}
+		var id, raw string
+		if err := sc.Scan(&id, &raw); err != nil {
+			return err
+		}
+		var ep model.PodcastEpisode
+		if json.Unmarshal([]byte(raw), &ep) == nil && ep.URL == audioURL && (guid == "" || ep.GUID == "" || ep.GUID == guid) {
+			matchID = id
+		}
+		return nil
+	})
+	return matchID, matchID != "", err
 }
-
-// QueryPodcastLibrary runs a consistent paginated query across podcast collections.
 func (s *Store) QueryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQuery) (model.PodcastEpisodePage, error) {
 	return s.queryPodcastLibrary(ctx, q, false, nil)
 }
-
-// QuerySubscribedEpisodes enforces the subscription boundary inside the
-// same snapshot used for filtering, counting and pagination.
 func (s *Store) QuerySubscribedEpisodes(ctx context.Context, q model.PodcastLibraryQuery, ids []string) (model.PodcastEpisodePage, error) {
 	return s.queryPodcastLibrary(ctx, q, true, ids)
 }
-
 func (s *Store) queryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQuery, subscribed bool, ids []string) (model.PodcastEpisodePage, error) {
-	var page model.PodcastEpisodePage
-	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
-		view := q.View
+	return withTxVal(s, ctx, true, func(tx *sql.Tx) (model.PodcastEpisodePage, error) {
+		view, limit, offset := q.View, q.Limit, max(0, q.Offset)
 		if view == "" {
 			view = "all"
 		}
-		limit := q.Limit
 		if limit <= 0 {
 			limit = 100
 		} else if limit > 500 {
 			limit = 500
 		}
-		offset := max(0, q.Offset)
-
 		var feedTitle string
 		var singleFeed *feedMeta
 		if q.FeedID != "" && !subscribed {
-			feed, err := getPodcastFeedTx(tx, q.FeedID)
+			feed, err := loadPodcastFeed(tx, q.FeedID, false)
 			if err != nil {
-				return err
+				return model.PodcastEpisodePage{}, err
 			}
-			feedTitle = feed.Title
-			singleFeed = &feedMeta{title: feed.Title, author: feed.Author, image: feed.Image}
+			feedTitle, singleFeed = feed.Title, &feedMeta{feed.Title, feed.Author, feed.Image}
 		}
 
 		var clauses []string
@@ -1300,39 +838,25 @@ func (s *Store) queryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQ
 		if singleFeed != nil && view != "inbox" {
 			from = "FROM podcast_episodes e"
 		}
-		if subscribed || view == "inbox" {
+		if subscribed || view == "inbox" || (view != "saved" && view != "continue" && view != "history" && q.FeedID == "") {
 			clauses = append(clauses, "f.subscribed = 1")
 		}
 		if subscribed {
 			if len(ids) > 0 {
 				raw, err := json.Marshal(ids)
 				if err != nil {
-					return err
+					return model.PodcastEpisodePage{}, err
 				}
-				clauses = append(clauses, "e.id IN (SELECT value FROM json_each(?))")
-				args = append(args, string(raw))
+				clauses, args = append(clauses, "e.id IN (SELECT value FROM json_each(?))"), append(args, string(raw))
 			}
 			if view == "queue" {
 				from += " JOIN podcast_queue pq ON pq.episode_id = e.id"
 			}
 		}
-		switch view {
-		case "saved":
-			from += " JOIN podcast_saved sv ON sv.episode_id = e.id"
-		case "inbox":
-			from += " JOIN podcast_inbox ib ON ib.episode_id = e.id"
-		case "continue":
+		from += podcastViewJoinMap[view]
+		if view == "continue" {
 			clauses = append(clauses, "p.completed = 0 AND p.position_ms > 0")
-			from += " JOIN podcast_progress p ON p.episode_id = e.id"
-		case "history":
-			from += ` JOIN (SELECT episode_id, MAX(played_at) AS played_at
-				FROM podcast_history GROUP BY episode_id) h ON h.episode_id = e.id`
-		default:
-			if !subscribed && q.FeedID == "" {
-				clauses = append(clauses, "f.subscribed = 1")
-			}
-		}
-		if view != "continue" && (!q.DownloadedOnly || q.Status != "") {
+		} else if !q.DownloadedOnly || q.Status != "" {
 			from += " LEFT JOIN podcast_progress p ON p.episode_id = e.id"
 		}
 		if q.DownloadedOnly {
@@ -1348,35 +872,23 @@ func (s *Store) queryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQ
 		} else {
 			from += " LEFT JOIN podcast_downloads d ON d.episode_id = e.id"
 		}
-
 		if q.FeedID != "" {
-			clauses = append(clauses, "e.feed_id = ?")
-			args = append(args, q.FeedID)
+			clauses, args = append(clauses, "e.feed_id = ?"), append(args, q.FeedID)
 		}
 		if needle := strings.ToLower(strings.TrimSpace(q.Query)); needle != "" {
 			if canUseFTSQuery(needle) {
-				matched, err := queryInt64Slice(ctx, tx, 64,
-					"SELECT rowid FROM podcast_episodes_fts WHERE podcast_episodes_fts MATCH ? LIMIT ?",
-					ftsPhraseQuery(needle), ftsSparseCap+1)
-				if err != nil {
-					return err
-				}
-				if len(matched) == 0 {
-					page = model.PodcastEpisodePage{Items: []model.PodcastEpisodeDetail{}, Total: 0, Offset: offset, FeedTitle: feedTitle}
-					return nil
+				matched, err := ftsMatchRowIDs(ctx, tx, "podcast_episodes_fts", needle)
+				if err != nil || len(matched) == 0 {
+					return makeEpisodePage(nil, 0, offset, feedTitle), err
 				}
 				if len(matched) <= ftsSparseCap {
 					ph, ridArgs := inPlaceholders(matched)
-					clauses = append(clauses, "e.rowid IN ("+ph+")", "instr(e.title_lower, ?) > 0")
-					args = append(args, ridArgs...)
-					args = append(args, needle)
+					clauses, args = append(clauses, "e.rowid IN ("+ph+")", "instr(e.title_lower, ?) > 0"), append(args, append(ridArgs, needle)...)
 				} else {
-					clauses = append(clauses, "e.rowid IN (SELECT rowid FROM podcast_episodes_fts WHERE podcast_episodes_fts MATCH ?)")
-					args = append(args, ftsPhraseQuery(needle))
+					clauses, args = append(clauses, "e.rowid IN (SELECT rowid FROM podcast_episodes_fts WHERE podcast_episodes_fts MATCH ?)"), append(args, ftsPhraseQuery(needle))
 				}
 			} else {
-				clauses = append(clauses, "instr(e.title_lower, ?) > 0")
-				args = append(args, needle)
+				clauses, args = append(clauses, "instr(e.title_lower, ?) > 0"), append(args, needle)
 			}
 		}
 		if cond := progressStatusClause(q.Status); cond != "" {
@@ -1386,58 +898,25 @@ func (s *Store) queryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQ
 		if len(clauses) > 0 {
 			where = "WHERE " + strings.Join(clauses, " AND ")
 		}
-
-		var orderBy string
-		switch view {
-		case "history":
-			orderBy = "ORDER BY h.played_at DESC, e.id ASC"
-		case "continue":
-			orderBy = "ORDER BY p.updated_at DESC, e.id ASC"
-		default:
-			switch q.Sort {
-			case "oldest":
-				orderBy = "ORDER BY (e.published = '') ASC, e.published ASC, e.source_order ASC, e.id ASC"
-			case "title":
-				orderBy = "ORDER BY e.title_lower ASC, e.id ASC"
-			default: // newest
-				orderBy = "ORDER BY e.published DESC, e.source_order ASC, e.id ASC"
-			}
+		orderBy := podcastSortOrderMap[q.Sort]
+		if orderBy == "" {
+			orderBy = "ORDER BY e.published DESC, e.source_order ASC, e.id ASC"
 		}
 		if subscribed && view == "queue" {
 			orderBy = "ORDER BY pq.position ASC"
+		} else if view == "history" {
+			orderBy = "ORDER BY h.played_at DESC, e.id ASC"
+		} else if view == "continue" {
+			orderBy = "ORDER BY p.updated_at DESC, e.id ASC"
 		}
-
 		if q.DownloadedOnly {
-			rows, err := tx.QueryContext(ctx, "SELECT e.id, d.file_path "+from+" "+where+" "+orderBy, args...)
-			if err != nil {
-				return err
-			}
 			checker := newOfflineFileChecker(s.statFile)
-			pageIDs := make([]string, 0, limit)
-			total := 0
-			for rows.Next() {
+			return collectFilteredDownloadPage(ctx, tx, checker, limit, offset, feedTitle, singleFeed, "SELECT e.id, d.file_path "+from+" "+where+" "+orderBy, args, func(sc sqlScanner) (string, bool, error) {
 				var id, path string
-				if err := rows.Scan(&id, &path); err != nil {
-					rows.Close()
-					return err
-				}
-				if !checker.valid(path) {
-					continue
-				}
-				if total >= offset && len(pageIDs) < limit {
-					pageIDs = append(pageIDs, id)
-				}
-				total++
-			}
-			if err := rows.Err(); err != nil {
-				rows.Close()
-				return err
-			}
-			rows.Close()
-			page, err = hydrateEpisodePageByIDs(ctx, tx, pageIDs, total, offset, feedTitle, checker, singleFeed)
-			return err
+				err := sc.Scan(&id, &path)
+				return id, err == nil && checker.valid(path), err
+			})
 		}
-
 		countFrom := from
 		if view == "all" && q.Status == "" {
 			if q.FeedID != "" && !subscribed {
@@ -1448,216 +927,89 @@ func (s *Store) queryPodcastLibrary(ctx context.Context, q model.PodcastLibraryQ
 		}
 		var total int
 		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) "+countFrom+" "+where, args...).Scan(&total); err != nil {
-			return err
+			return model.PodcastEpisodePage{}, err
 		}
 		if offset >= total {
-			page = model.PodcastEpisodePage{Items: []model.PodcastEpisodeDetail{}, Total: total, Offset: offset, FeedTitle: feedTitle}
-			return nil
+			return makeEpisodePage(nil, total, offset, feedTitle), nil
 		}
-
-		selectCols := episodeDetailSelectCols
+		cols := episodeDetailSelectCols
 		if singleFeed != nil {
-			selectCols = episodeDetailSingleFeedCols
+			cols = episodeDetailSingleFeedCols
 		}
-		rows, err := tx.QueryContext(ctx, selectCols+"\n\t\t"+from+" "+where+" "+orderBy+" LIMIT ? OFFSET ?", append(args, limit, offset)...)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-
-		items, err := scanEpisodeRows(rows, min(limit, total-offset), nil, singleFeed)
-		if err != nil {
-			return err
-		}
-		page = model.PodcastEpisodePage{
-			Items:     items,
-			Total:     total,
-			Offset:    offset,
-			HasMore:   offset+len(items) < total,
-			FeedTitle: feedTitle,
-		}
-		return nil
+		items, err := queryEpisodeDetails(ctx, tx, min(limit, total-offset), nil, singleFeed, cols+" "+from+" "+where+" "+orderBy+" LIMIT ? OFFSET ?", append(args, limit, offset)...)
+		return makeEpisodePage(items, total, offset, feedTitle), err
 	})
-	return page, err
 }
 
-type feedMeta struct {
-	title  string
-	author string
-	image  string
-}
-
-func lookupFeedMeta(feedID, feedRaw string, feedCache map[string]feedMeta) feedMeta {
-	if meta, ok := feedCache[feedID]; ok {
-		return meta
-	}
-	var feed model.PodcastFeed
-	_ = json.Unmarshal([]byte(feedRaw), &feed)
-	meta := feedMeta{title: feed.Title, author: feed.Author, image: feed.Image}
-	if feedCache != nil {
-		feedCache[feedID] = meta
-	}
-	return meta
-}
-
-func scanEpisodeRow(rows *sql.Rows, feedCache map[string]feedMeta, checker *offlineFileChecker) (model.PodcastEpisodeDetail, error) {
-	var feedID, epRaw, feedRaw string
-	var posMs, obsDurMs, completed sql.NullInt64
-	var saved, queued, inInbox int
-	var dlRaw sql.NullString
-	if err := rows.Scan(&feedID, &epRaw, &feedRaw, &posMs, &obsDurMs, &completed, &saved, &queued, &inInbox, &dlRaw); err != nil {
-		return model.PodcastEpisodeDetail{}, err
-	}
-	meta := lookupFeedMeta(feedID, feedRaw, feedCache)
-	return decodeEpisodeDetail(epRaw, posMs, obsDurMs, completed, meta.title, meta.author, meta.image, saved, queued, inInbox, dlRaw, checker)
-}
-
-// ---- progress, history, saved, inbox, batch mark ----
+// ---- progress, history, saved, inbox, queue, bookmarks ----
 
 func (s *Store) withMatchingEpisodeMediaTx(episodeID string, expectedMedia model.PodcastEpisodeMedia, fn func(*sql.Tx) error) error {
 	return s.withTx(context.Background(), func(tx *sql.Tx) error {
 		media, found, err := lookupAudioMediaTx(tx, episodeID)
-		if err != nil || !found {
+		if err != nil || !found || (expectedMedia.URL != "" && media != expectedMedia) {
 			return err
-		}
-		if expectedMedia.URL != "" && media != expectedMedia {
-			return nil
 		}
 		return fn(tx)
 	})
 }
-
-// SavePodcastProgress persists playback position & completion only if the
-// episode's media fingerprint still matches expectedMedia (if non-empty URL).
 func (s *Store) SavePodcastProgress(episodeID string, expectedMedia model.PodcastEpisodeMedia, positionMs, durationMs int64, completed bool) error {
-	positionMs = max(0, positionMs)
-	durationMs = max(0, durationMs)
 	return s.withMatchingEpisodeMediaTx(episodeID, expectedMedia, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`
-			INSERT INTO podcast_progress(episode_id, position_ms, duration_ms, completed, updated_at)
-			VALUES(?, ?, ?, ?, ?)
-			ON CONFLICT(episode_id) DO UPDATE SET
-				position_ms = excluded.position_ms,
-				duration_ms = CASE WHEN excluded.duration_ms > 0 THEN excluded.duration_ms ELSE podcast_progress.duration_ms END,
-				completed = CASE WHEN excluded.completed != 0 THEN 1 ELSE podcast_progress.completed END,
-				updated_at = excluded.updated_at
-		`, episodeID, positionMs, durationMs, boolToInt(completed), nowRFC3339())
+		_, err := tx.Exec(`INSERT INTO podcast_progress(episode_id, position_ms, duration_ms, completed, updated_at) VALUES(?,?,?,?,?)
+			ON CONFLICT(episode_id) DO UPDATE SET position_ms=excluded.position_ms,
+			duration_ms=CASE WHEN excluded.duration_ms > 0 THEN excluded.duration_ms ELSE podcast_progress.duration_ms END,
+			completed=CASE WHEN excluded.completed != 0 THEN 1 ELSE podcast_progress.completed END, updated_at=excluded.updated_at`,
+			episodeID, max(0, positionMs), max(0, durationMs), boolToInt(completed), nowRFC3339())
 		return err
 	})
 }
-
-// ResetPodcastProgress starts a fresh playthrough at positionMs (clearing completed)
-// when replaying from start or replaying a completed episode, guarded by expectedMedia.
 func (s *Store) ResetPodcastProgress(episodeID string, expectedMedia model.PodcastEpisodeMedia, positionMs int64) error {
-	positionMs = max(0, positionMs)
 	return s.withMatchingEpisodeMediaTx(episodeID, expectedMedia, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`
-			INSERT INTO podcast_progress(episode_id, position_ms, duration_ms, completed, updated_at)
-			VALUES(?, ?, 0, 0, ?)
-			ON CONFLICT(episode_id) DO UPDATE SET
-				position_ms = excluded.position_ms,
-				completed = 0,
-				updated_at = excluded.updated_at
-		`, episodeID, positionMs, nowRFC3339())
+		_, err := tx.Exec(`INSERT INTO podcast_progress(episode_id, position_ms, duration_ms, completed, updated_at) VALUES(?,?,0,0,?)
+			ON CONFLICT(episode_id) DO UPDATE SET position_ms=excluded.position_ms, completed=0, updated_at=excluded.updated_at`,
+			episodeID, max(0, positionMs), nowRFC3339())
 		return err
 	})
 }
-
-// MarkPodcastEpisodesBatch marks one or more episodes played or unplayed.
 func (s *Store) MarkPodcastEpisodesBatch(episodeIDs []string, played bool) (int, error) {
 	rep, err := s.markPodcastEpisodes(context.Background(), episodeIDs, played, false)
 	return rep.Updated, err
 }
-
-// AddPodcastPlay atomically records an episode play in podcast_history (trimmed to 2000 rows).
 func (s *Store) AddPodcastPlay(episodeID string) error {
 	return s.withTx(context.Background(), func(tx *sql.Tx) error {
-		if _, err := tx.Exec("INSERT INTO podcast_history(episode_id, played_at) SELECT id, ?2 FROM podcast_episodes WHERE id = ?1", episodeID, nowRFC3339()); err != nil {
-			return err
-		}
-		return trimHistoryTx(tx, "podcast_history", 2000)
+		r := sqlRunner{ctx: context.Background(), q: tx}
+		r.exec("INSERT INTO podcast_history(episode_id, played_at) SELECT id, ?2 FROM podcast_episodes WHERE id = ?1", episodeID, nowRFC3339())
+		r.do(func() error { return trimHistoryTx(tx, "podcast_history", 2000) })
+		return r.err
 	})
 }
-
-// SavePodcastEpisode toggles "Saved / Listen Later" membership for an episode.
 func (s *Store) SavePodcastEpisode(episodeID string, saved bool) error {
 	_, err := s.SetPodcastEpisodeSaved(context.Background(), episodeID, saved)
 	return err
 }
-
-// IsPodcastSaved reports whether episodeID is marked as Saved / Listen Later.
 func (s *Store) IsPodcastSaved(episodeID string) (bool, error) {
-	var exists int
-	err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM podcast_saved WHERE episode_id = ?)", episodeID).Scan(&exists)
-	return exists != 0, err
+	return rowExists(context.Background(), s.db, "SELECT EXISTS(SELECT 1 FROM podcast_saved WHERE episode_id = ?)", episodeID)
 }
-
-// DismissPodcastInbox removes an episode from the inbox without altering progress.
 func (s *Store) DismissPodcastInbox(episodeID string) error {
 	_, err := s.db.Exec("DELETE FROM podcast_inbox WHERE episode_id = ?", episodeID)
 	return err
 }
-
-// ---- queue ----
-
-// ListPodcastQueue returns queued episodes in playback order.
 func (s *Store) ListPodcastQueue() ([]model.PodcastEpisodeDetail, error) {
-	rows, err := s.db.Query(`
-		SELECT e.feed_id, e.json, f.json, p.position_ms, p.duration_ms, p.completed,
-		       EXISTS(SELECT 1 FROM podcast_saved s WHERE s.episode_id = e.id),
-		       1,
-		       EXISTS(SELECT 1 FROM podcast_inbox i WHERE i.episode_id = e.id),
-		       d.json
-		FROM podcast_queue q
-		JOIN podcast_episodes e ON e.id = q.episode_id
-		JOIN podcast_feeds f ON f.id = e.feed_id
-		LEFT JOIN podcast_progress p ON p.episode_id = e.id
-		LEFT JOIN podcast_downloads d ON d.episode_id = e.id
-		ORDER BY q.position ASC
-	`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanEpisodeRows(rows, 0, nil, nil)
+	return queryEpisodeDetails(context.Background(), s.db, 0, nil, nil,
+		`SELECT e.feed_id, e.json, f.json, p.position_ms, p.duration_ms, p.completed, EXISTS(SELECT 1 FROM podcast_saved s WHERE s.episode_id = e.id), 1, EXISTS(SELECT 1 FROM podcast_inbox i WHERE i.episode_id = e.id), d.json
+		FROM podcast_queue q JOIN podcast_episodes e ON e.id = q.episode_id JOIN podcast_feeds f ON f.id = e.feed_id LEFT JOIN podcast_progress p ON p.episode_id = e.id LEFT JOIN podcast_downloads d ON d.episode_id = e.id ORDER BY q.position ASC`)
 }
-
-// PodcastQueueCount returns the number of episodes in the queue without
-// loading or deserializing episode JSON blobs.
 func (s *Store) PodcastQueueCount() (int, error) {
 	var n int
-	err := s.db.QueryRow("SELECT COUNT(*) FROM podcast_queue").Scan(&n)
-	return n, err
+	return n, s.db.QueryRow("SELECT COUNT(*) FROM podcast_queue").Scan(&n)
 }
-
-func queueIDsTx(tx *sql.Tx) ([]string, error) {
-	return queryStringSlice(tx, "SELECT episode_id FROM podcast_queue ORDER BY position ASC")
-}
-
-func writeQueueIDsTx(tx *sql.Tx, ids []string) error {
-	if _, err := tx.Exec("DELETE FROM podcast_queue"); err != nil {
-		return err
-	}
-	for i, id := range ids {
-		if _, err := tx.Exec("INSERT INTO podcast_queue(episode_id, position) VALUES(?, ?)", id, i); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (s *Store) mutateQueueTx(requireEpisodeID string, fn func(ids []string) ([]string, bool, error)) error {
 	return s.withTx(context.Background(), func(tx *sql.Tx) error {
 		if requireEpisodeID != "" {
-			var exists int
-			if err := tx.QueryRow("SELECT 1 FROM podcast_episodes WHERE id = ?", requireEpisodeID).Scan(&exists); err != nil {
-				if errors.Is(err, sql.ErrNoRows) {
-					return ErrPodcastNotFound
-				}
+			if err := requirePodcastEpisodeTx(context.Background(), tx, requireEpisodeID); err != nil {
 				return err
 			}
 		}
-		ids, err := queueIDsTx(tx)
+		ids, err := queryStringSlice(tx, "SELECT episode_id FROM podcast_queue ORDER BY position ASC")
 		if err != nil {
 			return err
 		}
@@ -1665,30 +1017,23 @@ func (s *Store) mutateQueueTx(requireEpisodeID string, fn func(ids []string) ([]
 		if err != nil || !changed {
 			return err
 		}
-		return writeQueueIDsTx(tx, out)
+		r := sqlRunner{ctx: context.Background(), q: tx}
+		r.exec("DELETE FROM podcast_queue")
+		for i, id := range out {
+			r.exec("INSERT INTO podcast_queue(episode_id, position) VALUES(?, ?)", id, i)
+		}
+		return r.err
 	})
 }
-
-// PodcastQueueAdd appends an episode to the queue if not already present.
 func (s *Store) PodcastQueueAdd(episodeID string) error {
 	return s.withTx(context.Background(), func(tx *sql.Tx) error {
-		var exists int
-		if err := tx.QueryRow("SELECT 1 FROM podcast_episodes WHERE id = ?", episodeID).Scan(&exists); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrPodcastNotFound
-			}
+		if err := requirePodcastEpisodeTx(context.Background(), tx, episodeID); err != nil {
 			return err
 		}
-		_, err := tx.Exec(
-			"INSERT OR IGNORE INTO podcast_queue(episode_id, position) VALUES(?, COALESCE((SELECT MAX(position) + 1 FROM podcast_queue), 0))",
-			episodeID,
-		)
+		_, err := tx.Exec("INSERT OR IGNORE INTO podcast_queue(episode_id, position) VALUES(?, COALESCE((SELECT MAX(position) + 1 FROM podcast_queue), 0))", episodeID)
 		return err
 	})
 }
-
-// PodcastQueueNext inserts (or moves) episodeID right after afterEpisodeID
-// (or at position 0 if afterEpisodeID is empty or not in the queue).
 func (s *Store) PodcastQueueNext(episodeID, afterEpisodeID string) error {
 	return s.mutateQueueTx(episodeID, func(ids []string) ([]string, bool, error) {
 		if afterEpisodeID == episodeID {
@@ -1697,12 +1042,7 @@ func (s *Store) PodcastQueueNext(episodeID, afterEpisodeID string) error {
 			}
 			afterEpisodeID = ""
 		}
-		filtered := make([]string, 0, len(ids)+1)
-		for _, id := range ids {
-			if id != episodeID {
-				filtered = append(filtered, id)
-			}
-		}
+		filtered := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return id == episodeID })
 		insertAt := 0
 		if afterEpisodeID != "" {
 			if idx := slices.Index(filtered, afterEpisodeID); idx >= 0 {
@@ -1712,14 +1052,14 @@ func (s *Store) PodcastQueueNext(episodeID, afterEpisodeID string) error {
 		return slices.Insert(filtered, insertAt, episodeID), true, nil
 	})
 }
-
-// PodcastQueueRemove deletes one episode from the queue.
 func (s *Store) PodcastQueueRemove(episodeID string) error {
 	_, err := s.db.Exec("DELETE FROM podcast_queue WHERE episode_id = ?", episodeID)
 	return err
 }
-
-// PodcastQueueMove moves episodeID to 0-based index toIndex.
+func (s *Store) PodcastQueueClear() error {
+	_, err := s.ClearPodcastQueueWithCount(context.Background())
+	return err
+}
 func (s *Store) PodcastQueueMove(episodeID string, toIndex int) error {
 	return s.mutateQueueTx("", func(ids []string) ([]string, bool, error) {
 		idx := slices.Index(ids, episodeID)
@@ -1727,61 +1067,27 @@ func (s *Store) PodcastQueueMove(episodeID string, toIndex int) error {
 			return nil, false, ErrPodcastNotFound
 		}
 		filtered := slices.Delete(ids, idx, idx+1)
-		toIndex = max(0, min(toIndex, len(filtered)))
-		return slices.Insert(filtered, toIndex, episodeID), true, nil
+		return slices.Insert(filtered, max(0, min(toIndex, len(filtered))), episodeID), true, nil
 	})
 }
-
-// PodcastQueueClear empties the queue.
-func (s *Store) PodcastQueueClear() error {
-	_, err := s.ClearPodcastQueueWithCount(context.Background())
-	return err
-}
-
-// PodcastQueueConsume removes episodeID from the queue when played in queue mode
-// and returns the next episode ID that follows it (if any).
 func (s *Store) PodcastQueueConsume(episodeID string) (string, error) {
-	var nextID string
-	err := s.withTx(context.Background(), func(tx *sql.Tx) error {
+	return withTxVal(s, context.Background(), false, func(tx *sql.Tx) (string, error) {
 		var pos int
-		err := tx.QueryRow("SELECT position FROM podcast_queue WHERE episode_id = ?", episodeID).Scan(&pos)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
+		if err := tx.QueryRow("SELECT position FROM podcast_queue WHERE episode_id = ?", episodeID).Scan(&pos); errors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		} else if err != nil {
+			return "", err
 		}
-		if err != nil {
-			return err
-		}
+		var nextID string
 		if err := tx.QueryRow("SELECT episode_id FROM podcast_queue WHERE position > ? ORDER BY position ASC LIMIT 1", pos).Scan(&nextID); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
+			return "", err
 		}
-		_, err = tx.Exec("DELETE FROM podcast_queue WHERE episode_id = ?", episodeID)
-		return err
+		_, err := tx.Exec("DELETE FROM podcast_queue WHERE episode_id = ?", episodeID)
+		return nextID, err
 	})
-	return nextID, err
 }
-
-// ---- bookmarks ----
-
-// ListPodcastBookmarks returns all bookmarks for an episode sorted by position.
 func (s *Store) ListPodcastBookmarks(episodeID string) ([]model.PodcastBookmark, error) {
-	rows, err := s.db.Query("SELECT id, episode_id, position_ms, note FROM podcast_bookmarks WHERE episode_id = ? ORDER BY position_ms ASC, id ASC", episodeID)
-	if err != nil {
-		return nil, err
-	}
-	return scanBookmarks(rows)
-}
-
-func scanBookmarks(rows *sql.Rows) ([]model.PodcastBookmark, error) {
-	defer rows.Close()
-	out := make([]model.PodcastBookmark, 0)
-	for rows.Next() {
-		var b model.PodcastBookmark
-		if err := rows.Scan(&b.ID, &b.EpisodeID, &b.PositionMs, &b.Note); err != nil {
-			return nil, err
-		}
-		out = append(out, b)
-	}
-	return out, rows.Err()
+	return queryList(context.Background(), s.db, 0, scanBookmark, "SELECT id, episode_id, position_ms, note FROM podcast_bookmarks WHERE episode_id = ? ORDER BY position_ms ASC, id ASC", episodeID)
 }
 
 // ---- downloads ----
@@ -1791,372 +1097,171 @@ func savePodcastDownloadTx(tx *sql.Tx, dl model.PodcastDownload) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(`
-		INSERT INTO podcast_downloads(episode_id, state, enqueued_at, download_url, media_url, media_bytes, media_duration_ms, file_path, json)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(episode_id) DO UPDATE SET
-			state = excluded.state,
-			enqueued_at = excluded.enqueued_at,
-			download_url = excluded.download_url,
-			media_url = excluded.media_url,
-			media_bytes = excluded.media_bytes,
-			media_duration_ms = excluded.media_duration_ms,
-			file_path = excluded.file_path,
-			json = excluded.json
-	`, dl.EpisodeID, dl.State, dl.EnqueuedAt, dl.URL, dl.Media.URL, dl.Media.Bytes, dl.Media.DurationMs, dl.Path, string(raw))
+	_, err = tx.Exec(`INSERT INTO podcast_downloads(episode_id, state, enqueued_at, download_url, media_url, media_bytes, media_duration_ms, file_path, json)
+		VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(episode_id) DO UPDATE SET state=excluded.state, enqueued_at=excluded.enqueued_at,
+		download_url=excluded.download_url, media_url=excluded.media_url, media_bytes=excluded.media_bytes,
+		media_duration_ms=excluded.media_duration_ms, file_path=excluded.file_path, json=excluded.json`,
+		dl.EpisodeID, dl.State, dl.EnqueuedAt, dl.URL, dl.Media.URL, dl.Media.Bytes, dl.Media.DurationMs, dl.Path, string(raw))
 	return err
 }
-
-// GetPodcastDownload returns the download row for episodeID, if any.
-func (s *Store) GetPodcastDownload(episodeID string) (model.PodcastDownload, bool, error) {
+func scanDownloadJSON(sc sqlScanner) (model.PodcastDownload, error) {
 	var raw string
-	err := s.db.QueryRow("SELECT json FROM podcast_downloads WHERE episode_id = ?", episodeID).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return model.PodcastDownload{}, false, nil
-	}
-	if err != nil {
-		return model.PodcastDownload{}, false, err
-	}
 	var dl model.PodcastDownload
-	if err := json.Unmarshal([]byte(raw), &dl); err != nil {
-		return model.PodcastDownload{}, false, err
+	if err := sc.Scan(&raw); err != nil {
+		return dl, err
 	}
-	return dl, true, nil
+	return dl, json.Unmarshal([]byte(raw), &dl)
 }
-
-// SavePodcastDownload upserts a download record.
+func (s *Store) GetPodcastDownload(episodeID string) (model.PodcastDownload, bool, error) {
+	return queryOne(context.Background(), s.db, scanDownloadJSON, "SELECT json FROM podcast_downloads WHERE episode_id = ?", episodeID)
+}
 func (s *Store) SavePodcastDownload(dl model.PodcastDownload) error {
-	return s.withTx(context.Background(), func(tx *sql.Tx) error {
-		return savePodcastDownloadTx(tx, dl)
-	})
+	return s.withTx(context.Background(), func(tx *sql.Tx) error { return savePodcastDownloadTx(tx, dl) })
 }
-
-func (s *Store) updateDownloadTx(episodeID string, fn func(cur model.PodcastDownload) (model.PodcastDownload, bool)) (model.PodcastDownload, bool, error) {
+func (s *Store) updateDownloadTx(episodeID string, fn func(model.PodcastDownload) (model.PodcastDownload, bool)) (model.PodcastDownload, bool, error) {
 	var updated model.PodcastDownload
 	var changed bool
 	err := s.withTx(context.Background(), func(tx *sql.Tx) error {
-		var existingRaw string
-		err := tx.QueryRow("SELECT json FROM podcast_downloads WHERE episode_id = ?", episodeID).Scan(&existingRaw)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
+		cur, ok, err := queryOne(context.Background(), tx, scanDownloadJSON, "SELECT json FROM podcast_downloads WHERE episode_id = ?", episodeID)
+		if err != nil || !ok {
 			return err
 		}
-		var cur model.PodcastDownload
-		if err := json.Unmarshal([]byte(existingRaw), &cur); err != nil {
-			return err
+		if next, apply := fn(cur); apply {
+			if err := savePodcastDownloadTx(tx, next); err != nil {
+				return err
+			}
+			updated, changed = next, true
 		}
-		next, ok := fn(cur)
-		if !ok {
-			return nil
-		}
-		if err := savePodcastDownloadTx(tx, next); err != nil {
-			return err
-		}
-		updated, changed = next, true
 		return nil
 	})
 	return updated, changed, err
 }
-
-// UpdatePodcastDownloadCAS saves dl only if the persisted row is still an active
-// downloading record with the same Generation, returning false when superseded
-// by pause/cancel/remove/re-enqueue.
 func (s *Store) UpdatePodcastDownloadCAS(dl model.PodcastDownload) (bool, error) {
 	_, ok, err := s.updateDownloadTx(dl.EpisodeID, func(cur model.PodcastDownload) (model.PodcastDownload, bool) {
-		if cur.Generation != dl.Generation || cur.State != model.DownloadDownloading {
-			return model.PodcastDownload{}, false
-		}
-		return dl, true
+		return dl, cur.Generation == dl.Generation && cur.State == model.DownloadDownloading
 	})
 	return ok, err
 }
-
-// ClaimPodcastDownload atomically transitions a queued/downloading row to
-// downloading and bumps its Generation.
 func (s *Store) ClaimPodcastDownload(expected model.PodcastDownload) (model.PodcastDownload, bool, error) {
 	return s.updateDownloadTx(expected.EpisodeID, func(cur model.PodcastDownload) (model.PodcastDownload, bool) {
 		if cur.Generation != expected.Generation || (cur.State != model.DownloadQueued && cur.State != model.DownloadDownloading) {
 			return model.PodcastDownload{}, false
 		}
-		cur.State = model.DownloadDownloading
-		cur.Error = ""
-		cur.RetryAt = ""
-		cur.BytesPerSecond = 0
+		cur.State, cur.Error, cur.RetryAt, cur.BytesPerSecond = model.DownloadDownloading, "", "", 0
 		cur.Generation++
 		return cur, true
 	})
 }
-
-// ListPodcastDownloads returns enriched episode details for all non-removed downloads.
 func (s *Store) ListPodcastDownloads() ([]model.PodcastEpisodeDetail, error) {
-	rows, err := s.db.Query(episodeDetailSelectCols + `
-		FROM podcast_downloads d
-		JOIN podcast_episodes e ON e.id = d.episode_id
-		JOIN podcast_feeds f ON f.id = e.feed_id
-		LEFT JOIN podcast_progress p ON p.episode_id = e.id
-		WHERE d.state != 'removed'` + downloadOrderSQL)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanEpisodeRows(rows, 0, nil, nil)
+	return queryEpisodeDetails(context.Background(), s.db, 0, nil, nil,
+		episodeDetailSelectCols+" FROM podcast_downloads d JOIN podcast_episodes e ON e.id = d.episode_id JOIN podcast_feeds f ON f.id = e.feed_id LEFT JOIN podcast_progress p ON p.episode_id = e.id WHERE d.state != 'removed'"+downloadOrderSQL)
 }
-
-// QueryPodcastDownloads returns a bounded, context-aware page of non-removed
-// podcast downloads ordered identically to ListPodcastDownloads.
 func (s *Store) QueryPodcastDownloads(ctx context.Context, stateFilter string, limit, offset int) (model.PodcastEpisodePage, error) {
 	if limit <= 0 {
 		limit = 50
-	}
-	if limit > 200 {
+	} else if limit > 200 {
 		limit = 200
 	}
-	offset = max(0, offset)
-	stateFilter = strings.TrimSpace(stateFilter)
+	offset, stateFilter = max(0, offset), strings.TrimSpace(stateFilter)
 	if stateFilter == model.DownloadRemoved {
-		return model.PodcastEpisodePage{Items: []model.PodcastEpisodeDetail{}, Total: 0, Offset: offset}, nil
+		return makeEpisodePage(nil, 0, offset, ""), nil
 	}
-
-	var page model.PodcastEpisodePage
-	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
-		switch stateFilter {
-		case model.DownloadComplete, model.DownloadStale:
+	return withTxVal(s, ctx, true, func(tx *sql.Tx) (model.PodcastEpisodePage, error) {
+		const baseFrom = "FROM podcast_downloads d JOIN podcast_episodes e ON e.id = d.episode_id JOIN podcast_feeds f ON f.id = e.feed_id"
+		if stateFilter == model.DownloadComplete || stateFilter == model.DownloadStale {
 			wantComplete := stateFilter == model.DownloadComplete
-			candidateWhere := "WHERE d.state IN ('complete', 'stale')"
-			candidateOrder := "ORDER BY CASE d.state WHEN 'complete' THEN 4 ELSE 5 END, d.enqueued_at DESC, d.episode_id ASC"
+			cWhere, cOrder := "WHERE d.state IN ('complete', 'stale')", "ORDER BY CASE d.state WHEN 'complete' THEN 4 ELSE 5 END, d.enqueued_at DESC, d.episode_id ASC"
 			if wantComplete {
-				candidateWhere = "WHERE " + completeMediaMatchSQL
-				candidateOrder = "ORDER BY d.enqueued_at DESC, d.episode_id ASC"
-			}
-			candidateSQL := fmt.Sprintf(`
-				SELECT d.episode_id, d.state, d.file_path,
-				       CASE WHEN %s THEN 1 ELSE 0 END AS media_ok
-				FROM podcast_downloads d
-				JOIN podcast_episodes e ON e.id = d.episode_id
-				JOIN podcast_feeds f ON f.id = e.feed_id
-				%s %s
-			`, completeMediaMatchSQL, candidateWhere, candidateOrder)
-			rows, err := tx.QueryContext(ctx, candidateSQL)
-			if err != nil {
-				return err
+				cWhere, cOrder = "WHERE "+completeMediaMatchSQL, "ORDER BY d.enqueued_at DESC, d.episode_id ASC"
 			}
 			checker := newOfflineFileChecker(s.statFile)
-			pageIDs := make([]string, 0, limit)
-			total := 0
-			for rows.Next() {
-				if err := ctx.Err(); err != nil {
-					rows.Close()
-					return err
-				}
+			q := fmt.Sprintf("SELECT d.episode_id, d.state, d.file_path, CASE WHEN %s THEN 1 ELSE 0 END %s %s %s", completeMediaMatchSQL, baseFrom, cWhere, cOrder)
+			return collectFilteredDownloadPage(ctx, tx, checker, limit, offset, "", nil, q, nil, func(sc sqlScanner) (string, bool, error) {
 				var id, state, path string
 				var mediaOK int
-				if err := rows.Scan(&id, &state, &path, &mediaOK); err != nil {
-					rows.Close()
-					return err
-				}
-				if (state == model.DownloadComplete && mediaOK != 0 && checker.valid(path)) != wantComplete {
-					continue
-				}
-				if total >= offset && len(pageIDs) < limit {
-					pageIDs = append(pageIDs, id)
-				}
-				total++
-			}
-			if err := rows.Err(); err != nil {
-				rows.Close()
-				return err
-			}
-			rows.Close()
-			page, err = hydrateEpisodePageByIDs(ctx, tx, pageIDs, total, offset, "", checker, nil)
-			return err
-
-		default:
-			const baseFrom = `FROM podcast_downloads d
-				JOIN podcast_episodes e ON e.id = d.episode_id
-				JOIN podcast_feeds f ON f.id = e.feed_id`
-			where := "WHERE d.state != 'removed'"
-			var args []any
-			if stateFilter != "" {
-				where = "WHERE d.state = ?"
-				args = append(args, stateFilter)
-			}
-			var total int
-			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) "+baseFrom+" "+where, args...).Scan(&total); err != nil {
-				return err
-			}
-			if offset >= total {
-				page = model.PodcastEpisodePage{Items: []model.PodcastEpisodeDetail{}, Total: total, Offset: offset}
-				return nil
-			}
-			rows, err := tx.QueryContext(ctx,
-				episodeDetailSelectCols+"\n\t\t"+baseFrom+" LEFT JOIN podcast_progress p ON p.episode_id = e.id "+where+downloadOrderSQL+" LIMIT ? OFFSET ?",
-				append(args, limit, offset)...)
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			items, err := scanEpisodeRows(rows, min(limit, total-offset), newOfflineFileChecker(s.statFile), nil)
-			if err != nil {
-				return err
-			}
-			page = model.PodcastEpisodePage{
-				Items:   items,
-				Total:   total,
-				Offset:  offset,
-				HasMore: offset+len(items) < total,
-			}
-			return nil
+				err := sc.Scan(&id, &state, &path, &mediaOK)
+				return id, err == nil && (state == model.DownloadComplete && mediaOK != 0 && checker.valid(path)) == wantComplete, err
+			})
 		}
+		where, args := "WHERE d.state != 'removed'", []any(nil)
+		if stateFilter != "" {
+			where, args = "WHERE d.state = ?", []any{stateFilter}
+		}
+		var total int
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) "+baseFrom+" "+where, args...).Scan(&total); err != nil {
+			return model.PodcastEpisodePage{}, err
+		}
+		if offset >= total {
+			return makeEpisodePage(nil, total, offset, ""), nil
+		}
+		items, err := queryEpisodeDetails(ctx, tx, min(limit, total-offset), newOfflineFileChecker(s.statFile), nil,
+			episodeDetailSelectCols+" "+baseFrom+" LEFT JOIN podcast_progress p ON p.episode_id = e.id "+where+downloadOrderSQL+" LIMIT ? OFFSET ?", append(args, limit, offset)...)
+		return makeEpisodePage(items, total, offset, ""), err
 	})
-	return page, err
 }
-
-// ListRawPodcastDownloads returns raw download records (excluding removed).
 func (s *Store) ListRawPodcastDownloads() ([]model.PodcastDownload, error) {
-	rows, err := s.db.Query("SELECT json FROM podcast_downloads WHERE state != 'removed' ORDER BY enqueued_at ASC, episode_id ASC")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]model.PodcastDownload, 0)
-	for rows.Next() {
+	return queryList(context.Background(), s.db, 0, func(sc sqlScanner) (model.PodcastDownload, bool, error) {
 		var raw string
-		if err := rows.Scan(&raw); err != nil {
-			return nil, err
+		if err := sc.Scan(&raw); err != nil {
+			return model.PodcastDownload{}, false, err
 		}
 		var dl model.PodcastDownload
-		if json.Unmarshal([]byte(raw), &dl) == nil {
-			out = append(out, dl)
-		}
-	}
-	return out, rows.Err()
+		return dl, json.Unmarshal([]byte(raw), &dl) == nil, nil
+	}, "SELECT json FROM podcast_downloads WHERE state != 'removed' ORDER BY enqueued_at ASC, episode_id ASC")
 }
-
-const downloadUsageSelectSQL = `
-	SELECT d.json,
-	       COALESCE(p.completed, 0),
-	       EXISTS(SELECT 1 FROM podcast_queue q WHERE q.episode_id = d.episode_id)
-	FROM podcast_downloads d
-	LEFT JOIN podcast_progress p ON p.episode_id = d.episode_id
-`
-
-func scanDownloadUsage(scanner interface{ Scan(...any) error }) (model.PodcastDownloadUsage, error) {
+func scanDownloadUsage(sc sqlScanner) (model.PodcastDownloadUsage, error) {
 	var raw string
 	var completed, inQueue int
-	if err := scanner.Scan(&raw, &completed, &inQueue); err != nil {
+	if err := sc.Scan(&raw, &completed, &inQueue); err != nil {
 		return model.PodcastDownloadUsage{}, err
 	}
 	var dl model.PodcastDownload
 	if err := json.Unmarshal([]byte(raw), &dl); err != nil {
 		return model.PodcastDownloadUsage{}, err
 	}
-	return model.PodcastDownloadUsage{
-		Download:  dl,
-		Completed: completed != 0,
-		InQueue:   inQueue != 0,
-	}, nil
+	return model.PodcastDownloadUsage{Download: dl, Completed: completed != 0, InQueue: inQueue != 0}, nil
 }
-
-// ListPodcastDownloadUsage returns all non-removed downloads ordered oldest-first
-// along with each episode's played completion and queue membership flags.
 func (s *Store) ListPodcastDownloadUsage() ([]model.PodcastDownloadUsage, error) {
-	rows, err := s.db.Query(downloadUsageSelectSQL + " WHERE d.state != 'removed' ORDER BY d.enqueued_at ASC, d.episode_id ASC")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]model.PodcastDownloadUsage, 0)
-	for rows.Next() {
-		u, err := scanDownloadUsage(rows)
-		if err != nil {
-			var syntaxErr *json.SyntaxError
-			var typeErr *json.UnmarshalTypeError
-			if errors.As(err, &syntaxErr) || errors.As(err, &typeErr) {
-				continue
-			}
-			return nil, err
+	return queryList(context.Background(), s.db, 0, func(sc sqlScanner) (model.PodcastDownloadUsage, bool, error) {
+		u, err := scanDownloadUsage(sc)
+		var syntaxErr *json.SyntaxError
+		var typeErr *json.UnmarshalTypeError
+		if errors.As(err, &syntaxErr) || errors.As(err, &typeErr) {
+			return u, false, nil
 		}
-		out = append(out, u)
-	}
-	return out, rows.Err()
+		return u, err == nil, err
+	}, downloadUsageSelectSQL+" WHERE d.state != 'removed' ORDER BY d.enqueued_at ASC, d.episode_id ASC")
 }
-
-// GetPodcastDownloadUsage returns the live download row plus played/queue flags
-// for a single episode.
 func (s *Store) GetPodcastDownloadUsage(episodeID string) (model.PodcastDownloadUsage, bool, error) {
-	u, err := scanDownloadUsage(s.db.QueryRow(downloadUsageSelectSQL+" WHERE d.episode_id = ?", episodeID))
-	if errors.Is(err, sql.ErrNoRows) {
-		return model.PodcastDownloadUsage{}, false, nil
-	}
-	if err != nil {
-		return model.PodcastDownloadUsage{}, false, err
-	}
-	return u, true, nil
+	return queryOne(context.Background(), s.db, scanDownloadUsage, downloadUsageSelectSQL+" WHERE d.episode_id = ?", episodeID)
 }
-
-// ScheduledPodcastDownloads returns queued/downloading rows in FIFO order plus
-// completed rows eligible for per-show auto_cleanup.
 func (s *Store) ScheduledPodcastDownloads() ([]model.PodcastDownload, error) {
-	rows, err := s.db.Query(`
-		SELECT d.json, (d.state = 'complete') AS is_cleanup
-		FROM podcast_downloads d
-		JOIN podcast_episodes e ON e.id = d.episode_id
-		LEFT JOIN podcast_progress p ON p.episode_id = e.id
-		LEFT JOIN meta m ON m.key = 'podcast_settings:' || e.feed_id
-		WHERE d.state IN ('queued', 'downloading')
-		   OR (
-		       d.state = 'complete'
-		       AND COALESCE(p.completed, 0) = 1
-		       AND m.value IS NOT NULL
-		       AND json_extract(m.value, '$.autoCleanup') = 1
-		       AND NOT EXISTS(SELECT 1 FROM podcast_queue q WHERE q.episode_id = e.id)
-		   )
-		ORDER BY d.enqueued_at ASC, d.rowid ASC
-	`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]model.PodcastDownload, 0)
-	for rows.Next() {
+	return queryList(context.Background(), s.db, 0, func(sc sqlScanner) (model.PodcastDownload, bool, error) {
 		var raw string
 		var cleanup int
-		if err := rows.Scan(&raw, &cleanup); err != nil {
-			return nil, err
+		if err := sc.Scan(&raw, &cleanup); err != nil {
+			return model.PodcastDownload{}, false, err
 		}
 		var dl model.PodcastDownload
-		if json.Unmarshal([]byte(raw), &dl) == nil {
-			dl.Cleanup = cleanup != 0
-			out = append(out, dl)
+		if json.Unmarshal([]byte(raw), &dl) != nil {
+			return dl, false, nil
 		}
-	}
-	return out, rows.Err()
+		dl.Cleanup = cleanup != 0
+		return dl, true, nil
+	}, `SELECT d.json, (d.state = 'complete') FROM podcast_downloads d JOIN podcast_episodes e ON e.id = d.episode_id
+		LEFT JOIN podcast_progress p ON p.episode_id = e.id LEFT JOIN meta m ON m.key = 'podcast_settings:' || e.feed_id
+		WHERE d.state IN ('queued', 'downloading')
+		   OR (d.state = 'complete' AND COALESCE(p.completed, 0) = 1 AND m.value IS NOT NULL AND json_extract(m.value, '$.autoCleanup') = 1 AND NOT EXISTS(SELECT 1 FROM podcast_queue q WHERE q.episode_id = e.id))
+		ORDER BY d.enqueued_at ASC, d.rowid ASC`)
 }
-
-// HasSimilarSubscribedEpisode reports weak evidence only. Neither an enclosure
-// nor a GUID shared across shows establishes recording identity.
-// Uses two conditional indexed probes instead of an OR to leverage
-// idx_podcast_episodes_identity and idx_podcast_episodes_url.
 func (s *Store) HasSimilarSubscribedEpisode(ctx context.Context, excludeFeed, guid, media string) (bool, error) {
 	if guid != "" {
-		var found bool
-		err := s.db.QueryRowContext(ctx, `SELECT EXISTS(
-			SELECT 1 FROM podcast_episodes e JOIN podcast_feeds f ON f.id = e.feed_id
-			WHERE e.identity = ? AND f.subscribed = 1 AND f.id <> ?)`,
-			"guid:"+guid, excludeFeed).Scan(&found)
-		if err != nil || found {
+		if found, err := rowExists(ctx, s.db, "SELECT EXISTS(SELECT 1 FROM podcast_episodes e JOIN podcast_feeds f ON f.id = e.feed_id WHERE e.identity = ? AND f.subscribed = 1 AND f.id <> ?)", "guid:"+guid, excludeFeed); err != nil || found {
 			return found, err
 		}
 	}
 	if media != "" {
-		var found bool
-		err := s.db.QueryRowContext(ctx, `SELECT EXISTS(
-			SELECT 1 FROM podcast_episodes e JOIN podcast_feeds f ON f.id = e.feed_id
-			WHERE e.enclosure_url = ? AND f.subscribed = 1 AND f.id <> ?)`,
-			media, excludeFeed).Scan(&found)
-		return found, err
+		return rowExists(ctx, s.db, "SELECT EXISTS(SELECT 1 FROM podcast_episodes e JOIN podcast_feeds f ON f.id = e.feed_id WHERE e.enclosure_url = ? AND f.subscribed = 1 AND f.id <> ?)", media, excludeFeed)
 	}
 	return false, nil
 }

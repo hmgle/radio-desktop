@@ -1,7 +1,3 @@
-// Package icy keeps a sidecar HTTP connection to a playing stream and
-// parses ICY metadata (StreamTitle) out of it, the same trick radio-cli
-// uses for track artwork: one auxiliary connection while the real audio
-// plays elsewhere (here: the webview's <audio> element).
 package icy
 
 import (
@@ -16,93 +12,71 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/netproxy"
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
-// Meta is the metadata pushed on every change.
 type Meta struct {
-	Name  string `json:"name"`  // icy-name header
-	Genre string `json:"genre"` // icy-genre header
-	Title string `json:"title"` // StreamTitle
-	// ArtworkURL is the current track's cover when the stream provides
-	// one (StreamArtwork / image StreamUrl / icy-cover header).
+	Name       string `json:"name"`
+	Genre      string `json:"genre"`
+	Title      string `json:"title"`
 	ArtworkURL string `json:"artworkUrl"`
 }
 
-// Sidecar watches one stream URL until stopped.
 type Sidecar struct {
-	url       string
-	userAgent string
-	onMeta    func(Meta)
-	transport *http.Transport
-
-	mu       sync.Mutex
-	stopped  bool
-	clonedTr *http.Transport
-	client   *http.Client
-	reads    atomic.Uint64
-	cancel   context.CancelFunc
-	done     chan struct{}
+	url, userAgent string
+	onMeta         func(Meta)
+	transport      *http.Transport
+	mu             sync.Mutex
+	stopped        atomic.Bool
+	clonedTr       *http.Transport
+	client         *http.Client
+	reads          atomic.Uint64
+	cancel         context.CancelFunc
+	done           chan struct{}
 }
 
-// Start launches the sidecar goroutine for url. onMeta is called from
-// that goroutine (never from the caller's).
+var (
+	errNoMetaInt = errors.New("icy: stream has no icy-metaint header")
+	errPermanent = errors.New("icy: permanent error")
+)
+
 func Start(url, userAgent string, onMeta func(Meta)) *Sidecar {
 	return StartWithContext(context.Background(), url, userAgent, onMeta, netproxy.Transport())
 }
 
-// StartWithContext stops when the application or this sidecar is cancelled.
 func StartWithContext(parent context.Context, url, userAgent string, onMeta func(Meta), transport *http.Transport) *Sidecar {
 	ctx, cancel := context.WithCancel(parent)
 	s := &Sidecar{url: url, userAgent: userAgent, onMeta: onMeta, transport: transport, cancel: cancel, done: make(chan struct{})}
-	go func() {
-		defer close(s.done)
-		s.run(ctx)
-	}()
+	go func() { defer close(s.done); s.run(ctx) }()
 	return s
 }
 
-// Stop ends the sidecar and waits for the goroutine.
 func (s *Sidecar) Stop() {
-	s.mu.Lock()
-	if s.stopped {
-		s.mu.Unlock()
-		<-s.done
-		return
+	if !s.stopped.Swap(true) {
+		s.cancel()
 	}
-	s.stopped = true
-	s.mu.Unlock()
-	s.cancel()
 	<-s.done
-}
-
-func (s *Sidecar) isStopped() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.stopped
 }
 
 func (s *Sidecar) httpClient() *http.Client {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.client == nil {
-		// Clone once per sidecar so reconnects reuse the configured transport.
 		base := s.transport
 		if base == nil {
 			base = netproxy.Transport()
 		}
 		tr := base.Clone()
 		tr.ResponseHeaderTimeout = 15 * time.Second
-		s.clonedTr = tr
-		s.client = &http.Client{Transport: tr} // no overall stream timeout
+		s.clonedTr, s.client = tr, &http.Client{Transport: tr}
 	}
 	return s.client
 }
 
-// run reconnects with capped backoff until stopped. A stream without
-// icy-metaint cannot carry in-band titles; the header info is pushed once
-// and the sidecar quits quietly.
 func (s *Sidecar) run(ctx context.Context) {
 	defer func() {
 		s.mu.Lock()
@@ -112,21 +86,14 @@ func (s *Sidecar) run(ctx context.Context) {
 			tr.CloseIdleConnections()
 		}
 	}()
-	backoff := 1 * time.Second
-	for {
-		if ctx.Err() != nil || s.isStopped() {
-			return
-		}
+	for backoff := time.Second; ctx.Err() == nil && !s.stopped.Load(); {
 		started := time.Now()
 		err := s.connect(ctx)
-		if ctx.Err() != nil || s.isStopped() {
-			return
-		}
-		if errors.Is(err, errNoMetaInt) || errors.Is(err, errPermanent) {
+		if ctx.Err() != nil || s.stopped.Load() || errors.Is(err, errNoMetaInt) || errors.Is(err, errPermanent) {
 			return
 		}
 		if time.Since(started) >= 5*time.Second {
-			backoff = 1 * time.Second
+			backoff = time.Second
 		}
 		timer := time.NewTimer(backoff)
 		select {
@@ -139,65 +106,44 @@ func (s *Sidecar) run(ctx context.Context) {
 	}
 }
 
-var (
-	errNoMetaInt = errors.New("icy: stream has no icy-metaint header")
-	errPermanent = errors.New("icy: permanent error")
-)
-
 func (s *Sidecar) connect(ctx context.Context) error {
-	// The watchdog cancels connCtx to abort a hung response body.
 	connCtx, connCancel := context.WithCancel(ctx)
 	defer connCancel()
-
 	req, err := http.NewRequestWithContext(connCtx, http.MethodGet, s.url, nil)
 	if err != nil {
 		return errors.Join(errPermanent, err)
 	}
 	req.Header.Set("Icy-MetaData", "1")
 	req.Header.Set("User-Agent", s.userAgent)
-	// Transparent gzip would shift every frame and misalign metaint.
 	req.Header.Set("Accept-Encoding", "identity")
-
 	resp, err := s.httpClient().Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		switch resp.StatusCode {
-		case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone:
-			return errors.Join(errPermanent, errors.New("icy: status "+resp.Status))
+		statusErr := errors.New("icy: status " + resp.Status)
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+			return errors.Join(errPermanent, statusErr)
 		}
-		return errors.New("icy: status " + resp.Status)
+		return statusErr
 	}
-
-	headerCover := cleanArtworkURL(resp.Header.Get("icy-cover"))
-	meta := Meta{
-		Name:       cleanTitle([]byte(resp.Header.Get("icy-name"))),
-		Genre:      cleanTitle([]byte(resp.Header.Get("icy-genre"))),
-		ArtworkURL: headerCover,
-	}
+	headerCover := headerArtwork(resp.Header.Get("icy-cover"))
+	meta := Meta{Name: cleanTitle([]byte(resp.Header.Get("icy-name"))), Genre: cleanTitle([]byte(resp.Header.Get("icy-genre"))), ArtworkURL: headerCover}
 	metaint, _ := strconv.Atoi(resp.Header.Get("icy-metaint"))
 	if metaint > 16<<20 {
 		return errors.New("icy: metadata interval exceeds 16 MiB")
 	}
-	// Send headers immediately, before waiting for the first audio interval.
-	// An empty snapshot also clears a previous connection's track metadata.
 	s.onMeta(meta)
 	if metaint <= 0 {
 		return errNoMetaInt
 	}
-
-	// Idle watchdog: streams can hang mid-frame; force a reconnect.
-	// Track read progress via an atomic counter to avoid time.Now() on every Read.
-	startReads := s.reads.Load()
 	watchdogDone := make(chan struct{})
 	defer func() { connCancel(); <-watchdogDone }()
-	go func() {
+	go func(lastSeen uint64) {
 		defer close(watchdogDone)
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
-		lastSeen := startReads
 		lastChange := time.Now()
 		for {
 			select {
@@ -205,54 +151,45 @@ func (s *Sidecar) connect(ctx context.Context) error {
 				return
 			case t := <-ticker.C:
 				if cur := s.reads.Load(); cur != lastSeen {
-					lastSeen = cur
-					lastChange = t
+					lastSeen, lastChange = cur, t
 				} else if t.Sub(lastChange) > 30*time.Second {
 					connCancel()
 					return
 				}
 			}
 		}
-	}()
+	}(s.reads.Load())
 
-	title := ""
-	artwork := meta.ArtworkURL
-	reader := activityReader{Reader: resp.Body, reads: &s.reads}
-	metaLen := make([]byte, 1)
+	title, artwork, reader := "", meta.ArtworkURL, activityReader{resp.Body, &s.reads}
+	var metaLen [1]byte
 	var blockBuf []byte
 	for {
 		if _, err := io.CopyN(io.Discard, reader, int64(metaint)); err != nil {
 			return err
 		}
-		if _, err := io.ReadFull(reader, metaLen); err != nil {
+		if _, err := io.ReadFull(reader, metaLen[:]); err != nil {
 			return err
 		}
 		if n := int(metaLen[0]) * 16; n > 0 {
 			if cap(blockBuf) < n {
 				blockBuf = make([]byte, n)
 			}
-			block := blockBuf[:n]
-			if _, err := io.ReadFull(reader, block); err != nil {
+			if _, err := io.ReadFull(reader, blockBuf[:n]); err != nil {
 				return err
 			}
-			attrs := ParseBlock(block)
+			attrs := ParseBlock(blockBuf[:n])
 			nextTitle := attrs["StreamTitle"]
 			nextArtwork, hasArtwork := pickArtwork(attrs)
 			if !hasArtwork {
 				if _, mentionsURL := attrs["StreamUrl"]; mentionsURL {
-					// Track explicitly supplied a non-image StreamUrl (e.g. station
-					// homepage): revert to the connect-time header cover rather than
-					// sticking the previous track's artwork onto the new track.
 					nextArtwork = headerCover
 				} else {
 					nextArtwork = artwork
 				}
 			}
 			if nextTitle != title || nextArtwork != artwork {
-				title = nextTitle
-				artwork = nextArtwork
-				meta.Title = title
-				meta.ArtworkURL = artwork
+				title, artwork = nextTitle, nextArtwork
+				meta.Title, meta.ArtworkURL = title, artwork
 				s.onMeta(meta)
 			}
 		}
@@ -272,15 +209,10 @@ func (r activityReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// ParseBlock parses one ICY metadata block — "key='value';key2='value2'"
-// with ” escapes inside single quotes — into its attributes. Sources
-// differ in what they send: StreamTitle always, and StreamArtwork /
-// StreamUrl for the current track's cover (Live365 DAS, some Icecast).
 func ParseBlock(block []byte) map[string]string {
 	m := make(map[string]string, 3)
-	i := 0
-	for i < len(block) {
-		for i < len(block) && (block[i] == ';' || block[i] == ' ' || block[i] == '\x00') {
+	for i := 0; i < len(block); {
+		for i < len(block) && (block[i] == ';' || block[i] == ' ' || block[i] == 0) {
 			i++
 		}
 		eq := bytes.IndexByte(block[i:], '=')
@@ -291,68 +223,48 @@ func ParseBlock(block []byte) map[string]string {
 			i += semi + 1
 			continue
 		}
-		key := strings.TrimSpace(string(block[i : i+eq]))
-		j := i + eq + 1
-		if key == "" {
-			semi := bytes.IndexByte(block[j:], ';')
+		key, j := strings.TrimSpace(string(block[i:i+eq])), i+eq+1
+		if key == "" || j >= len(block) {
+			semi := bytes.IndexByte(block[min(j, len(block)):], ';')
 			if semi < 0 {
 				break
 			}
 			i = j + semi + 1
 			continue
 		}
-		if j >= len(block) {
-			break
-		}
 		var val []byte
 		var next int
 		if q := block[j]; q == '\'' || q == '"' {
 			k := j + 1
 			for k < len(block) {
-				c := block[k]
-				if c == q {
+				if block[k] == q {
 					if q == '\'' && k+1 < len(block) && block[k+1] == '\'' {
-						val = append(val, '\'')
-						k += 2
+						val, k = append(val, '\''), k+2
 						continue
 					}
-					// Many real-world SHOUTcast/Icecast servers emit unescaped
-					// apostrophes inside StreamTitle='Artist - Don't Stop';.
-					// Only treat q as the closing delimiter when followed by
-					// ';', NUL, end-of-block, or trailing spaces before ';'/NUL/end.
 					rest := k + 1
 					for rest < len(block) && block[rest] == ' ' {
 						rest++
 					}
-					if rest >= len(block) || block[rest] == ';' || block[rest] == '\x00' {
+					if rest >= len(block) || block[rest] == ';' || block[rest] == 0 {
 						break
 					}
 				}
-				val = append(val, c)
-				k++
+				val, k = append(val, block[k]), k+1
 			}
-			next = k
-			if next < len(block) {
-				next++
-			}
+			next = min(k+1, len(block))
 		} else {
-			// Unquoted value: runs to the next separator or NUL padding.
 			sep := bytes.IndexAny(block[j:], ";\x00")
 			if sep < 0 {
 				sep = len(block) - j
 			}
-			val = append(val, block[j:j+sep]...)
-			next = j + sep
+			val, next = block[j:j+sep], j+sep
 		}
-		if key != "" {
-			if key == "StreamTitle" {
-				m[key] = cleanTitle(val)
-			} else {
-				// Encoding repair is for display text, never URL values.
-				m[key] = cleanText(string(val))
-			}
+		if key == "StreamTitle" {
+			m[key] = cleanTitle(val)
+		} else {
+			m[key] = cleanText(string(val))
 		}
-		// Resume at the attribute after the next ';'.
 		semi := bytes.IndexByte(block[next:], ';')
 		if semi < 0 {
 			break
@@ -362,61 +274,157 @@ func ParseBlock(block []byte) map[string]string {
 	return m
 }
 
-// pickArtwork selects the track cover URL out of a metadata block. The
-// second return reports whether the block spoke about artwork at all —
-// streams that never mention it keep their previous cover (e.g. the
-// connect-time icy-cover header). Placeholder images (Live365's
-// blankart) and non-image StreamUrls (some stations put their homepage
-// there) are rejected.
 func pickArtwork(attrs map[string]string) (string, bool) {
-	if attrs == nil {
-		return "", false
-	}
 	if u, ok := attrs["StreamArtwork"]; ok {
-		return cleanArtworkURL(u), true
+		return headerArtwork(u), true
 	}
 	if u := attrs["StreamUrl"]; looksLikeImageURL(u) {
-		return cleanArtworkURL(u), true
+		return headerArtwork(u), true
 	}
 	return "", false
 }
 
-var headerArtwork = cleanArtworkURL
-
-func cleanArtworkURL(u string) string {
-	if !httpURL(u) || isPlaceholderArtwork(u) {
+func headerArtwork(u string) string {
+	if !httpURL(u) || strings.Contains(strings.ToLower(u), "blankart.jpg") {
 		return ""
 	}
 	return u
 }
 
-var placeholderArtwork = []string{"blankart.jpg"}
-
-func isPlaceholderArtwork(u string) bool {
+func looksLikeImageURL(u string) bool {
+	if !httpURL(u) {
+		return false
+	}
 	lu := strings.ToLower(u)
-	for _, p := range placeholderArtwork {
-		if strings.Contains(lu, p) {
+	for _, tok := range [7]string{".jpg", ".jpeg", ".png", ".webp", ".gif", "artwork", "cover"} {
+		if strings.Contains(lu, tok) {
 			return true
 		}
 	}
 	return false
 }
 
-func looksLikeImageURL(u string) bool {
-	if u == "" || !httpURL(u) {
-		return false
-	}
-	lu := strings.ToLower(u)
-	for _, ext := range []string{".jpg", ".jpeg", ".png", ".webp", ".gif"} {
-		if strings.Contains(lu, ext) {
-			return true
-		}
-	}
-	// Query-string URLs without extensions.
-	return strings.Contains(lu, "artwork") || strings.Contains(lu, "cover")
-}
-
 func httpURL(raw string) bool {
 	u, err := url.Parse(raw)
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+func cleanTitle(b []byte) string {
+	var decoded, repaired strings.Builder
+	start := 0
+	for i, c := range b {
+		if c < utf8.RuneSelf {
+			decodeTitleRun(b[start:i], &decoded)
+			decoded.WriteByte(c)
+			start = i + 1
+		}
+	}
+	decodeTitleRun(b[start:], &decoded)
+	text := decoded.String()
+	hasHan := strings.ContainsFunc(text, isCJK)
+	var run []byte
+	flush := func() {
+		if s, ok := repairLatin1Run(run, hasHan); ok {
+			repaired.WriteString(s)
+		} else {
+			for _, c := range run {
+				repaired.WriteRune(rune(c))
+			}
+		}
+		run = run[:0]
+	}
+	for _, c := range text {
+		if c >= 0x80 && c <= 0xff {
+			run = append(run, byte(c))
+		} else {
+			flush()
+			repaired.WriteRune(c)
+		}
+	}
+	flush()
+	return cleanText(repaired.String())
+}
+
+func decodeTitleRun(b []byte, out *strings.Builder) {
+	if utf8.Valid(b) {
+		out.Write(b)
+		return
+	}
+	if !strings.ContainsFunc(string(b), isCJK) {
+		if repaired, ok := repairLatin1Run(b, false); ok {
+			out.WriteString(repaired)
+			return
+		}
+	}
+	var prev rune
+	for len(b) > 0 {
+		c, size := utf8.DecodeRune(b)
+		if c == utf8.RuneError && size == 1 {
+			if len(b) == 1 && b[0] >= 0xe0 && b[0] <= 0xf4 && isCJK(prev) {
+				c = utf8.RuneError
+			} else {
+				c = rune(b[0])
+			}
+		}
+		out.WriteRune(c)
+		prev, b = c, b[size:]
+	}
+}
+
+func repairLatin1Run(b []byte, hasHan bool) (string, bool) {
+	i := 0
+	for i < len(b) {
+		c, size := utf8.DecodeRune(b[i:])
+		if c == utf8.RuneError && size == 1 {
+			break
+		}
+		i += size
+	}
+	if i == len(b) {
+		return string(b), true
+	}
+	incomplete, prefix := !utf8.FullRune(b[i:]), string(b[:i])
+	if incomplete && strings.ContainsFunc(prefix, isCJK) {
+		return prefix + "\ufffd", true
+	}
+	if len(b) >= 4 {
+		hasSymbol := false
+		for _, c := range b {
+			if r := rune(c); !unicode.IsLetter(r) && !unicode.IsControl(r) && !unicode.IsSpace(r) {
+				hasSymbol = true
+				break
+			}
+		}
+		if hasSymbol {
+			if decoded, err := simplifiedchinese.GB18030.NewDecoder().Bytes(b); err == nil {
+				if text := string(decoded); utf8.RuneCountInString(text)*2 == len(b) && !strings.ContainsFunc(text, func(c rune) bool { return !isCJK(c) }) {
+					return text, true
+				}
+			}
+		}
+	}
+	if incomplete && hasHan && len(b)-i >= 2 {
+		return prefix + "\ufffd", true
+	}
+	return "", false
+}
+
+func isCJK(c rune) bool { return c >= 0x3400 && c <= 0x9fff || c >= 0xf900 && c <= 0xfaff }
+
+func cleanText(text string) string {
+	var out strings.Builder
+	for _, c := range text {
+		if !unicode.IsControl(c) {
+			out.WriteRune(c)
+		}
+	}
+	text = strings.TrimSpace(out.String())
+	if len(text) > 1024 {
+		end := 1024
+		for !utf8.RuneStart(text[end]) {
+			end--
+		}
+		text = text[:end]
+	}
+	return text
 }

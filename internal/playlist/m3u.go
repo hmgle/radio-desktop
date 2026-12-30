@@ -1,22 +1,32 @@
-// Package playlist fetches, validates, parses, and matches remote extended M3U
-// radio station playlists.
 package playlist
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
 	"net/url"
 	"path"
 	"strings"
+	"time"
 	"unicode/utf8"
 
+	"radio-desktop/internal/buildinfo"
 	"radio-desktop/internal/model"
+	"radio-desktop/internal/network"
 )
 
 const (
-	MaxPlaylistBytes   = 4 << 20 // 4 MiB
-	MaxPlaylistEntries = 5000
-	MaxURLBytes        = 8192
+	MaxRedirects          = 5
+	DefaultFetchTimeout   = 20 * time.Second
+	responseHeaderTimeout = 15 * time.Second
+	MaxPlaylistBytes      = 4 << 20
+	MaxPlaylistEntries    = 5000
+	MaxURLBytes           = 8192
 )
 
 var (
@@ -28,84 +38,186 @@ var (
 	ErrTooManyEntries  = errors.New("playlist: station count exceeds limit")
 	ErrTooManyRedirect = errors.New("playlist: too many redirects")
 	ErrRedirectBlocked = errors.New("playlist: redirect to private or loopback address blocked")
+	hlsMediaTags       = map[string]bool{
+		"#EXT-X-TARGETDURATION": true, "#EXT-X-MEDIA-SEQUENCE": true, "#EXT-X-STREAM-INF": true,
+		"#EXT-X-I-FRAME-STREAM-INF": true, "#EXT-X-PLAYLIST-TYPE": true, "#EXT-X-ENDLIST": true,
+		"#EXT-X-MAP": true, "#EXT-X-BYTERANGE": true, "#EXT-X-PART": true,
+		"#EXT-X-SERVER-CONTROL": true, "#EXT-X-INDEPENDENT-SEGMENTS": true, "#EXT-X-VERSION": true,
+	}
 )
 
-// ParseM3U parses an extended M3U playlist by content (regardless of URL extension)
-// into ordered station entries. Single-station HLS manifests are rejected with
-// ErrHLSPlaylist.
+type Fetcher struct {
+	transport *http.Transport
+	userAgent string
+	timeout   time.Duration
+	lookup    func(ctx context.Context, network, host string) ([]netip.Addr, error)
+}
+
+func NewFetcher(base *http.Transport) *Fetcher {
+	tr := &http.Transport{}
+	if base != nil {
+		tr = base.Clone()
+	} else if def, ok := http.DefaultTransport.(*http.Transport); ok {
+		tr = def.Clone()
+	}
+	tr.ResponseHeaderTimeout = responseHeaderTimeout
+	return &Fetcher{tr, buildinfo.UserAgent(), DefaultFetchTimeout, net.DefaultResolver.LookupNetIP}
+}
+
+func ValidatePlaylistURL(raw string) (string, *url.URL, error) {
+	trimmed := strings.TrimSpace(raw)
+	u, err := url.Parse(trimmed)
+	if trimmed == "" || len(trimmed) > MaxURLBytes || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return "", nil, ErrInvalidURL
+	}
+	return trimmed, u, nil
+}
+
+func (f *Fetcher) Fetch(ctx context.Context, rawURL string) ([]model.Station, error) {
+	trimmed, initialURL, err := ValidatePlaylistURL(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	fetchCtx := ctx
+	if f.timeout > 0 {
+		var cancel context.CancelFunc
+		fetchCtx, cancel = context.WithTimeout(ctx, f.timeout)
+		defer cancel()
+	}
+	initialClass := f.classifyTarget(fetchCtx, initialURL)
+	client := &http.Client{
+		Transport: f.transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= MaxRedirects {
+				return ErrTooManyRedirect
+			}
+			if req.URL == nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") || req.URL.Hostname() == "" {
+				return ErrInvalidURL
+			}
+			hopClass := f.classifyTarget(req.Context(), req.URL)
+			if (initialClass == network.IPPublic && hopClass != network.IPPublic) || (initialClass != network.IPLoopback && hopClass == network.IPLoopback) {
+				return ErrRedirectBlocked
+			}
+			return nil
+		},
+	}
+	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, trimmed, nil)
+	if err != nil {
+		return nil, ErrInvalidURL
+	}
+	req.Header.Set("User-Agent", f.userAgent)
+	req.Header.Set("Accept", "audio/x-mpegurl, application/vnd.apple.mpegurl, text/plain;q=0.9, */*;q=0.1")
+	resp, err := client.Do(req)
+	if err != nil {
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) && (errors.Is(urlErr.Err, ErrRedirectBlocked) || errors.Is(urlErr.Err, ErrTooManyRedirect) || errors.Is(urlErr.Err, ErrInvalidURL)) {
+			return nil, urlErr.Err
+		}
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxPlaylistBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > MaxPlaylistBytes {
+		return nil, ErrTooLarge
+	}
+	base := initialURL
+	if resp.Request != nil && resp.Request.URL != nil {
+		base = resp.Request.URL
+	}
+	return ParseM3U(data, base)
+}
+
+func (f *Fetcher) classifyTarget(ctx context.Context, u *url.URL) network.IPClass {
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return network.IPLoopback
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return network.ClassifyIP(ip)
+	}
+	if strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+		return network.IPPrivate
+	}
+	if f.lookup == nil {
+		return network.IPPublic
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	ips, err := f.lookup(lookupCtx, "ip", host)
+	if err != nil || len(ips) == 0 {
+		return network.IPPublic
+	}
+	worst := network.IPPublic
+	for _, ip := range ips {
+		switch network.ClassifyIP(ip) {
+		case network.IPLoopback:
+			return network.IPLoopback
+		case network.IPPrivate:
+			worst = network.IPPrivate
+		}
+	}
+	return worst
+}
+
+type extInfMeta struct {
+	hasExtInf                           bool
+	title, tvgID, tvgName, tvgLogo, grp string
+}
+
 func ParseM3U(data []byte, baseURL *url.URL) ([]model.Station, error) {
 	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
 	if len(data) == 0 || !utf8.Valid(data) {
 		return nil, ErrNotM3U
 	}
-
-	type pendingMeta struct {
-		hasExtInf bool
-		title     string
-		tvgID     string
-		tvgName   string
-		tvgLogo   string
-		group     string
-	}
-	type dedupeKey struct {
-		tvgID, url, group, name, favicon string
-	}
-
+	type dedupeKey struct{ tvgID, url, group, name, favicon string }
 	var (
 		headerSeen bool
 		stations   []model.Station
-		pending    pendingMeta
+		pending    extInfMeta
 		seen       = make(map[dedupeKey]struct{})
-		text       = string(data)
 	)
-
-	for rest := text; len(rest) > 0; {
-		var raw string
-		if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
-			raw, rest = rest[:nl], rest[nl+1:]
-		} else {
-			raw, rest = rest, ""
-		}
+	for raw := range strings.SplitSeq(string(data), "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" {
 			continue
 		}
 		if !headerSeen {
-			if !isExtM3UHeader(line) {
+			if len(line) < 7 || !strings.EqualFold(line[:7], "#EXTM3U") || (len(line) > 7 && line[7] != ' ' && line[7] != '\t') {
 				return nil, ErrNotM3U
 			}
 			headerSeen = true
 			continue
 		}
 		if line[0] == '#' {
-			if isHLSMediaTag(line) {
+			if tag, _, _ := strings.Cut(line, ":"); hlsMediaTags[tag] {
 				return nil, ErrHLSPlaylist
 			}
-			if tail, ok := cutTagPrefix(line, "#EXTINF:"); ok {
-				meta := parseExtInf(tail)
+			if len(line) >= 8 && strings.EqualFold(line[:8], "#EXTINF:") {
+				prevGrp := pending.grp
+				pending = parseExtInf(line[8:])
 				pending.hasExtInf = true
-				pending.title = meta.title
-				pending.tvgID = meta.tvgID
-				pending.tvgName = meta.tvgName
-				pending.tvgLogo = meta.tvgLogo
-				if meta.group != "" {
-					pending.group = meta.group
+				if pending.grp == "" {
+					pending.grp = prevGrp
 				}
-			} else if tail, ok := cutTagPrefix(line, "#EXTGRP:"); ok {
-				if grp := strings.TrimSpace(tail); grp != "" {
-					pending.group = grp
+			} else if len(line) >= 8 && strings.EqualFold(line[:8], "#EXTGRP:") {
+				if grp := strings.TrimSpace(line[8:]); grp != "" {
+					pending.grp = grp
 				}
 			}
 			continue
 		}
-
 		meta := pending
-		pending = pendingMeta{}
+		pending = extInfMeta{}
 		streamURL, ok := resolvePlaylistURL(line, baseURL, !meta.hasExtInf)
 		if !ok {
 			continue
 		}
-
 		name := strings.TrimSpace(meta.title)
 		if name == "" {
 			name = strings.TrimSpace(meta.tvgName)
@@ -113,35 +225,24 @@ func ParseM3U(data []byte, baseURL *url.URL) ([]model.Station, error) {
 		if name == "" {
 			name = fallbackStationName(streamURL)
 		}
-
 		logo, _ := resolvePlaylistURL(meta.tvgLogo, baseURL, false)
-		group := strings.TrimSpace(meta.group)
-		tvgID := strings.TrimSpace(meta.tvgID)
-
-		key := dedupeKey{tvgID: tvgID, url: streamURL, group: group, name: name, favicon: logo}
+		group, tvgID := strings.TrimSpace(meta.grp), strings.TrimSpace(meta.tvgID)
+		key := dedupeKey{tvgID, streamURL, group, name, logo}
 		if _, dup := seen[key]; dup {
 			continue
 		}
 		seen[key] = struct{}{}
-
 		if len(stations) >= MaxPlaylistEntries {
 			return nil, ErrTooManyEntries
 		}
-
-		st := model.Station{
-			Name:        name,
-			URL:         streamURL,
-			Favicon:     logo,
-			Tags:        group,
-			HLS:         hlsFlag(streamURL),
-			SourceOrder: len(stations) + 1,
-			SourceTvgID: tvgID,
-			SourceGroup: group,
+		var hls uint8
+		if u, err := url.Parse(streamURL); err == nil && strings.HasSuffix(strings.ToLower(u.Path), ".m3u8") {
+			hls = 1
 		}
+		st := model.Station{Name: name, URL: streamURL, Favicon: logo, Tags: group, HLS: hls, SourceOrder: len(stations) + 1, SourceTvgID: tvgID, SourceGroup: group}
 		st.TagsList = st.TagList()
 		stations = append(stations, st)
 	}
-
 	if !headerSeen {
 		return nil, ErrNotM3U
 	}
@@ -151,21 +252,18 @@ func ParseM3U(data []byte, baseURL *url.URL) ([]model.Station, error) {
 	return stations, nil
 }
 
-// SuggestedName derives a readable default name for a playlist URL.
 func SuggestedName(rawURL string) string {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
 		return "M3U Playlist"
 	}
-	base := path.Base(u.Path)
-	if base != "" && base != "/" && base != "." {
-		ext := path.Ext(base)
-		trimmed := strings.TrimSuffix(base, ext)
+	if base := path.Base(u.Path); base != "" && base != "/" && base != "." {
+		trimmed := strings.TrimSuffix(base, path.Ext(base))
 		if decoded, err := url.PathUnescape(trimmed); err == nil && strings.TrimSpace(decoded) != "" {
 			return strings.TrimSpace(decoded)
 		}
-		if strings.TrimSpace(trimmed) != "" {
-			return strings.TrimSpace(trimmed)
+		if s := strings.TrimSpace(trimmed); s != "" {
+			return s
 		}
 	}
 	if host := strings.TrimSpace(u.Hostname()); host != "" {
@@ -174,129 +272,45 @@ func SuggestedName(rawURL string) string {
 	return "M3U Playlist"
 }
 
-func isExtM3UHeader(line string) bool {
-	if len(line) < len("#EXTM3U") || !strings.EqualFold(line[:len("#EXTM3U")], "#EXTM3U") {
-		return false
-	}
-	if len(line) == len("#EXTM3U") {
-		return true
-	}
-	c := line[len("#EXTM3U")]
-	return c == ' ' || c == '\t'
-}
-
-func isHLSMediaTag(line string) bool {
-	if !strings.HasPrefix(line, "#EXT-X-") {
-		return false
-	}
-	tag, _, _ := strings.Cut(line, ":")
-	switch tag {
-	case "#EXT-X-TARGETDURATION",
-		"#EXT-X-MEDIA-SEQUENCE",
-		"#EXT-X-STREAM-INF",
-		"#EXT-X-I-FRAME-STREAM-INF",
-		"#EXT-X-PLAYLIST-TYPE",
-		"#EXT-X-ENDLIST",
-		"#EXT-X-MAP",
-		"#EXT-X-BYTERANGE",
-		"#EXT-X-PART",
-		"#EXT-X-SERVER-CONTROL",
-		"#EXT-X-INDEPENDENT-SEGMENTS",
-		"#EXT-X-VERSION":
-		return true
-	}
-	return false
-}
-
-func cutTagPrefix(line, prefix string) (string, bool) {
-	if len(line) < len(prefix) || !strings.EqualFold(line[:len(prefix)], prefix) {
-		return "", false
-	}
-	return line[len(prefix):], true
-}
-
-type extInfMeta struct {
-	title   string
-	tvgID   string
-	tvgName string
-	tvgLogo string
-	group   string
-}
-
-// parseExtInf parses the part after "#EXTINF:" respecting quoted attribute values
-// that may contain commas.
 func parseExtInf(rest string) extInfMeta {
-	inQuotes := false
-	commaIdx := -1
-	for i := 0; i < len(rest); i++ {
-		switch rest[i] {
-		case '"':
+	inQuotes, commaIdx := false, -1
+	for i := range len(rest) {
+		if rest[i] == '"' {
 			inQuotes = !inQuotes
-		case ',':
-			if !inQuotes {
-				commaIdx = i
-			}
-		}
-		if commaIdx >= 0 {
+		} else if rest[i] == ',' && !inQuotes {
+			commaIdx = i
 			break
 		}
 	}
-
-	var attrPart, title string
+	attrPart, out := rest, extInfMeta{}
 	if commaIdx >= 0 {
-		attrPart = rest[:commaIdx]
-		title = strings.TrimSpace(rest[commaIdx+1:])
+		attrPart, out.title = rest[:commaIdx], strings.TrimSpace(rest[commaIdx+1:])
+	}
+	s := strings.TrimLeft(attrPart, " \t")
+	if idx := strings.IndexAny(s, " \t"); idx < 0 {
+		return out
 	} else {
-		attrPart = rest
+		s = s[idx:]
 	}
-
-	var out extInfMeta
-	out.title = title
-
-	// Skip duration token at start of attrPart (e.g. "-1" or "0").
-	i := 0
-	for i < len(attrPart) && (attrPart[i] == ' ' || attrPart[i] == '\t') {
-		i++
-	}
-	for i < len(attrPart) && attrPart[i] != ' ' && attrPart[i] != '\t' {
-		i++
-	}
-
-	for i < len(attrPart) {
-		for i < len(attrPart) && (attrPart[i] == ' ' || attrPart[i] == '\t') {
-			i++
-		}
-		if i >= len(attrPart) {
+	for s = strings.TrimLeft(s, " \t"); s != ""; s = strings.TrimLeft(s, " \t") {
+		end := strings.IndexAny(s, "= \t")
+		if end < 0 {
 			break
 		}
-		keyStart := i
-		for i < len(attrPart) && attrPart[i] != '=' && attrPart[i] != ' ' && attrPart[i] != '\t' {
-			i++
-		}
-		key := strings.ToLower(strings.TrimSpace(attrPart[keyStart:i]))
-		if i >= len(attrPart) || attrPart[i] != '=' {
+		key := strings.ToLower(s[:end])
+		if s[end] != '=' {
+			s = s[end:]
 			continue
 		}
-		i++ // consume '='
+		s = s[end+1:]
 		var val string
-		if i < len(attrPart) && attrPart[i] == '"' {
-			i++ // opening quote
-			valStart := i
-			for i < len(attrPart) && attrPart[i] != '"' {
-				i++
-			}
-			val = attrPart[valStart:i]
-			if i < len(attrPart) && attrPart[i] == '"' {
-				i++
-			}
+		if strings.HasPrefix(s, `"`) {
+			val, s, _ = strings.Cut(s[1:], `"`)
+		} else if sp := strings.IndexAny(s, " \t"); sp >= 0 {
+			val, s = s[:sp], s[sp:]
 		} else {
-			valStart := i
-			for i < len(attrPart) && attrPart[i] != ' ' && attrPart[i] != '\t' {
-				i++
-			}
-			val = attrPart[valStart:i]
+			val, s = s, ""
 		}
-
 		switch key {
 		case "tvg-id":
 			out.tvgID = strings.TrimSpace(val)
@@ -305,32 +319,15 @@ func parseExtInf(rest string) extInfMeta {
 		case "tvg-logo":
 			out.tvgLogo = strings.TrimSpace(val)
 		case "group-title":
-			out.group = strings.TrimSpace(val)
+			out.grp = strings.TrimSpace(val)
 		}
 	}
 	return out
 }
 
-func hasDisallowedURIChar(raw string) bool {
-	for i := 0; i < len(raw); i++ {
-		c := raw[i]
-		if c <= 0x20 || c == 0x7f {
-			return true
-		}
-		switch c {
-		case '<', '>', '"', '{', '}', '|', '\\', '^', '`':
-			return true
-		}
-	}
-	return false
-}
-
-// resolvePlaylistURL validates and resolves a stream or artwork HTTP(S) URI.
-// When rejectBareRelative is true, bare single-word relative tokens (such as
-// HTTP error prose) without path/extension separators are rejected.
 func resolvePlaylistURL(raw string, baseURL *url.URL, rejectBareRelative bool) (string, bool) {
 	raw = strings.TrimSpace(raw)
-	if raw == "" || len(raw) > MaxURLBytes || hasDisallowedURIChar(raw) {
+	if raw == "" || len(raw) > MaxURLBytes || strings.IndexFunc(raw, func(r rune) bool { return r <= 0x20 || r == 0x7f || strings.ContainsRune("<>\"{}|\\^`", r) }) >= 0 {
 		return "", false
 	}
 	u, err := url.Parse(raw)
@@ -338,10 +335,7 @@ func resolvePlaylistURL(raw string, baseURL *url.URL, rejectBareRelative bool) (
 		return "", false
 	}
 	if !u.IsAbs() {
-		if baseURL == nil {
-			return "", false
-		}
-		if rejectBareRelative && !strings.ContainsAny(raw, "/.") {
+		if baseURL == nil || (rejectBareRelative && !strings.ContainsAny(raw, "/.")) {
 			return "", false
 		}
 		u = baseURL.ResolveReference(u)
@@ -350,21 +344,7 @@ func resolvePlaylistURL(raw string, baseURL *url.URL, rejectBareRelative bool) (
 		return "", false
 	}
 	out := u.String()
-	if len(out) > MaxURLBytes {
-		return "", false
-	}
-	return out, true
-}
-
-func hlsFlag(rawURL string) uint8 {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return 0
-	}
-	if strings.HasSuffix(strings.ToLower(u.Path), ".m3u8") {
-		return 1
-	}
-	return 0
+	return out, len(out) <= MaxURLBytes
 }
 
 func fallbackStationName(rawURL string) string {
@@ -379,4 +359,82 @@ func fallbackStationName(rawURL string) string {
 		return host
 	}
 	return rawURL
+}
+
+type MatchResult struct {
+	Upserts         []model.Station
+	DeactivateUUIDs []string
+}
+
+func uniqueKeyMap(stations []model.Station, matched []bool, key func(model.Station) string) map[string]int {
+	counts, idx := make(map[string]int, len(stations)), make(map[string]int, len(stations))
+	for i, st := range stations {
+		if !matched[i] {
+			if k := key(st); k != "" {
+				counts[k]++
+				idx[k] = i
+			}
+		}
+	}
+	for k, c := range counts {
+		if c != 1 {
+			delete(idx, k)
+		}
+	}
+	return idx
+}
+
+func MatchSourceStations(sourceID string, existing, incoming []model.Station, newUUID func() (string, error)) (MatchResult, error) {
+	if newUUID == nil {
+		newUUID = model.NewSubscriptionUUID
+	}
+	matchedOld, matchedNew := make([]bool, len(existing)), make([]bool, len(incoming))
+	resolvedUUID, matchedOldIdx := make([]string, len(incoming)), make([]int, len(incoming))
+	for i := range matchedOldIdx {
+		matchedOldIdx[i] = -1
+	}
+	matchRound := func(key func(model.Station) string, checkIDConflict bool) {
+		oldIdx, newIdx := uniqueKeyMap(existing, matchedOld, key), uniqueKeyMap(incoming, matchedNew, key)
+		for k, oi := range oldIdx {
+			ni, ok := newIdx[k]
+			if !ok {
+				continue
+			}
+			a, b := existing[oi].SourceTvgID, incoming[ni].SourceTvgID
+			if checkIDConflict && a != "" && b != "" && a != b {
+				continue
+			}
+			matchedOld[oi], matchedNew[ni], resolvedUUID[ni], matchedOldIdx[ni] = true, true, existing[oi].StationUUID, oi
+		}
+	}
+	matchRound(func(st model.Station) string { return st.SourceTvgID }, false)
+	matchRound(func(st model.Station) string { return st.URL }, true)
+	matchRound(func(st model.Station) string {
+		if st.Name == "" {
+			return ""
+		}
+		return st.SourceGroup + "\x00" + st.Name
+	}, true)
+
+	upserts := make([]model.Station, len(incoming))
+	for i, st := range incoming {
+		uuid := resolvedUUID[i]
+		if uuid == "" {
+			var err error
+			if uuid, err = newUUID(); err != nil {
+				return MatchResult{}, err
+			}
+		} else if st.SourceTvgID == "" && matchedOldIdx[i] >= 0 && existing[matchedOldIdx[i]].SourceTvgID != "" {
+			st.SourceTvgID = existing[matchedOldIdx[i]].SourceTvgID
+		}
+		st.StationUUID, st.SourceID, st.SourceOrder, st.Custom, st.Inactive, st.TagsList = uuid, sourceID, i+1, false, false, st.TagList()
+		upserts[i] = st
+	}
+	var deactivate []string
+	for i, st := range existing {
+		if !matchedOld[i] && !st.Inactive {
+			deactivate = append(deactivate, st.StationUUID)
+		}
+	}
+	return MatchResult{upserts, deactivate}, nil
 }
