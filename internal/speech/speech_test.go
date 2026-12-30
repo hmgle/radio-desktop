@@ -968,8 +968,8 @@ func TestChunkRecognizerInlineBinaryPCMHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	captureFile := filepath.Join(dataDir, "capture.bin")
-	// Fake worker reads one JSON line containing pcm_samples, drains exact 4*N binary bytes, and emits a segment.
-	script := fmt.Sprintf(`printf '%%s\n' '{"v":1,"epoch":0,"type":"ready"}'
+	// Fake worker advertises pcm_samples capability, reads JSON header + exact 4*N binary bytes, and emits a segment.
+	script := fmt.Sprintf(`printf '%%s\n' '{"v":1,"epoch":0,"type":"ready","capabilities":["pcm_samples"]}'
 IFS= read -r hdr
 printf '%%s\n' "$hdr" > %q
 dd bs=1 count=16 >> %q 2>/dev/null
@@ -981,7 +981,11 @@ printf '%%s\n' '{"v":1,"epoch":0,"type":"done"}'
 	if err != nil {
 		t.Fatalf("spawnChunkRecognizer: %v", err)
 	}
+	rec.tempDir = TempDir(dataDir)
 	defer rec.Close()
+	if !rec.supportsInlinePCM {
+		t.Fatalf("expected supportsInlinePCM=true when worker advertises pcm_samples")
+	}
 
 	chunk := &DecodedChunk{
 		Samples:    []float32{0.25, -0.5, 0.75, 1.0},
@@ -1010,4 +1014,156 @@ printf '%%s\n' '{"v":1,"epoch":0,"type":"done"}'
 	if len(entries) != 0 {
 		t.Fatalf("expected 0 temp files in speech/tmp, found %d", len(entries))
 	}
+}
+
+func TestChunkRecognizerLegacyWorkerFallsBackToTempPCMPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX sh fake worker test")
+	}
+	dataDir := t.TempDir()
+	lock, err := acquireLock(RootDir(dataDir), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqFile := filepath.Join(dataDir, "legacy-req.jsonl")
+	sizeFile := filepath.Join(dataDir, "legacy-size.txt")
+	// Fake legacy worker emits ready WITHOUT capabilities; expects {"path":"..."} pointing to an existing .pcm file.
+	script := fmt.Sprintf(`printf '%%s\n' '{"v":1,"epoch":0,"type":"ready"}'
+IFS= read -r req
+printf '%%s\n' "$req" > %q
+p=$(printf '%%s\n' "$req" | sed -n 's/.*"path":"\([^"]*\)".*/\1/p')
+if [ -n "$p" ] && [ -f "$p" ]; then
+  wc -c < "$p" > %q
+else
+  echo "MISSING" > %q
+fi
+printf '%%s\n' '{"v":1,"epoch":0,"type":"segment","start_ms":0,"end_ms":50,"text":"legacy path ok"}'
+printf '%%s\n' '{"v":1,"epoch":0,"type":"done"}'
+`, reqFile, sizeFile, sizeFile)
+	cmd := exec.Command("sh", "-c", script)
+	rec, err := spawnChunkRecognizer(context.Background(), cmd, lock)
+	if err != nil {
+		t.Fatalf("spawnChunkRecognizer: %v", err)
+	}
+	rec.tempDir = TempDir(dataDir)
+	defer rec.Close()
+	if rec.supportsInlinePCM {
+		t.Fatalf("expected supportsInlinePCM=false for legacy worker without capabilities")
+	}
+
+	chunk := &DecodedChunk{
+		Samples:    []float32{0.25, -0.5, 0.75, 1.0, 0.125},
+		StartMs:    2000,
+		DurationMs: 100,
+	}
+	var got []Segment
+	if err := rec.Recognize(context.Background(), chunk, func(seg Segment) error {
+		got = append(got, seg)
+		return nil
+	}); err != nil {
+		t.Fatalf("Recognize legacy fallback: %v", err)
+	}
+	if len(got) != 1 || got[0].Text != "legacy path ok" || got[0].StartMs != 2000 {
+		t.Fatalf("unexpected legacy segments: %+v", got)
+	}
+	reqRaw, err := os.ReadFile(reqFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(reqRaw), "pcm_samples") || !strings.Contains(string(reqRaw), `"path":`) {
+		t.Fatalf("expected legacy worker to receive path fallback, got %q", string(reqRaw))
+	}
+	sizeRaw, err := os.ReadFile(sizeFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(sizeRaw)) != "20" {
+		t.Fatalf("expected temp PCM file of 20 bytes while worker read it, got %q", strings.TrimSpace(string(sizeRaw)))
+	}
+	// Temp .pcm file must be cleaned up immediately after Recognize returns.
+	entries, _ := os.ReadDir(TempDir(dataDir))
+	if len(entries) != 0 {
+		t.Fatalf("expected temp fallback .pcm removed after Recognize, found %d files", len(entries))
+	}
+}
+
+func TestChunkRecognizerInlinePCMWriteCancelAndTimeout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX sh fake worker test")
+	}
+	// >1 MiB inline PCM payload (300,000 float32 = 1.2 MB) exceeds OS pipe buffer so write blocks if worker sleeps.
+	bigSamples := make([]float32, 300_000)
+	for i := range bigSamples {
+		bigSamples[i] = 0.1
+	}
+
+	t.Run("cancel-unblocks-blocked-write", func(t *testing.T) {
+		dataDir := t.TempDir()
+		lock, err := acquireLock(RootDir(dataDir), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := `printf '%s\n' '{"v":1,"epoch":0,"type":"ready","capabilities":["pcm_samples"]}'; sleep 30`
+		rec, err := spawnChunkRecognizer(context.Background(), exec.Command("sh", "-c", script), lock)
+		if err != nil {
+			t.Fatalf("spawnChunkRecognizer: %v", err)
+		}
+		defer rec.Close()
+
+		beforeG := runtime.NumGoroutine()
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+		defer cancel()
+		started := time.Now()
+		err = rec.Recognize(ctx, &DecodedChunk{Samples: bigSamples, StartMs: 0, DurationMs: 20_000}, nil)
+		elapsed := time.Since(started)
+		if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context cancel error, got %v (elapsed=%v)", err, elapsed)
+		}
+		if elapsed > time.Second {
+			t.Fatalf("Recognize cancel took too long: %v", elapsed)
+		}
+		if !rec.poisoned {
+			t.Fatalf("expected recognizer marked poisoned after canceled write")
+		}
+		_ = rec.Close()
+		// Allow brief scheduler settling and confirm no leaked writer goroutine.
+		deadline := time.Now().Add(time.Second)
+		for runtime.NumGoroutine() > beforeG+1 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if afterG := runtime.NumGoroutine(); afterG > beforeG+1 {
+			t.Fatalf("goroutine leak detected: before=%d after=%d", beforeG, afterG)
+		}
+	})
+
+	t.Run("worker-event-timeout-unblocks-blocked-write", func(t *testing.T) {
+		prevTimeout := workerEventTimeout
+		workerEventTimeout = 150 * time.Millisecond
+		t.Cleanup(func() { workerEventTimeout = prevTimeout })
+
+		dataDir := t.TempDir()
+		lock, err := acquireLock(RootDir(dataDir), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := `printf '%s\n' '{"v":1,"epoch":0,"type":"ready","capabilities":["pcm_samples"]}'; sleep 30`
+		rec, err := spawnChunkRecognizer(context.Background(), exec.Command("sh", "-c", script), lock)
+		if err != nil {
+			t.Fatalf("spawnChunkRecognizer: %v", err)
+		}
+		defer rec.Close()
+
+		started := time.Now()
+		err = rec.Recognize(context.Background(), &DecodedChunk{Samples: bigSamples, StartMs: 0, DurationMs: 20_000}, nil)
+		elapsed := time.Since(started)
+		if !errors.Is(err, ErrTimeout) {
+			t.Fatalf("expected ErrTimeout on stalled stdin write, got %v (elapsed=%v)", err, elapsed)
+		}
+		if elapsed > time.Second {
+			t.Fatalf("Recognize timeout took too long: %v", elapsed)
+		}
+		if !rec.poisoned {
+			t.Fatalf("expected recognizer marked poisoned after write timeout")
+		}
+	})
 }

@@ -110,7 +110,11 @@ func runWorkerCLI(args []string, stdin io.Reader, stdout io.Writer) error {
 	}
 	defer eng.close()
 	emit := newEventEmitter(cfg.Epoch, stdout)
-	if err := emit(workerEvent{Type: "ready"}); err != nil {
+	readyEv := workerEvent{Type: "ready"}
+	if args[0] == "--chunks" {
+		readyEv.Capabilities = []string{"pcm_samples"}
+	}
+	if err := emit(readyEv); err != nil {
 		return err
 	}
 	if args[0] == "--chunks" {

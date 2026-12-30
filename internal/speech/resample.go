@@ -124,6 +124,44 @@ func (r *monoResampler) reset() {
 	r.pos, r.intPos, r.phaseIdx = float64(r.halfWin), r.halfWin, 0
 }
 
+func (r *monoResampler) seekSourcePos(wantOut int64) (srcFloor int64, phaseIdx int, frac float64) {
+	if r.srcRate == targetSampleRate {
+		return wantOut, 0, 0
+	}
+	if r.exactPhases > 0 {
+		total := wantOut * int64(r.stepNum)
+		return total / int64(r.exactPhases), int(total % int64(r.exactPhases)), 0
+	}
+	exact := float64(wantOut) * r.ratio
+	f := math.Floor(exact)
+	return int64(f), 0, exact - f
+}
+
+func (r *monoResampler) primeStereoS16LE(pcm []byte, phaseIdx int, frac float64) {
+	if r.srcRate == targetSampleRate {
+		return
+	}
+	r.reset()
+	totalFrames := len(pcm) / 4
+	frames := min(totalFrames, r.halfWin)
+	if frames > 0 {
+		const inv65536 = float32(1.0 / 65536.0)
+		dst := r.buf[r.halfWin-frames : r.halfWin]
+		srcOff := (totalFrames - frames) * 4
+		for i := range frames {
+			o := srcOff + i*4
+			l := int32(int16(binary.LittleEndian.Uint16(pcm[o : o+2])))
+			ri := int32(int16(binary.LittleEndian.Uint16(pcm[o+2 : o+4])))
+			dst[i] = float32(l+ri) * inv65536
+		}
+	}
+	if r.exactPhases > 0 {
+		r.phaseIdx = phaseIdx
+	} else {
+		r.pos = float64(r.halfWin) + frac
+	}
+}
+
 func clampFiniteFloat32(v float32) float32 {
 	if v-v != 0 {
 		return 0

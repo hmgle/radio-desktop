@@ -211,6 +211,18 @@ func (w *Worker) stopLocked() {
 	w.loadedPack = ""
 }
 
+func (w *Worker) killLocked() {
+	if w.idleTimer != nil {
+		w.idleTimer.Stop()
+		w.idleTimer = nil
+	}
+	if w.proc != nil {
+		w.proc.Reap("", 0, false)
+		w.proc, w.cmd = nil, nil
+	}
+	w.loadedPack = ""
+}
+
 func (w *Worker) resetIdleLocked() {
 	if w.idleTimeout <= 0 {
 		return
@@ -248,8 +260,8 @@ func (w *Worker) roundTripLocked(ctx context.Context, payload any, timeout time.
 	if err != nil {
 		return workerResponse{}, err
 	}
-	if _, err := w.proc.Stdin.Write(append(raw, '\n')); err != nil {
-		w.stopLocked()
+	if _, err := w.proc.WriteStdin(append(raw, '\n')); err != nil {
+		w.killLocked()
 		return workerResponse{}, fmt.Errorf("%w: write: %v", ErrWorkerFailed, err)
 	}
 	timer := time.NewTimer(timeout)
@@ -261,12 +273,12 @@ func (w *Worker) roundTripLocked(ctx context.Context, payload any, timeout time.
 			if rerr == nil {
 				rerr = io.EOF
 			}
-			w.stopLocked()
+			w.killLocked()
 			return workerResponse{}, fmt.Errorf("%w: read: %v", ErrWorkerFailed, rerr)
 		}
 		var resp workerResponse
 		if err := json.Unmarshal(res.Line, &resp); err != nil {
-			w.stopLocked()
+			w.killLocked()
 			return workerResponse{}, fmt.Errorf("%w: decode: %v", ErrWorkerFailed, err)
 		}
 		if !resp.OK {
@@ -274,10 +286,10 @@ func (w *Worker) roundTripLocked(ctx context.Context, payload any, timeout time.
 		}
 		return resp, nil
 	case <-ctx.Done():
-		w.stopLocked()
+		w.killLocked()
 		return workerResponse{}, ctx.Err()
 	case <-timer.C:
-		w.stopLocked()
+		w.killLocked()
 		return workerResponse{}, ErrTimeout
 	}
 }
@@ -322,8 +334,8 @@ func (w *Worker) TranslateBatch(ctx context.Context, packID, modelPath, srcVocab
 	}
 	for i, reqItem := range pending {
 		text, ok := byKey[reqItem.Key]
-		if !ok && i < len(translated) {
-			text = translated[i].Text
+		if !ok {
+			continue
 		}
 		norm := pendingNorms[i]
 		if w.memo != nil && text != "" {

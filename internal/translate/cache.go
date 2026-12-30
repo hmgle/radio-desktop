@@ -1,6 +1,8 @@
 package translate
 
 import (
+	"bufio"
+	"bytes"
 	"container/list"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,16 +24,43 @@ const (
 	translationCacheVersion = 2
 	maxTranslationCacheSize = 16 << 20
 	maxTextMemoEntries      = 4096
+	deltaFileSuffix         = ".delta"
+	deltaCompactMinEntries  = 256
+	deltaCompactMinBytes    = 64 * 1024
+	maxTrackedCacheStates   = 16
 )
 
-type savedDigest struct {
-	hash [32]byte
-	size int64
+type cacheWriteState struct {
+	media        model.PodcastEpisodeMedia
+	modelVersion string
+	baseSha256   string
+	canonicalSz  int64
+	canonicalMod int64
+	entries      map[string]string
+	deltaEntries int
+	deltaBytes   int64
+	lastUseTick  uint64
+}
+
+type deltaHeader struct {
+	Version      int                       `json:"v"`
+	ItemHash     string                    `json:"itemHash"`
+	Media        model.PodcastEpisodeMedia `json:"media"`
+	PackID       string                    `json:"packId"`
+	ModelVersion string                    `json:"modelVersion"`
+	VocabMode    string                    `json:"vocabMode"`
+	BaseSHA256   string                    `json:"baseSha256"`
+}
+
+type deltaEntry struct {
+	Key  string `json:"k"`
+	Text string `json:"t"`
 }
 
 var (
-	cacheWriteMu    sync.Mutex
-	lastSavedDigest = map[string]savedDigest{}
+	cacheWriteMu   sync.Mutex
+	cacheStates    = map[string]*cacheWriteState{}
+	cacheStateTick uint64
 )
 
 func normalizeCueText(s string) string { return strings.Join(strings.Fields(s), " ") }
@@ -68,6 +98,10 @@ func CachePath(dataDir, itemID, packID string) string {
 	return filepath.Join(CacheDir(dataDir), itemIDHash(itemID)+"."+packID+"."+VocabModeFull+".json")
 }
 
+func deltaCachePath(canonicalPath string) string {
+	return canonicalPath + deltaFileSuffix
+}
+
 func parseCacheFileName(name string) (string, string, bool) {
 	stem, ok := strings.CutSuffix(name, "."+VocabModeFull+".json")
 	if !ok {
@@ -83,6 +117,14 @@ func parseCacheFileName(name string) (string, string, bool) {
 		}
 	}
 	return itemHash, packID, true
+}
+
+func parseDeltaFileName(name string) (string, string, bool) {
+	base, ok := strings.CutSuffix(name, deltaFileSuffix)
+	if !ok {
+		return "", "", false
+	}
+	return parseCacheFileName(base)
 }
 
 func SanitizeCacheMedia(m model.PodcastEpisodeMedia, unwrap func(string) string) model.PodcastEpisodeMedia {
@@ -102,11 +144,79 @@ func SanitizeCacheMedia(m model.PodcastEpisodeMedia, unwrap func(string) string)
 	return m
 }
 
+func applyDeltaFile(deltaPath string, rec *CacheRecord, baseHex string, budget int64) (applied int, deltaBytes int64, clean bool) {
+	f, err := os.Open(deltaPath)
+	if err != nil {
+		return 0, 0, os.IsNotExist(err)
+	}
+	defer f.Close()
+	if budget <= 0 {
+		return 0, 0, false
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, budget+1))
+	if err != nil || int64(len(raw)) > budget || len(raw) == 0 {
+		return 0, 0, false
+	}
+	clean = raw[len(raw)-1] == '\n'
+	br := bufio.NewReader(bytes.NewReader(raw))
+	firstLine, _ := br.ReadBytes('\n')
+	if len(bytes.TrimSpace(firstLine)) == 0 {
+		return 0, 0, false
+	}
+	var hdr deltaHeader
+	if err := json.Unmarshal(bytes.TrimSpace(firstLine), &hdr); err != nil {
+		return 0, 0, false
+	}
+	if hdr.Version != translationCacheVersion || hdr.ItemHash != rec.ItemHash ||
+		hdr.PackID != rec.PackID || hdr.ModelVersion != rec.ModelVersion ||
+		hdr.VocabMode != VocabModeFull || hdr.Media != rec.Media || hdr.BaseSHA256 != baseHex {
+		return 0, 0, false
+	}
+	for {
+		line, rerr := br.ReadBytes('\n')
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) > 0 {
+			var e deltaEntry
+			if uerr := json.Unmarshal(trimmed, &e); uerr != nil {
+				// Tolerate a truncated/corrupt trailing WAL line from a mid-write crash,
+				// but force compaction on the next SaveCache instead of appending to it.
+				clean = false
+				break
+			}
+			if e.Key != "" && e.Text != "" {
+				rec.Entries[e.Key] = e.Text
+				applied++
+			}
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	return applied, int64(len(raw)), clean
+}
+
+func putCacheStateLocked(dest string, st *cacheWriteState) {
+	cacheStateTick++
+	st.lastUseTick = cacheStateTick
+	if _, exists := cacheStates[dest]; !exists && len(cacheStates) >= maxTrackedCacheStates {
+		var oldestKey string
+		oldestTick := ^uint64(0)
+		for k, v := range cacheStates {
+			if v.lastUseTick < oldestTick {
+				oldestTick, oldestKey = v.lastUseTick, k
+			}
+		}
+		delete(cacheStates, oldestKey)
+	}
+	cacheStates[dest] = st
+}
+
 func LoadCache(dataDir, itemID, packID string, m model.PodcastEpisodeMedia) (map[string]string, bool, error) {
 	if !ValidatePackID(packID) || strings.TrimSpace(itemID) == "" {
 		return nil, false, nil
 	}
-	f, err := os.Open(CachePath(dataDir, itemID, packID))
+	dest := CachePath(dataDir, itemID, packID)
+	f, err := os.Open(dest)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, false, nil
@@ -125,18 +235,104 @@ func LoadCache(dataDir, itemID, packID string, m model.PodcastEpisodeMedia) (map
 	if err := json.Unmarshal(raw, &rec); err != nil {
 		return nil, false, err
 	}
-	if rec.Version != translationCacheVersion || rec.PackID != packID || rec.ModelVersion != packModelVersion(packID) ||
-		rec.VocabMode != VocabModeFull || rec.Media != SanitizeCacheMedia(m, nil) {
+	sanMedia := SanitizeCacheMedia(m, nil)
+	modelVer := packModelVersion(packID)
+	if rec.Version != translationCacheVersion || rec.PackID != packID || rec.ModelVersion != modelVer ||
+		rec.VocabMode != VocabModeFull || rec.Media != sanMedia {
 		return nil, false, nil
 	}
 	if rec.Entries == nil {
 		rec.Entries = map[string]string{}
 	}
+	sum := sha256.Sum256(raw)
+	baseHex := hex.EncodeToString(sum[:])
+	applied, deltaBytes, cleanDelta := applyDeltaFile(deltaCachePath(dest), &rec, baseHex, maxTranslationCacheSize-int64(len(raw)))
+
+	cacheWriteMu.Lock()
+	if cleanDelta {
+		if info, serr := f.Stat(); serr == nil {
+			putCacheStateLocked(dest, &cacheWriteState{
+				media:        sanMedia,
+				modelVersion: modelVer,
+				baseSha256:   baseHex,
+				canonicalSz:  info.Size(),
+				canonicalMod: info.ModTime().UnixNano(),
+				entries:      maps.Clone(rec.Entries),
+				deltaEntries: applied,
+				deltaBytes:   deltaBytes,
+			})
+		}
+	} else {
+		delete(cacheStates, dest)
+	}
+	cacheWriteMu.Unlock()
 	return rec.Entries, true, nil
 }
 
 func SaveCache(dataDir, itemID, packID string, m model.PodcastEpisodeMedia, entries map[string]string) error {
 	return SaveCacheIf(dataDir, itemID, packID, m, entries, nil)
+}
+
+func canAppendDeltaLocked(dest, deltaPath string, prev *cacheWriteState, sanMedia model.PodcastEpisodeMedia, modelVer string) bool {
+	if prev == nil || prev.media != sanMedia || prev.modelVersion != modelVer {
+		return false
+	}
+	cInfo, err := os.Stat(dest)
+	if err != nil || cInfo.Size() != prev.canonicalSz || cInfo.ModTime().UnixNano() != prev.canonicalMod {
+		return false
+	}
+	if prev.deltaEntries > 0 {
+		dInfo, derr := os.Stat(deltaPath)
+		if derr != nil || dInfo.Size() != prev.deltaBytes {
+			return false
+		}
+	}
+	return true
+}
+
+func encodeDeltaPayload(includeHeader bool, hdr deltaHeader, changed []deltaEntry) ([]byte, error) {
+	var buf bytes.Buffer
+	buf.Grow(len(changed) * 96)
+	if includeHeader {
+		hb, err := json.Marshal(hdr)
+		if err != nil {
+			return nil, err
+		}
+		buf.Write(hb)
+		buf.WriteByte('\n')
+	}
+	for _, e := range changed {
+		eb, err := json.Marshal(e)
+		if err != nil {
+			return nil, err
+		}
+		buf.Write(eb)
+		buf.WriteByte('\n')
+	}
+	return buf.Bytes(), nil
+}
+
+func appendDeltaBytes(deltaPath string, createFresh bool, payload []byte) (int64, error) {
+	flags := os.O_WRONLY | os.O_APPEND
+	if createFresh {
+		flags = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
+	}
+	f, err := os.OpenFile(deltaPath, flags, 0o644)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := f.Write(payload); err != nil {
+		_ = f.Close()
+		return 0, err
+	}
+	info, serr := f.Stat()
+	if err := f.Close(); err != nil {
+		return 0, err
+	}
+	if serr != nil {
+		return 0, serr
+	}
+	return info.Size(), nil
 }
 
 func SaveCacheIf(dataDir, itemID, packID string, m model.PodcastEpisodeMedia, entries map[string]string, current func() bool) error {
@@ -148,6 +344,69 @@ func SaveCacheIf(dataDir, itemID, packID string, m model.PodcastEpisodeMedia, en
 	if current != nil && !current() {
 		return nil
 	}
+
+	sanMedia := SanitizeCacheMedia(m, nil)
+	modelVer := packModelVersion(packID)
+	itemHash := itemIDHash(itemID)
+	dest := CachePath(dataDir, itemID, packID)
+	deltaPath := deltaCachePath(dest)
+
+	if prev := cacheStates[dest]; canAppendDeltaLocked(dest, deltaPath, prev, sanMedia, modelVer) {
+		overlap := 0
+		var changed []deltaEntry
+		for k, v := range entries {
+			if k == "" || v == "" {
+				continue
+			}
+			if old, existed := prev.entries[k]; existed {
+				overlap++
+				if old == v {
+					continue
+				}
+			}
+			changed = append(changed, deltaEntry{Key: k, Text: v})
+		}
+		hasDeletes := overlap < len(prev.entries)
+		if !hasDeletes && len(changed) == 0 {
+			cacheStateTick++
+			prev.lastUseTick = cacheStateTick
+			return nil
+		}
+		if !hasDeletes && len(changed) > 0 {
+			createFresh := prev.deltaEntries == 0
+			hdr := deltaHeader{
+				Version:      translationCacheVersion,
+				ItemHash:     itemHash,
+				Media:        sanMedia,
+				PackID:       packID,
+				ModelVersion: modelVer,
+				VocabMode:    VocabModeFull,
+				BaseSHA256:   prev.baseSha256,
+			}
+			payload, err := encodeDeltaPayload(createFresh, hdr, changed)
+			if err != nil {
+				return err
+			}
+			nextDeltaEntries := prev.deltaEntries + len(changed)
+			nextDeltaBytes := prev.deltaBytes + int64(len(payload))
+			compactEntryLimit := max(len(prev.entries)/2, deltaCompactMinEntries)
+			compactByteLimit := max(prev.canonicalSz, int64(deltaCompactMinBytes))
+			if nextDeltaEntries < compactEntryLimit && nextDeltaBytes < compactByteLimit && prev.canonicalSz+nextDeltaBytes <= maxTranslationCacheSize {
+				newSize, aerr := appendDeltaBytes(deltaPath, createFresh, payload)
+				if aerr == nil {
+					for _, e := range changed {
+						prev.entries[e.Key] = e.Text
+					}
+					prev.deltaEntries = nextDeltaEntries
+					prev.deltaBytes = newSize
+					cacheStateTick++
+					prev.lastUseTick = cacheStateTick
+					return nil
+				}
+			}
+		}
+	}
+
 	cp := make(map[string]string, len(entries))
 	for k, v := range entries {
 		if k != "" && v != "" {
@@ -155,23 +414,30 @@ func SaveCacheIf(dataDir, itemID, packID string, m model.PodcastEpisodeMedia, en
 		}
 	}
 	data, err := json.Marshal(CacheRecord{
-		translationCacheVersion, itemIDHash(itemID), SanitizeCacheMedia(m, nil),
-		packID, packModelVersion(packID), VocabModeFull, cp,
+		translationCacheVersion, itemHash, sanMedia,
+		packID, modelVer, VocabModeFull, cp,
 	})
 	if err != nil {
 		return err
 	}
-	dest := CachePath(dataDir, itemID, packID)
-	sum := savedDigest{sha256.Sum256(data), int64(len(data))}
-	if prev, ok := lastSavedDigest[dest]; ok && prev == sum {
-		if info, serr := os.Stat(dest); serr == nil && info.Size() == sum.size {
-			return nil
-		}
-	}
 	if err := media.WriteFileAtomic(CacheDir(dataDir), ".trans-*.tmp", dest, data); err != nil {
 		return err
 	}
-	lastSavedDigest[dest] = sum
+	_ = os.Remove(deltaPath)
+
+	sum := sha256.Sum256(data)
+	var modNano int64
+	if info, serr := os.Stat(dest); serr == nil {
+		modNano = info.ModTime().UnixNano()
+	}
+	putCacheStateLocked(dest, &cacheWriteState{
+		media:        sanMedia,
+		modelVersion: modelVer,
+		baseSha256:   hex.EncodeToString(sum[:]),
+		canonicalSz:  int64(len(data)),
+		canonicalMod: modNano,
+		entries:      cp,
+	})
 	return nil
 }
 
@@ -184,15 +450,25 @@ func RemoveItemCaches(dataDir, itemID string) error {
 	var firstErr error
 	for _, packID := range []string{PackEnZh, PackZhEn} {
 		p := CachePath(dataDir, itemID, packID)
-		delete(lastSavedDigest, p)
-		if err := os.Remove(p); err != nil && !os.IsNotExist(err) && firstErr == nil {
-			firstErr = err
+		delete(cacheStates, p)
+		for _, path := range [2]string{p, deltaCachePath(p)} {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) && firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
 	return firstErr
 }
 
-func walkManagedCaches(dataDir string, protectedItemIDs []string, fn func(string, int64, bool)) {
+type managedCacheGroup struct {
+	canonicalPath string
+	deltaPath     string
+	totalBytes    int64
+	hasCanonical  bool
+	protected     bool
+}
+
+func walkManagedCaches(dataDir string, protectedItemIDs []string, fn func(managedCacheGroup)) {
 	dir := CacheDir(dataDir)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -204,22 +480,56 @@ func walkManagedCaches(dataDir string, protectedItemIDs []string, fn func(string
 			protected[itemIDHash(id)] = true
 		}
 	}
+	groups := map[string]*managedCacheGroup{}
+	var order []string
+	getGroup := func(hash, packID string) *managedCacheGroup {
+		key := hash + "." + packID
+		if g, ok := groups[key]; ok {
+			return g
+		}
+		g := &managedCacheGroup{protected: protected[hash]}
+		groups[key] = g
+		order = append(order, key)
+		return g
+	}
 	for _, e := range entries {
-		if hash, _, ok := parseCacheFileName(e.Name()); !e.IsDir() && ok {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if hash, packID, ok := parseCacheFileName(name); ok {
 			if info, err := e.Info(); err == nil && info.Mode().IsRegular() {
-				fn(filepath.Join(dir, e.Name()), info.Size(), protected[hash])
+				g := getGroup(hash, packID)
+				g.canonicalPath = filepath.Join(dir, name)
+				g.hasCanonical = true
+				g.totalBytes += info.Size()
+			}
+			continue
+		}
+		if hash, packID, ok := parseDeltaFileName(name); ok {
+			if info, err := e.Info(); err == nil && info.Mode().IsRegular() {
+				g := getGroup(hash, packID)
+				g.deltaPath = filepath.Join(dir, name)
+				g.totalBytes += info.Size()
 			}
 		}
+	}
+	for _, key := range order {
+		fn(*groups[key])
 	}
 }
 
 func CacheStats(dataDir string, protectedItemIDs ...string) (totalCount int, totalBytes int64, reclaimCount int, reclaimBytes int64) {
-	walkManagedCaches(dataDir, protectedItemIDs, func(_ string, sz int64, prot bool) {
-		totalCount++
-		totalBytes += sz
-		if !prot {
-			reclaimCount++
-			reclaimBytes += sz
+	walkManagedCaches(dataDir, protectedItemIDs, func(g managedCacheGroup) {
+		if g.hasCanonical {
+			totalCount++
+			if !g.protected {
+				reclaimCount++
+			}
+		}
+		totalBytes += g.totalBytes
+		if !g.protected {
+			reclaimBytes += g.totalBytes
 		}
 	})
 	return
@@ -228,20 +538,37 @@ func CacheStats(dataDir string, protectedItemIDs ...string) (totalCount int, tot
 func CleanupCache(dataDir string, protectedItemIDs ...string) (removed int, freedBytes int64, skipped int, firstErr error) {
 	cacheWriteMu.Lock()
 	defer cacheWriteMu.Unlock()
-	walkManagedCaches(dataDir, protectedItemIDs, func(fullPath string, sz int64, prot bool) {
-		if prot {
-			skipped++
-			return
-		}
-		delete(lastSavedDigest, fullPath)
-		if err := os.Remove(fullPath); err != nil {
-			if !os.IsNotExist(err) && firstErr == nil {
-				firstErr = err
+	walkManagedCaches(dataDir, protectedItemIDs, func(g managedCacheGroup) {
+		if g.protected {
+			if g.hasCanonical {
+				skipped++
 			}
 			return
 		}
-		removed++
-		freedBytes += sz
+		if g.canonicalPath != "" {
+			delete(cacheStates, g.canonicalPath)
+		}
+		var groupErr error
+		for _, p := range [2]string{g.canonicalPath, g.deltaPath} {
+			if p == "" {
+				continue
+			}
+			if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+				if groupErr == nil {
+					groupErr = err
+				}
+				if firstErr == nil {
+					firstErr = err
+				}
+			}
+		}
+		if groupErr != nil {
+			return
+		}
+		if g.hasCanonical {
+			removed++
+		}
+		freedBytes += g.totalBytes
 	})
 	return
 }

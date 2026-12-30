@@ -924,147 +924,461 @@ func TestReadBodyOnceSuccessDisarmsWatchdogs(t *testing.T) {
 	})
 }
 
-func makeSyntheticMP3(numFrames int, withXingTOC bool) []byte {
-	// MPEG1 Layer III, 128 kbps, 44.1 kHz, stereo, no CRC, no padding -> 417 bytes/frame (~26.122ms/frame).
-	const frameSize = 417
-	var frame [frameSize]byte
+func makeMPEG1Frame(bitrateIdx int, pad bool) []byte {
+	// MPEG1 Layer III, 44.1 kHz, stereo, no CRC.
+	// bitrateIdx: 9 = 128 kbps (417/418 bytes), 11 = 192 kbps (626/627 bytes).
+	bitrates := [16]int{0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0}
+	p := 0
+	if pad {
+		p = 1
+	}
+	size := (1152/8)*bitrates[bitrateIdx]*1000/44100 + p
+	frame := make([]byte, size)
 	frame[0] = 0xff
 	frame[1] = 0xfb
-	frame[2] = 0x90
+	frame[2] = byte((bitrateIdx << 4) | (p << 1))
 	frame[3] = 0x00
+	return frame
+}
 
-	totalFrames := numFrames
-	if withXingTOC {
-		totalFrames++
+func makeXingHeaderFrame(numFrames, totalAudioBytes int) []byte {
+	frame := makeMPEG1Frame(9, false)
+	// MPEG1 stereo sideInfo = 32 bytes -> Xing tag at offset 4 + 32 = 36.
+	copy(frame[36:40], "Xing")
+	binary.BigEndian.PutUint32(frame[40:44], 0x07) // frames + bytes + TOC
+	binary.BigEndian.PutUint32(frame[44:48], uint32(numFrames))
+	binary.BigEndian.PutUint32(frame[48:52], uint32(totalAudioBytes))
+	for i := range 100 {
+		frame[52+i] = byte(i * 256 / 100)
 	}
-	out := make([]byte, 0, totalFrames*frameSize)
-	if withXingTOC {
-		var xing [frameSize]byte
-		copy(xing[:4], frame[:4])
-		// MPEG1 stereo sideInfo = 32 bytes -> Xing tag at offset 4 + 32 = 36.
-		copy(xing[36:40], "Xing")
-		binary.BigEndian.PutUint32(xing[40:44], 0x07) // frames + bytes + TOC
-		binary.BigEndian.PutUint32(xing[44:48], uint32(numFrames))
-		binary.BigEndian.PutUint32(xing[48:52], uint32(numFrames*frameSize))
-		for i := range 100 {
-			xing[52+i] = byte(i * 256 / 100)
+	return frame
+}
+
+func makeVBRIHeaderFrame(frameSizes []int, framesPerEntry int) []byte {
+	// VBRI header starts at byte 36; 26-byte fixed header + 2*numEntries bytes.
+	if framesPerEntry <= 0 {
+		framesPerEntry = 50
+	}
+	numEntries := (len(frameSizes) + framesPerEntry - 1) / framesPerEntry
+	// Choose a frame size large enough to hold 62 + numEntries*2 bytes.
+	brIdx := 14 // 320 kbps = 1044 bytes -> fits up to 491 2-byte TOC entries
+	frame := makeMPEG1Frame(brIdx, false)
+	maxEntries := (len(frame) - 62) / 2
+	if numEntries > maxEntries {
+		framesPerEntry = (len(frameSizes) + maxEntries - 1) / maxEntries
+		numEntries = (len(frameSizes) + framesPerEntry - 1) / framesPerEntry
+	}
+	var totalBytes int
+	for _, sz := range frameSizes {
+		totalBytes += sz
+	}
+	copy(frame[36:40], "VBRI")
+	binary.BigEndian.PutUint16(frame[40:42], 1) // version
+	binary.BigEndian.PutUint16(frame[42:44], 0) // delay
+	binary.BigEndian.PutUint16(frame[44:46], 75)
+	binary.BigEndian.PutUint32(frame[46:50], uint32(totalBytes))
+	binary.BigEndian.PutUint32(frame[50:54], uint32(len(frameSizes)))
+	binary.BigEndian.PutUint16(frame[54:56], uint16(numEntries))
+	binary.BigEndian.PutUint16(frame[56:58], 1) // scale
+	binary.BigEndian.PutUint16(frame[58:60], 2) // bytes per entry
+	binary.BigEndian.PutUint16(frame[60:62], uint16(framesPerEntry))
+	p := 62
+	for e := range numEntries {
+		lo := e * framesPerEntry
+		hi := min(lo+framesPerEntry, len(frameSizes))
+		var chunk int
+		for _, sz := range frameSizes[lo:hi] {
+			chunk += sz
 		}
-		out = append(out, xing[:]...)
+		if chunk > 0xffff {
+			chunk = 0xffff
+		}
+		binary.BigEndian.PutUint16(frame[p:p+2], uint16(chunk))
+		p += 2
 	}
-	for range numFrames {
-		out = append(out, frame[:]...)
-	}
-	return out
+	return frame
 }
 
-func TestRemoteMP3FastRangeSeekByteReduction(t *testing.T) {
-	// 32,000 frames @ 44.1kHz (~836s, ~13.3 MiB). Seeking to 760s (~91%) should
-	// jump directly via HTTP Range instead of scanning 12+ MiB linearly.
-	for _, tc := range []struct {
-		name    string
-		xingTOC bool
-	}{
-		{"cbr", false},
-		{"xing-toc", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			data := makeSyntheticMP3(32_000, tc.xingTOC)
-			var bytesServed atomic.Int64
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				rng := r.Header.Get("Range")
-				spec := strings.TrimPrefix(rng, "bytes=")
-				parts := strings.SplitN(spec, "-", 2)
-				start, _ := strconv.ParseInt(parts[0], 10, 64)
-				end := int64(len(data)) - 1
-				if len(parts) == 2 && parts[1] != "" {
-					if e, err := strconv.ParseInt(parts[1], 10, 64); err == nil && e < end {
-						end = e
-					}
-				}
-				// Cap each 206 response at 64 KiB so loopback TCP kernel send buffers
-				// do not inflate bytesServed past what the decoder actually consumes.
-				end = min(end, start+64*1024-1)
-				slice := data[start : end+1]
-				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
-				w.Header().Set("Content-Length", strconv.Itoa(len(slice)))
-				w.WriteHeader(http.StatusPartialContent)
-				n, _ := w.Write(slice)
-				bytesServed.Add(int64(n))
-			}))
-			defer srv.Close()
-
-			cfg := Config{DataDir: t.TempDir(), FfmpegPath: filepath.Join(t.TempDir(), "missing-ffmpeg")}
-			dec, err := OpenWindowDecoder(context.Background(), cfg, srv.URL+"/long.mp3")
-			if err != nil {
-				t.Fatalf("OpenWindowDecoder: %v", err)
+func splitMPEGFrames(data []byte) [][]byte {
+	// Skip leading ID3v2 tag if present.
+	pos := 0
+	for range 4 {
+		if pos+10 <= len(data) && string(data[pos:pos+3]) == "ID3" && (data[pos+6]|data[pos+7]|data[pos+8]|data[pos+9])&0x80 == 0 {
+			sz := 10 + (int(data[pos+6])<<21 | int(data[pos+7])<<14 | int(data[pos+8])<<7 | int(data[pos+9]))
+			if data[pos+5]&0x10 != 0 {
+				sz += 10
 			}
-			defer dec.Close()
-
-			ch, err := dec.DecodeWindow(context.Background(), 760_000, 2_000)
-			if err != nil {
-				t.Fatalf("DecodeWindow(760s): %v", err)
-			}
-			defer ch.Close()
-			if ch.ReachedEOF || ch.DurationMs < 1_900 {
-				t.Fatalf("unexpected chunk dur=%d eof=%v", ch.DurationMs, ch.ReachedEOF)
-			}
-			if ch.Path != "" || len(ch.Samples) == 0 {
-				t.Fatalf("expected in-memory samples with no temp file")
-			}
-
-			_ = dec.Close()
-			served := bytesServed.Load()
-			// Linear scan to 760s would transfer ~12.1 MiB; fast Range jump fetches ~128 KiB (>90x reduction).
-			if served > int64(len(data))/50 {
-				t.Fatalf("%s fast seek transferred too many bytes: %d / %d (%.2f%%)",
-					tc.name, served, len(data), float64(served)*100/float64(len(data)))
-			}
-			t.Logf("%s seek to 760s: transferred %d / %d bytes (%.2f%%, %.1fx reduction)",
-				tc.name, served, len(data), float64(served)*100/float64(len(data)), float64(len(data))/float64(max(served, 1)))
-		})
+			pos += sz
+			continue
+		}
+		break
 	}
+	off, firstHdr, ok := findMPEGFrameSync(data, pos)
+	if !ok {
+		return nil
+	}
+	pos = off
+	if pos+firstHdr.frameSize <= len(data) && isXingOrVBRIFrame(data[pos:pos+firstHdr.frameSize], firstHdr) {
+		pos += firstHdr.frameSize
+	}
+	var frames [][]byte
+	for pos+4 <= len(data) {
+		hdr, ok := parseMPEGHeader(data[pos:])
+		if !ok || hdr.sampleRate != firstHdr.sampleRate || hdr.mpeg1 != firstHdr.mpeg1 {
+			break
+		}
+		if pos+hdr.frameSize > len(data) {
+			break
+		}
+		frames = append(frames, data[pos:pos+hdr.frameSize])
+		pos += hdr.frameSize
+	}
+	return frames
 }
 
-func BenchmarkRemoteMP3FastRangeSeek(b *testing.B) {
-	data := makeSyntheticMP3(16_000, false)
-	var totalBytes atomic.Int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func serveRangeCapped(data []byte, capBytes int64, bytesServed *atomic.Int64, reqCount *atomic.Int32) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if reqCount != nil {
+			reqCount.Add(1)
+		}
 		rng := r.Header.Get("Range")
 		spec := strings.TrimPrefix(rng, "bytes=")
 		parts := strings.SplitN(spec, "-", 2)
-		start, _ := strconv.ParseInt(parts[0], 10, 64)
+		start, err := strconv.ParseInt(parts[0], 10, 64)
+		if err != nil || start < 0 || start >= int64(len(data)) {
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
 		end := int64(len(data)) - 1
 		if len(parts) == 2 && parts[1] != "" {
 			if e, err := strconv.ParseInt(parts[1], 10, 64); err == nil && e < end {
 				end = e
 			}
 		}
-		// Cap each 206 segment at 64 KiB so bytesServed accurately reflects decoded consumption.
-		end = min(end, start+64*1024-1)
+		if capBytes > 0 {
+			end = min(end, start+capBytes-1)
+		}
 		slice := data[start : end+1]
+		w.Header().Set("Accept-Ranges", "bytes")
 		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
 		w.Header().Set("Content-Length", strconv.Itoa(len(slice)))
 		w.WriteHeader(http.StatusPartialContent)
 		n, _ := w.Write(slice)
-		totalBytes.Add(int64(n))
+		if bytesServed != nil {
+			bytesServed.Add(int64(n))
+		}
 	}))
+}
+
+func makeSyntheticMP3Variants(numFrames int, mode string) []byte {
+	f128NoPad := makeMPEG1Frame(9, false) // 417 bytes
+	f128Pad := makeMPEG1Frame(9, true)    // 418 bytes
+	f192NoPad := makeMPEG1Frame(11, false)
+	var audio bytes.Buffer
+	frameSizes := make([]int, 0, numFrames)
+	for i := range numFrames {
+		var fr []byte
+		switch mode {
+		case "cbr-417":
+			fr = f128NoPad
+		case "cbr-alt":
+			if i%2 == 0 {
+				fr = f128NoPad
+			} else {
+				fr = f128Pad
+			}
+		case "mixed-128-192":
+			if i < 16 {
+				fr = f128NoPad
+			} else {
+				fr = f192NoPad
+			}
+		default:
+			if i%3 == 0 {
+				fr = f128NoPad
+			} else {
+				fr = f192NoPad
+			}
+		}
+		audio.Write(fr)
+		frameSizes = append(frameSizes, len(fr))
+	}
+	switch mode {
+	case "xing":
+		return append(makeXingHeaderFrame(numFrames, audio.Len()), audio.Bytes()...)
+	case "vbri":
+		return append(makeVBRIHeaderFrame(frameSizes, 100), audio.Bytes()...)
+	default:
+		return audio.Bytes()
+	}
+}
+
+func TestRemoteMP3TailSeekNoPrematureEOFAndVerifiedBackwardRange(t *testing.T) {
+	// 32,000 MPEG1 frames @ 44.1kHz = 36,864,000 src samples = 835.918367s.
+	// Seeking to 835s MUST NOT declare premature EOF (even on constant-417 CBR,
+	// alternating 417/418 CBR, Xing, VBRI, or mixed-bitrate 128->192 kbps) and must
+	// return exact remaining duration (~918ms), after which backward seeks jump
+	// directly via verified d.frames with minimal HTTP Range traffic.
+	cases := []string{"cbr-417", "cbr-alt", "xing", "vbri", "mixed-128-192"}
+	for _, mode := range cases {
+		t.Run(mode, func(t *testing.T) {
+			data := makeSyntheticMP3Variants(32_000, mode)
+			var bytesServed atomic.Int64
+			srv := serveRangeCapped(data, 64*1024, &bytesServed, nil)
+			defer srv.Close()
+
+			cfg := Config{DataDir: t.TempDir(), FfmpegPath: filepath.Join(t.TempDir(), "missing-ffmpeg")}
+			dec, err := OpenWindowDecoder(context.Background(), cfg, srv.URL+"/"+mode+".mp3")
+			if err != nil {
+				t.Fatalf("OpenWindowDecoder: %v", err)
+			}
+			defer dec.Close()
+
+			// Tail seek to 835s of an 835.918s file: must decode ~918ms and hit genuine EOF.
+			chTail, err := dec.DecodeWindow(context.Background(), 835_000, 4_000)
+			if err != nil {
+				t.Fatalf("DecodeWindow(835s): %v", err)
+			}
+			defer chTail.Close()
+			if !chTail.ReachedEOF {
+				t.Fatalf("%s tail 835s: expected ReachedEOF=true", mode)
+			}
+			if chTail.DurationMs < 900 || chTail.DurationMs > 930 {
+				t.Fatalf("%s tail 835s: duration=%dms, want ~918ms (premature EOF regression)", mode, chTail.DurationMs)
+			}
+			if chTail.Path != "" || len(chTail.Samples) == 0 {
+				t.Fatalf("%s tail 835s: expected in-memory samples", mode)
+			}
+
+			// Past-EOF seek at 836s must immediately return empty EOF with 0 extra bytes.
+			beforePast := bytesServed.Load()
+			chPast, err := dec.DecodeWindow(context.Background(), 836_000, 2_000)
+			if err != nil {
+				t.Fatalf("DecodeWindow(836s): %v", err)
+			}
+			chPast.Close()
+			if !chPast.ReachedEOF || chPast.DurationMs != 0 {
+				t.Fatalf("%s past-EOF 836s: got dur=%d eof=%v", mode, chPast.DurationMs, chPast.ReachedEOF)
+			}
+			if bytesServed.Load() != beforePast {
+				t.Fatalf("%s past-EOF 836s transferred %d extra bytes", mode, bytesServed.Load()-beforePast)
+			}
+
+			// Verified backward seek to 400s must jump directly via d.frames Range (tiny transfer).
+			beforeBack := bytesServed.Load()
+			chBack, err := dec.DecodeWindow(context.Background(), 400_000, 2_000)
+			if err != nil {
+				t.Fatalf("DecodeWindow(400s): %v", err)
+			}
+			defer chBack.Close()
+			if chBack.ReachedEOF || chBack.DurationMs < 1_950 || chBack.DurationMs > 2_000 {
+				t.Fatalf("%s backward 400s: got dur=%d eof=%v", mode, chBack.DurationMs, chBack.ReachedEOF)
+			}
+			backBytes := bytesServed.Load() - beforeBack
+			// Linear scan from 0 to 400s would transfer 6.4+ MiB; Range jump transfers <= 192 KiB.
+			if backBytes > 256*1024 {
+				t.Fatalf("%s backward seek transferred too many bytes: %d (want <= 256 KiB)", mode, backBytes)
+			}
+		})
+	}
+}
+
+func TestRemoteMP3SampleExactOutOfOrderSeekingAndRangeReuse(t *testing.T) {
+	realFfmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg required to synthesize real multi-frequency MP3 fixtures")
+	}
+	tmp := t.TempDir()
+
+	// Build a 90-second stereo 44.1 kHz WAV with distinct frequency bands every 5s
+	// so every window has unique audio content.
+	bandFreqs := []float64{260, 340, 420, 500, 580, 660, 740, 820, 900, 980, 1060, 1140, 1220, 1300, 1380, 1460, 1540, 1620}
+	var ffArgs []string
+	var concat strings.Builder
+	for i, freq := range bandFreqs {
+		ffArgs = append(ffArgs, "-f", "lavfi", "-i", fmt.Sprintf("sine=frequency=%.0f:sample_rate=44100:duration=5", freq))
+		fmt.Fprintf(&concat, "[%d:a]", i)
+	}
+	filter := fmt.Sprintf("%sconcat=n=%d:v=0:a=1[a]", concat.String(), len(bandFreqs))
+	baseWav := generateFixture(t, realFfmpeg, append(ffArgs, "-filter_complex", filter, "-map", "[a]", "-ac", "2", filepath.Join(tmp, "90s.wav"))...)
+
+	cbr128Path := generateFixture(t, realFfmpeg, "-i", baseWav, "-c:a", "libmp3lame", "-b:a", "128k", filepath.Join(tmp, "cbr-128.mp3"))
+	cbr192Path := generateFixture(t, realFfmpeg, "-i", baseWav, "-c:a", "libmp3lame", "-b:a", "192k", filepath.Join(tmp, "cbr-192.mp3"))
+	vbrXingPath := generateFixture(t, realFfmpeg, "-i", baseWav, "-c:a", "libmp3lame", "-q:a", "4", filepath.Join(tmp, "vbr-xing.mp3"))
+
+	cbr128Data, err := os.ReadFile(cbr128Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cbr192Data, err := os.ReadFile(cbr192Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vbrXingData, err := os.ReadFile(vbrXingPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Build real VBR with VBRI header (strip Xing frame from vbrXingData and prepend VBRI frame).
+	vbrFrames := splitMPEGFrames(vbrXingData)
+	if len(vbrFrames) < 3000 {
+		t.Fatalf("expected >= 3000 VBR frames for 90s audio, got %d", len(vbrFrames))
+	}
+	vbrSizes := make([]int, len(vbrFrames))
+	var vbrBody bytes.Buffer
+	for i, fr := range vbrFrames {
+		vbrSizes[i] = len(fr)
+		vbrBody.Write(fr)
+	}
+	vbrVBRIData := append(makeVBRIHeaderFrame(vbrSizes, 64), vbrBody.Bytes()...)
+
+	// Build real mixed-bitrate MP3: first 16 frames from 128 kbps CBR, remaining frames from 192 kbps.
+	f128 := splitMPEGFrames(cbr128Data)
+	f192 := splitMPEGFrames(cbr192Data)
+	if len(f128) < 20 || len(f192) < 3000 {
+		t.Fatalf("unexpected frame counts: 128k=%d 192k=%d", len(f128), len(f192))
+	}
+	var mixedBuf bytes.Buffer
+	for i := range 16 {
+		mixedBuf.Write(f128[i])
+	}
+	for i := 16; i < len(f192); i++ {
+		mixedBuf.Write(f192[i])
+	}
+	mixedData := mixedBuf.Bytes()
+
+	fixtures := []struct {
+		name string
+		data []byte
+	}{
+		{"cbr-44k1-padding", cbr128Data},
+		{"vbr-xing-toc", vbrXingData},
+		{"vbr-vbri-table", vbrVBRIData},
+		{"mixed-128k-192k", mixedData},
+	}
+
+	for _, fix := range fixtures {
+		t.Run(fix.name, func(t *testing.T) {
+			t.Parallel()
+			subCfg := Config{DataDir: t.TempDir(), FfmpegPath: filepath.Join(tmp, "missing-ffmpeg")}
+			// 1. Decode ground-truth sequential timeline from 0..90s in contiguous 18s chunks.
+			refSrv := serveRangeCapped(fix.data, 256*1024, nil, nil)
+			defer refSrv.Close()
+			refDec, err := OpenWindowDecoder(context.Background(), subCfg, refSrv.URL+"/"+fix.name+".mp3")
+			if err != nil {
+				t.Fatalf("OpenWindowDecoder ref: %v", err)
+			}
+			var seqSamples []float32
+			for startMs := int64(0); ; startMs += 18_000 {
+				ch, err := refDec.DecodeWindow(context.Background(), startMs, 18_000)
+				if err != nil {
+					_ = refDec.Close()
+					t.Fatalf("ref DecodeWindow(%d): %v", startMs, err)
+				}
+				seqSamples = append(seqSamples, readChunkSamples(t, ch)...)
+				eof := ch.ReachedEOF
+				ch.Close()
+				if eof {
+					break
+				}
+			}
+			_ = refDec.Close()
+			if len(seqSamples) < 89*targetSampleRate {
+				t.Fatalf("%s sequential decode too short: %d samples", fix.name, len(seqSamples))
+			}
+
+			// 2. Out-of-order seeks on a fresh decoder: 60s -> 10s (back) -> 80s (fwd) -> 40s (back).
+			var bytesServed atomic.Int64
+			srv := serveRangeCapped(fix.data, 64*1024, &bytesServed, nil)
+			defer srv.Close()
+			dec, err := OpenWindowDecoder(context.Background(), subCfg, srv.URL+"/"+fix.name+".mp3")
+			if err != nil {
+				t.Fatalf("OpenWindowDecoder: %v", err)
+			}
+			defer dec.Close()
+
+			type seekStep struct {
+				startMs    int64
+				durMs      int64
+				isBackward bool
+			}
+			steps := []seekStep{
+				{60_000, 4_000, false},
+				{10_000, 4_000, true},
+				{80_000, 4_000, false},
+				{40_000, 4_000, true},
+			}
+			for _, st := range steps {
+				before := bytesServed.Load()
+				ch, err := dec.DecodeWindow(context.Background(), st.startMs, st.durMs)
+				if err != nil {
+					t.Fatalf("%s seek(%d): %v", fix.name, st.startMs, err)
+				}
+				got := readChunkSamples(t, ch)
+				ch.Close()
+				deltaBytes := bytesServed.Load() - before
+
+				wantLo := int(st.startMs * targetSampleRate / 1000)
+				wantHi := wantLo + int(st.durMs*targetSampleRate/1000)
+				want := seqSamples[wantLo:wantHi]
+				if len(got) != len(want) {
+					t.Fatalf("%s seek(%d): len=%d, want %d", fix.name, st.startMs, len(got), len(want))
+				}
+				var maxDiff float64
+				var maxDiffIdx int
+				for i := range want {
+					if diff := math.Abs(float64(got[i] - want[i])); diff > maxDiff {
+						maxDiff = diff
+						maxDiffIdx = i
+					}
+				}
+				if maxDiff != 0 {
+					t.Fatalf("%s seek(%d): sample mismatch at %d (%.3fms): got=%g want=%g maxDiff=%g",
+						fix.name, st.startMs, maxDiffIdx, float64(maxDiffIdx)*1000.0/float64(targetSampleRate),
+						got[maxDiffIdx], want[maxDiffIdx], maxDiff)
+				}
+				if st.isBackward && deltaBytes > 256*1024 {
+					t.Fatalf("%s backward seek(%d) did not reuse Range frame index: transferred %d bytes (want <= 256 KiB)",
+						fix.name, st.startMs, deltaBytes)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkRemoteMP3VerifiedBackwardRangeSeek(b *testing.B) {
+	data := makeSyntheticMP3Variants(16_000, "cbr-alt")
+	var totalBytes atomic.Int64
+	srv := serveRangeCapped(data, 64*1024, &totalBytes, nil)
 	defer srv.Close()
 
 	cfg := Config{DataDir: b.TempDir(), FfmpegPath: filepath.Join(b.TempDir(), "missing-ffmpeg")}
+	dec, err := OpenWindowDecoder(context.Background(), cfg, srv.URL+"/bench.mp3")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer dec.Close()
+
+	// Build verified frame index once to 380s.
+	ch, err := dec.DecodeWindow(context.Background(), 380_000, 2_000)
+	if err != nil {
+		b.Fatal(err)
+	}
+	ch.Close()
+
+	totalBytes.Store(0)
+	targets := []int64{40_000, 200_000, 120_000, 300_000}
 	b.ReportAllocs()
 	b.ResetTimer()
+	idx := 0
 	for b.Loop() {
-		dec, err := OpenWindowDecoder(context.Background(), cfg, srv.URL+"/bench.mp3")
+		startMs := targets[idx%len(targets)]
+		idx++
+		ch, err := dec.DecodeWindow(context.Background(), startMs, 2_000)
 		if err != nil {
-			b.Fatal(err)
-		}
-		ch, err := dec.DecodeWindow(context.Background(), 380_000, 2_000)
-		if err != nil {
-			_ = dec.Close()
 			b.Fatal(err)
 		}
 		ch.Close()
-		_ = dec.Close()
 	}
 	b.ReportMetric(float64(totalBytes.Load())/float64(b.N), "net-B/op")
 }

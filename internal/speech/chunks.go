@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,13 +26,14 @@ import (
 const (
 	maxWindowDecodeMs         = 32_000
 	workerReadyTimeout        = 90 * time.Second
-	workerEventTimeout        = 60 * time.Second
 	maxProtocolLineBytes      = 65536
 	ffmpegWindowMinTimout     = 30 * time.Second
 	ffmpegShortWindowMarginMs = 1_000
 	ffmpegEOFProbeOffsetMs    = 250
 	ffmpegEOFProbeDurationMs  = 2_000
 )
+
+var workerEventTimeout = 60 * time.Second
 
 type DecodedChunk struct {
 	Path        string
@@ -153,14 +155,15 @@ func decodeChunkFFmpeg(ctx context.Context, cfg Config, input string, startMs, d
 }
 
 type workerEvent struct {
-	V       int            `json:"v"`
-	Epoch   uint64         `json:"epoch"`
-	Type    string         `json:"type"`
-	StartMs int64          `json:"start_ms"`
-	EndMs   int64          `json:"end_ms"`
-	LagMs   int64          `json:"lag_ms"`
-	Text    string         `json:"text"`
-	Words   model.CueWords `json:"words,omitempty"`
+	V            int            `json:"v"`
+	Epoch        uint64         `json:"epoch"`
+	Type         string         `json:"type"`
+	Capabilities []string       `json:"capabilities,omitempty"`
+	StartMs      int64          `json:"start_ms"`
+	EndMs        int64          `json:"end_ms"`
+	LagMs        int64          `json:"lag_ms"`
+	Text         string         `json:"text"`
+	Words        model.CueWords `json:"words,omitempty"`
 }
 
 type workerProcess struct {
@@ -168,23 +171,23 @@ type workerProcess struct {
 	lock *ResourceLock
 }
 
-func (p *workerProcess) startReady(ctx context.Context, cmd *exec.Cmd, lock *ResourceLock, epoch uint64, closedMsg string) error {
+func (p *workerProcess) startReady(ctx context.Context, cmd *exec.Cmd, lock *ResourceLock, epoch uint64, closedMsg string) (workerEvent, error) {
 	proc, err := media.StartLineProcess(cmd, maxProtocolLineBytes, 8192, 64, 16384, true)
 	if err != nil {
 		if lock != nil {
 			lock.Unlock()
 		}
-		return err
+		return workerEvent{}, err
 	}
 	p.proc, p.lock = proc, lock
 	ev, err := p.readEvent(ctx, workerReadyTimeout, epoch, closedMsg)
 	if err != nil {
-		return err
+		return workerEvent{}, err
 	}
 	if ev.Type != "ready" {
-		return fmt.Errorf("speech worker unexpected handshake: got %q", ev.Type)
+		return workerEvent{}, fmt.Errorf("speech worker unexpected handshake: got %q", ev.Type)
 	}
-	return nil
+	return ev, nil
 }
 
 func (p *workerProcess) collectStderr() string {
@@ -292,8 +295,10 @@ func ffmpegSubprocessEnv(cfg Config, input string) []string {
 
 type ChunkRecognizer struct {
 	workerProcess
-	poisoned  bool
-	closeOnce sync.Once
+	tempDir           string
+	supportsInlinePCM bool
+	poisoned          bool
+	closeOnce         sync.Once
 }
 
 func StartChunkRecognizer(ctx context.Context, cfg Config, mgr *Manager) (*ChunkRecognizer, error) {
@@ -310,16 +315,95 @@ func StartChunkRecognizer(ctx context.Context, cfg Config, mgr *Manager) (*Chunk
 		lock.Unlock()
 		return nil, err
 	}
-	return spawnChunkRecognizer(ctx, cmd, lock)
+	rec, err := spawnChunkRecognizer(ctx, cmd, lock)
+	if err != nil {
+		return nil, err
+	}
+	rec.tempDir = TempDir(cfg.DataDir)
+	return rec, nil
 }
 
 func spawnChunkRecognizer(ctx context.Context, cmd *exec.Cmd, lock *ResourceLock) (*ChunkRecognizer, error) {
 	rec := &ChunkRecognizer{}
-	if err := rec.startReady(ctx, cmd, lock, 0, "speech worker closed its output"); err != nil {
+	ev, err := rec.startReady(ctx, cmd, lock, 0, "speech worker closed its output")
+	if err != nil {
 		_ = rec.Close()
 		return nil, err
 	}
+	rec.supportsInlinePCM = slices.Contains(ev.Capabilities, "pcm_samples")
 	return rec, nil
+}
+
+func (r *ChunkRecognizer) abortProcess() {
+	if r.proc == nil {
+		return
+	}
+	_ = r.proc.CloseStdin()
+	r.proc.Kill(true)
+	r.proc.StopReader()
+	r.proc.Reap("", 0, true)
+}
+
+func (r *ChunkRecognizer) writeTempPCM(samples []float32) (string, error) {
+	dir := r.tempDir
+	if dir != "" {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "", err
+		}
+	}
+	f, err := os.CreateTemp(dir, "captions-*.pcm")
+	if err != nil {
+		return "", err
+	}
+	tmpPath := f.Name()
+	if _, err := f.Write(media.Float32sAsLEBytes(samples)); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+	return tmpPath, nil
+}
+
+func (r *ChunkRecognizer) writeRequest(ctx context.Context, headerLine, pcmBytes []byte, timeout time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	writeDone := make(chan error, 1)
+	go func() {
+		if _, err := r.proc.WriteStdin(headerLine); err != nil {
+			writeDone <- err
+			return
+		}
+		if len(pcmBytes) > 0 {
+			if _, err := r.proc.WriteStdin(pcmBytes); err != nil {
+				writeDone <- err
+				return
+			}
+		}
+		writeDone <- nil
+	}()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-writeDone:
+		if err != nil {
+			return ctxErr(ctx, err)
+		}
+		return nil
+	case <-ctx.Done():
+		r.abortProcess()
+		<-writeDone
+		return ctx.Err()
+	case <-timer.C:
+		r.abortProcess()
+		<-writeDone
+		return ErrTimeout
+	}
 }
 
 func (r *ChunkRecognizer) Recognize(ctx context.Context, chunk *DecodedChunk, onSegment func(Segment) error) (retErr error) {
@@ -335,9 +419,21 @@ func (r *ChunkRecognizer) Recognize(ctx context.Context, chunk *DecodedChunk, on
 		return errors.New("missing decoded audio chunk")
 	}
 	reqPayload := map[string]any{}
-	inlinePCM := len(chunk.Samples) > 0
-	if inlinePCM {
-		reqPayload["pcm_samples"] = len(chunk.Samples)
+	var pcmBytes []byte
+	if len(chunk.Samples) > 0 {
+		if r.supportsInlinePCM {
+			reqPayload["pcm_samples"] = len(chunk.Samples)
+			pcmBytes = media.Float32sAsLEBytes(chunk.Samples)
+		} else if chunk.Path != "" {
+			reqPayload["path"] = chunk.Path
+		} else {
+			tmpPath, err := r.writeTempPCM(chunk.Samples)
+			if err != nil {
+				return err
+			}
+			defer os.Remove(tmpPath)
+			reqPayload["path"] = tmpPath
+		}
 	} else {
 		reqPayload["path"] = chunk.Path
 	}
@@ -348,18 +444,16 @@ func (r *ChunkRecognizer) Recognize(ctx context.Context, chunk *DecodedChunk, on
 	if err != nil {
 		return err
 	}
-	if _, err := r.proc.Stdin.Write(append(reqLine, '\n')); err != nil {
+	if err := r.writeRequest(ctx, append(reqLine, '\n'), pcmBytes, workerEventTimeout); err != nil {
 		return err
-	}
-	if inlinePCM {
-		if _, err := r.proc.Stdin.Write(media.Float32sAsLEBytes(chunk.Samples)); err != nil {
-			return err
-		}
 	}
 
 	for {
 		ev, err := r.readEvent(ctx, workerEventTimeout, 0, "speech worker closed its output")
 		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrTimeout) {
+				r.abortProcess()
+			}
 			return err
 		}
 		switch ev.Type {

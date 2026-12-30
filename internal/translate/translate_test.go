@@ -629,3 +629,249 @@ func BenchmarkTranslateBatchMemoHit(b *testing.B) {
 		}
 	}
 }
+
+func TestTranslateBatchPartialResponseDoesNotFallbackOrPoisonMemo(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX sh mock worker test")
+	}
+	dir := t.TempDir()
+	callFile := filepath.Join(dir, "calls.log")
+	mockBin := filepath.Join(dir, "mock-partial.sh")
+	script := `#!/bin/sh
+if [ "$1" = "--probe" ]; then
+  echo '{"ok":true,"version":"1","backend":"scalar","simdCompiled":false,"vocabMode":"full"}'
+  exit 0
+fi
+n=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"op":"load"'*)
+      echo '{"ok":true,"backend":"scalar","packId":"en-zh"}'
+      ;;
+    *'"op":"translate"'*)
+      n=$((n+1))
+      echo "$n" >> "` + callFile + `"
+      req=$(echo "$line" | sed -n 's/.*"reqId":"\([^"]*\)".*/\1/p')
+      if [ "$n" -eq 1 ]; then
+        # Partial response: omit key A, return only key B.
+        echo "{\"ok\":true,\"reqId\":\"$req\",\"packId\":\"en-zh\",\"items\":[{\"key\":\"B\",\"text\":\"译文B\"}]}"
+      else
+        echo "{\"ok\":true,\"reqId\":\"$req\",\"packId\":\"en-zh\",\"items\":[{\"key\":\"A\",\"text\":\"译文A\"}]}"
+      fi
+      ;;
+    *'"op":"shutdown"'*)
+      echo '{"ok":true}'
+      exit 0
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(mockBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	w := NewWorker()
+	w.selectFn = func(context.Context) (workerSelection, error) {
+		return workerSelection{path: mockBin, backend: "scalar", simd: false}, nil
+	}
+	defer w.Close()
+
+	// Call 1 requests [A, B], worker returns only [B].
+	out1, err := w.TranslateBatch(context.Background(), PackEnZh, "m", "s", "t", []BatchItem{
+		{Key: "A", Text: "Alpha sentence"},
+		{Key: "B", Text: "Beta sentence"},
+	})
+	if err != nil {
+		t.Fatalf("TranslateBatch call 1: %v", err)
+	}
+	if len(out1) != 2 || out1[0].Key != "A" || out1[0].Text != "" || out1[1].Key != "B" || out1[1].Text != "译文B" {
+		t.Fatalf("unexpected partial batch result (positional fallback regression): %+v", out1)
+	}
+	if _, poisoned := w.memo.get(textMemoKey{packID: PackEnZh, modelPath: "m", text: "Alpha sentence"}); poisoned {
+		t.Fatalf("memo was poisoned for missing key A")
+	}
+
+	// Call 2 requests [A] again: must hit worker and get A's real translation, not B's!
+	out2, err := w.TranslateBatch(context.Background(), PackEnZh, "m", "s", "t", []BatchItem{
+		{Key: "A", Text: "Alpha sentence"},
+	})
+	if err != nil {
+		t.Fatalf("TranslateBatch call 2: %v", err)
+	}
+	if len(out2) != 1 || out2[0].Text != "译文A" {
+		t.Fatalf("expected '译文A' on retry for A, got %+v", out2)
+	}
+}
+
+func TestCacheIncrementalDeltaAppendCompactionAndRecovery(t *testing.T) {
+	dataDir := t.TempDir()
+	epMedia := model.PodcastEpisodeMedia{URL: "https://cdn.example/long-ep.mp3", Bytes: 50_000_000, DurationMs: 3_600_000}
+	entries := map[string]string{}
+
+	// 1. Initial save writes canonical JSON without .delta sidecar.
+	for i := range 10 {
+		entries[fmt.Sprintf("k%04d", i)] = fmt.Sprintf("译文-%04d", i)
+	}
+	if err := SaveCache(dataDir, "ep-long", PackEnZh, epMedia, entries); err != nil {
+		t.Fatalf("initial SaveCache: %v", err)
+	}
+	canonPath := CachePath(dataDir, "ep-long", PackEnZh)
+	deltaPath := deltaCachePath(canonPath)
+	cInfo1, err := os.Stat(canonPath)
+	if err != nil {
+		t.Fatalf("canonical file missing: %v", err)
+	}
+	if _, err := os.Stat(deltaPath); !os.IsNotExist(err) {
+		t.Fatalf("expected no .delta file after initial write, err=%v", err)
+	}
+
+	// 2. Subsequent incremental flushes append to .delta without rewriting canonical JSON.
+	for batch := 1; batch <= 10; batch++ {
+		for j := range 10 {
+			idx := batch*10 + j
+			entries[fmt.Sprintf("k%04d", idx)] = fmt.Sprintf("译文-%04d", idx)
+		}
+		if err := SaveCache(dataDir, "ep-long", PackEnZh, epMedia, entries); err != nil {
+			t.Fatalf("incremental SaveCache batch %d: %v", batch, err)
+		}
+	}
+	cInfo2, err := os.Stat(canonPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cInfo2.Size() != cInfo1.Size() || !cInfo2.ModTime().Equal(cInfo1.ModTime()) {
+		t.Fatalf("canonical JSON was unexpectedly rewritten during delta appends: (%d,%v) -> (%d,%v)",
+			cInfo1.Size(), cInfo1.ModTime(), cInfo2.Size(), cInfo2.ModTime())
+	}
+	dInfo, err := os.Stat(deltaPath)
+	if err != nil || dInfo.Size() == 0 {
+		t.Fatalf("expected non-empty .delta sidecar, info=%v err=%v", dInfo, err)
+	}
+
+	// Update an existing key via delta and verify LoadCache merges canonical + delta accurately.
+	entries["k0000"] = "更新后的译文-0000"
+	if err := SaveCache(dataDir, "ep-long", PackEnZh, epMedia, entries); err != nil {
+		t.Fatalf("update SaveCache: %v", err)
+	}
+	loaded, ok, err := LoadCache(dataDir, "ep-long", PackEnZh, epMedia)
+	if err != nil || !ok || len(loaded) != len(entries) || loaded["k0000"] != "更新后的译文-0000" || loaded["k0109"] != "译文-0109" {
+		t.Fatalf("LoadCache merged mismatch: ok=%v err=%v len=%d k0000=%q k0109=%q", ok, err, len(loaded), loaded["k0000"], loaded["k0109"])
+	}
+
+	// 3. CacheStats counts logical cache once (totalCount=1) and includes canonical + delta bytes.
+	totalCnt, totalBytes, reclaimCnt, reclaimBytes := CacheStats(dataDir)
+	dInfoNow, _ := os.Stat(deltaPath)
+	wantBytes := cInfo2.Size() + dInfoNow.Size()
+	if totalCnt != 1 || reclaimCnt != 1 || totalBytes != wantBytes || reclaimBytes != wantBytes {
+		t.Fatalf("CacheStats mismatch: cnt=%d/%d bytes=%d/%d want 1/%d", totalCnt, reclaimCnt, totalBytes, reclaimBytes, wantBytes)
+	}
+
+	// 4. Simulate a mid-write crash leaving a truncated trailing JSONL line in .delta -> LoadCache recovers cleanly,
+	//    and the next SaveCache repairs by compacting into canonical JSON rather than appending onto the damaged tail.
+	f, err := os.OpenFile(deltaPath, os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(`{"k":"partial","t":"trunca`)
+	_ = f.Close()
+	recovered, ok, err := LoadCache(dataDir, "ep-long", PackEnZh, epMedia)
+	if err != nil || !ok || len(recovered) != len(entries) || recovered["k0109"] != "译文-0109" {
+		t.Fatalf("WAL crash recovery failed: ok=%v err=%v len=%d", ok, err, len(recovered))
+	}
+	entries["k0110"] = "译文-0110"
+	if err := SaveCache(dataDir, "ep-long", PackEnZh, epMedia, entries); err != nil {
+		t.Fatalf("post-recovery SaveCache: %v", err)
+	}
+	if _, err := os.Stat(deltaPath); !os.IsNotExist(err) {
+		t.Fatalf("expected damaged .delta repaired/compacted on next SaveCache, err=%v", err)
+	}
+	afterRepair, ok, err := LoadCache(dataDir, "ep-long", PackEnZh, epMedia)
+	if err != nil || !ok || len(afterRepair) != len(entries) || afterRepair["k0110"] != "译文-0110" {
+		t.Fatalf("post-repair LoadCache mismatch: ok=%v err=%v len=%d", ok, err, len(afterRepair))
+	}
+
+	// 5. Append incrementally up to compaction threshold -> verify delta accumulates then compacts automatically.
+	sawDelta := false
+	sawCompacted := false
+	for idx := 111; idx < 420; idx++ {
+		entries[fmt.Sprintf("k%04d", idx)] = fmt.Sprintf("译文-%04d", idx)
+		if idx%20 == 19 {
+			if err := SaveCache(dataDir, "ep-long", PackEnZh, epMedia, entries); err != nil {
+				t.Fatalf("SaveCache idx %d: %v", idx, err)
+			}
+			_, derr := os.Stat(deltaPath)
+			if derr == nil {
+				sawDelta = true
+			} else if os.IsNotExist(derr) && sawDelta {
+				sawCompacted = true
+			}
+		}
+	}
+	if !sawDelta || !sawCompacted {
+		t.Fatalf("expected delta accumulation followed by automatic compaction: sawDelta=%v sawCompacted=%v", sawDelta, sawCompacted)
+	}
+	compacted, ok, err := LoadCache(dataDir, "ep-long", PackEnZh, epMedia)
+	if err != nil || !ok || len(compacted) != 420 || compacted["k0419"] != "译文-0419" {
+		t.Fatalf("compacted LoadCache mismatch: ok=%v err=%v len=%d", ok, err, len(compacted))
+	}
+
+	// 6. Stale .delta (mismatched baseSha256 after canonical rewrite) is ignored cleanly by LoadCache.
+	entries["k0420"] = "译文-0420"
+	if err := SaveCache(dataDir, "ep-long", PackEnZh, epMedia, entries); err != nil {
+		t.Fatal(err)
+	}
+	staleDeltaRaw, err := os.ReadFile(deltaPath)
+	if err != nil {
+		t.Fatalf("expected .delta recreated on single append: %v", err)
+	}
+	// Delete k0420 -> triggers canonical compaction; then put stale .delta back on disk to simulate crash before unlink.
+	delete(entries, "k0420")
+	if err := SaveCache(dataDir, "ep-long", PackEnZh, epMedia, entries); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(deltaPath, staleDeltaRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	afterDel, ok, err := LoadCache(dataDir, "ep-long", PackEnZh, epMedia)
+	if err != nil || !ok || afterDel["k0420"] != "" || len(afterDel) != 420 {
+		t.Fatalf("stale delta resurrected deleted key: ok=%v err=%v len=%d k0420=%q", ok, err, len(afterDel), afterDel["k0420"])
+	}
+
+	// 7. CleanupCache removes both canonical and .delta sidecars cleanly.
+	entries["k0421"] = "译文-0421"
+	if err := SaveCache(dataDir, "ep-long", PackEnZh, epMedia, entries); err != nil {
+		t.Fatal(err)
+	}
+	removed, freed, skipped, err := CleanupCache(dataDir)
+	if err != nil || removed != 1 || skipped != 0 || freed == 0 {
+		t.Fatalf("CleanupCache mismatch: removed=%d freed=%d skipped=%d err=%v", removed, freed, skipped, err)
+	}
+	if _, err := os.Stat(canonPath); !os.IsNotExist(err) {
+		t.Fatalf("canonical cache not removed")
+	}
+	if _, err := os.Stat(deltaPath); !os.IsNotExist(err) {
+		t.Fatalf("delta sidecar not removed")
+	}
+}
+
+func BenchmarkSaveCacheIncremental(b *testing.B) {
+	dataDir := b.TempDir()
+	epMedia := model.PodcastEpisodeMedia{URL: "https://cdn.example/bench.mp3", Bytes: 10_000_000, DurationMs: 1_800_000}
+	entries := make(map[string]string, 1000)
+	for i := range 500 {
+		entries[fmt.Sprintf("base-%04d", i)] = fmt.Sprintf("基础译文内容-%04d", i)
+	}
+	if err := SaveCache(dataDir, "ep-bench", PackEnZh, epMedia, entries); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	i := 0
+	for b.Loop() {
+		entries[fmt.Sprintf("inc-%06d", i)] = fmt.Sprintf("增量译文内容-%06d", i)
+		i++
+		if err := SaveCache(dataDir, "ep-bench", PackEnZh, epMedia, entries); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

@@ -2,7 +2,6 @@ package speech
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"io"
 	"math"
@@ -13,10 +12,8 @@ import (
 )
 
 const (
-	mp3OverlapRingSecs  = 6
-	mp3SeekPreroll      = 2
-	mp3FastSeekMinBytes = 32 * 1024
-	mp3CBRProbeFrames   = 12
+	mp3OverlapRingSecs = 6
+	mp3SeekPreroll     = 10 // covers max 511-byte MP3 bit reservoir even at 32 kbps + synthesis warmup
 )
 
 type mp3FrameEntry struct {
@@ -26,58 +23,24 @@ type mp3FrameEntry struct {
 
 type mp3ProbeMeta struct {
 	firstFrameOffset                      int64
-	mpeg1, hasXingTOC, isCBR              bool
+	mpeg1                                 bool
 	sampleRate, channels, samplesPerFrame int
-	xingTOC                               [100]byte
-	totalFrames, totalBytes, vbriStep     int64
-	vbriOffsets                           []int64
-	cbrBitrateKbps                        int
 }
 
 func (m *mp3ProbeMeta) matches(h mpegFrameHeader) bool {
 	return h.sampleRate == m.sampleRate && h.mpeg1 == m.mpeg1
 }
 
-func (m *mp3ProbeMeta) estimateByteOffset(targetSrc, fileTotalSize int64) (int64, float64, bool) {
-	if targetSrc <= 0 || m.sampleRate <= 0 || m.samplesPerFrame <= 0 {
-		return m.firstFrameOffset, 0, false
+func mp3TargetSrcSample(wantOut int64, srcRate int) int64 {
+	if srcRate == targetSampleRate {
+		return wantOut
 	}
-	tf := float64(targetSrc) / float64(m.samplesPerFrame)
-	if m.isCBR && m.cbrBitrateKbps > 0 {
-		avg := float64(m.samplesPerFrame) / 8.0 * float64(m.cbrBitrateKbps) * 1000.0 / float64(m.sampleRate)
-		return m.firstFrameOffset + int64(math.Round(tf*avg)), avg, true
+	g := gcdInt(srcRate, targetSampleRate)
+	num, den := srcRate/g, targetSampleRate/g
+	if den <= maxExactPolyPhases {
+		return (wantOut * int64(num)) / int64(den)
 	}
-	if len(m.vbriOffsets) >= 2 && m.vbriStep > 0 {
-		fIdx := tf / float64(m.vbriStep)
-		if idx := int(fIdx); idx >= len(m.vbriOffsets)-1 {
-			last := m.vbriOffsets[len(m.vbriOffsets)-1]
-			return last, float64(last-m.firstFrameOffset) / max(1.0, float64((len(m.vbriOffsets)-1)*int(m.vbriStep))), true
-		} else {
-			o0, o1 := m.vbriOffsets[idx], m.vbriOffsets[idx+1]
-			return o0 + int64(math.Round((fIdx-float64(idx))*float64(o1-o0))), max(float64(o1-o0)/float64(m.vbriStep), 64), true
-		}
-	}
-	if m.hasXingTOC && m.totalFrames > 0 {
-		audioBytes := m.totalBytes
-		if audioBytes <= 0 && fileTotalSize > m.firstFrameOffset {
-			audioBytes = fileTotalSize - m.firstFrameOffset
-		}
-		if audioBytes <= 0 {
-			return 0, 0, false
-		}
-		pct, fa := (tf/float64(m.totalFrames))*100.0, 256.0
-		if pct <= 0 {
-			fa = float64(m.xingTOC[0])
-		} else if pct < 100 {
-			idx, fb := int(pct), 256.0
-			if idx < 99 {
-				fb = float64(m.xingTOC[idx+1])
-			}
-			fa = float64(m.xingTOC[idx]) + (pct-float64(idx))*(fb-float64(m.xingTOC[idx]))
-		}
-		return m.firstFrameOffset + int64(math.Round((fa/256.0)*float64(audioBytes))), max(float64(audioBytes)/float64(m.totalFrames), 64), true
-	}
-	return 0, 0, false
+	return int64(math.Floor(float64(wantOut) * float64(srcRate) / float64(targetSampleRate)))
 }
 
 type remoteMP3Decoder struct {
@@ -179,87 +142,29 @@ func probeRemoteMP3(ctx context.Context, hr *httpRangeReader) (mp3ProbeMeta, err
 		firstFrameOffset: audioStart + int64(off), mpeg1: hdr.mpeg1,
 		sampleRate: hdr.sampleRate, channels: hdr.channels, samplesPerFrame: hdr.samplesPerFrame,
 	}
-	scanPos, frameEnd := off, off+hdr.frameSize
-	if frameEnd <= len(scanBuf) && parseXingOrVBRI(scanBuf[off:frameEnd], hdr, &meta) {
+	frameEnd := off + hdr.frameSize
+	if frameEnd <= len(scanBuf) && isXingOrVBRIFrame(scanBuf[off:frameEnd], hdr) {
 		meta.firstFrameOffset += int64(hdr.frameSize)
-		scanPos = frameEnd
 		if frameEnd+4 <= len(scanBuf) {
 			if nh, nok := parseMPEGHeader(scanBuf[frameEnd:]); nok && meta.matches(nh) {
-				hdr, meta.channels, meta.samplesPerFrame = nh, nh.channels, nh.samplesPerFrame
+				meta.channels, meta.samplesPerFrame = nh.channels, nh.samplesPerFrame
 			}
 		}
-	}
-	if !meta.hasXingTOC && len(meta.vbriOffsets) == 0 {
-		pos, count, br := scanPos, 0, hdr.bitrateKbps
-		for pos+4 <= len(scanBuf) && count < mp3CBRProbeFrames {
-			h, ok := parseMPEGHeader(scanBuf[pos:])
-			if !ok || !meta.matches(h) {
-				break
-			}
-			if h.bitrateKbps != br {
-				meta.isCBR, count = false, -1
-				break
-			}
-			count++
-			pos += h.frameSize
-		}
-		if count >= mp3CBRProbeFrames || (meta.isCBR && count >= 1) {
-			meta.isCBR, meta.cbrBitrateKbps = true, br
-		}
-	}
-	if meta.isCBR && meta.cbrBitrateKbps == 0 {
-		meta.cbrBitrateKbps = hdr.bitrateKbps
 	}
 	return meta, nil
 }
 
-func parseXingOrVBRI(frame []byte, hdr mpegFrameHeader, meta *mp3ProbeMeta) bool {
+func isXingOrVBRIFrame(frame []byte, hdr mpegFrameHeader) bool {
 	xingOff := 4 + hdr.sideInfoSize
 	if hdr.hasCRC {
 		xingOff += 2
 	}
-	if xingOff+8 <= len(frame) {
+	if xingOff+4 <= len(frame) {
 		if tag := string(frame[xingOff : xingOff+4]); tag == "Xing" || tag == "Info" {
-			if tag == "Info" {
-				meta.isCBR = true
-			}
-			flags, p := binary.BigEndian.Uint32(frame[xingOff+4:xingOff+8]), xingOff+8
-			if flags&0x01 != 0 && p+4 <= len(frame) {
-				meta.totalFrames, p = int64(binary.BigEndian.Uint32(frame[p:p+4])), p+4
-			}
-			if flags&0x02 != 0 && p+4 <= len(frame) {
-				meta.totalBytes, p = int64(binary.BigEndian.Uint32(frame[p:p+4])), p+4
-			}
-			if flags&0x04 != 0 && p+100 <= len(frame) {
-				copy(meta.xingTOC[:], frame[p:p+100])
-				meta.hasXingTOC = true
-			}
 			return true
 		}
 	}
-	if len(frame) >= 62 && string(frame[36:40]) == "VBRI" {
-		meta.totalBytes, meta.totalFrames = int64(binary.BigEndian.Uint32(frame[46:50])), int64(binary.BigEndian.Uint32(frame[50:54]))
-		num, scale := int(binary.BigEndian.Uint16(frame[54:56])), int64(binary.BigEndian.Uint16(frame[56:58]))
-		eb, step := int(binary.BigEndian.Uint16(frame[58:60])), int64(binary.BigEndian.Uint16(frame[60:62]))
-		if num > 0 && step > 0 && eb >= 1 && eb <= 4 && 62+num*eb <= len(frame) {
-			offsets := make([]int64, num+1)
-			cum := meta.firstFrameOffset + int64(hdr.frameSize)
-			offsets[0] = cum
-			p := 62
-			for i := range num {
-				var v int64
-				for range eb {
-					v = (v << 8) | int64(frame[p])
-					p++
-				}
-				cum += v * scale
-				offsets[i+1] = cum
-			}
-			meta.vbriOffsets, meta.vbriStep = offsets, step
-		}
-		return true
-	}
-	return false
+	return len(frame) >= 62 && string(frame[36:40]) == "VBRI"
 }
 
 func (d *remoteMP3Decoder) abortActiveStream() {
@@ -328,7 +233,8 @@ func (d *remoteMP3Decoder) DecodeWindow(ctx context.Context, startMs, durationMs
 	}
 	defer context.AfterFunc(ctx, d.abortActiveStream)()
 
-	targetSrc := int64(math.Round(float64(startMs*targetSampleRate/1000) * float64(d.meta.sampleRate) / float64(targetSampleRate)))
+	wantStart := startMs * targetSampleRate / 1000
+	targetSrc := mp3TargetSrcSample(wantStart, d.meta.sampleRate)
 	if d.indexComplete && targetSrc >= d.indexedSamples {
 		return newMemoryPCMChunk(startMs, nil, true)
 	}
@@ -355,33 +261,17 @@ func (d *remoteMP3Decoder) DecodeWindow(ctx context.Context, startMs, durationMs
 
 func (d *remoteMP3Decoder) seekStream(ctx context.Context, wantStart, targetSrc int64) error {
 	if wantStart == 0 && len(d.frames) == 0 && !d.indexComplete {
-		return d.openDecoderAt(ctx, d.meta.firstFrameOffset, nil, 0, 0, true, true)
+		return d.openDecoderAt(ctx, d.meta.firstFrameOffset, nil, 0, 0)
 	}
 	if targetSrc < d.indexedSamples && len(d.frames) > 0 {
 		idx := max(0, sort.Search(len(d.frames), func(i int) bool { return d.frames[i].startSample > targetSrc })-1)
 		seekIdx := max(0, idx-mp3SeekPreroll)
-		return d.openDecoderAt(ctx, d.frames[seekIdx].offset, nil, targetSrc-d.frames[seekIdx].startSample, wantStart, true, true)
+		return d.openDecoderAt(ctx, d.frames[seekIdx].offset, nil, d.frames[seekIdx].startSample, wantStart)
 	}
 	if d.indexComplete {
 		d.closeStream()
 		d.sess.setCursor(wantStart, true)
 		return nil
-	}
-	if d.hr.supportsRange {
-		if estOff, avg, ok := d.meta.estimateByteOffset(targetSrc, d.hr.totalSize); ok && estOff > d.indexedByteEnd+mp3FastSeekMinBytes {
-			prerollBytes := int64(math.Ceil(float64(mp3SeekPreroll) * avg))
-			seekOff := max(d.meta.firstFrameOffset, estOff-prerollBytes)
-			if d.hr.totalSize > 0 && seekOff >= d.hr.totalSize {
-				d.closeStream()
-				d.sess.setCursor(wantStart, true)
-				return nil
-			}
-			skipSrc := int64(mp3SeekPreroll * d.meta.samplesPerFrame)
-			if estOff-d.meta.firstFrameOffset < prerollBytes {
-				skipSrc = int64(math.Round(float64(estOff-seekOff) / max(avg, 1.0) * float64(d.meta.samplesPerFrame)))
-			}
-			return d.openDecoderAt(ctx, seekOff, nil, skipSrc, wantStart, false, false)
-		}
 	}
 
 	var fs *mp3FrameStream
@@ -436,7 +326,7 @@ func (d *remoteMP3Decoder) seekStream(ctx context.Context, wantStart, targetSrc 
 		}
 	}
 	seekIdx := max(0, targetIdx-mp3SeekPreroll)
-	skipSrc := targetSrc - d.frames[seekIdx].startSample
+	seekStartSample := d.frames[seekIdx].startSample
 	if len(tail) > 0 && tail[0].idx <= seekIdx {
 		var preloaded []byte
 		for _, sf := range tail {
@@ -444,24 +334,24 @@ func (d *remoteMP3Decoder) seekStream(ctx context.Context, wantStart, targetSrc 
 				preloaded = append(preloaded, sf.raw...)
 			}
 		}
-		return d.initDecoderOnStream(ctx, st, fs, preloaded, skipSrc, wantStart)
+		return d.initDecoderOnStream(ctx, st, fs, preloaded, seekStartSample, wantStart)
 	}
-	return d.openDecoderAt(ctx, d.frames[seekIdx].offset, nil, skipSrc, wantStart, true, true)
+	return d.openDecoderAt(ctx, d.frames[seekIdx].offset, nil, seekStartSample, wantStart)
 }
 
-func (d *remoteMP3Decoder) openDecoderAt(ctx context.Context, byteOffset int64, preloaded []byte, skipSrc, wantStart int64, atBoundary, contiguous bool) error {
+func (d *remoteMP3Decoder) openDecoderAt(ctx context.Context, byteOffset int64, preloaded []byte, seekStartSample, wantStart int64) error {
 	d.closeStream()
 	st, err := d.hr.openRangeStream(ctx, byteOffset)
 	if err != nil {
 		return ctxErr(ctx, err)
 	}
 	d.setStream(st)
-	fs := newMP3FrameStream(d, st, byteOffset, atBoundary, contiguous)
+	fs := newMP3FrameStream(d, st, byteOffset, true, true)
 	d.frameStrm = fs
-	return d.initDecoderOnStream(ctx, st, fs, preloaded, skipSrc, wantStart)
+	return d.initDecoderOnStream(ctx, st, fs, preloaded, seekStartSample, wantStart)
 }
 
-func (d *remoteMP3Decoder) initDecoderOnStream(ctx context.Context, st *httpMediaStream, fs *mp3FrameStream, preloaded []byte, skipSrc, wantStart int64) error {
+func (d *remoteMP3Decoder) initDecoderOnStream(ctx context.Context, st *httpMediaStream, fs *mp3FrameStream, preloaded []byte, seekStartSample, wantStart int64) error {
 	fs.pending = preloaded
 	dec, err := recoverCall("mp3 decoder init", func() (*gomp3.Decoder, error) { return gomp3.NewDecoder(fs) })
 	if err != nil {
@@ -491,7 +381,16 @@ func (d *remoteMP3Decoder) initDecoderOnStream(ctx context.Context, st *httpMedi
 	d.frameStrm, d.dec, d.rs = fs, dec, rs
 	d.sess.setCursor(wantStart, false)
 
-	for remBytes := skipSrc * 4; remBytes > 0; {
+	srcFloor, phaseIdx, frac := rs.seekSourcePos(wantStart)
+	skipSrc := max(int64(0), srcFloor-seekStartSample)
+	primeWant := int64(0)
+	if rs.srcRate != targetSampleRate {
+		primeWant = int64(rs.halfWin)
+	}
+	discardSrc := max(int64(0), skipSrc-primeWant)
+	primeSrc := skipSrc - discardSrc
+
+	for remBytes := discardSrc * 4; remBytes > 0; {
 		if err := ctx.Err(); err != nil {
 			return d.failStream(ctx, err)
 		}
@@ -502,12 +401,34 @@ func (d *remoteMP3Decoder) initDecoderOnStream(ctx context.Context, st *httpMedi
 		remBytes -= int64(n)
 		if rerr == io.EOF {
 			d.sess.cursorEOF = true
-			break
+			return nil
 		}
 		if rerr != nil {
 			return d.failStream(ctx, rerr)
 		}
 	}
+
+	var primeBuf [64 * 4]byte
+	primeBytes := int(primeSrc * 4)
+	filled := 0
+	for filled < primeBytes {
+		if err := ctx.Err(); err != nil {
+			return d.failStream(ctx, err)
+		}
+		n, rerr := recoverCall("mp3 decoder read", func() (int, error) { return d.dec.Read(primeBuf[filled:primeBytes]) })
+		if tErr := d.frameStrm.transportErr(); tErr != nil {
+			return d.failStream(ctx, tErr)
+		}
+		filled += n
+		if rerr == io.EOF {
+			d.sess.cursorEOF = true
+			return nil
+		}
+		if rerr != nil {
+			return d.failStream(ctx, rerr)
+		}
+	}
+	rs.primeStereoS16LE(primeBuf[:filled], phaseIdx, frac)
 	return nil
 }
 

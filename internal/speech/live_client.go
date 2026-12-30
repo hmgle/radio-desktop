@@ -104,7 +104,7 @@ func spawnLiveRecognizer(ctx context.Context, cmd *exec.Cmd, lock *ResourceLock,
 		epoch: epoch, feedCh: make(chan liveFeedPacket, liveFeedQueueSize), events: make(chan LiveEvent, 64),
 		closedCh: make(chan struct{}), finishCh: make(chan struct{}), rDone: make(chan struct{}),
 	}
-	if err := rec.startReady(ctx, cmd, lock, epoch, "live speech worker closed before ready"); err != nil {
+	if _, err := rec.startReady(ctx, cmd, lock, epoch, "live speech worker closed before ready"); err != nil {
 		_ = rec.Close()
 		return nil, err
 	}
@@ -201,8 +201,8 @@ func (r *LiveRecognizer) writerLoop() {
 			default:
 				if !r.closed.Load() {
 					var eof [framedHeaderSize]byte
-					_, _ = r.proc.Stdin.Write(eof[:])
-					_ = r.proc.Stdin.Close()
+					_, _ = r.proc.WriteStdin(eof[:])
+					_ = r.proc.CloseStdin()
 				}
 				return
 			}
@@ -221,7 +221,7 @@ func (r *LiveRecognizer) writerLoop() {
 		if r.closed.Load() {
 			return
 		}
-		if _, err := r.proc.Stdin.Write(buf); err != nil {
+		if _, err := r.proc.WriteStdin(buf); err != nil {
 			r.signalClosed()
 			return
 		}
@@ -295,8 +295,13 @@ func (r *LiveRecognizer) Close() error {
 		r.closed.Store(true)
 		r.signalClosed()
 		r.signalFinish()
-		r.collectStderr()
+		if r.proc != nil {
+			_ = r.proc.CloseStdin()
+			r.proc.Kill(true)
+			r.proc.StopReader()
+		}
 		r.wg.Wait()
+		r.collectStderr()
 		r.releaseLock()
 	})
 	return nil
