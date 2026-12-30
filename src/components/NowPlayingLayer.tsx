@@ -499,8 +499,13 @@ const SubtitlesPanel = memo(function SubtitlesPanel({ episodeId, isLocalAudio = 
                 <button key={text} type="button" aria-label={label} title={label} disabled={disabled} onClick={() => void useSettings.getState().update({ subtitleFontSize: Math.max(SUBTITLE_FONT_SIZE_MIN, Math.min(SUBTITLE_FONT_SIZE_MAX, clampedFontSize + delta)) })} className={`${idx > 0 ? "border-l border-neutral-300 dark:border-neutral-700 " : ""}px-2 py-1 text-[11px] hover:bg-neutral-100 disabled:opacity-40 dark:hover:bg-neutral-800`}>{text}</button>
               ))}
             </div>
-            <button type="button" onClick={() => (isFollowing ? pauseFollow() : resumeFollow())} className={`rounded-lg px-2.5 py-1 text-[11px] ${isFollowing ? "bg-neutral-200/70 dark:bg-neutral-800" : "bg-amber-500/15 font-medium text-amber-700 dark:text-amber-300"}`}>
-              {isFollowing ? m.podcastAutoFollow() : `${m.podcastManualScroll()} · ${m.podcastResumeFollow()}`}
+            <button type="button" onClick={() => (isFollowing ? pauseFollow() : resumeFollow())} className={`inline-grid place-items-center rounded-lg px-2.5 py-1 text-[11px] ${isFollowing ? "bg-neutral-200/70 dark:bg-neutral-800" : "bg-amber-500/15 text-amber-700 dark:text-amber-300"}`}>
+              <span aria-hidden={isFollowing ? undefined : true} className={`col-start-1 row-start-1 whitespace-nowrap ${isFollowing ? "" : "invisible"}`}>
+                {m.podcastAutoFollow()}
+              </span>
+              <span aria-hidden={isFollowing ? true : undefined} className={`col-start-1 row-start-1 whitespace-nowrap font-medium ${isFollowing ? "invisible" : ""}`}>
+                {`${m.podcastManualScroll()} · ${m.podcastResumeFollow()}`}
+              </span>
             </button>
           </div>
         )}

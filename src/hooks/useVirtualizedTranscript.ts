@@ -23,11 +23,12 @@ export interface UseVirtualizedTranscriptOptions {
   estimateRow: (cue: PodcastTranscriptCue, highlighted: boolean, width: number, translations: Record<string, string> | undefined) => number;
   translationMode: TranslationDisplayMode;
   translationEntries: Record<string, string> | undefined;
-  roundTarget?: boolean;
   keyboardMode: "window" | "element";
 }
 
 const NAV_KEYS = new Set(["Home", "End", "PageUp", "PageDown", "ArrowUp", "ArrowDown"]);
+const FOLLOW_EPSILON = 1;
+const nearTarget = (y: number, target: number) => Math.abs(y - target) <= FOLLOW_EPSILON;
 const measureHeight = (el: HTMLElement) => {
   const r = el.getBoundingClientRect?.().height ?? 0;
   return Number.isFinite(r) && r > 0 ? r : Number.isFinite(el.offsetHeight) && el.offsetHeight > 0 ? el.offsetHeight : 0;
@@ -37,7 +38,7 @@ export function useVirtualizedTranscript(opts: UseVirtualizedTranscriptOptions) 
   const {
     items, activeSet, focusIndex, gap, overscan = 12, getPaddingY, fallbackWidth, fallbackHeight,
     widthPad = 0, measureInnerWidth = false, quantizeWidth = false, layoutKey, highlightChangesHeight = false,
-    estimateRow, translationMode, translationEntries, roundTarget = false, keyboardMode,
+    estimateRow, translationMode, translationEntries, keyboardMode,
   } = opts;
 
   const listRef = useRef<HTMLDivElement>(null);
@@ -159,13 +160,48 @@ export function useVirtualizedTranscript(opts: UseVirtualizedTranscriptOptions) 
     return () => { window.removeEventListener("resize", syncSize); observer.current?.disconnect(); observer.current = null; };
   }, [hasItems, measureInnerWidth, fallbackWidth, fallbackHeight, widthPad, getPaddingY]);
 
-  const lastTop = useRef(0), smoothTarget = useRef<number | null>(null), interruptedTarget = useRef<number | null>(null);
+  const lastTop = useRef(0), followTarget = useRef<number | null>(null);
+  const smoothTarget = useRef<number | null>(null), interruptedTarget = useRef<number | null>(null);
+  const interruptedRafs = useRef<number[]>([]);
   const lastFocus = useRef<string | undefined>(undefined), prevLayoutKeyRef = useRef(fullLayoutKey), pendingDomAnchorRef = useRef(false);
   const focusKey = reading ? undefined : items[focusIndex]?.key;
 
+  const clearInterrupted = useCallback(() => {
+    interruptedTarget.current = null;
+    if (interruptedRafs.current.length > 0) {
+      for (const id of interruptedRafs.current) window.cancelAnimationFrame?.(id);
+      interruptedRafs.current = [];
+    }
+  }, []);
+
+  const armInterrupted = useCallback((target: number) => {
+    clearInterrupted();
+    interruptedTarget.current = target;
+    if (typeof window === "undefined" || typeof window.requestAnimationFrame !== "function") return;
+    const id1 = window.requestAnimationFrame(() => {
+      interruptedRafs.current = interruptedRafs.current.filter((x) => x !== id1);
+      const id2 = window.requestAnimationFrame(() => {
+        interruptedRafs.current = interruptedRafs.current.filter((x) => x !== id2);
+        if (interruptedTarget.current === target) interruptedTarget.current = null;
+      });
+      interruptedRafs.current.push(id2);
+    });
+    interruptedRafs.current.push(id1);
+  }, [clearInterrupted]);
+
+  useEffect(() => clearInterrupted, [clearInterrupted]);
+
   useLayoutEffect(() => {
     const list = listRef.current, inner = innerRef.current;
-    if (!list || !inner || items.length === 0) { prevLayoutKeyRef.current = fullLayoutKey; pendingDomAnchorRef.current = false; return; }
+    if (!list || !inner || items.length === 0) {
+      prevLayoutKeyRef.current = fullLayoutKey;
+      pendingDomAnchorRef.current = false;
+      lastFocus.current = undefined;
+      followTarget.current = null;
+      smoothTarget.current = null;
+      clearInterrupted();
+      return;
+    }
     if (prevLayoutKeyRef.current !== fullLayoutKey) { prevLayoutKeyRef.current = fullLayoutKey; pendingDomAnchorRef.current = true; }
     const rows = inner.children;
     let changed = false;
@@ -184,37 +220,59 @@ export function useVirtualizedTranscript(opts: UseVirtualizedTranscriptOptions) 
     }
     if (changed) { refresh(); return; }
 
-    if (reading && reading !== "end" && reading.domOffset !== undefined && start === 0 && end === items.length) {
-      const doShift = pendingDomAnchorRef.current;
+    if (reading) {
+      lastFocus.current = undefined;
+      followTarget.current = null;
+      smoothTarget.current = null;
+      clearInterrupted();
+      if (reading !== "end" && reading.domOffset !== undefined && start === 0 && end === items.length) {
+        const doShift = pendingDomAnchorRef.current;
+        pendingDomAnchorRef.current = false;
+        if (doShift) {
+          const idx = keyToIndex.get(reading.key), anchorRow = idx !== undefined ? (rows[idx] as HTMLElement | undefined) : undefined;
+          const boxRect = list.getBoundingClientRect(), rowRect = anchorRow?.getBoundingClientRect();
+          if (boxRect.height > 0 && rowRect && rowRect.height > 0) {
+            const shift = rowRect.top - boxRect.top - reading.domOffset;
+            if (shift !== 0) { list.scrollTop = Math.max(0, lastTop.current + shift); lastTop.current = list.scrollTop; }
+            return;
+          }
+        } else return;
+      }
       pendingDomAnchorRef.current = false;
-      if (doShift) {
-        const idx = keyToIndex.get(reading.key), anchorRow = idx !== undefined ? (rows[idx] as HTMLElement | undefined) : undefined;
-        const boxRect = list.getBoundingClientRect(), rowRect = anchorRow?.getBoundingClientRect();
-        if (boxRect.height > 0 && rowRect && rowRect.height > 0) {
-          const shift = rowRect.top - boxRect.top - reading.domOffset;
-          if (shift !== 0) { list.scrollTop = Math.max(0, lastTop.current + shift); lastTop.current = list.scrollTop; }
-          return;
-        }
-      } else return;
+      const target = reading === "end" && list.scrollHeight ? Math.max(0, list.scrollHeight - list.clientHeight) : top;
+      if (Math.abs(list.scrollTop - target) >= 0.5) list.scrollTop = target;
+      lastTop.current = list.scrollTop;
+      return;
     }
     pendingDomAnchorRef.current = false;
 
-    const moved = lastFocus.current !== focusKey;
+    const previousFocus = lastFocus.current;
+    const moved = previousFocus !== undefined && focusKey !== undefined && previousFocus !== focusKey;
     lastFocus.current = focusKey;
-    const target = reading === "end" && list.scrollHeight ? Math.max(0, list.scrollHeight - list.clientHeight) : roundTarget ? Math.round(top) : top;
-    if (smoothTarget.current === target) return;
+    const target = Math.round(top);
+    if (smoothTarget.current === target) {
+      followTarget.current = target;
+      return;
+    }
     const distance = Math.abs(list.scrollTop - target);
     if (focusKey && moved && distance >= 1 && distance < Math.min(height, overscan * 48) && list.scrollTo && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
-      interruptedTarget.current = null; lastTop.current = list.scrollTop; smoothTarget.current = target;
+      clearInterrupted();
+      lastTop.current = list.scrollTop;
+      smoothTarget.current = target;
+      followTarget.current = target;
       list.scrollTo({ top: target, behavior: "smooth" });
     } else {
-      const wasSmooth = smoothTarget.current !== null || interruptedTarget.current !== null;
-      if (smoothTarget.current !== null || distance >= 0.5) {
-        const before = list.scrollTop;
+      const interrupting = smoothTarget.current !== null;
+      if (interrupting || distance >= 0.5) {
         list.scrollTop = target;
-        interruptedTarget.current = wasSmooth && !reading && before !== list.scrollTop ? list.scrollTop : null;
       }
-      smoothTarget.current = null; lastTop.current = list.scrollTop;
+      smoothTarget.current = null;
+      lastTop.current = list.scrollTop;
+      const settled = list.scrollTop;
+      followTarget.current = settled;
+      if (interrupting || (interruptedTarget.current !== null && distance >= 0.5)) {
+        armInterrupted(settled);
+      }
     }
   });
 
@@ -222,7 +280,9 @@ export function useVirtualizedTranscript(opts: UseVirtualizedTranscriptOptions) 
     const list = listRef.current;
     if (!list || items.length === 0) return;
     if (smoothTarget.current !== null) { smoothTarget.current = null; const c = list.scrollTop; list.scrollTop = c; }
-    interruptedTarget.current = null;
+    clearInterrupted();
+    followTarget.current = null;
+    lastFocus.current = undefined;
     const atBottom = position === "end" || (position > 0 && (maxTop - position <= 1 || (list.scrollHeight > 0 && Math.abs(list.scrollHeight - (list.clientHeight || height) - position) <= 1)));
     if (atBottom) setReading("end");
     else {
@@ -230,13 +290,15 @@ export function useVirtualizedTranscript(opts: UseVirtualizedTranscriptOptions) 
       setReading({ key: items[i]!.key, index: i, offset: y - padding - table.offsetOf(i), rowHeight: table.heightOf(i) });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [items, table, maxTop, height, padding]);
+  }, [items, table, maxTop, height, padding, clearInterrupted]);
 
   const pauseFollow = useCallback(() => {
     const list = listRef.current, inner = innerRef.current;
     if (reading || !list || items.length === 0) return;
     if (smoothTarget.current !== null) { smoothTarget.current = null; const c = list.scrollTop; list.scrollTop = c; }
-    interruptedTarget.current = null;
+    clearInterrupted();
+    followTarget.current = null;
+    lastFocus.current = undefined;
     if (start === 0 && end === items.length && inner) {
       const boxRect = list.getBoundingClientRect();
       if (boxRect.height > 0) {
@@ -251,27 +313,56 @@ export function useVirtualizedTranscript(opts: UseVirtualizedTranscriptOptions) 
       }
     }
     readAt(list.scrollTop);
-  }, [reading, items, start, end, padding, table, readAt]);
+  }, [reading, items, start, end, padding, table, readAt, clearInterrupted]);
 
-  const resumeFollow = useCallback(() => { interruptedTarget.current = null; smoothTarget.current = null; setReading(null); }, []);
-  const resetScroll = useCallback(() => { smoothTarget.current = null; interruptedTarget.current = null; lastTop.current = 0; if (listRef.current) listRef.current.scrollTop = 0; setReading(null); }, []);
+  const resumeFollow = useCallback(() => { clearInterrupted(); smoothTarget.current = null; lastFocus.current = undefined; setReading(null); }, [clearInterrupted]);
+  const resetScroll = useCallback(() => { clearInterrupted(); smoothTarget.current = null; followTarget.current = 0; lastFocus.current = undefined; lastTop.current = 0; if (listRef.current) listRef.current.scrollTop = 0; setReading(null); }, [clearInterrupted]);
 
   const onScroll = useCallback(() => {
     const list = listRef.current;
     if (!list) return;
-    const y = list.scrollTop, prev = lastTop.current, interrupted = interruptedTarget.current;
-    interruptedTarget.current = null; lastTop.current = y;
-    const target = smoothTarget.current;
-    if (target !== null && y >= Math.min(prev, target) - 1 && y <= Math.max(prev, target) + 1) {
-      if (Math.abs(y - target) < 0.5) smoothTarget.current = null;
-      return;
-    }
+    const y = list.scrollTop, prev = lastTop.current;
+    lastTop.current = y;
     const curW = measureInnerWidth ? (innerRef.current?.clientWidth || 0) : list.clientWidth > 0 ? Math.max(0, list.clientWidth - widthPad) : 0;
     const resizing = (viewport.measuredH > 0 && list.clientHeight > 0 && list.clientHeight !== viewport.measuredH) || (curW > 0 && Math.abs(curW - width) >= (quantizeWidth ? 4 : 1));
-    if (!resizing && interrupted !== null && !reading && Math.abs(y - interrupted) >= 1) { list.scrollTop = interrupted; lastTop.current = interrupted; return; }
-    if (Math.abs(y - prev) < 0.5 || resizing) return;
+
+    if (reading) {
+      if (Math.abs(y - prev) < 0.5 || resizing) return;
+      readAt(y);
+      return;
+    }
+
+    const smooth = smoothTarget.current;
+    if (smooth !== null && y >= Math.min(prev, smooth) - 1 && y <= Math.max(prev, smooth) + 1) {
+      if (nearTarget(y, smooth)) smoothTarget.current = null;
+      return;
+    }
+
+    const stableTarget = followTarget.current;
+    if (stableTarget !== null && nearTarget(y, stableTarget)) return;
+
+    if (resizing) return;
+
+    const interrupted = interruptedTarget.current;
+    if (interrupted !== null) {
+      if (Math.abs(y - interrupted) < 0.5) return;
+      if (focusIndex >= 0) {
+        const vp = list.clientHeight || height;
+        const nextRange = table.computeRange(Math.max(0, y - padding), vp, overscan);
+        if (focusIndex < nextRange.start || focusIndex >= nextRange.end) {
+          clearInterrupted();
+          readAt(y);
+          return;
+        }
+      }
+      list.scrollTop = interrupted;
+      lastTop.current = interrupted;
+      return;
+    }
+
+    if (Math.abs(y - prev) < 0.5) return;
     readAt(y);
-  }, [viewport.measuredH, width, measureInnerWidth, widthPad, quantizeWidth, reading, readAt]);
+  }, [viewport.measuredH, width, measureInnerWidth, widthPad, quantizeWidth, reading, readAt, focusIndex, height, table, padding, overscan, clearInterrupted]);
 
   const onPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     const list = e.currentTarget;

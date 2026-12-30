@@ -704,7 +704,7 @@ function renderResizingTranscript() {
       if (el === row) break;
       top += (el as HTMLElement).offsetHeight + 4;
     }
-    expect(top + row.offsetHeight / 2 - list.scrollTop).toBeCloseTo(size.height / 2);
+    expect(list.scrollTop).toBe(Math.round(top + (row.offsetHeight - size.height) / 2));
   };
   return { list, outer, active, size, notify, heights, expectCentered,
     measure: (...rows: HTMLElement[]) => act(() => measure(rows)) };
@@ -762,6 +762,232 @@ it("lets scrollbar input interrupt smooth follow before the next frame", ({ onTe
   expect(list.scrollTo).toHaveBeenCalled();
   fireEvent.pointerDown(list, { clientX: size.width + 3 });
   expect(screen.getByRole("button", { name: /Manual reading/ })).toBeTruthy();
+});
+
+it("resumes follow instantaneously with integer targets, survives ±1px settle frames, and keeps stable button layout", ({ onTestFinished }) => {
+  onTestFinished(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+  const { list, expectCentered } = renderResizingTranscript();
+  const scrollToMock = list.scrollTo as ReturnType<typeof vi.fn>;
+  scrollToMock.mockClear();
+
+  // Button reserves space for both labels via inline-grid with aria-hidden toggling.
+  const followBtn = screen.getByRole("button", { name: "Follow playback" });
+  expect(followBtn.className).toContain("inline-grid");
+  const spans = followBtn.querySelectorAll("span");
+  expect(spans).toHaveLength(2);
+  expect(spans[0]!.getAttribute("aria-hidden")).toBeNull();
+  expect(spans[1]!.getAttribute("aria-hidden")).toBe("true");
+
+  // 1. In-place pause and single-click resume stays in auto-follow without smooth scroll.
+  fireEvent.click(followBtn);
+  expect(screen.getByRole("button", { name: /Manual reading/ })).toBeTruthy();
+  expect(spans[0]!.getAttribute("aria-hidden")).toBe("true");
+  expect(spans[1]!.getAttribute("aria-hidden")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /Manual reading/ }));
+  expect(screen.getByRole("button", { name: "Follow playback" })).toBeTruthy();
+  expect(scrollToMock).not.toHaveBeenCalled();
+  expect(Number.isInteger(list.scrollTop)).toBe(true);
+  expectCentered();
+
+  // 2. Cue advancing while paused resumes via instant jump (no smooth animation),
+  //    then subsequent cue advances resume smooth scrolling with integer targets.
+  fireEvent.click(screen.getByRole("button", { name: "Follow playback" }));
+  act(() => usePlaybackTime.setState({ currentTime: 531 }));
+  scrollToMock.mockClear();
+  fireEvent.click(screen.getByRole("button", { name: /Manual reading/ }));
+  expect(screen.getByRole("button", { name: "Follow playback" })).toBeTruthy();
+  expect(scrollToMock).not.toHaveBeenCalled();
+  expect(Number.isInteger(list.scrollTop)).toBe(true);
+  expectCentered();
+
+  act(() => usePlaybackTime.setState({ currentTime: 532 }));
+  expect(scrollToMock).toHaveBeenCalledTimes(1);
+  const smoothCall = scrollToMock.mock.calls[0]![0] as { top: number; behavior: string };
+  expect(smoothCall.behavior).toBe("smooth");
+  expect(Number.isInteger(smoothCall.top)).toBe(true);
+
+  // 3. Pause during an in-flight smooth follow, then resume -> cancels old smooth & jumps instantly.
+  scrollToMock.mockClear();
+  fireEvent.click(screen.getByRole("button", { name: "Follow playback" }));
+  expect(screen.getByRole("button", { name: /Manual reading/ })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /Manual reading/ }));
+  expect(screen.getByRole("button", { name: "Follow playback" })).toBeTruthy();
+  expect(scrollToMock).not.toHaveBeenCalled();
+  expectCentered();
+
+  // 4. WebKit-style ±1px settle frames around target keep auto-follow;
+  //    consecutive same-direction native steps accumulating > 1px exit into manual reading.
+  const settled = list.scrollTop;
+  list.scrollTop = settled + 1;
+  fireEvent.scroll(list);
+  expect(screen.getByRole("button", { name: "Follow playback" })).toBeTruthy();
+  list.scrollTop = settled - 1;
+  fireEvent.scroll(list);
+  expect(screen.getByRole("button", { name: "Follow playback" })).toBeTruthy();
+
+  list.scrollTop = settled + 1;
+  fireEvent.scroll(list);
+  expect(screen.getByRole("button", { name: "Follow playback" })).toBeTruthy();
+  list.scrollTop = settled + 2;
+  fireEvent.scroll(list);
+  expect(screen.getByRole("button", { name: /Manual reading/ })).toBeTruthy();
+});
+
+it("protects interrupted smooth follow across receipts, multiple stale frames, and same-position writes, while honoring user input and expiry", ({ onTestFinished }) => {
+  onTestFinished(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+  let rafQueue: FrameRequestCallback[] = [];
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+    rafQueue.push(cb);
+    return rafQueue.length;
+  });
+  vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+  const flushRaf = () => {
+    const batch = rafQueue;
+    rafQueue = [];
+    for (const cb of batch) cb(performance.now());
+  };
+
+  const { list, size, notify, expectCentered } = renderResizingTranscript();
+  const scrollToMock = list.scrollTo as ReturnType<typeof vi.fn>;
+
+  // Start smooth follow to cue 531, then interrupt via resize.
+  act(() => usePlaybackTime.setState({ currentTime: 531 }));
+  expect(scrollToMock).toHaveBeenCalledWith(expect.objectContaining({ behavior: "smooth" }));
+  size.height = 300;
+  notify();
+  expectCentered();
+  const targetAfterResize = list.scrollTop;
+
+  // Same-position receipt must NOT consume protection; multiple subsequent stale frames stay corrected.
+  fireEvent.scroll(list);
+  list.scrollTop = targetAfterResize + 20;
+  fireEvent.scroll(list);
+  expect(list.scrollTop).toBe(targetAfterResize);
+  list.scrollTop = targetAfterResize + 35;
+  fireEvent.scroll(list);
+  expect(list.scrollTop).toBe(targetAfterResize);
+  expect(screen.getByRole("button", { name: "Follow playback" })).toBeTruthy();
+
+  // After two rAFs expire, protection ends and an unexplained scroll exits auto-follow.
+  act(() => { flushRaf(); flushRaf(); });
+  list.scrollTop = targetAfterResize + 20;
+  fireEvent.scroll(list);
+  expect(screen.getByRole("button", { name: /Manual reading/ })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /Manual reading/ }));
+  expect(screen.getByRole("button", { name: "Follow playback" })).toBeTruthy();
+
+  // Interruption where before === list.scrollTop still arms protection (e.g. target unchanged/restored).
+  scrollToMock.mockClear();
+  const beforePos = list.scrollTop;
+  act(() => usePlaybackTime.setState({ currentTime: 532 }));
+  expect(scrollToMock).toHaveBeenCalledWith(expect.objectContaining({ behavior: "smooth" }));
+  // Force a height tweak that maps cue 532's rounded target back to beforePos while list.scrollTop === beforePos.
+  size.height = 300 + (beforePos - list.scrollTop) * 2 + 78;
+  notify();
+  const interruptedPos = list.scrollTop;
+  expect(interruptedPos).toBe(beforePos);
+  list.scrollTop = interruptedPos + 15;
+  fireEvent.scroll(list);
+  expect(list.scrollTop).toBe(interruptedPos);
+  expect(screen.getByRole("button", { name: "Follow playback" })).toBeTruthy();
+
+  // Large native scrollbar drag (no pointerdown, outside active cue's virtual range) exits follow immediately.
+  list.scrollTop = 100;
+  fireEvent.scroll(list);
+  expect(screen.getByRole("button", { name: /Manual reading/ })).toBeTruthy();
+
+  // Explicit user input (wheel / keyDown / scrollbar pointerDown) revokes protection immediately.
+  fireEvent.click(screen.getByRole("button", { name: /Manual reading/ }));
+  act(() => usePlaybackTime.setState({ currentTime: 533 }));
+  size.height = 420;
+  notify();
+  fireEvent.wheel(list);
+  expect(screen.getByRole("button", { name: /Manual reading/ })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: /Manual reading/ }));
+  act(() => usePlaybackTime.setState({ currentTime: 534 }));
+  size.height = 360;
+  notify();
+  fireEvent.keyDown(list, { key: "ArrowDown" });
+  expect(screen.getByRole("button", { name: /Manual reading/ })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: /Manual reading/ }));
+  act(() => usePlaybackTime.setState({ currentTime: 535 }));
+  size.height = 400;
+  notify();
+  fireEvent.pointerDown(list, { clientX: size.width + 3 });
+  expect(screen.getByRole("button", { name: /Manual reading/ })).toBeTruthy();
+});
+
+it("handles unvirtualized short lists, fractional 0.5px targets, and boundary clamping on resume", ({ onTestFinished }) => {
+  onTestFinished(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+  const ep: PodcastEpisodeDetail = {
+    id: "ep-short-resume", feedId: "f-1", title: "Short Ep", description: "", url: "https://example.test/s.mp3",
+    positionMs: 0, durationMs: 30_000, completed: false, sourceOrder: 0, feedTitle: "Show", feedAuthor: "Host",
+    feedImage: "", saved: false, queued: false, inInbox: false, offlineAvailable: false,
+  };
+  const cues = Array.from({ length: 8 }, (_, i) => ({
+    startMs: i * 2000, endMs: (i + 1) * 2000, text: `Short line ${i}`,
+  }));
+  useSettings.setState({ value: { ...defaultSettings, subtitleFontSize: 14 }, ready: true });
+  usePlaybackTime.setState({ currentTime: 6.5, duration: 30 });
+  usePodcast.setState({
+    transcriptEpisodeId: ep.id, transcript: cues, transcriptSource: "local-asr", transcriptComplete: true,
+    transcriptLoading: false, transcriptError: "", subtitleJob: null, loadChapters: vi.fn(), loadBookmarks: vi.fn(),
+  });
+  useRadio.setState({
+    mediaKind: "podcast", station: null, episode: ep, playState: "playing",
+    podcastEphemeral: false, nowPlayingOpen: true, nowPlayingTab: "subtitles", seekPodcast: vi.fn(),
+  });
+
+  // Odd row height (35.5) and even viewport (120) produce an exact .5 fractional target before rounding.
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this.hasAttribute("data-subtitle-list")) {
+      return { top: 0, bottom: 120, left: 0, right: 400, width: 400, height: 120, x: 0, y: 0, toJSON: () => ({}) };
+    }
+    if (this.hasAttribute("data-cue-key")) {
+      return { top: 10, bottom: 45.5, left: 0, right: 400, width: 400, height: 35.5, x: 0, y: 10, toJSON: () => ({}) };
+    }
+    return { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) };
+  });
+
+  const { container } = render(<NowPlayingLayer />);
+  const list = container.querySelector<HTMLDivElement>("[data-subtitle-list]")!;
+  Object.defineProperty(list, "clientHeight", { configurable: true, get: () => 120 });
+  Object.defineProperty(list, "clientWidth", { configurable: true, get: () => 400 });
+  const scrollToMock = vi.fn();
+  list.scrollTo = scrollToMock;
+
+  // Pause on short unvirtualized list (enters domOffset branch), advance cue, then resume -> instant jump.
+  fireEvent.click(screen.getByRole("button", { name: "Follow playback" }));
+  expect(screen.getByRole("button", { name: /Manual reading/ })).toBeTruthy();
+  act(() => usePlaybackTime.setState({ currentTime: 8.5 }));
+  scrollToMock.mockClear();
+  fireEvent.click(screen.getByRole("button", { name: /Manual reading/ }));
+  expect(screen.getByRole("button", { name: "Follow playback" })).toBeTruthy();
+  expect(scrollToMock).not.toHaveBeenCalled();
+  expect(Number.isInteger(list.scrollTop)).toBe(true);
+
+  // Subsequent cue change smooth-scrolls to an integer target (never hanging on .5) and absorbs target + 1px.
+  act(() => usePlaybackTime.setState({ currentTime: 10.5 }));
+  expect(scrollToMock).toHaveBeenCalledTimes(1);
+  const { top } = scrollToMock.mock.calls[0]![0] as { top: number };
+  expect(Number.isInteger(top)).toBe(true);
+  list.scrollTop = top;
+  fireEvent.scroll(list);
+  list.scrollTop = top + 1;
+  fireEvent.scroll(list);
+  expect(screen.getByRole("button", { name: "Follow playback" })).toBeTruthy();
+
+  // Start/end clamping and search with no focus stay in follow mode cleanly.
+  act(() => usePlaybackTime.setState({ currentTime: 0.2 }));
+  expect(list.scrollTop).toBe(0);
+  expect(screen.getByRole("button", { name: "Follow playback" })).toBeTruthy();
+  act(() => usePlaybackTime.setState({ currentTime: 15.5 }));
+  expect(screen.getByRole("button", { name: "Follow playback" })).toBeTruthy();
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Short line 2" } });
+  expect(list.scrollTop).toBe(0);
+  expect(screen.getByRole("button", { name: "Follow playback" })).toBeTruthy();
 });
 
 it("virtualizes long variable-height subtitle lists without querySelectorAll on manual scroll and preserves jump, search, prepend, and font reflow", async () => {

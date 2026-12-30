@@ -523,4 +523,40 @@ describe("ZenMode", () => {
     expect(container.querySelectorAll("[data-word-state]").length).toBe(0);
     expect(screen.getByText("Hello world")).toBeTruthy();
   });
+
+  it("jumps instantaneously on Zen resume and cue click while keeping smooth playback transitions and ±1px settle tolerance", ({ onTestFinished }) => {
+    onTestFinished(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+    const { list, centered } = renderTranscript();
+    const scrollToMock = vi.fn();
+    list.scrollTo = scrollToMock;
+
+    // Normal cue advance while following uses smooth scroll with an integer target.
+    act(() => usePlaybackTime.setState({ currentTime: 5001 }));
+    expect(scrollToMock).toHaveBeenCalledTimes(1);
+    const firstSmooth = scrollToMock.mock.calls[0]![0] as { top: number; behavior: string };
+    expect(firstSmooth.behavior).toBe("smooth");
+    expect(Number.isInteger(firstSmooth.top)).toBe(true);
+    list.scrollTop = firstSmooth.top;
+    fireEvent.scroll(list);
+    list.scrollTop = firstSmooth.top + 1;
+    fireEvent.scroll(list);
+    expect(screen.queryByRole("button", { name: "Back to current" })).toBeNull();
+
+    // Entering manual reading and clicking "Back to current" jumps instantaneously without smooth scroll.
+    fireEvent.wheel(list);
+    expect(screen.getByRole("button", { name: "Back to current" })).toBeTruthy();
+    act(() => usePlaybackTime.setState({ currentTime: 5002 }));
+    scrollToMock.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Back to current" }));
+    expect(screen.queryByRole("button", { name: "Back to current" })).toBeNull();
+    expect(scrollToMock).not.toHaveBeenCalled();
+    centered("Line 5002");
+
+    // Clicking a cue row while paused seeks and restores auto-follow without smooth resume bounce.
+    fireEvent.wheel(list);
+    expect(screen.getByRole("button", { name: "Back to current" })).toBeTruthy();
+    fireEvent.click(screen.getByText("Line 5003").closest("button")!);
+    expect(seekSpy).toHaveBeenCalledWith(5003);
+    expect(screen.queryByRole("button", { name: "Back to current" })).toBeNull();
+  });
 });

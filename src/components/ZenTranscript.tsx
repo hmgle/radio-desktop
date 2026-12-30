@@ -74,7 +74,7 @@ export const ZenTranscript = memo(function ZenTranscript({
   const { listRef, innerRef, rowRef, range, padding, isFollowing, resumeFollow, listProps } = useVirtualizedTranscript({
     items, activeSet: active, focusIndex: focus, gap: 16, getPaddingY: getZenPaddingY, fallbackWidth: 768, fallbackHeight: 480,
     measureInnerWidth: true, layoutKey: `${basePx}|${inactivePx}|${fontStack}|${showTimestamps}`, highlightChangesHeight: true,
-    estimateRow, translationMode, translationEntries, roundTarget: true, keyboardMode: "window",
+    estimateRow, translationMode, translationEntries, keyboardMode: "window",
   });
 
   const select = useCallback((startMs: number) => { seekPodcast(startMs / 1000); resumeFollow(); }, [seekPodcast, resumeFollow]);
