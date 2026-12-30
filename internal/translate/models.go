@@ -2,13 +2,10 @@ package translate
 
 import (
 	"context"
-	"crypto/sha256"
 	_ "embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -29,7 +26,7 @@ var embeddedManifest []byte
 const (
 	downloadStallTimeout = 25 * time.Second
 	maxDownloadAttempts  = 3
-	maxDecompressSlack   = 1024 // guard against corrupted/trailing bytes beyond expected size
+	maxDecompressSlack   = 1024
 )
 
 var (
@@ -37,7 +34,6 @@ var (
 	manifestData []ModelSpec
 )
 
-// Manifest returns a deep copy of the embedded translation model manifest.
 func Manifest() []ModelSpec {
 	manifestOnce.Do(func() {
 		if err := json.Unmarshal(embeddedManifest, &manifestData); err != nil {
@@ -46,17 +42,16 @@ func Manifest() []ModelSpec {
 	})
 	out := make([]ModelSpec, len(manifestData))
 	for i, m := range manifestData {
-		files := make([]ModelFile, len(m.Files))
-		copy(files, m.Files)
-		m.Files = files
+		m.Files = append([]ModelFile(nil), m.Files...)
 		out[i] = m
 	}
 	return out
 }
 
-// LookupSpec returns the embedded ModelSpec for packID.
-func LookupSpec(packID string) (ModelSpec, error) {
-	for _, spec := range Manifest() {
+func LookupSpec(packID string) (ModelSpec, error) { return findSpec(Manifest(), packID) }
+
+func findSpec(specs []ModelSpec, packID string) (ModelSpec, error) {
+	for _, spec := range specs {
 		if spec.ID == packID {
 			return spec, nil
 		}
@@ -64,26 +59,21 @@ func LookupSpec(packID string) (ModelSpec, error) {
 	return ModelSpec{}, fmt.Errorf("%w: %s", ErrModel, packID)
 }
 
-// RootDir returns <dataDir>/translation.
 func RootDir(dataDir string) string { return filepath.Join(dataDir, "translation") }
-
-// ModelDir returns <dataDir>/translation/models/<packID>.
 func ModelDir(dataDir, packID string) string {
 	return filepath.Join(RootDir(dataDir), "models", packID)
 }
-
-// StagingDir returns <dataDir>/translation/.staging.
 func StagingDir(dataDir string) string { return filepath.Join(RootDir(dataDir), ".staging") }
+func modelFilePath(dataDir, packID, rel string) string {
+	return filepath.Join(ModelDir(dataDir, packID), filepath.FromSlash(rel))
+}
 
-// Manager coordinates translation model installation, verification, removal,
-// diagnostics, and worker lifecycle.
 type Manager struct {
 	mu      sync.Mutex
 	worker  *Worker
-	specsFn func() []ModelSpec // test hook; defaults to Manifest
+	specsFn func() []ModelSpec
 }
 
-// NewManager creates a Manager.
 func NewManager() *Manager { return &Manager{} }
 
 func (m *Manager) specs() []ModelSpec {
@@ -93,20 +83,8 @@ func (m *Manager) specs() []ModelSpec {
 	return Manifest()
 }
 
-func (m *Manager) lookupSpec(packID string) (ModelSpec, error) {
-	for _, spec := range m.specs() {
-		if spec.ID == packID {
-			return spec, nil
-		}
-	}
-	return ModelSpec{}, fmt.Errorf("%w: %s", ErrModel, packID)
-}
+func (m *Manager) lookupSpec(packID string) (ModelSpec, error) { return findSpec(m.specs(), packID) }
 
-func modelFilePath(dataDir, packID, rel string) string {
-	return filepath.Join(ModelDir(dataDir, packID), filepath.FromSlash(rel))
-}
-
-// ModelPresent reports whether all files for packID exist with expected sizes.
 func (m *Manager) ModelPresent(cfg Config, packID string) bool {
 	spec, err := m.lookupSpec(packID)
 	return err == nil && specPresent(cfg.DataDir, spec)
@@ -117,16 +95,13 @@ func specPresent(dataDir string, spec ModelSpec) bool {
 		return false
 	}
 	for _, f := range spec.Files {
-		ok, err := media.FilePresent(modelFilePath(dataDir, spec.ID, f.Path), f.Size)
-		if err != nil || !ok {
+		if ok, err := media.FilePresent(modelFilePath(dataDir, spec.ID, f.Path), f.Size); err != nil || !ok {
 			return false
 		}
 	}
 	return true
 }
 
-// ModelPaths resolves (modelPath, srcVocabPath, trgVocabPath) for an installed
-// full-vocab pack. For shared-vocab packs (zh-en), srcVocabPath == trgVocabPath.
 func (m *Manager) ModelPaths(cfg Config, packID string) (modelPath, srcVocabPath, trgVocabPath string, err error) {
 	spec, err := m.lookupSpec(packID)
 	if err != nil {
@@ -151,59 +126,39 @@ func (m *Manager) ModelPaths(cfg Config, packID string) (modelPath, srcVocabPath
 	if modelPath == "" || srcVocabPath == "" || trgVocabPath == "" {
 		return "", "", "", fmt.Errorf("%w: incomplete manifest roles for %s", ErrModel, packID)
 	}
-	return modelPath, srcVocabPath, trgVocabPath, nil
+	return
 }
 
-// ListModels returns metadata and local installation status for all packs.
 func (m *Manager) ListModels(cfg Config) ([]ModelInfo, error) {
 	cfg = cfg.normalized()
 	specs := m.specs()
 	out := make([]ModelInfo, 0, len(specs))
-	for _, spec := range specs {
-		var dlBytes, instBytes int64
-		for _, f := range spec.Files {
-			dlBytes += f.CompressedSize
-			instBytes += f.Size
+	for _, s := range specs {
+		var dl, inst int64
+		for _, f := range s.Files {
+			dl += f.CompressedSize
+			inst += f.Size
 		}
 		out = append(out, ModelInfo{
-			ID:             spec.ID,
-			Version:        spec.Version,
-			Architecture:   spec.Architecture,
-			SourceLanguage: spec.SourceLanguage,
-			TargetLanguage: spec.TargetLanguage,
-			VocabMode:      spec.VocabMode,
-			DownloadBytes:  dlBytes,
-			InstalledBytes: instBytes,
-			License:        spec.License,
-			LicenseURL:     spec.LicenseURL,
-			Provenance:     spec.Provenance,
-			Present:        specPresent(cfg.DataDir, spec),
+			s.ID, s.Version, s.Architecture, s.SourceLanguage, s.TargetLanguage, s.VocabMode,
+			dl, inst, s.License, s.LicenseURL, s.Provenance, specPresent(cfg.DataDir, s),
 		})
 	}
 	return out, nil
 }
 
-// Doctor inspects worker availability/SIMD backend and installed model packs.
 func (m *Manager) Doctor(ctx context.Context, cfg Config) DoctorReport {
 	cfg = cfg.normalized()
-	rep := DoctorReport{
-		Platform: runtime.GOOS + "/" + runtime.GOARCH,
-		EnZhOK:   m.ModelPresent(cfg, PackEnZh),
-		ZhEnOK:   m.ModelPresent(cfg, PackZhEn),
-	}
+	rep := DoctorReport{Platform: runtime.GOOS + "/" + runtime.GOARCH, EnZhOK: m.ModelPresent(cfg, PackEnZh), ZhEnOK: m.ModelPresent(cfg, PackZhEn)}
 	sel, err := selectWorkerBinary(ctx)
 	if err != nil {
 		rep.WorkerDetail = err.Error()
 		return rep
 	}
-	rep.WorkerOK = true
-	rep.WorkerBackend = sel.backend
-	rep.WorkerSIMD = sel.simd
-	rep.Ready = rep.WorkerOK && (rep.EnZhOK || rep.ZhEnOK)
+	rep.WorkerOK, rep.WorkerBackend, rep.WorkerSIMD, rep.Ready = true, sel.backend, sel.simd, rep.EnZhOK || rep.ZhEnOK
 	return rep
 }
 
-// VerifyModel performs full SHA-256 verification of every installed file in packID.
 func (m *Manager) VerifyModel(ctx context.Context, cfg Config, packID string) error {
 	cfg = cfg.normalized()
 	spec, err := m.lookupSpec(packID)
@@ -214,16 +169,13 @@ func (m *Manager) VerifyModel(ctx context.Context, cfg Config, packID string) er
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		p := modelFilePath(cfg.DataDir, spec.ID, f.Path)
-		if err := media.VerifyFileSHA256(ctx, p, f.Size, f.SHA256); err != nil {
+		if err := media.VerifyFileSHA256(ctx, modelFilePath(cfg.DataDir, spec.ID, f.Path), f.Size, f.SHA256); err != nil {
 			return fmt.Errorf("%w: %s (%v)", ErrIntegrity, f.Path, err)
 		}
 	}
 	return nil
 }
 
-// InstallModel downloads, decompresses, double-verifies (compressed + decompressed
-// SHA-256 and exact byte sizes), and atomically installs all files for packID.
 func (m *Manager) InstallModel(ctx context.Context, cfg Config, packID string, emit func(TaskProgress)) error {
 	cfg = cfg.normalized()
 	if err := ValidateMirror(cfg.ModelMirror); err != nil {
@@ -233,35 +185,22 @@ func (m *Manager) InstallModel(ctx context.Context, cfg Config, packID string, e
 	if err != nil {
 		return err
 	}
-
-	destDir := ModelDir(cfg.DataDir, spec.ID)
-	stageDir := filepath.Join(StagingDir(cfg.DataDir), spec.ID)
+	destDir, stageDir := ModelDir(cfg.DataDir, spec.ID), filepath.Join(StagingDir(cfg.DataDir), spec.ID)
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(stageDir, 0o755); err != nil {
 		return err
 	}
-
-	var totalBytes int64
+	var totalBytes, completedBytes int64
 	for _, f := range spec.Files {
 		totalBytes += f.CompressedSize
 	}
 	report := func(stage, file string, done int64) {
 		if emit != nil {
-			emit(TaskProgress{
-				Kind:       "model-install",
-				PackID:     spec.ID,
-				Stage:      stage,
-				File:       file,
-				DoneBytes:  done,
-				TotalBytes: totalBytes,
-				Running:    true,
-			})
+			emit(TaskProgress{Kind: "model-install", PackID: spec.ID, Stage: stage, File: file, DoneBytes: done, TotalBytes: totalBytes, Running: true})
 		}
 	}
-
-	var completedBytes int64
 	client := media.DownloadHTTPClient(cfg.Transport)
 
 	for _, f := range spec.Files {
@@ -274,37 +213,28 @@ func (m *Manager) InstallModel(ctx context.Context, cfg Config, packID string, e
 			report("verifying", f.Path, completedBytes)
 			continue
 		}
-
 		partPath := filepath.Join(stageDir, f.Path+".zst.part")
 		urls := candidateURLs(f.URL, cfg.ModelMirror)
 		var dlErr error
 		for i, targetURL := range urls {
-			dlErr = downloadWithResume(ctx, client, cfg.UserAgent, targetURL, partPath, f.CompressedSize, func(fileDone int64) {
-				report("downloading", f.Path, completedBytes+fileDone)
+			dlErr = downloadWithResume(ctx, client, cfg.UserAgent, targetURL, partPath, f.CompressedSize, func(done int64) {
+				report("downloading", f.Path, completedBytes+done)
 			})
 			if dlErr == nil {
-				if verr := media.VerifyFileSHA256(ctx, partPath, f.CompressedSize, f.CompressedSHA256); verr != nil {
-					_ = os.Remove(partPath)
-					dlErr = fmt.Errorf("%w: compressed %s mismatch", ErrIntegrity, f.Path)
-					if i+1 < len(urls) {
-						continue
-					}
-					return dlErr
+				if media.VerifyFileSHA256(ctx, partPath, f.CompressedSize, f.CompressedSHA256) == nil {
+					break
 				}
-				break
-			}
-			if errors.Is(dlErr, context.Canceled) || errors.Is(dlErr, context.DeadlineExceeded) {
-				return dlErr
-			}
-			if i+1 < len(urls) {
 				_ = os.Remove(partPath)
-				continue
+				dlErr = fmt.Errorf("%w: compressed %s mismatch", ErrIntegrity, f.Path)
+			} else if errors.Is(dlErr, context.Canceled) || errors.Is(dlErr, context.DeadlineExceeded) {
+				return dlErr
+			} else if i+1 < len(urls) {
+				_ = os.Remove(partPath)
 			}
 		}
 		if dlErr != nil {
 			return dlErr
 		}
-
 		completedBytes += f.CompressedSize
 		report("extracting", f.Path, completedBytes)
 		tmpOut := finalPath + ".tmp"
@@ -324,14 +254,12 @@ func (m *Manager) InstallModel(ctx context.Context, cfg Config, packID string, e
 	return nil
 }
 
-// RemoveModel deletes local model files and staging artifacts for packID.
 func (m *Manager) RemoveModel(cfg Config, packID string) (bool, error) {
 	cfg = cfg.normalized()
 	if _, err := m.lookupSpec(packID); err != nil {
 		return false, err
 	}
 	m.UnloadIfLoaded(packID)
-
 	changed := false
 	for _, dir := range []string{ModelDir(cfg.DataDir, packID), filepath.Join(StagingDir(cfg.DataDir), packID)} {
 		if _, err := os.Stat(dir); err == nil {
@@ -344,7 +272,6 @@ func (m *Manager) RemoveModel(cfg Config, packID string) (bool, error) {
 	return changed, nil
 }
 
-// StorageUsage scans <dataDir>/translation without acquiring exclusive locks.
 func (m *Manager) StorageUsage(cfg Config) StorageUsage {
 	cfg = cfg.normalized()
 	u := StorageUsage{
@@ -366,48 +293,27 @@ func candidateURLs(primary, mirror string) []string {
 	if mirror == "" {
 		return []string{primary}
 	}
-	rewritten := rewriteMirrorURL(primary, mirror)
-	if rewritten == "" || rewritten == primary {
+	u, err1 := url.Parse(primary)
+	mu, err2 := url.Parse(mirror)
+	if err1 != nil || err2 != nil || mu.Host == "" {
+		return []string{primary}
+	}
+	rewritten := mirror + "/" + filepath.Base(u.Path)
+	if strings.EqualFold(u.Host, "huggingface.co") {
+		mu.Path = strings.TrimRight(mu.Path, "/") + u.Path
+		rewritten = mu.String()
+	}
+	if rewritten == primary {
 		return []string{primary}
 	}
 	return []string{rewritten, primary}
 }
 
-func rewriteMirrorURL(primary, mirror string) string {
-	u, err := url.Parse(primary)
-	if err != nil {
-		return ""
-	}
-	mu, err := url.Parse(mirror)
-	if err != nil || mu.Host == "" {
-		return ""
-	}
-	if strings.EqualFold(u.Host, "huggingface.co") {
-		mu.Path = strings.TrimRight(mu.Path, "/") + u.Path
-		return mu.String()
-	}
-	return strings.TrimRight(mirror, "/") + "/" + filepath.Base(u.Path)
-}
-
-func downloadWithResume(
-	ctx context.Context,
-	client *http.Client,
-	userAgent, rawURL, partPath string,
-	expectedSize int64,
-	onProgress func(done int64),
-) error {
+func downloadWithResume(ctx context.Context, client *http.Client, userAgent, rawURL, partPath string, expectedSize int64, onProgress func(int64)) error {
 	_, err := media.DownloadResumable(ctx, media.DownloadConfig{
-		Client:          client,
-		UserAgent:       userAgent,
-		URL:             rawURL,
-		PartPath:        partPath,
-		ExpectedSize:    expectedSize,
-		StallTimeout:    downloadStallTimeout,
-		MaxAttempts:     maxDownloadAttempts,
-		ProgressMinStep: 100 * time.Millisecond,
-		ErrTimeout:      ErrTimeout,
-		ErrIntegrity:    ErrIntegrity,
-		OnProgress:      onProgress,
+		Client: client, UserAgent: userAgent, URL: rawURL, PartPath: partPath,
+		ExpectedSize: expectedSize, StallTimeout: downloadStallTimeout, MaxAttempts: maxDownloadAttempts,
+		ProgressMinStep: 100 * time.Millisecond, ErrTimeout: ErrTimeout, ErrIntegrity: ErrIntegrity, OnProgress: onProgress,
 	})
 	return err
 }
@@ -418,50 +324,10 @@ func decompressZstdAndVerify(ctx context.Context, srcPath, dstPath string, expec
 		return err
 	}
 	defer in.Close()
-
 	dec, err := zstd.NewReader(in, zstd.WithDecoderConcurrency(1))
 	if err != nil {
 		return err
 	}
 	defer dec.Close()
-
-	out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-
-	h := sha256.New()
-	mw := io.MultiWriter(out, h)
-	limit := expectedSize + maxDecompressSlack
-	var written int64
-	buf := make([]byte, 128*1024)
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		n, rerr := dec.Read(buf)
-		if n > 0 {
-			written += int64(n)
-			if expectedSize > 0 && written > limit {
-				return errors.New("decompressed stream exceeded expected size")
-			}
-			if _, werr := mw.Write(buf[:n]); werr != nil {
-				return werr
-			}
-		}
-		if rerr != nil {
-			if errors.Is(rerr, io.EOF) {
-				break
-			}
-			return rerr
-		}
-	}
-	if expectedSize > 0 && written != expectedSize {
-		return fmt.Errorf("decompressed size %d != expected %d", written, expectedSize)
-	}
-	if !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), expectedHex) {
-		return errors.New("decompressed sha256 mismatch")
-	}
-	return out.Sync()
+	return media.CopyVerified(ctx, dec, dstPath, 0o644, expectedSize, maxDecompressSlack, expectedHex)
 }

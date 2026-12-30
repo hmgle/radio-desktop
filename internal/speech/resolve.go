@@ -8,28 +8,21 @@ import (
 	"strings"
 )
 
-// ResolvedFFmpegPath returns the executable to run for decoding and diagnostics.
-// A blank setting uses the default command name "ffmpeg".
 func (c Config) ResolvedFFmpegPath() string {
 	bin := strings.TrimSpace(c.FfmpegPath)
 	if bin == "" {
 		bin = "ffmpeg"
 	}
-	return resolveToolPath(bin)
-}
-
-func resolveToolPath(bin string) string {
 	home, _ := os.UserHomeDir()
 	return resolveToolPathWith(bin, runtime.GOOS, home, os.Getenv, exec.LookPath)
 }
 
 func resolveToolPathWith(bin, goos, home string, getenv func(string) string, lookPath func(string) (string, error)) string {
-	bin = strings.TrimSpace(bin)
+	bin, home = strings.TrimSpace(bin), strings.TrimSpace(home)
 	if bin == "" {
 		return ""
 	}
 	explicit := hasPathSeparator(bin, goos)
-	home = strings.TrimSpace(home)
 	if isAbsForOS(home, goos) {
 		if bin == "~" {
 			bin = home
@@ -51,18 +44,18 @@ func resolveToolPathWith(bin, goos, home string, getenv func(string) string, loo
 	return bin
 }
 
+func isASCIILetter(b byte) bool { return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
 func hasPathSeparator(p, goos string) bool {
-	return strings.ContainsRune(p, '/') || (goos == "windows" && (strings.ContainsRune(p, '\\') ||
-		(len(p) >= 2 && p[1] == ':' && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')))))
+	return strings.ContainsRune(p, '/') || (goos == "windows" && (strings.ContainsRune(p, '\\') || (len(p) >= 2 && p[1] == ':' && isASCIILetter(p[0]))))
 }
 
 func isAbsForOS(p, goos string) bool {
-	if goos == "windows" {
-		return strings.HasPrefix(p, `\\`) || strings.HasPrefix(p, `//`) ||
-			(len(p) >= 3 && p[1] == ':' && (p[2] == '\\' || p[2] == '/') &&
-				((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')))
+	if goos != "windows" {
+		return strings.HasPrefix(p, "/")
 	}
-	return strings.HasPrefix(p, "/")
+	return strings.HasPrefix(p, `\\`) || strings.HasPrefix(p, `//`) ||
+		(len(p) >= 3 && p[1] == ':' && (p[2] == '\\' || p[2] == '/') && isASCIILetter(p[0]))
 }
 
 func joinForOS(goos string, parts ...string) string {
@@ -109,7 +102,6 @@ func commonToolDirs(goos, home string, getenv func(string) string) []string {
 			out = append(out, dir)
 		}
 	}
-
 	if goos == "windows" {
 		add(home, ".local", "bin")
 		add(getenv("LOCALAPPDATA"), "Microsoft", "WinGet", "Links")
@@ -120,14 +112,12 @@ func commonToolDirs(goos, home string, getenv func(string) string) []string {
 	add(getenv("XDG_BIN_HOME"))
 	add(home, ".local", "bin")
 	add(home, "bin")
+	extra := []string{"/usr/local/bin", "/usr/local/sbin", "/home/linuxbrew/.linuxbrew/bin", "/snap/bin"}
 	if goos == "darwin" {
-		for _, d := range []string{"/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/local/sbin", "/opt/local/bin", "/opt/local/sbin", "/run/current-system/sw/bin"} {
-			add(d)
-		}
-	} else {
-		for _, d := range []string{"/usr/local/bin", "/usr/local/sbin", "/home/linuxbrew/.linuxbrew/bin", "/snap/bin"} {
-			add(d)
-		}
+		extra = []string{"/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/local/sbin", "/opt/local/bin", "/opt/local/sbin", "/run/current-system/sw/bin"}
+	}
+	for _, d := range extra {
+		add(d)
 	}
 	add(home, ".nix-profile", "bin")
 	for _, d := range []string{"/nix/var/nix/profiles/default/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"} {

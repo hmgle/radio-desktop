@@ -19,21 +19,18 @@ import (
 )
 
 const (
-	rangeBlockSize     = 64 * 1024  // 64 KiB cache block
-	rangeReadAhead     = 256 * 1024 // 256 KiB per HTTP Range fetch
-	rangeMaxBlocks     = 128        // up to 8 MiB cached in memory
-	maxNoRangeSpoolLen = 256 << 20  // 256 MiB cap for non-Range server temp spool
+	rangeBlockSize     = 64 * 1024
+	rangeReadAhead     = 256 * 1024
+	rangeMaxBlocks     = 128
+	maxNoRangeSpoolLen = 256 << 20
 	httpMediaTimeout   = 20 * time.Second
 )
 
-// httpMediaReadTimeout bounds idle body reads so stalled HTTP media streams
-// cannot hang indefinitely after headers arrive. Tests may override it.
-var httpMediaReadTimeout = 20 * time.Second
-
 var (
-	errNeedsFFmpeg  = errors.New("audio format requires ffmpeg fallback")
-	errHTTPStatus   = errors.New("unexpected media HTTP status")
-	errMediaNetwork = errors.New("media network error")
+	httpMediaReadTimeout = 20 * time.Second
+	errNeedsFFmpeg       = errors.New("audio format requires ffmpeg fallback")
+	errHTTPStatus        = errors.New("unexpected media HTTP status")
+	errMediaNetwork      = errors.New("media network error")
 )
 
 type mediaNetworkError struct {
@@ -45,6 +42,13 @@ func (e *mediaNetworkError) Error() string        { return e.msg }
 func (e *mediaNetworkError) Unwrap() error        { return e.err }
 func (e *mediaNetworkError) Is(target error) bool { return target == errMediaNetwork }
 
+func ctxErr(ctx context.Context, err error) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
+}
+
 func wrapMediaNetworkErr(op string, err error) error {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, errMediaNetwork) || errors.Is(err, errHTTPStatus) || errors.Is(err, errNeedsFFmpeg) {
@@ -55,9 +59,62 @@ func wrapMediaNetworkErr(op string, err error) error {
 		detail = "network error"
 	}
 	if op != "" {
-		return &mediaNetworkError{msg: op + ": " + detail, err: err}
+		detail = op + ": " + detail
 	}
-	return &mediaNetworkError{msg: detail, err: err}
+	return &mediaNetworkError{detail, err}
+}
+
+func closeResp(body io.ReadCloser, cancel context.CancelFunc, wd *media.BodyWatchdog) {
+	if wd != nil {
+		wd.Close()
+	}
+	if cancel != nil {
+		cancel()
+	}
+	if body != nil {
+		_ = body.Close()
+	}
+}
+
+func newMediaWatchdog(body io.ReadCloser, cancel context.CancelFunc) *media.BodyWatchdog {
+	return media.NewBodyWatchdog(body, cancel, httpMediaReadTimeout, wrapMediaNetworkErr("media read timed out", ErrTimeout))
+}
+
+type watchedBody struct {
+	mu     sync.Mutex
+	body   io.ReadCloser
+	cancel context.CancelFunc
+	wd     *media.BodyWatchdog
+	closed bool
+}
+
+func (w *watchedBody) set(body io.ReadCloser, cancel context.CancelFunc, wd *media.BodyWatchdog) bool {
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		closeResp(body, cancel, wd)
+		return false
+	}
+	w.body, w.cancel, w.wd = body, cancel, wd
+	w.mu.Unlock()
+	return true
+}
+
+func (w *watchedBody) watchdog() *media.BodyWatchdog { w.mu.Lock(); defer w.mu.Unlock(); return w.wd }
+
+func (w *watchedBody) close(permanent, keepWD bool) {
+	w.mu.Lock()
+	if permanent {
+		w.closed = true
+	}
+	b, c, wd := w.body, w.cancel, w.wd
+	if !keepWD {
+		w.body, w.cancel, w.wd = nil, nil, nil
+	} else {
+		wd = nil
+	}
+	w.mu.Unlock()
+	closeResp(b, c, wd)
 }
 
 type rangeBlock struct {
@@ -65,72 +122,46 @@ type rangeBlock struct {
 	tick uint64
 }
 
-// mediaStream is a sequential byte stream over an httpRangeReader that supports
-// per-window context updates, immediate cancellation, and sticky transport errors.
-type mediaStream interface {
-	io.ReadCloser
-	SetContext(ctx context.Context)
-	Abort()
-	Err() error
-}
-
-// httpRangeReader provides a context-aware io.ReadSeeker over an HTTP(S) media
-// URL without downloading the entire file upfront when the server supports
-// HTTP Range requests. For servers that ignore Range (200 OK), it spools on
-// demand into a bounded temporary file so sequential and backward seeks still work.
 type httpRangeReader struct {
-	url           string
-	userAgent     string
-	client        *http.Client
-	dataDir       string
-	ctx           context.Context
-	contentType   string
-	totalSize     int64 // -1 if unknown
-	expectedTotal int64 // Content-Length on 200 OK (-1 if unknown)
-	supportsRange bool
-	pos           int64
-	probeHead     []byte
-	lastReadErr   error
-
-	blocks   map[int64]*rangeBlock
-	tick     uint64
-	spoolBuf []byte
-
-	spoolFile  *os.File
-	spoolPath  string
-	spoolLen   int64
-	spoolDone  bool
-	spoolErr   error
-	liveMu     sync.Mutex
-	liveResp   *http.Response
-	liveCancel context.CancelFunc
-	liveWD     *media.BodyWatchdog
+	url, userAgent, dataDir       string
+	client                        *http.Client
+	ctx                           context.Context
+	totalSize, expectedTotal, pos int64
+	supportsRange                 bool
+	probeHead                     []byte
+	lastReadErr                   error
+	blocks                        map[int64]*rangeBlock
+	tick                          uint64
+	spoolBuf                      []byte
+	spoolFile                     *os.File
+	spoolPath                     string
+	spoolLen                      int64
+	spoolDone                     bool
+	spoolErr                      error
+	live                          watchedBody
 }
 
 func newMediaHTTPClient(cfg Config, targetURL string) *http.Client {
-	var base *http.Transport
-	if isLoopbackHTTPURL(targetURL) {
+	rt := cfg.Transport
+	if isLoopbackHTTPURL(targetURL) || rt == nil {
 		t := http.DefaultTransport.(*http.Transport).Clone()
-		t.Proxy = nil
-		base = t
-	} else if cfg.Transport != nil {
-		if t, ok := cfg.Transport.(*http.Transport); ok {
-			base = t.Clone()
-		} else {
-			return &http.Client{Transport: cfg.Transport}
+		if isLoopbackHTTPURL(targetURL) {
+			t.Proxy = nil
 		}
+		rt = t
+	} else if t, ok := rt.(*http.Transport); ok {
+		rt = t.Clone()
 	} else {
-		base = http.DefaultTransport.(*http.Transport).Clone()
+		return &http.Client{Transport: rt}
 	}
-	base.DisableCompression = true
-	base.ResponseHeaderTimeout = httpMediaTimeout
-	return &http.Client{Transport: base}
+	t := rt.(*http.Transport)
+	t.DisableCompression, t.ResponseHeaderTimeout = true, httpMediaTimeout
+	return &http.Client{Transport: t}
 }
 
 func (r *httpRangeReader) doRangeGet(ctx context.Context, rangeHeader, opErr string) (*http.Response, context.CancelFunc, error) {
 	reqCtx, reqCancel := context.WithCancel(context.Background())
 	stopOpen := context.AfterFunc(ctx, reqCancel)
-
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, r.url, nil)
 	if err != nil {
 		stopOpen()
@@ -146,12 +177,39 @@ func (r *httpRangeReader) doRangeGet(ctx context.Context, rangeHeader, opErr str
 	stopOpen()
 	if err != nil {
 		reqCancel()
-		if ctx.Err() != nil {
-			return nil, nil, ctx.Err()
-		}
-		return nil, nil, wrapMediaNetworkErr(opErr, err)
+		return nil, nil, ctxErr(ctx, wrapMediaNetworkErr(opErr, err))
 	}
 	return resp, reqCancel, nil
+}
+
+func (r *httpRangeReader) fetchPartial(ctx context.Context, start, end int64, allow200 bool, opErr string) (*http.Response, context.CancelFunc, int64, int64, error) {
+	hdr := fmt.Sprintf("bytes=%d-", start)
+	if end >= 0 {
+		hdr = fmt.Sprintf("bytes=%d-%d", start, end)
+	}
+	resp, cancel, err := r.doRangeGet(ctx, hdr, opErr)
+	if err != nil {
+		return nil, nil, 0, 0, err
+	}
+	switch resp.StatusCode {
+	case http.StatusPartialContent:
+		segEnd, total, verr := validatePartialResponse(resp, start, r.totalSize)
+		if verr != nil || (end >= 0 && segEnd > end) {
+			closeResp(resp.Body, cancel, nil)
+			if verr != nil {
+				return nil, nil, 0, 0, verr
+			}
+			return nil, nil, 0, 0, wrapMediaNetworkErr("HTTP range response exceeded requested end", io.ErrUnexpectedEOF)
+		}
+		return resp, cancel, segEnd, total, nil
+	case http.StatusOK:
+		if allow200 && start == 0 && (r.totalSize < 0 || resp.ContentLength < 0 || resp.ContentLength == r.totalSize) {
+			return resp, cancel, r.totalSize - 1, r.totalSize, nil
+		}
+	}
+	code := resp.StatusCode
+	closeResp(resp.Body, cancel, nil)
+	return nil, nil, 0, 0, fmt.Errorf("%w: expected 206 from offset %d, got %d", errHTTPStatus, start, code)
 }
 
 func openHTTPRangeReader(ctx context.Context, cfg Config, rawURL string) (*httpRangeReader, error) {
@@ -159,44 +217,33 @@ func openHTTPRangeReader(ctx context.Context, cfg Config, rawURL string) (*httpR
 		return nil, err
 	}
 	r := &httpRangeReader{
-		url:           rawURL,
-		userAgent:     cfg.UserAgent,
-		client:        newMediaHTTPClient(cfg, rawURL),
-		dataDir:       cfg.DataDir,
-		ctx:           ctx,
-		totalSize:     -1,
-		expectedTotal: -1,
-		blocks:        make(map[int64]*rangeBlock),
+		url: rawURL, userAgent: cfg.UserAgent, client: newMediaHTTPClient(cfg, rawURL),
+		dataDir: cfg.DataDir, ctx: ctx, totalSize: -1, expectedTotal: -1, blocks: map[int64]*rangeBlock{},
 	}
-
 	resp, reqCancel, err := r.doRangeGet(ctx, fmt.Sprintf("bytes=0-%d", rangeBlockSize-1), "media request failed")
 	if err != nil {
 		return nil, err
 	}
-	r.contentType = strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
-	if isHLSContentType(r.contentType) {
-		_ = resp.Body.Close()
-		reqCancel()
+	var wd *media.BodyWatchdog
+	keep := false
+	defer func() {
+		if !keep {
+			closeResp(resp.Body, reqCancel, wd)
+		}
+	}()
+	if ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type"))); strings.Contains(ct, "mpegurl") || strings.Contains(ct, "m3u8") {
 		return nil, errNeedsFFmpeg
 	}
-
 	switch resp.StatusCode {
 	case http.StatusPartialContent:
 		segEnd, total, verr := validatePartialResponse(resp, 0, -1)
 		if verr != nil {
-			_ = resp.Body.Close()
-			reqCancel()
 			return nil, verr
 		}
-		wantLen := int(segEnd + 1)
-		if wantLen > rangeBlockSize {
-			_ = resp.Body.Close()
-			reqCancel()
+		if segEnd+1 > rangeBlockSize {
 			return nil, wrapMediaNetworkErr("HTTP range response exceeded requested window", io.ErrUnexpectedEOF)
 		}
-		initial, rerr := readExactBody(ctx, resp.Body, reqCancel, wantLen)
-		_ = resp.Body.Close()
-		reqCancel()
+		initial, rerr := readExactBody(ctx, resp.Body, reqCancel, int(segEnd+1))
 		if rerr != nil {
 			return nil, rerr
 		}
@@ -206,9 +253,7 @@ func openHTTPRangeReader(ctx context.Context, cfg Config, rawURL string) (*httpR
 		if looksLikeHLSPlaylist(initial) {
 			return nil, errNeedsFFmpeg
 		}
-		r.supportsRange = true
-		r.totalSize = total
-		r.probeHead = initial
+		r.supportsRange, r.totalSize, r.probeHead = true, total, initial
 		if len(initial) == r.expectedBlockLen(0) {
 			r.putBlock(0, initial)
 		}
@@ -221,47 +266,43 @@ func openHTTPRangeReader(ctx context.Context, cfg Config, rawURL string) (*httpR
 				r.totalSize = resp.ContentLength
 			}
 		}
-		wd := media.NewBodyWatchdog(resp.Body, reqCancel, httpMediaReadTimeout, wrapMediaNetworkErr("media read timed out", ErrTimeout))
+		wd = newMediaWatchdog(resp.Body, reqCancel)
 		probe := make([]byte, rangeBlockSize)
-		n, rerr := readAtMostWD(ctx, wd, probe)
-		if rerr != nil && !errors.Is(rerr, io.EOF) {
-			wd.Close()
-			_ = resp.Body.Close()
-			reqCancel()
-			return nil, rerr
+		n, rerr := io.ReadFull(wdReader{ctx, wd}, probe)
+		eof := errors.Is(rerr, io.EOF) || errors.Is(rerr, io.ErrUnexpectedEOF)
+		if rerr != nil && !eof {
+			return nil, ctxErr(ctx, wrapMediaNetworkErr("media read failed", rerr))
 		}
-		eof := errors.Is(rerr, io.EOF)
-		if eof && r.expectedTotal >= 0 && int64(n) != r.expectedTotal {
-			wd.Close()
-			_ = resp.Body.Close()
-			reqCancel()
+		if n == 0 || (eof && r.expectedTotal >= 0 && int64(n) != r.expectedTotal) {
 			return nil, wrapMediaNetworkErr("truncated HTTP response", io.ErrUnexpectedEOF)
 		}
-		if n == 0 {
-			wd.Close()
-			_ = resp.Body.Close()
-			reqCancel()
-			return nil, wrapMediaNetworkErr("empty HTTP response", io.ErrUnexpectedEOF)
-		}
 		if looksLikeHLSPlaylist(probe[:n]) {
-			wd.Close()
-			_ = resp.Body.Close()
-			reqCancel()
 			return nil, errNeedsFFmpeg
 		}
 		r.probeHead = probe[:n]
-		if err := r.initSpool(probe[:n], eof, resp, reqCancel, wd); err != nil {
-			wd.Close()
-			_ = resp.Body.Close()
-			reqCancel()
-			_ = r.Close()
+		if err := os.MkdirAll(TempDir(r.dataDir), 0o755); err != nil {
 			return nil, err
+		}
+		p := filepath.Join(TempDir(r.dataDir), "captions-spool-"+uuid.NewString()+".audio")
+		f, err := os.OpenFile(p, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := f.Write(r.probeHead); err != nil {
+			_ = f.Close()
+			_ = os.Remove(p)
+			return nil, err
+		}
+		r.spoolFile, r.spoolPath, r.spoolLen = f, p, int64(n)
+		if eof {
+			r.spoolDone, r.totalSize = true, r.spoolLen
+		} else {
+			r.live.set(resp.Body, reqCancel, wd)
+			keep = true
 		}
 		return r, nil
 
 	default:
-		_ = resp.Body.Close()
-		reqCancel()
 		return nil, fmt.Errorf("%w: %d", errHTTPStatus, resp.StatusCode)
 	}
 }
@@ -271,9 +312,7 @@ func (r *httpRangeReader) setContext(ctx context.Context) {
 		r.ctx = ctx
 	}
 }
-
 func (r *httpRangeReader) clearLastErr() { r.lastReadErr = nil }
-
 func (r *httpRangeReader) lastErr() error {
 	if r == nil {
 		return nil
@@ -283,7 +322,6 @@ func (r *httpRangeReader) lastErr() error {
 	}
 	return r.lastReadErr
 }
-
 func (r *httpRangeReader) recordReadErr(err error) error {
 	if err != nil && !errors.Is(err, io.EOF) {
 		r.lastReadErr = err
@@ -295,11 +333,7 @@ func (r *httpRangeReader) expectedBlockLen(blkIdx int64) int {
 	if r.totalSize < 0 {
 		return rangeBlockSize
 	}
-	start := blkIdx * rangeBlockSize
-	if start >= r.totalSize {
-		return 0
-	}
-	return int(min(r.totalSize-start, int64(rangeBlockSize)))
+	return int(min(max(int64(0), r.totalSize-blkIdx*rangeBlockSize), int64(rangeBlockSize)))
 }
 
 func (r *httpRangeReader) initialBytes() []byte {
@@ -310,145 +344,66 @@ func (r *httpRangeReader) initialBytes() []byte {
 		if blk, ok := r.blocks[0]; ok {
 			return blk.data
 		}
-		return nil
-	}
-	if r.spoolFile == nil {
-		return nil
-	}
-	out := make([]byte, min(r.spoolLen, int64(rangeBlockSize)))
-	got, _ := r.spoolFile.ReadAt(out, 0)
-	return out[:got]
-}
-
-func (r *httpRangeReader) initSpool(initial []byte, eof bool, resp *http.Response, reqCancel context.CancelFunc, wd *media.BodyWatchdog) error {
-	tmpDir := TempDir(r.dataDir)
-	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
-		return err
-	}
-	p := filepath.Join(tmpDir, "captions-spool-"+uuid.NewString()+".audio")
-	f, err := os.OpenFile(p, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(initial); err != nil {
-		_ = f.Close()
-		_ = os.Remove(p)
-		return err
-	}
-	r.spoolFile = f
-	r.spoolPath = p
-	r.spoolLen = int64(len(initial))
-	if eof {
-		r.spoolDone = true
-		r.totalSize = r.spoolLen
-		wd.Close()
-		_ = resp.Body.Close()
-		reqCancel()
-	} else {
-		r.liveResp = resp
-		r.liveWD = wd
-		r.liveMu.Lock()
-		r.liveCancel = reqCancel
-		r.liveMu.Unlock()
+	} else if r.spoolFile != nil {
+		out := make([]byte, min(r.spoolLen, int64(rangeBlockSize)))
+		got, _ := r.spoolFile.ReadAt(out, 0)
+		return out[:got]
 	}
 	return nil
 }
 
 func (r *httpRangeReader) ensureSpooled(target int64) error {
-	if r.spoolErr != nil {
+	if r.spoolErr != nil || r.spoolDone || target <= r.spoolLen {
 		return r.spoolErr
-	}
-	if r.spoolDone || target <= r.spoolLen {
-		return nil
 	}
 	if target > maxNoRangeSpoolLen {
 		return fmt.Errorf("%w: non-range media exceeds %d bytes", errNeedsFFmpeg, maxNoRangeSpoolLen)
 	}
-	if r.liveResp == nil || r.liveWD == nil {
-		r.spoolErr = wrapMediaNetworkErr("truncated HTTP response", io.ErrUnexpectedEOF)
-		return r.spoolErr
+	fail := func(err error) error {
+		r.live.close(false, false)
+		if r.ctx.Err() != nil {
+			return r.ctx.Err()
+		}
+		r.spoolErr = err
+		return err
+	}
+	wd := r.live.watchdog()
+	if wd == nil {
+		return fail(wrapMediaNetworkErr("truncated HTTP response", io.ErrUnexpectedEOF))
 	}
 	if len(r.spoolBuf) == 0 {
 		r.spoolBuf = make([]byte, 64*1024)
 	}
-	buf := r.spoolBuf
 	for r.spoolLen < target && !r.spoolDone {
 		if err := r.ctx.Err(); err != nil {
 			return err
 		}
-		n, rerr := r.liveWD.Read(r.ctx, buf)
+		n, rerr := wd.Read(r.ctx, r.spoolBuf)
 		if n > 0 {
 			if r.spoolLen+int64(n) > maxNoRangeSpoolLen {
-				r.closeLiveResp()
-				r.spoolErr = fmt.Errorf("%w: non-range media exceeds %d bytes", errNeedsFFmpeg, maxNoRangeSpoolLen)
-				return r.spoolErr
+				return fail(fmt.Errorf("%w: non-range media exceeds %d bytes", errNeedsFFmpeg, maxNoRangeSpoolLen))
 			}
-			if _, werr := r.spoolFile.WriteAt(buf[:n], r.spoolLen); werr != nil {
+			if _, werr := r.spoolFile.WriteAt(r.spoolBuf[:n], r.spoolLen); werr != nil {
 				return werr
 			}
-			r.spoolLen += int64(n)
-			if r.expectedTotal >= 0 && r.spoolLen > r.expectedTotal {
-				r.closeLiveResp()
-				r.spoolErr = wrapMediaNetworkErr("HTTP response exceeded Content-Length", io.ErrUnexpectedEOF)
-				return r.spoolErr
+			if r.spoolLen += int64(n); r.expectedTotal >= 0 && r.spoolLen > r.expectedTotal {
+				return fail(wrapMediaNetworkErr("HTTP response exceeded Content-Length", io.ErrUnexpectedEOF))
 			}
 		}
 		if rerr == io.EOF {
-			r.closeLiveResp()
+			r.live.close(false, false)
 			if r.expectedTotal >= 0 && r.spoolLen != r.expectedTotal {
-				r.spoolErr = wrapMediaNetworkErr("truncated HTTP response", io.ErrUnexpectedEOF)
-				return r.spoolErr
+				return fail(wrapMediaNetworkErr("truncated HTTP response", io.ErrUnexpectedEOF))
 			}
-			r.spoolDone = true
-			r.totalSize = r.spoolLen
-			break
-		}
-		if rerr != nil {
-			r.closeLiveResp()
-			if r.ctx.Err() != nil {
-				return r.ctx.Err()
-			}
-			r.spoolErr = wrapMediaNetworkErr("media stream read failed", rerr)
-			return r.spoolErr
+			r.spoolDone, r.totalSize = true, r.spoolLen
+		} else if rerr != nil {
+			return fail(wrapMediaNetworkErr("media stream read failed", rerr))
 		}
 	}
 	return nil
 }
 
-func (r *httpRangeReader) abortLive() {
-	r.liveMu.Lock()
-	cancel := r.liveCancel
-	r.liveMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-}
-
-func (r *httpRangeReader) closeLiveResp() {
-	r.liveMu.Lock()
-	cancel := r.liveCancel
-	r.liveCancel = nil
-	r.liveMu.Unlock()
-	if r.liveWD != nil {
-		r.liveWD.Close()
-		r.liveWD = nil
-	}
-	if cancel != nil {
-		cancel()
-	}
-	if r.liveResp != nil {
-		_ = r.liveResp.Body.Close()
-		r.liveResp = nil
-	}
-}
-
 func (r *httpRangeReader) readSpoolAt(pos int64, p []byte) (int, error) {
-	if r.spoolErr != nil {
-		return 0, r.spoolErr
-	}
-	if r.spoolDone && pos >= r.spoolLen {
-		return 0, io.EOF
-	}
 	if err := r.ensureSpooled(pos + int64(len(p))); err != nil {
 		return 0, err
 	}
@@ -463,6 +418,18 @@ func (r *httpRangeReader) readSpoolAt(pos int64, p []byte) (int, error) {
 		return n, nil
 	}
 	return n, err
+}
+
+func (r *httpRangeReader) readCached(pos int64, p []byte) (int, bool) {
+	blkIdx := pos / rangeBlockSize
+	if blk, ok := r.blocks[blkIdx]; ok {
+		r.tick++
+		blk.tick = r.tick
+		if off := int(pos - blkIdx*rangeBlockSize); off < len(blk.data) {
+			return copy(p, blk.data[off:]), true
+		}
+	}
+	return 0, false
 }
 
 func (r *httpRangeReader) Read(p []byte) (int, error) {
@@ -480,18 +447,21 @@ func (r *httpRangeReader) Read(p []byte) (int, error) {
 	if r.totalSize >= 0 && r.pos >= r.totalSize {
 		return 0, io.EOF
 	}
+	if n, ok := r.readCached(r.pos, p); ok {
+		r.pos += int64(n)
+		return n, nil
+	}
 	blkIdx := r.pos / rangeBlockSize
 	blk, err := r.getBlock(blkIdx)
 	if err != nil {
 		return 0, r.recordReadErr(err)
 	}
-	off := int(r.pos - blkIdx*rangeBlockSize)
-	if off >= len(blk.data) {
-		return 0, io.EOF
+	if off := int(r.pos - blkIdx*rangeBlockSize); off < len(blk.data) {
+		n := copy(p, blk.data[off:])
+		r.pos += int64(n)
+		return n, nil
 	}
-	n := copy(p, blk.data[off:])
-	r.pos += int64(n)
-	return n, nil
+	return 0, io.EOF
 }
 
 func (r *httpRangeReader) Seek(offset int64, whence int) (int64, error) {
@@ -528,51 +498,26 @@ func (r *httpRangeReader) Seek(offset int64, whence int) (int64, error) {
 }
 
 func (r *httpRangeReader) getBlock(blkIdx int64) (*rangeBlock, error) {
-	if blk, ok := r.blocks[blkIdx]; ok {
-		r.tick++
-		blk.tick = r.tick
-		return blk, nil
-	}
 	wantTarget := r.expectedBlockLen(blkIdx)
 	if wantTarget <= 0 {
 		return &rangeBlock{}, nil
 	}
-
 	blkStart := blkIdx * rangeBlockSize
 	readAheadEnd := blkStart + rangeReadAhead - 1
-	if r.totalSize > 0 && readAheadEnd >= r.totalSize {
-		readAheadEnd = r.totalSize - 1
+	if r.totalSize > 0 {
+		readAheadEnd = min(readAheadEnd, r.totalSize-1)
 	}
-
 	var assembled []byte
-	cur := blkStart
-	for len(assembled) < wantTarget {
+	for cur := blkStart; len(assembled) < wantTarget; {
 		if err := r.ctx.Err(); err != nil {
 			return nil, err
 		}
-		resp, reqCancel, err := r.doRangeGet(r.ctx, fmt.Sprintf("bytes=%d-%d", cur, readAheadEnd), "media range request failed")
+		resp, cancel, segEnd, _, err := r.fetchPartial(r.ctx, cur, readAheadEnd, false, "media range request failed")
 		if err != nil {
 			return nil, err
 		}
-		if resp.StatusCode != http.StatusPartialContent {
-			_ = resp.Body.Close()
-			reqCancel()
-			return nil, fmt.Errorf("%w: expected 206 for range %d-%d, got %d", errHTTPStatus, cur, readAheadEnd, resp.StatusCode)
-		}
-		segEnd, _, verr := validatePartialResponse(resp, cur, r.totalSize)
-		if verr != nil {
-			_ = resp.Body.Close()
-			reqCancel()
-			return nil, verr
-		}
-		if segEnd > readAheadEnd {
-			_ = resp.Body.Close()
-			reqCancel()
-			return nil, wrapMediaNetworkErr("HTTP range response exceeded requested end", io.ErrUnexpectedEOF)
-		}
-		segData, rerr := readExactBody(r.ctx, resp.Body, reqCancel, int(segEnd-cur+1))
-		_ = resp.Body.Close()
-		reqCancel()
+		segData, rerr := readExactBody(r.ctx, resp.Body, cancel, int(segEnd-cur+1))
+		closeResp(resp.Body, cancel, nil)
 		if rerr != nil {
 			return nil, rerr
 		}
@@ -584,35 +529,31 @@ func (r *httpRangeReader) getBlock(blkIdx int64) (*rangeBlock, error) {
 		} else {
 			assembled = append(assembled, segData...)
 		}
-		cur = segEnd + 1
-		if cur >= r.totalSize {
+		if cur = segEnd + 1; cur >= r.totalSize {
 			break
 		}
 	}
-
 	if len(assembled) < wantTarget {
 		return nil, wrapMediaNetworkErr("truncated HTTP range block", io.ErrUnexpectedEOF)
 	}
-	// Slice blocks directly out of assembled without extra per-block copies.
 	for off := 0; off < len(assembled); off += rangeBlockSize {
 		idx := blkIdx + int64(off/rangeBlockSize)
-		expLen := r.expectedBlockLen(idx)
-		if expLen <= 0 || off+expLen > len(assembled) {
+		if expLen := r.expectedBlockLen(idx); expLen <= 0 || off+expLen > len(assembled) {
 			break
+		} else {
+			r.putBlock(idx, assembled[off:off+expLen:off+expLen])
 		}
-		r.putBlock(idx, assembled[off:off+expLen:off+expLen])
 	}
 	return r.blocks[blkIdx], nil
 }
 
 func (r *httpRangeReader) putBlock(idx int64, data []byte) {
 	if r.blocks == nil {
-		r.blocks = make(map[int64]*rangeBlock)
+		r.blocks = map[int64]*rangeBlock{}
 	}
 	r.tick++
 	if existing, ok := r.blocks[idx]; ok {
-		existing.data = data
-		existing.tick = r.tick
+		existing.data, existing.tick = data, r.tick
 		return
 	}
 	if len(r.blocks) >= rangeMaxBlocks {
@@ -620,33 +561,26 @@ func (r *httpRangeReader) putBlock(idx int64, data []byte) {
 		oldestTick := ^uint64(0)
 		for k, v := range r.blocks {
 			if v.tick < oldestTick {
-				oldestTick = v.tick
-				oldestKey = k
+				oldestTick, oldestKey = v.tick, k
 			}
 		}
 		delete(r.blocks, oldestKey)
 	}
-	r.blocks[idx] = &rangeBlock{data: data, tick: r.tick}
+	r.blocks[idx] = &rangeBlock{data, r.tick}
 }
 
-func (r *httpRangeReader) openRangeStream(ctx context.Context, offset int64) (mediaStream, error) {
+func (r *httpRangeReader) openRangeStream(ctx context.Context, offset int64) (*httpMediaStream, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !r.supportsRange {
-		return &spoolStreamReader{parent: r, ctx: ctx, pos: offset}, nil
-	}
-	if r.totalSize >= 0 && offset >= r.totalSize {
-		return &eofMediaStream{}, nil
-	}
-	return &rangeStreamReader{parent: r, readCtx: ctx, pos: offset, segEnd: -1}, nil
+	return &httpMediaStream{parent: r, readCtx: ctx, pos: offset, segEnd: -1, eof: r.supportsRange && r.totalSize >= 0 && offset >= r.totalSize}, nil
 }
 
 func (r *httpRangeReader) Close() error {
 	if r == nil {
 		return nil
 	}
-	r.closeLiveResp()
+	r.live.close(true, false)
 	if r.spoolFile != nil {
 		_ = r.spoolFile.Close()
 		r.spoolFile = nil
@@ -655,137 +589,78 @@ func (r *httpRangeReader) Close() error {
 		_ = os.Remove(r.spoolPath)
 		r.spoolPath = ""
 	}
-	r.blocks = nil
-	r.probeHead = nil
+	r.blocks, r.probeHead = nil, nil
 	return nil
 }
 
-type eofMediaStream struct{}
-
-func (eofMediaStream) Read([]byte) (int, error)   { return 0, io.EOF }
-func (eofMediaStream) Close() error               { return nil }
-func (eofMediaStream) SetContext(context.Context) {}
-func (eofMediaStream) Abort()                     {}
-func (eofMediaStream) Err() error                 { return nil }
-
-type rangeStreamReader struct {
-	parent  *httpRangeReader
-	pos     int64
-	segEnd  int64
-	sticky  error
-	readCtx context.Context
-
-	mu        sync.Mutex
-	body      io.ReadCloser
-	reqCancel context.CancelFunc
-	wd        *media.BodyWatchdog
-	closed    bool
+type httpMediaStream struct {
+	parent      *httpRangeReader
+	readCtx     context.Context
+	pos, segEnd int64
+	eof         bool
+	sticky      error
+	wb          watchedBody
 }
 
-func (s *rangeStreamReader) SetContext(ctx context.Context) {
+func (s *httpMediaStream) SetContext(ctx context.Context) {
 	if ctx != nil {
 		s.readCtx = ctx
 	}
 }
-
-func (s *rangeStreamReader) Err() error { return s.sticky }
-
-func (s *rangeStreamReader) Abort() {
-	s.mu.Lock()
-	cancel, body := s.reqCancel, s.body
-	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
+func (s *httpMediaStream) Err() error {
+	if s.sticky != nil || s.parent.supportsRange {
+		return s.sticky
 	}
-	if body != nil {
-		_ = body.Close()
+	return s.parent.lastErr()
+}
+func (s *httpMediaStream) Abort() {
+	if !s.eof {
+		if !s.parent.supportsRange {
+			s.parent.live.close(false, true)
+		} else {
+			s.wb.close(false, true)
+		}
 	}
 }
-
-func (s *rangeStreamReader) closeSegment() {
-	s.mu.Lock()
-	cancel, body, wd := s.reqCancel, s.body, s.wd
-	s.reqCancel, s.body, s.wd = nil, nil, nil
-	s.mu.Unlock()
-	if wd != nil {
-		wd.Close()
+func (s *httpMediaStream) Close() error {
+	if s.parent.supportsRange && !s.eof {
+		s.wb.close(true, false)
+		s.segEnd = -1
 	}
-	if cancel != nil {
-		cancel()
-	}
-	if body != nil {
-		_ = body.Close()
-	}
-	s.segEnd = -1
-}
-
-func (s *rangeStreamReader) Close() error {
-	s.mu.Lock()
-	s.closed = true
-	s.mu.Unlock()
-	s.closeSegment()
 	return nil
 }
 
-func (s *rangeStreamReader) openNextSegment(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
+func (s *httpMediaStream) Read(p []byte) (int, error) {
+	if s.eof {
+		return 0, io.EOF
 	}
-	resp, reqCancel, err := s.parent.doRangeGet(ctx, fmt.Sprintf("bytes=%d-", s.pos), "media stream request failed")
-	if err != nil {
-		return err
-	}
-
-	var segEnd int64
-	switch resp.StatusCode {
-	case http.StatusPartialContent:
-		var verr error
-		segEnd, _, verr = validatePartialResponse(resp, s.pos, s.parent.totalSize)
-		if verr != nil {
-			_ = resp.Body.Close()
-			reqCancel()
-			return verr
-		}
-	case http.StatusOK:
-		if s.pos != 0 || (resp.ContentLength >= 0 && resp.ContentLength != s.parent.totalSize) {
-			_ = resp.Body.Close()
-			reqCancel()
-			return fmt.Errorf("%w: expected 206 from offset %d, got 200", errHTTPStatus, s.pos)
-		}
-		segEnd = s.parent.totalSize - 1
-	default:
-		_ = resp.Body.Close()
-		reqCancel()
-		return fmt.Errorf("%w: expected 206 from offset %d, got %d", errHTTPStatus, s.pos, resp.StatusCode)
-	}
-
-	wd := media.NewBodyWatchdog(resp.Body, reqCancel, httpMediaReadTimeout, wrapMediaNetworkErr("media read timed out", ErrTimeout))
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		wd.Close()
-		_ = resp.Body.Close()
-		reqCancel()
-		return io.ErrClosedPipe
-	}
-	s.body = resp.Body
-	s.reqCancel = reqCancel
-	s.wd = wd
-	s.mu.Unlock()
-	s.segEnd = segEnd
-	return nil
-}
-
-func (s *rangeStreamReader) Read(p []byte) (int, error) {
-	if len(p) == 0 {
-		return 0, nil
-	}
-	if s.sticky != nil {
+	if len(p) == 0 || s.sticky != nil {
 		return 0, s.sticky
 	}
 	ctx := s.readCtx
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if !s.parent.supportsRange {
+		s.parent.setContext(ctx)
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		n, err := s.parent.readSpoolAt(s.pos, p)
+		s.pos += int64(n)
+		if err != nil && !errors.Is(err, io.EOF) && ctx.Err() == nil {
+			s.sticky = err
+		}
+		return n, err
+	}
+	fail := func(err error) (int, error) {
+		s.wb.close(false, false)
+		s.segEnd = -1
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		s.sticky = err
+		return 0, err
 	}
 	for {
 		if err := ctx.Err(); err != nil {
@@ -794,38 +669,25 @@ func (s *rangeStreamReader) Read(p []byte) (int, error) {
 		if s.parent.totalSize >= 0 && s.pos >= s.parent.totalSize {
 			return 0, io.EOF
 		}
-
-		s.mu.Lock()
-		wd := s.wd
-		s.mu.Unlock()
-
+		wd := s.wb.watchdog()
 		if wd == nil {
-			blkIdx := s.pos / rangeBlockSize
-			if blk, ok := s.parent.blocks[blkIdx]; ok {
-				if off := int(s.pos - blkIdx*rangeBlockSize); off < len(blk.data) {
-					n := copy(p, blk.data[off:])
-					s.pos += int64(n)
-					return n, nil
-				}
+			if n, ok := s.parent.readCached(s.pos, p); ok {
+				s.pos += int64(n)
+				return n, nil
 			}
-			if err := s.openNextSegment(ctx); err != nil {
-				if ctx.Err() == nil {
-					s.sticky = err
-				}
-				return 0, err
+			resp, cancel, segEnd, _, err := s.parent.fetchPartial(ctx, s.pos, -1, true, "media stream request failed")
+			if err != nil {
+				return fail(err)
 			}
-			s.mu.Lock()
-			wd = s.wd
-			s.mu.Unlock()
+			if !s.wb.set(resp.Body, cancel, newMediaWatchdog(resp.Body, cancel)) {
+				return fail(io.ErrClosedPipe)
+			}
+			s.segEnd, wd = segEnd, s.wb.watchdog()
 		}
-
 		n, rerr := wd.Read(ctx, p)
 		if n > 0 {
-			s.pos += int64(n)
-			if s.pos > s.segEnd+1 {
-				s.closeSegment()
-				s.sticky = wrapMediaNetworkErr("HTTP range segment exceeded Content-Range", io.ErrUnexpectedEOF)
-				return 0, s.sticky
+			if s.pos += int64(n); s.pos > s.segEnd+1 {
+				return fail(wrapMediaNetworkErr("HTTP range segment exceeded Content-Range", io.ErrUnexpectedEOF))
 			}
 		}
 		if rerr == nil {
@@ -834,75 +696,25 @@ func (s *rangeStreamReader) Read(p []byte) (int, error) {
 			}
 			continue
 		}
-		if errors.Is(rerr, io.EOF) {
-			expectedEnd := s.segEnd + 1
-			s.closeSegment()
-			if s.pos < expectedEnd {
-				s.sticky = wrapMediaNetworkErr("truncated HTTP range stream", io.ErrUnexpectedEOF)
-				return 0, s.sticky
-			}
-			if s.pos >= s.parent.totalSize {
-				return n, io.EOF
-			}
-			if n > 0 {
-				return n, nil
-			}
-			continue
+		if !errors.Is(rerr, io.EOF) {
+			return fail(wrapMediaNetworkErr("media stream read failed", rerr))
 		}
-		s.closeSegment()
-		if ctx.Err() != nil {
-			return 0, ctx.Err()
+		expectedEnd := s.segEnd + 1
+		s.wb.close(false, false)
+		s.segEnd = -1
+		if s.pos < expectedEnd {
+			return fail(wrapMediaNetworkErr("truncated HTTP range stream", io.ErrUnexpectedEOF))
 		}
-		s.sticky = wrapMediaNetworkErr("media stream read failed", rerr)
-		return 0, s.sticky
+		if s.pos >= s.parent.totalSize {
+			return n, io.EOF
+		}
+		if n > 0 {
+			return n, nil
+		}
 	}
 }
 
-type spoolStreamReader struct {
-	parent *httpRangeReader
-	ctx    context.Context
-	pos    int64
-	sticky error
-}
-
-func (s *spoolStreamReader) SetContext(ctx context.Context) {
-	if ctx != nil {
-		s.ctx = ctx
-	}
-}
-
-func (s *spoolStreamReader) Abort() {
-	if s.parent != nil {
-		s.parent.abortLive()
-	}
-}
-
-func (s *spoolStreamReader) Err() error {
-	if s.sticky != nil {
-		return s.sticky
-	}
-	return s.parent.lastErr()
-}
-
-func (s *spoolStreamReader) Read(p []byte) (int, error) {
-	if s.sticky != nil {
-		return 0, s.sticky
-	}
-	s.parent.setContext(s.ctx)
-	if err := s.ctx.Err(); err != nil {
-		return 0, err
-	}
-	n, err := s.parent.readSpoolAt(s.pos, p)
-	s.pos += int64(n)
-	if err != nil && !errors.Is(err, io.EOF) && s.ctx.Err() == nil {
-		s.sticky = err
-	}
-	return n, err
-}
-
-func (s *spoolStreamReader) Close() error { return nil }
-
-func validatePartialResponse(resp *http.Response, wantStart, knownTotal int64) (segEnd, total int64, err error) {
+func validatePartialResponse(resp *http.Response, wantStart, knownTotal int64) (int64, int64, error) {
 	hdr := resp.Header.Get("Content-Range")
 	cr, ok := media.ParseContentRange(hdr)
 	if !ok || cr.Total <= 0 {
@@ -914,96 +726,44 @@ func validatePartialResponse(resp *http.Response, wantStart, knownTotal int64) (
 	if knownTotal > 0 && cr.Total != knownTotal {
 		return 0, 0, wrapMediaNetworkErr("remote media size changed", fmt.Errorf("got %d, want %d", cr.Total, knownTotal))
 	}
-	segLen := cr.End - cr.Start + 1
-	if resp.ContentLength >= 0 && resp.ContentLength != segLen {
+	if segLen := cr.End - cr.Start + 1; resp.ContentLength >= 0 && resp.ContentLength != segLen {
 		return 0, 0, wrapMediaNetworkErr("Content-Length does not match Content-Range", fmt.Errorf("got %d, want %d", resp.ContentLength, segLen))
 	}
 	return cr.End, cr.Total, nil
-}
-
-func isHLSContentType(ct string) bool {
-	return strings.Contains(ct, "mpegurl") || strings.Contains(ct, "m3u8")
 }
 
 func looksLikeHLSPlaylist(b []byte) bool {
 	return bytes.HasPrefix(bytes.TrimPrefix(b, []byte{0xef, 0xbb, 0xbf}), []byte("#EXTM3U"))
 }
 
-// readBodyOnce reads once from body guarded by a stall timeout and ctx cancel.
+type wdReader struct {
+	ctx context.Context
+	wd  *media.BodyWatchdog
+}
+
+func (w wdReader) Read(p []byte) (int, error) { return w.wd.Read(w.ctx, p) }
+
 func readBodyOnce(ctx context.Context, body io.ReadCloser, reqCancel context.CancelFunc, p []byte) (int, error) {
-	wd := media.NewBodyWatchdog(body, reqCancel, httpMediaReadTimeout, wrapMediaNetworkErr("media read timed out", ErrTimeout))
+	wd := newMediaWatchdog(body, reqCancel)
 	defer wd.Close()
 	return wd.Read(ctx, p)
 }
 
 func readExactBody(ctx context.Context, body io.ReadCloser, reqCancel context.CancelFunc, wantLen int) ([]byte, error) {
-	wd := media.NewBodyWatchdog(body, reqCancel, httpMediaReadTimeout, wrapMediaNetworkErr("media read timed out", ErrTimeout))
+	wd := newMediaWatchdog(body, reqCancel)
 	defer wd.Close()
-
 	out := make([]byte, wantLen)
-	got := 0
-	for got < wantLen {
-		n, err := wd.Read(ctx, out[got:])
-		got += n
-		if err == io.EOF {
-			if got < wantLen {
-				return nil, wrapMediaNetworkErr("truncated HTTP range response", io.ErrUnexpectedEOF)
-			}
-			return out, nil
+	if _, err := io.ReadFull(wdReader{ctx, wd}, out); err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil, wrapMediaNetworkErr("truncated HTTP range response", io.ErrUnexpectedEOF)
 		}
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			return nil, wrapMediaNetworkErr("media read failed", err)
-		}
+		return nil, ctxErr(ctx, wrapMediaNetworkErr("media read failed", err))
 	}
 	var extra [1]byte
-	n, err := wd.Read(ctx, extra[:])
-	if n > 0 {
+	if n, err := wd.Read(ctx, extra[:]); n > 0 {
 		return nil, wrapMediaNetworkErr("HTTP range response exceeded Content-Range", io.ErrUnexpectedEOF)
-	}
-	if err != nil && !errors.Is(err, io.EOF) {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, wrapMediaNetworkErr("media read failed", err)
+	} else if err != nil && !errors.Is(err, io.EOF) {
+		return nil, ctxErr(ctx, wrapMediaNetworkErr("media read failed", err))
 	}
 	return out, nil
-}
-
-func readAtMostWD(ctx context.Context, wd *media.BodyWatchdog, dst []byte) (int, error) {
-	total := 0
-	for total < len(dst) {
-		n, err := wd.Read(ctx, dst[total:])
-		total += n
-		if err != nil {
-			if ctx.Err() != nil {
-				return total, ctx.Err()
-			}
-			if errors.Is(err, io.EOF) {
-				return total, io.EOF
-			}
-			return total, wrapMediaNetworkErr("media read failed", err)
-		}
-	}
-	return total, nil
-}
-
-func readAtMostWithContext(ctx context.Context, r io.Reader, dst []byte) (int, error) {
-	total := 0
-	for total < len(dst) {
-		if err := ctx.Err(); err != nil {
-			return total, err
-		}
-		n, err := r.Read(dst[total:])
-		total += n
-		if err != nil {
-			if ctx.Err() != nil {
-				return total, ctx.Err()
-			}
-			return total, err
-		}
-	}
-	return total, nil
 }

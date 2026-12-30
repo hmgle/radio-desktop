@@ -17,28 +17,17 @@ import (
 	"time"
 )
 
-var sha256BufPool = sync.Pool{
-	New: func() any {
-		b := make([]byte, 1<<20)
-		return &b
-	},
-}
+var sha256BufPool = sync.Pool{New: func() any { b := make([]byte, 1<<20); return &b }}
 
-// ReadLineBounded reads a single line (up to '\n') from br bounded to maxBytes.
-// When truncate is false, lines exceeding maxBytes return an error; when
-// truncate is true, excess bytes before '\n' are discarded without error.
 func ReadLineBounded(br *bufio.Reader, maxBytes int, truncate bool) ([]byte, error) {
 	var out []byte
 	for {
 		frag, err := br.ReadSlice('\n')
 		if truncate {
-			if len(out) < maxBytes {
-				out = append(out, frag[:min(len(frag), maxBytes-len(out))]...)
-			}
+			out = append(out, frag[:min(len(frag), max(0, maxBytes-len(out)))]...)
+		} else if len(out)+len(frag) > maxBytes {
+			return nil, fmt.Errorf("line exceeds %d bytes", maxBytes)
 		} else {
-			if len(out)+len(frag) > maxBytes {
-				return nil, fmt.Errorf("line exceeds %d bytes", maxBytes)
-			}
 			out = append(out, frag...)
 		}
 		if errors.Is(err, bufio.ErrBufferFull) {
@@ -51,22 +40,18 @@ func ReadLineBounded(br *bufio.Reader, maxBytes int, truncate bool) ([]byte, err
 	}
 }
 
-// DirRegularBytes returns the sum of sizes of regular files under root.
-func DirRegularBytes(root string) int64 {
-	var total int64
+func DirRegularBytes(root string) (total int64) {
 	_ = filepath.WalkDir(root, func(_ string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !d.Type().IsRegular() {
-			return nil
-		}
-		if info, ierr := d.Info(); ierr == nil {
-			total += info.Size()
+		if err == nil && !d.IsDir() && d.Type().IsRegular() {
+			if info, ierr := d.Info(); ierr == nil {
+				total += info.Size()
+			}
 		}
 		return nil
 	})
 	return total
 }
 
-// FilePresent reports whether filePath is a regular file with exact expectedSize.
 func FilePresent(filePath string, expectedSize int64) (bool, error) {
 	info, err := os.Lstat(filePath)
 	if err != nil {
@@ -78,8 +63,6 @@ func FilePresent(filePath string, expectedSize int64) (bool, error) {
 	return info.Mode().IsRegular() && info.Size() == expectedSize, nil
 }
 
-// SHA256File computes the lowercase hex SHA-256 digest of filePath using a
-// pooled 1 MiB read buffer, aborting promptly when ctx is cancelled.
 func SHA256File(ctx context.Context, filePath string) (string, error) {
 	f, err := os.Open(filePath)
 	if err != nil {
@@ -87,10 +70,9 @@ func SHA256File(ctx context.Context, filePath string) (string, error) {
 	}
 	defer f.Close()
 	h := sha256.New()
-	bufPtr := sha256BufPool.Get().(*[]byte)
-	defer sha256BufPool.Put(bufPtr)
-	buf := *bufPtr
-	for {
+	bp := sha256BufPool.Get().(*[]byte)
+	defer sha256BufPool.Put(bp)
+	for buf := *bp; ; {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
@@ -99,17 +81,14 @@ func SHA256File(ctx context.Context, filePath string) (string, error) {
 			_, _ = h.Write(buf[:n])
 		}
 		if rerr == io.EOF {
-			break
+			return hex.EncodeToString(h.Sum(nil)), nil
 		}
 		if rerr != nil {
 			return "", rerr
 		}
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// VerifyFileSHA256 checks that filePath is a regular file matching expectedSize
-// (when > 0) and expectedHex (case-insensitive SHA-256).
 func VerifyFileSHA256(ctx context.Context, filePath string, expectedSize int64, expectedHex string) error {
 	info, err := os.Stat(filePath)
 	if err != nil {
@@ -131,18 +110,94 @@ func VerifyFileSHA256(ctx context.Context, filePath string, expectedSize int64, 
 	return nil
 }
 
-// DownloadHTTPClient returns an http.Client with DisableCompression enabled on
-// a cloned http.Transport when possible so Content-Length/Range stay exact.
+func CopyVerified(ctx context.Context, r io.Reader, dstPath string, perm os.FileMode, expectedSize, maxSlack int64, expectedHex string) error {
+	out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
+	if err != nil {
+		return err
+	}
+	keep := false
+	defer func() {
+		if out != nil {
+			_ = out.Close()
+		}
+		if !keep {
+			_ = os.Remove(dstPath)
+		}
+	}()
+	h := sha256.New()
+	mw := io.MultiWriter(out, h)
+	buf := make([]byte, 64*1024)
+	var written int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, rerr := r.Read(buf)
+		if n > 0 {
+			if written += int64(n); expectedSize > 0 && written > expectedSize+maxSlack {
+				return errors.New("stream exceeded expected size")
+			}
+			if _, werr := mw.Write(buf[:n]); werr != nil {
+				return werr
+			}
+		}
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			return rerr
+		}
+	}
+	if err := out.Sync(); err != nil {
+		return err
+	}
+	if err := out.Close(); err != nil {
+		out = nil
+		return err
+	}
+	out = nil
+	if expectedSize > 0 && written != expectedSize {
+		return fmt.Errorf("size %d != expected %d", written, expectedSize)
+	}
+	if !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), expectedHex) {
+		return errors.New("sha256 mismatch")
+	}
+	keep = true
+	return nil
+}
+
+func WriteFileAtomic(dir, pattern, dest string, data []byte) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if _, err = tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err = tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err = os.Rename(tmpPath, dest); err != nil {
+		_ = os.Remove(tmpPath)
+	}
+	return err
+}
+
 func DownloadHTTPClient(rt http.RoundTripper) *http.Client {
 	if rt == nil {
-		t := http.DefaultTransport.(*http.Transport).Clone()
-		t.DisableCompression = true
-		return &http.Client{Transport: t}
+		rt = http.DefaultTransport
 	}
 	if t, ok := rt.(*http.Transport); ok {
-		cloned := t.Clone()
-		cloned.DisableCompression = true
-		return &http.Client{Transport: cloned}
+		c := t.Clone()
+		c.DisableCompression = true
+		return &http.Client{Transport: c}
 	}
 	return &http.Client{Transport: rt}
 }
@@ -154,31 +209,20 @@ const (
 	wdCancelled
 )
 
-// BodyWatchdog guards an io.ReadCloser with a single persistent stall timer
-// and a single context.AfterFunc registration across arbitrarily many Read
-// calls, eliminating per-read goroutine and timer allocations.
 type BodyWatchdog struct {
 	body       io.ReadCloser
 	reqCancel  context.CancelFunc
 	timeout    time.Duration
 	errTimeout error
-
-	outcome   atomic.Uint32
-	abortOnce sync.Once
-	timer     *time.Timer
-	ctx       context.Context
-	stopCtx   func() bool
+	outcome    atomic.Uint32
+	abortOnce  sync.Once
+	timer      *time.Timer
+	ctx        context.Context
+	stopCtx    func() bool
 }
 
-// NewBodyWatchdog constructs a persistent watchdog for body. Call Close when
-// finished reading from body to disarm the timer and context callback.
 func NewBodyWatchdog(body io.ReadCloser, reqCancel context.CancelFunc, timeout time.Duration, errTimeout error) *BodyWatchdog {
-	return &BodyWatchdog{
-		body:       body,
-		reqCancel:  reqCancel,
-		timeout:    timeout,
-		errTimeout: errTimeout,
-	}
+	return &BodyWatchdog{body: body, reqCancel: reqCancel, timeout: timeout, errTimeout: errTimeout}
 }
 
 func (w *BodyWatchdog) doAbort() {
@@ -192,18 +236,8 @@ func (w *BodyWatchdog) doAbort() {
 	})
 }
 
-func (w *BodyWatchdog) onTimeout() {
-	if w.outcome.CompareAndSwap(wdReading, wdTimedOut) {
-		w.doAbort()
-	}
-}
-
 func (w *BodyWatchdog) onCancel() {
-	for {
-		cur := w.outcome.Load()
-		if cur == wdTimedOut || cur == wdCancelled {
-			return
-		}
+	for cur := w.outcome.Load(); cur != wdTimedOut && cur != wdCancelled; cur = w.outcome.Load() {
 		if w.outcome.CompareAndSwap(cur, wdCancelled) {
 			w.doAbort()
 			return
@@ -211,28 +245,20 @@ func (w *BodyWatchdog) onCancel() {
 	}
 }
 
-func (w *BodyWatchdog) bindContext(ctx context.Context) {
-	if ctx == w.ctx {
-		return
-	}
-	if w.stopCtx != nil {
-		w.stopCtx()
-		w.stopCtx = nil
-	}
-	w.ctx = ctx
-	if ctx != nil && ctx.Done() != nil {
-		w.stopCtx = context.AfterFunc(ctx, w.onCancel)
-	}
-}
-
-// Read performs one bounded read from the watched body.
 func (w *BodyWatchdog) Read(ctx context.Context, p []byte) (int, error) {
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return 0, err
+	if ctx != nil && ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
+	if ctx != w.ctx {
+		if w.stopCtx != nil {
+			w.stopCtx()
+			w.stopCtx = nil
+		}
+		w.ctx = ctx
+		if ctx != nil && ctx.Done() != nil {
+			w.stopCtx = context.AfterFunc(ctx, w.onCancel)
 		}
 	}
-	w.bindContext(ctx)
 	if !w.outcome.CompareAndSwap(wdIdle, wdReading) {
 		if ctx != nil && ctx.Err() != nil {
 			return 0, ctx.Err()
@@ -244,7 +270,11 @@ func (w *BodyWatchdog) Read(ctx context.Context, p []byte) (int, error) {
 	}
 	if w.timeout > 0 {
 		if w.timer == nil {
-			w.timer = time.AfterFunc(w.timeout, w.onTimeout)
+			w.timer = time.AfterFunc(w.timeout, func() {
+				if w.outcome.CompareAndSwap(wdReading, wdTimedOut) {
+					w.doAbort()
+				}
+			})
 		} else {
 			w.timer.Reset(w.timeout)
 		}
@@ -252,7 +282,6 @@ func (w *BodyWatchdog) Read(ctx context.Context, p []byte) (int, error) {
 	n, err := w.body.Read(p)
 	wonRead := w.outcome.CompareAndSwap(wdReading, wdIdle)
 	if w.timer != nil && !w.timer.Stop() {
-		// Timer fired concurrently; drop handle so a subsequent Read cannot race it.
 		w.timer = nil
 	}
 	if ctx != nil && ctx.Err() != nil {
@@ -264,7 +293,6 @@ func (w *BodyWatchdog) Read(ctx context.Context, p []byte) (int, error) {
 	return n, err
 }
 
-// Close disarms the timer and context callback without closing the underlying body.
 func (w *BodyWatchdog) Close() {
 	if w == nil {
 		return

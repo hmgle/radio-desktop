@@ -6,14 +6,8 @@ import (
 	"unsafe"
 )
 
-var isLittleEndian = func() bool {
-	var v uint16 = 1
-	return *(*byte)(unsafe.Pointer(&v)) == 1
-}()
+var isLittleEndian = func() bool { var v uint16 = 1; return *(*byte)(unsafe.Pointer(&v)) == 1 }()
 
-// Float32sToLEBytes writes src into dst (growing if needed) as little-endian
-// IEEE-754 float32 bytes. On little-endian CPUs with sanitize=false this is a
-// single memcpy; when sanitize=true, non-finite values are replaced with 0.
 func Float32sToLEBytes(dst []byte, src []float32, sanitize bool) []byte {
 	need := len(src) * 4
 	if cap(dst) < need {
@@ -25,18 +19,16 @@ func Float32sToLEBytes(dst []byte, src []float32, sanitize bool) []byte {
 		return dst
 	}
 	if isLittleEndian {
-		if !sanitize {
-			copy(dst, unsafe.Slice((*byte)(unsafe.Pointer(&src[0])), need))
-			return dst
-		}
-		allFinite := true
-		for _, s := range src {
-			if s-s != 0 {
-				allFinite = false
-				break
+		fast := true
+		if sanitize {
+			for _, s := range src {
+				if s-s != 0 {
+					fast = false
+					break
+				}
 			}
 		}
-		if allFinite {
+		if fast {
 			copy(dst, unsafe.Slice((*byte)(unsafe.Pointer(&src[0])), need))
 			return dst
 		}
@@ -50,8 +42,6 @@ func Float32sToLEBytes(dst []byte, src []float32, sanitize bool) []byte {
 	return dst
 }
 
-// Float32sAsLEBytes returns a read-only little-endian byte slice of src with
-// zero copies on little-endian CPUs (allocates a converted copy on big-endian).
 func Float32sAsLEBytes(src []float32) []byte {
 	if len(src) == 0 {
 		return nil
@@ -62,8 +52,6 @@ func Float32sAsLEBytes(src []float32) []byte {
 	return Float32sToLEBytes(nil, src, false)
 }
 
-// LEBytesToFloat32s decodes little-endian float32 bytes into dst (growing if
-// needed) and reports whether every decoded sample is finite (no NaN or ±Inf).
 func LEBytesToFloat32s(dst []float32, raw []byte) ([]float32, bool) {
 	n := len(raw) / 4
 	if cap(dst) < n {

@@ -5,7 +5,6 @@ package speech
 import (
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"time"
@@ -13,18 +12,14 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func platformInfo() (supported bool, label string) {
-	label = runtime.GOOS + "-" + runtime.GOARCH
+func platformInfo() (bool, string) {
+	label := runtime.GOOS + "-" + runtime.GOARCH
 	_, ok := PlatformRuntimeSpec(label)
 	return ok, label
 }
 
-// ResourceLock holds a Windows file lock on <dataDir>/speech/resources.lock.
-type ResourceLock struct {
-	f *os.File
-}
+type ResourceLock struct{ f *os.File }
 
-// Unlock releases the lock and closes the handle.
 func (l *ResourceLock) Unlock() {
 	if l == nil || l.f == nil {
 		return
@@ -39,8 +34,7 @@ func acquireLock(rootDir string, exclusive bool) (*ResourceLock, error) {
 	if err := os.MkdirAll(rootDir, 0o755); err != nil {
 		return nil, err
 	}
-	lockPath := filepath.Join(rootDir, "resources.lock")
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := os.OpenFile(filepath.Join(rootDir, "resources.lock"), os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return nil, err
 	}
@@ -60,10 +54,7 @@ func acquireLock(rootDir string, exclusive bool) (*ResourceLock, error) {
 }
 
 type fileStamp struct {
-	size      int64
-	modSec    int64
-	modNsec   int64
-	changeSec int64
+	size, modSec, modNsec, changeSec int64
 }
 
 func readFileStamp(path string) (fileStamp, bool, error) {
@@ -78,26 +69,7 @@ func readFileStamp(path string) (fileStamp, bool, error) {
 		return fileStamp{}, false, nil
 	}
 	mt := info.ModTime()
-	return fileStamp{
-		size:      info.Size(),
-		modSec:    mt.Unix(),
-		modNsec:   int64(mt.Nanosecond()),
-		changeSec: mt.Unix(),
-	}, true, nil
+	return fileStamp{info.Size(), mt.Unix(), int64(mt.Nanosecond()), mt.Unix()}, true, nil
 }
 
-func (s fileStamp) cacheableAt(now time.Time) bool {
-	return s.changeSec+1 < now.Unix()
-}
-
-func configureProcessGroup(cmd *exec.Cmd) {
-	// Hide console window for child processes on Windows.
-	cmd.SysProcAttr = &windows.SysProcAttr{HideWindow: true}
-}
-
-func killProcessGroup(cmd *exec.Cmd) {
-	if cmd == nil || cmd.Process == nil {
-		return
-	}
-	_ = cmd.Process.Kill()
-}
+func (s fileStamp) cacheableAt(now time.Time) bool { return s.changeSec+1 < now.Unix() }
