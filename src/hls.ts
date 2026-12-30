@@ -1,6 +1,8 @@
 import Hls from "hls.js";
 import { RadioHlsLoader } from "./hls-loader";
 
+export { Hls };
+
 export function supportsHls() { return Hls.isSupported(); }
 
 export interface HlsOptions {

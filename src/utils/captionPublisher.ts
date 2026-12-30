@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { deriveCaptionSnapshot } from "../hooks/useCaptionModel";
 import { readVodPositionMs } from "../hooks/useWordHighlight";
-import { Service, events, type CaptionFrame, type PodcastSubtitleState, type PodcastTranscriptCue } from "../mygo";
+import { events, Service, type CaptionFrame, type PodcastSubtitleState, type PodcastTranscriptCue } from "../mygo";
 import { useSettings } from "../settings";
 import { useRadio } from "../store";
 import { useLiveSubtitles } from "../stores/liveSubtitles";
@@ -10,82 +10,41 @@ import { usePodcast } from "../stores/podcast";
 import { computeCueKey, getSubtitleIndex, normalizeTranslationMode, type SubtitleIndex, type TranslationDisplayMode } from "./subtitles";
 import { subscribeWithSnapshot } from "./subscribeWithSnapshot";
 
-const LOOKAHEAD_BEFORE = 2;
-const LOOKAHEAD_AFTER = 8;
-const HEARTBEAT_MS = 1000;
+const LOOKAHEAD_BEFORE = 2, LOOKAHEAD_AFTER = 8, HEARTBEAT_MS = 1000;
 
-export function sliceLookaheadCues(
-  cues: PodcastTranscriptCue[],
-  positionMs: number,
-  index?: SubtitleIndex,
-): PodcastTranscriptCue[] {
-  if (cues.length === 0) return [];
-  const idx = index ?? getSubtitleIndex(cues);
-  const { activeIndices, anchorIndex } = idx.query(positionMs);
-  const pivot = activeIndices.length > 0 ? activeIndices[0]! : anchorIndex >= 0 ? anchorIndex : 0;
-  const start = Math.max(0, pivot - LOOKAHEAD_BEFORE);
-  const end = Math.min(cues.length, pivot + LOOKAHEAD_AFTER + 1);
-  return cues.slice(start, end);
+export function sliceLookaheadCues(cues: PodcastTranscriptCue[], positionMs: number, index?: SubtitleIndex): PodcastTranscriptCue[] {
+  if (!cues.length) return [];
+  const { activeIndices, anchorIndex } = (index ?? getSubtitleIndex(cues)).query(positionMs);
+  const pivot = activeIndices.length ? activeIndices[0]! : anchorIndex >= 0 ? anchorIndex : 0;
+  return cues.slice(Math.max(0, pivot - LOOKAHEAD_BEFORE), Math.min(cues.length, pivot + LOOKAHEAD_AFTER + 1));
 }
 
-export function buildCaptionFrame(params: {
-  publisherId: number;
-  seq: number;
-  episodeId: string;
-  title: string;
-  playing: boolean;
-  advancing?: boolean;
-  positionMs: number;
-  rate: number;
-  cues: PodcastTranscriptCue[];
-  loading: boolean;
-  error: string;
-  job: PodcastSubtitleState | null;
-  index?: SubtitleIndex;
-  translationMode?: TranslationDisplayMode;
+export function buildCaptionFrame(p: {
+  publisherId: number; seq: number; episodeId: string; title: string; playing: boolean; advancing?: boolean;
+  positionMs: number; rate: number; cues: PodcastTranscriptCue[]; loading: boolean; error: string;
+  job: PodcastSubtitleState | null; index?: SubtitleIndex; translationMode?: TranslationDisplayMode;
   translationEntries?: Record<string, string>;
 }): CaptionFrame {
-  const index = params.index ?? getSubtitleIndex(params.cues);
-  const translationMode = params.translationMode ?? "off";
-  const translationEntries = params.translationEntries ?? {};
-  const snap = deriveCaptionSnapshot(params.cues, params.positionMs, {
-    episodeId: params.episodeId,
-    loading: params.loading,
-    error: params.error,
-    job: params.job,
-    index,
-    translationMode,
-    translationEntries,
-  });
-  const sliced = sliceLookaheadCues(params.cues, params.positionMs, index);
-  const translatedCues =
-    translationMode === "off"
-      ? undefined
-      : sliced.map((c) => translationEntries[computeCueKey(c)]?.trim() ?? "");
+  const index = p.index ?? getSubtitleIndex(p.cues);
+  const translationMode = p.translationMode ?? "off", translationEntries = p.translationEntries ?? {};
+  const snap = deriveCaptionSnapshot(p.cues, p.positionMs, { episodeId: p.episodeId, loading: p.loading, error: p.error, job: p.job, index, translationMode, translationEntries });
+  const sliced = sliceLookaheadCues(p.cues, p.positionMs, index);
   return {
-    publisherId: params.publisherId,
-    seq: params.seq,
-    episodeId: params.episodeId,
-    title: params.title,
-    status: snap.status,
-    progressPct: snap.progressPct,
-    clock: {
-      positionMs: Math.max(0, Math.round(params.positionMs)),
-      rate: Number.isFinite(params.rate) && params.rate > 0 ? params.rate : 1,
-      playing: params.playing,
-      advancing: params.advancing ?? params.playing,
-    },
-    cues: sliced,
-    translationMode,
-    translatedCues,
+    publisherId: p.publisherId, seq: p.seq, episodeId: p.episodeId, title: p.title, status: snap.status, progressPct: snap.progressPct,
+    clock: { positionMs: Math.max(0, Math.round(p.positionMs)), rate: Number.isFinite(p.rate) && p.rate > 0 ? p.rate : 1, playing: p.playing, advancing: p.advancing ?? p.playing },
+    cues: sliced, translationMode,
+    translatedCues: translationMode === "off" ? undefined : sliced.map((c) => translationEntries[computeCueKey(c)]?.trim() ?? ""),
   };
 }
 
-/**
- * Publishes CaptionFrame updates from the main page (single source of truth)
- * to Go ONLY while the Desktop Caption Overlay is open. Uses store subscriptions
- * and a 1s drift-correction interval while playing — never rAF or visibility.
- */
+function subChanged<T>(subscribe: (cb: (s: T) => void) => () => void, pick: (s: T) => unknown[], initial: T, onChange: () => void) {
+  let prev = pick(initial);
+  return subscribe((s) => {
+    const next = pick(s);
+    if (next.some((v, i) => v !== prev[i])) { prev = next; onChange(); }
+  });
+}
+
 export function CaptionPublisher() {
   const [overlayOpen, setOverlayOpen] = useState(false);
   const [publisherId, setPublisherId] = useState(0);
@@ -93,222 +52,74 @@ export function CaptionPublisher() {
 
   useEffect(() => {
     let active = true;
-    void Service.nextCaptionPublisher().then((id) => {
-      if (active) setPublisherId(id);
-    }).catch(() => {});
+    void Service.nextCaptionPublisher().then((id) => active && setPublisherId(id)).catch(() => {});
     const off = subscribeWithSnapshot(events.overlayState, Service.getCaptionOverlayState, (st) => setOverlayOpen(st.open));
-    return () => {
-      active = false;
-      off();
-    };
+    return () => { active = false; off(); };
   }, []);
 
   useEffect(() => {
     if (!overlayOpen || !publisherId) return;
+    let lastLoadedEpId = "";
 
-    let lastLoadedEpisodeId = "";
     const publish = () => {
-      const r = useRadio.getState();
-      const pt = usePlaybackTime.getState();
-      const pod = usePodcast.getState();
-      const live = useLiveSubtitles.getState();
-      const st = useSettings.getState().value;
-      const translationMode = normalizeTranslationMode(st.subtitleTranslationMode);
+      const r = useRadio.getState(), pt = usePlaybackTime.getState(), pod = usePodcast.getState(), live = useLiveSubtitles.getState();
+      const translationMode = normalizeTranslationMode(useSettings.getState().value.subtitleTranslationMode);
 
       if (r.mediaKind === "radio" && live.state.active) {
-        const cues = live.cues;
-        const isLoading = live.state.asrStatus === "loading" || live.state.state === "buffering" || live.state.state === "connecting";
-        const isGenerating = live.state.asrStatus === "listening" || live.state.asrStatus === "decoding";
-        const frame = buildCaptionFrame({
-          publisherId,
-          seq: ++seq.current,
-          episodeId: `live:${live.state.sessionId}`,
-          title: r.title || r.station?.name || live.state.stationName || "",
-          playing: live.state.state === "playing",
-          advancing: live.state.state === "playing" && !live.clockAnchor.stalled,
-          positionMs: live.state.positionMs,
-          rate: 1,
-          cues,
-          loading: false,
-          error: live.state.asrError || "",
-          job: isLoading || isGenerating
-            ? {
-                revision: live.state.revision,
-                episodeId: `live:${live.state.sessionId}`,
-                episodeTitle: live.state.stationName,
-                status: isLoading ? "loading" : "generating",
-                positionMs: live.state.positionMs,
-                coveredWindows: 0,
-                totalWindows: 0,
-                cueCount: cues.length,
-              }
-            : null,
-          index: getSubtitleIndex(cues),
-          translationMode,
-          translationEntries: live.translations,
-        });
-        void Service.publishCaptionFrame?.(frame)?.catch(() => {});
+        const cues = live.cues, ls = live.state;
+        const isLoading = ls.asrStatus === "loading" || ls.state === "buffering" || ls.state === "connecting";
+        const isGen = ls.asrStatus === "listening" || ls.asrStatus === "decoding";
+        const epId = `live:${ls.sessionId}`;
+        void Service.publishCaptionFrame?.(buildCaptionFrame({
+          publisherId, seq: ++seq.current, episodeId: epId, title: r.title || r.station?.name || ls.stationName || "",
+          playing: ls.state === "playing", advancing: ls.state === "playing" && !live.clockAnchor.stalled,
+          positionMs: ls.positionMs, rate: 1, cues, loading: false, error: ls.asrError || "",
+          job: isLoading || isGen ? { revision: ls.revision, episodeId: epId, episodeTitle: ls.stationName, status: isLoading ? "loading" : "generating", positionMs: ls.positionMs, coveredWindows: 0, totalWindows: 0, cueCount: cues.length } : null,
+          index: getSubtitleIndex(cues), translationMode, translationEntries: live.translations,
+        }))?.catch(() => {});
         return;
       }
 
       const episodeId = r.mediaKind === "podcast" && r.episode && !r.podcastEphemeral ? r.episode.id : "";
-      if (episodeId && pod.transcriptEpisodeId !== episodeId && !pod.transcriptLoading && lastLoadedEpisodeId !== episodeId) {
-        lastLoadedEpisodeId = episodeId;
+      if (episodeId && pod.transcriptEpisodeId !== episodeId && !pod.transcriptLoading && lastLoadedEpId !== episodeId) {
+        lastLoadedEpId = episodeId;
         void pod.loadTranscript(episodeId);
-      } else if (!episodeId) {
-        lastLoadedEpisodeId = "";
-      }
+      } else if (!episodeId) lastLoadedEpId = "";
       const cues = episodeId && pod.transcriptEpisodeId === episodeId ? pod.transcript : [];
-      const translationEntries = episodeId && pod.translationEpisodeId === episodeId ? pod.translationEntries : {};
-      const frame = buildCaptionFrame({
-        publisherId,
-        seq: ++seq.current,
-        episodeId,
-        title: episodeId && r.episode ? r.episode.title : "",
-        // Keep playing reflecting playback intent (for Play/Pause button), while
-        // advancing stops overlay extrapolation during seeking or buffering.
-        playing: r.playState === "playing",
-        advancing: r.playState === "playing" && !pt.seeking && !pt.buffering,
-        positionMs: readVodPositionMs(),
-        rate: pt.playbackRate,
-        cues,
+      void Service.publishCaptionFrame?.(buildCaptionFrame({
+        publisherId, seq: ++seq.current, episodeId, title: episodeId && r.episode ? r.episode.title : "",
+        playing: r.playState === "playing", advancing: r.playState === "playing" && !pt.seeking && !pt.buffering,
+        positionMs: readVodPositionMs(), rate: pt.playbackRate, cues,
         loading: episodeId !== "" && pod.transcriptEpisodeId === episodeId && pod.transcriptLoading,
         error: episodeId !== "" && pod.transcriptEpisodeId === episodeId ? pod.transcriptError : "",
-        job: pod.subtitleJob,
-        index: getSubtitleIndex(cues),
-        translationMode,
-        translationEntries,
-      });
-      void Service.publishCaptionFrame?.(frame)?.catch(() => {});
+        job: pod.subtitleJob, index: getSubtitleIndex(cues), translationMode,
+        translationEntries: episodeId && pod.translationEpisodeId === episodeId ? pod.translationEntries : {},
+      }))?.catch(() => {});
     };
 
     publish();
+    const unsubs = [
+      subChanged(useRadio.subscribe, (s) => [s.episode?.id ?? "", s.episode?.title ?? "", s.podcastEphemeral, s.playState, s.mediaKind], useRadio.getState(), publish),
+      subChanged(usePodcast.subscribe, (p) => [p.transcript, p.transcriptEpisodeId, p.transcriptLoading, p.transcriptError, p.subtitleJob, p.translationEntries, p.translationEpisodeId], usePodcast.getState(), publish),
+      subChanged(useLiveSubtitles.subscribe, (l) => [l.state.revision, l.cuesVersion, l.translations], useLiveSubtitles.getState(), publish),
+      subChanged(useSettings.subscribe, (s) => [s.value.subtitleTranslationMode], useSettings.getState(), publish),
+    ];
 
-    let lastEpisodeId = useRadio.getState().episode?.id ?? "";
-    let lastEpisodeTitle = useRadio.getState().episode?.title ?? "";
-    let lastEphemeral = useRadio.getState().podcastEphemeral;
-    let lastPlayState = useRadio.getState().playState;
-    let lastMediaKind = useRadio.getState().mediaKind;
-    let lastRate = usePlaybackTime.getState().playbackRate;
-    let lastTimeSec = usePlaybackTime.getState().currentTime;
-    let lastTimeWallMs = performance.now();
-    let lastSeeking = usePlaybackTime.getState().seeking;
-    let lastBuffering = Boolean(usePlaybackTime.getState().buffering);
+    const initT = usePlaybackTime.getState();
+    let lastRate = initT.playbackRate, lastTimeSec = initT.currentTime, lastWallMs = performance.now();
+    let lastSeeking = initT.seeking, lastBuffering = Boolean(initT.buffering);
+    unsubs.push(usePlaybackTime.subscribe((t) => {
+      const nowWall = performance.now(), elapsed = Math.max(0, (nowWall - lastWallMs) / 1000);
+      const playing = useRadio.getState().playState === "playing";
+      const expected = playing && !lastSeeking && !lastBuffering ? elapsed * lastRate : 0;
+      const changed = t.playbackRate !== lastRate || t.seeking !== lastSeeking || Boolean(t.buffering) !== lastBuffering ||
+        (t.currentTime !== lastTimeSec && (!playing || Math.abs(t.currentTime - lastTimeSec - expected) > 0.35));
+      lastRate = t.playbackRate; lastSeeking = t.seeking; lastBuffering = Boolean(t.buffering); lastTimeSec = t.currentTime; lastWallMs = nowWall;
+      if (changed) publish();
+    }));
 
-    const initPod = usePodcast.getState();
-    let lastTranscript = initPod.transcript;
-    let lastTranscriptEp = initPod.transcriptEpisodeId;
-    let lastTranscriptLoading = initPod.transcriptLoading;
-    let lastTranscriptError = initPod.transcriptError;
-    let lastSubtitleJob = initPod.subtitleJob;
-    let lastTransEntries = initPod.translationEntries;
-    let lastTransEp = initPod.translationEpisodeId;
-    let lastTransMode = useSettings.getState().value.subtitleTranslationMode;
-    const initLive = useLiveSubtitles.getState();
-    let lastLiveRev = initLive.state.revision;
-    let lastLiveCuesVer = initLive.cuesVersion;
-    let lastLiveTranslations = initLive.translations;
-
-    const unsubRadio = useRadio.subscribe((s) => {
-      const epId = s.episode?.id ?? "";
-      const epTitle = s.episode?.title ?? "";
-      if (
-        epId !== lastEpisodeId ||
-        epTitle !== lastEpisodeTitle ||
-        s.podcastEphemeral !== lastEphemeral ||
-        s.playState !== lastPlayState ||
-        s.mediaKind !== lastMediaKind
-      ) {
-        lastEpisodeId = epId;
-        lastEpisodeTitle = epTitle;
-        lastEphemeral = s.podcastEphemeral;
-        lastPlayState = s.playState;
-        lastMediaKind = s.mediaKind;
-        publish();
-      }
-    });
-
-    const unsubPod = usePodcast.subscribe((p) => {
-      if (
-        p.transcript !== lastTranscript ||
-        p.transcriptEpisodeId !== lastTranscriptEp ||
-        p.transcriptLoading !== lastTranscriptLoading ||
-        p.transcriptError !== lastTranscriptError ||
-        p.subtitleJob !== lastSubtitleJob ||
-        p.translationEntries !== lastTransEntries ||
-        p.translationEpisodeId !== lastTransEp
-      ) {
-        lastTranscript = p.transcript;
-        lastTranscriptEp = p.transcriptEpisodeId;
-        lastTranscriptLoading = p.transcriptLoading;
-        lastTranscriptError = p.transcriptError;
-        lastSubtitleJob = p.subtitleJob;
-        lastTransEntries = p.translationEntries;
-        lastTransEp = p.translationEpisodeId;
-        publish();
-      }
-    });
-
-    const unsubLive = useLiveSubtitles.subscribe((l) => {
-      if (
-        l.state.revision !== lastLiveRev ||
-        l.cuesVersion !== lastLiveCuesVer ||
-        l.translations !== lastLiveTranslations
-      ) {
-        lastLiveRev = l.state.revision;
-        lastLiveCuesVer = l.cuesVersion;
-        lastLiveTranslations = l.translations;
-        publish();
-      }
-    });
-
-    const unsubSettings = useSettings.subscribe((s) => {
-      if (s.value.subtitleTranslationMode !== lastTransMode) {
-        lastTransMode = s.value.subtitleTranslationMode;
-        publish();
-      }
-    });
-
-    const unsubTime = usePlaybackTime.subscribe((t) => {
-      const nowWallMs = performance.now();
-      const elapsedWallSec = Math.max(0, (nowWallMs - lastTimeWallMs) / 1000);
-      const rateChanged = t.playbackRate !== lastRate;
-      const seekingChanged = t.seeking !== lastSeeking;
-      const bufferingChanged = Boolean(t.buffering) !== lastBuffering;
-      const timeChanged = t.currentTime !== lastTimeSec;
-      const playingNow = useRadio.getState().playState === "playing";
-      // Compare actual media advancement against expected wall-time advancement so
-      // 1.5x–3.0x normal playback does not trigger false seek IPC bursts, while
-      // fine scrubs (>0.35s off expected) still sync immediately.
-      const deltaMedia = t.currentTime - lastTimeSec;
-      const expectedMedia = playingNow && !lastSeeking && !lastBuffering ? elapsedWallSec * lastRate : 0;
-      const jumped = timeChanged && Math.abs(deltaMedia - expectedMedia) > 0.35;
-      const pausedSeek = timeChanged && !playingNow;
-      lastRate = t.playbackRate;
-      lastSeeking = t.seeking;
-      lastBuffering = Boolean(t.buffering);
-      lastTimeSec = t.currentTime;
-      lastTimeWallMs = nowWallMs;
-      if (rateChanged || seekingChanged || bufferingChanged || jumped || pausedSeek) {
-        publish();
-      }
-    });
-
-    // Periodic drift correction while playing (runs even when main window is hidden).
-    const timer = window.setInterval(() => {
-      if (useRadio.getState().playState === "playing") {
-        publish();
-      }
-    }, HEARTBEAT_MS);
-
-    return () => {
-      unsubRadio();
-      unsubPod();
-      unsubLive();
-      unsubSettings();
-      unsubTime();
-      window.clearInterval(timer);
-    };
+    const timer = window.setInterval(() => { if (useRadio.getState().playState === "playing") publish(); }, HEARTBEAT_MS);
+    return () => { unsubs.forEach((u) => u()); window.clearInterval(timer); };
   }, [overlayOpen, publisherId]);
 
   return null;

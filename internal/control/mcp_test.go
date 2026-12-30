@@ -205,7 +205,7 @@ func TestMCPDownloadTools(t *testing.T) {
 	ext := func(_ context.Context, method string, params json.RawMessage) (any, bool, error) {
 		switch method {
 		case "downloads.list":
-			return DownloadPage{Items: []DownloadSummary{}, Total: 0, Offset: 0, Limit: 50}, true, nil
+			return DownloadPage{PageMeta: PageMeta{Total: 0, Offset: 0, Limit: 50}, Items: []DownloadSummary{}}, true, nil
 		case "downloads.status":
 			return DownloadSummary{EpisodeID: "ep-17", State: "none", OfflineAvailable: false}, true, nil
 		case "downloads.enqueue":

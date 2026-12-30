@@ -1,6 +1,4 @@
-// Package translate implements offline neural machine translation for podcast
-// and local audio captions using an isolated native Rust worker built on
-// fxtranslate (Mozilla Firefox Translations base-memory models, full vocab).
+// Package translate implements offline neural machine translation via an isolated native Rust worker.
 package translate
 
 import (
@@ -25,7 +23,6 @@ const (
 	VocabModeFull = "full"
 )
 
-// Domain errors using stable "radio:" i18n keys rendered by the frontend.
 var (
 	ErrWorkerMissing = errors.New("radio:translateWorkerMissing")
 	ErrWorkerFailed  = errors.New("radio:translateWorkerFailed")
@@ -37,7 +34,6 @@ var (
 	ErrSpace         = errors.New("radio:translateSpace")
 )
 
-// Config configures translation storage, mirror URL, and HTTP transport.
 type Config struct {
 	DataDir     string
 	ModelMirror string
@@ -46,40 +42,21 @@ type Config struct {
 }
 
 func (c Config) normalized() Config {
-	out := c
-	out.ModelMirror = strings.TrimSpace(out.ModelMirror)
-	if strings.TrimSpace(out.UserAgent) == "" {
-		out.UserAgent = "radio-desktop"
+	c.ModelMirror = strings.TrimSpace(c.ModelMirror)
+	if strings.TrimSpace(c.UserAgent) == "" {
+		c.UserAgent = "radio-desktop"
 	}
-	return out
+	return c
 }
 
-// ValidateMode reports whether mode is one of off, bilingual, translated.
 func ValidateMode(mode string) bool {
-	switch mode {
-	case ModeOff, ModeBilingual, ModeTranslated:
-		return true
-	default:
-		return false
-	}
+	return mode == ModeOff || mode == ModeBilingual || mode == ModeTranslated
 }
-
-// ValidateDirection reports whether direction is one of auto, en-zh, zh-en.
 func ValidateDirection(dir string) bool {
-	switch dir {
-	case DirectionAuto, DirectionEnZh, DirectionZhEn:
-		return true
-	default:
-		return false
-	}
+	return dir == DirectionAuto || dir == DirectionEnZh || dir == DirectionZhEn
 }
+func ValidatePackID(packID string) bool { return packID == PackEnZh || packID == PackZhEn }
 
-// ValidatePackID reports whether packID is a known translation pack.
-func ValidatePackID(packID string) bool {
-	return packID == PackEnZh || packID == PackZhEn
-}
-
-// ValidateMirror checks an optional custom mirror URL prefix.
 func ValidateMirror(raw string) error {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -92,7 +69,6 @@ func ValidateMirror(raw string) error {
 	return nil
 }
 
-// ModelSpec defines a translation model pack from the embedded manifest.
 type ModelSpec struct {
 	ID             string      `json:"id"`
 	Version        string      `json:"version"`
@@ -106,9 +82,8 @@ type ModelSpec struct {
 	Files          []ModelFile `json:"files"`
 }
 
-// ModelFile defines one compressed/uncompressed file in a model pack.
 type ModelFile struct {
-	Role             string `json:"role"` // "model" | "srcvocab" | "trgvocab" | "vocab"
+	Role             string `json:"role"`
 	Path             string `json:"path"`
 	URL              string `json:"url"`
 	CompressedSize   int64  `json:"compressedSize"`
@@ -117,7 +92,6 @@ type ModelFile struct {
 	SHA256           string `json:"sha256"`
 }
 
-// ModelInfo describes a translation pack and its local install state for the UI.
 type ModelInfo struct {
 	ID             string `json:"id"`
 	Version        string `json:"version"`
@@ -133,7 +107,6 @@ type ModelInfo struct {
 	Present        bool   `json:"present"`
 }
 
-// DoctorReport summarizes translation worker & model readiness for Settings UI.
 type DoctorReport struct {
 	Platform      string `json:"platform"`
 	WorkerOK      bool   `json:"workerOk"`
@@ -145,13 +118,12 @@ type DoctorReport struct {
 	Ready         bool   `json:"ready"`
 }
 
-// TaskProgress reports live download/decompress/verify progress for translation packs.
 type TaskProgress struct {
 	TaskID     uint64 `json:"taskId,omitempty"`
 	Revision   uint64 `json:"revision"`
-	Kind       string `json:"kind"` // "model-install" | ""
+	Kind       string `json:"kind"`
 	PackID     string `json:"packId,omitempty"`
-	Stage      string `json:"stage,omitempty"` // "starting" | "downloading" | "extracting" | "verifying" | "done" | "failed" | "cancelled"
+	Stage      string `json:"stage,omitempty"`
 	File       string `json:"file,omitempty"`
 	DoneBytes  int64  `json:"doneBytes,omitempty"`
 	TotalBytes int64  `json:"totalBytes,omitempty"`
@@ -159,14 +131,12 @@ type TaskProgress struct {
 	Error      string `json:"error,omitempty"`
 }
 
-// StorageUsage reports actual disk usage under <dataDir>/translation.
 type StorageUsage struct {
 	ModelsBytes     int64
 	ModelsInstalled int
 	TempBytes       int64
 }
 
-// BatchItem is one cue sent to or returned from the translation worker.
 type BatchItem struct {
 	Key  string `json:"key"`
 	Text string `json:"text"`

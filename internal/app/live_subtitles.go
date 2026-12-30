@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"strings"
@@ -22,67 +23,59 @@ import (
 )
 
 const (
-	livePollInterval         = 250 * time.Millisecond
-	liveCueRetentionMs       = 10 * 60 * 1000 // keep recent 10 minutes of cues in memory
-	liveMaxCues              = 800
-	liveASRChunkFrames48k    = 1536 // 512 samples at 16 kHz = exact Silero VAD window
-	liveTranslateQueueCap    = 32
-	liveMaxReconnects        = 6
-	liveReconnectWindow      = 60 * time.Second
-	liveAttemptsPerCand      = 3
-	livePlaybackStateIdle    = "idle"
-	livePlaybackStateConn    = "connecting"
-	livePlaybackStateBuf     = "buffering"
-	livePlaybackStatePlay    = "playing"
-	livePlaybackStatePause   = "paused"
-	livePlaybackStateFailed  = "failed"
-	liveTailDrainGraceMargin = 2 * time.Second
+	livePollInterval           = 250 * time.Millisecond
+	liveStateHeartbeatInterval = 1 * time.Second
+	liveCueRetentionMs         = 10 * 60 * 1000
+	liveCueTrimHysteresisMs    = 2 * 60 * 1000
+	liveMaxCues                = 800
+	liveCueTrimHysteresisCount = 100
+	liveASRChunkFrames48k      = 1536
+	liveTranslateQueueCap      = 32
+	liveTranslateBatchMax      = 8
+	liveMaxReconnects          = 6
+	liveReconnectWindow        = 60 * time.Second
+	liveAttemptsPerCand        = 3
+	livePlaybackStateIdle      = "idle"
+	livePlaybackStateConn      = "connecting"
+	livePlaybackStateBuf       = "buffering"
+	livePlaybackStatePlay      = "playing"
+	livePlaybackStatePause     = "paused"
+	livePlaybackStateFailed    = "failed"
+	liveTailDrainGraceMargin   = 2 * time.Second
 )
 
-var liveBackoffSchedule = []time.Duration{
-	1 * time.Second,
-	3 * time.Second,
-	7 * time.Second,
-}
+var liveBackoffSchedule = []time.Duration{1 * time.Second, 3 * time.Second, 7 * time.Second}
 
-// LiveSubtitleState reports the lifecycle, buffering, timeline clock, and ASR
-// status of an active delayed synchronized live radio subtitle session.
 type LiveSubtitleState struct {
 	Revision         uint64 `json:"revision"`
 	SessionID        uint64 `json:"sessionId"`
 	StationUUID      string `json:"stationUuid"`
 	StationName      string `json:"stationName"`
 	Active           bool   `json:"active"`
-	State            string `json:"state"` // "idle" | "connecting" | "buffering" | "playing" | "paused" | "failed"
+	State            string `json:"state"`
 	BufferedMs       int64  `json:"bufferedMs"`
 	TargetDelayMs    int64  `json:"targetDelayMs"`
 	PositionMs       int64  `json:"positionMs"`
 	LagMs            int64  `json:"lagMs"`
 	OverflowCount    uint64 `json:"overflowCount"`
 	IngestKind       string `json:"ingestKind,omitempty"`
-	ASRStatus        string `json:"asrStatus"` // "idle" | "loading" | "listening" | "decoding" | "failed"
+	ASRStatus        string `json:"asrStatus"`
 	ASRError         string `json:"asrError,omitempty"`
 	ModelID          string `json:"modelId,omitempty"`
 	SlowModelWarning bool   `json:"slowModelWarning,omitempty"`
 	Error            string `json:"error,omitempty"`
 }
-
-// LiveSubtitleCuesEvent streams live radio transcript cues.
 type LiveSubtitleCuesEvent struct {
 	SessionID uint64                       `json:"sessionId"`
 	Reset     bool                         `json:"reset"`
 	Cues      []model.PodcastTranscriptCue `json:"cues"`
 }
-
-// LiveSubtitleTranslationEvent streams low-latency single-cue translations for live radio.
 type LiveSubtitleTranslationEvent struct {
 	SessionID uint64            `json:"sessionId"`
 	Reset     bool              `json:"reset"`
 	PackID    string            `json:"packId,omitempty"`
 	Entries   map[string]string `json:"entries"`
 }
-
-// LiveSubtitleSnapshot returns the full current state, cues, and translations.
 type LiveSubtitleSnapshot struct {
 	State             LiveSubtitleState            `json:"state"`
 	Cues              []model.PodcastTranscriptCue `json:"cues"`
@@ -101,63 +94,48 @@ type liveRecognizerHandle interface {
 	Events() <-chan speech.LiveEvent
 	Close() error
 }
-
 type liveIngestRequest struct {
-	CandidateURL string
-	RelayURL     string
-	IsHLS        bool
-	Tuning       liveaudio.Tuning
-	SpeechCfg    speech.Config
+	CandidateURL, RelayURL string
+	IsHLS                  bool
+	Tuning                 liveaudio.Tuning
+	SpeechCfg              speech.Config
 }
-
 type liveTranslateJob struct {
 	gen uint64
 	cue model.PodcastTranscriptCue
 }
 
 type liveSubtitleController struct {
-	svc *Service
-
-	// lifecycleMu serializes start() and stop() so a slow stop from session A
-	// can never interleave with or overwrite a newly started session B.
-	lifecycleMu sync.Mutex
-
-	mu            sync.Mutex
-	active        bool
-	runID         uint64
-	timelineGen   uint64
-	cancel        context.CancelFunc
-	doneCh        chan struct{}
-	player        *liveaudio.DelayedPlayer
-	volume        float64 // [0, 1]
-	muted         bool
-	desiredPaused bool
-	state         LiveSubtitleState
-	cues          []model.PodcastTranscriptCue
-	translations  map[string]string
-	transPackID   string
-	translateCh   chan liveTranslateJob
-
-	// Optional hooks for deterministic unit testing and ingest customization.
-	ingestFactory     func(ctx context.Context, req liveIngestRequest) (liveaudio.Ingest, error)
-	backendFactory    func(dec audio.Decoder) liveaudio.PlaybackBackend
-	recognizerFactory func(ctx context.Context, cfg speech.Config, opts speech.LiveStartOptions) (liveRecognizerHandle, error)
-	stateHook         func(LiveSubtitleState)
-	cuesHook          func(LiveSubtitleCuesEvent)
-	translationHook   func(LiveSubtitleTranslationEvent)
-	retryBackoffs     []time.Duration
+	svc                          *Service
+	lifecycleMu, mu              sync.Mutex
+	active, muted, desiredPaused bool
+	runID, timelineGen           uint64
+	cancel                       context.CancelFunc
+	doneCh                       chan struct{}
+	player                       *liveaudio.DelayedPlayer
+	volume                       float64
+	state                        LiveSubtitleState
+	lastStateEmitTime            time.Time
+	cues                         []model.PodcastTranscriptCue
+	translations                 map[string]string
+	transPackID                  string
+	translateCh                  chan liveTranslateJob
+	ingestFactory                func(ctx context.Context, req liveIngestRequest) (liveaudio.Ingest, error)
+	backendFactory               func(dec audio.Decoder) liveaudio.PlaybackBackend
+	recognizerFactory            func(ctx context.Context, cfg speech.Config, opts speech.LiveStartOptions) (liveRecognizerHandle, error)
+	stateHook                    func(LiveSubtitleState)
+	cuesHook                     func(LiveSubtitleCuesEvent)
+	translationHook              func(LiveSubtitleTranslationEvent)
+	retryBackoffs                []time.Duration
 }
 
 func newLiveSubtitleController(svc *Service) *liveSubtitleController {
-	return &liveSubtitleController{
-		svc:          svc,
-		volume:       0.8,
-		state:        LiveSubtitleState{State: livePlaybackStateIdle, ASRStatus: "idle"},
-		translations: map[string]string{},
-	}
+	return &liveSubtitleController{svc: svc, volume: 0.8, state: LiveSubtitleState{State: livePlaybackStateIdle, ASRStatus: "idle"}, translations: map[string]string{}}
 }
-
 func (s *Service) ensureLiveSubtitles() *liveSubtitleController {
+	if s.liveSubtitles != nil {
+		return s.liveSubtitles
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.liveSubtitles == nil {
@@ -165,192 +143,111 @@ func (s *Service) ensureLiveSubtitles() *liveSubtitleController {
 	}
 	return s.liveSubtitles
 }
-
 func (s *Service) stopLiveSubtitleSession() {
-	s.mu.Lock()
-	ctrl := s.liveSubtitles
-	s.mu.Unlock()
-	if ctrl != nil {
-		ctrl.stop()
+	if s.liveSubtitles != nil {
+		s.liveSubtitles.stop()
 	}
 }
-
-// stopLiveSubtitleBeforeSession stops any live subtitle session strictly older
-// than minSessionID so concurrent newer selections/starts are never disturbed.
 func (s *Service) stopLiveSubtitleBeforeSession(minSessionID uint64) {
-	s.mu.Lock()
-	ctrl := s.liveSubtitles
-	s.mu.Unlock()
-	if ctrl != nil {
-		ctrl.stopBeforeSession(minSessionID)
+	if s.liveSubtitles != nil {
+		s.liveSubtitles.stopCond(func(cur uint64) bool { return minSessionID == 0 || cur < minSessionID })
 	}
 }
-
 func (s *Service) notifyLiveSubtitleSettings(next Settings) {
-	s.mu.Lock()
-	ctrl := s.liveSubtitles
-	s.mu.Unlock()
-	if ctrl != nil {
-		ctrl.onSettingsChanged(next)
+	if s.liveSubtitles != nil {
+		s.liveSubtitles.onSettingsChanged(next)
 	}
 }
-
-// EffectiveLiveSubtitleModel resolves the speech model used for live radio
-// subtitles: explicit live setting if configured, otherwise the global model.
 func (s *Service) EffectiveLiveSubtitleModel(st Settings) string {
-	if m := strings.TrimSpace(st.LiveSubtitleModel); m != "" {
-		return m
-	}
-	if m := strings.TrimSpace(st.SubtitleModel); m != "" {
-		return m
-	}
-	return speech.DefaultModelID
+	return orStr(orStr(strings.TrimSpace(st.LiveSubtitleModel), strings.TrimSpace(st.SubtitleModel)), speech.DefaultModelID)
 }
-
-// StartLiveSubtitlePlayback activates delayed synchronized live playback and
-// streaming local ASR for the currently selected radio station. Session
-// validation and handoff are performed atomically under lifecycleMu -> s.mu so
-// stale requests can never stop or overwrite a newer selection.
 func (s *Service) StartLiveSubtitlePlayback(sessionID uint64) (LiveSubtitleSnapshot, error) {
-	ctrl := s.ensureLiveSubtitles()
-	snap, err := ctrl.startValidated(sessionID)
-	if err != nil {
-		return LiveSubtitleSnapshot{}, err
+	snap, err := s.ensureLiveSubtitles().startValidated(sessionID)
+	if err == nil {
+		s.notifyPlaybackChanged()
 	}
-	s.np.announce()
-	s.powerChanged()
-	s.uiChanged()
-	return snap, nil
+	return snap, err
 }
-
-// StopLiveSubtitlePlayback stops delayed live playback and streaming ASR.
-// When sessionID > 0, only stops if the active live session matches or is
-// older than sessionID so an out-of-order stop for an earlier station cannot
-// disturb a newly started live session.
 func (s *Service) StopLiveSubtitlePlayback(sessionID uint64) error {
 	s.mu.Lock()
-	ctrl := s.liveSubtitles
-	currentSessionID := s.sessionID
+	ctrl, cur := s.liveSubtitles, s.sessionID
 	s.mu.Unlock()
 	if ctrl == nil {
 		return nil
 	}
-	target := sessionID
-	if target == 0 {
-		target = currentSessionID
-	}
-	stoppedSession := ctrl.stopMatchingOrOlder(target)
-	if stoppedSession != 0 && stoppedSession == currentSessionID {
-		s.syncLiveServiceState(stoppedSession, livePlaybackStateIdle)
+	target := pick(sessionID != 0, sessionID, cur)
+	if stopped := ctrl.stopCond(func(c uint64) bool { return target == 0 || c <= target }); stopped != 0 && stopped == cur {
+		s.syncLiveServiceState(stopped, livePlaybackStateIdle)
 	}
 	return nil
 }
-
-// ToggleLiveSubtitlePause toggles pause/resume on the active delayed live player.
-// When sessionID > 0, stale requests targeting a different session are ignored.
 func (s *Service) ToggleLiveSubtitlePause(sessionID uint64) (LiveSubtitleState, error) {
-	ctrl := s.ensureLiveSubtitles()
-	return ctrl.togglePause(sessionID)
+	return s.ensureLiveSubtitles().togglePause(sessionID)
 }
-
-// JumpLiveSubtitleToLive seeks the delayed live player back to the target live delay edge.
-// When sessionID > 0, stale requests targeting a different session are ignored.
 func (s *Service) JumpLiveSubtitleToLive(sessionID uint64) (LiveSubtitleState, error) {
-	ctrl := s.ensureLiveSubtitles()
-	return ctrl.jumpToLive(sessionID)
+	return s.ensureLiveSubtitles().jumpToLive(sessionID)
 }
-
-// SetLiveSubtitleVolume updates the native delayed live player's volume (0..100) and mute state.
 func (s *Service) SetLiveSubtitleVolume(volume int, muted bool) error {
-	if volume < 0 {
-		volume = 0
+	clamped := min(100, max(0, volume))
+	s.ensureLiveSubtitles().setVolume(float64(clamped)/100.0, muted)
+	s.mu.Lock()
+	changed := !s.volumeKnown || s.volume != clamped || !s.mutedKnown || s.muted != muted
+	s.volume, s.volumeKnown = clamped, true
+	s.muted, s.mutedKnown = muted, true
+	s.mu.Unlock()
+	if changed {
+		s.scheduleVolumeControlStatus()
 	}
-	if volume > 100 {
-		volume = 100
-	}
-	ctrl := s.ensureLiveSubtitles()
-	ctrl.setVolume(float64(volume)/100.0, muted)
 	return nil
 }
-
-// GetLiveSubtitleSnapshot returns the latest delayed live playback & subtitle snapshot.
 func (s *Service) GetLiveSubtitleSnapshot() LiveSubtitleSnapshot {
-	s.mu.Lock()
-	ctrl := s.liveSubtitles
-	s.mu.Unlock()
-	if ctrl == nil {
-		return LiveSubtitleSnapshot{
-			State:        LiveSubtitleState{State: livePlaybackStateIdle, ASRStatus: "idle"},
-			Cues:         []model.PodcastTranscriptCue{},
-			Translations: map[string]string{},
-		}
+	if s.liveSubtitles != nil {
+		return s.liveSubtitles.snapshot()
 	}
-	return ctrl.snapshot()
+	return LiveSubtitleSnapshot{State: LiveSubtitleState{State: livePlaybackStateIdle, ASRStatus: "idle"}, Cues: []model.PodcastTranscriptCue{}, Translations: map[string]string{}}
 }
 
-// syncLiveServiceState mirrors the delayed live engine's playback state into
-// Service.playbackState, OS NowPlaying, power keep-running, and UI/CLI status.
 func (s *Service) syncLiveServiceState(sessionID uint64, state string) {
 	if sessionID == 0 {
 		return
 	}
-	mapped := state
-	if mapped == livePlaybackStateBuf {
-		mapped = livePlaybackStateConn
+	if state == livePlaybackStateBuf {
+		state = livePlaybackStateConn
 	}
 	s.mu.Lock()
-	if s.closing || s.sessionID != sessionID {
+	if s.closing || s.sessionID != sessionID || s.playbackState == state {
 		s.mu.Unlock()
 		return
 	}
-	if s.playbackState == mapped {
-		s.mu.Unlock()
-		return
+	s.playbackState = state
+	npState := mygo.PlaybackStopped
+	if state == livePlaybackStatePlay || state == livePlaybackStateConn {
+		npState = mygo.PlaybackPlaying
+	} else if state == livePlaybackStatePause {
+		npState = mygo.PlaybackPaused
 	}
-	s.playbackState = mapped
-	switch mapped {
-	case livePlaybackStatePlay, livePlaybackStateConn:
-		s.np.setState(mygo.PlaybackPlaying)
-	case livePlaybackStatePause:
-		s.np.setState(mygo.PlaybackPaused)
-	default: // idle, failed
-		s.np.setState(mygo.PlaybackStopped)
-	}
+	s.np.setState(npState)
 	s.mu.Unlock()
-
-	s.np.announce()
-	s.powerChanged()
-	s.uiChanged()
+	s.notifyPlaybackChanged()
 }
 
 func (c *liveSubtitleController) snapshot() LiveSubtitleSnapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	cues := make([]model.PodcastTranscriptCue, len(c.cues))
-	copy(cues, c.cues)
-	tr := make(map[string]string, len(c.translations))
-	for k, v := range c.translations {
-		tr[k] = v
-	}
-	return LiveSubtitleSnapshot{
-		State:             c.state,
-		Cues:              cues,
-		TranslationPackID: c.transPackID,
-		Translations:      tr,
-	}
+	return LiveSubtitleSnapshot{c.state, append([]model.PodcastTranscriptCue{}, c.cues...), c.transPackID, maps.Clone(c.translations)}
 }
-
 func (c *liveSubtitleController) setVolume(vol float64, muted bool) {
 	c.mu.Lock()
-	c.volume = vol
-	c.muted = muted
+	c.volume, c.muted = vol, muted
 	p := c.player
 	c.mu.Unlock()
 	if p != nil {
 		p.SetVolume(vol, muted)
 	}
 }
-
+func (c *liveSubtitleController) clearTimelineLocked() {
+	c.cues, c.translations, c.transPackID, c.lastStateEmitTime = nil, map[string]string{}, "", time.Time{}
+}
 func (c *liveSubtitleController) onSettingsChanged(st Settings) {
 	c.mu.Lock()
 	if !c.active {
@@ -360,32 +257,17 @@ func (c *liveSubtitleController) onSettingsChanged(st Settings) {
 	sessionID := c.state.SessionID
 	c.timelineGen++
 	gen := c.timelineGen
-	if st.SubtitleTranslationMode == translate.ModeOff {
-		c.translations = map[string]string{}
-		c.transPackID = ""
-		c.mu.Unlock()
-		c.emitTranslation(LiveSubtitleTranslationEvent{
-			SessionID: sessionID,
-			Reset:     true,
-			Entries:   map[string]string{},
-		})
-		return
+	c.translations, c.transPackID = map[string]string{}, ""
+	var recent []model.PodcastTranscriptCue
+	var ch chan liveTranslateJob
+	if st.SubtitleTranslationMode != translate.ModeOff {
+		if len(c.cues) > 0 {
+			recent = append(recent, c.cues[max(0, len(c.cues)-8):]...)
+		}
+		ch = c.translateCh
 	}
-	c.translations = map[string]string{}
-	c.transPackID = ""
-	recent := make([]model.PodcastTranscriptCue, 0, min(len(c.cues), 8))
-	if len(c.cues) > 0 {
-		start := max(0, len(c.cues)-8)
-		recent = append(recent, c.cues[start:]...)
-	}
-	ch := c.translateCh
 	c.mu.Unlock()
-
-	c.emitTranslation(LiveSubtitleTranslationEvent{
-		SessionID: sessionID,
-		Reset:     true,
-		Entries:   map[string]string{},
-	})
+	c.emitTranslation(LiveSubtitleTranslationEvent{SessionID: sessionID, Reset: true, Entries: map[string]string{}})
 	if ch != nil {
 		for _, cue := range recent {
 			c.enqueueTranslation(ch, gen, cue)
@@ -393,51 +275,26 @@ func (c *liveSubtitleController) onSettingsChanged(st Settings) {
 	}
 }
 
-// stop cancels the active session (if any), waits for its goroutines to finish
-// cleanly under lifecycleMu, and emits idle only if no newer run superseded it.
-// Returns the stopped sessionID (or 0 if none was active).
 func (c *liveSubtitleController) stop() uint64 {
 	c.lifecycleMu.Lock()
 	defer c.lifecycleMu.Unlock()
 	return c.stopSerialized()
 }
-
-func (c *liveSubtitleController) stopBeforeSession(minSessionID uint64) uint64 {
+func (c *liveSubtitleController) stopCond(match func(curSession uint64) bool) uint64 {
 	c.lifecycleMu.Lock()
 	defer c.lifecycleMu.Unlock()
 	c.mu.Lock()
-	curSession := c.state.SessionID
-	hasSession := c.active || c.state.Active || c.state.State != livePlaybackStateIdle
+	curSession, hasSession := c.state.SessionID, c.active || c.state.Active || c.state.State != livePlaybackStateIdle
 	c.mu.Unlock()
-	if !hasSession || (minSessionID > 0 && curSession >= minSessionID) {
+	if !hasSession || !match(curSession) {
 		return 0
 	}
 	return c.stopSerialized()
 }
 
-func (c *liveSubtitleController) stopMatchingOrOlder(maxSessionID uint64) uint64 {
-	c.lifecycleMu.Lock()
-	defer c.lifecycleMu.Unlock()
-	c.mu.Lock()
-	curSession := c.state.SessionID
-	hasSession := c.active || c.state.Active || c.state.State != livePlaybackStateIdle
-	c.mu.Unlock()
-	if !hasSession {
-		return 0
-	}
-	if maxSessionID > 0 && curSession > maxSessionID {
-		return 0
-	}
-	return c.stopSerialized()
-}
-
-// startValidated acquires lifecycleMu, validates session ownership against
-// Service under s.mu (strict lock order: lifecycleMu -> s.mu -> c.mu), stops
-// any prior run, and commits the new live session atomically.
 func (c *liveSubtitleController) startValidated(sessionID uint64) (LiveSubtitleSnapshot, error) {
 	c.lifecycleMu.Lock()
 	defer c.lifecycleMu.Unlock()
-
 	c.svc.mu.Lock()
 	if c.svc.closing {
 		c.svc.mu.Unlock()
@@ -451,113 +308,74 @@ func (c *liveSubtitleController) startValidated(sessionID uint64) (LiveSubtitleS
 		c.svc.mu.Unlock()
 		return LiveSubtitleSnapshot{}, errors.New("radio:staleSession")
 	}
-	info := c.svc.selected
-	sc := c.svc.detachSidecarLocked()
+	info, sc := c.svc.selected, c.svc.detachSidecarLocked()
 	c.svc.playbackState = "connecting"
 	c.svc.np.setState(mygo.PlaybackPlaying)
 	c.svc.mu.Unlock()
-
 	stopSidecar(sc)
 	return c.startSerialized(info)
 }
 
+func (c *liveSubtitleController) emitReset(sessionID uint64, st LiveSubtitleState) {
+	c.emitState(st)
+	c.emitCues(LiveSubtitleCuesEvent{sessionID, true, []model.PodcastTranscriptCue{}})
+	c.emitTranslation(LiveSubtitleTranslationEvent{SessionID: sessionID, Reset: true, Entries: map[string]string{}})
+}
+
 func (c *liveSubtitleController) stopSerialized() uint64 {
 	c.mu.Lock()
-	cancel := c.cancel
-	done := c.doneCh
-	stoppedRunID := c.runID
-	stoppedSessionID := c.state.SessionID
+	cancel, done, stoppedRunID, stoppedSessionID := c.cancel, c.doneCh, c.runID, c.state.SessionID
 	wasActive := c.active || c.state.Active || c.state.State != livePlaybackStateIdle
-	c.cancel = nil
-	c.doneCh = nil
-	c.active = false
-	c.desiredPaused = false
-	c.player = nil
-	c.translateCh = nil
+	c.cancel, c.doneCh, c.active, c.desiredPaused, c.player, c.translateCh = nil, nil, false, false, nil, nil
 	c.mu.Unlock()
-
 	if cancel != nil {
 		cancel()
 	}
 	if done != nil {
 		<-done
 	}
-
 	c.svc.ensureSubtitles().setLiveActive(false)
-
 	if wasActive {
 		c.mu.Lock()
 		if c.runID != stoppedRunID {
 			c.mu.Unlock()
 			return stoppedSessionID
 		}
-		c.cues = nil
-		c.translations = map[string]string{}
-		c.transPackID = ""
+		c.clearTimelineLocked()
 		c.state.Revision++
-		c.state = LiveSubtitleState{
-			Revision:  c.state.Revision,
-			SessionID: stoppedSessionID,
-			Active:    false,
-			State:     livePlaybackStateIdle,
-			ASRStatus: "idle",
-		}
+		c.state = LiveSubtitleState{Revision: c.state.Revision, SessionID: stoppedSessionID, State: livePlaybackStateIdle, ASRStatus: "idle"}
 		st := c.state
 		c.mu.Unlock()
-		c.emitState(st)
-		c.emitCues(LiveSubtitleCuesEvent{SessionID: stoppedSessionID, Reset: true, Cues: []model.PodcastTranscriptCue{}})
-		c.emitTranslation(LiveSubtitleTranslationEvent{SessionID: stoppedSessionID, Reset: true, Entries: map[string]string{}})
+		c.emitReset(stoppedSessionID, st)
 	}
 	return stoppedSessionID
 }
 
 func (c *liveSubtitleController) startSerialized(info PlayInfo) (LiveSubtitleSnapshot, error) {
 	c.stopSerialized()
-
 	settings := c.svc.GetSettings()
 	modelID := c.svc.EffectiveLiveSubtitleModel(settings)
 	tuning := liveaudio.DefaultTuning(settings.LiveSubtitleDelaySecs, settings.LiveSubtitlePauseBufferSecs)
-
 	ctx, cancel := context.WithCancel(c.svc.ctx)
-	doneCh := make(chan struct{})
-	trCh := make(chan liveTranslateJob, liveTranslateQueueCap)
+	doneCh, trCh := make(chan struct{}), make(chan liveTranslateJob, liveTranslateQueueCap)
 
 	c.mu.Lock()
 	c.runID++
 	runID := c.runID
 	c.timelineGen++
-	c.active = true
-	c.desiredPaused = false
-	c.cancel = cancel
-	c.doneCh = doneCh
-	c.translateCh = trCh
-	c.cues = nil
-	c.translations = map[string]string{}
-	c.transPackID = ""
+	c.active, c.desiredPaused, c.cancel, c.doneCh, c.translateCh = true, false, cancel, doneCh, trCh
+	c.clearTimelineLocked()
 	c.state.Revision++
 	c.state = LiveSubtitleState{
-		Revision:         c.state.Revision,
-		SessionID:        info.SessionID,
-		StationUUID:      info.Station.StationUUID,
-		StationName:      info.Station.Name,
-		Active:           true,
-		State:            livePlaybackStateConn,
-		TargetDelayMs:    liveaudio.FramesToMs(tuning.DelayFrames()),
-		ASRStatus:        "loading",
-		ModelID:          modelID,
-		SlowModelWarning: speech.IsSlowForLive(modelID),
+		Revision: c.state.Revision, SessionID: info.SessionID, StationUUID: info.Station.StationUUID,
+		StationName: info.Station.Name, Active: true, State: livePlaybackStateConn,
+		TargetDelayMs: liveaudio.FramesToMs(tuning.DelayFrames()), ASRStatus: "loading",
+		ModelID: modelID, SlowModelWarning: speech.IsSlowForLive(modelID),
 	}
-	snap := LiveSubtitleSnapshot{
-		State:        c.state,
-		Cues:         []model.PodcastTranscriptCue{},
-		Translations: map[string]string{},
-	}
+	snap := LiveSubtitleSnapshot{State: c.state, Cues: []model.PodcastTranscriptCue{}, Translations: map[string]string{}}
 	c.mu.Unlock()
 
-	c.emitState(snap.State)
-	c.emitCues(LiveSubtitleCuesEvent{SessionID: info.SessionID, Reset: true, Cues: []model.PodcastTranscriptCue{}})
-	c.emitTranslation(LiveSubtitleTranslationEvent{SessionID: info.SessionID, Reset: true, Entries: map[string]string{}})
-
+	c.emitReset(info.SessionID, snap.State)
 	go c.runSession(ctx, runID, info, tuning, modelID, trCh, doneCh)
 	return snap, nil
 }
@@ -569,30 +387,18 @@ func (c *liveSubtitleController) togglePause(expectedSessionID uint64) (LiveSubt
 		c.mu.Unlock()
 		return st, nil
 	}
-	runID := c.runID
-	sessionID := c.state.SessionID
-	nextPaused := !c.desiredPaused
+	runID, sessionID, nextPaused, p := c.runID, c.state.SessionID, !c.desiredPaused, c.player
 	c.desiredPaused = nextPaused
-	p := c.player
 	if p == nil {
-		if nextPaused {
-			c.state.State = livePlaybackStatePause
-		} else {
-			c.state.State = livePlaybackStateConn
-		}
+		c.state.State = pick(nextPaused, livePlaybackStatePause, livePlaybackStateConn)
 		c.state.Revision++
 		st := c.state
 		c.mu.Unlock()
-		if nextPaused {
-			c.svc.syncLiveServiceState(sessionID, livePlaybackStatePause)
-		} else {
-			c.svc.syncLiveServiceState(sessionID, livePlaybackStateConn)
-		}
+		c.svc.syncLiveServiceState(sessionID, st.State)
 		c.emitState(st)
 		return st, nil
 	}
 	c.mu.Unlock()
-
 	if nextPaused {
 		p.Pause()
 		c.svc.syncLiveServiceState(sessionID, livePlaybackStatePause)
@@ -600,9 +406,7 @@ func (c *liveSubtitleController) togglePause(expectedSessionID uint64) (LiveSubt
 		p.Resume()
 		c.svc.syncLiveServiceState(sessionID, livePlaybackStatePlay)
 	}
-
-	pst := p.Poll()
-	return c.applyPlayerState(runID, sessionID, pst, "", true), nil
+	return c.applyPlayerState(runID, sessionID, p.Poll(), "", true), nil
 }
 
 func (c *liveSubtitleController) jumpToLive(expectedSessionID uint64) (LiveSubtitleState, error) {
@@ -612,57 +416,35 @@ func (c *liveSubtitleController) jumpToLive(expectedSessionID uint64) (LiveSubti
 		c.mu.Unlock()
 		return st, nil
 	}
-	runID := c.runID
-	sessionID := c.state.SessionID
+	runID, sessionID, p := c.runID, c.state.SessionID, c.player
 	c.desiredPaused = false
-	p := c.player
 	c.mu.Unlock()
-
 	if err := p.JumpToLive(); err != nil {
 		return c.snapshot().State, err
 	}
 	c.svc.syncLiveServiceState(sessionID, livePlaybackStatePlay)
-	pst := p.Poll()
-	return c.applyPlayerState(runID, sessionID, pst, "", true), nil
+	return c.applyPlayerState(runID, sessionID, p.Poll(), "", true), nil
 }
 
-func (c *liveSubtitleController) runSession(
-	ctx context.Context,
-	runID uint64,
-	info PlayInfo,
-	tuning liveaudio.Tuning,
-	modelID string,
-	trCh chan liveTranslateJob,
-	doneCh chan struct{},
-) {
-	// Cancel translation loop on EVERY exit path (failure exhaustion, cancel,
-	// or normal exit) BEFORE waiting on trDone, then release doneCh and locks.
+func (c *liveSubtitleController) runSession(ctx context.Context, runID uint64, info PlayInfo, tuning liveaudio.Tuning, modelID string, trCh chan liveTranslateJob, doneCh chan struct{}) {
 	sessionCtx, sessionCancel := context.WithCancel(ctx)
 	trDone := make(chan struct{})
-	go func() {
-		defer close(trDone)
-		c.runTranslationLoop(sessionCtx, runID, info.SessionID, trCh)
-	}()
+	go func() { defer close(trDone); c.runTranslationLoop(sessionCtx, runID, info.SessionID, trCh) }()
 	defer func() {
 		sessionCancel()
 		<-trDone
-		c.mu.Lock()
-		if c.runID == runID {
-			c.svc.ensureSubtitles().setLiveActive(false)
-		}
-		c.mu.Unlock()
+		c.releaseLiveActiveIfCurrent(runID)
 		close(doneCh)
 	}()
 
-	candIdx := 0
-	candFails := 0
+	candIdx, candFails, reportedStarted := 0, 0, false
 	var reconnects []time.Time
-	reportedStarted := false
+	retry := func(errMsg string) bool {
+		candFails++
+		return c.waitRetry(sessionCtx, runID, info.SessionID, &candIdx, &candFails, &reconnects, len(info.Candidates), errMsg)
+	}
 
-	for {
-		if sessionCtx.Err() != nil {
-			return
-		}
+	for sessionCtx.Err() == nil {
 		if candIdx >= len(info.Candidates) {
 			c.setFailed(runID, info.SessionID, "radio:errorDisconnected")
 			return
@@ -675,44 +457,28 @@ func (c *liveSubtitleController) runSession(
 		if modelID == "qwen3-asr-0.6b-int8" {
 			speechCfg.Language = "auto"
 		}
-
-		isHLS := info.Station.HLS == 1 || isHLSStreamURL(candidate)
-		relayURL := ""
+		isHLS, relayURL := info.Station.HLS == 1 || isHLSStreamURL(candidate), candidate
 		if c.svc.network != nil {
-			rurl, rerr := c.svc.network.RelayStreamURL(candidate, isHLS)
-			if rerr != nil {
-				// In explicit manual/direct proxy modes, never bypass the relay
-				// policy by silently falling back to an unproxied URL.
+			if rurl, rerr := c.svc.network.RelayStreamURL(candidate, isHLS); rerr != nil {
 				if c.svc.networkCfg.Mode != "" && c.svc.networkCfg.Mode != "auto" {
 					log.Printf("live subtitle relay error (%s): %v", hostOf(candidate), speech.RedactURLs(rerr.Error()))
-					candFails++
-					if !c.waitRetry(sessionCtx, runID, info.SessionID, &candIdx, &candFails, &reconnects, len(info.Candidates), "radio:errorNetwork") {
+					if !retry("radio:errorNetwork") {
 						return
 					}
 					continue
 				}
-				relayURL = candidate
 			} else {
 				relayURL = rurl
 			}
-		} else {
-			relayURL = candidate
 		}
 
-		ingest, err := c.openIngest(sessionCtx, liveIngestRequest{
-			CandidateURL: candidate,
-			RelayURL:     relayURL,
-			IsHLS:        isHLS,
-			Tuning:       tuning,
-			SpeechCfg:    speechCfg,
-		})
+		ingest, err := c.openIngest(sessionCtx, liveIngestRequest{candidate, relayURL, isHLS, tuning, speechCfg})
 		if err != nil {
 			if sessionCtx.Err() != nil {
 				return
 			}
 			log.Printf("live subtitle ingest start failed (%s): %s", hostOf(candidate), speech.RedactURLs(err.Error()))
-			candFails++
-			if !c.waitRetry(sessionCtx, runID, info.SessionID, &candIdx, &candFails, &reconnects, len(info.Candidates), err.Error()) {
+			if !retry(err.Error()) {
 				return
 			}
 			continue
@@ -724,20 +490,13 @@ func (c *liveSubtitleController) runSession(
 			_ = ingest.Close()
 			return
 		}
-		vol, muted, paused := c.volume, c.muted, c.desiredPaused
-		backendFactory := c.backendFactory
+		opts := []liveaudio.PlayerOption{liveaudio.WithInitialVolume(c.volume, c.muted), liveaudio.WithInitialPaused(c.desiredPaused)}
+		if c.backendFactory != nil {
+			opts = append(opts, liveaudio.WithBackendFactory(c.backendFactory))
+		}
 		c.mu.Unlock()
 
-		var opts []liveaudio.PlayerOption
-		opts = append(opts,
-			liveaudio.WithInitialVolume(vol, muted),
-			liveaudio.WithInitialPaused(paused),
-		)
-		if backendFactory != nil {
-			opts = append(opts, liveaudio.WithBackendFactory(backendFactory))
-		}
 		player := liveaudio.NewDelayedPlayer(ingest.Ring(), tuning, opts...)
-
 		c.mu.Lock()
 		if !c.active || c.runID != runID {
 			c.mu.Unlock()
@@ -745,11 +504,9 @@ func (c *liveSubtitleController) runSession(
 			_ = ingest.Close()
 			return
 		}
-		c.player = player
-		c.state.IngestKind = string(ingest.Kind())
+		c.player, c.state.IngestKind = player, string(ingest.Kind())
 		c.mu.Unlock()
 
-		// Launch asynchronous ASR worker independently of playback.
 		asrCtx, asrCancel := context.WithCancel(sessionCtx)
 		asrDone := make(chan struct{})
 		go func() {
@@ -758,10 +515,7 @@ func (c *liveSubtitleController) runSession(
 		}()
 
 		hadAudio, errMsg := c.drivePlaybackLoop(sessionCtx, runID, info, ingest, player, &reportedStarted)
-
 		if sessionCtx.Err() == nil && ingest.Ring().Snapshot().EOF {
-			// Upstream reached normal EOF: give runASRLoop a bounded grace
-			// window to finish flushing the final utterance before tearing down.
 			grace := time.NewTimer(3 * time.Second)
 			select {
 			case <-asrDone:
@@ -781,21 +535,18 @@ func (c *liveSubtitleController) runSession(
 		}
 		player.Close()
 		_ = ingest.Close()
-
 		c.mu.Lock()
 		if c.player == player {
 			c.player = nil
 		}
 		c.mu.Unlock()
-
 		if sessionCtx.Err() != nil {
 			return
 		}
 		if hadAudio {
 			candFails = 0
 		}
-		candFails++
-		if !c.waitRetry(sessionCtx, runID, info.SessionID, &candIdx, &candFails, &reconnects, len(info.Candidates), errMsg) {
+		if !retry(errMsg) {
 			return
 		}
 	}
@@ -812,119 +563,67 @@ func (c *liveSubtitleController) openIngest(ctx context.Context, req liveIngestR
 }
 
 func (c *liveSubtitleController) defaultOpenIngest(ctx context.Context, req liveIngestRequest) (liveaudio.Ingest, error) {
-	// Prefer zero-dependency pure-Go MP3 ingest (with inline ICY demux) for
-	// non-HLS streams, automatically falling back to FFmpeg over the local
-	// loopback relay for AAC/HE-AAC/Ogg/Opus/HLS streams.
 	if !req.IsHLS {
-		var transport *http.Transport
+		var tr *http.Transport
 		if c.svc.network != nil {
-			transport = c.svc.network.Transport
+			tr = c.svc.network.Transport
 		}
-		native, nativeErr := liveaudio.StartNativeMP3Ingest(ctx, liveaudio.NativeMP3Config{
-			URL:       req.CandidateURL,
-			UserAgent: buildinfo.UserAgent(),
-			Transport: transport,
-			Tuning:    req.Tuning,
-		})
-		if nativeErr == nil {
+		if native, err := liveaudio.StartNativeMP3Ingest(ctx, liveaudio.NativeMP3Config{URL: req.CandidateURL, UserAgent: buildinfo.UserAgent(), Transport: tr, Tuning: req.Tuning}); err == nil {
 			return native, nil
-		}
-		if ctx.Err() != nil {
+		} else if ctx.Err() != nil {
 			return nil, ctx.Err()
+		} else {
+			log.Printf("live native MP3 ingest fallback to ffmpeg (%s): %s", hostOf(req.CandidateURL), speech.RedactURLs(err.Error()))
 		}
-		log.Printf("live native MP3 ingest fallback to ffmpeg (%s): %s", hostOf(req.CandidateURL), speech.RedactURLs(nativeErr.Error()))
 	}
-
-	urlToOpen := req.RelayURL
-	if urlToOpen == "" {
-		urlToOpen = req.CandidateURL
-	}
+	urlToOpen := orStr(req.RelayURL, req.CandidateURL)
 	var env []string
 	if strings.HasPrefix(urlToOpen, "http://127.0.0.1:") {
-		// Ensure loopback relay connections never inherit an external HTTP proxy.
-		env = stripProxyEnv(os.Environ())
-	}
-	return liveaudio.StartFFmpegIngest(ctx, liveaudio.FFmpegConfig{
-		FfmpegPath: req.SpeechCfg.ResolvedFFmpegPath(),
-		URL:        urlToOpen,
-		UserAgent:  buildinfo.UserAgent(),
-		Env:        env,
-		Tuning:     req.Tuning,
-	})
-}
-
-func stripProxyEnv(environ []string) []string {
-	out := make([]string, 0, len(environ)+1)
-	for _, entry := range environ {
-		key, _, _ := strings.Cut(entry, "=")
-		switch strings.ToLower(key) {
-		case "http_proxy", "https_proxy", "all_proxy", "no_proxy":
-			continue
+		for _, entry := range os.Environ() {
+			key, _, _ := strings.Cut(entry, "=")
+			switch strings.ToLower(key) {
+			case "http_proxy", "https_proxy", "all_proxy", "no_proxy":
+			default:
+				env = append(env, entry)
+			}
 		}
-		out = append(out, entry)
+		env = append(env, "NO_PROXY=127.0.0.1,localhost")
 	}
-	return append(out, "NO_PROXY=127.0.0.1,localhost")
+	return liveaudio.StartFFmpegIngest(ctx, liveaudio.FFmpegConfig{FfmpegPath: req.SpeechCfg.ResolvedFFmpegPath(), URL: urlToOpen, UserAgent: buildinfo.UserAgent(), Env: env, Tuning: req.Tuning})
 }
 
-func (c *liveSubtitleController) drivePlaybackLoop(
-	ctx context.Context,
-	runID uint64,
-	info PlayInfo,
-	ingest liveaudio.Ingest,
-	player *liveaudio.DelayedPlayer,
-	reportedStarted *bool,
-) (hadAudio bool, errMsg string) {
+func (c *liveSubtitleController) drivePlaybackLoop(ctx context.Context, runID uint64, info PlayInfo, ingest liveaudio.Ingest, player *liveaudio.DelayedPlayer, reportedStarted *bool) (hadAudio bool, errMsg string) {
 	ticker := time.NewTicker(livePollInterval)
 	defer ticker.Stop()
-
 	var lastMeta icy.Meta
-	hasMeta := false
-	stallStart := time.Now()
-	lastWritten := int64(0)
 	var eofDrainDeadline time.Time
-
+	hasMeta, stallStart, lastWritten := false, time.Now(), int64(0)
 	for {
 		select {
 		case <-ctx.Done():
 			return hadAudio, ""
 		case <-ticker.C:
-			pst := player.Poll()
-			snap := ingest.Ring().Snapshot()
-
+			pst, snap := player.Poll(), ingest.Ring().Snapshot()
 			if snap.WrittenFrames > lastWritten {
-				lastWritten = snap.WrittenFrames
-				stallStart = time.Now()
-				hadAudio = true
+				lastWritten, stallStart, hadAudio = snap.WrittenFrames, time.Now(), true
 			}
-
 			if pst.Playing && !*reportedStarted {
 				*reportedStarted = true
 				if info.Station.StationUUID != "" {
 					go func(uuid string) { _ = c.svc.ReportStarted(uuid) }(info.Station.StationUUID)
 				}
 			}
-
-			// Emit frame-synchronized ICY metadata aligned to what is actually heard.
 			if pst.Playing || pst.Paused {
 				if meta, ok := ingest.Ring().MetaAtFrame(pst.PlaybackFrame); ok && (!hasMeta || meta != lastMeta) {
-					lastMeta = meta
-					hasMeta = true
+					lastMeta, hasMeta = meta, true
 					c.publishDelayedMeta(info.SessionID, meta)
 				}
 			}
-
 			c.applyPlayerState(runID, info.SessionID, pst, string(ingest.Kind()), false)
-
 			if snap.EOF {
-				// If audio was actively playing and buffered tail frames remain,
-				// drain them before triggering reconnect so audio is not cut off.
-				// When paused, wait while buffered frames remain or reconnect silently
-				// without auto-resuming once unpaused/exhausted.
-				tailRemainingFrames := snap.WrittenFrames - pst.PlaybackFrame
-				if pst.Playing && tailRemainingFrames > liveaudio.PlaybackRate/10 {
+				if tail := snap.WrittenFrames - pst.PlaybackFrame; pst.Playing && tail > liveaudio.PlaybackRate/10 {
 					if eofDrainDeadline.IsZero() {
-						tailDur := time.Duration(liveaudio.FramesToMs(tailRemainingFrames))*time.Millisecond + liveTailDrainGraceMargin
-						eofDrainDeadline = time.Now().Add(tailDur)
+						eofDrainDeadline = time.Now().Add(time.Duration(liveaudio.FramesToMs(tail))*time.Millisecond + liveTailDrainGraceMargin)
 					}
 					if time.Now().Before(eofDrainDeadline) {
 						continue
@@ -940,84 +639,49 @@ func (c *liveSubtitleController) drivePlaybackLoop(
 }
 
 func (c *liveSubtitleController) publishDelayedMeta(sessionID uint64, meta icy.Meta) {
-	publicMeta := meta
-	publicMeta.ArtworkURL = c.svc.mediaURL(meta.ArtworkURL)
-	_ = EventICYMeta.Broadcast(PlaybackMeta{
-		SessionID: sessionID,
-		SourceID:  1,
-		Meta:      publicMeta,
-	})
+	pub := meta
+	pub.ArtworkURL = c.svc.mediaURL(meta.ArtworkURL)
+	_ = EventICYMeta.Broadcast(PlaybackMeta{sessionID, 1, pub})
 	c.svc.np.setMeta(meta.Title, meta.ArtworkURL)
 	c.svc.np.announce()
 }
 
-func (c *liveSubtitleController) runASRLoop(
-	ctx context.Context,
-	runID uint64,
-	sessionID uint64,
-	ring *liveaudio.SharedRing,
-	player *liveaudio.DelayedPlayer,
-	tuning liveaudio.Tuning,
-	cfg speech.Config,
-	trCh chan liveTranslateJob,
-) {
-	c.setASRStatus(runID, "loading", "")
+func (c *liveSubtitleController) releaseLiveActiveIfCurrent(runID uint64) {
+	c.mu.Lock()
+	isCurrent := c.runID == runID
+	c.mu.Unlock()
+	if isCurrent {
+		c.svc.ensureSubtitles().setLiveActive(false)
+	}
+}
 
-	// Reserve speech write lock only while ASR is actively initializing or running.
-	// If ASR fails (e.g. missing model), release the lock immediately so the user
-	// can install the model in Settings while radio playback continues.
+func (c *liveSubtitleController) runASRLoop(ctx context.Context, runID, sessionID uint64, ring *liveaudio.SharedRing, player *liveaudio.DelayedPlayer, tuning liveaudio.Tuning, cfg speech.Config, trCh chan liveTranslateJob) {
+	c.setASRStatus(runID, "loading", "")
 	c.svc.ensureSubtitles().setLiveActive(true)
-	defer func() {
-		c.mu.Lock()
-		isCurrent := c.runID == runID
-		c.mu.Unlock()
-		if isCurrent {
-			c.svc.ensureSubtitles().setLiveActive(false)
-		}
-	}()
+	defer c.releaseLiveActiveIfCurrent(runID)
 
 	c.mu.Lock()
 	recFactory := c.recognizerFactory
 	c.mu.Unlock()
-
+	opts := speech.LiveStartOptions{Epoch: runID, DelaySecs: tuning.DelaySecs}
 	var rec liveRecognizerHandle
 	var err error
-	opts := speech.LiveStartOptions{
-		Epoch:     runID,
-		DelaySecs: tuning.DelaySecs,
-	}
 	if recFactory != nil {
 		rec, err = recFactory(ctx, cfg, opts)
 	} else {
 		rec, err = c.svc.ensureSpeechManager().OpenLiveRecognizer(ctx, cfg, opts)
 	}
 	if err != nil {
-		if ctx.Err() != nil {
-			return
+		if ctx.Err() == nil {
+			c.releaseLiveActiveIfCurrent(runID)
+			c.setASRStatus(runID, "failed", err.Error())
 		}
-		// Release liveActive BEFORE publishing ASRStatus="failed" so any caller
-		// reacting to the failed state can immediately install models.
-		c.mu.Lock()
-		isCurrent := c.runID == runID
-		c.mu.Unlock()
-		if isCurrent {
-			c.svc.ensureSubtitles().setLiveActive(false)
-		}
-		c.setASRStatus(runID, "failed", err.Error())
 		return
 	}
 
-	// Consume ASR events in parallel so reading stdout never stalls feeding stdin.
-	// Use a dedicated child loopCtx so any worker error, EOF, or event-channel
-	// closure immediately unblocks FeedContext and releases liveActive without
-	// affecting playback.
 	loopCtx, loopCancel := context.WithCancel(ctx)
 	eventsDone := make(chan struct{})
-	defer func() {
-		loopCancel()
-		_ = rec.Close()
-		<-eventsDone
-	}()
+	defer func() { loopCancel(); _ = rec.Close(); <-eventsDone }()
 	c.setASRStatus(runID, "listening", "")
 
 	go func() {
@@ -1033,20 +697,10 @@ func (c *liveSubtitleController) runASRLoop(
 			case speech.LiveEventDecoding:
 				c.setASRStatus(runID, "decoding", "")
 			case speech.LiveEventSegment:
-				c.appendCue(runID, sessionID, model.PodcastTranscriptCue{
-					StartMs: ev.Segment.StartMs,
-					EndMs:   ev.Segment.EndMs,
-					Text:    ev.Segment.Text,
-					Words:   ev.Segment.Words,
-				}, trCh)
+				c.appendCue(runID, sessionID, model.PodcastTranscriptCue{StartMs: ev.Segment.StartMs, EndMs: ev.Segment.EndMs, Text: ev.Segment.Text, Words: ev.Segment.Words}, trCh)
 			case speech.LiveEventError:
 				if ev.Err != nil && ctx.Err() == nil {
-					c.mu.Lock()
-					isCurrent := c.runID == runID
-					c.mu.Unlock()
-					if isCurrent {
-						c.svc.ensureSubtitles().setLiveActive(false)
-					}
+					c.releaseLiveActiveIfCurrent(runID)
 					c.setASRStatus(runID, "failed", ev.Err.Error())
 				}
 				return
@@ -1056,63 +710,43 @@ func (c *liveSubtitleController) runASRLoop(
 		}
 	}()
 
-	ds := liveaudio.NewDownsampler()
-	stereoBuf := make([]float32, liveASRChunkFrames48k*liveaudio.PlaybackChannels)
+	ds, stereoBuf := liveaudio.NewDownsampler(), make([]float32, liveASRChunkFrames48k*liveaudio.PlaybackChannels)
 	var monoBuf []float32
 	cursor := liveaudio.AlignDownDecimation(ring.OldestFrame())
-
-	type contextFeeder interface {
-		FeedContext(ctx context.Context, startSample16k uint64, samples []float32) bool
-	}
-	type gracefulFinisher interface {
-		Finish(ctx context.Context) error
-	}
-	ctxFeeder, hasCtxFeeder := rec.(contextFeeder)
-	finisher, hasFinisher := rec.(gracefulFinisher)
-
-	feedSamples := func(startSample16k uint64, samples []float32) bool {
+	ctxFeeder, hasCtxFeeder := rec.(interface {
+		FeedContext(context.Context, uint64, []float32) bool
+	})
+	finisher, hasFinisher := rec.(interface{ Finish(context.Context) error })
+	feedSamples := func(start uint64, samples []float32) bool {
 		if len(samples) == 0 {
 			return true
 		}
 		if hasCtxFeeder {
-			return ctxFeeder.FeedContext(loopCtx, startSample16k, samples)
+			return ctxFeeder.FeedContext(loopCtx, start, samples)
 		}
-		return rec.Feed(startSample16k, samples)
+		return rec.Feed(start, samples)
 	}
-
-	for {
-		if loopCtx.Err() != nil {
-			return
-		}
-		// Drop genuinely expired audio that the listener already passed > 2s ago.
+	for loopCtx.Err() == nil {
 		if player != nil {
-			pst := player.Poll()
-			if pst.Playing {
-				expireFloor := pst.PlaybackFrame - int64(2*liveaudio.PlaybackRate)
-				if expireFloor > cursor {
-					jumpTo := max(liveaudio.AlignUpDecimation(ring.OldestFrame()), liveaudio.AlignUpDecimation(pst.PlaybackFrame-liveaudio.PlaybackRate))
-					if jumpTo > cursor {
-						cursor = jumpTo
-						ds.Reset()
-					}
+			if pst := player.Poll(); pst.Playing && pst.PlaybackFrame-int64(2*liveaudio.PlaybackRate) > cursor {
+				if jumpTo := max(liveaudio.AlignUpDecimation(ring.OldestFrame()), liveaudio.AlignUpDecimation(pst.PlaybackFrame-liveaudio.PlaybackRate)); jumpTo > cursor {
+					cursor = jumpTo
+					ds.Reset()
 				}
 			}
 		}
-
 		res := ring.ReadFrames(cursor, stereoBuf, liveASRChunkFrames48k, 100*time.Millisecond)
 		switch res.Status {
 		case liveaudio.ReadData:
-			usableFrames := int(liveaudio.AlignDownDecimation(int64(res.Frames)))
-			if usableFrames == 0 {
-				// If upstream hit EOF with 1-2 trailing frames (< 3), zero-pad
-				// to one decimation step so the final sample is not lost.
+			usable := int(liveaudio.AlignDownDecimation(int64(res.Frames)))
+			if usable == 0 {
 				if ring.Snapshot().EOF && res.Frames > 0 {
 					var padded [liveaudio.DecimationFactor * liveaudio.PlaybackChannels]float32
 					copy(padded[:], stereoBuf[:res.Frames*liveaudio.PlaybackChannels])
 					monoBuf = ds.ProcessStereoFloat32(padded[:], monoBuf)
-					startSample16k := uint64(cursor / liveaudio.DecimationFactor)
+					start := uint64(cursor / liveaudio.DecimationFactor)
 					cursor += int64(res.Frames)
-					if !feedSamples(startSample16k, monoBuf) {
+					if !feedSamples(start, monoBuf) {
 						return
 					}
 					continue
@@ -1120,24 +754,20 @@ func (c *liveSubtitleController) runASRLoop(
 				time.Sleep(10 * time.Millisecond)
 				continue
 			}
-			monoBuf = ds.ProcessStereoFloat32(stereoBuf[:usableFrames*liveaudio.PlaybackChannels], monoBuf)
-			startSample16k := uint64(cursor / liveaudio.DecimationFactor)
-			cursor += int64(usableFrames)
-			if !feedSamples(startSample16k, monoBuf) {
+			monoBuf = ds.ProcessStereoFloat32(stereoBuf[:usable*liveaudio.PlaybackChannels], monoBuf)
+			start := uint64(cursor / liveaudio.DecimationFactor)
+			cursor += int64(usable)
+			if !feedSamples(start, monoBuf) {
 				return
 			}
 		case liveaudio.ReadOverflow:
 			cursor = liveaudio.AlignUpDecimation(res.OldestFrame)
 			ds.Reset()
-		case liveaudio.ReadTimeout:
-			continue
 		case liveaudio.ReadEOF:
-			// Normal upstream EOF: flush the worker gracefully with a bounded
-			// wait so trailing buffered speech emits its final segment.
 			if hasFinisher && loopCtx.Err() == nil {
-				finishCtx, finishCancel := context.WithTimeout(loopCtx, 3*time.Second)
-				_ = finisher.Finish(finishCtx)
-				finishCancel()
+				fCtx, fCancel := context.WithTimeout(loopCtx, 3*time.Second)
+				_ = finisher.Finish(fCtx)
+				fCancel()
 			}
 			return
 		case liveaudio.ReadCancelled:
@@ -1146,12 +776,7 @@ func (c *liveSubtitleController) runASRLoop(
 	}
 }
 
-func (c *liveSubtitleController) appendCue(
-	runID uint64,
-	sessionID uint64,
-	cue model.PodcastTranscriptCue,
-	trCh chan liveTranslateJob,
-) {
+func (c *liveSubtitleController) appendCue(runID, sessionID uint64, cue model.PodcastTranscriptCue, trCh chan liveTranslateJob) {
 	if strings.TrimSpace(cue.Text) == "" || cue.EndMs <= cue.StartMs {
 		return
 	}
@@ -1163,155 +788,137 @@ func (c *liveSubtitleController) appendCue(
 	gen := c.timelineGen
 	c.cues = append(c.cues, cue)
 	trimmed := false
-	cutoffMs := cue.EndMs - liveCueRetentionMs
-	if cutoffMs > 0 {
+	if cutoffMs := cue.EndMs - liveCueRetentionMs; cutoffMs > 0 && len(c.cues) > 0 && c.cues[0].EndMs < cutoffMs-liveCueTrimHysteresisMs {
 		drop := 0
 		for drop < len(c.cues) && c.cues[drop].EndMs < cutoffMs {
 			drop++
 		}
 		if drop > 0 {
 			copy(c.cues, c.cues[drop:])
-			c.cues = c.cues[:len(c.cues)-drop]
-			trimmed = true
+			c.cues, trimmed = c.cues[:len(c.cues)-drop], true
 		}
 	}
-	if len(c.cues) > liveMaxCues {
-		drop := len(c.cues) - liveMaxCues
-		copy(c.cues, c.cues[drop:])
-		c.cues = c.cues[:liveMaxCues]
-		trimmed = true
+	if len(c.cues) > liveMaxCues+liveCueTrimHysteresisCount {
+		copy(c.cues, c.cues[len(c.cues)-liveMaxCues:])
+		c.cues, trimmed = c.cues[:liveMaxCues], true
 	}
 	var payload []model.PodcastTranscriptCue
 	if trimmed {
-		payload = make([]model.PodcastTranscriptCue, len(c.cues))
-		copy(payload, c.cues)
+		payload = append([]model.PodcastTranscriptCue(nil), c.cues...)
 	} else {
 		payload = []model.PodcastTranscriptCue{cue}
 	}
 	c.mu.Unlock()
 
-	c.emitCues(LiveSubtitleCuesEvent{
-		SessionID: sessionID,
-		Reset:     trimmed,
-		Cues:      payload,
-	})
-
+	c.emitCues(LiveSubtitleCuesEvent{sessionID, trimmed, payload})
 	if c.svc.GetSettings().SubtitleTranslationMode != translate.ModeOff && trCh != nil {
 		c.enqueueTranslation(trCh, gen, cue)
 	}
 }
 
 func (c *liveSubtitleController) enqueueTranslation(ch chan liveTranslateJob, gen uint64, cue model.PodcastTranscriptCue) {
-	if translate.ShouldSkipTranslation(cue.Text) {
-		return
-	}
-	job := liveTranslateJob{gen: gen, cue: cue}
-	select {
-	case ch <- job:
-	default:
-		select {
-		case <-ch:
-		default:
-		}
-		select {
-		case ch <- job:
-		default:
-		}
+	if !translate.ShouldSkipTranslation(cue.Text) {
+		sendLatest(ch, liveTranslateJob{gen, cue})
 	}
 }
 
-func (c *liveSubtitleController) runTranslationLoop(
-	ctx context.Context,
-	runID uint64,
-	sessionID uint64,
-	ch <-chan liveTranslateJob,
-) {
+func (c *liveSubtitleController) runTranslationLoop(ctx context.Context, runID, sessionID uint64, ch <-chan liveTranslateJob) {
 	for {
+		var first liveTranslateJob
 		select {
 		case <-ctx.Done():
 			return
-		case job := <-ch:
-			cue := job.cue
-			st := c.svc.GetSettings()
-			if st.SubtitleTranslationMode == translate.ModeOff {
-				continue
-			}
-
-			c.mu.Lock()
-			if !c.active || c.runID != runID || c.timelineGen != job.gen {
-				c.mu.Unlock()
-				continue
-			}
-			key := translate.CueKey(cue)
-			_, exists := c.translations[key]
-			var sample []model.PodcastTranscriptCue
-			if !exists && (st.SubtitleTranslationDirection == "" || st.SubtitleTranslationDirection == translate.DirectionAuto) {
-				sample = make([]model.PodcastTranscriptCue, 0, min(len(c.cues), 12))
-				if len(c.cues) > 0 {
-					start := max(0, len(c.cues)-12)
-					sample = append(sample, c.cues[start:]...)
-				} else {
-					sample = append(sample, cue)
-				}
-			}
-			c.mu.Unlock()
-			if exists {
-				continue
-			}
-
-			packID := st.SubtitleTranslationDirection
-			if packID == "" || packID == translate.DirectionAuto {
-				packID = translate.DetectDirection(sample, st.SubtitleLanguage)
-			}
-			if packID != translate.DirectionEnZh && packID != translate.DirectionZhEn {
-				continue
-			}
-
-			trCfg := c.svc.translateConfig()
-			items := []translate.BatchItem{{Key: key, Text: cue.Text}}
-			var res []translate.BatchItem
-			var err error
-			if c.svc.translateBatchFn != nil {
-				res, err = c.svc.translateBatchFn(ctx, trCfg, packID, items)
-			} else {
-				res, err = c.svc.ensureTranslateManager().TranslateBatch(ctx, trCfg, packID, items)
-			}
-			if err != nil || len(res) == 0 || ctx.Err() != nil {
-				continue
-			}
-			translated := strings.TrimSpace(res[0].Text)
-			if translated == "" {
-				continue
-			}
-
-			c.mu.Lock()
-			// Drop late translations if session ended, restarted, or direction/reconnect generation moved on.
-			if !c.active || c.runID != runID || c.timelineGen != job.gen {
-				c.mu.Unlock()
-				continue
-			}
-			c.transPackID = packID
-			c.translations[key] = translated
-			if len(c.translations) > liveMaxCues*2 {
-				keep := make(map[string]struct{}, len(c.cues))
-				for _, existing := range c.cues {
-					keep[translate.CueKey(existing)] = struct{}{}
-				}
-				for k := range c.translations {
-					if _, ok := keep[k]; !ok {
-						delete(c.translations, k)
-					}
-				}
-			}
-			c.mu.Unlock()
-
-			c.emitTranslation(LiveSubtitleTranslationEvent{
-				SessionID: sessionID,
-				Reset:     false,
-				PackID:    packID,
-				Entries:   map[string]string{key: translated},
-			})
+		case first = <-ch:
 		}
+		st := c.svc.GetSettings()
+		if st.SubtitleTranslationMode == translate.ModeOff {
+			continue
+		}
+		batchJobs := append(make([]liveTranslateJob, 0, liveTranslateBatchMax), first)
+	drain:
+		for len(batchJobs) < liveTranslateBatchMax {
+			select {
+			case next := <-ch:
+				if next.gen == first.gen {
+					batchJobs = append(batchJobs, next)
+				} else {
+					first, batchJobs = next, append(batchJobs[:0], next)
+				}
+			default:
+				break drain
+			}
+		}
+
+		c.mu.Lock()
+		if !c.active || c.runID != runID || c.timelineGen != first.gen {
+			c.mu.Unlock()
+			continue
+		}
+		items, seen := make([]translate.BatchItem, 0, len(batchJobs)), make(map[string]bool, len(batchJobs))
+		for _, job := range batchJobs {
+			if key := translate.CueKey(job.cue); !seen[key] && c.translations[key] == "" {
+				seen[key] = true
+				items = append(items, translate.BatchItem{Key: key, Text: job.cue.Text})
+			}
+		}
+		var sample []model.PodcastTranscriptCue
+		if len(items) > 0 && (st.SubtitleTranslationDirection == "" || st.SubtitleTranslationDirection == translate.DirectionAuto) {
+			if len(c.cues) > 0 {
+				sample = append(sample, c.cues[max(0, len(c.cues)-12):]...)
+			} else {
+				sample = append(sample, first.cue)
+			}
+		}
+		c.mu.Unlock()
+		if len(items) == 0 {
+			continue
+		}
+
+		packID := st.SubtitleTranslationDirection
+		if packID == "" || packID == translate.DirectionAuto {
+			packID = translate.DetectDirection(sample, st.SubtitleLanguage)
+		}
+		if packID != translate.DirectionEnZh && packID != translate.DirectionZhEn {
+			continue
+		}
+		batchFn := c.svc.translateBatchFn
+		if batchFn == nil {
+			batchFn = c.svc.ensureTranslateManager().TranslateBatch
+		}
+		res, err := batchFn(ctx, c.svc.translateConfig(), packID, items)
+		if err != nil || len(res) == 0 || ctx.Err() != nil {
+			continue
+		}
+		entries := make(map[string]string, len(res))
+		for _, item := range res {
+			if txt := strings.TrimSpace(item.Text); item.Key != "" && seen[item.Key] && txt != "" {
+				entries[item.Key] = txt
+			}
+		}
+		if len(entries) == 0 {
+			continue
+		}
+
+		c.mu.Lock()
+		if !c.active || c.runID != runID || c.timelineGen != first.gen {
+			c.mu.Unlock()
+			continue
+		}
+		c.transPackID = packID
+		maps.Copy(c.translations, entries)
+		if len(c.translations) > liveMaxCues*2 {
+			keep := make(map[string]struct{}, len(c.cues))
+			for _, existing := range c.cues {
+				keep[translate.CueKey(existing)] = struct{}{}
+			}
+			for k := range c.translations {
+				if _, ok := keep[k]; !ok {
+					delete(c.translations, k)
+				}
+			}
+		}
+		c.mu.Unlock()
+		c.emitTranslation(LiveSubtitleTranslationEvent{SessionID: sessionID, PackID: packID, Entries: entries})
 	}
 }
 
@@ -1322,48 +929,36 @@ func (c *liveSubtitleController) applyPlayerState(runID, sessionID uint64, pst l
 		c.mu.Unlock()
 		return out
 	}
-	prev := c.state
-	next := prev
-	if ingestKind != "" {
-		next.IngestKind = ingestKind
-	}
-	next.BufferedMs = pst.BufferedMs
-	next.TargetDelayMs = pst.TargetDelayMs
-	next.PositionMs = pst.PlaybackMs
-	next.LagMs = pst.LagMs
-	next.OverflowCount = pst.OverflowCount
+	prev, next := c.state, c.state
+	next.IngestKind = orStr(ingestKind, next.IngestKind)
+	next.BufferedMs, next.TargetDelayMs, next.PositionMs, next.LagMs, next.OverflowCount = pst.BufferedMs, pst.TargetDelayMs, pst.PlaybackMs, pst.LagMs, pst.OverflowCount
 	switch {
 	case pst.Paused || c.desiredPaused:
 		next.State = livePlaybackStatePause
 	case pst.Playing:
-		next.State = livePlaybackStatePlay
-		next.Error = ""
+		next.State, next.Error = livePlaybackStatePlay, ""
 	case pst.Buffering:
-		if pst.WrittenFrame > 0 {
-			next.State = livePlaybackStateBuf
-		} else {
-			next.State = livePlaybackStateConn
-		}
+		next.State = pick(pst.WrittenFrame > 0, livePlaybackStateBuf, livePlaybackStateConn)
 	}
 	stateChanged := next.State != prev.State
-	changed := forceEmit ||
-		stateChanged ||
-		next.BufferedMs != prev.BufferedMs ||
-		next.PositionMs != prev.PositionMs ||
-		next.LagMs != prev.LagMs ||
-		next.OverflowCount != prev.OverflowCount ||
-		next.IngestKind != prev.IngestKind
-	if changed {
-		next.Revision++
+	important := forceEmit || stateChanged || next.LagMs != prev.LagMs || next.OverflowCount != prev.OverflowCount ||
+		next.IngestKind != prev.IngestKind || (next.State != livePlaybackStatePlay && next.BufferedMs != prev.BufferedMs)
+	posChanged := next.PositionMs != prev.PositionMs || next.BufferedMs != prev.BufferedMs
+	now := time.Now()
+	shouldEmit := important || (posChanged && (c.lastStateEmitTime.IsZero() || now.Sub(c.lastStateEmitTime) >= liveStateHeartbeatInterval))
+	if important || posChanged {
+		if shouldEmit {
+			next.Revision++
+			c.lastStateEmitTime = now
+		}
 		c.state = next
 	}
 	out := c.state
 	c.mu.Unlock()
-
 	if stateChanged {
 		c.svc.syncLiveServiceState(sessionID, out.State)
 	}
-	if changed {
+	if shouldEmit {
 		c.emitState(out)
 	}
 	return out
@@ -1371,17 +966,12 @@ func (c *liveSubtitleController) applyPlayerState(runID, sessionID uint64, pst l
 
 func (c *liveSubtitleController) setASRStatus(runID uint64, status, errMsg string) {
 	c.mu.Lock()
-	if !c.active || c.runID != runID {
-		c.mu.Unlock()
-		return
-	}
-	if c.state.ASRStatus == status && c.state.ASRError == errMsg {
+	if !c.active || c.runID != runID || (c.state.ASRStatus == status && c.state.ASRError == errMsg) {
 		c.mu.Unlock()
 		return
 	}
 	c.state.Revision++
-	c.state.ASRStatus = status
-	c.state.ASRError = errMsg
+	c.state.ASRStatus, c.state.ASRError = status, errMsg
 	st := c.state
 	c.mu.Unlock()
 	c.emitState(st)
@@ -1393,17 +983,11 @@ func (c *liveSubtitleController) setFailed(runID, sessionID uint64, errMsg strin
 		c.mu.Unlock()
 		return
 	}
-	c.active = false
-	c.desiredPaused = false
-	c.player = nil
+	c.active, c.desiredPaused, c.player = false, false, nil
 	c.state.Revision++
-	c.state.Active = false
-	c.state.State = livePlaybackStateFailed
-	c.state.ASRStatus = "idle"
-	c.state.Error = errMsg
+	c.state.Active, c.state.State, c.state.ASRStatus, c.state.Error = false, livePlaybackStateFailed, "idle", errMsg
 	st := c.state
 	c.mu.Unlock()
-
 	c.svc.ensureSubtitles().setLiveActive(false)
 	c.svc.syncLiveServiceState(sessionID, livePlaybackStateFailed)
 	c.emitState(st)
@@ -1416,43 +1000,19 @@ func (c *liveSubtitleController) resetTimelineForReconnect(runID, sessionID uint
 		return
 	}
 	c.timelineGen++
-	c.cues = nil
-	c.translations = map[string]string{}
-	c.transPackID = ""
+	c.clearTimelineLocked()
 	c.state.Revision++
-	if c.desiredPaused {
-		c.state.State = livePlaybackStatePause
-	} else {
-		c.state.State = livePlaybackStateConn
-	}
-	c.state.BufferedMs = 0
-	c.state.PositionMs = 0
-	c.state.LagMs = 0
-	c.state.OverflowCount = 0
-	c.state.Error = ""
+	c.state.State = pick(c.desiredPaused, livePlaybackStatePause, livePlaybackStateConn)
+	c.state.BufferedMs, c.state.PositionMs, c.state.LagMs, c.state.OverflowCount, c.state.Error = 0, 0, 0, 0, ""
 	st := c.state
 	c.mu.Unlock()
-
-	// Clear stale ICY title/artwork from the prior connection.
 	c.publishDelayedMeta(sessionID, icy.Meta{})
 	c.svc.syncLiveServiceState(sessionID, st.State)
-	c.emitState(st)
-	c.emitCues(LiveSubtitleCuesEvent{SessionID: sessionID, Reset: true, Cues: []model.PodcastTranscriptCue{}})
-	c.emitTranslation(LiveSubtitleTranslationEvent{SessionID: sessionID, Reset: true, Entries: map[string]string{}})
+	c.emitReset(sessionID, st)
 }
 
-func (c *liveSubtitleController) waitRetry(
-	ctx context.Context,
-	runID uint64,
-	sessionID uint64,
-	candIdx *int,
-	candFails *int,
-	reconnects *[]time.Time,
-	totalCandidates int,
-	errMsg string,
-) bool {
-	now := time.Now()
-	filtered := (*reconnects)[:0]
+func (c *liveSubtitleController) waitRetry(ctx context.Context, runID, sessionID uint64, candIdx, candFails *int, reconnects *[]time.Time, totalCandidates int, errMsg string) bool {
+	now, filtered := time.Now(), (*reconnects)[:0]
 	for _, ts := range *reconnects {
 		if now.Sub(ts) < liveReconnectWindow {
 			filtered = append(filtered, ts)
@@ -1460,17 +1020,13 @@ func (c *liveSubtitleController) waitRetry(
 	}
 	*reconnects = filtered
 	if len(*reconnects) >= liveMaxReconnects {
-		*candFails = liveAttemptsPerCand
-		*reconnects = nil
+		*candFails, *reconnects = liveAttemptsPerCand, nil
 	}
 	if *candFails >= liveAttemptsPerCand {
 		*candIdx++
 		*candFails = 0
 		if *candIdx >= totalCandidates {
-			if errMsg == "" {
-				errMsg = "radio:errorDisconnected"
-			}
-			c.setFailed(runID, sessionID, errMsg)
+			c.setFailed(runID, sessionID, orStr(errMsg, "radio:errorDisconnected"))
 			return false
 		}
 	}
@@ -1481,8 +1037,7 @@ func (c *liveSubtitleController) waitRetry(
 	if len(schedule) == 0 {
 		schedule = liveBackoffSchedule
 	}
-	delay := schedule[min(len(*reconnects)-1, len(schedule)-1)]
-	timer := time.NewTimer(delay)
+	timer := time.NewTimer(schedule[min(len(*reconnects)-1, len(schedule)-1)])
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
@@ -1492,38 +1047,18 @@ func (c *liveSubtitleController) waitRetry(
 	}
 }
 
+func emitLiveEvent[T any](c *liveSubtitleController, ev T, getHook func() func(T), event *mygo.Event[T]) {
+	c.mu.Lock()
+	hook := getHook()
+	c.mu.Unlock()
+	emitHooked(c.svc.ctx, hook, event, ev)
+}
 func (c *liveSubtitleController) emitState(st LiveSubtitleState) {
-	c.mu.Lock()
-	hook := c.stateHook
-	c.mu.Unlock()
-	if hook != nil {
-		hook(st)
-	}
-	if c.svc.ctx.Err() == nil {
-		_ = EventLiveSubtitleState.Broadcast(st)
-	}
+	emitLiveEvent(c, st, func() func(LiveSubtitleState) { return c.stateHook }, EventLiveSubtitleState)
 }
-
 func (c *liveSubtitleController) emitCues(ev LiveSubtitleCuesEvent) {
-	c.mu.Lock()
-	hook := c.cuesHook
-	c.mu.Unlock()
-	if hook != nil {
-		hook(ev)
-	}
-	if c.svc.ctx.Err() == nil {
-		_ = EventLiveSubtitleCues.Broadcast(ev)
-	}
+	emitLiveEvent(c, ev, func() func(LiveSubtitleCuesEvent) { return c.cuesHook }, EventLiveSubtitleCues)
 }
-
 func (c *liveSubtitleController) emitTranslation(ev LiveSubtitleTranslationEvent) {
-	c.mu.Lock()
-	hook := c.translationHook
-	c.mu.Unlock()
-	if hook != nil {
-		hook(ev)
-	}
-	if c.svc.ctx.Err() == nil {
-		_ = EventLiveSubtitleTranslation.Broadcast(ev)
-	}
+	emitLiveEvent(c, ev, func() func(LiveSubtitleTranslationEvent) { return c.translationHook }, EventLiveSubtitleTranslation)
 }

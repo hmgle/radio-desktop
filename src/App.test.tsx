@@ -27,7 +27,7 @@ it("opens preferences by keyboard without unmounting the station view", async ()
   render(<App />);
   const list = screen.getByText("stations");
   fireEvent.keyDown(document.body, { key: ",", ctrlKey: true });
-  expect(screen.getByText("preferences")).toBeTruthy();
+  expect(await screen.findByText("preferences")).toBeTruthy();
   expect(screen.getByText("stations")).toBe(list);
   fireEvent.keyDown(document.body, { code: "Space" });
   expect(useRadio.getState().togglePlay).not.toHaveBeenCalled();
@@ -112,7 +112,7 @@ it("handles playback shortcuts dispatched on document", () => {
 it.each(["ctrlKey", "metaKey"])("closes Now Playing before focusing search with %s+F", async (modifier) => {
   useRadio.setState({ nowPlayingOpen: true });
   render(<App />);
-  const overlay = screen.getByRole("button", { name: "Now playing" });
+  const overlay = await screen.findByRole("button", { name: "Now playing" });
   overlay.focus();
   fireEvent.keyDown(overlay, { key: "f", [modifier]: true });
   expect(useRadio.getState().nowPlayingOpen).toBe(false);
@@ -139,13 +139,13 @@ it("keeps a local confirmation modal open when settings shortcuts are pressed", 
   openSettings.mockRestore();
 });
 
-it("does not move focus behind an overlay opened before the next animation frame", () => {
+it("does not move focus behind an overlay opened before the next animation frame", async () => {
   let nextFrame!: FrameRequestCallback;
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { nextFrame = callback; return 1; });
   render(<App />);
   fireEvent.keyDown(document.body, { key: "f", ctrlKey: true });
   act(() => useRadio.getState().openNowPlaying(true));
-  const overlay = screen.getByRole("button", { name: "Now playing" });
+  const overlay = await screen.findByRole("button", { name: "Now playing" });
   overlay.focus();
   act(() => nextFrame(0));
   expect(document.activeElement).toBe(overlay);

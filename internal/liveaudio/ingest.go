@@ -4,27 +4,27 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"radio-desktop/internal/media"
 )
 
-// IngestKind identifies which backend decoder is feeding SharedRing.
 type IngestKind string
 
 const (
-	IngestFFmpeg   IngestKind = "ffmpeg"
-	IngestNativeGo IngestKind = "native-mp3"
+	IngestFFmpeg             IngestKind = "ffmpeg"
+	IngestNativeGo           IngestKind = "native-mp3"
+	defaultFFmpegTimeoutSecs            = 20
+	defaultMaxStderrBytes               = 16 * 1024
 )
 
-// Ingest streams decoded 48 kHz stereo PCM into a SharedRing.
 type Ingest interface {
 	Kind() IngestKind
 	Ring() *SharedRing
@@ -32,40 +32,76 @@ type Ingest interface {
 	Close() error
 }
 
-// FFmpegConfig configures an FFmpeg-backed live ingest process.
-type FFmpegConfig struct {
-	FfmpegPath     string
-	URL            string
-	UserAgent      string
-	TimeoutSecs    int
-	Env            []string // optional subprocess environment (e.g. proxy isolation)
-	Tuning         Tuning
-	ConfigureCmd   func(*exec.Cmd) // optional platform process-group configuration
-	MaxStderrBytes int
+type baseIngest struct {
+	kind      IngestKind
+	ring      *SharedRing
+	startedAt time.Time
+	mu        sync.Mutex
+	cancel    context.CancelFunc
+	onClose   func()
+	closed    bool
+	wg        sync.WaitGroup
 }
 
-const (
-	defaultFFmpegTimeoutSecs = 20
-	defaultMaxStderrBytes    = 16 * 1024
-)
+func (b *baseIngest) Kind() IngestKind     { return b.kind }
+func (b *baseIngest) Ring() *SharedRing    { return b.ring }
+func (b *baseIngest) StartedAt() time.Time { return b.startedAt }
+
+func (b *baseIngest) Close() error {
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		b.wg.Wait()
+		return nil
+	}
+	b.closed = true
+	cancel, onClose := b.cancel, b.onClose
+	b.mu.Unlock()
+	b.ring.Cancel()
+	if cancel != nil {
+		cancel()
+	}
+	if onClose != nil {
+		onClose()
+	}
+	b.wg.Wait()
+	return nil
+}
+
+func pumpAligned(r io.Reader, align, chunkBytes int, onChunk func([]byte) bool) error {
+	rawBuf, carry := make([]byte, align+chunkBytes), 0
+	for {
+		n, err := r.Read(rawBuf[carry:])
+		if n > 0 {
+			total := carry + n
+			aligned := total - (total % align)
+			if aligned > 0 && !onChunk(rawBuf[:aligned]) {
+				return nil
+			}
+			carry = copy(rawBuf, rawBuf[aligned:total])
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+	}
+}
+
+type FFmpegConfig struct {
+	FfmpegPath, URL, UserAgent string
+	TimeoutSecs                int
+	Env                        []string
+	Tuning                     Tuning
+	ConfigureCmd               func(*exec.Cmd)
+	MaxStderrBytes             int
+}
 
 var ffmpegStreamTitleMarker = []byte("] Metadata update for StreamTitle: ")
 
-// FFmpegIngest runs a single FFmpeg process decoding an arbitrary live stream
-// (MP3, AAC, HE-AAC, Ogg, Opus, HLS) into 48 kHz stereo float32 PCM while
-// parsing in-band ICY StreamTitle updates from stderr.
-type FFmpegIngest struct {
-	ring      *SharedRing
-	startedAt time.Time
+type FFmpegIngest struct{ baseIngest }
 
-	mu     sync.Mutex
-	cmd    *exec.Cmd
-	cancel context.CancelFunc
-	closed bool
-	wg     sync.WaitGroup
-}
-
-// StartFFmpegIngest spawns FFmpeg to decode cfg.URL into a newly allocated SharedRing.
 func StartFFmpegIngest(parent context.Context, cfg FFmpegConfig) (*FFmpegIngest, error) {
 	if strings.TrimSpace(cfg.URL) == "" {
 		return nil, errors.New("liveaudio: empty stream URL")
@@ -85,16 +121,9 @@ func StartFFmpegIngest(parent context.Context, cfg FFmpegConfig) (*FFmpegIngest,
 
 	ring := NewSharedRing(cfg.Tuning.RingCapacityFrames())
 	ctx, cancel := context.WithCancel(parent)
-
-	args := []string{
-		"-hide_banner",
-		"-nostdin",
-		"-loglevel", "verbose",
-	}
+	args := []string{"-hide_banner", "-nostdin", "-loglevel", "verbose"}
 	if strings.HasPrefix(cfg.URL, "http://") || strings.HasPrefix(cfg.URL, "https://") {
-		args = append(args,
-			"-rw_timeout", strconv.FormatInt(int64(timeoutSecs)*1_000_000, 10),
-		)
+		args = append(args, "-rw_timeout", strconv.FormatInt(int64(timeoutSecs)*1_000_000, 10))
 		if cfg.UserAgent != "" {
 			args = append(args, "-user_agent", cfg.UserAgent)
 		}
@@ -102,15 +131,8 @@ func StartFFmpegIngest(parent context.Context, cfg FFmpegConfig) (*FFmpegIngest,
 	if cfg.Tuning.PaceReadrate {
 		args = append(args, "-readrate", "1")
 	}
-	args = append(args,
-		"-i", cfg.URL,
-		"-map", "0:a:0",
-		"-vn",
-		"-ac", strconv.Itoa(PlaybackChannels),
-		"-ar", strconv.Itoa(PlaybackRate),
-		"-f", "f32le",
-		"pipe:1",
-	)
+	args = append(args, "-i", cfg.URL, "-map", "0:a:0", "-vn",
+		"-ac", strconv.Itoa(PlaybackChannels), "-ar", strconv.Itoa(PlaybackRate), "-f", "f32le", "pipe:1")
 
 	cmd := exec.CommandContext(ctx, ffmpegBin, args...)
 	if len(cfg.Env) > 0 {
@@ -134,13 +156,14 @@ func StartFFmpegIngest(parent context.Context, cfg FFmpegConfig) (*FFmpegIngest,
 		return nil, fmt.Errorf("liveaudio: start ffmpeg: %w", err)
 	}
 
-	ing := &FFmpegIngest{
-		ring:      ring,
-		startedAt: time.Now(),
-		cmd:       cmd,
-		cancel:    cancel,
-	}
-
+	ing := &FFmpegIngest{baseIngest{
+		kind: IngestFFmpeg, ring: ring, startedAt: time.Now(), cancel: cancel,
+		onClose: func() {
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+			}
+		},
+	}}
 	var stderrMu sync.Mutex
 	var stderrDiag []byte
 
@@ -149,155 +172,62 @@ func StartFFmpegIngest(parent context.Context, cfg FFmpegConfig) (*FFmpegIngest,
 		defer ing.wg.Done()
 		br := bufio.NewReaderSize(stderr, 16*1024)
 		for {
-			line, rerr := readLineBounded(br, 16*1024)
-			if len(line) > 0 {
-				if title, ok := ParseFFmpegICYTitle(line); ok {
-					ring.PushTitle(title)
-				} else if !bytes.HasPrefix(line, []byte("[")) || bytes.Contains(line, []byte("Error ")) || bytes.Contains(line, []byte("error")) {
-					stderrMu.Lock()
-					stderrDiag = append(stderrDiag, line...)
-					if len(stderrDiag) > maxStderr {
-						stderrDiag = stderrDiag[len(stderrDiag)-maxStderr:]
-					}
-					stderrMu.Unlock()
+			line, rerr := media.ReadLineBounded(br, 16*1024, true)
+			if title, ok := ParseFFmpegICYTitle(line); ok {
+				ring.PushTitle(title)
+			} else if len(line) > 0 && (!bytes.HasPrefix(line, []byte("[")) || bytes.Contains(line, []byte("Error ")) || bytes.Contains(line, []byte("error"))) {
+				stderrMu.Lock()
+				if stderrDiag = append(stderrDiag, line...); len(stderrDiag) > maxStderr {
+					stderrDiag = stderrDiag[len(stderrDiag)-maxStderr:]
 				}
+				stderrMu.Unlock()
 			}
 			if rerr != nil {
 				return
 			}
 		}
 	}()
-
 	go func() {
 		defer ing.wg.Done()
-		const bytesPerFrame = PlaybackChannels * 4
-		rawBuf := make([]byte, 8192)
-		var carry [bytesPerFrame]byte
-		carryLen := 0
-		floatBuf := make([]float32, (len(rawBuf)+bytesPerFrame)/4)
-		var readErr error
-		for {
-			n, rerr := stdout.Read(rawBuf)
-			if n > 0 {
-				var chunk []byte
-				if carryLen > 0 {
-					combined := make([]byte, carryLen+n)
-					copy(combined, carry[:carryLen])
-					copy(combined[carryLen:], rawBuf[:n])
-					chunk = combined
-					carryLen = 0
+		floatBuf := make([]float32, 2050)
+		readErr := pumpAligned(stdout, PlaybackChannels*4, 8192, func(aligned []byte) bool {
+			out, finite := media.LEBytesToFloat32s(floatBuf, aligned)
+			floatBuf = out
+			for i, v := range out {
+				if !finite && v-v != 0 {
+					out[i] = 0
 				} else {
-					chunk = rawBuf[:n]
-				}
-				aligned := len(chunk) - (len(chunk) % bytesPerFrame)
-				if rem := len(chunk) - aligned; rem > 0 {
-					copy(carry[:rem], chunk[aligned:])
-					carryLen = rem
-				}
-				if aligned > 0 {
-					nSamples := aligned / 4
-					if cap(floatBuf) < nSamples {
-						floatBuf = make([]float32, nSamples)
-					}
-					out := floatBuf[:nSamples]
-					for i := 0; i < nSamples; i++ {
-						v := math.Float32frombits(binary.LittleEndian.Uint32(chunk[i*4 : i*4+4]))
-						if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
-							v = 0
-						} else if v > 1 {
-							v = 1
-						} else if v < -1 {
-							v = -1
-						}
-						out[i] = v
-					}
-					ring.PushStereoFloat32(out)
+					out[i] = min(float32(1), max(float32(-1), v))
 				}
 			}
-			if rerr != nil {
-				if !errors.Is(rerr, io.EOF) {
-					readErr = rerr
-				}
-				break
-			}
-		}
-
+			ring.PushStereoFloat32(out)
+			return true
+		})
 		waitErr := cmd.Wait()
-		if ctx.Err() != nil {
+		switch {
+		case ctx.Err() != nil:
 			ring.Cancel()
-			return
-		}
-		if readErr != nil {
+		case readErr != nil:
 			ring.Finish(readErr.Error())
-			return
-		}
-		if waitErr != nil {
+		case waitErr != nil:
 			stderrMu.Lock()
 			diag := strings.TrimSpace(string(stderrDiag))
 			stderrMu.Unlock()
-			if diag != "" {
-				ring.Finish(diag)
-			} else {
-				ring.Finish(waitErr.Error())
+			if diag == "" {
+				diag = waitErr.Error()
 			}
-			return
+			ring.Finish(diag)
+		default:
+			ring.Finish("")
 		}
-		ring.Finish("")
 	}()
-
 	return ing, nil
 }
 
-func (f *FFmpegIngest) Kind() IngestKind     { return IngestFFmpeg }
-func (f *FFmpegIngest) Ring() *SharedRing    { return f.ring }
-func (f *FFmpegIngest) StartedAt() time.Time { return f.startedAt }
-
-// Close cancels and waits for FFmpeg and its reader goroutines to exit.
-func (f *FFmpegIngest) Close() error {
-	f.mu.Lock()
-	if f.closed {
-		f.mu.Unlock()
-		f.wg.Wait()
-		return nil
-	}
-	f.closed = true
-	cancel := f.cancel
-	cmd := f.cmd
-	f.mu.Unlock()
-
-	f.ring.Cancel()
-	if cancel != nil {
-		cancel()
-	}
-	if cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Kill()
-	}
-	f.wg.Wait()
-	return nil
-}
-
-// ParseFFmpegICYTitle extracts the StreamTitle from an FFmpeg verbose stderr line.
 func ParseFFmpegICYTitle(line []byte) (string, bool) {
 	idx := bytes.Index(line, ffmpegStreamTitleMarker)
 	if idx < 0 {
 		return "", false
 	}
-	raw := bytes.TrimRight(line[idx+len(ffmpegStreamTitleMarker):], "\r\n")
-	title := strings.TrimSpace(string(raw))
-	return title, true
-}
-
-func readLineBounded(br *bufio.Reader, maxBytes int) ([]byte, error) {
-	var line []byte
-	for {
-		frag, err := br.ReadSlice('\n')
-		if len(line) < maxBytes {
-			take := min(len(frag), maxBytes-len(line))
-			line = append(line, frag[:take]...)
-		}
-		if errors.Is(err, bufio.ErrBufferFull) {
-			continue
-		}
-		return line, err
-	}
+	return strings.TrimSpace(string(bytes.TrimRight(line[idx+len(ffmpegStreamTitleMarker):], "\r\n"))), true
 }

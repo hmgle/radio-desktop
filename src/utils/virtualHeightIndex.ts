@@ -1,178 +1,119 @@
-export interface DynamicVirtualRange {
-  start: number;
-  end: number;
-  paddingTop: number;
-  paddingBottom: number;
-}
+import { estimateWrappedLines } from "./subtitleCore";
 
-/**
- * Fenwick-tree-backed dynamic row-height index.
- *
- * Supports O(log N) prefix offsets, O(log N) single-row height updates, and
- * O(log N) offset-to-index lookup without DOM traversal or full-list scans.
- */
+export interface DynamicVirtualRange { start: number; end: number; paddingTop: number; paddingBottom: number; }
+const sanitizeHeight = (h: number) => (Number.isFinite(h) && h > 1 ? h : 1);
+
 export class VirtualHeightIndex {
-  readonly length: number;
+  length: number;
   readonly gap: number;
-  private readonly heights: Float64Array;
-  private readonly bit: Float64Array;
-  private readonly highBit: number;
+  private capacity: number;
+  private heights: Float64Array;
+  private bit: Float64Array;
+  private highBit: number;
   private total: number;
 
   constructor(heights: ArrayLike<number>, gap = 0) {
     const n = heights.length;
-    this.length = n;
-    this.gap = Math.max(0, gap);
-    this.heights = new Float64Array(n);
-    this.bit = new Float64Array(n + 1);
-
-    let hb = 1;
-    while (hb * 2 <= n) hb <<= 1;
+    this.length = n; this.gap = Math.max(0, gap); this.capacity = n;
+    this.heights = new Float64Array(n); this.bit = new Float64Array(n + 1);
+    let hb = 1; while (hb * 2 <= n) hb <<= 1;
     this.highBit = n > 0 ? hb : 0;
-
     let total = 0;
     for (let i = 0; i < n; i++) {
-      const h = sanitizeHeight(heights[i]!);
-      this.heights[i] = h;
-      const slot = h + (i < n - 1 ? this.gap : 0);
-      total += slot;
-      const idx = i + 1;
-      this.bit[idx] = this.bit[idx]! + slot;
+      const h = (this.heights[i] = sanitizeHeight(heights[i]!)), slot = h + (i < n - 1 ? this.gap : 0), idx = i + 1;
+      total += slot; this.bit[idx] = this.bit[idx]! + slot;
       const parent = idx + (idx & -idx);
-      if (parent <= n) {
-        this.bit[parent] = this.bit[parent]! + this.bit[idx]!;
-      }
+      if (parent <= n) this.bit[parent] = this.bit[parent]! + this.bit[idx]!;
     }
     this.total = total;
   }
 
-  heightOf(index: number): number {
-    if (index < 0 || index >= this.length) return 0;
-    return this.heights[index]!;
+  append(extraHeights: ArrayLike<number>): void {
+    const add = extraHeights.length;
+    if (!add) return;
+    const prevLen = this.length, nextLen = prevLen + add;
+    if (nextLen > this.capacity) {
+      let nextCap = Math.max(16, this.capacity * 2);
+      while (nextCap < nextLen) nextCap *= 2;
+      const nextHeights = new Float64Array(nextCap), nextBit = new Float64Array(nextCap + 1);
+      nextHeights.set(this.heights.subarray(0, prevLen));
+      for (let i = 0; i < add; i++) nextHeights[prevLen + i] = sanitizeHeight(extraHeights[i]!);
+      let total = 0;
+      for (let idx = 1; idx <= nextCap; idx++) {
+        if (idx <= nextLen) { const slot = nextHeights[idx - 1]! + (idx < nextLen ? this.gap : 0); total += slot; nextBit[idx] = nextBit[idx]! + slot; }
+        const parent = idx + (idx & -idx);
+        if (parent <= nextCap) nextBit[parent] = nextBit[parent]! + nextBit[idx]!;
+      }
+      this.capacity = nextCap; this.heights = nextHeights; this.bit = nextBit; this.length = nextLen; this.total = total;
+      let hb = 1; while (hb * 2 <= nextLen) hb <<= 1;
+      this.highBit = hb;
+      return;
+    }
+    if (prevLen > 0 && this.gap > 0) {
+      this.total += this.gap;
+      for (let i = prevLen; i <= this.capacity; i += i & -i) this.bit[i] = this.bit[i]! + this.gap;
+    }
+    for (let j = 0; j < add; j++) {
+      const idx0 = prevLen + j, h = (this.heights[idx0] = sanitizeHeight(extraHeights[j]!)), slot = h + (idx0 < nextLen - 1 ? this.gap : 0);
+      this.total += slot;
+      for (let i = idx0 + 1; i <= this.capacity; i += i & -i) this.bit[i] = this.bit[i]! + slot;
+    }
+    this.length = nextLen;
+    let hb = this.highBit || 1; while (hb * 2 <= nextLen) hb <<= 1;
+    this.highBit = hb;
   }
 
-  totalHeight(): number {
-    return this.total;
-  }
+  heightOf(index: number): number { return index < 0 || index >= this.length ? 0 : this.heights[index]!; }
+  totalHeight(): number { return this.total; }
 
-  /** Top offset of item `index` relative to content start (0 for index 0). */
   offsetOf(index: number): number {
-    if (index <= 0 || this.length === 0) return 0;
+    if (index <= 0 || !this.length) return 0;
     if (index >= this.length) return this.total;
     let sum = 0;
-    for (let i = index; i > 0; i -= i & -i) {
-      sum += this.bit[i]!;
-    }
+    for (let i = index; i > 0; i -= i & -i) sum += this.bit[i]!;
     return sum;
   }
 
-  /** Updates item `index`'s height in O(log N) and returns `nextHeight - prevHeight`. */
   setHeight(index: number, nextHeight: number): number {
     if (index < 0 || index >= this.length) return 0;
-    const sanitized = sanitizeHeight(nextHeight);
-    const prev = this.heights[index]!;
-    const delta = sanitized - prev;
-    if (delta === 0) return 0;
-    this.heights[index] = sanitized;
-    this.total += delta;
-    for (let i = index + 1; i <= this.length; i += i & -i) {
-      this.bit[i] = this.bit[i]! + delta;
-    }
+    const sanitized = sanitizeHeight(nextHeight), delta = sanitized - this.heights[index]!;
+    if (!delta) return 0;
+    this.heights[index] = sanitized; this.total += delta;
+    for (let i = index + 1; i <= this.capacity; i += i & -i) this.bit[i] = this.bit[i]! + delta;
     return delta;
   }
 
-  /**
-   * Returns the first item index whose bottom (`offsetOf(i) + heightOf(i)`) is
-   * strictly greater than `scrollOffset`, or `length - 1` if scrolled past end.
-   */
   findFirstVisibleIndex(scrollOffset: number): number {
-    if (this.length === 0) return 0;
-    if (scrollOffset <= 0) return 0;
-
-    let idx = 0;
-    let acc = 0;
+    if (!this.length || scrollOffset <= 0) return 0;
+    let idx = 0, acc = 0;
     for (let step = this.highBit; step > 0; step >>= 1) {
       const next = idx + step;
-      if (next <= this.length && acc + this.bit[next]! <= scrollOffset) {
-        idx = next;
-        acc += this.bit[next]!;
-      }
+      if (next <= this.length && acc + this.bit[next]! <= scrollOffset) { idx = next; acc += this.bit[next]!; }
     }
     if (idx >= this.length) return this.length - 1;
-    // If scrollOffset falls in the inter-row gap after `idx`, advance to `idx + 1`.
-    if (idx + 1 < this.length && acc + this.heights[idx]! <= scrollOffset) {
-      return idx + 1;
-    }
-    return idx;
+    return idx + 1 < this.length && acc + this.heights[idx]! <= scrollOffset ? idx + 1 : idx;
   }
 
-  /**
-   * Returns the last item index whose top (`offsetOf(i)`) is strictly less than
-   * `viewportBottom`, or `0` if `viewportBottom <= 0`.
-   */
   findLastVisibleIndex(viewportBottom: number): number {
-    if (this.length === 0 || viewportBottom <= 0) return 0;
-
-    let idx = 0;
-    let acc = 0;
+    if (!this.length || viewportBottom <= 0) return 0;
+    let idx = 0, acc = 0;
     for (let step = this.highBit; step > 0; step >>= 1) {
       const next = idx + step;
-      if (next <= this.length && acc + this.bit[next]! < viewportBottom) {
-        idx = next;
-        acc += this.bit[next]!;
-      }
+      if (next <= this.length && acc + this.bit[next]! < viewportBottom) { idx = next; acc += this.bit[next]!; }
     }
     return Math.min(idx, this.length - 1);
   }
 
   computeRange(scrollOffset: number, viewportHeight: number, overscan: number): DynamicVirtualRange {
-    if (this.length === 0) {
-      return { start: 0, end: 0, paddingTop: 0, paddingBottom: 0 };
-    }
-    const clampedScroll = Math.max(0, scrollOffset);
-    const vp = Math.max(1, viewportHeight);
-    const pad = Math.max(0, overscan);
-    const first = this.findFirstVisibleIndex(clampedScroll);
-    const last = this.findLastVisibleIndex(clampedScroll + vp);
-    const start = Math.max(0, first - pad);
-    const end = Math.min(this.length, Math.max(start + 1, last + 1 + pad));
-    const paddingTop = this.offsetOf(start);
-    const renderedBottom = this.offsetOf(end - 1) + this.heights[end - 1]!;
-    const paddingBottom = Math.max(0, this.total - renderedBottom);
-    return { start, end, paddingTop, paddingBottom };
+    if (!this.length) return { start: 0, end: 0, paddingTop: 0, paddingBottom: 0 };
+    const scroll = Math.max(0, scrollOffset), vp = Math.max(1, viewportHeight), pad = Math.max(0, overscan);
+    const start = Math.max(0, this.findFirstVisibleIndex(scroll) - pad);
+    const end = Math.min(this.length, Math.max(start + 1, this.findLastVisibleIndex(scroll + vp) + 1 + pad));
+    return { start, end, paddingTop: this.offsetOf(start), paddingBottom: Math.max(0, this.total - (this.offsetOf(end - 1) + this.heights[end - 1]!)) };
   }
 }
 
-function sanitizeHeight(h: number): number {
-  return Number.isFinite(h) && h > 1 ? h : 1;
-}
-
-/**
- * Estimates a subtitle cue row's rendered pixel height before DOM measurement.
- * Accounts for font size, `leading-relaxed` (1.625), vertical button padding,
- * explicit line breaks, and approximate CJK vs Latin character widths.
- */
 export function estimateSubtitleCueHeight(text: string, fontSize: number, contentWidth: number): number {
-  // SubtitleCueRow uses `px-2.5` (20px) + `w-12` timestamp (48px) + `gap-2.5` (10px) = 78px.
-  const textColWidth = Math.max(120, (contentWidth > 0 ? contentWidth : 440) - 78);
-  const lineHeight = fontSize * 1.625;
-  const verticalPadding = 12; // py-1.5 = 6px * 2
-
-  let lines = 1;
-  let lineWidth = 0;
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (code === 10) {
-      lines++;
-      lineWidth = 0;
-      continue;
-    }
-    const charW = code > 0x2e80 ? fontSize : fontSize * 0.58;
-    lineWidth += charW;
-    if (lineWidth > textColWidth) {
-      lines++;
-      lineWidth = charW;
-    }
-  }
-  return Math.max(24, Math.ceil(lines * lineHeight + verticalPadding));
+  const lines = Math.max(1, estimateWrappedLines(text, fontSize, Math.max(120, (contentWidth > 0 ? contentWidth : 440) - 78), { cjkFactor: 1, latinFactor: 0.58, minWidth: 120, splitNewlines: true }));
+  return Math.max(24, Math.ceil(lines * fontSize * 1.625 + 12));
 }

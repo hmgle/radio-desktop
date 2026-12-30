@@ -3,11 +3,13 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -910,4 +912,176 @@ func TestControlReadResponsesOmitLocalPaths(t *testing.T) {
 			t.Errorf("%s directly returns raw Service.StorageGetSummary() without stripping local paths", name)
 		}
 	}
+}
+
+type tcpTestTransport struct{ addr string }
+
+func (t *tcpTestTransport) Endpoint() string { return t.addr }
+func (t *tcpTestTransport) Listen() (net.Listener, func(), error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, func() {}, err
+	}
+	t.addr = ln.Addr().String()
+	return ln, func() { _ = ln.Close() }, nil
+}
+func (t *tcpTestTransport) Dial(ctx context.Context) (net.Conn, error) {
+	return (&net.Dialer{}).DialContext(ctx, "tcp", t.addr)
+}
+
+func TestControlStatusFollowReceivesVolumeMutedWithoutPolling(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := New(st, nil)
+	defer Close(svc)
+
+	var statusDispatches atomic.Int32
+	cb := svc.ensureControl()
+	cb.dispatchFn = func(req ControlFrontendRequest) error {
+		if req.Method == "status" {
+			statusDispatches.Add(1)
+			go func() {
+				vol := 80
+				muted := false
+				svc.RespondControlRequest(ControlFrontendResponse{
+					RequestID: req.RequestID,
+					OK:        true,
+					Status: &control.PlaybackStatus{
+						State:     "paused",
+						Volume:    &vol,
+						Muted:     &muted,
+						SampledAt: time.Now().UTC().Format(time.RFC3339Nano),
+						Source:    "frontend",
+					},
+				})
+			}()
+		}
+		return nil
+	}
+	svc.SetControlFrontendReady(true)
+
+	tr := &tcpTestTransport{}
+	srv := control.NewServer(tr, ControlBackend(svc), ControlExtendedHandler(svc))
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	client := control.NewClient(tr)
+	defer client.Close()
+
+	followCtx, cancelFollow := context.WithCancel(context.Background())
+	defer cancelFollow()
+	events := make(chan control.PlaybackStatus, 16)
+	followDone := make(chan error, 1)
+	go func() {
+		followDone <- client.FollowStatus(followCtx, func(s control.PlaybackStatus) error {
+			events <- s
+			return nil
+		})
+	}()
+
+	waitEvent := func(desc string, match func(control.PlaybackStatus) bool) control.PlaybackStatus {
+		t.Helper()
+		deadline := time.After(2 * time.Second)
+		for {
+			select {
+			case ev := <-events:
+				if match(ev) {
+					return ev
+				}
+			case err := <-followDone:
+				t.Fatalf("FollowStatus ended early while waiting for %s: %v", desc, err)
+			case <-deadline:
+				t.Fatalf("timed out waiting for %s", desc)
+			}
+		}
+	}
+
+	// 1. Initial paused status arrives (only 1 frontend status dispatch).
+	initEv := waitEvent("initial paused status", func(s control.PlaybackStatus) bool {
+		return s.State == "paused" && s.Volume != nil && *s.Volume == 80 && s.Muted != nil && !*s.Muted
+	})
+	_ = initEv
+
+	// 2. SetVolume pushes updated volume to paused/idle status.follow with zero polling.
+	if err := svc.SetVolume(42); err != nil {
+		t.Fatal(err)
+	}
+	waitEvent("SetVolume(42)", func(s control.PlaybackStatus) bool {
+		return s.Volume != nil && *s.Volume == 42 && s.Muted != nil && !*s.Muted
+	})
+
+	// 3. SetLiveSubtitleVolume pushes updated volume + muted to status.follow.
+	if err := svc.SetLiveSubtitleVolume(65, true); err != nil {
+		t.Fatal(err)
+	}
+	waitEvent("SetLiveSubtitleVolume(65, true)", func(s control.PlaybackStatus) bool {
+		return s.Volume != nil && *s.Volume == 65 && s.Muted != nil && *s.Muted
+	})
+
+	// 4. Unsolicited frontend push (RequestID == "") broadcasts to status.follow and updates cached snapshot.
+	pushVol, pushMuted := 30, false
+	svc.RespondControlRequest(ControlFrontendResponse{
+		RequestID: "",
+		OK:        true,
+		Status: &control.PlaybackStatus{
+			State:     "paused",
+			Volume:    &pushVol,
+			Muted:     &pushMuted,
+			SampledAt: time.Now().UTC().Format(time.RFC3339Nano),
+			Source:    "frontend",
+		},
+	})
+	waitEvent("unsolicited frontend push (vol=30, muted=false)", func(s control.PlaybackStatus) bool {
+		return s.Volume != nil && *s.Volume == 30 && s.Muted != nil && !*s.Muted
+	})
+
+	snap := svc.backendStatusSnapshot()
+	if snap.Volume == nil || *snap.Volume != 30 || snap.Muted == nil || *snap.Muted {
+		t.Fatalf("backendStatusSnapshot did not cache volume/muted: %+v", snap)
+	}
+
+	// A rapid volume drag should deliver only the last value.
+	for _, volume := range []int{60, 50, 42} {
+		if err := svc.SetLiveSubtitleVolume(volume, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case ev := <-events:
+		if ev.Volume == nil || *ev.Volume != 42 {
+			t.Fatalf("expected final volume 42, got %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for coalesced volume")
+	}
+
+	// The next event should be the paused UI seek, without resuming playback.
+	vol, pos, kind := 42, int64(60_000), "podcast"
+	svc.RespondControlRequest(ControlFrontendResponse{
+		OK: true,
+		Status: &control.PlaybackStatus{
+			MediaKind: &kind, State: "paused", PositionMs: &pos,
+			Volume: &vol, Muted: &pushMuted, Source: "frontend",
+		},
+	})
+	select {
+	case ev := <-events:
+		if ev.State != "paused" || ev.PositionMs == nil || *ev.PositionMs != pos {
+			t.Fatalf("expected paused seek to 60000ms, got %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for paused seek")
+	}
+
+	// Verify zero polling happened while paused/idle (only the single initial status request).
+	if got := statusDispatches.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 frontend status dispatch (zero polling while paused), got %d", got)
+	}
+	cancelFollow()
+	<-followDone
 }

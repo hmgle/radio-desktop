@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -17,154 +16,75 @@ var (
 	ErrStationSourceExists   = errors.New("store: station source URL already subscribed")
 )
 
-const schemaV7 = `
-CREATE TABLE IF NOT EXISTS station_sources (
-	id             TEXT PRIMARY KEY,
-	name           TEXT NOT NULL,
-	url            TEXT NOT NULL UNIQUE,
-	auto_refresh   INTEGER NOT NULL DEFAULT 1,
-	last_synced_at INTEGER NOT NULL DEFAULT 0,
-	last_error     TEXT NOT NULL DEFAULT '',
-	failures       INTEGER NOT NULL DEFAULT 0,
-	created_at     INTEGER NOT NULL
-);
-`
+const (
+	schemaV7                = `CREATE TABLE IF NOT EXISTS station_sources (id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE, auto_refresh INTEGER NOT NULL DEFAULT 1, last_synced_at INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', failures INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);`
+	selectStationSourceCols = `SELECT s.id, s.name, s.url, s.auto_refresh, s.last_synced_at, s.last_error, s.failures, s.created_at, (SELECT COUNT(*) FROM stations st WHERE st.source_id = s.id AND st.active = 1) FROM station_sources s`
+)
 
 func migrateStationSources(tx *sql.Tx) error {
-	if _, err := tx.Exec(schemaV7); err != nil {
+	r := sqlRunner{ctx: context.Background(), q: tx}
+	r.exec(schemaV7)
+	r.do(func() error {
+		_, err := ensureColumns(tx, "stations", "source_id TEXT NOT NULL DEFAULT ''", "source_order INTEGER NOT NULL DEFAULT 0")
 		return err
-	}
-	for _, col := range []struct {
-		name string
-		def  string
-	}{
-		{"source_id", "source_id TEXT NOT NULL DEFAULT ''"},
-		{"source_order", "source_order INTEGER NOT NULL DEFAULT 0"},
-	} {
-		exists, err := hasTableColumn(tx, "stations", col.name)
-		if err != nil {
-			return err
-		}
-		if !exists {
-			if _, err := tx.Exec("ALTER TABLE stations ADD COLUMN " + col.def); err != nil {
-				return err
-			}
-		}
-	}
-	_, err := tx.Exec("CREATE INDEX IF NOT EXISTS idx_stations_source_active ON stations(source_id, active, source_order, name COLLATE NOCASE)")
-	return err
+	})
+	r.exec("CREATE INDEX IF NOT EXISTS idx_stations_source_active ON stations(source_id, active, source_order, name COLLATE NOCASE)")
+	return r.err
 }
-
-func scanStationSource(scanner interface{ Scan(...any) error }) (model.StationSource, error) {
+func scanStationSource(sc sqlScanner) (model.StationSource, error) {
 	var src model.StationSource
 	var autoRefresh int
-	if err := scanner.Scan(
-		&src.ID, &src.Name, &src.URL, &autoRefresh,
-		&src.LastSyncedAt, &src.LastError, &src.Failures, &src.CreatedAt, &src.StationCount,
-	); err != nil {
-		return model.StationSource{}, err
-	}
+	err := sc.Scan(&src.ID, &src.Name, &src.URL, &autoRefresh, &src.LastSyncedAt, &src.LastError, &src.Failures, &src.CreatedAt, &src.StationCount)
 	src.AutoRefresh = autoRefresh != 0
-	return src, nil
+	return src, err
 }
-
-const selectStationSourceCols = `
-SELECT
-	s.id, s.name, s.url, s.auto_refresh,
-	s.last_synced_at, s.last_error, s.failures, s.created_at,
-	(SELECT COUNT(*) FROM stations st WHERE st.source_id = s.id AND st.active = 1)
-FROM station_sources s
-`
-
-// ListStationSources returns all subscribed playlist sources ordered by creation time.
 func (s *Store) ListStationSources() ([]model.StationSource, error) {
-	rows, err := s.db.Query(selectStationSourceCols + " ORDER BY s.created_at ASC, s.name COLLATE NOCASE")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []model.StationSource{}
-	for rows.Next() {
-		src, err := scanStationSource(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, src)
-	}
-	return out, rows.Err()
+	return queryList(context.Background(), s.db, 0, func(sc sqlScanner) (model.StationSource, bool, error) {
+		src, err := scanStationSource(sc)
+		return src, true, err
+	}, selectStationSourceCols+" ORDER BY s.created_at ASC, s.name COLLATE NOCASE")
 }
-
-// GetStationSource returns one station source by ID.
 func (s *Store) GetStationSource(id string) (model.StationSource, bool, error) {
-	src, err := scanStationSource(s.db.QueryRow(selectStationSourceCols+" WHERE s.id = ?", id))
-	if errors.Is(err, sql.ErrNoRows) {
-		return model.StationSource{}, false, nil
-	}
-	if err != nil {
-		return model.StationSource{}, false, err
-	}
-	return src, true, nil
+	return queryOne(context.Background(), s.db, scanStationSource, selectStationSourceCols+" WHERE s.id = ?", id)
 }
-
-// FindStationSourceByURL finds an existing source by trimmed exact URL (including query params).
 func (s *Store) FindStationSourceByURL(rawURL string) (model.StationSource, bool, error) {
-	needle := strings.TrimSpace(rawURL)
-	if needle == "" {
-		return model.StationSource{}, false, nil
+	if needle := strings.TrimSpace(rawURL); needle != "" {
+		return queryOne(context.Background(), s.db, scanStationSource, selectStationSourceCols+" WHERE s.url = ?", needle)
 	}
-	src, err := scanStationSource(s.db.QueryRow(selectStationSourceCols+" WHERE s.url = ?", needle))
-	if errors.Is(err, sql.ErrNoRows) {
-		return model.StationSource{}, false, nil
-	}
-	if err != nil {
-		return model.StationSource{}, false, err
-	}
-	return src, true, nil
+	return model.StationSource{}, false, nil
 }
-
-// ListSourceStations returns all stations belonging to sourceID (both active and
-// archived inactive rows) for per-source identity reconciliation.
 func (s *Store) ListSourceStations(sourceID string) ([]model.Station, error) {
-	rows, err := s.db.Query(
-		"SELECT json, (SELECT COUNT(*) FROM favorites f WHERE f.uuid = stations.uuid), active "+
-			"FROM stations WHERE source_id = ? ORDER BY source_order ASC, name COLLATE NOCASE",
-		sourceID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []model.Station{}
-	for rows.Next() {
-		var raw string
-		var fav, active int
-		if err := rows.Scan(&raw, &fav, &active); err != nil {
-			return nil, err
+	return queryList(context.Background(), s.db, 0, func(sc sqlScanner) (model.Station, bool, error) {
+		st, ok, err := scanStation(sc)
+		if err == nil && !ok {
+			return st, false, errors.New("store: corrupted subscribed station JSON")
 		}
-		var st model.Station
-		if err := json.Unmarshal([]byte(raw), &st); err != nil {
-			return nil, err
-		}
-		st.Favorite = fav != 0
-		st.Inactive = active == 0
 		st.SourceID = sourceID
-		st.TagsList = st.TagList()
-		out = append(out, st)
-	}
-	return out, rows.Err()
+		return st, true, err
+	}, "SELECT json, (SELECT COUNT(*) FROM favorites f WHERE f.uuid = stations.uuid), active FROM stations WHERE source_id = ? ORDER BY source_order ASC, name COLLATE NOCASE", sourceID)
 }
-
-// CreateStationSource atomically creates a playlist source and its initial stations.
+func prepareSubscribedStations(sourceID string, stations []model.Station, generateUUIDs bool) ([]model.Station, error) {
+	out := make([]model.Station, len(stations))
+	for i, st := range stations {
+		if generateUUIDs && st.StationUUID == "" {
+			var err error
+			if st.StationUUID, err = model.NewSubscriptionUUID(); err != nil {
+				return nil, fmt.Errorf("store: generate subscribed station ID: %w", err)
+			}
+		}
+		st.Custom, st.Inactive, st.SourceID, st.SourceOrder = false, false, sourceID, i+1
+		out[i] = st
+	}
+	return out, nil
+}
 func (s *Store) CreateStationSource(src *model.StationSource, stations []model.Station) error {
-	src.Name = strings.TrimSpace(src.Name)
-	src.URL = strings.TrimSpace(src.URL)
+	src.Name, src.URL = strings.TrimSpace(src.Name), strings.TrimSpace(src.URL)
 	if src.Name == "" || src.URL == "" {
 		return errors.New("store: station source name and URL are required")
 	}
 	if src.ID == "" {
 		var err error
-		src.ID, err = model.NewSourceID()
-		if err != nil {
+		if src.ID, err = model.NewSourceID(); err != nil {
 			return fmt.Errorf("store: generate station source ID: %w", err)
 		}
 	}
@@ -175,59 +95,28 @@ func (s *Store) CreateStationSource(src *model.StationSource, stations []model.S
 	if src.LastSyncedAt == 0 {
 		src.LastSyncedAt = now
 	}
-
-	tx, err := s.db.Begin()
+	prepared, err := prepareSubscribedStations(src.ID, stations, true)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-
-	var existingID string
-	err = tx.QueryRow("SELECT id FROM station_sources WHERE url = ?", src.URL).Scan(&existingID)
-	if err == nil {
-		return ErrStationSourceExists
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-
-	if _, err := tx.Exec(
-		"INSERT INTO station_sources(id, name, url, auto_refresh, last_synced_at, last_error, failures, created_at) VALUES(?,?,?,?,?,?,?,?)",
-		src.ID, src.Name, src.URL, boolToInt(src.AutoRefresh), src.LastSyncedAt, "", 0, src.CreatedAt,
-	); err != nil {
-		return err
-	}
-
-	for i := range stations {
-		st := stations[i]
-		if st.StationUUID == "" {
-			var err error
-			st.StationUUID, err = model.NewSubscriptionUUID()
-			if err != nil {
-				return fmt.Errorf("store: generate subscribed station ID: %w", err)
-			}
-		}
-		st.Custom = false
-		st.Inactive = false
-		st.SourceID = src.ID
-		st.SourceOrder = i + 1
-		if err := upsertSubscribedStationTx(tx, st); err != nil {
+	ctx := context.Background()
+	if err := s.withTx(ctx, func(tx *sql.Tx) error {
+		if exists, err := rowExists(ctx, tx, "SELECT EXISTS(SELECT 1 FROM station_sources WHERE url = ?)", src.URL); err != nil {
 			return err
+		} else if exists {
+			return ErrStationSourceExists
 		}
-	}
-
-	if err := tx.Commit(); err != nil {
+		r := sqlRunner{ctx: ctx, q: tx}
+		r.exec("INSERT INTO station_sources(id, name, url, auto_refresh, last_synced_at, last_error, failures, created_at) VALUES(?,?,?,?,?,?,?,?)",
+			src.ID, src.Name, src.URL, boolToInt(src.AutoRefresh), src.LastSyncedAt, "", 0, src.CreatedAt)
+		r.do(func() error { return batchWriteSubscribedStationsTx(ctx, tx, src.ID, prepared, nil) })
+		return r.err
+	}); err != nil {
 		return err
 	}
-	src.StationCount = len(stations)
-	src.LastError = ""
-	src.Failures = 0
+	src.StationCount, src.LastError, src.Failures = len(stations), "", 0
 	return nil
 }
-
-// SyncStationSource atomically reconciles a subscribed source's stations.
-// If the source was unsubscribed before the write commits, ErrStationSourceNotFound
-// is returned so late refresh responses can never restore a removed source.
 func (s *Store) SyncStationSource(ctx context.Context, sourceID string, syncedAt int64, upserts []model.Station, deactivateUUIDs []string) (model.StationSource, error) {
 	if err := ctx.Err(); err != nil {
 		return model.StationSource{}, err
@@ -235,208 +124,92 @@ func (s *Store) SyncStationSource(ctx context.Context, sourceID string, syncedAt
 	if syncedAt == 0 {
 		syncedAt = time.Now().Unix()
 	}
-
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return model.StationSource{}, err
-	}
-	defer tx.Rollback()
-
-	var exists int
-	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM station_sources WHERE id = ?", sourceID).Scan(&exists); err != nil {
-		return model.StationSource{}, err
-	}
-	if exists == 0 {
-		return model.StationSource{}, ErrStationSourceNotFound
-	}
-
-	// Deactivate unmatched active stations without deleting stations_fts or source_id
-	// so archived favorites and listening history stay searchable and isolated.
-	if len(deactivateUUIDs) > 0 {
-		if err := execBatchedIDs(ctx, tx, "UPDATE stations SET active = 0 WHERE source_id = '"+escapeSQLString(sourceID)+"' AND uuid IN (", ")", deactivateUUIDs); err != nil {
+	prepared, _ := prepareSubscribedStations(sourceID, upserts, false)
+	return withTxVal(s, ctx, false, func(tx *sql.Tx) (model.StationSource, error) {
+		if exists, err := rowExists(ctx, tx, "SELECT EXISTS(SELECT 1 FROM station_sources WHERE id = ?)", sourceID); err != nil {
 			return model.StationSource{}, err
+		} else if !exists {
+			return model.StationSource{}, ErrStationSourceNotFound
 		}
-		for _, table := range []string{"station_lang", "station_tag"} {
-			if err := execBatchedIDs(ctx, tx, "DELETE FROM "+table+" WHERE uuid IN (", ")", deactivateUUIDs); err != nil {
-				return model.StationSource{}, err
-			}
+		r := sqlRunner{ctx: ctx, q: tx}
+		r.do(func() error { return batchWriteSubscribedStationsTx(ctx, tx, sourceID, prepared, deactivateUUIDs) })
+		r.exec("UPDATE station_sources SET last_synced_at = ?, last_error = '', failures = 0 WHERE id = ?", syncedAt, sourceID)
+		if r.err != nil {
+			return model.StationSource{}, r.err
 		}
-	}
-
-	for i := range upserts {
-		if err := ctx.Err(); err != nil {
-			return model.StationSource{}, err
-		}
-		st := upserts[i]
-		st.Custom = false
-		st.Inactive = false
-		st.SourceID = sourceID
-		st.SourceOrder = i + 1
-		if err := upsertSubscribedStationTx(tx, st); err != nil {
-			return model.StationSource{}, err
-		}
-	}
-
-	if _, err := tx.ExecContext(ctx,
-		"UPDATE station_sources SET last_synced_at = ?, last_error = '', failures = 0 WHERE id = ?",
-		syncedAt, sourceID,
-	); err != nil {
-		return model.StationSource{}, err
-	}
-
-	updated, err := scanStationSource(tx.QueryRowContext(ctx, selectStationSourceCols+" WHERE s.id = ?", sourceID))
-	if err != nil {
-		return model.StationSource{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return model.StationSource{}, err
-	}
-	return updated, nil
+		return scanStationSource(tx.QueryRowContext(ctx, selectStationSourceCols+" WHERE s.id = ?", sourceID))
+	})
 }
-
-// RecordStationSourceError records a refresh failure without altering existing
-// stations. Returns ErrStationSourceNotFound if the source was already removed.
+func (s *Store) updateStationSource(sourceID, setClause string, args ...any) (model.StationSource, error) {
+	return withTxVal(s, context.Background(), false, func(tx *sql.Tx) (model.StationSource, error) {
+		if res, err := tx.Exec("UPDATE station_sources SET "+setClause+" WHERE id = ?", append(args, sourceID)...); err != nil {
+			return model.StationSource{}, err
+		} else if n, err := res.RowsAffected(); err != nil {
+			return model.StationSource{}, err
+		} else if n == 0 {
+			return model.StationSource{}, ErrStationSourceNotFound
+		}
+		return scanStationSource(tx.QueryRow(selectStationSourceCols+" WHERE s.id = ?", sourceID))
+	})
+}
 func (s *Store) RecordStationSourceError(sourceID, errMsg string) (model.StationSource, error) {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return model.StationSource{}, err
-	}
-	defer tx.Rollback()
-
-	res, err := tx.Exec(
-		"UPDATE station_sources SET last_error = ?, failures = failures + 1 WHERE id = ?",
-		strings.TrimSpace(errMsg), sourceID,
-	)
-	if err != nil {
-		return model.StationSource{}, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return model.StationSource{}, err
-	}
-	if n == 0 {
-		return model.StationSource{}, ErrStationSourceNotFound
-	}
-	updated, err := scanStationSource(tx.QueryRow(selectStationSourceCols+" WHERE s.id = ?", sourceID))
-	if err != nil {
-		return model.StationSource{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return model.StationSource{}, err
-	}
-	return updated, nil
+	return s.updateStationSource(sourceID, "last_error = ?, failures = failures + 1", strings.TrimSpace(errMsg))
 }
-
-// SetStationSourceAutoRefresh toggles daily automatic refresh for one source.
 func (s *Store) SetStationSourceAutoRefresh(sourceID string, enabled bool) (model.StationSource, error) {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return model.StationSource{}, err
-	}
-	defer tx.Rollback()
-
-	res, err := tx.Exec("UPDATE station_sources SET auto_refresh = ? WHERE id = ?", boolToInt(enabled), sourceID)
-	if err != nil {
-		return model.StationSource{}, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return model.StationSource{}, err
-	}
-	if n == 0 {
-		return model.StationSource{}, ErrStationSourceNotFound
-	}
-	updated, err := scanStationSource(tx.QueryRow(selectStationSourceCols+" WHERE s.id = ?", sourceID))
-	if err != nil {
-		return model.StationSource{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return model.StationSource{}, err
-	}
-	return updated, nil
+	return s.updateStationSource(sourceID, "auto_refresh = ?", boolToInt(enabled))
 }
-
-// UnsubscribeStationSource removes the source configuration and deactivates its
-// stations while preserving archived favorites/history, FTS searchability, and
-// non-empty source_id so retained rows never become directory rows.
 func (s *Store) UnsubscribeStationSource(sourceID string) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	res, err := tx.Exec("DELETE FROM station_sources WHERE id = ?", sourceID)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return ErrStationSourceNotFound
-	}
-
-	if _, err := tx.Exec("UPDATE stations SET active = 0 WHERE source_id = ?", sourceID); err != nil {
-		return err
-	}
-	for _, table := range []string{"station_lang", "station_tag"} {
-		if _, err := tx.Exec("DELETE FROM "+table+" WHERE uuid IN (SELECT uuid FROM stations WHERE source_id = ?)", sourceID); err != nil {
+	return s.withTx(context.Background(), func(tx *sql.Tx) error {
+		if res, err := tx.Exec("DELETE FROM station_sources WHERE id = ?", sourceID); err != nil {
 			return err
+		} else if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return ErrStationSourceNotFound
 		}
-	}
-	return tx.Commit()
+		r := sqlRunner{ctx: context.Background(), q: tx}
+		r.exec("UPDATE stations SET active = 0 WHERE source_id = ?", sourceID)
+		r.exec("DELETE FROM station_lang WHERE uuid IN (SELECT uuid FROM stations WHERE source_id = ?)", sourceID)
+		r.exec("DELETE FROM station_tag WHERE uuid IN (SELECT uuid FROM stations WHERE source_id = ?)", sourceID)
+		return r.err
+	})
 }
-
-func upsertSubscribedStationTx(tx *sql.Tx, st model.Station) error {
-	var oldRowID int64
-	var oldSearch string
-	hadOld := tx.QueryRow("SELECT rowid, search FROM stations WHERE uuid = ?", st.StationUUID).Scan(&oldRowID, &oldSearch) == nil
-
-	searchText := st.SearchText()
-	if _, err := tx.Exec(
-		"INSERT INTO stations(uuid, name, search, country, countryname, bitrate, votes, clickcount, custom, active, source_id, source_order, json) "+
-			"VALUES(?,?,?,?,?,?,?,?,0,1,?,?,?) ON CONFLICT(uuid) DO UPDATE SET name=excluded.name, search=excluded.search, "+
-			"country=excluded.country, countryname=excluded.countryname, bitrate=excluded.bitrate, votes=excluded.votes, "+
-			"clickcount=excluded.clickcount, custom=0, active=1, source_id=excluded.source_id, source_order=excluded.source_order, json=excluded.json",
-		st.StationUUID, st.Name, searchText, strings.ToUpper(st.CountryCode), strings.ToLower(st.Country),
-		st.Bitrate, st.Votes, st.ClickCount, st.SourceID, st.SourceOrder, stationJSON(st),
-	); err != nil {
+func batchWriteSubscribedStationsTx(ctx context.Context, tx *sql.Tx, sourceID string, stations []model.Station, deactivateUUIDs []string) error {
+	existing, err := loadExistingStationsTx(ctx, tx, "source_id = ?", len(stations), sourceID)
+	if err != nil {
 		return err
 	}
-	var newRowID int64
-	if err := tx.QueryRow("SELECT rowid FROM stations WHERE uuid = ?", st.StationUUID).Scan(&newRowID); err != nil {
+	order := make([]int, len(stations))
+	for i := range order {
+		order[i] = i
+	}
+	diff, err := diffStationsForUpsert(ctx, stations, order, existing)
+	if err != nil {
 		return err
 	}
-	if !hadOld || oldRowID != newRowID || oldSearch != searchText {
-		if hadOld {
-			if _, err := tx.Exec("INSERT INTO stations_fts(stations_fts, rowid, search) VALUES('delete', ?, ?)", oldRowID, oldSearch); err != nil {
-				return err
-			}
+	if err := withBulkStationRevTriggers(ctx, tx, len(diff.indices)+len(deactivateUUIDs) >= 20, func() error {
+		r := sqlRunner{ctx: ctx, q: tx}
+		if len(deactivateUUIDs) > 0 {
+			r.do(func() error {
+				return forChunks(deactivateUUIDs, 450, func(batch []string) error {
+					ph, idArgs := inPlaceholders(batch)
+					_, err := tx.ExecContext(ctx, "UPDATE stations SET active = 0 WHERE source_id = ? AND uuid IN ("+ph+")", append([]any{sourceID}, idArgs...)...)
+					return err
+				})
+			})
+			r.do(func() error { return deleteStationFacetsTx(ctx, tx, deactivateUUIDs) })
 		}
-		if _, err := tx.Exec("INSERT INTO stations_fts(rowid, search) VALUES(?, ?)", newRowID, searchText); err != nil {
-			return err
+		if len(diff.indices) == 0 || r.err != nil {
+			return r.err
 		}
+		r.do(func() error {
+			return batchUpsertStationsTx(ctx, tx, stations, diff.indices, diff.searches, diff.jsons, true)
+		})
+		r.do(func() error { return deleteStationFacetsTx(ctx, tx, diff.facetRefresh) })
+		r.do(func() error { return insertStationFacetsByIdx(ctx, tx, stations, diff.indices) })
+		return r.err
+	}); err != nil {
+		return err
 	}
-	for _, table := range []string{"station_lang", "station_tag"} {
-		if _, err := tx.Exec("DELETE FROM "+table+" WHERE uuid = ?", st.StationUUID); err != nil {
-			return err
-		}
-	}
-	for _, lang := range st.Languages() {
-		if _, err := tx.Exec("INSERT INTO station_lang(uuid, lang) VALUES(?, ?)", st.StationUUID, lang); err != nil {
-			return err
-		}
-	}
-	for _, tag := range st.TagList() {
-		if _, err := tx.Exec("INSERT INTO station_tag(uuid, tag) VALUES(?, ?)", st.StationUUID, tag); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func escapeSQLString(v string) string {
-	return strings.ReplaceAll(v, "'", "''")
+	return applyFTSChangesTx(ctx, tx, diff.ftsChanges, false)
 }

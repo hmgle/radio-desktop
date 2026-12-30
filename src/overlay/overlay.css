@@ -1,4 +1,5 @@
-@import "tailwindcss";
+@import "tailwindcss" source("./");
+@source "../components/podcast/TimedCaptionText.tsx";
 
 html,
 body,

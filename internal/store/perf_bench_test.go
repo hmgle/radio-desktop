@@ -31,6 +31,8 @@ func syntheticStations(n int) []model.Station {
 		name := fmt.Sprintf("Station %05d %s FM", i, t1)
 		if i%500 == 0 {
 			name = fmt.Sprintf("Midnight Jazz Lounge %05d", i)
+		} else if i%500 == 1 {
+			name = fmt.Sprintf("北京新闻广播 %05d", i)
 		}
 		stations[i] = model.Station{
 			StationUUID: fmt.Sprintf("st-%06d", i),
@@ -72,6 +74,26 @@ func BenchmarkStoreHotPaths(b *testing.B) {
 		}
 	})
 
+	b.Run("SearchTextCJK2Char_30k", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			res, err := s.Search(SearchRequest{Query: "北京", Limit: 50})
+			if err != nil || res.Total == 0 {
+				b.Fatalf("Search CJK failed: total=%d err=%v", res.Total, err)
+			}
+		}
+	})
+
+	b.Run("SearchTextWide_30k", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			res, err := s.Search(SearchRequest{Query: "rock", Limit: 50})
+			if err != nil || res.Total == 0 {
+				b.Fatalf("Search wide failed: total=%d err=%v", res.Total, err)
+			}
+		}
+	})
+
 	b.Run("SearchRandom_30k", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
@@ -88,6 +110,16 @@ func BenchmarkStoreHotPaths(b *testing.B) {
 			res, err := s.Search(SearchRequest{Sort: "random", Limit: 50})
 			if err != nil || len(res.Items) != 50 || res.Total != numStations {
 				b.Fatalf("Search random browse failed: len=%d total=%d err=%v", len(res.Items), res.Total, err)
+			}
+		}
+	})
+
+	b.Run("SearchRandomFiltered_30k", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			res, err := s.Search(SearchRequest{Sort: "random", Country: "US", Limit: 50})
+			if err != nil || len(res.Items) != 50 || res.Total == 0 {
+				b.Fatalf("Search random filtered failed: len=%d total=%d err=%v", len(res.Items), res.Total, err)
 			}
 		}
 	})
@@ -263,6 +295,16 @@ func BenchmarkPodcastHotPaths(b *testing.B) {
 		}
 	})
 
+	b.Run("QueryLibrarySearchText_10kEps", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			page, err := s.QueryPodcastLibrary(ctx, model.PodcastLibraryQuery{View: "all", Query: "episode 0150", Limit: 50})
+			if err != nil || page.Total != numFeeds {
+				b.Fatalf("QueryPodcastLibrary text search failed: total=%d err=%v", page.Total, err)
+			}
+		}
+	})
+
 	b.Run("MarkEpisodesBatch_200", func(b *testing.B) {
 		b.ReportAllocs()
 		played := true
@@ -290,4 +332,51 @@ func BenchmarkPodcastHotPaths(b *testing.B) {
 			sortFeedsByTitle(buf)
 		}
 	})
+}
+
+func BenchmarkSyncStationSource_2000(b *testing.B) {
+	s, err := Open(filepath.Join(b.TempDir(), "sync_bench.db"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { s.Close() })
+
+	const n = 2000
+	base := make([]model.Station, n)
+	for i := range n {
+		base[i] = model.Station{
+			StationUUID: fmt.Sprintf("sub-%06d", i),
+			Name:        fmt.Sprintf("Playlist Radio %04d", i),
+			URL:         fmt.Sprintf("https://m3u.example/stream-%04d.m3u8", i),
+			Tags:        "news,music",
+			Language:    "english",
+			SourceGroup: "National",
+		}
+	}
+	src := model.StationSource{
+		ID:          "src-bench",
+		Name:        "Bench M3U",
+		URL:         "https://m3u.example/list.m3u",
+		AutoRefresh: true,
+	}
+	if err := s.CreateStationSource(&src, base); err != nil {
+		b.Fatal(err)
+	}
+
+	ctx := context.Background()
+	iter := 0
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		iter++
+		// Mutate all 2000 rows so every iteration exercises full batched upsert + facets + FTS.
+		next := make([]model.Station, n)
+		copy(next, base)
+		for i := range next {
+			next[i].URL = fmt.Sprintf("https://m3u.example/v%d/stream-%04d.m3u8", iter, i)
+		}
+		if _, err := s.SyncStationSource(ctx, src.ID, int64(1700000000+iter), next, nil); err != nil {
+			b.Fatal(err)
+		}
+	}
 }

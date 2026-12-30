@@ -1,10 +1,15 @@
 package speech
 
 import (
+	"context"
 	"encoding/binary"
 	"math"
+	"os/exec"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestEncodeFramedPCM(t *testing.T) {
@@ -804,4 +809,138 @@ func TestLiveStreamProcessorFinishDoesNotDoubleDecodeFlushedVADSegment(t *testin
 	if len(segs) != 1 || segs[0].Text != "Final words." {
 		t.Fatalf("expected 1 segment 'Final words.', got %+v", segs)
 	}
+}
+
+func TestLiveRecognizerConcurrentFeedFinishCloseAndUnexpectedExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX sh fake live worker test")
+	}
+	samples := make([]float32, nativeVADWindow)
+	for i := range samples {
+		samples[i] = 0.2
+	}
+
+	// 1. Concurrent Feed + FeedContext + Finish + Close with active draining worker.
+	t.Run("concurrent-feed-finish-close", func(t *testing.T) {
+		for range 5 {
+			dataDir := t.TempDir()
+			lock, err := acquireLock(RootDir(dataDir), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			script := `printf '%s\n' '{"v":1,"epoch":7,"type":"ready"}'; cat >/dev/null; printf '%s\n' '{"v":1,"epoch":7,"type":"done"}'`
+			rec, err := spawnLiveRecognizer(context.Background(), exec.Command("sh", "-c", script), lock, 7)
+			if err != nil {
+				t.Fatalf("spawnLiveRecognizer: %v", err)
+			}
+
+			var wg sync.WaitGroup
+			wg.Add(3)
+			go func() {
+				defer wg.Done()
+				for i := range uint64(200) {
+					rec.Feed(i*nativeVADWindow, samples)
+				}
+			}()
+			go func() {
+				defer wg.Done()
+				ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+				defer cancel()
+				for i := range uint64(100) {
+					rec.FeedContext(ctx, i*nativeVADWindow, samples)
+				}
+			}()
+			go func() {
+				defer wg.Done()
+				time.Sleep(10 * time.Millisecond)
+				ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+				defer cancel()
+				_ = rec.Finish(ctx)
+			}()
+
+			time.Sleep(15 * time.Millisecond)
+			_ = rec.Close()
+			wg.Wait()
+		}
+	})
+
+	// 2. Unexpected worker crash with stderr while Feed is actively writing.
+	t.Run("unexpected-worker-exit-during-feed", func(t *testing.T) {
+		dataDir := t.TempDir()
+		lock, err := acquireLock(RootDir(dataDir), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := `printf '%s\n' '{"v":1,"epoch":3,"type":"ready"}'; sleep 0.03; echo "boom-live-stderr" >&2; exit 2`
+		rec, err := spawnLiveRecognizer(context.Background(), exec.Command("sh", "-c", script), lock, 3)
+		if err != nil {
+			t.Fatalf("spawnLiveRecognizer: %v", err)
+		}
+		defer rec.Close()
+
+		stopFeed := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := uint64(0); ; i++ {
+				select {
+				case <-stopFeed:
+					return
+				default:
+				}
+				if !rec.Feed(i*nativeVADWindow, samples) {
+					return
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}()
+
+		var sawErr error
+		timeout := time.After(3 * time.Second)
+	drain:
+		for {
+			select {
+			case ev, ok := <-rec.Events():
+				if !ok {
+					break drain
+				}
+				if ev.Type == LiveEventError {
+					sawErr = ev.Err
+				}
+			case <-timeout:
+				t.Fatal("timed out waiting for LiveEventError after worker crash")
+			}
+		}
+		close(stopFeed)
+		wg.Wait()
+		if sawErr == nil || !strings.Contains(sawErr.Error(), "boom-live-stderr") {
+			t.Fatalf("expected LiveEventError with stderr diagnostic, got %v", sawErr)
+		}
+	})
+
+	// 3. Stalled worker (never drains stdin) + Close unblocks promptly without deadlock.
+	t.Run("stalled-worker-close-unblocks", func(t *testing.T) {
+		dataDir := t.TempDir()
+		lock, err := acquireLock(RootDir(dataDir), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := `printf '%s\n' '{"v":1,"epoch":9,"type":"ready"}'; sleep 30`
+		rec, err := spawnLiveRecognizer(context.Background(), exec.Command("sh", "-c", script), lock, 9)
+		if err != nil {
+			t.Fatalf("spawnLiveRecognizer: %v", err)
+		}
+		big := make([]float32, 32768)
+		for i := range uint64(8) {
+			rec.Feed(i*32768, big)
+		}
+		time.Sleep(30 * time.Millisecond)
+
+		started := time.Now()
+		_ = rec.Close()
+		if elapsed := time.Since(started); elapsed > 2*time.Second {
+			t.Fatalf("Close on stalled live worker took too long: %v", elapsed)
+		}
+	})
 }

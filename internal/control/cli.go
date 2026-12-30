@@ -3,55 +3,60 @@ package control
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"math"
 	"os"
 	"os/signal"
+	"reflect"
 	"strconv"
 	"strings"
 	"syscall"
+	"unicode"
 )
 
-// CLIOptions configures input/output and transport for RunCLI (injectable for tests).
 type CLIOptions struct {
-	Transport Transport
-	Stdout    io.Writer
-	Stderr    io.Writer
-	Identity  Identity
+	Transport      Transport
+	Stdout, Stderr io.Writer
+	Identity       Identity
 }
 
-// RunCLI executes a `radio-desktop ctl ...` (or `radioctl ...`) invocation and
-// returns a process exit code (0 success, 1 runtime/IPC error, 2 usage error).
+func pick[T any](cond bool, a, b T) T {
+	if cond {
+		return a
+	}
+	return b
+}
+func defaultWriters(stdout, stderr io.Writer) (io.Writer, io.Writer) {
+	return pick[io.Writer](stdout != nil, stdout, os.Stdout), pick[io.Writer](stderr != nil, stderr, os.Stderr)
+}
+func resolveTransport(tr Transport, id Identity, stderr io.Writer) (Transport, error) {
+	if tr != nil {
+		return tr, nil
+	}
+	if id.Identifier == "" && id.Name == "" {
+		id = DefaultIdentity()
+	}
+	return ResolveDefaultTransport(id, stderr)
+}
+
 func RunCLI(args []string, opts CLIOptions) int {
-	stdout := opts.Stdout
-	if stdout == nil {
-		stdout = os.Stdout
-	}
-	stderr := opts.Stderr
-	if stderr == nil {
-		stderr = os.Stderr
-	}
+	stdout, stderr := defaultWriters(opts.Stdout, opts.Stderr)
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		printCLIHelp(stdout)
 		return 0
 	}
-
-	jsonOut := false
-	cleaned := make([]string, 0, len(args))
+	jsonOut, cleaned := false, make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--json" {
+		if args[i] == "--json" {
 			if jsonOut {
 				return writeCLIError(stdout, stderr, true, NewError(CodeInvalidArgument, "duplicate --json"), 2)
 			}
 			jsonOut = true
 			continue
 		}
-		cleaned = append(cleaned, a)
-		// A separate note value is literal, even if it looks like a global flag.
-		if cleaned[0] == "bookmarks" && (a == "--note" || a == "-note") && i+1 < len(args) {
+		cleaned = append(cleaned, args[i])
+		if cleaned[0] == "bookmarks" && (args[i] == "--note" || args[i] == "-note") && i+1 < len(args) {
 			i++
 			cleaned = append(cleaned, args[i])
 		}
@@ -59,342 +64,745 @@ func RunCLI(args []string, opts CLIOptions) int {
 	if len(cleaned) == 0 {
 		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "missing command"), 2)
 	}
-
-	tr := opts.Transport
-	if tr == nil {
-		id := opts.Identity
-		if id.Identifier == "" && id.Name == "" {
-			id = DefaultIdentity()
-		}
-		var err error
-		tr, err = ResolveDefaultTransport(id, stderr)
-		if err != nil {
-			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInternalError, "cannot initialize control transport"), 1)
-		}
+	tr, err := resolveTransport(opts.Transport, opts.Identity, stderr)
+	if err != nil {
+		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInternalError, "cannot initialize control transport"), 1)
 	}
 	client := NewClient(tr)
-
+	defer client.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	cmd := cleaned[0]
-	rest := cleaned[1:]
-
-	switch cmd {
-	case "play", "pause", "stop", "toggle":
-		return runPlaybackSimple(ctx, client, cmd, rest, stdout, stderr, jsonOut)
-	case "seek":
-		return runSeekRelative(ctx, client, rest, stdout, stderr, jsonOut)
-	case "seek-to":
-		return runSeekAbsolute(ctx, client, rest, stdout, stderr, jsonOut)
-	case "rate":
-		return runRate(ctx, client, rest, stdout, stderr, jsonOut)
-	case "volume":
-		return runVolume(ctx, client, rest, stdout, stderr, jsonOut)
-	case "mute":
-		return runMute(ctx, client, true, rest, stdout, stderr, jsonOut)
-	case "unmute":
-		return runMute(ctx, client, false, rest, stdout, stderr, jsonOut)
-	case "sleep":
-		return runSleep(ctx, client, rest, stdout, stderr, jsonOut)
-	case "status":
-		return runStatus(ctx, client, rest, stdout, stderr, jsonOut)
-	case "stations":
-		if len(rest) > 0 && rest[0] != "play" && rest[0] != "search" {
-			return runPodcastCommand(ctx, client, cleaned, stdout, stderr, jsonOut)
+	if cleaned[0] == "status" && len(cleaned) > 1 {
+		for _, a := range cleaned[1:] {
+			if a != "--follow" && a != "-f" {
+				return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown flag %q", a)), 2)
+			}
 		}
-		return runStations(ctx, client, rest, stdout, stderr, jsonOut)
-	case "favorites":
-		return runFavorites(ctx, client, rest, stdout, stderr, jsonOut)
-	case "catalog", "history", "settings", "bookmarks", "speech", "transcription", "resolve", "capabilities", "feeds", "podcasts", "episodes", "transcripts":
-		return runPodcastCommand(ctx, client, cleaned, stdout, stderr, jsonOut)
-	case "queue":
-		return runQueue(ctx, client, rest, stdout, stderr, jsonOut)
-	case "downloads":
-		if len(rest) > 0 && (rest[0] == "stats" || rest[0] == "remove") {
-			return runPodcastCommand(ctx, client, cleaned, stdout, stderr, jsonOut)
-		}
-		return runDownloads(ctx, client, rest, stdout, stderr, jsonOut)
-	case "transcript":
-		return runTranscript(ctx, client, rest, stdout, stderr, jsonOut)
-	default:
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown command %q (run with --help)", cmd)), 2)
-	}
-}
-
-func parseGuardFlags(args []string) (PlaybackCommandParams, []string, error) {
-	var params PlaybackCommandParams
-	var positional []string
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		switch {
-		case a == "--if-idle":
-			if params.IfIdle {
-				return params, nil, NewError(CodeInvalidArgument, "duplicate --if-idle flag")
-			}
-			params.IfIdle = true
-		case a == "--session-id":
-			if params.ExpectedSessionID != nil {
-				return params, nil, NewError(CodeInvalidArgument, "duplicate --session-id flag")
-			}
-			if i+1 >= len(args) {
-				return params, nil, NewError(CodeInvalidArgument, "--session-id requires a value")
-			}
-			i++
-			id, err := strconv.ParseUint(args[i], 10, 64)
-			if err != nil {
-				return params, nil, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --session-id %q", args[i]))
-			}
-			params.ExpectedSessionID = &id
-		case strings.HasPrefix(a, "--session-id="):
-			if params.ExpectedSessionID != nil {
-				return params, nil, NewError(CodeInvalidArgument, "duplicate --session-id flag")
-			}
-			raw := strings.TrimPrefix(a, "--session-id=")
-			id, err := strconv.ParseUint(raw, 10, 64)
-			if err != nil {
-				return params, nil, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --session-id %q", raw))
-			}
-			params.ExpectedSessionID = &id
-		case strings.HasPrefix(a, "--"):
-			return params, nil, NewError(CodeInvalidArgument, fmt.Sprintf("unknown flag %q", a))
-		default:
-			positional = append(positional, a)
-		}
-	}
-	return params, positional, nil
-}
-
-func runPlaybackSimple(ctx context.Context, client *Client, cmd string, args []string, stdout, stderr io.Writer, jsonOut bool) int {
-	params, pos, err := parseGuardFlags(args)
-	if err != nil {
-		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
-	}
-	if len(pos) > 0 {
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("%s takes no positional arguments", cmd)), 2)
-	}
-	if params.IfIdle && cmd != "play" {
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "--if-idle is only valid for play"), 2)
-	}
-	var res PlaybackCommandResult
-	if _, err := client.Call(ctx, "playback."+cmd, params, &res); err != nil {
-		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
-	}
-	if jsonOut {
-		return writeJSON(stdout, res)
-	}
-	if res.Status != nil {
-		fmt.Fprintln(stdout, formatStatusLine(*res.Status))
-	} else {
-		fmt.Fprintln(stdout, "ok")
-	}
-	return 0
-}
-
-func runSeekRelative(ctx context.Context, client *Client, args []string, stdout, stderr io.Writer, jsonOut bool) int {
-	// Parse --session-id without confusing negative offsets like "-15s" for flags.
-	var params PlaybackCommandParams
-	var offsetArg string
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		switch {
-		case a == "--session-id":
-			if i+1 >= len(args) {
-				return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "--session-id requires a value"), 2)
-			}
-			i++
-			id, err := strconv.ParseUint(args[i], 10, 64)
-			if err != nil {
-				return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --session-id %q", args[i])), 2)
-			}
-			params.ExpectedSessionID = &id
-		case strings.HasPrefix(a, "--session-id="):
-			raw := strings.TrimPrefix(a, "--session-id=")
-			id, err := strconv.ParseUint(raw, 10, 64)
-			if err != nil {
-				return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --session-id %q", raw)), 2)
-			}
-			params.ExpectedSessionID = &id
-		case strings.HasPrefix(a, "--"):
-			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown flag %q", a)), 2)
-		default:
-			if offsetArg != "" {
-				return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "seek takes exactly one signed offset (e.g. +15s or -15s)"), 2)
-			}
-			offsetArg = a
-		}
-	}
-	if offsetArg == "" {
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "seek requires a signed offset (e.g. +15s or -15s)"), 2)
-	}
-	deltaMs, err := ParseSignedOffsetMs(offsetArg)
-	if err != nil {
-		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
-	}
-	params.DeltaMs = &deltaMs
-	var res PlaybackCommandResult
-	if _, err := client.Call(ctx, "playback.seek", params, &res); err != nil {
-		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
-	}
-	if jsonOut {
-		return writeJSON(stdout, res)
-	}
-	if res.Status != nil {
-		fmt.Fprintln(stdout, formatStatusLine(*res.Status))
-	}
-	return 0
-}
-
-func runSeekAbsolute(ctx context.Context, client *Client, args []string, stdout, stderr io.Writer, jsonOut bool) int {
-	params, pos, err := parseGuardFlags(args)
-	if err != nil {
-		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
-	}
-	if len(pos) != 1 {
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "seek-to requires one position (e.g. 90s or 01:30)"), 2)
-	}
-	posMs, err := ParsePositionMs(pos[0])
-	if err != nil {
-		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
-	}
-	params.PositionMs = &posMs
-	var res PlaybackCommandResult
-	if _, err := client.Call(ctx, "playback.seek_to", params, &res); err != nil {
-		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
-	}
-	if jsonOut {
-		return writeJSON(stdout, res)
-	}
-	if res.Status != nil {
-		fmt.Fprintln(stdout, formatStatusLine(*res.Status))
-	}
-	return 0
-}
-
-func runRate(ctx context.Context, client *Client, args []string, stdout, stderr io.Writer, jsonOut bool) int {
-	params, pos, err := parseGuardFlags(args)
-	if err != nil {
-		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
-	}
-	if len(pos) != 1 {
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "rate requires a playback speed between 0.5 and 3.0"), 2)
-	}
-	r, err := strconv.ParseFloat(pos[0], 64)
-	if err != nil || math.IsNaN(r) || math.IsInf(r, 0) || r < 0.5 || r > 3.0 {
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid rate %q: must be between 0.5 and 3.0", pos[0])), 2)
-	}
-	params.Rate = &r
-	var res PlaybackCommandResult
-	if _, err := client.Call(ctx, "playback.rate", params, &res); err != nil {
-		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
-	}
-	if jsonOut {
-		return writeJSON(stdout, res)
-	}
-	if res.Status != nil {
-		fmt.Fprintln(stdout, formatStatusLine(*res.Status))
-	}
-	return 0
-}
-
-func runVolume(ctx context.Context, client *Client, args []string, stdout, stderr io.Writer, jsonOut bool) int {
-	params, pos, err := parseGuardFlags(args)
-	if err != nil {
-		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
-	}
-	if params.IfIdle {
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "--if-idle is not valid for volume"), 2)
-	}
-	if len(pos) != 1 {
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "volume requires an integer level between 0 and 100"), 2)
-	}
-	v, err := strconv.Atoi(pos[0])
-	if err != nil || v < 0 || v > 100 {
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid volume %q (expected 0..100)", pos[0])), 2)
-	}
-	var res PlaybackCommandResult
-	if _, err := client.Call(ctx, "playback.volume", VolumeCommandParams{Volume: &v, ExpectedSessionID: params.ExpectedSessionID}, &res); err != nil {
-		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
-	}
-	if jsonOut {
-		return writeJSON(stdout, res)
-	}
-	if res.Status != nil && res.Status.Volume != nil && res.Status.Muted != nil {
-		fmt.Fprintf(stdout, "volume=%d muted=%t\n", *res.Status.Volume, *res.Status.Muted)
-	} else {
-		fmt.Fprintf(stdout, "volume=%d\n", v)
-	}
-	return 0
-}
-
-func runMute(ctx context.Context, client *Client, muted bool, args []string, stdout, stderr io.Writer, jsonOut bool) int {
-	params, pos, err := parseGuardFlags(args)
-	if err != nil {
-		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
-	}
-	if params.IfIdle {
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "--if-idle is not valid for mute/unmute"), 2)
-	}
-	if len(pos) > 0 {
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "mute/unmute takes no positional arguments"), 2)
-	}
-	var res PlaybackCommandResult
-	if _, err := client.Call(ctx, "playback.mute", MuteCommandParams{Muted: &muted, ExpectedSessionID: params.ExpectedSessionID}, &res); err != nil {
-		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
-	}
-	if jsonOut {
-		return writeJSON(stdout, res)
-	}
-	if res.Status != nil && res.Status.Volume != nil && res.Status.Muted != nil {
-		fmt.Fprintf(stdout, "volume=%d muted=%t\n", *res.Status.Volume, *res.Status.Muted)
-	} else if muted {
-		fmt.Fprintln(stdout, "muted")
-	} else {
-		fmt.Fprintln(stdout, "unmuted")
-	}
-	return 0
-}
-
-func runStatus(ctx context.Context, client *Client, args []string, stdout, stderr io.Writer, jsonOut bool) int {
-	follow := false
-	for _, a := range args {
-		if a == "--follow" || a == "-f" {
-			follow = true
-			continue
-		}
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown flag %q", a)), 2)
-	}
-	if follow {
 		enc := json.NewEncoder(stdout)
 		enc.SetEscapeHTML(false)
-		err := client.FollowStatus(ctx, func(st PlaybackStatus) error {
+		if err := client.FollowStatus(ctx, func(st PlaybackStatus) error {
 			if jsonOut {
 				return enc.Encode(st)
 			}
-			_, werr := fmt.Fprintln(stdout, formatStatusLine(st))
-			return werr
-		})
-		if err != nil {
+			_, err := fmt.Fprintln(stdout, formatStatusLine(st))
+			return err
+		}); err != nil {
 			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
 		}
 		return 0
 	}
-	var st PlaybackStatus
-	if _, err := client.Call(ctx, "status", nil, &st); err != nil {
+
+	method, params, err := parseCLIArgs(cleaned)
+	if err != nil {
+		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
+	}
+	var raw json.RawMessage
+	if _, err := client.Call(ctx, method, params, &raw); err != nil {
 		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
 	}
 	if jsonOut {
-		return writeJSON(stdout, st)
+		_, _ = stdout.Write(append(raw, '\n'))
+		return 0
 	}
-	fmt.Fprintln(stdout, formatStatusLine(st))
+	if err := formatCLIOutput(stdout, method, params, raw); err != nil {
+		return writeCLIError(stdout, stderr, false, toAPIError(err), 1)
+	}
 	return 0
 }
 
-func writeJSON(w io.Writer, v any) int {
+type cliFlagOpts struct {
+	aliases                                         map[string]string
+	allow, posTime, nonEmpty, positive, nonNeg, lit map[string]bool
+	singleDash                                      bool
+	onRaw                                           func(name, val string) error
+}
+
+func flagSet(names ...string) map[string]bool {
+	m := make(map[string]bool, len(names))
+	for _, n := range names {
+		m[n] = true
+	}
+	return m
+}
+func camelToKebab(s string) string {
+	var b strings.Builder
+	for i, r := range s {
+		if unicode.IsUpper(r) && i > 0 && (unicode.IsLower(rune(s[i-1])) || (i+1 < len(s) && unicode.IsLower(rune(s[i+1])))) {
+			b.WriteByte('-')
+		}
+		b.WriteRune(unicode.ToLower(r))
+	}
+	return b.String()
+}
+
+func parseFlagsInto(args []string, dst any, opts cliFlagOpts) ([]string, map[string]bool, error) {
+	rv := reflect.ValueOf(dst).Elem()
+	fields := structFieldIndex(rv.Type())
+	byFlag := make(map[string][]int, len(fields)+len(opts.aliases))
+	for k, idx := range fields {
+		if kebab := camelToKebab(k); opts.allow == nil || opts.allow[kebab] {
+			byFlag[kebab] = idx
+		}
+	}
+	for f, k := range opts.aliases {
+		if idx, ok := fields[k]; ok {
+			byFlag[f] = idx
+		}
+	}
+	seen, pos := map[string]bool{}, []string(nil)
+	for len(args) > 0 {
+		arg := args[0]
+		args = args[1:]
+		if arg == "--" {
+			return append(pos, args...), seen, nil
+		}
+		rawFlag := ""
+		if strings.HasPrefix(arg, "--") {
+			rawFlag = arg[2:]
+		} else if opts.singleDash && len(arg) > 1 && arg[0] == '-' {
+			rawFlag = arg[1:]
+		} else {
+			pos = append(pos, arg)
+			continue
+		}
+		name, val, assigned := strings.Cut(rawFlag, "=")
+		idx, ok := byFlag[name]
+		if !ok {
+			return nil, nil, invalidArgument("unknown flag --" + name)
+		}
+		fv := rv.FieldByIndex(idx)
+		if seen[name] && !(fv.Kind() == reflect.Slice && fv.Type().Elem().Kind() == reflect.String) {
+			return nil, nil, invalidArgument("duplicate flag --" + name)
+		}
+		seen[name] = true
+		if !assigned {
+			if fv.Kind() == reflect.Bool {
+				val = "true"
+			} else if len(args) > 0 && (opts.lit[name] || !strings.HasPrefix(args[0], "--")) {
+				val, args = args[0], args[1:]
+			} else {
+				return nil, nil, invalidArgument("missing value for --" + name)
+			}
+		}
+		if opts.onRaw != nil && opts.onRaw(name, val) != nil {
+			return nil, nil, invalidArgument("invalid --" + name)
+		}
+		if err := setFlagValue(fv, name, val, opts); err != nil {
+			return nil, nil, err
+		}
+	}
+	return pos, seen, nil
+}
+
+func setFlagValue(fv reflect.Value, name, val string, opts cliFlagOpts) error {
+	bad := invalidArgument("invalid --" + name)
+	if fv.Kind() == reflect.Pointer {
+		elem := reflect.New(fv.Type().Elem())
+		if err := setFlagValue(elem.Elem(), name, val, opts); err != nil {
+			return err
+		}
+		fv.Set(elem)
+		return nil
+	}
+	switch fv.Kind() {
+	case reflect.Bool:
+		b, err := strconv.ParseBool(val)
+		if err != nil {
+			return bad
+		}
+		fv.SetBool(b)
+	case reflect.String:
+		if opts.nonEmpty[name] && strings.TrimSpace(val) == "" {
+			return bad
+		}
+		fv.SetString(val)
+	case reflect.Int:
+		v, err := strconv.Atoi(val)
+		if err != nil || (opts.positive[name] && v <= 0) || (opts.nonNeg[name] && v < 0) {
+			return bad
+		}
+		fv.SetInt(int64(v))
+	case reflect.Int64:
+		var (
+			v   int64
+			err error
+		)
+		if opts.posTime[name] {
+			v, err = ParsePositionMs(val)
+		} else {
+			v, err = strconv.ParseInt(val, 10, 64)
+		}
+		if err != nil {
+			return bad
+		}
+		fv.SetInt(v)
+	case reflect.Uint64:
+		v, err := strconv.ParseUint(val, 10, 64)
+		if err != nil {
+			return bad
+		}
+		fv.SetUint(v)
+	case reflect.Slice:
+		if fv.Type().Elem().Kind() == reflect.String {
+			if strings.TrimSpace(val) == "" {
+				return bad
+			}
+			fv.Set(reflect.Append(fv, reflect.ValueOf(val)))
+			return nil
+		}
+		if json.Unmarshal([]byte(val), fv.Addr().Interface()) != nil {
+			return bad
+		}
+	default:
+		return bad
+	}
+	return nil
+}
+
+func patchFlag(args []string) json.RawMessage {
+	if len(args) == 2 && args[0] == "--patch" {
+		return json.RawMessage(args[1])
+	}
+	if len(args) == 1 {
+		if v, ok := strings.CutPrefix(args[0], "--patch="); ok {
+			return json.RawMessage(v)
+		}
+	}
+	return nil
+}
+func parsePodcastArgs(args []string) (string, any, error) { return parseCLIArgs(args) }
+
+type oneArgSpec struct {
+	method string
+	noDash bool
+	build  func(string) (any, error)
+}
+
+func oneStation(id string) (any, error) {
+	p := FavoriteMutationParams{id}
+	return p, validateStationIDPtr(&p)
+}
+func oneEpisode(id string) (any, error)  { return EpisodeParams{id}, nil }
+func oneQueue(id string) (any, error)    { return QueueMutationParams{EpisodeID: id}, nil }
+func oneDownload(id string) (any, error) { return DownloadEpisodeParams{id}, nil }
+func oneSave(saved bool) func(string) (any, error) {
+	return func(id string) (any, error) { p := EpisodeSaveParams{id, &saved}; return p, p.Validate() }
+}
+
+var (
+	cliBadArg    = invalidArgument("invalid command or arguments (see ctl --help)")
+	sessionAlias = map[string]string{"session-id": "expectedSessionId"}
+	pageOpts     = cliFlagOpts{allow: flagSet("limit", "offset"), positive: flagSet("limit"), nonNeg: flagSet("offset")}
+	noArgMethods = map[string]string{
+		"capabilities": "hello", "status": "status", "sleep.get": "sleep.get", "queue.clear": "queue.clear",
+		"catalog.status": "catalog.status", "catalog.sync": "catalog.sync", "history.clear": "history.clear",
+		"settings.get": "settings.get", "downloads.stats": "downloads.stats", "speech.doctor": "speech.doctor",
+		"speech.models": "speech.models", "podcasts.categories": "podcasts.categories",
+		"speech.task.status": "speech.task.status", "speech.task.cancel": "speech.task.cancel", "speech.runtime.setup": "speech.runtime.setup",
+	}
+	oneArgMethods = map[string]oneArgSpec{
+		"resolve":      {"links.resolve", true, func(v string) (any, error) { return LinkParams{v}, nil }},
+		"stations.get": {"stations.get", false, oneStation}, "history.remove": {"history.remove", false, oneStation},
+		"favorites.add": {"favorites.add", false, oneStation}, "favorites.remove": {"favorites.remove", false, oneStation},
+		"stations.custom.remove": {"stations.custom.remove", false, oneStation},
+		"queue.add":              {"queue.add", false, oneQueue}, "queue.play-next": {"queue.play_next", false, oneQueue}, "queue.remove": {"queue.remove", false, oneQueue},
+		"downloads.status": {"downloads.status", false, oneDownload}, "downloads.add": {"downloads.enqueue", false, oneDownload},
+		"downloads.pause": {"downloads.pause", false, oneDownload}, "downloads.cancel": {"downloads.cancel", false, oneDownload},
+		"downloads.remove": {"downloads.remove", true, oneEpisode}, "feeds.get": {"feeds.get", false, func(v string) (any, error) { return FeedParams{v}, nil }},
+		"episodes.get": {"episodes.get", false, oneEpisode}, "episodes.save": {"episodes.save", false, oneSave(true)}, "episodes.unsave": {"episodes.save", false, oneSave(false)},
+		"transcription.start": {"transcription.start", false, oneEpisode}, "transcription.fetch": {"transcription.fetch", false, oneEpisode},
+		"transcription.cancel": {"transcription.cancel", false, oneEpisode}, "transcription.status": {"transcription.status", false, oneEpisode},
+		"podcasts.preview":   {"podcasts.preview", false, func(v string) (any, error) { return CandidateParams{v}, nil }},
+		"podcasts.subscribe": {"podcasts.subscribe", false, func(v string) (any, error) { return PreviewParams{v}, nil }},
+		"podcasts.discover":  {"podcasts.discover", false, func(v string) (any, error) { p := &DiscoverParams{v}; return p, validateBrowse(p) }},
+	}
+)
+
+func parseCLIArgs(args []string) (string, any, error) {
+	if len(args) == 0 {
+		return "", nil, cliBadArg
+	}
+	for n := 1; n <= min(3, len(args)); n++ {
+		key := strings.Join(args[:n], ".")
+		if m, ok := noArgMethods[key]; ok {
+			if len(args) != n {
+				return "", nil, cliBadArg
+			}
+			return m, pick[any](n == 1, nil, struct{}{}), nil
+		}
+		if spec, ok := oneArgMethods[key]; ok {
+			tail := args[n:]
+			if len(tail) != 1 || strings.HasPrefix(tail[0], "--") || (spec.noDash && strings.HasPrefix(tail[0], "-")) || strings.TrimSpace(tail[0]) == "" {
+				return "", nil, cliBadArg
+			}
+			p, err := spec.build(tail[0])
+			return spec.method, p, err
+		}
+	}
+	cmd, rest := args[0], args[1:]
+	switch cmd {
+	case "play", "pause", "stop", "toggle", "seek", "seek-to", "rate", "volume", "mute", "unmute":
+		return parsePlaybackCLI(cmd, rest)
+	case "sleep":
+		return parseSleepCLI(rest)
+	case "transcript":
+		var p TranscriptQueryParams
+		pos, _, err := parseFlagsInto(rest, &p, cliFlagOpts{
+			allow: flagSet("limit", "offset"), aliases: map[string]string{"from": "fromMs", "to": "toMs", "around": "aroundMs", "window": "windowMs"},
+			posTime: flagSet("from", "to", "around", "window"), positive: flagSet("limit"), nonNeg: flagSet("offset"),
+		})
+		if err != nil || len(pos) > 1 {
+			return "", nil, invalidArgument("transcript accepts at most one episode_id and valid flags")
+		}
+		if len(pos) == 1 {
+			p.EpisodeID = pos[0]
+		}
+		return "transcript.get", p, nil
+	case "bookmarks":
+		return parseBookmarkCommand(args)
+	}
+	if len(args) < 2 {
+		return "", nil, cliBadArg
+	}
+	method, tail := cmd+"."+args[1], args[2:]
+	switch method {
+	case "stations.play-url", "episodes.play-transient":
+		return parseTemporaryPlay(strings.ReplaceAll(method, "-", "_"), tail)
+	case "stations.search", "favorites.list", "queue.list", "feeds.list":
+		var p SearchParams
+		if pos, _, err := parseFlagsInto(tail, &p, pageOpts); err == nil && (method != "queue.list" || len(pos) == 0) {
+			p.Query = strings.Join(pos, " ")
+			if method == "feeds.list" {
+				p.Query = strings.TrimSpace(p.Query)
+			}
+			return method, p, nil
+		}
+	case "stations.play":
+		var p PlaybackCommandParams
+		if pos, _, err := parseFlagsInto(tail, &p, cliFlagOpts{allow: flagSet("if-idle"), aliases: sessionAlias}); err == nil && len(pos) == 1 {
+			p.StationUUID = pos[0]
+			return method, p, nil
+		}
+	case "stations.custom":
+		if len(tail) >= 1 && tail[0] == "add" {
+			var p CustomStationParams
+			if pos, _, err := parseFlagsInto(tail[1:], &p, cliFlagOpts{allow: flagSet("homepage")}); err == nil && len(pos) == 2 {
+				p.Name, p.URL = pos[0], pos[1]
+				return "stations.custom.add", p, validateCustomStationPtr(&p)
+			}
+		}
+	case "stations.countries", "stations.languages", "stations.tags":
+		p := FacetParams{Limit: 50}
+		if pos, _, err := parseFlagsInto(tail, &p, cliFlagOpts{positive: flagSet("limit"), nonNeg: flagSet("offset")}); err == nil && len(pos) == 0 {
+			res, err := validateFacetParams(p)
+			return method, res, err
+		}
+	case "queue.move":
+		if len(tail) == 2 {
+			if idx, err := strconv.Atoi(tail[1]); err == nil && idx >= 0 {
+				return method, QueueMutationParams{tail[0], &idx}, nil
+			}
+		}
+	case "downloads.list":
+		var p DownloadListParams
+		if pos, _, err := parseFlagsInto(tail, &p, cliFlagOpts{positive: flagSet("limit"), nonNeg: flagSet("offset")}); err == nil && len(pos) == 0 {
+			if p.State = strings.TrimSpace(p.State); !IsValidDownloadStateFilter(p.State) {
+				return "", nil, invalidArgument(fmt.Sprintf("invalid --state %q", p.State))
+			}
+			return method, p, nil
+		}
+	case "settings.update":
+		patch, err := decodeSettingsPatch(patchFlag(tail))
+		return method, SettingsParams{patch}, err
+	case "podcasts.charts":
+		p := &ChartParams{Limit: 25}
+		if pos, _, err := parseFlagsInto(tail, p, cliFlagOpts{}); err != nil || len(pos) != 0 {
+			return "", nil, invalidArgument("unexpected number of discovery arguments")
+		}
+		return method, p, validateBrowse(p)
+	case "podcasts.channel-shows":
+		p := &ChannelParams{Limit: 50}
+		pos, _, err := parseFlagsInto(tail, p, cliFlagOpts{allow: flagSet("country", "limit")})
+		if err != nil || len(pos) != 1 {
+			return "", nil, invalidArgument("unexpected number of discovery arguments")
+		}
+		p.ArtistID = pos[0]
+		return "podcasts.channel_shows", p, validateBrowse(p)
+	case "podcasts.search":
+		var p DirectoryParams
+		if pos, _, err := parseFlagsInto(tail, &p, cliFlagOpts{allow: flagSet("limit", "country"), positive: flagSet("limit"), nonEmpty: flagSet("country")}); err == nil {
+			if q := strings.TrimSpace(strings.Join(pos, " ")); q != "" && p.Limit <= 25 {
+				p.Query = q
+				return method, p, nil
+			}
+		}
+	case "episodes.search":
+		var p EpisodeSearchParams
+		if pos, _, err := parseFlagsInto(tail, &p, cliFlagOpts{
+			allow:    flagSet("limit", "offset", "feed-id", "view", "status", "downloaded-only"),
+			positive: flagSet("limit"), nonNeg: flagSet("offset"), nonEmpty: flagSet("feed-id", "view", "status"),
+		}); err == nil {
+			p.Query = strings.TrimSpace(strings.Join(pos, " "))
+			return p.Method(), p, p.Validate()
+		}
+	case "transcripts.search":
+		var p TranscriptSearchParams
+		if pos, _, err := parseFlagsInto(tail, &p, cliFlagOpts{
+			allow: flagSet("limit", "offset", "feed-id", "scope", "max-episodes"), aliases: map[string]string{"episode-id": "episodeIds"},
+			positive: flagSet("limit", "max-episodes"), nonNeg: flagSet("offset"), nonEmpty: flagSet("feed-id", "scope"),
+		}); err == nil {
+			if q := strings.TrimSpace(strings.Join(pos, " ")); q != "" && p.MaxEpisodes <= 200 {
+				p.Query = q
+				return "transcript.search", p, nil
+			}
+		}
+	case "episodes.play":
+		var p PlayEpisodeParams
+		if pos, _, err := parseFlagsInto(tail, &p, cliFlagOpts{allow: flagSet("from-start", "if-idle", "start-at-ms"), aliases: sessionAlias}); err == nil && len(pos) == 1 && strings.TrimSpace(pos[0]) != "" {
+			p.EpisodeID = strings.TrimSpace(pos[0])
+			return method, p, p.Validate()
+		}
+	case "speech.model":
+		if len(tail) == 1 || len(tail) == 2 {
+			switch m := "speech.model." + tail[0]; m {
+			case "speech.model.install", "speech.model.verify", "speech.model.remove", "speech.model.prepare":
+				var p SpeechModelParams
+				if len(tail) == 2 {
+					p.ModelID = &tail[1]
+				}
+				return m, p, p.validate(m)
+			}
+		}
+	case "feeds.settings":
+		if len(tail) == 0 || (tail[0] != "get" && tail[0] != "update") {
+			return "", nil, cliBadArg
+		}
+		method, tail = "feeds.settings."+tail[0], tail[1:]
+		fallthrough
+	case "feeds.refresh", "feeds.unsubscribe":
+		var rawPatch json.RawMessage
+		var p FeedMaintenanceParams
+		if method == "feeds.settings.update" {
+			if len(tail) < 2 {
+				return "", nil, cliBadArg
+			}
+			rawPatch, tail = patchFlag(tail[1:]), tail[:1]
+		}
+		if len(tail) == 1 && !strings.HasPrefix(tail[0], "-") {
+			p.FeedID = tail[0]
+		} else if len(tail) != 0 || method != "feeds.refresh" {
+			return "", nil, cliBadArg
+		}
+		return method, p, p.validate(method, rawPatch)
+	case "episodes.mark":
+		var f struct {
+			Played   bool `json:"played"`
+			Unplayed bool `json:"unplayed"`
+		}
+		if ids, _, err := parseFlagsInto(tail, &f, cliFlagOpts{}); err == nil {
+			if f.Played == f.Unplayed {
+				return "", nil, invalidArgument("episodes mark requires exactly one of --played or --unplayed")
+			}
+			p := EpisodeMarkParams{ids, &f.Played}
+			return method, p, p.Validate()
+		}
+	case "episodes.dismiss-inbox":
+		if ids, _, err := parseFlagsInto(tail, &struct{}{}, cliFlagOpts{}); err == nil {
+			p := EpisodeDismissInboxParams{ids}
+			return "episodes.dismiss_inbox", p, p.Validate()
+		}
+	}
+	return "", nil, cliBadArg
+}
+
+func parsePlaybackCLI(cmd string, args []string) (string, any, error) {
+	var params PlaybackCommandParams
+	var allow map[string]bool
+	if cmd == "play" {
+		allow = flagSet("if-idle")
+	} else {
+		allow = flagSet()
+	}
+	pos, _, err := parseFlagsInto(args, &params, cliFlagOpts{allow: allow, aliases: sessionAlias})
+	if err != nil {
+		return "", nil, err
+	}
+	switch cmd {
+	case "play", "pause", "stop", "toggle", "mute", "unmute":
+		if len(pos) > 0 {
+			return "", nil, invalidArgument(cmd + " takes no positional arguments")
+		}
+		if cmd == "mute" || cmd == "unmute" {
+			muted := cmd == "mute"
+			return "playback.mute", MuteCommandParams{&muted, params.ExpectedSessionID}, nil
+		}
+		return "playback." + cmd, params, nil
+	case "seek":
+		if len(pos) != 1 {
+			return "", nil, invalidArgument("seek requires one signed offset")
+		}
+		delta, err := ParseSignedOffsetMs(pos[0])
+		params.DeltaMs = &delta
+		return "playback.seek", params, err
+	case "seek-to":
+		if len(pos) != 1 {
+			return "", nil, invalidArgument("seek-to requires one position")
+		}
+		posMs, err := ParsePositionMs(pos[0])
+		params.PositionMs = &posMs
+		return "playback.seek_to", params, err
+	case "rate":
+		if len(pos) != 1 {
+			return "", nil, invalidArgument("rate requires a playback speed between 0.5 and 3.0")
+		}
+		r, err := strconv.ParseFloat(pos[0], 64)
+		if err != nil || math.IsNaN(r) || math.IsInf(r, 0) || r < 0.5 || r > 3.0 {
+			return "", nil, invalidArgument("rate must be between 0.5 and 3.0")
+		}
+		params.Rate = &r
+		return "playback.rate", params, nil
+	default:
+		if len(pos) != 1 {
+			return "", nil, invalidArgument("volume requires an integer level 0..100")
+		}
+		v, err := strconv.Atoi(pos[0])
+		if err != nil || v < 0 || v > 100 {
+			return "", nil, invalidArgument("volume must be 0..100")
+		}
+		return "playback.volume", VolumeCommandParams{&v, params.ExpectedSessionID}, nil
+	}
+}
+
+func parseSleepCLI(args []string) (string, any, error) {
+	if len(args) > 0 && args[0] == "set" {
+		var p SleepSetParams
+		if pos, _, err := parseFlagsInto(args[1:], &p, cliFlagOpts{allow: flagSet("minutes", "end-of-episode"), aliases: sessionAlias}); err != nil || len(pos) > 0 {
+			return "", nil, invalidArgument("invalid sleep set arguments")
+		}
+		return "sleep.set", p, p.Validate()
+	}
+	if len(args) > 0 && args[0] == "cancel" {
+		var p SleepCancelParams
+		if pos, _, err := parseFlagsInto(args[1:], &p, cliFlagOpts{allow: flagSet(), aliases: map[string]string{"generation": "expectedGeneration"}}); err != nil || len(pos) > 0 {
+			return "", nil, invalidArgument("invalid sleep cancel arguments")
+		}
+		return "sleep.cancel", p, nil
+	}
+	return "", nil, invalidArgument("sleep requires a subcommand: get | set | cancel")
+}
+
+func parseBookmarkCommand(args []string) (string, any, error) {
+	if len(args) < 3 || strings.TrimSpace(args[2]) == "" || strings.HasPrefix(args[2], "-") {
+		return "", nil, cliBadArg
+	}
+	method, id, opts := "bookmarks."+args[1], args[2], cliFlagOpts{lit: flagSet("note"), singleDash: true}
+	var req BookmarkRequest
+	switch method {
+	case "bookmarks.list":
+		req, opts.allow = &BookmarkListParams{EpisodeID: id}, flagSet("limit", "offset")
+	case "bookmarks.add":
+		req, opts.allow, opts.aliases, opts.posTime = &BookmarkAddParams{EpisodeID: id}, flagSet("note", "allow-duplicate"), map[string]string{"at": "positionMs"}, flagSet("at")
+	case "bookmarks.edit":
+		req, opts.allow = &BookmarkEditParams{BookmarkID: id}, flagSet("note")
+	case "bookmarks.delete":
+		req, opts.allow = &BookmarkDeleteParams{BookmarkID: id}, flagSet()
+	default:
+		return "", nil, cliBadArg
+	}
+	if pos, _, err := parseFlagsInto(args[3:], req, opts); err != nil || len(pos) != 0 {
+		return "", nil, cliBadArg
+	}
+	return method, req, req.Validate()
+}
+
+func parseTemporaryPlay(method string, args []string) (string, any, error) {
+	var form struct {
+		TransientParams
+		PlaybackID *string `json:"playbackId"`
+	}
+	var rawChapters []json.RawMessage
+	opts := cliFlagOpts{aliases: sessionAlias, allow: flagSet("if-idle")}
+	if method == "episodes.play_transient" {
+		opts.allow = flagSet("if-idle", "playback-id", "start-at-ms", "title", "feed-title", "feed-url", "subscription-url", "feed-author", "feed-image", "local-feed-id", "guid", "published", "description", "website", "mime", "chapters-url", "bytes", "duration-ms", "chapters")
+		opts.onRaw = func(name, val string) error {
+			if name == "chapters" {
+				return json.Unmarshal([]byte(val), &rawChapters)
+			}
+			return nil
+		}
+	}
+	pos, seen, err := parseFlagsInto(args, &form, opts)
+	if err != nil || len(pos) > 1 {
+		return "", nil, invalidArgument("expected a single URL or --playback-id")
+	}
+	if method == "stations.play_url" {
+		sp := StreamParams{PlayGuards: form.PlayGuards}
+		if len(pos) == 1 {
+			sp.URL = pos[0]
+		}
+		res, err := validateStreamParams(sp)
+		return method, res, err
+	}
+	if form.PlaybackID != nil {
+		for k := range seen {
+			if k != "playback-id" && k != "session-id" && k != "if-idle" && k != "start-at-ms" {
+				return "", nil, invalidArgument("only guards and startAtMs may accompany playbackId")
+			}
+		}
+		if len(pos) > 0 {
+			return "", nil, invalidArgument("only guards and startAtMs may accompany playbackId")
+		}
+		id := strings.TrimSpace(*form.PlaybackID)
+		if id == "" {
+			return "", nil, invalidArgument("playbackId required")
+		}
+		return method, PlaybackIDParams{form.PlayGuards, id, form.StartAtMs}, validatePlayPosition(form.ExpectedSessionID, form.StartAtMs)
+	}
+	if len(pos) == 1 {
+		form.URL = pos[0]
+	}
+	res, err := validateTransientParams(form.TransientParams, rawChapters)
+	return method, res, err
+}
+
+func fmtAs[T any](raw json.RawMessage, fn func(T)) bool {
+	var v T
+	if json.Unmarshal(raw, &v) != nil {
+		return false
+	}
+	fn(v)
+	return true
+}
+
+func formatCLIOutput(w io.Writer, method string, params any, raw json.RawMessage) error {
+	var ok bool
+	switch method {
+	case "status":
+		ok = fmtAs(raw, func(st PlaybackStatus) { fmt.Fprintln(w, formatStatusLine(st)) })
+	case "playback.play", "playback.pause", "playback.stop", "playback.toggle":
+		ok = fmtAs(raw, func(r PlaybackCommandResult) {
+			if r.Status != nil {
+				fmt.Fprintln(w, formatStatusLine(*r.Status))
+			} else {
+				fmt.Fprintln(w, "ok")
+			}
+		})
+	case "playback.seek", "playback.seek_to", "playback.rate", "stations.play":
+		ok = fmtAs(raw, func(r PlaybackCommandResult) {
+			if r.Status != nil {
+				fmt.Fprintln(w, formatStatusLine(*r.Status))
+			}
+		})
+	case "playback.volume":
+		ok = fmtAs(raw, func(r PlaybackCommandResult) {
+			if r.Status != nil && r.Status.Volume != nil && r.Status.Muted != nil {
+				fmt.Fprintf(w, "volume=%d muted=%t\n", *r.Status.Volume, *r.Status.Muted)
+			} else if p, has := params.(VolumeCommandParams); has && p.Volume != nil {
+				fmt.Fprintf(w, "volume=%d\n", *p.Volume)
+			}
+		})
+	case "playback.mute":
+		ok = fmtAs(raw, func(r PlaybackCommandResult) {
+			if r.Status != nil && r.Status.Volume != nil && r.Status.Muted != nil {
+				fmt.Fprintf(w, "volume=%d muted=%t\n", *r.Status.Volume, *r.Status.Muted)
+			} else if p, has := params.(MuteCommandParams); has && p.Muted != nil {
+				if *p.Muted {
+					fmt.Fprintln(w, "muted")
+				} else {
+					fmt.Fprintln(w, "unmuted")
+				}
+			}
+		})
+	case "sleep.get":
+		ok = fmtAs(raw, func(st SleepTimerStatus) { fmt.Fprintln(w, formatSleepStatusLine(st)) })
+	case "sleep.set":
+		ok = fmtAs(raw, func(r SleepMutationResult) {
+			fmt.Fprintln(w, formatSleepStatusLine(r.Timer))
+		})
+	case "sleep.cancel":
+		ok = fmtAs(raw, func(r SleepMutationResult) {
+			fmt.Fprintf(w, "%s (%s)\n", r.Action, formatSleepStatusLine(r.Timer))
+		})
+	case "stations.search":
+		ok = fmtAs(raw, func(p StationPage) {
+			for _, st := range p.Items {
+				fmt.Fprintf(w, "%s\t%s\t%s\n", st.StationUUID, st.Name, st.Country)
+			}
+		})
+	case "favorites.list":
+		ok = fmtAs(raw, func(p StationPage) {
+			for _, st := range p.Items {
+				fmt.Fprintf(w, "%s\t%s\n", st.StationUUID, st.Name)
+			}
+		})
+	case "favorites.add", "favorites.remove":
+		ok = fmtAs(raw, func(r FavoriteMutationResult) { fmt.Fprintf(w, "%s favorite=%v\n", r.StationUUID, r.Favorite) })
+	case "episodes.search", "episodes.query", "queue.list":
+		ok = fmtAs(raw, func(p EpisodePage) {
+			for i, ep := range p.Items {
+				if method == "queue.list" {
+					fmt.Fprintf(w, "%d\t%s\t%s\n", p.Offset+i, ep.ID, ep.Title)
+				} else {
+					fmt.Fprintf(w, "%s\t%s\t%s\n", ep.ID, ep.FeedTitle, ep.Title)
+				}
+			}
+		})
+	case "queue.add", "queue.play_next", "queue.remove":
+		ok = fmtAs(raw, func(r QueueMutationResult) { fmt.Fprintf(w, "%s %s (queue=%d)\n", r.Action, r.EpisodeID, r.Total) })
+	case "queue.move":
+		ok = fmtAs(raw, func(r QueueMutationResult) {
+			if p, has := params.(QueueMutationParams); has && p.ToIndex != nil {
+				fmt.Fprintf(w, "moved %s to %d (queue=%d)\n", r.EpisodeID, *p.ToIndex, r.Total)
+			} else {
+				fmt.Fprintf(w, "%s %s (queue=%d)\n", r.Action, r.EpisodeID, r.Total)
+			}
+		})
+	case "queue.clear":
+		ok = fmtAs(raw, func(r QueueClearResult) { fmt.Fprintf(w, "cleared %d (queue=%d)\n", r.Cleared, r.Total) })
+	case "downloads.list":
+		ok = fmtAs(raw, func(p DownloadPage) {
+			for _, dl := range p.Items {
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", dl.EpisodeID, dl.State, formatDownloadProgress(dl), dl.FeedTitle, dl.Title)
+			}
+		})
+	case "downloads.status":
+		ok = fmtAs(raw, func(dl DownloadSummary) {
+			if dl.Error != "" {
+				fmt.Fprintf(w, "%s\t%s\t%s\terror=%s\n", dl.EpisodeID, dl.State, formatDownloadProgress(dl), dl.Error)
+			} else {
+				fmt.Fprintf(w, "%s\t%s\t%s\n", dl.EpisodeID, dl.State, formatDownloadProgress(dl))
+			}
+		})
+	case "downloads.enqueue", "downloads.pause", "downloads.cancel":
+		ok = fmtAs(raw, func(r DownloadMutationResult) {
+			fmt.Fprintf(w, "%s %s (state=%s)\n", r.Action, r.EpisodeID, r.Download.State)
+		})
+	case "transcript.get":
+		var p struct {
+			Status string `json:"status"`
+			Items  []struct {
+				StartMs int64  `json:"start_ms"`
+				Text    string `json:"text"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return err
+		}
+		if len(p.Items) == 0 {
+			fmt.Fprintf(w, "(%s)\n", p.Status)
+		}
+		for _, it := range p.Items {
+			fmt.Fprintf(w, "[%s] %s\n", formatDurationShort(it.StartMs), it.Text)
+		}
+		return nil
+	}
+	if ok {
+		return nil
+	}
 	enc := json.NewEncoder(w)
-	enc.SetEscapeHTML(false)
-	_ = enc.Encode(v)
-	return 0
+	enc.SetIndent("", "  ")
+	return enc.Encode(raw)
 }
 
 func writeCLIError(stdout, stderr io.Writer, jsonOut bool, apiErr *APIError, exitCode int) int {
@@ -404,10 +812,7 @@ func writeCLIError(stdout, stderr io.Writer, jsonOut bool, apiErr *APIError, exi
 	if jsonOut {
 		enc := json.NewEncoder(stdout)
 		enc.SetEscapeHTML(false)
-		_ = enc.Encode(map[string]any{
-			"ok":    false,
-			"error": apiErr,
-		})
+		_ = enc.Encode(map[string]any{"ok": false, "error": apiErr})
 		return exitCode
 	}
 	fmt.Fprintf(stderr, "error [%s]: %s\n", apiErr.Code, apiErr.Message)
@@ -423,11 +828,11 @@ func formatStatusLine(st PlaybackStatus) string {
 		parts = append(parts, "("+*st.ShowTitle+")")
 	}
 	if st.PositionMs != nil {
+		pos := formatDurationShort(*st.PositionMs)
 		if st.DurationMs != nil && *st.DurationMs > 0 {
-			parts = append(parts, fmt.Sprintf("%s/%s", formatDurationShort(*st.PositionMs), formatDurationShort(*st.DurationMs)))
-		} else {
-			parts = append(parts, formatDurationShort(*st.PositionMs))
+			pos += "/" + formatDurationShort(*st.DurationMs)
 		}
+		parts = append(parts, pos)
 	}
 	if st.Rate != nil && *st.Rate != 1.0 {
 		parts = append(parts, fmt.Sprintf("%.2gx", *st.Rate))
@@ -436,584 +841,11 @@ func formatStatusLine(st PlaybackStatus) string {
 }
 
 func formatDurationShort(ms int64) string {
-	if ms < 0 {
-		ms = 0
+	sec := max(int64(0), ms) / 1000
+	if h := sec / 3600; h > 0 {
+		return fmt.Sprintf("%d:%02d:%02d", h, (sec%3600)/60, sec%60)
 	}
-	sec := ms / 1000
-	h := sec / 3600
-	m := (sec % 3600) / 60
-	s := sec % 60
-	if h > 0 {
-		return fmt.Sprintf("%d:%02d:%02d", h, m, s)
-	}
-	return fmt.Sprintf("%02d:%02d", m, s)
-}
-
-func parsePaginationFlags(args []string) (limit, offset int, positional []string, err error) {
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		switch {
-		case a == "--limit":
-			if i+1 >= len(args) {
-				return 0, 0, nil, NewError(CodeInvalidArgument, "--limit requires a value")
-			}
-			i++
-			v, perr := strconv.Atoi(args[i])
-			if perr != nil || v <= 0 {
-				return 0, 0, nil, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --limit %q", args[i]))
-			}
-			limit = v
-		case strings.HasPrefix(a, "--limit="):
-			raw := strings.TrimPrefix(a, "--limit=")
-			v, perr := strconv.Atoi(raw)
-			if perr != nil || v <= 0 {
-				return 0, 0, nil, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --limit %q", raw))
-			}
-			limit = v
-		case a == "--offset":
-			if i+1 >= len(args) {
-				return 0, 0, nil, NewError(CodeInvalidArgument, "--offset requires a value")
-			}
-			i++
-			v, perr := strconv.Atoi(args[i])
-			if perr != nil || v < 0 {
-				return 0, 0, nil, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --offset %q", args[i]))
-			}
-			offset = v
-		case strings.HasPrefix(a, "--offset="):
-			raw := strings.TrimPrefix(a, "--offset=")
-			v, perr := strconv.Atoi(raw)
-			if perr != nil || v < 0 {
-				return 0, 0, nil, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --offset %q", raw))
-			}
-			offset = v
-		case strings.HasPrefix(a, "--"):
-			return 0, 0, nil, NewError(CodeInvalidArgument, fmt.Sprintf("unknown flag %q", a))
-		default:
-			positional = append(positional, a)
-		}
-	}
-	return limit, offset, positional, nil
-}
-
-func runStations(ctx context.Context, client *Client, args []string, stdout, stderr io.Writer, jsonOut bool) int {
-	if len(args) == 0 {
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "stations requires a subcommand: search | play"), 2)
-	}
-	sub, rest := args[0], args[1:]
-	switch sub {
-	case "search":
-		limit, offset, pos, err := parsePaginationFlags(rest)
-		if err != nil {
-			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
-		}
-		var page StationPage
-		if _, err := client.Call(ctx, "stations.search", SearchParams{
-			Query:  strings.Join(pos, " "),
-			Limit:  limit,
-			Offset: offset,
-		}, &page); err != nil {
-			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
-		}
-		if jsonOut {
-			return writeJSON(stdout, page)
-		}
-		for _, st := range page.Items {
-			fmt.Fprintf(stdout, "%s\t%s\t%s\n", st.StationUUID, st.Name, st.Country)
-		}
-		return 0
-	case "play":
-		params, pos, err := parseGuardFlags(rest)
-		if err != nil {
-			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
-		}
-		if len(pos) != 1 {
-			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "stations play requires <station_uuid>"), 2)
-		}
-		params.StationUUID = pos[0]
-		var res PlaybackCommandResult
-		if _, err := client.Call(ctx, "stations.play", params, &res); err != nil {
-			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
-		}
-		if jsonOut {
-			return writeJSON(stdout, res)
-		}
-		if res.Status != nil {
-			fmt.Fprintln(stdout, formatStatusLine(*res.Status))
-		}
-		return 0
-	default:
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown stations subcommand %q", sub)), 2)
-	}
-}
-
-func runFavorites(ctx context.Context, client *Client, args []string, stdout, stderr io.Writer, jsonOut bool) int {
-	if len(args) == 0 {
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "favorites requires a subcommand: list | add | remove"), 2)
-	}
-	sub, rest := args[0], args[1:]
-	switch sub {
-	case "list":
-		limit, offset, pos, err := parsePaginationFlags(rest)
-		if err != nil {
-			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
-		}
-		var page StationPage
-		if _, err := client.Call(ctx, "favorites.list", SearchParams{
-			Query:  strings.Join(pos, " "),
-			Limit:  limit,
-			Offset: offset,
-		}, &page); err != nil {
-			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
-		}
-		if jsonOut {
-			return writeJSON(stdout, page)
-		}
-		for _, st := range page.Items {
-			fmt.Fprintf(stdout, "%s\t%s\n", st.StationUUID, st.Name)
-		}
-		return 0
-	case "add", "remove":
-		if len(rest) != 1 || strings.HasPrefix(rest[0], "--") {
-			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("favorites %s requires <station_uuid>", sub)), 2)
-		}
-		var res FavoriteMutationResult
-		if _, err := client.Call(ctx, "favorites."+sub, FavoriteMutationParams{StationUUID: rest[0]}, &res); err != nil {
-			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
-		}
-		if jsonOut {
-			return writeJSON(stdout, res)
-		}
-		fmt.Fprintf(stdout, "%s favorite=%v\n", res.StationUUID, res.Favorite)
-		return 0
-	default:
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown favorites subcommand %q", sub)), 2)
-	}
-}
-
-func runQueue(ctx context.Context, client *Client, args []string, stdout, stderr io.Writer, jsonOut bool) int {
-	if len(args) == 0 {
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "queue requires a subcommand: list | add | play-next | move | remove | clear"), 2)
-	}
-	sub, rest := args[0], args[1:]
-	switch sub {
-	case "list":
-		limit, offset, pos, err := parsePaginationFlags(rest)
-		if err != nil {
-			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
-		}
-		if len(pos) > 0 {
-			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "queue list takes no positional arguments"), 2)
-		}
-		var page EpisodePage
-		if _, err := client.Call(ctx, "queue.list", SearchParams{Limit: limit, Offset: offset}, &page); err != nil {
-			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
-		}
-		if jsonOut {
-			return writeJSON(stdout, page)
-		}
-		for i, ep := range page.Items {
-			fmt.Fprintf(stdout, "%d\t%s\t%s\n", page.Offset+i, ep.ID, ep.Title)
-		}
-		return 0
-	case "add", "play-next", "remove":
-		if len(rest) != 1 || strings.HasPrefix(rest[0], "--") {
-			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("queue %s requires <episode_id>", sub)), 2)
-		}
-		method := "queue." + strings.ReplaceAll(sub, "-", "_")
-		var res QueueMutationResult
-		if _, err := client.Call(ctx, method, QueueMutationParams{EpisodeID: rest[0]}, &res); err != nil {
-			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
-		}
-		if jsonOut {
-			return writeJSON(stdout, res)
-		}
-		fmt.Fprintf(stdout, "%s %s (queue=%d)\n", res.Action, res.EpisodeID, res.Total)
-		return 0
-	case "move":
-		if len(rest) != 2 {
-			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "queue move requires <episode_id> <index>"), 2)
-		}
-		idx, err := strconv.Atoi(rest[1])
-		if err != nil || idx < 0 {
-			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid queue index %q", rest[1])), 2)
-		}
-		var res QueueMutationResult
-		if _, err := client.Call(ctx, "queue.move", QueueMutationParams{EpisodeID: rest[0], ToIndex: &idx}, &res); err != nil {
-			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
-		}
-		if jsonOut {
-			return writeJSON(stdout, res)
-		}
-		fmt.Fprintf(stdout, "moved %s to %d (queue=%d)\n", res.EpisodeID, idx, res.Total)
-		return 0
-	case "clear":
-		if len(rest) > 0 {
-			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "queue clear takes no arguments"), 2)
-		}
-		var res QueueClearResult
-		if _, err := client.Call(ctx, "queue.clear", struct{}{}, &res); err != nil {
-			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
-		}
-		if jsonOut {
-			return writeJSON(stdout, res)
-		}
-		fmt.Fprintf(stdout, "cleared %d (queue=%d)\n", res.Cleared, res.Total)
-		return 0
-	default:
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown queue subcommand %q", sub)), 2)
-	}
-}
-
-func runTranscript(ctx context.Context, client *Client, args []string, stdout, stderr io.Writer, jsonOut bool) int {
-	var p TranscriptQueryParams
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		nextVal := func(flag string) (string, error) {
-			if eq := strings.IndexByte(a, '='); eq >= 0 {
-				return a[eq+1:], nil
-			}
-			if i+1 >= len(args) {
-				return "", NewError(CodeInvalidArgument, flag+" requires a value")
-			}
-			i++
-			return args[i], nil
-		}
-		switch {
-		case a == "--from" || strings.HasPrefix(a, "--from="):
-			raw, err := nextVal("--from")
-			if err != nil {
-				return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
-			}
-			ms, err := ParsePositionMs(raw)
-			if err != nil {
-				return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
-			}
-			p.FromMs = &ms
-		case a == "--to" || strings.HasPrefix(a, "--to="):
-			raw, err := nextVal("--to")
-			if err != nil {
-				return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
-			}
-			ms, err := ParsePositionMs(raw)
-			if err != nil {
-				return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
-			}
-			p.ToMs = &ms
-		case a == "--around" || strings.HasPrefix(a, "--around="):
-			raw, err := nextVal("--around")
-			if err != nil {
-				return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
-			}
-			ms, err := ParsePositionMs(raw)
-			if err != nil {
-				return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
-			}
-			p.AroundMs = &ms
-		case a == "--window" || strings.HasPrefix(a, "--window="):
-			raw, err := nextVal("--window")
-			if err != nil {
-				return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
-			}
-			ms, err := ParsePositionMs(raw)
-			if err != nil {
-				return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
-			}
-			p.WindowMs = &ms
-		case a == "--limit" || strings.HasPrefix(a, "--limit="):
-			raw, err := nextVal("--limit")
-			if err != nil {
-				return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
-			}
-			v, perr := strconv.Atoi(raw)
-			if perr != nil || v <= 0 {
-				return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --limit %q", raw)), 2)
-			}
-			p.Limit = v
-		case a == "--offset" || strings.HasPrefix(a, "--offset="):
-			raw, err := nextVal("--offset")
-			if err != nil {
-				return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
-			}
-			v, perr := strconv.Atoi(raw)
-			if perr != nil || v < 0 {
-				return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --offset %q", raw)), 2)
-			}
-			p.Offset = v
-		case strings.HasPrefix(a, "--"):
-			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown flag %q", a)), 2)
-		default:
-			if p.EpisodeID != "" {
-				return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "transcript accepts at most one episode_id"), 2)
-			}
-			p.EpisodeID = a
-		}
-	}
-
-	var raw json.RawMessage
-	if _, err := client.Call(ctx, "transcript.get", p, &raw); err != nil {
-		return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
-	}
-	if jsonOut {
-		_, _ = stdout.Write(raw)
-		_, _ = stdout.Write([]byte("\n"))
-		return 0
-	}
-	var page struct {
-		Status string `json:"status"`
-		Items  []struct {
-			StartMs int64  `json:"start_ms"`
-			Text    string `json:"text"`
-		} `json:"items"`
-	}
-	if err := json.Unmarshal(raw, &page); err != nil {
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInternalError, err.Error()), 1)
-	}
-	if len(page.Items) == 0 {
-		fmt.Fprintf(stdout, "(%s)\n", page.Status)
-		return 0
-	}
-	for _, item := range page.Items {
-		fmt.Fprintf(stdout, "[%s] %s\n", formatDurationShort(item.StartMs), item.Text)
-	}
-	return 0
-}
-
-func runDownloads(ctx context.Context, client *Client, args []string, stdout, stderr io.Writer, jsonOut bool) int {
-	if len(args) == 0 {
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "downloads requires a subcommand: list | status | add | pause | cancel | stats | remove"), 2)
-	}
-	sub, rest := args[0], args[1:]
-	switch sub {
-	case "list":
-		var p DownloadListParams
-		for i := 0; i < len(rest); i++ {
-			a := rest[i]
-			switch {
-			case a == "--state":
-				if i+1 >= len(rest) {
-					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "--state requires a value"), 2)
-				}
-				i++
-				p.State = strings.TrimSpace(rest[i])
-			case strings.HasPrefix(a, "--state="):
-				p.State = strings.TrimSpace(strings.TrimPrefix(a, "--state="))
-			case a == "--limit":
-				if i+1 >= len(rest) {
-					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "--limit requires a value"), 2)
-				}
-				i++
-				v, perr := strconv.Atoi(rest[i])
-				if perr != nil || v <= 0 {
-					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --limit %q", rest[i])), 2)
-				}
-				p.Limit = v
-			case strings.HasPrefix(a, "--limit="):
-				raw := strings.TrimPrefix(a, "--limit=")
-				v, perr := strconv.Atoi(raw)
-				if perr != nil || v <= 0 {
-					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --limit %q", raw)), 2)
-				}
-				p.Limit = v
-			case a == "--offset":
-				if i+1 >= len(rest) {
-					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "--offset requires a value"), 2)
-				}
-				i++
-				v, perr := strconv.Atoi(rest[i])
-				if perr != nil || v < 0 {
-					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --offset %q", rest[i])), 2)
-				}
-				p.Offset = v
-			case strings.HasPrefix(a, "--offset="):
-				raw := strings.TrimPrefix(a, "--offset=")
-				v, perr := strconv.Atoi(raw)
-				if perr != nil || v < 0 {
-					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --offset %q", raw)), 2)
-				}
-				p.Offset = v
-			case strings.HasPrefix(a, "--"):
-				return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown flag %q", a)), 2)
-			default:
-				return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "downloads list takes no positional arguments"), 2)
-			}
-		}
-		if !IsValidDownloadStateFilter(p.State) {
-			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --state %q (expected queued|downloading|paused|cancelled|failed|complete|stale)", p.State)), 2)
-		}
-		var page DownloadPage
-		if _, err := client.Call(ctx, "downloads.list", p, &page); err != nil {
-			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
-		}
-		if jsonOut {
-			return writeJSON(stdout, page)
-		}
-		for _, dl := range page.Items {
-			fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\t%s\n", dl.EpisodeID, dl.State, formatDownloadProgress(dl), dl.FeedTitle, dl.Title)
-		}
-		return 0
-	case "status":
-		if len(rest) != 1 || strings.HasPrefix(rest[0], "--") {
-			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "downloads status requires <episode_id>"), 2)
-		}
-		var dl DownloadSummary
-		if _, err := client.Call(ctx, "downloads.status", DownloadEpisodeParams{EpisodeID: rest[0]}, &dl); err != nil {
-			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
-		}
-		if jsonOut {
-			return writeJSON(stdout, dl)
-		}
-		if dl.Error != "" {
-			fmt.Fprintf(stdout, "%s\t%s\t%s\terror=%s\n", dl.EpisodeID, dl.State, formatDownloadProgress(dl), dl.Error)
-		} else {
-			fmt.Fprintf(stdout, "%s\t%s\t%s\n", dl.EpisodeID, dl.State, formatDownloadProgress(dl))
-		}
-		return 0
-	case "add", "pause", "cancel":
-		if len(rest) != 1 || strings.HasPrefix(rest[0], "--") {
-			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("downloads %s requires <episode_id>", sub)), 2)
-		}
-		method := "downloads." + sub
-		if sub == "add" {
-			method = "downloads.enqueue"
-		}
-		var res DownloadMutationResult
-		if _, err := client.Call(ctx, method, DownloadEpisodeParams{EpisodeID: rest[0]}, &res); err != nil {
-			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
-		}
-		if jsonOut {
-			return writeJSON(stdout, res)
-		}
-		fmt.Fprintf(stdout, "%s %s (state=%s)\n", res.Action, res.EpisodeID, res.Download.State)
-		return 0
-	default:
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown downloads subcommand %q", sub)), 2)
-	}
-}
-
-func runSleep(ctx context.Context, client *Client, args []string, stdout, stderr io.Writer, jsonOut bool) int {
-	if len(args) == 0 {
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "sleep requires a subcommand: get | set | cancel"), 2)
-	}
-	sub, rest := args[0], args[1:]
-	switch sub {
-	case "get":
-		if len(rest) > 0 {
-			return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "sleep get takes no arguments"), 2)
-		}
-		var st SleepTimerStatus
-		if _, err := client.Call(ctx, "sleep.get", struct{}{}, &st); err != nil {
-			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
-		}
-		if jsonOut {
-			return writeJSON(stdout, st)
-		}
-		fmt.Fprintln(stdout, formatSleepStatusLine(st))
-		return 0
-	case "set":
-		var p SleepSetParams
-		for i := 0; i < len(rest); i++ {
-			a := rest[i]
-			switch {
-			case a == "--minutes" || strings.HasPrefix(a, "--minutes="):
-				if p.Minutes != nil {
-					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "duplicate --minutes flag"), 2)
-				}
-				raw := ""
-				if eq := strings.IndexByte(a, '='); eq >= 0 {
-					raw = a[eq+1:]
-				} else {
-					if i+1 >= len(rest) {
-						return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "--minutes requires a value"), 2)
-					}
-					i++
-					raw = rest[i]
-				}
-				v, err := strconv.Atoi(raw)
-				if err != nil {
-					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --minutes %q", raw)), 2)
-				}
-				p.Minutes = &v
-			case a == "--end-of-episode":
-				if p.EndOfEpisode {
-					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "duplicate --end-of-episode flag"), 2)
-				}
-				p.EndOfEpisode = true
-			case a == "--session-id" || strings.HasPrefix(a, "--session-id="):
-				if p.ExpectedSessionID != nil {
-					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "duplicate --session-id flag"), 2)
-				}
-				raw := ""
-				if eq := strings.IndexByte(a, '='); eq >= 0 {
-					raw = a[eq+1:]
-				} else {
-					if i+1 >= len(rest) {
-						return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "--session-id requires a value"), 2)
-					}
-					i++
-					raw = rest[i]
-				}
-				id, err := strconv.ParseUint(raw, 10, 64)
-				if err != nil {
-					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --session-id %q", raw)), 2)
-				}
-				p.ExpectedSessionID = &id
-			default:
-				return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown sleep set argument %q", a)), 2)
-			}
-		}
-		if err := p.Validate(); err != nil {
-			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 2)
-		}
-		var res SleepMutationResult
-		if _, err := client.Call(ctx, "sleep.set", p, &res); err != nil {
-			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
-		}
-		if jsonOut {
-			return writeJSON(stdout, res)
-		}
-		fmt.Fprintln(stdout, formatSleepStatusLine(res.Timer))
-		return 0
-	case "cancel":
-		var p SleepCancelParams
-		for i := 0; i < len(rest); i++ {
-			a := rest[i]
-			switch {
-			case a == "--generation" || strings.HasPrefix(a, "--generation="):
-				if p.ExpectedGeneration != nil {
-					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "duplicate --generation flag"), 2)
-				}
-				raw := ""
-				if eq := strings.IndexByte(a, '='); eq >= 0 {
-					raw = a[eq+1:]
-				} else {
-					if i+1 >= len(rest) {
-						return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, "--generation requires a value"), 2)
-					}
-					i++
-					raw = rest[i]
-				}
-				gen, err := strconv.ParseUint(raw, 10, 64)
-				if err != nil {
-					return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("invalid --generation %q", raw)), 2)
-				}
-				p.ExpectedGeneration = &gen
-			default:
-				return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown sleep cancel argument %q", a)), 2)
-			}
-		}
-		var res SleepMutationResult
-		if _, err := client.Call(ctx, "sleep.cancel", p, &res); err != nil {
-			return writeCLIError(stdout, stderr, jsonOut, toAPIError(err), 1)
-		}
-		if jsonOut {
-			return writeJSON(stdout, res)
-		}
-		fmt.Fprintf(stdout, "%s (%s)\n", res.Action, formatSleepStatusLine(res.Timer))
-		return 0
-	default:
-		return writeCLIError(stdout, stderr, jsonOut, NewError(CodeInvalidArgument, fmt.Sprintf("unknown sleep subcommand %q", sub)), 2)
-	}
+	return fmt.Sprintf("%02d:%02d", (sec%3600)/60, sec%60)
 }
 
 func formatSleepStatusLine(st SleepTimerStatus) string {
@@ -1044,102 +876,17 @@ func formatDownloadProgress(dl DownloadSummary) string {
 }
 
 func printCLIHelp(w io.Writer) {
-	fmt.Fprint(w, `Usage: radio-desktop ctl <command> [args] [--json]
-       radioctl <command> [args] [--json]
-
-Playback commands:
-  play [--if-idle] [--session-id ID]       Start or resume playback
-  pause [--session-id ID]                  Pause playback
-  stop [--session-id ID]                   Stop playback and cancel connecting
-  toggle [--session-id ID]                 Toggle play/pause
-  seek <+15s|-15s> [--session-id ID]       Relative seek on podcasts (signed offset required)
-  seek-to <90s|01:30> [--session-id ID]    Absolute seek on podcasts
-  rate <0.5..3.0> [--session-id ID]        Set podcast playback speed (persists podcastSpeed, matching UI [ / ])
-  volume <0..100> [--session-id ID]        Set live playback volume (persists volume preference)
-  mute [--session-id ID]                   Mute live playback
-  unmute [--session-id ID]                 Unmute live playback
-  sleep get                                Inspect current sleep timer
-  sleep set --minutes <1..1440>            Start or replace countdown sleep timer
-  sleep set --end-of-episode [--session-id ID]
-                                           Stop playback at the end of the active podcast episode
-  sleep cancel [--generation N]            Cancel the active sleep timer
-  status [--follow] [--json]               Print current playback status (or stream NDJSON with --follow)
-
-Library & query commands (read-only queries run in Go without waking the WebView):
-  catalog status|sync                    Read persisted state or trigger background sync
-  stations get <uuid>
-  stations countries|languages|tags [--prefix TEXT] [--source all|favorites|history|custom] [--limit N] [--offset N]
-  stations custom add <name> <url> [--homepage URL]
-  stations custom remove <uuid>
-  history remove <uuid> | history clear
-  stations search <query> [--limit N] [--offset N]
-  stations play-url <url> [--if-idle] [--session-id ID]
-  episodes play-transient <url> [--title TEXT] [--feed-url URL] [--guid GUID] [--start-at-ms N] [--if-idle] [--session-id ID]
-  episodes play-transient --playback-id ID [--start-at-ms N] [--if-idle] [--session-id ID]
-  stations play <uuid> [--if-idle] [--session-id ID]
-  favorites list [--limit N] [--offset N]
-  favorites add|remove <uuid>
-  capabilities
-  bookmarks list <episode_id> [--limit N] [--offset N]
-  bookmarks add <episode_id> --at <seconds|duration|MM:SS|HH:MM:SS> [--note TEXT] [--allow-duplicate]
-  bookmarks edit <bookmark_id> --note TEXT  Replace the full note (empty clears it)
-  bookmarks delete <bookmark_id>
-  speech task status|cancel               Inspect or cancel a runtime/model task
-  speech runtime setup                    Start native runtime setup
-  speech model prepare [model_id]         Start combined runtime and model setup
-  speech model install <model_id>         Start model and shared VAD installation
-  speech model verify|remove <model_id>   Verify or delete a model
-  speech doctor|models                     Check local ASR readiness or list selectable models
-  transcription fetch <episode_id>         Fetch and cache RSS captions without starting ASR
-  transcription start|cancel <episode_id>  Start local ASR from zero or request cancellation
-  transcription status <episode_id>        Inspect job progress and local caption coverage
-  resolve <radiodesktop://...>             Match a share link locally without network access
-  feeds list [query] [--limit N] [--offset N]
-  settings get
-  settings update --patch '{"appearance":"dark"}'
-  feeds refresh [feed_id]
-  feeds unsubscribe <feed_id>
-  feeds settings get <feed_id>
-  feeds settings update <feed_id> --patch '{"speed":1.5,"autoDownload":true}'
-  feeds get <feed_id>
-  episodes search [query] [--feed-id ID] [--view all|inbox|continue|history|saved]
-                  [--status all|unplayed|progress|played] [--downloaded-only] [--limit N] [--offset N]
-  episodes get <episode_id>
-  episodes play <episode_id> [--start-at-ms N | --from-start] [--if-idle] [--session-id ID]
-  episodes save|unsave <episode_id>
-  episodes mark --played|--unplayed <episode_id> [episode_id ...]
-  episodes dismiss-inbox <episode_id> [episode_id ...]
-  transcripts search <query> [--feed-id ID] [--episode-id ID ...] [--scope all|queue|recent]
-                     [--max-episodes N] [--limit N] [--offset N]
-  podcasts categories
-  podcasts charts [--country CC] [--category ID_OR_SLUG] [--limit N] [--random]
-  podcasts channel-shows <artist_id> [--country CC] [--limit N]
-  podcasts discover <url>
-  podcasts search <query> [--country CC] [--limit N]   Send search terms to Apple
-  podcasts preview <candidate_id>                     Fetch public feed evidence
-  podcasts subscribe <preview_id>                     Save subscription and start sync
-  queue list [--limit N] [--offset N]
-  queue add|play-next|remove <episode_id>
-  queue move <episode_id> <index>
-  queue clear
-  downloads stats
-  downloads remove <episode_id>
-  downloads list [--state STATE] [--limit N] [--offset N]
-  downloads status <episode_id>
-  downloads add|pause|cancel <episode_id>
-  transcript [episode_id] [--from TIME] [--to TIME] [--around TIME] [--window TIME] [--limit N] [--offset N]
-
-MCP stdio bridge:
-  radio-desktop mcp                        All MCP tools are enabled by default
-
-Global flags:
-  --json                                   Emit machine-readable JSON on stdout
-  -h, --help                               Show this help
+	fmt.Fprint(w, `Usage: radio-desktop ctl <command> [args] [--json] | radioctl <command> [args] [--json]
+Playback: play|pause|stop|toggle|seek <+15s|-15s>|seek-to <pos>|rate <0.5..3.0>|volume <0..100>|mute|unmute [--session-id ID] [--if-idle]
+Sleep:    sleep get | sleep set --minutes <1..1440>|--end-of-episode [--session-id ID] | sleep cancel [--generation N]
+Status:   status [--follow] [--json] | capabilities | resolve <radiodesktop://...>
+Radio:    catalog status|sync | stations get|search|play|play-url|countries|languages|tags|custom add|remove | favorites list|add|remove | history remove|clear
+Podcasts: feeds list|get|refresh|unsubscribe|settings get|update | episodes search|get|play|play-transient|save|unsave|mark|dismiss-inbox
+          bookmarks list|add|edit|delete | queue list|add|play-next|move|remove|clear | downloads list|status|add|pause|cancel|remove|stats
+          transcript [id] [--from|--to|--around|--window T] | transcripts search <q> | podcasts categories|charts|channel-shows|discover|search|preview|subscribe
+Speech:   speech doctor|models | speech task status|cancel | speech runtime setup | speech model prepare|install|verify|remove [id] | transcription fetch|start|cancel|status <id>
+Settings: settings get | settings update --patch JSON
+MCP:      radio-desktop mcp  (All MCP tools are enabled by default)
+Flags:    --json  |  -h, --help
 `)
-}
-
-// Placeholder error check helper used by Stage 2 MCP/CLI extensions.
-func isAPIErrorCode(err error, code string) bool {
-	var apiErr *APIError
-	return errors.As(err, &apiErr) && apiErr.Code == code
 }

@@ -467,3 +467,45 @@ func TestHLSThroughRelayToFFmpegIngestProducesPCM(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 }
+
+func BenchmarkDownsampler(b *testing.B) {
+	// 1 second of 48 kHz stereo float32 PCM (96,000 samples).
+	stereo := make([]float32, PlaybackRate*PlaybackChannels)
+	for i := range PlaybackRate {
+		v := float32(0.5 * math.Sin(2*math.Pi*440*float64(i)/float64(PlaybackRate)))
+		stereo[i*2] = v
+		stereo[i*2+1] = -v * 0.5
+	}
+	ds := NewDownsampler()
+	dst := make([]float32, 0, ASRRate)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		ds.Reset()
+		dst = ds.ProcessStereoFloat32(stereo, dst[:0])
+		if len(dst) != ASRRate {
+			b.Fatalf("len=%d", len(dst))
+		}
+	}
+}
+
+func BenchmarkStereoLinearResampler(b *testing.B) {
+	// 1 second of 44.1 kHz stereo float32 PCM -> 48 kHz.
+	in := make([]float32, 44100*2)
+	for i := range 44100 {
+		v := float32(0.5 * math.Sin(2*math.Pi*440*float64(i)/44100.0))
+		in[i*2] = v
+		in[i*2+1] = v
+	}
+	rs := newStereoLinearResampler(44100, PlaybackRate)
+	dst := make([]float32, 0, PlaybackRate*2+16)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		rs.hasPrev = false
+		dst = rs.Process(in, dst[:0])
+		if len(dst) == 0 {
+			b.Fatal("empty")
+		}
+	}
+}

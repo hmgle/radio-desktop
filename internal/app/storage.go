@@ -11,89 +11,41 @@ import (
 
 func (s *Service) protectedTranscriptEpisodeIDs() []string {
 	s.mu.Lock()
-	playingEp := s.currentEpisodeID
-	ctrl := s.subtitles
-	tctrl := s.translation
+	playingEp, ctrl, tctrl := s.currentEpisodeID, s.subtitles, s.translation
 	s.mu.Unlock()
-
-	seen := map[string]bool{}
-	var ids []string
-	add := func(id string) {
+	seen, ids := make(map[string]bool, 3), make([]string, 0, 3)
+	for _, id := range []string{playingEp, ctrl.activeEpisodeID(), tctrl.activeEpisodeID()} {
 		if id != "" && !seen[id] {
-			seen[id] = true
-			ids = append(ids, id)
+			seen[id], ids = true, append(ids, id)
 		}
-	}
-	add(playingEp)
-	if ctrl != nil {
-		add(ctrl.activeEpisodeID())
-	}
-	if tctrl != nil {
-		add(tctrl.activeEpisodeID())
 	}
 	return ids
 }
 
-// StorageGetSummary returns disk usage across offline podcast downloads,
-// local speech models/runtime, and cached subtitles, along with reclaimable totals.
 func (s *Service) StorageGetSummary() (model.StorageSummary, error) {
 	var summary model.StorageSummary
 	if s.podcastMgr != nil {
 		var err error
-		summary, err = s.podcastMgr.DownloadStorageSummary()
-		if err != nil {
+		if summary, err = s.podcastMgr.DownloadStorageSummary(); err != nil {
 			return model.StorageSummary{}, err
 		}
 	} else {
-		summary.DataDir = s.podcastDataDir()
-		summary.MaxStorageBytes = int64(s.GetSettings().PodcastMaxStorageMB) << 20
+		summary.DataDir, summary.MaxStorageBytes = s.podcastDataDir(), int64(s.GetSettings().PodcastMaxStorageMB)<<20
 	}
-
-	speechUsage := s.ensureSpeechManager().StorageUsage(s.speechConfig())
-	summary.SpeechModelsBytes = speechUsage.ModelsBytes
-	summary.SpeechModelsInstalled = speechUsage.ModelsInstalled
-	summary.SpeechRuntimeBytes = speechUsage.RuntimeBytes
-	summary.SpeechTempBytes = speechUsage.TempBytes
-
-	tCount, tBytes, tReclaimCount, tReclaimBytes := podcast.TranscriptCacheStats(
-		s.podcastDataDir(),
-		s.protectedTranscriptEpisodeIDs()...,
-	)
-	summary.TranscriptCacheCount = tCount
-	summary.TranscriptCacheBytes = tBytes
-	summary.TranscriptReclaimCount = tReclaimCount
-	summary.TranscriptReclaimBytes = tReclaimBytes
-
-	trUsage := s.ensureTranslateManager().StorageUsage(s.translateConfig())
-	summary.TranslationModelsBytes = trUsage.ModelsBytes
-	summary.TranslationModelsInstalled = trUsage.ModelsInstalled
-	summary.TranslationTempBytes = trUsage.TempBytes
-
-	trCount, trBytes, trReclaimCount, trReclaimBytes := translate.CacheStats(
-		s.podcastDataDir(),
-		s.protectedTranscriptEpisodeIDs()...,
-	)
-	summary.TranslationCacheCount = trCount
-	summary.TranslationCacheBytes = trBytes
-	summary.TranslationReclaimCount = trReclaimCount
-	summary.TranslationReclaimBytes = trReclaimBytes
-
-	summary.TotalBytes = summary.AudioBytes +
-		summary.SpeechModelsBytes +
-		summary.SpeechRuntimeBytes +
-		summary.SpeechTempBytes +
-		summary.TranscriptCacheBytes +
-		summary.TranslationModelsBytes +
-		summary.TranslationTempBytes +
-		summary.TranslationCacheBytes
-
+	dataDir, protected := s.podcastDataDir(), s.protectedTranscriptEpisodeIDs()
+	su := s.ensureSpeechManager().StorageUsage(s.speechConfig())
+	summary.SpeechModelsBytes, summary.SpeechModelsInstalled, summary.SpeechRuntimeBytes, summary.SpeechTempBytes = su.ModelsBytes, su.ModelsInstalled, su.RuntimeBytes, su.TempBytes
+	summary.TranscriptCacheCount, summary.TranscriptCacheBytes, summary.TranscriptReclaimCount, summary.TranscriptReclaimBytes = podcast.TranscriptCacheStats(dataDir, protected...)
+	tu := s.ensureTranslateManager().StorageUsage(s.translateConfig())
+	summary.TranslationModelsBytes, summary.TranslationModelsInstalled, summary.TranslationTempBytes = tu.ModelsBytes, tu.ModelsInstalled, tu.TempBytes
+	summary.TranslationCacheCount, summary.TranslationCacheBytes, summary.TranslationReclaimCount, summary.TranslationReclaimBytes = translate.CacheStats(dataDir, protected...)
+	summary.TotalBytes = summary.AudioBytes + summary.SpeechModelsBytes + summary.SpeechRuntimeBytes + summary.SpeechTempBytes + summary.TranscriptCacheBytes + summary.TranslationModelsBytes + summary.TranslationTempBytes + summary.TranslationCacheBytes
 	return summary, nil
 }
 
-// StorageCleanup executes a rule-based storage cleanup action:
-// "played", "stale_partials", "all_downloads", "transcript_cache", or "translation_cache".
 func (s *Service) StorageCleanup(rule string) (model.StorageCleanupResult, error) {
 	rule = strings.TrimSpace(rule)
+	var cleanupFn func(string, ...string) (int, int64, int, error)
 	switch rule {
 	case "played", "stale_partials", "all_downloads":
 		if s.podcastMgr == nil {
@@ -101,34 +53,15 @@ func (s *Service) StorageCleanup(rule string) (model.StorageCleanupResult, error
 		}
 		return s.podcastMgr.CleanupDownloads(rule)
 	case "transcript_cache":
-		removed, freed, skipped, rmErr := podcast.CleanupTranscriptCache(
-			s.podcastDataDir(),
-			s.protectedTranscriptEpisodeIDs()...,
-		)
-		if removed > 0 && s.ctx.Err() == nil {
-			_ = EventPodcastChanged.Broadcast("storage")
-		}
-		return model.StorageCleanupResult{
-			Rule:          rule,
-			RemovedCount:  removed,
-			FreedBytes:    freed,
-			SkippedActive: skipped,
-		}, rmErr
+		cleanupFn = podcast.CleanupTranscriptCache
 	case "translation_cache":
-		removed, freed, skipped, rmErr := translate.CleanupCache(
-			s.podcastDataDir(),
-			s.protectedTranscriptEpisodeIDs()...,
-		)
-		if removed > 0 && s.ctx.Err() == nil {
-			_ = EventPodcastChanged.Broadcast("storage")
-		}
-		return model.StorageCleanupResult{
-			Rule:          rule,
-			RemovedCount:  removed,
-			FreedBytes:    freed,
-			SkippedActive: skipped,
-		}, rmErr
+		cleanupFn = translate.CleanupCache
 	default:
 		return model.StorageCleanupResult{}, errors.New("radio:invalidSettings")
 	}
+	removed, freed, skipped, rmErr := cleanupFn(s.podcastDataDir(), s.protectedTranscriptEpisodeIDs()...)
+	if removed > 0 {
+		emitHooked(s.ctx, nil, EventPodcastChanged, "storage")
+	}
+	return model.StorageCleanupResult{Rule: rule, RemovedCount: removed, FreedBytes: freed, SkippedActive: skipped}, rmErr
 }

@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -18,180 +17,106 @@ import (
 	"time"
 )
 
-const (
-	// maxUnixSocketPath stays safely under Linux (108) and macOS (104) sun_path limits.
-	maxUnixSocketPath = 96
-)
+const maxUnixSocketPath = 96
 
-// Hash returns a short stable hex digest of identifier + "\n" + name.
 func (id Identity) Hash() string {
 	raw := strings.TrimSpace(os.Getenv(EnvAppIdentity))
 	if raw == "" {
-		ident := id.Identifier
+		ident, name := id.Identifier, id.Name
 		if ident == "" {
 			ident = DefaultAppIdentifier
 		}
-		name := id.Name
 		if name == "" {
 			name = DefaultAppName
 		}
 		raw = ident + "\n" + name
 	}
 	sum := sha256.Sum256([]byte(raw))
-	return hex.EncodeToString(sum[:6]) // 12 hex chars
+	return hex.EncodeToString(sum[:6])
 }
 
-// UnixTransport implements Transport over a private per-UID Unix domain socket.
 type UnixTransport struct {
-	path         string
-	dir          string
-	warnFallback bool
-	warned       bool
-	stderr       io.Writer
+	path, dir            string
+	warnFallback, warned bool
+	stderr               io.Writer
 }
 
-// ResolveDefaultTransport resolves the socket location shared by the desktop
-// server, CLI, and MCP bridge. Only Listen() creates the parent directory.
 func ResolveDefaultTransport(id Identity, stderr io.Writer) (*UnixTransport, error) {
-	if stderr == nil {
-		stderr = os.Stderr
-	}
 	if override := strings.TrimSpace(os.Getenv(EnvSocketPath)); override != "" {
 		return newUnixTransport(override, false, stderr)
 	}
 	hash := id.Hash()
 	if xdg := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); xdg != "" {
-		candidate := filepath.Join(xdg, "radio-desktop", "ctl-"+hash+".sock")
-		if len(candidate) <= maxUnixSocketPath {
-			return newUnixTransport(candidate, false, stderr)
+		if c := filepath.Join(xdg, "radio-desktop", "ctl-"+hash+".sock"); len(c) <= maxUnixSocketPath {
+			return newUnixTransport(c, false, stderr)
 		}
 	}
-	// XDG Base Directory fallback: private per-UID directory under temp dir,
-	// keeping the total path well under the ~100-byte sun_path limit.
-	uid := os.Getuid()
-	tmpBase := os.TempDir()
-	candidate := filepath.Join(tmpBase, "rd-"+strconv.Itoa(uid), "c-"+hash+".sock")
-	if len(candidate) > maxUnixSocketPath {
-		candidate = filepath.Join("/tmp", "rd-"+strconv.Itoa(uid), "c-"+hash+".sock")
+	uid := strconv.Itoa(os.Getuid())
+	c := filepath.Join(os.TempDir(), "rd-"+uid, "c-"+hash+".sock")
+	if len(c) > maxUnixSocketPath {
+		c = filepath.Join("/tmp", "rd-"+uid, "c-"+hash+".sock")
 	}
-	return newUnixTransport(candidate, true, stderr)
+	return newUnixTransport(c, true, stderr)
 }
 
-// NewUnixTransport constructs a transport at an explicit path (mainly for tests).
 func NewUnixTransport(path string, stderr io.Writer) (*UnixTransport, error) {
-	if stderr == nil {
-		stderr = os.Stderr
-	}
 	return newUnixTransport(path, false, stderr)
 }
 
 func newUnixTransport(path string, warnFallback bool, stderr io.Writer) (*UnixTransport, error) {
+	if stderr == nil {
+		stderr = os.Stderr
+	}
 	clean := filepath.Clean(path)
 	if !filepath.IsAbs(clean) {
-		abs, err := filepath.Abs(clean)
-		if err != nil {
+		var err error
+		if clean, err = filepath.Abs(clean); err != nil {
 			return nil, err
 		}
-		clean = abs
 	}
 	if len(clean) > maxUnixSocketPath {
 		return nil, fmt.Errorf("control socket path exceeds sun_path limit (%d > %d): %s", len(clean), maxUnixSocketPath, clean)
 	}
-	return &UnixTransport{
-		path:         clean,
-		dir:          filepath.Dir(clean),
-		warnFallback: warnFallback,
-		stderr:       stderr,
-	}, nil
+	return &UnixTransport{path: clean, dir: filepath.Dir(clean), warnFallback: warnFallback, stderr: stderr}, nil
 }
 
 func (t *UnixTransport) Endpoint() string { return t.path }
 
-func (t *UnixTransport) maybeWarnFallback() {
-	if t.warnFallback && !t.warned {
-		t.warned = true
-		fmt.Fprintf(t.stderr, "radio-desktop: XDG_RUNTIME_DIR is unset; using fallback runtime directory %s\n", t.dir)
-	}
-}
-
-func verifyOwnedPrivateDir(dir string) error {
-	fi, err := os.Lstat(dir)
-	if err != nil {
-		return err
-	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("refusing symlink control directory %s", dir)
-	}
-	if !fi.IsDir() {
-		return fmt.Errorf("control directory path is not a directory: %s", dir)
-	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok {
-		return errors.New("unable to inspect directory ownership")
-	}
-	if int(st.Uid) != os.Getuid() {
-		return fmt.Errorf("refusing control directory owned by uid %d (expected %d): %s", st.Uid, os.Getuid(), dir)
-	}
-	if fi.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("refusing non-private control directory %s (mode %04o)", dir, fi.Mode().Perm())
-	}
-	return nil
-}
-
-func verifySafeSocketPath(path string) error {
+func verifyOwnedPath(path string, wantDir, requirePerm, mustExist bool) error {
 	fi, err := os.Lstat(path)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if !mustExist && os.IsNotExist(err) {
 			return nil
 		}
 		return err
 	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("refusing symlink at control socket path %s", path)
+	if fi.Mode()&os.ModeSymlink != 0 || (wantDir && !fi.IsDir()) || (!wantDir && fi.Mode()&os.ModeSocket == 0) {
+		return fmt.Errorf("refusing unsafe control path %s", path)
 	}
-	if fi.Mode()&os.ModeSocket == 0 {
-		return fmt.Errorf("refusing non-socket file at control socket path %s", path)
+	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Getuid() {
+		return fmt.Errorf("refusing control path with invalid ownership: %s", path)
 	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok {
-		return errors.New("unable to inspect socket ownership")
-	}
-	if int(st.Uid) != os.Getuid() {
-		return fmt.Errorf("refusing control socket owned by uid %d (expected %d): %s", st.Uid, os.Getuid(), path)
+	if requirePerm && fi.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("refusing non-private control directory %s (mode %04o)", path, fi.Mode().Perm())
 	}
 	return nil
 }
 
-// Listen creates the private runtime directory if needed, removes any stale
-// socket owned by the current user (caller MUST already hold the app's
-// single-instance lock), and binds the Unix domain socket with mode 0600.
 func (t *UnixTransport) Listen() (net.Listener, func(), error) {
-	t.maybeWarnFallback()
-	if err := os.MkdirAll(t.dir, 0o700); err != nil {
-		return nil, nil, err
+	if t.warnFallback && !t.warned {
+		t.warned = true
+		fmt.Fprintf(t.stderr, "radio-desktop: XDG_RUNTIME_DIR is unset; using fallback runtime directory %s\n", t.dir)
 	}
-	// Check ownership and symlink safety via Lstat BEFORE Chmod so a
-	// pre-existing symlink at t.dir is never followed.
-	if fi, err := os.Lstat(t.dir); err != nil {
-		return nil, nil, err
-	} else if fi.Mode()&os.ModeSymlink != 0 {
-		return nil, nil, fmt.Errorf("refusing symlink control directory %s", t.dir)
-	} else if !fi.IsDir() {
-		return nil, nil, fmt.Errorf("control directory path is not a directory: %s", t.dir)
-	} else if st, ok := fi.Sys().(*syscall.Stat_t); !ok {
-		return nil, nil, errors.New("unable to inspect directory ownership")
-	} else if int(st.Uid) != os.Getuid() {
-		return nil, nil, fmt.Errorf("refusing control directory owned by uid %d (expected %d): %s", st.Uid, os.Getuid(), t.dir)
-	}
-	// Tighten permissions if directory was created under a permissive umask.
-	if err := os.Chmod(t.dir, 0o700); err != nil {
-		return nil, nil, err
-	}
-	if err := verifyOwnedPrivateDir(t.dir); err != nil {
-		return nil, nil, err
-	}
-	if err := verifySafeSocketPath(t.path); err != nil {
-		return nil, nil, err
+	for _, err := range []error{
+		os.MkdirAll(t.dir, 0o700),
+		verifyOwnedPath(t.dir, true, false, true),
+		os.Chmod(t.dir, 0o700),
+		verifyOwnedPath(t.dir, true, true, true),
+		verifyOwnedPath(t.path, false, false, false),
+	} {
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	if err := os.Remove(t.path); err != nil && !os.IsNotExist(err) {
 		return nil, nil, err
@@ -205,44 +130,33 @@ func (t *UnixTransport) Listen() (net.Listener, func(), error) {
 		_ = os.Remove(t.path)
 		return nil, nil, err
 	}
-	cleanup := func() {
+	return ln, func() {
 		_ = ln.Close()
-		if verifyOwnedPrivateDir(t.dir) == nil && verifySafeSocketPath(t.path) == nil {
+		if verifyOwnedPath(t.dir, true, true, true) == nil && verifyOwnedPath(t.path, false, false, false) == nil {
 			_ = os.Remove(t.path)
 		}
-	}
-	return ln, cleanup, nil
+	}, nil
 }
 
-// Dial connects to the running desktop instance without creating directories.
 func (t *UnixTransport) Dial(ctx context.Context) (net.Conn, error) {
-	if err := verifyOwnedPrivateDir(t.dir); err != nil {
-		if os.IsNotExist(err) {
-			return nil, notRunningError()
+	for _, err := range []error{verifyOwnedPath(t.dir, true, true, true), verifyOwnedPath(t.path, false, false, true)} {
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil, notRunningError()
+			}
+			return nil, NewError(CodeNotRunning, "cannot connect to private control socket")
 		}
-		return nil, NewError(CodeNotRunning, "cannot connect to private control socket")
 	}
-	if err := verifySafeSocketPath(t.path); err != nil {
-		return nil, NewError(CodeNotRunning, "cannot connect to private control socket")
-	}
-	if _, err := os.Lstat(t.path); err != nil {
-		if os.IsNotExist(err) {
-			return nil, notRunningError()
-		}
-		return nil, NewError(CodeNotRunning, "cannot connect to private control socket")
-	}
-	var d net.Dialer
-	d.Timeout = 2 * time.Second
-	conn, err := d.DialContext(ctx, "unix", t.path)
+	conn, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "unix", t.path)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, NewError(CodeTimeout, "timed out connecting to Radio Desktop")
+		}
 		return nil, notRunningError()
 	}
 	return conn, nil
 }
 
 func notRunningError() *APIError {
-	return &APIError{
-		Code:    CodeNotRunning,
-		Message: "Radio Desktop is not running (or the running version does not yet support local control IPC)",
-	}
+	return NewError(CodeNotRunning, "Radio Desktop is not running (or the running version does not yet support local control IPC)")
 }

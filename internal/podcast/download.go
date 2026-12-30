@@ -2,6 +2,7 @@ package podcast
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,29 +13,24 @@ import (
 	"strings"
 	"time"
 
-	"radio-desktop/internal/buildinfo"
 	"radio-desktop/internal/media"
 	"radio-desktop/internal/model"
 )
 
 const (
-	minFreeDiskBytes   = 200 << 20 // 200 MiB safety reserve matching radio-cli
+	minFreeDiskBytes   = 200 << 20
 	maxDownloadRetries = 3
+	uiProgressInterval = 400 * time.Millisecond
+	dbProgressInterval = 2500 * time.Millisecond
 )
 
 var (
 	ErrInsufficientSpace    = errors.New("radio:podcastInsufficientSpace")
 	ErrStorageLimitExceeded = errors.New("radio:podcastStorageLimitExceeded")
 	ErrInvalidAudio         = errors.New("radio:podcastInvalidAudio")
+	retryBackoffs           = []time.Duration{5 * time.Second, 30 * time.Second, 120 * time.Second}
 )
 
-var retryBackoffs = []time.Duration{
-	5 * time.Second,
-	30 * time.Second,
-	120 * time.Second,
-}
-
-// DownloadProgressEvent is emitted to the frontend during download state/byte updates.
 type DownloadProgressEvent struct {
 	EpisodeID      string `json:"episodeId"`
 	State          string `json:"state"`
@@ -44,45 +40,29 @@ type DownloadProgressEvent struct {
 	Error          string `json:"error,omitempty"`
 }
 
-// DownloadPath returns the managed destination path for an episode download.
 func DownloadPath(downloadDir, episodeID string) string {
 	return filepath.Join(downloadDir, sanitizeFileSegment(episodeID)+".audio")
 }
-
 func stagingPath(downloadDir, episodeID string) string {
 	return filepath.Join(downloadDir, ".staging", sanitizeFileSegment(episodeID)+".part")
 }
-
-func sanitizeFileSegment(id string) string {
-	var b strings.Builder
-	for _, r := range id {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-			b.WriteRune(r)
-		}
-	}
-	if b.Len() == 0 {
-		return "episode"
-	}
-	return b.String()
-}
-
 func isStrongETag(etag string) bool {
 	etag = strings.TrimSpace(etag)
 	return etag != "" && !strings.HasPrefix(etag, "W/")
 }
 
-// validateDownloadedAudio performs pure-Go verification (no external ffprobe):
-// rejects empty files, HTML/XML error pages, and Content-Length mismatches,
-// and verifies common audio container headers or audio MIME types.
+func sanitizeFileSegment(id string) string {
+	return cmp.Or(strings.Map(func(r rune) rune {
+		return pick((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_', r, rune(-1))
+	}, id), "episode")
+}
+
 func validateDownloadedAudio(path string, expectedSize int64, contentType string) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
-	if info.Size() == 0 {
-		return ErrInvalidAudio
-	}
-	if expectedSize > 0 && info.Size() != expectedSize {
+	if info.Size() == 0 || (expectedSize > 0 && info.Size() != expectedSize) {
 		return ErrInvalidAudio
 	}
 	f, err := os.Open(path)
@@ -90,8 +70,8 @@ func validateDownloadedAudio(path string, expectedSize int64, contentType string
 		return err
 	}
 	defer f.Close()
-	buf := make([]byte, 512)
-	n, err := f.Read(buf)
+	var buf [512]byte
+	n, err := f.Read(buf[:])
 	if err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}
@@ -102,454 +82,310 @@ func validateDownloadedAudio(path string, expectedSize int64, contentType string
 	if media.LooksLikeAudioHeader(head) {
 		return nil
 	}
-	ct := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
-	if strings.HasPrefix(ct, "audio/") || ct == "application/ogg" || ct == "application/octet-stream" || ct == "binary/octet-stream" || ct == "" {
-		// Accept valid binary audio streams that lack a leading ID3/container tag
-		// (e.g. raw AAC/MP3 mid-frame) as long as they are not text/HTML/JSON.
-		trimmed := bytes.TrimSpace(head)
-		if !bytes.HasPrefix(trimmed, []byte("{")) && !bytes.HasPrefix(trimmed, []byte("[")) {
-			return nil
-		}
+	ctRaw, _, _ := strings.Cut(contentType, ";")
+	ct := strings.ToLower(strings.TrimSpace(ctRaw))
+	trimmed := bytes.TrimSpace(head)
+	if (strings.HasPrefix(ct, "audio/") || ct == "application/ogg" || ct == "application/octet-stream" || ct == "binary/octet-stream" || ct == "") &&
+		!bytes.HasPrefix(trimmed, []byte("{")) && !bytes.HasPrefix(trimmed, []byte("[")) {
+		return nil
 	}
 	return ErrInvalidAudio
 }
 
-// downloadOne streams an episode enclosure into .staging/<id>.part, resumes
-// via Range when validators match, verifies the result in pure Go, and atomically
-// publishes to the final destination.
+func hasFreeSpace(dlDir string, needBytes int64) bool {
+	avail, err := media.AvailableDiskSpace(dlDir)
+	return err != nil || avail >= minFreeDiskBytes+uint64(max(int64(0), needBytes))
+}
+
+func (m *Manager) withOwnedDownload(dl model.PodcastDownload, fn func() error) error {
+	m.dlStateMu.Lock()
+	defer m.dlStateMu.Unlock()
+	if !m.isDownloadingOwnerLocked(dl.EpisodeID, dl.Generation) {
+		return context.Canceled
+	}
+	return fn()
+}
+
 func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload) error {
 	defer m.releaseDownloadBudget(claimed.EpisodeID)
+	dl := claimed
+	fail := func(msg string, transient bool, retry time.Duration) error {
+		return m.failDownload(dl, msg, transient, retry)
+	}
+	failOrCancel := func(err error) error {
+		if errors.Is(err, context.Canceled) {
+			return context.Canceled
+		}
+		return fail(err.Error(), false, 0)
+	}
 
-	epDetail, err := m.store.GetPodcastEpisode(claimed.EpisodeID)
+	epDetail, err := m.store.GetPodcastEpisode(dl.EpisodeID)
 	if err != nil {
-		return m.failDownload(claimed, err.Error(), false, 0)
+		return fail(err.Error(), false, 0)
 	}
 	ep := epDetail.PodcastEpisode
 	u, err := ValidateURL(ep.URL, nil)
 	if err != nil {
-		return m.failDownload(claimed, ErrInvalidURL.Error(), false, 0)
+		return fail(ErrInvalidURL.Error(), false, 0)
 	}
-
-	dlDir := m.downloadDir()
+	dlDir := m.DownloadDir()
 	if err := os.MkdirAll(filepath.Join(dlDir, ".staging"), 0o755); err != nil {
-		return m.failDownload(claimed, err.Error(), false, 0)
+		return fail(err.Error(), false, 0)
 	}
-	finalPath := DownloadPath(dlDir, ep.ID)
-	partPath := stagingPath(dlDir, ep.ID)
+	finalPath, partPath := DownloadPath(dlDir, ep.ID), stagingPath(dlDir, ep.ID)
 
-	dl := claimed
-	prevPath := claimed.Path
 	var staleOldPaths []string
-	if prevPath != "" {
-		if !sameFileIdentity(prevPath, finalPath) && !sameFileIdentity(prevPath, partPath) {
-			staleOldPaths = appendUniquePath(staleOldPaths, prevPath)
-		}
-		if oldDir := filepath.Dir(prevPath); oldDir != "" && oldDir != "." && !sameDirIdentity(oldDir, dlDir) {
-			oldPart := stagingPath(oldDir, ep.ID)
-			if !sameFileIdentity(oldPart, partPath) && !sameFileIdentity(oldPart, finalPath) {
-				staleOldPaths = appendUniquePath(staleOldPaths, oldPart)
+	if dl.Path != "" {
+		curC, curP := filepath.Clean(finalPath), filepath.Clean(partPath)
+		for _, p := range allDownloadPathsCanon(newDirCanon(dlDir), dl) {
+			if p != curC && p != curP {
+				staleOldPaths = append(staleOldPaths, p)
 			}
 		}
 	}
-
-	// Reuse complete file on disk if it already matches current media.
 	if dl.MatchesMedia(ep) {
-		m.dlStateMu.Lock()
 		reused := false
-		canceled := false
-		latest, found, gerr := m.store.GetPodcastDownload(dl.EpisodeID)
-		if gerr != nil || !found || latest.Generation != dl.Generation || latest.State != model.DownloadDownloading || ctx.Err() != nil {
-			canceled = true
-		} else if info, statErr := os.Stat(finalPath); statErr == nil && !info.IsDir() && info.Size() > 0 && dl.Bytes == info.Size() {
-			if _, rmErr := removeFilesStrict(staleOldPaths); rmErr == nil {
-				done := dl
-				done.Path = finalPath
-				done.State = model.DownloadComplete
-				done.BytesPerSecond = 0
-				done.Error = ""
-				if ok, uerr := m.store.UpdatePodcastDownloadCAS(done); uerr == nil && ok {
-					_ = os.Remove(partPath)
-					dl = done
-					reused = true
+		if err := m.withOwnedDownload(dl, func() error {
+			if ctx.Err() != nil {
+				return context.Canceled
+			}
+			if info, serr := os.Stat(finalPath); serr == nil && !info.IsDir() && info.Size() > 0 && dl.Bytes == info.Size() {
+				if _, _, rmErr := removeFilesStrict(staleOldPaths); rmErr == nil {
+					done := dl
+					done.Path, done.State, done.BytesPerSecond, done.Error = finalPath, model.DownloadComplete, 0, ""
+					if ok, uerr := m.store.UpdatePodcastDownloadCAS(done); uerr == nil && ok {
+						_ = os.Remove(partPath)
+						dl, reused = done, true
+					}
 				}
 			}
-		}
-		m.dlStateMu.Unlock()
-		if canceled {
-			return context.Canceled
+			return nil
+		}); err != nil {
+			return err
 		}
 		if reused {
-			m.emitProgress(dl)
-			m.emitChanged("downloads")
+			m.emitDownloads(dl)
 			return nil
 		}
 	}
 
-	// Determine whether we can safely resume from existing .part file.
 	var offset int64
 	if dl.MatchesMedia(ep) && (isStrongETag(dl.ETag) || dl.Modified != "") {
-		if info, statErr := os.Stat(partPath); statErr == nil && !info.IsDir() && info.Size() > 0 {
+		if info, serr := os.Stat(partPath); serr == nil && !info.IsDir() && info.Size() > 0 {
 			offset = info.Size()
 		}
 	}
-
-	// Check 200 MiB free-space safety reserve.
-	if avail, spaceErr := availableDiskSpace(dlDir); spaceErr == nil {
-		remaining := max(int64(0), ep.Bytes-offset)
-		if avail < minFreeDiskBytes+uint64(remaining) {
-			return m.failDownload(dl, ErrInsufficientSpace.Error(), false, 0)
-		}
+	if !hasFreeSpace(dlDir, ep.Bytes-offset) {
+		return fail(ErrInsufficientSpace.Error(), false, 0)
 	}
 
-	// Stream with no overall deadline (long episodes can take minutes); keep
-	// transport header timeout bounded.
-	dlClient := &http.Client{
-		Transport:     m.client.transport,
-		CheckRedirect: safeRedirectPolicy,
-	}
+	dlClient := &http.Client{Transport: m.client.transport, CheckRedirect: safeRedirectPolicy}
 	doRequest := func(rangeOffset int64) (*http.Response, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-		if err != nil {
-			return nil, err
+		req, rerr := newPodcastRequest(ctx, u.String())
+		if rerr != nil {
+			return nil, rerr
 		}
-		req.Header.Set("User-Agent", buildinfo.UserAgent())
 		req.Header.Set("Accept-Encoding", "identity")
 		if rangeOffset > 0 {
 			req.Header.Set("Range", fmt.Sprintf("bytes=%d-", rangeOffset))
-			if isStrongETag(dl.ETag) {
-				req.Header.Set("If-Range", dl.ETag)
-			} else if dl.Modified != "" {
-				req.Header.Set("If-Range", dl.Modified)
+			if ifRange := pick(isStrongETag(dl.ETag), dl.ETag, dl.Modified); ifRange != "" {
+				req.Header.Set("If-Range", ifRange)
 			}
 		}
 		return dlClient.Do(req)
 	}
 
 	resp, err := doRequest(offset)
+	if err == nil && offset > 0 && resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		_ = resp.Body.Close()
+		offset, dl.Bytes, dl.ETag, dl.Modified = 0, 0, "", ""
+		resp, err = doRequest(0)
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return m.failDownload(dl, err.Error(), true, 0)
-	}
-	// If resuming from an existing .part (e.g. paused at EOF before rename)
-	// returns HTTP 416 Range Not Satisfiable, perform one bounded full-GET retry
-	// without deleting .part early; truncation only occurs under dlStateMu after
-	// a valid full response arrives and CAS confirms we still own this download.
-	if offset > 0 && resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
-		_ = resp.Body.Close()
-		offset = 0
-		dl.Bytes = 0
-		dl.ETag = ""
-		dl.Modified = ""
-		resp, err = doRequest(0)
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return m.failDownload(dl, err.Error(), true, 0)
-		}
+		return fail(err.Error(), true, 0)
 	}
 	defer resp.Body.Close()
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-
 	if resp.StatusCode == http.StatusTooManyRequests || (resp.StatusCode >= 500 && resp.StatusCode <= 599) {
-		retryAfter := time.Duration(parseRetryAfterSeconds(resp.Header.Get("Retry-After"), 0)) * time.Second
-		return m.failDownload(dl, fmt.Sprintf("radio:podcastHTTP: %d", resp.StatusCode), true, retryAfter)
+		return fail(fmt.Sprintf("radio:podcastHTTP: %d", resp.StatusCode), true, time.Duration(parseRetryAfterSeconds(resp.Header.Get("Retry-After"), 0))*time.Second)
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
-		return m.failDownload(dl, fmt.Sprintf("radio:podcastHTTP: %d", resp.StatusCode), false, 0)
+		return fail(fmt.Sprintf("radio:podcastHTTP: %d", resp.StatusCode), false, 0)
 	}
 
 	resuming := resp.StatusCode == http.StatusPartialContent
-	var totalBytes int64
-	var knownContentLength int64
+	var totalBytes, knownContentLength int64
 	if resuming {
 		cr, ok := media.ParseContentRange(resp.Header.Get("Content-Range"))
-		if !ok || cr.Start != offset || cr.Total <= 0 || cr.End != cr.Total-1 {
-			return m.failDownload(dl, ErrInvalidAudio.Error(), false, 0)
+		if !ok || cr.Start != offset || cr.Total <= 0 || cr.End != cr.Total-1 || (resp.ContentLength >= 0 && resp.ContentLength != cr.End-cr.Start+1) {
+			return fail(ErrInvalidAudio.Error(), false, 0)
 		}
-		expectedRangeLen := cr.End - cr.Start + 1
-		if resp.ContentLength >= 0 && resp.ContentLength != expectedRangeLen {
-			return m.failDownload(dl, ErrInvalidAudio.Error(), false, 0)
-		}
-		totalBytes = cr.Total
-		knownContentLength = cr.Total
+		totalBytes, knownContentLength = cr.Total, cr.Total
 	} else {
-		offset = 0
-		if resp.ContentLength > 0 {
-			totalBytes = resp.ContentLength
-			knownContentLength = resp.ContentLength
-		}
+		offset, totalBytes, knownContentLength = 0, max(int64(0), resp.ContentLength), max(int64(0), resp.ContentLength)
 	}
-	if totalBytes == 0 && ep.Bytes > 0 {
-		totalBytes = ep.Bytes
+	totalBytes = cmp.Or(totalBytes, max(int64(0), ep.Bytes))
+	if totalBytes > offset && !hasFreeSpace(dlDir, totalBytes-offset) {
+		return fail(ErrInsufficientSpace.Error(), false, 0)
 	}
 
-	if avail, spaceErr := availableDiskSpace(dlDir); spaceErr == nil && totalBytes > offset {
-		if avail < minFreeDiskBytes+uint64(totalBytes-offset) {
-			return m.failDownload(dl, ErrInsufficientSpace.Error(), false, 0)
-		}
-	}
-	var reservedBudget int64
-	var reservedCap int64
+	var reservedBudget, reservedCap int64
 	var reservedEpoch uint64
-	if knownContentLength > 0 && m.maxStorageBytes() > 0 {
-		granted, gCap, gEpoch, berr := m.ensureDownloadBudget(ctx, ep.ID, dl.Generation, knownContentLength, knownContentLength)
+	needBudget := func(wantMin int64) bool {
+		curCap := m.maxStorageBytes()
+		return curCap > 0 && (wantMin > reservedBudget || curCap != reservedCap || m.budgetEpoch.Load() != reservedEpoch)
+	}
+	ensureBudget := func(wantMin, ideal int64, rmPart bool) error {
+		granted, gCap, gEpoch, berr := m.ensureDownloadBudget(ctx, ep.ID, dl.Generation, wantMin, ideal)
 		if berr != nil {
-			if errors.Is(berr, context.Canceled) {
-				return context.Canceled
+			if !errors.Is(berr, context.Canceled) && rmPart {
+				_ = m.withOwnedDownload(dl, func() error { _ = os.Remove(partPath); return nil })
+				dl.Bytes = 0
 			}
-			return m.failDownload(dl, berr.Error(), false, 0)
+			return failOrCancel(berr)
 		}
-		reservedBudget = granted
-		reservedCap = gCap
-		reservedEpoch = gEpoch
+		reservedBudget, reservedCap, reservedEpoch = granted, gCap, gEpoch
+		return nil
+	}
+	if knownContentLength > 0 && m.maxStorageBytes() > 0 {
+		if err := ensureBudget(knownContentLength, knownContentLength, false); err != nil {
+			return err
+		}
 	}
 
-	flags := os.O_CREATE | os.O_WRONLY
-	if resuming && offset > 0 {
-		flags |= os.O_APPEND
-	} else {
-		flags |= os.O_TRUNC
-	}
-
+	flags := os.O_CREATE | os.O_WRONLY | pick(resuming && offset > 0, os.O_APPEND, os.O_TRUNC)
 	nextDL := dl
-	nextDL.Path = finalPath
-	nextDL.URL = ep.URL
-	nextDL.Media = ep.Media()
-	nextDL.Bytes = offset
-	nextDL.TotalBytes = totalBytes
-	nextDL.ETag = strings.TrimSpace(resp.Header.Get("ETag"))
-	nextDL.Modified = strings.TrimSpace(resp.Header.Get("Last-Modified"))
+	nextDL.Path, nextDL.URL, nextDL.Media, nextDL.Bytes, nextDL.TotalBytes = finalPath, ep.URL, ep.Media(), offset, totalBytes
+	nextDL.ETag, nextDL.Modified = strings.TrimSpace(resp.Header.Get("ETag")), strings.TrimSpace(resp.Header.Get("Last-Modified"))
 
-	// Verify ownership under dlStateMu BEFORE removing old-dir staging files or
-	// opening/truncating .part so a late response after Pause/Cancel/Remove
-	// cannot wipe partial bytes or recreate a removed staging file, and persist
-	// the new Path/validators via CAS only AFTER stale old-dir files are cleared
-	// and OpenFile succeeds so old .part files are never orphaned across dir switches.
-	m.dlStateMu.Lock()
-	latest, found, gerr := m.store.GetPodcastDownload(dl.EpisodeID)
-	if gerr != nil || !found || latest.Generation != dl.Generation || latest.State != model.DownloadDownloading {
-		m.dlStateMu.Unlock()
-		return context.Canceled
-	}
-	if len(staleOldPaths) > 0 {
-		if _, rmErr := removeFilesStrict(staleOldPaths); rmErr != nil {
-			m.dlStateMu.Unlock()
-			return m.failDownload(dl, rmErr.Error(), false, 0)
+	var partFile *os.File
+	defer func() {
+		if partFile != nil {
+			_ = partFile.Close()
 		}
+	}()
+	if err := m.withOwnedDownload(dl, func() error {
+		if len(staleOldPaths) > 0 {
+			if _, _, rmErr := removeFilesStrict(staleOldPaths); rmErr != nil {
+				return rmErr
+			}
+		}
+		f, oerr := os.OpenFile(partPath, flags, 0o644)
+		if oerr != nil {
+			return oerr
+		}
+		if ok, uerr := m.store.UpdatePodcastDownloadCAS(nextDL); uerr != nil || !ok {
+			f.Close()
+			return context.Canceled
+		}
+		partFile, dl = f, nextDL
+		return nil
+	}); err != nil {
+		return failOrCancel(err)
 	}
-	partFile, err := os.OpenFile(partPath, flags, 0o644)
-	if err != nil {
-		m.dlStateMu.Unlock()
-		return m.failDownload(dl, err.Error(), false, 0)
-	}
-	ok, uerr := m.store.UpdatePodcastDownloadCAS(nextDL)
-	if uerr != nil || !ok {
-		partFile.Close()
-		m.dlStateMu.Unlock()
-		return context.Canceled
-	}
-	dl = nextDL
-	m.dlStateMu.Unlock()
 	m.emitProgress(dl)
 
-	buf := make([]byte, 32<<10)
-	written := offset
-	lastTick := time.Now()
-	lastBytes := written
+	written, lastBytes, buf := offset, offset, make([]byte, 32<<10)
+	lastTick, lastDBPersist := time.Now(), time.Now()
 	var readErr error
-
 	for {
 		if ctx.Err() != nil {
-			partFile.Close()
 			return ctx.Err()
 		}
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
 			if ctx.Err() != nil {
-				partFile.Close()
 				return ctx.Err()
 			}
-			if curCap := m.maxStorageBytes(); curCap > 0 {
-				wantMin := written + int64(n)
-				if knownContentLength > wantMin {
-					wantMin = knownContentLength
-				}
-				if wantMin > reservedBudget || curCap != reservedCap || m.currentBudgetEpoch() != reservedEpoch {
-					ideal := wantMin
-					if knownContentLength == 0 {
-						ideal = wantMin + downloadBudgetLeaseStep
-					}
-					granted, gCap, gEpoch, berr := m.ensureDownloadBudget(ctx, ep.ID, dl.Generation, wantMin, ideal)
-					if berr != nil {
-						partFile.Close()
-						if errors.Is(berr, context.Canceled) {
-							return context.Canceled
-						}
-						m.dlStateMu.Lock()
-						if latest, found, gerr := m.store.GetPodcastDownload(dl.EpisodeID); gerr == nil && found &&
-							latest.Generation == dl.Generation && latest.State == model.DownloadDownloading {
-							_ = os.Remove(partPath)
-						}
-						m.dlStateMu.Unlock()
-						dl.Bytes = 0
-						return m.failDownload(dl, berr.Error(), false, 0)
-					}
-					reservedBudget = granted
-					reservedCap = gCap
-					reservedEpoch = gEpoch
+			if wantMin := max(written+int64(n), knownContentLength); needBudget(wantMin) {
+				if berr := ensureBudget(wantMin, wantMin+pick(knownContentLength == 0, int64(downloadBudgetLeaseStep), 0), true); berr != nil {
+					return berr
 				}
 			}
 			if _, werr := partFile.Write(buf[:n]); werr != nil {
-				partFile.Close()
-				return m.failDownload(dl, werr.Error(), false, 0)
+				return fail(werr.Error(), false, 0)
 			}
 			written += int64(n)
-			now := time.Now()
-			if elapsed := now.Sub(lastTick); elapsed >= 400*time.Millisecond {
-				bps := int64(float64(written-lastBytes) / elapsed.Seconds())
-				dl.Bytes = written
-				dl.BytesPerSecond = max(int64(0), bps)
-				ok, uerr := m.store.UpdatePodcastDownloadCAS(dl)
-				if uerr != nil || !ok {
-					partFile.Close()
-					return context.Canceled
+			if now := time.Now(); now.Sub(lastTick) >= uiProgressInterval {
+				dl.Bytes, dl.BytesPerSecond = written, max(int64(0), int64(float64(written-lastBytes)/now.Sub(lastTick).Seconds()))
+				if now.Sub(lastDBPersist) >= dbProgressInterval {
+					if ok, uerr := m.store.UpdatePodcastDownloadCAS(dl); uerr != nil || !ok {
+						return context.Canceled
+					}
+					lastDBPersist = now
 				}
 				m.emitProgress(dl)
-				lastTick = now
-				lastBytes = written
+				lastTick, lastBytes = now, written
 			}
 		}
 		if rerr != nil {
-			if errors.Is(rerr, io.EOF) {
-				break
+			if !errors.Is(rerr, io.EOF) {
+				readErr = rerr
 			}
-			readErr = rerr
 			break
 		}
 	}
-
-	if err := partFile.Sync(); err != nil {
-		partFile.Close()
-		return m.failDownload(dl, err.Error(), false, 0)
-	}
-	if err := partFile.Close(); err != nil {
-		return m.failDownload(dl, err.Error(), false, 0)
+	f := partFile
+	partFile = nil
+	if err := cmp.Or(f.Sync(), f.Close()); err != nil {
+		return fail(err.Error(), false, 0)
 	}
 	if readErr != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		dl.Bytes = written
-		dl.BytesPerSecond = 0
-		return m.failDownload(dl, readErr.Error(), true, 0)
+		dl.Bytes, dl.BytesPerSecond = written, 0
+		return fail(readErr.Error(), true, 0)
 	}
-
-	expectedSize := int64(0)
-	if resuming {
-		expectedSize = totalBytes
-	} else if resp.ContentLength > 0 {
-		expectedSize = resp.ContentLength
+	if err := validateDownloadedAudio(partPath, knownContentLength, resp.Header.Get("Content-Type")); err != nil {
+		_ = m.withOwnedDownload(dl, func() error { _ = os.Remove(partPath); return nil })
+		return fail(err.Error(), false, 0)
 	}
-	if err := validateDownloadedAudio(partPath, expectedSize, resp.Header.Get("Content-Type")); err != nil {
-		m.dlStateMu.Lock()
-		if latest, found, gerr := m.store.GetPodcastDownload(dl.EpisodeID); gerr == nil && found &&
-			latest.Generation == dl.Generation && latest.State == model.DownloadDownloading {
-			_ = os.Remove(partPath)
+	if needBudget(written) {
+		if err := ensureBudget(written, written, true); err != nil {
+			return err
 		}
-		m.dlStateMu.Unlock()
-		return m.failDownload(dl, err.Error(), false, 0)
 	}
-
-	// Final cap verification before publishing in case the storage limit was
-	// newly enabled or tightened after the final body chunk was written.
-	if curCap := m.maxStorageBytes(); curCap > 0 && (written > reservedBudget || curCap != reservedCap || m.currentBudgetEpoch() != reservedEpoch) {
-		granted, gCap, gEpoch, berr := m.ensureDownloadBudget(ctx, ep.ID, dl.Generation, written, written)
-		if berr != nil {
-			if errors.Is(berr, context.Canceled) {
-				return context.Canceled
+	dl.State, dl.Bytes, dl.TotalBytes = model.DownloadComplete, written, max(dl.TotalBytes, written)
+	dl.BytesPerSecond, dl.Error, dl.Retries, dl.RetryAt = 0, "", 0, ""
+	if err := m.withOwnedDownload(dl, func() error {
+		if rerr := os.Rename(partPath, finalPath); rerr != nil {
+			return rerr
+		}
+		if ok, uerr := m.store.UpdatePodcastDownloadCAS(dl); uerr != nil || !ok {
+			if os.Rename(finalPath, partPath) != nil {
+				_ = os.Remove(finalPath)
 			}
-			m.dlStateMu.Lock()
-			if latest, found, gerr := m.store.GetPodcastDownload(dl.EpisodeID); gerr == nil && found &&
-				latest.Generation == dl.Generation && latest.State == model.DownloadDownloading {
-				_ = os.Remove(partPath)
-			}
-			m.dlStateMu.Unlock()
-			dl.Bytes = 0
-			return m.failDownload(dl, berr.Error(), false, 0)
+			return context.Canceled
 		}
-		reservedBudget = granted
-		reservedCap = gCap
-		reservedEpoch = gEpoch
+		return nil
+	}); err != nil {
+		return failOrCancel(err)
 	}
-
-	// Re-check CAS right before publishing final file so a concurrent cancel/remove
-	// never gets resurrected by a late rename.
-	dl.State = model.DownloadComplete
-	dl.Bytes = written
-	if dl.TotalBytes < written {
-		dl.TotalBytes = written
-	}
-	dl.BytesPerSecond = 0
-	dl.Error = ""
-	dl.Retries = 0
-	dl.RetryAt = ""
-
-	// Serialize final publish (rename + CAS) with Pause/Cancel/Remove/Enqueue so
-	// concurrent state transitions can neither clobber DownloadComplete nor leave
-	// finalPath orphaned on disk.
-	m.dlStateMu.Lock()
-	latest, found, gerr = m.store.GetPodcastDownload(dl.EpisodeID)
-	if gerr != nil || !found || latest.Generation != dl.Generation || latest.State != model.DownloadDownloading {
-		m.dlStateMu.Unlock()
-		return context.Canceled
-	}
-	if err := os.Rename(partPath, finalPath); err != nil {
-		m.dlStateMu.Unlock()
-		return m.failDownload(dl, err.Error(), false, 0)
-	}
-	ok, uerr = m.store.UpdatePodcastDownloadCAS(dl)
-	if uerr != nil || !ok {
-		if os.Rename(finalPath, partPath) != nil {
-			_ = os.Remove(finalPath)
-		}
-		m.dlStateMu.Unlock()
-		return context.Canceled
-	}
-	m.dlStateMu.Unlock()
-
 	m.releaseDownloadBudget(ep.ID)
-	m.emitProgress(dl)
-	m.emitChanged("downloads")
+	m.emitDownloads(dl)
 	m.enforceStorageLimitIdle()
 	return nil
 }
 
 func (m *Manager) failDownload(dl model.PodcastDownload, errMsg string, transient bool, retryAfter time.Duration) error {
-	dl.BytesPerSecond = 0
-	dl.Error = errMsg
+	dl.BytesPerSecond, dl.Error = 0, errMsg
 	if transient && dl.Retries < maxDownloadRetries {
-		delay := retryBackoffs[min(dl.Retries, len(retryBackoffs)-1)]
-		if retryAfter > delay {
-			delay = retryAfter
-		}
-		dl.Retries++
-		dl.State = model.DownloadQueued
-		dl.RetryAt = time.Now().UTC().Add(delay).Format(time.RFC3339Nano)
+		delay := max(retryBackoffs[min(dl.Retries, len(retryBackoffs)-1)], retryAfter)
+		dl.Retries, dl.State, dl.RetryAt = dl.Retries+1, model.DownloadQueued, time.Now().UTC().Add(delay).Format(time.RFC3339Nano)
 	} else {
-		dl.State = model.DownloadFailed
-		dl.RetryAt = ""
+		dl.State, dl.RetryAt = model.DownloadFailed, ""
 	}
 	m.dlStateMu.Lock()
 	ok, err := m.store.UpdatePodcastDownloadCAS(dl)
 	m.dlStateMu.Unlock()
 	if err == nil && ok {
-		m.emitProgress(dl)
-		m.emitChanged("downloads")
+		m.emitDownloads(dl)
 	}
 	return errors.New(errMsg)
 }

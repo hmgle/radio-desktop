@@ -1,10 +1,10 @@
-// Package network supplies one outbound policy for API and media requests.
 package network
 
 import (
 	"context"
 	"errors"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -13,43 +13,65 @@ import (
 	"github.com/egoist/mygo/netproxy"
 )
 
-// Config is fixed for a process so a saved change cannot split an active
-// playback session across two different network policies.
-type Config struct {
-	Mode string
-	URL  string
+type IPClass int
+
+const (
+	IPPublic IPClass = iota
+	IPPrivate
+	IPLoopback
+)
+
+var excludedPublicPrefixes = [...]netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"), netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("2002::/16"),
 }
 
+func ClassifyIP(ip netip.Addr) IPClass {
+	ip = ip.Unmap()
+	if ip.IsLoopback() || ip.IsUnspecified() {
+		return IPLoopback
+	}
+	if ip.Zone() != "" || !ip.IsGlobalUnicast() || ip.IsPrivate() || (ip.Is6() && ip.As16()[0]&0xe0 != 0x20) {
+		return IPPrivate
+	}
+	for _, p := range excludedPublicPrefixes {
+		if p.Contains(ip) {
+			return IPPrivate
+		}
+	}
+	return IPPublic
+}
+
+func IsPublicIP(ip netip.Addr) bool { return ClassifyIP(ip) == IPPublic }
+
+type Config struct{ Mode, URL string }
+
 func (c Config) Validate() error {
+	inv := errors.New("radio:invalidSettings")
 	if c.Mode != "auto" && c.Mode != "manual" && c.Mode != "direct" {
-		return errors.New("radio:invalidSettings")
+		return inv
 	}
 	if c.URL == "" && c.Mode != "manual" {
 		return nil
 	}
 	u, err := url.Parse(c.URL)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-		return errors.New("radio:invalidSettings")
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") ||
+		(u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5" && u.Scheme != "socks5h") || strings.TrimSpace(c.URL) != c.URL {
+		return inv
 	}
-	switch u.Scheme {
-	case "http", "https", "socks5", "socks5h":
-	default:
-		return errors.New("radio:invalidSettings")
-	}
-	port, err := strconv.Atoi(u.Port())
-	if err != nil || port < 1 || port > 65535 || strings.TrimSpace(c.URL) != c.URL {
-		return errors.New("radio:invalidSettings")
+	if port, err := strconv.Atoi(u.Port()); err != nil || port < 1 || port > 65535 {
+		return inv
 	}
 	return nil
 }
 
-// Session owns its transport and, when overriding system settings, a
-// loopback relay for media components with no configurable proxy API.
 type Session struct {
-	Transport *http.Transport
-	relay     *relay
-
-	// Protect the two lazy servers and their shared shutdown boundary.
+	Transport     *http.Transport
+	relay         *relay
 	localMu       sync.Mutex
 	fallbackRelay *relay
 	lifetime      context.Context
@@ -63,20 +85,18 @@ func New(c Config) (*Session, error) {
 		return nil, err
 	}
 	t := netproxy.Transport().Clone()
-	switch c.Mode {
-	case "direct":
+	if c.Mode == "direct" {
 		t.Proxy = nil
-	case "manual":
+	} else if c.Mode == "manual" {
 		u, _ := url.Parse(c.URL)
 		t.Proxy = http.ProxyURL(u)
 	}
-	s := &Session{Transport: t}
-	s.lifetime, s.cancel = context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &Session{Transport: t, lifetime: ctx, cancel: cancel}
 	if c.Mode != "auto" {
 		var err error
-		s.relay, err = s.newRelay()
-		if err != nil {
-			s.cancel()
+		if s.relay, err = s.newRelay(); err != nil {
+			cancel()
 			t.CloseIdleConnections()
 			return nil, err
 		}
@@ -84,8 +104,6 @@ func New(c Config) (*Session, error) {
 	return s, nil
 }
 
-// A playback address may already refer to a local file or relay. Keep it
-// on that listener so even a fixed forward proxy never receives the token.
 func (s *Session) localPlaybackURL(raw string) bool {
 	if !strings.HasPrefix(raw, "http://127.0.0.1:") {
 		return false
@@ -99,98 +117,78 @@ func (s *Session) localPlaybackURL(raw string) bool {
 	return s.ownListenerLocked(u)
 }
 
-// MediaURL keeps the original URL for automatic platform networking, or
-// signs a relay URL when all media must follow an explicit policy.
+func (s *Session) canRelayMedia(raw string) bool {
+	return s != nil && s.relay != nil && raw != "" && !s.localPlaybackURL(raw)
+}
+
 func (s *Session) MediaURL(raw string) string {
-	if s == nil || s.relay == nil || raw == "" || s.localPlaybackURL(raw) {
+	if !s.canRelayMedia(raw) {
 		return raw
 	}
 	return s.relay.mediaURL(raw)
 }
 
-// StreamURL carries the directory's HLS hint even for extensionless URLs.
 func (s *Session) StreamURL(raw string, hls bool) string {
 	if !hls {
 		return s.MediaURL(raw)
 	}
-	if s == nil || s.relay == nil || raw == "" || s.localPlaybackURL(raw) {
+	if !s.canRelayMedia(raw) {
 		return raw
 	}
 	return s.relay.typedURL(raw, resourcePlaylist)
 }
 
-// ResourceURL signs artwork as binary so HEAD and ranges need no body probe.
 func (s *Session) ResourceURL(raw string) string {
-	if s == nil || s.relay == nil || raw == "" {
-		return raw
-	}
-	if s.relay.isSignedURL(raw, resourceBinary) {
+	if s == nil || s.relay == nil || raw == "" || s.relay.isSignedURL(raw, resourceBinary) {
 		return raw
 	}
 	return s.relay.typedURL(raw, resourceBinary)
 }
 
-// OriginalResourceURL unwraps a signed loopback binary resource URL back to
-// its canonical upstream HTTP(S) URL before persisting it across restarts.
 func (s *Session) OriginalResourceURL(raw string) string {
-	if s == nil || s.relay == nil || raw == "" {
-		return raw
-	}
-	if orig, ok := s.relay.decodeSignedURL(raw, resourceBinary); ok {
-		return orig
+	if s != nil && s.relay != nil && raw != "" {
+		if orig, ok := s.relay.decodeSignedURL(raw, resourceBinary); ok {
+			return orig
+		}
 	}
 	return raw
 }
 
-// LocalFileURL returns a loopback HTTP URL with Range support for a verified
-// local audio file inside rootDir, available in all proxy modes.
-func (s *Session) LocalFileURL(rootDir, filePath, contentType string) (string, error) {
+func (s *Session) localFileSrv() (*localFileServer, error) {
 	if s == nil {
-		return "", errors.New("network session unavailable")
+		return nil, errors.New("network session unavailable")
 	}
 	s.localMu.Lock()
+	defer s.localMu.Unlock()
 	if s.localClosed {
-		s.localMu.Unlock()
-		return "", errors.New("network session closed")
+		return nil, errors.New("network session closed")
 	}
 	if s.local == nil {
 		srv, err := newLocalFileServer()
 		if err != nil {
-			s.localMu.Unlock()
-			return "", err
+			return nil, err
 		}
 		s.local = srv
 	}
-	srv := s.local
-	s.localMu.Unlock()
+	return s.local, nil
+}
+
+func (s *Session) LocalFileURL(rootDir, filePath, contentType string) (string, error) {
+	srv, err := s.localFileSrv()
+	if err != nil {
+		return "", err
+	}
 	return srv.fileURL(rootDir, filePath, contentType)
 }
 
-// RegisterApprovedLocalFile binds one explicitly user-selected regular audio
-// file to an authenticated loopback Range URL tied to (itemID, size, mtime).
 func (s *Session) RegisterApprovedLocalFile(itemID, filePath, contentType string, expectedSize, expectedMtimeNs int64) (string, error) {
-	if s == nil {
-		return "", errors.New("network session unavailable")
+	srv, err := s.localFileSrv()
+	if err != nil {
+		return "", err
 	}
-	s.localMu.Lock()
-	if s.localClosed {
-		s.localMu.Unlock()
-		return "", errors.New("network session closed")
-	}
-	if s.local == nil {
-		srv, err := newLocalFileServer()
-		if err != nil {
-			s.localMu.Unlock()
-			return "", err
-		}
-		s.local = srv
-	}
-	srv := s.local
-	s.localMu.Unlock()
 	return srv.registerApprovedFile(itemID, filePath, contentType, expectedSize, expectedMtimeNs)
 }
 
-// RevokeApprovedLocalFile invalidates any active loopback token for itemID.
 func (s *Session) RevokeApprovedLocalFile(itemID string) {
 	if s == nil {
 		return
@@ -206,24 +204,20 @@ func (s *Session) RevokeApprovedLocalFile(itemID string) {
 func (s *Session) Close() {
 	s.localMu.Lock()
 	s.localClosed = true
-	fallback := s.fallbackRelay
-	s.fallbackRelay = nil
-	local := s.local
-	s.local = nil
+	fallback, local := s.fallbackRelay, s.local
+	s.fallbackRelay, s.local = nil, nil
 	s.localMu.Unlock()
 	if s.cancel != nil {
 		s.cancel()
 	}
-	if fallback != nil {
-		fallback.server.Close()
-		fallback.client.CloseIdleConnections()
+	for _, r := range [2]*relay{fallback, s.relay} {
+		if r != nil {
+			r.server.Close()
+			r.client.CloseIdleConnections()
+		}
 	}
 	if local != nil {
 		local.Close()
-	}
-	if s.relay != nil {
-		s.relay.server.Close()
-		s.relay.client.CloseIdleConnections()
 	}
 	s.Transport.CloseIdleConnections()
 }

@@ -1,12 +1,11 @@
 //go:build windows
 
-package podcast
+package media
 
-import (
-	"golang.org/x/sys/windows"
-)
+import "golang.org/x/sys/windows"
 
-func availableDiskSpace(dir string) (uint64, error) {
+// AvailableDiskSpace returns free bytes available to the caller on the volume containing dir.
+func AvailableDiskSpace(dir string) (uint64, error) {
 	ptr, err := windows.UTF16PtrFromString(dir)
 	if err != nil {
 		return 0, err

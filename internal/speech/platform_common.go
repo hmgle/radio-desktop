@@ -4,9 +4,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"os/exec"
 	"time"
+
+	"radio-desktop/internal/media"
 )
 
 type boundedBuffer struct {
@@ -15,13 +16,8 @@ type boundedBuffer struct {
 }
 
 func (b *boundedBuffer) Write(p []byte) (int, error) {
-	remain := b.max - b.buf.Len()
-	if remain > 0 {
-		if len(p) > remain {
-			b.buf.Write(p[:remain])
-		} else {
-			b.buf.Write(p)
-		}
+	if rem := b.max - b.buf.Len(); rem > 0 {
+		b.buf.Write(p[:min(len(p), rem)])
 	}
 	return len(p), nil
 }
@@ -35,25 +31,22 @@ func runCommandBoundedCore(ctx context.Context, cmd *exec.Cmd, timeout time.Dura
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	configureProcessGroup(cmd)
+	media.ConfigureProcessGroup(cmd)
 	outBuf := &boundedBuffer{max: maxOut}
 	errBuf := outBuf
 	if split {
 		errBuf = &boundedBuffer{max: maxOut}
 	}
-	cmd.Stdout = outBuf
-	cmd.Stderr = errBuf
+	cmd.Stdout, cmd.Stderr = outBuf, errBuf
 	if err := cmd.Start(); err != nil {
 		return nil, nil, err
 	}
 	done := make(chan error, 1)
-	go func() {
-		done <- cmd.Wait()
-	}()
+	go func() { done <- cmd.Wait() }()
+	var errBytes []byte
 	select {
 	case err := <-done:
 		outBytes := outBuf.buf.Bytes()
-		var errBytes []byte
 		if split {
 			errBytes = errBuf.buf.Bytes()
 		}
@@ -68,13 +61,11 @@ func runCommandBoundedCore(ctx context.Context, cmd *exec.Cmd, timeout time.Dura
 			if msg != "" {
 				return outBytes, errBytes, fmt.Errorf("%w: %s", err, msg)
 			}
-			return outBytes, errBytes, err
 		}
-		return outBytes, errBytes, nil
+		return outBytes, errBytes, err
 	case <-ctx.Done():
-		killProcessGroup(cmd)
+		media.KillProcessGroup(cmd)
 		<-done
-		var errBytes []byte
 		if split {
 			errBytes = errBuf.buf.Bytes()
 		}
@@ -89,15 +80,4 @@ func runCommandBounded(ctx context.Context, cmd *exec.Cmd, timeout time.Duration
 
 func runCommandBoundedSplit(ctx context.Context, cmd *exec.Cmd, timeout time.Duration, maxOut int) ([]byte, []byte, error) {
 	return runCommandBoundedCore(ctx, cmd, timeout, maxOut, true)
-}
-
-func drainBounded(r io.Reader, limit int) <-chan []byte {
-	ch := make(chan []byte, 1)
-	go func() {
-		defer close(ch)
-		data, _ := io.ReadAll(io.LimitReader(r, int64(limit)))
-		_, _ = io.Copy(io.Discard, r)
-		ch <- data
-	}()
-	return ch
 }

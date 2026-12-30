@@ -2,19 +2,19 @@ package speech
 
 import (
 	"bufio"
-	"context"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"io"
 	"math"
+	"slices"
 	"strings"
 	"unicode"
-	"unsafe"
+
+	"radio-desktop/internal/media"
 )
 
 const (
-	framedHeaderSize        = 12 // uint64 startSample16k (LE) + uint32 count (LE)
+	framedHeaderSize        = 12
 	maxFramedSamples        = nativeSampleRate * 10
 	defaultLiveForceSegSecs = 5
 	minLiveForceSegSecs     = 3
@@ -24,29 +24,18 @@ const (
 	maxLiveOverlapMs        = 1500
 	liveForceHoldbackMaxMs  = 300
 	liveForceMaxBufSecs     = 12
-	livePreRollWindows      = 12 // 12 * 512 = 6144 samples (~384ms) to preserve utterance onset before VAD triggers
+	livePreRollWindows      = 12
 	livePreRollSamples      = livePreRollWindows * nativeVADWindow
 )
 
-// LiveForceSegmentSecs computes a safe forced-segmentation target in [3, 5]s
-// from the configured playback delay and user max segment duration so captions
-// always complete well before audio reaches the speaker.
 func LiveForceSegmentSecs(delaySecs, maxSegSecs int) int {
 	budget := delaySecs - 3
 	if maxSegSecs > 0 && maxSegSecs < budget {
 		budget = maxSegSecs
 	}
-	if budget < minLiveForceSegSecs {
-		return minLiveForceSegSecs
-	}
-	if budget > defaultLiveForceSegSecs {
-		return defaultLiveForceSegSecs
-	}
-	return budget
+	return min(defaultLiveForceSegSecs, max(minLiveForceSegSecs, budget))
 }
 
-// EncodeFramedPCM serializes a 16 kHz mono float32 chunk with its absolute
-// sample offset into dst[:0] using the little-endian <QI header format.
 func EncodeFramedPCM(startSample16k uint64, samples []float32, dst []byte) []byte {
 	need := framedHeaderSize + len(samples)*4
 	if cap(dst) < need {
@@ -56,9 +45,7 @@ func EncodeFramedPCM(startSample16k uint64, samples []float32, dst []byte) []byt
 	}
 	binary.LittleEndian.PutUint64(dst[0:8], startSample16k)
 	binary.LittleEndian.PutUint32(dst[8:12], uint32(len(samples)))
-	for i, s := range samples {
-		binary.LittleEndian.PutUint32(dst[framedHeaderSize+i*4:], math.Float32bits(s))
-	}
+	media.Float32sToLEBytes(dst[framedHeaderSize:], samples, false)
 	return dst
 }
 
@@ -68,7 +55,7 @@ type vadSegment struct {
 }
 
 type liveVAD interface {
-	AcceptWaveform(frame []float32)
+	AcceptWaveform([]float32)
 	Detected() bool
 	PopAll() []vadSegment
 	Flush()
@@ -76,108 +63,62 @@ type liveVAD interface {
 }
 
 type liveDecoder interface {
-	Decode(samples []float32) (decodedResult, error)
+	Decode([]float32) (decodedResult, error)
 }
 
-type nativeLiveVAD struct {
-	eng *nativeEngine
-}
+type nativeLiveAdapter struct{ eng *nativeEngine }
 
-func (v *nativeLiveVAD) AcceptWaveform(frame []float32) {
-	if len(frame) == 0 {
-		return
+func (a *nativeLiveAdapter) AcceptWaveform(frame []float32) {
+	if len(frame) > 0 {
+		a.eng.api.vadAcceptWaveform(a.eng.vad, &frame[0], int32(len(frame)))
 	}
-	v.eng.api.vadAcceptWaveform(v.eng.vad, &frame[0], int32(len(frame)))
 }
-
-func (v *nativeLiveVAD) Detected() bool {
-	if v.eng.api.vadDetected == nil {
-		return false
-	}
-	return v.eng.api.vadDetected(v.eng.vad) != 0
+func (a *nativeLiveAdapter) Detected() bool {
+	return a.eng.api.vadDetected != nil && a.eng.api.vadDetected(a.eng.vad) != 0
 }
-
-func (v *nativeLiveVAD) PopAll() []vadSegment {
-	var out []vadSegment
-	for v.eng.api.vadEmpty(v.eng.vad) == 0 {
-		seg := v.eng.api.vadFront(v.eng.vad)
-		if seg == nil {
-			v.eng.api.vadPop(v.eng.vad)
-			continue
-		}
-		var samples []float32
-		if seg.n > 0 && seg.samples != nil {
-			samples = make([]float32, int(seg.n))
-			copy(samples, unsafe.Slice(seg.samples, int(seg.n)))
-		}
-		start := seg.start
-		v.eng.api.destroySpeechSegment(seg)
-		v.eng.api.vadPop(v.eng.vad)
-		if len(samples) > 0 && start >= 0 {
-			out = append(out, vadSegment{start: start, samples: samples})
-		}
-	}
+func (a *nativeLiveAdapter) PopAll() (out []vadSegment) {
+	a.eng.popVAD(true, func(start int64, _ int, s []float32) { out = append(out, vadSegment{start, s}) })
 	return out
 }
+func (a *nativeLiveAdapter) Flush()                                    { a.eng.api.vadFlush(a.eng.vad) }
+func (a *nativeLiveAdapter) Reset()                                    { a.eng.api.vadReset(a.eng.vad) }
+func (a *nativeLiveAdapter) Decode(s []float32) (decodedResult, error) { return a.eng.decodeSamples(s) }
 
-func (v *nativeLiveVAD) Flush() { v.eng.api.vadFlush(v.eng.vad) }
-func (v *nativeLiveVAD) Reset() { v.eng.api.vadReset(v.eng.vad) }
+func samplesToMs(s int64) int64               { return s * 1000 / nativeSampleRate }
+func absTokenMs(base int64, ts float32) int64 { return base + int64(math.Round(float64(ts)*1000.0)) }
 
-type nativeLiveDecoder struct {
-	eng *nativeEngine
+func findTokenAtMs(timestamps []float32, base, targetMs int64) int {
+	for i, ts := range timestamps {
+		if absTokenMs(base, ts) >= targetMs {
+			return i
+		}
+	}
+	return len(timestamps)
 }
 
-func (d *nativeLiveDecoder) Decode(samples []float32) (decodedResult, error) {
-	return d.eng.decodeSamples(samples)
-}
-
-// liveStreamProcessor feeds contiguous 16 kHz PCM into Silero VAD and combines
-// natural pause-based utterances with bounded forced segmentation during
-// continuous uninterrupted speech. Forced cuts retain a short overlap context
-// and trim duplicate heads using per-token timestamps when reliable (or rune
-// suffix/prefix overlap as fallback for timestamp-less models).
 type liveStreamProcessor struct {
-	vad              liveVAD
-	dec              liveDecoder
-	emit             func(workerEvent) error
-	forceSegSamples  int
-	overlapSamples   int
-	maxSegDurMs      int64
-	latestSample     int64
-	hasExpected      bool
-	expectedSample   int64
-	vadBaseSample    int64
-	pending          []float32
-	preRollStart     int64
-	preRoll          []float32
-	overlapPrefix    []float32
-	overlapStart     int64
-	overlapCutEnd    int64
-	speechActive     bool
-	speechStart      int64
-	speechBuf        []float32
-	speechNewSamples int
-	committedEndMs   int64
-	prevAudioEndMs   int64
-	lastEmittedText  string
-	pendingTail      []Segment
-	pendingTailEndMs int64
+	vad                                        liveVAD
+	dec                                        liveDecoder
+	emit                                       func(workerEvent) error
+	forceSegSamples, overlapSamples            int
+	maxSegDurMs, latestSample                  int64
+	hasExpected, speechActive                  bool
+	expectedSample, vadBaseSample, speechStart int64
+	pending, overlapPrefix, speechBuf          []float32
+	preRoll                                    *overlapRing
+	overlapStart, overlapCutEnd                int64
+	speechNewSamples                           int
+	committedEndMs, prevAudioEndMs             int64
+	lastEmittedText                            string
+	pendingTail                                []Segment
+	pendingTailEndMs                           int64
 }
 
-func newLiveStreamProcessor(
-	vad liveVAD,
-	dec liveDecoder,
-	forceSegSecs int,
-	overlapMs int,
-	maxSegSecs int,
-	emit func(workerEvent) error,
-) *liveStreamProcessor {
+func newLiveStreamProcessor(vad liveVAD, dec liveDecoder, forceSegSecs, overlapMs, maxSegSecs int, emit func(workerEvent) error) *liveStreamProcessor {
 	if forceSegSecs < minLiveForceSegSecs {
 		forceSegSecs = defaultLiveForceSegSecs
 	}
-	if forceSegSecs > maxLiveForceSegSecs {
-		forceSegSecs = maxLiveForceSegSecs
-	}
+	forceSegSecs = min(maxLiveForceSegSecs, forceSegSecs)
 	if overlapMs < minLiveOverlapMs || overlapMs > maxLiveOverlapMs {
 		overlapMs = defaultLiveOverlapMs
 	}
@@ -185,12 +126,11 @@ func newLiveStreamProcessor(
 		maxSegSecs = DefaultMaxSegmentSecs
 	}
 	return &liveStreamProcessor{
-		vad:             vad,
-		dec:             dec,
-		emit:            emit,
+		vad: vad, dec: dec, emit: emit,
 		forceSegSamples: forceSegSecs * nativeSampleRate,
 		overlapSamples:  overlapMs * nativeSampleRate / 1000,
 		maxSegDurMs:     int64(maxSegSecs) * 1000,
+		preRoll:         newOverlapRing(livePreRollSamples),
 	}
 }
 
@@ -198,17 +138,10 @@ func (p *liveStreamProcessor) Feed(startSample int64, samples []float32) error {
 	if len(samples) == 0 {
 		return nil
 	}
-	endSample := startSample + int64(len(samples))
-	if endSample > p.latestSample {
-		p.latestSample = endSample
-	}
+	p.latestSample = max(p.latestSample, startSample+int64(len(samples)))
 	if !p.hasExpected {
-		p.hasExpected = true
-		p.vadBaseSample = startSample
-		p.expectedSample = startSample
+		p.hasExpected, p.vadBaseSample, p.expectedSample = true, startSample, startSample
 	} else if startSample != p.expectedSample {
-		// Never stitch across a discontinuity: flush prior speech, reset VAD
-		// and active speech buffer, and re-anchor to the exact new offset.
 		if err := p.flushAndReset(startSample); err != nil {
 			return err
 		}
@@ -216,248 +149,151 @@ func (p *liveStreamProcessor) Feed(startSample int64, samples []float32) error {
 			return err
 		}
 	}
-
 	p.pending = append(p.pending, samples...)
 	p.expectedSample = startSample + int64(len(samples))
-
 	limit := len(p.pending) - (len(p.pending) % nativeVADWindow)
 	if limit == 0 {
 		return nil
 	}
 	frameStart := p.expectedSample - int64(len(p.pending))
 	for pos := 0; pos < limit; pos += nativeVADWindow {
-		win := p.pending[pos : pos+nativeVADWindow]
-		winStart := frameStart + int64(pos)
-		if err := p.processWindow(winStart, win); err != nil {
+		if err := p.processWindow(frameStart+int64(pos), p.pending[pos:pos+nativeVADWindow]); err != nil {
 			return err
 		}
 	}
-	rem := len(p.pending) - limit
-	if rem > 0 {
-		copy(p.pending[:rem], p.pending[limit:])
-	}
-	p.pending = p.pending[:rem]
+	p.pending = p.pending[:copy(p.pending, p.pending[limit:])]
 	return nil
 }
 
 func (p *liveStreamProcessor) Finish() error {
 	if len(p.pending) > 0 {
 		frameStart := p.expectedSample - int64(len(p.pending))
-		padded := make([]float32, nativeVADWindow)
-		copy(padded, p.pending)
+		var padded [nativeVADWindow]float32
+		copy(padded[:], p.pending)
 		p.pending = p.pending[:0]
-		if err := p.processWindow(frameStart, padded); err != nil {
+		if err := p.processWindow(frameStart, padded[:]); err != nil {
 			return err
 		}
 	}
 	p.vad.Flush()
-	if err := p.drainVAD(p.expectedSample); err != nil {
+	if _, err := p.drainVAD(p.expectedSample); err != nil {
 		return err
 	}
-	// If forced segmentation held trailing speech not emitted by VAD, decode
-	// only when speechBuf extends meaningfully past what VAD Flush already
-	// committed (avoiding double-decoding the same final utterance).
 	if p.speechActive && len(p.speechBuf) > 0 {
-		bufEndMs := (p.speechStart + int64(len(p.speechBuf))) * 1000 / nativeSampleRate
-		if bufEndMs-p.committedEndMs > 250 {
+		if bufEndMs := samplesToMs(p.speechStart + int64(len(p.speechBuf))); bufEndMs-p.committedEndMs > 250 {
 			if _, err := p.decodeRange(p.speechStart, p.speechBuf, p.committedEndMs, 0); err != nil {
 				return err
 			}
-			if bufEndMs > p.committedEndMs {
-				p.committedEndMs = bufEndMs
-			}
-			if bufEndMs > p.prevAudioEndMs {
-				p.prevAudioEndMs = bufEndMs
-			}
+			p.committedEndMs, p.prevAudioEndMs = max(p.committedEndMs, bufEndMs), max(p.prevAudioEndMs, bufEndMs)
 		}
 	}
 	if err := p.flushPendingTail(); err != nil {
 		return err
 	}
-	p.resetSpeechBuf()
-	p.clearOverlapPrefix()
+	p.resetSpeech(true)
 	return p.emit(workerEvent{Type: "done"})
 }
 
 func (p *liveStreamProcessor) flushAndReset(nextStart int64) error {
 	p.pending = p.pending[:0]
 	p.vad.Flush()
-	if err := p.drainVAD(p.expectedSample); err != nil {
+	if _, err := p.drainVAD(p.expectedSample); err != nil {
 		return err
 	}
 	if err := p.flushPendingTail(); err != nil {
 		return err
 	}
 	p.vad.Reset()
-	p.resetSpeechBuf()
-	p.clearOverlapPrefix()
-	p.preRoll = p.preRoll[:0]
-	p.preRollStart = nextStart
-	p.vadBaseSample = nextStart
-	p.expectedSample = nextStart
-	p.lastEmittedText = ""
-	p.prevAudioEndMs = 0
-	if nextMs := nextStart * 1000 / nativeSampleRate; nextMs > p.committedEndMs {
-		p.committedEndMs = nextMs
-	}
+	p.resetSpeech(true)
+	p.preRoll.reset(nextStart)
+	p.vadBaseSample, p.expectedSample, p.lastEmittedText, p.prevAudioEndMs = nextStart, nextStart, "", 0
+	p.committedEndMs = max(p.committedEndMs, samplesToMs(nextStart))
 	return nil
-}
-
-func (p *liveStreamProcessor) clearPendingTail() {
-	p.pendingTail = p.pendingTail[:0]
-	p.pendingTailEndMs = 0
 }
 
 func (p *liveStreamProcessor) flushPendingTail() error {
 	if len(p.pendingTail) == 0 {
 		return nil
 	}
-	tail := p.pendingTail
-	tailEnd := p.pendingTailEndMs
-	p.clearPendingTail()
+	tail, tailEnd := p.pendingTail, p.pendingTailEndMs
+	p.pendingTail, p.pendingTailEndMs = p.pendingTail[:0], 0
 	for _, cue := range tail {
 		if err := p.emitCue(cue); err != nil {
 			return err
 		}
 	}
-	if tailEnd > p.committedEndMs {
-		p.committedEndMs = tailEnd
-	}
+	p.committedEndMs = max(p.committedEndMs, tailEnd)
 	return nil
 }
 
-func (p *liveStreamProcessor) resetSpeechBuf() {
-	p.speechActive = false
-	p.speechStart = 0
-	p.speechBuf = p.speechBuf[:0]
-	p.speechNewSamples = 0
-}
-
-func (p *liveStreamProcessor) clearOverlapPrefix() {
-	p.overlapPrefix = p.overlapPrefix[:0]
-	p.overlapStart = 0
-	p.overlapCutEnd = 0
-}
-
-func (p *liveStreamProcessor) pushPreRoll(winStart int64, win []float32) {
-	if len(p.preRoll) == 0 {
-		p.preRollStart = winStart
-	}
-	p.preRoll = append(p.preRoll, win...)
-	if len(p.preRoll) > livePreRollSamples {
-		drop := len(p.preRoll) - livePreRollSamples
-		copy(p.preRoll, p.preRoll[drop:])
-		p.preRoll = p.preRoll[:livePreRollSamples]
-		p.preRollStart += int64(drop)
+func (p *liveStreamProcessor) resetSpeech(clearOverlap bool) {
+	p.speechActive, p.speechStart, p.speechBuf, p.speechNewSamples = false, 0, p.speechBuf[:0], 0
+	if clearOverlap {
+		p.overlapPrefix, p.overlapStart, p.overlapCutEnd = p.overlapPrefix[:0], 0, 0
 	}
 }
 
 func (p *liveStreamProcessor) processWindow(winStart int64, win []float32) error {
 	p.vad.AcceptWaveform(win)
-	emitted, err := p.drainVADCount(0)
-	if err != nil {
+	if emitted, err := p.drainVAD(0); err != nil || emitted > 0 {
+		if err == nil {
+			p.resetSpeech(true)
+			p.preRoll.reset(0)
+		}
 		return err
-	}
-	if emitted > 0 {
-		p.resetSpeechBuf()
-		p.clearOverlapPrefix()
-		p.preRoll = p.preRoll[:0]
-		return nil
 	}
 	if p.vad.Detected() {
 		if !p.speechActive {
 			p.speechActive = true
-			// Attach overlap context ONLY when fresh speech actually resumes
-			// immediately after a forced cut (within a short continuity window);
-			// silence alone never activates speechBuf or triggers a decode.
 			if len(p.overlapPrefix) > 0 && winStart-p.overlapCutEnd <= int64(nativeSampleRate/2) {
 				p.speechStart = p.overlapStart
 				p.speechBuf = append(p.speechBuf[:0], p.overlapPrefix...)
-				// Include any brief windows between overlapCutEnd and winStart from preRoll.
-				if len(p.preRoll) > 0 {
-					pre := p.preRoll
-					start := p.preRollStart
-					if start < p.overlapCutEnd {
-						trim := int(min(int64(len(pre)), p.overlapCutEnd-start))
-						pre = pre[trim:]
-					}
-					if len(pre) > 0 {
-						p.speechBuf = append(p.speechBuf, pre...)
-					}
+				if p.preRoll.count > 0 {
+					p.speechBuf = p.preRoll.appendFrom(p.speechBuf, max(p.preRoll.startSamp, p.overlapCutEnd))
 				}
-				p.speechBuf = append(p.speechBuf, win...)
-				p.speechNewSamples = len(win)
-				p.clearOverlapPrefix()
-				p.preRoll = p.preRoll[:0]
-			} else if len(p.preRoll) > 0 {
-				if err := p.flushPendingTail(); err != nil {
-					return err
-				}
-				p.clearOverlapPrefix()
-				pre := p.preRoll
-				start := p.preRollStart
-				minStart := p.committedEndMs * nativeSampleRate / 1000
-				if start < minStart {
-					trim := int(min(int64(len(pre)), minStart-start))
-					pre = pre[trim:]
-					start += int64(trim)
-				}
-				if len(pre) > 0 {
-					p.speechStart = start
-					p.speechBuf = append(p.speechBuf[:0], pre...)
-					p.speechBuf = append(p.speechBuf, win...)
-					p.speechNewSamples = len(pre) + len(win)
-				} else {
-					p.speechStart = winStart
-					p.speechBuf = append(p.speechBuf[:0], win...)
-					p.speechNewSamples = len(win)
-				}
-				p.preRoll = p.preRoll[:0]
+				p.speechBuf, p.speechNewSamples = append(p.speechBuf, win...), len(win)
 			} else {
 				if err := p.flushPendingTail(); err != nil {
 					return err
 				}
-				p.clearOverlapPrefix()
-				p.speechStart = winStart
-				p.speechBuf = append(p.speechBuf[:0], win...)
-				p.speechNewSamples = len(win)
+				p.speechStart, p.speechBuf = winStart, p.speechBuf[:0]
+				if from := max(p.preRoll.startSamp, p.committedEndMs*nativeSampleRate/1000); p.preRoll.contains(from) && from < p.preRoll.endSamp() {
+					p.speechStart, p.speechBuf = from, p.preRoll.appendFrom(p.speechBuf, from)
+				}
+				p.speechBuf = append(p.speechBuf, win...)
+				p.speechNewSamples = len(p.speechBuf)
 			}
+			p.overlapPrefix, p.overlapStart, p.overlapCutEnd = p.overlapPrefix[:0], 0, 0
+			p.preRoll.reset(0)
 		} else {
 			p.speechBuf = append(p.speechBuf, win...)
 			p.speechNewSamples += len(win)
 		}
-		maxCap := liveForceMaxBufSecs * nativeSampleRate
-		if len(p.speechBuf) > maxCap {
+		if maxCap := liveForceMaxBufSecs * nativeSampleRate; len(p.speechBuf) > maxCap {
 			drop := len(p.speechBuf) - maxCap
-			copy(p.speechBuf, p.speechBuf[drop:])
-			p.speechBuf = p.speechBuf[:maxCap]
+			p.speechBuf = p.speechBuf[:copy(p.speechBuf, p.speechBuf[drop:])]
 			p.speechStart += int64(drop)
 		}
 		if p.speechNewSamples >= p.forceSegSamples {
-			if err := p.forceCut(winStart + int64(len(win))); err != nil {
-				return err
-			}
+			return p.forceCut(winStart + int64(len(win)))
 		}
 	} else if p.speechActive {
-		// Keep a short trailing silence tail while waiting for VAD min_silence_duration.
 		p.speechBuf = append(p.speechBuf, win...)
 		p.speechNewSamples += len(win)
 		if p.speechNewSamples >= p.forceSegSamples+nativeSampleRate {
-			if err := p.forceCut(winStart + int64(len(win))); err != nil {
-				return err
-			}
+			return p.forceCut(winStart + int64(len(win)))
 		}
 	} else {
-		// Discard stale overlap context once silence persists past the continuity window,
-		// and emit any held-back right-edge tail from the previous forced cut with zero
-		// extra ASR decodes.
 		if len(p.overlapPrefix) > 0 && winStart-p.overlapCutEnd > int64(nativeSampleRate/2) {
-			p.clearOverlapPrefix()
+			p.overlapPrefix, p.overlapStart, p.overlapCutEnd = p.overlapPrefix[:0], 0, 0
 			if err := p.flushPendingTail(); err != nil {
 				return err
 			}
 		}
-		p.pushPreRoll(winStart, win)
+		if p.preRoll.count == 0 {
+			p.preRoll.reset(winStart)
+		}
+		p.preRoll.append(win)
 	}
 	return nil
 }
@@ -466,14 +302,8 @@ func (p *liveStreamProcessor) forceCut(cutEndSample int64) error {
 	if len(p.speechBuf) == 0 {
 		return nil
 	}
-	clipStartMs := p.committedEndMs
-	cutMs := cutEndSample * 1000 / nativeSampleRate
-	// Hold back a short right-edge guard window when token timestamps are
-	// reliable so words straddling cutEndSample (too short to decode at the
-	// right edge of this slice) are decoded cleanly with full acoustic context
-	// in the next overlapped slice instead of falling into a clip dead zone.
-	holdbackMs := min(int64(liveForceHoldbackMaxMs), int64(p.overlapSamples*1000/nativeSampleRate)/2)
-	holdbackEndMs := cutMs - holdbackMs
+	clipStartMs, cutMs := p.committedEndMs, samplesToMs(cutEndSample)
+	holdbackEndMs := cutMs - min(int64(liveForceHoldbackMaxMs), samplesToMs(int64(p.overlapSamples))/2)
 	if holdbackEndMs <= clipStartMs+250 {
 		holdbackEndMs = 0
 	}
@@ -481,88 +311,45 @@ func (p *liveStreamProcessor) forceCut(cutEndSample int64) error {
 	if err != nil {
 		return err
 	}
-	if committedMs > p.committedEndMs {
-		p.committedEndMs = committedMs
-	}
-	if cutMs > p.prevAudioEndMs {
-		p.prevAudioEndMs = cutMs
-	}
+	p.committedEndMs, p.prevAudioEndMs = max(p.committedEndMs, committedMs), max(p.prevAudioEndMs, cutMs)
 
-	// Retain enough overlap context before committedEndMs (at least overlapSamples
-	// and covering cutEndSample - committedEndMs + 300ms, capped at maxLiveOverlapMs)
-	// so the next slice always has full left acoustic context even when a held-back
-	// word snapped committedEndMs slightly earlier.
 	needSamples := p.overlapSamples
 	if p.committedEndMs > 0 && cutMs > p.committedEndMs {
-		withMargin := int((cutMs - p.committedEndMs + 300) * nativeSampleRate / 1000)
-		if withMargin > needSamples {
-			needSamples = withMargin
-		}
+		needSamples = max(needSamples, int((cutMs-p.committedEndMs+300)*nativeSampleRate/1000))
 	}
-	maxOverlap := maxLiveOverlapMs * nativeSampleRate / 1000
-	if needSamples > maxOverlap {
-		needSamples = maxOverlap
-	}
-	keep := min(needSamples, len(p.speechBuf))
+	keep := min(min(needSamples, maxLiveOverlapMs*nativeSampleRate/1000), len(p.speechBuf))
 	if keep > 0 {
 		p.overlapPrefix = append(p.overlapPrefix[:0], p.speechBuf[len(p.speechBuf)-keep:]...)
-		p.overlapStart = cutEndSample - int64(keep)
-		p.overlapCutEnd = cutEndSample
-	} else {
-		p.clearOverlapPrefix()
+		p.overlapStart, p.overlapCutEnd = cutEndSample-int64(keep), cutEndSample
 	}
-	p.resetSpeechBuf()
-	p.preRoll = p.preRoll[:0]
+	p.resetSpeech(keep == 0)
+	p.preRoll.reset(cutEndSample)
 	p.vad.Reset()
 	p.vadBaseSample = cutEndSample
 	return nil
 }
 
-func (p *liveStreamProcessor) drainVAD(maxEndSample int64) error {
-	_, err := p.drainVADCount(maxEndSample)
-	return err
-}
-
-func (p *liveStreamProcessor) drainVADCount(maxEndSample int64) (int, error) {
-	segs := p.vad.PopAll()
-	if len(segs) == 0 {
-		return 0, nil
-	}
+func (p *liveStreamProcessor) drainVAD(maxEndSample int64) (int, error) {
 	count := 0
-	for _, seg := range segs {
-		absStart := p.vadBaseSample + seg.start
-		samples := seg.samples
+	for _, seg := range p.vad.PopAll() {
+		absStart, samples := p.vadBaseSample+seg.start, seg.samples
 		if maxEndSample > 0 {
 			if absStart >= maxEndSample {
 				continue
 			}
-			if absStart+int64(len(samples)) > maxEndSample {
-				samples = samples[:maxEndSample-absStart]
-			}
+			samples = samples[:min(int64(len(samples)), maxEndSample-absStart)]
 		}
-		if len(samples) == 0 {
+		clipStartMs, segEndMs := p.committedEndMs, samplesToMs(absStart+int64(len(samples)))
+		if len(samples) == 0 || segEndMs <= clipStartMs {
 			continue
 		}
-		clipStartMs := p.committedEndMs
-		absEnd := absStart + int64(len(samples))
-		segEndMs := absEnd * 1000 / nativeSampleRate
-		if segEndMs <= clipStartMs {
-			continue
-		}
-		// If a natural pause ends speech while speechBuf already holds earlier
-		// pre-cut overlap or pre-roll audio, prepend that acoustic prefix so
-		// words straddling the forced cut decode cleanly and clip once via
-		// clipAndSplitLiveResult.
-		decodeStart := absStart
-		decodeSamples := samples
+		decodeStart, decodeSamples := absStart, samples
 		if count == 0 && p.speechActive && len(p.speechBuf) > 0 && p.speechStart < absStart {
-			prefixLen := int(min(absStart-p.speechStart, int64(len(p.speechBuf))))
-			if prefixLen > 0 {
+			if prefixLen := int(min(absStart-p.speechStart, int64(len(p.speechBuf)))); prefixLen > 0 {
 				combined := make([]float32, prefixLen+len(samples))
 				copy(combined, p.speechBuf[:prefixLen])
 				copy(combined[prefixLen:], samples)
-				decodeStart = p.speechStart
-				decodeSamples = combined
+				decodeStart, decodeSamples = p.speechStart, combined
 			}
 		} else if len(p.pendingTail) > 0 {
 			if err := p.flushPendingTail(); err != nil {
@@ -573,26 +360,16 @@ func (p *liveStreamProcessor) drainVADCount(maxEndSample int64) (int, error) {
 		if _, err := p.decodeRange(decodeStart, decodeSamples, clipStartMs, 0); err != nil {
 			return count, err
 		}
-		if segEndMs > p.committedEndMs {
-			p.committedEndMs = segEndMs
-		}
-		if segEndMs > p.prevAudioEndMs {
-			p.prevAudioEndMs = segEndMs
-		}
+		p.committedEndMs, p.prevAudioEndMs = max(p.committedEndMs, segEndMs), max(p.prevAudioEndMs, segEndMs)
 		count++
 	}
 	return count, nil
 }
 
 func (p *liveStreamProcessor) emitCue(cue Segment) error {
-	lagMs := max(int64(0), (p.latestSample*1000/nativeSampleRate)-cue.EndMs)
 	if err := p.emit(workerEvent{
-		Type:    "segment",
-		StartMs: cue.StartMs,
-		EndMs:   cue.EndMs,
-		Text:    cue.Text,
-		Words:   cue.Words,
-		LagMs:   lagMs,
+		Type: "segment", StartMs: cue.StartMs, EndMs: cue.EndMs, Text: cue.Text, Words: cue.Words,
+		LagMs: max(int64(0), samplesToMs(p.latestSample)-cue.EndMs),
 	}); err != nil {
 		return err
 	}
@@ -601,232 +378,115 @@ func (p *liveStreamProcessor) emitCue(cue Segment) error {
 }
 
 func (p *liveStreamProcessor) decodeRange(startSample int64, samples []float32, clipStartMs, holdbackEndMs int64) (int64, error) {
-	const maxSliceSamples = nativeMaxSliceSecs * nativeSampleRate
 	committedMs := clipStartMs
-	for cut := 0; cut < len(samples); cut += maxSliceSamples {
-		endIdx := min(cut+maxSliceSamples, len(samples))
-		slice := samples[cut:endIdx]
-		if isAllZeroSamples(slice) {
-			continue
-		}
-		if err := p.emit(workerEvent{Type: "decoding"}); err != nil {
-			return committedMs, err
-		}
-		res, err := p.dec.Decode(slice)
-		if err != nil {
-			return committedMs, err
-		}
-		segStartMs := (startSample + int64(cut)) * 1000 / nativeSampleRate
-		segEndMs := max(segStartMs+1, (startSample+int64(endIdx))*1000/nativeSampleRate)
-		effectiveClip := clipStartMs
-		if effectiveClip < segStartMs {
-			effectiveClip = segStartMs
-		}
+	err := decodeSlices(startSample, samples, p.dec.Decode, p.emit, func(segStartMs, segEndMs int64, isLast bool, res decodedResult) error {
+		effectiveClip := max(clipStartMs, segStartMs)
 		sliceHoldback := int64(0)
-		if endIdx == len(samples) && holdbackEndMs > effectiveClip && holdbackEndMs < segEndMs {
+		if isLast && holdbackEndMs > effectiveClip && holdbackEndMs < segEndMs {
 			sliceHoldback = holdbackEndMs
 		}
-		overlapEndMs := max(effectiveClip, p.prevAudioEndMs)
-		oldTail := append([]Segment(nil), p.pendingTail...)
-		oldTailEndMs := p.pendingTailEndMs
+		oldTail, oldTailEndMs := append([]Segment(nil), p.pendingTail...), p.pendingTailEndMs
 		cues, tail, nextCommitMs := clipAndSplitLiveResultWithHoldback(
-			segStartMs, segEndMs, effectiveClip, overlapEndMs, sliceHoldback, p.maxSegDurMs, p.lastEmittedText, res,
+			segStartMs, segEndMs, effectiveClip, max(effectiveClip, p.prevAudioEndMs), sliceHoldback, p.maxSegDurMs, p.lastEmittedText, res,
 		)
-		if nextCommitMs > committedMs {
-			committedMs = nextCommitMs
-		}
+		committedMs = max(committedMs, nextCommitMs)
 		if len(tail) > 0 {
-			p.pendingTail = append(p.pendingTail[:0], tail...)
-			p.pendingTailEndMs = segEndMs
+			p.pendingTail, p.pendingTailEndMs = append(p.pendingTail[:0], tail...), segEndMs
 		} else {
-			p.clearPendingTail()
+			p.pendingTail, p.pendingTailEndMs = p.pendingTail[:0], 0
 		}
-		// Keep a previously held-back tail only when this overlapped decode
-		// returned empty or skipped completely past the held-back window.
 		if len(oldTail) > 0 && (len(cues) == 0 || cues[0].StartMs > oldTailEndMs+150) {
 			for _, tc := range oldTail {
 				if err := p.emitCue(tc); err != nil {
-					return committedMs, err
+					return err
 				}
 			}
-			if oldTailEndMs > committedMs {
-				committedMs = oldTailEndMs
-			}
+			committedMs = max(committedMs, oldTailEndMs)
 		}
 		for _, cue := range cues {
 			if err := p.emitCue(cue); err != nil {
-				return committedMs, err
+				return err
 			}
 		}
-		if err := p.emit(workerEvent{Type: "listening"}); err != nil {
-			return committedMs, err
-		}
-	}
-	return committedMs, nil
+		return nil
+	})
+	return committedMs, err
 }
 
-// clipAndSplitLiveResult removes overlap-prefix tokens that belong before
-// clipStartMs using reliable per-token timestamps (safe for CJK without spaces),
-// falling back to text overlap deduplication once when token timestamps are absent.
-// The second return value reports whether reliable per-token timestamps performed
-// the overlap cut.
-func clipAndSplitLiveResult(
-	segStartMs, segEndMs, clipStartMs, maxDurMs int64,
-	prevText string,
-	res decodedResult,
-) ([]Segment, bool) {
+func clipAndSplitLiveResult(segStartMs, segEndMs, clipStartMs, maxDurMs int64, prevText string, res decodedResult) ([]Segment, bool) {
 	cues, _, _ := clipAndSplitLiveResultWithHoldback(segStartMs, segEndMs, clipStartMs, clipStartMs, 0, maxDurMs, prevText, res)
-	usedTS := clipStartMs > segStartMs &&
-		segEndMs > segStartMs &&
-		HasSpeechContent(CleanText(res.text)) &&
-		hasReliableTokenTimestamps(res, CleanText(res.text), float64(segEndMs-segStartMs)/1000.0)
-	return cues, usedTS
+	clean := CleanText(res.text)
+	return cues, clipStartMs > segStartMs && segEndMs > segStartMs && HasSpeechContent(clean) &&
+		hasReliableTokenTimestamps(res, clean, float64(segEndMs-segStartMs)/1000.0)
 }
 
-// clipAndSplitLiveResultWithHoldback clips overlap-prefix tokens before
-// clipStartMs (aligning against prevText within the true overlap window
-// [segStartMs, overlapEndMs] when reliable timestamps exist) and, when
-// holdbackEndMs > 0 with reliable token timestamps, splits tokens at
-// holdbackEndMs into committed head cues and a held-back tail so words
-// straddling a forced cut are re-decoded cleanly in the next slice.
-// Returns (headCues, heldTailCues, committedEndMs).
-func clipAndSplitLiveResultWithHoldback(
-	segStartMs, segEndMs, clipStartMs, overlapEndMs, holdbackEndMs, maxDurMs int64,
-	prevText string,
-	res decodedResult,
-) ([]Segment, []Segment, int64) {
-	fullText := CleanText(res.text)
+func clipAndSplitLiveResultWithHoldback(segStartMs, segEndMs, clipStartMs, overlapEndMs, holdbackEndMs, maxDurMs int64, prevText string, res decodedResult) ([]Segment, []Segment, int64) {
+	fullText, fallbackCommit := CleanText(res.text), segEndMs
+	if holdbackEndMs > 0 {
+		fallbackCommit = holdbackEndMs
+	}
 	if !HasSpeechContent(fullText) || segEndMs <= segStartMs {
-		if holdbackEndMs > 0 {
-			return nil, nil, holdbackEndMs
+		return nil, nil, fallbackCommit
+	}
+	if !hasReliableTokenTimestamps(res, fullText, float64(segEndMs-segStartMs)/1000.0) {
+		if clipStartMs <= segStartMs {
+			return splitSegmentByTimestamps(segStartMs, segEndMs, maxDurMs, res), nil, segEndMs
+		}
+		if deduped := dedupOverlapText(prevText, fullText); HasSpeechContent(deduped) {
+			return []Segment{{StartMs: min(clipStartMs, segEndMs-1), EndMs: segEndMs, Text: deduped}}, nil, segEndMs
 		}
 		return nil, nil, segEndMs
 	}
 
-	segDurSecs := float64(segEndMs-segStartMs) / 1000.0
-	reliableTS := hasReliableTokenTimestamps(res, fullText, segDurSecs)
-
-	if !reliableTS {
-		if clipStartMs <= segStartMs {
-			return splitSegmentByTimestamps(segStartMs, segEndMs, maxDurMs, res), nil, segEndMs
-		}
-		// Fallback for models without per-token timestamps: strip matching overlap
-		// prefix against prevText once and clamp start to clipStartMs.
-		deduped := dedupOverlapText(prevText, fullText)
-		if !HasSpeechContent(deduped) {
-			return nil, nil, segEndMs
-		}
-		startMs := min(clipStartMs, segEndMs-1)
-		return []Segment{{
-			StartMs: startMs,
-			EndMs:   segEndMs,
-			Text:    deduped,
-		}}, nil, segEndMs
-	}
-
-	// Reliable per-token timestamps path.
-	n := len(res.tokens)
 	keepIdx := 0
 	if clipStartMs > segStartMs {
-		keepIdx = alignOverlapKeepIdx(res.tokens, res.timestamps, segStartMs, clipStartMs, overlapEndMs, prevText)
-		if keepIdx >= n {
-			if holdbackEndMs > 0 {
-				return nil, nil, holdbackEndMs
-			}
-			return nil, nil, segEndMs
+		if keepIdx = alignOverlapKeepIdx(res.tokens, res.timestamps, segStartMs, clipStartMs, overlapEndMs, prevText); keepIdx >= len(res.tokens) {
+			return nil, nil, fallbackCommit
 		}
 	}
-
-	tokens := res.tokens[keepIdx:]
-	timestamps := res.timestamps[keepIdx:]
+	tokens, timestamps := res.tokens[keepIdx:], res.timestamps[keepIdx:]
 
 	buildSegments := func(toks []string, tss []float32, minStartMs, endMs int64) []Segment {
-		if len(toks) == 0 {
-			return nil
-		}
 		text := CleanText(strings.Join(toks, ""))
-		if !HasSpeechContent(text) {
+		if len(toks) == 0 || !HasSpeechContent(text) {
 			return nil
 		}
-		startMs := segStartMs + int64(math.Round(float64(tss[0])*1000.0))
-		if startMs < minStartMs {
-			startMs = minStartMs
-		}
-		if endMs <= startMs {
-			endMs = startMs + 1
-		}
-		if endMs > segEndMs {
-			endMs = segEndMs
-		}
+		startMs := max(minStartMs, absTokenMs(segStartMs, tss[0]))
+		endMs = min(segEndMs, max(startMs+1, endMs))
 		if startMs >= endMs {
 			startMs = max(segStartMs, endMs-1)
 		}
-		shiftSecs := float32(float64(startMs-segStartMs) / 1000.0)
+		shift := float32(float64(startMs-segStartMs) / 1000.0)
 		shifted := make([]float32, len(toks))
-		for i := range toks {
-			v := tss[i] - shiftSecs
-			if v < 0 {
-				v = 0
-			}
-			shifted[i] = v
+		for i, ts := range tss {
+			shifted[i] = max(float32(0), ts-shift)
 		}
-		return splitSegmentByTimestamps(startMs, endMs, maxDurMs, decodedResult{
-			text:       text,
-			tokens:     toks,
-			timestamps: shifted,
-		})
+		return splitSegmentByTimestamps(startMs, endMs, maxDurMs, decodedResult{text, toks, shifted})
 	}
 
-	minHeadStart := segStartMs
-	if clipStartMs > minHeadStart {
-		minHeadStart = clipStartMs
-	}
+	minHeadStart := max(segStartMs, clipStartMs)
 	if holdbackEndMs <= 0 || holdbackEndMs >= segEndMs {
 		return buildSegments(tokens, timestamps, minHeadStart, segEndMs), nil, segEndMs
 	}
 
-	// Split at holdbackEndMs snapped backward to a word-safe boundary so
-	// partially spoken words at the right edge stay whole in the next slice.
-	splitIdx := len(tokens)
-	for i, ts := range timestamps {
-		absMs := segStartMs + int64(math.Round(float64(ts)*1000.0))
-		if absMs >= holdbackEndMs {
-			splitIdx = i
-			break
-		}
-	}
-	// Do not let pure trailing punctuation (e.g. "." emitted at slice end)
-	// drag the preceding completed word into the holdback tail.
+	splitIdx := findTokenAtMs(timestamps, segStartMs, holdbackEndMs)
 	if splitIdx < len(tokens) && !HasSpeechContent(CleanText(strings.Join(tokens[splitIdx:], ""))) {
 		splitIdx = len(tokens)
 	}
-	if splitIdx < len(tokens) {
-		for splitIdx > 0 && !isWordSafeBoundary(tokens, splitIdx) {
-			splitIdx--
-		}
+	for splitIdx < len(tokens) && splitIdx > 0 && !isWordSafeBoundary(tokens, splitIdx) {
+		splitIdx--
 	}
-
 	committedMs := holdbackEndMs
 	if splitIdx < len(tokens) {
-		heldStartMs := segStartMs + int64(math.Round(float64(timestamps[splitIdx])*1000.0))
-		if heldStartMs < holdbackEndMs {
+		if heldStartMs := absTokenMs(segStartMs, timestamps[splitIdx]); heldStartMs < holdbackEndMs {
+			committedMs = heldStartMs
 			if splitIdx > 0 {
-				prevEndMs := segStartMs + int64(math.Round(float64(timestamps[splitIdx-1])*1000.0))
-				committedMs = max(prevEndMs+1, heldStartMs-50)
-				if committedMs > heldStartMs {
-					committedMs = heldStartMs
-				}
-			} else {
-				committedMs = heldStartMs
+				committedMs = min(heldStartMs, max(absTokenMs(segStartMs, timestamps[splitIdx-1])+1, heldStartMs-50))
 			}
 		}
 	}
-	if committedMs < minHeadStart {
-		committedMs = minHeadStart
-	}
-
-	headEndMs := max(minHeadStart+1, committedMs)
-	headCues := buildSegments(tokens[:splitIdx], timestamps[:splitIdx], minHeadStart, headEndMs)
+	committedMs = max(minHeadStart, committedMs)
+	headCues := buildSegments(tokens[:splitIdx], timestamps[:splitIdx], minHeadStart, max(minHeadStart+1, committedMs))
 	var tailCues []Segment
 	if splitIdx < len(tokens) {
 		tailCues = buildSegments(tokens[splitIdx:], timestamps[splitIdx:], committedMs, segEndMs)
@@ -834,73 +494,33 @@ func clipAndSplitLiveResultWithHoldback(
 	return headCues, tailCues, committedMs
 }
 
-// alignOverlapKeepIdx determines where new speech begins in an overlapped
-// decode with reliable per-token timestamps. It aligns trailing content runes
-// of prevText against tokens inside the true shared audio window
-// [segStartMs, overlapEndMs+60ms] so multi-word English overlaps ("to enjoy")
-// and CJK overlaps ("黄城") trim cleanly without ever touching brand-new audio
-// past overlapEndMs (preserving legitimate repetitions like "非常" + "非常非常好").
-// When no reliable suffix alignment exists, it falls back to the timestamp cut
-// at clipStartMs snapped to a word-safe boundary.
-func alignOverlapKeepIdx(
-	tokens []string,
-	timestamps []float32,
-	segStartMs, clipStartMs, overlapEndMs int64,
-	prevText string,
-) int {
-	n := len(tokens)
-	tsKeep := n
-	for i, ts := range timestamps {
-		absMs := segStartMs + int64(math.Round(float64(ts)*1000.0))
-		if absMs >= clipStartMs {
-			tsKeep = i
+func alignOverlapKeepIdx(tokens []string, timestamps []float32, segStartMs, clipStartMs, overlapEndMs int64, prevText string) int {
+	n, tsKeep := len(tokens), findTokenAtMs(timestamps, segStartMs, clipStartMs)
+	for tsKeep < n && tsKeep > 0 && !isWordSafeBoundary(tokens, tsKeep) {
+		if tsKeep+1 < n && isWordSafeBoundary(tokens, tsKeep+1) {
+			tsKeep++
 			break
 		}
+		tsKeep--
 	}
-	if tsKeep < n {
-		for tsKeep > 0 && !isWordSafeBoundary(tokens, tsKeep) {
-			if tsKeep+1 < n && isWordSafeBoundary(tokens, tsKeep+1) {
-				tsKeep++
-				break
-			}
-			tsKeep--
-		}
-	}
-
 	if prevText == "" {
 		return tsKeep
 	}
-	if overlapEndMs < clipStartMs {
-		overlapEndMs = clipStartMs
-	}
-	// Limit alignment strictly to tokens from the shared audio window plus
-	// 1 CTC frame (60ms) of timing tolerance.
-	const ctcToleranceMs = 60
-	overlapLimit := 0
-	for i, ts := range timestamps {
-		absMs := segStartMs + int64(math.Round(float64(ts)*1000.0))
-		if absMs <= overlapEndMs+ctcToleranceMs {
-			overlapLimit = i + 1
-		} else {
-			break
-		}
-	}
+	overlapLimit := findTokenAtMs(timestamps, segStartMs, max(overlapEndMs, clipStartMs)+61)
 	if overlapLimit == 0 {
 		return tsKeep
 	}
 	for overlapLimit < n && !isWordSafeBoundary(tokens, overlapLimit) {
 		overlapLimit++
 	}
-
 	prevRunes, prevStartOK := extractContentRunes(prevText)
 	if len(prevRunes) < 2 {
 		return tsKeep
 	}
 
 	var ovRunes []rune
-	tokStart := make([]int, overlapLimit)
-	tokEnd := make([]int, overlapLimit)
-	for i := 0; i < overlapLimit; i++ {
+	tokStart, tokEnd := make([]int, overlapLimit), make([]int, overlapLimit)
+	for i := range overlapLimit {
 		tokStart[i] = len(ovRunes)
 		for _, r := range strings.ToLower(tokens[i]) {
 			if unicode.IsLetter(r) || unicode.IsDigit(r) {
@@ -910,16 +530,13 @@ func alignOverlapKeepIdx(
 		tokEnd[i] = len(ovRunes)
 	}
 
-	bestLen := 0
-	bestStart := n
-	bestEnd := -1
-	for start := 0; start < overlapLimit; start++ {
+	bestLen, bestStart, bestEnd := 0, n, -1
+	for start := range overlapLimit {
 		if start > 0 {
 			if !isWordSafeBoundary(tokens, start) {
 				continue
 			}
-			prevAbsMs := segStartMs + int64(math.Round(float64(timestamps[start-1])*1000.0))
-			if prevAbsMs >= clipStartMs {
+			if absTokenMs(segStartMs, timestamps[start-1]) >= clipStartMs {
 				break
 			}
 		}
@@ -927,38 +544,17 @@ func alignOverlapKeepIdx(
 			if end < n && !isWordSafeBoundary(tokens, end) {
 				continue
 			}
-			rStart, rEnd := tokStart[start], tokEnd[end-1]
-			matchLen := rEnd - rStart
-			if matchLen < 2 || matchLen > len(prevRunes) {
+			rStart, matchLen := tokStart[start], tokEnd[end-1]-tokStart[start]
+			if matchLen < 2 || matchLen > len(prevRunes) || matchLen < bestLen || (matchLen == bestLen && start >= bestStart) || !prevStartOK[len(prevRunes)-matchLen] {
 				continue
 			}
-			if matchLen < bestLen || (matchLen == bestLen && start >= bestStart) {
-				continue
-			}
-			prevOff := len(prevRunes) - matchLen
-			if !prevStartOK[prevOff] {
-				continue
-			}
-			matched := true
-			for k := 0; k < matchLen; k++ {
-				if prevRunes[prevOff+k] != ovRunes[rStart+k] {
-					matched = false
-					break
-				}
-			}
-			if matched {
-				bestLen = matchLen
-				bestStart = start
-				bestEnd = end
+			if prevOff := len(prevRunes) - matchLen; slices.Equal(prevRunes[prevOff:], ovRunes[rStart:rStart+matchLen]) {
+				bestLen, bestStart, bestEnd = matchLen, start, end
 			}
 		}
 	}
 	if bestEnd > 0 {
-		// Advance past any pure punctuation token immediately trailing the matched overlap.
-		for bestEnd < n {
-			if HasSpeechContent(CleanText(tokens[bestEnd])) {
-				break
-			}
+		for bestEnd < n && !HasSpeechContent(CleanText(tokens[bestEnd])) {
 			bestEnd++
 		}
 		return bestEnd
@@ -966,13 +562,7 @@ func alignOverlapKeepIdx(
 	return tsKeep
 }
 
-// extractContentRunes returns lowercased letter/digit runes along with a
-// parallel slice marking positions that are valid word-start boundaries
-// (always true for non-Latin runes like CJK, and true after non-Latin/digit
-// separators for Latin words).
-func extractContentRunes(s string) ([]rune, []bool) {
-	var runes []rune
-	var startOK []bool
+func extractContentRunes(s string) (runes []rune, startOK []bool) {
 	prevWasLatin := false
 	for _, r := range strings.ToLower(CleanText(s)) {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
@@ -987,97 +577,38 @@ func extractContentRunes(s string) ([]rune, []bool) {
 	return runes, startOK
 }
 
-// dedupOverlapText removes a leading prefix of next that duplicates a trailing
-// suffix of prev (case-insensitive for Latin text, rune-based for CJK).
 func dedupOverlapText(prev, next string) string {
-	prev = CleanText(prev)
-	next = CleanText(next)
+	prev, next = CleanText(prev), CleanText(next)
 	if prev == "" || next == "" {
 		return next
 	}
-	pr := []rune(strings.ToLower(prev))
-	nr := []rune(strings.ToLower(next))
-	origNext := []rune(next)
-	maxCheck := min(len(pr), len(nr))
-	if maxCheck > 40 {
-		maxCheck = 40
-	}
-	for k := maxCheck; k >= 2; k-- {
-		match := true
-		for i := 0; i < k; i++ {
-			if pr[len(pr)-k+i] != nr[i] {
-				match = false
-				break
-			}
-		}
-		if !match {
+	pr, nr, origNext := []rune(strings.ToLower(prev)), []rune(strings.ToLower(next)), []rune(next)
+	for k := min(40, len(pr), len(nr)); k >= 2; k-- {
+		if !slices.Equal(pr[len(pr)-k:], nr[:k]) || (k < len(origNext) && isLatinOrDigit(origNext[k-1]) && isLatinOrDigit(origNext[k])) {
 			continue
 		}
-		// Avoid slicing inside an ASCII/Latin word.
-		if k < len(origNext) && isLatinOrDigit(origNext[k-1]) && isLatinOrDigit(origNext[k]) {
-			continue
-		}
-		rest := strings.TrimLeftFunc(string(origNext[k:]), func(r rune) bool {
+		return CleanText(strings.TrimLeftFunc(string(origNext[k:]), func(r rune) bool {
 			return unicode.IsSpace(r) || r == ',' || r == '，' || r == '、'
-		})
-		return CleanText(rest)
+		}))
 	}
 	return next
 }
 
-func runNativeLive(ctx context.Context, cfg nativeWorkerConfig, stdin io.Reader, stdout io.Writer) error {
-	eng, err := newNativeEngine(ctx, cfg)
-	if err != nil {
-		return err
-	}
-	defer eng.close()
-
-	emit := func(ev workerEvent) error {
-		ev.V = 1
-		ev.Epoch = cfg.Epoch
-		raw, err := json.Marshal(ev)
-		if err != nil {
-			return err
-		}
-		if len(raw)+1 > maxProtocolLineBytes && len(ev.Words) > 0 {
-			ev.Words = nil
-			raw, err = json.Marshal(ev)
-			if err != nil {
-				return err
-			}
-		}
-		raw = append(raw, '\n')
-		_, err = stdout.Write(raw)
-		return err
-	}
-
-	if err := emit(workerEvent{Type: "ready"}); err != nil {
-		return err
-	}
-
-	proc := newLiveStreamProcessor(
-		&nativeLiveVAD{eng: eng},
-		&nativeLiveDecoder{eng: eng},
-		cfg.ForceSegmentSecs,
-		cfg.OverlapMs,
-		cfg.MaxSegmentSecs,
-		emit,
-	)
-
+func runNativeLive(eng *nativeEngine, cfg nativeWorkerConfig, stdin io.Reader, emit func(workerEvent) error) error {
+	ad := &nativeLiveAdapter{eng}
+	proc := newLiveStreamProcessor(ad, ad, cfg.ForceSegmentSecs, cfg.OverlapMs, cfg.MaxSegmentSecs, emit)
 	br := bufio.NewReaderSize(stdin, 64*1024)
 	var hdr [framedHeaderSize]byte
 	var rawBuf []byte
 	var samples []float32
 	for {
-		_, err := io.ReadFull(br, hdr[:])
-		if err != nil {
+		if _, err := io.ReadFull(br, hdr[:]); err != nil {
 			if errors.Is(err, io.EOF) {
 				break
 			}
 			return err
 		}
-		start := binary.LittleEndian.Uint64(hdr[0:8])
-		count := binary.LittleEndian.Uint32(hdr[8:12])
+		start, count := binary.LittleEndian.Uint64(hdr[0:8]), binary.LittleEndian.Uint32(hdr[8:12])
 		if count == 0 {
 			break
 		}
@@ -1088,24 +619,11 @@ func runNativeLive(ctx context.Context, cfg nativeWorkerConfig, stdin io.Reader,
 		if cap(rawBuf) < byteLen {
 			rawBuf = make([]byte, byteLen)
 		}
-		raw := rawBuf[:byteLen]
-		if _, err := io.ReadFull(br, raw); err != nil {
+		if _, err := io.ReadFull(br, rawBuf[:byteLen]); err != nil {
 			return err
 		}
-		if cap(samples) < int(count) {
-			samples = make([]float32, int(count))
-		}
-		samples = samples[:int(count)]
-		valid := true
-		for i := 0; i < int(count); i++ {
-			v := math.Float32frombits(binary.LittleEndian.Uint32(raw[i*4 : i*4+4]))
-			if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
-				valid = false
-				break
-			}
-			samples[i] = v
-		}
-		if !valid {
+		var valid bool
+		if samples, valid = media.LEBytesToFloat32s(samples, rawBuf[:byteLen]); !valid {
 			if err := emit(workerEvent{Type: "gap"}); err != nil {
 				return err
 			}

@@ -21,6 +21,16 @@ const initial: PlaybackTimeSnapshot = {
  */
 export const usePlaybackTime = create<PlaybackTimeState>((set) => ({
   ...initial,
-  setSnapshot: (snap) => set(snap),
+  setSnapshot: (snap) =>
+    set((cur) =>
+      cur.currentTime === snap.currentTime &&
+      cur.duration === snap.duration &&
+      cur.bufferedEnd === snap.bufferedEnd &&
+      cur.playbackRate === snap.playbackRate &&
+      cur.seeking === snap.seeking &&
+      Boolean(cur.buffering) === Boolean(snap.buffering)
+        ? cur
+        : snap,
+    ),
   reset: () => set(initial),
 }));

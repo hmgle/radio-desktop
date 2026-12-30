@@ -5,13 +5,12 @@ package translate
 import (
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 
 	"golang.org/x/sys/cpu"
 )
 
-// cpuSupportsWorkerSIMD probes actual runtime ISA support required by the
-// fxtranslate gemmology SIMD kernel (AVX2 on amd64, i8mm on arm64).
 func cpuSupportsWorkerSIMD() bool {
 	switch runtime.GOARCH {
 	case "amd64":
@@ -21,26 +20,13 @@ func cpuSupportsWorkerSIMD() bool {
 			return true
 		}
 		if runtime.GOOS == "linux" {
-			return linuxCPUInfoHasFeature("i8mm")
-		}
-		return false
-	default:
-		return false
-	}
-}
-
-func linuxCPUInfoHasFeature(flag string) bool {
-	data, err := os.ReadFile("/proc/cpuinfo")
-	if err != nil {
-		return false
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if !strings.HasPrefix(line, "Features") {
-			continue
-		}
-		for _, field := range strings.Fields(line) {
-			if field == flag {
-				return true
+			data, err := os.ReadFile("/proc/cpuinfo")
+			if err == nil {
+				for _, line := range strings.Split(string(data), "\n") {
+					if strings.HasPrefix(line, "Features") && slices.Contains(strings.Fields(line), "i8mm") {
+						return true
+					}
+				}
 			}
 		}
 	}

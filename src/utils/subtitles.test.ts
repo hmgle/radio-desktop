@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   clampSubtitleFontSize,
+  composeCaptionAt,
   computeCueKey,
   isLocalAudioId,
   isSpeechSetupError,
@@ -11,6 +12,8 @@ import {
   SubtitleIndex,
   subtitleTextStyle,
 } from "./subtitles";
+import { deriveCaptionSnapshot } from "../hooks/useCaptionModel";
+import { resolveOverlayCue } from "../overlay/clock";
 
 describe("SubtitleIndex", () => {
   it("handles empty cues", () => {
@@ -235,5 +238,71 @@ describe("translation cue key parity & display fallback", () => {
     expect(isLocalAudioId("local:abc123")).toBe(true);
     expect(isLocalAudioId("ep-1")).toBe(false);
     expect(isLocalAudioId(undefined)).toBe(false);
+  });
+});
+
+describe("composeCaptionAt unified caption composition", () => {
+  const cues = [
+    { startMs: 1000, endMs: 4000, text: "First" },
+    { startMs: 3000, endMs: 6000, text: "Second" },
+    { startMs: 8000, endMs: 10000, text: "Third" },
+  ];
+  const translated = ["第一", "", "第三"];
+
+  it("merges overlapping cues with partial translations and matches main window & overlay semantics", () => {
+    const idx = new SubtitleIndex(cues);
+    const entries: Record<string, string> = {
+      [computeCueKey(cues[0]!)]: translated[0]!,
+      [computeCueKey(cues[2]!)]: translated[2]!,
+    };
+
+    for (const mode of ["off", "bilingual", "translated"] as const) {
+      for (const posMs of [500, 2000, 3500, 7000, 9000, 12000]) {
+        const composed = composeCaptionAt(cues, idx, posMs, mode, (_c, i) => translated[i]);
+        const mainSnap = deriveCaptionSnapshot(cues, posMs, {
+          episodeId: "ep-1",
+          loading: false,
+          error: "",
+          job: null,
+          index: idx,
+          translationMode: mode,
+          translationEntries: entries,
+        });
+        const overlaySnap = resolveOverlayCue(cues, idx, posMs, mode, translated);
+
+        expect(mainSnap.primaryText).toBe(composed.primaryText);
+        expect(mainSnap.primarySubText).toBe(composed.primarySubText);
+        expect(mainSnap.secondaryPrevText).toBe(composed.secondaryPrevText);
+        expect(mainSnap.secondaryNextText).toBe(composed.secondaryNextText);
+        expect(mainSnap.isActiveCue).toBe(composed.isActive);
+        expect(mainSnap.activeCue).toBe(composed.activeCue);
+        expect(mainSnap.showingOriginal).toBe(composed.showingOriginal);
+
+        expect(overlaySnap.primaryText).toBe(composed.primaryText);
+        expect(overlaySnap.primarySubText).toBe(composed.primarySubText);
+        expect(overlaySnap.secondaryPrevText).toBe(composed.secondaryPrevText);
+        expect(overlaySnap.secondaryNextText).toBe(composed.secondaryNextText);
+        expect(overlaySnap.isActive).toBe(composed.isActive);
+        expect(overlaySnap.activeCue).toBe(composed.activeCue);
+        expect(overlaySnap.showingOriginal).toBe(composed.showingOriginal);
+      }
+    }
+
+    // Overlapping cues at 3500ms with partial translation in bilingual mode:
+    const overlap = composeCaptionAt(cues, idx, 3500, "bilingual", (_c, i) => translated[i]);
+    expect(overlap.activeIndices).toEqual([0, 1]);
+    expect(overlap.activeCue).toBeNull();
+    expect(overlap.primaryText).toBe("First · Second");
+    expect(overlap.primarySubText).toBe("第一 · Second");
+    expect(overlap.prevIndex).toBe(-1);
+    expect(overlap.nextIndex).toBe(2);
+    expect(overlap.secondaryNextText).toBe("Third");
+
+    // Translated mode replaces secondary neighbor text when available.
+    const overlapTr = composeCaptionAt(cues, idx, 3500, "translated", (_c, i) => translated[i]);
+    expect(overlapTr.primaryText).toBe("第一 · Second");
+    expect(overlapTr.primarySubText).toBe("");
+    expect(overlapTr.secondaryNextText).toBe("第三");
+    expect(overlapTr.showingOriginal).toBe(false);
   });
 });

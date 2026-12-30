@@ -1,0 +1,282 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { messages as m } from "../locales";
+import type { StorageCleanupResult } from "../mygo";
+import { useSettings } from "../settings";
+import { useRadio } from "../store";
+import { usePlaybackTime } from "../stores/playbackTime";
+import { usePodcast } from "../stores/podcast";
+import type { TranslationDisplayMode } from "../utils/subtitles";
+import { Modal } from "./Dialogs";
+import { EqBars, RadioIcon } from "./ui";
+import { formatBytes, formatDurationMs, formatTimeSec, resolveScrubberSeekSec } from "./podcast/format";
+
+export function cleanupFeedback(res: StorageCleanupResult): string {
+  if (res.removedCount === 0 && res.freedBytes === 0) return m.storageCleanupNothing();
+  return res.skippedActive > 0
+    ? m.storageCleanupDoneWithSkipped(res.removedCount, formatBytes(res.freedBytes), res.skippedActive)
+    : m.storageCleanupDone(res.removedCount, formatBytes(res.freedBytes));
+}
+
+export const CLS = {
+  btnPrimary: "rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40",
+  btnSecondary: "rounded-lg border border-neutral-300 px-2.5 py-1 text-xs font-medium hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800",
+  btnGhost: "rounded-lg px-2 py-1 text-xs font-medium text-neutral-600 hover:bg-neutral-200/70 dark:text-neutral-300 dark:hover:bg-neutral-800",
+  btnDanger: "rounded-lg bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-50",
+  btnDangerSoft: "rounded-lg bg-red-500/12 px-2.5 py-1 text-xs font-medium text-red-600 hover:bg-red-500/20 disabled:opacity-40 dark:text-red-400",
+  card: "rounded-xl border border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900",
+  cardLg: "rounded-2xl border border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900",
+  input: "h-8 rounded-lg border border-neutral-300 bg-white px-2.5 text-xs outline-none transition-colors focus:border-[var(--accent)] dark:border-neutral-700 dark:bg-neutral-800",
+  inputMd: "h-9 w-full rounded-lg border border-neutral-300 bg-white px-2.5 text-sm outline-none transition-colors focus:border-[var(--accent)] dark:border-neutral-700 dark:bg-neutral-800",
+  select: "rounded-lg border border-neutral-300 bg-white px-2 py-1 text-xs outline-none dark:border-neutral-700 dark:bg-neutral-800",
+  badge: "rounded-md bg-neutral-200/70 px-2 py-0.5 text-[11px] text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300",
+  muted: "text-xs text-neutral-500 dark:text-neutral-400",
+  sectionTitle: "mb-2.5 text-xs font-semibold uppercase tracking-wide text-neutral-500 dark:text-neutral-400",
+} as const;
+
+let pendingSettingsSection: string | null = null;
+let unsubscribeSettingsClose: (() => void) | null = null;
+const settingsSectionListeners = new Set<() => void>();
+
+function clearPendingSettingsSection() {
+  pendingSettingsSection = null;
+  unsubscribeSettingsClose?.();
+  unsubscribeSettingsClose = null;
+}
+
+export function consumePendingSettingsSection(): string | null {
+  const sectionId = pendingSettingsSection;
+  clearPendingSettingsSection();
+  return sectionId;
+}
+
+export function subscribePendingSettingsSection(listener: () => void): () => void {
+  settingsSectionListeners.add(listener);
+  return () => { settingsSectionListeners.delete(listener); };
+}
+
+export function openSettingsSection(sectionId: string) {
+  useRadio.getState().openSettings(true);
+  const el = typeof document !== "undefined" ? document.getElementById(sectionId) : null;
+  if (el) {
+    clearPendingSettingsSection();
+    el.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    return;
+  }
+  clearPendingSettingsSection();
+  pendingSettingsSection = sectionId;
+  unsubscribeSettingsClose = useRadio.subscribe((s) => {
+    if (!s.settingsOpen) clearPendingSettingsSection();
+  });
+  for (const listener of settingsSectionListeners) listener();
+}
+
+export function useMounted() {
+  const mounted = useRef(true);
+  useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  return mounted;
+}
+
+export function useFlashFlag(ms = 2500): [boolean, () => void] {
+  const [on, setOn] = useState(false);
+  useEffect(() => { if (!on) return; const t = setTimeout(() => setOn(false), ms); return () => clearTimeout(t); }, [on, ms]);
+  return [on, () => setOn(true)];
+}
+
+export const CloseIcon = ({ className = "h-4 w-4" }: { className?: string }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={className} aria-hidden="true">
+    <path d="M6 6l12 12M18 6L6 18" strokeLinecap="round" />
+  </svg>
+);
+
+export const PlayPauseIcon = ({ playing, className = "h-5 w-5" }: { playing: boolean; className?: string }) => (
+  <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+    {playing ? <><rect x="6" y="5" width="4" height="14" rx="1" /><rect x="14" y="5" width="4" height="14" rx="1" /></> : <path d="M8 5.5v13a.6.6 0 0 0 .92.5l10.2-6.5a.6.6 0 0 0 0-1L8.92 5A.6.6 0 0 0 8 5.5z" />}
+  </svg>
+);
+
+export const StopIcon = ({ className = "h-4 w-4" }: { className?: string }) => (
+  <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2" /></svg>
+);
+
+export const PodcastGlyph = ({ className = "h-5 w-5" }: { className?: string }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" className={className} aria-hidden="true">
+    <circle cx="12" cy="11" r="2" fill="currentColor" />
+    <path d="M8.5 14.5a5 5 0 1 1 7 0M5.5 17.5a9 9 0 1 1 13 0" strokeLinecap="round" />
+    <path d="M10.5 21h3l-.7-6h-1.6l-.7 6z" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+export function MediaCover({
+  sources, isPodcast = false, playing = false, className = "", imgClassName = "h-full w-full object-cover", iconClassName = "h-5 w-5", loading,
+}: {
+  sources: (string | undefined | null)[]; isPodcast?: boolean; playing?: boolean; className?: string; imgClassName?: string; iconClassName?: string; loading?: "lazy" | "eager";
+}) {
+  const [failed, setFailed] = useState<string[]>([]);
+  const sig = sources.filter(Boolean).join("\n");
+  useEffect(() => setFailed([]), [sig]);
+  const src = sources.find((u): u is string => Boolean(u) && !failed.includes(u!));
+  return (
+    <div className={className}>
+      {src ? (
+        <img key={src} src={src} alt="" loading={loading} decoding={loading === "lazy" ? "async" : undefined} onError={() => setFailed((p) => [...p, src])} className={imgClassName} />
+      ) : isPodcast ? <PodcastGlyph className={iconClassName} /> : <RadioIcon className={iconClassName} />}
+      {playing && (
+        <span className="absolute inset-x-0 bottom-0 flex h-3.5 items-end justify-center gap-[2px] bg-gradient-to-t from-black/60 to-transparent pb-0.5"><EqBars compact /></span>
+      )}
+    </div>
+  );
+}
+
+export function PodcastScrubber({ variant, episodeDurationMs, seekPodcast }: { variant: "bar" | "detail" | "zen"; episodeDurationMs?: number; seekPodcast: (seconds: number) => void }) {
+  const { currentTime, duration } = usePlaybackTime(useShallow((s) => ({ currentTime: s.currentTime, duration: s.duration })));
+  const [dragging, setDragging] = useState<number | null>(null);
+  const pointer = useRef<number | null>(null);
+  const max = duration > 0 ? duration : Math.max(currentTime, (episodeDurationMs || 0) / 1000, 1);
+  const value = dragging !== null ? dragging : Math.min(max, currentTime);
+  const commit = () => { if (dragging !== null) { seekPodcast(resolveScrubberSeekSec(dragging, duration)); setDragging(null); } };
+  const cancelDrag = () => { pointer.current = null; setDragging(null); };
+  const endLabel = duration > 0 ? formatTimeSec(duration) : variant === "detail" ? formatDurationMs(episodeDurationMs) || "--:--" : "--:--";
+
+  const rangeProps = variant === "zen"
+    ? {
+        onPointerDown: (e: React.PointerEvent<HTMLInputElement>) => { if (e.button === 0) { pointer.current = e.pointerId; e.currentTarget.setPointerCapture?.(e.pointerId); } },
+        onChange: (e: React.ChangeEvent<HTMLInputElement>) => { const v = e.currentTarget.valueAsNumber; if (pointer.current === null) seekPodcast(resolveScrubberSeekSec(v, duration)); else setDragging(v); },
+        onPointerUp: (e: React.PointerEvent<HTMLInputElement>) => { if (pointer.current === e.pointerId) { if (dragging !== null) seekPodcast(resolveScrubberSeekSec(dragging, duration)); cancelDrag(); } },
+        onPointerCancel: cancelDrag, onLostPointerCapture: cancelDrag, onBlur: cancelDrag,
+      }
+    : { onChange: (e: React.ChangeEvent<HTMLInputElement>) => setDragging(Number(e.target.value)), onMouseUp: commit, onKeyUp: commit, onTouchEnd: commit };
+
+  const inputEl = (cls: string) => (
+    <input type="range" aria-label={m.podcastEpisodeDetails()} min={0} max={max} step={1} value={Math.min(max, value)} {...rangeProps} className={cls} />
+  );
+
+  if (variant === "detail") {
+    return (
+      <div className="w-full space-y-1">
+        {inputEl("h-1.5 w-full cursor-pointer appearance-none rounded-full bg-neutral-300 accent-[var(--accent)] dark:bg-neutral-700")}
+        <div className="flex justify-between text-[11px] tabular-nums text-neutral-500 dark:text-neutral-400">
+          <span>{formatTimeSec(value)}</span><span>{endLabel}</span>
+        </div>
+      </div>
+    );
+  }
+  const isZen = variant === "zen";
+  return (
+    <div className={isZen ? "flex items-center gap-3 text-xs tabular-nums text-white/70" : "flex w-full items-center gap-2 px-4 pt-1"}>
+      <span className={isZen ? undefined : "w-11 text-right text-[10px] tabular-nums text-neutral-500 dark:text-neutral-400"}>{formatTimeSec(value)}</span>
+      {inputEl(isZen ? "h-1.5 flex-1 cursor-pointer accent-[var(--accent)]" : "h-1 min-w-0 flex-1 cursor-pointer appearance-none rounded-full bg-neutral-300 accent-[var(--accent)] dark:bg-neutral-700")}
+      <span className={isZen ? undefined : "w-11 text-[10px] tabular-nums text-neutral-500 dark:text-neutral-400"}>{endLabel}</span>
+    </div>
+  );
+}
+
+export function TranslationControls({
+  mode, direction, showDirection = false, episodeId, variant = "surface",
+}: {
+  mode: TranslationDisplayMode; direction?: string; showDirection?: boolean; episodeId?: string; variant?: "surface" | "dark" | "compact";
+}) {
+  const selectCls = variant === "dark"
+    ? "rounded-lg bg-white/10 px-2 py-1 text-white outline-none hover:bg-white/20"
+    : variant === "compact"
+      ? "rounded-lg border border-neutral-300 bg-white px-1.5 py-1 text-xs text-neutral-700 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200"
+      : "rounded-lg border border-neutral-300 bg-white px-2 py-1 text-[11px] dark:border-neutral-700 dark:bg-neutral-800";
+  const optCls = variant === "dark" ? "bg-neutral-900 text-white" : undefined;
+  return (
+    <>
+      <select
+        aria-label={m.translationMode()}
+        value={mode}
+        onChange={(e) => {
+          const next = e.target.value;
+          void useSettings.getState().update({ subtitleTranslationMode: next });
+          if (next === "off" && episodeId) void usePodcast.getState().cancelTranslation(episodeId);
+        }}
+        className={selectCls}
+      >
+        <option value="off" className={optCls}>{m.translationModeOff()}</option>
+        <option value="bilingual" className={optCls}>{m.translationModeBilingual()}</option>
+        <option value="translated" className={optCls}>{m.translationModeTranslated()}</option>
+      </select>
+      {showDirection && mode !== "off" && (
+        <select aria-label={m.translationDirection()} value={direction || "auto"} onChange={(e) => void useSettings.getState().update({ subtitleTranslationDirection: e.target.value })} className={selectCls}>
+          <option value="auto" className={optCls}>{m.translationDirAuto()}</option>
+          <option value="en-zh" className={optCls}>{m.translationDirEnZh()}</option>
+          <option value="zh-en" className={optCls}>{m.translationDirZhEn()}</option>
+        </select>
+      )}
+    </>
+  );
+}
+
+export function ConfirmModal({
+  title, message, confirmLabel, busyLabel, busy = false, danger = true, onConfirm, onClose,
+}: {
+  title: string; message: string; confirmLabel: string; busyLabel?: string; busy?: boolean; danger?: boolean; onConfirm: () => void | Promise<void>; onClose: () => void;
+}) {
+  return (
+    <Modal title={title} onClose={() => !busy && onClose()}>
+      <div className="space-y-4">
+        <p className="text-xs leading-relaxed text-neutral-600 dark:text-neutral-300">{message}</p>
+        <div className="flex justify-end gap-2">
+          <button type="button" disabled={busy} onClick={onClose} className="rounded-lg px-3 py-1.5 text-xs text-neutral-600 hover:bg-neutral-100 disabled:opacity-50 dark:text-neutral-300 dark:hover:bg-neutral-800">{m.cancel()}</button>
+          <button type="button" disabled={busy} onClick={() => void onConfirm()} className={danger ? CLS.btnDanger : CLS.btnPrimary}>{busy && busyLabel ? busyLabel : confirmLabel}</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+export function InlineConfirm({ message, confirmLabel, busy = false, onConfirm, onCancel, className = "" }: { message?: string; confirmLabel: string; busy?: boolean; onConfirm: () => void | Promise<void>; onCancel: () => void; className?: string }) {
+  return (
+    <div className={`flex flex-wrap items-center gap-1.5 text-xs ${className}`}>
+      {message && <span className="text-neutral-600 dark:text-neutral-300">{message}</span>}
+      <button type="button" disabled={busy} onClick={() => void onConfirm()} className="rounded-lg bg-red-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-50">{confirmLabel}</button>
+      <button type="button" disabled={busy} onClick={onCancel} className="rounded-lg border border-neutral-300 px-2 py-1 text-xs hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:hover:bg-neutral-800">{m.cancel()}</button>
+    </div>
+  );
+}
+
+export const SkeletonList = ({ count = 4, heightClass = "h-16" }: { count?: number; heightClass?: string }) => (
+  <div className="space-y-2">{Array.from({ length: count }).map((_, i) => <div key={i} className={`${heightClass} animate-pulse rounded-xl bg-neutral-200/70 dark:bg-neutral-800/60`} />)}</div>
+);
+
+export function EpisodeFilterBar({
+  query, onQueryChange, placeholder = m.podcastSearchEpisodes(), searchType, dataSearchInput = true,
+  status, onStatusChange, sort, onSortChange, sortOptions, downloadedOnly, onDownloadedOnlyChange,
+  extraBeforeStatus, rightSlot, className = "",
+}: {
+  query: string; onQueryChange: (q: string) => void; placeholder?: string; searchType?: "search" | "text"; dataSearchInput?: boolean;
+  status?: string; onStatusChange?: (v: string) => void; sort?: string; onSortChange?: (v: string) => void;
+  sortOptions?: readonly { value: string; label: string }[]; downloadedOnly?: boolean; onDownloadedOnlyChange?: (v: boolean) => void;
+  extraBeforeStatus?: React.ReactNode; rightSlot?: React.ReactNode; className?: string;
+}) {
+  const defaultSorts = [{ value: "newest", label: m.podcastSortNewest() }, { value: "oldest", label: m.podcastSortOldest() }, { value: "title", label: m.podcastSortTitle() }];
+  const selCls = "h-8 rounded-lg border border-neutral-300 bg-white px-2 text-xs dark:border-neutral-700 dark:bg-neutral-900";
+  return (
+    <div className={`flex flex-wrap items-center gap-2 ${className}`}>
+      <input type={searchType} data-search-input={dataSearchInput ? "true" : undefined} value={query} onChange={(e) => onQueryChange(e.target.value)} placeholder={placeholder} aria-label={placeholder} className="h-8 min-w-44 flex-1 rounded-lg border border-neutral-300 bg-white px-2.5 text-xs outline-none focus:border-[var(--accent)] dark:border-neutral-700 dark:bg-neutral-900" />
+      {extraBeforeStatus}
+      {status !== undefined && onStatusChange && (
+        <select aria-label={m.podcastStatusAll()} value={status} onChange={(e) => onStatusChange(e.target.value)} className={selCls}>
+          <option value="all">{m.podcastStatusAll()}</option>
+          <option value="unplayed">{m.podcastStatusUnplayed()}</option>
+          <option value="progress">{m.podcastStatusInProgress()}</option>
+          <option value="played">{m.podcastStatusPlayed()}</option>
+        </select>
+      )}
+      {sort !== undefined && onSortChange && (
+        <select aria-label={sortOptions ? m.podcastSortNewest() : m.sortOrder()} value={sort} onChange={(e) => onSortChange(e.target.value)} className={selCls}>
+          {(sortOptions ?? defaultSorts).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+        </select>
+      )}
+      {downloadedOnly !== undefined && onDownloadedOnlyChange && (
+        <label className="flex cursor-pointer items-center gap-1.5 text-xs text-neutral-600 dark:text-neutral-300">
+          <input type="checkbox" checked={downloadedOnly} onChange={(e) => onDownloadedOnlyChange(e.target.checked)} className="accent-[var(--accent)]" />
+          {m.podcastDownloadedOnly()}
+        </label>
+      )}
+      {rightSlot}
+    </div>
+  );
+}
