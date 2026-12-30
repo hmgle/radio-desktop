@@ -275,7 +275,7 @@ func (b *serviceControlBackend) PlaybackCommand(ctx context.Context, method stri
 	if err != nil {
 		return control.PlaybackCommandResult{}, err
 	}
-	return control.PlaybackCommandResult{resp.Accepted, resp.RequestID, resp.Status}, nil
+	return control.PlaybackCommandResult{Accepted: resp.Accepted, RequestID: resp.RequestID, Status: resp.Status}, nil
 }
 
 type errRule struct {
@@ -327,7 +327,7 @@ func notFoundErr(err error, msg string) error {
 
 func toStationSummary(st model.Station) control.StationSummary {
 	return control.StationSummary{
-		st.StationUUID, st.Name, st.Country, st.CountryCode, st.Language, st.TagList(), st.Codec, int(st.Bitrate), st.Favorite, st.Custom,
+		StationUUID: st.StationUUID, Name: st.Name, Country: st.Country, CountryCode: st.CountryCode, Language: st.Language, Tags: st.TagList(), Codec: st.Codec, Bitrate: int(st.Bitrate), Favorite: st.Favorite, Custom: st.Custom,
 	}
 }
 func publicEpisodeTitle(ep model.PodcastEpisode, dlURL string) string {
@@ -375,9 +375,9 @@ func (s *Service) episodeSummaries(ctx context.Context, episodes []model.Podcast
 func toEpisodeSummary(ep model.PodcastEpisodeDetail, cfg model.PodcastShowSettings, global Settings) control.EpisodeSummary {
 	rate, start, _ := playbackDefaults(ep, cfg, global, false, nil)
 	return control.EpisodeSummary{
-		rate, start, cfg.SkipIntro, ep.ID, ep.FeedID, publicEpisodeTitle(ep.PodcastEpisode, ""),
-		safeText(ep.FeedTitle, 256), safeText(ep.FeedAuthor, 192), safeText(ep.Published, 64),
-		ep.EffectiveDurationMs(), ep.PositionMs, ep.Completed, ep.Saved, ep.Queued, ep.DownloadState, ep.OfflineAvailable,
+		EffectiveRate: rate, EffectiveStartMs: start, SkipIntroSec: cfg.SkipIntro, ID: ep.ID, FeedID: ep.FeedID, Title: publicEpisodeTitle(ep.PodcastEpisode, ""),
+		FeedTitle: safeText(ep.FeedTitle, 256), FeedAuthor: safeText(ep.FeedAuthor, 192), Published: safeText(ep.Published, 64),
+		DurationMs: ep.EffectiveDurationMs(), PositionMs: ep.PositionMs, Completed: ep.Completed, Saved: ep.Saved, Queued: ep.Queued, DownloadState: ep.DownloadState, OfflineAvailable: ep.OfflineAvailable,
 	}
 }
 func buildDownloadSummary(ep model.PodcastEpisodeDetail, state string, bytes, total, bps int64, offline bool, dlURL, errStr string) control.DownloadSummary {
@@ -385,8 +385,8 @@ func buildDownloadSummary(ep model.PodcastEpisodeDetail, state string, bytes, to
 		state = "none"
 	}
 	return control.DownloadSummary{
-		ep.ID, ep.FeedID, publicEpisodeTitle(ep.PodcastEpisode, dlURL), safeText(ep.FeedTitle, 256),
-		state, bytes, total, bps, offline, control.SanitizeDownloadError(errStr),
+		EpisodeID: ep.ID, FeedID: ep.FeedID, Title: publicEpisodeTitle(ep.PodcastEpisode, dlURL), FeedTitle: safeText(ep.FeedTitle, 256),
+		State: state, Bytes: bytes, TotalBytes: total, BytesPerSecond: bps, OfflineAvailable: offline, Error: control.SanitizeDownloadError(errStr),
 	}
 }
 func toDownloadSummaryFromDetail(ep model.PodcastEpisodeDetail) control.DownloadSummary {
@@ -557,7 +557,7 @@ func (s *Service) controlPlay(ctx context.Context, method string, raw json.RawMe
 	if err != nil {
 		return control.PlaybackCommandResult{}, pick(method == "stations.play", err, episodePlaybackError(err))
 	}
-	return control.PlaybackCommandResult{resp.Accepted, resp.RequestID, resp.Status}, nil
+	return control.PlaybackCommandResult{Accepted: resp.Accepted, RequestID: resp.RequestID, Status: resp.Status}, nil
 }
 
 func (s *Service) requireStationExists(rawUUID string) (string, error) {
@@ -579,7 +579,7 @@ func (s *Service) controlFavoriteMutation(ctx context.Context, method string, ra
 		}
 		wantFav := method == "favorites.add"
 		err = s.callFrontendOrFallback(ctx, ControlFrontendRequest{Method: method, StationUUID: uuid}, func() error { return s.setFavorite(uuid, wantFav) })
-		return control.FavoriteMutationResult{uuid, wantFav}, err
+		return control.FavoriteMutationResult{StationUUID: uuid, Favorite: wantFav}, err
 	})
 }
 
@@ -613,7 +613,7 @@ func (s *Service) controlQueueMutation(ctx context.Context, method string, raw j
 			return nil, err
 		}
 		total, err := s.store.PodcastQueueCount()
-		return control.QueueMutationResult{epID, strings.TrimPrefix(method, "queue."), total}, err
+		return control.QueueMutationResult{EpisodeID: epID, Action: strings.TrimPrefix(method, "queue."), Total: total}, err
 	})
 }
 
@@ -700,7 +700,7 @@ func (s *Service) controlDownloads(ctx context.Context, method string, raw json.
 			if err != nil {
 				return nil, mapDownloadControlError(s, epID, err)
 			}
-			return control.DownloadMutationResult{epID, outcome.Action, outcome.Changed, toDownloadSummaryFromRecord(ep, outcome.Download)}, nil
+			return control.DownloadMutationResult{EpisodeID: epID, Action: outcome.Action, Changed: outcome.Changed, Download: toDownloadSummaryFromRecord(ep, outcome.Download)}, nil
 		})
 	}
 }

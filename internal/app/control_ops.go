@@ -155,7 +155,7 @@ func (s *Service) controlSleep(ctx context.Context, method string, raw json.RawM
 		if err != nil {
 			return nil, mapControlError(err, sleepSetErrRules, control.CodeInvalidArgument, "invalid sleep timer settings")
 		}
-		return control.SleepMutationResult{"set", true, toSleepTimerStatus(st, time.Now())}, nil
+		return control.SleepMutationResult{Action: "set", Changed: true, Timer: toSleepTimerStatus(st, time.Now())}, nil
 	case *control.SleepCancelParams:
 		st, changed, err := s.cancelSleepTimer(p.ExpectedGeneration)
 		if err != nil {
@@ -164,7 +164,7 @@ func (s *Service) controlSleep(ctx context.Context, method string, raw json.RawM
 			}
 			return nil, pick(errors.Is(err, context.Canceled), error(control.NewError(control.CodeNotRunning, "Radio Desktop is shutting down")), err)
 		}
-		return control.SleepMutationResult{pick(changed, "canceled", "already_off"), changed, toSleepTimerStatus(st, time.Now())}, nil
+		return control.SleepMutationResult{Action: pick(changed, "canceled", "already_off"), Changed: changed, Timer: toSleepTimerStatus(st, time.Now())}, nil
 	}
 	return nil, control.NewError(control.CodeUnsupported, "unsupported sleep method")
 }
@@ -174,7 +174,7 @@ func speechControlError(err error) *control.APIError {
 }
 func speechTaskResult(p speech.TaskProgress, err error) control.SpeechTask {
 	stage := orStr(p.Stage, "idle")
-	return control.SpeechTask{p.TaskID, p.Revision, p.Kind, p.ModelID, p.Running, stage, p.DoneBytes, p.TotalBytes, pick(stage == "failed", speechControlError(err).Code, "")}
+	return control.SpeechTask{TaskID: p.TaskID, Revision: p.Revision, Kind: p.Kind, ModelID: p.ModelID, Running: p.Running, Stage: stage, DoneBytes: p.DoneBytes, TotalBytes: p.TotalBytes, ErrorCode: pick(stage == "failed", speechControlError(err).Code, "")}
 }
 
 func (s *Service) controlSpeech(ctx context.Context, method string, raw json.RawMessage) (any, error) {
@@ -215,7 +215,7 @@ func (s *Service) controlSpeech(ctx context.Context, method string, raw json.Raw
 }
 
 func speechStatus(r speech.DoctorReport) control.SpeechStatus {
-	return control.SpeechStatus{r.Platform, r.PlatformSupported, r.FfmpegOK, r.RuntimeOK, r.RuntimeUnchecked, pick(speech.ValidateModel(r.ModelID) == nil, r.ModelID, ""), r.ModelOK, r.Ready}
+	return control.SpeechStatus{Platform: r.Platform, PlatformSupported: r.PlatformSupported, FfmpegOK: r.FfmpegOK, RuntimeOK: r.RuntimeOK, RuntimeUnchecked: r.RuntimeUnchecked, ModelID: pick(speech.ValidateModel(r.ModelID) == nil, r.ModelID, ""), ModelOK: r.ModelOK, Ready: r.Ready}
 }
 func (s *Service) transcriptAvailability(ep model.PodcastEpisode) control.TranscriptAvailability {
 	out := control.TranscriptAvailability{TranscriptCoverage: "none", HasFeedTranscript: podcast.HasFeedTranscript(ep)}
@@ -256,9 +256,9 @@ func (s *Service) controlTranscription(ctx context.Context, method string, raw j
 		}
 		items := make([]control.SpeechModel, len(rows))
 		for i, r := range rows {
-			items[i] = control.SpeechModel{r.ID, r.Present, r.Bytes, r.Languages}
+			items[i] = control.SpeechModel{ID: r.ID, Present: r.Present, Bytes: r.Bytes, Languages: r.Languages}
 		}
-		return control.SpeechModels{items}, nil
+		return control.SpeechModels{Items: items}, nil
 	}
 	return ctrlStrict(raw, func(p control.EpisodeParams) (any, error) {
 		ep, err := s.subscribedEpisode(ctx, p.EpisodeID)

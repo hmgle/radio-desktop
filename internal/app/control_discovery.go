@@ -148,7 +148,7 @@ func (s *Service) searchDirectory(ctx context.Context, q, country string, limit 
 	if err != nil {
 		return nil, err
 	}
-	out := control.DirectoryResult{res.Country, append([]string{}, res.Warnings...), len(res.Warnings) > 0, []control.DirectoryShow{}, []control.DirectoryEpisode{}}
+	out := control.DirectoryResult{Country: res.Country, Warnings: append([]string{}, res.Warnings...), PartialFailure: len(res.Warnings) > 0, Shows: []control.DirectoryShow{}, Episodes: []control.DirectoryEpisode{}}
 	for _, v := range res.Shows[:min(limit, len(res.Shows))] {
 		out.Shows = append(out.Shows, show(v))
 	}
@@ -304,7 +304,7 @@ func (s *Service) subscribePreview(ctx context.Context, e discoveryEntry) (any, 
 	if err != nil {
 		return nil, err
 	}
-	return control.SubscriptionResult{action, changed, feed.ID, summary.Subscribed, summary.InitialSyncPending, summary}, nil
+	return control.SubscriptionResult{Action: action, Changed: changed, FeedID: feed.ID, Subscribed: summary.Subscribed, InitialSyncPending: summary.InitialSyncPending, Feed: summary}, nil
 }
 
 func (s *Service) directoryShowBuilder(country string) (func(model.PodcastDirectoryItem) control.DirectoryShow, error) {

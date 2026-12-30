@@ -172,15 +172,15 @@ func (s *Service) controlLibrary(ctx context.Context, method string, raw json.Ra
 				return nil, err
 			}
 			out := control.EpisodeDetail{
-				s.transcriptAvailability(ep.PodcastEpisode), toEpisodeSummary(ep, cfg, s.GetSettings()),
-				safeText(ep.Description, 8192), []control.Chapter{}, false, ep.ChaptersURL != "",
+				TranscriptAvailability: s.transcriptAvailability(ep.PodcastEpisode), EpisodeSummary: toEpisodeSummary(ep, cfg, s.GetSettings()),
+				Description: safeText(ep.Description, 8192), Chapters: []control.Chapter{}, ChaptersTruncated: false, HasRemoteChapters: ep.ChaptersURL != "",
 			}
 			for _, ch := range ep.Chapters {
 				if len(out.Chapters) >= 100 {
 					out.ChaptersTruncated = true
 					break
 				}
-				out.Chapters = append(out.Chapters, control.Chapter{safeText(ch.Title, 256), ch.PositionMs})
+				out.Chapters = append(out.Chapters, control.Chapter{Title: safeText(ch.Title, 256), PositionMs: ch.PositionMs})
 			}
 			return out, nil
 		})
@@ -256,7 +256,7 @@ func (s *Service) controlLibraryOp(ctx context.Context, method string, raw json.
 				s.uiChanged()
 			}
 		}
-		return control.EpisodeSaveResult{epID, *p.Saved, changed}, nil
+		return control.EpisodeSaveResult{EpisodeID: epID, Saved: *p.Saved, Changed: changed}, nil
 	case *control.EpisodeMarkParams:
 		report, err := s.store.MarkPodcastEpisodesWithReport(ctx, p.EpisodeIDs, *p.Played)
 		if err != nil {
@@ -269,7 +269,7 @@ func (s *Service) controlLibraryOp(ctx context.Context, method string, raw json.
 				s.podcastMgr.Wake()
 			}
 		}
-		return control.EpisodeMarkResult{*p.Played, report.Requested, report.Updated, report.Updated > 0, report.MissingIDs}, nil
+		return control.EpisodeMarkResult{Played: *p.Played, Requested: report.Requested, Updated: report.Updated, Changed: report.Updated > 0, MissingIDs: report.MissingIDs}, nil
 	case *control.EpisodeDismissInboxParams:
 		report, err := s.store.DismissPodcastInboxBatch(ctx, p.EpisodeIDs)
 		if err != nil {
@@ -278,7 +278,7 @@ func (s *Service) controlLibraryOp(ctx context.Context, method string, raw json.
 		if report.Dismissed > 0 {
 			_ = EventPodcastChanged.Broadcast("episodes")
 		}
-		return control.EpisodeDismissInboxResult{report.Requested, report.Dismissed, report.Dismissed > 0, report.MissingIDs}, nil
+		return control.EpisodeDismissInboxResult{Requested: report.Requested, Dismissed: report.Dismissed, Changed: report.Dismissed > 0, MissingIDs: report.MissingIDs}, nil
 	}
 	return nil, control.NewError(control.CodeUnsupported, "unsupported library operation")
 }
@@ -308,7 +308,7 @@ func bookmarkError(err error) error {
 	return mapControlError(err, bookmarkErrRules, control.CodeInternalError, "bookmark operation failed")
 }
 func controlBookmark(b model.PodcastBookmark) control.Bookmark {
-	return control.Bookmark{b.ID, b.EpisodeID, b.PositionMs, b.Note}
+	return control.Bookmark{ID: b.ID, EpisodeID: b.EpisodeID, PositionMs: b.PositionMs, Note: b.Note}
 }
 func (s *Service) requireNonLocalBookmark(ctx context.Context, bookmarkID string) error {
 	existing, err := s.store.GetBookmark(ctx, bookmarkID)
@@ -578,7 +578,7 @@ func (s *Service) searchTranscripts(ctx context.Context, p control.TranscriptSea
 				}
 				excerpt = transcriptExcerpt(text, lower, idx, len(query))
 			}
-			out.Items = append(out.Items, control.TranscriptHit{ep.ID, ep.FeedID, feedTitle, epTitle, cue.StartMs, cue.EndMs, excerpt, snapshot.Source})
+			out.Items = append(out.Items, control.TranscriptHit{EpisodeID: ep.ID, FeedID: ep.FeedID, FeedTitle: feedTitle, EpisodeTitle: epTitle, StartMs: cue.StartMs, EndMs: cue.EndMs, Text: excerpt, Source: snapshot.Source})
 		}
 	}
 	out.HasMore = out.Offset+len(out.Items) < out.Total
