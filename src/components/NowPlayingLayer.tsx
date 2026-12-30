@@ -334,7 +334,7 @@ const SubtitleCueRow = memo(function SubtitleCueRow({
   const mainNode = isWordTimed ? <ListVodTimedText cue={cue} playing={playing} rate={playbackRate} clockRevision={clockRevision} /> : mainText;
   return (
     <button data-cue-key={cueKey} ref={rowRef} type="button" aria-current={isCurrent ? "true" : undefined} onClick={() => onSeek(cue.startMs / 1000)} className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-1.5 text-left leading-relaxed transition-colors motion-reduce:transition-none ${isActive ? "bg-[var(--accent)]/12 font-semibold text-neutral-900 dark:text-neutral-100" : "text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"}`}>
-      <span className={`mt-0.5 w-12 shrink-0 font-mono text-[10px] tabular-nums ${isActive ? "text-[var(--accent)]" : "text-neutral-400"}`}>{formatTimeSec(cue.startMs / 1000)}</span>
+      <span className={`mt-0.5 w-12 shrink-0 font-mono text-[10px] tabular-nums ${isActive ? "text-neutral-700 dark:text-neutral-300" : "text-neutral-400"}`}>{formatTimeSec(cue.startMs / 1000)}</span>
       <span style={textStyle} className="min-w-0 flex-1 select-text break-words">
         {subText ? (
           <>

@@ -1074,11 +1074,14 @@ it("highlights words on the active cue in Episode Details subtitles and falls ba
       el.getAttribute("data-word-state"),
     ]);
 
-  // 1. Active single cue renders cumulative word states.
+  // 1. Active single cue renders cumulative word states and high-contrast active timestamp.
   expect(wordStates()).toEqual([
     ["Hello", "read"],
     [" world", "active"],
   ]);
+  const activeTimestamp = container.querySelector('button[data-cue-key][aria-current="true"] span') as HTMLElement;
+  expect(activeTimestamp.className).toContain("text-neutral-700");
+  expect(activeTimestamp.className).toContain("dark:text-neutral-300");
 
   // 2. Bilingual mode keeps word highlight on original text and renders translation below.
   act(() => {
@@ -1270,11 +1273,67 @@ it("advances word and cue boundaries from the live VOD clock in Episode Details 
     ]);
     expect(vi.getTimerCount()).toBe(0);
 
-    // Resuming and then closing NowPlayingLayer cleans up all active timers.
+    // Sustained seeking/buffering with a small (<350ms) cross-cue drag still updates cue immediately with 0 timers.
+    liveSec = 1.9;
     act(() => {
       useRadio.setState({ playState: "playing" });
+      usePlaybackTime.setState({ currentTime: 1.9, playbackRate: 1, seeking: true, buffering: false });
+    });
+    expect(wordStates()).toEqual([
+      ["First", "read"],
+      [" two", "active"],
+    ]);
+    expect(vi.getTimerCount()).toBe(0);
+    liveSec = 2.1;
+    act(() => {
+      usePlaybackTime.setState({ currentTime: 2.1, seeking: true, buffering: false });
+    });
+    expect(wordStates()).toEqual([
+      ["Next", "active"],
+      [" line", "unread"],
+    ]);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Same for sustained buffering crossing back across a cue boundary by 200ms.
+    act(() => {
+      usePlaybackTime.setState({ currentTime: 2.1, seeking: false, buffering: true });
+    });
+    liveSec = 1.9;
+    act(() => {
+      usePlaybackTime.setState({ currentTime: 1.9, seeking: false, buffering: true });
+    });
+    expect(wordStates()).toEqual([
+      ["First", "read"],
+      [" two", "active"],
+    ]);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Recovering live VOD clock availability mid-cue (null -> number) restarts the word timer immediately.
+    mockPlayer.liveVodTimeSec = () => null;
+    act(() => {
+      usePlaybackTime.setState({ currentTime: 0.2, seeking: false, buffering: false });
+    });
+    expect(wordStates()).toEqual([
+      ["First", "active"],
+      [" two", "unread"],
+    ]);
+    expect(vi.getTimerCount()).toBe(0);
+    liveSec = 0.6;
+    mockPlayer.liveVodTimeSec = () => liveSec;
+    act(() => {
+      usePlaybackTime.setState({ currentTime: 0.6 });
     });
     expect(vi.getTimerCount()).toBeGreaterThan(0);
+    liveSec = 1.05;
+    act(() => {
+      vi.advanceTimersByTime(450);
+    });
+    expect(wordStates()).toEqual([
+      ["First", "read"],
+      [" two", "active"],
+    ]);
+
+    // Closing NowPlayingLayer cleans up all active timers.
     act(() => {
       useRadio.setState({ nowPlayingOpen: false });
     });

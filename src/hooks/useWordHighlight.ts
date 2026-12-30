@@ -56,6 +56,7 @@ export function useVodClockRevision(active: boolean, playing: boolean): number {
     let lastRate = init.playbackRate;
     let lastSeeking = init.seeking;
     let lastBuffering = Boolean(init.buffering);
+    let lastHasLiveAudio = hasLiveVodClock();
 
     return usePlaybackTime.subscribe((snap) => {
       const nowWallMs = performance.now();
@@ -65,6 +66,7 @@ export function useVodClockRevision(active: boolean, playing: boolean): number {
       const bufferingChanged = Boolean(snap.buffering) !== lastBuffering;
       const timeChanged = snap.currentTime !== lastTime;
       const hasLiveAudio = hasLiveVodClock();
+      const liveAudioChanged = hasLiveAudio !== lastHasLiveAudio;
       // Compare actual media delta against expected wall-time advancement so
       // 1.5x–3.0x normal playback is never misclassified as a scrub.
       const deltaMedia = snap.currentTime - lastTime;
@@ -76,12 +78,14 @@ export function useVodClockRevision(active: boolean, playing: boolean): number {
       lastRate = snap.playbackRate;
       lastSeeking = snap.seeking;
       lastBuffering = Boolean(snap.buffering);
+      lastHasLiveAudio = hasLiveAudio;
 
       if (
         rateChanged ||
         seekingChanged ||
         bufferingChanged ||
-        (timeChanged && (!playing || !hasLiveAudio || jumped))
+        liveAudioChanged ||
+        (timeChanged && (!playing || !hasLiveAudio || jumped || snap.seeking || Boolean(snap.buffering)))
       ) {
         setRev((n) => n + 1);
       }
