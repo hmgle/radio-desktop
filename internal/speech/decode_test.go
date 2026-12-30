@@ -1287,7 +1287,7 @@ func TestRemoteMP3SampleExactOutOfOrderSeekingAndRangeReuse(t *testing.T) {
 				t.Fatalf("%s sequential decode too short: %d samples", fix.name, len(seqSamples))
 			}
 
-			// 2. Out-of-order seeks on a fresh decoder: 60s -> 10s (back) -> 80s (fwd) -> 40s (back).
+			// 2. Out-of-order seeks on a fresh decoder.
 			var bytesServed atomic.Int64
 			srv := serveRangeCapped(fix.data, 64*1024, &bytesServed, nil)
 			defer srv.Close()
@@ -1307,6 +1307,9 @@ func TestRemoteMP3SampleExactOutOfOrderSeekingAndRangeReuse(t *testing.T) {
 				{10_000, 4_000, true},
 				{80_000, 4_000, false},
 				{40_000, 4_000, true},
+				// At 44.1 kHz these millisecond offsets require nonzero resampler phases.
+				{10_001, 4_000, true},
+				{40_007, 4_000, false},
 			}
 			for _, st := range steps {
 				before := bytesServed.Load()
