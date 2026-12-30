@@ -179,7 +179,7 @@ flowchart TB
 
   GoPod <--> Storage[("Local Storage\nSQLite (radio.db)\nOffline Audio · Transcript Cache")]
 
-  GoPod -->|"stdin JSONL\n(temp .pcm + clip)"| Worker["Isolated Speech Worker\nsherpa-onnx + Silero VAD"]
+  GoPod -->|"stdin JSONL + binary PCM\n(with .pcm fallback)"| Worker["Isolated Speech Worker\nsherpa-onnx + Silero VAD"]
   Models[("Speech Runtime\n& Models")] --> Worker
   Worker -->|"stdout JSONL\n(ready / segment / done)"| GoPod
 
@@ -220,7 +220,7 @@ See `internal/control/methods.go` for the authoritative RPC/capability/MCP/timeo
 | `internal/app` | Bound application service, preferences, playback sessions, M3U playlist subscriptions, podcasts, live subtitles, caption overlay, storage governance, control bridge, deep links, updates, power/sleep/recovery |
 | `internal/buildinfo` | Shared package version and HTTP User-Agent from the embedded MyGo configuration |
 | `internal/control` | User-private local IPC server/client, `ctl`/`radioctl` CLI, stdio MCP bridge, JSON protocol and error codes |
-| `internal/media` | Audio header and HTTP Content-Range checks shared by playback and downloads |
+| `internal/media` | Shared audio/HTTP validation, binary PCM I/O, disk-space checks, and subprocess IPC helpers |
 | `internal/model` | Shared station, podcast, download, transcript, and storage summary types |
 | `internal/directory` | Radio Browser discovery, failover, bootstrap, catalog synchronization |
 | `internal/playlist` | Remote extended M3U playlist fetcher, content-based parser, single-station HLS detection, and per-source 1:1 station matcher |

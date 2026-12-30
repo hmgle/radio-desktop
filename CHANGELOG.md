@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.12.0 — 2026-12-30
+
+### SenseVoice 逐词高亮、全链路性能优化与 SQLite schema v8
+
+- **SenseVoice 逐词高亮与模型列表收口**：
+  - 为默认 `sensevoice-small-int8` 提取并持久化紧凑字词时间戳（与显示开关解耦，不改变既有字幕缓存键、断点与导入导出格式，并具备 32 KiB JSON 解码上限与 fail-open 容错），在「设置 → 字幕与语音识别」新增 **逐词高亮（SenseVoice）** 开关（默认关闭），覆盖悬浮实时字幕条、沉浸模式（Zen Mode）、独立桌面字幕浮窗以及直播电台延迟同步字幕。
+  - 统一主窗口与桌面字幕浮窗的时钟推进模型（区分播放意图与时间推进、消除缓冲/拖拽期间的错误外推并加入静音退避与有界追赶）；对 Qwen3、RSS/导入字幕、仅译文模式、截断行与「减少动态效果」自动回退整句显示。
+  - 移除 `sensevoice-small-yue-int8` 独立模型；老版本已保存的 `sensevoice-small-yue-int8` 设置在启动时自动迁移至官方多语种 `sensevoice-small-int8`（主模型自动切为粤语 `yue`，直播专用模型显式迁移至 `sensevoice-small-int8`）。
+- **数据库 schema v8 与检索/同步加速**：
+  - 升级本地 SQLite 数据库至 **schema v8**，新增部分覆盖目录索引（`idx_stations_country_catalog`、`idx_stations_custom_bitrate_catalog`）与播客单集 FTS5 全文索引（`podcast_episodes_fts` 及条件增量触发器），显著提升电台筛选、播客单集检索与批量 M3U 订阅同步性能。
+- **音频解码、语音转写、离线翻译与播客引擎优化**：
+  - 为纯 Go MP3 窗口解码加入采样级精确 HTTP Range 定位与 SIMD 重采样，语音 Worker 通过能力协商启用内联二进制 PCM IPC（并保留临时 `.pcm` 文件回退），复用到期探测/翻译缓存并保持增量快照与差异更新一致。
+  - 消除播客与控制服务层空闲轮询及状态广播风暴，引入受内存预算约束的共享字幕 LRU 缓存（计入字词时间戳内存占用），改用流式 HTML/XML 解析与复用 HTTP 连接池，并收口下载自动清理时的缺失文件对账逻辑。
+- **控制 IPC、前端渲染优化与代码精简**：
+  - 优化本地控制 IPC 缓冲池与无锁设置读取，防止非幂等 IPC 重放，修复暂停态 seek 广播与音量事件合并；统一前端虚拟滚动/Fenwick 高度索引、字幕合成与播客状态管理，精简桌面字幕浮窗与 HLS 包体积（保留完整 `hls.js` 音轨能力），补齐静音/音量/倍速状态同步与设置页懒加载滚动，同时系统性重构精简前后端冗余代码。
+
+**Summary** — Adds opt-in **SenseVoice word-level highlighting** (`sensevoice-small-int8`, disabled by default) across the live subtitle bar, Zen mode, desktop caption overlay, and delayed live radio subtitles with unified advancing-clock synchronization and fail-open compact word timing persistence, while retiring `sensevoice-small-yue-int8` with automatic migration to `sensevoice-small-int8` (`yue`). Delivers broad performance and maintainability improvements across storage, media, podcasts, local control, and the frontend: upgrades SQLite to **schema v8** (partial covering catalog indexes and `podcast_episodes_fts` FTS5 search), adds sample-exact MP3 Range seeking, SIMD resampling, negotiated binary PCM IPC for the speech worker, consistent incremental translation caching, a memory-budgeted shared transcript LRU, streaming HTML/XML parsing, lock-free settings, pooled IPC without non-idempotent replay, coalesced playback/volume broadcasts, faster virtualized transcript scrolling, and smaller frontend/overlay bundles.
+
+### 升级前请注意
+
+- **数据库单向升级（schema v8）**：首次启动 `0.12.0` 会自动将 `radio.db` 升级至 **schema v8**（新增部分覆盖目录索引与播客单集 FTS5 全文检索表 `podcast_episodes_fts`）。**旧版 Radio Desktop（`0.11.3` / schema v7 及更早版本）将拒绝打开已升级的 v8 数据库**。如需保留回退能力，请在升级前完全退出应用，并按[备份说明](https://github.com/hmgle/radio-desktop/blob/v0.12.0/docs/user-guide.zh-CN.md)备份整个数据目录。
+- **旧粤语模型设置自动迁移**：此前选用 `sensevoice-small-yue-int8` 的配置将在升级后自动迁移为 `sensevoice-small-int8`（主模型切换为 `yue` 语种）；已下载的旧模型文件如需释放空间可手动在数据目录 `speech/` 中清理。
+
+**Before upgrading** — First launch of `0.12.0` automatically migrates `radio.db` to **schema v8** (adding partial covering catalog indexes and `podcast_episodes_fts` FTS5 search). This is a **one-way upgrade**: earlier versions (`0.11.3` / schema v7 and older) refuse to open an upgraded schema v8 database. Quit the app and [back up the entire data directory](https://github.com/hmgle/radio-desktop/blob/v0.12.0/docs/user-guide.md) beforehand to preserve downgrade capability. Legacy `sensevoice-small-yue-int8` settings are automatically migrated to `sensevoice-small-int8` (`yue`).
+
+### 验证范围
+
+- 本地完成 Go 格式化、`CGO_ENABLED=0 go vet ./...`、`go tool mygo vet .`、Linux 侧 `darwin/arm64`、`darwin/amd64`、`windows/amd64` 跨平台编译校验、全量 Go 单元测试（含 `RADIO_AUDIO_TEST=1`、一致性校验与核心受影响包 `-race` 竞态回归）、Rust 翻译 Worker 测试（`--locked` portable 与 SIMD）、生成代码（`country_names_gen.go`、`src/mygo.ts`、`src/locales.ts`、`locales/catalog_gen.go`）与第三方许可声明校验、发布元数据与说明提取校验（`tools/release`），以及前端 `bun run lint`（0 warning）、`bun run typecheck`、`bun run test`（46 个测试文件、468 项测试）与 `bun run build:web`；四平台（Linux x86_64、macOS arm64/amd64、Windows x64）打包与发布产物由 GitHub Actions `Release draft` 执行，Linux 桌面冒烟测试由 `Desktop smoke test` 执行。Windows 本地控制传输暂未实现，Windows 安装程序未签名，macOS 未配置 Developer ID 签名与公证，macOS/Windows 实机安装包、逐词高亮与播客/直播长时播放体感及跨版本应用内更新仍建议升级后实机确认。
+
 ## 0.11.3 — 2026-12-28
 
 ### 提升默认本地语音识别召回率与 Silero VAD 边界完整性
