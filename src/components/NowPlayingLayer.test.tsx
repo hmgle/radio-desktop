@@ -1318,6 +1318,11 @@ it("advances word and cue boundaries from the live VOD clock in Episode Details 
       [" two", "unread"],
     ]);
     expect(vi.getTimerCount()).toBe(0);
+    // Advance wall time by 400ms to match the 0.2s -> 0.6s media progression so jumped stays false
+    // and this regression test genuinely exercises the liveAudioChanged revision path.
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
     liveSec = 0.6;
     mockPlayer.liveVodTimeSec = () => liveSec;
     act(() => {
