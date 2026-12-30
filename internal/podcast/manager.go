@@ -574,14 +574,19 @@ func (m *Manager) removeDownloadIfMatching(episodeID string, expectedGen int64, 
 	if rule == "auto_cleanup" {
 		ep, eerr := m.store.GetPodcastEpisode(episodeID)
 		if eerr != nil {
-			return false, 0, false, model.PodcastDownload{}, nil
+			if errors.Is(eerr, store.ErrPodcastNotFound) {
+				return false, 0, false, model.PodcastDownload{}, nil
+			}
+			return false, 0, false, model.PodcastDownload{}, eerr
 		}
 		if cfg, serr := m.store.PodcastShowSettings(ep.FeedID); serr != nil || !cfg.AutoCleanup {
 			return false, 0, false, model.PodcastDownload{}, serr
 		}
 	}
 	allPaths := allDownloadPathsCanon(canon, dl)
-	if !slices.ContainsFunc(allPaths, func(p string) bool {
+	// Auto-cleanup may be retrying after the unlink succeeded but the DB write failed.
+	// Manual cleanup only counts downloads with files on disk.
+	if rule != "auto_cleanup" && !slices.ContainsFunc(allPaths, func(p string) bool {
 		info, serr := os.Stat(p)
 		return (serr == nil && (!info.Mode().IsRegular() || info.Size() > 0)) || (serr != nil && !os.IsNotExist(serr))
 	}) {

@@ -2004,3 +2004,80 @@ func TestDesktopBookmarkNotifications(t *testing.T) {
 		t.Fatal(events)
 	}
 }
+
+func TestServicePodcastQueueRemoveWakesAutoCleanupEndToEnd(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "radio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := New(st, nil)
+	defer Close(svc)
+	dataDir := t.TempDir()
+	ConfigurePodcasts(svc, dataDir)
+	StartPodcasts(svc)
+
+	feed, err := st.SubscribePodcast(model.PodcastPreview{
+		Feed: model.PodcastFeed{URL: "https://example.org/svc-wake.xml", Title: "Wake Show"},
+		Episodes: []model.PodcastEpisode{
+			{GUID: "ep-w1", Title: "Queued Played", URL: "https://example.org/ep-w1.mp3", Bytes: 16, DurationMs: 60_000},
+		},
+	}, "https://example.org/svc-wake.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SavePodcastShowSettings(feed.ID, model.PodcastShowSettings{AutoCleanup: true}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := st.QueryPodcastLibrary(context.Background(), model.PodcastLibraryQuery{View: "all", FeedID: feed.ID, Limit: 5})
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("seed episode: %v", err)
+	}
+	ep := page.Items[0]
+	if err := st.SavePodcastProgress(ep.ID, ep.Media(), 60_000, 60_000, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PodcastQueueAdd(ep.ID); err != nil {
+		t.Fatal(err)
+	}
+	dlDir := svc.podcastMgr.DownloadDir()
+	if err := os.MkdirAll(dlDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	filePath := podcast.DownloadPath(dlDir, ep.ID)
+	if err := os.WriteFile(filePath, []byte("audio-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SavePodcastDownload(model.PodcastDownload{
+		EpisodeID:  ep.ID,
+		State:      model.DownloadComplete,
+		URL:        ep.URL,
+		Media:      ep.Media(),
+		Bytes:      11,
+		TotalBytes: 11,
+		Path:       filePath,
+		Generation: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Give scheduler a moment to pass initial check while still queued.
+	svc.podcastMgr.Wake()
+	time.Sleep(60 * time.Millisecond)
+	if _, err := os.Stat(filePath); err != nil {
+		t.Fatalf("queued download should stay on disk: %v", err)
+	}
+
+	// Calling Service.PodcastQueueRemove directly (without manual mgr.Wake()) must trigger auto-cleanup.
+	if err := svc.PodcastQueueRemove(ep.ID); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(filePath); os.IsNotExist(err) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("Service.PodcastQueueRemove did not wake auto-cleanup for %s", filePath)
+}

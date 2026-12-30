@@ -2,6 +2,7 @@ package podcast
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -1977,5 +1978,77 @@ func TestManagerDownloadLoopBackoffRetriesOnDBError(t *testing.T) {
 		if elapsed := timestamps[3].Sub(timestamps[0]); elapsed < 60*time.Millisecond {
 			t.Fatalf("backoff retries fired too quickly: elapsed=%v, want >= 60ms", elapsed)
 		}
+	}
+}
+
+func TestManagerAutoCleanupReconcilesDeletedFileAndPropagatesDBError(t *testing.T) {
+	dataDir := t.TempDir()
+	dbPath := filepath.Join(dataDir, "radio.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	execSQL := func(query string) {
+		t.Helper()
+		if _, err := db.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ep := seedTestEpisodes(t, st, "https://example.org/reconcile.xml", []model.PodcastEpisode{
+		{GUID: "ep-r1", Title: "Played Ep", URL: "https://example.org/ep-r1.mp3", DurationMs: 60_000},
+	})["ep-r1"]
+	if _, err := st.SavePodcastShowSettings(ep.FeedID, model.PodcastShowSettings{AutoCleanup: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SavePodcastProgress(ep.ID, ep.Media(), 60_000, 60_000, true); err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(ManagerConfig{Store: st, Client: NewClient(nil), DataDir: dataDir})
+	if err := os.MkdirAll(mgr.DownloadDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := DownloadPath(mgr.DownloadDir(), ep.ID)
+	if err := os.WriteFile(path, []byte("audio"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SavePodcastDownload(model.PodcastDownload{
+		EpisodeID: ep.ID, State: model.DownloadComplete, URL: ep.URL, Media: ep.Media(),
+		Bytes: 5, TotalBytes: 5, Path: path, Generation: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fail the episode lookup after the download usage query has succeeded.
+	execSQL("ALTER TABLE podcast_feeds RENAME TO unavailable_feeds")
+	if _, _, _, _, err := mgr.removeDownloadIfMatching(ep.ID, 1, "auto_cleanup", nil); err == nil {
+		t.Fatal("expected episode lookup error")
+	}
+	execSQL("ALTER TABLE unavailable_feeds RENAME TO podcast_feeds")
+
+	// Fail the DB write after unlink and retry with the original generation.
+	execSQL("CREATE TRIGGER fail_update BEFORE UPDATE ON podcast_downloads BEGIN SELECT RAISE(ABORT, 'write failed'); END")
+	if _, freed, _, _, err := mgr.removeDownloadIfMatching(ep.ID, 1, "auto_cleanup", nil); err == nil || freed != 5 {
+		t.Fatalf("expected failed write after freeing 5 bytes, got freed=%d err=%v", freed, err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("expected deleted audio, got %v", err)
+	}
+	execSQL("DROP TRIGGER fail_update")
+	for _, rule := range []string{"played", "all_downloads", "quota_evict", "auto_cleanup"} {
+		removed, freed, _, _, err := mgr.removeDownloadIfMatching(ep.ID, 1, rule, nil)
+		if err != nil || removed != (rule == "auto_cleanup") || freed != 0 {
+			t.Fatalf("%s with missing file: removed=%v freed=%d err=%v", rule, removed, freed, err)
+		}
+	}
+	dl, found, err := st.GetPodcastDownload(ep.ID)
+	if err != nil || !found || dl.State != model.DownloadRemoved || dl.Path != "" {
+		t.Fatalf("expected reconciled download, got %+v found=%v err=%v", dl, found, err)
 	}
 }
