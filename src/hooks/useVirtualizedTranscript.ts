@@ -47,6 +47,7 @@ export function useVirtualizedTranscript(opts: UseVirtualizedTranscriptOptions) 
   const { width, padding } = viewport;
   const height = listRef.current?.clientHeight || viewport.height;
   const [reading, setReading] = useState<ReadingAnchor | null>(null);
+  const isFollowing = reading === null;
   const [, refresh] = useReducer((n: number) => n + 1, 0);
 
   const keyToIndex = useMemo(() => new Map(items.map((it, i) => [it.key, i])), [items]);
@@ -176,8 +177,8 @@ export function useVirtualizedTranscript(opts: UseVirtualizedTranscriptOptions) 
 
   const armInterrupted = useCallback((target: number) => {
     clearInterrupted();
-    interruptedTarget.current = target;
     if (typeof window === "undefined" || typeof window.requestAnimationFrame !== "function") return;
+    interruptedTarget.current = target;
     const id1 = window.requestAnimationFrame(() => {
       interruptedRafs.current = interruptedRafs.current.filter((x) => x !== id1);
       const id2 = window.requestAnimationFrame(() => {
@@ -315,7 +316,13 @@ export function useVirtualizedTranscript(opts: UseVirtualizedTranscriptOptions) 
     readAt(list.scrollTop);
   }, [reading, items, start, end, padding, table, readAt, clearInterrupted]);
 
-  const resumeFollow = useCallback(() => { clearInterrupted(); smoothTarget.current = null; lastFocus.current = undefined; setReading(null); }, [clearInterrupted]);
+  const resumeFollow = useCallback(() => {
+    if (isFollowing) return;
+    clearInterrupted();
+    smoothTarget.current = null;
+    lastFocus.current = undefined;
+    setReading(null);
+  }, [isFollowing, clearInterrupted]);
   const resetScroll = useCallback(() => { clearInterrupted(); smoothTarget.current = null; followTarget.current = 0; lastFocus.current = undefined; lastTop.current = 0; if (listRef.current) listRef.current.scrollTop = 0; setReading(null); }, [clearInterrupted]);
 
   const onScroll = useCallback(() => {
@@ -356,13 +363,16 @@ export function useVirtualizedTranscript(opts: UseVirtualizedTranscriptOptions) 
         }
       }
       list.scrollTop = interrupted;
-      lastTop.current = interrupted;
+      const settled = list.scrollTop;
+      lastTop.current = settled;
+      followTarget.current = settled;
+      armInterrupted(settled);
       return;
     }
 
-    if (Math.abs(y - prev) < 0.5) return;
+    if (stableTarget === null && Math.abs(y - prev) < 0.5) return;
     readAt(y);
-  }, [viewport.measuredH, width, measureInnerWidth, widthPad, quantizeWidth, reading, readAt, focusIndex, height, table, padding, overscan, clearInterrupted]);
+  }, [viewport.measuredH, width, measureInnerWidth, widthPad, quantizeWidth, reading, readAt, focusIndex, height, table, padding, overscan, clearInterrupted, armInterrupted]);
 
   const onPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     const list = e.currentTarget;
@@ -394,7 +404,7 @@ export function useVirtualizedTranscript(opts: UseVirtualizedTranscriptOptions) 
   }, [keyboardMode]);
 
   return {
-    listRef, innerRef, rowRef, range, padding, isFollowing: reading === null, pauseFollow, resumeFollow, resetScroll,
+    listRef, innerRef, rowRef, range, padding, isFollowing, pauseFollow, resumeFollow, resetScroll,
     listProps: { onScroll, onWheel: pauseFollow, onTouchMove: pauseFollow, onPointerDown, onKeyDown: keyboardMode === "element" ? onElementKeyDown : undefined },
   };
 }

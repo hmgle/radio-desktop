@@ -552,11 +552,36 @@ describe("ZenMode", () => {
     expect(scrollToMock).not.toHaveBeenCalled();
     centered("Line 5002");
 
-    // Clicking a cue row while paused seeks and restores auto-follow without smooth resume bounce.
+    // Clicking a cue row while paused seeks, jumps instantaneously without smooth scroll, and centers on it.
     fireEvent.wheel(list);
     expect(screen.getByRole("button", { name: "Back to current" })).toBeTruthy();
+    seekSpy.mockImplementationOnce((seconds: number) => {
+      usePlaybackTime.setState({ currentTime: seconds });
+    });
+    scrollToMock.mockClear();
     fireEvent.click(screen.getByText("Line 5003").closest("button")!);
     expect(seekSpy).toHaveBeenCalledWith(5003);
+    expect(scrollToMock).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Back to current" })).toBeNull();
+    centered("Line 5003");
+
+    // Clicking the active cue while already in auto-follow mid-smooth-scroll must not clear
+    // smoothTarget and flip Zen into manual reading on subsequent animation frames.
+    scrollToMock.mockClear();
+    const startTop = list.scrollTop;
+    act(() => usePlaybackTime.setState({ currentTime: 5004 }));
+    expect(scrollToMock).toHaveBeenCalledTimes(1);
+    const nextSmooth = scrollToMock.mock.calls[0]![0] as { top: number; behavior: string };
+    expect(nextSmooth.behavior).toBe("smooth");
+    const midTop = Math.round((startTop + nextSmooth.top) / 2);
+    list.scrollTop = midTop;
+    fireEvent.scroll(list);
+    fireEvent.click(screen.getByText("Line 5004").closest("button")!);
+    expect(seekSpy).toHaveBeenCalledWith(5004);
+    list.scrollTop = Math.round((midTop + nextSmooth.top) / 2);
+    fireEvent.scroll(list);
+    list.scrollTop = nextSmooth.top;
+    fireEvent.scroll(list);
     expect(screen.queryByRole("button", { name: "Back to current" })).toBeNull();
   });
 });
