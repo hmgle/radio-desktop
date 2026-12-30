@@ -2,14 +2,15 @@ package podcast
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"sync/atomic"
 
 	"radio-desktop/internal/model"
@@ -26,7 +27,6 @@ const (
 	partialSyncEveryWindows        = 8
 )
 
-// ProgressiveProgress summarizes window coverage during incremental ASR generation.
 type ProgressiveProgress struct {
 	PositionMs     int64
 	CoveredWindows int
@@ -34,29 +34,22 @@ type ProgressiveProgress struct {
 	CueCount       int
 }
 
-// ProgressiveFollower tracks live playback position so the progressive window
-// scheduler immediately prioritizes whichever timestamp the listener seeks to.
 type ProgressiveFollower struct {
 	episodeID string
 	media     model.PodcastEpisodeMedia
 	posMs     atomic.Int64
 }
 
-// NewProgressiveFollower initializes a follower at ep's starting position.
 func NewProgressiveFollower(ep model.PodcastEpisode, startPositionMs int64) *ProgressiveFollower {
 	f := &ProgressiveFollower{episodeID: ep.ID, media: ep.Media()}
 	f.posMs.Store(max(int64(0), startPositionMs))
 	return f
 }
-
-// Follow updates the prioritized playback position if episodeID and media match.
 func (f *ProgressiveFollower) Follow(episodeID string, media model.PodcastEpisodeMedia, positionMs int64) {
 	if f != nil && f.episodeID == episodeID && f.media == media {
 		f.posMs.Store(max(int64(0), positionMs))
 	}
 }
-
-// PositionMs returns the latest prioritized playback position in milliseconds.
 func (f *ProgressiveFollower) PositionMs() int64 {
 	if f == nil {
 		return 0
@@ -64,13 +57,11 @@ func (f *ProgressiveFollower) PositionMs() int64 {
 	return f.posMs.Load()
 }
 
-// ChunkRecognizerIface abstracts speech.ChunkRecognizer for deterministic testing.
 type ChunkRecognizerIface interface {
 	Recognize(ctx context.Context, chunk *speech.DecodedChunk, onSegment func(speech.Segment) error) error
 	Close() error
 }
 
-// ProgressiveParams configures one incremental episode transcription job.
 type ProgressiveParams struct {
 	DataDir            string
 	Store              *store.Store
@@ -108,45 +99,31 @@ func (p *partialTranscript) ensureSet() {
 
 func (p *partialTranscript) addWindow(idx int64) bool {
 	p.ensureSet()
-	if _, exists := p.windowSet[idx]; exists {
+	if !markSeen(p.windowSet, idx) {
 		return false
 	}
-	p.windowSet[idx] = struct{}{}
 	p.Windows = append(p.Windows, idx)
 	return true
 }
 
 func (p *partialTranscript) sortedWindows() []int64 {
 	p.ensureSet()
-	out := make([]int64, 0, len(p.windowSet))
-	for idx := range p.windowSet {
-		out = append(out, idx)
-	}
-	slices.Sort(out)
-	return out
+	return slices.Sorted(maps.Keys(p.windowSet))
 }
 
 func (p *partialTranscript) nextWindow(positionMs int64) (int64, bool) {
 	p.ensureSet()
-	from := min(max(int64(0), positionMs)/progressiveWindowMs, maxProgressiveWindowIdx)
-	hasLimit := p.EndMs != nil
-	var limit int64
-	if hasLimit && *p.EndMs > 0 {
-		limit = min((*p.EndMs+progressiveWindowMs-1)/progressiveWindowMs, maxProgressiveWindowIdx+1)
+	from, limit := min(max(int64(0), positionMs)/progressiveWindowMs, maxProgressiveWindowIdx), maxProgressiveWindowIdx+1
+	if p.EndMs != nil {
+		limit = pick(*p.EndMs <= 0, int64(0), min((*p.EndMs+progressiveWindowMs-1)/progressiveWindowMs, maxProgressiveWindowIdx+1))
 	}
-	if !hasLimit || from < limit {
-		for idx := from; idx <= maxProgressiveWindowIdx && (!hasLimit || idx < limit); idx++ {
-			if _, covered := p.windowSet[idx]; !covered {
-				return idx, true
-			}
+	for idx := from; idx < limit; idx++ {
+		if !hasKey(p.windowSet, idx) {
+			return idx, true
 		}
 	}
-	upper := from
-	if hasLimit {
-		upper = limit
-	}
-	for i := int64(0); i < upper; i++ {
-		if _, covered := p.windowSet[i]; !covered {
+	for i := range min(from, limit) {
+		if !hasKey(p.windowSet, i) {
 			return i, true
 		}
 	}
@@ -157,13 +134,11 @@ func expectedProgressiveWindows(endMs int64) int {
 	if endMs <= 0 {
 		return 0
 	}
-	if limit := (endMs + progressiveWindowMs - 1) / progressiveWindowMs; limit <= maxProgressiveWindowIdx+1 {
-		return int(limit)
-	}
-	return -1
+	limit := (endMs + progressiveWindowMs - 1) / progressiveWindowMs
+	return pick(limit <= maxProgressiveWindowIdx+1, int(limit), -1)
 }
 
-func (p *partialTranscript) isComplete() (totalWindows int, endMs int64, ok bool) {
+func (p *partialTranscript) isComplete() (int, int64, bool) {
 	if p == nil || p.EndMs == nil {
 		return 0, 0, false
 	}
@@ -176,8 +151,8 @@ func (p *partialTranscript) isComplete() (totalWindows int, endMs int64, ok bool
 		return 0, 0, false
 	}
 	p.ensureSet()
-	for i := int64(0); i < int64(limit); i++ {
-		if _, covered := p.windowSet[i]; !covered {
+	for i := range int64(limit) {
+		if !hasKey(p.windowSet, i) {
 			return 0, 0, false
 		}
 	}
@@ -189,10 +164,7 @@ func (p *partialTranscript) estimatedTotalWindows(ep model.PodcastEpisode) int {
 	if p.EndMs != nil && *p.EndMs > 0 {
 		durMs = *p.EndMs
 	}
-	if durMs <= 0 {
-		return 0
-	}
-	return max(int((durMs+progressiveWindowMs-1)/progressiveWindowMs), len(p.windowSet))
+	return pick(durMs <= 0, 0, max(int((durMs+progressiveWindowMs-1)/progressiveWindowMs), len(p.windowSet)))
 }
 
 func partialTranscriptPath(dataDir, episodeID string) string {
@@ -203,18 +175,14 @@ func partialTranscriptPath(dataDir, episodeID string) string {
 func readPartialTranscript(dataDir string, ep model.PodcastEpisode) (*partialTranscript, bool, error) {
 	data, err := readFileBounded(partialTranscriptPath(dataDir, ep.ID), maxTranscriptBytes)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, false, nil
-		}
-		return nil, false, err
+		return nil, false, pick[error](os.IsNotExist(err), nil, err)
 	}
-
 	dec := json.NewDecoder(bytes.NewReader(data))
 	var partial partialTranscript
-	if err := dec.Decode(&partial); err != nil {
+	if dec.Decode(&partial) != nil {
 		return nil, false, ErrSubtitleInvalid
 	}
-	if (partial.Version != 1 && partial.Version != 2 && partial.Version != partialTranscriptVersion) || partial.Media != ep.Media() {
+	if partial.Version < 1 || partial.Version > partialTranscriptVersion || partial.Media != ep.Media() {
 		return nil, false, nil
 	}
 	partial.ensureSet()
@@ -224,13 +192,8 @@ func readPartialTranscript(dataDir string, ep model.PodcastEpisode) (*partialTra
 			return nil, false, ErrSubtitleInvalid
 		}
 	} else {
-		for len(tail) > 0 {
-			nl := bytes.IndexByte(tail, '\n')
-			if nl < 0 {
-				break
-			}
-			line := bytes.TrimSpace(tail[:nl])
-			tail = tail[nl+1:]
+		for rawLine, rest, found := bytes.Cut(tail, []byte{'\n'}); found; rawLine, rest, found = bytes.Cut(rest, []byte{'\n'}) {
+			line := bytes.TrimSpace(rawLine)
 			if len(line) == 0 {
 				continue
 			}
@@ -238,15 +201,11 @@ func readPartialTranscript(dataDir string, ep model.PodcastEpisode) (*partialTra
 			var idx int64
 			var endMs *int64
 			var cues []model.PodcastTranscriptCue
-			if json.Unmarshal(line, &rec) != nil ||
-				json.Unmarshal(rec[0], &idx) != nil || idx < 0 || idx > maxProgressiveWindowIdx ||
-				json.Unmarshal(rec[1], &endMs) != nil ||
-				json.Unmarshal(rec[2], &cues) != nil ||
-				!partial.addWindow(idx) {
+			if json.Unmarshal(line, &rec) != nil || json.Unmarshal(rec[0], &idx) != nil || idx < 0 || idx > maxProgressiveWindowIdx ||
+				json.Unmarshal(rec[1], &endMs) != nil || json.Unmarshal(rec[2], &cues) != nil || !partial.addWindow(idx) {
 				return nil, false, ErrSubtitleInvalid
 			}
-			partial.EndMs = endMs
-			partial.Segments = append(partial.Segments, cues...)
+			partial.EndMs, partial.Segments = endMs, append(partial.Segments, cues...)
 		}
 	}
 	if len(partial.windowSet) > maxProgressiveWindows {
@@ -267,31 +226,24 @@ func readPartialTranscript(dataDir string, ep model.PodcastEpisode) (*partialTra
 	return &partial, true, nil
 }
 
-// LoadPartialTranscript returns any valid non-empty in-progress local ASR cues for ep.
 func LoadPartialTranscript(dataDir string, ep model.PodcastEpisode) ([]model.PodcastTranscriptCue, bool) {
-	p, _, ok, err := readPartialTranscriptCached(dataDir, ep)
-	if err != nil || !ok || len(p.Segments) == 0 {
-		return nil, false
+	if p, _, ok, err := readPartialTranscriptCached(dataDir, ep); err == nil && ok && len(p.Segments) > 0 {
+		return p.Segments, true
 	}
-	return p.Segments, true
+	return nil, false
 }
 
 func savePartialTranscriptBytes(dataDir string, ep model.PodcastEpisode, p *partialTranscript) (int64, error) {
 	p.Windows = p.sortedWindows()
-	data, err := json.Marshal(p)
+	data, err := marshalBoundedJSON(p, func() bool {
+		if !model.HasAnyCueWords(p.Segments) {
+			return false
+		}
+		p.Segments = model.StripCueWords(p.Segments)
+		return true
+	}, true, true)
 	if err != nil {
 		return 0, err
-	}
-	data = append(data, '\n')
-	if int64(len(data)) > maxTranscriptBytes && model.HasAnyCueWords(p.Segments) {
-		p.Segments = model.StripCueWords(p.Segments)
-		if data, err = json.Marshal(p); err != nil {
-			return 0, err
-		}
-		data = append(data, '\n')
-	}
-	if int64(len(data)) > maxTranscriptBytes {
-		return 0, ErrSubtitleInvalid
 	}
 	fp := partialTranscriptPath(dataDir, ep.ID)
 	if err := writeFileAtomic(fp, data, 0o644); err != nil {
@@ -306,14 +258,12 @@ func savePartialTranscript(dataDir string, ep model.PodcastEpisode, p *partialTr
 	return err
 }
 
-// partialAppender keeps the .partial.json NDJSON handle open across windows.
 type partialAppender struct {
-	dataDir, path string
-	ep            model.PodcastEpisode
-	file          *os.File
-	size          int64
-	unsynced      int
-	syncEvery     int
+	dataDir, path       string
+	ep                  model.PodcastEpisode
+	file                *os.File
+	size                int64
+	unsynced, syncEvery int
 }
 
 func newPartialAppender(dataDir string, ep model.PodcastEpisode, p *partialTranscript) (*partialAppender, error) {
@@ -329,28 +279,27 @@ func newPartialAppender(dataDir string, ep model.PodcastEpisode, p *partialTrans
 	if err != nil {
 		return nil, err
 	}
-	return &partialAppender{dataDir: dataDir, ep: ep, path: fp, file: f, size: sz, syncEvery: partialSyncEveryWindows}, nil
+	return &partialAppender{dataDir, fp, ep, f, sz, 0, partialSyncEveryWindows}, nil
 }
 
 func (a *partialAppender) append(p *partialTranscript, idx int64, cues []model.PodcastTranscriptCue) error {
 	if cues == nil {
 		cues = []model.PodcastTranscriptCue{}
 	}
-	record, err := json.Marshal([3]any{idx, p.EndMs, cues})
+	rec := [3]any{idx, p.EndMs, cues}
+	record, err := marshalBoundedJSON(&rec, func() bool {
+		if !model.HasAnyCueWords(cues) {
+			return false
+		}
+		cues = model.StripCueWords(cues)
+		rec[2] = cues
+		return true
+	}, true, false)
 	if err != nil {
 		return err
 	}
-	record = append(record, '\n')
-	if int64(len(record)) > maxTranscriptBytes && model.HasAnyCueWords(cues) {
-		cues = model.StripCueWords(cues)
-		if record, err = json.Marshal([3]any{idx, p.EndMs, cues}); err != nil {
-			return err
-		}
-		record = append(record, '\n')
-	}
 	mergeSortedCues(&p.Segments, cues)
 	p.addWindow(idx)
-
 	if a.file == nil || a.size+int64(len(record)) > maxTranscriptBytes {
 		a.close()
 		sz, err := savePartialTranscriptBytes(a.dataDir, a.ep, p)
@@ -366,8 +315,7 @@ func (a *partialAppender) append(p *partialTranscript, idx int64, cues []model.P
 	if _, err := a.file.Write(record); err != nil {
 		return err
 	}
-	a.size += int64(len(record))
-	a.unsynced++
+	a.size, a.unsynced = a.size+int64(len(record)), a.unsynced+1
 	invalidateTranscriptMem(a.path)
 	if a.unsynced >= a.syncEvery {
 		if err := a.file.Sync(); err != nil {
@@ -409,7 +357,6 @@ func mergeSortedCues(dst *[]model.PodcastTranscriptCue, incoming []model.Podcast
 	*dst = MergeSortedCues(*dst, incoming)
 }
 
-// MergeSortedCues stably merges incoming cues into sorted dst by (StartMs, EndMs).
 func MergeSortedCues(dst, incoming []model.PodcastTranscriptCue) []model.PodcastTranscriptCue {
 	n := len(incoming)
 	if n == 0 {
@@ -417,21 +364,21 @@ func MergeSortedCues(dst, incoming []model.PodcastTranscriptCue) []model.Podcast
 	}
 	cp := incoming
 	for i := 1; i < n; i++ {
-		if !lessCueOrEqual(cp[i-1], cp[i]) {
-			cp = append([]model.PodcastTranscriptCue(nil), incoming...)
-			sort.SliceStable(cp, func(i, j int) bool { return strictlyLessCue(cp[i], cp[j]) })
+		if cmpCue(cp[i-1], cp[i]) > 0 {
+			cp = slices.Clone(incoming)
+			slices.SortStableFunc(cp, cmpCue)
 			break
 		}
 	}
 	oldLen := len(dst)
-	if oldLen == 0 || lessCueOrEqual(dst[oldLen-1], cp[0]) {
+	if oldLen == 0 || cmpCue(dst[oldLen-1], cp[0]) <= 0 {
 		return append(dst, cp...)
 	}
 	at := 0
-	if !strictlyLessCue(cp[n-1], dst[0]) {
+	if cmpCue(cp[n-1], dst[0]) >= 0 {
 		lo, hi := 0, oldLen
 		for lo < hi {
-			if mid := int(uint(lo+hi) >> 1); lessCueOrEqual(dst[mid], cp[0]) {
+			if mid := int(uint(lo+hi) >> 1); cmpCue(dst[mid], cp[0]) <= 0 {
 				lo = mid + 1
 			} else {
 				hi = mid
@@ -439,15 +386,14 @@ func MergeSortedCues(dst, incoming []model.PodcastTranscriptCue) []model.Podcast
 		}
 		at = lo
 	}
-	if at == oldLen || strictlyLessCue(cp[n-1], dst[at]) {
-		newLen := oldLen + n
-		if newLen <= cap(dst) {
+	if at == oldLen || cmpCue(cp[n-1], dst[at]) < 0 {
+		if newLen := oldLen + n; newLen <= cap(dst) {
 			dst = dst[:newLen]
 			copy(dst[at+n:], dst[at:oldLen])
 			copy(dst[at:], cp)
 			return dst
 		}
-		out := make([]model.PodcastTranscriptCue, newLen, max(newLen, cap(dst)*2))
+		out := make([]model.PodcastTranscriptCue, oldLen+n, max(oldLen+n, cap(dst)*2))
 		copy(out, dst[:at])
 		copy(out[at:], cp)
 		copy(out[at+n:], dst[at:])
@@ -456,7 +402,7 @@ func MergeSortedCues(dst, incoming []model.PodcastTranscriptCue) []model.Podcast
 	out := make([]model.PodcastTranscriptCue, 0, oldLen+n)
 	i, j := 0, 0
 	for i < oldLen && j < n {
-		if lessCueOrEqual(dst[i], cp[j]) {
+		if cmpCue(dst[i], cp[j]) <= 0 {
 			out = append(out, dst[i])
 			i++
 		} else {
@@ -467,25 +413,14 @@ func MergeSortedCues(dst, incoming []model.PodcastTranscriptCue) []model.Podcast
 	return append(append(out, dst[i:]...), cp[j:]...)
 }
 
-func strictlyLessCue(a, b model.PodcastTranscriptCue) bool {
-	return a.StartMs < b.StartMs || (a.StartMs == b.StartMs && a.EndMs < b.EndMs)
-}
-
-func lessCueOrEqual(a, b model.PodcastTranscriptCue) bool {
-	return a.StartMs < b.StartMs || (a.StartMs == b.StartMs && a.EndMs <= b.EndMs)
-}
-
-// GenerateProgressiveTranscript incrementally transcribes ep in 15-second seekable windows.
 func GenerateProgressiveTranscript(ctx context.Context, params ProgressiveParams) ([]model.PodcastTranscriptCue, error) {
 	ep, sourceKey := params.Episode, params.SpeechConfig.SourceKey()
-	var partial *partialTranscript
+	partial := &partialTranscript{Version: partialTranscriptVersion, Media: ep.Media(), Source: sourceKey, windowSet: make(map[int64]struct{})}
 	if loaded, ok, err := readPartialTranscript(params.DataDir, ep); err == nil && ok && loaded.Source == sourceKey {
 		partial = loaded
-	} else {
-		partial = &partialTranscript{Version: partialTranscriptVersion, Media: ep.Media(), Source: sourceKey, windowSet: make(map[int64]struct{})}
 	}
 	if params.OnCues != nil {
-		params.OnCues(true, append([]model.PodcastTranscriptCue(nil), partial.Segments...))
+		params.OnCues(true, slices.Clone(partial.Segments))
 	}
 
 	input := params.LocalInputPath
@@ -501,12 +436,9 @@ func GenerateProgressiveTranscript(ctx context.Context, params ProgressiveParams
 		}
 		input = u.String()
 		if params.ResolveRemoteURL != nil {
-			if rewritten := params.ResolveRemoteURL(input); rewritten != "" {
-				input = rewritten
-			}
+			input = cmp.Or(params.ResolveRemoteURL(input), input)
 		}
 	}
-
 	checkMediaUnchanged := func() error {
 		if params.VerifyLocalMediaFn != nil {
 			return params.VerifyLocalMediaFn()
@@ -518,26 +450,20 @@ func GenerateProgressiveTranscript(ctx context.Context, params ProgressiveParams
 		if err != nil {
 			return err
 		}
-		if latest.Media() != ep.Media() {
-			return ErrSubtitleChanged
-		}
-		return nil
+		return pick[error](latest.Media() != ep.Media(), ErrSubtitleChanged, nil)
 	}
 	if err := checkMediaUnchanged(); err != nil {
 		return nil, err
 	}
 
+	wrapDecodeErr := func(err error) error {
+		return cmp.Or(ctx.Err(), pick[error](errors.Is(err, speech.ErrFfmpeg), err, fmt.Errorf("%w: %v", ErrSubtitleWindowFailed, err)))
+	}
 	decodeFn := params.DecodeChunkFn
 	if decodeFn == nil {
 		sessionDec, derr := speech.OpenWindowDecoder(ctx, params.SpeechConfig, input)
 		if derr != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			if errors.Is(derr, speech.ErrFfmpeg) {
-				return nil, derr
-			}
-			return nil, fmt.Errorf("%w: %v", ErrSubtitleWindowFailed, derr)
+			return nil, wrapDecodeErr(derr)
 		}
 		defer sessionDec.Close()
 		decodeFn = func(dctx context.Context, _ speech.Config, _ string, startMs, durationMs int64) (*speech.DecodedChunk, error) {
@@ -565,10 +491,7 @@ func GenerateProgressiveTranscript(ctx context.Context, params ProgressiveParams
 
 	emitProgress := func(posMs int64) {
 		if params.OnProgress != nil {
-			params.OnProgress(ProgressiveProgress{
-				PositionMs: posMs, CoveredWindows: len(partial.windowSet),
-				TotalWindows: partial.estimatedTotalWindows(ep), CueCount: len(partial.Segments),
-			})
+			params.OnProgress(ProgressiveProgress{posMs, len(partial.windowSet), partial.estimatedTotalWindows(ep), len(partial.Segments)})
 		}
 	}
 
@@ -583,26 +506,18 @@ func GenerateProgressiveTranscript(ctx context.Context, params ProgressiveParams
 		if len(partial.windowSet) >= maxProgressiveWindows {
 			return nil, ErrSubtitleInvalid
 		}
-		origin := idx * progressiveWindowMs
-		start := max(int64(0), origin-progressiveContextMs)
+		origin, start := idx*progressiveWindowMs, max(int64(0), idx*progressiveWindowMs-progressiveContextMs)
 		emitProgress(origin)
 
 		chunk, err := decodeFn(ctx, params.SpeechConfig, input, start, (origin-start)+progressiveWindowMs+progressiveContextMs)
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			if errors.Is(err, speech.ErrFfmpeg) {
-				return nil, err
-			}
-			return nil, fmt.Errorf("%w: %v", ErrSubtitleWindowFailed, err)
+			return nil, wrapDecodeErr(err)
 		}
 		chunk.ClipStartMs, chunk.ClipEndMs = origin-start, (origin-start)+progressiveWindowMs
 		if chunk.ReachedEOF {
 			end := start + chunk.DurationMs
 			if partial.EndMs == nil || end < *partial.EndMs {
-				e := end
-				partial.EndMs = &e
+				partial.EndMs = &end
 			}
 			if end <= origin {
 				chunk.Close()
@@ -616,24 +531,20 @@ func GenerateProgressiveTranscript(ctx context.Context, params ProgressiveParams
 		var received []model.PodcastTranscriptCue
 		if chunk.DurationMs > 0 {
 			recErr := recognizer.Recognize(ctx, chunk, func(seg speech.Segment) error {
-				mid := seg.StartMs + (seg.EndMs-seg.StartMs)/2
-				if mid < origin || mid >= origin+progressiveWindowMs {
-					return nil
-				}
-				sMs, eMs := max(seg.StartMs, origin), min(seg.EndMs, origin+progressiveWindowMs)
-				if eMs <= sMs {
+				mid, sMs, eMs := seg.StartMs+(seg.EndMs-seg.StartMs)/2, max(seg.StartMs, origin), min(seg.EndMs, origin+progressiveWindowMs)
+				if mid < origin || mid >= origin+progressiveWindowMs || eMs <= sMs {
 					return nil
 				}
 				cleanText := collapseWhitespace(seg.Text)
 				if cleanText == "" {
 					return nil
 				}
+				if len(partial.Segments)+len(received) >= maxTranscriptCues {
+					return ErrSubtitleInvalid
+				}
 				var words model.CueWords
 				if cleanText == seg.Text && len(seg.Words) > 0 {
 					words = model.RebaseCueWords(cleanText, seg.StartMs, sMs, eMs, seg.Words)
-				}
-				if len(partial.Segments)+len(received) >= maxTranscriptCues {
-					return ErrSubtitleInvalid
 				}
 				cue := model.PodcastTranscriptCue{StartMs: sMs, EndMs: eMs, Text: cleanText, Words: words}
 				received = append(received, cue)
@@ -644,18 +555,12 @@ func GenerateProgressiveTranscript(ctx context.Context, params ProgressiveParams
 			})
 			chunk.Close()
 			if recErr != nil {
-				if ctx.Err() != nil {
-					return nil, ctx.Err()
-				}
-				return nil, recErr
+				return nil, cmp.Or(ctx.Err(), recErr)
 			}
 		} else {
 			chunk.Close()
 		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if err := checkMediaUnchanged(); err != nil {
+		if err := cmp.Or(ctx.Err(), checkMediaUnchanged()); err != nil {
 			return nil, err
 		}
 		if err := appender.append(partial, idx, received); err != nil {
@@ -663,7 +568,6 @@ func GenerateProgressiveTranscript(ctx context.Context, params ProgressiveParams
 		}
 		emitProgress(origin + progressiveWindowMs)
 	}
-
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -674,15 +578,13 @@ func GenerateProgressiveTranscript(ctx context.Context, params ProgressiveParams
 		_ = savePartialTranscript(params.DataDir, ep, partial)
 		return nil, ErrSubtitleWindowFailed
 	}
-	fp := partialTranscriptPath(params.DataDir, ep.ID)
-	var saved []model.PodcastTranscriptCue
+	saved := []model.PodcastTranscriptCue{}
 	if len(partial.Segments) > 0 {
 		if saved, err = saveCompleteASRTranscript(params.DataDir, ep, partial.Segments, endMs, totalWindows); err != nil {
 			return nil, err
 		}
-	} else {
-		saved = []model.PodcastTranscriptCue{}
 	}
+	fp := partialTranscriptPath(params.DataDir, ep.ID)
 	_ = os.Remove(fp)
 	invalidateTranscriptMem(fp)
 	return saved, nil
