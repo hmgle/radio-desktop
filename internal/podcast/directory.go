@@ -78,12 +78,18 @@ func parseApplePodcastURL(u *url.URL) (id, country string) {
 }
 
 func canonicalApplePodcastURL(id, country string) string {
-	return pick(country != "", "https://podcasts.apple.com/"+strings.ToLower(country)+"/podcast/id"+id, "https://podcasts.apple.com/podcast/id"+id)
+	if country != "" {
+		return "https://podcasts.apple.com/" + strings.ToLower(country) + "/podcast/id" + id
+	}
+	return "https://podcasts.apple.com/podcast/id" + id
 }
 
 func ApplePodcastIDKey(raw string) string {
 	id := model.ApplePodcastID(raw)
-	return pick(id != "", "apple-id:"+id, "")
+	if id == "" {
+		return ""
+	}
+	return "apple-id:" + id
 }
 
 func CanonicalApplePodcastURL(raw string) string {
@@ -92,7 +98,10 @@ func CanonicalApplePodcastURL(raw string) string {
 		return ""
 	}
 	id, cc := parseApplePodcastURL(u)
-	return pick(id != "", canonicalApplePodcastURL(id, cc), "")
+	if id == "" {
+		return ""
+	}
+	return canonicalApplePodcastURL(id, cc)
 }
 
 func (c *Client) discoverApple(ctx context.Context, u *url.URL) ([]string, error) {
@@ -186,7 +195,15 @@ type appleRow struct {
 }
 
 func (r *appleRow) artwork(include160 bool) string {
-	return cmp.Or(strings.TrimSpace(r.ArtworkURL600), pick(include160, strings.TrimSpace(r.ArtworkURL160), ""), strings.TrimSpace(r.ArtworkURL100))
+	if v := strings.TrimSpace(r.ArtworkURL600); v != "" {
+		return v
+	}
+	if include160 {
+		if v := strings.TrimSpace(r.ArtworkURL160); v != "" {
+			return v
+		}
+	}
+	return strings.TrimSpace(r.ArtworkURL100)
 }
 
 type labelWrap struct {
@@ -313,7 +330,10 @@ func fetchDirectoryCached[T any](
 	}
 	data, err := readBoundedBody(resp, maxFeedBytes)
 	if err != nil {
-		return zero, pick[error](errors.Is(err, ErrLimit), ErrDirectoryResponse, directoryRequestError(err))
+		if errors.Is(err, ErrLimit) {
+			return zero, ErrDirectoryResponse
+		}
+		return zero, directoryRequestError(err)
 	}
 	val, err := decode(data)
 	if err != nil {
@@ -564,7 +584,10 @@ func (c *Client) FetchAppleShow(ctx context.Context, appleURL string, maxEpisode
 		if verr != nil {
 			continue
 		}
-		epURL, guid := validEpURL.String(), cmp.Or(trim(r.EpisodeGUID), pick(r.TrackID != "", "apple:"+string(r.TrackID), ""))
+		epURL, guid := validEpURL.String(), trim(r.EpisodeGUID)
+		if guid == "" && r.TrackID != "" {
+			guid = "apple:" + string(r.TrackID)
+		}
 		if !markSeen(seenEp, cmp.Or(guid, epURL)) {
 			continue
 		}
@@ -668,7 +691,12 @@ func buildChannels(shows []model.PodcastDirectoryItem, query string) []model.Pod
 		}
 		normName := strings.ToLower(artistName)
 		artistID := cmp.Or(s.ArtistID, nameToArtistID[normName])
-		key := pick(artistID != "", "id:"+artistID, "name:"+normName)
+		var key string
+		if artistID != "" {
+			key = "id:" + artistID
+		} else {
+			key = "name:" + normName
+		}
 		agg := byKey[key]
 		if agg == nil {
 			agg = &channelAgg{
@@ -784,7 +812,11 @@ func (c *Client) Charts(ctx context.Context, country, category string, limit int
 	if err != nil {
 		return model.PodcastChartResult{}, err
 	}
-	chartPath := fmt.Sprintf("%s/rss/toppodcasts/limit=%d%s/json", strings.ToLower(cc), maxChartItems, pick(genreID != "", "/genre="+genreID, ""))
+	genreSeg := ""
+	if genreID != "" {
+		genreSeg = "/genre=" + genreID
+	}
+	chartPath := fmt.Sprintf("%s/rss/toppodcasts/limit=%d%s/json", strings.ToLower(cc), maxChartItems, genreSeg)
 	rows, err := fetchDirectoryCached(ctx, c, chartPath, &c.dirCache.charts, 32, &c.dirCache.chartRetryAt, false, func(data []byte) ([]model.PodcastDirectoryItem, error) {
 		return parseChartJSON(data, cc)
 	})

@@ -106,6 +106,7 @@ type translationController struct {
 	attempts                                                                      map[string]int
 	failedKeys                                                                    map[string]bool
 	translatableTotal, translatedCount, forwardCursor, backfillCursor, lastAnchor int
+	batchInspectCount                                                             int
 	followPosMs                                                                   atomic.Int64
 	wakeCh, doneCh                                                                chan struct{}
 	state                                                                         PodcastTranslationState
@@ -1148,23 +1149,35 @@ func nextTranslationBatchLocked(ctrl *translationController, positionMs int64, n
 	}
 	winStart, winEnd := max(0, anchor-translationWindowBefore), min(n, anchor+translationWindowAfter+1)
 	if anchor != ctrl.lastAnchor {
-		ctrl.lastAnchor, ctrl.forwardCursor = anchor, min(ctrl.forwardCursor, winEnd)
+		if ctrl.lastAnchor >= 0 && anchor < ctrl.lastAnchor {
+			ctrl.forwardCursor = min(ctrl.forwardCursor, winEnd)
+		}
+		ctrl.lastAnchor = anchor
 	}
 	out, seen := make([]translate.BatchItem, 0, nearMax), make(map[string]bool, nearMax)
 	collect := func(lo, hi, limit int, cursor *int) {
-		added := 0
+		if cursor != nil && *cursor < lo {
+			*cursor = lo
+		}
+		sawPending := false
 		for i := lo; i < hi && len(out) < limit; i++ {
-			if pc := cues[i]; pc.skip || ctrl.failedKeys[pc.key] || ctrl.entries[pc.key] != "" || seen[pc.key] {
+			ctrl.batchInspectCount++
+			pc := cues[i]
+			if pc.skip || ctrl.failedKeys[pc.key] || ctrl.entries[pc.key] != "" {
 				if cursor != nil && i == *cursor {
-					*cursor++
+					*cursor = i + 1
 				}
 				continue
-			} else {
-				seen[pc.key], added = true, added+1
-				out = append(out, translate.BatchItem{Key: pc.key, Text: pc.cue.Text})
 			}
+			if seen[pc.key] {
+				sawPending = true
+				continue
+			}
+			seen[pc.key] = true
+			sawPending = true
+			out = append(out, translate.BatchItem{Key: pc.key, Text: pc.cue.Text})
 		}
-		if cursor != nil && added == 0 && lo <= *cursor && *cursor < hi {
+		if cursor != nil && !sawPending && lo <= *cursor && *cursor < hi {
 			*cursor = hi
 		}
 	}

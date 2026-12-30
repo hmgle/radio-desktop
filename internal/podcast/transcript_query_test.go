@@ -2,8 +2,10 @@ package podcast
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"radio-desktop/internal/model"
@@ -158,5 +160,90 @@ func TestQueryCachedTranscriptNDJSONPartialAndSourceKeyNormalization(t *testing.
 	res, ok, err := CachedSearchCues(dir, ep)
 	if err != nil || !ok || res.Source != "local-asr" || len(res.Cues) != 1 {
 		t.Fatalf("CachedSearchCues on NDJSON partial = (%+v, %v, %v)", res, ok, err)
+	}
+}
+
+func TestTranscriptMemLRUEvictionZerosSlotsAndEnforcesByteBudget(t *testing.T) {
+	transcriptMemMu.Lock()
+	origLRU, origBytes, origLimit := transcriptMemLRU, transcriptMemBytes, transcriptMemLimit
+	transcriptMemLRU, transcriptMemBytes, transcriptMemLimit = nil, 0, int64(transcriptMemMaxBytes)
+	transcriptMemMu.Unlock()
+	defer func() {
+		transcriptMemMu.Lock()
+		transcriptMemLRU, transcriptMemBytes, transcriptMemLimit = origLRU, origBytes, origLimit
+		transcriptMemMu.Unlock()
+	}()
+
+	makeEntry := func(id string, textBytes int) transcriptCacheMemEntry {
+		return transcriptCacheMemEntry{
+			key: transcriptFileKey{path: "/tmp/transcript-" + id + ".json", size: int64(textBytes), modNano: 1},
+			complete: &transcriptCache{
+				Version: transcriptCacheVersionASR,
+				Segments: []model.PodcastTranscriptCue{
+					{StartMs: 0, EndMs: 1000, Text: strings.Repeat("x", textBytes)},
+				},
+			},
+			prefixMaxEndMs: []int64{1000},
+		}
+	}
+
+	// 1. Entry count eviction (> transcriptMemMaxEntries) zeroes vacated backing slots.
+	for i := range transcriptMemMaxEntries + 4 {
+		storeTranscriptMem(makeEntry(fmt.Sprintf("cap-%02d", i), 64))
+	}
+	transcriptMemMu.Lock()
+	if len(transcriptMemLRU) != transcriptMemMaxEntries {
+		transcriptMemMu.Unlock()
+		t.Fatalf("len(transcriptMemLRU) = %d, want %d", len(transcriptMemLRU), transcriptMemMaxEntries)
+	}
+	fullCap := transcriptMemLRU[:cap(transcriptMemLRU)]
+	for i := len(transcriptMemLRU); i < len(fullCap); i++ {
+		if fullCap[i].complete != nil || fullCap[i].partial != nil || fullCap[i].prefixMaxEndMs != nil || fullCap[i].key.path != "" {
+			transcriptMemMu.Unlock()
+			t.Fatalf("evicted backing slot %d was not zeroed: %+v", i, fullCap[i])
+		}
+	}
+	transcriptMemMu.Unlock()
+
+	// 2. Invalidation also zeroes vacated backing slots and adjusts byte accounting.
+	invalidateTranscriptMem("/tmp/transcript-cap-10.json")
+	transcriptMemMu.Lock()
+	fullCap = transcriptMemLRU[:cap(transcriptMemLRU)]
+	for i := len(transcriptMemLRU); i < len(fullCap); i++ {
+		if fullCap[i].complete != nil || fullCap[i].partial != nil || fullCap[i].prefixMaxEndMs != nil || fullCap[i].key.path != "" {
+			transcriptMemMu.Unlock()
+			t.Fatalf("invalidated backing slot %d was not zeroed: %+v", i, fullCap[i])
+		}
+	}
+	transcriptMemLRU, transcriptMemBytes = nil, 0
+	transcriptMemLimit = 4096
+	transcriptMemMu.Unlock()
+
+	// 3. Byte budget enforces eviction below entry-count limit and respects LRU recency.
+	e1 := makeEntry("big-1", 1500)
+	e2 := makeEntry("big-2", 1500)
+	e3 := makeEntry("big-3", 1500)
+	storeTranscriptMem(e1)
+	storeTranscriptMem(e2)
+	// Promote e1 so e2 becomes the oldest entry.
+	if _, ok := lookupTranscriptMem(e1.key); !ok {
+		t.Fatal("expected e1 hit before byte-budget eviction")
+	}
+	storeTranscriptMem(e3)
+
+	if _, ok := lookupTranscriptMem(e2.key); ok {
+		t.Fatal("expected LRU entry e2 evicted by byte budget")
+	}
+	if _, ok := lookupTranscriptMem(e1.key); !ok {
+		t.Fatal("expected promoted entry e1 retained within byte budget")
+	}
+	if _, ok := lookupTranscriptMem(e3.key); !ok {
+		t.Fatal("expected newest entry e3 retained within byte budget")
+	}
+	transcriptMemMu.Lock()
+	gotBytes, gotLen := transcriptMemBytes, len(transcriptMemLRU)
+	transcriptMemMu.Unlock()
+	if gotLen != 2 || gotBytes > 4096 {
+		t.Fatalf("post-budget cache = (len=%d, bytes=%d), want len=2 and bytes<=4096", gotLen, gotBytes)
 	}
 }

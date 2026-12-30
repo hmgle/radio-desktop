@@ -188,7 +188,16 @@ func (s *Service) JumpLiveSubtitleToLive(sessionID uint64) (LiveSubtitleState, e
 	return s.ensureLiveSubtitles().jumpToLive(sessionID)
 }
 func (s *Service) SetLiveSubtitleVolume(volume int, muted bool) error {
-	s.ensureLiveSubtitles().setVolume(float64(min(100, max(0, volume)))/100.0, muted)
+	clamped := min(100, max(0, volume))
+	s.ensureLiveSubtitles().setVolume(float64(clamped)/100.0, muted)
+	s.mu.Lock()
+	changed := !s.volumeKnown || s.volume != clamped || !s.mutedKnown || s.muted != muted
+	s.volume, s.volumeKnown = clamped, true
+	s.muted, s.mutedKnown = muted, true
+	s.mu.Unlock()
+	if changed {
+		s.notifyControlStatus()
+	}
 	return nil
 }
 func (s *Service) GetLiveSubtitleSnapshot() LiveSubtitleSnapshot {
@@ -793,7 +802,12 @@ func (c *liveSubtitleController) appendCue(runID, sessionID uint64, cue model.Po
 		copy(c.cues, c.cues[len(c.cues)-liveMaxCues:])
 		c.cues, trimmed = c.cues[:liveMaxCues], true
 	}
-	payload := pick(trimmed, append([]model.PodcastTranscriptCue{}, c.cues...), []model.PodcastTranscriptCue{cue})
+	var payload []model.PodcastTranscriptCue
+	if trimmed {
+		payload = append([]model.PodcastTranscriptCue(nil), c.cues...)
+	} else {
+		payload = []model.PodcastTranscriptCue{cue}
+	}
 	c.mu.Unlock()
 
 	c.emitCues(LiveSubtitleCuesEvent{sessionID, trimmed, payload})

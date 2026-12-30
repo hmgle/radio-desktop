@@ -43,15 +43,42 @@ func (c *Client) Close() error {
 	return nil
 }
 
-func (c *Client) acquireConn(ctx context.Context) (*pooledConn, bool, error) {
-	c.mu.Lock()
-	if n := len(c.idle); n > 0 {
-		pc := c.idle[n-1]
-		c.idle = c.idle[:n-1]
-		c.mu.Unlock()
-		return pc, true, nil
+func isIdempotentReadMethod(method string) bool {
+	switch method {
+	case "hello", "status",
+		"stations.get", "stations.search", "stations.countries", "stations.languages", "stations.tags",
+		"favorites.list",
+		"feeds.list", "feeds.get", "feeds.settings.get",
+		"episodes.search", "episodes.query", "episodes.get",
+		"queue.list",
+		"downloads.list", "downloads.status", "downloads.stats",
+		"transcript.get", "transcript.search",
+		"bookmarks.list",
+		"sleep.get", "sleep.status",
+		"settings.get",
+		"catalog.status",
+		"speech.doctor", "speech.models", "speech.task.status",
+		"transcription.status",
+		"podcasts.categories", "podcasts.charts", "podcasts.channel_shows", "podcasts.search", "podcasts.discover", "podcasts.preview",
+		"links.resolve":
+		return true
+	default:
+		return false
 	}
-	c.mu.Unlock()
+}
+
+func (c *Client) acquireConn(ctx context.Context, allowReuse bool) (*pooledConn, bool, error) {
+	if allowReuse {
+		c.mu.Lock()
+		if n := len(c.idle); n > 0 {
+			pc := c.idle[n-1]
+			c.idle[n-1] = nil
+			c.idle = c.idle[:n-1]
+			c.mu.Unlock()
+			return pc, true, nil
+		}
+		c.mu.Unlock()
+	}
 	conn, err := c.transport.Dial(ctx)
 	if err != nil {
 		return nil, false, err
@@ -83,9 +110,10 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) (
 	defer cancel()
 	req := Request{ID: fmt.Sprintf("req-%d", c.seq.Add(1)), ProtocolVersion: ProtocolVersion, Method: method, Params: params}
 
+	idempotent := isIdempotentReadMethod(method)
 	var line []byte
 	for attempt := range 2 {
-		pc, reused, err := c.acquireConn(ctx)
+		pc, reused, err := c.acquireConn(ctx, idempotent)
 		if err != nil {
 			return Response{}, err
 		}
@@ -107,7 +135,7 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) (
 			break
 		}
 		_ = pc.conn.Close()
-		if reused && attempt == 0 && ctx.Err() == nil && !errors.Is(werr, os.ErrDeadlineExceeded) && !errors.Is(rerr, os.ErrDeadlineExceeded) {
+		if idempotent && reused && attempt == 0 && ctx.Err() == nil && !errors.Is(werr, os.ErrDeadlineExceeded) && !errors.Is(rerr, os.ErrDeadlineExceeded) {
 			continue
 		}
 		if ctx.Err() != nil || errors.Is(werr, os.ErrDeadlineExceeded) || errors.Is(rerr, os.ErrDeadlineExceeded) {
@@ -115,6 +143,9 @@ func (c *Client) Call(ctx context.Context, method string, params any, out any) (
 		}
 		if werr != nil {
 			return Response{}, NewError(CodeNotRunning, "failed writing to Radio Desktop IPC")
+		}
+		if !idempotent {
+			return Response{}, NewError(CodeNotRunning, "Radio Desktop closed the IPC connection before replying; command outcome is unknown")
 		}
 		return Response{}, NewError(CodeNotRunning, "Radio Desktop closed the IPC connection")
 	}

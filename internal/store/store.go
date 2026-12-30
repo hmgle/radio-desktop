@@ -109,16 +109,12 @@ CREATE INDEX IF NOT EXISTS idx_podcast_bookmarks_ep ON podcast_bookmarks(episode
 	schemaV4 = `CREATE INDEX IF NOT EXISTS idx_stations_active_country ON stations(active, country, countryname);
 CREATE INDEX IF NOT EXISTS idx_podcast_episodes_published ON podcast_episodes(published DESC, source_order ASC, id ASC);
 CREATE VIRTUAL TABLE IF NOT EXISTS stations_fts USING fts5(search, content='stations', content_rowid='rowid', tokenize='trigram case_sensitive 1');`
-	schemaV8 = `CREATE INDEX IF NOT EXISTS idx_stations_popularity_catalog ON stations(clickcount DESC, votes DESC, name COLLATE NOCASE) WHERE active = 1 AND source_id = '';
-CREATE INDEX IF NOT EXISTS idx_stations_name_catalog ON stations(name COLLATE NOCASE) WHERE active = 1 AND source_id = '';
-CREATE INDEX IF NOT EXISTS idx_stations_votes_catalog ON stations(votes DESC, name COLLATE NOCASE) WHERE active = 1 AND source_id = '';
-CREATE INDEX IF NOT EXISTS idx_stations_bitrate_catalog ON stations(bitrate DESC, clickcount DESC) WHERE active = 1 AND source_id = '';
-CREATE INDEX IF NOT EXISTS idx_stations_country_catalog ON stations(country, countryname) WHERE active = 1 AND source_id = '';
+	schemaV8 = `CREATE INDEX IF NOT EXISTS idx_stations_country_catalog ON stations(country, countryname) WHERE active = 1 AND source_id = '';
 CREATE INDEX IF NOT EXISTS idx_stations_custom_bitrate_catalog ON stations(custom, bitrate DESC) WHERE active = 1 AND source_id = '';
 CREATE VIRTUAL TABLE IF NOT EXISTS podcast_episodes_fts USING fts5(title_lower, content='podcast_episodes', content_rowid='rowid', tokenize='trigram case_sensitive 1');
 CREATE TRIGGER IF NOT EXISTS trg_podcast_episodes_fts_ai AFTER INSERT ON podcast_episodes BEGIN INSERT INTO podcast_episodes_fts(rowid, title_lower) VALUES (new.rowid, new.title_lower); END;
 CREATE TRIGGER IF NOT EXISTS trg_podcast_episodes_fts_ad AFTER DELETE ON podcast_episodes BEGIN INSERT INTO podcast_episodes_fts(podcast_episodes_fts, rowid, title_lower) VALUES ('delete', old.rowid, old.title_lower); END;
-CREATE TRIGGER IF NOT EXISTS trg_podcast_episodes_fts_au AFTER UPDATE OF title_lower ON podcast_episodes BEGIN INSERT INTO podcast_episodes_fts(podcast_episodes_fts, rowid, title_lower) VALUES ('delete', old.rowid, old.title_lower); INSERT INTO podcast_episodes_fts(rowid, title_lower) VALUES (new.rowid, new.title_lower); END;`
+CREATE TRIGGER IF NOT EXISTS trg_podcast_episodes_fts_au AFTER UPDATE OF title_lower ON podcast_episodes WHEN OLD.title_lower != NEW.title_lower BEGIN INSERT INTO podcast_episodes_fts(podcast_episodes_fts, rowid, title_lower) VALUES ('delete', old.rowid, old.title_lower); INSERT INTO podcast_episodes_fts(rowid, title_lower) VALUES (new.rowid, new.title_lower); END;`
 	perfIndexesSQL = `CREATE INDEX IF NOT EXISTS idx_stations_url ON stations(json_extract(json, '$.url')) WHERE active = 1;
 CREATE INDEX IF NOT EXISTS idx_stations_url_resolved ON stations(json_extract(json, '$.url_resolved')) WHERE active = 1;
 CREATE INDEX IF NOT EXISTS idx_podcast_episodes_feed_title ON podcast_episodes(feed_id, title_lower, id);

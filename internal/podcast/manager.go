@@ -18,12 +18,14 @@ import (
 )
 
 const (
-	maxConcurrentDownloads     = 2
-	maxConcurrentRefreshes     = 4
-	maxPeriodicRefreshSlots    = maxConcurrentRefreshes - 1
-	defaultInitialRefreshDelay = 15 * time.Second
-	defaultRefreshInterval     = 5 * time.Minute
-	downloadBudgetLeaseStep    = 1 << 20
+	maxConcurrentDownloads        = 2
+	maxConcurrentRefreshes        = 4
+	maxPeriodicRefreshSlots       = maxConcurrentRefreshes - 1
+	defaultInitialRefreshDelay    = 15 * time.Second
+	defaultRefreshInterval        = 5 * time.Minute
+	defaultScheduleErrBaseBackoff = 5 * time.Second
+	defaultScheduleErrMaxBackoff  = 30 * time.Second
+	downloadBudgetLeaseStep       = 1 << 20
 )
 
 type refreshFlight struct {
@@ -50,32 +52,34 @@ type evictCandidate struct {
 }
 
 type Manager struct {
-	store                                *store.Store
-	client                               *Client
-	dataDir                              string
-	downloadDirFn, activeEpisodeIDFn     func() string
-	maxStorageBytesFn                    func() int64
-	refreshHoursFn                       func() int
-	isSubtitleActiveFn                   func(episodeID string) bool
-	coord                                *EpisodeCoordinator
-	onChanged                            func(reason string)
-	onProgress                           func(ev DownloadProgressEvent)
-	onActiveDownloadsDelta               func()
-	initialRefreshDelay, refreshInterval time.Duration
-	mu                                   sync.Mutex
-	ctx                                  context.Context
-	cancel                               context.CancelFunc
-	started                              bool
-	wg                                   sync.WaitGroup
-	active                               map[string]context.CancelFunc
-	wakeCh, refreshWakeCh, refreshSem    chan struct{}
-	pending, running                     map[string]uint64
-	flights                              map[string]*refreshFlight
-	startingPlayback                     map[string]int
-	dlStateMu, storageMu                 sync.Mutex // lock order: storageMu -> dlStateMu -> mu
-	reserved                             map[string]budgetReservation
-	lastObservedCap                      int64
-	budgetEpoch                          atomic.Uint64
+	store                                         *store.Store
+	client                                        *Client
+	dataDir                                       string
+	downloadDirFn, activeEpisodeIDFn              func() string
+	maxStorageBytesFn                             func() int64
+	refreshHoursFn                                func() int
+	isSubtitleActiveFn                            func(episodeID string) bool
+	coord                                         *EpisodeCoordinator
+	onChanged                                     func(reason string)
+	onProgress                                    func(ev DownloadProgressEvent)
+	onActiveDownloadsDelta                        func()
+	initialRefreshDelay, refreshInterval          time.Duration
+	scheduleErrBaseBackoff, scheduleErrMaxBackoff time.Duration
+	scheduledDownloadsFn                          func() ([]model.PodcastDownload, error)
+	mu                                            sync.Mutex
+	ctx                                           context.Context
+	cancel                                        context.CancelFunc
+	started                                       bool
+	wg                                            sync.WaitGroup
+	active                                        map[string]context.CancelFunc
+	wakeCh, refreshWakeCh, refreshSem             chan struct{}
+	pending, running                              map[string]uint64
+	flights                                       map[string]*refreshFlight
+	startingPlayback                              map[string]int
+	dlStateMu, storageMu                          sync.Mutex // lock order: storageMu -> dlStateMu -> mu
+	reserved                                      map[string]budgetReservation
+	lastObservedCap                               int64
+	budgetEpoch                                   atomic.Uint64
 }
 
 type ManagerConfig struct {
@@ -326,7 +330,10 @@ func downloadFilePathsCanon(canon dirCanon, dl model.PodcastDownload) ([]string,
 	}
 	if oldDir := filepath.Dir(oldC); oldDir != "" && oldDir != "." {
 		if canon.sameDir(oldDir) {
-			return pick(filepath.Base(oldC) == filepath.Base(curC), []string{curC}, []string{oldC, curC}), []string{curP}
+			if filepath.Base(oldC) == filepath.Base(curC) {
+				return []string{curC}, []string{curP}
+			}
+			return []string{oldC, curC}, []string{curP}
 		}
 		if oldP := filepath.Clean(stagingPath(oldDir, dl.EpisodeID)); oldP != curP {
 			return []string{oldC, curC}, []string{oldP, curP}
@@ -508,18 +515,22 @@ func (m *Manager) ensureDownloadBudget(ctx context.Context, episodeID string, ge
 	return granted, maxBytes, epoch, nil
 }
 
-func (m *Manager) enforceStorageLimitIdle() {
+func (m *Manager) enforceStorageLimitIdle() error {
 	var evictedDLs []model.PodcastDownload
+	var retErr error
 	m.storageMu.Lock()
 	maxBytes := m.maxStorageBytes()
 	epoch := m.syncBudgetCapLocked(maxBytes)
 	if maxBytes > 0 {
-		if otherBytes, evictable, evictableTotal, err := m.storageSnapshotLocked("", epoch); err == nil && otherBytes > maxBytes {
-			_, evictedDLs, _ = m.evictLocked(otherBytes, maxBytes, 0, evictableTotal, evictable, nil)
+		if otherBytes, evictable, evictableTotal, err := m.storageSnapshotLocked("", epoch); err != nil {
+			retErr = err
+		} else if otherBytes > maxBytes {
+			_, evictedDLs, retErr = m.evictLocked(otherBytes, maxBytes, 0, evictableTotal, evictable, nil)
 		}
 	}
 	m.storageMu.Unlock()
 	m.emitDownloads(evictedDLs...)
+	return retErr
 }
 
 func matchesCleanupRule(u model.PodcastDownloadUsage, rule string) bool {
@@ -806,7 +817,11 @@ func (m *Manager) transitionDownloadWithOutcome(episodeID, targetState string, r
 			if !removedAny {
 				return DownloadMutationOutcome{dl, "already_" + targetState, false}, nil, rmErr
 			}
-			return DownloadMutationOutcome{dl, pick(rmErr != nil, "already_"+targetState, targetState), true}, func() {
+			action := targetState
+			if rmErr != nil {
+				action = "already_" + targetState
+			}
+			return DownloadMutationOutcome{dl, action, true}, func() {
 				if rmErr == nil {
 					m.emitProgress(dl)
 				}
@@ -847,6 +862,23 @@ func (m *Manager) transitionDownloadWithOutcome(episodeID, targetState string, r
 
 // ---- Background Loops ----
 
+func (m *Manager) scheduleErrBackoff(consecutiveErrs int) time.Duration {
+	base := m.scheduleErrBaseBackoff
+	if base <= 0 {
+		base = defaultScheduleErrBaseBackoff
+	}
+	maxWait := m.scheduleErrMaxBackoff
+	if maxWait <= 0 {
+		maxWait = defaultScheduleErrMaxBackoff
+	}
+	shift := min(max(0, consecutiveErrs-1), 10)
+	wait := base << shift
+	if wait <= 0 || wait > maxWait {
+		return maxWait
+	}
+	return wait
+}
+
 func (m *Manager) downloadLoop() {
 	var retryTimer *time.Timer
 	defer func() {
@@ -854,9 +886,22 @@ func (m *Manager) downloadLoop() {
 			retryTimer.Stop()
 		}
 	}()
+	consecutiveErrs := 0
 	for enforceQuota := true; ; {
+		nextRetry, hadErr := m.scheduleTick(enforceQuota)
+		retryQuota := false
+		if hadErr {
+			consecutiveErrs++
+			retryQuota = enforceQuota
+			backoffAt := time.Now().UTC().Add(m.scheduleErrBackoff(consecutiveErrs))
+			if nextRetry.IsZero() || backoffAt.Before(nextRetry) {
+				nextRetry = backoffAt
+			}
+		} else {
+			consecutiveErrs = 0
+		}
 		var retryCh <-chan time.Time
-		if nextRetry := m.scheduleTick(enforceQuota); !nextRetry.IsZero() {
+		if !nextRetry.IsZero() {
 			wait := max(time.Until(nextRetry), time.Millisecond)
 			if retryTimer == nil {
 				retryTimer = time.NewTimer(wait)
@@ -873,32 +918,42 @@ func (m *Manager) downloadLoop() {
 		case <-m.wakeCh:
 			enforceQuota = true
 		case <-retryCh:
-			enforceQuota = false
+			enforceQuota = retryQuota
 		}
 	}
 }
 
-func (m *Manager) scheduleTick(enforceQuota bool) time.Time {
+func (m *Manager) scheduleTick(enforceQuota bool) (time.Time, bool) {
 	if m.ctx.Err() != nil {
-		return time.Time{}
+		return time.Time{}, false
 	}
-	items, err := m.store.ScheduledPodcastDownloads()
+	queryFn := m.scheduledDownloadsFn
+	if queryFn == nil {
+		queryFn = m.store.ScheduledPodcastDownloads
+	}
+	items, err := queryFn()
 	if err != nil {
-		return time.Time{}
+		log.Printf("podcast schedule query: %v", err)
+		return time.Time{}, true
 	}
+	hadErr := false
 	now, activeEp := time.Now().UTC(), m.activeEpisodeID()
 	if enforceQuota {
-		m.enforceStorageLimitIdle()
+		if qerr := m.enforceStorageLimitIdle(); qerr != nil {
+			log.Printf("podcast quota enforce: %v", qerr)
+			hadErr = true
+		}
 	}
 	var earliestRetry time.Time
 	for _, item := range items {
 		if m.ctx.Err() != nil {
-			return time.Time{}
+			return time.Time{}, false
 		}
 		if item.Cleanup {
 			if !m.isEpisodeBusy(item.EpisodeID, activeEp) {
 				if removed, _, _, updated, err := m.removeDownloadIfMatching(item.EpisodeID, item.Generation, "auto_cleanup", nil); err != nil {
 					log.Printf("podcast auto-cleanup %s: %v", item.EpisodeID, err)
+					hadErr = true
 				} else if removed {
 					m.emitDownloads(updated)
 				}
@@ -921,8 +976,13 @@ func (m *Manager) scheduleTick(enforceQuota bool) time.Time {
 		m.mu.Unlock()
 		var claimed model.PodcastDownload
 		var ok bool
+		var claimErr error
 		if !busy {
-			claimed, ok, _ = m.store.ClaimPodcastDownload(item)
+			claimed, ok, claimErr = m.store.ClaimPodcastDownload(item)
+			if claimErr != nil {
+				log.Printf("podcast claim %s: %v", item.EpisodeID, claimErr)
+				hadErr = true
+			}
 		}
 		if !ok {
 			m.dlStateMu.Unlock()
@@ -954,7 +1014,7 @@ func (m *Manager) scheduleTick(enforceQuota bool) time.Time {
 			_ = m.downloadOne(dlCtx, claimed)
 		})
 	}
-	return earliestRetry
+	return earliestRetry, hadErr
 }
 
 // ---- Feed Refresh ----
@@ -1058,7 +1118,11 @@ func (m *Manager) fetchAndMerge(ctx context.Context, id string) (model.PodcastRe
 		result.NewEpisodes, err = m.store.RefreshMergePodcast(feed, preview)
 	}
 	if err != nil {
-		result.Error = pick(feed.PublicOnly, publicRefreshError(err), err.Error())
+		if feed.PublicOnly {
+			result.Error = publicRefreshError(err)
+		} else {
+			result.Error = err.Error()
+		}
 		_ = m.store.RecordPodcastRefreshError(feed, result.Error)
 	} else {
 		result.OK = true

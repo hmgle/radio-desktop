@@ -60,7 +60,12 @@ func slw(cap, tool string, t time.Duration, dec func(json.RawMessage) (any, erro
 	return methodSpec{cap, tool, t, true, dec}
 }
 
-func errIf(cond bool, msg string) error { return pick[error](cond, invalidArgument(msg), nil) }
+func errIf(cond bool, msg string) error {
+	if cond {
+		return invalidArgument(msg)
+	}
+	return nil
+}
 
 var (
 	decEpID = decCheck(func(p *EpisodeParams) error {

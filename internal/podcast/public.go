@@ -36,7 +36,10 @@ func publicHost(host string) bool {
 	return host != "" && host != "localhost" && !strings.HasSuffix(host, ".local") && !strings.HasSuffix(host, ".internal")
 }
 func DirectoryShowURL(id, country string) string {
-	return pick(id != "" && isASCIIAllDigits(id), canonicalApplePodcastURL(id, country), "")
+	if id != "" && isASCIIAllDigits(id) {
+		return canonicalApplePodcastURL(id, country)
+	}
+	return ""
 }
 
 func (c *Client) PublicClient() *Client {

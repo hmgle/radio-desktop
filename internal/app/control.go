@@ -60,6 +60,7 @@ type controlBridge struct {
 	pending    map[string]pendingControl
 	subs       map[uint64]chan control.PlaybackStatus
 	subID      uint64
+	lastStatus *control.PlaybackStatus
 	dispatchFn func(ControlFrontendRequest) error
 }
 
@@ -96,21 +97,79 @@ func (s *Service) SetControlFrontendReady(ready bool) {
 	}
 	b.mu.Unlock()
 }
+func ptrValEqual[T comparable](a, b *T) bool {
+	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
+}
+
+func playbackStatusEqual(a, b control.PlaybackStatus) bool {
+	return a.State == b.State && a.Capabilities == b.Capabilities &&
+		ptrValEqual(a.MediaKind, b.MediaKind) && ptrValEqual(a.StationUUID, b.StationUUID) &&
+		ptrValEqual(a.EpisodeID, b.EpisodeID) && ptrValEqual(a.Title, b.Title) &&
+		ptrValEqual(a.ShowTitle, b.ShowTitle) && ptrValEqual(a.PositionMs, b.PositionMs) &&
+		ptrValEqual(a.DurationMs, b.DurationMs) && ptrValEqual(a.Rate, b.Rate) &&
+		ptrValEqual(a.Volume, b.Volume) && ptrValEqual(a.Muted, b.Muted) &&
+		ptrValEqual(a.SessionID, b.SessionID) && ptrValEqual(a.RequestID, b.RequestID)
+}
+
+func (s *Service) cacheFrontendStatus(st control.PlaybackStatus) bool {
+	if st.Volume == nil && st.Muted == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := false
+	if st.Volume != nil {
+		v := min(100, max(0, *st.Volume))
+		if !s.volumeKnown || s.volume != v {
+			s.volume, s.volumeKnown = v, true
+			changed = true
+		}
+	}
+	if st.Muted != nil {
+		if !s.mutedKnown || s.muted != *st.Muted {
+			s.muted, s.mutedKnown = *st.Muted, true
+			changed = true
+		}
+	}
+	return changed
+}
+
 func (s *Service) RespondControlRequest(resp ControlFrontendResponse) {
 	if resp.Status != nil {
 		st := *resp.Status
 		sanitizePodcastStatus(&st)
 		resp.Status = &st
 	}
+	volMutedChanged := false
+	if resp.OK && resp.Status != nil {
+		volMutedChanged = s.cacheFrontendStatus(*resp.Status)
+	}
 	b := s.ensureControl()
+	if resp.RequestID == "" {
+		if resp.OK && resp.Status != nil {
+			b.mu.Lock()
+			cp := *resp.Status
+			b.lastStatus = &cp
+			b.mu.Unlock()
+			s.broadcastControlStatus(*resp.Status)
+		}
+		return
+	}
 	b.mu.Lock()
 	entry, ok := b.pending[resp.RequestID]
 	delete(b.pending, resp.RequestID)
+	shouldBroadcast := false
+	if ok && resp.OK && resp.Status != nil {
+		statusChanged := b.lastStatus != nil && !playbackStatusEqual(*b.lastStatus, *resp.Status)
+		cp := *resp.Status
+		b.lastStatus = &cp
+		shouldBroadcast = entry.broadcast || statusChanged || volMutedChanged
+	}
 	b.mu.Unlock()
 	if !ok {
 		return
 	}
-	if entry.broadcast && resp.OK && resp.Status != nil {
+	if shouldBroadcast {
 		s.broadcastControlStatus(*resp.Status)
 	}
 	select {
@@ -179,11 +238,18 @@ func (s *Service) broadcastControlStatus(st control.PlaybackStatus) {
 	}
 	b.subMu.Unlock()
 }
-func nonEmptyPtr(v string) *string { return pick[*string](v != "", &v, nil) }
+func nonEmptyPtr(v string) *string {
+	if v == "" {
+		return nil
+	}
+	s := v
+	return &s
+}
 
 func (s *Service) backendStatusSnapshot() control.PlaybackStatus {
 	s.mu.Lock()
 	sessionID, uuid, epID, transient, state := s.sessionID, s.currentUUID, s.currentEpisodeID, s.transientEpisode, s.playbackState
+	volKnown, vol, mutedKnown, muted := s.volumeKnown, s.volume, s.mutedKnown, s.muted
 	s.np.mu.Lock()
 	isPodcast, title, station := s.np.isPodcast, s.np.title, s.np.station
 	posMs, durMs, rate, npState := s.np.position.Milliseconds(), s.np.duration.Milliseconds(), s.np.rate, s.np.state
@@ -198,16 +264,23 @@ func (s *Service) backendStatusSnapshot() control.PlaybackStatus {
 	if sessionID > 0 && state != "idle" {
 		st.SessionID = &sessionID
 	}
+	if volKnown {
+		v := vol
+		st.Volume = &v
+	}
+	if mutedKnown {
+		m := muted
+		st.Muted = &m
+	}
 	caps := control.PlaybackCapabilities{CanPlay: state != "playing" && state != "connecting", CanPause: state == "playing" || state == "connecting", CanStop: state != "idle"}
 	if isPodcast || epID != "" || transient != nil {
 		mk, p := "podcast", max(int64(0), posMs)
 		st.MediaKind, st.Title, st.ShowTitle, st.PositionMs = &mk, nonEmptyPtr(title), nonEmptyPtr(station), &p
-		st.EpisodeID = nonEmptyPtr(pick(transient != nil, func() string {
-			if transient != nil {
-				return transient.ID
-			}
-			return ""
-		}(), epID))
+		if transient != nil {
+			st.EpisodeID = nonEmptyPtr(transient.ID)
+		} else {
+			st.EpisodeID = nonEmptyPtr(epID)
+		}
 		if durMs > 0 {
 			st.DurationMs = &durMs
 		}
@@ -322,7 +395,10 @@ func ctrlOpt[P any](raw json.RawMessage, fn func(P) (any, error)) (any, error) {
 	return fn(p)
 }
 func notFoundErr(err error, msg string) error {
-	return pick(errors.Is(err, store.ErrPodcastNotFound), error(control.NewError(control.CodeNotFound, msg)), err)
+	if errors.Is(err, store.ErrPodcastNotFound) {
+		return control.NewError(control.CodeNotFound, msg)
+	}
+	return err
 }
 
 func toStationSummary(st model.Station) control.StationSummary {
@@ -555,7 +631,10 @@ func (s *Service) controlPlay(ctx context.Context, method string, raw json.RawMe
 	}
 	resp, err := s.callFrontendControl(ctx, req)
 	if err != nil {
-		return control.PlaybackCommandResult{}, pick(method == "stations.play", err, episodePlaybackError(err))
+		if method == "stations.play" {
+			return control.PlaybackCommandResult{}, err
+		}
+		return control.PlaybackCommandResult{}, episodePlaybackError(err)
 	}
 	return control.PlaybackCommandResult{Accepted: resp.Accepted, RequestID: resp.RequestID, Status: resp.Status}, nil
 }
@@ -565,8 +644,10 @@ func (s *Service) requireStationExists(rawUUID string) (string, error) {
 	if uuid == "" {
 		return "", invalid("stationUuid is required")
 	}
-	if _, ok, err := s.store.GetStation(uuid); err != nil || !ok {
-		return "", pick(err != nil, err, error(control.NewError(control.CodeNotFound, "station not found")))
+	if _, ok, err := s.store.GetStation(uuid); err != nil {
+		return "", err
+	} else if !ok {
+		return "", control.NewError(control.CodeNotFound, "station not found")
 	}
 	return uuid, nil
 }

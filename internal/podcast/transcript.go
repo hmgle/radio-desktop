@@ -26,6 +26,7 @@ const (
 	transcriptCacheVersionLegacy = 1
 	transcriptCacheVersionASR    = 2
 	transcriptMemMaxEntries      = 16
+	transcriptMemMaxBytes        = 32 << 20
 )
 
 var (
@@ -39,6 +40,8 @@ var (
 	transcriptWriteMu       sync.Mutex
 	transcriptMemMu         sync.Mutex
 	transcriptMemLRU        []transcriptCacheMemEntry
+	transcriptMemBytes      int64
+	transcriptMemLimit      = int64(transcriptMemMaxBytes)
 	subtitleEscaper         = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "&", "&amp;", "<", "&lt;", ">", "&gt;")
 )
 
@@ -94,6 +97,7 @@ type transcriptCacheMemEntry struct {
 	complete       *transcriptCache
 	partial        *partialTranscript
 	prefixMaxEndMs []int64
+	estBytes       int64
 }
 
 func transcriptCacheDir(dataDir string) string {
@@ -453,24 +457,53 @@ func lookupTranscriptMem(key transcriptFileKey) (transcriptCacheMemEntry, bool) 
 	return transcriptCacheMemEntry{}, false
 }
 
+func estimateTranscriptCuesBytes(cues []model.PodcastTranscriptCue) int64 {
+	total := int64(len(cues)) * 64
+	for i := range cues {
+		total += int64(len(cues[i].Text)) + int64(len(cues[i].Words))*24
+	}
+	return total
+}
+
+func estimateTranscriptMemBytes(entry transcriptCacheMemEntry) int64 {
+	est := int64(256) + int64(len(entry.key.path)) + int64(len(entry.prefixMaxEndMs))*8
+	if entry.complete != nil {
+		est += estimateTranscriptCuesBytes(entry.complete.Segments)
+	}
+	if entry.partial != nil {
+		est += estimateTranscriptCuesBytes(entry.partial.Segments) + int64(len(entry.partial.Windows))*8
+	}
+	return est
+}
+
+func deleteTranscriptMemAtLocked(i int) {
+	transcriptMemBytes -= transcriptMemLRU[i].estBytes
+	copy(transcriptMemLRU[i:], transcriptMemLRU[i+1:])
+	transcriptMemLRU[len(transcriptMemLRU)-1] = transcriptCacheMemEntry{}
+	transcriptMemLRU = transcriptMemLRU[:len(transcriptMemLRU)-1]
+}
+
 func storeTranscriptMem(entry transcriptCacheMemEntry) {
+	if entry.estBytes <= 0 {
+		entry.estBytes = estimateTranscriptMemBytes(entry)
+	}
 	transcriptMemMu.Lock()
 	defer transcriptMemMu.Unlock()
 	if i := slices.IndexFunc(transcriptMemLRU, func(e transcriptCacheMemEntry) bool { return e.key.path == entry.key.path }); i >= 0 {
-		transcriptMemLRU = append(slices.Delete(transcriptMemLRU, i, i+1), entry)
-		return
-	}
-	if len(transcriptMemLRU) >= transcriptMemMaxEntries {
-		transcriptMemLRU = transcriptMemLRU[1:]
+		deleteTranscriptMemAtLocked(i)
 	}
 	transcriptMemLRU = append(transcriptMemLRU, entry)
+	transcriptMemBytes += entry.estBytes
+	for len(transcriptMemLRU) > 1 && (len(transcriptMemLRU) > transcriptMemMaxEntries || transcriptMemBytes > transcriptMemLimit) {
+		deleteTranscriptMemAtLocked(0)
+	}
 }
 
 func invalidateTranscriptMem(path string) {
 	transcriptMemMu.Lock()
 	defer transcriptMemMu.Unlock()
 	if i := slices.IndexFunc(transcriptMemLRU, func(e transcriptCacheMemEntry) bool { return e.key.path == path }); i >= 0 {
-		transcriptMemLRU = slices.Delete(transcriptMemLRU, i, i+1)
+		deleteTranscriptMemAtLocked(i)
 	}
 }
 

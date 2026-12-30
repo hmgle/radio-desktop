@@ -86,7 +86,10 @@ func (s *Service) TakeDeepLinks() []string {
 	out := s.deepLinks
 	s.deepLinks = nil
 	s.deepLinkMu.Unlock()
-	return pick(len(out) > 0, out, []string{})
+	if len(out) == 0 {
+		return []string{}
+	}
+	return out
 }
 func (s *Service) DeepLinkStatus() DeepLinkRegistrationStatus {
 	return DeepLinkRegistrationStatus{DeepLinkScheme, mygo.App.IsPackaged(), mygo.App.IsURLSchemeRegistered(DeepLinkScheme)}
@@ -248,8 +251,11 @@ func (s *Service) ResolveDeepLink(ctx context.Context, raw string) (DeepLinkTarg
 			return DeepLinkTarget{}, fmt.Errorf("station %s not found", parsed.StationUUID)
 		}
 		fetched, err := s.dir.FetchByUUIDs(ctx, []string{parsed.StationUUID})
-		if err != nil || len(fetched) == 0 {
-			return DeepLinkTarget{}, pick(err != nil, err, fmt.Errorf("station %s not found", parsed.StationUUID))
+		if err != nil {
+			return DeepLinkTarget{}, err
+		}
+		if len(fetched) == 0 {
+			return DeepLinkTarget{}, fmt.Errorf("station %s not found", parsed.StationUUID)
 		}
 		st := fetched[0]
 		if err := s.store.UpsertCatalogStation(st); err != nil {

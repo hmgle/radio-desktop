@@ -196,8 +196,11 @@ type feedRefreshSummary struct {
 
 func (s *Service) controlFeedMaintenance(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	p, err := control.DecodeFeedMaintenance(method, raw)
-	if err != nil || ctx.Err() != nil {
-		return nil, pick(err != nil, err, ctx.Err())
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	id := p.FeedID
 	switch method {
@@ -315,7 +318,10 @@ func (s *Service) requireNonLocalBookmark(ctx context.Context, bookmarkID string
 	if err != nil {
 		return bookmarkError(err)
 	}
-	return pick[error](model.IsLocalAudioID(existing.EpisodeID), bookmarkError(store.ErrPodcastNotFound), nil)
+	if model.IsLocalAudioID(existing.EpisodeID) {
+		return bookmarkError(store.ErrPodcastNotFound)
+	}
+	return nil
 }
 
 func (s *Service) controlBookmarks(ctx context.Context, method string, raw json.RawMessage) (any, error) {

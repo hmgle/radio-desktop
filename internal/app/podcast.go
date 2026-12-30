@@ -683,14 +683,17 @@ func (s *Service) activatePodcastSession(info *PodcastPlayInfo, rawFeedImage str
 		s.mu.Unlock()
 		return nil, context.Canceled
 	}
+	prevEpID := s.currentEpisodeID
 	sc := s.detachSidecarLocked()
 	s.sessionID++
 	info.SessionID, s.episodeRemoteIndex = s.sessionID, pick(info.Offline, 1, 0)
 	s.selected, s.sourceID, s.candidate, s.currentUUID = PlayInfo{}, 0, -1, ""
+	var nextEpID string
 	if transient != nil {
 		epCopy := *transient
 		s.currentEpisodeID, s.currentEpisodeMedia, s.transientEpisode = "", model.PodcastEpisodeMedia{}, &epCopy
 	} else {
+		nextEpID = info.Episode.ID
 		s.currentEpisodeID, s.currentEpisodeMedia, s.transientEpisode = info.Episode.ID, info.Episode.Media(), nil
 	}
 	s.stoppedPodcast, s.playbackState = podcastSessionSnapshot{}, "connecting"
@@ -701,6 +704,9 @@ func (s *Service) activatePodcastSession(info *PodcastPlayInfo, rawFeedImage str
 		s.cancelOtherTranslations(info.SessionID)
 		s.clearSleepEndForSession(info.SessionID)
 		stopSidecar(sc)
+		if prevEpID != "" && prevEpID != nextEpID && s.podcastMgr != nil {
+			s.podcastMgr.Wake()
+		}
 		s.notifyPlaybackChanged()
 	}, nil
 }
@@ -943,7 +949,13 @@ func (s *Service) PodcastQueueNext(episodeID, afterEpisodeID string) error {
 	return s.mutateQueue("queue", func() error { return s.store.PodcastQueueNext(episodeID, afterEpisodeID) })
 }
 func (s *Service) PodcastQueueRemove(episodeID string) error {
-	return s.mutateQueue("queue", func() error { return s.store.PodcastQueueRemove(episodeID) })
+	if err := s.mutateQueue("queue", func() error { return s.store.PodcastQueueRemove(episodeID) }); err != nil {
+		return err
+	}
+	if s.podcastMgr != nil {
+		s.podcastMgr.Wake()
+	}
+	return nil
 }
 func (s *Service) PodcastQueueMove(episodeID string, toIndex int) error {
 	return s.mutateQueue("queue", func() error { return s.store.PodcastQueueMove(episodeID, toIndex) })
@@ -961,6 +973,9 @@ func (s *Service) PodcastQueueConsume(episodeID string) (string, error) {
 	nextID, err := s.store.PodcastQueueConsume(episodeID)
 	if err == nil {
 		_ = EventPodcastChanged.Broadcast("queue")
+		if s.podcastMgr != nil {
+			s.podcastMgr.Wake()
+		}
 	}
 	return nextID, err
 }

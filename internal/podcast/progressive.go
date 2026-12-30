@@ -457,7 +457,13 @@ func GenerateProgressiveTranscript(ctx context.Context, params ProgressiveParams
 	}
 
 	wrapDecodeErr := func(err error) error {
-		return cmp.Or(ctx.Err(), pick[error](errors.Is(err, speech.ErrFfmpeg), err, fmt.Errorf("%w: %v", ErrSubtitleWindowFailed, err)))
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
+		if errors.Is(err, speech.ErrFfmpeg) {
+			return err
+		}
+		return fmt.Errorf("%w: %v", ErrSubtitleWindowFailed, err)
 	}
 	decodeFn := params.DecodeChunkFn
 	if decodeFn == nil {

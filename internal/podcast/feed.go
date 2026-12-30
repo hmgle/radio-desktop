@@ -324,9 +324,13 @@ func (c *Client) fetch(ctx context.Context, rawURL string, old *model.PodcastFee
 			current = next
 			continue
 		}
-		if st < 200 || st >= 300 || (opts.maxBytes > 0 && resp.ContentLength > opts.maxBytes) {
+		if st < 200 || st >= 300 {
 			resp.Body.Close()
-			return nil, false, pick[error](st < 200 || st >= 300, fmt.Errorf("radio:podcastHTTP: %d", st), ErrLimit)
+			return nil, false, fmt.Errorf("radio:podcastHTTP: %d", st)
+		}
+		if opts.maxBytes > 0 && resp.ContentLength > opts.maxBytes {
+			resp.Body.Close()
+			return nil, false, ErrLimit
 		}
 		var bodyReader io.Reader = resp.Body
 		var capR *captureReader
@@ -553,8 +557,21 @@ func parseFeedReader(r io.Reader, base *url.URL, opts parseOptions) (model.Podca
 	bounded := &boundedReader{r: r, remaining: cmp.Or(opts.maxBytes, int64(maxRSSFeedBytes))}
 	br := bufio.NewReaderSize(bounded, 32*1024)
 	root := ""
-	invalidErr := func() error { return pick[error](root != "", parsedFeedError{ErrInvalidFeed}, ErrInvalidFeed) }
-	streamErr := func() error { return pick[error](bounded.exceeded, ErrLimit, cmp.Or(bounded.readErr, invalidErr())) }
+	invalidErr := func() error {
+		if root != "" {
+			return parsedFeedError{ErrInvalidFeed}
+		}
+		return ErrInvalidFeed
+	}
+	streamErr := func() error {
+		if bounded.exceeded {
+			return ErrLimit
+		}
+		if bounded.readErr != nil {
+			return bounded.readErr
+		}
+		return invalidErr()
+	}
 
 	if peek, err := br.Peek(3); err != nil && !errors.Is(err, io.EOF) {
 		return model.PodcastPreview{}, streamErr()

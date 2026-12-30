@@ -105,7 +105,7 @@ func RunCLI(args []string, opts CLIOptions) int {
 		_, _ = stdout.Write(append(raw, '\n'))
 		return 0
 	}
-	if err := formatCLIOutput(stdout, method, raw); err != nil {
+	if err := formatCLIOutput(stdout, method, params, raw); err != nil {
 		return writeCLIError(stdout, stderr, false, toAPIError(err), 1)
 	}
 	return 0
@@ -224,7 +224,15 @@ func setFlagValue(fv reflect.Value, name, val string, opts cliFlagOpts) error {
 		}
 		fv.SetInt(int64(v))
 	case reflect.Int64:
-		v, err := pick(opts.posTime[name], ParsePositionMs, func(s string) (int64, error) { return strconv.ParseInt(s, 10, 64) })(val)
+		var (
+			v   int64
+			err error
+		)
+		if opts.posTime[name] {
+			v, err = ParsePositionMs(val)
+		} else {
+			v, err = strconv.ParseInt(val, 10, 64)
+		}
 		if err != nil {
 			return bad
 		}
@@ -364,7 +372,10 @@ func parseCLIArgs(args []string) (string, any, error) {
 	case "stations.search", "favorites.list", "queue.list", "feeds.list":
 		var p SearchParams
 		if pos, _, err := parseFlagsInto(tail, &p, pageOpts); err == nil && (method != "queue.list" || len(pos) == 0) {
-			p.Query = pick(method == "feeds.list", strings.TrimSpace(strings.Join(pos, " ")), strings.Join(pos, " "))
+			p.Query = strings.Join(pos, " ")
+			if method == "feeds.list" {
+				p.Query = strings.TrimSpace(p.Query)
+			}
 			return method, p, nil
 		}
 	case "stations.play":
@@ -507,7 +518,13 @@ func parseCLIArgs(args []string) (string, any, error) {
 
 func parsePlaybackCLI(cmd string, args []string) (string, any, error) {
 	var params PlaybackCommandParams
-	pos, _, err := parseFlagsInto(args, &params, cliFlagOpts{allow: pick(cmd == "play", flagSet("if-idle"), flagSet()), aliases: sessionAlias})
+	var allow map[string]bool
+	if cmd == "play" {
+		allow = flagSet("if-idle")
+	} else {
+		allow = flagSet()
+	}
+	pos, _, err := parseFlagsInto(args, &params, cliFlagOpts{allow: allow, aliases: sessionAlias})
 	if err != nil {
 		return "", nil, err
 	}
@@ -658,12 +675,12 @@ func fmtAs[T any](raw json.RawMessage, fn func(T)) bool {
 	return true
 }
 
-func formatCLIOutput(w io.Writer, method string, raw json.RawMessage) error {
+func formatCLIOutput(w io.Writer, method string, params any, raw json.RawMessage) error {
 	var ok bool
 	switch method {
 	case "status":
 		ok = fmtAs(raw, func(st PlaybackStatus) { fmt.Fprintln(w, formatStatusLine(st)) })
-	case "playback.play", "playback.pause", "playback.stop", "playback.toggle", "playback.seek", "playback.seek_to", "playback.rate", "stations.play":
+	case "playback.play", "playback.pause", "playback.stop", "playback.toggle":
 		ok = fmtAs(raw, func(r PlaybackCommandResult) {
 			if r.Status != nil {
 				fmt.Fprintln(w, formatStatusLine(*r.Status))
@@ -671,22 +688,52 @@ func formatCLIOutput(w io.Writer, method string, raw json.RawMessage) error {
 				fmt.Fprintln(w, "ok")
 			}
 		})
-	case "playback.volume", "playback.mute":
+	case "playback.seek", "playback.seek_to", "playback.rate", "stations.play":
+		ok = fmtAs(raw, func(r PlaybackCommandResult) {
+			if r.Status != nil {
+				fmt.Fprintln(w, formatStatusLine(*r.Status))
+			}
+		})
+	case "playback.volume":
 		ok = fmtAs(raw, func(r PlaybackCommandResult) {
 			if r.Status != nil && r.Status.Volume != nil && r.Status.Muted != nil {
 				fmt.Fprintf(w, "volume=%d muted=%t\n", *r.Status.Volume, *r.Status.Muted)
+			} else if p, has := params.(VolumeCommandParams); has && p.Volume != nil {
+				fmt.Fprintf(w, "volume=%d\n", *p.Volume)
+			}
+		})
+	case "playback.mute":
+		ok = fmtAs(raw, func(r PlaybackCommandResult) {
+			if r.Status != nil && r.Status.Volume != nil && r.Status.Muted != nil {
+				fmt.Fprintf(w, "volume=%d muted=%t\n", *r.Status.Volume, *r.Status.Muted)
+			} else if p, has := params.(MuteCommandParams); has && p.Muted != nil {
+				if *p.Muted {
+					fmt.Fprintln(w, "muted")
+				} else {
+					fmt.Fprintln(w, "unmuted")
+				}
 			}
 		})
 	case "sleep.get":
 		ok = fmtAs(raw, func(st SleepTimerStatus) { fmt.Fprintln(w, formatSleepStatusLine(st)) })
-	case "sleep.set", "sleep.cancel":
+	case "sleep.set":
 		ok = fmtAs(raw, func(r SleepMutationResult) {
-			fmt.Fprintf(w, pick(method == "sleep.cancel", "%s (%s)\n", "%.0s%s\n"), r.Action, formatSleepStatusLine(r.Timer))
+			fmt.Fprintln(w, formatSleepStatusLine(r.Timer))
 		})
-	case "stations.search", "favorites.list":
+	case "sleep.cancel":
+		ok = fmtAs(raw, func(r SleepMutationResult) {
+			fmt.Fprintf(w, "%s (%s)\n", r.Action, formatSleepStatusLine(r.Timer))
+		})
+	case "stations.search":
 		ok = fmtAs(raw, func(p StationPage) {
 			for _, st := range p.Items {
-				fmt.Fprintf(w, pick(method == "stations.search", "%s\t%s\t%s\n", "%s\t%s%.0s\n"), st.StationUUID, st.Name, st.Country)
+				fmt.Fprintf(w, "%s\t%s\t%s\n", st.StationUUID, st.Name, st.Country)
+			}
+		})
+	case "favorites.list":
+		ok = fmtAs(raw, func(p StationPage) {
+			for _, st := range p.Items {
+				fmt.Fprintf(w, "%s\t%s\n", st.StationUUID, st.Name)
 			}
 		})
 	case "favorites.add", "favorites.remove":
@@ -701,8 +748,16 @@ func formatCLIOutput(w io.Writer, method string, raw json.RawMessage) error {
 				}
 			}
 		})
-	case "queue.add", "queue.play_next", "queue.remove", "queue.move":
+	case "queue.add", "queue.play_next", "queue.remove":
 		ok = fmtAs(raw, func(r QueueMutationResult) { fmt.Fprintf(w, "%s %s (queue=%d)\n", r.Action, r.EpisodeID, r.Total) })
+	case "queue.move":
+		ok = fmtAs(raw, func(r QueueMutationResult) {
+			if p, has := params.(QueueMutationParams); has && p.ToIndex != nil {
+				fmt.Fprintf(w, "moved %s to %d (queue=%d)\n", r.EpisodeID, *p.ToIndex, r.Total)
+			} else {
+				fmt.Fprintf(w, "%s %s (queue=%d)\n", r.Action, r.EpisodeID, r.Total)
+			}
+		})
 	case "queue.clear":
 		ok = fmtAs(raw, func(r QueueClearResult) { fmt.Fprintf(w, "cleared %d (queue=%d)\n", r.Cleared, r.Total) })
 	case "downloads.list":
@@ -713,7 +768,11 @@ func formatCLIOutput(w io.Writer, method string, raw json.RawMessage) error {
 		})
 	case "downloads.status":
 		ok = fmtAs(raw, func(dl DownloadSummary) {
-			fmt.Fprintf(w, pick(dl.Error != "", "%s\t%s\t%s\terror=%s\n", "%s\t%s\t%s%.0s\n"), dl.EpisodeID, dl.State, formatDownloadProgress(dl), dl.Error)
+			if dl.Error != "" {
+				fmt.Fprintf(w, "%s\t%s\t%s\terror=%s\n", dl.EpisodeID, dl.State, formatDownloadProgress(dl), dl.Error)
+			} else {
+				fmt.Fprintf(w, "%s\t%s\t%s\n", dl.EpisodeID, dl.State, formatDownloadProgress(dl))
+			}
 		})
 	case "downloads.enqueue", "downloads.pause", "downloads.cancel":
 		ok = fmtAs(raw, func(r DownloadMutationResult) {
@@ -799,7 +858,10 @@ func formatSleepStatusLine(st SleepTimerStatus) string {
 	case "end":
 		return fmt.Sprintf("end-of-episode gen=%d", st.Generation)
 	default:
-		return fmt.Sprintf(pick(st.Expired, "off (expired) gen=%d", "off gen=%d"), st.Generation)
+		if st.Expired {
+			return fmt.Sprintf("off (expired) gen=%d", st.Generation)
+		}
+		return fmt.Sprintf("off gen=%d", st.Generation)
 	}
 }
 

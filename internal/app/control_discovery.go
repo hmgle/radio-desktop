@@ -177,7 +177,12 @@ func (s *Service) playbackToken(ep model.PodcastTransientEpisode) string {
 	}
 	ep.FeedURL, ep.SubscriptionURL, ep.FeedImage = validDiscoveryURL(ep.FeedURL), validDiscoveryURL(ep.SubscriptionURL), validDiscoveryURL(ep.FeedImage)
 	ep.Title, ep.FeedTitle, ep.FeedAuthor = safeText(ep.Title, 384), safeText(ep.FeedTitle, 384), safeText(ep.FeedAuthor, 256)
-	ep.Published, ep.Description, ep.GUID = safeText(ep.Published, 64), safeText(ep.Description, 768), pick(len(ep.GUID) <= 4096, strings.Clone(ep.GUID), "")
+	ep.Published, ep.Description = safeText(ep.Published, 64), safeText(ep.Description, 768)
+	if len(ep.GUID) <= 4096 {
+		ep.GUID = strings.Clone(ep.GUID)
+	} else {
+		ep.GUID = ""
+	}
 	return s.discovery.put(discoveryEntry{episode: &ep})
 }
 func validDiscoveryURL(raw string) string {
@@ -449,8 +454,11 @@ func (s *Service) controlRadio(ctx context.Context, method string, raw json.RawM
 		return map[string]bool{"started": started, "syncing": syncing}, nil
 	case "stations.get":
 		st, ok, err := s.store.GetStation(params.(control.FavoriteMutationParams).StationUUID)
-		if err != nil || !ok {
-			return nil, pick(err != nil, err, error(control.NewError(control.CodeNotFound, "station not found")))
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, control.NewError(control.CodeNotFound, "station not found")
 		}
 		return stationDetail(st), nil
 	case "stations.custom.add":
@@ -460,7 +468,10 @@ func (s *Service) controlRadio(ctx context.Context, method string, raw json.RawM
 	case "stations.custom.remove":
 		id := params.(control.FavoriteMutationParams).StationUUID
 		if err := s.RemoveCustomStation(id); err != nil {
-			return nil, pick(errors.Is(err, store.ErrCustomStationNotFound), error(control.NewError(control.CodeNotFound, "custom station not found")), err)
+			if errors.Is(err, store.ErrCustomStationNotFound) {
+				return nil, control.NewError(control.CodeNotFound, "custom station not found")
+			}
+			return nil, err
 		}
 		return map[string]any{"stationUuid": id, "changed": true}, nil
 	case "history.clear", "history.remove":

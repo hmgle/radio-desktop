@@ -1,11 +1,14 @@
 package control
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -500,4 +503,244 @@ func TestCLIDownloadsCommandsAndValidation(t *testing.T) {
 			t.Errorf("RunCLI(%v) = %d, want exit code 2", bad, code)
 		}
 	}
+}
+
+type dialFuncTransport struct {
+	dial func(ctx context.Context) (net.Conn, error)
+}
+
+func (d dialFuncTransport) Endpoint() string                           { return "pipe://test" }
+func (d dialFuncTransport) Listen() (net.Listener, func(), error)      { return nil, func() {}, nil }
+func (d dialFuncTransport) Dial(ctx context.Context) (net.Conn, error) { return d.dial(ctx) }
+
+func TestClientCallNeverReplaysNonIdempotentMethod(t *testing.T) {
+	var seekExecs atomic.Int32
+	var statusExecs atomic.Int32
+	var connSeq atomic.Int32
+	var wg sync.WaitGroup
+
+	tr := dialFuncTransport{dial: func(ctx context.Context) (net.Conn, error) {
+		cConn, sConn := net.Pipe()
+		id := connSeq.Add(1)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer sConn.Close()
+			r := bufio.NewReader(sConn)
+			enc := json.NewEncoder(sConn)
+			for {
+				line, err := r.ReadBytes('\n')
+				if err != nil {
+					return
+				}
+				var req Request
+				if err := json.Unmarshal(line, &req); err != nil {
+					return
+				}
+				switch req.Method {
+				case "status":
+					n := statusExecs.Add(1)
+					if id == 1 && n == 2 {
+						// Simulate stale pooled connection closed before replying on 2nd read.
+						return
+					}
+					_ = enc.Encode(Response{
+						ID:              req.ID,
+						ProtocolVersion: ProtocolVersion,
+						OK:              true,
+						Data:            PlaybackStatus{State: "paused"},
+					})
+				case "playback.seek":
+					seekExecs.Add(1)
+					// Server received and executed seek, then closed connection before replying.
+					return
+				}
+			}
+		}()
+		return cConn, nil
+	}}
+
+	client := NewClient(tr)
+	defer func() {
+		_ = client.Close()
+		wg.Wait()
+	}()
+
+	// 1. Warm up idle connection pool with a read.
+	var st PlaybackStatus
+	if _, err := client.Call(context.Background(), "status", nil, &st); err != nil {
+		t.Fatalf("initial status failed: %v", err)
+	}
+	if st.State != "paused" {
+		t.Fatalf("initial status = %+v, want paused", st)
+	}
+
+	// 2. Idempotent read transparently retries once when the pooled connection closes before reply.
+	if _, err := client.Call(context.Background(), "status", nil, &st); err != nil {
+		t.Fatalf("idempotent status retry failed: %v", err)
+	}
+	if got := statusExecs.Load(); got != 3 {
+		t.Fatalf("status executions = %d, want 3 (initial + dropped pooled + fresh retry)", got)
+	}
+
+	// 3. Non-idempotent seek.relative ("playback.seek") MUST be executed at most once even when
+	// a pooled connection exists and the server closes the connection before replying.
+	delta := int64(15_000)
+	_, err := client.Call(context.Background(), "playback.seek", PlaybackCommandParams{DeltaMs: &delta}, nil)
+	if ErrorCode(err) != CodeNotRunning {
+		t.Fatalf("playback.seek error = %v, want %s", err, CodeNotRunning)
+	}
+	if got := seekExecs.Load(); got != 1 {
+		t.Fatalf("playback.seek executed %d times, want at most 1", got)
+	}
+}
+
+func TestCLIHumanOutputGoldenMatchesBaseline(t *testing.T) {
+	tr := newTestTransport(t, "golden-cli.sock")
+	fb := newFakeBackend()
+	var nilStatusPlayback atomic.Bool
+
+	baseBackend := &goldenPlaybackBackend{fakeBackend: fb, nilStatus: &nilStatusPlayback}
+	extra := func(_ context.Context, method string, raw json.RawMessage) (any, bool, error) {
+		rem := int64(900_000)
+		switch method {
+		case "sleep.get":
+			return SleepTimerStatus{Mode: "timer", RemainingMs: &rem, Generation: 3}, true, nil
+		case "sleep.set":
+			var p SleepSetParams
+			_ = json.Unmarshal(raw, &p)
+			if p.EndOfEpisode {
+				return SleepMutationResult{Action: "set", Changed: true, Timer: SleepTimerStatus{Mode: "end", Generation: 4}}, true, nil
+			}
+			return SleepMutationResult{Action: "set", Changed: true, Timer: SleepTimerStatus{Mode: "timer", RemainingMs: &rem, Generation: 4}}, true, nil
+		case "sleep.cancel":
+			return SleepMutationResult{Action: "canceled", Changed: true, Timer: SleepTimerStatus{Mode: "off", Expired: false, Generation: 5}}, true, nil
+		case "stations.search":
+			return StationPage{Items: []StationSummary{{StationUUID: "st-1", Name: "Jazz FM", Country: "US"}}, Total: 1}, true, nil
+		case "stations.play":
+			if nilStatusPlayback.Load() {
+				return PlaybackCommandResult{Accepted: true}, true, nil
+			}
+			st, _ := fb.Status(context.Background())
+			return PlaybackCommandResult{Accepted: true, Status: &st}, true, nil
+		case "favorites.list":
+			return StationPage{Items: []StationSummary{{StationUUID: "st-1", Name: "Jazz FM", Country: "US"}}, Total: 1}, true, nil
+		case "favorites.add":
+			return FavoriteMutationResult{StationUUID: "st-1", Favorite: true}, true, nil
+		case "favorites.remove":
+			return FavoriteMutationResult{StationUUID: "st-1", Favorite: false}, true, nil
+		case "episodes.search", "episodes.query":
+			return EpisodePage{Items: []EpisodeSummary{{ID: "ep-1", FeedTitle: "Tech Show", Title: "Episode One"}}, Total: 1}, true, nil
+		case "queue.list":
+			return EpisodePage{Offset: 2, Items: []EpisodeSummary{{ID: "ep-1", Title: "Episode One"}}, Total: 3}, true, nil
+		case "queue.add":
+			return QueueMutationResult{Action: "added", EpisodeID: "ep-1", Total: 2}, true, nil
+		case "queue.play_next":
+			return QueueMutationResult{Action: "queued_next", EpisodeID: "ep-2", Total: 3}, true, nil
+		case "queue.remove":
+			return QueueMutationResult{Action: "removed", EpisodeID: "ep-1", Total: 2}, true, nil
+		case "queue.move":
+			return QueueMutationResult{Action: "moved", EpisodeID: "ep-2", Total: 3}, true, nil
+		case "queue.clear":
+			return QueueClearResult{Cleared: 3, Total: 0}, true, nil
+		case "downloads.list":
+			return DownloadPage{Items: []DownloadSummary{{EpisodeID: "ep-1", State: "downloading", Bytes: 512, TotalBytes: 1024, FeedTitle: "Tech Show", Title: "Episode One"}}, Total: 1}, true, nil
+		case "downloads.status":
+			var p DownloadEpisodeParams
+			_ = json.Unmarshal(raw, &p)
+			if p.EpisodeID == "ep-err" {
+				return DownloadSummary{EpisodeID: "ep-err", State: "failed", Bytes: 100, Error: "network failed"}, true, nil
+			}
+			return DownloadSummary{EpisodeID: p.EpisodeID, State: "complete", Bytes: 2048, TotalBytes: 2048}, true, nil
+		case "downloads.enqueue":
+			return DownloadMutationResult{Action: "enqueued", EpisodeID: "ep-1", Changed: true, Download: DownloadSummary{EpisodeID: "ep-1", State: "queued"}}, true, nil
+		case "downloads.pause":
+			return DownloadMutationResult{Action: "paused", EpisodeID: "ep-1", Changed: true, Download: DownloadSummary{EpisodeID: "ep-1", State: "paused"}}, true, nil
+		case "downloads.cancel":
+			return DownloadMutationResult{Action: "cancelled", EpisodeID: "ep-1", Changed: true, Download: DownloadSummary{EpisodeID: "ep-1", State: "cancelled"}}, true, nil
+		case "transcript.get":
+			var p TranscriptQueryParams
+			_ = json.Unmarshal(raw, &p)
+			if p.EpisodeID == "ep-empty" {
+				return map[string]any{"status": "no_speech", "items": []any{}}, true, nil
+			}
+			return map[string]any{"status": "ok", "items": []map[string]any{{"start_ms": 5000, "text": "Hello world"}}}, true, nil
+		}
+		return nil, false, nil
+	}
+
+	srv := NewServer(tr, baseBackend, extra)
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	cases := []struct {
+		name      string
+		nilStatus bool
+		args      []string
+		want      string
+	}{
+		{"status", false, []string{"status"}, "playing · Episode One · 01:00/03:00\n"},
+		{"play_nil_status", true, []string{"play"}, "ok\n"},
+		{"seek_nil_status", true, []string{"seek", "+15s"}, ""},
+		{"seek_to_with_status", false, []string{"seek-to", "01:30"}, "playing · Episode One · 01:30/03:00\n"},
+		{"rate_with_status", false, []string{"rate", "1.5"}, "playing · Episode One · 01:30/03:00 · 1.5x\n"},
+		{"volume_with_status", false, []string{"volume", "65"}, "volume=65 muted=false\n"},
+		{"volume_nil_status", true, []string{"volume", "65"}, "volume=65\n"},
+		{"mute_with_status", false, []string{"mute"}, "volume=65 muted=true\n"},
+		{"mute_nil_status", true, []string{"mute"}, "muted\n"},
+		{"unmute_nil_status", true, []string{"unmute"}, "unmuted\n"},
+		{"sleep_get", false, []string{"sleep", "get"}, "timer remaining=15:00 gen=3\n"},
+		{"sleep_set_minutes", false, []string{"sleep", "set", "--minutes", "15"}, "timer remaining=15:00 gen=4\n"},
+		{"sleep_set_end", false, []string{"sleep", "set", "--end-of-episode"}, "end-of-episode gen=4\n"},
+		{"sleep_cancel", false, []string{"sleep", "cancel"}, "canceled (off gen=5)\n"},
+		{"stations_search", false, []string{"stations", "search", "jazz"}, "st-1\tJazz FM\tUS\n"},
+		{"stations_play_nil_status", true, []string{"stations", "play", "st-1"}, ""},
+		{"favorites_list", false, []string{"favorites", "list"}, "st-1\tJazz FM\n"},
+		{"favorites_add", false, []string{"favorites", "add", "st-1"}, "st-1 favorite=true\n"},
+		{"favorites_remove", false, []string{"favorites", "remove", "st-1"}, "st-1 favorite=false\n"},
+		{"episodes_search", false, []string{"episodes", "search", "one"}, "ep-1\tTech Show\tEpisode One\n"},
+		{"queue_list", false, []string{"queue", "list"}, "2\tep-1\tEpisode One\n"},
+		{"queue_add", false, []string{"queue", "add", "ep-1"}, "added ep-1 (queue=2)\n"},
+		{"queue_play_next", false, []string{"queue", "play-next", "ep-2"}, "queued_next ep-2 (queue=3)\n"},
+		{"queue_remove", false, []string{"queue", "remove", "ep-1"}, "removed ep-1 (queue=2)\n"},
+		{"queue_move", false, []string{"queue", "move", "ep-2", "1"}, "moved ep-2 to 1 (queue=3)\n"},
+		{"queue_clear", false, []string{"queue", "clear"}, "cleared 3 (queue=0)\n"},
+		{"downloads_list", false, []string{"downloads", "list"}, "ep-1\tdownloading\t512/1024\tTech Show\tEpisode One\n"},
+		{"downloads_status_ok", false, []string{"downloads", "status", "ep-1"}, "ep-1\tcomplete\t2048/2048\n"},
+		{"downloads_status_err", false, []string{"downloads", "status", "ep-err"}, "ep-err\tfailed\t100B\terror=network failed\n"},
+		{"downloads_add", false, []string{"downloads", "add", "ep-1"}, "enqueued ep-1 (state=queued)\n"},
+		{"downloads_pause", false, []string{"downloads", "pause", "ep-1"}, "paused ep-1 (state=paused)\n"},
+		{"downloads_cancel", false, []string{"downloads", "cancel", "ep-1"}, "cancelled ep-1 (state=cancelled)\n"},
+		{"transcript_empty", false, []string{"transcript", "ep-empty"}, "(no_speech)\n"},
+		{"transcript_cues", false, []string{"transcript", "ep-1"}, "[00:05] Hello world\n"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			nilStatusPlayback.Store(tc.nilStatus)
+			var out, errBuf bytes.Buffer
+			code := RunCLI(tc.args, CLIOptions{Transport: tr, Stdout: &out, Stderr: &errBuf})
+			if code != 0 {
+				t.Fatalf("RunCLI(%v) exited %d, stderr=%q", tc.args, code, errBuf.String())
+			}
+			if got := out.String(); got != tc.want {
+				t.Fatalf("RunCLI(%v) stdout = %q, want %q", tc.args, got, tc.want)
+			}
+		})
+	}
+}
+
+type goldenPlaybackBackend struct {
+	*fakeBackend
+	nilStatus *atomic.Bool
+}
+
+func (g *goldenPlaybackBackend) PlaybackCommand(ctx context.Context, method string, params PlaybackCommandParams) (PlaybackCommandResult, error) {
+	res, err := g.fakeBackend.PlaybackCommand(ctx, method, params)
+	if err == nil && g.nilStatus.Load() {
+		res.Status = nil
+	}
+	return res, err
 }

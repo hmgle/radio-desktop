@@ -1782,3 +1782,200 @@ func TestManagerRefreshErrorPrivacy(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestManagerAutoCleanupWakesOnQueueRemove(t *testing.T) {
+	st := testPodcastStore(t)
+	dataDir := t.TempDir()
+
+	feed, err := st.SubscribePodcast(model.PodcastPreview{
+		Feed: model.PodcastFeed{URL: "https://example.org/cleanup-q.xml", Title: "Cleanup Show"},
+		Episodes: []model.PodcastEpisode{
+			{GUID: "ep-q1", Title: "Queued Played Ep", URL: "https://example.org/ep-q1.mp3", Bytes: 256, DurationMs: 60_000},
+		},
+	}, "https://example.org/cleanup-q.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SavePodcastShowSettings(feed.ID, model.PodcastShowSettings{AutoCleanup: true}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := st.QueryPodcastLibrary(context.Background(), model.PodcastLibraryQuery{View: "all", FeedID: feed.ID, Limit: 5})
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("seed episode: %v", err)
+	}
+	ep := page.Items[0]
+
+	// Put episode in queue and mark it played with a completed download file.
+	if err := st.PodcastQueueAdd(ep.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SavePodcastProgress(ep.ID, ep.Media(), 60_000, 60_000, true); err != nil {
+		t.Fatal(err)
+	}
+	dlDir := filepath.Join(dataDir, "podcasts")
+	if err := os.MkdirAll(dlDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	filePath := DownloadPath(dlDir, ep.ID)
+	if err := os.WriteFile(filePath, []byte("completed-audio-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SavePodcastDownload(model.PodcastDownload{
+		EpisodeID:  ep.ID,
+		State:      model.DownloadComplete,
+		URL:        ep.URL,
+		Media:      ep.Media(),
+		Bytes:      20,
+		TotalBytes: 20,
+		Path:       filePath,
+		Generation: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cleaned := make(chan struct{}, 2)
+	mgr := NewManager(ManagerConfig{
+		Store:        st,
+		Client:       NewClient(nil),
+		DataDir:      dataDir,
+		RefreshHours: func() int { return 0 },
+		OnProgress: func(ev DownloadProgressEvent) {
+			if ev.EpisodeID == ep.ID && ev.State == model.DownloadRemoved {
+				select {
+				case cleaned <- struct{}{}:
+				default:
+				}
+			}
+		},
+	})
+	mgr.Start(context.Background())
+	defer mgr.Close()
+
+	// While queued, auto-cleanup must keep the file intact.
+	mgr.Wake()
+	time.Sleep(60 * time.Millisecond)
+	if _, err := os.Stat(filePath); err != nil {
+		t.Fatalf("queued episode download was unexpectedly deleted: %v", err)
+	}
+
+	// Removing from queue and waking manager must promptly auto-clean the played file.
+	if err := st.PodcastQueueRemove(ep.ID); err != nil {
+		t.Fatal(err)
+	}
+	mgr.Wake()
+	waitSignal(t, cleaned, "auto-cleanup after queue removal")
+
+	if _, err := os.Stat(filePath); !os.IsNotExist(err) {
+		t.Fatalf("expected downloaded file removed after queue removal, stat err=%v", err)
+	}
+}
+
+func TestManagerDownloadLoopBackoffRetriesOnDBError(t *testing.T) {
+	st := testPodcastStore(t)
+	dataDir := t.TempDir()
+
+	feed, err := st.SubscribePodcast(model.PodcastPreview{
+		Feed: model.PodcastFeed{URL: "https://example.org/backoff.xml", Title: "Backoff Show"},
+		Episodes: []model.PodcastEpisode{
+			{GUID: "ep-b1", Title: "Played Ep", URL: "https://example.org/ep-b1.mp3", Bytes: 128, DurationMs: 60_000},
+		},
+	}, "https://example.org/backoff.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SavePodcastShowSettings(feed.ID, model.PodcastShowSettings{AutoCleanup: true}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := st.QueryPodcastLibrary(context.Background(), model.PodcastLibraryQuery{View: "all", FeedID: feed.ID, Limit: 5})
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("seed episode: %v", err)
+	}
+	ep := page.Items[0]
+	if err := st.SavePodcastProgress(ep.ID, ep.Media(), 60_000, 60_000, true); err != nil {
+		t.Fatal(err)
+	}
+	dlDir := filepath.Join(dataDir, "podcasts")
+	if err := os.MkdirAll(dlDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	filePath := DownloadPath(dlDir, ep.ID)
+	if err := os.WriteFile(filePath, []byte("audio"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SavePodcastDownload(model.PodcastDownload{
+		EpisodeID:  ep.ID,
+		State:      model.DownloadComplete,
+		URL:        ep.URL,
+		Media:      ep.Media(),
+		Bytes:      5,
+		TotalBytes: 5,
+		Path:       filePath,
+		Generation: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls atomic.Int32
+	var tsMu sync.Mutex
+	var timestamps []time.Time
+	cleaned := make(chan struct{}, 1)
+
+	mgr := NewManager(ManagerConfig{
+		Store:        st,
+		Client:       NewClient(nil),
+		DataDir:      dataDir,
+		RefreshHours: func() int { return 0 },
+		OnProgress: func(ev DownloadProgressEvent) {
+			if ev.EpisodeID == ep.ID && ev.State == model.DownloadRemoved {
+				select {
+				case cleaned <- struct{}{}:
+				default:
+				}
+			}
+		},
+	})
+	mgr.scheduleErrBaseBackoff = 15 * time.Millisecond
+	mgr.scheduleErrMaxBackoff = 40 * time.Millisecond
+	mgr.scheduledDownloadsFn = func() ([]model.PodcastDownload, error) {
+		n := calls.Add(1)
+		tsMu.Lock()
+		timestamps = append(timestamps, time.Now())
+		tsMu.Unlock()
+		if n <= 3 {
+			return nil, errors.New("simulated transient sqlite error")
+		}
+		return st.ScheduledPodcastDownloads()
+	}
+
+	// Verify bounded exponential backoff formula directly.
+	if got := mgr.scheduleErrBackoff(1); got != 15*time.Millisecond {
+		t.Fatalf("backoff(1) = %v, want 15ms", got)
+	}
+	if got := mgr.scheduleErrBackoff(2); got != 30*time.Millisecond {
+		t.Fatalf("backoff(2) = %v, want 30ms", got)
+	}
+	if got := mgr.scheduleErrBackoff(3); got != 40*time.Millisecond {
+		t.Fatalf("backoff(3) = %v, want capped 40ms", got)
+	}
+	if got := mgr.scheduleErrBackoff(20); got != 40*time.Millisecond {
+		t.Fatalf("backoff(20) = %v, want capped 40ms", got)
+	}
+
+	mgr.Start(context.Background())
+	defer mgr.Close()
+
+	// Without any external Wake(), downloadLoop must retry with backoff and succeed on attempt #4.
+	waitSignal(t, cleaned, "backoff recovery after transient DB errors")
+
+	if got := calls.Load(); got < 4 {
+		t.Fatalf("scheduledDownloadsFn calls = %d, want >= 4", got)
+	}
+	tsMu.Lock()
+	defer tsMu.Unlock()
+	if len(timestamps) >= 4 {
+		// Total elapsed across 3 backoff waits (15ms + 30ms + 40ms = 85ms) should not spin tightly.
+		if elapsed := timestamps[3].Sub(timestamps[0]); elapsed < 60*time.Millisecond {
+			t.Fatalf("backoff retries fired too quickly: elapsed=%v, want >= 60ms", elapsed)
+		}
+	}
+}

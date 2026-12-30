@@ -201,8 +201,11 @@ func (s *Service) refreshStationSource(ctx context.Context, sourceID string, req
 
 func (s *Service) runStationSourceRefresh(ctx context.Context, sourceID string, requireDue bool, prevAttempt time.Time) (model.StationSource, error) {
 	src, found, err := s.store.GetStationSource(sourceID)
-	if err != nil || !found {
-		return model.StationSource{}, pick(err != nil, err, errors.New("radio:playlistNotFound"))
+	if err != nil {
+		return model.StationSource{}, err
+	}
+	if !found {
+		return model.StationSource{}, errors.New("radio:playlistNotFound")
 	}
 	if requireDue {
 		now := time.Now()
@@ -234,7 +237,10 @@ func (s *Service) runStationSourceRefresh(ctx context.Context, sourceID string, 
 	}
 	updated, err := s.store.SyncStationSource(ctx, sourceID, time.Now().Unix(), matched.Upserts, matched.DeactivateUUIDs)
 	if err != nil {
-		return model.StationSource{}, pick(errors.Is(err, store.ErrStationSourceNotFound), errors.New("radio:playlistNotFound"), err)
+		if errors.Is(err, store.ErrStationSourceNotFound) {
+			return model.StationSource{}, errors.New("radio:playlistNotFound")
+		}
+		return model.StationSource{}, err
 	}
 	s.broadcastStationSourceChange(sourceID, true)
 	return updated, nil

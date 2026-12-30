@@ -67,12 +67,18 @@ type settingsUpdateResult struct {
 func (s *Service) controlUpdateSettings(ctx context.Context, raw json.RawMessage) (settingsUpdateResult, error) {
 	var result settingsUpdateResult
 	p, err := control.DecodeSettingsUpdate(raw)
-	if err != nil || ctx.Err() != nil {
-		return result, pick(err != nil, err, ctx.Err())
+	if err != nil {
+		return result, err
+	}
+	if err := ctx.Err(); err != nil {
+		return result, err
 	}
 	before, after, err := s.updateSettings(p.Patch)
 	if err != nil {
-		return result, pick(err == errInvalidSettings, invalid("invalid application settings"), error(control.NewError(control.CodeInternalError, "cannot save settings")))
+		if err == errInvalidSettings {
+			return result, invalid("invalid application settings")
+		}
+		return result, control.NewError(control.CodeInternalError, "cannot save settings")
 	}
 	result.Settings, result.ChangedFields, result.RestartRequiredFields = after, []string{}, []string{}
 	prev, next := reflect.ValueOf(before), reflect.ValueOf(after)
@@ -162,7 +168,10 @@ func (s *Service) controlSleep(ctx context.Context, method string, raw json.RawM
 			if errors.Is(err, errSleepStaleSession) {
 				return nil, control.NewError(control.CodeStaleSession, "sleep timer generation changed; inspect status before cancelling")
 			}
-			return nil, pick(errors.Is(err, context.Canceled), error(control.NewError(control.CodeNotRunning, "Radio Desktop is shutting down")), err)
+			if errors.Is(err, context.Canceled) {
+				return nil, control.NewError(control.CodeNotRunning, "Radio Desktop is shutting down")
+			}
+			return nil, err
 		}
 		return control.SleepMutationResult{Action: pick(changed, "canceled", "already_off"), Changed: changed, Timer: toSleepTimerStatus(st, time.Now())}, nil
 	}
@@ -174,7 +183,11 @@ func speechControlError(err error) *control.APIError {
 }
 func speechTaskResult(p speech.TaskProgress, err error) control.SpeechTask {
 	stage := orStr(p.Stage, "idle")
-	return control.SpeechTask{TaskID: p.TaskID, Revision: p.Revision, Kind: p.Kind, ModelID: p.ModelID, Running: p.Running, Stage: stage, DoneBytes: p.DoneBytes, TotalBytes: p.TotalBytes, ErrorCode: pick(stage == "failed", speechControlError(err).Code, "")}
+	var errCode string
+	if stage == "failed" {
+		errCode = speechControlError(err).Code
+	}
+	return control.SpeechTask{TaskID: p.TaskID, Revision: p.Revision, Kind: p.Kind, ModelID: p.ModelID, Running: p.Running, Stage: stage, DoneBytes: p.DoneBytes, TotalBytes: p.TotalBytes, ErrorCode: errCode}
 }
 
 func (s *Service) controlSpeech(ctx context.Context, method string, raw json.RawMessage) (any, error) {
@@ -193,7 +206,10 @@ func (s *Service) controlSpeech(ctx context.Context, method string, raw json.Raw
 	case "speech.task.status", "speech.task.cancel":
 		progress, failure, changed := s.speechTaskSnapshot(method == "speech.task.cancel")
 		task := speechTaskResult(progress, failure)
-		return pick[any](method == "speech.task.status", task, map[string]any{"changed": changed, "task": task}), nil
+		if method == "speech.task.status" {
+			return task, nil
+		}
+		return map[string]any{"changed": changed, "task": task}, nil
 	case "speech.model.verify":
 		if err := s.SpeechVerifyModel(ctx, id); err != nil {
 			return nil, speechControlError(err)
@@ -209,7 +225,10 @@ func (s *Service) controlSpeech(ctx context.Context, method string, raw json.Raw
 	kind := map[string]string{"speech.runtime.setup": "setup", "speech.model.prepare": "prepare", "speech.model.install": "model-install"}[method]
 	initial, err := s.startSpeechTask(kind, id, true)
 	if err != nil {
-		return nil, pick(errors.Is(err, context.Canceled), control.NewError(control.CodeNotRunning, "Radio Desktop is shutting down"), speechControlError(err))
+		if errors.Is(err, context.Canceled) {
+			return nil, control.NewError(control.CodeNotRunning, "Radio Desktop is shutting down")
+		}
+		return nil, speechControlError(err)
 	}
 	return speechTaskResult(initial, nil), nil
 }

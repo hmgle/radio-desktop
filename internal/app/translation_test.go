@@ -1422,3 +1422,196 @@ func TestTranslationPendingRestoresMatchingCachedEntriesWithoutLeakingUnrelatedK
 	}
 	t.Fatalf("expected both cached cues restored with explicit zh-en, got %+v", svc.PodcastGetTranslationState())
 }
+
+func TestNextTranslationBatchLockedScenariosAndLinearScaling(t *testing.T) {
+	makeCues := func(start, count int) []model.PodcastTranscriptCue {
+		cues := make([]model.PodcastTranscriptCue, count)
+		for i := range count {
+			idx := start + i
+			cues[i] = model.PodcastTranscriptCue{
+				StartMs: int64(idx * 1000),
+				EndMs:   int64(idx*1000 + 800),
+				Text:    fmt.Sprintf("Cue sentence number %d.", idx),
+			}
+		}
+		return cues
+	}
+	newCtrl := func(cues []model.PodcastTranscriptCue) *translationController {
+		prepared, digest, total := prepareCues(cues)
+		return &translationController{
+			cues:              prepared,
+			cuesDigest:        digest,
+			entries:           make(map[string]string, len(cues)),
+			attempts:          make(map[string]int),
+			failedKeys:        make(map[string]bool),
+			translatableTotal: total,
+			lastAnchor:        -1,
+		}
+	}
+	applyBatch := func(ctrl *translationController, batch []translate.BatchItem) {
+		for _, it := range batch {
+			if ctrl.entries[it.Key] == "" {
+				ctrl.entries[it.Key] = "zh:" + it.Key
+				ctrl.translatedCount++
+			}
+		}
+	}
+	drainAll := func(t *testing.T, ctrl *translationController, posFn func(step int) int64) int {
+		t.Helper()
+		steps := 0
+		for {
+			pos := int64(0)
+			if posFn != nil {
+				pos = posFn(steps)
+			}
+			batch := nextTranslationBatchLocked(ctrl, pos, translationBatchSize, translationBgBatchSize)
+			if len(batch) == 0 {
+				return steps
+			}
+			applyBatch(ctrl, batch)
+			steps++
+			if steps > len(ctrl.cues)+100 {
+				t.Fatalf("drainAll exceeded step bound: steps=%d translated=%d/%d", steps, ctrl.translatedCount, ctrl.translatableTotal)
+			}
+		}
+	}
+
+	t.Run("append", func(t *testing.T) {
+		ctrl := newCtrl(makeCues(0, 80))
+		drainAll(t, ctrl, nil)
+		if ctrl.translatedCount != 80 {
+			t.Fatalf("initial translated = %d, want 80", ctrl.translatedCount)
+		}
+		beforeInspect := ctrl.batchInspectCount
+		appendOrMergePreparedCuesWithCacheLocked(ctrl, makeCues(80, 40), nil)
+		drainAll(t, ctrl, nil)
+		if ctrl.translatedCount != 120 {
+			t.Fatalf("post-append translated = %d, want 120", ctrl.translatedCount)
+		}
+		// Appended cues must be picked up without rescanning all 80 prior cues on every batch.
+		if delta := ctrl.batchInspectCount - beforeInspect; delta > 300 {
+			t.Fatalf("append inspection overhead too high: delta=%d", delta)
+		}
+	})
+
+	t.Run("out_of_order_insert", func(t *testing.T) {
+		ctrl := newCtrl(makeCues(10, 80))
+		drainAll(t, ctrl, nil)
+		if ctrl.translatedCount != 80 {
+			t.Fatalf("initial translated = %d, want 80", ctrl.translatedCount)
+		}
+		// Insert cues earlier than existing start (forces merge + cursor reset).
+		inserted := []model.PodcastTranscriptCue{
+			{StartMs: 500, EndMs: 900, Text: "Inserted early intro cue."},
+			{StartMs: 25_500, EndMs: 25_900, Text: "Inserted mid-episode cue."},
+		}
+		appendOrMergePreparedCuesWithCacheLocked(ctrl, inserted, nil)
+		drainAll(t, ctrl, nil)
+		if ctrl.translatedCount != 82 {
+			t.Fatalf("post-merge translated = %d, want 82", ctrl.translatedCount)
+		}
+		for _, c := range inserted {
+			if ctrl.entries[translate.CueKey(c)] == "" {
+				t.Fatalf("inserted cue %q was missed", c.Text)
+			}
+		}
+	})
+
+	t.Run("seek_forward", func(t *testing.T) {
+		ctrl := newCtrl(makeCues(0, 300))
+		// Translate a couple batches at start, then seek forward to cue 180.
+		for range 3 {
+			applyBatch(ctrl, nextTranslationBatchLocked(ctrl, 0, translationBatchSize, translationBgBatchSize))
+		}
+		seekBatch := nextTranslationBatchLocked(ctrl, 180_000, translationBatchSize, translationBgBatchSize)
+		if len(seekBatch) == 0 || seekBatch[0].Key != ctrl.cues[180].key {
+			t.Fatalf("seek forward did not prioritize anchor cue 180 first: got %+v", seekBatch)
+		}
+		applyBatch(ctrl, seekBatch)
+		drainAll(t, ctrl, func(int) int64 { return 180_000 })
+		if ctrl.translatedCount != 300 {
+			t.Fatalf("seek_forward translated = %d, want 300 (gap missed)", ctrl.translatedCount)
+		}
+	})
+
+	t.Run("seek_backward", func(t *testing.T) {
+		ctrl := newCtrl(makeCues(0, 300))
+		// Start at cue 200 and translate forward past 250, then seek backward to cue 60.
+		for range 4 {
+			applyBatch(ctrl, nextTranslationBatchLocked(ctrl, 200_000, translationBatchSize, translationBgBatchSize))
+		}
+		seekBatch := nextTranslationBatchLocked(ctrl, 60_000, translationBatchSize, translationBgBatchSize)
+		if len(seekBatch) == 0 || seekBatch[0].Key != ctrl.cues[60].key {
+			t.Fatalf("seek backward did not prioritize anchor cue 60 first: got %+v", seekBatch)
+		}
+		applyBatch(ctrl, seekBatch)
+		drainAll(t, ctrl, func(int) int64 { return 60_000 })
+		if ctrl.translatedCount != 300 {
+			t.Fatalf("seek_backward translated = %d, want 300 (gap missed)", ctrl.translatedCount)
+		}
+	})
+
+	t.Run("failed_key_retry", func(t *testing.T) {
+		ctrl := newCtrl(makeCues(0, 60))
+		retryKey := ctrl.cues[30].key
+		permFailKey := ctrl.cues[35].key
+		var retryAttempts, permAttempts int
+		for step := 0; step < 200; step++ {
+			batch := nextTranslationBatchLocked(ctrl, 0, translationBatchSize, translationBgBatchSize)
+			if len(batch) == 0 {
+				break
+			}
+			for _, it := range batch {
+				switch it.Key {
+				case retryKey:
+					retryAttempts++
+					if retryAttempts == 1 {
+						ctrl.attempts[it.Key]++
+						continue // Fails attempt 1, must be retried.
+					}
+				case permFailKey:
+					permAttempts++
+					ctrl.attempts[it.Key]++
+					if ctrl.attempts[it.Key] >= maxCueTranslationAttempts {
+						ctrl.failedKeys[it.Key] = true
+					}
+					continue // Fails permanently after maxCueTranslationAttempts.
+				}
+				ctrl.entries[it.Key] = "zh:" + it.Key
+				ctrl.translatedCount++
+			}
+		}
+		if retryAttempts != 2 || ctrl.entries[retryKey] == "" {
+			t.Fatalf("retryKey attempts=%d translated=%q, want 2 and non-empty", retryAttempts, ctrl.entries[retryKey])
+		}
+		if permAttempts != maxCueTranslationAttempts || !ctrl.failedKeys[permFailKey] {
+			t.Fatalf("permFailKey attempts=%d failed=%v, want %d and true", permAttempts, ctrl.failedKeys[permFailKey], maxCueTranslationAttempts)
+		}
+		if ctrl.translatedCount != 59 {
+			t.Fatalf("translatedCount = %d, want 59 (all except permanently failed key)", ctrl.translatedCount)
+		}
+	})
+
+	t.Run("linear_inspection_10000_cues", func(t *testing.T) {
+		const N = 10_000
+		// Static anchor at 0.
+		ctrl := newCtrl(makeCues(0, N))
+		drainAll(t, ctrl, nil)
+		if ctrl.translatedCount != N {
+			t.Fatalf("static 10k translated = %d, want %d", ctrl.translatedCount, N)
+		}
+		if ctrl.batchInspectCount > 5*N {
+			t.Fatalf("static 10k batchInspectCount = %d, exceeds linear budget %d (O(N^2) regression)", ctrl.batchInspectCount, 5*N)
+		}
+
+		// Advancing playback anchor (simulating normal forward playback through 10k cues).
+		ctrlAdv := newCtrl(makeCues(0, N))
+		drainAll(t, ctrlAdv, func(step int) int64 { return int64(min(step*10, N-1)) * 1000 })
+		if ctrlAdv.translatedCount != N {
+			t.Fatalf("advancing 10k translated = %d, want %d", ctrlAdv.translatedCount, N)
+		}
+		if ctrlAdv.batchInspectCount > 6*N {
+			t.Fatalf("advancing 10k batchInspectCount = %d, exceeds linear budget %d (O(N^2) regression)", ctrlAdv.batchInspectCount, 6*N)
+		}
+	})
+}
