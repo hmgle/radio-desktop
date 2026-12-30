@@ -27,7 +27,7 @@
 
 ### 验证范围
 
-- 本地完成 Go 格式化、`CGO_ENABLED=0 go vet ./...`、`go tool mygo vet .`、Linux 侧 `darwin/arm64`、`darwin/amd64`、`windows/amd64` 跨平台编译校验、全量 Go 单元测试（含 `RADIO_AUDIO_TEST=1`、一致性校验与核心受影响包 `-race` 竞态回归）、Rust 翻译 Worker 测试（`--locked` portable 与 SIMD）、生成代码（`country_names_gen.go`、`src/mygo.ts`、`src/locales.ts`、`locales/catalog_gen.go`）与第三方许可声明校验、发布元数据与说明提取校验（`tools/release`），以及前端 `bun run lint`（0 warning）、`bun run typecheck`、`bun run test`（46 个测试文件、468 项测试）与 `bun run build:web`；四平台（Linux x86_64、macOS arm64/amd64、Windows x64）打包与发布产物由 GitHub Actions `Release draft` 执行，Linux 桌面冒烟测试由 `Desktop smoke test` 执行。Windows 本地控制传输暂未实现，Windows 安装程序未签名，macOS 未配置 Developer ID 签名与公证，macOS/Windows 实机安装包、逐词高亮与播客/直播长时播放体感及跨版本应用内更新仍建议升级后实机确认。
+- 本地完成 Go 格式化、`CGO_ENABLED=0 go vet ./...`、`go tool mygo vet .`、Linux 侧 `darwin/arm64`、`darwin/amd64`、`windows/amd64` 跨平台编译校验、全量 Go 单元测试（含 `RADIO_AUDIO_TEST=1`、一致性校验与核心受影响包 `-race` 竞态回归）、Rust 翻译 Worker 测试（`--locked` portable 与 SIMD）、生成代码（`country_names_gen.go`、`src/mygo.ts`、`src/locales.ts`、`locales/catalog_gen.go`）与第三方许可声明校验、发布元数据与说明提取校验（`tools/release`），以及前端 `bun run lint`（0 warning）、`bun run typecheck`、`bun run test`（46 个测试文件、469 项测试）与 `bun run build:web`；四平台（Linux x86_64、macOS arm64/amd64、Windows x64）打包与发布产物由 GitHub Actions `Release draft` 执行，Linux 桌面冒烟测试由 `Desktop smoke test` 执行。Windows 本地控制传输暂未实现，Windows 安装程序未签名，macOS 未配置 Developer ID 签名与公证，macOS/Windows 实机安装包、逐词高亮与播客/直播长时播放体感及跨版本应用内更新仍建议升级后实机确认。
 
 ## 0.11.3 — 2026-12-28
 

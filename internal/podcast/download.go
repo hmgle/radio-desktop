@@ -234,6 +234,13 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 		return fail(ErrInsufficientSpace.Error(), false, 0)
 	}
 
+	var partFile *os.File
+	defer func() {
+		if partFile != nil {
+			_ = partFile.Close()
+		}
+	}()
+
 	var reservedBudget, reservedCap int64
 	var reservedEpoch uint64
 	needBudget := func(wantMin int64) bool {
@@ -244,6 +251,10 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 		granted, gCap, gEpoch, berr := m.ensureDownloadBudget(ctx, ep.ID, dl.Generation, wantMin, ideal)
 		if berr != nil {
 			if !errors.Is(berr, context.Canceled) && rmPart {
+				if partFile != nil {
+					_ = partFile.Close()
+					partFile = nil
+				}
 				_ = m.withOwnedDownload(dl, func() error { _ = os.Remove(partPath); return nil })
 				dl.Bytes = 0
 			}
@@ -262,13 +273,6 @@ func (m *Manager) downloadOne(ctx context.Context, claimed model.PodcastDownload
 	nextDL := dl
 	nextDL.Path, nextDL.URL, nextDL.Media, nextDL.Bytes, nextDL.TotalBytes = finalPath, ep.URL, ep.Media(), offset, totalBytes
 	nextDL.ETag, nextDL.Modified = strings.TrimSpace(resp.Header.Get("ETag")), strings.TrimSpace(resp.Header.Get("Last-Modified"))
-
-	var partFile *os.File
-	defer func() {
-		if partFile != nil {
-			_ = partFile.Close()
-		}
-	}()
 	if err := m.withOwnedDownload(dl, func() error {
 		if len(staleOldPaths) > 0 {
 			if _, _, rmErr := removeFilesStrict(staleOldPaths); rmErr != nil {

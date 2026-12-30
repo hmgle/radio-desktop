@@ -14,7 +14,7 @@ type loopbackTestTransport struct {
 	addr string
 }
 
-func newTestTransport(_ *testing.T, _ string) Transport {
+func newTestTransport(_ testing.TB, _ string) Transport {
 	return &loopbackTestTransport{}
 }
 

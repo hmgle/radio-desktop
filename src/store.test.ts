@@ -441,6 +441,33 @@ describe("radio store", () => {
     expect(Service.reportPlaybackState).toHaveBeenCalledWith("idle", 7);
   });
 
+  it("reports idle with the active sessionId when stopping a connecting stream", async () => {
+    vi.resetModules();
+    const { Service } = await import("./mygo");
+    const { player } = await import("./player");
+    const { useRadio } = await import("./store");
+    vi.mocked(Service.getStatus).mockResolvedValue({
+      volume: 80, lastSource: "all", lastStationUUID: "", lastMediaKind: "radio",
+      lastEpisodeId: "", podcastSpeed: 1, lastSyncAt: 0, catalogSize: 1, syncing: false,
+    });
+    vi.mocked(Service.reportPlaybackState).mockResolvedValue(undefined);
+    await useRadio.getState().init();
+    vi.mocked(Service.reportPlaybackState).mockClear();
+    useRadio.setState({
+      mediaKind: "radio",
+      playState: "connecting",
+      sessionId: 19,
+      station: { stationuuid: "", name: "stalled.wav", url: "http://media.invalid/stalled.wav" } as Station,
+    });
+    vi.mocked(player.stop).mockImplementationOnce(() => {
+      player.onSnapshot?.({ mode: "live", state: "idle", error: "", station: null });
+    });
+    useRadio.getState().handleUICommand("pause");
+    await vi.waitFor(() => expect(Service.reportPlaybackState).toHaveBeenCalledWith("idle", 19));
+    expect(useRadio.getState().sessionId).toBe(0);
+    expect(useRadio.getState().playState).toBe("idle");
+  });
+
   it("orders backend playback selections and skips superseded queued choices", async () => {
     const { Service } = await import("./mygo");
     const { player } = await import("./player");

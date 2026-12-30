@@ -3,9 +3,6 @@ package control
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"os"
-	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -66,15 +63,7 @@ func TestFollowIdleAndPausedDoNotPollAt1Hz(t *testing.T) {
 }
 
 func BenchmarkRPCRoundTrip(b *testing.B) {
-	dir, err := os.MkdirTemp("/tmp", "rd-b-*")
-	if err != nil {
-		b.Fatal(err)
-	}
-	b.Cleanup(func() { _ = os.RemoveAll(dir) })
-	tr, err := NewUnixTransport(filepath.Join(dir, "rpc.sock"), io.Discard)
-	if err != nil {
-		b.Fatal(err)
-	}
+	tr := newTestTransport(b, "rpc.sock")
 	srv := NewServer(tr, newFakeBackend(), nil)
 	if err := srv.Start(); err != nil {
 		b.Fatal(err)

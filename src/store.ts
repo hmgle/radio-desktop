@@ -1026,7 +1026,8 @@ export const useRadio = create<RadioState>((set, get) => ({
         set({ playState: snap.state, playbackError: snap.error, station: same ? cur : snap.station ?? cur });
       }
       if (snap.state === "idle" || snap.state === "failed") stopProgressTimer();
-      reportPlayback(() => Service.reportPlaybackState(snap.state, get().sessionId));
+      const sessionId = get().sessionId;
+      reportPlayback(() => Service.reportPlaybackState(snap.state, sessionId));
     };
 
     player.onTime = (timeSnap) => usePlaybackTime.getState().setSnapshot(timeSnap);

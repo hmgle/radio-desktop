@@ -13,7 +13,7 @@ import (
 // shortTempDir creates a short temporary directory under /tmp so Unix socket
 // paths stay well under macOS's 104-byte sun_path limit (where t.TempDir()
 // under /var/folders/... can exceed 96 bytes).
-func shortTempDir(t *testing.T) string {
+func shortTempDir(t testing.TB) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "rdc-*")
 	if err != nil {
@@ -23,7 +23,7 @@ func shortTempDir(t *testing.T) string {
 	return dir
 }
 
-func newTestTransport(t *testing.T, name string) Transport {
+func newTestTransport(t testing.TB, name string) Transport {
 	t.Helper()
 	tr, err := NewUnixTransport(filepath.Join(shortTempDir(t), name), &bytes.Buffer{})
 	if err != nil {

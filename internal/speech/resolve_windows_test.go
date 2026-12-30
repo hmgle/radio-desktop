@@ -33,8 +33,8 @@ func TestResolveToolPathWindowsNativeLookPath(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("PATHEXT", ".EXE;.CMD")
 
-	got := resolveToolPath("ffmpeg")
+	got := Config{FfmpegPath: "ffmpeg"}.ResolvedFFmpegPath()
 	if !strings.EqualFold(got, want) {
-		t.Fatalf("resolveToolPath(ffmpeg) = %q, want %q", got, want)
+		t.Fatalf("ResolvedFFmpegPath(ffmpeg) = %q, want %q", got, want)
 	}
 }
