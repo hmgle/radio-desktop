@@ -4,11 +4,6 @@ import { bind, event } from "mygo-runtime";
 
 // ---- Types ----
 
-/**
- * CaptionClock carries playback timeline state for local overlay interpolation.
- * Playing reflects playback intent (for UI controls); Advancing indicates
- * whether media time is actively progressing (false while buffering or seeking).
- */
 export interface CaptionClock {
   positionMs: number;
   rate: number;
@@ -16,26 +11,19 @@ export interface CaptionClock {
   advancing?: boolean;
 }
 
-/** CaptionFrame is pushed from the main window to the overlay window via Go. */
 export interface CaptionFrame {
   publisherId: number;
   seq: number;
   episodeId: string;
   title: string;
-  /** idle|loading|noSubtitles|loadingModel|generating|waiting|ready|error */
   status: string;
   progressPct?: number;
   clock: CaptionClock;
   cues: PodcastTranscriptCue[];
-  /** off|bilingual|translated */
   translationMode?: string;
   translatedCues?: string[];
 }
 
-/**
- * ControlFrontendRequest is broadcast from Go to the main WebView to execute
- * a correlated playback or state-reconciling control action.
- */
 export interface ControlFrontendRequest {
   requestId: string;
   method: string;
@@ -55,10 +43,6 @@ export interface ControlFrontendRequest {
   toIndex?: number;
 }
 
-/**
- * ControlFrontendResponse is sent back from the main WebView via
- * Service.RespondControlRequest to settle a pending ControlFrontendRequest.
- */
 export interface ControlFrontendResponse {
   requestId: string;
   ok: boolean;
@@ -70,16 +54,13 @@ export interface ControlFrontendResponse {
 
 export type CueWords = number[];
 
-/** DeepLinkRegistrationStatus reports whether the OS URL scheme handler is registered. */
 export interface DeepLinkRegistrationStatus {
   scheme: string;
   packaged: boolean;
   registered: boolean;
 }
 
-/** DeepLinkTarget is the resolved action returned to the frontend by ResolveDeepLink. */
 export interface DeepLinkTarget {
-  /** "station" | "station_delisted" | "custom_station_confirm" | "podcast_show" | "podcast_show_confirm" | "podcast_episode" | "podcast_episode_confirm" */
   kind: string;
   needsConfirmation: boolean;
   host?: string;
@@ -129,14 +110,12 @@ export interface Facet {
   count: number;
 }
 
-/** LiveSubtitleCuesEvent streams live radio transcript cues. */
 export interface LiveSubtitleCuesEvent {
   sessionId: number;
   reset: boolean;
   cues: PodcastTranscriptCue[];
 }
 
-/** LiveSubtitleSnapshot returns the full current state, cues, and translations. */
 export interface LiveSubtitleSnapshot {
   state: LiveSubtitleState;
   cues: PodcastTranscriptCue[];
@@ -144,17 +123,12 @@ export interface LiveSubtitleSnapshot {
   translations: Record<string, string>;
 }
 
-/**
- * LiveSubtitleState reports the lifecycle, buffering, timeline clock, and ASR
- * status of an active delayed synchronized live radio subtitle session.
- */
 export interface LiveSubtitleState {
   revision: number;
   sessionId: number;
   stationUuid: string;
   stationName: string;
   active: boolean;
-  /** "idle" | "connecting" | "buffering" | "playing" | "paused" | "failed" */
   state: string;
   bufferedMs: number;
   targetDelayMs: number;
@@ -162,7 +136,6 @@ export interface LiveSubtitleState {
   lagMs: number;
   overflowCount: number;
   ingestKind?: string;
-  /** "idle" | "loading" | "listening" | "decoding" | "failed" */
   asrStatus: string;
   asrError?: string;
   modelId?: string;
@@ -170,7 +143,6 @@ export interface LiveSubtitleState {
   error?: string;
 }
 
-/** LiveSubtitleTranslationEvent streams low-latency single-cue translations for live radio. */
 export interface LiveSubtitleTranslationEvent {
   sessionId: number;
   reset: boolean;
@@ -178,17 +150,12 @@ export interface LiveSubtitleTranslationEvent {
   entries: Record<string, string>;
 }
 
-/**
- * LocalAudioChangeEvent describes a local audio library change so all windows
- * can stop invalidated playback or clear stale UI state for the exact item.
- */
 export interface LocalAudioChangeEvent {
   action: string;
   itemId?: string;
   mediaChanged?: boolean;
 }
 
-/** LocalAudioImportReport summarizes a user-initiated local audio file import. */
 export interface LocalAudioImportReport {
   items: LocalAudioItem[];
   added: number;
@@ -212,7 +179,6 @@ export interface LocalAudioItem {
   missing: boolean;
 }
 
-/** LocalControlSetup contains copyable examples for this installation. */
 export interface LocalControlSetup {
   cliCommand: string;
   mcpConfig: string;
@@ -234,7 +200,6 @@ export interface ModelInfo {
   languages: string[];
 }
 
-/** OverlayRect describes an interactive input-region rectangle in overlay DIPs. */
 export interface OverlayRect {
   x: number;
   y: number;
@@ -242,16 +207,11 @@ export interface OverlayRect {
   height: number;
 }
 
-/** OverlayStateEvent notifies pages whether the desktop caption overlay is open and locked. */
 export interface OverlayStateEvent {
   open: boolean;
   locked: boolean;
 }
 
-/**
- * PlayInfo is returned by PlayStation/PlayURL: what to load into the
- * <audio> element and in which order to fall back.
- */
 export interface PlayInfo {
   sessionId: number;
   station: Station;
@@ -273,7 +233,6 @@ export interface PlaybackFallback {
   relayUrl?: string;
 }
 
-/** PlaybackMeta identifies the playback session that produced the metadata. */
 export interface PlaybackMeta {
   sessionId: number;
   sourceId: number;
@@ -306,7 +265,6 @@ export interface PodcastBookmark {
   note: string;
 }
 
-/** PodcastBookmarksChanged invalidates only the affected episode's notes. */
 export interface PodcastBookmarksChanged {
   episodeId: string;
 }
@@ -472,10 +430,6 @@ export interface PodcastEpisodePage {
   feedTitle?: string;
 }
 
-/**
- * PodcastEpisodesMarked carries the exact episode IDs and played flag for an
- * explicit mark operation so active playback only reacts to its own episode.
- */
 export interface PodcastEpisodesMarked {
   episodeIds: string[];
   played: boolean;
@@ -524,7 +478,6 @@ export interface PodcastOPMLImportReport {
   results: PodcastRefreshResult[];
 }
 
-/** PodcastPlayInfo is returned by PodcastPlayEpisode / PodcastGetPlayInfo / PodcastPlayTransient. */
 export interface PodcastPlayInfo {
   sessionId: number;
   episode: PodcastEpisodeDetail;
@@ -603,7 +556,6 @@ export interface PodcastSubscribeSeed {
   description?: string;
 }
 
-/** PodcastSubtitleCuesEvent streams incremental or full cue updates for an episode. */
 export interface PodcastSubtitleCuesEvent {
   episodeId: string;
   reset: boolean;
@@ -612,16 +564,10 @@ export interface PodcastSubtitleCuesEvent {
   complete: boolean;
 }
 
-/**
- * PodcastSubtitleState reports the lifecycle & window coverage of the active
- * podcast transcription job. Revision is strictly monotonic across transitions
- * so late RPC snapshots can never regress newer event states.
- */
 export interface PodcastSubtitleState {
   revision: number;
   episodeId: string;
   episodeTitle: string;
-  /** "idle" | "loading" | "generating" | "done" | "failed" | "cancelled" */
   status: string;
   positionMs: number;
   coveredWindows: number;
@@ -650,7 +596,6 @@ export interface PodcastTranscriptRef {
   language?: string;
 }
 
-/** PodcastTranscriptSnapshot combines loaded cues with provenance and active job state. */
 export interface PodcastTranscriptSnapshot {
   episodeId: string;
   cues: PodcastTranscriptCue[];
@@ -680,7 +625,6 @@ export interface PodcastTransientEpisode {
   chaptersUrl?: string;
 }
 
-/** PodcastTranslationSnapshot returns cached/in-flight translations plus job state. */
 export interface PodcastTranslationSnapshot {
   generation: number;
   episodeId: string;
@@ -689,20 +633,17 @@ export interface PodcastTranslationSnapshot {
   job: PodcastTranslationState;
 }
 
-/** PodcastTranslationState reports lifecycle and progress of the active subtitle translation job. */
 export interface PodcastTranslationState {
   generation: number;
   revision: number;
   episodeId: string;
   packId?: string;
-  /** "idle" | "loading" | "translating" | "done" | "model_missing" | "worker_missing" | "failed" | "cancelled" */
   status: string;
   translatedCount: number;
   totalCount: number;
   error?: string;
 }
 
-/** PodcastTranslationUpdateEvent streams full or incremental cue translations to the frontend. */
 export interface PodcastTranslationUpdateEvent {
   generation: number;
   revision: number;
@@ -741,10 +682,6 @@ export interface SearchResult {
   items: Station[];
 }
 
-/**
- * Settings contains the listener's persistent preferences. Volume stays in
- * its existing preference so upgrades retain the last listening level.
- */
 export interface Settings {
   language: string;
   appearance: string;
@@ -837,22 +774,13 @@ export interface SettingsPatch {
   liveSubtitleModel?: string;
 }
 
-/**
- * SleepTimer describes a timer for this process only. Generation orders
- * replies and events, including callbacks already queued before cancellation.
- */
 export interface SleepTimer {
-  /** Unix milliseconds; zero means disabled or mode=="end" */
   deadline: number;
   mode?: string;
   generation: number;
   expired: boolean;
 }
 
-/**
- * SleepTimerConsumeResult reports whether an end-of-episode sleep timer was
- * consumed for the finished podcast session.
- */
 export interface SleepTimerConsumeResult {
   timer: SleepTimer;
   consumed: boolean;
@@ -905,7 +833,6 @@ export interface StationSourcePreview {
   existingSource?: StationSource;
 }
 
-/** Status is the startup snapshot for resuming the previous session. */
 export interface Status {
   volume: number;
   lastSource: string;
@@ -913,7 +840,6 @@ export interface Status {
   lastMediaKind: string;
   lastEpisodeId: string;
   podcastSpeed: number;
-  /** unix seconds, 0 = never */
   lastSyncAt: number;
   catalogSize: number;
   syncing: boolean;
@@ -958,19 +884,10 @@ export interface StorageSummary {
   dataDir: string;
 }
 
-/** SyncResult is the outcome of a catalog sync. */
 export interface SyncResult {
   error: string;
   total: number;
-  /**
-   * UserRequested is fixed when a sync starts, including both phases.
-   * A coalesced manual request cannot promote an existing automatic sync.
-   */
   userRequested: boolean;
-  /**
-   * Phase is "bootstrap" for the quick first-run top list, "full" for
-   * the complete catalog.
-   */
   phase: string;
 }
 
@@ -1026,16 +943,11 @@ export interface TranslateTaskProgress {
   error?: string;
 }
 
-/**
- * UpdateState describes the app's self-update capability, preferences, and
- * latest check outcome for the settings page.
- */
 export interface UpdateState {
   version: string;
   enabled: boolean;
   automaticChecks: boolean;
   automaticDownloads: boolean;
-  /** LastCheckAt is Unix seconds of the last successful check; zero means never. */
   lastCheckAt: number;
   availableVersion?: string;
   installed: boolean;
@@ -1043,518 +955,160 @@ export interface UpdateState {
 
 // ---- Services ----
 
-/**
- * Service is bound to the frontend with mygo.Bind. All methods are safe
- * to call from the UI.
- */
 export const Service = {
-  /** AddCustomStation adds a user-defined station. */
   addCustomStation: bind<[string, string, string], Station>("Service.AddCustomStation", (name: string, url: string, homepage: string) => [name, url, homepage]),
-  /** AddFavorite marks a station favorite. */
   addFavorite: bind<[string], void>("Service.AddFavorite", (uuid: string) => [uuid]),
-  /**
-   * CaptionOverlayCommand routes overlay toolbar commands back to existing main
-   * playback / UI paths or updates persisted overlay settings.
-   */
   captionOverlayCommand: bind<[string, number], void>("Service.CaptionOverlayCommand", (cmd: string, arg: number) => [cmd, arg]),
-  /** CheckForUpdates opens the native update window and checks for a newer release. */
   checkForUpdates: bind<[], void>("Service.CheckForUpdates", () => []),
-  /** ClearHistory deletes listening records and preserves the current selection. */
   clearHistory: bind<[], void>("Service.ClearHistory", () => []),
-  /**
-   * ConsumeSleepTimerEnd authoritatively consumes an end-of-episode sleep timer
-   * for sessionID (including one just cleared by the session's idle report),
-   * without affecting newer countdowns or timers belonging to other sessions.
-   */
   consumeSleepTimerEnd: bind<[number], SleepTimerConsumeResult>("Service.ConsumeSleepTimerEnd", (sessionID: number) => [sessionID]),
-  /**
-   * CopyText uses the native clipboard, including on webviews without the
-   * browser Clipboard API.
-   */
   copyText: bind<[string], void>("Service.CopyText", (text: string) => [text]),
-  /** Countries lists country facets for the filter dropdown. */
   countries: bind<[string, string], Facet[]>("Service.Countries", (prefix: string, source: string) => [prefix, source]),
-  /** DeepLinkStatus reports whether the custom radiodesktop:// scheme is registered. */
   deepLinkStatus: bind<[], DeepLinkRegistrationStatus>("Service.DeepLinkStatus", () => []),
-  /**
-   * EffectiveLiveSubtitleModel resolves the speech model used for live radio
-   * subtitles: explicit live setting if configured, otherwise the global model.
-   */
   effectiveLiveSubtitleModel: bind<[Settings], string>("Service.EffectiveLiveSubtitleModel", (st: Settings) => [st]),
-  /**
-   * GetCaptionOverlayFrame returns the most recently cached caption frame so a
-   * freshly opened or reloaded overlay renders immediately.
-   */
   getCaptionOverlayFrame: bind<[], CaptionFrame>("Service.GetCaptionOverlayFrame", () => []),
-  /** GetCaptionOverlayState returns the current open/locked overlay state. */
   getCaptionOverlayState: bind<[], OverlayStateEvent>("Service.GetCaptionOverlayState", () => []),
-  /** GetLiveSubtitleSnapshot returns the latest delayed live playback & subtitle snapshot. */
   getLiveSubtitleSnapshot: bind<[], LiveSubtitleSnapshot>("Service.GetLiveSubtitleSnapshot", () => []),
-  /** GetLocalControlSetup returns nil on platforms without local control. */
   getLocalControlSetup: bind<[], LocalControlSetup | null>("Service.GetLocalControlSetup", () => []),
-  /**
-   * GetPlayInfo returns a station with its candidate URLs without starting
-   * playback — used to arm the last session's station on startup.
-   */
   getPlayInfo: bind<[string], PlayInfo>("Service.GetPlayInfo", (uuid: string) => [uuid]),
-  /** GetSettings returns the current persisted settings. */
   getSettings: bind<[], Settings>("Service.GetSettings", () => []),
-  /** GetSleepTimer returns the active timer or its most recent expiration. */
   getSleepTimer: bind<[], SleepTimer>("Service.GetSleepTimer", () => []),
-  /** GetStation returns one station by uuid. */
   getStation: bind<[string], Station>("Service.GetStation", (uuid: string) => [uuid]),
-  /** GetStatus returns the startup snapshot: volume, last station, sync state. */
   getStatus: bind<[], Status>("Service.GetStatus", () => []),
-  /**
-   * GetUpdateState returns the current app version, update availability, and
-   * persisted updater preferences.
-   */
   getUpdateState: bind<[], UpdateState>("Service.GetUpdateState", () => []),
-  /** IsFullScreen reports whether the calling window is currently in native full screen. */
   isFullScreen: bind<[], boolean>("Service.IsFullScreen", () => []),
-  /**
-   * JumpLiveSubtitleToLive seeks the delayed live player back to the target live delay edge.
-   * When sessionID > 0, stale requests targeting a different session are ignored.
-   */
   jumpLiveSubtitleToLive: bind<[number], LiveSubtitleState>("Service.JumpLiveSubtitleToLive", (sessionID: number) => [sessionID]),
-  /** Languages lists language facets for the filter dropdown. */
   languages: bind<[string, string], Facet[]>("Service.Languages", (prefix: string, source: string) => [prefix, source]),
-  /** ListStationSources returns all subscribed remote M3U playlist sources. */
   listStationSources: bind<[], StationSource[]>("Service.ListStationSources", () => []),
-  /** LocalAudioGetPlayInfo prepares playback metadata for a local audio item without starting playback. */
   localAudioGetPlayInfo: bind<[string], PodcastPlayInfo>("Service.LocalAudioGetPlayInfo", (itemID: string) => [itemID]),
-  /** LocalAudioImportDialog opens a native multi-file picker to import local audio files. */
   localAudioImportDialog: bind<[], LocalAudioImportReport>("Service.LocalAudioImportDialog", () => []),
-  /**
-   * LocalAudioImportPaths imports audio files explicitly selected/dropped in the desktop GUI.
-   * Never exposed to CLI/MCP control surfaces.
-   */
   localAudioImportPaths: bind<[string[]], LocalAudioImportReport>("Service.LocalAudioImportPaths", (paths: string[]) => [paths]),
-  /** LocalAudioList returns user-imported local audio items filtered by query, status, and sort. */
   localAudioList: bind<[string, string, string], LocalAudioItem[]>("Service.LocalAudioList", (query: string, status: string, sortBy: string) => [query, status, sortBy]),
-  /** LocalAudioMark marks a local audio item played or unplayed. */
   localAudioMark: bind<[string, boolean], LocalAudioItem>("Service.LocalAudioMark", (itemID: string, played: boolean) => [itemID, played]),
-  /** LocalAudioPlay activates a local audio playback session reusing the shared podcast player pipeline. */
   localAudioPlay: bind<[string, boolean], PodcastPlayInfo>("Service.LocalAudioPlay", (itemID: string, fromStart: boolean) => [itemID, fromStart]),
-  /** LocalAudioPlayAt starts a local audio item at an explicit timestamp. */
   localAudioPlayAt: bind<[string, number], PodcastPlayInfo>("Service.LocalAudioPlayAt", (itemID: string, startAtMs: number) => [itemID, startAtMs]),
-  /**
-   * LocalAudioRelocateDialog lets the user pick the new path for a missing or moved
-   * local audio item. Preserves progress and bookmarks; invalidates old tokens and
-   * stale transcript/translation caches when file size or mtime changed.
-   */
   localAudioRelocateDialog: bind<[string], LocalAudioItem>("Service.LocalAudioRelocateDialog", (itemID: string) => [itemID]),
-  /**
-   * LocalAudioRemove removes a local audio item from the app library along with
-   * its managed progress, bookmarks, and cached captions/translations.
-   * Stops active playback and synchronously cancels active ASR/translation workers
-   * so no background task can recreate caches after deletion.
-   * NEVER deletes or modifies the user's original audio file on disk.
-   */
   localAudioRemove: bind<[string], void>("Service.LocalAudioRemove", (itemID: string) => [itemID]),
-  /** NextCaptionPublisher allocates a new generation for each main page mount. */
   nextCaptionPublisher: bind<[], number>("Service.NextCaptionPublisher", () => []),
-  /** OpenHomepage opens station links in the default browser. */
   openHomepage: bind<[string], void>("Service.OpenHomepage", (rawURL: string) => [rawURL]),
-  /**
-   * PlayStation selects a session and saves the last-station preference.
-   * The frontend reports its chosen candidate before ICY starts, then plays
-   * Candidates in order.
-   */
   playStation: bind<[string], PlayInfo>("Service.PlayStation", (uuid: string) => [uuid]),
-  /** PlayURL plays an arbitrary stream URL without adding it to the catalog. */
-  playURL: bind<[string], PlayInfo>("Service.PlayURL", (url: string) => [url]),
-  /** PlaybackRelayFailure retrieves the current load's diagnostic without another GET. */
+  playURL: bind<[string], PlayInfo>("Service.PlayURL", (rawURL: string) => [rawURL]),
   playbackRelayFailure: bind<[number, number, number], PlaybackFallback>("Service.PlaybackRelayFailure", (sessionID: number, candidate: number, loadID: number) => [sessionID, candidate, loadID]),
-  /** PodcastAddBookmark creates a timestamped bookmark on an episode. */
   podcastAddBookmark: bind<[string, number, string], PodcastBookmark>("Service.PodcastAddBookmark", (episodeID: string, positionMs: number, note: string) => [episodeID, positionMs, note]),
-  /**
-   * PodcastBrowseShow fetches a browsable show snapshot (with episode show notes
-   * and chapters) without subscribing. Pass limit > 0 for fast early-stop browsing
-   * (default 50 when limit < 0) or limit == 0 to load all episodes. When the direct
-   * RSS feed is unavailable and an Apple Podcasts URL is provided (either rawURL or
-   * fallbackURL), falls back to Apple Podcasts' public Lookup API.
-   */
   podcastBrowseShow: bind<[string, string, number], PodcastPreview>("Service.PodcastBrowseShow", (rawURL: string, fallbackURL: string, limit: number) => [rawURL, fallbackURL, limit]),
-  /**
-   * PodcastCancelTranscription cancels the active podcast transcription job.
-   * If episodeID is non-empty, only cancels when it matches the active job.
-   */
   podcastCancelTranscription: bind<[string], void>("Service.PodcastCancelTranscription", (episodeID: string) => [episodeID]),
-  /**
-   * PodcastCancelTranslation cancels the active subtitle translation job,
-   * preserving any already-translated valid cues in the disk cache.
-   */
   podcastCancelTranslation: bind<[string], void>("Service.PodcastCancelTranslation", (episodeID: string) => [episodeID]),
-  /** PodcastCategories returns Apple Podcasts' 19 top-level categories. */
   podcastCategories: bind<[], PodcastCategory[]>("Service.PodcastCategories", () => []),
-  /** PodcastChannelShows lists public podcast shows published by an Apple artistId. */
   podcastChannelShows: bind<[string, string, number], PodcastDirectoryItem[]>("Service.PodcastChannelShows", (artistID: string, country: string, limit: number) => [artistID, country, limit]),
-  /** PodcastChapters returns chapters (Podcasting 2.0 JSON or embedded Podlove) for an episode. */
   podcastChapters: bind<[string], PodcastChapter[]>("Service.PodcastChapters", (episodeID: string) => [episodeID]),
-  /** PodcastCharts loads regional Apple Podcasts top charts or random candidates. */
   podcastCharts: bind<[string, string, number, boolean], PodcastChartResult>("Service.PodcastCharts", (country: string, category: string, limit: number, random: boolean) => [country, category, limit, random]),
-  /** PodcastDeleteBookmark removes a bookmark. */
   podcastDeleteBookmark: bind<[string], void>("Service.PodcastDeleteBookmark", (bookmarkID: string) => [bookmarkID]),
-  /** PodcastDiscover resolves a webpage, RSS/Atom URL, or Apple Podcasts URL into feed URLs. */
   podcastDiscover: bind<[string], string[]>("Service.PodcastDiscover", (rawURL: string) => [rawURL]),
-  /** PodcastDismissInbox removes an episode from the Inbox without changing progress. */
   podcastDismissInbox: bind<[string], void>("Service.PodcastDismissInbox", (episodeID: string) => [episodeID]),
-  /** PodcastDownloadCancel cancels a download and removes its partial staging file. */
-  podcastDownloadCancel: bind<[string], PodcastDownload>("Service.PodcastDownloadCancel", (episodeID: string) => [episodeID]),
-  /** PodcastDownloadEnqueue enqueues an episode for offline download. */
-  podcastDownloadEnqueue: bind<[string], PodcastDownload>("Service.PodcastDownloadEnqueue", (episodeID: string) => [episodeID]),
-  /** PodcastDownloadPause pauses an active or queued download. */
-  podcastDownloadPause: bind<[string], PodcastDownload>("Service.PodcastDownloadPause", (episodeID: string) => [episodeID]),
-  /** PodcastDownloadRemove deletes a downloaded audio file and clears its download record. */
-  podcastDownloadRemove: bind<[string], void>("Service.PodcastDownloadRemove", (episodeID: string) => [episodeID]),
-  /** PodcastDownloadResume resumes a paused, cancelled, or failed download. */
-  podcastDownloadResume: bind<[string], PodcastDownload>("Service.PodcastDownloadResume", (episodeID: string) => [episodeID]),
-  /** PodcastDownloadStats returns offline download counts and disk space metrics. */
+  podcastDownloadCancel: bind<[string], PodcastDownload>("Service.PodcastDownloadCancel", (id: string) => [id]),
+  podcastDownloadEnqueue: bind<[string], PodcastDownload>("Service.PodcastDownloadEnqueue", (id: string) => [id]),
+  podcastDownloadPause: bind<[string], PodcastDownload>("Service.PodcastDownloadPause", (id: string) => [id]),
+  podcastDownloadRemove: bind<[string], void>("Service.PodcastDownloadRemove", (id: string) => [id]),
+  podcastDownloadResume: bind<[string], PodcastDownload>("Service.PodcastDownloadResume", (id: string) => [id]),
   podcastDownloadStats: bind<[], PodcastDownloadStats>("Service.PodcastDownloadStats", () => []),
-  /** PodcastEditBookmark updates a bookmark's note. */
   podcastEditBookmark: bind<[string, string], void>("Service.PodcastEditBookmark", (bookmarkID: string, note: string) => [bookmarkID, note]),
-  /**
-   * PodcastExportOPMLDialog opens a native Save dialog and atomically exports all
-   * subscribed podcast feeds as OPML 2.0. Returns 0 with nil error if cancelled.
-   */
   podcastExportOPMLDialog: bind<[], number>("Service.PodcastExportOPMLDialog", () => []),
-  /**
-   * PodcastExportTranscriptDialog exports an episode's loaded/partial/in-flight
-   * cues to a user-selected UTF-8 .vtt or .srt file. Returns "" if cancelled.
-   */
   podcastExportTranscriptDialog: bind<[string], string>("Service.PodcastExportTranscriptDialog", (episodeID: string) => [episodeID]),
-  /**
-   * PodcastExportTranscriptWithModeDialog exports subtitles in "original",
-   * "bilingual", or "translated" mode without silently dropping untranslated cues.
-   */
   podcastExportTranscriptWithModeDialog: bind<[string, string, string], string>("Service.PodcastExportTranscriptWithModeDialog", (episodeID: string, mode: string, directionOverride: string) => [episodeID, mode, directionOverride]),
-  /** PodcastGetEpisode returns one enriched episode. */
   podcastGetEpisode: bind<[string], PodcastEpisodeDetail>("Service.PodcastGetEpisode", (episodeID: string) => [episodeID]),
-  /**
-   * PodcastGetPlayInfo returns episode playback info without starting playback
-   * (used to arm the last session's episode or local audio item on startup).
-   */
   podcastGetPlayInfo: bind<[string], PodcastPlayInfo>("Service.PodcastGetPlayInfo", (episodeID: string) => [episodeID]),
-  /** PodcastGetShowSettings returns per-show settings for feedID. */
   podcastGetShowSettings: bind<[string], PodcastShowSettings>("Service.PodcastGetShowSettings", (feedID: string) => [feedID]),
-  /** PodcastGetSubtitleState returns the current progressive transcription job state. */
   podcastGetSubtitleState: bind<[], PodcastSubtitleState>("Service.PodcastGetSubtitleState", () => []),
-  /** PodcastGetTranslationState returns the current subtitle translation job state. */
   podcastGetTranslationState: bind<[], PodcastTranslationState>("Service.PodcastGetTranslationState", () => []),
-  /**
-   * PodcastImportOPMLDialog opens a native file picker for an OPML file and
-   * imports all valid feeds concurrently. Returns Total == 0 with nil error if cancelled.
-   */
   podcastImportOPMLDialog: bind<[], PodcastOPMLImportReport>("Service.PodcastImportOPMLDialog", () => []),
-  /**
-   * PodcastImportTranscriptDialog opens a native file picker for a UTF-8 .vtt/.srt
-   * file and imports it for episodeID. Returns empty slice with nil error if cancelled.
-   */
   podcastImportTranscriptDialog: bind<[string], PodcastTranscriptCue[]>("Service.PodcastImportTranscriptDialog", (episodeID: string) => [episodeID]),
-  /** PodcastLibrary queries podcast episodes across views (all, inbox, continue, history, saved). */
   podcastLibrary: bind<[PodcastLibraryQuery], PodcastEpisodePage>("Service.PodcastLibrary", (q: PodcastLibraryQuery) => [q]),
-  /** PodcastListBookmarks returns timestamped bookmarks for an episode. */
   podcastListBookmarks: bind<[string], PodcastBookmark[]>("Service.PodcastListBookmarks", (episodeID: string) => [episodeID]),
-  /** PodcastListDownloads returns all non-removed downloads with episode details. */
   podcastListDownloads: bind<[], PodcastEpisodeDetail[]>("Service.PodcastListDownloads", () => []),
-  /** PodcastListFeeds returns all subscribed feeds matching optional title/author filter. */
   podcastListFeeds: bind<[string], PodcastFeed[]>("Service.PodcastListFeeds", (query: string) => [query]),
-  /** PodcastListQueue returns queued episodes in playback order. */
   podcastListQueue: bind<[], PodcastEpisodeDetail[]>("Service.PodcastListQueue", () => []),
-  /**
-   * PodcastLoadFeedTranscript fetches RSS captions while protecting existing
-   * complete caches (e.g. explicit imports) and bypassing partial ASR checkpoints.
-   */
   podcastLoadFeedTranscript: bind<[string], PodcastTranscriptSnapshot>("Service.PodcastLoadFeedTranscript", (episodeID: string) => [episodeID]),
-  /** PodcastLoadTranscript returns cached or RSS-linked timed WebVTT/SRT captions. */
   podcastLoadTranscript: bind<[string], PodcastTranscriptCue[]>("Service.PodcastLoadTranscript", (episodeID: string) => [episodeID]),
-  /** PodcastLoadTranscriptDetailed returns cached, partial, in-flight, or RSS-linked captions. */
   podcastLoadTranscriptDetailed: bind<[string], PodcastTranscriptSnapshot>("Service.PodcastLoadTranscriptDetailed", (episodeID: string) => [episodeID]),
-  /** PodcastLoadTranslationSnapshot returns persisted or in-flight translations for episodeID. */
   podcastLoadTranslationSnapshot: bind<[string, string], PodcastTranslationSnapshot>("Service.PodcastLoadTranslationSnapshot", (episodeID: string, directionOverride: string) => [episodeID, directionOverride]),
-  /** PodcastMarkEpisodes marks one or more episodes played or unplayed. */
   podcastMarkEpisodes: bind<[string[], boolean], number>("Service.PodcastMarkEpisodes", (episodeIDs: string[], played: boolean) => [episodeIDs, played]),
-  /** PodcastPatchShowSettings merges edits from the desktop and local clients. */
   podcastPatchShowSettings: bind<[string, PodcastShowSettingsPatch], PodcastShowSettings>("Service.PodcastPatchShowSettings", (feedID: string, patch: PodcastShowSettingsPatch) => [feedID, patch]),
-  /**
-   * PodcastPlayEpisode selects an episode session, updates OS Now Playing, records
-   * history & last-played episode, and returns playback URLs and preferences.
-   */
   podcastPlayEpisode: bind<[string, boolean], PodcastPlayInfo>("Service.PodcastPlayEpisode", (episodeID: string, fromStart: boolean) => [episodeID, fromStart]),
-  /**
-   * PodcastPlayEpisodeAt starts a subscribed episode or local audio item at an
-   * explicit timestamp (clamped to [0, duration)), clearing completed and
-   * recording any overridden saved position in PreviousPositionMs.
-   */
   podcastPlayEpisodeAt: bind<[string, number], PodcastPlayInfo>("Service.PodcastPlayEpisodeAt", (episodeID: string, startAtMs: number) => [episodeID, startAtMs]),
-  /**
-   * PodcastPlayTransient plays an unsubscribed or directory-discovered episode
-   * without persisting it to the local library, history, or progress store.
-   * When the episode belongs to an already-subscribed local show and a matching
-   * local episode exists, it automatically plays the local episode instead.
-   */
   podcastPlayTransient: bind<[PodcastTransientEpisode], PodcastPlayInfo>("Service.PodcastPlayTransient", (req: PodcastTransientEpisode) => [req]),
-  /** PodcastPreview fetches a podcast feed (resolving Apple URLs or webpages) without subscribing. */
   podcastPreview: bind<[string], PodcastPreview>("Service.PodcastPreview", (rawURL: string) => [rawURL]),
-  /** PodcastQueueAdd appends an episode to the queue. */
   podcastQueueAdd: bind<[string], void>("Service.PodcastQueueAdd", (episodeID: string) => [episodeID]),
-  /** PodcastQueueClear clears all items from the podcast queue. */
   podcastQueueClear: bind<[], void>("Service.PodcastQueueClear", () => []),
-  /**
-   * PodcastQueueConsume removes episodeID from the queue and returns the next
-   * episode ID following it (or "" if none).
-   */
   podcastQueueConsume: bind<[string], string>("Service.PodcastQueueConsume", (episodeID: string) => [episodeID]),
-  /** PodcastQueueMove reorders an episode to 0-based index toIndex. */
   podcastQueueMove: bind<[string, number], void>("Service.PodcastQueueMove", (episodeID: string, toIndex: number) => [episodeID, toIndex]),
-  /** PodcastQueueNext places an episode right after afterEpisodeID (or at the front). */
   podcastQueueNext: bind<[string, string], void>("Service.PodcastQueueNext", (episodeID: string, afterEpisodeID: string) => [episodeID, afterEpisodeID]),
-  /** PodcastQueueRemove removes an episode from the queue. */
   podcastQueueRemove: bind<[string], void>("Service.PodcastQueueRemove", (episodeID: string) => [episodeID]),
-  /** PodcastRefresh refreshes one feed (when feedID != "") or all subscribed feeds. */
   podcastRefresh: bind<[string], PodcastRefreshResult[]>("Service.PodcastRefresh", (feedID: string) => [feedID]),
-  /**
-   * PodcastReportProgress persists playback position/completion guarded by the
-   * session's media snapshot and updates OS Now Playing timeline.
-   * Reports from superseded or zero sessions are dropped rather than bypassing
-   * the media snapshot guard. Final reports for the immediately stopped session
-   * are accepted using its captured media until another session starts.
-   */
   podcastReportProgress: bind<[number, string, number, number, boolean, number], void>("Service.PodcastReportProgress", (sessionID: number, episodeID: string, positionMs: number, durationMs: number, completed: boolean, rate: number) => [sessionID, episodeID, positionMs, durationMs, completed, rate]),
-  /** PodcastSaveEpisode toggles Saved / Listen Later state for an episode. */
   podcastSaveEpisode: bind<[string, boolean], void>("Service.PodcastSaveEpisode", (episodeID: string, saved: boolean) => [episodeID, saved]),
-  /** PodcastSearch searches Apple Podcasts for public shows. */
   podcastSearch: bind<[string, string, number], PodcastDirectoryItem[]>("Service.PodcastSearch", (query: string, country: string, limit: number) => [query, country, limit]),
-  /**
-   * PodcastSearchGrouped searches Apple Podcasts and groups results into Top
-   * Results, Shows, Channels, and Episodes.
-   */
   podcastSearchGrouped: bind<[string, string, number], PodcastSearchResult>("Service.PodcastSearchGrouped", (query: string, country: string, limit: number) => [query, country, limit]),
-  /** PodcastStartTranscription launches progressive seekable ASR for episodeID. */
   podcastStartTranscription: bind<[string, number], PodcastSubtitleState>("Service.PodcastStartTranscription", (episodeID: string, startPositionMs: number) => [episodeID, startPositionMs]),
-  /**
-   * PodcastStartTranslation starts or retargets real-time subtitle translation for
-   * an eligible podcast episode or local audio item, independent of whether ASR is running.
-   * Repeated calls for the exact same (episodeID, packID, media, cue digest) coalesce
-   * idempotently without cancelling or restarting the active loop.
-   */
   podcastStartTranslation: bind<[string, number, string], PodcastTranslationState>("Service.PodcastStartTranslation", (episodeID: string, positionMs: number, directionOverride: string) => [episodeID, positionMs, directionOverride]),
-  /** PodcastSubscribe fetches and subscribes to a podcast feed URL (or Apple URL). */
   podcastSubscribe: bind<[string], PodcastFeed>("Service.PodcastSubscribe", (rawURL: string) => [rawURL]),
-  /**
-   * PodcastSubscribeWithFallback fetches and subscribes to rawURL, persisting
-   * fallbackURL (and its canonical Apple Podcasts URL when applicable) as aliases
-   * even when direct RSS succeeds without making extra network requests. If direct
-   * RSS fails and fallbackURL is an Apple Podcasts URL, falls back to Apple Lookup.
-   * When an unexpired complete full-detail browse cache entry already exists for
-   * rawURL/fallbackURL, it is reused without an extra network round trip.
-   */
   podcastSubscribeWithFallback: bind<[string, string], PodcastFeed>("Service.PodcastSubscribeWithFallback", (rawURL: string, fallbackURL: string) => [rawURL, fallbackURL]),
-  /**
-   * PodcastSubscribeWithSeed subscribes locally without blocking on a full RSS
-   * network fetch whenever sufficient data is already available (from browse or
-   * preview cache, a previously unsubscribed local record, or directory card
-   * metadata) and immediately queues an asynchronous background sync to backfill
-   * the full episode list. Bare URLs without cache/seed fall back to a normal
-   * network subscribe.
-   */
   podcastSubscribeWithSeed: bind<[PodcastSubscribeSeed], PodcastFeed>("Service.PodcastSubscribeWithSeed", (seed: PodcastSubscribeSeed) => [seed]),
-  /**
-   * PodcastSubtitleFollow updates the prioritized playback timestamp for both
-   * active progressive transcription AND active real-time subtitle translation
-   * (including when no ASR job is running, e.g. RSS/imported/completed captions).
-   */
   podcastSubtitleFollow: bind<[string, number], void>("Service.PodcastSubtitleFollow", (episodeID: string, positionMs: number) => [episodeID, positionMs]),
-  /** PodcastUnsubscribe unsubscribes a show while keeping local listening data and downloads. */
   podcastUnsubscribe: bind<[string], void>("Service.PodcastUnsubscribe", (feedID: string) => [feedID]),
-  /** PodcastUpdateShowSettings validates and saves per-show settings for feedID. */
   podcastUpdateShowSettings: bind<[string, PodcastShowSettings], PodcastShowSettings>("Service.PodcastUpdateShowSettings", (feedID: string, cfg: PodcastShowSettings) => [feedID, cfg]),
-  /**
-   * PreviewStationSource validates and fetches a remote extended M3U playlist URL
-   * for preview before subscribing. If the trimmed exact URL is already subscribed,
-   * ExistingSource is populated without fetching again.
-   */
   previewStationSource: bind<[string], StationSourcePreview>("Service.PreviewStationSource", (rawURL: string) => [rawURL]),
-  /**
-   * PublishCaptionFrame receives a frame from the main page and forwards it only
-   * to the overlay window.
-   */
   publishCaptionFrame: bind<[CaptionFrame], void>("Service.PublishCaptionFrame", (frame: CaptionFrame) => [frame]),
-  /** RefreshStationSource manually refreshes one subscribed playlist source. */
   refreshStationSource: bind<[string], StationSource>("Service.RefreshStationSource", (sourceID: string) => [sourceID]),
-  /**
-   * RegisterDeepLinkHandler explicitly registers radiodesktop:// with the OS
-   * (called only from a user action, never automatically on startup).
-   */
   registerDeepLinkHandler: bind<[], DeepLinkRegistrationStatus>("Service.RegisterDeepLinkHandler", () => []),
-  /** RemoveCustomStation deletes a user-defined station. */
   removeCustomStation: bind<[string], void>("Service.RemoveCustomStation", (uuid: string) => [uuid]),
-  /** RemoveFavorite unmarks a station. */
   removeFavorite: bind<[string], void>("Service.RemoveFavorite", (uuid: string) => [uuid]),
-  /** RemoveHistory removes one station's listening records without changing playback. */
   removeHistory: bind<[string], void>("Service.RemoveHistory", (uuid: string) => [uuid]),
-  /**
-   * ReportPlaybackSource follows the audio element's actual candidate. A new
-   * source ID invalidates metadata from retries of the same URL too. Index -1
-   * disconnects during backoff; callers cannot supply arbitrary sidecar URLs.
-   */
   reportPlaybackSource: bind<[number, number, number], void>("Service.ReportPlaybackSource", (sessionID: number, sourceID: number, candidate: number) => [sessionID, sourceID, candidate]),
-  /**
-   * ReportPlaybackState mirrors the frontend audio element's state into
-   * the system's media controls. Connecting exposes Pause so the media toggle
-   * can cancel initial loads and reconnects.
-   */
   reportPlaybackState: bind<[string, number], void>("Service.ReportPlaybackState", (state: string, sessionID: number) => [state, sessionID]),
-  /**
-   * ReportStarted is called by the frontend once the <audio> element is
-   * actually playing: it records history and reports the click to
-   * Radio Browser. Ephemeral URL plays pass an empty uuid and do nothing.
-   */
   reportStarted: bind<[string], void>("Service.ReportStarted", (uuid: string) => [uuid]),
-  /**
-   * ResolveConfirmedPodcastEpisode fetches an unsubscribed feed AFTER user
-   * confirmation, first with the default episode limit (50) and retrying with
-   * limit=0 if an older episode is not in the initial page.
-   */
   resolveConfirmedPodcastEpisode: bind<[string, string, string, string, number | null], PodcastTransientEpisode>("Service.ResolveConfirmedPodcastEpisode", (feedURL: string, fallbackURL: string, guid: string, enclosure: string, startAtMs: number | null) => [feedURL, fallbackURL, guid, enclosure, startAtMs]),
-  /**
-   * ResolveDeepLink parses, validates, and resolves a radiodesktop:// URI into a
-   * concrete DeepLinkTarget. Unknown external feeds and custom stream URLs return
-   * a confirmation target with Host populated BEFORE making any network fetch.
-   */
   resolveDeepLink: bind<[string], DeepLinkTarget>("Service.ResolveDeepLink", (raw: string) => [raw]),
-  /** ResolvePlaybackFallback probes the selected upstream after native playback fails. */
   resolvePlaybackFallback: bind<[number, number], PlaybackFallback>("Service.ResolvePlaybackFallback", (sessionID: number, candidate: number) => [sessionID, candidate]),
-  /**
-   * RespondControlRequest settles a pending frontend control request by RequestID.
-   * Read-only status samples do not broadcast to follow subscribers so polling
-   * never causes duplicate frames or multi-subscriber amplification.
-   */
   respondControlRequest: bind<[ControlFrontendResponse], void>("Service.RespondControlRequest", (resp: ControlFrontendResponse) => [resp]),
-  /** Search runs a station list query. */
   search: bind<[SearchRequest], SearchResult>("Service.Search", (req: SearchRequest) => [req]),
-  /**
-   * SetCaptionOverlayInputRegion updates the interactive unlock-handle rectangle
-   * while the overlay is in click-through locked mode.
-   */
   setCaptionOverlayInputRegion: bind<[OverlayRect], void>("Service.SetCaptionOverlayInputRegion", (rect: OverlayRect) => [rect]),
-  /** SetControlFrontendReady marks whether the main WebView's control handler is mounted. */
   setControlFrontendReady: bind<[boolean], void>("Service.SetControlFrontendReady", (ready: boolean) => [ready]),
-  /** SetFullScreen toggles native full screen on the calling window (used by Zen Mode). */
   setFullScreen: bind<[boolean], void>("Service.SetFullScreen", (on: boolean) => [on]),
-  /** SetLastSource remembers the selected station list for startup restoration. */
   setLastSource: bind<[string], void>("Service.SetLastSource", (source: string) => [source]),
-  /** SetLiveSubtitleVolume updates the native delayed live player's volume (0..100) and mute state. */
   setLiveSubtitleVolume: bind<[number, boolean], void>("Service.SetLiveSubtitleVolume", (volume: number, muted: boolean) => [volume, muted]),
-  /** SetSleepTimer replaces the countdown (1..1440 minutes). Zero cancels it. */
   setSleepTimer: bind<[number], SleepTimer>("Service.SetSleepTimer", (minutes: number) => [minutes]),
-  /**
-   * SetSleepTimerEnd arms the sleep timer to stop playback at the end of the
-   * current podcast episode (blocking queue auto-next). Requires an active
-   * podcast session so armed/ready states are never silently cleared on start.
-   */
   setSleepTimerEnd: bind<[], SleepTimer>("Service.SetSleepTimerEnd", () => []),
-  /** SetStationSourceAutoRefresh toggles daily automatic updates for one source. */
   setStationSourceAutoRefresh: bind<[string, boolean], StationSource>("Service.SetStationSourceAutoRefresh", (sourceID: string, enabled: boolean) => [sourceID, enabled]),
-  /** SetUpdateAutomaticChecks toggles background update checks. */
   setUpdateAutomaticChecks: bind<[boolean], UpdateState>("Service.SetUpdateAutomaticChecks", (on: boolean) => [on]),
-  /** SetUpdateAutomaticDownloads toggles automatic background download and install. */
   setUpdateAutomaticDownloads: bind<[boolean], UpdateState>("Service.SetUpdateAutomaticDownloads", (on: boolean) => [on]),
-  /** SetVolume persists the volume preference. */
   setVolume: bind<[number], void>("Service.SetVolume", (volume: number) => [volume]),
-  /** SetZenKeepAwake requests or releases display keep-awake while Zen Mode is active. */
   setZenKeepAwake: bind<[boolean], void>("Service.SetZenKeepAwake", (active: boolean) => [active]),
-  /** SpeechCancelTask cancels any running runtime setup or model download. */
   speechCancelTask: bind<[], void>("Service.SpeechCancelTask", () => []),
-  /** SpeechDoctor inspects platform support, ffmpeg, native sherpa-onnx runtime, and selected model. */
   speechDoctor: bind<[], DoctorReport>("Service.SpeechDoctor", () => []),
-  /** SpeechGetTaskProgress returns the latest runtime setup or model download progress. */
   speechGetTaskProgress: bind<[], TaskProgress>("Service.SpeechGetTaskProgress", () => []),
-  /** SpeechInstallModel downloads and verifies modelID plus silero-vad. */
   speechInstallModel: bind<[string], void>("Service.SpeechInstallModel", (modelID: string) => [modelID]),
-  /** SpeechListModels lists all selectable local speech models and their local install status. */
   speechListModels: bind<[], ModelInfo[]>("Service.SpeechListModels", () => []),
-  /** SpeechPrepare downloads and verifies any missing native runtime and the selected model (+ silero-vad). */
   speechPrepare: bind<[string], void>("Service.SpeechPrepare", (modelID: string) => [modelID]),
-  /** SpeechRemoveModel deletes local files for modelID (retaining shared silero-vad). */
   speechRemoveModel: bind<[string], void>("Service.SpeechRemoveModel", (modelID: string) => [modelID]),
-  /** SpeechSetupRuntime downloads and verifies the native sherpa-onnx runtime. */
   speechSetupRuntime: bind<[], void>("Service.SpeechSetupRuntime", () => []),
-  /** SpeechVerifyModel runs full SHA-256 verification on modelID and silero-vad. */
   speechVerifyModel: bind<[string], void>("Service.SpeechVerifyModel", (modelID: string) => [modelID]),
-  /**
-   * StartLiveSubtitlePlayback activates delayed synchronized live playback and
-   * streaming local ASR for the currently selected radio station. Session
-   * validation and handoff are performed atomically under lifecycleMu -> s.mu so
-   * stale requests can never stop or overwrite a newer selection.
-   */
   startLiveSubtitlePlayback: bind<[number], LiveSubtitleSnapshot>("Service.StartLiveSubtitlePlayback", (sessionID: number) => [sessionID]),
-  /**
-   * StopLiveSubtitlePlayback stops delayed live playback and streaming ASR.
-   * When sessionID > 0, only stops if the active live session matches or is
-   * older than sessionID so an out-of-order stop for an earlier station cannot
-   * disturb a newly started live session.
-   */
   stopLiveSubtitlePlayback: bind<[number], void>("Service.StopLiveSubtitlePlayback", (sessionID: number) => [sessionID]),
-  /**
-   * StorageCleanup executes a rule-based storage cleanup action:
-   * "played", "stale_partials", "all_downloads", "transcript_cache", or "translation_cache".
-   */
   storageCleanup: bind<[string], StorageCleanupResult>("Service.StorageCleanup", (rule: string) => [rule]),
-  /**
-   * StorageGetSummary returns disk usage across offline podcast downloads,
-   * local speech models/runtime, and cached subtitles, along with reclaimable totals.
-   */
   storageGetSummary: bind<[], StorageSummary>("Service.StorageGetSummary", () => []),
-  /**
-   * SubscribeStationSource fetches a remote M3U playlist and saves it as a
-   * subscription source.
-   */
   subscribeStationSource: bind<[string, string, boolean], StationSource>("Service.SubscribeStationSource", (name: string, rawURL: string, autoRefresh: boolean) => [name, rawURL, autoRefresh]),
-  /**
-   * SyncNow starts a background catalog sync. It returns immediately; the
-   * UI follows progress via the syncProgress/syncDone events. On an empty
-   * catalog the quick bootstrap lands first so stations are playable within
-   * seconds, then the full sync continues. Requests coalesced into an existing
-   * sync preserve its original source.
-   */
   syncNow: bind<[], void>("Service.SyncNow", () => []),
-  /** Tags lists tag facets for the filter dropdown. */
   tags: bind<[string, string], Facet[]>("Service.Tags", (prefix: string, source: string) => [prefix, source]),
-  /**
-   * TakeDeepLinks atomically consumes and clears all queued deep links.
-   * Consuming prevents dev reloads from replaying cold-start links.
-   */
   takeDeepLinks: bind<[], string[]>("Service.TakeDeepLinks", () => []),
-  /**
-   * ToggleLiveSubtitlePause toggles pause/resume on the active delayed live player.
-   * When sessionID > 0, stale requests targeting a different session are ignored.
-   */
   toggleLiveSubtitlePause: bind<[number], LiveSubtitleState>("Service.ToggleLiveSubtitlePause", (sessionID: number) => [sessionID]),
-  /** TranslateCancelTask cancels an active translation model download. */
   translateCancelTask: bind<[], void>("Service.TranslateCancelTask", () => []),
-  /** TranslateDoctor reports native translation worker availability/SIMD backend and model presence. */
   translateDoctor: bind<[], TranslateDoctorReport>("Service.TranslateDoctor", () => []),
-  /** TranslateGetTaskProgress returns the latest translation model download task progress. */
   translateGetTaskProgress: bind<[], TranslateTaskProgress>("Service.TranslateGetTaskProgress", () => []),
-  /** TranslateInstallModel downloads, decompresses, and dual-verifies packID. */
   translateInstallModel: bind<[string], void>("Service.TranslateInstallModel", (packID: string) => [packID]),
-  /** TranslateListModels returns metadata and install status for all translation model packs. */
   translateListModels: bind<[], TranslateModelInfo[]>("Service.TranslateListModels", () => []),
-  /** TranslateRemoveModel deletes local files for packID when idle. */
   translateRemoveModel: bind<[string], void>("Service.TranslateRemoveModel", (packID: string) => [packID]),
-  /** TranslateVerifyModel runs full SHA-256 verification on packID. */
   translateVerifyModel: bind<[string], void>("Service.TranslateVerifyModel", (packID: string) => [packID]),
-  /**
-   * UnsubscribeStationSource removes a subscription source, cancels any in-flight
-   * refresh for it, and preserves favorited/history stations as inactive archived rows.
-   */
   unsubscribeStationSource: bind<[string], void>("Service.UnsubscribeStationSource", (sourceID: string) => [sourceID]),
-  /**
-   * UpdateSettings persists a validated patch before publishing it. Failed
-   * writes leave the previous settings active.
-   */
   updateSettings: bind<[SettingsPatch], Settings>("Service.UpdateSettings", (p: SettingsPatch) => [p]),
 } as const;
 
@@ -1562,58 +1116,30 @@ export const Service = {
 
 /** Events sent by the Go side. Subscribe with `events.name.on(listener)`. */
 export const events = {
-  /** EventControlRequest delivers a correlated local-control command to the main page. */
   controlRequest: event<ControlFrontendRequest>("controlRequest"),
-  /** EventDeepLinkPending signals the frontend to drain Service.TakeDeepLinks(). */
   deepLinkPending: event<number>("deepLinkPending"),
   liveSubtitleState: event<LiveSubtitleState>("liveSubtitleState"),
   liveSubtitleCues: event<LiveSubtitleCuesEvent>("liveSubtitleCues"),
   liveSubtitleTranslation: event<LiveSubtitleTranslationEvent>("liveSubtitleTranslation"),
-  /**
-   * EventLocalAudioChanged notifies the frontend when local audio items are
-   * imported, relocated, marked, updated, or removed.
-   */
   localAudioChanged: event<LocalAudioChangeEvent>("localAudioChanged"),
-  /**
-   * EventMediaCommand carries a media-key or menu action to the frontend:
-   * "play", "pause", "stop", "next", or "previous".
-   */
   mediaCommand: event<string>("mediaCommand"),
-  /** EventMediaSeek carries an absolute seek target in milliseconds from OS media controls. */
   mediaSeek: event<number>("mediaSeek"),
-  /**
-   * EventUICommand carries app-menu and tray actions to the frontend:
-   * "toggle", "random" (play a random station), "favorite" (toggle the
-   * current station's favorite mark), "stop", "add" and "playURL" (open
-   * their dialogs).
-   */
   uiCommand: event<string>("uiCommand"),
-  /** EventCaptionFrame pushes caption frames exclusively to the overlay window. */
   captionFrame: event<CaptionFrame>("captionFrame"),
-  /** EventOverlayState notifies the main page and overlay of open/lock changes. */
   overlayState: event<OverlayStateEvent>("overlayState"),
   podcastUnsubscribed: event<string>("podcastUnsubscribed"),
   podcastShowSettingsChanged: event<string>("podcastShowSettingsChanged"),
   podcastBookmarksChanged: event<PodcastBookmarksChanged>("podcastBookmarksChanged"),
   podcastEpisodesMarked: event<PodcastEpisodesMarked>("podcastEpisodesMarked"),
-  /** EventPodcastChanged signals that feeds, episodes, queue, downloads, or settings changed. */
   podcastChanged: event<string>("podcastChanged"),
-  /** EventPodcastDownloadProgress streams throttled download byte/state updates. */
   podcastDownloadProgress: event<DownloadProgressEvent>("podcastDownloadProgress"),
-  /**
-   * EventPlaybackRecovery asks the active player to use its normal bounded
-   * reconnect path. It never starts a paused or exhausted playback session.
-   */
-  playbackRecovery: event<string>("playbackRecovery"),
-  /** EventICYMeta carries ICY name/genre/title of the playing stream. */
   icyMeta: event<PlaybackMeta>("icyMeta"),
   syncStarted: event<boolean>("syncStarted"),
   radioLibraryChanged: event<RadioLibraryChange>("radioLibraryChanged"),
   stationSourcesChanged: event<string>("stationSourcesChanged"),
-  /** EventSyncProgress reports catalog sync page progress. */
   syncProgress: event<Progress>("syncProgress"),
-  /** EventSyncDone fires when a sync finishes (Error == "" on success). */
   syncDone: event<SyncResult>("syncDone"),
+  playbackRecovery: event<string>("playbackRecovery"),
   settingsChanged: event<Settings>("settingsChanged"),
   sleepTimerChanged: event<SleepTimer>("sleepTimerChanged"),
   podcastSubtitleCues: event<PodcastSubtitleCuesEvent>("podcastSubtitleCues"),
@@ -1622,9 +1148,5 @@ export const events = {
   podcastTranslationUpdate: event<PodcastTranslationUpdateEvent>("podcastTranslationUpdate"),
   podcastTranslationState: event<PodcastTranslationState>("podcastTranslationState"),
   translateTaskProgress: event<TranslateTaskProgress>("translateTaskProgress"),
-  /**
-   * EventUpdateStateChanged notifies the frontend when update preferences,
-   * check results, or install status change.
-   */
   updateStateChanged: event<UpdateState>("updateStateChanged"),
 } as const;

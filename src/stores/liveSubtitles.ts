@@ -195,8 +195,7 @@ export const useLiveSubtitles = create<LiveSubtitlesStore>((set, get) => ({
     }
     if (!added) return;
     if (count > MAX_LIVE_TRANSLATIONS) {
-      const pruned = pruneTranslationsToCues(merged, cur.cues, validKeys);
-      merged = pruned.map; count = pruned.count;
+      merged = pruneTranslationsToCues(merged, cur.cues, validKeys).map;
     } else setTrackedTranslations(merged, count);
     set({ translations: merged, translationPackId: ev.packId || cur.translationPackId });
   },

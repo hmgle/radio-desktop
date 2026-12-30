@@ -114,12 +114,12 @@ export function PodcastDiscover() {
     void usePodcast.getState().loadCategories();
     const st = usePodcast.getState();
     if (st.discoverMode !== "search" && !st.discoverLoading && !st.discoverItems.length) void st.loadCharts({ random: st.discoverMode === "random" });
+    const ss = scrollState.current;
     return () => {
-      const ss = scrollState.current, meta = latestMeta.current;
+      const meta = latestMeta.current;
       if (ss.debounce !== null) { clearTimeout(ss.debounce); ss.debounce = null; }
       if (meta.mode !== "search" && !meta.browseShowUrl && ss.explicit?.viewSeq !== meta.discoverViewSeq) {
-        const sc = scrollRef.current;
-        usePodcast.getState().saveDiscoverChartScroll({ viewSeq: meta.discoverViewSeq, scrollTop: sc ? sc.scrollTop : ss.top, anchorId: sc ? findFirstVisibleCardId(sc) : ss.anchorId, containerWidth: sc ? sc.clientWidth : ss.width, focusAnchor: false });
+        usePodcast.getState().saveDiscoverChartScroll({ viewSeq: meta.discoverViewSeq, scrollTop: ss.top, anchorId: ss.anchorId, containerWidth: ss.width, focusAnchor: false });
       }
     };
   }, []);
