@@ -460,7 +460,7 @@ func lookupTranscriptMem(key transcriptFileKey) (transcriptCacheMemEntry, bool) 
 func estimateTranscriptCuesBytes(cues []model.PodcastTranscriptCue) int64 {
 	total := int64(len(cues)) * 64
 	for i := range cues {
-		total += int64(len(cues[i].Text)) + int64(len(cues[i].Words))*24
+		total += int64(len(cues[i].Text)) + int64(len(cues[i].Words))*4
 	}
 	return total
 }
