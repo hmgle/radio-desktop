@@ -41,9 +41,9 @@ const VARIANT_CLASSES: Record<TimedCaptionVariant, { read: string; active: strin
     unread: "text-white/50",
   },
   list: {
-    read: "text-[var(--accent)]/90",
-    active: "text-[var(--accent)]",
-    unread: "text-neutral-500/75 dark:text-neutral-400/60",
+    read: "text-neutral-900 dark:text-neutral-100",
+    active: "text-neutral-950 dark:text-white underline decoration-[var(--accent)] decoration-2 underline-offset-[3px]",
+    unread: "text-neutral-600 dark:text-neutral-400",
   },
 };
 

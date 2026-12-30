@@ -253,7 +253,7 @@ describe("TimedCaptionText", () => {
     expect(container.querySelectorAll("[data-word-state]").length).toBe(0);
   });
 
-  it("renders list variant classes for read, active, and unread words", () => {
+  it("renders high-contrast list variant classes for read, active, and unread words in light and dark themes", () => {
     const { container } = render(
       <TimedCaptionText
         cue={sampleCue}
@@ -266,8 +266,49 @@ describe("TimedCaptionText", () => {
     );
     const spans = Array.from(container.querySelectorAll("[data-word-state]"));
     expect(spans.map((el) => el.getAttribute("data-word-state"))).toEqual(["read", "active", "unread"]);
-    expect(spans[0]!.className).toContain("text-[var(--accent)]/90");
-    expect(spans[1]!.className).toContain("text-[var(--accent)]");
-    expect(spans[2]!.className).toContain("text-neutral-500/75");
+    expect(spans[0]!.className).toContain("text-neutral-900");
+    expect(spans[0]!.className).toContain("dark:text-neutral-100");
+    expect(spans[1]!.className).toContain("text-neutral-950");
+    expect(spans[1]!.className).toContain("dark:text-white");
+    expect(spans[1]!.className).toContain("underline");
+    expect(spans[1]!.className).toContain("decoration-[var(--accent)]");
+    expect(spans[2]!.className).toContain("text-neutral-600");
+    expect(spans[2]!.className).toContain("dark:text-neutral-400");
+
+    // Verify WCAG AA (>= 4.5:1) synthesized contrast for all three states against the active
+    // bg-[var(--accent)]/12 surface in both light (#ffffff) and dark (#171717) themes.
+    type RGB = [number, number, number];
+    const blend = (fg: RGB, bg: RGB, alpha: number): RGB => [
+      fg[0] * alpha + bg[0] * (1 - alpha),
+      fg[1] * alpha + bg[1] * (1 - alpha),
+      fg[2] * alpha + bg[2] * (1 - alpha),
+    ];
+    const relLum = ([r, g, b]: RGB) => {
+      const ch = (v: number) => {
+        const s = v / 255;
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b);
+    };
+    const contrast = (a: RGB, b: RGB) => {
+      const la = relLum(a), lb = relLum(b);
+      return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+    };
+
+    const accent: RGB = [225, 29, 72]; // #e11d48 default fallback accent
+    const lightRowBg = blend(accent, [255, 255, 255], 0.12);
+    const darkRowBg = blend(accent, [23, 23, 23], 0.12);
+    const n950: RGB = [10, 10, 10], n900: RGB = [23, 23, 23], n600: RGB = [82, 82, 82];
+    const white: RGB = [255, 255, 255], n100: RGB = [245, 245, 245], n400: RGB = [161, 161, 161];
+
+    expect(contrast(n900, lightRowBg)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(n950, lightRowBg)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(n600, lightRowBg)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(n100, darkRowBg)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(white, darkRowBg)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(n400, darkRowBg)).toBeGreaterThanOrEqual(4.5);
+    // Ensure clear luminance separation between read and unread words in both themes.
+    expect(contrast(n900, lightRowBg) / contrast(n600, lightRowBg)).toBeGreaterThanOrEqual(2);
+    expect(contrast(n100, darkRowBg) / contrast(n400, darkRowBg)).toBeGreaterThanOrEqual(2);
   });
 });

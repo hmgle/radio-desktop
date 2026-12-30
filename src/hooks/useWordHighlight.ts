@@ -5,6 +5,10 @@ import type { HighlightClockReading } from "../utils/wordHighlight";
 
 export { usePrefersReducedMotion } from "./useReducedMotion";
 
+export function hasLiveVodClock(): boolean {
+  return typeof player.liveVodTimeSec === "function" && player.liveVodTimeSec() !== null;
+}
+
 /**
  * Reads the most accurate available VOD playback position in milliseconds:
  * live <audio>.currentTime when attached to an active VOD stream, falling back
@@ -60,7 +64,7 @@ export function useVodClockRevision(active: boolean, playing: boolean): number {
       const seekingChanged = snap.seeking !== lastSeeking;
       const bufferingChanged = Boolean(snap.buffering) !== lastBuffering;
       const timeChanged = snap.currentTime !== lastTime;
-      const hasLiveAudio = typeof player.liveVodTimeSec === "function" && player.liveVodTimeSec() !== null;
+      const hasLiveAudio = hasLiveVodClock();
       // Compare actual media delta against expected wall-time advancement so
       // 1.5x–3.0x normal playback is never misclassified as a scrub.
       const deltaMedia = snap.currentTime - lastTime;

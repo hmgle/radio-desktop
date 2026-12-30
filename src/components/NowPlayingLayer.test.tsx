@@ -1116,11 +1116,16 @@ it("highlights words on the active cue in Episode Details subtitles and falls ba
   expect(wordStates()).toEqual([]);
   expect(screen.getByText("Hello world").closest("button")!.className).toContain("font-semibold");
 
-  // 5. Overlapping cues (cue1 + cue2 at 8.5s) fall back to whole-line highlight.
+  // 5. Overlapping cues (cue1 + cue2 at 8.5s) fall back to whole-line highlight and expose a single aria-current.
   act(() => {
     usePlaybackTime.setState({ currentTime: 8.5 });
   });
   expect(wordStates()).toEqual([]);
+  const activeButtons = Array.from(container.querySelectorAll("button[data-cue-key].font-semibold"));
+  expect(activeButtons).toHaveLength(2);
+  const currentButtons = Array.from(container.querySelectorAll('button[data-cue-key][aria-current="true"]'));
+  expect(currentButtons).toHaveLength(1);
+  expect(currentButtons[0]!.textContent).toContain("Second line");
 
   // 6. Cue without word timings falls back cleanly.
   act(() => {
@@ -1228,8 +1233,115 @@ it("advances word and cue boundaries from the live VOD clock in Episode Details 
       ["Next", "active"],
       [" line", "unread"],
     ]);
+
+    // Subsequent 4Hz timeupdate catching up to cue 1 must not trigger a duplicate panel render / layout pass.
+    const measureSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
+    act(() => {
+      usePlaybackTime.setState({ currentTime: 2.05 });
+    });
+    expect(measureSpy).not.toHaveBeenCalled();
+    measureSpy.mockRestore();
+
+    // Playback rate 2.0x halves the remaining word boundary delay (from 2.05s to 3.0s = 950ms media -> ~477ms wall).
+    act(() => {
+      usePlaybackTime.setState({ playbackRate: 2 });
+    });
+    liveSec = 3.05;
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(wordStates()).toEqual([
+      ["Next", "read"],
+      [" line", "active"],
+    ]);
+
+    // Pausing stops timers completely, while scrubbing while paused still updates word states immediately.
+    act(() => {
+      useRadio.setState({ playState: "paused" });
+    });
+    expect(vi.getTimerCount()).toBe(0);
+    liveSec = 2.2;
+    act(() => {
+      usePlaybackTime.setState({ currentTime: 2.2 });
+    });
+    expect(wordStates()).toEqual([
+      ["Next", "active"],
+      [" line", "unread"],
+    ]);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Resuming and then closing NowPlayingLayer cleans up all active timers.
+    act(() => {
+      useRadio.setState({ playState: "playing" });
+    });
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    act(() => {
+      useRadio.setState({ nowPlayingOpen: false });
+    });
+    expect(vi.getTimerCount()).toBe(0);
   } finally {
     delete mockPlayer.liveVodTimeSec;
     vi.useRealTimers();
   }
+});
+
+it("avoids re-rendering SubtitlesPanel on playState changes when word highlight is disabled", () => {
+  const ep: PodcastEpisodeDetail = {
+    id: "ep-word-off-perf",
+    feedId: "feed-1",
+    title: "Off Perf Episode",
+    description: "",
+    url: "https://example.test/off-perf.mp3",
+    positionMs: 500,
+    durationMs: 30_000,
+    completed: false,
+    sourceOrder: 0,
+    feedTitle: "Show",
+    feedAuthor: "Host",
+    feedImage: "",
+    saved: false,
+    queued: false,
+    inInbox: false,
+    offlineAvailable: false,
+  };
+  useSettings.setState({
+    value: { ...defaultSettings, subtitleWordHighlight: false, subtitleTranslationMode: "off" },
+    ready: true,
+  });
+  usePlaybackTime.setState({ currentTime: 0.5, duration: 30, bufferedEnd: 30, playbackRate: 1, seeking: false, buffering: false });
+  usePodcast.setState({
+    transcriptEpisodeId: ep.id,
+    transcript: [
+      { startMs: 0, endMs: 2000, text: "Alpha beta", words: [0, 5, 1000, 10] },
+      { startMs: 2000, endMs: 4000, text: "Gamma delta", words: [0, 5, 1000, 11] },
+    ],
+    transcriptSource: "local-asr",
+    transcriptComplete: true,
+    transcriptLoading: false,
+    transcriptError: "",
+    subtitleJob: null,
+    loadChapters: vi.fn(),
+    loadBookmarks: vi.fn(),
+  });
+  useRadio.setState({
+    mediaKind: "podcast",
+    station: null,
+    episode: ep,
+    playState: "playing",
+    podcastEphemeral: false,
+    nowPlayingOpen: true,
+    nowPlayingTab: "subtitles",
+    seekPodcast: vi.fn(),
+  });
+
+  render(<NowPlayingLayer />);
+  const measureSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
+  act(() => {
+    useRadio.setState({ playState: "paused" });
+  });
+  act(() => {
+    useRadio.setState({ playState: "playing" });
+  });
+  expect(measureSpy).not.toHaveBeenCalled();
+  measureSpy.mockRestore();
 });
