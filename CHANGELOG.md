@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.12.1 — 2026-12-30
+
+### 补齐单集详情完整字幕 SenseVoice 逐字/逐词跟读高亮与可读性优化
+
+- **单集详情完整字幕接入逐字 / 逐词跟读高亮**：
+  - 在「单集详情 → 字幕」（完整字幕列表，覆盖已订阅播客与本地音频）接入 SenseVoice 逐字/逐词跟读高亮，复用共享 `TimedCaptionText`、实时 VOD 时钟修订与句界调度器，与悬浮实时字幕条、沉浸模式和独立桌面字幕保持一致体验。
+  - 新增适配浅/深色主题与高亮行底色的列表配色变体（`variant="list"`），已读/当前/未读字词、活动行译文与时间戳均满足高对比度可读性要求，并为当前朗读字词提供无布局偏移的下划线视觉标记；句末进入静默间隔锚点时无缝回退整句显示且无颜色跳变。
+  - 严格沿用既有回退与无障碍规则：对 Qwen3、RSS/导入字幕、仅译文模式、多句重叠、静默停顿或开启「减少动态效果」自动回退整句高亮，双语模式下原文逐字高亮、译文保持清晰静态展示，重叠字幕仅对主活动行声明唯一 `aria-current="true"`。
+- **渲染开销与实时时钟边界完善**：
+  - 关闭逐字高亮时跳过播放状态订阅与时钟/句界调度以保持零额外重绘；开启并在 live VOD 时钟播放中时去重 `4Hz` `timeupdate` 追赶渲染与重复行高测量，并缓存 `hasTranslations` 判断。
+  - 完善 `useVodClockRevision`：在持续 `seeking`/`buffering` 期间响应小幅跨句位置变化，并在 live VOD 时钟中途恢复可用时及时刷新修订以重启逐词定时器。
+  - 同步更新中英文用户指南与 README 中的逐字高亮覆盖范围说明。
+
+**Summary** — Completes **SenseVoice word-level highlighting** coverage by bringing progressive word/character highlighting to the **Episode Details → Subtitles** full transcript list (for both subscribed podcasts and local audio) via shared `TimedCaptionText`, live VOD clock revisions, and exact cue-boundary scheduling. Adds a dedicated high-contrast light/dark `list` palette with a zero-layout-shift accent underline on the active word and accessible active-row translation/timestamp contrast; preserves automatic full-line fallback for silence anchors, overlapping cues (with a single `aria-current="true"` on the primary active row), Qwen3, RSS/imported captions, translated-only mode, and Reduced Motion; eliminates duplicate renders/measurements on `timeupdate` catch-up and disabled `playState` toggles; and fixes `useVodClockRevision` edge cases for small cross-cue updates during sustained seeking/buffering and mid-cue live clock recovery.
+
+### 升级前请注意
+
+- **数据库结构不变（schema v8）**：从 `0.12.0` 升级无需数据库迁移；从 `0.11.3`（schema v7）或更早版本升级时仍会单向迁移至 **schema v8**（旧版将拒绝打开升级后的数据库），如需保留回退能力，请在升级前完全退出应用并按[备份说明](https://github.com/hmgle/radio-desktop/blob/v0.12.1/docs/user-guide.zh-CN.md)备份整个数据目录。
+
+**Before upgrading** — The local database remains **schema v8** when upgrading from `0.12.0` (upgrading from `0.11.3` / schema v7 or earlier still performs the one-way migration to schema v8; quit the app and [back up the entire data directory](https://github.com/hmgle/radio-desktop/blob/v0.12.1/docs/user-guide.md) beforehand to preserve downgrade capability).
+
+### 验证范围
+
+- 本地完成 Go 格式化、`CGO_ENABLED=0 go vet ./...`、`go tool mygo vet .`、Linux 侧 `darwin/arm64`、`darwin/amd64`、`windows/amd64` 跨平台编译及 `GOOS=windows`/`darwin` `go test -exec=true ./...` 校验、全量 Go 单元测试（含 `RADIO_AUDIO_TEST=1` 与一致性校验）、Rust 翻译 Worker 测试（`--locked` portable 与 SIMD）、生成代码（`country_names_gen.go`、`src/mygo.ts`、`src/locales.ts`、`locales/catalog_gen.go`）与第三方许可声明校验、发布元数据与说明提取校验（`tools/release`），以及前端 `bun run lint`（0 warning）、`bun run typecheck`、`bun run test`（46 个测试文件、473 项测试）与 `bun run build:web`；四平台（Linux x86_64、macOS arm64/amd64、Windows x64）打包与发布产物由 GitHub Actions `Release draft` 执行，Linux 桌面冒烟测试由 `Desktop smoke test` 执行。Windows 本地控制传输暂未实现，Windows 安装程序未签名，macOS 未配置 Developer ID 签名与公证，实机浅/深色主题下完整字幕逐词高亮体感及跨版本应用内更新仍建议升级后实机确认。
+
 ## 0.12.0 — 2026-12-30
 
 ### SenseVoice 逐词高亮、全链路性能优化与 SQLite schema v8
