@@ -530,4 +530,73 @@ describe("frontend control IPC handler", () => {
     expect(resRestore.status?.volume).toBe(35);
     expect(resRestore.status?.muted).toBe(false);
   });
+
+  it("pushes unsolicited control status on UI mute, rate, and coalesced volume changes once ready", async () => {
+    vi.useFakeTimers();
+    try {
+      const { useRadio } = await import("./store");
+      const { Service } = await import("./mygo");
+
+      // Before init() marks control frontend ready, UI changes do not push.
+      useRadio.getState().toggleMute();
+      expect(Service.respondControlRequest).not.toHaveBeenCalled();
+
+      // Restore unmuted state and initialize control frontend.
+      useRadio.setState({ volume: 80, muted: false });
+      await useRadio.getState().init();
+      vi.mocked(Service.respondControlRequest).mockClear();
+
+      // Immediate push on toggleMute with requestId: "" and updated muted flag.
+      useRadio.getState().toggleMute();
+      expect(Service.respondControlRequest).toHaveBeenCalledTimes(1);
+      expect(Service.respondControlRequest).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          requestId: "",
+          ok: true,
+          status: expect.objectContaining({ muted: true, volume: 80 }),
+        }),
+      );
+
+      useRadio.getState().toggleMute();
+      expect(Service.respondControlRequest).toHaveBeenCalledTimes(2);
+      expect(Service.respondControlRequest).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          requestId: "",
+          ok: true,
+          status: expect.objectContaining({ muted: false, volume: 80 }),
+        }),
+      );
+
+      // Immediate push on podcast playback rate change.
+      useRadio.setState({ mediaKind: "podcast", episode: sampleEpisode, playState: "playing", sessionId: 42 });
+      vi.mocked(Service.respondControlRequest).mockClear();
+      useRadio.getState().setPodcastRate(1.75);
+      expect(Service.respondControlRequest).toHaveBeenCalledTimes(1);
+      expect(Service.respondControlRequest).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          requestId: "",
+          ok: true,
+          status: expect.objectContaining({ rate: 1.75 }),
+        }),
+      );
+
+      // Rapid volume slider drags coalesce into a single unsolicited push with the latest volume.
+      vi.mocked(Service.respondControlRequest).mockClear();
+      useRadio.getState().setVolume(60);
+      useRadio.getState().setVolume(50);
+      useRadio.getState().setVolume(42);
+      expect(Service.respondControlRequest).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(Service.respondControlRequest).toHaveBeenCalledTimes(1);
+      expect(Service.respondControlRequest).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          requestId: "",
+          ok: true,
+          status: expect.objectContaining({ volume: 42, muted: false }),
+        }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -1,5 +1,5 @@
 import type { CaptionClock, PodcastTranscriptCue } from "../mygo";
-import { normalizeTranslationMode, resolveCueTranslationDisplay, SubtitleIndex } from "../utils/subtitleCore";
+import { composeCaptionAt, normalizeTranslationMode, SubtitleIndex } from "../utils/subtitleCore";
 import { LIVE_MAX_EXTRAPOLATE_MS, VOD_MAX_EXTRAPOLATE_MS, type HighlightClockReading } from "../utils/wordHighlight";
 
 export function readOverlayClock(clock: CaptionClock, receivedAtMs: number, nowMs: number, isLive = false): HighlightClockReading {
@@ -32,27 +32,16 @@ export interface OverlayRenderedCue {
 
 export function resolveOverlayCue(cues: PodcastTranscriptCue[], index: SubtitleIndex, posMs: number, translationModeRaw?: string, translatedCues?: string[]): OverlayRenderedCue {
   const mode = normalizeTranslationMode(translationModeRaw);
-  const { activeIndices, anchorIndex } = index.query(posMs), isActive = activeIndices.length > 0;
-  let primaryOrig = "", primaryTrans = "", firstIdx = anchorIndex, lastIdx = anchorIndex;
-  if (isActive) {
-    primaryOrig = activeIndices.map((i) => cues[i]!.text).join(" · ");
-    if (mode !== "off" && translatedCues) {
-      const trs = activeIndices.map((i) => translatedCues[i]?.trim() ?? "");
-      if (trs.some(Boolean)) primaryTrans = activeIndices.map((i, k) => trs[k] || cues[i]!.text).join(" · ");
-    }
-    firstIdx = activeIndices[0]!; lastIdx = activeIndices[activeIndices.length - 1]!;
-  } else if (anchorIndex >= 0 && cues[anchorIndex]) {
-    primaryOrig = cues[anchorIndex]!.text;
-    if (mode !== "off" && translatedCues) primaryTrans = translatedCues[anchorIndex]?.trim() ?? "";
-  }
-  const { main: primaryText, sub: primarySubText } = resolveCueTranslationDisplay(primaryOrig, primaryTrans, mode);
-  const textAt = (i: number) => (!cues[i] ? "" : mode === "translated" && translatedCues?.[i]?.trim() ? translatedCues[i]!.trim() : cues[i]!.text);
-  const prevIdx = firstIdx > 0 ? firstIdx - 1 : -1;
-  const nextIdx = lastIdx >= 0 && lastIdx + 1 < cues.length ? lastIdx + 1 : lastIdx < 0 && cues.length > 0 ? 0 : -1;
+  const composed = composeCaptionAt(cues, index, posMs, mode, translatedCues ? (_cue, i) => translatedCues[i] : undefined);
   return {
-    activeCue: activeIndices.length === 1 ? (cues[activeIndices[0]!] ?? null) : null,
-    showingOriginal: mode !== "translated", primaryText, primarySubText,
-    secondaryPrevText: prevIdx >= 0 ? textAt(prevIdx) : "", secondaryNextText: nextIdx >= 0 ? textAt(nextIdx) : "",
-    isActive, prevCueStartMs: prevIdx >= 0 ? cues[prevIdx]!.startMs : null, nextCueStartMs: nextIdx >= 0 ? cues[nextIdx]!.startMs : null,
+    activeCue: composed.activeCue,
+    showingOriginal: composed.showingOriginal,
+    primaryText: composed.primaryText,
+    primarySubText: composed.primarySubText,
+    secondaryPrevText: composed.secondaryPrevText,
+    secondaryNextText: composed.secondaryNextText,
+    isActive: composed.isActive,
+    prevCueStartMs: composed.prevIndex >= 0 ? cues[composed.prevIndex]!.startMs : null,
+    nextCueStartMs: composed.nextIndex >= 0 ? cues[composed.nextIndex]!.startMs : null,
   };
 }

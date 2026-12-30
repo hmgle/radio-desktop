@@ -3,8 +3,8 @@ import type { PodcastTranscriptCue } from "../mygo";
 import { normalizeSubtitleFontFamily, SUBTITLE_FONT_STACKS } from "./subtitleCore";
 
 export {
-  getSubtitleIndex, normalizeSubtitleFontFamily, normalizeTranslationMode, resolveCueTranslationDisplay,
-  SUBTITLE_FONT_STACKS, SubtitleIndex, type CueLookupResult, type SubtitleFontFamily, type TranslationDisplayMode,
+  composeCaptionAt, getSubtitleIndex, normalizeSubtitleFontFamily, normalizeTranslationMode, resolveCueTranslationDisplay,
+  SUBTITLE_FONT_STACKS, SubtitleIndex, type ComposedCaptionCue, type CueLookupResult, type SubtitleFontFamily, type TranslationDisplayMode,
 } from "./subtitleCore";
 
 export const SUBTITLE_FONT_SIZE_MIN = 12;

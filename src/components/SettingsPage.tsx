@@ -1,4 +1,4 @@
-import { useState, type ReactNode, type RefObject } from "react";
+import { useLayoutEffect, useState, type ReactNode, type RefObject } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useLocale } from "../i18n";
 import { messages as m } from "../locales";
@@ -10,6 +10,7 @@ import { ErrorDetails } from "./ErrorDetails";
 import { LocalControlSettings } from "./LocalControlSettings";
 import { REGION_PRESETS, SPEED_PRESETS } from "./podcast/format";
 import { ProxySettings } from "./ProxySettings";
+import { consumePendingSettingsSection, subscribePendingSettingsSection } from "./shared";
 import { SleepTimerControl } from "./SleepTimerControl";
 import { StorageSettings } from "./StorageSettings";
 import { SubtitleSettings } from "./SubtitleSettings";
@@ -79,6 +80,15 @@ export function SettingsPage() {
     })),
   );
   const update = (patch: Parameters<ReturnType<typeof useSettings.getState>["update"]>[0]) => useSettings.getState().update(patch);
+
+  useLayoutEffect(() => {
+    const scrollPending = () => {
+      const sectionId = consumePendingSettingsSection();
+      if (sectionId) document.getElementById(sectionId)?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    };
+    scrollPending();
+    return subscribePendingSettingsSection(scrollPending);
+  }, []);
 
   return (
     <div className="flex-1 overflow-y-auto p-6" aria-label={m.settings()}>

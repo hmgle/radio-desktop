@@ -1,5 +1,7 @@
-import Hls from "hls.js/dist/hls.light.mjs";
+import Hls from "hls.js";
 import { RadioHlsLoader } from "./hls-loader";
+
+export { Hls };
 
 export function supportsHls() { return Hls.isSupported(); }
 

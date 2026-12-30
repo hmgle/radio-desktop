@@ -34,9 +34,41 @@ export const CLS = {
   sectionTitle: "mb-2.5 text-xs font-semibold uppercase tracking-wide text-neutral-500 dark:text-neutral-400",
 } as const;
 
+let pendingSettingsSection: string | null = null;
+let unsubscribeSettingsClose: (() => void) | null = null;
+const settingsSectionListeners = new Set<() => void>();
+
+function clearPendingSettingsSection() {
+  pendingSettingsSection = null;
+  unsubscribeSettingsClose?.();
+  unsubscribeSettingsClose = null;
+}
+
+export function consumePendingSettingsSection(): string | null {
+  const sectionId = pendingSettingsSection;
+  clearPendingSettingsSection();
+  return sectionId;
+}
+
+export function subscribePendingSettingsSection(listener: () => void): () => void {
+  settingsSectionListeners.add(listener);
+  return () => { settingsSectionListeners.delete(listener); };
+}
+
 export function openSettingsSection(sectionId: string) {
   useRadio.getState().openSettings(true);
-  requestAnimationFrame(() => document.getElementById(sectionId)?.scrollIntoView?.({ behavior: "smooth", block: "start" }));
+  const el = typeof document !== "undefined" ? document.getElementById(sectionId) : null;
+  if (el) {
+    clearPendingSettingsSection();
+    el.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    return;
+  }
+  clearPendingSettingsSection();
+  pendingSettingsSection = sectionId;
+  unsubscribeSettingsClose = useRadio.subscribe((s) => {
+    if (!s.settingsOpen) clearPendingSettingsSection();
+  });
+  for (const listener of settingsSectionListeners) listener();
 }
 
 export function useMounted() {

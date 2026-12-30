@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LoaderContextType, type LoaderCallbacks, type LoaderConfiguration, type LoaderContext } from "hls.js";
 import { fetch as nativeFetch } from "@mygo-plugins/fetch";
 import { version } from "../internal/buildinfo/mygo.base.json";
+import { Hls } from "./hls";
 import { RadioHlsLoader } from "./hls-loader";
 
 vi.mock("@mygo-plugins/fetch", () => ({ fetch: vi.fn() }));
@@ -124,5 +125,10 @@ describe("HLS native HTTP loader", () => {
       expect(cb.onError).not.toHaveBeenCalled();
       loader.destroy();
     }
+  });
+
+  it("uses full hls.js with audio stream and track controllers enabled for EXT-X-MEDIA playlists", () => {
+    expect(Hls.DefaultConfig.audioStreamController).toBeDefined();
+    expect(Hls.DefaultConfig.audioTrackController).toBeDefined();
   });
 });

@@ -5,7 +5,7 @@ import { useSettings } from "../settings";
 import { usePlaybackTime } from "../stores/playbackTime";
 import { usePodcast } from "../stores/podcast";
 import type { HighlightClockReading } from "../utils/wordHighlight";
-import { computeCueKey, getSubtitleIndex, normalizeTranslationMode, resolveCueTranslationDisplay, type SubtitleIndex, type TranslationDisplayMode } from "../utils/subtitles";
+import { composeCaptionAt, computeCueKey, getSubtitleIndex, normalizeTranslationMode, type SubtitleIndex, type TranslationDisplayMode } from "../utils/subtitles";
 import { useCueBoundaryScheduler } from "./useCueBoundaryTick";
 
 export const EMPTY_CAPTION_CUES: PodcastTranscriptCue[] = [];
@@ -39,36 +39,23 @@ export function deriveCaptionSnapshot(
   const isLoadingModel = jobForThis?.status === "loading", isGenerating = jobForThis?.status === "generating", jobActive = isLoadingModel || isGenerating;
   const progressPct = jobForThis && jobForThis.totalWindows > 0 ? Math.min(100, Math.round((jobForThis.coveredWindows / jobForThis.totalWindows) * 100)) : undefined;
 
-  const { activeIndices, anchorIndex } = (opts.index ?? getSubtitleIndex(cues)).query(positionMs);
-  const trOf = (c: PodcastTranscriptCue) => translationEntries[computeCueKey(c)]?.trim() || "";
-  let primaryOrig = "", primaryTrans = "", primaryAnchor = anchorIndex;
-  const isActiveCue = activeIndices.length > 0;
-  if (isActiveCue) {
-    primaryOrig = activeIndices.map((i) => cues[i]!.text).join(" · ");
-    if (translationMode !== "off") {
-      const parts = activeIndices.map((i) => trOf(cues[i]!));
-      if (parts.some(Boolean)) primaryTrans = activeIndices.map((i, k) => parts[k] || cues[i]!.text).join(" · ");
-    }
-    primaryAnchor = activeIndices[activeIndices.length - 1]!;
-  } else if (anchorIndex >= 0 && cues[anchorIndex]) {
-    primaryOrig = cues[anchorIndex]!.text;
-    if (translationMode !== "off") primaryTrans = trOf(cues[anchorIndex]!);
-  }
-
-  const { main: primaryText, sub: primarySubText } = resolveCueTranslationDisplay(primaryOrig, primaryTrans, translationMode);
-  const fmtSec = (c?: PodcastTranscriptCue) => (!c ? "" : translationMode === "translated" ? trOf(c) || c.text : c.text);
-  const firstIdx = isActiveCue ? activeIndices[0]! : primaryAnchor;
-  const secondaryPrevText = firstIdx > 0 ? fmtSec(cues[firstIdx - 1]) : "";
-  const secondaryNextText = primaryAnchor >= 0 && primaryAnchor + 1 < cues.length ? fmtSec(cues[primaryAnchor + 1]) : primaryAnchor < 0 && cues.length > 0 ? fmtSec(cues[0]) : "";
+  const composed = composeCaptionAt(
+    cues,
+    opts.index ?? getSubtitleIndex(cues),
+    positionMs,
+    translationMode,
+    translationMode !== "off" ? (cue) => translationEntries[computeCueKey(cue)] : undefined,
+  );
 
   let status: CaptionModelStatus = "ready";
   if (cues.length === 0) status = isLoadingModel ? "loadingModel" : isGenerating ? "generating" : loading ? "loading" : error ? "error" : "noSubtitles";
-  else if (!primaryText) status = isLoadingModel ? "loadingModel" : isGenerating ? "generating" : "waiting";
+  else if (!composed.primaryText) status = isLoadingModel ? "loadingModel" : isGenerating ? "generating" : "waiting";
 
   return {
-    status, activeIndices, anchorIndex, activeCue: activeIndices.length === 1 ? (cues[activeIndices[0]!] ?? null) : null,
-    showingOriginal: translationMode !== "translated", primaryText, primarySubText, secondaryPrevText, secondaryNextText,
-    isActiveCue, progressPct, isLoadingModel, isGenerating, jobActive,
+    status, activeIndices: composed.activeIndices, anchorIndex: composed.anchorIndex, activeCue: composed.activeCue,
+    showingOriginal: composed.showingOriginal, primaryText: composed.primaryText, primarySubText: composed.primarySubText,
+    secondaryPrevText: composed.secondaryPrevText, secondaryNextText: composed.secondaryNextText,
+    isActiveCue: composed.isActive, progressPct, isLoadingModel, isGenerating, jobActive,
   };
 }
 

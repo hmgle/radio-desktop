@@ -81,6 +81,81 @@ export function resolveCueTranslationDisplay(original: string, translated: strin
   return tr === original.trim() ? { main: original, sub: "" } : { main: original, sub: tr };
 }
 
+export interface ComposedCaptionCue {
+  activeIndices: number[];
+  anchorIndex: number;
+  activeCue: PodcastTranscriptCue | null;
+  showingOriginal: boolean;
+  primaryText: string;
+  primarySubText: string;
+  secondaryPrevText: string;
+  secondaryNextText: string;
+  isActive: boolean;
+  prevIndex: number;
+  nextIndex: number;
+}
+
+export function composeCaptionAt(
+  cues: PodcastTranscriptCue[],
+  index: SubtitleIndex,
+  positionMs: number,
+  translationMode: TranslationDisplayMode,
+  getTranslation?: (cue: PodcastTranscriptCue, cueIndex: number) => string | undefined,
+): ComposedCaptionCue {
+  const { activeIndices, anchorIndex } = index.query(positionMs);
+  const isActive = activeIndices.length > 0;
+  const trAt = (i: number): string => {
+    const cue = cues[i];
+    if (!cue || !getTranslation) return "";
+    return getTranslation(cue, i)?.trim() ?? "";
+  };
+
+  let primaryOrig = "";
+  let primaryTrans = "";
+  let firstIdx = anchorIndex;
+  let lastIdx = anchorIndex;
+
+  if (isActive) {
+    primaryOrig = activeIndices.map((i) => cues[i]!.text).join(" · ");
+    if (translationMode !== "off" && getTranslation) {
+      const parts = activeIndices.map((i) => trAt(i));
+      if (parts.some(Boolean)) {
+        primaryTrans = activeIndices.map((i, k) => parts[k] || cues[i]!.text).join(" · ");
+      }
+    }
+    firstIdx = activeIndices[0]!;
+    lastIdx = activeIndices[activeIndices.length - 1]!;
+  } else if (anchorIndex >= 0 && cues[anchorIndex]) {
+    primaryOrig = cues[anchorIndex]!.text;
+    if (translationMode !== "off" && getTranslation) {
+      primaryTrans = trAt(anchorIndex);
+    }
+  }
+
+  const { main: primaryText, sub: primarySubText } = resolveCueTranslationDisplay(primaryOrig, primaryTrans, translationMode);
+  const secondaryTextAt = (i: number): string => {
+    const cue = cues[i];
+    if (!cue) return "";
+    return translationMode === "translated" ? trAt(i) || cue.text : cue.text;
+  };
+  const prevIndex = firstIdx > 0 ? firstIdx - 1 : -1;
+  const nextIndex = lastIdx >= 0 && lastIdx + 1 < cues.length ? lastIdx + 1 : lastIdx < 0 && cues.length > 0 ? 0 : -1;
+
+  return {
+    activeIndices,
+    anchorIndex,
+    activeCue: activeIndices.length === 1 ? (cues[activeIndices[0]!] ?? null) : null,
+    showingOriginal: translationMode !== "translated",
+    primaryText,
+    primarySubText,
+    secondaryPrevText: prevIndex >= 0 ? secondaryTextAt(prevIndex) : "",
+    secondaryNextText: nextIndex >= 0 ? secondaryTextAt(nextIndex) : "",
+    isActive,
+    prevIndex,
+    nextIndex,
+  };
+}
+
 export interface WrapEstimateOpts {
   bold?: boolean; cjkFactor?: number; latinFactor?: number; safety?: number;
   firstLineIndent?: number; minWidth?: number; maxLines?: number; splitNewlines?: boolean;

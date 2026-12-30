@@ -37,7 +37,7 @@ export function isMatchingPodcastEpisode(
   return Boolean(candidate.guid && state.episode.guid === candidate.guid && candidate.feedId && state.episode.feedId === candidate.feedId);
 }
 
-const PAGE_SIZE = 50, VOLUME_KEY = "radio.volume", PROGRESS_COMMIT_MS = 5000;
+const PAGE_SIZE = 50, VOLUME_KEY = "radio.volume", PROGRESS_COMMIT_MS = 5000, CONTROL_VOLUME_PUSH_MS = 75;
 const VALID_SOURCES: Source[] = [
   "all", "favorites", "history", "custom", "subscriptions",
   "podcast-subscriptions", "podcast-discover", "podcast-library", "podcast-queue", "podcast-downloads", "podcast-local",
@@ -118,6 +118,8 @@ type PendingPodcastSeek = { episodeId: string; positionMs: number };
 type FavoriteRead = "search" | "playback";
 
 let volumeTimer: ReturnType<typeof setTimeout> | null = null;
+let controlStatusPushTimer: ReturnType<typeof setTimeout> | null = null;
+let controlFrontendReady = false, controlRequestDepth = 0;
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let progressTimer: ReturnType<typeof setInterval> | null = null;
 let searchAbort: AbortController | null = null;
@@ -461,6 +463,26 @@ export function samplePlaybackStatus(): PlaybackStatus {
 const ctrlOk = (req: ControlFrontendRequest, accepted = true): ControlFrontendResponse => ({ requestId: req.requestId, ok: true, ...(accepted ? { accepted: true } : {}), status: samplePlaybackStatus() });
 const ctrlFail = (req: ControlFrontendRequest, errorCode: string, errorMessage: string): ControlFrontendResponse => ({ requestId: req.requestId, ok: false, errorCode, errorMessage });
 
+function clearControlStatusPushTimer() {
+  if (controlStatusPushTimer !== null) { clearTimeout(controlStatusPushTimer); controlStatusPushTimer = null; }
+}
+
+function pushControlStatus() {
+  clearControlStatusPushTimer();
+  if (!controlFrontendReady || controlRequestDepth > 0) return;
+  if (typeof Service.respondControlRequest !== "function") return;
+  void Promise.resolve(Service.respondControlRequest({ requestId: "", ok: true, status: samplePlaybackStatus() })).catch(() => {});
+}
+
+function scheduleControlStatusPush(delayMs: number) {
+  clearControlStatusPushTimer();
+  if (!controlFrontendReady || controlRequestDepth > 0) return;
+  controlStatusPushTimer = setTimeout(() => {
+    controlStatusPushTimer = null;
+    pushControlStatus();
+  }, delayMs);
+}
+
 function checkPlaybackGuards(req: ControlFrontendRequest): ControlFrontendResponse | null {
   const s = useRadio.getState();
   if (req.expectedSessionId !== undefined) {
@@ -472,6 +494,15 @@ function checkPlaybackGuards(req: ControlFrontendRequest): ControlFrontendRespon
 }
 
 export async function handleControlRequest(req: ControlFrontendRequest): Promise<ControlFrontendResponse> {
+  controlRequestDepth++;
+  try {
+    return await handleControlRequestInner(req);
+  } finally {
+    controlRequestDepth--;
+  }
+}
+
+async function handleControlRequestInner(req: ControlFrontendRequest): Promise<ControlFrontendResponse> {
   if (req.method === "status") return ctrlOk(req, false);
   const guardErr = checkPlaybackGuards(req);
   if (guardErr) return guardErr;
@@ -820,6 +851,7 @@ export const useRadio = create<RadioState>((set, get) => ({
     void useSettings.getState().update({ podcastSpeed: clamped });
     const s = get();
     if (s.mediaKind === "podcast" && s.episode) void s.flushPodcastProgress(false);
+    pushControlStatus();
   },
   flushPodcastProgress: async (completed = false) => {
     const s = get();
@@ -907,6 +939,7 @@ export const useRadio = create<RadioState>((set, get) => ({
     try { localStorage.setItem(VOLUME_KEY, String(volume)); } catch { /* ignore */ }
     if (volumeTimer) clearTimeout(volumeTimer);
     volumeTimer = setTimeout(() => void get().flushVolume(), 500);
+    scheduleControlStatusPush(CONTROL_VOLUME_PUSH_MS);
   },
   setMuted: (muted) => {
     mutedTouched = true;
@@ -916,6 +949,7 @@ export const useRadio = create<RadioState>((set, get) => ({
       set({ muted: true }); player.setMuted(true); useLiveSubtitles.getState().setVolume(s.volume, true);
     } else if (s.volume === 0) s.setVolume(lastNonZeroVolume > 0 ? lastNonZeroVolume : 80);
     else { set({ muted: false }); player.setMuted(false); useLiveSubtitles.getState().setVolume(s.volume, false); }
+    pushControlStatus();
   },
   toggleMute: () => { const s = get(); s.setMuted(!(s.muted || s.volume === 0)); },
   flushVolume: async () => {
@@ -1045,8 +1079,13 @@ export const useRadio = create<RadioState>((set, get) => ({
     events.controlRequest.on((req: ControlFrontendRequest) => {
       void handleControlRequest(req).then((r) => Service.respondControlRequest(r)).catch((e) => void Service.respondControlRequest(ctrlFail(req, "internal_error", String(e))).catch(() => {}));
     });
+    controlFrontendReady = true;
     void Service.setControlFrontendReady(true).catch(() => {});
-    if (typeof window !== "undefined") window.addEventListener("beforeunload", () => void Service.setControlFrontendReady(false).catch(() => {}));
+    if (typeof window !== "undefined") window.addEventListener("beforeunload", () => {
+      controlFrontendReady = false;
+      clearControlStatusPushTimer();
+      void Service.setControlFrontendReady(false).catch(() => {});
+    });
     events.playbackRecovery.on(() => player.recover());
     events.sleepTimerChanged.on(applySleepTimer);
     void Service.getSleepTimer().then(applySleepTimer).catch(() => {});
