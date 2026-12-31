@@ -293,6 +293,188 @@ func TestDelayedPlayerPrebufferPauseOverflowAndJumpToLive(t *testing.T) {
 	}
 }
 
+func TestDelayedPlayerTimeshiftSeekPausedAndOverflowToOldest(t *testing.T) {
+	tuning := TimeshiftTuning(30) // 2s delay, 30s buffer
+	if tuning.DelaySecs != DefaultTimeshiftDelaySecs || tuning.DelayFrames() != SecsToFrames(2) {
+		t.Fatalf("unexpected timeshift tuning: %+v", tuning)
+	}
+	ring := NewSharedRing(tuning.RingCapacityFrames())
+
+	var backends []*fakeBackend
+	player := NewDelayedPlayer(
+		ring,
+		tuning,
+		WithBackendFactory(func(dec audio.Decoder) PlaybackBackend {
+			b := &fakeBackend{dec: dec}
+			backends = append(backends, b)
+			return b
+		}),
+		WithOverflowToOldest(SecsToFrames(2)),
+		WithInitialVolume(0.8, false),
+	)
+	defer player.Close()
+
+	// Push 20s of audio (frame value = frame index / 1000).
+	for sec := range 20 {
+		chunk := make([]float32, PlaybackRate*2)
+		for i := range PlaybackRate {
+			chunk[i*2] = float32(sec)
+			chunk[i*2+1] = float32(sec)
+		}
+		ring.PushStereoFloat32(chunk)
+	}
+
+	st := player.Poll()
+	if !st.Playing || st.TargetDelayMs != 2000 || st.PlaybackMs != 18000 || st.OldestMs != 0 {
+		t.Fatalf("expected started at 18s with 2s delay, got %+v", st)
+	}
+
+	// Seek back 15s -> should move to 3s, silence+close old backend, and stay playing.
+	prev := backends[len(backends)-1]
+	st, err := player.SeekByMs(-15_000)
+	if err != nil {
+		t.Fatalf("SeekByMs(-15s): %v", err)
+	}
+	if !prev.closed || prev.volume != 0 {
+		t.Fatalf("old backend should be silenced and closed on seek, got closed=%v vol=%v", prev.closed, prev.volume)
+	}
+	if !st.Playing || st.PlaybackMs != 3000 || st.LagMs != 17000 {
+		t.Fatalf("expected playback at 3000ms (lag 17000ms), got %+v", st)
+	}
+	cur := backends[len(backends)-1]
+	if !cur.Playing() {
+		t.Fatalf("new backend should be playing after seek while playing")
+	}
+	// Verify fade-in on seeked decoder does not produce clicks (first frame attenuated).
+	firstBuf := make([]float32, 10*2)
+	if n, err := cur.dec.Read(firstBuf); err != nil || n != 20 {
+		t.Fatalf("read after seek: n=%d err=%v", n, err)
+	}
+	if firstBuf[0] >= 3.0 {
+		t.Fatalf("expected fade-in attenuation on first frame after seek, got %v", firstBuf[0])
+	}
+
+	// Seek back another 15s -> clamps to OldestMs (0).
+	st, err = player.SeekByMs(-15_000)
+	if err != nil {
+		t.Fatalf("SeekByMs clamp: %v", err)
+	}
+	if st.PlaybackMs != 0 {
+		t.Fatalf("expected clamp to 0ms, got %dms", st.PlaybackMs)
+	}
+
+	// Seek forward past live -> clamps to Written - TargetDelay (18s).
+	st, err = player.SeekByMs(60_000)
+	if err != nil {
+		t.Fatalf("SeekByMs forward clamp: %v", err)
+	}
+	if st.PlaybackMs != 18000 {
+		t.Fatalf("expected forward clamp to 18000ms, got %dms", st.PlaybackMs)
+	}
+
+	// Pause, then Seek back 10s -> MUST remain paused and new backend MUST NOT Play().
+	player.Pause()
+	st, err = player.SeekByMs(-10_000)
+	if err != nil {
+		t.Fatalf("SeekByMs while paused: %v", err)
+	}
+	cur = backends[len(backends)-1]
+	if !st.Paused || st.Playing || cur.Playing() || st.PlaybackMs != 8000 {
+		t.Fatalf("seek while paused must stay paused at 8000ms, got st=%+v backendPlaying=%v", st, cur.Playing())
+	}
+
+	// Overflow while paused: capacity is 30+2+2 = 34s. Push 30 more seconds (written=50s, oldest=16s).
+	for range 30 {
+		ring.PushStereoFloat32(make([]float32, PlaybackRate*2))
+	}
+	player.Resume()
+	if err := cur.pump(PlaybackRate); err != nil {
+		t.Fatalf("pump after overflow: %v", err)
+	}
+	st = player.Poll()
+	// Oldest=16s, margin=2s => jumps to 18s + 1s pumped => ~19s (NOT live 48s!).
+	if st.OverflowCount != 1 {
+		t.Fatalf("expected overflow count 1, got %d", st.OverflowCount)
+	}
+	if st.PlaybackMs < 18500 || st.PlaybackMs > 19500 {
+		t.Fatalf("expected overflow recovery near oldest+margin (19000ms), got %dms", st.PlaybackMs)
+	}
+
+	// JumpToLive resumes from paused and jumps to 48s.
+	player.Pause()
+	if err := player.JumpToLive(); err != nil {
+		t.Fatalf("JumpToLive from paused: %v", err)
+	}
+	st = player.Poll()
+	if !st.Playing || st.Paused || st.PlaybackMs != 48000 {
+		t.Fatalf("expected JumpToLive to resume at 48000ms, got %+v", st)
+	}
+}
+
+func TestSharedRingCopyRangeWrapAndClamp(t *testing.T) {
+	ring := NewSharedRing(10)
+	push := func(start, count int) {
+		in := make([]float32, count*2)
+		for i := range count {
+			v := float32(start + i)
+			in[i*2], in[i*2+1] = v, -v
+		}
+		ring.PushStereoFloat32(in)
+	}
+	push(0, 14) // oldest=4, written=14
+
+	// Request [2, 16) -> clamped to [4, 14) across wrap boundary.
+	s, e, out := ring.CopyRange(2, 16)
+	if s != 4 || e != 14 || len(out) != 20 {
+		t.Fatalf("unexpected CopyRange bounds: [%d,%d) len=%d", s, e, len(out))
+	}
+	for i := range 10 {
+		want := float32(4 + i)
+		if out[i*2] != want || out[i*2+1] != -want {
+			t.Fatalf("CopyRange[%d] = (%v,%v), want (%v,%v)", i, out[i*2], out[i*2+1], want, -want)
+		}
+	}
+	// Empty range
+	s, e, out = ring.CopyRange(14, 20)
+	if s != 14 || e != 14 || len(out) != 0 {
+		t.Fatalf("expected empty range, got [%d,%d) len=%d", s, e, len(out))
+	}
+}
+
+func TestBaseIngestStopGracefulFinishesRingInsteadOfCancel(t *testing.T) {
+	ring := NewSharedRing(100)
+	ring.PushStereoFloat32(make([]float32, 20*2))
+	ctx, cancel := context.WithCancel(context.Background())
+	ing := &baseIngest{kind: IngestNativeGo, ring: ring, startedAt: time.Now(), cancel: cancel}
+	ing.wg.Add(1)
+	go func() {
+		defer ing.wg.Done()
+		<-ctx.Done()
+		if ing.graceful.Load() {
+			ring.Finish("")
+		} else {
+			ring.Cancel()
+		}
+	}()
+	if err := ing.StopGraceful(); err != nil {
+		t.Fatalf("StopGraceful: %v", err)
+	}
+	snap := ring.Snapshot()
+	if !snap.EOF || snap.Cancelled {
+		t.Fatalf("expected EOF=true Cancelled=false after StopGraceful, got %+v", snap)
+	}
+	// Consumer can still drain all 20 buffered frames and then see ReadEOF.
+	dst := make([]float32, 20*2)
+	res := ring.ReadFrames(0, dst, 20, 0)
+	if res.Status != ReadData || res.Frames != 20 {
+		t.Fatalf("expected to drain 20 frames after StopGraceful, got %+v", res)
+	}
+	eofRes := ring.ReadFrames(20, dst, 10, 0)
+	if eofRes.Status != ReadEOF {
+		t.Fatalf("expected ReadEOF after draining, got %+v", eofRes)
+	}
+}
+
 func TestParseFFmpegICYTitle(t *testing.T) {
 	line := []byte("[mp3 @ 0x55a] Metadata update for StreamTitle: Artist - Track Name\r\n")
 	title, ok := ParseFFmpegICYTitle(line)

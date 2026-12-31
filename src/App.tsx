@@ -3,7 +3,7 @@ import { currentWindow } from "mygo-runtime";
 import { useLocale } from "./i18n";
 import { isPodcastSource, useRadio } from "./store";
 import { useSettings } from "./settings";
-import { useLiveSubtitles } from "./stores/liveSubtitles";
+import { isLiveAsrActive, useLiveSubtitles } from "./stores/liveSubtitles";
 import { player } from "./player";
 import { Sidebar } from "./components/Sidebar";
 import { FilterBar } from "./components/FilterBar";
@@ -12,6 +12,7 @@ import { PlayerBar } from "./components/PlayerBar";
 import { PodcastSubtitleBar } from "./components/podcast/PodcastSubtitleBar";
 import { AddStationDialog, DeepLinkConfirmDialog, PlayURLDialog } from "./components/Dialogs";
 import { StationSubscriptionsView } from "./components/StationSubscriptionsView";
+import { RecordingsView } from "./components/RecordingsView";
 import { SubscribeM3UDialog } from "./components/SubscribeM3UDialog";
 import { CaptionPublisher } from "./utils/captionPublisher";
 import { TitleBar } from "./components/TitleBar";
@@ -60,6 +61,7 @@ export default function App() {
   const openDialog = useRadio((s) => s.openDialog);
   const podcastViewActive = isPodcastSource(source);
   const subscriptionsViewActive = source === "subscriptions";
+  const recordingsViewActive = source === "recordings";
 
   useEffect(() => {
     void init();
@@ -82,7 +84,7 @@ export default function App() {
       const subKey = !interactive && !st.settingsOpen && noMods && !e.shiftKey;
       const podcastSubtitles = hasPod && !st.podcastEphemeral && subKey && (key === "c" || key === "z");
       const liveRadioSubtitles =
-        st.mediaKind === "radio" && st.station !== null && subKey && (key === "c" || (key === "z" && useLiveSubtitles.getState().state.active));
+        st.mediaKind === "radio" && st.station !== null && subKey && (key === "c" || (key === "z" && isLiveAsrActive(useLiveSubtitles.getState().state)));
       const navigation = command && [",", "n", "l", "f"].includes(key);
       const closeSettings = e.key === "Escape" && st.settingsOpen;
       const togglePlayback = e.code === "Space" && !interactive && !st.settingsOpen;
@@ -147,11 +149,12 @@ export default function App() {
       <div className="flex min-h-0 flex-1">
         <Sidebar onAddStation={() => openDialog("add")} onPlayURL={() => openDialog("url")} onAddPodcast={() => openDialog("add-podcast")} />
         <main tabIndex={-1} className="flex min-w-0 flex-1 flex-col">
-          <div className="flex min-h-0 flex-1 flex-col" hidden={settingsOpen || podcastViewActive || subscriptionsViewActive}>
+          <div className="flex min-h-0 flex-1 flex-col" hidden={settingsOpen || podcastViewActive || subscriptionsViewActive || recordingsViewActive}>
             <FilterBar />
-            {!podcastViewActive && !subscriptionsViewActive && <StationList />}
+            {!podcastViewActive && !subscriptionsViewActive && !recordingsViewActive && <StationList />}
           </div>
           {!settingsOpen && subscriptionsViewActive && <StationSubscriptionsView />}
+          {!settingsOpen && recordingsViewActive && <RecordingsView />}
           {!settingsOpen && podcastViewActive && <Suspense fallback={null}><LazyPodcastView /></Suspense>}
           {settingsOpen && <Suspense fallback={null}><LazySettingsPage /></Suspense>}
         </main>

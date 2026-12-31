@@ -73,10 +73,23 @@ vi.mock("./mygo", () => ({
     updateSettings: vi.fn().mockImplementation(async (patch: Record<string, unknown>) => patch),
     getLiveSubtitleSnapshot: vi.fn().mockResolvedValue(null),
     startLiveSubtitlePlayback: vi.fn(),
+    startLiveTimeshiftPlayback: vi.fn(),
+    setLiveASREnabled: vi.fn(),
+    seekLivePlaybackByMs: vi.fn(),
+    seekLivePlaybackToMs: vi.fn(),
+    confirmLiveTakeover: vi.fn(),
     stopLiveSubtitlePlayback: vi.fn().mockResolvedValue(undefined),
     setLiveSubtitleVolume: vi.fn().mockResolvedValue(undefined),
     toggleLiveSubtitlePause: vi.fn(),
     jumpLiveSubtitleToLive: vi.fn(),
+    getRecordingState: vi.fn().mockResolvedValue(null),
+    recoverRecordings: vi.fn().mockResolvedValue({ recovered: [], failedCount: 0 }),
+    startRadioRecording: vi.fn(),
+    stopRadioRecording: vi.fn(),
+    cancelPendingTakeoverRecording: vi.fn().mockResolvedValue("cancelled"),
+    saveRadioClip: vi.fn(),
+    recordingsList: vi.fn().mockResolvedValue([]),
+    recordingRemove: vi.fn().mockResolvedValue(undefined),
   },
   events: Object.fromEntries(
     [
@@ -88,6 +101,7 @@ vi.mock("./mygo", () => ({
       "playbackRecovery",
       "icyMeta",
       "syncProgress",
+      "recordingState",
       "radioLibraryChanged",
       "syncStarted",
       "syncDone",
@@ -1799,5 +1813,313 @@ describe("podcast progress persistence and playback intent races", () => {
       await exitPreP;
       expect(player.play).toHaveBeenCalledTimes(1);
     }
+  });
+
+  it("falls back cleanly to WebView playback when pure timeshift reports missing FFmpeg without disabling the global setting", async () => {
+    const { Service } = await import("./mygo");
+    const { player } = await import("./player");
+    const { useRadio } = await import("./store");
+    const { defaultSettings, useSettings } = await import("./settings");
+    const { EMPTY_LIVE_STATE, useLiveSubtitles } = await import("./stores/liveSubtitles");
+
+    vi.mocked(Service.getStatus).mockResolvedValue({
+      volume: 80,
+      lastSource: "all",
+      lastStationUUID: "",
+      lastMediaKind: "radio",
+      lastEpisodeId: "",
+      podcastSpeed: 1,
+      lastSyncAt: 0,
+      catalogSize: 0,
+      syncing: false,
+    });
+    vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
+    vi.mocked(Service.reportPlaybackState).mockResolvedValue(undefined);
+    vi.mocked(Service.getSettings).mockResolvedValue({
+      ...defaultSettings,
+      timeshiftEnabled: true,
+      liveSubtitleEnabled: false,
+    });
+
+    await useRadio.getState().init();
+    const hlsStation = { stationuuid: "st-hls", name: "HLS Radio", url: "https://example.test/live.m3u8", url_resolved: "https://example.test/live.m3u8", homepage: "", favicon: "", country: "", countrycode: "", state: "", language: "", languagecodes: "", tags: "", tagsList: [] as string[], codec: "AAC", bitrate: 128, hls: 1, votes: 0, clickcount: 0, favorite: false, custom: false, inactive: false };
+    useSettings.setState({ value: { ...defaultSettings, timeshiftEnabled: true, liveSubtitleEnabled: false }, ready: true });
+    vi.mocked(Service.playStation).mockResolvedValueOnce({ sessionId: 88, station: hlsStation, candidates: [hlsStation.url] });
+    vi.mocked(Service.startLiveTimeshiftPlayback).mockResolvedValueOnce({
+      state: {
+        ...EMPTY_LIVE_STATE,
+        revision: 1,
+        sessionId: 88,
+        stationUuid: "st-hls",
+        stationName: "HLS Radio",
+        active: true,
+        asrEnabled: false,
+        timeshiftEnabled: true,
+        state: "connecting",
+        targetDelayMs: 2000,
+      },
+      cues: [],
+      translations: {},
+    });
+
+    await useRadio.getState().playStation(hlsStation);
+    expect(player.play).not.toHaveBeenCalled();
+
+    useLiveSubtitles.getState().applyStateEvent({
+      ...EMPTY_LIVE_STATE,
+      revision: 2,
+      sessionId: 88,
+      stationUuid: "st-hls",
+      stationName: "HLS Radio",
+      active: false,
+      asrEnabled: false,
+      timeshiftEnabled: false,
+      state: "failed",
+      error: "radio:timeshiftRequiresFfmpeg",
+    });
+
+    expect(player.play).toHaveBeenCalledTimes(1);
+    expect(useSettings.getState().value.timeshiftEnabled).toBe(true);
+    expect(useRadio.getState().playState).toBe("connecting");
+  });
+
+  it("performs two-phase paused takeover without dual audio and blocks Zen Mode during pure timeshift", async () => {
+    const { Service } = await import("./mygo");
+    const { player } = await import("./player");
+    const { useRadio } = await import("./store");
+    const { defaultSettings, useSettings } = await import("./settings");
+    const { EMPTY_LIVE_STATE } = await import("./stores/liveSubtitles");
+
+    vi.mocked(Service.getStatus).mockResolvedValue({
+      volume: 80, lastSource: "all", lastStationUUID: "", lastMediaKind: "radio",
+      lastEpisodeId: "", podcastSpeed: 1, lastSyncAt: 0, catalogSize: 0, syncing: false,
+    });
+    vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
+    vi.mocked(Service.reportPlaybackState).mockResolvedValue(undefined);
+    vi.mocked(Service.getSettings).mockResolvedValue({ ...defaultSettings, timeshiftEnabled: false, liveSubtitleEnabled: false });
+
+    await useRadio.getState().init();
+    const st = { stationuuid: "st-rec", name: "Rec Radio", url: "https://example.test/live.mp3", url_resolved: "https://example.test/live.mp3", homepage: "", favicon: "", country: "", countrycode: "", state: "", language: "", languagecodes: "", tags: "", tagsList: [] as string[], codec: "MP3", bitrate: 128, hls: 0, votes: 0, clickcount: 0, favorite: false, custom: false, inactive: false };
+    useRadio.setState({ mediaKind: "radio", station: st, sessionId: 91, sourceId: 0, playState: "playing" });
+    useSettings.setState({ value: { ...defaultSettings, timeshiftEnabled: false, liveSubtitleEnabled: false }, ready: true });
+
+    const callOrder: string[] = [];
+    vi.mocked(player.stop).mockImplementation(() => { callOrder.push("webview-stop"); });
+    // User pauses DURING the pre-warm wait: confirmLiveTakeover must receive LIVE paused=true + takeoverRunId!
+    vi.mocked(Service.startRadioRecording).mockImplementationOnce(async () => {
+      useRadio.setState({ playState: "paused" });
+      return {
+        revision: 1, active: true, status: "recording", sessionId: 91,
+        stationUuid: "st-rec", stationName: "Rec Radio", durationMs: 0, bytes: 0,
+        temporaryLive: true, takeoverRunId: 7,
+      };
+    });
+    vi.mocked(Service.confirmLiveTakeover).mockImplementationOnce(async (sid, runId, paused) => {
+      callOrder.push(`confirm:${sid}:${runId}:${paused}`);
+      return {
+        ...EMPTY_LIVE_STATE, revision: 2, sessionId: sid, active: true, asrEnabled: false, timeshiftEnabled: true,
+        pendingTakeover: false, state: paused ? "paused" : "playing", targetDelayMs: 2000,
+      };
+    });
+
+    await useRadio.getState().startRadioRecording("now", 0);
+    expect(callOrder).toEqual(["webview-stop", "confirm:91:7:true"]);
+    expect(useRadio.getState().playState).toBe("paused");
+
+    // Failed confirmLiveTakeover on an active playing session must cancel ONLY that takeover run,
+    // reset sourceId back to WebView, and restore WebView playback via player.play().
+    const { useNotifications } = await import("./notifications");
+    const { useRecording, EMPTY_RECORDING_STATE } = await import("./stores/recording");
+    vi.mocked(Service.playStation).mockResolvedValueOnce({
+      station: st, candidates: ["https://example.test/live.mp3"], sessionId: 93,
+    });
+    await useRadio.getState().playStation(st);
+    useRadio.setState({ playState: "playing" });
+    vi.mocked(player.play).mockClear();
+    vi.mocked(Service.stopRadioRecording).mockClear();
+    vi.mocked(Service.cancelPendingTakeoverRecording).mockClear();
+    vi.mocked(Service.getLiveSubtitleSnapshot).mockResolvedValueOnce({
+      state: { ...EMPTY_LIVE_STATE, active: false }, cues: [], translations: {},
+    });
+    vi.mocked(Service.startRadioRecording).mockResolvedValueOnce({
+      revision: 3, recordingId: 10, active: true, status: "recording", sessionId: 93,
+      stationUuid: "st-rec", stationName: "Rec Radio", durationMs: 0, bytes: 0,
+      temporaryLive: true, takeoverRunId: 8,
+    });
+    vi.mocked(Service.confirmLiveTakeover).mockRejectedValueOnce(new Error("radio:staleTakeover"));
+    await useRadio.getState().startRadioRecording("now", 0);
+    expect(Service.stopRadioRecording).not.toHaveBeenCalled();
+    expect(Service.cancelPendingTakeoverRecording).toHaveBeenCalledWith(93, 8);
+    expect(useRadio.getState().sourceId).toBe(0);
+    expect(player.play).toHaveBeenCalled();
+
+    // Late confirmLiveTakeover failure from older session 93 AFTER switching to session 94
+    // must NOT stop session 94's recording or reset session 94's sourceId/playback ownership!
+    const stB = { ...st, stationuuid: "st-rec-b", name: "Rec Radio B" };
+    let rejectLateConfirm!: (err: Error) => void;
+    vi.mocked(Service.startRadioRecording).mockResolvedValueOnce({
+      revision: 4, recordingId: 11, active: true, status: "recording", sessionId: 93,
+      stationUuid: "st-rec", stationName: "Rec Radio", durationMs: 0, bytes: 0,
+      temporaryLive: true, takeoverRunId: 9,
+    });
+    vi.mocked(Service.confirmLiveTakeover).mockImplementationOnce(
+      () => new Promise((_, reject) => { rejectLateConfirm = reject; }),
+    );
+    const oldReqPromise = useRadio.getState().startRadioRecording("now", 0);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Switch to station B (session 94) with Go engine active (sourceId=1) while session 93's confirm is still in flight.
+    useRadio.setState({ mediaKind: "radio", station: stB, sessionId: 94, sourceId: 1, playState: "playing" });
+    vi.mocked(Service.stopRadioRecording).mockClear();
+    vi.mocked(Service.cancelPendingTakeoverRecording).mockClear();
+    vi.mocked(player.play).mockClear();
+
+    rejectLateConfirm(new Error("radio:staleTakeover"));
+    await oldReqPromise;
+
+    expect(Service.stopRadioRecording).not.toHaveBeenCalled();
+    expect(Service.cancelPendingTakeoverRecording).toHaveBeenCalledWith(93, 9);
+    expect(useRadio.getState().sessionId).toBe(94);
+    expect(useRadio.getState().sourceId).toBe(1);
+    expect(player.play).not.toHaveBeenCalled();
+
+    // Double IPC failure: confirm rejects + snapshot rejects + cancel says "confirmed" ->
+    // MUST NOT restore WebView (prevents dual audio!).
+    vi.mocked(Service.playStation).mockResolvedValueOnce({
+      station: st, candidates: ["https://example.test/live.mp3"], sessionId: 95,
+    });
+    await useRadio.getState().playStation(st);
+    useRadio.setState({ playState: "playing" });
+    vi.mocked(player.play).mockClear();
+    vi.mocked(Service.startRadioRecording).mockResolvedValueOnce({
+      revision: 5, recordingId: 12, active: true, status: "recording", sessionId: 95,
+      stationUuid: "st-rec", stationName: "Rec Radio", durationMs: 0, bytes: 0,
+      temporaryLive: true, takeoverRunId: 10,
+    });
+    vi.mocked(Service.confirmLiveTakeover).mockRejectedValueOnce(new Error("ipc timeout"));
+    vi.mocked(Service.getLiveSubtitleSnapshot).mockRejectedValueOnce(new Error("ipc timeout"));
+    vi.mocked(Service.cancelPendingTakeoverRecording).mockResolvedValueOnce("confirmed");
+    await useRadio.getState().startRadioRecording("now", 0);
+    expect(player.play).not.toHaveBeenCalled();
+    expect(useRadio.getState().sourceId).toBe(1);
+
+    // Triple IPC failure: confirm + snapshot + cancel ALL reject -> MUST NOT blindly start WebView!
+    vi.mocked(Service.startRadioRecording).mockResolvedValueOnce({
+      revision: 6, recordingId: 13, active: true, status: "recording", sessionId: 95,
+      stationUuid: "st-rec", stationName: "Rec Radio", durationMs: 0, bytes: 0,
+      temporaryLive: true, takeoverRunId: 11,
+    });
+    vi.mocked(Service.confirmLiveTakeover).mockRejectedValueOnce(new Error("ipc down"));
+    vi.mocked(Service.getLiveSubtitleSnapshot).mockRejectedValueOnce(new Error("ipc down"));
+    vi.mocked(Service.cancelPendingTakeoverRecording).mockRejectedValueOnce(new Error("ipc down"));
+    await useRadio.getState().startRadioRecording("now", 0);
+    expect(player.play).not.toHaveBeenCalled();
+
+    // Same-session fast retry (P1-1): run 12 fails confirm and awaits cancel, while user starts run 13
+    // on the SAME session 95 and run 13 succeeds. When run 12's cancel resolves late with "cancelled",
+    // it MUST NOT reset sourceId or call player.play() (preventing dual audio!).
+    let resolveRun12Cancel!: (status: string) => void;
+    vi.mocked(player.play).mockClear();
+    vi.mocked(Service.startRadioRecording).mockResolvedValueOnce({
+      revision: 7, recordingId: 14, active: true, status: "recording", sessionId: 95,
+      stationUuid: "st-rec", stationName: "Rec Radio", durationMs: 0, bytes: 0,
+      temporaryLive: true, takeoverRunId: 12,
+    });
+    vi.mocked(Service.confirmLiveTakeover).mockRejectedValueOnce(new Error("stale 12"));
+    vi.mocked(Service.getLiveSubtitleSnapshot).mockResolvedValueOnce({
+      state: { ...EMPTY_LIVE_STATE, active: false }, cues: [], translations: {},
+    });
+    vi.mocked(Service.cancelPendingTakeoverRecording).mockImplementationOnce(
+      () => new Promise<string>((resolve) => { resolveRun12Cancel = resolve; }),
+    );
+    const run12Promise = useRadio.getState().startRadioRecording("now", 0);
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+
+    // User retries on the SAME session 95 -> run 13 confirms cleanly on Go engine!
+    vi.mocked(Service.startRadioRecording).mockResolvedValueOnce({
+      revision: 8, recordingId: 15, active: true, status: "recording", sessionId: 95,
+      stationUuid: "st-rec", stationName: "Rec Radio", durationMs: 0, bytes: 0,
+      temporaryLive: true, takeoverRunId: 13,
+    });
+    vi.mocked(Service.confirmLiveTakeover).mockResolvedValueOnce({
+      ...EMPTY_LIVE_STATE, revision: 9, sessionId: 95, active: true, asrEnabled: false,
+      timeshiftEnabled: true, pendingTakeover: false, state: "playing", targetDelayMs: 2000,
+    });
+    await useRadio.getState().startRadioRecording("now", 0);
+    expect(useRadio.getState().sourceId).toBe(1);
+
+    // Run 12's cancel finally returns "cancelled" late: MUST be ignored by takeoverOpSeq!
+    resolveRun12Cancel("cancelled");
+    await run12Promise;
+    expect(useRadio.getState().sourceId).toBe(1);
+    expect(player.play).not.toHaveBeenCalled();
+
+    // Failed retry on same session must NOT invalidate an earlier in-flight run's cancellation recovery!
+    let resolveRun14Cancel!: (status: string) => void;
+    vi.mocked(player.play).mockClear();
+    vi.mocked(Service.startRadioRecording).mockResolvedValueOnce({
+      revision: 10, recordingId: 16, active: true, status: "recording", sessionId: 95,
+      stationUuid: "st-rec", stationName: "Rec Radio", durationMs: 0, bytes: 0,
+      temporaryLive: true, takeoverRunId: 14,
+    });
+    vi.mocked(Service.confirmLiveTakeover).mockRejectedValueOnce(new Error("stale 14"));
+    vi.mocked(Service.getLiveSubtitleSnapshot).mockResolvedValueOnce({
+      state: { ...EMPTY_LIVE_STATE, active: false }, cues: [], translations: {},
+    });
+    vi.mocked(Service.cancelPendingTakeoverRecording).mockImplementationOnce(
+      () => new Promise<string>((resolve) => { resolveRun14Cancel = resolve; }),
+    );
+    const run14Promise = useRadio.getState().startRadioRecording("now", 0);
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+
+    // Retry fails (startRadioRecording rejects): must NOT bump takeoverOpSeq or start WebView prematurely.
+    vi.mocked(Service.startRadioRecording).mockRejectedValueOnce(new Error("radio:recordingAlreadyActive"));
+    await useRadio.getState().startRadioRecording("now", 0);
+    expect(player.play).not.toHaveBeenCalled();
+
+    // Now run 14's cancel completes cleanly -> restores WebView playback without silent state!
+    resolveRun14Cancel("cancelled");
+    await run14Promise;
+    expect(useRadio.getState().sourceId).toBe(0);
+    expect(player.play).toHaveBeenCalledOnce();
+
+    // P2-4: Auto-finish with warning + hadGap + indexFailed merges all details into ONE notice without overwrite,
+    // and duplicate finish event with same recordingId does not re-toast.
+    useRecording.setState({
+      state: { ...EMPTY_RECORDING_STATE, revision: 10, recordingId: 42, active: true, status: "recording" },
+    });
+    useNotifications.setState({ notice: null });
+    useRecording.getState().applyStateEvent({
+      ...EMPTY_RECORDING_STATE,
+      revision: 11,
+      recordingId: 42,
+      active: false,
+      status: "idle",
+      durationMs: 12_000,
+      hadGap: true,
+      warning: "radio:recordingDisconnected",
+      indexFailed: true,
+      lastPath: "/recordings/test.m4a",
+    });
+    const mergedNotice = useNotifications.getState().notice;
+    expect(mergedNotice?.error).toContain("0:12");
+    expect(mergedNotice?.error).toContain("/recordings/test.m4a");
+    expect(mergedNotice?.error).toContain("gap");
+    const firstId = mergedNotice?.id;
+    useRecording.getState().applyStateEvent({
+      ...EMPTY_RECORDING_STATE,
+      revision: 12,
+      recordingId: 42,
+      active: false,
+      status: "idle",
+      durationMs: 12_000,
+      hadGap: true,
+    });
+    expect(useNotifications.getState().notice?.id).toBe(firstId);
+
+    // P2-8: Pure timeshift (asrEnabled=false) must NOT open empty Zen Mode.
+    useRadio.getState().openZen(true);
+    expect(useRadio.getState().zenOpen).toBe(false);
   });
 });

@@ -8,7 +8,7 @@ import { messages as m } from "../locales";
 import { Service } from "../mygo";
 import { useSettings } from "../settings";
 import { useRadio } from "../store";
-import { readLiveClock, useLiveSubtitles } from "../stores/liveSubtitles";
+import { isLiveAsrActive, readLiveClock, useLiveSubtitles } from "../stores/liveSubtitles";
 import { usePlaybackTime } from "../stores/playbackTime";
 import { usePodcast } from "../stores/podcast";
 import { getSubtitleIndex, normalizeSubtitleFontFamily, normalizeTranslationMode, SUBTITLE_FONT_STACKS } from "../utils/subtitles";
@@ -43,7 +43,7 @@ function ZenModeContent() {
   const [boundaryTick, bumpBoundary] = useReducer((n: number) => n + 1, 0);
 
   const translationMode = normalizeTranslationMode(subtitleTranslationMode);
-  const isLiveRadioZen = Boolean(mediaKind === "radio" && station && liveState.active);
+  const isLiveRadioZen = Boolean(mediaKind === "radio" && station && isLiveAsrActive(liveState));
   const zenVisible = Boolean((episode && mediaKind === "podcast") || isLiveRadioZen);
   const episodeId = !isLiveRadioZen && zenVisible && episode && !podcastEphemeral ? episode.id : "";
 

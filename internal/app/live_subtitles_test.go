@@ -915,3 +915,232 @@ func TestDefaultOpenIngestResolvesFFmpegOnRestrictedPATH(t *testing.T) {
 		_ = ing.Close()
 	}
 }
+
+func TestTimeshiftSettingsValidationAndUpgradeInheritance(t *testing.T) {
+	svc := newLiveTestService(t)
+	st := svc.GetSettings()
+	if st.TimeshiftEnabled || st.TimeshiftBufferSecs != 60 {
+		t.Fatalf("unexpected timeshift defaults: enabled=%v buf=%d", st.TimeshiftEnabled, st.TimeshiftBufferSecs)
+	}
+
+	on := true
+	buf := 120
+	updated, err := svc.UpdateSettings(SettingsPatch{TimeshiftEnabled: &on, TimeshiftBufferSecs: &buf})
+	if err != nil {
+		t.Fatalf("UpdateSettings timeshift: %v", err)
+	}
+	if !updated.TimeshiftEnabled || updated.TimeshiftBufferSecs != 120 {
+		t.Fatalf("unexpected updated timeshift settings: %+v", updated)
+	}
+
+	for _, bad := range []int{10, 29, 121, 300} {
+		v := bad
+		if _, err := svc.UpdateSettings(SettingsPatch{TimeshiftBufferSecs: &v}); err == nil {
+			t.Fatalf("expected error for invalid TimeshiftBufferSecs=%d", bad)
+		}
+	}
+
+	// Upgrade from pre-timeshift settings with custom LiveSubtitlePauseBufferSecs=90 inherits 90s.
+	if err := svc.store.SetMeta("pref_settings", `{"version":1,"liveSubtitlePauseBufferSecs":90}`); err != nil {
+		t.Fatal(err)
+	}
+	if reloaded := loadSettings(svc.store); reloaded.TimeshiftBufferSecs != 90 || reloaded.TimeshiftEnabled {
+		t.Fatalf("expected upgrade to inherit 90s buffer and default off, got %+v", reloaded)
+	}
+}
+
+func TestLiveTimeshiftPurePlaybackSeekHotToggleASRAndResourceLock(t *testing.T) {
+	svc := newLiveTestService(t)
+	delay := 4
+	if _, err := svc.UpdateSettings(SettingsPatch{LiveSubtitleDelaySecs: &delay}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := svc.PlayURL("https://example.test/timeshift.mp3")
+	if err != nil {
+		t.Fatalf("PlayURL: %v", err)
+	}
+
+	var ingestCalls int
+	var ring *liveaudio.SharedRing
+	var recStarts int
+	var firstFeedSample uint64
+	var feedMu sync.Mutex
+	var activeRec *fakeLiveRecognizer
+
+	ctrl := svc.ensureLiveSubtitles()
+	ctrl.ingestFactory = func(_ context.Context, req liveIngestRequest) (liveaudio.Ingest, error) {
+		ingestCalls++
+		ring = liveaudio.NewSharedRing(req.Tuning.RingCapacityFrames())
+		// 20 seconds of audio with two distinct ICY titles at 0s and 12s.
+		ring.PushMeta(icy.Meta{Name: "Radio One", Title: "Early Song"})
+		ring.PushStereoFloat32(make([]float32, liveaudio.PlaybackRate*12*liveaudio.PlaybackChannels))
+		ring.PushTitle("Latest News")
+		ring.PushStereoFloat32(make([]float32, liveaudio.PlaybackRate*8*liveaudio.PlaybackChannels))
+		return &fakeLiveIngest{ring: ring, started: time.Now()}, nil
+	}
+	ctrl.backendFactory = func(dec audio.Decoder) liveaudio.PlaybackBackend {
+		return &fakeLiveBackend{dec: dec}
+	}
+	ctrl.recognizerFactory = func(_ context.Context, _ speech.Config, _ speech.LiveStartOptions) (liveRecognizerHandle, error) {
+		recStarts++
+		rec := &fakeLiveRecognizer{events: make(chan speech.LiveEvent, 16)}
+		activeRec = rec
+		return &trackingRecognizer{
+			fakeLiveRecognizer: rec,
+			onFeed: func(start uint64) {
+				feedMu.Lock()
+				if firstFeedSample == 0 && start > 0 {
+					firstFeedSample = start
+				}
+				feedMu.Unlock()
+			},
+		}, nil
+	}
+
+	snap, err := svc.StartLiveTimeshiftPlayback(info.SessionID)
+	if err != nil {
+		t.Fatalf("StartLiveTimeshiftPlayback: %v", err)
+	}
+	defer func() { _ = svc.StopLiveSubtitlePlayback(0) }()
+	if snap.State.ASREnabled || !snap.State.TimeshiftEnabled || snap.State.TargetDelayMs != 2000 {
+		t.Fatalf("unexpected initial timeshift state: %+v", snap.State)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		s := svc.GetLiveSubtitleSnapshot().State
+		if s.State == livePlaybackStatePlay {
+			if s.PositionMs != 18000 || s.WrittenMs != 20000 || s.OldestMs != 0 {
+				t.Fatalf("expected started at 18s/20s, got %+v", s)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for timeshift playing, got %+v", s)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Pure timeshift must NOT start ASR or hold the subtitle resource lock.
+	if recStarts != 0 || svc.ensureSubtitles().hasActiveWork() {
+		t.Fatalf("pure timeshift must not launch ASR or hold liveActive lock: recStarts=%d activeWork=%v", recStarts, svc.ensureSubtitles().hasActiveWork())
+	}
+
+	// Seek back 15s -> position moves to 3s and remains playing.
+	seeked, err := svc.SeekLivePlaybackByMs(info.SessionID, -15_000)
+	if err != nil {
+		t.Fatalf("SeekLivePlaybackByMs: %v", err)
+	}
+	if seeked.PositionMs != 3000 || seeked.LagMs != 17000 || seeked.State != livePlaybackStatePlay {
+		t.Fatalf("unexpected seeked state: %+v", seeked)
+	}
+
+	// Pause, then seek to 8s -> must remain paused.
+	if st, err := svc.ToggleLiveSubtitlePause(info.SessionID); err != nil || st.State != livePlaybackStatePause {
+		t.Fatalf("ToggleLiveSubtitlePause: st=%+v err=%v", st, err)
+	}
+	seekedPaused, err := svc.SeekLivePlaybackToMs(info.SessionID, 8_000)
+	if err != nil {
+		t.Fatalf("SeekLivePlaybackToMs while paused: %v", err)
+	}
+	if seekedPaused.State != livePlaybackStatePause || seekedPaused.PositionMs != 8000 {
+		t.Fatalf("seek while paused should stay paused at 8000ms, got %+v", seekedPaused)
+	}
+
+	// Hot-enable ASR on the same session: must NOT reopen ingest and must start feeding
+	// from the listener's current playback frame (8s = 128,000 samples at 16kHz), not 0s and not skipping ahead of playback.
+	hotOn, err := svc.SetLiveASREnabled(info.SessionID, true)
+	if err != nil || !hotOn.ASREnabled {
+		t.Fatalf("SetLiveASREnabled(true): st=%+v err=%v", hotOn, err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		feedMu.Lock()
+		fs := firstFeedSample
+		feedMu.Unlock()
+		if fs > 0 {
+			if fs < 7*liveaudio.ASRRate || fs > 9*liveaudio.ASRRate {
+				t.Fatalf("hot-started ASR should align with playback frame (~8s = 128000), got startSample16k=%d", fs)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for hot-started ASR feed")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if ingestCalls != 1 || recStarts != 1 {
+		t.Fatalf("hot-enable ASR must reuse ingest: ingestCalls=%d recStarts=%d", ingestCalls, recStarts)
+	}
+
+	// Emit a cue, then hot-disable ASR: must clear cues, release liveActive lock, and keep timeshift alive without reopening ingest.
+	activeRec.events <- speech.LiveEvent{Type: speech.LiveEventSegment, Segment: speech.Segment{StartMs: 18000, EndMs: 19500, Text: "Live line"}}
+	deadline = time.Now().Add(2 * time.Second)
+	for len(svc.GetLiveSubtitleSnapshot().Cues) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for hot-started cue")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	hotOff, err := svc.SetLiveASREnabled(info.SessionID, false)
+	if err != nil || hotOff.ASREnabled || !hotOff.Active || !hotOff.TimeshiftEnabled {
+		t.Fatalf("SetLiveASREnabled(false): st=%+v err=%v", hotOff, err)
+	}
+	if ingestCalls != 1 {
+		t.Fatalf("hot-disable ASR must not reopen ingest, got %d", ingestCalls)
+	}
+	if svc.ensureSubtitles().hasActiveWork() {
+		t.Fatalf("hot-disable ASR must release liveActive lock")
+	}
+	if got := svc.GetLiveSubtitleSnapshot(); len(got.Cues) != 0 || got.State.ASRStatus != "idle" {
+		t.Fatalf("hot-disable ASR must clear cues and reset ASR status, got %+v", got)
+	}
+}
+
+type trackingRecognizer struct {
+	*fakeLiveRecognizer
+	onFeed func(startSample16k uint64)
+}
+
+func (r *trackingRecognizer) Feed(start uint64, samples []float32) bool {
+	if r.onFeed != nil {
+		r.onFeed(start)
+	}
+	return r.fakeLiveRecognizer.Feed(start, samples)
+}
+
+func TestLiveTimeshiftFailsFastWithoutFFmpegForHLS(t *testing.T) {
+	svc := newLiveTestService(t)
+	info, err := svc.PlayURL("https://example.test/live.m3u8")
+	if err != nil {
+		t.Fatalf("PlayURL: %v", err)
+	}
+	ctrl := svc.ensureLiveSubtitles()
+	attempts := 0
+	ctrl.ingestFactory = func(_ context.Context, _ liveIngestRequest) (liveaudio.Ingest, error) {
+		attempts++
+		return nil, ErrTimeshiftRequiresFFmpeg
+	}
+	start := time.Now()
+	if _, err := svc.StartLiveTimeshiftPlayback(info.SessionID); err != nil {
+		t.Fatalf("StartLiveTimeshiftPlayback: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		st := svc.GetLiveSubtitleSnapshot().State
+		if st.State == livePlaybackStateFailed {
+			if st.Error != ErrTimeshiftRequiresFFmpeg.Error() {
+				t.Fatalf("expected error %q, got %q", ErrTimeshiftRequiresFFmpeg.Error(), st.Error)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for fast ffmpeg failure, got %+v", st)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if attempts != 1 || time.Since(start) > 1500*time.Millisecond {
+		t.Fatalf("expected fast fail without backoff retries: attempts=%d elapsed=%v", attempts, time.Since(start))
+	}
+}

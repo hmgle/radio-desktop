@@ -8,26 +8,41 @@ import (
 )
 
 const (
-	PlaybackRate           = 48_000
-	PlaybackChannels       = 2
-	ASRRate                = 16_000
-	DecimationFactor       = PlaybackRate / ASRRate
-	DefaultDelaySecs       = 8
-	MinDelaySecs           = 4
-	MaxDelaySecs           = 20
-	DefaultPauseBufferSecs = 60
-	MinPauseBufferSecs     = 15
-	MaxPauseBufferSecs     = 120
-	ringExtraSecs          = 2
-	maxMetaHistory         = 256
-	playbackChunkLen       = 960
+	PlaybackRate               = 48_000
+	PlaybackChannels           = 2
+	ASRRate                    = 16_000
+	DecimationFactor           = PlaybackRate / ASRRate
+	DefaultDelaySecs           = 8
+	MinDelaySecs               = 4
+	MaxDelaySecs               = 20
+	DefaultTimeshiftDelaySecs  = 2
+	MinTimeshiftDelaySecs      = 1
+	DefaultTimeshiftBufferSecs = 60
+	MinTimeshiftBufferSecs     = 30
+	MaxTimeshiftBufferSecs     = 120
+	DefaultPauseBufferSecs     = 60
+	MinPauseBufferSecs         = 15
+	MaxPauseBufferSecs         = 120
+	ringExtraSecs              = 2
+	maxMetaHistory             = 256
+	playbackChunkLen           = 960
 )
 
 func FramesToMs(frames int64) int64 { return max(int64(0), frames) * 1000 / PlaybackRate }
 func SecsToFrames(secs int) int64   { return int64(max(0, secs)) * PlaybackRate }
+func MsToFrames(ms int64) int64     { return ms * PlaybackRate / 1000 }
 func ClampDelaySecs(secs int) int   { return min(MaxDelaySecs, max(MinDelaySecs, secs)) }
+func ClampPlaybackDelaySecs(secs int) int {
+	if secs <= 0 {
+		return DefaultDelaySecs
+	}
+	return min(MaxDelaySecs, max(MinTimeshiftDelaySecs, secs))
+}
 func ClampPauseBufferSecs(secs int) int {
 	return min(MaxPauseBufferSecs, max(MinPauseBufferSecs, secs))
+}
+func ClampTimeshiftBufferSecs(secs int) int {
+	return min(MaxTimeshiftBufferSecs, max(MinTimeshiftBufferSecs, secs))
 }
 
 type Tuning struct {
@@ -40,7 +55,11 @@ func DefaultTuning(delaySecs, pauseBufferSecs int) Tuning {
 	return Tuning{ClampDelaySecs(delaySecs), ClampPauseBufferSecs(pauseBufferSecs), true}
 }
 
-func (t Tuning) DelayFrames() int64 { return SecsToFrames(ClampDelaySecs(t.DelaySecs)) }
+func TimeshiftTuning(bufferSecs int) Tuning {
+	return Tuning{DefaultTimeshiftDelaySecs, ClampTimeshiftBufferSecs(bufferSecs), true}
+}
+
+func (t Tuning) DelayFrames() int64 { return SecsToFrames(ClampPlaybackDelaySecs(t.DelaySecs)) }
 func (t Tuning) PauseBufferFrames() int64 {
 	return SecsToFrames(ClampPauseBufferSecs(t.PauseBufferSecs))
 }
@@ -227,6 +246,27 @@ func (r *SharedRing) Snapshot() RingSnapshot {
 		r.writtenFrames, max(int64(0), r.writtenFrames-r.capacityFrames),
 		r.firstAudioAt, r.lastAudioAt, r.eof, r.cancelled, r.errMsg,
 	}
+}
+
+// CopyRange snapshots frames in [startFrame, endFrame) clamped to the current ring window.
+// Returns the actual copied [actualStart, actualEnd) frame bounds and stereo float32 samples.
+func (r *SharedRing) CopyRange(startFrame, endFrame int64) (actualStart, actualEnd int64, samples []float32) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	oldest := max(int64(0), r.writtenFrames-r.capacityFrames)
+	actualStart = max(oldest, startFrame)
+	actualEnd = min(r.writtenFrames, endFrame)
+	if actualEnd <= actualStart {
+		return actualStart, actualStart, nil
+	}
+	frames := int(actualEnd - actualStart)
+	sc := frames * PlaybackChannels
+	out := make([]float32, sc)
+	startOff := int(actualStart%r.capacityFrames) * PlaybackChannels
+	first := min(len(r.buf)-startOff, sc)
+	copy(out[:first], r.buf[startOff:startOff+first])
+	copy(out[first:sc], r.buf[:sc-first])
+	return actualStart, actualEnd, out
 }
 
 func (r *SharedRing) ReadFrames(cursor int64, dst []float32, maxFrames int, wait time.Duration) ReadResult {

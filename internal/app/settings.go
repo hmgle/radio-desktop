@@ -62,6 +62,9 @@ type Settings struct {
 	LiveSubtitleDelaySecs        int     `json:"liveSubtitleDelaySecs"`
 	LiveSubtitlePauseBufferSecs  int     `json:"liveSubtitlePauseBufferSecs"`
 	LiveSubtitleModel            string  `json:"liveSubtitleModel"`
+	TimeshiftEnabled             bool    `json:"timeshiftEnabled"`
+	TimeshiftBufferSecs          int     `json:"timeshiftBufferSecs"`
+	RecordingDir                 string  `json:"recordingDir"`
 }
 
 type SettingsPatch = model.SettingsPatch
@@ -85,6 +88,7 @@ func defaultSettings() Settings {
 		SubtitleTranslationMode: translate.ModeOff, SubtitleTranslationDirection: translate.DirectionAuto,
 		CaptionOverlayFontSize: 28, CaptionOverlayOpacity: 90, CaptionOverlayBackground: "translucent", CaptionOverlayLines: "currentNext",
 		ZenFontScale: 100, LiveSubtitleDelaySecs: liveaudio.DefaultDelaySecs, LiveSubtitlePauseBufferSecs: liveaudio.DefaultPauseBufferSecs,
+		TimeshiftBufferSecs: liveaudio.DefaultTimeshiftBufferSecs,
 	}
 }
 
@@ -102,6 +106,7 @@ func loadSettings(st *store.Store) Settings {
 		return defaults
 	}
 	saved := savedSettings{Version: 1, Settings: defaults}
+	saved.TimeshiftBufferSecs = 0
 	if json.Unmarshal([]byte(raw), &saved) != nil || saved.Version != 1 {
 		log.Printf("invalid settings; using defaults")
 		return defaults
@@ -122,6 +127,13 @@ func loadSettings(st *store.Store) Settings {
 	if saved.LiveSubtitlePauseBufferSecs == 0 {
 		saved.LiveSubtitlePauseBufferSecs = liveaudio.DefaultPauseBufferSecs
 	}
+	if saved.TimeshiftBufferSecs == 0 {
+		if inRange(saved.LiveSubtitlePauseBufferSecs, liveaudio.MinTimeshiftBufferSecs, liveaudio.MaxTimeshiftBufferSecs) {
+			saved.TimeshiftBufferSecs = saved.LiveSubtitlePauseBufferSecs
+		} else {
+			saved.TimeshiftBufferSecs = liveaudio.DefaultTimeshiftBufferSecs
+		}
+	}
 	if saved.validate() != nil {
 		log.Printf("invalid settings; using defaults")
 		return defaults
@@ -132,7 +144,7 @@ func loadSettings(st *store.Store) Settings {
 func inRange(v, lo, hi int) bool { return v >= lo && v <= hi }
 
 func (v Settings) validate() error {
-	for _, path := range []string{v.PodcastDownloadDir, v.SubtitleUvPath, v.SubtitleFfmpegPath} {
+	for _, path := range []string{v.PodcastDownloadDir, v.SubtitleUvPath, v.SubtitleFfmpegPath, v.RecordingDir} {
 		if strings.ContainsRune(path, 0) {
 			return errInvalidSettings
 		}
@@ -149,6 +161,7 @@ func (v Settings) validate() error {
 		!inRange(v.SubtitleFontSize, 12, 24) || !inRange(v.CaptionOverlayFontSize, 16, 64) || !inRange(v.CaptionOverlayOpacity, 20, 100) ||
 		!inRange(v.ZenFontScale, 75, 200) || !inRange(v.LiveSubtitleDelaySecs, liveaudio.MinDelaySecs, liveaudio.MaxDelaySecs) ||
 		!inRange(v.LiveSubtitlePauseBufferSecs, liveaudio.MinPauseBufferSecs, liveaudio.MaxPauseBufferSecs) ||
+		!inRange(v.TimeshiftBufferSecs, liveaudio.MinTimeshiftBufferSecs, liveaudio.MaxTimeshiftBufferSecs) ||
 		!model.ValidPodcastSpeed(v.PodcastSpeed) || len(v.CaptionOverlayToggleShortcut) > 64 || len(v.CaptionOverlayLockShortcut) > 64 {
 		return errInvalidSettings
 	}
@@ -180,7 +193,7 @@ var settingsPatchFields = func() []settingsFieldMap {
 		"SubtitleVADProfile": speech.DefaultVADProfile, "SubtitleModelMirror": "", "SubtitleUvPath": "uv", "SubtitleFfmpegPath": "ffmpeg",
 		"SubtitleFontFamily": "", "SubtitleTranslationMode": translate.ModeOff, "SubtitleTranslationDirection": translate.DirectionAuto,
 		"TranslationModelMirror": "", "CaptionOverlayBackground": "", "CaptionOverlayLines": "",
-		"CaptionOverlayToggleShortcut": "", "CaptionOverlayLockShortcut": "", "LiveSubtitleModel": "",
+		"CaptionOverlayToggleShortcut": "", "CaptionOverlayLockShortcut": "", "LiveSubtitleModel": "", "RecordingDir": "",
 	}
 	out := make([]settingsFieldMap, 0, pt.NumField())
 	for i := 0; i < pt.NumField(); i++ {

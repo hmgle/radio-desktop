@@ -17,6 +17,7 @@ export const defaultSettings: Settings = {
   captionOverlayToggleShortcut: "", captionOverlayLockShortcut: "",
   zenFontScale: 100, zenKeepAwake: false,
   liveSubtitleEnabled: false, liveSubtitleDelaySecs: 8, liveSubtitlePauseBufferSecs: 60, liveSubtitleModel: "",
+  timeshiftEnabled: false, timeshiftBufferSecs: 60, recordingDir: "",
 };
 
 interface SettingsState {

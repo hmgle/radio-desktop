@@ -26,6 +26,7 @@ const (
 	nativeMP3BurstMargin   = 2 * time.Second
 	defaultMP3ProbeTimeout = 10 * time.Second
 	defaultMP3ProbeMaxByte = 512 * 1024
+	defaultMP3ReadTimeout  = 25 * time.Second
 )
 
 type NativeMP3Config struct {
@@ -34,6 +35,7 @@ type NativeMP3Config struct {
 	Tuning         Tuning
 	ProbeTimeout   time.Duration
 	ProbeMaxBytes  int64
+	ReadTimeout    time.Duration
 }
 
 type NativeMP3Ingest struct{ baseIngest }
@@ -88,9 +90,18 @@ func StartNativeMP3Ingest(parent context.Context, cfg NativeMP3Config) (*NativeM
 	if baseMeta != (icy.Meta{}) {
 		ring.PushMeta(baseMeta)
 	}
-	var audioSrc io.Reader = resp.Body
+	readTimeout := cfg.ReadTimeout
+	if readTimeout <= 0 {
+		readTimeout = defaultMP3ReadTimeout
+	}
+	var timedOut atomic.Bool
+	bodyReader := newIdleTimeoutReader(resp.Body, readTimeout, func() {
+		timedOut.Store(true)
+		_ = resp.Body.Close()
+	})
+	var audioSrc io.Reader = bodyReader
 	if metaint > 0 {
-		audioSrc = newICYDemuxReader(resp.Body, metaint, baseMeta, ring.PushMeta)
+		audioSrc = newICYDemuxReader(bodyReader, metaint, baseMeta, ring.PushMeta)
 	}
 
 	probeTimeout := cfg.ProbeTimeout
@@ -129,7 +140,7 @@ func StartNativeMP3Ingest(parent context.Context, cfg NativeMP3Config) (*NativeM
 	ing.wg.Add(1)
 	go func() {
 		defer ing.wg.Done()
-		defer func() { _ = resp.Body.Close(); transport.CloseIdleConnections() }()
+		defer func() { bodyReader.Close(); _ = resp.Body.Close(); transport.CloseIdleConnections() }()
 		resampler := newStereoLinearResampler(srcRate, PlaybackRate)
 		inFloat := make([]float32, 4100)
 		var outFloat []float32
@@ -172,8 +183,12 @@ func StartNativeMP3Ingest(parent context.Context, cfg NativeMP3Config) (*NativeM
 			}
 			return true
 		})
-		if ctx.Err() != nil {
+		if ing.graceful.Load() {
+			ring.Finish("")
+		} else if ctx.Err() != nil {
 			ring.Cancel()
+		} else if timedOut.Load() {
+			ring.Finish("radio:errorNetwork")
 		} else if readErr != nil {
 			ring.Finish(readErr.Error())
 		} else {
@@ -190,6 +205,66 @@ func looksLikeNativeMP3ContentType(raw string) bool {
 		return true
 	}
 	return false
+}
+
+// idleTimeoutReader enforces a continuous read-activity deadline on streaming HTTP bodies
+// so half-open TCP connections that stop sending data cannot hang forever.
+type idleTimeoutReader struct {
+	src     io.Reader
+	timeout time.Duration
+	onStall func()
+	mu      sync.Mutex
+	timer   *time.Timer
+	closed  bool
+}
+
+func newIdleTimeoutReader(src io.Reader, timeout time.Duration, onStall func()) *idleTimeoutReader {
+	r := &idleTimeoutReader{src: src, timeout: timeout, onStall: onStall}
+	return r
+}
+
+func (r *idleTimeoutReader) arm() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || r.timeout <= 0 {
+		return
+	}
+	if r.timer == nil {
+		r.timer = time.AfterFunc(r.timeout, func() {
+			r.mu.Lock()
+			closed := r.closed
+			r.mu.Unlock()
+			if !closed && r.onStall != nil {
+				r.onStall()
+			}
+		})
+	} else {
+		r.timer.Reset(r.timeout)
+	}
+}
+
+func (r *idleTimeoutReader) disarm() {
+	r.mu.Lock()
+	if r.timer != nil {
+		r.timer.Stop()
+	}
+	r.mu.Unlock()
+}
+
+func (r *idleTimeoutReader) Close() {
+	r.mu.Lock()
+	r.closed = true
+	if r.timer != nil {
+		r.timer.Stop()
+	}
+	r.mu.Unlock()
+}
+
+func (r *idleTimeoutReader) Read(p []byte) (int, error) {
+	r.arm()
+	n, err := r.src.Read(p)
+	r.disarm()
+	return n, err
 }
 
 type probeBudgetReader struct {

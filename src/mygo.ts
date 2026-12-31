@@ -129,9 +129,14 @@ export interface LiveSubtitleState {
   stationUuid: string;
   stationName: string;
   active: boolean;
+  asrEnabled: boolean;
+  timeshiftEnabled: boolean;
+  pendingTakeover?: boolean;
   state: string;
   bufferedMs: number;
   targetDelayMs: number;
+  oldestMs: number;
+  writtenMs: number;
   positionMs: number;
   lagMs: number;
   overflowCount: number;
@@ -167,6 +172,8 @@ export interface LocalAudioItem {
   id: string;
   fileName: string;
   title: string;
+  origin?: string;
+  managed?: boolean;
   mime?: string;
   sizeBytes: number;
   mtimeNs: number;
@@ -664,6 +671,44 @@ export interface RadioLibraryChange {
   stationUuid?: string;
 }
 
+export interface RecordingRecoveryResult {
+  recovered: LocalAudioItem[];
+  failedCount: number;
+}
+
+export interface RecordingResult {
+  recordingId?: number;
+  item?: LocalAudioItem;
+  path?: string;
+  format?: string;
+  durationMs: number;
+  sizeBytes: number;
+  hadGap?: boolean;
+  warning?: string;
+  indexFailed?: boolean;
+}
+
+export interface RecordingState {
+  revision: number;
+  recordingId?: number;
+  active: boolean;
+  status: string;
+  sessionId: number;
+  stationUuid: string;
+  stationName: string;
+  format?: string;
+  durationMs: number;
+  bytes: number;
+  hadGap?: boolean;
+  warning?: string;
+  indexFailed?: boolean;
+  error?: string;
+  lastItemId?: string;
+  lastPath?: string;
+  temporaryLive?: boolean;
+  takeoverRunId?: number;
+}
+
 export interface SearchRequest {
   query: string;
   country: string;
@@ -726,6 +771,9 @@ export interface Settings {
   liveSubtitleDelaySecs: number;
   liveSubtitlePauseBufferSecs: number;
   liveSubtitleModel: string;
+  timeshiftEnabled: boolean;
+  timeshiftBufferSecs: number;
+  recordingDir: string;
 }
 
 export interface SettingsPatch {
@@ -772,6 +820,9 @@ export interface SettingsPatch {
   liveSubtitleDelaySecs?: number;
   liveSubtitlePauseBufferSecs?: number;
   liveSubtitleModel?: string;
+  timeshiftEnabled?: boolean;
+  timeshiftBufferSecs?: number;
+  recordingDir?: string;
 }
 
 export interface SleepTimer {
@@ -958,9 +1009,16 @@ export interface UpdateState {
 export const Service = {
   addCustomStation: bind<[string, string, string], Station>("Service.AddCustomStation", (name: string, url: string, homepage: string) => [name, url, homepage]),
   addFavorite: bind<[string], void>("Service.AddFavorite", (uuid: string) => [uuid]),
+  /**
+   * CancelPendingTakeoverRecording atomically cancels ONLY an unconfirmed temporary takeover
+   * matching (sessionID, takeoverRunID). Returns "confirmed" (no-op) if takeover was already
+   * confirmed, "cancelled" if the pending takeover was aborted, or "gone" if no longer active.
+   */
+  cancelPendingTakeoverRecording: bind<[number, number], string>("Service.CancelPendingTakeoverRecording", (sessionID: number, takeoverRunID: number) => [sessionID, takeoverRunID]),
   captionOverlayCommand: bind<[string, number], void>("Service.CaptionOverlayCommand", (cmd: string, arg: number) => [cmd, arg]),
   checkForUpdates: bind<[], void>("Service.CheckForUpdates", () => []),
   clearHistory: bind<[], void>("Service.ClearHistory", () => []),
+  confirmLiveTakeover: bind<[number, number, boolean], LiveSubtitleState>("Service.ConfirmLiveTakeover", (sessionID: number, runID: number, paused: boolean) => [sessionID, runID, paused]),
   consumeSleepTimerEnd: bind<[number], SleepTimerConsumeResult>("Service.ConsumeSleepTimerEnd", (sessionID: number) => [sessionID]),
   copyText: bind<[string], void>("Service.CopyText", (text: string) => [text]),
   countries: bind<[string, string], Facet[]>("Service.Countries", (prefix: string, source: string) => [prefix, source]),
@@ -971,6 +1029,7 @@ export const Service = {
   getLiveSubtitleSnapshot: bind<[], LiveSubtitleSnapshot>("Service.GetLiveSubtitleSnapshot", () => []),
   getLocalControlSetup: bind<[], LocalControlSetup | null>("Service.GetLocalControlSetup", () => []),
   getPlayInfo: bind<[string], PlayInfo>("Service.GetPlayInfo", (uuid: string) => [uuid]),
+  getRecordingState: bind<[], RecordingState>("Service.GetRecordingState", () => []),
   getSettings: bind<[], Settings>("Service.GetSettings", () => []),
   getSleepTimer: bind<[], SleepTimer>("Service.GetSleepTimer", () => []),
   getStation: bind<[string], Station>("Service.GetStation", (uuid: string) => [uuid]),
@@ -1058,6 +1117,14 @@ export const Service = {
   podcastUpdateShowSettings: bind<[string, PodcastShowSettings], PodcastShowSettings>("Service.PodcastUpdateShowSettings", (feedID: string, cfg: PodcastShowSettings) => [feedID, cfg]),
   previewStationSource: bind<[string], StationSourcePreview>("Service.PreviewStationSource", (rawURL: string) => [rawURL]),
   publishCaptionFrame: bind<[CaptionFrame], void>("Service.PublishCaptionFrame", (frame: CaptionFrame) => [frame]),
+  /**
+   * RecordingRemove removes a recording from the library. When deleteFile is true, physical deletion
+   * requires app-managed ownership (never deleting relocated user files), verifies regular file
+   * identity (size + mtime), and deletes the file BEFORE removing the DB row so failures stay retryable.
+   */
+  recordingRemove: bind<[string, boolean], void>("Service.RecordingRemove", (itemID: string, deleteFile: boolean) => [itemID, deleteFile]),
+  recordingsList: bind<[string, string, string], LocalAudioItem[]>("Service.RecordingsList", (query: string, status: string, sortBy: string) => [query, status, sortBy]),
+  recoverRecordings: bind<[], RecordingRecoveryResult>("Service.RecoverRecordings", () => []),
   refreshStationSource: bind<[string], StationSource>("Service.RefreshStationSource", (sourceID: string) => [sourceID]),
   registerDeepLinkHandler: bind<[], DeepLinkRegistrationStatus>("Service.RegisterDeepLinkHandler", () => []),
   removeCustomStation: bind<[string], void>("Service.RemoveCustomStation", (uuid: string) => [uuid]),
@@ -1070,11 +1137,16 @@ export const Service = {
   resolveDeepLink: bind<[string], DeepLinkTarget>("Service.ResolveDeepLink", (raw: string) => [raw]),
   resolvePlaybackFallback: bind<[number, number], PlaybackFallback>("Service.ResolvePlaybackFallback", (sessionID: number, candidate: number) => [sessionID, candidate]),
   respondControlRequest: bind<[ControlFrontendResponse], void>("Service.RespondControlRequest", (resp: ControlFrontendResponse) => [resp]),
+  saveRadioClip: bind<[number, number], RecordingResult>("Service.SaveRadioClip", (sessionID: number, durationSecs: number) => [sessionID, durationSecs]),
   search: bind<[SearchRequest], SearchResult>("Service.Search", (req: SearchRequest) => [req]),
+  seekLivePlaybackByMs: bind<[number, number], LiveSubtitleState>("Service.SeekLivePlaybackByMs", (sessionID: number, deltaMs: number) => [sessionID, deltaMs]),
+  seekLivePlaybackToMs: bind<[number, number], LiveSubtitleState>("Service.SeekLivePlaybackToMs", (sessionID: number, targetMs: number) => [sessionID, targetMs]),
+  selectRecordingDirDialog: bind<[], string>("Service.SelectRecordingDirDialog", () => []),
   setCaptionOverlayInputRegion: bind<[OverlayRect], void>("Service.SetCaptionOverlayInputRegion", (rect: OverlayRect) => [rect]),
   setControlFrontendReady: bind<[boolean], void>("Service.SetControlFrontendReady", (ready: boolean) => [ready]),
   setFullScreen: bind<[boolean], void>("Service.SetFullScreen", (on: boolean) => [on]),
   setLastSource: bind<[string], void>("Service.SetLastSource", (source: string) => [source]),
+  setLiveASREnabled: bind<[number, boolean], LiveSubtitleState>("Service.SetLiveASREnabled", (sessionID: number, enabled: boolean) => [sessionID, enabled]),
   setLiveSubtitleVolume: bind<[number, boolean], void>("Service.SetLiveSubtitleVolume", (volume: number, muted: boolean) => [volume, muted]),
   setSleepTimer: bind<[number], SleepTimer>("Service.SetSleepTimer", (minutes: number) => [minutes]),
   setSleepTimerEnd: bind<[], SleepTimer>("Service.SetSleepTimerEnd", () => []),
@@ -1093,7 +1165,10 @@ export const Service = {
   speechSetupRuntime: bind<[], void>("Service.SpeechSetupRuntime", () => []),
   speechVerifyModel: bind<[string], void>("Service.SpeechVerifyModel", (modelID: string) => [modelID]),
   startLiveSubtitlePlayback: bind<[number], LiveSubtitleSnapshot>("Service.StartLiveSubtitlePlayback", (sessionID: number) => [sessionID]),
+  startLiveTimeshiftPlayback: bind<[number], LiveSubtitleSnapshot>("Service.StartLiveTimeshiftPlayback", (sessionID: number) => [sessionID]),
+  startRadioRecording: bind<[number, string, number], RecordingState>("Service.StartRadioRecording", (sessionID: number, mode: string, preRollSecs: number) => [sessionID, mode, preRollSecs]),
   stopLiveSubtitlePlayback: bind<[number], void>("Service.StopLiveSubtitlePlayback", (sessionID: number) => [sessionID]),
+  stopRadioRecording: bind<[], RecordingResult>("Service.StopRadioRecording", () => []),
   storageCleanup: bind<[string], StorageCleanupResult>("Service.StorageCleanup", (rule: string) => [rule]),
   storageGetSummary: bind<[], StorageSummary>("Service.StorageGetSummary", () => []),
   subscribeStationSource: bind<[string, string, boolean], StationSource>("Service.SubscribeStationSource", (name: string, rawURL: string, autoRefresh: boolean) => [name, rawURL, autoRefresh]),
@@ -1133,6 +1208,7 @@ export const events = {
   podcastEpisodesMarked: event<PodcastEpisodesMarked>("podcastEpisodesMarked"),
   podcastChanged: event<string>("podcastChanged"),
   podcastDownloadProgress: event<DownloadProgressEvent>("podcastDownloadProgress"),
+  recordingState: event<RecordingState>("recordingState"),
   icyMeta: event<PlaybackMeta>("icyMeta"),
   syncStarted: event<boolean>("syncStarted"),
   radioLibraryChanged: event<RadioLibraryChange>("radioLibraryChanged"),

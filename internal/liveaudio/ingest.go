@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"radio-desktop/internal/media"
@@ -32,6 +33,13 @@ type Ingest interface {
 	Close() error
 }
 
+// GracefulStopper stops producing new frames and finishes the ring with EOF
+// instead of cancelling it, allowing active readers (such as recorders) to drain
+// buffered PCM cleanly.
+type GracefulStopper interface {
+	StopGraceful() error
+}
+
 type baseIngest struct {
 	kind      IngestKind
 	ring      *SharedRing
@@ -40,6 +48,7 @@ type baseIngest struct {
 	cancel    context.CancelFunc
 	onClose   func()
 	closed    bool
+	graceful  atomic.Bool
 	wg        sync.WaitGroup
 }
 
@@ -47,7 +56,7 @@ func (b *baseIngest) Kind() IngestKind     { return b.kind }
 func (b *baseIngest) Ring() *SharedRing    { return b.ring }
 func (b *baseIngest) StartedAt() time.Time { return b.startedAt }
 
-func (b *baseIngest) Close() error {
+func (b *baseIngest) closeWithMode(graceful bool) error {
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
@@ -55,9 +64,14 @@ func (b *baseIngest) Close() error {
 		return nil
 	}
 	b.closed = true
+	if graceful {
+		b.graceful.Store(true)
+	}
 	cancel, onClose := b.cancel, b.onClose
 	b.mu.Unlock()
-	b.ring.Cancel()
+	if !graceful {
+		b.ring.Cancel()
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -65,8 +79,14 @@ func (b *baseIngest) Close() error {
 		onClose()
 	}
 	b.wg.Wait()
+	if graceful {
+		b.ring.Finish("")
+	}
 	return nil
 }
+
+func (b *baseIngest) Close() error        { return b.closeWithMode(false) }
+func (b *baseIngest) StopGraceful() error { return b.closeWithMode(true) }
 
 func pumpAligned(r io.Reader, align, chunkBytes int, onChunk func([]byte) bool) error {
 	rawBuf, carry := make([]byte, align+chunkBytes), 0
@@ -205,6 +225,8 @@ func StartFFmpegIngest(parent context.Context, cfg FFmpegConfig) (*FFmpegIngest,
 		})
 		waitErr := cmd.Wait()
 		switch {
+		case ing.graceful.Load():
+			ring.Finish("")
 		case ctx.Err() != nil:
 			ring.Cancel()
 		case readErr != nil:

@@ -12,11 +12,12 @@ import {
 import { notifyError, notifyInfo } from "./notifications";
 import { player, type PlayState, type VodPlayInfo } from "./player";
 import { useSettings } from "./settings";
-import { useLiveSubtitles } from "./stores/liveSubtitles";
+import { isLiveAsrActive, useLiveSubtitles } from "./stores/liveSubtitles";
 import { usePlaybackTime } from "./stores/playbackTime";
 import { setPodcastStoreHooks, usePodcast } from "./stores/podcast";
+import { useRecording, type RecordingStartMode } from "./stores/recording";
 
-export type RadioSource = "all" | "favorites" | "history" | "custom" | "subscriptions";
+export type RadioSource = "all" | "favorites" | "history" | "custom" | "subscriptions" | "recordings";
 export type PodcastNavSource =
   | "podcast-subscriptions" | "podcast-discover" | "podcast-library"
   | "podcast-queue" | "podcast-downloads" | "podcast-local";
@@ -39,7 +40,7 @@ export function isMatchingPodcastEpisode(
 
 const PAGE_SIZE = 50, VOLUME_KEY = "radio.volume", PROGRESS_COMMIT_MS = 5000, CONTROL_VOLUME_PUSH_MS = 75;
 const VALID_SOURCES: Source[] = [
-  "all", "favorites", "history", "custom", "subscriptions",
+  "all", "favorites", "history", "custom", "subscriptions", "recordings",
   "podcast-subscriptions", "podcast-discover", "podcast-library", "podcast-queue", "podcast-downloads", "podcast-local",
 ];
 const CLEAR_DEEP_LINK = { pendingDeepLink: null as DeepLinkTarget | null, resolvedDeepLinkEpisode: null as PodcastTransientEpisode | null, deepLinkBusy: false };
@@ -102,6 +103,12 @@ interface RadioState extends RadioData {
   toggleLiveSubtitles: () => Promise<void>;
   setLiveSubtitleEnabled: (enabled: boolean) => Promise<void>;
   exitLiveSubtitles: () => Promise<void>;
+  setTimeshiftEnabled: (enabled: boolean) => Promise<void>;
+  seekLiveByMs: (deltaMs: number) => Promise<void>;
+  jumpLiveToLive: () => Promise<void>;
+  startRadioRecording: (mode?: RecordingStartMode, preRollSecs?: number) => Promise<void>;
+  stopRadioRecording: () => Promise<void>;
+  saveRadioClip: (durationSecs?: number) => Promise<void>;
   setVolume: (v: number) => void;
   setMuted: (muted: boolean) => void;
   toggleMute: () => void;
@@ -127,8 +134,9 @@ let searchSeq = 0, initialized = false, playSeq = 0, restoreSeq = 0, deepLinkSeq
 let sourceSave = Promise.resolve(), playbackReports = Promise.resolve();
 let playbackQueue: Promise<unknown> | null = null;
 let pendingPlayback = false, activeControlRequestId: string | null = null;
-let liveEngineOwnsRadio = false, liveModeOpSeq = 0, liveExitInFlightOpSeq = 0;
+let liveEngineOwnsRadio = false, liveModeOpSeq = 0, liveExitInFlightOpSeq = 0, takeoverOpSeq = 0;
 let liveExitIntent: LiveExitIntent = "none";
+let lastLivePlayInfo: PlayInfo | null = null;
 let podcastProgressQueue: Promise<void> = Promise.resolve();
 let podcastProgressPending = 0, podcastSessionCompleted = false, podcastSessionEnded = false;
 let pendingPodcastSeek: PendingPodcastSeek | null = null, pendingPodcastSeekSeq = 0;
@@ -330,7 +338,8 @@ function applySleepTimer(timer: SleepTimer) {
 
 function applyMetadata(ev: PlaybackMeta) {
   const s = useRadio.getState();
-  if (s.mediaKind !== "radio" || pendingPlayback || ev.sessionId !== s.sessionId || !s.sessionId || ev.sourceId !== s.sourceId || !s.sourceId || ["idle", "failed", "paused", "ready"].includes(s.playState)) return;
+  const allowPausedLive = s.playState === "paused" && liveEngineOwnsRadio && ev.sourceId === 1;
+  if (s.mediaKind !== "radio" || pendingPlayback || ev.sessionId !== s.sessionId || !s.sessionId || ev.sourceId !== s.sourceId || !s.sourceId || (!allowPausedLive && ["idle", "failed", "paused", "ready"].includes(s.playState))) return;
   useRadio.setState({
     title: ev.meta.title, icyName: ev.meta.name, artworkUrl: ev.meta.artworkUrl,
     station: s.station && !s.station.stationuuid && ev.meta.name ? { ...s.station, name: ev.meta.name } : s.station,
@@ -360,17 +369,22 @@ async function startPlayback(load: () => Promise<PlayInfo>, failedStation?: Stat
     handedOff = true; takenSessionId = info.sessionId; pendingPlayback = false; activeControlRequestId = null;
     stopProgressTimer(); podcastSessionCompleted = false; podcastSessionEnded = false; setPendingPodcastSeek(null);
     const station = mergeFavorite(info.station, favorites);
-    const liveEnabled = useSettings.getState().value.liveSubtitleEnabled;
-    if (liveEnabled) { liveEngineOwnsRadio = true; player.stop(); } else liveEngineOwnsRadio = false;
+    lastLivePlayInfo = { ...info, station };
+    const settingsVal = useSettings.getState().value;
+    const liveAsrEnabled = settingsVal.liveSubtitleEnabled;
+    const timeshiftEnabled = Boolean(settingsVal.timeshiftEnabled);
+    const useGoLive = liveAsrEnabled || timeshiftEnabled;
+    if (useGoLive) { liveEngineOwnsRadio = true; player.stop(); } else liveEngineOwnsRadio = false;
     usePlaybackTime.getState().reset();
     useRadio.setState({
       mediaKind: "radio", zenOpen: false, station, ...CLEAR_PODCAST_META, ...CLEAR_SESSION_META,
-      sessionId: info.sessionId, sourceId: liveEnabled ? 1 : 0, ...(liveEnabled ? { playState: "connecting" as PlayState } : {}),
+      sessionId: info.sessionId, sourceId: useGoLive ? 1 : 0, ...(useGoLive ? { playState: "connecting" as PlayState } : {}),
     });
-    if (liveEnabled) {
+    if (useGoLive) {
       const { volume, muted } = useRadio.getState();
       useLiveSubtitles.getState().setVolume(volume, muted);
-      await useLiveSubtitles.getState().startForSession(info.sessionId);
+      if (liveAsrEnabled) await useLiveSubtitles.getState().startForSession(info.sessionId);
+      else await useLiveSubtitles.getState().startTimeshiftForSession(info.sessionId);
     } else player.play({ ...info, station });
   } catch (e) {
     if (seq !== playSeq) return;
@@ -415,6 +429,7 @@ async function startPodcastPlayback(
     podcastSessionEnded = false; podcastProgressSuppressed = false;
     const startMs = !fromStart && !explicitStart && markedDuringLoad === undefined && inFlightSeek?.episodeId === info.episode.id ? inFlightSeek.positionMs : info.startMs;
     if (liveEngineOwnsRadio || useLiveSubtitles.getState().state.active) { liveEngineOwnsRadio = false; useLiveSubtitles.getState().clearLocal(); }
+    lastLivePlayInfo = null;
     useRadio.setState({
       mediaKind: "podcast", station: null, episode: effectiveEpisode, podcastShowSettings: info.showSettings,
       podcastOffline: info.offline, podcastEphemeral: ephemeral, podcastSubscriptionUrl: info.subscriptionUrl ?? "",
@@ -629,7 +644,7 @@ export const useRadio = create<RadioState>((set, get) => ({
 
   openSettings: (settingsOpen) => set({ settingsOpen, nowPlayingOpen: false, zenOpen: false, dialog: null }),
   openZen: (zenOpen) => set((s) => ({
-    zenOpen: zenOpen && ((s.mediaKind === "podcast" && s.episode !== null) || (s.mediaKind === "radio" && s.station !== null && useLiveSubtitles.getState().state.active)),
+    zenOpen: zenOpen && ((s.mediaKind === "podcast" && s.episode !== null) || (s.mediaKind === "radio" && s.station !== null && isLiveAsrActive(useLiveSubtitles.getState().state))),
     nowPlayingOpen: zenOpen ? false : s.nowPlayingOpen, settingsOpen: zenOpen ? false : s.settingsOpen,
   })),
   setSleepTimer: async (minutes) => {
@@ -681,7 +696,7 @@ export const useRadio = create<RadioState>((set, get) => ({
         } else podcastSessionEnded = true;
         stopProgressTimer(); setPendingPodcastSeek(null); restoreSeq++; liveModeOpSeq++; playSeq++; pendingPlayback = false; activeControlRequestId = null;
         const wasLiveOwned = liveEngineOwnsRadio || useLiveSubtitles.getState().state.active, prevSessionId = s.sessionId;
-        liveEngineOwnsRadio = false; player.stop();
+        liveEngineOwnsRadio = false; lastLivePlayInfo = null; player.stop();
         const liveStopId = useLiveSubtitles.getState().state.sessionId || useLiveSubtitles.getState().expectedSessionId || (wasLiveOwned ? prevSessionId : 0);
         if (liveStopId > 0 || useLiveSubtitles.getState().state.active) void useLiveSubtitles.getState().stop(liveStopId);
         if (wasLiveOwned && prevSessionId > 0) reportPlayback(() => Service.reportPlaybackState("idle", prevSessionId));
@@ -705,6 +720,7 @@ export const useRadio = create<RadioState>((set, get) => ({
     }
     set({ source, settingsOpen: false });
     if (source === "subscriptions") void get().loadStationSources();
+    if (source === "recordings") { void useRecording.getState().loadRecordings(); return; }
     void get().refresh();
   },
 
@@ -890,7 +906,8 @@ export const useRadio = create<RadioState>((set, get) => ({
 
   toggleLiveSubtitles: async () => {
     const settings = useSettings.getState().value;
-    if (settings.liveSubtitleEnabled && useLiveSubtitles.getState().state.active && !settings.subtitleShowBar) {
+    const liveSt = useLiveSubtitles.getState().state;
+    if (settings.liveSubtitleEnabled && isLiveAsrActive(liveSt) && !settings.subtitleShowBar) {
       await useSettings.getState().update({ subtitleShowBar: true }); return;
     }
     await get().setLiveSubtitleEnabled(!settings.liveSubtitleEnabled);
@@ -902,6 +919,11 @@ export const useRadio = create<RadioState>((set, get) => ({
     if (opSeq !== liveModeOpSeq || myPlaySeq !== playSeq || !useSettings.getState().value.liveSubtitleEnabled) return;
     const cur = get();
     if (cur.mediaKind !== "radio" || !cur.station || (cur.station.stationuuid || cur.station.url) !== myKey) return;
+    const liveSt = useLiveSubtitles.getState().state;
+    if (liveEngineOwnsRadio && liveSt.active && liveSt.sessionId === cur.sessionId && cur.sessionId > 0) {
+      await useLiveSubtitles.getState().setASREnabled(true);
+      return;
+    }
     if (cur.playState === "playing" || cur.playState === "connecting") {
       if (cur.station.stationuuid) await get().playStation(cur.station); else if (cur.station.url) await get().playURL(cur.station.url);
     } else if (cur.playState === "paused") { liveEngineOwnsRadio = false; player.stop(); set({ playState: "paused" }); }
@@ -918,6 +940,12 @@ export const useRadio = create<RadioState>((set, get) => ({
       if (after.mediaKind !== "radio" || !after.station || (after.station.stationuuid || after.station.url) !== myKey) return;
       if (liveExitIntent === "initial-play" && after.playState === "paused") liveExitIntent = "initial-pause";
       if (after.zenOpen) set({ zenOpen: false });
+      const keepTimeshift = Boolean(useSettings.getState().value.timeshiftEnabled) || useRecording.getState().state.active;
+      const liveSt = useLiveSubtitles.getState().state;
+      if (keepTimeshift && liveEngineOwnsRadio && liveSt.active && liveSt.sessionId === after.sessionId && after.sessionId > 0) {
+        await useLiveSubtitles.getState().setASREnabled(false);
+        return;
+      }
       liveEngineOwnsRadio = false;
       await useLiveSubtitles.getState().stop();
       if (!stillValid()) return;
@@ -928,6 +956,132 @@ export const useRadio = create<RadioState>((set, get) => ({
         if (cur.station.stationuuid) await get().playStation(cur.station); else if (cur.station.url) await get().playURL(cur.station.url);
       } else if (intent === "pause" || intent === "initial-pause" || cur.playState === "paused") set({ playState: "paused", playbackError: "" });
     } finally { if (liveExitInFlightOpSeq === opSeq) { liveExitInFlightOpSeq = 0; liveExitIntent = "none"; } }
+  },
+  setTimeshiftEnabled: async (enabled: boolean) => {
+    const s = get(), opSeq = ++liveModeOpSeq, myPlaySeq = playSeq, myKey = s.station ? s.station.stationuuid || s.station.url : "";
+    if (!enabled) {
+      liveExitInFlightOpSeq = opSeq;
+      liveExitIntent = s.playState === "playing" || s.playState === "connecting" ? "initial-play" : s.playState === "paused" ? "initial-pause" : "none";
+    }
+    const stillValid = () => opSeq === liveModeOpSeq && myPlaySeq === playSeq && Boolean(useSettings.getState().value.timeshiftEnabled) === enabled;
+    try {
+      await useSettings.getState().update({ timeshiftEnabled: enabled });
+      if (!stillValid()) return;
+      const cur = get();
+      if (cur.mediaKind !== "radio" || !cur.station || (cur.station.stationuuid || cur.station.url) !== myKey) return;
+      if (enabled) {
+        if (liveEngineOwnsRadio && useLiveSubtitles.getState().state.active) return;
+        if (cur.playState === "playing" || cur.playState === "connecting") {
+          if (cur.station.stationuuid) await get().playStation(cur.station); else if (cur.station.url) await get().playURL(cur.station.url);
+        }
+        return;
+      }
+      if (useSettings.getState().value.liveSubtitleEnabled || useRecording.getState().state.active) return;
+      if (!liveEngineOwnsRadio && !useLiveSubtitles.getState().state.active) return;
+      if (liveExitIntent === "initial-play" && cur.playState === "paused") liveExitIntent = "initial-pause";
+      liveEngineOwnsRadio = false;
+      await useLiveSubtitles.getState().stop();
+      if (!stillValid()) return;
+      const after = get();
+      if (after.mediaKind !== "radio" || !after.station || (after.station.stationuuid || after.station.url) !== myKey) return;
+      const intent = liveExitIntent as LiveExitIntent;
+      if (intent === "play" || (intent === "initial-play" && after.playState !== "paused")) {
+        if (after.station.stationuuid) await get().playStation(after.station); else if (after.station.url) await get().playURL(after.station.url);
+      } else if (intent === "pause" || intent === "initial-pause" || after.playState === "paused") set({ playState: "paused", playbackError: "" });
+    } finally { if (liveExitInFlightOpSeq === opSeq) { liveExitInFlightOpSeq = 0; liveExitIntent = "none"; } }
+  },
+  seekLiveByMs: async (deltaMs: number) => {
+    const s = get();
+    if (s.mediaKind !== "radio" || !useLiveSubtitles.getState().state.active) return;
+    await useLiveSubtitles.getState().seekByMs(deltaMs);
+  },
+  jumpLiveToLive: async () => {
+    const s = get();
+    if (s.mediaKind !== "radio" || !useLiveSubtitles.getState().state.active) return;
+    await useLiveSubtitles.getState().jumpToLive();
+  },
+  startRadioRecording: async (mode = "now", preRollSecs = 0) => {
+    const s = get();
+    if (s.mediaKind !== "radio" || !s.station || s.sessionId <= 0) return;
+    const mySessionId = s.sessionId, myPlaySeq = playSeq;
+    const { volume, muted } = s;
+    useLiveSubtitles.getState().setVolume(volume, muted);
+    const st = await useRecording.getState().startRecording(mySessionId, mode, preRollSecs);
+    // Only claim a new takeoverOpSeq once the backend actually creates a temporary takeover,
+    // so a failed retry (st === null) never invalidates an earlier in-flight takeover's cleanup/confirm.
+    if (st?.temporaryLive) {
+      const takeoverRunId = st.takeoverRunId ?? 0;
+      if (get().sessionId !== mySessionId || playSeq !== myPlaySeq || get().mediaKind !== "radio") {
+        if (takeoverRunId > 0) void Service.cancelPendingTakeoverRecording?.(mySessionId, takeoverRunId).catch(() => {});
+        return;
+      }
+      const myTakeoverOp = ++takeoverOpSeq;
+      const isCurrentTakeover = () => {
+        const cur = get();
+        return cur.sessionId === mySessionId && playSeq === myPlaySeq && cur.mediaKind === "radio" && takeoverOpSeq === myTakeoverOp;
+      };
+      // Read live paused state RIGHT BEFORE stopping WebView (may have changed during pre-warm wait).
+      const wasPaused = get().playState === "paused";
+      // Phase 2 of two-phase takeover: stop WebView FIRST (avoiding dual audio), then release Go hold
+      // while preserving whether the user is currently paused or playing.
+      liveEngineOwnsRadio = true;
+      player.stop();
+      set({ sourceId: 1 });
+      try {
+        const confirmed = await Service.confirmLiveTakeover?.(mySessionId, takeoverRunId, wasPaused);
+        if (confirmed && isCurrentTakeover()) {
+          useLiveSubtitles.getState().applyStateEvent(confirmed);
+        }
+      } catch (e) {
+        // Re-verify session, playSeq, AND takeoverOpSeq before mutating playback ownership or WebView.
+        if (!isCurrentTakeover()) {
+          if (takeoverRunId > 0) void Service.cancelPendingTakeoverRecording?.(mySessionId, takeoverRunId).catch(() => {});
+          return;
+        }
+        // Check if backend actually confirmed before IPC failed so we never cause dual audio.
+        const snap = await Service.getLiveSubtitleSnapshot?.().catch(() => null);
+        if (!isCurrentTakeover()) {
+          if (takeoverRunId > 0) void Service.cancelPendingTakeoverRecording?.(mySessionId, takeoverRunId).catch(() => {});
+          return;
+        }
+        if (snap?.state?.active && snap.state.sessionId === mySessionId && !snap.state.pendingTakeover) {
+          useLiveSubtitles.getState().applySnapshot(snap);
+          return;
+        }
+        // Only restore WebView after backend positively confirms Go is NOT outputting audio
+        // AND no newer takeover request on this session has superseded this one.
+        const cancelStatus = takeoverRunId > 0
+          ? await Service.cancelPendingTakeoverRecording?.(mySessionId, takeoverRunId).catch(() => "unknown")
+          : "gone";
+        if (!isCurrentTakeover()) {
+          return;
+        }
+        if (cancelStatus === "confirmed") {
+          const latest = await Service.getLiveSubtitleSnapshot?.().catch(() => null);
+          if (latest && isCurrentTakeover()) useLiveSubtitles.getState().applySnapshot(latest);
+          return;
+        }
+        if (cancelStatus === "cancelled" || cancelStatus === "gone") {
+          const afterCancel = get();
+          liveEngineOwnsRadio = false;
+          if (!wasPaused && afterCancel.station && lastLivePlayInfo?.sessionId === mySessionId) {
+            set({ sourceId: 0 });
+            player.play({ ...lastLivePlayInfo, station: afterCancel.station });
+          } else {
+            set({ sourceId: 0 });
+          }
+        }
+        notifyError(e);
+      }
+    }
+  },
+  stopRadioRecording: async () => {
+    await useRecording.getState().stopRecording();
+  },
+  saveRadioClip: async (durationSecs = 30) => {
+    const s = get();
+    if (s.mediaKind !== "radio" || !s.station || s.sessionId <= 0) return;
+    await useRecording.getState().saveClip(s.sessionId, durationSecs);
   },
 
   setVolume: (volume) => {
@@ -981,10 +1135,19 @@ export const useRadio = create<RadioState>((set, get) => ({
     const restore = restoreSeq;
     usePodcast.getState().initListeners();
     useLiveSubtitles.getState().init();
+    useRecording.getState().init();
 
-    let prevLiveActive = false, prevLiveState = "";
+    let prevLiveActive = false, prevLiveState = "", prevOverflowNotice = 0;
     useLiveSubtitles.subscribe((live) => {
       const st = live.state;
+      if (st.pendingTakeover) return;
+      if (live.overflowNoticeAt > 0 && live.overflowNoticeAt !== prevOverflowNotice) {
+        prevOverflowNotice = live.overflowNoticeAt;
+        if (!isLiveAsrActive(st) && st.active) {
+          notifyInfo(m.timeshiftOverflowNotice());
+          useLiveSubtitles.getState().dismissOverflowNotice();
+        }
+      }
       if (st.active === prevLiveActive && st.state === prevLiveState) return;
       const wasActive = prevLiveActive;
       prevLiveActive = st.active; prevLiveState = st.state;
@@ -993,6 +1156,14 @@ export const useRadio = create<RadioState>((set, get) => ({
       if (!st.active) {
         if (wasActive && liveEngineOwnsRadio) {
           liveEngineOwnsRadio = false;
+          if (st.state === "failed" && st.error === "radio:timeshiftRequiresFfmpeg" && !useSettings.getState().value.liveSubtitleEnabled && lastLivePlayInfo && lastLivePlayInfo.sessionId === s.sessionId && s.station) {
+            const fallbackInfo = lastLivePlayInfo;
+            useLiveSubtitles.getState().clearLocal();
+            set({ sourceId: 0, playbackError: "", playState: "connecting" });
+            player.play({ ...fallbackInfo, station: s.station });
+            notifyInfo(m.timeshiftFallbackFfmpeg());
+            return;
+          }
           set(st.state === "failed" ? { playState: "failed", playbackError: st.error || "radio:errorDisconnected" } : { playState: "idle", playbackError: "" });
         }
         return;
@@ -1181,7 +1352,8 @@ export const useRadio = create<RadioState>((set, get) => ({
     } catch (e) { console.error("getStatus failed", e); notifyError(e); }
 
     const activeSource = get().source;
-    if (isPodcastSource(activeSource)) loadPodcastSource(activeSource, true);
+    if (activeSource === "recordings") void useRecording.getState().loadRecordings();
+    else if (isPodcastSource(activeSource)) loadPodcastSource(activeSource, true);
     else void get().refresh();
   },
 }));
