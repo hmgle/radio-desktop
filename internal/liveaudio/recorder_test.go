@@ -637,11 +637,17 @@ func TestWAVWriterBlockingSyncTimesOutAndPreservesPart(t *testing.T) {
 	}
 	ww := w.(*wavWriter)
 	unblockSync := make(chan struct{})
-	defer close(unblockSync)
 	ww.syncFn = func(*os.File) error {
 		<-unblockSync
 		return nil
 	}
+	defer func() {
+		close(unblockSync)
+		dl := time.Now().Add(2 * time.Second)
+		for isStagingPathTracked(ww.partPath) && time.Now().Before(dl) {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
 	if err := w.WriteStereoFloat32(makeSineStereo(0.5, 440)); err != nil {
 		t.Fatal(err)
 	}
@@ -718,6 +724,7 @@ func TestWAVWriterCommitLockTimeoutNeverCommitsLate(t *testing.T) {
 		t.Fatal(err)
 	}
 	ww := w.(*wavWriter)
+	ww.syncFn = func(*os.File) error { return nil }
 	if err := w.WriteStereoFloat32(makeSineStereo(0.5, 440)); err != nil {
 		t.Fatal(err)
 	}
@@ -777,13 +784,19 @@ func TestWAVWriterPostCASCommitBlockLeavesRecoverablePendingIndex(t *testing.T) 
 		t.Fatal(err)
 	}
 	ww := w.(*wavWriter)
+	ww.syncFn = func(*os.File) error { return nil }
 	if err := w.WriteStereoFloat32(makeSineStereo(0.5, 440)); err != nil {
 		t.Fatal(err)
 	}
 
-	// Inject a 450ms delay AFTER commitState CAS succeeds (exceeding FinishWithTimeout's 100ms + 250ms grace).
+	// Inject a post-CAS commit delay that exceeds FinishWithTimeout's timeout + 250ms grace.
+	// Use a 500ms timeout so slower filesystems (e.g. Windows NTFS FlushFileBuffers) reliably
+	// complete Sync + SHA-256 and enter testCommitHook before the timeout fires.
 	hookEntered := make(chan struct{})
 	releaseHook := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseHook) }) }
+	defer release()
 	testCommitHook = func() {
 		close(hookEntered)
 		<-releaseHook
@@ -792,26 +805,30 @@ func TestWAVWriterPostCASCommitBlockLeavesRecoverablePendingIndex(t *testing.T) 
 
 	finCh := make(chan error, 1)
 	go func() {
-		_, ferr := w.FinishWithTimeout(100 * time.Millisecond)
+		_, ferr := w.FinishWithTimeout(500 * time.Millisecond)
 		finCh <- ferr
 	}()
-	<-hookEntered
+	select {
+	case <-hookEntered:
+	case ferr := <-finCh:
+		t.Fatalf("FinishWithTimeout exited before entering post-CAS commit hook: %v", ferr)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for post-CAS commit hook")
+	}
 
 	// Wait until FinishWithTimeout returns ErrRecordingFinalizeSlow while Link/Rename is still blocked post-CAS.
 	select {
 	case ferr := <-finCh:
 		if !errors.Is(ferr, ErrRecordingFinalizeSlow) {
-			close(releaseHook)
-			t.Fatalf("expected ErrRecordingFinalizeSlow on >350ms post-CAS block, got %v", ferr)
+			t.Fatalf("expected ErrRecordingFinalizeSlow on post-CAS block, got %v", ferr)
 		}
-	case <-time.After(2 * time.Second):
-		close(releaseHook)
+	case <-time.After(5 * time.Second):
 		t.Fatal("FinishWithTimeout did not return within bounded grace")
 	}
 
 	// Release slow disk operation: background goroutine completes commit and writes CommittedPath to manifest!
-	close(releaseHook)
-	dl := time.Now().Add(2 * time.Second)
+	release()
+	dl := time.Now().Add(5 * time.Second)
 	for isStagingPathTracked(ww.partPath) {
 		if time.Now().After(dl) {
 			t.Fatal("background commit goroutine did not exit")
