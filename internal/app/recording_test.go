@@ -891,13 +891,57 @@ func TestCancelPendingTakeoverNeverStopsNewSessionAndWatchdogCleansUnconfirmed(t
 	if _, err := svc.ConfirmLiveTakeover(infoB.SessionID, stB.TakeoverRunID, false); err != nil {
 		t.Fatalf("ConfirmLiveTakeover B: %v", err)
 	}
-	if err := svc.CancelPendingTakeoverRecording(infoA.SessionID, stA.TakeoverRunID); err != nil {
-		t.Fatalf("CancelPendingTakeoverRecording stale A: %v", err)
+	// Stale cancel for session A must be "gone" and not touch B.
+	if status, err := svc.CancelPendingTakeoverRecording(infoA.SessionID, stA.TakeoverRunID); err != nil || status != "gone" {
+		t.Fatalf("CancelPendingTakeoverRecording stale A: status=%q err=%v", status, err)
+	}
+	// Cancel for ALREADY-CONFIRMED session B must return "confirmed" (no-op) and NOT stop B's recording!
+	if status, err := svc.CancelPendingTakeoverRecording(infoB.SessionID, stB.TakeoverRunID); err != nil || status != "confirmed" {
+		t.Fatalf("CancelPendingTakeoverRecording on confirmed B must return confirmed, got status=%q err=%v", status, err)
 	}
 	if !svc.hasActiveRecording() || svc.GetRecordingState().SessionID != infoB.SessionID {
-		t.Fatalf("stale cancel for session A must NOT stop session B recording: %+v", svc.GetRecordingState())
+		t.Fatalf("confirmed B recording must remain active: %+v", svc.GetRecordingState())
 	}
 	_, _ = svc.StopRadioRecording()
+
+	// 3. Concurrent Confirm vs Cancel on same (sessionID, runID): strictly mutually exclusive under -race.
+	infoC, err := svc.PlayURL("https://example.test/station-c.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stC, err := svc.StartRadioRecording(infoC.SessionID, "now", 0)
+	if err != nil || !stC.TemporaryLive {
+		t.Fatalf("StartRadioRecording C: st=%+v err=%v", stC, err)
+	}
+	var confirmErr error
+	var cancelStatus string
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, confirmErr = svc.ConfirmLiveTakeover(infoC.SessionID, stC.TakeoverRunID, false)
+	}()
+	go func() {
+		defer wg.Done()
+		cancelStatus, _ = svc.CancelPendingTakeoverRecording(infoC.SessionID, stC.TakeoverRunID)
+	}()
+	wg.Wait()
+	if confirmErr == nil {
+		if cancelStatus != "confirmed" {
+			t.Fatalf("when confirm wins, cancel must see confirmed, got %q", cancelStatus)
+		}
+		if !svc.hasActiveRecording() {
+			t.Fatalf("when confirm wins, recording must remain active")
+		}
+		_, _ = svc.StopRadioRecording()
+	} else {
+		if cancelStatus != "cancelled" {
+			t.Fatalf("when cancel wins, cancel must return cancelled, got %q (confirmErr=%v)", cancelStatus, confirmErr)
+		}
+		if svc.hasActiveRecording() || ctrl.snapshot().State.Active {
+			t.Fatalf("when cancel wins, both recording and held Go session must be stopped")
+		}
+	}
 }
 
 func TestHotEnableASRDuringConnectingAttachesSingleRecognizerAndSeekICYRestores(t *testing.T) {
@@ -1055,6 +1099,7 @@ func TestBeginShutdownBoundedOnHungWriter(t *testing.T) {
 	hw := &hungTestWriter{partPath: filepath.Join(t.TempDir(), "hung.wav.part"), unblock: make(chan struct{})}
 	rc := svc.ensureRecorder()
 	rc.diskFn = func(string) (uint64, error) { return 10 << 30, nil }
+	rc.shutdownTimeout = 250 * time.Millisecond
 	rc.writerFn = func(_ context.Context, _, _, _ string, _ liveaudio.AudioMetadata, _ time.Time) (liveaudio.RecordingWriter, error) {
 		return hw, nil
 	}
@@ -1062,15 +1107,14 @@ func TestBeginShutdownBoundedOnHungWriter(t *testing.T) {
 	if _, err := svc.StartRadioRecording(info.SessionID, "now", 0); err != nil {
 		t.Fatal(err)
 	}
-	// Trigger shutdown with a short bounded timeout via stopForShutdown (same path as BeginShutdown).
+	// Time the FULL BeginShutdown(svc) path end-to-end on a hung encoder.
 	start := time.Now()
-	rc.stopForShutdown(250 * time.Millisecond)
+	BeginShutdown(svc)
 	elapsed := time.Since(start)
-	if elapsed > 1500*time.Millisecond {
-		t.Fatalf("stopForShutdown hung too long on stuck writer: %v", elapsed)
+	if elapsed > 2*time.Second {
+		t.Fatalf("BeginShutdown hung too long on stuck writer: %v", elapsed)
 	}
 	if !hw.terminated.Load() {
-		t.Fatalf("expected ForceTerminateKeepPart to be invoked on hung writer")
+		t.Fatalf("expected ForceTerminateKeepPart to be invoked during BeginShutdown")
 	}
-	BeginShutdown(svc)
 }

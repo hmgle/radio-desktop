@@ -78,23 +78,36 @@ type RecordingRecoveryResult struct {
 }
 
 type recordingTask struct {
-	gen           uint64
-	sessionID     uint64
-	stationName   string
+	gen         uint64
+	sessionID   uint64
+	stationName string
+	cancelStart context.CancelFunc
+	stopping    atomic.Bool
+	done        chan struct{}
+	doneOnce    sync.Once
+
+	mu            sync.Mutex
 	tookOver      bool
 	takeoverRunID uint64
-	cancelStart   context.CancelFunc
-	stopping      atomic.Bool
-	done          chan struct{}
-	doneOnce      sync.Once
+	rec           *liveaudio.LiveRecorder
+	partPath      string
+	ringGen       uint64
+	result        RecordingResult
+	resultErr     error
+	finishedOK    bool
+}
 
-	mu         sync.Mutex
-	rec        *liveaudio.LiveRecorder
-	partPath   string
-	ringGen    uint64
-	result     RecordingResult
-	resultErr  error
-	finishedOK bool
+func (t *recordingTask) setTakeover(runID uint64) {
+	t.mu.Lock()
+	t.tookOver = true
+	t.takeoverRunID = runID
+	t.mu.Unlock()
+}
+
+func (t *recordingTask) takeoverInfo() (bool, uint64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.tookOver, t.takeoverRunID
 }
 
 func (t *recordingTask) finishDone() {
@@ -136,16 +149,17 @@ func (t *recordingTask) forceTerminateKeepPart() {
 }
 
 type recordingController struct {
-	svc            *Service
-	mu             sync.Mutex
-	state          RecordingState
-	recGen         uint64
-	task           *recordingTask
-	shuttingDown   atomic.Bool
-	confirmTimeout time.Duration
-	stateHook      func(RecordingState)
-	diskFn         func(dir string) (uint64, error)
-	writerFn       func(ctx context.Context, dir, stationName, ffmpegPath string, meta liveaudio.AudioMetadata, now time.Time) (liveaudio.RecordingWriter, error)
+	svc             *Service
+	mu              sync.Mutex
+	state           RecordingState
+	recGen          uint64
+	task            *recordingTask
+	shuttingDown    atomic.Bool
+	confirmTimeout  time.Duration
+	shutdownTimeout time.Duration
+	stateHook       func(RecordingState)
+	diskFn          func(dir string) (uint64, error)
+	writerFn        func(ctx context.Context, dir, stationName, ffmpegPath string, meta liveaudio.AudioMetadata, now time.Time) (liveaudio.RecordingWriter, error)
 }
 
 func newRecordingController(svc *Service) *recordingController {
@@ -218,10 +232,10 @@ func (s *Service) StopRadioRecording() (RecordingResult, error) {
 	return s.ensureRecorder().stopMatchingSession(0, 15*time.Second)
 }
 
-// CancelPendingTakeoverRecording cancels ONLY the specific temporary takeover recording
-// matching (sessionID, takeoverRunID), preventing late frontend errors from ever stopping
-// a newer session's recording.
-func (s *Service) CancelPendingTakeoverRecording(sessionID uint64, takeoverRunID uint64) error {
+// CancelPendingTakeoverRecording atomically cancels ONLY an unconfirmed temporary takeover
+// matching (sessionID, takeoverRunID). Returns "confirmed" (no-op) if takeover was already
+// confirmed, "cancelled" if the pending takeover was aborted, or "gone" if no longer active.
+func (s *Service) CancelPendingTakeoverRecording(sessionID uint64, takeoverRunID uint64) (string, error) {
 	return s.ensureRecorder().cancelPendingTakeover(sessionID, takeoverRunID)
 }
 
@@ -376,12 +390,16 @@ func (rc *recordingController) stopForShutdown(timeout time.Duration) {
 	rc.shuttingDown.Store(true)
 	rc.mu.Lock()
 	task := rc.task
+	overrideTimeout := rc.shutdownTimeout
 	rc.mu.Unlock()
 	if task == nil {
 		return
 	}
 	if timeout <= 0 {
 		timeout = 5 * time.Second
+	}
+	if overrideTimeout > 0 && overrideTimeout < timeout {
+		timeout = overrideTimeout
 	}
 	deadline := time.Now().Add(timeout)
 	task.requestStopWithDeadline(deadline)
@@ -549,8 +567,8 @@ func (rc *recordingController) start(expectedSessionID uint64, mode string, preR
 		rc.mu.Unlock()
 		// Clean up only the unconfirmed pending takeover session BEFORE closing task.done
 		// without touching WebView playback state, Now Playing, or re-entering stopRecordingForSession.
-		if task.tookOver {
-			ctrl.abortPendingTakeover(targetSID, task.takeoverRunID)
+		if tookOver, runID := task.takeoverInfo(); tookOver {
+			ctrl.abortPendingTakeover(targetSID, runID)
 		}
 		task.mu.Lock()
 		task.resultErr = err
@@ -574,8 +592,7 @@ func (rc *recordingController) start(expectedSessionID uint64, mode string, preR
 		if err != nil {
 			return failStart(err, nil)
 		}
-		task.tookOver = true
-		task.takeoverRunID = runID
+		task.setTakeover(runID)
 		mode = "now"
 		preRollSecs = 0
 	}
@@ -737,22 +754,27 @@ func (rc *recordingController) start(expectedSessionID uint64, mode string, preR
 	task.ringGen = attachRingGen
 	task.mu.Unlock()
 
-	// If a reconnect produced an even newer ring right as StartLiveRecorder launched, attach it now.
+	// If a reconnect produced an even newer ring right as StartLiveRecorder launched, attach it monotonically.
 	if _, _, _, newestRG, newestRing, _, ok := ctrl.activeMediaHandle(targetSID); ok && newestRing != nil && newestRG > attachRingGen {
+		shouldAttach := false
 		task.mu.Lock()
 		if newestRG > task.ringGen {
 			task.ringGen = newestRG
+			shouldAttach = true
 		}
 		task.mu.Unlock()
-		rec.AttachRing(newestRing)
+		if shouldAttach {
+			rec.AttachRing(newestRing)
+		}
 	}
 
 	// If a stop/shutdown raced right before rec was attached to task, immediately trigger stop now
 	// and release any unconfirmed pending takeover so no held Go session can leak.
+	tookOver, takeoverRunID := task.takeoverInfo()
 	if task.stopping.Load() || rc.shuttingDown.Load() {
 		rec.RequestStop()
-		if task.tookOver {
-			ctrl.abortPendingTakeover(targetSID, task.takeoverRunID)
+		if tookOver {
+			ctrl.abortPendingTakeover(targetSID, takeoverRunID)
 		}
 		return rc.snapshot(), context.Canceled
 	}
@@ -771,15 +793,15 @@ func (rc *recordingController) start(expectedSessionID uint64, mode string, preR
 			Format:        writer.Format(),
 			DurationMs:    0, // updated from confirmed Writer.FramesWritten() via OnProgress
 			HadGap:        initialHadGap,
-			TemporaryLive: task.tookOver,
-			TakeoverRunID: task.takeoverRunID,
+			TemporaryLive: tookOver,
+			TakeoverRunID: takeoverRunID,
 		}
 		rc.emitStateLocked()
 	}
 	st := rc.state
 	confirmDur := rc.confirmTimeout
 	rc.mu.Unlock()
-	if task.tookOver {
+	if tookOver {
 		if confirmDur <= 0 {
 			confirmDur = recordingConfirmTimeout
 		}
@@ -792,12 +814,12 @@ func (rc *recordingController) start(expectedSessionID uint64, mode string, preR
 			case <-rc.svc.ctx.Done():
 				return
 			case <-timer.C:
-				if ctrl.isPendingTakeover(sid, runID) {
-					log.Printf("recording pending takeover (session=%d run=%d) unconfirmed after %s; aborting", sid, runID, wait)
-					_ = rc.cancelPendingTakeover(sid, runID)
+				// Atomically cancel ONLY if still unconfirmed (no TOCTOU against ConfirmLiveTakeover).
+				if status, _ := rc.cancelPendingTakeover(sid, runID); status == "cancelled" {
+					log.Printf("recording pending takeover (session=%d run=%d) unconfirmed after %s; aborted", sid, runID, wait)
 				}
 			}
-		}(targetSID, task.takeoverRunID, task, confirmDur)
+		}(targetSID, takeoverRunID, task, confirmDur)
 	}
 	rc.notifyPower()
 	return st, nil
@@ -805,8 +827,8 @@ func (rc *recordingController) start(expectedSessionID uint64, mode string, preR
 
 func (rc *recordingController) onRecorderFinished(task *recordingTask, res liveaudio.RecorderResult) {
 	// If recording used a temporary takeover that was never confirmed by the frontend, tear it down now.
-	if task.tookOver {
-		rc.svc.ensureLiveSubtitles().abortPendingTakeover(task.sessionID, task.takeoverRunID)
+	if tookOver, runID := task.takeoverInfo(); tookOver {
+		rc.svc.ensureLiveSubtitles().abortPendingTakeover(task.sessionID, runID)
 	}
 
 	var savedItem *model.LocalAudioItem
@@ -883,15 +905,28 @@ func (rc *recordingController) onRecorderFinished(task *recordingTask, res livea
 	rc.notifyPower()
 }
 
-func (rc *recordingController) cancelPendingTakeover(sessionID, takeoverRunID uint64) error {
+func (rc *recordingController) cancelPendingTakeover(sessionID, takeoverRunID uint64) (string, error) {
 	if sessionID == 0 || takeoverRunID == 0 {
-		return nil
+		return "gone", nil
 	}
+	// Atomically check/cancel takeover on the single authority (serialized under lifecycleMu with confirmTakeover).
+	// If already confirmed, NEVER stop the active recording!
+	status := rc.svc.ensureLiveSubtitles().abortPendingTakeoverWithStatus(sessionID, takeoverRunID)
+	if status == "confirmed" {
+		return "confirmed", nil
+	}
+
 	rc.mu.Lock()
 	task := rc.task
-	if task == nil || task.sessionID != sessionID || !task.tookOver || task.takeoverRunID != takeoverRunID {
+	matched := false
+	if task != nil && task.sessionID == sessionID {
+		if tookOver, runID := task.takeoverInfo(); tookOver && runID == takeoverRunID {
+			matched = true
+		}
+	}
+	if !matched {
 		rc.mu.Unlock()
-		return nil
+		return status, nil
 	}
 	if rc.state.Status == recordingStateRecording {
 		rc.state.Revision++
@@ -913,8 +948,7 @@ func (rc *recordingController) cancelPendingTakeover(sessionID, takeoverRunID ui
 		case <-time.After(300 * time.Millisecond):
 		}
 	}
-	rc.svc.ensureLiveSubtitles().abortPendingTakeover(sessionID, takeoverRunID)
-	return nil
+	return status, nil
 }
 
 func (rc *recordingController) stopMatchingSession(sessionID uint64, timeout time.Duration) (RecordingResult, error) {

@@ -399,19 +399,27 @@ func (c *liveSubtitleController) isPendingTakeover(expectedSessionID, expectedRu
 	return c.active && c.holdOutput && c.state.SessionID == expectedSessionID && c.runID == expectedRunID
 }
 
-// abortPendingTakeover tears down an unconfirmed HoldOutput Go session without affecting
-// WebView playback, Service.playbackState, Now Playing, or recording state.
-func (c *liveSubtitleController) abortPendingTakeover(expectedSessionID, expectedRunID uint64) bool {
+// abortPendingTakeoverWithStatus atomically transitions a pending HoldOutput takeover session
+// to cancelled under lifecycleMu (mutually exclusive with confirmTakeover).
+// Returns:
+//   - "confirmed" if this (sessionID, runID) was already confirmed (strict no-op; never stops it),
+//   - "cancelled" if this call tore down the pending held session without disturbing WebView,
+//   - "gone" if no active session matches (sessionID, runID).
+func (c *liveSubtitleController) abortPendingTakeoverWithStatus(expectedSessionID, expectedRunID uint64) string {
 	if expectedSessionID == 0 || expectedRunID == 0 {
-		return false
+		return "gone"
 	}
 	c.lifecycleMu.Lock()
 	defer c.lifecycleMu.Unlock()
 
 	c.mu.Lock()
+	if c.active && !c.holdOutput && c.state.SessionID == expectedSessionID && c.runID == expectedRunID {
+		c.mu.Unlock()
+		return "confirmed"
+	}
 	if !c.active || !c.holdOutput || c.state.SessionID != expectedSessionID || c.runID != expectedRunID {
 		c.mu.Unlock()
-		return false
+		return "gone"
 	}
 	cancel, done, asrCancel, asrDone := c.cancel, c.doneCh, c.asrCancel, c.asrDone
 	c.cancel, c.sessionCtx, c.doneCh, c.asrCancel, c.asrDone = nil, nil, nil, nil, nil
@@ -436,7 +444,11 @@ func (c *liveSubtitleController) abortPendingTakeover(expectedSessionID, expecte
 		<-done
 	}
 	c.svc.ensureSubtitles().setLiveActive(false)
-	return true
+	return "cancelled"
+}
+
+func (c *liveSubtitleController) abortPendingTakeover(expectedSessionID, expectedRunID uint64) bool {
+	return c.abortPendingTakeoverWithStatus(expectedSessionID, expectedRunID) == "cancelled"
 }
 
 func (c *liveSubtitleController) confirmTakeover(expectedSessionID, expectedRunID uint64, paused bool) (LiveSubtitleState, error) {
