@@ -171,6 +171,7 @@ export interface LocalAudioItem {
   id: string;
   fileName: string;
   title: string;
+  origin?: string;
   mime?: string;
   sizeBytes: number;
   mtimeNs: number;
@@ -668,6 +669,34 @@ export interface RadioLibraryChange {
   stationUuid?: string;
 }
 
+export interface RecordingResult {
+  item?: LocalAudioItem;
+  path?: string;
+  format?: string;
+  durationMs: number;
+  sizeBytes: number;
+  hadGap?: boolean;
+  warning?: string;
+}
+
+export interface RecordingState {
+  revision: number;
+  active: boolean;
+  status: string;
+  sessionId: number;
+  stationUuid: string;
+  stationName: string;
+  format?: string;
+  durationMs: number;
+  bytes: number;
+  hadGap?: boolean;
+  warning?: string;
+  error?: string;
+  lastItemId?: string;
+  lastPath?: string;
+  temporaryLive?: boolean;
+}
+
 export interface SearchRequest {
   query: string;
   country: string;
@@ -732,6 +761,7 @@ export interface Settings {
   liveSubtitleModel: string;
   timeshiftEnabled: boolean;
   timeshiftBufferSecs: number;
+  recordingDir: string;
 }
 
 export interface SettingsPatch {
@@ -780,6 +810,7 @@ export interface SettingsPatch {
   liveSubtitleModel?: string;
   timeshiftEnabled?: boolean;
   timeshiftBufferSecs?: number;
+  recordingDir?: string;
 }
 
 export interface SleepTimer {
@@ -979,6 +1010,7 @@ export const Service = {
   getLiveSubtitleSnapshot: bind<[], LiveSubtitleSnapshot>("Service.GetLiveSubtitleSnapshot", () => []),
   getLocalControlSetup: bind<[], LocalControlSetup | null>("Service.GetLocalControlSetup", () => []),
   getPlayInfo: bind<[string], PlayInfo>("Service.GetPlayInfo", (uuid: string) => [uuid]),
+  getRecordingState: bind<[], RecordingState>("Service.GetRecordingState", () => []),
   getSettings: bind<[], Settings>("Service.GetSettings", () => []),
   getSleepTimer: bind<[], SleepTimer>("Service.GetSleepTimer", () => []),
   getStation: bind<[string], Station>("Service.GetStation", (uuid: string) => [uuid]),
@@ -1066,6 +1098,9 @@ export const Service = {
   podcastUpdateShowSettings: bind<[string, PodcastShowSettings], PodcastShowSettings>("Service.PodcastUpdateShowSettings", (feedID: string, cfg: PodcastShowSettings) => [feedID, cfg]),
   previewStationSource: bind<[string], StationSourcePreview>("Service.PreviewStationSource", (rawURL: string) => [rawURL]),
   publishCaptionFrame: bind<[CaptionFrame], void>("Service.PublishCaptionFrame", (frame: CaptionFrame) => [frame]),
+  recordingRemove: bind<[string, boolean], void>("Service.RecordingRemove", (itemID: string, deleteFile: boolean) => [itemID, deleteFile]),
+  recordingsList: bind<[string, string, string], LocalAudioItem[]>("Service.RecordingsList", (query: string, status: string, sortBy: string) => [query, status, sortBy]),
+  recoverRecordings: bind<[], LocalAudioItem[]>("Service.RecoverRecordings", () => []),
   refreshStationSource: bind<[string], StationSource>("Service.RefreshStationSource", (sourceID: string) => [sourceID]),
   registerDeepLinkHandler: bind<[], DeepLinkRegistrationStatus>("Service.RegisterDeepLinkHandler", () => []),
   removeCustomStation: bind<[string], void>("Service.RemoveCustomStation", (uuid: string) => [uuid]),
@@ -1078,9 +1113,11 @@ export const Service = {
   resolveDeepLink: bind<[string], DeepLinkTarget>("Service.ResolveDeepLink", (raw: string) => [raw]),
   resolvePlaybackFallback: bind<[number, number], PlaybackFallback>("Service.ResolvePlaybackFallback", (sessionID: number, candidate: number) => [sessionID, candidate]),
   respondControlRequest: bind<[ControlFrontendResponse], void>("Service.RespondControlRequest", (resp: ControlFrontendResponse) => [resp]),
+  saveRadioClip: bind<[number, number], RecordingResult>("Service.SaveRadioClip", (sessionID: number, durationSecs: number) => [sessionID, durationSecs]),
   search: bind<[SearchRequest], SearchResult>("Service.Search", (req: SearchRequest) => [req]),
   seekLivePlaybackByMs: bind<[number, number], LiveSubtitleState>("Service.SeekLivePlaybackByMs", (sessionID: number, deltaMs: number) => [sessionID, deltaMs]),
   seekLivePlaybackToMs: bind<[number, number], LiveSubtitleState>("Service.SeekLivePlaybackToMs", (sessionID: number, targetMs: number) => [sessionID, targetMs]),
+  selectRecordingDirDialog: bind<[], string>("Service.SelectRecordingDirDialog", () => []),
   setCaptionOverlayInputRegion: bind<[OverlayRect], void>("Service.SetCaptionOverlayInputRegion", (rect: OverlayRect) => [rect]),
   setControlFrontendReady: bind<[boolean], void>("Service.SetControlFrontendReady", (ready: boolean) => [ready]),
   setFullScreen: bind<[boolean], void>("Service.SetFullScreen", (on: boolean) => [on]),
@@ -1105,7 +1142,9 @@ export const Service = {
   speechVerifyModel: bind<[string], void>("Service.SpeechVerifyModel", (modelID: string) => [modelID]),
   startLiveSubtitlePlayback: bind<[number], LiveSubtitleSnapshot>("Service.StartLiveSubtitlePlayback", (sessionID: number) => [sessionID]),
   startLiveTimeshiftPlayback: bind<[number], LiveSubtitleSnapshot>("Service.StartLiveTimeshiftPlayback", (sessionID: number) => [sessionID]),
+  startRadioRecording: bind<[number, string, number], RecordingState>("Service.StartRadioRecording", (sessionID: number, mode: string, preRollSecs: number) => [sessionID, mode, preRollSecs]),
   stopLiveSubtitlePlayback: bind<[number], void>("Service.StopLiveSubtitlePlayback", (sessionID: number) => [sessionID]),
+  stopRadioRecording: bind<[], RecordingResult>("Service.StopRadioRecording", () => []),
   storageCleanup: bind<[string], StorageCleanupResult>("Service.StorageCleanup", (rule: string) => [rule]),
   storageGetSummary: bind<[], StorageSummary>("Service.StorageGetSummary", () => []),
   subscribeStationSource: bind<[string, string, boolean], StationSource>("Service.SubscribeStationSource", (name: string, rawURL: string, autoRefresh: boolean) => [name, rawURL, autoRefresh]),
@@ -1145,6 +1184,7 @@ export const events = {
   podcastEpisodesMarked: event<PodcastEpisodesMarked>("podcastEpisodesMarked"),
   podcastChanged: event<string>("podcastChanged"),
   podcastDownloadProgress: event<DownloadProgressEvent>("podcastDownloadProgress"),
+  recordingState: event<RecordingState>("recordingState"),
   icyMeta: event<PlaybackMeta>("icyMeta"),
   syncStarted: event<boolean>("syncStarted"),
   radioLibraryChanged: event<RadioLibraryChange>("radioLibraryChanged"),

@@ -135,6 +135,8 @@ type Service struct {
 	speechMgr                                             *speech.Manager
 	subtitles                                             *subtitleController
 	liveSubtitles                                         *liveSubtitleController
+	recorder                                              *recordingController
+	recordingDirOverride                                  string
 	translateMgr                                          *translate.Manager
 	translation                                           *translationController
 	browseCache                                           map[string]podcastBrowseCacheEntry
@@ -267,6 +269,16 @@ func BeginShutdown(s *Service) {
 		return
 	}
 	s.closing = true
+	rec := s.recorder
+	s.mu.Unlock()
+
+	// Finalize any active recording BEFORE cancelling the global context so the encoder
+	// can flush buffered PCM and commit the finalized file atomically.
+	if rec != nil {
+		rec.stopForShutdown(5 * time.Second)
+	}
+
+	s.mu.Lock()
 	s.cancel()
 	sub, live, tr := s.subtitles, s.liveSubtitles, s.translation
 	s.mu.Unlock()

@@ -47,7 +47,7 @@ func ShouldKeepRunning(s *Service) bool {
 	s.mu.Lock()
 	closing, syncing, mgr, sub, tr := s.closing, s.syncing, s.podcastMgr, s.subtitles, s.translation
 	s.mu.Unlock()
-	return !closing && (syncing || (mgr != nil && mgr.ActiveDownloadCount() > 0) || sub.hasActiveWork() || tr.hasActiveWork() || PlayingNow(s))
+	return !closing && (syncing || (mgr != nil && mgr.ActiveDownloadCount() > 0) || sub.hasActiveWork() || tr.hasActiveWork() || s.hasActiveRecording() || PlayingNow(s))
 }
 func (s *Service) powerChanged() { callIf(s.OnPowerStateChange) }
 func (s *Service) SetZenKeepAwake(active bool) {

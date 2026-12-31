@@ -64,6 +64,7 @@ type Settings struct {
 	LiveSubtitleModel            string  `json:"liveSubtitleModel"`
 	TimeshiftEnabled             bool    `json:"timeshiftEnabled"`
 	TimeshiftBufferSecs          int     `json:"timeshiftBufferSecs"`
+	RecordingDir                 string  `json:"recordingDir"`
 }
 
 type SettingsPatch = model.SettingsPatch
@@ -143,7 +144,7 @@ func loadSettings(st *store.Store) Settings {
 func inRange(v, lo, hi int) bool { return v >= lo && v <= hi }
 
 func (v Settings) validate() error {
-	for _, path := range []string{v.PodcastDownloadDir, v.SubtitleUvPath, v.SubtitleFfmpegPath} {
+	for _, path := range []string{v.PodcastDownloadDir, v.SubtitleUvPath, v.SubtitleFfmpegPath, v.RecordingDir} {
 		if strings.ContainsRune(path, 0) {
 			return errInvalidSettings
 		}
@@ -192,7 +193,7 @@ var settingsPatchFields = func() []settingsFieldMap {
 		"SubtitleVADProfile": speech.DefaultVADProfile, "SubtitleModelMirror": "", "SubtitleUvPath": "uv", "SubtitleFfmpegPath": "ffmpeg",
 		"SubtitleFontFamily": "", "SubtitleTranslationMode": translate.ModeOff, "SubtitleTranslationDirection": translate.DirectionAuto,
 		"TranslationModelMirror": "", "CaptionOverlayBackground": "", "CaptionOverlayLines": "",
-		"CaptionOverlayToggleShortcut": "", "CaptionOverlayLockShortcut": "", "LiveSubtitleModel": "",
+		"CaptionOverlayToggleShortcut": "", "CaptionOverlayLockShortcut": "", "LiveSubtitleModel": "", "RecordingDir": "",
 	}
 	out := make([]settingsFieldMap, 0, pt.NumField())
 	for i := 0; i < pt.NumField(); i++ {

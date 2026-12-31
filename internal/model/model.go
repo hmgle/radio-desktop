@@ -170,11 +170,17 @@ type StationSourcePreview struct {
 	ExistingSource *StationSource `json:"existingSource,omitempty"`
 }
 
+const (
+	LocalAudioOriginImported  = "imported"
+	LocalAudioOriginRecording = "recording"
+)
+
 type LocalAudioItem struct {
 	ID                 string `json:"id"`
 	FilePath           string `json:"-"`
 	FileName           string `json:"fileName"`
 	Title              string `json:"title"`
+	Origin             string `json:"origin,omitempty"`
 	Mime               string `json:"mime,omitempty"`
 	SizeBytes          int64  `json:"sizeBytes"`
 	MtimeNs            int64  `json:"mtimeNs"`
@@ -263,4 +269,5 @@ type SettingsPatch struct {
 	LiveSubtitleModel            *string  `json:"liveSubtitleModel,omitempty"`
 	TimeshiftEnabled             *bool    `json:"timeshiftEnabled,omitempty"`
 	TimeshiftBufferSecs          *int     `json:"timeshiftBufferSecs,omitempty"`
+	RecordingDir                 *string  `json:"recordingDir,omitempty"`
 }

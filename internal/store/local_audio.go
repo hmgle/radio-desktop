@@ -15,8 +15,8 @@ import (
 const (
 	schemaV6 = `CREATE TABLE IF NOT EXISTS local_audio_items (id TEXT PRIMARY KEY, file_path TEXT NOT NULL UNIQUE, file_name TEXT NOT NULL, title TEXT NOT NULL, title_lower TEXT NOT NULL DEFAULT '', mime TEXT NOT NULL DEFAULT '', size_bytes INTEGER NOT NULL DEFAULT 0, mtime_ns INTEGER NOT NULL DEFAULT 0, duration_ms INTEGER NOT NULL DEFAULT 0, added_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_local_audio_added ON local_audio_items(added_at DESC, id ASC);`
-	localAudioSelectCols = `SELECT l.id, l.file_path, l.file_name, l.title, l.mime, l.size_bytes, l.mtime_ns, l.duration_ms, l.added_at, p.position_ms, p.duration_ms, p.completed, p.updated_at FROM local_audio_items l LEFT JOIN podcast_progress p ON p.episode_id = l.id`
-	localAudioInsertSQL  = `INSERT INTO local_audio_items(id, file_path, file_name, title, title_lower, mime, size_bytes, mtime_ns, duration_ms, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)`
+	localAudioSelectCols = `SELECT l.id, l.file_path, l.file_name, l.title, l.origin, l.mime, l.size_bytes, l.mtime_ns, l.duration_ms, l.added_at, p.position_ms, p.duration_ms, p.completed, p.updated_at FROM local_audio_items l LEFT JOIN podcast_progress p ON p.episode_id = l.id`
+	localAudioInsertSQL  = `INSERT INTO local_audio_items(id, file_path, file_name, title, title_lower, origin, mime, size_bytes, mtime_ns, duration_ms, added_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`
 )
 
 var (
@@ -32,6 +32,12 @@ func resetLocalAudioProgressTx(tx *sql.Tx, id string, durationMs int64) error {
 	_, err := tx.Exec("UPDATE podcast_progress SET duration_ms = 0, completed = 0, position_ms = CASE WHEN ? > 0 AND position_ms >= ? THEN 0 ELSE position_ms END WHERE episode_id = ?", durationMs, durationMs, id)
 	return err
 }
+func normalizeLocalAudioOrigin(origin string) string {
+	if strings.TrimSpace(origin) == model.LocalAudioOriginRecording {
+		return model.LocalAudioOriginRecording
+	}
+	return model.LocalAudioOriginImported
+}
 func prepareLocalAudioInsert(item *model.LocalAudioItem) []any {
 	if item.ID == "" || !model.IsLocalAudioID(item.ID) {
 		item.ID = model.LocalAudioIDPrefix + uuid.NewString()
@@ -39,13 +45,15 @@ func prepareLocalAudioInsert(item *model.LocalAudioItem) []any {
 	if item.AddedAt == "" {
 		item.AddedAt = nowRFC3339()
 	}
-	return []any{item.ID, item.FilePath, item.FileName, item.Title, strings.ToLower(strings.TrimSpace(item.Title)), item.Mime, item.SizeBytes, item.MtimeNs, item.DurationMs, item.AddedAt}
+	item.Origin = normalizeLocalAudioOrigin(item.Origin)
+	return []any{item.ID, item.FilePath, item.FileName, item.Title, strings.ToLower(strings.TrimSpace(item.Title)), item.Origin, item.Mime, item.SizeBytes, item.MtimeNs, item.DurationMs, item.AddedAt}
 }
 func scanLocalAudio(sc sqlScanner) (model.LocalAudioItem, error) {
 	var it model.LocalAudioItem
 	var posMs, obsDurMs, completed sql.NullInt64
 	var updatedAt sql.NullString
-	err := sc.Scan(&it.ID, &it.FilePath, &it.FileName, &it.Title, &it.Mime, &it.SizeBytes, &it.MtimeNs, &it.DurationMs, &it.AddedAt, &posMs, &obsDurMs, &completed, &updatedAt)
+	err := sc.Scan(&it.ID, &it.FilePath, &it.FileName, &it.Title, &it.Origin, &it.Mime, &it.SizeBytes, &it.MtimeNs, &it.DurationMs, &it.AddedAt, &posMs, &obsDurMs, &completed, &updatedAt)
+	it.Origin = normalizeLocalAudioOrigin(it.Origin)
 	it.PositionMs, it.ObservedDurationMs, it.Completed, it.UpdatedAt = posMs.Int64, obsDurMs.Int64, completed.Valid && completed.Int64 != 0, updatedAt.String
 	return it, err
 }
@@ -110,8 +118,14 @@ func (s *Store) InsertOrGetLocalAudio(item model.LocalAudioItem) (model.LocalAud
 	return got, created, err
 }
 func (s *Store) ListLocalAudio(ctx context.Context, query, status, sortBy string) ([]model.LocalAudioItem, error) {
+	return s.ListLocalAudioByOrigin(ctx, model.LocalAudioOriginImported, query, status, sortBy)
+}
+func (s *Store) ListLocalAudioByOrigin(ctx context.Context, origin, query, status, sortBy string) ([]model.LocalAudioItem, error) {
 	var clauses []string
 	var args []any
+	if o := strings.TrimSpace(origin); o != "" {
+		clauses, args = append(clauses, "l.origin = ?"), append(args, o)
+	}
 	if q := strings.ToLower(strings.TrimSpace(query)); q != "" {
 		clauses, args = append(clauses, "(instr(l.title_lower, ?) > 0 OR instr(lower(l.file_name), ?) > 0)"), append(args, q, q)
 	}
