@@ -8,7 +8,7 @@ import { messages as m } from "../../locales";
 import type { PodcastTranscriptCue } from "../../mygo";
 import { useSettings } from "../../settings";
 import { useRadio } from "../../store";
-import { readLiveClock, useLiveSubtitles } from "../../stores/liveSubtitles";
+import { isLiveAsrActive, readLiveClock, useLiveSubtitles } from "../../stores/liveSubtitles";
 import { usePlaybackTime } from "../../stores/playbackTime";
 import { usePodcast } from "../../stores/podcast";
 import { getSubtitleIndex, isSpeechSetupError, normalizeTranslationMode, subtitleTextStyle, type TranslationDisplayMode } from "../../utils/subtitles";
@@ -119,7 +119,7 @@ function LiveRadioSubtitleBar() {
 export function PodcastSubtitleBar() {
   const showBar = useSettings((s) => s.value.subtitleShowBar);
   const { mediaKind, episodeId } = useRadio(useShallow((s) => ({ mediaKind: s.mediaKind, episodeId: s.mediaKind === "podcast" && s.episode && !s.podcastEphemeral ? s.episode.id : "" })));
-  const liveActive = useLiveSubtitles((s) => s.state.active);
+  const liveActive = useLiveSubtitles((s) => isLiveAsrActive(s.state));
   if (!showBar) return null;
   if (mediaKind === "radio" && liveActive) return <LiveRadioSubtitleBar />;
   return episodeId ? <VodPodcastSubtitleBar episodeId={episodeId} /> : null;

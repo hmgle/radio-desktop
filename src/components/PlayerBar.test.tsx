@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest";
 import { PlayerBar } from "./PlayerBar";
 import { useRadio } from "../store";
+import { EMPTY_LIVE_STATE, useLiveSubtitles } from "../stores/liveSubtitles";
 import { usePlaybackTime } from "../stores/playbackTime";
 import { player } from "../player";
 import type { Station } from "../mygo";
@@ -90,4 +91,35 @@ it("maps dragging the mini scrubber to the rightmost integer step onto the exact
   fireEvent.change(slider, { target: { value: "600" } });
   fireEvent.mouseUp(slider);
   expect(seekPodcast).toHaveBeenCalledExactlyOnceWith(600.4);
+});
+
+it("shows live radio timeshift rewind, forward, and jump-to-live controls when active", () => {
+  const station = { stationuuid: "ts-1", name: "Timeshift FM" } as Station;
+  const seekLiveByMs = vi.fn().mockResolvedValue(undefined);
+  const jumpLiveToLive = vi.fn().mockResolvedValue(undefined);
+  useRadio.setState({ mediaKind: "radio", station, episode: null, playState: "playing", sessionId: 9, seekLiveByMs, jumpLiveToLive });
+  useLiveSubtitles.setState({
+    state: {
+      ...EMPTY_LIVE_STATE,
+      revision: 2,
+      sessionId: 9,
+      active: true,
+      asrEnabled: false,
+      timeshiftEnabled: true,
+      state: "playing",
+      targetDelayMs: 2000,
+      oldestMs: 0,
+      writtenMs: 40_000,
+      positionMs: 20_000,
+      lagMs: 20_000,
+    },
+  });
+  render(<PlayerBar />);
+  fireEvent.click(screen.getByRole("button", { name: "Rewind 15s" }));
+  expect(seekLiveByMs).toHaveBeenCalledWith(-15_000);
+  fireEvent.click(screen.getByRole("button", { name: "Forward 15s" }));
+  expect(seekLiveByMs).toHaveBeenCalledWith(15_000);
+  fireEvent.click(screen.getByRole("button", { name: "Back to live" }));
+  expect(jumpLiveToLive).toHaveBeenCalledOnce();
+  useLiveSubtitles.setState({ state: EMPTY_LIVE_STATE });
 });

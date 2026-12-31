@@ -54,9 +54,11 @@ function pruneTranslationsToCues(tr: Record<string, string>, cues: PodcastTransc
 }
 
 export const EMPTY_LIVE_STATE: LiveSubtitleState = {
-  revision: 0, sessionId: 0, stationUuid: "", stationName: "", active: false, state: "idle",
-  bufferedMs: 0, targetDelayMs: 8000, positionMs: 0, lagMs: 0, overflowCount: 0, asrStatus: "idle",
+  revision: 0, sessionId: 0, stationUuid: "", stationName: "", active: false, asrEnabled: false, timeshiftEnabled: false, state: "idle",
+  bufferedMs: 0, targetDelayMs: 8000, oldestMs: 0, writtenMs: 0, positionMs: 0, lagMs: 0, overflowCount: 0, asrStatus: "idle",
 };
+export const isLiveAsrActive = (st: LiveSubtitleState): boolean => st.active && (st.asrEnabled ?? true);
+export const isLiveTimeshiftActive = (st: LiveSubtitleState): boolean => st.active && (st.timeshiftEnabled ?? true);
 const EMPTY_CLOCK_ANCHOR: LiveClockAnchor = { positionMs: 0, receivedAtMs: 0, playing: false, stalled: false };
 const EMPTY_LIVE_MEDIA = { cues: [] as PodcastTranscriptCue[], translations: {} as Record<string, string>, translationPackId: "", lastOverflowSeen: 0, overflowNoticeAt: 0 };
 
@@ -75,9 +77,13 @@ interface LiveSubtitlesStore {
   initialized: boolean;
   init: () => void;
   startForSession: (sessionId: number) => Promise<void>;
+  startTimeshiftForSession: (sessionId: number) => Promise<void>;
+  setASREnabled: (enabled: boolean) => Promise<void>;
   stop: (targetSessionId?: number) => Promise<void>;
   clearLocal: () => void;
   togglePause: () => Promise<void>;
+  seekByMs: (deltaMs: number) => Promise<void>;
+  seekToMs: (targetMs: number) => Promise<void>;
   jumpToLive: () => Promise<void>;
   setVolume: (volume: number, muted: boolean) => void;
   dismissOverflowNotice: () => void;
@@ -217,7 +223,7 @@ export const useLiveSubtitles = create<LiveSubtitlesStore>((set, get) => ({
     set((cur) => ({
       expectedSessionId: sessionId,
       blockedSessionId: cur.blockedSessionId >= sessionId ? 0 : cur.blockedSessionId,
-      state: { ...EMPTY_LIVE_STATE, revision: 0, sessionId, active: true, state: "connecting", asrStatus: "loading" },
+      state: { ...EMPTY_LIVE_STATE, revision: 0, sessionId, active: true, asrEnabled: true, timeshiftEnabled: true, state: "connecting", asrStatus: "loading" },
       cuesVersion: cur.cuesVersion + 1, ...EMPTY_LIVE_MEDIA,
     }));
     try {
@@ -234,6 +240,36 @@ export const useLiveSubtitles = create<LiveSubtitlesStore>((set, get) => ({
     }
   },
 
+  startTimeshiftForSession: async (sessionId) => {
+    get().init();
+    set((cur) => ({
+      expectedSessionId: sessionId,
+      blockedSessionId: cur.blockedSessionId >= sessionId ? 0 : cur.blockedSessionId,
+      state: { ...EMPTY_LIVE_STATE, revision: 0, sessionId, active: true, asrEnabled: false, timeshiftEnabled: true, targetDelayMs: 2000, state: "connecting", asrStatus: "idle" },
+      cuesVersion: cur.cuesVersion + 1, ...EMPTY_LIVE_MEDIA,
+    }));
+    try {
+      get().applySnapshot(await Service.startLiveTimeshiftPlayback(sessionId), sessionId);
+    } catch (e) {
+      const cur = get();
+      if (cur.expectedSessionId === sessionId && cur.state.sessionId === sessionId && cur.state.revision === 0) {
+        set({
+          expectedSessionId: 0, blockedSessionId: Math.max(cur.blockedSessionId, sessionId),
+          state: { ...EMPTY_LIVE_STATE, revision: 1, sessionId, active: false, state: "failed", error: String(e) },
+        });
+      }
+      throw e;
+    }
+  },
+
+  setASREnabled: async (enabled) => {
+    const sid = get().state.sessionId || get().expectedSessionId;
+    if (sid <= 0) return;
+    const st = await Service.setLiveASREnabled(sid, enabled);
+    if (!enabled) set({ cues: [], translations: {}, translationPackId: "" });
+    get().applyStateEvent(st);
+  },
+
   clearLocal: () => set((cur) => ({
     expectedSessionId: 0, blockedSessionId: Math.max(cur.blockedSessionId, cur.state.sessionId, cur.expectedSessionId),
     clockAnchor: EMPTY_CLOCK_ANCHOR, timelineEpoch: cur.timelineEpoch + 1,
@@ -248,6 +284,14 @@ export const useLiveSubtitles = create<LiveSubtitlesStore>((set, get) => ({
   },
 
   togglePause: async () => get().applyStateEvent(await Service.toggleLiveSubtitlePause(get().state.sessionId || get().expectedSessionId)),
+  seekByMs: async (deltaMs) => {
+    const st = await Service.seekLivePlaybackByMs(get().state.sessionId || get().expectedSessionId, deltaMs);
+    get().applyStateEvent(st);
+  },
+  seekToMs: async (targetMs) => {
+    const st = await Service.seekLivePlaybackToMs(get().state.sessionId || get().expectedSessionId, targetMs);
+    get().applyStateEvent(st);
+  },
   jumpToLive: async () => {
     const st = await Service.jumpLiveSubtitleToLive(get().state.sessionId || get().expectedSessionId);
     set({ overflowNoticeAt: 0 });

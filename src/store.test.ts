@@ -73,6 +73,10 @@ vi.mock("./mygo", () => ({
     updateSettings: vi.fn().mockImplementation(async (patch: Record<string, unknown>) => patch),
     getLiveSubtitleSnapshot: vi.fn().mockResolvedValue(null),
     startLiveSubtitlePlayback: vi.fn(),
+    startLiveTimeshiftPlayback: vi.fn(),
+    setLiveASREnabled: vi.fn(),
+    seekLivePlaybackByMs: vi.fn(),
+    seekLivePlaybackToMs: vi.fn(),
     stopLiveSubtitlePlayback: vi.fn().mockResolvedValue(undefined),
     setLiveSubtitleVolume: vi.fn().mockResolvedValue(undefined),
     toggleLiveSubtitlePause: vi.fn(),
@@ -1799,5 +1803,73 @@ describe("podcast progress persistence and playback intent races", () => {
       await exitPreP;
       expect(player.play).toHaveBeenCalledTimes(1);
     }
+  });
+
+  it("falls back cleanly to WebView playback when pure timeshift reports missing FFmpeg without disabling the global setting", async () => {
+    const { Service } = await import("./mygo");
+    const { player } = await import("./player");
+    const { useRadio } = await import("./store");
+    const { defaultSettings, useSettings } = await import("./settings");
+    const { EMPTY_LIVE_STATE, useLiveSubtitles } = await import("./stores/liveSubtitles");
+
+    vi.mocked(Service.getStatus).mockResolvedValue({
+      volume: 80,
+      lastSource: "all",
+      lastStationUUID: "",
+      lastMediaKind: "radio",
+      lastEpisodeId: "",
+      podcastSpeed: 1,
+      lastSyncAt: 0,
+      catalogSize: 0,
+      syncing: false,
+    });
+    vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
+    vi.mocked(Service.reportPlaybackState).mockResolvedValue(undefined);
+    vi.mocked(Service.getSettings).mockResolvedValue({
+      ...defaultSettings,
+      timeshiftEnabled: true,
+      liveSubtitleEnabled: false,
+    });
+
+    await useRadio.getState().init();
+    const hlsStation = { stationuuid: "st-hls", name: "HLS Radio", url: "https://example.test/live.m3u8", url_resolved: "https://example.test/live.m3u8", homepage: "", favicon: "", country: "", countrycode: "", state: "", language: "", languagecodes: "", tags: "", tagsList: [] as string[], codec: "AAC", bitrate: 128, hls: 1, votes: 0, clickcount: 0, favorite: false, custom: false, inactive: false };
+    useSettings.setState({ value: { ...defaultSettings, timeshiftEnabled: true, liveSubtitleEnabled: false }, ready: true });
+    vi.mocked(Service.playStation).mockResolvedValueOnce({ sessionId: 88, station: hlsStation, candidates: [hlsStation.url] });
+    vi.mocked(Service.startLiveTimeshiftPlayback).mockResolvedValueOnce({
+      state: {
+        ...EMPTY_LIVE_STATE,
+        revision: 1,
+        sessionId: 88,
+        stationUuid: "st-hls",
+        stationName: "HLS Radio",
+        active: true,
+        asrEnabled: false,
+        timeshiftEnabled: true,
+        state: "connecting",
+        targetDelayMs: 2000,
+      },
+      cues: [],
+      translations: {},
+    });
+
+    await useRadio.getState().playStation(hlsStation);
+    expect(player.play).not.toHaveBeenCalled();
+
+    useLiveSubtitles.getState().applyStateEvent({
+      ...EMPTY_LIVE_STATE,
+      revision: 2,
+      sessionId: 88,
+      stationUuid: "st-hls",
+      stationName: "HLS Radio",
+      active: false,
+      asrEnabled: false,
+      timeshiftEnabled: false,
+      state: "failed",
+      error: "radio:timeshiftRequiresFfmpeg",
+    });
+
+    expect(player.play).toHaveBeenCalledTimes(1);
+    expect(useSettings.getState().value.timeshiftEnabled).toBe(true);
+    expect(useRadio.getState().playState).toBe("connecting");
   });
 });

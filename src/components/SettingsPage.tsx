@@ -71,10 +71,12 @@ export function SettingInputForm({
 export function SettingsPage() {
   const zh = useLocale().toLowerCase().startsWith("zh");
   const catalogSize = useRadio((s) => s.status?.catalogSize ?? 0);
-  const { language, closeBehavior, appearance, playbackAnimations, resume, podcastCountry, podcastSpeed, podcastAutoNext, podcastRefreshHours, autoSyncDays, ready, saving, error } = useSettings(
+  const { language, closeBehavior, appearance, playbackAnimations, resume, timeshiftEnabled, timeshiftBufferSecs, podcastCountry, podcastSpeed, podcastAutoNext, podcastRefreshHours, autoSyncDays, ready, saving, error } = useSettings(
     useShallow((s) => ({
       language: s.value.language, closeBehavior: s.value.closeBehavior, appearance: s.value.appearance,
-      playbackAnimations: s.value.playbackAnimations, resume: s.value.resume, podcastCountry: s.value.podcastCountry,
+      playbackAnimations: s.value.playbackAnimations, resume: s.value.resume,
+      timeshiftEnabled: s.value.timeshiftEnabled, timeshiftBufferSecs: s.value.timeshiftBufferSecs,
+      podcastCountry: s.value.podcastCountry,
       podcastSpeed: s.value.podcastSpeed, podcastAutoNext: s.value.podcastAutoNext, podcastRefreshHours: s.value.podcastRefreshHours,
       autoSyncDays: s.value.autoSyncDays, ready: s.ready, saving: s.saving, error: s.error,
     })),
@@ -119,6 +121,8 @@ export function SettingsPage() {
           <SettingsGroup title={m.playbackGroup()}>
             <SettingsRow label={m.sleepTimer()} hint={m.sleepHint()}><SleepTimerControl /></SettingsRow>
             <SettingsSelectRow label={m.resume()} hint={m.resumeHint()} value={resume} onChange={(v) => void update({ resume: v })} options={[{ value: "off", label: m.resumeOff() }, { value: "selection", label: m.resumeSelection() }, { value: "play", label: m.resumePlay() }]} />
+            <SettingsSelectRow label={m.timeshiftEnable()} hint={m.timeshiftEnableHint()} value={String(timeshiftEnabled)} onChange={(v) => void useRadio.getState().setTimeshiftEnabled(v === "true")} options={[{ value: "false", label: m.disabled() }, { value: "true", label: m.enabled() }]} />
+            <SettingsSelectRow label={m.timeshiftBuffer()} hint={m.timeshiftBufferHint()} value={timeshiftBufferSecs} onChange={(v) => void update({ timeshiftBufferSecs: Number(v) })} options={[30, 60, 120].map((s) => ({ value: s, label: m.liveSubtitleSeconds(String(s)) }))} />
           </SettingsGroup>
 
           <SettingsGroup title={m.podcastGroup()}>

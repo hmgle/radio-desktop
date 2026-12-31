@@ -6983,6 +6983,128 @@ func (msgs Messages) LiveSubtitleSeconds(secs string) string {
 	return Catalog.Format(msgs.locale, "liveSubtitleSeconds", map[string]any{"secs": secs})
 }
 
+// TimeshiftEnable says "Live radio timeshift buffer"
+// in the language the app shows.
+func TimeshiftEnable() string { return In(i18n.Locale()).TimeshiftEnable() }
+
+// TimeshiftEnable says "Live radio timeshift buffer"
+// in the language of msgs.
+func (msgs Messages) TimeshiftEnable() string {
+	return Catalog.Format(msgs.locale, "timeshiftEnable", nil)
+}
+
+// TimeshiftEnableHint says "Buffer live radio in memory while playing so you can rewind recent speech or pause without missing content. Released …"
+// in the language the app shows.
+func TimeshiftEnableHint() string { return In(i18n.Locale()).TimeshiftEnableHint() }
+
+// TimeshiftEnableHint says "Buffer live radio in memory while playing so you can rewind recent speech or pause without missing content. Released …"
+// in the language of msgs.
+func (msgs Messages) TimeshiftEnableHint() string {
+	return Catalog.Format(msgs.locale, "timeshiftEnableHint", nil)
+}
+
+// TimeshiftBuffer says "Timeshift buffer length"
+// in the language the app shows.
+func TimeshiftBuffer() string { return In(i18n.Locale()).TimeshiftBuffer() }
+
+// TimeshiftBuffer says "Timeshift buffer length"
+// in the language of msgs.
+func (msgs Messages) TimeshiftBuffer() string {
+	return Catalog.Format(msgs.locale, "timeshiftBuffer", nil)
+}
+
+// TimeshiftBufferHint says "How much recent radio audio to keep in memory while playing (30–120 seconds)."
+// in the language the app shows.
+func TimeshiftBufferHint() string { return In(i18n.Locale()).TimeshiftBufferHint() }
+
+// TimeshiftBufferHint says "How much recent radio audio to keep in memory while playing (30–120 seconds)."
+// in the language of msgs.
+func (msgs Messages) TimeshiftBufferHint() string {
+	return Catalog.Format(msgs.locale, "timeshiftBufferHint", nil)
+}
+
+// TimeshiftRewind says "Rewind {secs}s"
+// in the language the app shows.
+func TimeshiftRewind(secs string) string { return In(i18n.Locale()).TimeshiftRewind(secs) }
+
+// TimeshiftRewind says "Rewind {secs}s"
+// in the language of msgs.
+func (msgs Messages) TimeshiftRewind(secs string) string {
+	return Catalog.Format(msgs.locale, "timeshiftRewind", map[string]any{"secs": secs})
+}
+
+// TimeshiftForward says "Forward {secs}s"
+// in the language the app shows.
+func TimeshiftForward(secs string) string { return In(i18n.Locale()).TimeshiftForward(secs) }
+
+// TimeshiftForward says "Forward {secs}s"
+// in the language of msgs.
+func (msgs Messages) TimeshiftForward(secs string) string {
+	return Catalog.Format(msgs.locale, "timeshiftForward", map[string]any{"secs": secs})
+}
+
+// TimeshiftJumpToLive says "Back to live"
+// in the language the app shows.
+func TimeshiftJumpToLive() string { return In(i18n.Locale()).TimeshiftJumpToLive() }
+
+// TimeshiftJumpToLive says "Back to live"
+// in the language of msgs.
+func (msgs Messages) TimeshiftJumpToLive() string {
+	return Catalog.Format(msgs.locale, "timeshiftJumpToLive", nil)
+}
+
+// TimeshiftBehind says "Behind live · {secs}s"
+// in the language the app shows.
+func TimeshiftBehind(secs string) string { return In(i18n.Locale()).TimeshiftBehind(secs) }
+
+// TimeshiftBehind says "Behind live · {secs}s"
+// in the language of msgs.
+func (msgs Messages) TimeshiftBehind(secs string) string {
+	return Catalog.Format(msgs.locale, "timeshiftBehind", map[string]any{"secs": secs})
+}
+
+// TimeshiftBuffering says "Buffering timeshift ({buffered}s / {target}s)…"
+// in the language the app shows.
+func TimeshiftBuffering(buffered string, target string) string {
+	return In(i18n.Locale()).TimeshiftBuffering(buffered, target)
+}
+
+// TimeshiftBuffering says "Buffering timeshift ({buffered}s / {target}s)…"
+// in the language of msgs.
+func (msgs Messages) TimeshiftBuffering(buffered string, target string) string {
+	return Catalog.Format(msgs.locale, "timeshiftBuffering", map[string]any{"buffered": buffered, "target": target})
+}
+
+// TimeshiftOverflowNotice says "Timeshift buffer full — resumed at earliest available audio"
+// in the language the app shows.
+func TimeshiftOverflowNotice() string { return In(i18n.Locale()).TimeshiftOverflowNotice() }
+
+// TimeshiftOverflowNotice says "Timeshift buffer full — resumed at earliest available audio"
+// in the language of msgs.
+func (msgs Messages) TimeshiftOverflowNotice() string {
+	return Catalog.Format(msgs.locale, "timeshiftOverflowNotice", nil)
+}
+
+// TimeshiftRequiresFfmpeg says "This stream format requires FFmpeg for timeshift"
+// in the language the app shows.
+func TimeshiftRequiresFfmpeg() string { return In(i18n.Locale()).TimeshiftRequiresFfmpeg() }
+
+// TimeshiftRequiresFfmpeg says "This stream format requires FFmpeg for timeshift"
+// in the language of msgs.
+func (msgs Messages) TimeshiftRequiresFfmpeg() string {
+	return Catalog.Format(msgs.locale, "timeshiftRequiresFfmpeg", nil)
+}
+
+// TimeshiftFallbackFfmpeg says "Timeshift is unavailable for this stream without FFmpeg; playing live instead."
+// in the language the app shows.
+func TimeshiftFallbackFfmpeg() string { return In(i18n.Locale()).TimeshiftFallbackFfmpeg() }
+
+// TimeshiftFallbackFfmpeg says "Timeshift is unavailable for this stream without FFmpeg; playing live instead."
+// in the language of msgs.
+func (msgs Messages) TimeshiftFallbackFfmpeg() string {
+	return Catalog.Format(msgs.locale, "timeshiftFallbackFfmpeg", nil)
+}
+
 // StationSubscriptions says "Subscriptions"
 // in the language the app shows.
 func StationSubscriptions() string { return In(i18n.Locale()).StationSubscriptions() }

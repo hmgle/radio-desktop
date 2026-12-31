@@ -32,6 +32,8 @@ const testStation: Station = {
   inactive: false,
 };
 
+const realPlayStation = useRadio.getState().playStation;
+
 afterEach(() => {
   vi.restoreAllMocks();
   useLiveSubtitles.setState({
@@ -53,6 +55,7 @@ afterEach(() => {
     sessionId: 0,
     sourceId: 0,
     playbackError: "",
+    playStation: realPlayStation,
   });
 });
 
@@ -428,7 +431,6 @@ describe("live radio subtitles store and caption frame", () => {
       () => new Promise<void>((resolve) => { resolveStop = resolve; }),
     );
     const playSpy = vi.spyOn(player, "play").mockImplementation(() => {});
-    const playStationSpy = vi.spyOn(useRadio.getState(), "playStation").mockResolvedValue();
 
     useSettings.setState({
       value: { ...defaultSettings, liveSubtitleEnabled: true, subtitleShowBar: true },
@@ -445,21 +447,28 @@ describe("live radio subtitles store and caption frame", () => {
       sessionId: 401,
       sourceId: 1,
     });
+    const origPlayStation = useRadio.getState().playStation;
+    const playStationSpy = vi.fn().mockResolvedValue(undefined);
+    useRadio.setState({ playStation: playStationSpy });
 
-    const exitPromise = useRadio.getState().exitLiveSubtitles();
-    // Wait until stopLiveSubtitlePlayback is in flight.
-    await vi.waitFor(() => expect(resolveStop).toBeTypeOf("function"));
+    try {
+      const exitPromise = useRadio.getState().exitLiveSubtitles();
+      // Wait until stopLiveSubtitlePlayback is in flight.
+      await vi.waitFor(() => expect(resolveStop).toBeTypeOf("function"));
 
-    // User pauses while waiting for Go live stop to settle.
-    useRadio.getState().handleUICommand("pause");
-    expect(useRadio.getState().playState).toBe("paused");
+      // User pauses while waiting for Go live stop to settle.
+      useRadio.getState().handleUICommand("pause");
+      expect(useRadio.getState().playState).toBe("paused");
 
-    resolveStop();
-    await exitPromise;
+      resolveStop();
+      await exitPromise;
 
-    expect(useRadio.getState().playState).toBe("paused");
-    expect(playSpy).not.toHaveBeenCalled();
-    expect(playStationSpy).not.toHaveBeenCalled();
+      expect(useRadio.getState().playState).toBe("paused");
+      expect(playSpy).not.toHaveBeenCalled();
+      expect(playStationSpy).not.toHaveBeenCalled();
+    } finally {
+      useRadio.setState({ playStation: origPlayStation });
+    }
   });
 
   it("prunes stale translations on cue window reset and drops late translations for evicted cues", () => {
@@ -544,5 +553,87 @@ describe("live radio subtitles store and caption frame", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("starts pure timeshift, seeks, and hot-toggles live ASR without stopping ingest", async () => {
+    vi.spyOn(events.liveSubtitleState, "on").mockReturnValue(() => {});
+    vi.spyOn(events.liveSubtitleCues, "on").mockReturnValue(() => {});
+    vi.spyOn(events.liveSubtitleTranslation, "on").mockReturnValue(() => {});
+    vi.spyOn(Service, "getLiveSubtitleSnapshot").mockResolvedValue({ state: EMPTY_LIVE_STATE, cues: [], translations: {} });
+    vi.spyOn(Service, "setLiveSubtitleVolume").mockResolvedValue();
+    vi.spyOn(Service, "reportPlaybackState").mockResolvedValue();
+    vi.spyOn(Service, "updateSettings").mockImplementation(async (patch) => ({
+      ...useSettings.getState().value,
+      ...patch,
+    }));
+    vi.spyOn(Service, "playStation").mockResolvedValue({
+      sessionId: 701,
+      station: testStation,
+      candidates: [testStation.url],
+    });
+    const startTsSpy = vi.spyOn(Service, "startLiveTimeshiftPlayback").mockResolvedValue({
+      state: {
+        ...EMPTY_LIVE_STATE,
+        revision: 1,
+        sessionId: 701,
+        stationUuid: testStation.stationuuid,
+        stationName: testStation.name,
+        active: true,
+        asrEnabled: false,
+        timeshiftEnabled: true,
+        state: "playing",
+        targetDelayMs: 2000,
+        positionMs: 18000,
+        writtenMs: 20000,
+        lagMs: 2000,
+      },
+      cues: [],
+      translations: {},
+    });
+    const setAsrSpy = vi.spyOn(Service, "setLiveASREnabled").mockImplementation(async (sid, enabled) => ({
+      ...useLiveSubtitles.getState().state,
+      revision: useLiveSubtitles.getState().state.revision + 1,
+      sessionId: sid,
+      active: true,
+      asrEnabled: enabled,
+      timeshiftEnabled: true,
+      asrStatus: enabled ? "listening" : "idle",
+      state: "playing",
+    }));
+    const seekSpy = vi.spyOn(Service, "seekLivePlaybackByMs").mockImplementation(async (sid, deltaMs) => ({
+      ...useLiveSubtitles.getState().state,
+      revision: useLiveSubtitles.getState().state.revision + 1,
+      sessionId: sid,
+      positionMs: Math.max(0, useLiveSubtitles.getState().state.positionMs + deltaMs),
+      lagMs: useLiveSubtitles.getState().state.lagMs - deltaMs,
+    }));
+    const stopLiveSpy = vi.spyOn(Service, "stopLiveSubtitlePlayback").mockResolvedValue();
+
+    useSettings.setState({
+      value: { ...defaultSettings, timeshiftEnabled: true, liveSubtitleEnabled: false },
+      ready: true,
+    });
+
+    await useRadio.getState().playStation(testStation);
+    expect(startTsSpy).toHaveBeenCalledWith(701);
+    expect(useLiveSubtitles.getState().state.asrEnabled).toBe(false);
+    expect(useLiveSubtitles.getState().state.timeshiftEnabled).toBe(true);
+
+    // Seek back 15s while in pure timeshift.
+    await useRadio.getState().seekLiveByMs(-15_000);
+    expect(seekSpy).toHaveBeenCalledWith(701, -15_000);
+    expect(useLiveSubtitles.getState().state.positionMs).toBe(3000);
+
+    // Hot-enable ASR on the active timeshift session without restarting playback.
+    await useRadio.getState().setLiveSubtitleEnabled(true);
+    expect(setAsrSpy).toHaveBeenCalledWith(701, true);
+    expect(useLiveSubtitles.getState().state.asrEnabled).toBe(true);
+
+    // Exiting subtitles while timeshift stays enabled must hot-disable ASR instead of stopping Go engine.
+    await useRadio.getState().exitLiveSubtitles();
+    expect(setAsrSpy).toHaveBeenCalledWith(701, false);
+    expect(stopLiveSpy).not.toHaveBeenCalled();
+    expect(useLiveSubtitles.getState().state.active).toBe(true);
+    expect(useLiveSubtitles.getState().state.asrEnabled).toBe(false);
   });
 });

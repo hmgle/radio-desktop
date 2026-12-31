@@ -2744,6 +2744,54 @@ export interface Messages {
    */
   liveSubtitleSeconds(secs: string): string;
   /**
+   * `Live radio timeshift buffer`
+   */
+  timeshiftEnable(): string;
+  /**
+   * `Buffer live radio in memory while playing so you can rewind recent speech or pause without missing content. Released automatically when stopped or leaving radio.`
+   */
+  timeshiftEnableHint(): string;
+  /**
+   * `Timeshift buffer length`
+   */
+  timeshiftBuffer(): string;
+  /**
+   * `How much recent radio audio to keep in memory while playing (30–120 seconds).`
+   */
+  timeshiftBufferHint(): string;
+  /**
+   * `Rewind {secs}s`
+   */
+  timeshiftRewind(secs: string): string;
+  /**
+   * `Forward {secs}s`
+   */
+  timeshiftForward(secs: string): string;
+  /**
+   * `Back to live`
+   */
+  timeshiftJumpToLive(): string;
+  /**
+   * `Behind live · {secs}s`
+   */
+  timeshiftBehind(secs: string): string;
+  /**
+   * `Buffering timeshift ({buffered}s / {target}s)…`
+   */
+  timeshiftBuffering(buffered: string, target: string): string;
+  /**
+   * `Timeshift buffer full — resumed at earliest available audio`
+   */
+  timeshiftOverflowNotice(): string;
+  /**
+   * `This stream format requires FFmpeg for timeshift`
+   */
+  timeshiftRequiresFfmpeg(): string;
+  /**
+   * `Timeshift is unavailable for this stream without FFmpeg; playing live instead.`
+   */
+  timeshiftFallbackFfmpeg(): string;
+  /**
    * `Subscriptions`
    */
   stationSubscriptions(): string;
@@ -3586,6 +3634,18 @@ const catalog = createCatalog<Messages>({
     "liveSubtitleExitDelay": [],
     "liveSubtitleListening": [],
     "liveSubtitleSeconds": ["secs"],
+    "timeshiftEnable": [],
+    "timeshiftEnableHint": [],
+    "timeshiftBuffer": [],
+    "timeshiftBufferHint": [],
+    "timeshiftRewind": ["secs"],
+    "timeshiftForward": ["secs"],
+    "timeshiftJumpToLive": [],
+    "timeshiftBehind": ["secs"],
+    "timeshiftBuffering": ["buffered", "target"],
+    "timeshiftOverflowNotice": [],
+    "timeshiftRequiresFfmpeg": [],
+    "timeshiftFallbackFfmpeg": [],
     "stationSubscriptions": [],
     "subscribePlaylist": [],
     "subscribePlaylistTitle": [],
@@ -4311,6 +4371,18 @@ const catalog = createCatalog<Messages>({
       "liveSubtitleExitDelay": "Exit delayed mode",
       "liveSubtitleListening": "Listening for speech…",
       "liveSubtitleSeconds": "{secs}s",
+      "timeshiftEnable": "Live radio timeshift buffer",
+      "timeshiftEnableHint": "Buffer live radio in memory while playing so you can rewind recent speech or pause without missing content. Released automatically when stopped or leaving radio.",
+      "timeshiftBuffer": "Timeshift buffer length",
+      "timeshiftBufferHint": "How much recent radio audio to keep in memory while playing (30–120 seconds).",
+      "timeshiftRewind": "Rewind {secs}s",
+      "timeshiftForward": "Forward {secs}s",
+      "timeshiftJumpToLive": "Back to live",
+      "timeshiftBehind": "Behind live · {secs}s",
+      "timeshiftBuffering": "Buffering timeshift ({buffered}s / {target}s)…",
+      "timeshiftOverflowNotice": "Timeshift buffer full — resumed at earliest available audio",
+      "timeshiftRequiresFfmpeg": "This stream format requires FFmpeg for timeshift",
+      "timeshiftFallbackFfmpeg": "Timeshift is unavailable for this stream without FFmpeg; playing live instead.",
       "stationSubscriptions": "Subscriptions",
       "subscribePlaylist": "Subscribe M3U",
       "subscribePlaylistTitle": "Subscribe to M3U playlist",
@@ -5035,6 +5107,18 @@ const catalog = createCatalog<Messages>({
       "liveSubtitleExitDelay": "退出延迟播放",
       "liveSubtitleListening": "正在监听语音…",
       "liveSubtitleSeconds": "{secs} 秒",
+      "timeshiftEnable": "电台时移回听缓冲",
+      "timeshiftEnableHint": "播放电台时在内存中缓冲直播音频，支持回听前几句或暂停续听；停止播放、切台或退出电台时自动释放。",
+      "timeshiftBuffer": "回听缓冲时长",
+      "timeshiftBufferHint": "播放电台时在内存中保留的最近音频时长（30～120 秒）。",
+      "timeshiftRewind": "回听 {secs} 秒",
+      "timeshiftForward": "快进 {secs} 秒",
+      "timeshiftJumpToLive": "回到直播",
+      "timeshiftBehind": "落后直播 {secs} 秒",
+      "timeshiftBuffering": "正在缓冲回听（{buffered}s / {target}s）…",
+      "timeshiftOverflowNotice": "回听缓冲已满，已从最早可用位置继续播放",
+      "timeshiftRequiresFfmpeg": "当前电台流格式需要 FFmpeg 才支持回听",
+      "timeshiftFallbackFfmpeg": "当前电台流格式需要 FFmpeg 才支持回听，已自动切回普通直播播放。",
       "stationSubscriptions": "电台订阅",
       "subscribePlaylist": "订阅 M3U",
       "subscribePlaylistTitle": "订阅远程 M3U 电台列表",

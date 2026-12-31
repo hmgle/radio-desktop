@@ -4,7 +4,7 @@ import { readVodPositionMs } from "../hooks/useWordHighlight";
 import { events, Service, type CaptionFrame, type PodcastSubtitleState, type PodcastTranscriptCue } from "../mygo";
 import { useSettings } from "../settings";
 import { useRadio } from "../store";
-import { useLiveSubtitles } from "../stores/liveSubtitles";
+import { isLiveAsrActive, useLiveSubtitles } from "../stores/liveSubtitles";
 import { usePlaybackTime } from "../stores/playbackTime";
 import { usePodcast } from "../stores/podcast";
 import { computeCueKey, getSubtitleIndex, normalizeTranslationMode, type SubtitleIndex, type TranslationDisplayMode } from "./subtitles";
@@ -65,7 +65,7 @@ export function CaptionPublisher() {
       const r = useRadio.getState(), pt = usePlaybackTime.getState(), pod = usePodcast.getState(), live = useLiveSubtitles.getState();
       const translationMode = normalizeTranslationMode(useSettings.getState().value.subtitleTranslationMode);
 
-      if (r.mediaKind === "radio" && live.state.active) {
+      if (r.mediaKind === "radio" && isLiveAsrActive(live.state)) {
         const cues = live.cues, ls = live.state;
         const isLoading = ls.asrStatus === "loading" || ls.state === "buffering" || ls.state === "connecting";
         const isGen = ls.asrStatus === "listening" || ls.asrStatus === "decoding";

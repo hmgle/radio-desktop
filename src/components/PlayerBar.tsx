@@ -3,7 +3,7 @@ import { errorText } from "../i18n";
 import { messages as m } from "../locales";
 import { useSettings } from "../settings";
 import { useRadio } from "../store";
-import { useLiveSubtitles } from "../stores/liveSubtitles";
+import { isLiveAsrActive, isLiveTimeshiftActive, useLiveSubtitles } from "../stores/liveSubtitles";
 import { usePlaybackTime } from "../stores/playbackTime";
 import { usePodcast } from "../stores/podcast";
 import { SPEED_PRESETS } from "./podcast/format";
@@ -34,10 +34,15 @@ function PodcastSubtitleButton({ episodeId }: { episodeId: string }) {
 
 function LiveRadioSubtitleButton() {
   const { liveEnabled, showBar } = useSettings(useShallow((s) => ({ liveEnabled: s.value.liveSubtitleEnabled, showBar: s.value.subtitleShowBar })));
-  const { liveActive, liveBusy } = useLiveSubtitles(useShallow((s) => ({ liveActive: s.state.active, liveBusy: s.state.active && (s.state.state === "buffering" || s.state.asrStatus === "loading" || s.state.asrStatus === "decoding") })));
+  const { liveActive, liveBusy } = useLiveSubtitles(useShallow((s) => {
+    const asrOn = isLiveAsrActive(s.state);
+    return { liveActive: asrOn, liveBusy: asrOn && (s.state.state === "buffering" || s.state.asrStatus === "loading" || s.state.asrStatus === "decoding") };
+  }));
   const active = liveEnabled && liveActive;
   return <SubtitleToggleButton pressed={liveEnabled && (showBar || !liveActive)} subtleActive={active} busy={active && liveBusy} label={m.liveSubtitleToggle()} onClick={() => void useRadio.getState().toggleLiveSubtitles()} />;
 }
+
+const TIMESHIFT_STEP_SEC = 15;
 
 export function PlayerBar() {
   const STATE_LABEL: Record<string, string> = { connecting: m.connecting(), ready: m.ready(), paused: m.paused(), idle: m.notPlaying(), failed: m.failed() };
@@ -49,18 +54,29 @@ export function PlayerBar() {
       toggleFavorite: s.toggleFavorite, skipPodcast: s.skipPodcast, seekPodcast: s.seekPodcast, openNowPlaying: s.openNowPlaying,
     })),
   );
-  const liveBadgeToken = useLiveSubtitles((s) => {
+  const { liveBadgeToken, timeshiftActive, canRewind, isBehindLive } = useLiveSubtitles(useShallow((s) => {
     const st = s.state;
-    if (!st.active) return "";
+    if (!st.active) return { liveBadgeToken: "", timeshiftActive: false, canRewind: false, isBehindLive: false };
+    const asrOn = isLiveAsrActive(st), tsOn = isLiveTimeshiftActive(st);
     const targetSec = Math.max(1, Math.round(st.targetDelayMs / 1000));
-    if (st.state === "buffering") return `b:${Math.round(st.bufferedMs / 1000)}:${targetSec}`;
     const lagSec = Math.round(st.lagMs / 1000);
-    return lagSec > targetSec + 3 ? `l:${lagSec}` : `d:${targetSec}`;
-  });
+    const behind = st.state !== "connecting" && st.state !== "buffering" && lagSec > targetSec + 2;
+    const rewindable = st.state !== "connecting" && st.state !== "buffering" && (st.positionMs - (st.oldestMs ?? 0) >= 1000);
+    let token = "";
+    if (st.state === "buffering") token = `${asrOn ? "b" : "tb"}:${Math.round(st.bufferedMs / 1000)}:${targetSec}`;
+    else if (behind) token = `${asrOn ? "l" : "tl"}:${lagSec}`;
+    else if (asrOn) token = `d:${targetSec}`;
+    return { liveBadgeToken: token, timeshiftActive: tsOn, canRewind: rewindable, isBehindLive: behind };
+  }));
 
   const isPodcast = mediaKind === "podcast" && episode !== null, playing = playState === "playing", active = playing || playState === "connecting", disabled = isPodcast ? !episode : !station;
   const parts = !isPodcast && liveBadgeToken ? liveBadgeToken.split(":") : null;
-  const liveSuffix = !parts ? "" : parts[0] === "b" ? m.liveSubtitleBuffering(parts[1]!, parts[2]!) : parts[0] === "l" ? m.liveSubtitleBehindBadge(parts[1]!) : m.liveSubtitleDelayBadge(parts[1]!);
+  const liveSuffix = !parts ? ""
+    : parts[0] === "b" ? m.liveSubtitleBuffering(parts[1]!, parts[2]!)
+    : parts[0] === "tb" ? m.timeshiftBuffering(parts[1]!, parts[2]!)
+    : parts[0] === "l" ? m.liveSubtitleBehindBadge(parts[1]!)
+    : parts[0] === "tl" ? m.timeshiftBehind(parts[1]!)
+    : m.liveSubtitleDelayBadge(parts[1]!);
   const headline = isPodcast ? episode.title : station?.name || m.noStation();
   const baseRadio = (playState === "failed" ? errorText(playbackError) : "") || (active ? title || (icyName && station && icyName !== station.name ? icyName : "") || "" : STATE_LABEL[playState] || "");
   const subtitle = isPodcast
@@ -97,9 +113,18 @@ export function PlayerBar() {
             <button type="button" onClick={() => void toggleFavorite(station)} aria-label={station.favorite ? m.unfavorite() : m.favorite()} aria-pressed={station.favorite} title={station.favorite ? m.unfavorite() : m.favorite()} className={`rounded-full p-2 transition-colors ${station.favorite ? "text-[var(--accent)]" : "text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200"}`}><HeartIcon filled={station.favorite} /></button>
           )}
           {isPodcast && <button type="button" onClick={() => skipPodcast(-skipBack)} aria-label={m.podcastSkipBack(skipBack)} title={m.podcastSkipBack(skipBack)} className={skipCls}>-{skipBack}s</button>}
+          {!isPodcast && timeshiftActive && (
+            <button type="button" disabled={!canRewind} onClick={() => void useRadio.getState().seekLiveByMs(-TIMESHIFT_STEP_SEC * 1000)} aria-label={m.timeshiftRewind(String(TIMESHIFT_STEP_SEC))} title={m.timeshiftRewind(String(TIMESHIFT_STEP_SEC))} className={`${skipCls} disabled:opacity-35`}>-{TIMESHIFT_STEP_SEC}s</button>
+          )}
           <button type="button" onClick={togglePlay} disabled={disabled} aria-label={active ? m.pause() : m.play()} title={active ? m.pause() : m.play()} className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--accent)] text-white shadow transition-transform hover:scale-105 active:scale-95 disabled:opacity-30">
             <PlayPauseIcon playing={active} className={active ? "h-4.5 w-4.5" : "ml-0.5 h-4.5 w-4.5"} />
           </button>
+          {!isPodcast && timeshiftActive && isBehindLive && (
+            <>
+              <button type="button" onClick={() => void useRadio.getState().seekLiveByMs(TIMESHIFT_STEP_SEC * 1000)} aria-label={m.timeshiftForward(String(TIMESHIFT_STEP_SEC))} title={m.timeshiftForward(String(TIMESHIFT_STEP_SEC))} className={skipCls}>+{TIMESHIFT_STEP_SEC}s</button>
+              <button type="button" onClick={() => void useRadio.getState().jumpLiveToLive()} aria-label={m.timeshiftJumpToLive()} title={m.timeshiftJumpToLive()} className="rounded-lg bg-[var(--accent)]/15 px-2 py-1 text-xs font-semibold text-[var(--accent)] hover:bg-[var(--accent)]/25">{m.timeshiftJumpToLive()}</button>
+            </>
+          )}
           {isPodcast && (
             <>
               <button type="button" onClick={() => skipPodcast(skipForward)} aria-label={m.podcastSkipForward(skipForward)} title={m.podcastSkipForward(skipForward)} className={skipCls}>+{skipForward}s</button>
