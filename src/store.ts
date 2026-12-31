@@ -1011,7 +1011,23 @@ export const useRadio = create<RadioState>((set, get) => ({
     const { volume, muted } = s;
     useLiveSubtitles.getState().setVolume(volume, muted);
     const st = await useRecording.getState().startRecording(mySessionId, mode, preRollSecs);
-    if (st?.temporaryLive) {
+    if (!st) {
+      // If a newer retry failed after an earlier superseded takeover already stopped WebView,
+      // reconcile audio so the listener isn't left silent when Go has no active output.
+      if (isCurrentTakeover() && liveEngineOwnsRadio && !useLiveSubtitles.getState().state.active) {
+        const snap = await Service.getLiveSubtitleSnapshot?.().catch(() => null);
+        if (isCurrentTakeover() && !snap?.state?.active) {
+          const cur = get();
+          liveEngineOwnsRadio = false;
+          set({ sourceId: 0 });
+          if (cur.playState !== "paused" && cur.station && lastLivePlayInfo?.sessionId === mySessionId) {
+            player.play({ ...lastLivePlayInfo, station: cur.station });
+          }
+        }
+      }
+      return;
+    }
+    if (st.temporaryLive) {
       const takeoverRunId = st.takeoverRunId ?? 0;
       if (!isCurrentTakeover()) {
         if (takeoverRunId > 0) void Service.cancelPendingTakeoverRecording?.(mySessionId, takeoverRunId).catch(() => {});
