@@ -49,6 +49,55 @@ func TestSchemaV5ToV6MigrationAndDowngradeRejection(t *testing.T) {
 	}
 }
 
+func TestSchemaV9WithoutManagedMigratesToV10(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "legacy_v9.db")
+	// Build a database simulating an earlier v9 DB that had `origin` but lacked `managed`.
+	seed, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seed.db.Exec(`DROP TABLE local_audio_items;` + schemaV6 + `
+		ALTER TABLE local_audio_items ADD COLUMN origin TEXT NOT NULL DEFAULT 'imported';
+		CREATE INDEX IF NOT EXISTS idx_local_audio_origin_added ON local_audio_items(origin, added_at DESC, id ASC);
+		INSERT INTO local_audio_items (id, file_path, file_name, title, title_lower, added_at, origin)
+		VALUES ('local:legacy1', '/tmp/legacy.m4a', 'legacy.m4a', 'Legacy Recording', 'legacy recording', '2026-12-31T00:00:00Z', 'recording');
+		PRAGMA user_version = 9;
+	`); err != nil {
+		seed.Close()
+		t.Fatal(err)
+	}
+	seed.Close()
+
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open legacy v9 db for v10 migration: %v", err)
+	}
+	defer st.Close()
+
+	var ver int
+	if err := st.db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil || ver != currentSchemaVersion {
+		t.Fatalf("user_version = %d (want %d), err = %v", ver, currentSchemaVersion, err)
+	}
+	got, err := st.GetLocalAudio("local:legacy1")
+	if err != nil {
+		t.Fatalf("GetLocalAudio after v9->v10 migration: %v", err)
+	}
+	if got.Origin != model.LocalAudioOriginRecording || got.Managed {
+		t.Fatalf("expected migrated legacy row origin=recording managed=false, got %+v", got)
+	}
+	// New managed recording upsert and list must also work seamlessly.
+	item, created, _, err := st.UpsertLocalAudio(model.LocalAudioItem{
+		FilePath: filepath.Join(t.TempDir(), "new.m4a"),
+		FileName: "new.m4a",
+		Title:    "New Managed Recording",
+		Origin:   model.LocalAudioOriginRecording,
+		Managed:  true,
+	})
+	if err != nil || !created || !item.Managed {
+		t.Fatalf("UpsertLocalAudio managed: item=%+v created=%v err=%v", item, created, err)
+	}
+}
+
 func TestLocalAudioProgressBookmarksQueueIsolationAndCleanDelete(t *testing.T) {
 	st, err := Open(filepath.Join(t.TempDir(), "radio.db"))
 	if err != nil {

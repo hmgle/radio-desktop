@@ -29,7 +29,7 @@ import (
 	"radio-desktop/internal/model"
 )
 
-const currentSchemaVersion = 9
+const currentSchemaVersion = 10
 
 var (
 	ErrShrink                = errors.New("store: catalog shrank below 75% of its previous size")
@@ -561,13 +561,16 @@ func migrate(db *sql.DB) error {
 	}
 	if version < 9 {
 		r.do(func() error {
-			_, err := ensureColumns(tx, "local_audio_items",
-				"origin TEXT NOT NULL DEFAULT 'imported'",
-				"managed INTEGER NOT NULL DEFAULT 0",
-			)
+			_, err := ensureColumns(tx, "local_audio_items", "origin TEXT NOT NULL DEFAULT 'imported'")
 			return err
 		})
 		r.exec(`CREATE INDEX IF NOT EXISTS idx_local_audio_origin_added ON local_audio_items(origin, added_at DESC, id ASC);`)
+	}
+	if version < 10 {
+		r.do(func() error {
+			_, err := ensureColumns(tx, "local_audio_items", "managed INTEGER NOT NULL DEFAULT 0")
+			return err
+		})
 	}
 	r.exec(fmt.Sprintf("PRAGMA user_version = %d", currentSchemaVersion))
 	if r.err != nil {

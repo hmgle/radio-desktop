@@ -308,14 +308,14 @@ macOS 使用 Cmd，Linux 和 Windows 使用 Ctrl。在输入框或其他交互�
 
 目录结构说明：
 
-- `radio.db`（以及可能残留的 `radio.db-wal`、`radio.db-shm`）：SQLite **schema v9** 数据库，保存电台目录、远程 M3U 电台订阅（`station_sources`）、收藏、自定义电台、播放历史、播客订阅/进度/队列/书签、本地音频与电台录音元数据/进度/书签、音量与偏好设置。
+- `radio.db`（以及可能残留的 `radio.db-wal`、`radio.db-shm`）：SQLite **schema v10** 数据库，保存电台目录、远程 M3U 电台订阅（`station_sources`）、收藏、自定义电台、播放历史、播客订阅/进度/队列/书签、本地音频与电台录音元数据/进度/书签、音量与偏好设置。
 - `podcasts/`：默认的离线播客音频目录（下载中的临时文件位于 `.staging/*.part`）。如果你在保存的配置中指定了自定义下载目录（`podcastDownloadDir`），离线音频会存放在该自定义路径下——**请记得将该目录单独一并备份**。用户通过「本地音频」导入的文件保留在原磁盘路径只读访问，不会复制到此处，也不会被下载清理删除。
 - `podcasts/transcripts/`：缓存的 RSS、导入及本地转写字幕（`.json` 与 `.partial.json` 转写进度文件）。
 - `podcasts/translations/`：按字幕时间戳、文本摘要及模型版本缓存的离线译文（`.json`）。
 - `speech/`：按需安装的原生 `sherpa-onnx` 运行时与语音模型（如需减小备份体积可排除，之后可重新下载）。
 - `translation/`：按需下载的 Mozilla Firefox Translations `base-memory` 模型包（`en-zh` v3.0 与 `zh-en` v3.1，MPL-2.0，完整词表），下载时执行压缩与解压后双重 SHA-256 校验。
 
-**升级至 schema v9** 后首次启动会自动迁移 `radio.db` 并为 `local_audio_items` 新增 `origin` 来源字段以区分电台录音与手动导入的本地音频。此升级为**单向升级**：旧版 Radio Desktop（schema v8 及更早版本）会拒绝打开已升级的 v9 数据库。如需保留回退能力，请在升级前先完整退出应用并备份数据目录。恢复旧备份会丢失备份之后的更改。
+**升级至 schema v10** 后首次启动会自动迁移 `radio.db`，为 `local_audio_items` 新增 `origin` 来源字段以区分电台录音与手动导入的本地音频，并记录应用托管文件归属（`managed`）。此升级为**单向升级**：旧版 Radio Desktop（schema v9 及更早版本）会拒绝打开已升级的 v10 数据库。如需保留回退能力，请在升级前先完整退出应用并备份数据目录。恢复旧备份会丢失备份之后的更改。
 
 ### 离线双语翻译与本地音频边界
 
