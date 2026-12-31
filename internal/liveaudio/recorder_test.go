@@ -505,7 +505,7 @@ func TestFFmpegForceTerminateUnblocksStuckStdinWriteAndPreservesPart(t *testing.
 	// and then sleeps forever WITHOUT reading stdin, so stdin.Write blocks once pipe buffer fills.
 	script := filepath.Join(dir, "hung-ffmpeg.sh")
 	body := "#!/bin/sh\n" +
-		"eval last=\\$$#\n" +
+		"for last do :; done\n" +
 		"printf 'PARTIAL-MOOF-DATA' > \"$last\"\n" +
 		"sleep 30\n"
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
@@ -555,8 +555,8 @@ func TestFFmpegForceTerminateUnblocksStuckStdinWriteAndPreservesPart(t *testing.
 	if !errors.Is(res.Err, ErrRecordingFinalizeSlow) {
 		t.Fatalf("expected ErrRecordingFinalizeSlow, got %+v", res)
 	}
-	if _, err := os.Stat(partPath); err != nil {
-		t.Fatalf("expected .part to be preserved for crash recovery: %v", err)
+	if raw, err := os.ReadFile(partPath); err != nil || string(raw) != "PARTIAL-MOOF-DATA" {
+		t.Fatalf("expected .part payload preserved for crash recovery: raw=%q err=%v", string(raw), err)
 	}
 	if _, err := os.Stat(metaPath); err != nil {
 		t.Fatalf("expected .meta.json manifest to be preserved for crash recovery: %v", err)
