@@ -204,4 +204,31 @@ func TestLiveRecorderPreRollReconnectOverflowAndDiskGuard(t *testing.T) {
 	}); err != ErrRecordingDiskFull {
 		t.Fatalf("expected ErrRecordingDiskFull, got %v", err)
 	}
+
+	// Verify large pre-roll (> recorderQueueCap chunks) drains cleanly without false ErrRecordingOverflow.
+	ringBig := NewSharedRing(SecsToFrames(12))
+	ringBig.PushStereoFloat32(makeSineStereo(10.0, 440))
+	sBig, eBig, preBig := ringBig.CopyRange(0, ringBig.WrittenFrames()) // 100 chunks > recorderQueueCap(64)
+	wBig, err := NewWAVWriter(filepath.Join(dir, "bigpreroll.wav"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recBig, err := StartLiveRecorder(LiveRecorderConfig{
+		Writer:          wBig,
+		OutputDir:       dir,
+		InitialRing:     ringBig,
+		StartFrame:      sBig,
+		SnapshotEnd:     eBig,
+		PreRollSnapshot: preBig,
+		DiskSpaceFunc:   func(string) (uint64, error) { return 10 << 30, nil },
+	})
+	if err != nil {
+		t.Fatalf("StartLiveRecorder big pre-roll: %v", err)
+	}
+	ringBig.PushStereoFloat32(makeSineStereo(1.0, 440))
+	time.Sleep(80 * time.Millisecond)
+	resBig := recBig.Stop()
+	if resBig.Err != nil || resBig.Warning != "" || resBig.File.DurationMs != 11_000 {
+		t.Fatalf("large pre-roll must not false-overflow: res=%+v", resBig)
+	}
 }

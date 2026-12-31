@@ -212,13 +212,13 @@ func fillWAVHeader(dst []byte, dataBytes uint32) {
 	binary.LittleEndian.PutUint32(dst[4:8], 36+dataBytes)
 	copy(dst[8:12], "WAVE")
 	copy(dst[12:16], "fmt ")
-	binary.LittleEndian.PutUint32(dst[16:20], 16)                                  // PCM fmt chunk size
-	binary.LittleEndian.PutUint16(dst[20:22], 1)                                   // PCM format
-	binary.LittleEndian.PutUint16(dst[22:24], PlaybackChannels)                    // stereo
-	binary.LittleEndian.PutUint32(dst[24:28], PlaybackRate)                        // 48000 Hz
-	binary.LittleEndian.PutUint32(dst[28:32], PlaybackRate*PlaybackChannels*2)     // byte rate
-	binary.LittleEndian.PutUint16(dst[32:34], PlaybackChannels*2)                  // block align
-	binary.LittleEndian.PutUint16(dst[34:36], 16)                                  // bits per sample
+	binary.LittleEndian.PutUint32(dst[16:20], 16)                              // PCM fmt chunk size
+	binary.LittleEndian.PutUint16(dst[20:22], 1)                               // PCM format
+	binary.LittleEndian.PutUint16(dst[22:24], PlaybackChannels)                // stereo
+	binary.LittleEndian.PutUint32(dst[24:28], PlaybackRate)                    // 48000 Hz
+	binary.LittleEndian.PutUint32(dst[28:32], PlaybackRate*PlaybackChannels*2) // byte rate
+	binary.LittleEndian.PutUint16(dst[32:34], PlaybackChannels*2)              // block align
+	binary.LittleEndian.PutUint16(dst[34:36], 16)                              // bits per sample
 	copy(dst[36:40], "data")
 	binary.LittleEndian.PutUint32(dst[40:44], dataBytes)
 }
@@ -793,10 +793,35 @@ func (r *LiveRecorder) run() {
 	maxFrames := int64(r.cfg.MaxDuration.Seconds() * float64(PlaybackRate))
 
 	// Decoupled writer goroutine with bounded queue so slow disk/encoder never blocks reader/playback.
+	// PreRollSnapshot is already safely snapshotted off the ring, so the writer drains it directly
+	// first without consuming bounded live queue slots (which could otherwise false-trigger overflow
+	// on 30-120s pre-rolls).
 	queue := make(chan []float32, recorderQueueCap)
 	writerErrCh := make(chan error, 1)
+	var preRollToWrite []float32
+	var totalFrames int64
+	var stopWarning string
+	var fatalErr error
+
+	if len(r.cfg.PreRollSnapshot) > 0 {
+		preFrames := int64(len(r.cfg.PreRollSnapshot) / PlaybackChannels)
+		if maxFrames > 0 && preFrames > maxFrames {
+			preFrames = maxFrames
+			stopWarning = ErrRecordingMaxDuration.Error()
+		}
+		preRollToWrite = r.cfg.PreRollSnapshot[:int(preFrames)*PlaybackChannels]
+		totalFrames += preFrames
+	}
+
 	go func() {
 		var werr error
+		const step = recorderChunkFrames * PlaybackChannels
+		for off := 0; off < len(preRollToWrite) && werr == nil; off += step {
+			end := min(len(preRollToWrite), off+step)
+			if err := r.cfg.Writer.WriteStereoFloat32(preRollToWrite[off:end]); err != nil {
+				werr = err
+			}
+		}
 		for chunk := range queue {
 			if werr == nil {
 				if err := r.cfg.Writer.WriteStereoFloat32(chunk); err != nil {
@@ -807,9 +832,6 @@ func (r *LiveRecorder) run() {
 		writerErrCh <- werr
 	}()
 
-	var totalFrames int64
-	var stopWarning string
-	var fatalErr error
 	lastDiskCheck := time.Now()
 	lastProgress := time.Time{}
 
@@ -865,16 +887,11 @@ func (r *LiveRecorder) run() {
 		}
 	}
 
-	// 1. Drain the immediately captured pre-roll snapshot first.
-	if len(r.cfg.PreRollSnapshot) > 0 {
-		const step = recorderChunkFrames * PlaybackChannels
-		for off := 0; off < len(r.cfg.PreRollSnapshot); off += step {
-			end := min(len(r.cfg.PreRollSnapshot), off+step)
-			if !enqueue(r.cfg.PreRollSnapshot[off:end]) {
-				goto finalize
-			}
-		}
+	if len(preRollToWrite) > 0 {
 		emitProgress(true)
+		if maxFrames > 0 && totalFrames >= maxFrames {
+			goto finalize
+		}
 	}
 
 	// 2. Follow live ring(s) continuously until Stop() or terminal guard.

@@ -2,6 +2,7 @@ import { useLayoutEffect, useState, type ReactNode, type RefObject } from "react
 import { useShallow } from "zustand/react/shallow";
 import { useLocale } from "../i18n";
 import { messages as m } from "../locales";
+import { Service } from "../mygo";
 import { useSettings } from "../settings";
 import { useRadio } from "../store";
 import { usePodcast } from "../stores/podcast";
@@ -71,11 +72,12 @@ export function SettingInputForm({
 export function SettingsPage() {
   const zh = useLocale().toLowerCase().startsWith("zh");
   const catalogSize = useRadio((s) => s.status?.catalogSize ?? 0);
-  const { language, closeBehavior, appearance, playbackAnimations, resume, timeshiftEnabled, timeshiftBufferSecs, podcastCountry, podcastSpeed, podcastAutoNext, podcastRefreshHours, autoSyncDays, ready, saving, error } = useSettings(
+  const { language, closeBehavior, appearance, playbackAnimations, resume, timeshiftEnabled, timeshiftBufferSecs, recordingDir, podcastCountry, podcastSpeed, podcastAutoNext, podcastRefreshHours, autoSyncDays, ready, saving, error } = useSettings(
     useShallow((s) => ({
       language: s.value.language, closeBehavior: s.value.closeBehavior, appearance: s.value.appearance,
       playbackAnimations: s.value.playbackAnimations, resume: s.value.resume,
       timeshiftEnabled: s.value.timeshiftEnabled, timeshiftBufferSecs: s.value.timeshiftBufferSecs,
+      recordingDir: s.value.recordingDir,
       podcastCountry: s.value.podcastCountry,
       podcastSpeed: s.value.podcastSpeed, podcastAutoNext: s.value.podcastAutoNext, podcastRefreshHours: s.value.podcastRefreshHours,
       autoSyncDays: s.value.autoSyncDays, ready: s.ready, saving: s.saving, error: s.error,
@@ -123,6 +125,12 @@ export function SettingsPage() {
             <SettingsSelectRow label={m.resume()} hint={m.resumeHint()} value={resume} onChange={(v) => void update({ resume: v })} options={[{ value: "off", label: m.resumeOff() }, { value: "selection", label: m.resumeSelection() }, { value: "play", label: m.resumePlay() }]} />
             <SettingsSelectRow label={m.timeshiftEnable()} hint={m.timeshiftEnableHint()} value={String(timeshiftEnabled)} onChange={(v) => void useRadio.getState().setTimeshiftEnabled(v === "true")} options={[{ value: "false", label: m.disabled() }, { value: "true", label: m.enabled() }]} />
             <SettingsSelectRow label={m.timeshiftBuffer()} hint={m.timeshiftBufferHint()} value={timeshiftBufferSecs} onChange={(v) => void update({ timeshiftBufferSecs: Number(v) })} options={[30, 60, 120].map((s) => ({ value: s, label: m.liveSubtitleSeconds(String(s)) }))} />
+            <SettingsRow label={m.recordingDir()} hint={recordingDir || m.recordingDirHint()}>
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="button" onClick={() => void Service.selectRecordingDirDialog?.().catch(() => {})} className={settingsControl}>{m.recordingChooseDir()}</button>
+                {recordingDir && <button type="button" onClick={() => void update({ recordingDir: "" })} className={settingsControl}>{m.recordingResetDir()}</button>}
+              </div>
+            </SettingsRow>
           </SettingsGroup>
 
           <SettingsGroup title={m.podcastGroup()}>

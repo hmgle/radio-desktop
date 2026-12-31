@@ -81,6 +81,13 @@ vi.mock("./mygo", () => ({
     setLiveSubtitleVolume: vi.fn().mockResolvedValue(undefined),
     toggleLiveSubtitlePause: vi.fn(),
     jumpLiveSubtitleToLive: vi.fn(),
+    getRecordingState: vi.fn().mockResolvedValue(null),
+    recoverRecordings: vi.fn().mockResolvedValue([]),
+    startRadioRecording: vi.fn(),
+    stopRadioRecording: vi.fn(),
+    saveRadioClip: vi.fn(),
+    recordingsList: vi.fn().mockResolvedValue([]),
+    recordingRemove: vi.fn().mockResolvedValue(undefined),
   },
   events: Object.fromEntries(
     [
@@ -92,6 +99,7 @@ vi.mock("./mygo", () => ({
       "playbackRecovery",
       "icyMeta",
       "syncProgress",
+      "recordingState",
       "radioLibraryChanged",
       "syncStarted",
       "syncDone",

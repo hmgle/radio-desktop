@@ -5,6 +5,7 @@ import { PlayerBar } from "./PlayerBar";
 import { useRadio } from "../store";
 import { EMPTY_LIVE_STATE, useLiveSubtitles } from "../stores/liveSubtitles";
 import { usePlaybackTime } from "../stores/playbackTime";
+import { EMPTY_RECORDING_STATE, useRecording } from "../stores/recording";
 import { player } from "../player";
 import type { Station } from "../mygo";
 
@@ -122,4 +123,58 @@ it("shows live radio timeshift rewind, forward, and jump-to-live controls when a
   fireEvent.click(screen.getByRole("button", { name: "Back to live" }));
   expect(jumpLiveToLive).toHaveBeenCalledOnce();
   useLiveSubtitles.setState({ state: EMPTY_LIVE_STATE });
+});
+
+it("exposes recording menu with pre-roll, playback point, clip action, and active stop timer", () => {
+  const station = { stationuuid: "rec-1", name: "Record FM" } as Station;
+  const startRadioRecording = vi.fn().mockResolvedValue(undefined);
+  const stopRadioRecording = vi.fn().mockResolvedValue(undefined);
+  const saveRadioClip = vi.fn().mockResolvedValue(undefined);
+  useRadio.setState({
+    mediaKind: "radio",
+    station,
+    episode: null,
+    playState: "playing",
+    sessionId: 12,
+    startRadioRecording,
+    stopRadioRecording,
+    saveRadioClip,
+  });
+  useLiveSubtitles.setState({
+    state: {
+      ...EMPTY_LIVE_STATE,
+      revision: 3,
+      sessionId: 12,
+      active: true,
+      asrEnabled: false,
+      timeshiftEnabled: true,
+      state: "playing",
+      targetDelayMs: 2000,
+      oldestMs: 0,
+      writtenMs: 60_000,
+      positionMs: 40_000,
+      lagMs: 20_000,
+    },
+  });
+  useRecording.setState({ state: EMPTY_RECORDING_STATE, clipBusy: false });
+
+  render(<PlayerBar />);
+  fireEvent.click(screen.getByRole("button", { name: "Recording options" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Record from 30s ago" }));
+  expect(startRadioRecording).toHaveBeenCalledWith("preroll", 30);
+
+  fireEvent.click(screen.getByRole("button", { name: "Recording options" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Save last 30s clip" }));
+  expect(saveRadioClip).toHaveBeenCalledWith(30);
+
+  act(() => {
+    useRecording.setState({
+      state: { ...EMPTY_RECORDING_STATE, revision: 2, active: true, status: "recording", sessionId: 12, durationMs: 65_000 },
+    });
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Stop recording" }));
+  expect(stopRadioRecording).toHaveBeenCalledOnce();
+
+  useLiveSubtitles.setState({ state: EMPTY_LIVE_STATE });
+  useRecording.setState({ state: EMPTY_RECORDING_STATE });
 });

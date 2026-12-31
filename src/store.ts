@@ -15,8 +15,9 @@ import { useSettings } from "./settings";
 import { isLiveAsrActive, useLiveSubtitles } from "./stores/liveSubtitles";
 import { usePlaybackTime } from "./stores/playbackTime";
 import { setPodcastStoreHooks, usePodcast } from "./stores/podcast";
+import { useRecording, type RecordingStartMode } from "./stores/recording";
 
-export type RadioSource = "all" | "favorites" | "history" | "custom" | "subscriptions";
+export type RadioSource = "all" | "favorites" | "history" | "custom" | "subscriptions" | "recordings";
 export type PodcastNavSource =
   | "podcast-subscriptions" | "podcast-discover" | "podcast-library"
   | "podcast-queue" | "podcast-downloads" | "podcast-local";
@@ -39,7 +40,7 @@ export function isMatchingPodcastEpisode(
 
 const PAGE_SIZE = 50, VOLUME_KEY = "radio.volume", PROGRESS_COMMIT_MS = 5000, CONTROL_VOLUME_PUSH_MS = 75;
 const VALID_SOURCES: Source[] = [
-  "all", "favorites", "history", "custom", "subscriptions",
+  "all", "favorites", "history", "custom", "subscriptions", "recordings",
   "podcast-subscriptions", "podcast-discover", "podcast-library", "podcast-queue", "podcast-downloads", "podcast-local",
 ];
 const CLEAR_DEEP_LINK = { pendingDeepLink: null as DeepLinkTarget | null, resolvedDeepLinkEpisode: null as PodcastTransientEpisode | null, deepLinkBusy: false };
@@ -105,6 +106,9 @@ interface RadioState extends RadioData {
   setTimeshiftEnabled: (enabled: boolean) => Promise<void>;
   seekLiveByMs: (deltaMs: number) => Promise<void>;
   jumpLiveToLive: () => Promise<void>;
+  startRadioRecording: (mode?: RecordingStartMode, preRollSecs?: number) => Promise<void>;
+  stopRadioRecording: () => Promise<void>;
+  saveRadioClip: (durationSecs?: number) => Promise<void>;
   setVolume: (v: number) => void;
   setMuted: (muted: boolean) => void;
   toggleMute: () => void;
@@ -715,6 +719,7 @@ export const useRadio = create<RadioState>((set, get) => ({
     }
     set({ source, settingsOpen: false });
     if (source === "subscriptions") void get().loadStationSources();
+    if (source === "recordings") { void useRecording.getState().loadRecordings(); return; }
     void get().refresh();
   },
 
@@ -934,7 +939,7 @@ export const useRadio = create<RadioState>((set, get) => ({
       if (after.mediaKind !== "radio" || !after.station || (after.station.stationuuid || after.station.url) !== myKey) return;
       if (liveExitIntent === "initial-play" && after.playState === "paused") liveExitIntent = "initial-pause";
       if (after.zenOpen) set({ zenOpen: false });
-      const keepTimeshift = Boolean(useSettings.getState().value.timeshiftEnabled);
+      const keepTimeshift = Boolean(useSettings.getState().value.timeshiftEnabled) || useRecording.getState().state.active;
       const liveSt = useLiveSubtitles.getState().state;
       if (keepTimeshift && liveEngineOwnsRadio && liveSt.active && liveSt.sessionId === after.sessionId && after.sessionId > 0) {
         await useLiveSubtitles.getState().setASREnabled(false);
@@ -970,7 +975,7 @@ export const useRadio = create<RadioState>((set, get) => ({
         }
         return;
       }
-      if (useSettings.getState().value.liveSubtitleEnabled) return;
+      if (useSettings.getState().value.liveSubtitleEnabled || useRecording.getState().state.active) return;
       if (!liveEngineOwnsRadio && !useLiveSubtitles.getState().state.active) return;
       if (liveExitIntent === "initial-play" && cur.playState === "paused") liveExitIntent = "initial-pause";
       liveEngineOwnsRadio = false;
@@ -993,6 +998,30 @@ export const useRadio = create<RadioState>((set, get) => ({
     const s = get();
     if (s.mediaKind !== "radio" || !useLiveSubtitles.getState().state.active) return;
     await useLiveSubtitles.getState().jumpToLive();
+  },
+  startRadioRecording: async (mode = "now", preRollSecs = 0) => {
+    const s = get();
+    if (s.mediaKind !== "radio" || !s.station || s.sessionId <= 0) return;
+    const { volume, muted } = s;
+    useLiveSubtitles.getState().setVolume(volume, muted);
+    const st = await useRecording.getState().startRecording(s.sessionId, mode, preRollSecs);
+    if (st?.temporaryLive && get().sessionId === s.sessionId) {
+      liveEngineOwnsRadio = true;
+      player.stop();
+      set({ sourceId: 1 });
+      try {
+        const snap = await Service.getLiveSubtitleSnapshot?.();
+        if (snap) useLiveSubtitles.getState().applySnapshot(snap);
+      } catch { /* snapshot will follow via event */ }
+    }
+  },
+  stopRadioRecording: async () => {
+    await useRecording.getState().stopRecording();
+  },
+  saveRadioClip: async (durationSecs = 30) => {
+    const s = get();
+    if (s.mediaKind !== "radio" || !s.station || s.sessionId <= 0) return;
+    await useRecording.getState().saveClip(s.sessionId, durationSecs);
   },
 
   setVolume: (volume) => {
@@ -1046,6 +1075,7 @@ export const useRadio = create<RadioState>((set, get) => ({
     const restore = restoreSeq;
     usePodcast.getState().initListeners();
     useLiveSubtitles.getState().init();
+    useRecording.getState().init();
 
     let prevLiveActive = false, prevLiveState = "", prevOverflowNotice = 0;
     useLiveSubtitles.subscribe((live) => {

@@ -2792,6 +2792,138 @@ export interface Messages {
    */
   timeshiftFallbackFfmpeg(): string;
   /**
+   * `Recordings`
+   */
+  recordingNav(): string;
+  /**
+   * `Radio recordings`
+   */
+  recordingTitle(): string;
+  /**
+   * `Saved live radio recordings and clips. Play back, bookmark, or transcribe with offline subtitles.`
+   */
+  recordingSubtitle(): string;
+  /**
+   * `No radio recordings yet.`
+   */
+  recordingEmpty(): string;
+  /**
+   * `Click the record button in the player bar while listening to a station to record or save a 30-second clip.`
+   */
+  recordingEmptyHint(): string;
+  /**
+   * `Record radio`
+   */
+  recordingStart(): string;
+  /**
+   * `Stop recording`
+   */
+  recordingStop(): string;
+  /**
+   * `Recording options`
+   */
+  recordingMenu(): string;
+  /**
+   * `Record from now`
+   */
+  recordingFromNow(): string;
+  /**
+   * `Record from {secs}s ago`
+   */
+  recordingFromPreRoll(secs: string): string;
+  /**
+   * `Record from current listen point`
+   */
+  recordingFromPlayback(): string;
+  /**
+   * `Save last {secs}s clip`
+   */
+  recordingSaveClip(secs: string): string;
+  /**
+   * `Recording saved ({duration})`
+   */
+  recordingSavedToast(duration: string): string;
+  /**
+   * `Clip saved ({duration})`
+   */
+  recordingClipSavedToast(duration: string): string;
+  /**
+   * `{count, number} interrupted recording(s) recovered`
+   */
+  recordingRecoveredToast(count: number): string;
+  /**
+   * `Switched to buffered playback for recording.`
+   */
+  recordingTakeoverNotice(): string;
+  /**
+   * `Stream reconnected during recording; there may be a brief gap.`
+   */
+  recordingGapWarning(): string;
+  /**
+   * `Remove from list`
+   */
+  recordingRemoveFromList(): string;
+  /**
+   * `Delete file`
+   */
+  recordingDeleteFile(): string;
+  /**
+   * `Delete recording file?`
+   */
+  recordingDeleteConfirmTitle(): string;
+  /**
+   * `Remove "{title}" from Recordings and permanently delete the audio file from disk? This cannot be undone.`
+   */
+  recordingDeleteConfirmBody(title: string): string;
+  /**
+   * `Radio recordings folder`
+   */
+  recordingDir(): string;
+  /**
+   * `Leave empty to use Music/Radio Desktop/Recordings. Recordings are not auto-evicted by podcast storage limits.`
+   */
+  recordingDirHint(): string;
+  /**
+   * `Default (Music/Radio Desktop/Recordings)`
+   */
+  recordingDirDefault(): string;
+  /**
+   * `Choose folder`
+   */
+  recordingChooseDir(): string;
+  /**
+   * `Reset default`
+   */
+  recordingResetDir(): string;
+  /**
+   * `Not enough buffered audio yet`
+   */
+  recordingNoAudio(): string;
+  /**
+   * `Insufficient free disk space; recording saved and stopped`
+   */
+  recordingDiskFull(): string;
+  /**
+   * `Maximum recording length reached; saved automatically`
+   */
+  recordingMaxDuration(): string;
+  /**
+   * `Recorder fell behind disk speed; saved recorded audio`
+   */
+  recordingOverflow(): string;
+  /**
+   * `Stream stayed disconnected; saved recorded audio`
+   */
+  recordingDisconnected(): string;
+  /**
+   * `A recording is already in progress`
+   */
+  recordingAlreadyActive(): string;
+  /**
+   * `No active recording`
+   */
+  recordingNotActive(): string;
+  /**
    * `Subscriptions`
    */
   stationSubscriptions(): string;
@@ -3646,6 +3778,39 @@ const catalog = createCatalog<Messages>({
     "timeshiftOverflowNotice": [],
     "timeshiftRequiresFfmpeg": [],
     "timeshiftFallbackFfmpeg": [],
+    "recordingNav": [],
+    "recordingTitle": [],
+    "recordingSubtitle": [],
+    "recordingEmpty": [],
+    "recordingEmptyHint": [],
+    "recordingStart": [],
+    "recordingStop": [],
+    "recordingMenu": [],
+    "recordingFromNow": [],
+    "recordingFromPreRoll": ["secs"],
+    "recordingFromPlayback": [],
+    "recordingSaveClip": ["secs"],
+    "recordingSavedToast": ["duration"],
+    "recordingClipSavedToast": ["duration"],
+    "recordingRecoveredToast": ["count"],
+    "recordingTakeoverNotice": [],
+    "recordingGapWarning": [],
+    "recordingRemoveFromList": [],
+    "recordingDeleteFile": [],
+    "recordingDeleteConfirmTitle": [],
+    "recordingDeleteConfirmBody": ["title"],
+    "recordingDir": [],
+    "recordingDirHint": [],
+    "recordingDirDefault": [],
+    "recordingChooseDir": [],
+    "recordingResetDir": [],
+    "recordingNoAudio": [],
+    "recordingDiskFull": [],
+    "recordingMaxDuration": [],
+    "recordingOverflow": [],
+    "recordingDisconnected": [],
+    "recordingAlreadyActive": [],
+    "recordingNotActive": [],
     "stationSubscriptions": [],
     "subscribePlaylist": [],
     "subscribePlaylistTitle": [],
@@ -4383,6 +4548,39 @@ const catalog = createCatalog<Messages>({
       "timeshiftOverflowNotice": "Timeshift buffer full — resumed at earliest available audio",
       "timeshiftRequiresFfmpeg": "This stream format requires FFmpeg for timeshift",
       "timeshiftFallbackFfmpeg": "Timeshift is unavailable for this stream without FFmpeg; playing live instead.",
+      "recordingNav": "Recordings",
+      "recordingTitle": "Radio recordings",
+      "recordingSubtitle": "Saved live radio recordings and clips. Play back, bookmark, or transcribe with offline subtitles.",
+      "recordingEmpty": "No radio recordings yet.",
+      "recordingEmptyHint": "Click the record button in the player bar while listening to a station to record or save a 30-second clip.",
+      "recordingStart": "Record radio",
+      "recordingStop": "Stop recording",
+      "recordingMenu": "Recording options",
+      "recordingFromNow": "Record from now",
+      "recordingFromPreRoll": "Record from {secs}s ago",
+      "recordingFromPlayback": "Record from current listen point",
+      "recordingSaveClip": "Save last {secs}s clip",
+      "recordingSavedToast": "Recording saved ({duration})",
+      "recordingClipSavedToast": "Clip saved ({duration})",
+      "recordingRecoveredToast": "{count, number} interrupted recording(s) recovered",
+      "recordingTakeoverNotice": "Switched to buffered playback for recording.",
+      "recordingGapWarning": "Stream reconnected during recording; there may be a brief gap.",
+      "recordingRemoveFromList": "Remove from list",
+      "recordingDeleteFile": "Delete file",
+      "recordingDeleteConfirmTitle": "Delete recording file?",
+      "recordingDeleteConfirmBody": "Remove \"{title}\" from Recordings and permanently delete the audio file from disk? This cannot be undone.",
+      "recordingDir": "Radio recordings folder",
+      "recordingDirHint": "Leave empty to use Music/Radio Desktop/Recordings. Recordings are not auto-evicted by podcast storage limits.",
+      "recordingDirDefault": "Default (Music/Radio Desktop/Recordings)",
+      "recordingChooseDir": "Choose folder",
+      "recordingResetDir": "Reset default",
+      "recordingNoAudio": "Not enough buffered audio yet",
+      "recordingDiskFull": "Insufficient free disk space; recording saved and stopped",
+      "recordingMaxDuration": "Maximum recording length reached; saved automatically",
+      "recordingOverflow": "Recorder fell behind disk speed; saved recorded audio",
+      "recordingDisconnected": "Stream stayed disconnected; saved recorded audio",
+      "recordingAlreadyActive": "A recording is already in progress",
+      "recordingNotActive": "No active recording",
       "stationSubscriptions": "Subscriptions",
       "subscribePlaylist": "Subscribe M3U",
       "subscribePlaylistTitle": "Subscribe to M3U playlist",
@@ -5119,6 +5317,39 @@ const catalog = createCatalog<Messages>({
       "timeshiftOverflowNotice": "回听缓冲已满，已从最早可用位置继续播放",
       "timeshiftRequiresFfmpeg": "当前电台流格式需要 FFmpeg 才支持回听",
       "timeshiftFallbackFfmpeg": "当前电台流格式需要 FFmpeg 才支持回听，已自动切回普通直播播放。",
+      "recordingNav": "电台录音",
+      "recordingTitle": "电台录音",
+      "recordingSubtitle": "保存的电台节目录音与精彩片段，支持回放、书签与离线字幕转写。",
+      "recordingEmpty": "还没有电台录音。",
+      "recordingEmptyHint": "收听电台时，点击底部播放栏的录音按钮即可开始录制或一键保存刚听到的 30 秒片段。",
+      "recordingStart": "开始录音",
+      "recordingStop": "停止录音",
+      "recordingMenu": "录音选项",
+      "recordingFromNow": "从现在开始录音",
+      "recordingFromPreRoll": "从 {secs} 秒前开始录音",
+      "recordingFromPlayback": "从当前收听位置开始录音",
+      "recordingSaveClip": "保存刚听到的 {secs} 秒",
+      "recordingSavedToast": "录音已保存（{duration}）",
+      "recordingClipSavedToast": "片段已保存（{duration}）",
+      "recordingRecoveredToast": "已恢复 {count, number} 条未完成的录音",
+      "recordingTakeoverNotice": "已临时切换为缓冲播放以开始录音。",
+      "recordingGapWarning": "录音期间电台发生过短暂断线重连，音频可能存在少量缺口。",
+      "recordingRemoveFromList": "仅从列表移除",
+      "recordingDeleteFile": "删除文件",
+      "recordingDeleteConfirmTitle": "确定永久删除录音文件？",
+      "recordingDeleteConfirmBody": "将从录音列表移除“{title}”并永久删除磁盘上的音频文件，此操作无法撤销。",
+      "recordingDir": "电台录音保存目录",
+      "recordingDirHint": "留空则默认保存到音乐目录下的 Radio Desktop/Recordings；电台录音不参与播客下载自动清理。",
+      "recordingDirDefault": "默认（音乐 / Radio Desktop / Recordings）",
+      "recordingChooseDir": "选择目录",
+      "recordingResetDir": "恢复默认",
+      "recordingNoAudio": "当前缓冲音频不足",
+      "recordingDiskFull": "磁盘剩余空间不足，录音已自动保存并停止",
+      "recordingMaxDuration": "已达到单次最大录音时长，已自动保存",
+      "recordingOverflow": "写入速度落后于直播流，已安全保存此前录音",
+      "recordingDisconnected": "电台断流超时，已自动保存此前录音",
+      "recordingAlreadyActive": "当前已有正在进行的录音",
+      "recordingNotActive": "当前没有进行中的录音",
       "stationSubscriptions": "电台订阅",
       "subscribePlaylist": "订阅 M3U",
       "subscribePlaylistTitle": "订阅远程 M3U 电台列表",

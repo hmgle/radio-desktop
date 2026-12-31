@@ -7105,6 +7105,344 @@ func (msgs Messages) TimeshiftFallbackFfmpeg() string {
 	return Catalog.Format(msgs.locale, "timeshiftFallbackFfmpeg", nil)
 }
 
+// RecordingNav says "Recordings"
+// in the language the app shows.
+func RecordingNav() string { return In(i18n.Locale()).RecordingNav() }
+
+// RecordingNav says "Recordings"
+// in the language of msgs.
+func (msgs Messages) RecordingNav() string {
+	return Catalog.Format(msgs.locale, "recordingNav", nil)
+}
+
+// RecordingTitle says "Radio recordings"
+// in the language the app shows.
+func RecordingTitle() string { return In(i18n.Locale()).RecordingTitle() }
+
+// RecordingTitle says "Radio recordings"
+// in the language of msgs.
+func (msgs Messages) RecordingTitle() string {
+	return Catalog.Format(msgs.locale, "recordingTitle", nil)
+}
+
+// RecordingSubtitle says "Saved live radio recordings and clips. Play back, bookmark, or transcribe with offline subtitles."
+// in the language the app shows.
+func RecordingSubtitle() string { return In(i18n.Locale()).RecordingSubtitle() }
+
+// RecordingSubtitle says "Saved live radio recordings and clips. Play back, bookmark, or transcribe with offline subtitles."
+// in the language of msgs.
+func (msgs Messages) RecordingSubtitle() string {
+	return Catalog.Format(msgs.locale, "recordingSubtitle", nil)
+}
+
+// RecordingEmpty says "No radio recordings yet."
+// in the language the app shows.
+func RecordingEmpty() string { return In(i18n.Locale()).RecordingEmpty() }
+
+// RecordingEmpty says "No radio recordings yet."
+// in the language of msgs.
+func (msgs Messages) RecordingEmpty() string {
+	return Catalog.Format(msgs.locale, "recordingEmpty", nil)
+}
+
+// RecordingEmptyHint says "Click the record button in the player bar while listening to a station to record or save a 30-second clip."
+// in the language the app shows.
+func RecordingEmptyHint() string { return In(i18n.Locale()).RecordingEmptyHint() }
+
+// RecordingEmptyHint says "Click the record button in the player bar while listening to a station to record or save a 30-second clip."
+// in the language of msgs.
+func (msgs Messages) RecordingEmptyHint() string {
+	return Catalog.Format(msgs.locale, "recordingEmptyHint", nil)
+}
+
+// RecordingStart says "Record radio"
+// in the language the app shows.
+func RecordingStart() string { return In(i18n.Locale()).RecordingStart() }
+
+// RecordingStart says "Record radio"
+// in the language of msgs.
+func (msgs Messages) RecordingStart() string {
+	return Catalog.Format(msgs.locale, "recordingStart", nil)
+}
+
+// RecordingStop says "Stop recording"
+// in the language the app shows.
+func RecordingStop() string { return In(i18n.Locale()).RecordingStop() }
+
+// RecordingStop says "Stop recording"
+// in the language of msgs.
+func (msgs Messages) RecordingStop() string {
+	return Catalog.Format(msgs.locale, "recordingStop", nil)
+}
+
+// RecordingMenu says "Recording options"
+// in the language the app shows.
+func RecordingMenu() string { return In(i18n.Locale()).RecordingMenu() }
+
+// RecordingMenu says "Recording options"
+// in the language of msgs.
+func (msgs Messages) RecordingMenu() string {
+	return Catalog.Format(msgs.locale, "recordingMenu", nil)
+}
+
+// RecordingFromNow says "Record from now"
+// in the language the app shows.
+func RecordingFromNow() string { return In(i18n.Locale()).RecordingFromNow() }
+
+// RecordingFromNow says "Record from now"
+// in the language of msgs.
+func (msgs Messages) RecordingFromNow() string {
+	return Catalog.Format(msgs.locale, "recordingFromNow", nil)
+}
+
+// RecordingFromPreRoll says "Record from {secs}s ago"
+// in the language the app shows.
+func RecordingFromPreRoll(secs string) string { return In(i18n.Locale()).RecordingFromPreRoll(secs) }
+
+// RecordingFromPreRoll says "Record from {secs}s ago"
+// in the language of msgs.
+func (msgs Messages) RecordingFromPreRoll(secs string) string {
+	return Catalog.Format(msgs.locale, "recordingFromPreRoll", map[string]any{"secs": secs})
+}
+
+// RecordingFromPlayback says "Record from current listen point"
+// in the language the app shows.
+func RecordingFromPlayback() string { return In(i18n.Locale()).RecordingFromPlayback() }
+
+// RecordingFromPlayback says "Record from current listen point"
+// in the language of msgs.
+func (msgs Messages) RecordingFromPlayback() string {
+	return Catalog.Format(msgs.locale, "recordingFromPlayback", nil)
+}
+
+// RecordingSaveClip says "Save last {secs}s clip"
+// in the language the app shows.
+func RecordingSaveClip(secs string) string { return In(i18n.Locale()).RecordingSaveClip(secs) }
+
+// RecordingSaveClip says "Save last {secs}s clip"
+// in the language of msgs.
+func (msgs Messages) RecordingSaveClip(secs string) string {
+	return Catalog.Format(msgs.locale, "recordingSaveClip", map[string]any{"secs": secs})
+}
+
+// RecordingSavedToast says "Recording saved ({duration})"
+// in the language the app shows.
+func RecordingSavedToast(duration string) string {
+	return In(i18n.Locale()).RecordingSavedToast(duration)
+}
+
+// RecordingSavedToast says "Recording saved ({duration})"
+// in the language of msgs.
+func (msgs Messages) RecordingSavedToast(duration string) string {
+	return Catalog.Format(msgs.locale, "recordingSavedToast", map[string]any{"duration": duration})
+}
+
+// RecordingClipSavedToast says "Clip saved ({duration})"
+// in the language the app shows.
+func RecordingClipSavedToast(duration string) string {
+	return In(i18n.Locale()).RecordingClipSavedToast(duration)
+}
+
+// RecordingClipSavedToast says "Clip saved ({duration})"
+// in the language of msgs.
+func (msgs Messages) RecordingClipSavedToast(duration string) string {
+	return Catalog.Format(msgs.locale, "recordingClipSavedToast", map[string]any{"duration": duration})
+}
+
+// RecordingRecoveredToast says "{count, number} interrupted recording(s) recovered"
+// in the language the app shows.
+func RecordingRecoveredToast(count int) string {
+	return In(i18n.Locale()).RecordingRecoveredToast(count)
+}
+
+// RecordingRecoveredToast says "{count, number} interrupted recording(s) recovered"
+// in the language of msgs.
+func (msgs Messages) RecordingRecoveredToast(count int) string {
+	return Catalog.Format(msgs.locale, "recordingRecoveredToast", map[string]any{"count": count})
+}
+
+// RecordingTakeoverNotice says "Switched to buffered playback for recording."
+// in the language the app shows.
+func RecordingTakeoverNotice() string { return In(i18n.Locale()).RecordingTakeoverNotice() }
+
+// RecordingTakeoverNotice says "Switched to buffered playback for recording."
+// in the language of msgs.
+func (msgs Messages) RecordingTakeoverNotice() string {
+	return Catalog.Format(msgs.locale, "recordingTakeoverNotice", nil)
+}
+
+// RecordingGapWarning says "Stream reconnected during recording; there may be a brief gap."
+// in the language the app shows.
+func RecordingGapWarning() string { return In(i18n.Locale()).RecordingGapWarning() }
+
+// RecordingGapWarning says "Stream reconnected during recording; there may be a brief gap."
+// in the language of msgs.
+func (msgs Messages) RecordingGapWarning() string {
+	return Catalog.Format(msgs.locale, "recordingGapWarning", nil)
+}
+
+// RecordingRemoveFromList says "Remove from list"
+// in the language the app shows.
+func RecordingRemoveFromList() string { return In(i18n.Locale()).RecordingRemoveFromList() }
+
+// RecordingRemoveFromList says "Remove from list"
+// in the language of msgs.
+func (msgs Messages) RecordingRemoveFromList() string {
+	return Catalog.Format(msgs.locale, "recordingRemoveFromList", nil)
+}
+
+// RecordingDeleteFile says "Delete file"
+// in the language the app shows.
+func RecordingDeleteFile() string { return In(i18n.Locale()).RecordingDeleteFile() }
+
+// RecordingDeleteFile says "Delete file"
+// in the language of msgs.
+func (msgs Messages) RecordingDeleteFile() string {
+	return Catalog.Format(msgs.locale, "recordingDeleteFile", nil)
+}
+
+// RecordingDeleteConfirmTitle says "Delete recording file?"
+// in the language the app shows.
+func RecordingDeleteConfirmTitle() string { return In(i18n.Locale()).RecordingDeleteConfirmTitle() }
+
+// RecordingDeleteConfirmTitle says "Delete recording file?"
+// in the language of msgs.
+func (msgs Messages) RecordingDeleteConfirmTitle() string {
+	return Catalog.Format(msgs.locale, "recordingDeleteConfirmTitle", nil)
+}
+
+// RecordingDeleteConfirmBody says "Remove \"{title}\" from Recordings and permanently delete the audio file from disk? This cannot be undone."
+// in the language the app shows.
+func RecordingDeleteConfirmBody(title string) string {
+	return In(i18n.Locale()).RecordingDeleteConfirmBody(title)
+}
+
+// RecordingDeleteConfirmBody says "Remove \"{title}\" from Recordings and permanently delete the audio file from disk? This cannot be undone."
+// in the language of msgs.
+func (msgs Messages) RecordingDeleteConfirmBody(title string) string {
+	return Catalog.Format(msgs.locale, "recordingDeleteConfirmBody", map[string]any{"title": title})
+}
+
+// RecordingDir says "Radio recordings folder"
+// in the language the app shows.
+func RecordingDir() string { return In(i18n.Locale()).RecordingDir() }
+
+// RecordingDir says "Radio recordings folder"
+// in the language of msgs.
+func (msgs Messages) RecordingDir() string {
+	return Catalog.Format(msgs.locale, "recordingDir", nil)
+}
+
+// RecordingDirHint says "Leave empty to use Music/Radio Desktop/Recordings. Recordings are not auto-evicted by podcast storage limits."
+// in the language the app shows.
+func RecordingDirHint() string { return In(i18n.Locale()).RecordingDirHint() }
+
+// RecordingDirHint says "Leave empty to use Music/Radio Desktop/Recordings. Recordings are not auto-evicted by podcast storage limits."
+// in the language of msgs.
+func (msgs Messages) RecordingDirHint() string {
+	return Catalog.Format(msgs.locale, "recordingDirHint", nil)
+}
+
+// RecordingDirDefault says "Default (Music/Radio Desktop/Recordings)"
+// in the language the app shows.
+func RecordingDirDefault() string { return In(i18n.Locale()).RecordingDirDefault() }
+
+// RecordingDirDefault says "Default (Music/Radio Desktop/Recordings)"
+// in the language of msgs.
+func (msgs Messages) RecordingDirDefault() string {
+	return Catalog.Format(msgs.locale, "recordingDirDefault", nil)
+}
+
+// RecordingChooseDir says "Choose folder"
+// in the language the app shows.
+func RecordingChooseDir() string { return In(i18n.Locale()).RecordingChooseDir() }
+
+// RecordingChooseDir says "Choose folder"
+// in the language of msgs.
+func (msgs Messages) RecordingChooseDir() string {
+	return Catalog.Format(msgs.locale, "recordingChooseDir", nil)
+}
+
+// RecordingResetDir says "Reset default"
+// in the language the app shows.
+func RecordingResetDir() string { return In(i18n.Locale()).RecordingResetDir() }
+
+// RecordingResetDir says "Reset default"
+// in the language of msgs.
+func (msgs Messages) RecordingResetDir() string {
+	return Catalog.Format(msgs.locale, "recordingResetDir", nil)
+}
+
+// RecordingNoAudio says "Not enough buffered audio yet"
+// in the language the app shows.
+func RecordingNoAudio() string { return In(i18n.Locale()).RecordingNoAudio() }
+
+// RecordingNoAudio says "Not enough buffered audio yet"
+// in the language of msgs.
+func (msgs Messages) RecordingNoAudio() string {
+	return Catalog.Format(msgs.locale, "recordingNoAudio", nil)
+}
+
+// RecordingDiskFull says "Insufficient free disk space; recording saved and stopped"
+// in the language the app shows.
+func RecordingDiskFull() string { return In(i18n.Locale()).RecordingDiskFull() }
+
+// RecordingDiskFull says "Insufficient free disk space; recording saved and stopped"
+// in the language of msgs.
+func (msgs Messages) RecordingDiskFull() string {
+	return Catalog.Format(msgs.locale, "recordingDiskFull", nil)
+}
+
+// RecordingMaxDuration says "Maximum recording length reached; saved automatically"
+// in the language the app shows.
+func RecordingMaxDuration() string { return In(i18n.Locale()).RecordingMaxDuration() }
+
+// RecordingMaxDuration says "Maximum recording length reached; saved automatically"
+// in the language of msgs.
+func (msgs Messages) RecordingMaxDuration() string {
+	return Catalog.Format(msgs.locale, "recordingMaxDuration", nil)
+}
+
+// RecordingOverflow says "Recorder fell behind disk speed; saved recorded audio"
+// in the language the app shows.
+func RecordingOverflow() string { return In(i18n.Locale()).RecordingOverflow() }
+
+// RecordingOverflow says "Recorder fell behind disk speed; saved recorded audio"
+// in the language of msgs.
+func (msgs Messages) RecordingOverflow() string {
+	return Catalog.Format(msgs.locale, "recordingOverflow", nil)
+}
+
+// RecordingDisconnected says "Stream stayed disconnected; saved recorded audio"
+// in the language the app shows.
+func RecordingDisconnected() string { return In(i18n.Locale()).RecordingDisconnected() }
+
+// RecordingDisconnected says "Stream stayed disconnected; saved recorded audio"
+// in the language of msgs.
+func (msgs Messages) RecordingDisconnected() string {
+	return Catalog.Format(msgs.locale, "recordingDisconnected", nil)
+}
+
+// RecordingAlreadyActive says "A recording is already in progress"
+// in the language the app shows.
+func RecordingAlreadyActive() string { return In(i18n.Locale()).RecordingAlreadyActive() }
+
+// RecordingAlreadyActive says "A recording is already in progress"
+// in the language of msgs.
+func (msgs Messages) RecordingAlreadyActive() string {
+	return Catalog.Format(msgs.locale, "recordingAlreadyActive", nil)
+}
+
+// RecordingNotActive says "No active recording"
+// in the language the app shows.
+func RecordingNotActive() string { return In(i18n.Locale()).RecordingNotActive() }
+
+// RecordingNotActive says "No active recording"
+// in the language of msgs.
+func (msgs Messages) RecordingNotActive() string {
+	return Catalog.Format(msgs.locale, "recordingNotActive", nil)
+}
+
 // StationSubscriptions says "Subscriptions"
 // in the language the app shows.
 func StationSubscriptions() string { return In(i18n.Locale()).StationSubscriptions() }

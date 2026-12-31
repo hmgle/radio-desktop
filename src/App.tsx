@@ -12,6 +12,7 @@ import { PlayerBar } from "./components/PlayerBar";
 import { PodcastSubtitleBar } from "./components/podcast/PodcastSubtitleBar";
 import { AddStationDialog, DeepLinkConfirmDialog, PlayURLDialog } from "./components/Dialogs";
 import { StationSubscriptionsView } from "./components/StationSubscriptionsView";
+import { RecordingsView } from "./components/RecordingsView";
 import { SubscribeM3UDialog } from "./components/SubscribeM3UDialog";
 import { CaptionPublisher } from "./utils/captionPublisher";
 import { TitleBar } from "./components/TitleBar";
@@ -60,6 +61,7 @@ export default function App() {
   const openDialog = useRadio((s) => s.openDialog);
   const podcastViewActive = isPodcastSource(source);
   const subscriptionsViewActive = source === "subscriptions";
+  const recordingsViewActive = source === "recordings";
 
   useEffect(() => {
     void init();
@@ -147,11 +149,12 @@ export default function App() {
       <div className="flex min-h-0 flex-1">
         <Sidebar onAddStation={() => openDialog("add")} onPlayURL={() => openDialog("url")} onAddPodcast={() => openDialog("add-podcast")} />
         <main tabIndex={-1} className="flex min-w-0 flex-1 flex-col">
-          <div className="flex min-h-0 flex-1 flex-col" hidden={settingsOpen || podcastViewActive || subscriptionsViewActive}>
+          <div className="flex min-h-0 flex-1 flex-col" hidden={settingsOpen || podcastViewActive || subscriptionsViewActive || recordingsViewActive}>
             <FilterBar />
-            {!podcastViewActive && !subscriptionsViewActive && <StationList />}
+            {!podcastViewActive && !subscriptionsViewActive && !recordingsViewActive && <StationList />}
           </div>
           {!settingsOpen && subscriptionsViewActive && <StationSubscriptionsView />}
+          {!settingsOpen && recordingsViewActive && <RecordingsView />}
           {!settingsOpen && podcastViewActive && <Suspense fallback={null}><LazyPodcastView /></Suspense>}
           {settingsOpen && <Suspense fallback={null}><LazySettingsPage /></Suspense>}
         </main>

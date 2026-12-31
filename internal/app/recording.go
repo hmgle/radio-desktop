@@ -34,21 +34,21 @@ var (
 )
 
 type RecordingState struct {
-	Revision       uint64 `json:"revision"`
-	Active         bool   `json:"active"`
-	Status         string `json:"status"`
-	SessionID      uint64 `json:"sessionId"`
-	StationUUID    string `json:"stationUuid"`
-	StationName    string `json:"stationName"`
-	Format         string `json:"format,omitempty"`
-	DurationMs     int64  `json:"durationMs"`
-	Bytes          int64  `json:"bytes"`
-	HadGap         bool   `json:"hadGap,omitempty"`
-	Warning        string `json:"warning,omitempty"`
-	Error          string `json:"error,omitempty"`
-	LastItemID     string `json:"lastItemId,omitempty"`
-	LastPath       string `json:"lastPath,omitempty"`
-	TemporaryLive  bool   `json:"temporaryLive,omitempty"`
+	Revision      uint64 `json:"revision"`
+	Active        bool   `json:"active"`
+	Status        string `json:"status"`
+	SessionID     uint64 `json:"sessionId"`
+	StationUUID   string `json:"stationUuid"`
+	StationName   string `json:"stationName"`
+	Format        string `json:"format,omitempty"`
+	DurationMs    int64  `json:"durationMs"`
+	Bytes         int64  `json:"bytes"`
+	HadGap        bool   `json:"hadGap,omitempty"`
+	Warning       string `json:"warning,omitempty"`
+	Error         string `json:"error,omitempty"`
+	LastItemID    string `json:"lastItemId,omitempty"`
+	LastPath      string `json:"lastPath,omitempty"`
+	TemporaryLive bool   `json:"temporaryLive,omitempty"`
 }
 
 type RecordingResult struct {
@@ -66,6 +66,7 @@ type recordingController struct {
 	opMu       sync.Mutex
 	mu         sync.Mutex
 	state      RecordingState
+	recGen     uint64
 	activeRec  *liveaudio.LiveRecorder
 	activePart string
 	sessionID  uint64
@@ -427,7 +428,11 @@ func (rc *recordingController) start(expectedSessionID uint64, mode string, preR
 		return failStart(err)
 	}
 
-	var recRef *liveaudio.LiveRecorder
+	rc.mu.Lock()
+	rc.recGen++
+	gen := rc.recGen
+	rc.mu.Unlock()
+
 	rec, err := liveaudio.StartLiveRecorder(liveaudio.LiveRecorderConfig{
 		Writer:          writer,
 		OutputDir:       dir,
@@ -438,7 +443,7 @@ func (rc *recordingController) start(expectedSessionID uint64, mode string, preR
 		DiskSpaceFunc:   rc.diskFn,
 		OnProgress: func(p liveaudio.RecorderProgress) {
 			rc.mu.Lock()
-			if rc.activeRec != recRef || rc.state.Status != recordingStateRecording {
+			if rc.recGen != gen || rc.state.Status != recordingStateRecording {
 				rc.mu.Unlock()
 				return
 			}
@@ -454,39 +459,40 @@ func (rc *recordingController) start(expectedSessionID uint64, mode string, preR
 			rc.mu.Unlock()
 		},
 		OnFinish: func(res liveaudio.RecorderResult) {
-			rc.onRecorderFinished(recRef, stationName, res)
+			rc.onRecorderFinished(gen, stationName, res)
 		},
 	})
 	if err != nil {
 		return failStart(err)
 	}
-	recRef = rec
 
 	rc.mu.Lock()
-	rc.activeRec = rec
-	rc.activePart = writer.PartPath()
-	rc.sessionID = targetSID
-	rc.takeover = tookOver
-	rc.state.Revision++
-	rc.state = RecordingState{
-		Revision:      rc.state.Revision,
-		Active:        true,
-		Status:        recordingStateRecording,
-		SessionID:     targetSID,
-		StationUUID:   stationUUID,
-		StationName:   stationName,
-		Format:        writer.Format(),
-		DurationMs:    liveaudio.FramesToMs(int64(len(preRoll) / liveaudio.PlaybackChannels)),
-		TemporaryLive: tookOver,
+	if rc.recGen == gen && rc.state.Status == recordingStateStarting {
+		rc.activeRec = rec
+		rc.activePart = writer.PartPath()
+		rc.sessionID = targetSID
+		rc.takeover = tookOver
+		rc.state.Revision++
+		rc.state = RecordingState{
+			Revision:      rc.state.Revision,
+			Active:        true,
+			Status:        recordingStateRecording,
+			SessionID:     targetSID,
+			StationUUID:   stationUUID,
+			StationName:   stationName,
+			Format:        writer.Format(),
+			DurationMs:    liveaudio.FramesToMs(int64(len(preRoll) / liveaudio.PlaybackChannels)),
+			TemporaryLive: tookOver,
+		}
+		rc.emitStateLocked()
 	}
 	st := rc.state
-	rc.emitStateLocked()
 	rc.mu.Unlock()
 	rc.svc.powerChanged()
 	return st, nil
 }
 
-func (rc *recordingController) onRecorderFinished(rec *liveaudio.LiveRecorder, stationName string, res liveaudio.RecorderResult) {
+func (rc *recordingController) onRecorderFinished(gen uint64, stationName string, res liveaudio.RecorderResult) {
 	var savedItem *model.LocalAudioItem
 	if res.Err == nil && res.File.Path != "" {
 		if item, err := rc.registerRecordingItem(res.File.Path, stationName); err == nil {
@@ -497,7 +503,7 @@ func (rc *recordingController) onRecorderFinished(rec *liveaudio.LiveRecorder, s
 	}
 
 	rc.mu.Lock()
-	if rc.activeRec != rec {
+	if rc.recGen != gen {
 		rc.mu.Unlock()
 		return
 	}

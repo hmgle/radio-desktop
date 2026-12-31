@@ -46,7 +46,7 @@ const (
 )
 
 var (
-	liveBackoffSchedule       = []time.Duration{1 * time.Second, 3 * time.Second, 7 * time.Second}
+	liveBackoffSchedule        = []time.Duration{1 * time.Second, 3 * time.Second, 7 * time.Second}
 	ErrTimeshiftRequiresFFmpeg = errors.New("radio:timeshiftRequiresFfmpeg")
 )
 

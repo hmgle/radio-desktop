@@ -4,6 +4,7 @@ import { errorText } from "../i18n";
 import { messages as m } from "../locales";
 import { useRadio, type Source } from "../store";
 import { usePodcast } from "../stores/podcast";
+import { useRecording } from "../stores/recording";
 
 function Icon({ children, viewBox = "0 0 20 20", fill = "none", strokeWidth = "1.6", cls = "h-4 w-4" }: { children: ReactNode; viewBox?: string; fill?: string; strokeWidth?: string; cls?: string }) {
   return (
@@ -21,6 +22,7 @@ const ICONS = {
   clock: <Icon><circle cx="10" cy="10" r="7.5" /><path d="M10 6v4.2l2.8 1.8" strokeLinecap="round" strokeLinejoin="round" /></Icon>,
   edit: <Icon><path d="M13.5 3.5l3 3L7 16H4v-3l9.5-9.5z" strokeLinejoin="round" /></Icon>,
   playlist: <Icon><path d="M3.5 5.5h13M3.5 10h9.5M3.5 14.5h7.5" strokeLinecap="round" /><circle cx="15" cy="13.5" r="2" /></Icon>,
+  recording: <Icon><circle cx="10" cy="10" r="6.5" /><circle cx="10" cy="10" r="2.6" fill="currentColor" stroke="none" /></Icon>,
   podcast: <Icon><circle cx="10" cy="9" r="1.8" fill="currentColor" stroke="none" /><path d="M7 12a4.3 4.3 0 1 1 6 0M4.5 14.5a7.5 7.5 0 1 1 11 0M10 11v6.5" strokeLinecap="round" /></Icon>,
   compass: <Icon><circle cx="10" cy="10" r="7.5" /><polygon points="13 7 11.2 11.2 7 13 8.8 8.8 13 7" fill="currentColor" stroke="none" /></Icon>,
   library: <Icon><path d="M4 4.5h12v11H4zM8 4.5v11M12 4.5v11" strokeLinejoin="round" /></Icon>,
@@ -33,6 +35,7 @@ const ICONS = {
 };
 
 export function Sidebar({ onAddStation, onPlayURL, onAddPodcast }: { onAddStation: () => void; onPlayURL: () => void; onAddPodcast?: () => void }) {
+  const recordingActive = useRecording((s) => s.state.active);
   const queueCount = usePodcast((s) => s.queue.length);
   const activeDownloads = usePodcast((s) => {
     let n = 0;
@@ -54,12 +57,13 @@ export function Sidebar({ onAddStation, onPlayURL, onAddPodcast }: { onAddStatio
     })),
   );
 
-  const radioItems: { key: Source; label: string; icon: ReactNode; badge?: number }[] = [
+  const radioItems: { key: Source; label: string; icon: ReactNode; badge?: number; liveDot?: boolean }[] = [
     { key: "all", label: m.all(), icon: ICONS.globe },
     { key: "favorites", label: m.favorite(), icon: ICONS.heart },
     { key: "history", label: m.history(), icon: ICONS.clock },
     { key: "custom", label: m.customStations(), icon: ICONS.edit },
     { key: "subscriptions", label: m.stationSubscriptions(), icon: ICONS.playlist },
+    { key: "recordings", label: m.recordingNav(), icon: ICONS.recording, liveDot: recordingActive },
   ];
   const podcastItems: { key: Source; label: string; icon: ReactNode; badge?: number }[] = [
     { key: "podcast-subscriptions", label: m.podcastSubscriptions(), icon: ICONS.podcast },
@@ -92,6 +96,7 @@ export function Sidebar({ onAddStation, onPlayURL, onAddPodcast }: { onAddStatio
         >
           {item.icon}
           <span className="min-w-0 flex-1 truncate">{item.label}</span>
+          {item.liveDot && <span aria-hidden="true" className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-red-500" />}
           {item.badge !== undefined && (
             <span className="rounded-full bg-[var(--accent)]/15 px-1.5 text-[10px] font-medium tabular-nums text-[var(--accent)]">
               {item.badge}
