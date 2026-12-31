@@ -626,3 +626,78 @@ func TestDelayedPlayerSetTargetDelayReentersBufferingWhenShort(t *testing.T) {
 		t.Fatalf("expected playback to start once 8s headroom exists, got %+v", st3)
 	}
 }
+
+func TestWAVWriterBlockingSyncTimesOutAndPreservesPart(t *testing.T) {
+	dir := t.TempDir()
+	w, err := newStagedWAVWriter(dir, "Slow Disk FM", "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ww := w.(*wavWriter)
+	unblockSync := make(chan struct{})
+	defer close(unblockSync)
+	ww.syncFn = func(*os.File) error {
+		<-unblockSync
+		return nil
+	}
+	if err := w.WriteStereoFloat32(makeSineStereo(0.5, 440)); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	_, err = w.FinishWithTimeout(150 * time.Millisecond)
+	elapsed := time.Since(start)
+	if !errors.Is(err, ErrRecordingFinalizeSlow) {
+		t.Fatalf("expected ErrRecordingFinalizeSlow on hung Sync, got %v", err)
+	}
+	if elapsed > 1500*time.Millisecond {
+		t.Fatalf("FinishWithTimeout blocked too long: %v", elapsed)
+	}
+	// Calling ForceTerminateKeepPart directly must also return immediately without blocking.
+	fStart := time.Now()
+	w.ForceTerminateKeepPart()
+	if time.Since(fStart) > 200*time.Millisecond {
+		t.Fatalf("ForceTerminateKeepPart blocked: %v", time.Since(fStart))
+	}
+	if _, err := os.Stat(ww.partPath); err != nil {
+		t.Fatalf("expected .part preserved on wav sync timeout: %v", err)
+	}
+	if _, err := os.Stat(manifestPathFor(ww.partPath)); err != nil {
+		t.Fatalf("expected .meta.json preserved on wav sync timeout: %v", err)
+	}
+}
+
+func TestWriteClipTimesOutOnHungFFmpeg(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script mock uses sh")
+	}
+	dir := t.TempDir()
+	script := filepath.Join(dir, "hung-clip-ffmpeg.sh")
+	body := "#!/bin/sh\n" +
+		"for last do :; done\n" +
+		"printf 'PARTIAL' > \"$last\"\n" +
+		"sleep 30\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w, err := newStagedFFmpegM4AWriter(script, "aac", dir, "Hung Clip FM", "", AudioMetadata{StationName: "Hung Clip FM"}, time.Now(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	partPath := w.PartPath()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 350*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = WriteClipWithWriter(ctx, w, makeSineStereo(5.0, 440))
+	elapsed := time.Since(start)
+	if !errors.Is(err, ErrRecordingFinalizeSlow) {
+		t.Fatalf("expected ErrRecordingFinalizeSlow on hung clip encoder, got %v", err)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("WriteClipWithWriter blocked too long on hung ffmpeg: %v", elapsed)
+	}
+	if _, err := os.Stat(partPath); !os.IsNotExist(err) {
+		t.Fatalf("aborted clip staging part should be cleaned up, err=%v", err)
+	}
+}
