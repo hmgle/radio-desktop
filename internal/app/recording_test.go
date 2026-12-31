@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -225,10 +226,11 @@ func TestRecordingDeleteRejectsRelocatedAndReplacedFiles(t *testing.T) {
 	if err := w.WriteStereoFloat32(testStereoPCM(1, 0.2)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.Finish(); err != nil {
+	infoA, err := w.Finish()
+	if err != nil {
 		t.Fatal(err)
 	}
-	item, err := svc.ensureRecorder().registerRecordingItem(recPath, "Show A")
+	item, err := svc.ensureRecorder().registerRecordingItem(recPath, "Show A", infoA.Identity)
 	if err != nil || item == nil || !item.Managed {
 		t.Fatalf("registerRecordingItem: item=%+v err=%v", item, err)
 	}
@@ -264,10 +266,11 @@ func TestRecordingDeleteRejectsRelocatedAndReplacedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = wC.WriteStereoFloat32(testStereoPCM(1, 0.2))
-	if _, err := wC.Finish(); err != nil {
+	infoC, err := wC.Finish()
+	if err != nil {
 		t.Fatal(err)
 	}
-	item2, err := svc.ensureRecorder().registerRecordingItem(recPath2, "Show C")
+	item2, err := svc.ensureRecorder().registerRecordingItem(recPath2, "Show C", infoC.Identity)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1116,5 +1119,68 @@ func TestBeginShutdownBoundedOnHungWriter(t *testing.T) {
 	}
 	if !hw.terminated.Load() {
 		t.Fatalf("expected ForceTerminateKeepPart to be invoked during BeginShutdown")
+	}
+}
+
+func TestRegisterRecordingRejectsReplacedOrSymlinkedFileBeforeDBIndex(t *testing.T) {
+	svc := newLiveTestService(t)
+	recDir := t.TempDir()
+	svc.recordingDirOverride = recDir
+
+	// 1. Produce a valid committed WAV recording + identity (simulating scan passed, before DB index).
+	recPath := filepath.Join(recDir, "verified_orig.wav")
+	w1, err := liveaudio.NewWAVWriter(recPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w1.WriteStereoFloat32(testStereoPCM(1, 0.2)); err != nil {
+		t.Fatal(err)
+	}
+	info1, err := w1.Finish()
+	if err != nil || info1.Identity.SHA256 == "" {
+		t.Fatalf("Finish: info=%+v err=%v", info1, err)
+	}
+
+	// Replace the file BEFORE registerRecordingItem runs with a different same-size WAV!
+	otherPath := filepath.Join(t.TempDir(), "swap_target.wav")
+	wOther, err := liveaudio.NewWAVWriter(otherPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wOther.WriteStereoFloat32(testStereoPCM(1, 0.6)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wOther.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	otherRaw, err := os.ReadFile(otherPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recPath, otherRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if item, err := svc.ensureRecorder().registerRecordingItem(recPath, "Swap FM", info1.Identity); err == nil || item != nil {
+		t.Fatalf("expected registerRecordingItem to reject replaced file before DB index, got item=%+v err=%v", item, err)
+	}
+	recs, err := svc.RecordingsList(context.Background(), "", "", "")
+	if err != nil || len(recs) != 0 {
+		t.Fatalf("replaced file must NOT be registered in DB: recs=%+v err=%v", recs, err)
+	}
+
+	// 2. Replace with a symlink pointing to another valid WAV -> MUST be rejected (no EvalSymlinks bypass)!
+	if runtime.GOOS != "windows" {
+		_ = os.Remove(recPath)
+		if err := os.Symlink(otherPath, recPath); err != nil {
+			t.Fatal(err)
+		}
+		if item, err := svc.ensureRecorder().registerRecordingItem(recPath, "Link FM", info1.Identity); err == nil || item != nil {
+			t.Fatalf("expected registerRecordingItem to reject symlinked file, got item=%+v err=%v", item, err)
+		}
+		recs, err := svc.RecordingsList(context.Background(), "", "", "")
+		if err != nil || len(recs) != 0 {
+			t.Fatalf("symlinked file must NOT be registered in DB: recs=%+v err=%v", recs, err)
+		}
 	}
 }

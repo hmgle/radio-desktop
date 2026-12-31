@@ -418,11 +418,39 @@ func (rc *recordingController) stopForShutdown(timeout time.Duration) {
 	}
 }
 
-func (rc *recordingController) registerRecordingItem(filePath, stationName string) (*model.LocalAudioItem, error) {
+func (rc *recordingController) registerRecordingItem(filePath, stationName string, expected liveaudio.RecordingIdentity) (*model.LocalAudioItem, error) {
+	// Refuse symlinks and verify immutable content identity (size + SHA-256) on the actual file
+	// before probing or granting Managed=true physical deletion ownership.
+	linfo, lerr := os.Lstat(filePath)
+	if lerr != nil {
+		return nil, lerr
+	}
+	if !linfo.Mode().IsRegular() {
+		return nil, ErrLocalAudioChanged
+	}
+	var verifiedSize, verifiedMtime int64
+	if expected.SHA256 != "" {
+		sz, mt, verr := liveaudio.VerifyRegularFileIdentity(filePath, expected)
+		if verr != nil {
+			return nil, verr
+		}
+		verifiedSize, verifiedMtime = sz, mt
+	}
+
 	p, err := probeLocalAudioFile(filePath)
 	if err != nil {
 		return nil, err
 	}
+	if expected.SHA256 != "" {
+		// Re-verify the path was not swapped or symlinked during probing.
+		linfoAfter, aerr := os.Lstat(filePath)
+		if aerr != nil || !linfoAfter.Mode().IsRegular() ||
+			linfoAfter.Size() != verifiedSize || linfoAfter.ModTime().UnixNano() != verifiedMtime ||
+			p.sizeBytes != verifiedSize || p.mtimeNs != verifiedMtime {
+			return nil, ErrLocalAudioChanged
+		}
+	}
+
 	title := strings.TrimSpace(stationName)
 	if title != "" {
 		title = title + " · " + time.Now().Format("2006-01-02 15:04")
@@ -834,7 +862,7 @@ func (rc *recordingController) onRecorderFinished(task *recordingTask, res livea
 	var savedItem *model.LocalAudioItem
 	indexFailed := false
 	if res.Err == nil && res.File.Path != "" {
-		if item, err := rc.registerRecordingItem(res.File.Path, task.stationName); err == nil {
+		if item, err := rc.registerRecordingItem(res.File.Path, task.stationName, res.File.Identity); err == nil {
 			savedItem = item
 			liveaudio.MarkRecordingIndexed(res.File.ManifestPath)
 		} else {
@@ -1049,7 +1077,7 @@ func (rc *recordingController) saveClip(expectedSessionID uint64, durationSecs i
 		return RecordingResult{}, err
 	}
 
-	item, regErr := rc.registerRecordingItem(fileInfo.Path, stationName)
+	item, regErr := rc.registerRecordingItem(fileInfo.Path, stationName, fileInfo.Identity)
 	if regErr == nil {
 		liveaudio.MarkRecordingIndexed(fileInfo.ManifestPath)
 	} else {
@@ -1083,7 +1111,7 @@ func (rc *recordingController) recoverInterrupted() (RecordingRecoveryResult, er
 	out := make([]model.LocalAudioItem, 0, len(rep.Recovered))
 	failedCount := len(rep.Failed)
 	for _, p := range rep.Recovered {
-		if item, rerr := rc.registerRecordingItem(p, ""); rerr == nil && item != nil {
+		if item, rerr := rc.registerRecordingItem(p, "", rep.Identities[p]); rerr == nil && item != nil {
 			liveaudio.MarkRecordingIndexed(rep.ManifestPaths[p])
 			out = append(out, *item)
 		} else {

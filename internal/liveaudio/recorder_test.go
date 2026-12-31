@@ -904,17 +904,25 @@ func TestWALCrashBeforeRenameAndReplacedFileIdentityRejection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reservedDest := filepath.Join(dir1, "2026-12-31_120000_Crash_Before_Rename.wav")
-	if err := os.WriteFile(reservedDest, nil, 0o644); err != nil {
+	// Simulate an unrelated 0-byte third-party file sitting at the WAL's intended target path while .part is intact:
+	// Recovery MUST preserve the third-party file untouched and recover .part under a new unique filename!
+	thirdPartyDest := filepath.Join(dir1, "2026-12-31_120000_Crash_Before_Rename.wav")
+	if err := os.WriteFile(thirdPartyDest, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := persistCommitIntentManifest(ww1.partPath, reservedDest, sz, sha); err != nil {
+	if err := persistCommitIntentManifest(ww1.partPath, thirdPartyDest, sz, sha); err != nil {
 		t.Fatal(err)
 	}
 
 	rep1, err := RecoverInterruptedRecordings(context.Background(), dir1, "", "")
 	if err != nil || len(rep1.Recovered) != 1 {
-		t.Fatalf("expected crash-before-rename to recover .part cleanly, rep=%+v err=%v", rep1, err)
+		t.Fatalf("expected crash-before-link to recover .part cleanly, rep=%+v err=%v", rep1, err)
+	}
+	if rep1.Recovered[0] == thirdPartyDest {
+		t.Fatalf("recovery must NOT overwrite third-party file %s", thirdPartyDest)
+	}
+	if stTP, serr := os.Stat(thirdPartyDest); serr != nil || stTP.Size() != 0 {
+		t.Fatalf("third-party file must be preserved untouched: st=%v err=%v", stTP, serr)
 	}
 	if info, serr := os.Stat(rep1.Recovered[0]); serr != nil || info.Size() != sz {
 		t.Fatalf("recovered file size mismatch: info=%v err=%v want=%d", info, serr, sz)
