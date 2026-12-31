@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,8 +14,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
+
+	"github.com/google/uuid"
 
 	"radio-desktop/internal/media"
 )
@@ -22,6 +26,8 @@ import (
 const (
 	RecordingFormatM4A        = "m4a"
 	RecordingFormatWAV        = "wav"
+	StagingSubdirName         = ".radio-desktop-staging"
+	stagingManifestApp        = "radio-desktop"
 	DefaultMaxRecordingDur    = 4 * time.Hour
 	DefaultMinFreeDiskBytes   = 512 << 20 // 512 MiB
 	DefaultReconnectGrace     = 30 * time.Second
@@ -30,8 +36,9 @@ const (
 	wavHeaderFlushInterval    = 2 * time.Second
 	recorderDiskCheckInterval = 5 * time.Second
 	recorderChunkFrames       = 4800 // 100ms at 48 kHz
-	recorderQueueCap          = 64   // ~6.4s buffered queue so slow disk never backpressures playback
+	recorderQueueCap          = 120  // 12 seconds of aggregated 100ms chunks
 	m4aFragDurationMicros     = "2000000"
+	defaultFinalizeTimeout    = 15 * time.Second
 )
 
 var (
@@ -40,53 +47,166 @@ var (
 	ErrRecordingMaxDuration  = errors.New("radio:recordingMaxDuration")
 	ErrRecordingOverflow     = errors.New("radio:recordingOverflow")
 	ErrRecordingDisconnected = errors.New("radio:recordingDisconnected")
+	ErrRecordingWriteFailed  = errors.New("radio:recordingWriteFailed")
+	ErrRecordingFinalizeSlow = errors.New("radio:recordingFinalizeTimeout")
 )
 
-// HasFFmpegAACEncoder checks whether ffmpegPath is executable and exposes aac/libfdk_aac.
-func HasFFmpegAACEncoder(ctx context.Context, ffmpegPath string) bool {
+var (
+	stagingTrackerMu   sync.Mutex
+	activeStagingFiles = map[string]struct{}{}
+	commitFileMu       sync.Mutex
+)
+
+func trackStagingPath(p string) {
+	if p == "" {
+		return
+	}
+	stagingTrackerMu.Lock()
+	activeStagingFiles[filepath.Clean(p)] = struct{}{}
+	stagingTrackerMu.Unlock()
+}
+
+func untrackStagingPath(p string) {
+	if p == "" {
+		return
+	}
+	stagingTrackerMu.Lock()
+	delete(activeStagingFiles, filepath.Clean(p))
+	stagingTrackerMu.Unlock()
+}
+
+func isStagingPathTracked(p string) bool {
+	stagingTrackerMu.Lock()
+	_, ok := activeStagingFiles[filepath.Clean(p)]
+	stagingTrackerMu.Unlock()
+	return ok
+}
+
+type stagingManifest struct {
+	App         string `json:"app"`
+	Version     int    `json:"version"`
+	ID          string `json:"id"`
+	PartName    string `json:"partName"`
+	Format      string `json:"format"`
+	StationName string `json:"stationName"`
+	CreatedAt   string `json:"createdAt"`
+}
+
+func stagingDirFor(outputDir string) string {
+	return filepath.Join(outputDir, StagingSubdirName)
+}
+
+func manifestPathFor(partPath string) string {
+	return partPath + ".meta.json"
+}
+
+func writeStagingManifest(partPath, id, format, stationName string, now time.Time) error {
+	m := stagingManifest{
+		App:         stagingManifestApp,
+		Version:     1,
+		ID:          id,
+		PartName:    filepath.Base(partPath),
+		Format:      format,
+		StationName: stationName,
+		CreatedAt:   now.Format(time.RFC3339),
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(manifestPathFor(partPath), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(raw)
+	cerr := f.Close()
+	if werr != nil {
+		_ = os.Remove(manifestPathFor(partPath))
+		return werr
+	}
+	return cerr
+}
+
+func readStagingManifest(partPath string) (stagingManifest, error) {
+	metaPath := manifestPathFor(partPath)
+	linfo, err := os.Lstat(metaPath)
+	if err != nil || !linfo.Mode().IsRegular() {
+		return stagingManifest{}, errors.New("missing or non-regular staging manifest")
+	}
+	raw, err := os.ReadFile(metaPath)
+	if err != nil {
+		return stagingManifest{}, err
+	}
+	var m stagingManifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return stagingManifest{}, err
+	}
+	if m.App != stagingManifestApp || m.Version != 1 || m.ID == "" || m.PartName != filepath.Base(partPath) {
+		return stagingManifest{}, errors.New("unowned staging manifest")
+	}
+	return m, nil
+}
+
+// DetectFFmpegAACEncoder checks whether ffmpegPath exposes an AAC encoder and returns its exact name.
+func DetectFFmpegAACEncoder(ctx context.Context, ffmpegPath string) (string, bool) {
 	bin := strings.TrimSpace(ffmpegPath)
 	if bin == "" {
 		bin = "ffmpeg"
 	}
 	if _, err := exec.LookPath(bin); err != nil {
-		return false
+		return "", false
 	}
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(cctx, bin, "-hide_banner", "-encoders").Output()
 	if err != nil {
-		return false
+		return "", false
 	}
+	hasLibFDK := false
 	for _, line := range bytes.Split(out, []byte{'\n'}) {
 		fields := bytes.Fields(line)
-		if len(fields) >= 2 && (bytes.Equal(fields[1], []byte("aac")) || bytes.Equal(fields[1], []byte("libfdk_aac"))) {
-			return true
+		if len(fields) >= 2 {
+			if bytes.Equal(fields[1], []byte("aac")) {
+				return "aac", true
+			}
+			if bytes.Equal(fields[1], []byte("libfdk_aac")) {
+				hasLibFDK = true
+			}
 		}
 	}
-	return false
+	if hasLibFDK {
+		return "libfdk_aac", true
+	}
+	return "", false
+}
+
+// HasFFmpegAACEncoder checks whether ffmpegPath is executable and exposes aac/libfdk_aac.
+func HasFFmpegAACEncoder(ctx context.Context, ffmpegPath string) bool {
+	_, ok := DetectFFmpegAACEncoder(ctx, ffmpegPath)
+	return ok
 }
 
 // SanitizeRecordingName cleans a station name for safe cross-platform filenames.
 func SanitizeRecordingName(name string) string {
 	var b strings.Builder
-	lastSpace := false
+	lastSep := false
 	for _, r := range strings.TrimSpace(name) {
 		if unicode.IsControl(r) || strings.ContainsRune(`/\:*?"<>|`, r) {
-			if !lastSpace && b.Len() > 0 {
+			if !lastSep && b.Len() > 0 {
 				b.WriteByte('_')
-				lastSpace = true
+				lastSep = true
 			}
 			continue
 		}
 		if unicode.IsSpace(r) {
-			if !lastSpace && b.Len() > 0 {
+			if !lastSep && b.Len() > 0 {
 				b.WriteByte('_')
-				lastSpace = true
+				lastSep = true
 			}
 			continue
 		}
 		b.WriteRune(r)
-		lastSpace = false
+		lastSep = false
 	}
 	cleaned := strings.Trim(b.String(), "._- ")
 	if cleaned == "" {
@@ -102,8 +222,8 @@ func SanitizeRecordingName(name string) string {
 	return cleaned
 }
 
-// BuildRecordingPath builds a collision-free output path in dir like:
-// 2026-12-31_203015_Station-Name.m4a (appending _2, _3 on collision).
+// BuildRecordingPath builds a candidate output path in dir like:
+// 2026-12-31_203015_Station_Name.m4a (appending _2, _3 on collision).
 func BuildRecordingPath(dir, stationName, ext string, now time.Time) (string, error) {
 	if strings.TrimSpace(dir) == "" {
 		return "", errors.New("liveaudio: empty recording directory")
@@ -116,20 +236,63 @@ func BuildRecordingPath(dir, stationName, ext string, now time.Time) (string, er
 		ext = RecordingFormatM4A
 	}
 	base := fmt.Sprintf("%s_%s", now.Format("2006-01-02_150405"), SanitizeRecordingName(stationName))
-	for i := 1; i < 1000; i++ {
+	for i := 1; i < 10000; i++ {
 		name := base + "." + ext
 		if i > 1 {
 			name = fmt.Sprintf("%s_%d.%s", base, i, ext)
 		}
 		candidate := filepath.Join(dir, name)
-		part := candidate + ".part"
-		if _, err := os.Stat(candidate); os.IsNotExist(err) {
-			if _, perr := os.Stat(part); os.IsNotExist(perr) {
-				return candidate, nil
-			}
+		if _, err := os.Lstat(candidate); os.IsNotExist(err) {
+			return candidate, nil
 		}
 	}
 	return "", errors.New("liveaudio: unable to allocate unique recording filename")
+}
+
+// commitUniqueFile atomically moves srcPath into outputDir under a unique non-existing filename
+// without ever overwriting an existing destination file.
+func commitUniqueFile(srcPath, outputDir, stationName, ext string, now time.Time) (string, error) {
+	if err := os.MkdirAll(outputDir, 0o755); err != nil {
+		return "", err
+	}
+	ext = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(ext)), ".")
+	base := fmt.Sprintf("%s_%s", now.Format("2006-01-02_150405"), SanitizeRecordingName(stationName))
+
+	commitFileMu.Lock()
+	defer commitFileMu.Unlock()
+
+	for i := 1; i < 10000; i++ {
+		name := base + "." + ext
+		if i > 1 {
+			name = fmt.Sprintf("%s_%d.%s", base, i, ext)
+		}
+		dest := filepath.Join(outputDir, name)
+		// Prefer os.Link for kernel-enforced O_EXCL atomic no-overwrite commit on same filesystem.
+		err := os.Link(srcPath, dest)
+		if err == nil {
+			_ = os.Remove(srcPath)
+			return dest, nil
+		}
+		if os.IsExist(err) {
+			continue
+		}
+		// Fallback when filesystem doesn't support hard links (e.g. FAT/exFAT):
+		// reserve target atomically with O_CREATE|O_EXCL then replace with rename.
+		f, cerr := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if cerr != nil {
+			if os.IsExist(cerr) {
+				continue
+			}
+			return "", cerr
+		}
+		_ = f.Close()
+		if rerr := os.Rename(srcPath, dest); rerr != nil {
+			_ = os.Remove(dest)
+			return "", rerr
+		}
+		return dest, nil
+	}
+	return "", errors.New("liveaudio: unable to commit unique recording filename")
 }
 
 // AudioMetadata holds optional tags written to M4A containers.
@@ -139,7 +302,8 @@ type AudioMetadata struct {
 	Comment     string
 }
 
-// RecordingWriter streams stereo 48kHz float32 PCM into a .part file and atomically commits on Close.
+// RecordingWriter streams stereo 48kHz float32 PCM into an isolated UUID staging file
+// and atomically commits to a unique final path on Finish.
 type RecordingWriter interface {
 	Format() string
 	PartPath() string
@@ -148,6 +312,8 @@ type RecordingWriter interface {
 	FramesWritten() int64
 	BytesWritten() int64
 	Finish() (RecordingFileInfo, error)
+	FinishWithTimeout(timeout time.Duration) (RecordingFileInfo, error)
+	ForceTerminateKeepPart()
 	Abort()
 }
 
@@ -178,23 +344,56 @@ func float32ToS16LE(dst []byte, samples []float32) []byte {
 	return out
 }
 
-// --- Pure Go WAV Writer (crash-safe via periodic header updates) ---
+func allocateStagingPart(outputDir, stationName, ext string, now time.Time) (partPath, id string, err error) {
+	sdir := stagingDirFor(outputDir)
+	if err := os.MkdirAll(sdir, 0o700); err != nil {
+		return "", "", err
+	}
+	id = uuid.NewString()
+	partPath = filepath.Join(sdir, id+"."+ext+".part")
+	if err := writeStagingManifest(partPath, id, ext, stationName, now); err != nil {
+		return "", "", err
+	}
+	trackStagingPath(partPath)
+	return partPath, id, nil
+}
+
+// --- Pure Go WAV Writer (crash-safe via periodic header updates, race-free atomics) ---
 
 type wavWriter struct {
-	finalPath     string
+	outputDir     string
+	stationName   string
+	startedAt     time.Time
 	partPath      string
+	finalPath     string
 	file          *os.File
-	framesWritten int64
-	dataBytes     int64
+	framesWritten atomic.Int64
+	dataBytes     atomic.Int64
 	lastFlush     time.Time
 	pcmBuf        []byte
+	mu            sync.Mutex
 	closed        bool
 }
 
+// NewWAVWriter creates a direct WAV writer at finalPath (with an isolated sibling staging file).
 func NewWAVWriter(finalPath string) (RecordingWriter, error) {
-	partPath := finalPath + ".part"
-	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o644)
+	dir := filepath.Dir(finalPath)
+	base := strings.TrimSuffix(filepath.Base(finalPath), filepath.Ext(finalPath))
+	return newStagedWAVWriter(dir, base, finalPath, time.Now())
+}
+
+func newStagedWAVWriter(outputDir, stationName, explicitFinal string, now time.Time) (RecordingWriter, error) {
+	if err := os.MkdirAll(outputDir, 0o755); err != nil {
+		return nil, err
+	}
+	partPath, _, err := allocateStagingPart(outputDir, stationName, RecordingFormatWAV, now)
 	if err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(partPath, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o644)
+	if err != nil {
+		untrackStagingPath(partPath)
+		_ = os.Remove(manifestPathFor(partPath))
 		return nil, err
 	}
 	var hdr [wavHeaderBytes]byte
@@ -202,9 +401,19 @@ func NewWAVWriter(finalPath string) (RecordingWriter, error) {
 	if _, err := f.Write(hdr[:]); err != nil {
 		_ = f.Close()
 		_ = os.Remove(partPath)
+		_ = os.Remove(manifestPathFor(partPath))
+		untrackStagingPath(partPath)
 		return nil, err
 	}
-	return &wavWriter{finalPath: finalPath, partPath: partPath, file: f, lastFlush: time.Now()}, nil
+	return &wavWriter{
+		outputDir:   outputDir,
+		stationName: stationName,
+		startedAt:   now,
+		partPath:    partPath,
+		finalPath:   explicitFinal,
+		file:        f,
+		lastFlush:   now,
+	}, nil
 }
 
 func fillWAVHeader(dst []byte, dataBytes uint32) {
@@ -223,13 +432,30 @@ func fillWAVHeader(dst []byte, dataBytes uint32) {
 	binary.LittleEndian.PutUint32(dst[40:44], dataBytes)
 }
 
+func isValidOurWAVHeader(hdr []byte) bool {
+	if len(hdr) < wavHeaderBytes {
+		return false
+	}
+	return string(hdr[0:4]) == "RIFF" &&
+		string(hdr[8:12]) == "WAVE" &&
+		string(hdr[12:16]) == "fmt " &&
+		binary.LittleEndian.Uint32(hdr[16:20]) == 16 &&
+		binary.LittleEndian.Uint16(hdr[20:22]) == 1 &&
+		binary.LittleEndian.Uint16(hdr[22:24]) == PlaybackChannels &&
+		binary.LittleEndian.Uint32(hdr[24:28]) == PlaybackRate &&
+		binary.LittleEndian.Uint16(hdr[34:36]) == 16 &&
+		string(hdr[36:40]) == "data"
+}
+
 func (w *wavWriter) Format() string       { return RecordingFormatWAV }
 func (w *wavWriter) PartPath() string     { return w.partPath }
-func (w *wavWriter) FinalPath() string    { return w.finalPath }
-func (w *wavWriter) FramesWritten() int64 { return w.framesWritten }
-func (w *wavWriter) BytesWritten() int64  { return wavHeaderBytes + w.dataBytes }
+func (w *wavWriter) FinalPath() string    { w.mu.Lock(); defer w.mu.Unlock(); return w.finalPath }
+func (w *wavWriter) FramesWritten() int64 { return w.framesWritten.Load() }
+func (w *wavWriter) BytesWritten() int64  { return wavHeaderBytes + w.dataBytes.Load() }
 
 func (w *wavWriter) WriteStereoFloat32(samples []float32) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.closed || len(samples) == 0 {
 		return nil
 	}
@@ -241,101 +467,181 @@ func (w *wavWriter) WriteStereoFloat32(samples []float32) error {
 	w.pcmBuf = float32ToS16LE(w.pcmBuf, samples)
 	n, err := w.file.Write(w.pcmBuf)
 	if n > 0 {
-		w.dataBytes += int64(n)
-		w.framesWritten += int64(n / (PlaybackChannels * 2))
+		w.dataBytes.Add(int64(n))
+		w.framesWritten.Add(int64(n / (PlaybackChannels * 2)))
 	}
 	if err != nil {
 		return err
 	}
 	if time.Since(w.lastFlush) >= wavHeaderFlushInterval {
-		_ = w.updateHeader()
+		_ = w.updateHeaderLocked()
 		w.lastFlush = time.Now()
 	}
 	return nil
 }
 
-func (w *wavWriter) updateHeader() error {
+func (w *wavWriter) updateHeaderLocked() error {
 	var hdr [wavHeaderBytes]byte
-	clamped := uint32(min(int64(math.MaxUint32-36), w.dataBytes))
+	clamped := uint32(min(int64(math.MaxUint32-36), w.dataBytes.Load()))
 	fillWAVHeader(hdr[:], clamped)
-	if _, err := w.file.WriteAt(hdr[:], 0); err != nil {
-		return err
-	}
-	return nil
+	_, err := w.file.WriteAt(hdr[:], 0)
+	return err
 }
 
 func (w *wavWriter) Finish() (RecordingFileInfo, error) {
+	return w.FinishWithTimeout(defaultFinalizeTimeout)
+}
+
+func (w *wavWriter) FinishWithTimeout(_ time.Duration) (RecordingFileInfo, error) {
+	w.mu.Lock()
 	if w.closed {
+		w.mu.Unlock()
 		return RecordingFileInfo{}, errors.New("liveaudio: wav writer already closed")
 	}
 	w.closed = true
-	if w.framesWritten == 0 {
+	frames := w.framesWritten.Load()
+	if frames == 0 {
 		_ = w.file.Close()
 		_ = os.Remove(w.partPath)
+		_ = os.Remove(manifestPathFor(w.partPath))
+		untrackStagingPath(w.partPath)
+		w.mu.Unlock()
 		return RecordingFileInfo{}, ErrNoAudioToRecord
 	}
-	if err := w.updateHeader(); err != nil {
+	if err := w.updateHeaderLocked(); err != nil {
 		_ = w.file.Close()
+		untrackStagingPath(w.partPath)
+		w.mu.Unlock()
 		return RecordingFileInfo{}, err
 	}
-	if err := w.file.Sync(); err != nil {
-		_ = w.file.Close()
-		return RecordingFileInfo{}, err
-	}
+	_ = w.file.Sync()
 	if err := w.file.Close(); err != nil {
+		untrackStagingPath(w.partPath)
+		w.mu.Unlock()
 		return RecordingFileInfo{}, err
 	}
-	if err := os.Rename(w.partPath, w.finalPath); err != nil {
+	explicit := w.finalPath
+	w.mu.Unlock()
+
+	defer untrackStagingPath(w.partPath)
+	var dest string
+	var err error
+	if explicit != "" {
+		if err = os.Rename(w.partPath, explicit); err == nil {
+			dest = explicit
+		}
+	} else {
+		dest, err = commitUniqueFile(w.partPath, w.outputDir, w.stationName, RecordingFormatWAV, w.startedAt)
+	}
+	if err != nil {
 		return RecordingFileInfo{}, err
 	}
-	info, err := os.Stat(w.finalPath)
+	_ = os.Remove(manifestPathFor(w.partPath))
+	w.mu.Lock()
+	w.finalPath = dest
+	w.mu.Unlock()
+	info, err := os.Stat(dest)
 	if err != nil {
 		return RecordingFileInfo{}, err
 	}
 	return RecordingFileInfo{
-		Path:       w.finalPath,
+		Path:       dest,
 		Format:     RecordingFormatWAV,
-		DurationMs: FramesToMs(w.framesWritten),
+		DurationMs: FramesToMs(frames),
 		SizeBytes:  info.Size(),
 	}, nil
 }
 
-func (w *wavWriter) Abort() {
+func (w *wavWriter) ForceTerminateKeepPart() {
+	w.mu.Lock()
 	if w.closed {
+		w.mu.Unlock()
+		return
+	}
+	w.closed = true
+	_ = w.updateHeaderLocked()
+	_ = w.file.Sync()
+	_ = w.file.Close()
+	w.mu.Unlock()
+	untrackStagingPath(w.partPath)
+}
+
+func (w *wavWriter) Abort() {
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
 		return
 	}
 	w.closed = true
 	_ = w.file.Close()
+	w.mu.Unlock()
 	_ = os.Remove(w.partPath)
+	_ = os.Remove(manifestPathFor(w.partPath))
+	untrackStagingPath(w.partPath)
 }
 
 // --- FFmpeg M4A (AAC-LC 128 kbps) Writer with 2s fragmented MP4 crash safety ---
 
 type ffmpegM4AWriter struct {
 	ffmpegPath    string
-	finalPath     string
+	encoderName   string
+	outputDir     string
+	stationName   string
+	startedAt     time.Time
 	partPath      string
+	finalPath     string
 	cmd           *exec.Cmd
 	stdin         io.WriteCloser
 	stderrBuf     bytes.Buffer
 	stderrMu      sync.Mutex
 	stderrDone    chan struct{}
-	framesWritten int64
+	waitOnce      sync.Once
+	waitCh        chan error
+	framesWritten atomic.Int64
 	pcmBuf        []byte
+	mu            sync.Mutex
 	closed        bool
 }
 
 func NewFFmpegM4AWriter(ffmpegPath, finalPath string, meta AudioMetadata, configureCmd func(*exec.Cmd)) (RecordingWriter, error) {
+	dir := filepath.Dir(finalPath)
+	station := orStr(strings.TrimSpace(meta.StationName), strings.TrimSuffix(filepath.Base(finalPath), filepath.Ext(finalPath)))
+	encName, ok := DetectFFmpegAACEncoder(context.Background(), ffmpegPath)
+	if !ok {
+		encName = "aac"
+	}
+	return newStagedFFmpegM4AWriter(ffmpegPath, encName, dir, station, finalPath, meta, time.Now(), configureCmd)
+}
+
+func newStagedFFmpegM4AWriter(ffmpegPath, encoderName, outputDir, stationName, explicitFinal string, meta AudioMetadata, now time.Time, configureCmd func(*exec.Cmd)) (RecordingWriter, error) {
 	bin := strings.TrimSpace(ffmpegPath)
 	if bin == "" {
 		bin = "ffmpeg"
 	}
-	partPath := finalPath + ".part"
+	if strings.TrimSpace(encoderName) == "" {
+		encoderName = "aac"
+	}
+	if err := os.MkdirAll(outputDir, 0o755); err != nil {
+		return nil, err
+	}
+	partPath, _, err := allocateStagingPart(outputDir, stationName, RecordingFormatM4A, now)
+	if err != nil {
+		return nil, err
+	}
+	// Atomically reserve staging part file with O_CREATE|O_EXCL before FFmpeg writes to it.
+	if f, oerr := os.OpenFile(partPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644); oerr != nil {
+		untrackStagingPath(partPath)
+		_ = os.Remove(manifestPathFor(partPath))
+		return nil, oerr
+	} else {
+		_ = f.Close()
+	}
+
 	args := []string{
 		"-hide_banner", "-nostdin", "-loglevel", "error", "-y",
 		"-f", "s16le", "-ar", fmt.Sprintf("%d", PlaybackRate), "-ac", fmt.Sprintf("%d", PlaybackChannels),
 		"-i", "pipe:0",
-		"-c:a", "aac", "-b:a", "128k",
+		"-c:a", encoderName, "-b:a", "128k",
 		"-movflags", "+frag_keyframe+empty_moov+default_base_moof",
 		"-frag_duration", m4aFragDurationMicros,
 		"-flush_packets", "1",
@@ -357,24 +663,38 @@ func NewFFmpegM4AWriter(ffmpegPath, finalPath string, meta AudioMetadata, config
 	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		_ = os.Remove(partPath)
+		_ = os.Remove(manifestPathFor(partPath))
+		untrackStagingPath(partPath)
 		return nil, err
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		_ = stdin.Close()
+		_ = os.Remove(partPath)
+		_ = os.Remove(manifestPathFor(partPath))
+		untrackStagingPath(partPath)
 		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
+		_ = os.Remove(partPath)
+		_ = os.Remove(manifestPathFor(partPath))
+		untrackStagingPath(partPath)
 		return nil, fmt.Errorf("liveaudio: start ffmpeg encoder: %w", err)
 	}
 	w := &ffmpegM4AWriter{
-		ffmpegPath: bin,
-		finalPath:  finalPath,
-		partPath:   partPath,
-		cmd:        cmd,
-		stdin:      stdin,
-		stderrDone: make(chan struct{}),
+		ffmpegPath:  bin,
+		encoderName: encoderName,
+		outputDir:   outputDir,
+		stationName: stationName,
+		startedAt:   now,
+		partPath:    partPath,
+		finalPath:   explicitFinal,
+		cmd:         cmd,
+		stdin:       stdin,
+		stderrDone:  make(chan struct{}),
+		waitCh:      make(chan error, 1),
 	}
 	go func() {
 		defer close(w.stderrDone)
@@ -393,13 +713,19 @@ func NewFFmpegM4AWriter(ffmpegPath, finalPath string, meta AudioMetadata, config
 			}
 		}
 	}()
+	go func() {
+		err := cmd.Wait()
+		<-w.stderrDone
+		w.waitCh <- err
+		close(w.waitCh)
+	}()
 	return w, nil
 }
 
 func (w *ffmpegM4AWriter) Format() string       { return RecordingFormatM4A }
 func (w *ffmpegM4AWriter) PartPath() string     { return w.partPath }
-func (w *ffmpegM4AWriter) FinalPath() string    { return w.finalPath }
-func (w *ffmpegM4AWriter) FramesWritten() int64 { return w.framesWritten }
+func (w *ffmpegM4AWriter) FinalPath() string    { w.mu.Lock(); defer w.mu.Unlock(); return w.finalPath }
+func (w *ffmpegM4AWriter) FramesWritten() int64 { return w.framesWritten.Load() }
 func (w *ffmpegM4AWriter) BytesWritten() int64 {
 	if info, err := os.Stat(w.partPath); err == nil {
 		return info.Size()
@@ -408,6 +734,8 @@ func (w *ffmpegM4AWriter) BytesWritten() int64 {
 }
 
 func (w *ffmpegM4AWriter) WriteStereoFloat32(samples []float32) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.closed || len(samples) == 0 {
 		return nil
 	}
@@ -420,111 +748,174 @@ func (w *ffmpegM4AWriter) WriteStereoFloat32(samples []float32) error {
 	if _, err := w.stdin.Write(w.pcmBuf); err != nil {
 		return err
 	}
-	w.framesWritten += frames
+	w.framesWritten.Add(frames)
 	return nil
 }
 
 func (w *ffmpegM4AWriter) Finish() (RecordingFileInfo, error) {
+	return w.FinishWithTimeout(defaultFinalizeTimeout)
+}
+
+func (w *ffmpegM4AWriter) FinishWithTimeout(timeout time.Duration) (RecordingFileInfo, error) {
+	if timeout <= 0 {
+		timeout = defaultFinalizeTimeout
+	}
+	w.mu.Lock()
 	if w.closed {
+		w.mu.Unlock()
 		return RecordingFileInfo{}, errors.New("liveaudio: ffmpeg writer already closed")
 	}
 	w.closed = true
 	_ = w.stdin.Close()
-	waitErr := w.cmd.Wait()
-	<-w.stderrDone
-	if w.framesWritten == 0 {
+	explicit := w.finalPath
+	w.mu.Unlock()
+
+	deadline := time.Now().Add(timeout)
+	var waitErr error
+	timer := time.NewTimer(timeout)
+	select {
+	case waitErr = <-w.waitCh:
+		timer.Stop()
+	case <-timer.C:
+		// Bounded force-stop: kill encoder process but PRESERVE .part + manifest for later recovery.
+		if w.cmd.Process != nil {
+			_ = w.cmd.Process.Kill()
+		}
+		<-w.waitCh
+		untrackStagingPath(w.partPath)
+		return RecordingFileInfo{}, ErrRecordingFinalizeSlow
+	}
+
+	frames := w.framesWritten.Load()
+	if frames == 0 {
 		_ = os.Remove(w.partPath)
+		_ = os.Remove(manifestPathFor(w.partPath))
+		untrackStagingPath(w.partPath)
 		return RecordingFileInfo{}, ErrNoAudioToRecord
 	}
 	if waitErr != nil {
+		// Preserve .part + manifest on disk when non-empty so recovery can salvage recorded fragments.
+		if info, serr := os.Stat(w.partPath); serr != nil || info.Size() == 0 {
+			_ = os.Remove(w.partPath)
+			_ = os.Remove(manifestPathFor(w.partPath))
+		}
+		untrackStagingPath(w.partPath)
 		w.stderrMu.Lock()
 		diag := strings.TrimSpace(w.stderrBuf.String())
 		w.stderrMu.Unlock()
-		// Keep .part on disk if it already contains recoverable fragments.
-		if info, serr := os.Stat(w.partPath); serr != nil || info.Size() == 0 {
-			_ = os.Remove(w.partPath)
-		}
 		if diag != "" {
 			return RecordingFileInfo{}, fmt.Errorf("liveaudio: ffmpeg encode failed: %s", diag)
 		}
 		return RecordingFileInfo{}, fmt.Errorf("liveaudio: ffmpeg encode failed: %w", waitErr)
 	}
 
-	// Fast lossless remux from fragmented .part into standard faststart .m4a for best WebView/player seek support.
-	remuxPath := w.finalPath + ".remux.tmp"
-	remuxCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	remuxCmd := exec.CommandContext(remuxCtx, w.ffmpegPath,
-		"-hide_banner", "-nostdin", "-loglevel", "error", "-y",
-		"-i", w.partPath, "-c", "copy", "-movflags", "+faststart", "-f", "mp4", remuxPath,
-	)
-	remuxErr := remuxCmd.Run()
-	cancel()
-	if remuxErr == nil {
-		if info, serr := os.Stat(remuxPath); serr == nil && info.Size() > 0 {
-			if err := os.Rename(remuxPath, w.finalPath); err == nil {
-				_ = os.Remove(w.partPath)
-				return RecordingFileInfo{
-					Path:       w.finalPath,
-					Format:     RecordingFormatM4A,
-					DurationMs: FramesToMs(w.framesWritten),
-					SizeBytes:  info.Size(),
-				}, nil
-			}
+	defer untrackStagingPath(w.partPath)
+
+	// Fast lossless remux into standard faststart .m4a inside staging dir before atomic commit.
+	srcToCommit := w.partPath
+	remuxPath := w.partPath + ".faststart.tmp"
+	if rem := time.Until(deadline); rem > 2*time.Second {
+		remuxCtx, cancel := context.WithTimeout(context.Background(), rem)
+		remuxCmd := exec.CommandContext(remuxCtx, w.ffmpegPath,
+			"-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+			"-i", w.partPath, "-c", "copy", "-movflags", "+faststart", "-f", "mp4", remuxPath,
+		)
+		remuxErr := remuxCmd.Run()
+		cancel()
+		if remuxErr == nil && verifyDecodableAudio(context.Background(), w.ffmpegPath, remuxPath) {
+			srcToCommit = remuxPath
+		} else {
+			_ = os.Remove(remuxPath)
 		}
 	}
-	_ = os.Remove(remuxPath)
-	// Fallback: fragmented MP4 itself is valid and playable.
-	if err := os.Rename(w.partPath, w.finalPath); err != nil {
+
+	var dest string
+	var err error
+	if explicit != "" {
+		if err = os.Rename(srcToCommit, explicit); err == nil {
+			dest = explicit
+		}
+	} else {
+		dest, err = commitUniqueFile(srcToCommit, w.outputDir, w.stationName, RecordingFormatM4A, w.startedAt)
+	}
+	if err != nil {
+		_ = os.Remove(remuxPath)
 		return RecordingFileInfo{}, err
 	}
-	info, err := os.Stat(w.finalPath)
+	if srcToCommit != w.partPath {
+		_ = os.Remove(w.partPath)
+	}
+	_ = os.Remove(manifestPathFor(w.partPath))
+	w.mu.Lock()
+	w.finalPath = dest
+	w.mu.Unlock()
+	info, err := os.Stat(dest)
 	if err != nil {
 		return RecordingFileInfo{}, err
 	}
 	return RecordingFileInfo{
-		Path:       w.finalPath,
+		Path:       dest,
 		Format:     RecordingFormatM4A,
-		DurationMs: FramesToMs(w.framesWritten),
+		DurationMs: FramesToMs(frames),
 		SizeBytes:  info.Size(),
 	}, nil
 }
 
-func (w *ffmpegM4AWriter) Abort() {
+// ForceTerminateKeepPart immediately kills the FFmpeg encoder while preserving .part + manifest for recovery.
+func (w *ffmpegM4AWriter) ForceTerminateKeepPart() {
+	w.mu.Lock()
 	if w.closed {
+		w.mu.Unlock()
 		return
 	}
 	w.closed = true
 	_ = w.stdin.Close()
+	w.mu.Unlock()
 	if w.cmd.Process != nil {
 		_ = w.cmd.Process.Kill()
 	}
-	_ = w.cmd.Wait()
-	<-w.stderrDone
+	select {
+	case <-w.waitCh:
+	case <-time.After(1 * time.Second):
+	}
+	untrackStagingPath(w.partPath)
+}
+
+func (w *ffmpegM4AWriter) Abort() {
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return
+	}
+	w.closed = true
+	_ = w.stdin.Close()
+	w.mu.Unlock()
+	if w.cmd.Process != nil {
+		_ = w.cmd.Process.Kill()
+	}
+	<-w.waitCh
 	_ = os.Remove(w.partPath)
+	_ = os.Remove(manifestPathFor(w.partPath))
+	untrackStagingPath(w.partPath)
 }
 
 // OpenRecordingWriter chooses M4A when FFmpeg AAC encoding is available, otherwise falls back to pure-Go WAV.
 func OpenRecordingWriter(ctx context.Context, dir, stationName, ffmpegPath string, meta AudioMetadata, now time.Time) (RecordingWriter, error) {
-	if HasFFmpegAACEncoder(ctx, ffmpegPath) {
-		finalPath, err := BuildRecordingPath(dir, stationName, RecordingFormatM4A, now)
-		if err != nil {
-			return nil, err
-		}
-		if w, err := NewFFmpegM4AWriter(ffmpegPath, finalPath, meta, nil); err == nil {
+	if encName, ok := DetectFFmpegAACEncoder(ctx, ffmpegPath); ok {
+		if w, err := newStagedFFmpegM4AWriter(ffmpegPath, encName, dir, stationName, "", meta, now, nil); err == nil {
 			return w, nil
 		}
 	}
-	finalPath, err := BuildRecordingPath(dir, stationName, RecordingFormatWAV, now)
-	if err != nil {
-		return nil, err
-	}
-	return NewWAVWriter(finalPath)
+	return newStagedWAVWriter(dir, stationName, "", now)
 }
 
 // WriteClipPCM writes a snapshot of stereo float32 PCM directly to a finalized recording file.
 func WriteClipPCM(ctx context.Context, dir, stationName, ffmpegPath string, meta AudioMetadata, samples []float32, now time.Time) (RecordingFileInfo, error) {
 	if len(samples) < PlaybackChannels {
 		return RecordingFileInfo{}, ErrNoAudioToRecord
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return RecordingFileInfo{}, err
 	}
 	if avail, err := media.AvailableDiskSpace(dir); err == nil && avail < DefaultMinFreeDiskBytes {
 		return RecordingFileInfo{}, ErrRecordingDiskFull
@@ -544,112 +935,153 @@ func WriteClipPCM(ctx context.Context, dir, stationName, ffmpegPath string, meta
 	return w.Finish()
 }
 
-// RecoverInterruptedRecordings scans dir for leftover *.m4a.part and *.wav.part files
-// (skipping activePartPath if non-empty), repairs playable audio into final files, and returns recovered paths.
-func RecoverInterruptedRecordings(ctx context.Context, dir, ffmpegPath, activePartPath string) ([]string, error) {
-	entries, err := os.ReadDir(dir)
+// verifyDecodableAudio decodes up to 0.5s of audio from path and confirms actual PCM samples exist.
+// This rejects empty init-only MP4 files (e.g. 728-byte header stubs) where stream copy exits 0.
+func verifyDecodableAudio(ctx context.Context, ffmpegPath, filePath string) bool {
+	bin := strings.TrimSpace(ffmpegPath)
+	if bin == "" {
+		bin = "ffmpeg"
+	}
+	vctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(vctx, bin,
+		"-hide_banner", "-nostdin", "-loglevel", "error",
+		"-i", filePath, "-map", "0:a:0", "-t", "0.5",
+		"-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1",
+	).Output()
+	return err == nil && len(out) >= 160 // >= 10ms of decodable audio samples
+}
+
+type RecoveryReport struct {
+	Recovered []string
+	Failed    []string
+}
+
+// RecoverInterruptedRecordings scans ONLY dir/.radio-desktop-staging/ for owned, regular-file
+// *.m4a.part / *.wav.part artifacts with valid app manifests (never touching third-party files,
+// symlinks, or active recordings). Failed recoveries preserve original .part files intact.
+func RecoverInterruptedRecordings(ctx context.Context, dir, ffmpegPath, activePartPath string) (RecoveryReport, error) {
+	sdir := stagingDirFor(dir)
+	entries, err := os.ReadDir(sdir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return RecoveryReport{}, nil
 		}
-		return nil, err
+		return RecoveryReport{}, err
 	}
-	var recovered []string
+	var report RecoveryReport
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".part") {
 			continue
 		}
-		partPath := filepath.Join(dir, entry.Name())
+		partPath := filepath.Join(sdir, entry.Name())
 		if activePartPath != "" && filepath.Clean(partPath) == filepath.Clean(activePartPath) {
 			continue
 		}
-		info, err := entry.Info()
-		if err != nil || info.Size() <= 0 {
-			_ = os.Remove(partPath)
+		if isStagingPathTracked(partPath) {
 			continue
 		}
-		baseFinal := strings.TrimSuffix(partPath, ".part")
-		lower := strings.ToLower(baseFinal)
-		switch {
-		case strings.HasSuffix(lower, ".wav"):
-			if info.Size() <= wavHeaderBytes {
-				_ = os.Remove(partPath)
+		// Refuse symlinks and non-regular files.
+		linfo, lerr := os.Lstat(partPath)
+		if lerr != nil || !linfo.Mode().IsRegular() {
+			continue
+		}
+		// Require a verified Radio Desktop manifest before touching any file.
+		manifest, merr := readStagingManifest(partPath)
+		if merr != nil {
+			continue
+		}
+		createdAt, terr := time.Parse(time.RFC3339, manifest.CreatedAt)
+		if terr != nil {
+			createdAt = linfo.ModTime()
+		}
+		station := orStr(strings.TrimSpace(manifest.StationName), "Radio")
+
+		switch manifest.Format {
+		case RecordingFormatWAV:
+			if linfo.Size() <= wavHeaderBytes {
+				// No audio payload recorded; keep or clean empty owned stub only if valid header.
+				report.Failed = append(report.Failed, partPath)
 				continue
 			}
-			if okPath := recoverWAVPart(partPath, baseFinal); okPath != "" {
-				recovered = append(recovered, okPath)
+			dest, rerr := recoverWAVPart(partPath, dir, station, createdAt)
+			if rerr != nil {
+				report.Failed = append(report.Failed, partPath)
+				continue
 			}
-		case strings.HasSuffix(lower, ".m4a"):
-			if okPath := recoverM4APart(ctx, ffmpegPath, partPath, baseFinal); okPath != "" {
-				recovered = append(recovered, okPath)
+			report.Recovered = append(report.Recovered, dest)
+		case RecordingFormatM4A:
+			dest, rerr := recoverM4APart(ctx, ffmpegPath, partPath, dir, station, createdAt)
+			if rerr != nil {
+				// Preserve original .part + manifest on ANY failure so user audio is never destroyed.
+				report.Failed = append(report.Failed, partPath)
+				continue
 			}
+			report.Recovered = append(report.Recovered, dest)
 		}
 	}
-	return recovered, nil
+	return report, nil
 }
 
-func uniqueRecoveryTarget(desired string) string {
-	if _, err := os.Stat(desired); os.IsNotExist(err) {
-		return desired
-	}
-	ext := filepath.Ext(desired)
-	stem := strings.TrimSuffix(desired, ext)
-	for i := 2; i < 1000; i++ {
-		cand := fmt.Sprintf("%s_recovered_%d%s", stem, i, ext)
-		if _, err := os.Stat(cand); os.IsNotExist(err) {
-			return cand
-		}
-	}
-	return fmt.Sprintf("%s_recovered_%d%s", stem, time.Now().UnixNano(), ext)
-}
-
-func recoverWAVPart(partPath, desiredFinal string) string {
+func recoverWAVPart(partPath, outputDir, stationName string, createdAt time.Time) (string, error) {
 	f, err := os.OpenFile(partPath, os.O_RDWR, 0o644)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	info, err := f.Stat()
-	if err != nil || info.Size() <= wavHeaderBytes {
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= wavHeaderBytes {
 		_ = f.Close()
-		_ = os.Remove(partPath)
-		return ""
+		return "", errors.New("invalid wav staging file")
+	}
+	var existingHdr [wavHeaderBytes]byte
+	if _, err := io.ReadFull(f, existingHdr[:]); err != nil || !isValidOurWAVHeader(existingHdr[:]) {
+		_ = f.Close()
+		return "", errors.New("unrecognized wav header; preserving file untouched")
 	}
 	rawData := info.Size() - wavHeaderBytes
 	aligned := rawData - (rawData % (PlaybackChannels * 2))
 	if aligned <= 0 {
 		_ = f.Close()
-		_ = os.Remove(partPath)
-		return ""
+		return "", errors.New("wav contains no audio frames")
 	}
 	if aligned != rawData {
-		_ = f.Truncate(wavHeaderBytes + aligned)
+		if err := f.Truncate(wavHeaderBytes + aligned); err != nil {
+			_ = f.Close()
+			return "", err
+		}
 	}
 	var hdr [wavHeaderBytes]byte
 	fillWAVHeader(hdr[:], uint32(min(int64(math.MaxUint32-36), aligned)))
 	if _, err := f.WriteAt(hdr[:], 0); err != nil {
 		_ = f.Close()
-		return ""
+		return "", err
 	}
 	_ = f.Sync()
-	_ = f.Close()
-	target := uniqueRecoveryTarget(desiredFinal)
-	if err := os.Rename(partPath, target); err != nil {
-		return ""
+	if err := f.Close(); err != nil {
+		return "", err
 	}
-	return target
+	dest, err := commitUniqueFile(partPath, outputDir, stationName, RecordingFormatWAV, createdAt)
+	if err != nil {
+		return "", err
+	}
+	_ = os.Remove(manifestPathFor(partPath))
+	return dest, nil
 }
 
-func recoverM4APart(ctx context.Context, ffmpegPath, partPath, desiredFinal string) string {
+func recoverM4APart(ctx context.Context, ffmpegPath, partPath, outputDir, stationName string, createdAt time.Time) (string, error) {
 	bin := strings.TrimSpace(ffmpegPath)
 	if bin == "" {
 		bin = "ffmpeg"
 	}
 	if _, err := exec.LookPath(bin); err != nil {
-		return ""
+		return "", err
 	}
-	target := uniqueRecoveryTarget(desiredFinal)
-	tmpOut := target + ".recover.tmp"
-	rctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	if avail, err := media.AvailableDiskSpace(outputDir); err == nil && avail < DefaultMinFreeDiskBytes {
+		return "", ErrRecordingDiskFull
+	}
+	tmpOut := partPath + ".recover.tmp"
+	_ = os.Remove(tmpOut)
+	rctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(rctx, bin,
 		"-hide_banner", "-nostdin", "-loglevel", "error", "-err_detect", "ignore_err", "-y",
@@ -657,25 +1089,24 @@ func recoverM4APart(ctx context.Context, ffmpegPath, partPath, desiredFinal stri
 	)
 	if err := cmd.Run(); err != nil {
 		_ = os.Remove(tmpOut)
-		// If completely unplayable (no complete moof fragment), remove empty/corrupt stub.
-		_ = os.Remove(partPath)
-		return ""
+		return "", err
 	}
-	info, err := os.Stat(tmpOut)
-	if err != nil || info.Size() <= 0 {
+	if !verifyDecodableAudio(ctx, bin, tmpOut) {
 		_ = os.Remove(tmpOut)
-		_ = os.Remove(partPath)
-		return ""
+		return "", errors.New("recovered m4a contains no decodable audio frames")
 	}
-	if err := os.Rename(tmpOut, target); err != nil {
+	dest, err := commitUniqueFile(tmpOut, outputDir, stationName, RecordingFormatM4A, createdAt)
+	if err != nil {
 		_ = os.Remove(tmpOut)
-		return ""
+		return "", err
 	}
+	// Only remove original .part + manifest AFTER the verified final file is atomically committed.
 	_ = os.Remove(partPath)
-	return target
+	_ = os.Remove(manifestPathFor(partPath))
+	return dest, nil
 }
 
-// --- Continuous LiveRecorder with independent consumer goroutine & bounded queue ---
+// --- Continuous LiveRecorder with independent consumer goroutine & aggregated frame-bounded queue ---
 
 type RecorderProgress struct {
 	DurationMs int64
@@ -698,6 +1129,7 @@ type LiveRecorderConfig struct {
 	MaxDuration     time.Duration
 	MinFreeBytes    uint64
 	ReconnectGrace  time.Duration
+	FinalizeTimeout time.Duration
 	DiskSpaceFunc   func(dir string) (uint64, error)
 	OnProgress      func(RecorderProgress)
 	OnFinish        func(RecorderResult)
@@ -708,10 +1140,10 @@ type LiveRecorderConfig struct {
 }
 
 type LiveRecorder struct {
-	cfg    LiveRecorderConfig
-	mu     sync.Mutex
-	ring   *SharedRing
-	ringCh chan *SharedRing
+	cfg     LiveRecorderConfig
+	mu      sync.Mutex
+	curRing *SharedRing
+	ringCh  chan *SharedRing
 
 	stopOnce sync.Once
 	stopCh   chan struct{}
@@ -735,6 +1167,9 @@ func StartLiveRecorder(cfg LiveRecorderConfig) (*LiveRecorder, error) {
 	if cfg.ReconnectGrace <= 0 {
 		cfg.ReconnectGrace = DefaultReconnectGrace
 	}
+	if cfg.FinalizeTimeout <= 0 {
+		cfg.FinalizeTimeout = defaultFinalizeTimeout
+	}
 	if cfg.DiskSpaceFunc == nil {
 		cfg.DiskSpaceFunc = media.AvailableDiskSpace
 	}
@@ -744,24 +1179,33 @@ func StartLiveRecorder(cfg LiveRecorderConfig) (*LiveRecorder, error) {
 			return nil, ErrRecordingDiskFull
 		}
 	}
+	preRoll := cfg.PreRollSnapshot
+	cfg.PreRollSnapshot = nil // do not retain large snapshot slice on struct after handoff
+	initRing := cfg.InitialRing
+	cfg.InitialRing = nil
+
 	rec := &LiveRecorder{
-		cfg:    cfg,
-		ring:   cfg.InitialRing,
-		ringCh: make(chan *SharedRing, 4),
-		stopCh: make(chan struct{}),
-		doneCh: make(chan struct{}),
+		cfg:     cfg,
+		curRing: initRing,
+		ringCh:  make(chan *SharedRing, 4),
+		stopCh:  make(chan struct{}),
+		doneCh:  make(chan struct{}),
 	}
-	go rec.run()
+	go rec.run(initRing, preRoll)
 	return rec, nil
 }
 
-// AttachRing swaps in a newly reconnected SharedRing while recording continues.
+// AttachRing swaps in a newly reconnected SharedRing while recording continues (idempotent for same ring).
 func (r *LiveRecorder) AttachRing(next *SharedRing) {
 	if next == nil {
 		return
 	}
 	r.mu.Lock()
-	r.ring = next
+	if r.curRing == next {
+		r.mu.Unlock()
+		return
+	}
+	r.curRing = next
 	r.mu.Unlock()
 	select {
 	case r.ringCh <- next:
@@ -777,9 +1221,20 @@ func (r *LiveRecorder) AttachRing(next *SharedRing) {
 	}
 }
 
-// Stop requests a graceful finish, drains up to the stop boundary, finalizes the file, and returns the result.
-func (r *LiveRecorder) Stop() RecorderResult {
+// RequestStop triggers graceful stop without blocking (idempotent).
+func (r *LiveRecorder) RequestStop() {
 	r.stopOnce.Do(func() { close(r.stopCh) })
+}
+
+// ForceTerminateKeepPart requests stop and immediately kills any stuck encoder preserving .part.
+func (r *LiveRecorder) ForceTerminateKeepPart() {
+	r.RequestStop()
+	r.cfg.Writer.ForceTerminateKeepPart()
+}
+
+// Stop requests a graceful finish, waits until finalized, and returns the result.
+func (r *LiveRecorder) Stop() RecorderResult {
+	r.RequestStop()
 	<-r.doneCh
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -788,48 +1243,62 @@ func (r *LiveRecorder) Stop() RecorderResult {
 
 func (r *LiveRecorder) Done() <-chan struct{} { return r.doneCh }
 
-func (r *LiveRecorder) run() {
+func (r *LiveRecorder) Result() RecorderResult {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.result
+}
+
+func (r *LiveRecorder) run(initRing *SharedRing, preRoll []float32) {
 	defer close(r.doneCh)
 	maxFrames := int64(r.cfg.MaxDuration.Seconds() * float64(PlaybackRate))
 
-	// Decoupled writer goroutine with bounded queue so slow disk/encoder never blocks reader/playback.
-	// PreRollSnapshot is already safely snapshotted off the ring, so the writer drains it directly
-	// first without consuming bounded live queue slots (which could otherwise false-trigger overflow
-	// on 30-120s pre-rolls).
 	queue := make(chan []float32, recorderQueueCap)
 	writerErrCh := make(chan error, 1)
-	var preRollToWrite []float32
-	var totalFrames int64
-	var stopWarning string
-	var fatalErr error
+	writerFailed := make(chan struct{})
+	var writerFailOnce sync.Once
 
-	if len(r.cfg.PreRollSnapshot) > 0 {
-		preFrames := int64(len(r.cfg.PreRollSnapshot) / PlaybackChannels)
+	var queuedFrames int64
+	var preRollToWrite []float32
+	var stopWarning string
+
+	if len(preRoll) > 0 {
+		preFrames := int64(len(preRoll) / PlaybackChannels)
 		if maxFrames > 0 && preFrames > maxFrames {
 			preFrames = maxFrames
 			stopWarning = ErrRecordingMaxDuration.Error()
 		}
-		preRollToWrite = r.cfg.PreRollSnapshot[:int(preFrames)*PlaybackChannels]
-		totalFrames += preFrames
+		preRollToWrite = preRoll[:int(preFrames)*PlaybackChannels]
+		queuedFrames += preFrames
 	}
+	preRoll = nil
 
+	// Writer goroutine drains preRoll directly first, then aggregated live chunks.
+	// On FIRST write error, immediately closes writerFailed so reader loop stops collecting.
 	go func() {
-		var werr error
+		var firstErr error
+		reportErr := func(err error) {
+			if err != nil && firstErr == nil {
+				firstErr = err
+				writerErrCh <- err
+				writerFailOnce.Do(func() { close(writerFailed) })
+			}
+		}
 		const step = recorderChunkFrames * PlaybackChannels
-		for off := 0; off < len(preRollToWrite) && werr == nil; off += step {
+		for off := 0; off < len(preRollToWrite) && firstErr == nil; off += step {
 			end := min(len(preRollToWrite), off+step)
-			if err := r.cfg.Writer.WriteStereoFloat32(preRollToWrite[off:end]); err != nil {
-				werr = err
-			}
+			reportErr(r.cfg.Writer.WriteStereoFloat32(preRollToWrite[off:end]))
 		}
+		preRollToWrite = nil // release pre-roll snapshot memory immediately after draining
+
 		for chunk := range queue {
-			if werr == nil {
-				if err := r.cfg.Writer.WriteStereoFloat32(chunk); err != nil {
-					werr = err
-				}
+			if firstErr == nil {
+				reportErr(r.cfg.Writer.WriteStereoFloat32(chunk))
 			}
 		}
-		writerErrCh <- werr
+		if firstErr == nil {
+			writerErrCh <- nil
+		}
 	}()
 
 	lastDiskCheck := time.Now()
@@ -846,8 +1315,10 @@ func (r *LiveRecorder) run() {
 		r.mu.Lock()
 		gap, warn := r.hadGap, r.warning
 		r.mu.Unlock()
+		// Report actual frames confirmed written by the writer (never fake-advancing on write failure).
+		writtenFrames := r.cfg.Writer.FramesWritten()
 		r.cfg.OnProgress(RecorderProgress{
-			DurationMs: FramesToMs(totalFrames),
+			DurationMs: FramesToMs(writtenFrames),
 			Bytes:      r.cfg.Writer.BytesWritten(),
 			Format:     r.cfg.Writer.Format(),
 			HadGap:     gap,
@@ -855,13 +1326,24 @@ func (r *LiveRecorder) run() {
 		})
 	}
 
-	enqueue := func(samples []float32) bool {
+	// Accumulate small ReadFrames chunks (~21ms from FFmpeg) into full 100ms chunks so the
+	// bounded 120-slot queue reliably holds ~12 seconds of live audio regardless of ingest packet size.
+	const targetChunkSamples = recorderChunkFrames * PlaybackChannels
+	pending := make([]float32, 0, targetChunkSamples)
+
+	flushChunk := func(samples []float32) bool {
 		if len(samples) == 0 {
 			return true
 		}
+		select {
+		case <-writerFailed:
+			stopWarning = ErrRecordingWriteFailed.Error()
+			return false
+		default:
+		}
 		frames := int64(len(samples) / PlaybackChannels)
-		if maxFrames > 0 && totalFrames+frames > maxFrames {
-			allowed := max(int64(0), maxFrames-totalFrames)
+		if maxFrames > 0 && queuedFrames+frames > maxFrames {
+			allowed := max(int64(0), maxFrames-queuedFrames)
 			if allowed > 0 {
 				samples = samples[:int(allowed)*PlaybackChannels]
 				frames = allowed
@@ -873,39 +1355,66 @@ func (r *LiveRecorder) run() {
 		cp := make([]float32, len(samples))
 		copy(cp, samples)
 		select {
+		case <-writerFailed:
+			stopWarning = ErrRecordingWriteFailed.Error()
+			return false
 		case queue <- cp:
-			totalFrames += frames
-			if maxFrames > 0 && totalFrames >= maxFrames {
+			queuedFrames += frames
+			if maxFrames > 0 && queuedFrames >= maxFrames {
 				stopWarning = ErrRecordingMaxDuration.Error()
 				return false
 			}
 			return true
 		default:
-			// Bounded queue full (encoder/disk too slow): save cleanly and warn instead of silently dropping frames.
+			// Bounded 12s queue full: finalize cleanly and warn instead of silently dropping frames.
 			stopWarning = ErrRecordingOverflow.Error()
 			return false
 		}
 	}
 
-	if len(preRollToWrite) > 0 {
+	enqueueSamples := func(samples []float32) bool {
+		for len(samples) > 0 {
+			need := targetChunkSamples - len(pending)
+			take := min(need, len(samples))
+			pending = append(pending, samples[:take]...)
+			samples = samples[take:]
+			if len(pending) >= targetChunkSamples {
+				if !flushChunk(pending) {
+					pending = pending[:0]
+					return false
+				}
+				pending = pending[:0]
+			}
+		}
+		return true
+	}
+
+	if queuedFrames > 0 {
 		emitProgress(true)
-		if maxFrames > 0 && totalFrames >= maxFrames {
+		if maxFrames > 0 && queuedFrames >= maxFrames {
 			goto finalize
 		}
 	}
 
-	// 2. Follow live ring(s) continuously until Stop() or terminal guard.
 	{
-		curRing := r.cfg.InitialRing
+		curRing := initRing
+		initRing = nil
 		cursor := r.cfg.SnapshotEnd
-		if cursor == 0 && len(r.cfg.PreRollSnapshot) == 0 {
+		if cursor == 0 && queuedFrames == 0 {
 			cursor = r.cfg.StartFrame
 		}
-		buf := make([]float32, recorderChunkFrames*PlaybackChannels)
+		buf := make([]float32, targetChunkSamples)
 		stopping := false
 		var stopEndFrame int64
+		lastAudioAt := time.Now()
 
 		for {
+			select {
+			case <-writerFailed:
+				stopWarning = ErrRecordingWriteFailed.Error()
+				goto finalize
+			default:
+			}
 			if !stopping {
 				select {
 				case <-r.stopCh:
@@ -915,6 +1424,11 @@ func (r *LiveRecorder) run() {
 				}
 			}
 			if stopping && cursor >= stopEndFrame {
+				break
+			}
+			if !stopping && time.Since(lastAudioAt) >= r.cfg.ReconnectGrace {
+				// Independent silence/stall guard (covers stalled connections even while playback is paused).
+				stopWarning = ErrRecordingDisconnected.Error()
 				break
 			}
 			if r.cfg.OutputDir != "" && time.Since(lastDiskCheck) >= recorderDiskCheckInterval {
@@ -940,25 +1454,43 @@ func (r *LiveRecorder) run() {
 			res := curRing.ReadFrames(cursor, buf, readMax, wait)
 			switch res.Status {
 			case ReadData:
-				if !enqueue(buf[:res.Frames*PlaybackChannels]) {
+				lastAudioAt = time.Now()
+				if !enqueueSamples(buf[:res.Frames*PlaybackChannels]) {
 					goto finalize
 				}
 				cursor += int64(res.Frames)
 				emitProgress(false)
 			case ReadOverflow:
-				// Policy D8: never silently skip audio frames; finalize what was recorded and warn.
 				stopWarning = ErrRecordingOverflow.Error()
 				goto finalize
 			case ReadTimeout:
 				if stopping {
 					goto finalize
 				}
+				// Check if a newer ring was already attached while waiting.
+				select {
+				case nextRing := <-r.ringCh:
+					if nextRing != nil && nextRing != curRing {
+						curRing = nextRing
+						cursor = nextRing.OldestFrame()
+						r.mu.Lock()
+						r.hadGap = true
+						r.mu.Unlock()
+						emitProgress(true)
+					}
+				default:
+				}
+				emitProgress(false)
 			case ReadEOF, ReadCancelled:
 				if stopping {
 					goto finalize
 				}
-				// Wait up to ReconnectGrace for a replacement ring on transient stream drops.
-				timer := time.NewTimer(r.cfg.ReconnectGrace)
+				remGrace := r.cfg.ReconnectGrace - time.Since(lastAudioAt)
+				if remGrace <= 0 {
+					stopWarning = ErrRecordingDisconnected.Error()
+					goto finalize
+				}
+				timer := time.NewTimer(remGrace)
 				reconnected := false
 				select {
 				case nextRing := <-r.ringCh:
@@ -972,6 +1504,10 @@ func (r *LiveRecorder) run() {
 						reconnected = true
 						emitProgress(true)
 					}
+				case <-writerFailed:
+					timer.Stop()
+					stopWarning = ErrRecordingWriteFailed.Error()
+					goto finalize
 				case <-r.stopCh:
 					timer.Stop()
 					goto finalize
@@ -988,19 +1524,27 @@ func (r *LiveRecorder) run() {
 	}
 
 finalize:
-	close(queue)
-	if werr := <-writerErrCh; werr != nil {
-		fatalErr = werr
+	if len(pending) > 0 {
+		_ = flushChunk(pending)
+		pending = nil
 	}
+	close(queue)
+	writeErr := <-writerErrCh
+
 	var fileInfo RecordingFileInfo
 	var finErr error
-	if fatalErr != nil && totalFrames == 0 {
+	written := r.cfg.Writer.FramesWritten()
+	if writeErr != nil && written == 0 {
 		r.cfg.Writer.Abort()
-		finErr = fatalErr
+		finErr = writeErr
 	} else {
-		fileInfo, finErr = r.cfg.Writer.Finish()
-		if finErr == nil && fatalErr != nil && stopWarning == "" {
-			stopWarning = fatalErr.Error()
+		fileInfo, finErr = r.cfg.Writer.FinishWithTimeout(r.cfg.FinalizeTimeout)
+		if finErr == nil && writeErr != nil {
+			if stopWarning == "" {
+				stopWarning = ErrRecordingWriteFailed.Error()
+			}
+		} else if finErr != nil && writeErr != nil {
+			finErr = writeErr
 		}
 	}
 	r.mu.Lock()
@@ -1018,4 +1562,11 @@ finalize:
 	if r.cfg.OnFinish != nil {
 		r.cfg.OnFinish(res)
 	}
+}
+
+func orStr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }

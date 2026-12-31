@@ -1,12 +1,17 @@
 package liveaudio
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -44,45 +49,89 @@ func TestBuildRecordingPathSanitizationAndCollision(t *testing.T) {
 	}
 }
 
-func TestWAVWriterClipAndCrashRecovery(t *testing.T) {
+func TestRecoveryProtectsThirdPartyFilesInvalidWAVAndSymlinks(t *testing.T) {
 	dir := t.TempDir()
-	finalPath := filepath.Join(dir, "clip.wav")
-	w, err := NewWAVWriter(finalPath)
-	if err != nil {
-		t.Fatalf("NewWAVWriter: %v", err)
-	}
-	sine := makeSineStereo(1.0, 440)
-	if err := w.WriteStereoFloat32(sine); err != nil {
-		t.Fatalf("WriteStereoFloat32: %v", err)
-	}
-	info, err := w.Finish()
-	if err != nil {
-		t.Fatalf("Finish: %v", err)
-	}
-	if info.Format != RecordingFormatWAV || info.DurationMs != 1000 || info.SizeBytes != wavHeaderBytes+int64(PlaybackRate*PlaybackChannels*2) {
-		t.Fatalf("unexpected wav info: %+v", info)
-	}
-
-	// Simulate crash leaving a .wav.part with zeroed header lengths.
-	partPath := filepath.Join(dir, "crashed.wav.part")
-	raw := make([]byte, wavHeaderBytes+PlaybackRate*PlaybackChannels*2)
-	fillWAVHeader(raw[:wavHeaderBytes], 0)
-	if err := os.WriteFile(partPath, raw, 0o644); err != nil {
+	sdir := stagingDirFor(dir)
+	if err := os.MkdirAll(sdir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	recovered, err := RecoverInterruptedRecordings(context.Background(), dir, "", "")
+
+	// 1. Third-party files directly in output dir (empty .part, browser .wav.part, random .part).
+	tpEmpty := filepath.Join(dir, "other_download.part")
+	tpWav := filepath.Join(dir, "browser_audio.wav.part")
+	tpWavBytes := []byte("NOT A WAV FILE - third party download bytes")
+	if err := os.WriteFile(tpEmpty, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tpWav, tpWavBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Owned staging WAV with corrupt header must be preserved untouched, not overwritten.
+	badStaged := filepath.Join(sdir, "bad-wav.wav.part")
+	badPayload := bytes.Repeat([]byte("Z"), wavHeaderBytes+4096)
+	if err := os.WriteFile(badStaged, badPayload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeStagingManifest(badStaged, "bad-wav", RecordingFormatWAV, "Test FM", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Symlink inside staging dir pointing outside must be rejected and target preserved.
+	outsideTarget := filepath.Join(t.TempDir(), "victim.wav")
+	outsideBytes := make([]byte, wavHeaderBytes+PlaybackRate*PlaybackChannels*2)
+	fillWAVHeader(outsideBytes[:wavHeaderBytes], 0)
+	if err := os.WriteFile(outsideTarget, outsideBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		linkPart := filepath.Join(sdir, "symlink.wav.part")
+		if err := os.Symlink(outsideTarget, linkPart); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeStagingManifest(linkPart, "symlink", RecordingFormatWAV, "Symlink FM", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 4. Legitimate owned staged WAV with valid header -> should recover cleanly.
+	goodPart := filepath.Join(sdir, "good-wav.wav.part")
+	goodRaw := make([]byte, wavHeaderBytes+PlaybackRate*PlaybackChannels*2)
+	fillWAVHeader(goodRaw[:wavHeaderBytes], 0)
+	if err := os.WriteFile(goodPart, goodRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeStagingManifest(goodPart, "good-wav", RecordingFormatWAV, "Good FM", time.Date(2026, 12, 31, 10, 0, 0, 0, time.Local)); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := RecoverInterruptedRecordings(context.Background(), dir, "", "")
 	if err != nil {
 		t.Fatalf("RecoverInterruptedRecordings: %v", err)
 	}
-	if len(recovered) != 1 || filepath.Base(recovered[0]) != "crashed.wav" {
-		t.Fatalf("expected crashed.wav recovered, got %v", recovered)
+	if len(rep.Recovered) != 1 || !strings.Contains(filepath.Base(rep.Recovered[0]), "Good_FM.wav") {
+		t.Fatalf("expected only Good_FM.wav recovered, got %+v", rep)
 	}
-	if _, err := os.Stat(partPath); !os.IsNotExist(err) {
-		t.Fatalf("part file should be moved after recovery")
+	if len(rep.Failed) != 1 {
+		t.Fatalf("expected 1 failed (bad header wav), got %+v", rep)
+	}
+
+	// Assert ALL third-party / bad / symlink-target files are byte-for-byte untouched!
+	if _, err := os.Stat(tpEmpty); err != nil {
+		t.Fatalf("third-party empty .part must NOT be deleted: %v", err)
+	}
+	if got, err := os.ReadFile(tpWav); err != nil || !bytes.Equal(got, tpWavBytes) {
+		t.Fatalf("third-party .wav.part must NOT be modified: err=%v", err)
+	}
+	if got, err := os.ReadFile(badStaged); err != nil || !bytes.Equal(got, badPayload) {
+		t.Fatalf("invalid staged wav must be preserved untouched: err=%v", err)
+	}
+	if got, err := os.ReadFile(outsideTarget); err != nil || !bytes.Equal(got, outsideBytes) {
+		t.Fatalf("symlink target outside staging must NOT be modified: err=%v", err)
 	}
 }
 
-func TestFFmpegM4AWriterAndFragmentedCrashRecovery(t *testing.T) {
+func TestFFmpegM4AWriterFragmentedRecoveryAndFailurePreservation(t *testing.T) {
 	ffmpegPath, err := exec.LookPath("ffmpeg")
 	if err != nil || !HasFFmpegAACEncoder(context.Background(), ffmpegPath) {
 		t.Skip("ffmpeg with aac encoder not installed")
@@ -104,18 +153,16 @@ func TestFFmpegM4AWriterAndFragmentedCrashRecovery(t *testing.T) {
 		t.Fatalf("unexpected m4a info: %+v", info)
 	}
 
-	// Simulate an abrupt crash mid-recording after 5s (>2s frag_duration): .m4a.part must recover playable audio.
-	crashFinal := filepath.Join(dir, "interrupted.m4a")
-	cw, err := NewFFmpegM4AWriter(ffmpegPath, crashFinal, AudioMetadata{StationName: "Crash FM"}, nil)
+	// Simulate an abrupt crash mid-recording after 5s (>2s frag_duration).
+	cw, err := OpenRecordingWriter(context.Background(), dir, "Crash FM", ffmpegPath, AudioMetadata{StationName: "Crash FM"}, time.Now())
 	if err != nil {
-		t.Fatalf("NewFFmpegM4AWriter crash: %v", err)
+		t.Fatalf("OpenRecordingWriter: %v", err)
 	}
 	for range 5 {
 		if err := cw.WriteStereoFloat32(makeSineStereo(1.0, 520)); err != nil {
 			t.Fatalf("write: %v", err)
 		}
 	}
-	// Kill encoder directly (without closing stdin) to simulate process crash, preserving .part file.
 	fw := cw.(*ffmpegM4AWriter)
 	deadline := time.Now().Add(2 * time.Second)
 	for {
@@ -127,30 +174,272 @@ func TestFFmpegM4AWriterAndFragmentedCrashRecovery(t *testing.T) {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	_ = fw.cmd.Process.Kill()
-	_ = fw.cmd.Wait()
-	<-fw.stderrDone
+	fw.ForceTerminateKeepPart()
 
-	if st, err := os.Stat(fw.partPath); err != nil || st.Size() == 0 {
-		t.Fatalf("expected non-empty fragmented .m4a.part after kill, err=%v", err)
-	}
-	recovered, err := RecoverInterruptedRecordings(context.Background(), dir, ffmpegPath, "")
+	// 1. Recovery with missing/broken ffmpeg MUST preserve the original .part + manifest!
+	badRep, err := RecoverInterruptedRecordings(context.Background(), dir, "/nonexistent-ffmpeg-binary", "")
 	if err != nil {
-		t.Fatalf("RecoverInterruptedRecordings: %v", err)
+		t.Fatalf("RecoverInterruptedRecordings(bad ffmpeg): %v", err)
 	}
-	if len(recovered) != 1 || filepath.Base(recovered[0]) != "interrupted.m4a" {
-		t.Fatalf("expected interrupted.m4a recovered, got %v", recovered)
+	if len(badRep.Recovered) != 0 || len(badRep.Failed) != 1 {
+		t.Fatalf("expected 0 recovered and 1 failed with missing ffmpeg, got %+v", badRep)
+	}
+	if _, err := os.Stat(fw.partPath); err != nil {
+		t.Fatalf("original .m4a.part MUST be preserved after failed recovery: %v", err)
+	}
+
+	// 2. Retrying with valid ffmpeg MUST succeed and recover decodable audio!
+	okRep, err := RecoverInterruptedRecordings(context.Background(), dir, ffmpegPath, "")
+	if err != nil {
+		t.Fatalf("RecoverInterruptedRecordings(valid ffmpeg): %v", err)
+	}
+	if len(okRep.Recovered) != 1 || !strings.Contains(filepath.Base(okRep.Recovered[0]), "Crash_FM.m4a") {
+		t.Fatalf("expected Crash_FM.m4a recovered on retry, got %+v", okRep)
+	}
+	if !verifyDecodableAudio(context.Background(), ffmpegPath, okRep.Recovered[0]) {
+		t.Fatalf("recovered m4a failed decodable audio check")
+	}
+
+	// 3. Init-only empty/corrupt M4A .part (no audio frames) must NOT report recovered and must be preserved.
+	sdir := stagingDirFor(dir)
+	stubPart := filepath.Join(sdir, "init-stub.m4a.part")
+	if err := os.WriteFile(stubPart, []byte("ftypisom\x00\x00\x02\x00isom"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeStagingManifest(stubPart, "init-stub", RecordingFormatM4A, "Stub FM", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	stubRep, _ := RecoverInterruptedRecordings(context.Background(), dir, ffmpegPath, "")
+	if len(stubRep.Recovered) != 0 || len(stubRep.Failed) != 1 {
+		t.Fatalf("init-only stub must fail recovery, got %+v", stubRep)
+	}
+	if _, err := os.Stat(stubPart); err != nil {
+		t.Fatalf("failed stub .part must be preserved rather than deleted")
 	}
 }
 
-func TestLiveRecorderPreRollReconnectOverflowAndDiskGuard(t *testing.T) {
+type mockControllableWriter struct {
+	mu           sync.Mutex
+	failAfterN   int
+	writeDelay   time.Duration
+	writeCalls   int
+	frames       atomic.Int64
+	bytes        atomic.Int64
+	aborted      bool
+	finished     bool
+	terminated   bool
+	finalPath    string
+	partPath     string
+	finishErr    error
+	finishDelay  time.Duration
+}
+
+func (m *mockControllableWriter) Format() string       { return RecordingFormatWAV }
+func (m *mockControllableWriter) PartPath() string     { return m.partPath }
+func (m *mockControllableWriter) FinalPath() string    { return m.finalPath }
+func (m *mockControllableWriter) FramesWritten() int64 { return m.frames.Load() }
+func (m *mockControllableWriter) BytesWritten() int64  { return m.bytes.Load() }
+func (m *mockControllableWriter) WriteStereoFloat32(samples []float32) error {
+	if m.writeDelay > 0 {
+		time.Sleep(m.writeDelay)
+	}
+	m.mu.Lock()
+	m.writeCalls++
+	shouldFail := m.failAfterN > 0 && m.writeCalls >= m.failAfterN
+	m.mu.Unlock()
+	if shouldFail {
+		return errors.New("simulated disk write error")
+	}
+	f := int64(len(samples) / PlaybackChannels)
+	m.frames.Add(f)
+	m.bytes.Add(f * PlaybackChannels * 2)
+	return nil
+}
+func (m *mockControllableWriter) Finish() (RecordingFileInfo, error) {
+	return m.FinishWithTimeout(defaultFinalizeTimeout)
+}
+func (m *mockControllableWriter) FinishWithTimeout(_ time.Duration) (RecordingFileInfo, error) {
+	if m.finishDelay > 0 {
+		time.Sleep(m.finishDelay)
+	}
+	m.mu.Lock()
+	m.finished = true
+	m.mu.Unlock()
+	if m.finishErr != nil {
+		return RecordingFileInfo{}, m.finishErr
+	}
+	return RecordingFileInfo{Path: m.finalPath, Format: RecordingFormatWAV, DurationMs: FramesToMs(m.frames.Load()), SizeBytes: m.bytes.Load()}, nil
+}
+func (m *mockControllableWriter) ForceTerminateKeepPart() {
+	m.mu.Lock()
+	m.terminated = true
+	m.mu.Unlock()
+}
+func (m *mockControllableWriter) Abort() {
+	m.mu.Lock()
+	m.aborted = true
+	m.mu.Unlock()
+}
+
+func TestLiveRecorderWriteFailureStopsImmediately(t *testing.T) {
+	ring := NewSharedRing(SecsToFrames(10))
+	mw := &mockControllableWriter{failAfterN: 3, finalPath: filepath.Join(t.TempDir(), "fail.wav")}
+	rec, err := StartLiveRecorder(LiveRecorderConfig{
+		Writer:        mw,
+		InitialRing:   ring,
+		DiskSpaceFunc: func(string) (uint64, error) { return 10 << 30, nil },
+	})
+	if err != nil {
+		t.Fatalf("StartLiveRecorder: %v", err)
+	}
+
+	// Feed 10 chunks of 100ms; writer fails on the 3rd chunk and recorder must exit on its own immediately!
+	doneFeeding := make(chan struct{})
+	go func() {
+		defer close(doneFeeding)
+		for range 10 {
+			ring.PushStereoFloat32(makeSineStereo(0.1, 440))
+			time.Sleep(15 * time.Millisecond)
+		}
+	}()
+
+	select {
+	case <-rec.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("recorder did not stop promptly after writer error")
+	}
+	<-doneFeeding
+
+	res := rec.Result()
+	if res.Warning != ErrRecordingWriteFailed.Error() {
+		t.Fatalf("expected ErrRecordingWriteFailed warning, got %+v", res)
+	}
+	// Only 2 chunks (200ms) succeeded before the 3rd failed.
+	if res.File.DurationMs != 200 {
+		t.Fatalf("expected 200ms saved before write failure, got %dms", res.File.DurationMs)
+	}
+}
+
+func TestLiveRecorderSlowEncoderWithSmall20msChunksAndLargePreRollNoFalseOverflow(t *testing.T) {
+	// Simulates FFmpeg 20ms (~960 frame) real-time chunks arriving while a slow writer drains a 15s pre-roll.
+	ring := NewSharedRing(SecsToFrames(20))
+	ring.PushStereoFloat32(makeSineStereo(15.0, 440))
+	s, e, pre := ring.CopyRange(0, ring.WrittenFrames()) // 150 pre-roll chunks
+
+	// 2ms per 100ms chunk => 300ms to drain pre-roll while 20ms live chunks arrive every 20ms (~15 pushes).
+	mw := &mockControllableWriter{writeDelay: 2 * time.Millisecond, finalPath: filepath.Join(t.TempDir(), "slow.wav")}
+	rec, err := StartLiveRecorder(LiveRecorderConfig{
+		Writer:          mw,
+		InitialRing:     ring,
+		StartFrame:      s,
+		SnapshotEnd:     e,
+		PreRollSnapshot: pre,
+		DiskSpaceFunc:   func(string) (uint64, error) { return 10 << 30, nil },
+	})
+	if err != nil {
+		t.Fatalf("StartLiveRecorder: %v", err)
+	}
+
+	// Push 1s of live audio in realistic 20ms packets (50 pushes).
+	packet := makeSineStereo(0.02, 440)
+	for range 50 {
+		ring.PushStereoFloat32(packet)
+		time.Sleep(10 * time.Millisecond)
+	}
+	res := rec.Stop()
+	if res.Err != nil || res.Warning != "" {
+		t.Fatalf("unexpected error/warning on slow writer + 20ms chunks: %+v", res)
+	}
+	if res.File.DurationMs != 16_000 {
+		t.Fatalf("expected exact 16000ms recorded, got %dms", res.File.DurationMs)
+	}
+}
+
+func TestLiveRecorderSilentStallTimeoutSavesAutomatically(t *testing.T) {
+	ring := NewSharedRing(SecsToFrames(10))
+	ring.PushStereoFloat32(makeSineStereo(1.0, 440))
+	s, e, pre := ring.CopyRange(0, ring.WrittenFrames())
+
+	mw := &mockControllableWriter{finalPath: filepath.Join(t.TempDir(), "stall.wav")}
+	rec, err := StartLiveRecorder(LiveRecorderConfig{
+		Writer:          mw,
+		InitialRing:     ring,
+		StartFrame:      s,
+		SnapshotEnd:     e,
+		PreRollSnapshot: pre,
+		ReconnectGrace:  250 * time.Millisecond,
+		DiskSpaceFunc:   func(string) (uint64, error) { return 10 << 30, nil },
+	})
+	if err != nil {
+		t.Fatalf("StartLiveRecorder: %v", err)
+	}
+	// Never push more data and never EOF the ring (simulates half-open stalled connection while paused).
+	select {
+	case <-rec.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("recorder hung on silent stalled ring instead of timing out")
+	}
+	res := rec.Result()
+	if res.Err != nil || res.Warning != ErrRecordingDisconnected.Error() || res.File.DurationMs != 1000 {
+		t.Fatalf("expected clean save with ErrRecordingDisconnected after stall, got %+v", res)
+	}
+}
+
+func TestConcurrentSameSecondClipsNeverOverwriteEachOther(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.Local)
+	pcm := makeSineStereo(0.5, 440)
+
+	const n = 5
+	paths := make([]string, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			w, err := newStagedWAVWriter(dir, "Same Station", "", now)
+			if err != nil {
+				errs[idx] = err
+				return
+			}
+			if err := w.WriteStereoFloat32(pcm); err != nil {
+				w.Abort()
+				errs[idx] = err
+				return
+			}
+			info, err := w.Finish()
+			if err != nil {
+				errs[idx] = err
+				return
+			}
+			paths[idx] = info.Path
+		}(i)
+	}
+	wg.Wait()
+
+	seen := map[string]bool{}
+	for i := range n {
+		if errs[i] != nil {
+			t.Fatalf("concurrent writer %d failed: %v", i, errs[i])
+		}
+		if seen[paths[i]] {
+			t.Fatalf("duplicate path allocated concurrently: %s", paths[i])
+		}
+		seen[paths[i]] = true
+		if st, err := os.Stat(paths[i]); err != nil || st.Size() <= wavHeaderBytes {
+			t.Fatalf("missing or empty committed file %s: err=%v", paths[i], err)
+		}
+	}
+}
+
+func TestLiveRecorderPreRollReconnectAndDiskGuard(t *testing.T) {
 	dir := t.TempDir()
 	ring1 := NewSharedRing(SecsToFrames(10))
-	// Pre-populate 3s of history before recording starts.
 	ring1.PushStereoFloat32(makeSineStereo(3.0, 440))
 	startF, snapEnd, preRoll := ring1.CopyRange(SecsToFrames(1), ring1.WrittenFrames()) // 2s pre-roll
 
-	w, err := NewWAVWriter(filepath.Join(dir, "rec.wav"))
+	w, err := newStagedWAVWriter(dir, "Rec FM", "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +457,6 @@ func TestLiveRecorderPreRollReconnectOverflowAndDiskGuard(t *testing.T) {
 		t.Fatalf("StartLiveRecorder: %v", err)
 	}
 
-	// Push 1s live, then EOF ring1 and attach ring2 with 1s more audio.
 	ring1.PushStereoFloat32(makeSineStereo(1.0, 440))
 	time.Sleep(80 * time.Millisecond)
 	ring1.Finish("")
@@ -176,6 +464,7 @@ func TestLiveRecorderPreRollReconnectOverflowAndDiskGuard(t *testing.T) {
 	ring2 := NewSharedRing(SecsToFrames(10))
 	ring2.PushStereoFloat32(makeSineStereo(1.0, 660))
 	rec.AttachRing(ring2)
+	rec.AttachRing(ring2) // idempotent repeat attach must not double-trigger
 	time.Sleep(120 * time.Millisecond)
 
 	res := rec.Stop()
@@ -185,13 +474,12 @@ func TestLiveRecorderPreRollReconnectOverflowAndDiskGuard(t *testing.T) {
 	if !res.HadGap {
 		t.Fatalf("expected HadGap=true after reconnect")
 	}
-	// 2s pre-roll + 1s ring1 + 1s ring2 = 4s
 	if res.File.DurationMs != 4000 {
 		t.Fatalf("expected 4000ms recorded, got %dms", res.File.DurationMs)
 	}
 
 	// Verify disk space guard rejects start when free space is below threshold.
-	w2, err := NewWAVWriter(filepath.Join(dir, "lowdisk.wav"))
+	w2, err := newStagedWAVWriter(dir, "Low Disk", "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,32 +491,5 @@ func TestLiveRecorderPreRollReconnectOverflowAndDiskGuard(t *testing.T) {
 		DiskSpaceFunc: func(string) (uint64, error) { return 100 << 20, nil },
 	}); err != ErrRecordingDiskFull {
 		t.Fatalf("expected ErrRecordingDiskFull, got %v", err)
-	}
-
-	// Verify large pre-roll (> recorderQueueCap chunks) drains cleanly without false ErrRecordingOverflow.
-	ringBig := NewSharedRing(SecsToFrames(12))
-	ringBig.PushStereoFloat32(makeSineStereo(10.0, 440))
-	sBig, eBig, preBig := ringBig.CopyRange(0, ringBig.WrittenFrames()) // 100 chunks > recorderQueueCap(64)
-	wBig, err := NewWAVWriter(filepath.Join(dir, "bigpreroll.wav"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	recBig, err := StartLiveRecorder(LiveRecorderConfig{
-		Writer:          wBig,
-		OutputDir:       dir,
-		InitialRing:     ringBig,
-		StartFrame:      sBig,
-		SnapshotEnd:     eBig,
-		PreRollSnapshot: preBig,
-		DiskSpaceFunc:   func(string) (uint64, error) { return 10 << 30, nil },
-	})
-	if err != nil {
-		t.Fatalf("StartLiveRecorder big pre-roll: %v", err)
-	}
-	ringBig.PushStereoFloat32(makeSineStereo(1.0, 440))
-	time.Sleep(80 * time.Millisecond)
-	resBig := recBig.Stop()
-	if resBig.Err != nil || resBig.Warning != "" || resBig.File.DurationMs != 11_000 {
-		t.Fatalf("large pre-roll must not false-overflow: res=%+v", resBig)
 	}
 }

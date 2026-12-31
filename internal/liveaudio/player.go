@@ -54,6 +54,7 @@ type DelayedPlayer struct {
 	decoder                    *RingDecoder
 	backend                    PlaybackBackend
 	started, paused, closed    bool
+	holdOutput                 bool
 	volume                     float64
 	muted                      bool
 	originFrame, lastRingFrame int64
@@ -94,6 +95,9 @@ func WithOverflowToOldest(marginFrames int64) PlayerOption {
 		p.overflowOldestMargin = max(int64(0), marginFrames)
 	}
 }
+func WithHoldOutput(hold bool) PlayerOption {
+	return func(p *DelayedPlayer) { p.holdOutput = hold }
+}
 
 func (p *DelayedPlayer) effectiveVolumeLocked() float64 {
 	if p.muted {
@@ -132,10 +136,54 @@ func closeBackend(dec *RingDecoder, b PlaybackBackend) {
 	}
 }
 
-func (p *DelayedPlayer) SetTargetDelaySecs(secs int) {
+// ReleaseHold lifts initial output holding (used by two-phase live takeover)
+// and applies the caller's desired paused state.
+func (p *DelayedPlayer) ReleaseHold(paused bool) PlayerState {
+	snap := p.ring.Snapshot()
+	p.mu.Lock()
+	if p.closed {
+		st := p.stateLocked(snap)
+		p.mu.Unlock()
+		return st
+	}
+	p.holdOutput = false
+	p.paused = paused
+	targetDelayFrames := p.tuning.DelayFrames()
+	if !p.started && snap.WrittenFrames > 0 && (!paused || snap.WrittenFrames >= targetDelayFrames || snap.EOF) {
+		startFrame := max(snap.OldestFrame, snap.WrittenFrames-targetDelayFrames)
+		p.startBackendLocked(startFrame, targetDelayFrames, !paused, false)
+	}
+	st := p.stateLocked(snap)
+	p.mu.Unlock()
+	return st
+}
+
+// SetTargetDelaySecs updates playback delay and overflow behavior on an active player.
+// When adjustIfTooClose is true and the player is actively playing closer to live head than
+// the new target delay, it seeks back to establish the requested headroom while preserving
+// paused or already-rewound positions.
+func (p *DelayedPlayer) SetTargetDelaySecs(secs int, overflowToOldest bool, overflowMarginFrames int64, adjustIfTooClose bool) {
+	snap := p.ring.Snapshot()
+	var oldDec *RingDecoder
+	var oldBackend PlaybackBackend
+
 	p.mu.Lock()
 	p.tuning.DelaySecs = ClampPlaybackDelaySecs(secs)
+	p.overflowToOldest = overflowToOldest
+	p.overflowOldestMargin = max(int64(0), overflowMarginFrames)
+	newDelayFrames := p.tuning.DelayFrames()
+	if p.decoder != nil {
+		p.decoder.UpdateDelayConfig(newDelayFrames, p.overflowToOldest, p.overflowOldestMargin)
+	}
+	if adjustIfTooClose && !p.closed && p.started && !p.paused && !p.holdOutput && snap.WrittenFrames > 0 {
+		cur := p.stateLocked(snap)
+		if snap.WrittenFrames-cur.PlaybackFrame < newDelayFrames-PlaybackRate/2 {
+			target := max(snap.OldestFrame, snap.WrittenFrames-newDelayFrames)
+			oldDec, oldBackend, _, _ = p.seekLocked(snap, target, false)
+		}
+	}
 	p.mu.Unlock()
+	closeBackend(oldDec, oldBackend)
 }
 
 func (p *DelayedPlayer) SetVolume(vol float64, muted bool) {
@@ -152,7 +200,7 @@ func (p *DelayedPlayer) Poll() PlayerState {
 	snap := p.ring.Snapshot()
 	p.mu.Lock()
 	targetDelayFrames := p.tuning.DelayFrames()
-	if !p.closed && !p.started && !p.paused &&
+	if !p.closed && !p.started && !p.paused && !p.holdOutput &&
 		(snap.WrittenFrames >= targetDelayFrames || (snap.EOF && snap.WrittenFrames > 0)) {
 		startFrame := snap.OldestFrame
 		if snap.WrittenFrames >= targetDelayFrames {

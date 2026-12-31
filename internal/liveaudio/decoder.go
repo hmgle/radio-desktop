@@ -89,6 +89,14 @@ func (d *RingDecoder) OverflowCount() uint64 {
 	return d.overflowCount
 }
 
+func (d *RingDecoder) UpdateDelayConfig(delayFrames int64, overflowToOldest bool, overflowOldestMargin int64) {
+	d.mu.Lock()
+	d.delayFrames = max(int64(0), delayFrames)
+	d.overflowToOldest = overflowToOldest
+	d.overflowOldestMargin = max(int64(0), overflowOldestMargin)
+	d.mu.Unlock()
+}
+
 func (d *RingDecoder) RingFrameForDecoderFrame(decoderFrame int64) int64 {
 	decoderFrame = max(int64(0), decoderFrame)
 	d.mu.Lock()
