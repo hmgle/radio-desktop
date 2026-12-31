@@ -56,6 +56,9 @@ var (
 	stagingTrackerMu   sync.Mutex
 	activeStagingFiles = map[string]struct{}{}
 	commitFileMu       sync.Mutex
+	// testCommitHook, when non-nil in tests, runs AFTER commitState CAS succeeds and before
+	// finalizing link/rename, allowing deterministic simulation of slow post-CAS commits.
+	testCommitHook func()
 
 	aacProbeCacheMu sync.Mutex
 	aacProbeCache   = map[string]aacProbeEntry{}
@@ -97,13 +100,14 @@ func isStagingPathTracked(p string) bool {
 }
 
 type stagingManifest struct {
-	App         string `json:"app"`
-	Version     int    `json:"version"`
-	ID          string `json:"id"`
-	PartName    string `json:"partName"`
-	Format      string `json:"format"`
-	StationName string `json:"stationName"`
-	CreatedAt   string `json:"createdAt"`
+	App           string `json:"app"`
+	Version       int    `json:"version"`
+	ID            string `json:"id"`
+	PartName      string `json:"partName"`
+	Format        string `json:"format"`
+	StationName   string `json:"stationName"`
+	CreatedAt     string `json:"createdAt"`
+	CommittedPath string `json:"committedPath,omitempty"`
 }
 
 func stagingDirFor(outputDir string) string {
@@ -141,8 +145,51 @@ func writeStagingManifest(partPath, id, format, stationName string, now time.Tim
 	return cerr
 }
 
-func readStagingManifest(partPath string) (stagingManifest, error) {
+// markManifestCommitted atomically updates the staging manifest with CommittedPath so that even if
+// FinishWithTimeout timed out during a slow Link/Rename or the app crashed before DB registration,
+// startup recovery can index the committed file and never leave an unindexed orphan on disk.
+func markManifestCommitted(partPath, committedPath string) error {
 	metaPath := manifestPathFor(partPath)
+	m, err := readStagingManifest(partPath)
+	if err != nil {
+		return err
+	}
+	m.CommittedPath = committedPath
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	tmpPath := metaPath + ".tmp"
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(raw)
+	serr := f.Sync()
+	cerr := f.Close()
+	if werr != nil || serr != nil || cerr != nil {
+		_ = os.Remove(tmpPath)
+		if werr != nil {
+			return werr
+		}
+		if serr != nil {
+			return serr
+		}
+		return cerr
+	}
+	return os.Rename(tmpPath, metaPath)
+}
+
+// MarkRecordingIndexed removes a pending-index staging manifest once the committed recording
+// has been durably registered in the database. Safe to call with empty or already-removed paths.
+func MarkRecordingIndexed(manifestPath string) {
+	if strings.TrimSpace(manifestPath) == "" {
+		return
+	}
+	_ = os.Remove(manifestPath)
+}
+
+func readStagingManifestFile(metaPath string) (stagingManifest, error) {
 	linfo, err := os.Lstat(metaPath)
 	if err != nil || !linfo.Mode().IsRegular() {
 		return stagingManifest{}, errors.New("missing or non-regular staging manifest")
@@ -155,7 +202,18 @@ func readStagingManifest(partPath string) (stagingManifest, error) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return stagingManifest{}, err
 	}
-	if m.App != stagingManifestApp || m.Version != 1 || m.ID == "" || m.PartName != filepath.Base(partPath) {
+	if m.App != stagingManifestApp || m.Version != 1 || m.ID == "" || m.PartName == "" {
+		return stagingManifest{}, errors.New("unowned staging manifest")
+	}
+	return m, nil
+}
+
+func readStagingManifest(partPath string) (stagingManifest, error) {
+	m, err := readStagingManifestFile(manifestPathFor(partPath))
+	if err != nil {
+		return stagingManifest{}, err
+	}
+	if m.PartName != filepath.Base(partPath) {
 		return stagingManifest{}, errors.New("unowned staging manifest")
 	}
 	return m, nil
@@ -313,6 +371,9 @@ func commitUniqueFile(srcPath, outputDir, stationName, ext string, now time.Time
 	if tryCommit != nil && !tryCommit() {
 		return "", ErrRecordingFinalizeSlow
 	}
+	if hook := testCommitHook; hook != nil {
+		hook()
+	}
 
 	for i := 1; i < 10000; i++ {
 		name := base + "." + ext
@@ -354,6 +415,9 @@ func commitExplicitFile(srcPath, explicitDest string, tryCommit func() bool) (st
 	if tryCommit != nil && !tryCommit() {
 		return "", ErrRecordingFinalizeSlow
 	}
+	if hook := testCommitHook; hook != nil {
+		hook()
+	}
 	if err := os.Rename(srcPath, explicitDest); err != nil {
 		return "", err
 	}
@@ -383,10 +447,11 @@ type RecordingWriter interface {
 }
 
 type RecordingFileInfo struct {
-	Path       string
-	Format     string
-	DurationMs int64
-	SizeBytes  int64
+	Path         string
+	Format       string
+	DurationMs   int64
+	SizeBytes    int64
+	ManifestPath string
 }
 
 func float32ToS16LE(dst []byte, samples []float32) []byte {
@@ -667,7 +732,19 @@ func (w *wavWriter) FinishWithTimeout(timeout time.Duration) (RecordingFileInfo,
 			done <- finResult{err: err}
 			return
 		}
-		_ = os.Remove(manifestPathFor(w.partPath))
+		metaPath := manifestPathFor(w.partPath)
+		if explicit != "" {
+			if w.terminated.Load() {
+				_ = markManifestCommitted(w.partPath, dest)
+			} else {
+				_ = os.Remove(metaPath)
+				metaPath = ""
+			}
+		} else {
+			// Persist committed path in staging manifest until caller marks DB indexing complete
+			// via MarkRecordingIndexed (or startup recovery indexes it on timeout/crash).
+			_ = markManifestCommitted(w.partPath, dest)
+		}
 		w.mu.Lock()
 		w.finalPath = dest
 		w.mu.Unlock()
@@ -677,10 +754,11 @@ func (w *wavWriter) FinishWithTimeout(timeout time.Duration) (RecordingFileInfo,
 			return
 		}
 		done <- finResult{info: RecordingFileInfo{
-			Path:       dest,
-			Format:     RecordingFormatWAV,
-			DurationMs: FramesToMs(frames),
-			SizeBytes:  info.Size(),
+			Path:         dest,
+			Format:       RecordingFormatWAV,
+			DurationMs:   FramesToMs(frames),
+			SizeBytes:    info.Size(),
+			ManifestPath: metaPath,
 		}}
 	}()
 
@@ -695,7 +773,9 @@ func (w *wavWriter) FinishWithTimeout(timeout time.Duration) (RecordingFileInfo,
 			w.ForceTerminateKeepPart()
 			return RecordingFileInfo{}, ErrRecordingFinalizeSlow
 		}
-		// Commit already entered irreversible Link/Rename: wait briefly to return the real committed file info.
+		// Commit already entered irreversible Link/Rename: wait briefly to return the real committed file info;
+		// even if this grace expires, the background goroutine writes CommittedPath into .meta.json for recovery.
+		w.terminated.Store(true)
 		select {
 		case res := <-done:
 			return res.info, res.err
@@ -720,11 +800,13 @@ func (w *wavWriter) ForceTerminateKeepPart() {
 
 func (w *wavWriter) Abort() {
 	w.terminated.Store(true)
-	w.commitState.CompareAndSwap(commitStateIdle, commitStateTerminated)
+	abortedBeforeCommit := w.commitState.CompareAndSwap(commitStateIdle, commitStateTerminated)
 	go func() {
 		_ = w.closeFile()
-		_ = os.Remove(w.partPath)
-		_ = os.Remove(manifestPathFor(w.partPath))
+		if abortedBeforeCommit {
+			_ = os.Remove(w.partPath)
+			_ = os.Remove(manifestPathFor(w.partPath))
+		}
 		if !w.finishing.Load() {
 			untrackStagingPath(w.partPath)
 		}
@@ -1064,7 +1146,17 @@ func (w *ffmpegM4AWriter) FinishWithTimeout(timeout time.Duration) (RecordingFil
 	if srcToCommit != w.partPath {
 		_ = os.Remove(w.partPath)
 	}
-	_ = os.Remove(manifestPathFor(w.partPath))
+	metaPath := manifestPathFor(w.partPath)
+	if explicit != "" {
+		if w.terminated.Load() {
+			_ = markManifestCommitted(w.partPath, dest)
+		} else {
+			_ = os.Remove(metaPath)
+			metaPath = ""
+		}
+	} else {
+		_ = markManifestCommitted(w.partPath, dest)
+	}
 	w.killMu.Lock()
 	w.finalPath = dest
 	w.killMu.Unlock()
@@ -1073,10 +1165,11 @@ func (w *ffmpegM4AWriter) FinishWithTimeout(timeout time.Duration) (RecordingFil
 		return RecordingFileInfo{}, err
 	}
 	return RecordingFileInfo{
-		Path:       dest,
-		Format:     RecordingFormatM4A,
-		DurationMs: FramesToMs(frames),
-		SizeBytes:  info.Size(),
+		Path:         dest,
+		Format:       RecordingFormatM4A,
+		DurationMs:   FramesToMs(frames),
+		SizeBytes:    info.Size(),
+		ManifestPath: metaPath,
 	}, nil
 }
 
@@ -1098,7 +1191,7 @@ func (w *ffmpegM4AWriter) ForceTerminateKeepPart() {
 
 func (w *ffmpegM4AWriter) Abort() {
 	w.terminated.Store(true)
-	w.commitState.CompareAndSwap(commitStateIdle, commitStateTerminated)
+	abortedBeforeCommit := w.commitState.CompareAndSwap(commitStateIdle, commitStateTerminated)
 	w.state.Store(ffmpegWriterClosed)
 	w.killProcess()
 	w.closeStdin()
@@ -1108,8 +1201,10 @@ func (w *ffmpegM4AWriter) Abort() {
 		case <-time.After(250 * time.Millisecond):
 		}
 		_ = os.Remove(w.partPath + ".faststart.tmp")
-		_ = os.Remove(w.partPath)
-		_ = os.Remove(manifestPathFor(w.partPath))
+		if abortedBeforeCommit {
+			_ = os.Remove(w.partPath)
+			_ = os.Remove(manifestPathFor(w.partPath))
+		}
 		untrackStagingPath(w.partPath)
 	}()
 }
@@ -1207,23 +1302,34 @@ func WriteClipPCM(ctx context.Context, dir, stationName, ffmpegPath string, meta
 		w   RecordingWriter
 		err error
 	}
-	openCh := make(chan openRes, 1)
+	// Unbuffered handoff ensures a newly opened writer is ALWAYS either received by the caller
+	// or immediately aborted if cctx cancelled concurrently (zero leaked writers).
+	openCh := make(chan openRes)
 	go func() {
+		send := func(res openRes) {
+			select {
+			case openCh <- res:
+			case <-cctx.Done():
+				if res.w != nil {
+					res.w.Abort()
+				}
+			}
+		}
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			openCh <- openRes{err: err}
+			send(openRes{err: err})
 			return
 		}
 		if avail, err := media.AvailableDiskSpace(dir); err == nil && avail < DefaultMinFreeDiskBytes {
-			openCh <- openRes{err: ErrRecordingDiskFull}
+			send(openRes{err: ErrRecordingDiskFull})
 			return
 		}
 		w, err := OpenRecordingWriter(cctx, dir, stationName, ffmpegPath, meta, now)
 		if err == nil && cctx.Err() != nil {
 			w.Abort()
-			openCh <- openRes{err: cctx.Err()}
+			send(openRes{err: cctx.Err()})
 			return
 		}
-		openCh <- openRes{w: w, err: err}
+		send(openRes{w: w, err: err})
 	}()
 
 	var w RecordingWriter
@@ -1260,13 +1366,17 @@ func verifyDecodableAudio(ctx context.Context, ffmpegPath, filePath string) bool
 }
 
 type RecoveryReport struct {
-	Recovered []string
-	Failed    []string
+	Recovered     []string
+	Failed        []string
+	ManifestPaths map[string]string
 }
 
-// RecoverInterruptedRecordings scans ONLY dir/.radio-desktop-staging/ for owned, regular-file
-// *.m4a.part / *.wav.part artifacts with valid app manifests (never touching third-party files,
-// symlinks, or active recordings). Failed recoveries preserve original .part files intact.
+// RecoverInterruptedRecordings scans ONLY dir/.radio-desktop-staging/ for:
+//  1. Pending-index manifests (*.meta.json with CommittedPath set) whose committed file exists
+//     in dir but has not yet been registered in SQLite (e.g. post-CAS slow commit or crash before DB write),
+//  2. Owned, regular-file *.m4a.part / *.wav.part artifacts with valid app manifests.
+//
+// Never touches third-party files, symlinks, or active recordings. Failed recoveries preserve originals intact.
 func RecoverInterruptedRecordings(ctx context.Context, dir, ffmpegPath, activePartPath string) (RecoveryReport, error) {
 	sdir := stagingDirFor(dir)
 	entries, err := os.ReadDir(sdir)
@@ -1276,12 +1386,56 @@ func RecoverInterruptedRecordings(ctx context.Context, dir, ffmpegPath, activePa
 		}
 		return RecoveryReport{}, err
 	}
-	var report RecoveryReport
+	cleanDir := filepath.Clean(dir)
+	report := RecoveryReport{ManifestPaths: map[string]string{}}
+	seenManifests := map[string]bool{}
+
+	// Pass 1: recover committed files whose pending-index manifest was not yet cleared.
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".meta.json") {
+			continue
+		}
+		metaPath := filepath.Join(sdir, entry.Name())
+		manifest, merr := readStagingManifestFile(metaPath)
+		if merr != nil || strings.TrimSpace(manifest.CommittedPath) == "" {
+			continue
+		}
+		partPath := filepath.Join(sdir, manifest.PartName)
+		if activePartPath != "" && filepath.Clean(partPath) == filepath.Clean(activePartPath) {
+			continue
+		}
+		if isStagingPathTracked(partPath) {
+			continue
+		}
+		seenManifests[metaPath] = true
+		committed := filepath.Clean(manifest.CommittedPath)
+		// Require committed target to be a regular file directly inside dir (no symlink or traversal).
+		if filepath.Dir(committed) != cleanDir {
+			report.Failed = append(report.Failed, metaPath)
+			continue
+		}
+		cinfo, cerr := os.Lstat(committed)
+		if cerr != nil || !cinfo.Mode().IsRegular() || cinfo.Size() == 0 {
+			if os.IsNotExist(cerr) {
+				_ = os.Remove(metaPath)
+			} else {
+				report.Failed = append(report.Failed, metaPath)
+			}
+			continue
+		}
+		report.Recovered = append(report.Recovered, committed)
+		report.ManifestPaths[committed] = metaPath
+	}
+
+	// Pass 2: recover interrupted .part files.
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".part") {
 			continue
 		}
 		partPath := filepath.Join(sdir, entry.Name())
+		if seenManifests[manifestPathFor(partPath)] {
+			continue
+		}
 		if activePartPath != "" && filepath.Clean(partPath) == filepath.Clean(activePartPath) {
 			continue
 		}
@@ -1307,7 +1461,6 @@ func RecoverInterruptedRecordings(ctx context.Context, dir, ffmpegPath, activePa
 		switch manifest.Format {
 		case RecordingFormatWAV:
 			if linfo.Size() <= wavHeaderBytes {
-				// No audio payload recorded; keep or clean empty owned stub only if valid header.
 				report.Failed = append(report.Failed, partPath)
 				continue
 			}
@@ -1317,6 +1470,7 @@ func RecoverInterruptedRecordings(ctx context.Context, dir, ffmpegPath, activePa
 				continue
 			}
 			report.Recovered = append(report.Recovered, dest)
+			report.ManifestPaths[dest] = manifestPathFor(partPath)
 		case RecordingFormatM4A:
 			dest, rerr := recoverM4APart(ctx, ffmpegPath, partPath, dir, station, createdAt)
 			if rerr != nil {
@@ -1325,6 +1479,7 @@ func RecoverInterruptedRecordings(ctx context.Context, dir, ffmpegPath, activePa
 				continue
 			}
 			report.Recovered = append(report.Recovered, dest)
+			report.ManifestPaths[dest] = manifestPathFor(partPath)
 		}
 	}
 	return report, nil
@@ -1374,7 +1529,7 @@ func recoverWAVPart(partPath, outputDir, stationName string, createdAt time.Time
 	if err != nil {
 		return "", err
 	}
-	_ = os.Remove(manifestPathFor(partPath))
+	_ = markManifestCommitted(partPath, dest)
 	return dest, nil
 }
 
@@ -1410,9 +1565,9 @@ func recoverM4APart(ctx context.Context, ffmpegPath, partPath, outputDir, statio
 		_ = os.Remove(tmpOut)
 		return "", err
 	}
-	// Only remove original .part + manifest AFTER the verified final file is atomically committed.
+	// Mark committed in manifest and remove original .part AFTER the verified final file is committed.
+	_ = markManifestCommitted(partPath, dest)
 	_ = os.Remove(partPath)
-	_ = os.Remove(manifestPathFor(partPath))
 	return dest, nil
 }
 

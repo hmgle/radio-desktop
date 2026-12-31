@@ -201,6 +201,8 @@ func TestFFmpegM4AWriterFragmentedRecoveryAndFailurePreservation(t *testing.T) {
 	if !verifyDecodableAudio(context.Background(), ffmpegPath, okRep.Recovered[0]) {
 		t.Fatalf("recovered m4a failed decodable audio check")
 	}
+	// Mark indexed just as app layer does after DB registration so manifest is cleaned up.
+	MarkRecordingIndexed(okRep.ManifestPaths[okRep.Recovered[0]])
 
 	// 3. Init-only empty/corrupt M4A .part (no audio frames) must NOT report recovered and must be preserved.
 	sdir := stagingDirFor(dir)
@@ -764,5 +766,72 @@ func TestWAVWriterCommitLockTimeoutNeverCommitsLate(t *testing.T) {
 	rep, err := RecoverInterruptedRecordings(context.Background(), dir, "", "")
 	if err != nil || len(rep.Recovered) != 1 {
 		t.Fatalf("expected preserved .part to recover cleanly, rep=%+v err=%v", rep, err)
+	}
+	MarkRecordingIndexed(rep.ManifestPaths[rep.Recovered[0]])
+}
+
+func TestWAVWriterPostCASCommitBlockLeavesRecoverablePendingIndex(t *testing.T) {
+	dir := t.TempDir()
+	w, err := newStagedWAVWriter(dir, "PostCAS Slow FM", "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ww := w.(*wavWriter)
+	if err := w.WriteStereoFloat32(makeSineStereo(0.5, 440)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Inject a 450ms delay AFTER commitState CAS succeeds (exceeding FinishWithTimeout's 100ms + 250ms grace).
+	hookEntered := make(chan struct{})
+	releaseHook := make(chan struct{})
+	testCommitHook = func() {
+		close(hookEntered)
+		<-releaseHook
+	}
+	defer func() { testCommitHook = nil }()
+
+	finCh := make(chan error, 1)
+	go func() {
+		_, ferr := w.FinishWithTimeout(100 * time.Millisecond)
+		finCh <- ferr
+	}()
+	<-hookEntered
+
+	// Wait until FinishWithTimeout returns ErrRecordingFinalizeSlow while Link/Rename is still blocked post-CAS.
+	select {
+	case ferr := <-finCh:
+		if !errors.Is(ferr, ErrRecordingFinalizeSlow) {
+			close(releaseHook)
+			t.Fatalf("expected ErrRecordingFinalizeSlow on >350ms post-CAS block, got %v", ferr)
+		}
+	case <-time.After(2 * time.Second):
+		close(releaseHook)
+		t.Fatal("FinishWithTimeout did not return within bounded grace")
+	}
+
+	// Release slow disk operation: background goroutine completes commit and writes CommittedPath to manifest!
+	close(releaseHook)
+	dl := time.Now().Add(2 * time.Second)
+	for isStagingPathTracked(ww.partPath) {
+		if time.Now().After(dl) {
+			t.Fatal("background commit goroutine did not exit")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Startup recovery MUST discover the committed file via its pending-index manifest!
+	rep, err := RecoverInterruptedRecordings(context.Background(), dir, "", "")
+	if err != nil || len(rep.Recovered) != 1 || !strings.Contains(filepath.Base(rep.Recovered[0]), "PostCAS_Slow_FM.wav") {
+		t.Fatalf("expected post-CAS committed file to be discoverable via pending-index recovery, rep=%+v err=%v", rep, err)
+	}
+	metaPath := rep.ManifestPaths[rep.Recovered[0]]
+	if metaPath == "" {
+		t.Fatalf("expected ManifestPath to be returned for pending-index cleanup")
+	}
+	// Once DB registration completes, MarkRecordingIndexed cleans up the manifest so subsequent scans are clean.
+	MarkRecordingIndexed(metaPath)
+	rep2, err := RecoverInterruptedRecordings(context.Background(), dir, "", "")
+	if err != nil || len(rep2.Recovered) != 0 || len(rep2.Failed) != 0 {
+		t.Fatalf("expected clean recovery scan after MarkRecordingIndexed, rep2=%+v err=%v", rep2, err)
 	}
 }

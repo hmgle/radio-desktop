@@ -836,6 +836,7 @@ func (rc *recordingController) onRecorderFinished(task *recordingTask, res livea
 	if res.Err == nil && res.File.Path != "" {
 		if item, err := rc.registerRecordingItem(res.File.Path, task.stationName); err == nil {
 			savedItem = item
+			liveaudio.MarkRecordingIndexed(res.File.ManifestPath)
 		} else {
 			log.Printf("register recording item (%s): %v", res.File.Path, err)
 			indexFailed = true
@@ -1049,7 +1050,9 @@ func (rc *recordingController) saveClip(expectedSessionID uint64, durationSecs i
 	}
 
 	item, regErr := rc.registerRecordingItem(fileInfo.Path, stationName)
-	if regErr != nil {
+	if regErr == nil {
+		liveaudio.MarkRecordingIndexed(fileInfo.ManifestPath)
+	} else {
 		log.Printf("register clip item (%s): %v", fileInfo.Path, regErr)
 	}
 	return RecordingResult{
@@ -1081,6 +1084,7 @@ func (rc *recordingController) recoverInterrupted() (RecordingRecoveryResult, er
 	failedCount := len(rep.Failed)
 	for _, p := range rep.Recovered {
 		if item, rerr := rc.registerRecordingItem(p, ""); rerr == nil && item != nil {
+			liveaudio.MarkRecordingIndexed(rep.ManifestPaths[p])
 			out = append(out, *item)
 		} else {
 			log.Printf("register recovered recording (%s): %v", p, rerr)
