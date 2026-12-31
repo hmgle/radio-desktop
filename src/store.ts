@@ -1003,36 +1003,23 @@ export const useRadio = create<RadioState>((set, get) => ({
   startRadioRecording: async (mode = "now", preRollSecs = 0) => {
     const s = get();
     if (s.mediaKind !== "radio" || !s.station || s.sessionId <= 0) return;
-    const mySessionId = s.sessionId, myPlaySeq = playSeq, myTakeoverOp = ++takeoverOpSeq;
-    const isCurrentTakeover = () => {
-      const cur = get();
-      return cur.sessionId === mySessionId && playSeq === myPlaySeq && cur.mediaKind === "radio" && takeoverOpSeq === myTakeoverOp;
-    };
+    const mySessionId = s.sessionId, myPlaySeq = playSeq;
     const { volume, muted } = s;
     useLiveSubtitles.getState().setVolume(volume, muted);
     const st = await useRecording.getState().startRecording(mySessionId, mode, preRollSecs);
-    if (!st) {
-      // If a newer retry failed after an earlier superseded takeover already stopped WebView,
-      // reconcile audio so the listener isn't left silent when Go has no active output.
-      if (isCurrentTakeover() && liveEngineOwnsRadio && !useLiveSubtitles.getState().state.active) {
-        const snap = await Service.getLiveSubtitleSnapshot?.().catch(() => null);
-        if (isCurrentTakeover() && !snap?.state?.active) {
-          const cur = get();
-          liveEngineOwnsRadio = false;
-          set({ sourceId: 0 });
-          if (cur.playState !== "paused" && cur.station && lastLivePlayInfo?.sessionId === mySessionId) {
-            player.play({ ...lastLivePlayInfo, station: cur.station });
-          }
-        }
-      }
-      return;
-    }
-    if (st.temporaryLive) {
+    // Only claim a new takeoverOpSeq once the backend actually creates a temporary takeover,
+    // so a failed retry (st === null) never invalidates an earlier in-flight takeover's cleanup/confirm.
+    if (st?.temporaryLive) {
       const takeoverRunId = st.takeoverRunId ?? 0;
-      if (!isCurrentTakeover()) {
+      if (get().sessionId !== mySessionId || playSeq !== myPlaySeq || get().mediaKind !== "radio") {
         if (takeoverRunId > 0) void Service.cancelPendingTakeoverRecording?.(mySessionId, takeoverRunId).catch(() => {});
         return;
       }
+      const myTakeoverOp = ++takeoverOpSeq;
+      const isCurrentTakeover = () => {
+        const cur = get();
+        return cur.sessionId === mySessionId && playSeq === myPlaySeq && cur.mediaKind === "radio" && takeoverOpSeq === myTakeoverOp;
+      };
       // Read live paused state RIGHT BEFORE stopping WebView (may have changed during pre-warm wait).
       const wasPaused = get().playState === "paused";
       // Phase 2 of two-phase takeover: stop WebView FIRST (avoiding dual audio), then release Go hold

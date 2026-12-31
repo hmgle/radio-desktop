@@ -2055,6 +2055,35 @@ describe("podcast progress persistence and playback intent races", () => {
     expect(useRadio.getState().sourceId).toBe(1);
     expect(player.play).not.toHaveBeenCalled();
 
+    // Failed retry on same session must NOT invalidate an earlier in-flight run's cancellation recovery!
+    let resolveRun14Cancel!: (status: string) => void;
+    vi.mocked(player.play).mockClear();
+    vi.mocked(Service.startRadioRecording).mockResolvedValueOnce({
+      revision: 10, recordingId: 16, active: true, status: "recording", sessionId: 95,
+      stationUuid: "st-rec", stationName: "Rec Radio", durationMs: 0, bytes: 0,
+      temporaryLive: true, takeoverRunId: 14,
+    });
+    vi.mocked(Service.confirmLiveTakeover).mockRejectedValueOnce(new Error("stale 14"));
+    vi.mocked(Service.getLiveSubtitleSnapshot).mockResolvedValueOnce({
+      state: { ...EMPTY_LIVE_STATE, active: false }, cues: [], translations: {},
+    });
+    vi.mocked(Service.cancelPendingTakeoverRecording).mockImplementationOnce(
+      () => new Promise<string>((resolve) => { resolveRun14Cancel = resolve; }),
+    );
+    const run14Promise = useRadio.getState().startRadioRecording("now", 0);
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+
+    // Retry fails (startRadioRecording rejects): must NOT bump takeoverOpSeq or start WebView prematurely.
+    vi.mocked(Service.startRadioRecording).mockRejectedValueOnce(new Error("radio:recordingAlreadyActive"));
+    await useRadio.getState().startRadioRecording("now", 0);
+    expect(player.play).not.toHaveBeenCalled();
+
+    // Now run 14's cancel completes cleanly -> restores WebView playback without silent state!
+    resolveRun14Cancel("cancelled");
+    await run14Promise;
+    expect(useRadio.getState().sourceId).toBe(0);
+    expect(player.play).toHaveBeenCalledOnce();
+
     // P2-4: Auto-finish with warning + hadGap + indexFailed merges all details into ONE notice without overwrite,
     // and duplicate finish event with same recordingId does not re-toast.
     useRecording.setState({
