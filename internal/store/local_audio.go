@@ -15,8 +15,8 @@ import (
 const (
 	schemaV6 = `CREATE TABLE IF NOT EXISTS local_audio_items (id TEXT PRIMARY KEY, file_path TEXT NOT NULL UNIQUE, file_name TEXT NOT NULL, title TEXT NOT NULL, title_lower TEXT NOT NULL DEFAULT '', mime TEXT NOT NULL DEFAULT '', size_bytes INTEGER NOT NULL DEFAULT 0, mtime_ns INTEGER NOT NULL DEFAULT 0, duration_ms INTEGER NOT NULL DEFAULT 0, added_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_local_audio_added ON local_audio_items(added_at DESC, id ASC);`
-	localAudioSelectCols = `SELECT l.id, l.file_path, l.file_name, l.title, l.origin, l.mime, l.size_bytes, l.mtime_ns, l.duration_ms, l.added_at, p.position_ms, p.duration_ms, p.completed, p.updated_at FROM local_audio_items l LEFT JOIN podcast_progress p ON p.episode_id = l.id`
-	localAudioInsertSQL  = `INSERT INTO local_audio_items(id, file_path, file_name, title, title_lower, origin, mime, size_bytes, mtime_ns, duration_ms, added_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`
+	localAudioSelectCols = `SELECT l.id, l.file_path, l.file_name, l.title, l.origin, l.managed, l.mime, l.size_bytes, l.mtime_ns, l.duration_ms, l.added_at, p.position_ms, p.duration_ms, p.completed, p.updated_at FROM local_audio_items l LEFT JOIN podcast_progress p ON p.episode_id = l.id`
+	localAudioInsertSQL  = `INSERT INTO local_audio_items(id, file_path, file_name, title, title_lower, origin, managed, mime, size_bytes, mtime_ns, duration_ms, added_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`
 )
 
 var (
@@ -46,14 +46,16 @@ func prepareLocalAudioInsert(item *model.LocalAudioItem) []any {
 		item.AddedAt = nowRFC3339()
 	}
 	item.Origin = normalizeLocalAudioOrigin(item.Origin)
-	return []any{item.ID, item.FilePath, item.FileName, item.Title, strings.ToLower(strings.TrimSpace(item.Title)), item.Origin, item.Mime, item.SizeBytes, item.MtimeNs, item.DurationMs, item.AddedAt}
+	return []any{item.ID, item.FilePath, item.FileName, item.Title, strings.ToLower(strings.TrimSpace(item.Title)), item.Origin, boolToInt(item.Managed), item.Mime, item.SizeBytes, item.MtimeNs, item.DurationMs, item.AddedAt}
 }
 func scanLocalAudio(sc sqlScanner) (model.LocalAudioItem, error) {
 	var it model.LocalAudioItem
+	var managed int64
 	var posMs, obsDurMs, completed sql.NullInt64
 	var updatedAt sql.NullString
-	err := sc.Scan(&it.ID, &it.FilePath, &it.FileName, &it.Title, &it.Origin, &it.Mime, &it.SizeBytes, &it.MtimeNs, &it.DurationMs, &it.AddedAt, &posMs, &obsDurMs, &completed, &updatedAt)
+	err := sc.Scan(&it.ID, &it.FilePath, &it.FileName, &it.Title, &it.Origin, &managed, &it.Mime, &it.SizeBytes, &it.MtimeNs, &it.DurationMs, &it.AddedAt, &posMs, &obsDurMs, &completed, &updatedAt)
 	it.Origin = normalizeLocalAudioOrigin(it.Origin)
+	it.Managed = managed != 0
 	it.PositionMs, it.ObservedDurationMs, it.Completed, it.UpdatedAt = posMs.Int64, obsDurMs.Int64, completed.Valid && completed.Int64 != 0, updatedAt.String
 	return it, err
 }
@@ -151,7 +153,7 @@ func (s *Store) ListLocalAudioByOrigin(ctx context.Context, origin, query, statu
 }
 func (s *Store) UpdateLocalAudioFile(id, filePath, fileName, mime string, sizeBytes, mtimeNs, durationMs int64, resetDuration bool) (model.LocalAudioItem, error) {
 	return withTxVal(s, context.Background(), false, func(tx *sql.Tx) (model.LocalAudioItem, error) {
-		if res, err := tx.Exec("UPDATE local_audio_items SET file_path = ?, file_name = ?, mime = ?, size_bytes = ?, mtime_ns = ?, duration_ms = ? WHERE id = ?",
+		if res, err := tx.Exec("UPDATE local_audio_items SET file_path = ?, file_name = ?, mime = ?, size_bytes = ?, mtime_ns = ?, duration_ms = ?, managed = 0 WHERE id = ?",
 			filePath, fileName, mime, sizeBytes, mtimeNs, durationMs, id); err != nil {
 			return model.LocalAudioItem{}, err
 		} else if n, _ := res.RowsAffected(); n == 0 {

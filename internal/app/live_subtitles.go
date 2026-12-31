@@ -53,6 +53,8 @@ var (
 type LiveStartOptions struct {
 	ASREnabled       bool
 	TimeshiftEnabled bool
+	HoldOutput       bool
+	StartCandidate   int
 }
 
 type LiveSubtitleState struct {
@@ -63,6 +65,7 @@ type LiveSubtitleState struct {
 	Active           bool   `json:"active"`
 	ASREnabled       bool   `json:"asrEnabled"`
 	TimeshiftEnabled bool   `json:"timeshiftEnabled"`
+	PendingTakeover  bool   `json:"pendingTakeover,omitempty"`
 	State            string `json:"state"`
 	BufferedMs       int64  `json:"bufferedMs"`
 	TargetDelayMs    int64  `json:"targetDelayMs"`
@@ -123,7 +126,9 @@ type liveSubtitleController struct {
 	lifecycleMu, mu              sync.Mutex
 	active, muted, desiredPaused bool
 	asrDesired, timeshiftDesired bool
+	holdOutput                   bool
 	runID, timelineGen, asrGen   uint64
+	ringGen, seekGen             uint64
 	cancel                       context.CancelFunc
 	sessionCtx                   context.Context
 	doneCh                       chan struct{}
@@ -142,7 +147,7 @@ type liveSubtitleController struct {
 	transPackID                  string
 	translateCh                  chan liveTranslateJob
 	hasActiveRecorder            func() bool
-	onRingChanged                func(sessionID uint64, ring *liveaudio.SharedRing)
+	onRingChanged                func(sessionID uint64, ringGen uint64, ring *liveaudio.SharedRing)
 	ingestFactory                func(ctx context.Context, req liveIngestRequest) (liveaudio.Ingest, error)
 	backendFactory               func(dec audio.Decoder) liveaudio.PlaybackBackend
 	recognizerFactory            func(ctx context.Context, cfg speech.Config, opts speech.LiveStartOptions) (liveRecognizerHandle, error)
@@ -206,6 +211,9 @@ func (s *Service) SeekLivePlaybackByMs(sessionID uint64, deltaMs int64) (LiveSub
 }
 func (s *Service) SeekLivePlaybackToMs(sessionID uint64, targetMs int64) (LiveSubtitleState, error) {
 	return s.ensureLiveSubtitles().seekToMs(sessionID, targetMs)
+}
+func (s *Service) ConfirmLiveTakeover(sessionID uint64, paused bool) (LiveSubtitleState, error) {
+	return s.ensureLiveSubtitles().confirmTakeover(sessionID, paused)
 }
 func (s *Service) StopLiveSubtitlePlayback(sessionID uint64) error {
 	s.mu.Lock()
@@ -338,13 +346,13 @@ func (c *liveSubtitleController) stopCond(match func(curSession uint64) bool) ui
 	return c.stopSerialized()
 }
 
-func (c *liveSubtitleController) activeMediaHandle(expectedSessionID uint64) (sessionID uint64, stationUUID, stationName string, ring *liveaudio.SharedRing, player *liveaudio.DelayedPlayer, ok bool) {
+func (c *liveSubtitleController) activeMediaHandle(expectedSessionID uint64) (sessionID uint64, stationUUID, stationName string, ringGen uint64, ring *liveaudio.SharedRing, player *liveaudio.DelayedPlayer, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.active || (expectedSessionID != 0 && c.state.SessionID != expectedSessionID) {
-		return 0, "", "", nil, nil, false
+		return 0, "", "", 0, nil, nil, false
 	}
-	return c.state.SessionID, c.state.StationUUID, c.state.StationName, c.ring, c.player, true
+	return c.state.SessionID, c.state.StationUUID, c.state.StationName, c.ringGen, c.ring, c.player, true
 }
 
 func (c *liveSubtitleController) startValidated(sessionID uint64, opts LiveStartOptions) (LiveSubtitleSnapshot, error) {
@@ -363,12 +371,65 @@ func (c *liveSubtitleController) startValidated(sessionID uint64, opts LiveStart
 		c.svc.mu.Unlock()
 		return LiveSubtitleSnapshot{}, errors.New("radio:staleSession")
 	}
-	info, sc := c.svc.selected, c.svc.detachSidecarLocked()
-	c.svc.playbackState = "connecting"
-	c.svc.np.setState(mygo.PlaybackPlaying)
+	info := c.svc.selected
+	var sc *icy.Sidecar
+	if !opts.HoldOutput {
+		sc = c.svc.detachSidecarLocked()
+		c.svc.playbackState = "connecting"
+		c.svc.np.setState(mygo.PlaybackPlaying)
+	}
 	c.svc.mu.Unlock()
 	stopSidecar(sc)
 	return c.startSerialized(info, opts)
+}
+
+func (c *liveSubtitleController) confirmTakeover(expectedSessionID uint64, paused bool) (LiveSubtitleState, error) {
+	c.lifecycleMu.Lock()
+	defer c.lifecycleMu.Unlock()
+
+	c.mu.Lock()
+	if !c.active || (expectedSessionID != 0 && c.state.SessionID != expectedSessionID) {
+		st := c.state
+		c.mu.Unlock()
+		return st, nil
+	}
+	runID, sessionID, p, ring := c.runID, c.state.SessionID, c.player, c.ring
+	wasHolding := c.holdOutput
+	c.holdOutput = false
+	c.desiredPaused = paused
+	c.state.PendingTakeover = false
+	c.mu.Unlock()
+
+	if wasHolding {
+		c.svc.mu.Lock()
+		sc := c.svc.detachSidecarLocked()
+		c.svc.mu.Unlock()
+		stopSidecar(sc)
+	}
+
+	var pst liveaudio.PlayerState
+	if p != nil {
+		pst = p.ReleaseHold(paused)
+		if ring != nil {
+			if meta, ok := ring.MetaAtFrame(pst.PlaybackFrame); ok {
+				c.publishDelayedMeta(sessionID, meta)
+			}
+		}
+		targetSvcState := pick(paused, livePlaybackStatePause, livePlaybackStatePlay)
+		if !paused && pst.Buffering {
+			targetSvcState = livePlaybackStateConn
+		}
+		c.svc.syncLiveServiceState(sessionID, targetSvcState)
+		return c.applyPlayerState(runID, sessionID, pst, "", true), nil
+	}
+	c.mu.Lock()
+	c.state.State = pick(paused, livePlaybackStatePause, livePlaybackStateConn)
+	c.state.Revision++
+	st := c.state
+	c.mu.Unlock()
+	c.svc.syncLiveServiceState(sessionID, st.State)
+	c.emitState(st)
+	return st, nil
 }
 
 func (c *liveSubtitleController) emitReset(sessionID uint64, st LiveSubtitleState) {
@@ -383,7 +444,7 @@ func (c *liveSubtitleController) stopSerialized() uint64 {
 	stoppedRunID, stoppedSessionID := c.runID, c.state.SessionID
 	wasActive := c.active || c.state.Active || c.state.State != livePlaybackStateIdle
 	c.cancel, c.sessionCtx, c.doneCh, c.asrCancel, c.asrDone = nil, nil, nil, nil, nil
-	c.active, c.desiredPaused, c.asrDesired, c.timeshiftDesired = false, false, false, false
+	c.active, c.desiredPaused, c.asrDesired, c.timeshiftDesired, c.holdOutput = false, false, false, false, false
 	c.ingest, c.ring, c.player, c.translateCh = nil, nil, nil, nil
 	c.mu.Unlock()
 	if asrCancel != nil {
@@ -447,21 +508,24 @@ func (c *liveSubtitleController) startSerialized(info PlayInfo, opts LiveStartOp
 	runID := c.runID
 	c.timelineGen++
 	c.active, c.desiredPaused, c.cancel, c.doneCh, c.translateCh = true, false, cancel, doneCh, trCh
-	c.asrDesired, c.timeshiftDesired = opts.ASREnabled, opts.TimeshiftEnabled || opts.ASREnabled
+	c.asrDesired, c.timeshiftDesired, c.holdOutput = opts.ASREnabled, opts.TimeshiftEnabled || opts.ASREnabled, opts.HoldOutput
 	c.currentTuning = tuning
 	c.clearTimelineLocked()
 	c.state.Revision++
 	c.state = LiveSubtitleState{
 		Revision: c.state.Revision, SessionID: info.SessionID, StationUUID: info.Station.StationUUID,
 		StationName: info.Station.Name, Active: true, ASREnabled: opts.ASREnabled, TimeshiftEnabled: c.timeshiftDesired,
+		PendingTakeover: opts.HoldOutput,
 		State: livePlaybackStateConn, TargetDelayMs: liveaudio.FramesToMs(tuning.DelayFrames()),
 		ASRStatus: asrStatus, ModelID: stateModelID, SlowModelWarning: slowWarn,
 	}
 	snap := LiveSubtitleSnapshot{State: c.state, Cues: []model.PodcastTranscriptCue{}, Translations: map[string]string{}}
 	c.mu.Unlock()
 
-	c.emitReset(info.SessionID, snap.State)
-	go c.runSession(ctx, runID, info, tuning, modelID, trCh, doneCh)
+	if !opts.HoldOutput {
+		c.emitReset(info.SessionID, snap.State)
+	}
+	go c.runSession(ctx, runID, info, opts.StartCandidate, trCh, doneCh)
 	return snap, nil
 }
 
@@ -490,6 +554,7 @@ func (c *liveSubtitleController) setASREnabled(expectedSessionID uint64, enabled
 		asrCancel, asrDone := c.asrCancel, c.asrDone
 		c.asrCancel, c.asrDone = nil, nil
 		c.asrGen++
+		c.currentTuning.DelaySecs = liveaudio.DefaultTimeshiftDelaySecs
 		p := c.player
 		c.clearTimelineLocked()
 		c.state.ASREnabled = false
@@ -503,7 +568,7 @@ func (c *liveSubtitleController) setASREnabled(expectedSessionID uint64, enabled
 		c.mu.Unlock()
 
 		if p != nil {
-			p.SetTargetDelaySecs(liveaudio.DefaultTimeshiftDelaySecs)
+			p.SetTargetDelaySecs(liveaudio.DefaultTimeshiftDelaySecs, true, liveaudio.SecsToFrames(2), false)
 		}
 		if asrCancel != nil {
 			asrCancel()
@@ -539,7 +604,9 @@ func (c *liveSubtitleController) setASREnabled(expectedSessionID uint64, enabled
 	c.mu.Unlock()
 
 	if p != nil {
-		p.SetTargetDelaySecs(settings.LiveSubtitleDelaySecs)
+		p.SetTargetDelaySecs(settings.LiveSubtitleDelaySecs, false, 0, true)
+		st = c.applyPlayerState(runID, sessionID, p.Poll(), "", true)
+		return st, nil
 	}
 	c.emitState(st)
 	return st, nil
@@ -561,7 +628,9 @@ func (c *liveSubtitleController) detachASR(gracefulEOF bool, sessionCtx context.
 	c.mu.Lock()
 	asrCancel, asrDone := c.asrCancel, c.asrDone
 	c.asrCancel, c.asrDone = nil, nil
-	c.asrGen++
+	if !gracefulEOF {
+		c.asrGen++
+	}
 	c.mu.Unlock()
 	if asrDone == nil {
 		return
@@ -586,12 +655,31 @@ func (c *liveSubtitleController) detachASR(gracefulEOF bool, sessionCtx context.
 			}
 			<-asrDone
 		}
+		c.mu.Lock()
+		c.asrGen++
+		c.mu.Unlock()
 		return
 	}
 	if asrCancel != nil {
 		asrCancel()
 	}
 	<-asrDone
+}
+
+func (c *liveSubtitleController) publishMetaForSeek(runID, seekGen, sessionID uint64, ring *liveaudio.SharedRing, frame int64) {
+	if ring == nil {
+		return
+	}
+	meta, ok := ring.MetaAtFrame(frame)
+	if !ok {
+		return
+	}
+	c.mu.Lock()
+	valid := c.active && c.runID == runID && c.seekGen == seekGen && !c.holdOutput
+	c.mu.Unlock()
+	if valid {
+		c.publishDelayedMeta(sessionID, meta)
+	}
 }
 
 func (c *liveSubtitleController) seekByMs(expectedSessionID uint64, deltaMs int64) (LiveSubtitleState, error) {
@@ -601,18 +689,15 @@ func (c *liveSubtitleController) seekByMs(expectedSessionID uint64, deltaMs int6
 		c.mu.Unlock()
 		return st, nil
 	}
-	runID, sessionID, p, ring := c.runID, c.state.SessionID, c.player, c.ring
+	c.seekGen++
+	runID, seekGen, sessionID, p, ring := c.runID, c.seekGen, c.state.SessionID, c.player, c.ring
 	c.mu.Unlock()
 
 	pst, err := p.SeekByMs(deltaMs)
 	if err != nil {
 		return c.snapshot().State, err
 	}
-	if ring != nil {
-		if meta, ok := ring.MetaAtFrame(pst.PlaybackFrame); ok {
-			c.publishDelayedMeta(sessionID, meta)
-		}
-	}
+	c.publishMetaForSeek(runID, seekGen, sessionID, ring, pst.PlaybackFrame)
 	return c.applyPlayerState(runID, sessionID, pst, "", true), nil
 }
 
@@ -623,18 +708,15 @@ func (c *liveSubtitleController) seekToMs(expectedSessionID uint64, targetMs int
 		c.mu.Unlock()
 		return st, nil
 	}
-	runID, sessionID, p, ring := c.runID, c.state.SessionID, c.player, c.ring
+	c.seekGen++
+	runID, seekGen, sessionID, p, ring := c.runID, c.seekGen, c.state.SessionID, c.player, c.ring
 	c.mu.Unlock()
 
 	pst, err := p.SeekToFrame(liveaudio.MsToFrames(targetMs))
 	if err != nil {
 		return c.snapshot().State, err
 	}
-	if ring != nil {
-		if meta, ok := ring.MetaAtFrame(pst.PlaybackFrame); ok {
-			c.publishDelayedMeta(sessionID, meta)
-		}
-	}
+	c.publishMetaForSeek(runID, seekGen, sessionID, ring, pst.PlaybackFrame)
 	return c.applyPlayerState(runID, sessionID, pst, "", true), nil
 }
 
@@ -674,23 +756,20 @@ func (c *liveSubtitleController) jumpToLive(expectedSessionID uint64) (LiveSubti
 		c.mu.Unlock()
 		return st, nil
 	}
-	runID, sessionID, p, ring := c.runID, c.state.SessionID, c.player, c.ring
+	c.seekGen++
+	runID, seekGen, sessionID, p, ring := c.runID, c.seekGen, c.state.SessionID, c.player, c.ring
 	c.desiredPaused = false
 	c.mu.Unlock()
 	if err := p.JumpToLive(); err != nil {
 		return c.snapshot().State, err
 	}
 	pst := p.Poll()
-	if ring != nil {
-		if meta, ok := ring.MetaAtFrame(pst.PlaybackFrame); ok {
-			c.publishDelayedMeta(sessionID, meta)
-		}
-	}
+	c.publishMetaForSeek(runID, seekGen, sessionID, ring, pst.PlaybackFrame)
 	c.svc.syncLiveServiceState(sessionID, livePlaybackStatePlay)
 	return c.applyPlayerState(runID, sessionID, pst, "", true), nil
 }
 
-func (c *liveSubtitleController) runSession(ctx context.Context, runID uint64, info PlayInfo, tuning liveaudio.Tuning, modelID string, trCh chan liveTranslateJob, doneCh chan struct{}) {
+func (c *liveSubtitleController) runSession(ctx context.Context, runID uint64, info PlayInfo, startCand int, trCh chan liveTranslateJob, doneCh chan struct{}) {
 	sessionCtx, sessionCancel := context.WithCancel(ctx)
 	c.mu.Lock()
 	if c.active && c.runID == runID {
@@ -707,21 +786,32 @@ func (c *liveSubtitleController) runSession(ctx context.Context, runID uint64, i
 		close(doneCh)
 	}()
 
+	candidates := info.Candidates
+	if startCand > 0 && startCand < len(candidates) {
+		reordered := make([]string, 0, len(candidates))
+		reordered = append(reordered, candidates[startCand])
+		reordered = append(reordered, candidates[:startCand]...)
+		reordered = append(reordered, candidates[startCand+1:]...)
+		candidates = reordered
+	}
+
 	candIdx, candFails, reportedStarted := 0, 0, false
 	var reconnects []time.Time
 	retry := func(errMsg string) bool {
 		candFails++
-		return c.waitRetry(sessionCtx, runID, info.SessionID, &candIdx, &candFails, &reconnects, len(info.Candidates), errMsg)
+		return c.waitRetry(sessionCtx, runID, info.SessionID, &candIdx, &candFails, &reconnects, len(candidates), errMsg)
 	}
 
 	for sessionCtx.Err() == nil {
-		if candIdx >= len(info.Candidates) {
+		if candIdx >= len(candidates) {
 			c.setFailed(runID, info.SessionID, "radio:errorDisconnected")
 			return
 		}
-		candidate := info.Candidates[candIdx]
+		candidate := candidates[candIdx]
 		c.resetTimelineForReconnect(runID, info.SessionID)
 
+		settings := c.svc.GetSettings()
+		modelID := c.svc.EffectiveLiveSubtitleModel(settings)
 		speechCfg := c.svc.speechConfig()
 		speechCfg.Model = modelID
 		if modelID == "qwen3-asr-0.6b-int8" {
@@ -756,7 +846,7 @@ func (c *liveSubtitleController) runSession(ctx context.Context, runID uint64, i
 			if errors.Is(err, ErrTimeshiftRequiresFFmpeg) {
 				candIdx++
 				candFails = 0
-				if candIdx >= len(info.Candidates) {
+				if candIdx >= len(candidates) {
 					c.setFailed(runID, info.SessionID, ErrTimeshiftRequiresFFmpeg.Error())
 					return
 				}
@@ -774,7 +864,11 @@ func (c *liveSubtitleController) runSession(ctx context.Context, runID uint64, i
 			_ = ingest.Close()
 			return
 		}
-		opts := []liveaudio.PlayerOption{liveaudio.WithInitialVolume(c.volume, c.muted), liveaudio.WithInitialPaused(c.desiredPaused)}
+		opts := []liveaudio.PlayerOption{
+			liveaudio.WithInitialVolume(c.volume, c.muted),
+			liveaudio.WithInitialPaused(c.desiredPaused),
+			liveaudio.WithHoldOutput(c.holdOutput),
+		}
 		if !c.asrDesired {
 			opts = append(opts, liveaudio.WithOverflowToOldest(liveaudio.SecsToFrames(2)))
 		}
@@ -791,6 +885,8 @@ func (c *liveSubtitleController) runSession(ctx context.Context, runID uint64, i
 			_ = ingest.Close()
 			return
 		}
+		c.ringGen++
+		curRingGen := c.ringGen
 		c.ingest, c.ring, c.player, c.state.IngestKind = ingest, ingest.Ring(), player, string(ingest.Kind())
 		if c.asrDesired {
 			c.attachASRLocked(sessionCtx, runID, info.SessionID, ingest.Ring(), player, activeTuning, speechCfg, trCh, false)
@@ -798,7 +894,7 @@ func (c *liveSubtitleController) runSession(ctx context.Context, runID uint64, i
 		ringHook := c.onRingChanged
 		c.mu.Unlock()
 		if ringHook != nil {
-			ringHook(info.SessionID, ingest.Ring())
+			ringHook(info.SessionID, curRingGen, ingest.Ring())
 		}
 
 		hadAudio, errMsg := c.drivePlaybackLoop(sessionCtx, runID, info, ingest, player, &reportedStarted)
@@ -902,9 +998,14 @@ func (c *liveSubtitleController) drivePlaybackLoop(ctx context.Context, runID ui
 				}
 			}
 			if pst.Playing || pst.Paused {
-				if meta, ok := ingest.Ring().MetaAtFrame(pst.PlaybackFrame); ok && (!hasMeta || meta != lastMeta) {
-					lastMeta, hasMeta = meta, true
-					c.publishDelayedMeta(info.SessionID, meta)
+				c.mu.Lock()
+				holding := c.holdOutput
+				c.mu.Unlock()
+				if !holding {
+					if meta, ok := ingest.Ring().MetaAtFrame(pst.PlaybackFrame); ok && (!hasMeta || meta != lastMeta) {
+						lastMeta, hasMeta = meta, true
+						c.publishDelayedMeta(info.SessionID, meta)
+					}
 				}
 			}
 			c.applyPlayerState(runID, info.SessionID, pst, string(ingest.Kind()), false)
@@ -921,7 +1022,7 @@ func (c *liveSubtitleController) drivePlaybackLoop(ctx context.Context, runID ui
 				}
 				return hadAudio, snap.Error
 			}
-			if !pst.Paused && time.Since(stallStart) > 25*time.Second {
+			if (!pst.Paused || c.hasRecorderActive()) && time.Since(stallStart) > 25*time.Second {
 				return hadAudio, "radio:errorNetwork"
 			}
 		}
@@ -1229,8 +1330,9 @@ func (c *liveSubtitleController) applyPlayerState(runID, sessionID uint64, pst l
 		return out
 	}
 	prev, next := c.state, c.state
+	holding := c.holdOutput
 	next.IngestKind = orStr(ingestKind, next.IngestKind)
-	next.ASREnabled, next.TimeshiftEnabled = c.asrDesired, c.timeshiftDesired
+	next.ASREnabled, next.TimeshiftEnabled, next.PendingTakeover = c.asrDesired, c.timeshiftDesired, holding
 	next.BufferedMs, next.TargetDelayMs, next.OldestMs, next.WrittenMs, next.PositionMs, next.LagMs, next.OverflowCount = pst.BufferedMs, pst.TargetDelayMs, pst.OldestMs, pst.WrittenMs, pst.PlaybackMs, pst.LagMs, pst.OverflowCount
 	switch {
 	case pst.Paused || c.desiredPaused:
@@ -1242,10 +1344,10 @@ func (c *liveSubtitleController) applyPlayerState(runID, sessionID uint64, pst l
 	}
 	stateChanged := next.State != prev.State
 	important := forceEmit || stateChanged || next.LagMs != prev.LagMs || next.OverflowCount != prev.OverflowCount ||
-		next.IngestKind != prev.IngestKind || (next.State != livePlaybackStatePlay && next.BufferedMs != prev.BufferedMs)
+		next.IngestKind != prev.IngestKind || next.PendingTakeover != prev.PendingTakeover || (next.State != livePlaybackStatePlay && next.BufferedMs != prev.BufferedMs)
 	posChanged := next.PositionMs != prev.PositionMs || next.BufferedMs != prev.BufferedMs
 	now := time.Now()
-	shouldEmit := important || (posChanged && (c.lastStateEmitTime.IsZero() || now.Sub(c.lastStateEmitTime) >= liveStateHeartbeatInterval))
+	shouldEmit := !holding && (important || (posChanged && (c.lastStateEmitTime.IsZero() || now.Sub(c.lastStateEmitTime) >= liveStateHeartbeatInterval)))
 	if important || posChanged {
 		if shouldEmit {
 			next.Revision++
@@ -1255,7 +1357,7 @@ func (c *liveSubtitleController) applyPlayerState(runID, sessionID uint64, pst l
 	}
 	out := c.state
 	c.mu.Unlock()
-	if stateChanged {
+	if stateChanged && !holding {
 		c.svc.syncLiveServiceState(sessionID, out.State)
 	}
 	if shouldEmit {
@@ -1283,14 +1385,17 @@ func (c *liveSubtitleController) setFailed(runID, sessionID uint64, errMsg strin
 		c.mu.Unlock()
 		return
 	}
-	c.active, c.desiredPaused, c.asrDesired, c.timeshiftDesired, c.player, c.ingest, c.ring = false, false, false, false, nil, nil, nil
+	holding := c.holdOutput
+	c.active, c.desiredPaused, c.asrDesired, c.timeshiftDesired, c.holdOutput, c.player, c.ingest, c.ring = false, false, false, false, false, nil, nil, nil
 	c.state.Revision++
-	c.state.Active, c.state.ASREnabled, c.state.TimeshiftEnabled, c.state.State, c.state.ASRStatus, c.state.Error = false, false, false, livePlaybackStateFailed, "idle", errMsg
+	c.state.Active, c.state.ASREnabled, c.state.TimeshiftEnabled, c.state.PendingTakeover, c.state.State, c.state.ASRStatus, c.state.Error = false, false, false, false, livePlaybackStateFailed, "idle", errMsg
 	st := c.state
 	c.mu.Unlock()
 	c.svc.ensureSubtitles().setLiveActive(false)
-	c.svc.syncLiveServiceState(sessionID, livePlaybackStateFailed)
-	c.emitState(st)
+	if !holding {
+		c.svc.syncLiveServiceState(sessionID, livePlaybackStateFailed)
+		c.emitState(st)
+	}
 }
 
 func (c *liveSubtitleController) resetTimelineForReconnect(runID, sessionID uint64) {
@@ -1299,6 +1404,7 @@ func (c *liveSubtitleController) resetTimelineForReconnect(runID, sessionID uint
 		c.mu.Unlock()
 		return
 	}
+	holding := c.holdOutput
 	c.timelineGen++
 	c.clearTimelineLocked()
 	c.state.Revision++
@@ -1306,9 +1412,11 @@ func (c *liveSubtitleController) resetTimelineForReconnect(runID, sessionID uint
 	c.state.BufferedMs, c.state.OldestMs, c.state.WrittenMs, c.state.PositionMs, c.state.LagMs, c.state.OverflowCount, c.state.Error = 0, 0, 0, 0, 0, 0, ""
 	st := c.state
 	c.mu.Unlock()
-	c.publishDelayedMeta(sessionID, icy.Meta{})
-	c.svc.syncLiveServiceState(sessionID, st.State)
-	c.emitReset(sessionID, st)
+	if !holding {
+		c.publishDelayedMeta(sessionID, icy.Meta{})
+		c.svc.syncLiveServiceState(sessionID, st.State)
+		c.emitReset(sessionID, st)
+	}
 }
 
 func (c *liveSubtitleController) waitRetry(ctx context.Context, runID, sessionID uint64, candIdx, candFails *int, reconnects *[]time.Time, totalCandidates int, errMsg string) bool {

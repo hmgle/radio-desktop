@@ -8,12 +8,15 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
 
 	"radio-desktop/internal/liveaudio"
 	"radio-desktop/internal/model"
+	"radio-desktop/internal/podcast"
+	"radio-desktop/internal/translate"
 )
 
 const (
@@ -27,10 +30,11 @@ const (
 )
 
 var (
-	EventRecordingState  = mygo.NewEvent[RecordingState]("recordingState")
-	ErrRecordingActive   = errors.New("radio:recordingAlreadyActive")
-	ErrRecordingInactive = errors.New("radio:recordingNotActive")
-	ErrRecordingNoRadio  = errors.New("radio:noPlayableURL")
+	EventRecordingState    = mygo.NewEvent[RecordingState]("recordingState")
+	ErrRecordingActive     = errors.New("radio:recordingAlreadyActive")
+	ErrRecordingInactive   = errors.New("radio:recordingNotActive")
+	ErrRecordingNoRadio    = errors.New("radio:noPlayableURL")
+	ErrRecordingNotManaged = errors.New("radio:recordingNotManaged")
 )
 
 type RecordingState struct {
@@ -61,19 +65,70 @@ type RecordingResult struct {
 	Warning    string                `json:"warning,omitempty"`
 }
 
-type recordingController struct {
-	svc        *Service
-	opMu       sync.Mutex
+type RecordingRecoveryResult struct {
+	Recovered   []model.LocalAudioItem `json:"recovered"`
+	FailedCount int                    `json:"failedCount"`
+}
+
+type recordingTask struct {
+	gen         uint64
+	sessionID   uint64
+	stationName string
+	tookOver    bool
+	cancelStart context.CancelFunc
+	stopping    atomic.Bool
+	done        chan struct{}
+	doneOnce    sync.Once
+
 	mu         sync.Mutex
-	state      RecordingState
-	recGen     uint64
-	activeRec  *liveaudio.LiveRecorder
-	activePart string
-	sessionID  uint64
-	takeover   bool
-	stateHook  func(RecordingState)
-	diskFn     func(dir string) (uint64, error)
-	writerFn   func(ctx context.Context, dir, stationName, ffmpegPath string, meta liveaudio.AudioMetadata, now time.Time) (liveaudio.RecordingWriter, error)
+	rec        *liveaudio.LiveRecorder
+	partPath   string
+	ringGen    uint64
+	result     RecordingResult
+	resultErr  error
+	finishedOK bool
+}
+
+func (t *recordingTask) finishDone() {
+	t.doneOnce.Do(func() { close(t.done) })
+}
+
+func (t *recordingTask) requestStop() {
+	t.stopping.Store(true)
+	if t.cancelStart != nil {
+		t.cancelStart()
+	}
+	t.mu.Lock()
+	rec := t.rec
+	t.mu.Unlock()
+	if rec != nil {
+		rec.RequestStop()
+	}
+}
+
+func (t *recordingTask) forceTerminateKeepPart() {
+	t.stopping.Store(true)
+	if t.cancelStart != nil {
+		t.cancelStart()
+	}
+	t.mu.Lock()
+	rec := t.rec
+	t.mu.Unlock()
+	if rec != nil {
+		rec.ForceTerminateKeepPart()
+	}
+}
+
+type recordingController struct {
+	svc          *Service
+	mu           sync.Mutex
+	state        RecordingState
+	recGen       uint64
+	task         *recordingTask
+	shuttingDown atomic.Bool
+	stateHook    func(RecordingState)
+	diskFn       func(dir string) (uint64, error)
+	writerFn     func(ctx context.Context, dir, stationName, ffmpegPath string, meta liveaudio.AudioMetadata, now time.Time) (liveaudio.RecordingWriter, error)
 }
 
 func newRecordingController(svc *Service) *recordingController {
@@ -111,16 +166,10 @@ func (s *Service) stopRecordingForSession(sessionID uint64) {
 	s.mu.Lock()
 	rc := s.recorder
 	s.mu.Unlock()
-	if rc == nil {
+	if rc == nil || rc.shuttingDown.Load() {
 		return
 	}
-	rc.mu.Lock()
-	active := rc.activeRec != nil && (sessionID == 0 || rc.sessionID == sessionID)
-	rc.mu.Unlock()
-	if !active {
-		return
-	}
-	if _, err := rc.stop(); err != nil && !errors.Is(err, ErrRecordingInactive) {
+	if _, err := rc.stopMatchingSession(sessionID, 5*time.Second); err != nil && !errors.Is(err, ErrRecordingInactive) {
 		log.Printf("recording stop on session change: %v", err)
 	}
 }
@@ -149,7 +198,7 @@ func (s *Service) StartRadioRecording(sessionID uint64, mode string, preRollSecs
 }
 
 func (s *Service) StopRadioRecording() (RecordingResult, error) {
-	return s.ensureRecorder().stop()
+	return s.ensureRecorder().stopMatchingSession(0, 15*time.Second)
 }
 
 func (s *Service) SaveRadioClip(sessionID uint64, durationSecs int) (RecordingResult, error) {
@@ -160,10 +209,29 @@ func (s *Service) RecordingsList(ctx context.Context, query, status, sortBy stri
 	return s.store.ListLocalAudioByOrigin(ctx, model.LocalAudioOriginRecording, query, status, sortBy)
 }
 
+// RecordingRemove removes a recording from the library. When deleteFile is true, physical deletion
+// requires app-managed ownership (never deleting relocated user files), verifies regular file
+// identity (size + mtime), and deletes the file BEFORE removing the DB row so failures stay retryable.
 func (s *Service) RecordingRemove(itemID string, deleteFile bool) error {
 	if !model.IsLocalAudioID(itemID) {
 		return ErrLocalAudioInvalid
 	}
+	if !deleteFile {
+		item, err := s.store.GetLocalAudio(itemID)
+		if err != nil {
+			return err
+		}
+		if item.Origin != model.LocalAudioOriginRecording {
+			return ErrLocalAudioInvalid
+		}
+		return s.LocalAudioRemove(itemID)
+	}
+
+	if !s.beginLocalAudioOp(itemID, "removing") {
+		return ErrLocalAudioChanged
+	}
+	defer s.endLocalAudioOp(itemID)
+
 	item, err := s.store.GetLocalAudio(itemID)
 	if err != nil {
 		return err
@@ -171,19 +239,49 @@ func (s *Service) RecordingRemove(itemID string, deleteFile bool) error {
 	if item.Origin != model.LocalAudioOriginRecording {
 		return ErrLocalAudioInvalid
 	}
-	filePath := item.FilePath
-	if err := s.LocalAudioRemove(itemID); err != nil {
+	if !item.Managed {
+		return ErrRecordingNotManaged
+	}
+
+	s.revokeLocalFile(itemID)
+	s.stopActiveLocalPlayback(itemID, true)
+	s.cancelAndWaitTranscription(itemID)
+	s.cancelAndWaitTranslationDiscard(itemID)
+
+	// Verify file identity using Lstat (refusing symlinks and replaced files) BEFORE deleting.
+	if item.FilePath != "" {
+		linfo, lerr := os.Lstat(item.FilePath)
+		if lerr != nil {
+			if !os.IsNotExist(lerr) {
+				return lerr
+			}
+		} else {
+			if !linfo.Mode().IsRegular() || linfo.Size() != item.SizeBytes || linfo.ModTime().UnixNano() != item.MtimeNs {
+				return ErrLocalAudioChanged
+			}
+			// Delete physical file BEFORE deleting DB record so a failed delete preserves retryable state.
+			if rmErr := os.Remove(item.FilePath); rmErr != nil && !os.IsNotExist(rmErr) {
+				return rmErr
+			}
+		}
+	}
+
+	deleted, err := s.store.DeleteLocalAudio(itemID)
+	if err != nil {
 		return err
 	}
-	if deleteFile && filePath != "" {
-		if rmErr := os.Remove(filePath); rmErr != nil && !os.IsNotExist(rmErr) {
-			return rmErr
-		}
+	s.revokeLocalFile(itemID)
+	s.stopActiveLocalPlayback(itemID, true)
+	if deleted {
+		_ = podcast.RemoveTranscriptCaches(s.podcastDataDir(), itemID)
+		_ = translate.RemoveItemCaches(s.podcastDataDir(), itemID)
+		emitHooked(s.ctx, nil, EventLocalAudioChanged, LocalAudioChangeEvent{Action: "removed", ItemID: itemID, MediaChanged: true})
+		emitHooked(s.ctx, nil, EventPodcastChanged, "storage")
 	}
 	return nil
 }
 
-func (s *Service) RecoverRecordings() ([]model.LocalAudioItem, error) {
+func (s *Service) RecoverRecordings() (RecordingRecoveryResult, error) {
 	return s.ensureRecorder().recoverInterrupted()
 }
 
@@ -204,7 +302,7 @@ func (s *Service) SelectRecordingDirDialog() (string, error) {
 func (rc *recordingController) isActive() bool {
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
-	return rc.activeRec != nil || rc.state.Status == recordingStateStarting || rc.state.Status == recordingStateSaving
+	return rc.task != nil
 }
 
 func (rc *recordingController) snapshot() RecordingState {
@@ -214,39 +312,63 @@ func (rc *recordingController) snapshot() RecordingState {
 }
 
 func (rc *recordingController) emitStateLocked() {
+	if rc.shuttingDown.Load() {
+		return
+	}
 	st := rc.state
 	hook := rc.stateHook
 	go emitHooked(rc.svc.ctx, hook, EventRecordingState, st)
 }
 
-func (rc *recordingController) onLiveRingChanged(sessionID uint64, ring *liveaudio.SharedRing) {
+func (rc *recordingController) notifyPower() {
+	// Never synchronously invoke main-thread callbacks during shutdown (prevents OnWillQuit deadlock).
+	if rc.shuttingDown.Load() {
+		return
+	}
+	rc.svc.powerChanged()
+}
+
+func (rc *recordingController) onLiveRingChanged(sessionID uint64, ringGen uint64, ring *liveaudio.SharedRing) {
 	rc.mu.Lock()
-	rec := rc.activeRec
-	recSID := rc.sessionID
+	task := rc.task
 	rc.mu.Unlock()
-	if rec != nil && recSID == sessionID && ring != nil {
+	if task == nil || task.sessionID != sessionID || ring == nil {
+		return
+	}
+	task.mu.Lock()
+	rec := task.rec
+	if ringGen > task.ringGen {
+		task.ringGen = ringGen
+	}
+	task.mu.Unlock()
+	if rec != nil {
 		rec.AttachRing(ring)
 	}
 }
 
+// stopForShutdown shares a single bounded deadline across starting/recording/saving,
+// suppresses main-thread power callbacks, and force-terminates stuck encoders while preserving .part.
 func (rc *recordingController) stopForShutdown(timeout time.Duration) {
+	rc.shuttingDown.Store(true)
 	rc.mu.Lock()
-	rec := rc.activeRec
+	task := rc.task
 	rc.mu.Unlock()
-	if rec == nil {
+	if task == nil {
 		return
 	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_, _ = rc.stop()
-	}()
+	task.requestStop()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
-	case <-done:
+	case <-task.done:
+		return
 	case <-timer.C:
-		log.Printf("recording shutdown finalize timed out after %s; recoverable .part remains on disk", timeout)
+		log.Printf("recording shutdown finalize timed out after %s; terminating encoder and preserving .part", timeout)
+		task.forceTerminateKeepPart()
+		select {
+		case <-task.done:
+		case <-time.After(1 * time.Second):
+		}
 	}
 }
 
@@ -266,6 +388,7 @@ func (rc *recordingController) registerRecordingItem(filePath, stationName strin
 		FileName:   p.fileName,
 		Title:      title,
 		Origin:     model.LocalAudioOriginRecording,
+		Managed:    true,
 		Mime:       p.mime,
 		SizeBytes:  p.sizeBytes,
 		MtimeNs:    p.mtimeNs,
@@ -274,21 +397,16 @@ func (rc *recordingController) registerRecordingItem(filePath, stationName strin
 	if err != nil {
 		return nil, err
 	}
-	emitHooked(rc.svc.ctx, nil, EventLocalAudioChanged, LocalAudioChangeEvent{Action: "recording-saved", ItemID: saved.ID})
+	if !rc.shuttingDown.Load() {
+		emitHooked(rc.svc.ctx, nil, EventLocalAudioChanged, LocalAudioChangeEvent{Action: "recording-saved", ItemID: saved.ID})
+	}
 	return &saved, nil
 }
 
 func (rc *recordingController) start(expectedSessionID uint64, mode string, preRollSecs int) (RecordingState, error) {
-	rc.opMu.Lock()
-	defer rc.opMu.Unlock()
-
-	rc.mu.Lock()
-	if rc.activeRec != nil || rc.state.Status == recordingStateStarting || rc.state.Status == recordingStateSaving {
-		st := rc.state
-		rc.mu.Unlock()
-		return st, ErrRecordingActive
+	if rc.shuttingDown.Load() {
+		return rc.snapshot(), context.Canceled
 	}
-	rc.mu.Unlock()
 
 	rc.svc.mu.Lock()
 	if rc.svc.closing {
@@ -297,6 +415,7 @@ func (rc *recordingController) start(expectedSessionID uint64, mode string, preR
 	}
 	curSelected := rc.svc.selected
 	curSID := rc.svc.sessionID
+	curCandidate := rc.svc.candidate
 	rc.svc.mu.Unlock()
 
 	if curSelected.SessionID == 0 || len(curSelected.Candidates) == 0 {
@@ -309,16 +428,29 @@ func (rc *recordingController) start(expectedSessionID uint64, mode string, preR
 	stationUUID := curSelected.Station.StationUUID
 	stationName := orStr(strings.TrimSpace(curSelected.Station.Name), "Radio")
 
-	ctrl := rc.svc.ensureLiveSubtitles()
-	ctrl.mu.Lock()
-	ctrl.hasActiveRecorder = rc.isActive
-	ctrl.onRingChanged = rc.onLiveRingChanged
-	ctrl.mu.Unlock()
-
-	_, _, _, ring, player, liveActive := ctrl.activeMediaHandle(targetSID)
-	tookOver := false
-
+	startCtx, cancelStart := context.WithCancel(rc.svc.ctx)
 	rc.mu.Lock()
+	if rc.shuttingDown.Load() {
+		rc.mu.Unlock()
+		cancelStart()
+		return rc.snapshot(), context.Canceled
+	}
+	if rc.task != nil {
+		st := rc.state
+		rc.mu.Unlock()
+		cancelStart()
+		return st, ErrRecordingActive
+	}
+	rc.recGen++
+	gen := rc.recGen
+	task := &recordingTask{
+		gen:         gen,
+		sessionID:   targetSID,
+		stationName: stationName,
+		cancelStart: cancelStart,
+		done:        make(chan struct{}),
+	}
+	rc.task = task
 	rc.state.Revision++
 	rc.state = RecordingState{
 		Revision:    rc.state.Revision,
@@ -330,62 +462,161 @@ func (rc *recordingController) start(expectedSessionID uint64, mode string, preR
 	}
 	rc.emitStateLocked()
 	rc.mu.Unlock()
-	rc.svc.powerChanged()
+	rc.notifyPower()
 
-	failStart := func(err error) (RecordingState, error) {
-		if tookOver {
-			_ = rc.svc.StopLiveSubtitlePlayback(targetSID)
+	ctrl := rc.svc.ensureLiveSubtitles()
+	ctrl.mu.Lock()
+	ctrl.hasActiveRecorder = rc.isActive
+	ctrl.onRingChanged = rc.onLiveRingChanged
+	ctrl.mu.Unlock()
+
+	isTaskStillValid := func() bool {
+		if task.stopping.Load() || rc.shuttingDown.Load() || startCtx.Err() != nil {
+			return false
+		}
+		rc.svc.mu.Lock()
+		validSess := !rc.svc.closing && rc.svc.sessionID == targetSID
+		rc.svc.mu.Unlock()
+		if !validSess {
+			return false
 		}
 		rc.mu.Lock()
+		stillCurrent := rc.task == task
+		rc.mu.Unlock()
+		return stillCurrent
+	}
+
+	failStart := func(err error, writer liveaudio.RecordingWriter) (RecordingState, error) {
+		cancelStart()
+		if writer != nil {
+			writer.Abort()
+		}
+		rc.mu.Lock()
+		if rc.task == task {
+			rc.task = nil
+		}
 		rc.state.Revision++
+		status := recordingStateFailed
+		errText := ""
+		if err != nil {
+			errText = err.Error()
+		}
+		if errors.Is(err, context.Canceled) {
+			status = recordingStateIdle
+			errText = ""
+		}
 		rc.state = RecordingState{
 			Revision:    rc.state.Revision,
 			Active:      false,
-			Status:      recordingStateFailed,
+			Status:      status,
 			SessionID:   targetSID,
 			StationUUID: stationUUID,
 			StationName: stationName,
-			Error:       err.Error(),
+			Error:       errText,
 		}
 		st := rc.state
 		rc.emitStateLocked()
 		rc.mu.Unlock()
-		rc.svc.powerChanged()
+		task.mu.Lock()
+		task.resultErr = err
+		task.mu.Unlock()
+		task.finishDone()
+		// Clean up temporary Go live session AFTER detaching rc.task and closing task.done
+		// so StopLiveSubtitlePlayback cannot re-enter stopRecordingForSession and self-wait.
+		if task.tookOver {
+			_ = rc.svc.StopLiveSubtitlePlayback(targetSID)
+		}
+		rc.notifyPower()
 		return st, err
 	}
 
-	// Decision D1: if Go live engine is not active, temporarily take over playback on Go engine
-	// and wait for first PCM before starting the recorder (without changing global timeshift setting).
+	_, _, _, ringGen, ring, player, liveActive := ctrl.activeMediaHandle(targetSID)
+
+	// Decision D1 (Two-phase takeover): if Go engine is not active, pre-warm Go ingest with
+	// HoldOutput=true so WebView keeps playing uninterrupted until PCM + writer are both ready.
 	if !liveActive {
-		if _, err := ctrl.startValidated(targetSID, LiveStartOptions{ASREnabled: false, TimeshiftEnabled: true}); err != nil {
-			return failStart(err)
+		if _, err := ctrl.startValidated(targetSID, LiveStartOptions{
+			ASREnabled:       false,
+			TimeshiftEnabled: true,
+			HoldOutput:       true,
+			StartCandidate:   curCandidate,
+		}); err != nil {
+			return failStart(err, nil)
 		}
-		tookOver = true
+		task.tookOver = true
 		mode = "now"
 		preRollSecs = 0
 	}
 
+	// Wait for first PCM while respecting cancellation/session change/shutdown.
 	if ring == nil || ring.WrittenFrames() == 0 {
 		deadline := time.Now().Add(recordingTakeoverTimeout)
+		ticker := time.NewTicker(25 * time.Millisecond)
 		for {
-			_, _, _, r, p, ok := ctrl.activeMediaHandle(targetSID)
+			if !isTaskStillValid() {
+				ticker.Stop()
+				return failStart(context.Canceled, nil)
+			}
+			_, _, _, rg, r, p, ok := ctrl.activeMediaHandle(targetSID)
 			if !ok {
+				ticker.Stop()
 				st := ctrl.snapshot().State
-				errMsg := orStr(st.Error, "radio:errorDisconnected")
-				return failStart(errors.New(errMsg))
+				return failStart(errors.New(orStr(st.Error, "radio:errorDisconnected")), nil)
 			}
 			if r != nil && r.WrittenFrames() > 0 {
-				ring, player = r, p
+				ringGen, ring, player = rg, r, p
 				break
 			}
 			if time.Now().After(deadline) {
-				return failStart(errors.New("radio:errorNetwork"))
+				ticker.Stop()
+				return failStart(errors.New("radio:errorNetwork"), nil)
 			}
-			time.Sleep(25 * time.Millisecond)
+			select {
+			case <-startCtx.Done():
+				ticker.Stop()
+				return failStart(context.Canceled, nil)
+			case <-ticker.C:
+			}
 		}
+		ticker.Stop()
 	}
 
-	// Determine start/end frame bounds and immediately snapshot pre-roll before starting encoder.
+	if !isTaskStillValid() {
+		return failStart(context.Canceled, nil)
+	}
+
+	dir := rc.svc.effectiveRecordingDir()
+	ffmpegPath := rc.svc.speechConfig().ResolvedFFmpegPath()
+	metaTitle := stationName
+	if meta, ok := ring.MetaAtFrame(ring.WrittenFrames()); ok && strings.TrimSpace(meta.Title) != "" {
+		metaTitle = meta.Title
+	}
+	meta := liveaudio.AudioMetadata{
+		Title:       metaTitle,
+		StationName: stationName,
+		Comment:     "Recorded by Radio Desktop",
+	}
+
+	openWriter := rc.writerFn
+	if openWriter == nil {
+		openWriter = liveaudio.OpenRecordingWriter
+	}
+	writer, err := openWriter(startCtx, dir, stationName, ffmpegPath, meta, time.Now())
+	if err != nil {
+		return failStart(err, nil)
+	}
+
+	// Re-validate session & fetch latest ring in case a reconnect happened during openWriter().
+	if !isTaskStillValid() {
+		return failStart(context.Canceled, writer)
+	}
+	if _, _, _, latestRG, latestRing, latestPlayer, ok := ctrl.activeMediaHandle(targetSID); !ok || latestRing == nil {
+		return failStart(errors.New("radio:errorDisconnected"), writer)
+	} else {
+		ringGen, ring, player = latestRG, latestRing, latestPlayer
+	}
+
+	// Determine start/end frame bounds and immediately snapshot pre-roll from the latest ring.
 	snap := ring.Snapshot()
 	var startFrame, snapEnd int64
 	var preRoll []float32
@@ -407,32 +638,6 @@ func (rc *recordingController) start(expectedSessionID uint64, mode string, preR
 		startFrame, snapEnd = snap.WrittenFrames, snap.WrittenFrames
 	}
 
-	dir := rc.svc.effectiveRecordingDir()
-	ffmpegPath := rc.svc.speechConfig().ResolvedFFmpegPath()
-	title := stationName
-	if meta, ok := ring.MetaAtFrame(startFrame); ok && strings.TrimSpace(meta.Title) != "" {
-		title = meta.Title
-	}
-	meta := liveaudio.AudioMetadata{
-		Title:       title,
-		StationName: stationName,
-		Comment:     "Recorded by Radio Desktop",
-	}
-
-	openWriter := rc.writerFn
-	if openWriter == nil {
-		openWriter = liveaudio.OpenRecordingWriter
-	}
-	writer, err := openWriter(context.Background(), dir, stationName, ffmpegPath, meta, time.Now())
-	if err != nil {
-		return failStart(err)
-	}
-
-	rc.mu.Lock()
-	rc.recGen++
-	gen := rc.recGen
-	rc.mu.Unlock()
-
 	rec, err := liveaudio.StartLiveRecorder(liveaudio.LiveRecorderConfig{
 		Writer:          writer,
 		OutputDir:       dir,
@@ -443,7 +648,7 @@ func (rc *recordingController) start(expectedSessionID uint64, mode string, preR
 		DiskSpaceFunc:   rc.diskFn,
 		OnProgress: func(p liveaudio.RecorderProgress) {
 			rc.mu.Lock()
-			if rc.recGen != gen || rc.state.Status != recordingStateRecording {
+			if rc.task != task || rc.state.Status != recordingStateRecording {
 				rc.mu.Unlock()
 				return
 			}
@@ -459,19 +664,32 @@ func (rc *recordingController) start(expectedSessionID uint64, mode string, preR
 			rc.mu.Unlock()
 		},
 		OnFinish: func(res liveaudio.RecorderResult) {
-			rc.onRecorderFinished(gen, stationName, res)
+			rc.onRecorderFinished(task, res)
 		},
 	})
 	if err != nil {
-		return failStart(err)
+		return failStart(err, nil) // StartLiveRecorder aborts writer on disk full; check below
+	}
+
+	task.mu.Lock()
+	task.rec = rec
+	task.partPath = writer.PartPath()
+	task.ringGen = ringGen
+	task.mu.Unlock()
+
+	// If a reconnect produced an even newer ring right as StartLiveRecorder launched, attach it now.
+	if _, _, _, newestRG, newestRing, _, ok := ctrl.activeMediaHandle(targetSID); ok && newestRing != nil && newestRG > ringGen {
+		rec.AttachRing(newestRing)
+	}
+
+	// If a stop/shutdown raced right before rec was attached to task, immediately trigger stop now.
+	if task.stopping.Load() || rc.shuttingDown.Load() {
+		rec.RequestStop()
+		return rc.snapshot(), context.Canceled
 	}
 
 	rc.mu.Lock()
-	if rc.recGen == gen && rc.state.Status == recordingStateStarting {
-		rc.activeRec = rec
-		rc.activePart = writer.PartPath()
-		rc.sessionID = targetSID
-		rc.takeover = tookOver
+	if rc.task == task && rc.state.Status == recordingStateStarting {
 		rc.state.Revision++
 		rc.state = RecordingState{
 			Revision:      rc.state.Revision,
@@ -482,110 +700,118 @@ func (rc *recordingController) start(expectedSessionID uint64, mode string, preR
 			StationName:   stationName,
 			Format:        writer.Format(),
 			DurationMs:    liveaudio.FramesToMs(int64(len(preRoll) / liveaudio.PlaybackChannels)),
-			TemporaryLive: tookOver,
+			TemporaryLive: task.tookOver,
 		}
 		rc.emitStateLocked()
 	}
 	st := rc.state
 	rc.mu.Unlock()
-	rc.svc.powerChanged()
+	rc.notifyPower()
 	return st, nil
 }
 
-func (rc *recordingController) onRecorderFinished(gen uint64, stationName string, res liveaudio.RecorderResult) {
+func (rc *recordingController) onRecorderFinished(task *recordingTask, res liveaudio.RecorderResult) {
 	var savedItem *model.LocalAudioItem
 	if res.Err == nil && res.File.Path != "" {
-		if item, err := rc.registerRecordingItem(res.File.Path, stationName); err == nil {
+		if item, err := rc.registerRecordingItem(res.File.Path, task.stationName); err == nil {
 			savedItem = item
 		} else {
 			log.Printf("register recording item (%s): %v", res.File.Path, err)
 		}
 	}
 
-	rc.mu.Lock()
-	if rc.recGen != gen {
-		rc.mu.Unlock()
-		return
-	}
-	rc.activeRec = nil
-	rc.activePart = ""
-	rc.sessionID = 0
-	rc.state.Revision++
-	if res.Err != nil {
-		rc.state = RecordingState{
-			Revision:    rc.state.Revision,
-			Active:      false,
-			Status:      recordingStateFailed,
-			StationUUID: rc.state.StationUUID,
-			StationName: rc.state.StationName,
-			HadGap:      res.HadGap,
-			Warning:     res.Warning,
-			Error:       res.Err.Error(),
-		}
-	} else {
-		itemID := ""
-		if savedItem != nil {
-			itemID = savedItem.ID
-		}
-		rc.state = RecordingState{
-			Revision:    rc.state.Revision,
-			Active:      false,
-			Status:      recordingStateIdle,
-			StationUUID: rc.state.StationUUID,
-			StationName: rc.state.StationName,
-			Format:      res.File.Format,
-			DurationMs:  res.File.DurationMs,
-			Bytes:       res.File.SizeBytes,
-			HadGap:      res.HadGap,
-			Warning:     res.Warning,
-			LastItemID:  itemID,
-			LastPath:    res.File.Path,
-		}
-	}
-	rc.emitStateLocked()
-	rc.mu.Unlock()
-	rc.svc.powerChanged()
-}
-
-func (rc *recordingController) stop() (RecordingResult, error) {
-	rc.opMu.Lock()
-	defer rc.opMu.Unlock()
-
-	rc.mu.Lock()
-	rec := rc.activeRec
-	if rec == nil {
-		rc.mu.Unlock()
-		return RecordingResult{}, ErrRecordingInactive
-	}
-	rc.state.Revision++
-	rc.state.Status = recordingStateSaving
-	rc.emitStateLocked()
-	rc.mu.Unlock()
-
-	res := rec.Stop()
-	// Wait briefly until onRecorderFinished updates state (Stop returns after run() calls OnFinish).
-	rc.mu.Lock()
-	lastID := rc.state.LastItemID
-	rc.mu.Unlock()
-
-	var item *model.LocalAudioItem
-	if lastID != "" {
-		if got, err := rc.svc.store.GetLocalAudio(lastID); err == nil {
-			item = &got
-		}
-	}
-	if res.Err != nil {
-		return RecordingResult{HadGap: res.HadGap, Warning: res.Warning}, res.Err
-	}
-	return RecordingResult{
-		Item:       item,
+	task.mu.Lock()
+	task.resultErr = res.Err
+	task.result = RecordingResult{
+		Item:       savedItem,
 		Path:       res.File.Path,
 		Format:     res.File.Format,
 		DurationMs: res.File.DurationMs,
 		SizeBytes:  res.File.SizeBytes,
 		HadGap:     res.HadGap,
 		Warning:    res.Warning,
-	}, nil
+	}
+	task.finishedOK = res.Err == nil
+	task.mu.Unlock()
+
+	rc.mu.Lock()
+	if rc.task == task {
+		rc.task = nil
+		rc.state.Revision++
+		if res.Err != nil {
+			rc.state = RecordingState{
+				Revision:    rc.state.Revision,
+				Active:      false,
+				Status:      recordingStateFailed,
+				StationUUID: rc.state.StationUUID,
+				StationName: rc.state.StationName,
+				HadGap:      res.HadGap,
+				Warning:     res.Warning,
+				Error:       res.Err.Error(),
+			}
+		} else {
+			itemID := ""
+			if savedItem != nil {
+				itemID = savedItem.ID
+			}
+			rc.state = RecordingState{
+				Revision:    rc.state.Revision,
+				Active:      false,
+				Status:      recordingStateIdle,
+				StationUUID: rc.state.StationUUID,
+				StationName: rc.state.StationName,
+				Format:      res.File.Format,
+				DurationMs:  res.File.DurationMs,
+				Bytes:       res.File.SizeBytes,
+				HadGap:      res.HadGap,
+				Warning:     res.Warning,
+				LastItemID:  itemID,
+				LastPath:    res.File.Path,
+			}
+		}
+		rc.emitStateLocked()
+	}
+	rc.mu.Unlock()
+
+	task.finishDone()
+	rc.notifyPower()
+}
+
+func (rc *recordingController) stopMatchingSession(sessionID uint64, timeout time.Duration) (RecordingResult, error) {
+	rc.mu.Lock()
+	task := rc.task
+	if task == nil || (sessionID != 0 && task.sessionID != sessionID) {
+		rc.mu.Unlock()
+		return RecordingResult{}, ErrRecordingInactive
+	}
+	if rc.state.Status == recordingStateRecording {
+		rc.state.Revision++
+		rc.state.Status = recordingStateSaving
+		rc.emitStateLocked()
+	}
+	rc.mu.Unlock()
+
+	task.requestStop()
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-task.done:
+	case <-timer.C:
+		task.forceTerminateKeepPart()
+		select {
+		case <-task.done:
+		case <-time.After(1 * time.Second):
+		}
+		return RecordingResult{}, liveaudio.ErrRecordingFinalizeSlow
+	}
+
+	task.mu.Lock()
+	res, err := task.result, task.resultErr
+	task.mu.Unlock()
+	return res, err
 }
 
 func (rc *recordingController) saveClip(expectedSessionID uint64, durationSecs int) (RecordingResult, error) {
@@ -595,7 +821,7 @@ func (rc *recordingController) saveClip(expectedSessionID uint64, durationSecs i
 	durationSecs = min(liveaudio.MaxTimeshiftBufferSecs, max(5, durationSecs))
 
 	ctrl := rc.svc.ensureLiveSubtitles()
-	_, _, stationName, ring, player, ok := ctrl.activeMediaHandle(expectedSessionID)
+	_, _, stationName, _, ring, player, ok := ctrl.activeMediaHandle(expectedSessionID)
 	if !ok || ring == nil {
 		return RecordingResult{}, liveaudio.ErrNoAudioToRecord
 	}
@@ -661,21 +887,26 @@ func (rc *recordingController) saveClip(expectedSessionID uint64, durationSecs i
 	}, nil
 }
 
-func (rc *recordingController) recoverInterrupted() ([]model.LocalAudioItem, error) {
+func (rc *recordingController) recoverInterrupted() (RecordingRecoveryResult, error) {
 	rc.mu.Lock()
-	activePart := rc.activePart
+	activePart := ""
+	if rc.task != nil {
+		rc.task.mu.Lock()
+		activePart = rc.task.partPath
+		rc.task.mu.Unlock()
+	}
 	rc.mu.Unlock()
 	dir := rc.svc.effectiveRecordingDir()
 	ffmpegPath := rc.svc.speechConfig().ResolvedFFmpegPath()
-	paths, err := liveaudio.RecoverInterruptedRecordings(context.Background(), dir, ffmpegPath, activePart)
-	if err != nil || len(paths) == 0 {
-		return []model.LocalAudioItem{}, err
+	rep, err := liveaudio.RecoverInterruptedRecordings(context.Background(), dir, ffmpegPath, activePart)
+	if err != nil {
+		return RecordingRecoveryResult{Recovered: []model.LocalAudioItem{}}, err
 	}
-	out := make([]model.LocalAudioItem, 0, len(paths))
-	for _, p := range paths {
+	out := make([]model.LocalAudioItem, 0, len(rep.Recovered))
+	for _, p := range rep.Recovered {
 		if item, rerr := rc.registerRecordingItem(p, ""); rerr == nil && item != nil {
 			out = append(out, *item)
 		}
 	}
-	return out, nil
+	return RecordingRecoveryResult{Recovered: out, FailedCount: len(rep.Failed)}, nil
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"radio-desktop/internal/icy"
 	"radio-desktop/internal/liveaudio"
 	"radio-desktop/internal/model"
+	"radio-desktop/internal/speech"
 )
 
 func testStereoPCM(secs int, val float32) []float32 {
@@ -202,5 +205,338 @@ func TestRecordingTemporaryTakeoverAndGracefulShutdownFinalize(t *testing.T) {
 	}
 	if !foundWav {
 		t.Fatalf("expected BeginShutdown to finalize active recording into .wav file, dir entries=%v", entries)
+	}
+}
+
+func TestRecordingDeleteRejectsRelocatedAndReplacedFiles(t *testing.T) {
+	svc := newLiveTestService(t)
+	recDir := t.TempDir()
+	svc.recordingDirOverride = recDir
+
+	// Create a valid WAV recording file and register as managed recording.
+	recPath := filepath.Join(recDir, "show_a.wav")
+	w, err := liveaudio.NewWAVWriter(recPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.WriteStereoFloat32(testStereoPCM(1, 0.2)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	item, err := svc.ensureRecorder().registerRecordingItem(recPath, "Show A")
+	if err != nil || item == nil || !item.Managed {
+		t.Fatalf("registerRecordingItem: item=%+v err=%v", item, err)
+	}
+
+	// Case 1: Relocate recording to an unrelated user file B -> must revoke Managed and refuse deletion of B!
+	userFileB := filepath.Join(t.TempDir(), "important_user_audio.wav")
+	wB, err := liveaudio.NewWAVWriter(userFileB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = wB.WriteStereoFloat32(testStereoPCM(1, 0.1))
+	if _, err := wB.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	relocated, err := svc.relocateLocalAudioFile(item.ID, userFileB)
+	if err != nil {
+		t.Fatalf("relocateLocalAudioFile: %v", err)
+	}
+	if relocated.Managed {
+		t.Fatalf("relocating a recording must clear Managed ownership")
+	}
+	if err := svc.RecordingRemove(item.ID, true); err != ErrRecordingNotManaged {
+		t.Fatalf("expected ErrRecordingNotManaged after relocate, got %v", err)
+	}
+	if _, err := os.Stat(userFileB); err != nil {
+		t.Fatalf("relocated user file B MUST NOT be deleted: %v", err)
+	}
+
+	// Case 2: Managed recording whose file on disk was replaced/modified -> refuse deletion & preserve DB row.
+	recPath2 := filepath.Join(recDir, "show_c.wav")
+	wC, err := liveaudio.NewWAVWriter(recPath2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = wC.WriteStereoFloat32(testStereoPCM(1, 0.2))
+	if _, err := wC.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	item2, err := svc.ensureRecorder().registerRecordingItem(recPath2, "Show C")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// External process overwrites recPath2 with different content.
+	if err := os.WriteFile(recPath2, []byte("different user content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RecordingRemove(item2.ID, true); err != ErrLocalAudioChanged {
+		t.Fatalf("expected ErrLocalAudioChanged when file replaced on disk, got %v", err)
+	}
+	if _, err := os.Stat(recPath2); err != nil {
+		t.Fatalf("replaced file must NOT be deleted: %v", err)
+	}
+	if _, err := svc.store.GetLocalAudio(item2.ID); err != nil {
+		t.Fatalf("DB row must be preserved when physical delete is refused/fails: %v", err)
+	}
+}
+
+func TestRecordingStartingCancelledOnStationSwitchAndNoShutdownMainThreadDeadlock(t *testing.T) {
+	svc := newLiveTestService(t)
+	recDir := t.TempDir()
+	svc.recordingDirOverride = recDir
+
+	info, err := svc.PlayURL("https://example.test/start-cancel.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl := svc.ensureLiveSubtitles()
+	ctrl.ingestFactory = func(_ context.Context, req liveIngestRequest) (liveaudio.Ingest, error) {
+		ring := liveaudio.NewSharedRing(req.Tuning.RingCapacityFrames())
+		ring.PushStereoFloat32(testStereoPCM(4, 0.1))
+		return &fakeLiveIngest{ring: ring, started: time.Now()}, nil
+	}
+	ctrl.backendFactory = func(dec audio.Decoder) liveaudio.PlaybackBackend {
+		return &fakeLiveBackend{dec: dec}
+	}
+
+	writerEntered := make(chan struct{})
+	writerRelease := make(chan struct{})
+	rc := svc.ensureRecorder()
+	rc.diskFn = func(string) (uint64, error) { return 10 << 30, nil }
+	rc.writerFn = func(ctx context.Context, dir, stationName, _ string, _ liveaudio.AudioMetadata, now time.Time) (liveaudio.RecordingWriter, error) {
+		close(writerEntered)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-writerRelease:
+			p, err := liveaudio.BuildRecordingPath(dir, stationName, liveaudio.RecordingFormatWAV, now)
+			if err != nil {
+				return nil, err
+			}
+			return liveaudio.NewWAVWriter(p)
+		}
+	}
+
+	startErrCh := make(chan error, 1)
+	go func() {
+		_, serr := svc.StartRadioRecording(info.SessionID, "now", 0)
+		startErrCh <- serr
+	}()
+
+	<-writerEntered
+	// Switch station while recording is still in starting/openWriter phase.
+	if _, err := svc.PlayURL("https://example.test/other.mp3"); err != nil {
+		t.Fatal(err)
+	}
+	close(writerRelease)
+
+	select {
+	case serr := <-startErrCh:
+		if serr == nil {
+			t.Fatalf("expected cancelled/stale error when switching station during starting")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("StartRadioRecording did not exit after station switch")
+	}
+	if svc.hasActiveRecording() {
+		t.Fatalf("no stale recording task may remain active after starting cancellation")
+	}
+
+	// Verify BeginShutdown does not invoke OnPowerStateChange (which would deadlock MyGo RunOnMain)
+	// and completes cleanly even while a recording is active.
+	rc.writerFn = func(_ context.Context, dir, stationName, _ string, _ liveaudio.AudioMetadata, now time.Time) (liveaudio.RecordingWriter, error) {
+		p, err := liveaudio.BuildRecordingPath(dir, stationName, liveaudio.RecordingFormatWAV, now)
+		if err != nil {
+			return nil, err
+		}
+		return liveaudio.NewWAVWriter(p)
+	}
+	info2, err := svc.PlayURL("https://example.test/shutdown-safe.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := svc.StartRadioRecording(info2.SessionID, "now", 0)
+	if err != nil || !st.Active {
+		t.Fatalf("StartRadioRecording: st=%+v err=%v", st, err)
+	}
+
+	// Simulate OnWillQuit holding the main thread: any call to OnPowerStateChange during BeginShutdown
+	// before it finishes recording stop would deadlock!
+	var shutdownEntered atomic.Bool
+	svc.OnPowerStateChange = func() {
+		if shutdownEntered.Load() && svc.hasActiveRecording() {
+			t.Errorf("OnPowerStateChange must NOT be called synchronously from recording shutdown path")
+		}
+	}
+	shutdownEntered.Store(true)
+	done := make(chan struct{})
+	go func() {
+		BeginShutdown(svc)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("BeginShutdown deadlocked or timed out")
+	}
+}
+
+func TestTwoPhaseTakeoverPreservesPausedStateAndValidSourceRecordings(t *testing.T) {
+	svc := newLiveTestService(t)
+	svc.recordingDirOverride = t.TempDir()
+
+	// P2-1: "recordings" must be a valid persisted source.
+	if err := svc.SetLastSource("recordings"); err != nil {
+		t.Fatalf("SetLastSource(recordings) failed: %v", err)
+	}
+
+	rc := svc.ensureRecorder()
+	rc.diskFn = func(string) (uint64, error) { return 10 << 30, nil }
+	rc.writerFn = func(_ context.Context, dir, stationName, _ string, _ liveaudio.AudioMetadata, now time.Time) (liveaudio.RecordingWriter, error) {
+		p, err := liveaudio.BuildRecordingPath(dir, stationName, liveaudio.RecordingFormatWAV, now)
+		if err != nil {
+			return nil, err
+		}
+		return liveaudio.NewWAVWriter(p)
+	}
+
+	info, err := svc.PlayURL("https://example.test/paused-takeover.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lastBackend *fakeLiveBackend
+	ctrl := svc.ensureLiveSubtitles()
+	ctrl.ingestFactory = func(_ context.Context, req liveIngestRequest) (liveaudio.Ingest, error) {
+		ring := liveaudio.NewSharedRing(req.Tuning.RingCapacityFrames())
+		ring.PushStereoFloat32(testStereoPCM(5, 0.1))
+		return &fakeLiveIngest{ring: ring, started: time.Now()}, nil
+	}
+	ctrl.backendFactory = func(dec audio.Decoder) liveaudio.PlaybackBackend {
+		b := &fakeLiveBackend{dec: dec}
+		lastBackend = b
+		return b
+	}
+
+	// Phase 1 of takeover: Go engine pre-warms with HoldOutput=true -> backend must NOT play yet!
+	st, err := svc.StartRadioRecording(info.SessionID, "now", 0)
+	if err != nil || !st.TemporaryLive || !st.Active {
+		t.Fatalf("StartRadioRecording takeover: st=%+v err=%v", st, err)
+	}
+	if lastBackend != nil && lastBackend.Playing() {
+		t.Fatalf("two-phase takeover must NOT start Go audio output before ConfirmLiveTakeover")
+	}
+
+	// Phase 2 of takeover with paused=true: Go engine lifts hold in PAUSED state, never auto-playing!
+	liveSt, err := svc.ConfirmLiveTakeover(info.SessionID, true)
+	if err != nil {
+		t.Fatalf("ConfirmLiveTakeover(paused=true): %v", err)
+	}
+	if liveSt.PendingTakeover || liveSt.State != livePlaybackStatePause {
+		t.Fatalf("expected paused state after ConfirmLiveTakeover(true), got %+v", liveSt)
+	}
+	if lastBackend != nil && lastBackend.Playing() {
+		t.Fatalf("ConfirmLiveTakeover(paused=true) must keep backend paused")
+	}
+	_, _ = svc.StopRadioRecording()
+}
+
+func TestHotToggleASREstablishesDelayAndRestoresTimeshiftDelayOnReconnect(t *testing.T) {
+	svc := newLiveTestService(t)
+	delay := 8
+	if _, err := svc.UpdateSettings(SettingsPatch{LiveSubtitleDelaySecs: &delay}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := svc.PlayURL("https://example.test/hot-asr-delay.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var rings []*liveaudio.SharedRing
+	var tunings []liveaudio.Tuning
+	ctrl := svc.ensureLiveSubtitles()
+	ctrl.retryBackoffs = []time.Duration{10 * time.Millisecond}
+	ctrl.ingestFactory = func(_ context.Context, req liveIngestRequest) (liveaudio.Ingest, error) {
+		ring := liveaudio.NewSharedRing(req.Tuning.RingCapacityFrames())
+		ring.PushStereoFloat32(testStereoPCM(15, 0.1))
+		mu.Lock()
+		tunings = append(tunings, req.Tuning)
+		rings = append(rings, ring)
+		mu.Unlock()
+		return &fakeLiveIngest{ring: ring, started: time.Now()}, nil
+	}
+	ctrl.backendFactory = func(dec audio.Decoder) liveaudio.PlaybackBackend {
+		return &fakeLiveBackend{dec: dec}
+	}
+	ctrl.recognizerFactory = func(_ context.Context, _ speech.Config, _ speech.LiveStartOptions) (liveRecognizerHandle, error) {
+		return &fakeLiveRecognizer{events: make(chan speech.LiveEvent, 4)}, nil
+	}
+
+	if _, err := svc.StartLiveTimeshiftPlayback(info.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = svc.StopLiveSubtitlePlayback(0) }()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for svc.GetLiveSubtitleSnapshot().State.State != livePlaybackStatePlay {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for timeshift playback")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	// Starts at 2s behind 15s = 13s.
+	before := svc.GetLiveSubtitleSnapshot().State
+	if before.LagMs > 3000 {
+		t.Fatalf("expected initial ~2s timeshift lag, got %dms", before.LagMs)
+	}
+
+	// Hot-enable ASR (8s target delay): playback must establish >= 7.5s headroom!
+	afterOn, err := svc.SetLiveASREnabled(info.SessionID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterOn.TargetDelayMs != 8000 || afterOn.LagMs < 7500 {
+		t.Fatalf("hot-enabling ASR must establish 8s delay headroom, got %+v", afterOn)
+	}
+
+	// Hot-disable ASR: delay returns to 2s and a subsequent reconnect must open with 2s tuning (NOT 8s!).
+	afterOff, err := svc.SetLiveASREnabled(info.SessionID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterOff.TargetDelayMs != 2000 {
+		t.Fatalf("expected 2000ms target delay after hot-disabling ASR, got %+v", afterOff)
+	}
+
+	// Pause so EOF does not wait 8s to drain synthetic tail, then trigger EOF on first ring to force reconnect.
+	if _, err := svc.ToggleLiveSubtitlePause(info.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	firstRing := rings[0]
+	mu.Unlock()
+	firstRing.Finish("reconnect")
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		mu.Lock()
+		n := len(tunings)
+		var secondDelay int
+		if n >= 2 {
+			secondDelay = tunings[1].DelaySecs
+		}
+		mu.Unlock()
+		if n >= 2 {
+			if secondDelay != liveaudio.DefaultTimeshiftDelaySecs {
+				t.Fatalf("expected reconnect after disabling ASR to use %ds delay, got %ds", liveaudio.DefaultTimeshiftDelaySecs, secondDelay)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for reconnect, len=%d", n)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

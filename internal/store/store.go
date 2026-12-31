@@ -561,7 +561,10 @@ func migrate(db *sql.DB) error {
 	}
 	if version < 9 {
 		r.do(func() error {
-			_, err := ensureColumns(tx, "local_audio_items", "origin TEXT NOT NULL DEFAULT 'imported'")
+			_, err := ensureColumns(tx, "local_audio_items",
+				"origin TEXT NOT NULL DEFAULT 'imported'",
+				"managed INTEGER NOT NULL DEFAULT 0",
+			)
 			return err
 		})
 		r.exec(`CREATE INDEX IF NOT EXISTS idx_local_audio_origin_added ON local_audio_items(origin, added_at DESC, id ASC);`)

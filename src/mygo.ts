@@ -131,6 +131,7 @@ export interface LiveSubtitleState {
   active: boolean;
   asrEnabled: boolean;
   timeshiftEnabled: boolean;
+  pendingTakeover?: boolean;
   state: string;
   bufferedMs: number;
   targetDelayMs: number;
@@ -172,6 +173,7 @@ export interface LocalAudioItem {
   fileName: string;
   title: string;
   origin?: string;
+  managed?: boolean;
   mime?: string;
   sizeBytes: number;
   mtimeNs: number;
@@ -669,6 +671,11 @@ export interface RadioLibraryChange {
   stationUuid?: string;
 }
 
+export interface RecordingRecoveryResult {
+  recovered: LocalAudioItem[];
+  failedCount: number;
+}
+
 export interface RecordingResult {
   item?: LocalAudioItem;
   path?: string;
@@ -1000,6 +1007,7 @@ export const Service = {
   captionOverlayCommand: bind<[string, number], void>("Service.CaptionOverlayCommand", (cmd: string, arg: number) => [cmd, arg]),
   checkForUpdates: bind<[], void>("Service.CheckForUpdates", () => []),
   clearHistory: bind<[], void>("Service.ClearHistory", () => []),
+  confirmLiveTakeover: bind<[number, boolean], LiveSubtitleState>("Service.ConfirmLiveTakeover", (sessionID: number, paused: boolean) => [sessionID, paused]),
   consumeSleepTimerEnd: bind<[number], SleepTimerConsumeResult>("Service.ConsumeSleepTimerEnd", (sessionID: number) => [sessionID]),
   copyText: bind<[string], void>("Service.CopyText", (text: string) => [text]),
   countries: bind<[string, string], Facet[]>("Service.Countries", (prefix: string, source: string) => [prefix, source]),
@@ -1098,9 +1106,14 @@ export const Service = {
   podcastUpdateShowSettings: bind<[string, PodcastShowSettings], PodcastShowSettings>("Service.PodcastUpdateShowSettings", (feedID: string, cfg: PodcastShowSettings) => [feedID, cfg]),
   previewStationSource: bind<[string], StationSourcePreview>("Service.PreviewStationSource", (rawURL: string) => [rawURL]),
   publishCaptionFrame: bind<[CaptionFrame], void>("Service.PublishCaptionFrame", (frame: CaptionFrame) => [frame]),
+  /**
+   * RecordingRemove removes a recording from the library. When deleteFile is true, physical deletion
+   * requires app-managed ownership (never deleting relocated user files), verifies regular file
+   * identity (size + mtime), and deletes the file BEFORE removing the DB row so failures stay retryable.
+   */
   recordingRemove: bind<[string, boolean], void>("Service.RecordingRemove", (itemID: string, deleteFile: boolean) => [itemID, deleteFile]),
   recordingsList: bind<[string, string, string], LocalAudioItem[]>("Service.RecordingsList", (query: string, status: string, sortBy: string) => [query, status, sortBy]),
-  recoverRecordings: bind<[], LocalAudioItem[]>("Service.RecoverRecordings", () => []),
+  recoverRecordings: bind<[], RecordingRecoveryResult>("Service.RecoverRecordings", () => []),
   refreshStationSource: bind<[string], StationSource>("Service.RefreshStationSource", (sourceID: string) => [sourceID]),
   registerDeepLinkHandler: bind<[], DeepLinkRegistrationStatus>("Service.RegisterDeepLinkHandler", () => []),
   removeCustomStation: bind<[string], void>("Service.RemoveCustomStation", (uuid: string) => [uuid]),

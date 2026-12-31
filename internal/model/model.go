@@ -181,6 +181,7 @@ type LocalAudioItem struct {
 	FileName           string `json:"fileName"`
 	Title              string `json:"title"`
 	Origin             string `json:"origin,omitempty"`
+	Managed            bool   `json:"managed,omitempty"`
 	Mime               string `json:"mime,omitempty"`
 	SizeBytes          int64  `json:"sizeBytes"`
 	MtimeNs            int64  `json:"mtimeNs"`
