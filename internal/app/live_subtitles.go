@@ -516,7 +516,7 @@ func (c *liveSubtitleController) startSerialized(info PlayInfo, opts LiveStartOp
 		Revision: c.state.Revision, SessionID: info.SessionID, StationUUID: info.Station.StationUUID,
 		StationName: info.Station.Name, Active: true, ASREnabled: opts.ASREnabled, TimeshiftEnabled: c.timeshiftDesired,
 		PendingTakeover: opts.HoldOutput,
-		State: livePlaybackStateConn, TargetDelayMs: liveaudio.FramesToMs(tuning.DelayFrames()),
+		State:           livePlaybackStateConn, TargetDelayMs: liveaudio.FramesToMs(tuning.DelayFrames()),
 		ASRStatus: asrStatus, ModelID: stateModelID, SlowModelWarning: slowWarn,
 	}
 	snap := LiveSubtitleSnapshot{State: c.state, Cues: []model.PodcastTranscriptCue{}, Translations: map[string]string{}}

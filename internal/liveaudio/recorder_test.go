@@ -219,19 +219,19 @@ func TestFFmpegM4AWriterFragmentedRecoveryAndFailurePreservation(t *testing.T) {
 }
 
 type mockControllableWriter struct {
-	mu           sync.Mutex
-	failAfterN   int
-	writeDelay   time.Duration
-	writeCalls   int
-	frames       atomic.Int64
-	bytes        atomic.Int64
-	aborted      bool
-	finished     bool
-	terminated   bool
-	finalPath    string
-	partPath     string
-	finishErr    error
-	finishDelay  time.Duration
+	mu          sync.Mutex
+	failAfterN  int
+	writeDelay  time.Duration
+	writeCalls  int
+	frames      atomic.Int64
+	bytes       atomic.Int64
+	aborted     bool
+	finished    bool
+	terminated  bool
+	finalPath   string
+	partPath    string
+	finishErr   error
+	finishDelay time.Duration
 }
 
 func (m *mockControllableWriter) Format() string       { return RecordingFormatWAV }
