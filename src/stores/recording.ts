@@ -46,6 +46,34 @@ let loadSeq = 0;
 let manualStartInFlight = false;
 let manualStopInFlight = false;
 let notifiedFinishId = 0;
+let stopInFlightPromise: Promise<RecordingResult | null> | null = null;
+
+function notifyRecordingFinishedOnce(opts: {
+  recordingId?: number;
+  status?: string;
+  error?: string;
+  durationMs?: number;
+  hadGap?: boolean;
+  warning?: string;
+  indexFailed?: boolean;
+  path?: string;
+}): void {
+  const recId = opts.recordingId ?? 0;
+  if (recId > 0 && recId <= notifiedFinishId) return;
+  if (recId > 0) notifiedFinishId = recId;
+  if (opts.status === "failed" && opts.error) {
+    notifyError(opts.error);
+    return;
+  }
+  const msg = buildFinishedNotice({
+    durationMs: opts.durationMs,
+    hadGap: opts.hadGap,
+    warning: opts.warning,
+    indexFailed: opts.indexFailed,
+    path: opts.path,
+  });
+  if (msg) notifyInfo(msg);
+}
 
 function buildFinishedNotice(opts: {
   durationMs?: number;
@@ -94,22 +122,17 @@ export const useRecording = create<RecordingStore>((set, get) => ({
       return;
     }
     if (wasActive || next.status === "failed") {
-      const recId = next.recordingId ?? 0;
-      const alreadyNotified = recId > 0 && recId <= notifiedFinishId;
-      if (!alreadyNotified && !manualStopInFlight && !manualStartInFlight) {
-        if (recId > 0) notifiedFinishId = recId;
-        if (next.status === "failed" && next.error) {
-          notifyError(next.error);
-        } else if (next.status === "idle") {
-          const msg = buildFinishedNotice({
-            durationMs: next.durationMs,
-            hadGap: next.hadGap,
-            warning: next.warning,
-            indexFailed: next.indexFailed,
-            path: next.lastPath,
-          });
-          if (msg) notifyInfo(msg);
-        }
+      if (!manualStopInFlight && !manualStartInFlight) {
+        notifyRecordingFinishedOnce({
+          recordingId: next.recordingId,
+          status: next.status,
+          error: next.error,
+          durationMs: next.durationMs,
+          hadGap: next.hadGap,
+          warning: next.warning,
+          indexFailed: next.indexFailed,
+          path: next.lastPath,
+        });
       }
       if (next.lastItemId) {
         void get().loadRecordings();
@@ -172,28 +195,34 @@ export const useRecording = create<RecordingStore>((set, get) => ({
   },
 
   stopRecording: async () => {
+    if (stopInFlightPromise) return stopInFlightPromise;
+    const curRecId = get().state.recordingId ?? 0;
     manualStopInFlight = true;
-    try {
-      const res = await Service.stopRadioRecording();
-      if (res.recordingId && res.recordingId > notifiedFinishId) {
-        notifiedFinishId = res.recordingId;
+    const run = (async (): Promise<RecordingResult | null> => {
+      try {
+        const res = await Service.stopRadioRecording();
+        notifyRecordingFinishedOnce({
+          recordingId: res.recordingId || curRecId,
+          status: "idle",
+          durationMs: res.durationMs,
+          hadGap: res.hadGap,
+          warning: res.warning,
+          indexFailed: res.indexFailed,
+          path: res.path,
+        });
+        void get().loadRecordings();
+        return res;
+      } catch (e) {
+        if (curRecId > 0 && curRecId > notifiedFinishId) notifiedFinishId = curRecId;
+        notifyError(e);
+        return null;
+      } finally {
+        manualStopInFlight = false;
+        stopInFlightPromise = null;
       }
-      const msg = buildFinishedNotice({
-        durationMs: res.durationMs,
-        hadGap: res.hadGap,
-        warning: res.warning,
-        indexFailed: res.indexFailed,
-        path: res.path,
-      });
-      if (msg) notifyInfo(msg);
-      void get().loadRecordings();
-      return res;
-    } catch (e) {
-      notifyError(e);
-      return null;
-    } finally {
-      manualStopInFlight = false;
-    }
+    })();
+    stopInFlightPromise = run;
+    return run;
   },
 
   saveClip: async (sessionId, durationSecs = 30) => {

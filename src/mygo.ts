@@ -1010,11 +1010,11 @@ export const Service = {
   addCustomStation: bind<[string, string, string], Station>("Service.AddCustomStation", (name: string, url: string, homepage: string) => [name, url, homepage]),
   addFavorite: bind<[string], void>("Service.AddFavorite", (uuid: string) => [uuid]),
   /**
-   * CancelPendingTakeoverRecording cancels ONLY the specific temporary takeover recording
-   * matching (sessionID, takeoverRunID), preventing late frontend errors from ever stopping
-   * a newer session's recording.
+   * CancelPendingTakeoverRecording atomically cancels ONLY an unconfirmed temporary takeover
+   * matching (sessionID, takeoverRunID). Returns "confirmed" (no-op) if takeover was already
+   * confirmed, "cancelled" if the pending takeover was aborted, or "gone" if no longer active.
    */
-  cancelPendingTakeoverRecording: bind<[number, number], void>("Service.CancelPendingTakeoverRecording", (sessionID: number, takeoverRunID: number) => [sessionID, takeoverRunID]),
+  cancelPendingTakeoverRecording: bind<[number, number], string>("Service.CancelPendingTakeoverRecording", (sessionID: number, takeoverRunID: number) => [sessionID, takeoverRunID]),
   captionOverlayCommand: bind<[string, number], void>("Service.CaptionOverlayCommand", (cmd: string, arg: number) => [cmd, arg]),
   checkForUpdates: bind<[], void>("Service.CheckForUpdates", () => []),
   clearHistory: bind<[], void>("Service.ClearHistory", () => []),

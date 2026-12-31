@@ -1044,13 +1044,27 @@ export const useRadio = create<RadioState>((set, get) => ({
           useLiveSubtitles.getState().applySnapshot(snap);
           return;
         }
-        liveEngineOwnsRadio = false;
-        if (takeoverRunId > 0) void Service.cancelPendingTakeoverRecording?.(mySessionId, takeoverRunId).catch(() => {});
-        if (!wasPaused && afterCheck.station && lastLivePlayInfo?.sessionId === mySessionId) {
-          set({ sourceId: 0 });
-          player.play({ ...lastLivePlayInfo, station: afterCheck.station });
-        } else {
-          set({ sourceId: 0 });
+        // Only restore WebView after backend positively confirms Go is NOT outputting audio.
+        const cancelStatus = takeoverRunId > 0
+          ? await Service.cancelPendingTakeoverRecording?.(mySessionId, takeoverRunId).catch(() => "unknown")
+          : "gone";
+        const afterCancel = get();
+        if (afterCancel.sessionId !== mySessionId || playSeq !== myPlaySeq || afterCancel.mediaKind !== "radio") {
+          return;
+        }
+        if (cancelStatus === "confirmed") {
+          const latest = await Service.getLiveSubtitleSnapshot?.().catch(() => null);
+          if (latest) useLiveSubtitles.getState().applySnapshot(latest);
+          return;
+        }
+        if (cancelStatus === "cancelled" || cancelStatus === "gone") {
+          liveEngineOwnsRadio = false;
+          if (!wasPaused && afterCancel.station && lastLivePlayInfo?.sessionId === mySessionId) {
+            set({ sourceId: 0 });
+            player.play({ ...lastLivePlayInfo, station: afterCancel.station });
+          } else {
+            set({ sourceId: 0 });
+          }
         }
         notifyError(e);
       }

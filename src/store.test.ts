@@ -86,7 +86,7 @@ vi.mock("./mygo", () => ({
     recoverRecordings: vi.fn().mockResolvedValue({ recovered: [], failedCount: 0 }),
     startRadioRecording: vi.fn(),
     stopRadioRecording: vi.fn(),
-    cancelPendingTakeoverRecording: vi.fn().mockResolvedValue(undefined),
+    cancelPendingTakeoverRecording: vi.fn().mockResolvedValue("cancelled"),
     saveRadioClip: vi.fn(),
     recordingsList: vi.fn().mockResolvedValue([]),
     recordingRemove: vi.fn().mockResolvedValue(undefined),
@@ -1982,6 +1982,38 @@ describe("podcast progress persistence and playback intent races", () => {
     expect(Service.cancelPendingTakeoverRecording).toHaveBeenCalledWith(93, 9);
     expect(useRadio.getState().sessionId).toBe(94);
     expect(useRadio.getState().sourceId).toBe(1);
+    expect(player.play).not.toHaveBeenCalled();
+
+    // Double IPC failure: confirm rejects + snapshot rejects + cancel says "confirmed" ->
+    // MUST NOT restore WebView (prevents dual audio!).
+    vi.mocked(Service.playStation).mockResolvedValueOnce({
+      station: st, candidates: ["https://example.test/live.mp3"], sessionId: 95,
+    });
+    await useRadio.getState().playStation(st);
+    useRadio.setState({ playState: "playing" });
+    vi.mocked(player.play).mockClear();
+    vi.mocked(Service.startRadioRecording).mockResolvedValueOnce({
+      revision: 5, recordingId: 12, active: true, status: "recording", sessionId: 95,
+      stationUuid: "st-rec", stationName: "Rec Radio", durationMs: 0, bytes: 0,
+      temporaryLive: true, takeoverRunId: 10,
+    });
+    vi.mocked(Service.confirmLiveTakeover).mockRejectedValueOnce(new Error("ipc timeout"));
+    vi.mocked(Service.getLiveSubtitleSnapshot).mockRejectedValueOnce(new Error("ipc timeout"));
+    vi.mocked(Service.cancelPendingTakeoverRecording).mockResolvedValueOnce("confirmed");
+    await useRadio.getState().startRadioRecording("now", 0);
+    expect(player.play).not.toHaveBeenCalled();
+    expect(useRadio.getState().sourceId).toBe(1);
+
+    // Triple IPC failure: confirm + snapshot + cancel ALL reject -> MUST NOT blindly start WebView!
+    vi.mocked(Service.startRadioRecording).mockResolvedValueOnce({
+      revision: 6, recordingId: 13, active: true, status: "recording", sessionId: 95,
+      stationUuid: "st-rec", stationName: "Rec Radio", durationMs: 0, bytes: 0,
+      temporaryLive: true, takeoverRunId: 11,
+    });
+    vi.mocked(Service.confirmLiveTakeover).mockRejectedValueOnce(new Error("ipc down"));
+    vi.mocked(Service.getLiveSubtitleSnapshot).mockRejectedValueOnce(new Error("ipc down"));
+    vi.mocked(Service.cancelPendingTakeoverRecording).mockRejectedValueOnce(new Error("ipc down"));
+    await useRadio.getState().startRadioRecording("now", 0);
     expect(player.play).not.toHaveBeenCalled();
 
     // P2-4: Auto-finish with warning + hadGap + indexFailed merges all details into ONE notice without overwrite,
