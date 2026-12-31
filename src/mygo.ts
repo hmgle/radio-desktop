@@ -129,9 +129,13 @@ export interface LiveSubtitleState {
   stationUuid: string;
   stationName: string;
   active: boolean;
+  asrEnabled: boolean;
+  timeshiftEnabled: boolean;
   state: string;
   bufferedMs: number;
   targetDelayMs: number;
+  oldestMs: number;
+  writtenMs: number;
   positionMs: number;
   lagMs: number;
   overflowCount: number;
@@ -726,6 +730,8 @@ export interface Settings {
   liveSubtitleDelaySecs: number;
   liveSubtitlePauseBufferSecs: number;
   liveSubtitleModel: string;
+  timeshiftEnabled: boolean;
+  timeshiftBufferSecs: number;
 }
 
 export interface SettingsPatch {
@@ -772,6 +778,8 @@ export interface SettingsPatch {
   liveSubtitleDelaySecs?: number;
   liveSubtitlePauseBufferSecs?: number;
   liveSubtitleModel?: string;
+  timeshiftEnabled?: boolean;
+  timeshiftBufferSecs?: number;
 }
 
 export interface SleepTimer {
@@ -1071,10 +1079,13 @@ export const Service = {
   resolvePlaybackFallback: bind<[number, number], PlaybackFallback>("Service.ResolvePlaybackFallback", (sessionID: number, candidate: number) => [sessionID, candidate]),
   respondControlRequest: bind<[ControlFrontendResponse], void>("Service.RespondControlRequest", (resp: ControlFrontendResponse) => [resp]),
   search: bind<[SearchRequest], SearchResult>("Service.Search", (req: SearchRequest) => [req]),
+  seekLivePlaybackByMs: bind<[number, number], LiveSubtitleState>("Service.SeekLivePlaybackByMs", (sessionID: number, deltaMs: number) => [sessionID, deltaMs]),
+  seekLivePlaybackToMs: bind<[number, number], LiveSubtitleState>("Service.SeekLivePlaybackToMs", (sessionID: number, targetMs: number) => [sessionID, targetMs]),
   setCaptionOverlayInputRegion: bind<[OverlayRect], void>("Service.SetCaptionOverlayInputRegion", (rect: OverlayRect) => [rect]),
   setControlFrontendReady: bind<[boolean], void>("Service.SetControlFrontendReady", (ready: boolean) => [ready]),
   setFullScreen: bind<[boolean], void>("Service.SetFullScreen", (on: boolean) => [on]),
   setLastSource: bind<[string], void>("Service.SetLastSource", (source: string) => [source]),
+  setLiveASREnabled: bind<[number, boolean], LiveSubtitleState>("Service.SetLiveASREnabled", (sessionID: number, enabled: boolean) => [sessionID, enabled]),
   setLiveSubtitleVolume: bind<[number, boolean], void>("Service.SetLiveSubtitleVolume", (volume: number, muted: boolean) => [volume, muted]),
   setSleepTimer: bind<[number], SleepTimer>("Service.SetSleepTimer", (minutes: number) => [minutes]),
   setSleepTimerEnd: bind<[], SleepTimer>("Service.SetSleepTimerEnd", () => []),
@@ -1093,6 +1104,7 @@ export const Service = {
   speechSetupRuntime: bind<[], void>("Service.SpeechSetupRuntime", () => []),
   speechVerifyModel: bind<[string], void>("Service.SpeechVerifyModel", (modelID: string) => [modelID]),
   startLiveSubtitlePlayback: bind<[number], LiveSubtitleSnapshot>("Service.StartLiveSubtitlePlayback", (sessionID: number) => [sessionID]),
+  startLiveTimeshiftPlayback: bind<[number], LiveSubtitleSnapshot>("Service.StartLiveTimeshiftPlayback", (sessionID: number) => [sessionID]),
   stopLiveSubtitlePlayback: bind<[number], void>("Service.StopLiveSubtitlePlayback", (sessionID: number) => [sessionID]),
   storageCleanup: bind<[string], StorageCleanupResult>("Service.StorageCleanup", (rule: string) => [rule]),
   storageGetSummary: bind<[], StorageSummary>("Service.StorageGetSummary", () => []),

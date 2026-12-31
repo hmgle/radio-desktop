@@ -261,4 +261,6 @@ type SettingsPatch struct {
 	LiveSubtitleDelaySecs        *int     `json:"liveSubtitleDelaySecs,omitempty"`
 	LiveSubtitlePauseBufferSecs  *int     `json:"liveSubtitlePauseBufferSecs,omitempty"`
 	LiveSubtitleModel            *string  `json:"liveSubtitleModel,omitempty"`
+	TimeshiftEnabled             *bool    `json:"timeshiftEnabled,omitempty"`
+	TimeshiftBufferSecs          *int     `json:"timeshiftBufferSecs,omitempty"`
 }
