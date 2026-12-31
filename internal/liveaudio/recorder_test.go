@@ -835,3 +835,142 @@ func TestWAVWriterPostCASCommitBlockLeavesRecoverablePendingIndex(t *testing.T) 
 		t.Fatalf("expected clean recovery scan after MarkRecordingIndexed, rep2=%+v err=%v", rep2, err)
 	}
 }
+
+func TestManifestWriteFailurePreservesRecoverablePart(t *testing.T) {
+	dir := t.TempDir()
+	w, err := newStagedWAVWriter(dir, "Manifest Fail FM", "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ww := w.(*wavWriter)
+	if err := w.WriteStereoFloat32(makeSineStereo(0.5, 440)); err != nil {
+		t.Fatal(err)
+	}
+
+	testManifestWriteHook = func(string) error {
+		return errors.New("simulated ENOSPC on manifest write")
+	}
+	_, finErr := w.Finish()
+	testManifestWriteHook = nil
+	if finErr == nil || !strings.Contains(finErr.Error(), "ENOSPC") {
+		t.Fatalf("expected manifest write error to propagate from Finish, got %v", finErr)
+	}
+
+	// No final .wav should exist in dir, and original .part + manifest must stay intact.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".wav") {
+			t.Fatalf("unexpected final .wav left after manifest failure: %s", e.Name())
+		}
+	}
+	if _, err := os.Stat(ww.partPath); err != nil {
+		t.Fatalf("staging .part must be preserved on manifest failure: %v", err)
+	}
+	if _, err := os.Stat(manifestPathFor(ww.partPath)); err != nil {
+		t.Fatalf("staging .meta.json must be preserved on manifest failure: %v", err)
+	}
+
+	// Once disk space recovers, startup recovery cleanly salvages the recording.
+	rep, err := RecoverInterruptedRecordings(context.Background(), dir, "", "")
+	if err != nil || len(rep.Recovered) != 1 || !strings.Contains(filepath.Base(rep.Recovered[0]), "Manifest_Fail_FM.wav") {
+		t.Fatalf("expected recovery after manifest failure, rep=%+v err=%v", rep, err)
+	}
+	MarkRecordingIndexed(rep.ManifestPaths[rep.Recovered[0]])
+}
+
+func TestWALCrashBeforeRenameAndReplacedFileIdentityRejection(t *testing.T) {
+	// Case 1: Crash AFTER WAL manifest was written with 0-byte reserved destination, BEFORE os.Rename.
+	dir1 := t.TempDir()
+	w1, err := newStagedWAVWriter(dir1, "Crash Before Rename", "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ww1 := w1.(*wavWriter)
+	if err := w1.WriteStereoFloat32(makeSineStereo(0.5, 440)); err != nil {
+		t.Fatal(err)
+	}
+	// Flush WAV header + close without committing so .part is a valid staged WAV.
+	ww1.mu.Lock()
+	_ = ww1.updateHeaderLocked()
+	_ = ww1.closeFile()
+	ww1.closed = true
+	ww1.mu.Unlock()
+	untrackStagingPath(ww1.partPath)
+
+	sz, sha, err := fileSizeAndSHA256(ww1.partPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reservedDest := filepath.Join(dir1, "2026-12-31_120000_Crash_Before_Rename.wav")
+	if err := os.WriteFile(reservedDest, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := persistCommitIntentManifest(ww1.partPath, reservedDest, sz, sha); err != nil {
+		t.Fatal(err)
+	}
+
+	rep1, err := RecoverInterruptedRecordings(context.Background(), dir1, "", "")
+	if err != nil || len(rep1.Recovered) != 1 {
+		t.Fatalf("expected crash-before-rename to recover .part cleanly, rep=%+v err=%v", rep1, err)
+	}
+	if info, serr := os.Stat(rep1.Recovered[0]); serr != nil || info.Size() != sz {
+		t.Fatalf("recovered file size mismatch: info=%v err=%v want=%d", info, serr, sz)
+	}
+	MarkRecordingIndexed(rep1.ManifestPaths[rep1.Recovered[0]])
+
+	// Case 2: Pending-index file is replaced on disk with a DIFFERENT valid WAV of the EXACT SAME SIZE!
+	// Recovery MUST reject the tampered file via SHA-256 mismatch and never grant managed ownership.
+	dir2 := t.TempDir()
+	w2, err := newStagedWAVWriter(dir2, "Original FM", "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w2.WriteStereoFloat32(makeSineStereo(0.5, 440)); err != nil {
+		t.Fatal(err)
+	}
+	info2, err := w2.Finish()
+	if err != nil || info2.ManifestPath == "" {
+		t.Fatalf("Finish: info=%+v err=%v", info2, err)
+	}
+
+	// Build a second valid WAV of identical duration & byte size (880 Hz instead of 440 Hz) and swap it in!
+	otherPath := filepath.Join(t.TempDir(), "user_other.wav")
+	wOther, err := NewWAVWriter(otherPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wOther.WriteStereoFloat32(makeSineStereo(0.5, 880)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wOther.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	otherBytes, err := os.ReadFile(otherPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if int64(len(otherBytes)) != info2.SizeBytes {
+		t.Fatalf("expected identical byte length for strict SHA-256 test: got %d vs %d", len(otherBytes), info2.SizeBytes)
+	}
+	if err := os.WriteFile(info2.Path, otherBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rep2, err := RecoverInterruptedRecordings(context.Background(), dir2, "", "")
+	if err != nil {
+		t.Fatalf("RecoverInterruptedRecordings(replaced): %v", err)
+	}
+	if len(rep2.Recovered) != 0 || len(rep2.Failed) != 1 {
+		t.Fatalf("replaced same-size audio file MUST be rejected by SHA-256 check, got rep=%+v", rep2)
+	}
+	// Manifest must be preserved (reporting anomaly) and replaced user file untouched.
+	if _, err := os.Stat(info2.ManifestPath); err != nil {
+		t.Fatalf("pending manifest should be preserved on identity mismatch: %v", err)
+	}
+	if got, err := os.ReadFile(info2.Path); err != nil || !bytes.Equal(got, otherBytes) {
+		t.Fatalf("replaced user file must remain untouched")
+	}
+}
