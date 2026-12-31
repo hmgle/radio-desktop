@@ -2936,6 +2936,14 @@ export interface Messages {
    */
   recordingFinalizeTimeout(): string;
   /**
+   * `Recording saved to disk, but failed to add to library`
+   */
+  recordingSavedUnindexed(): string;
+  /**
+   * `Playback session changed before recording takeover completed`
+   */
+  staleTakeover(): string;
+  /**
    * `{count, number} interrupted recording(s) could not be recovered yet (originals preserved)`
    */
   recordingRecoveryFailedToast(count: number): string;
@@ -3830,6 +3838,8 @@ const catalog = createCatalog<Messages>({
     "recordingNotManaged": [],
     "recordingWriteFailed": [],
     "recordingFinalizeTimeout": [],
+    "recordingSavedUnindexed": [],
+    "staleTakeover": [],
     "recordingRecoveryFailedToast": ["count"],
     "stationSubscriptions": [],
     "subscribePlaylist": [],
@@ -4604,6 +4614,8 @@ const catalog = createCatalog<Messages>({
       "recordingNotManaged": "This file was relocated and is no longer managed by Radio Desktop; remove from list only.",
       "recordingWriteFailed": "Recording stopped because writing audio failed",
       "recordingFinalizeTimeout": "Finalizing recording timed out; partial file preserved for recovery",
+      "recordingSavedUnindexed": "Recording saved to disk, but failed to add to library",
+      "staleTakeover": "Playback session changed before recording takeover completed",
       "recordingRecoveryFailedToast": "{count, number} interrupted recording(s) could not be recovered yet (originals preserved)",
       "stationSubscriptions": "Subscriptions",
       "subscribePlaylist": "Subscribe M3U",
@@ -5377,6 +5389,8 @@ const catalog = createCatalog<Messages>({
       "recordingNotManaged": "该文件已被重新定位，不再由应用托管，仅支持从列表移除。",
       "recordingWriteFailed": "音频写入失败，录音已停止",
       "recordingFinalizeTimeout": "录音封包超时，已保留临时文件供下次启动恢复",
+      "recordingSavedUnindexed": "录音已保存到磁盘，但写入录音库失败",
+      "staleTakeover": "播放会话已变更，未能完成录音接管",
       "recordingRecoveryFailedToast": "{count, number} 条中断录音暂未恢复成功（原文件已完整保留）",
       "stationSubscriptions": "电台订阅",
       "subscribePlaylist": "订阅 M3U",

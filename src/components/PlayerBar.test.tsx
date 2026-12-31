@@ -201,6 +201,30 @@ it("exposes recording menu with pre-roll, playback point, clip action, and activ
   expect(screen.getByRole("menuitem", { name: "Record from 30s ago" })).toBeTruthy();
   expect((screen.getByRole("menuitem", { name: "Save last 30s clip" }) as HTMLButtonElement).disabled).toBe(true);
 
+  // Dynamic clip label (P2-4): when only 12s has been heard, menu displays and saves 12s.
+  act(() => {
+    useLiveSubtitles.setState({
+      state: {
+        ...EMPTY_LIVE_STATE,
+        revision: 5,
+        sessionId: 12,
+        active: true,
+        asrEnabled: false,
+        timeshiftEnabled: true,
+        state: "playing",
+        targetDelayMs: 2000,
+        oldestMs: 10_000,
+        writtenMs: 40_000,
+        positionMs: 22_000, // 12s heard
+        lagMs: 18_000,
+      },
+    });
+  });
+  const clip12 = screen.getByRole("menuitem", { name: "Save last 12s clip" }) as HTMLButtonElement;
+  expect(clip12.disabled).toBe(false);
+  fireEvent.click(clip12);
+  expect(saveRadioClip).toHaveBeenCalledWith(12);
+
   useLiveSubtitles.setState({ state: EMPTY_LIVE_STATE });
   useRecording.setState({ state: EMPTY_RECORDING_STATE });
 });

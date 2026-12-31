@@ -1899,17 +1899,22 @@ describe("podcast progress persistence and playback intent races", () => {
 
     await useRadio.getState().init();
     const st = { stationuuid: "st-rec", name: "Rec Radio", url: "https://example.test/live.mp3", url_resolved: "https://example.test/live.mp3", homepage: "", favicon: "", country: "", countrycode: "", state: "", language: "", languagecodes: "", tags: "", tagsList: [] as string[], codec: "MP3", bitrate: 128, hls: 0, votes: 0, clickcount: 0, favorite: false, custom: false, inactive: false };
-    useRadio.setState({ mediaKind: "radio", station: st, sessionId: 91, sourceId: 0, playState: "paused" });
+    useRadio.setState({ mediaKind: "radio", station: st, sessionId: 91, sourceId: 0, playState: "playing" });
     useSettings.setState({ value: { ...defaultSettings, timeshiftEnabled: false, liveSubtitleEnabled: false }, ready: true });
 
     const callOrder: string[] = [];
     vi.mocked(player.stop).mockImplementation(() => { callOrder.push("webview-stop"); });
-    vi.mocked(Service.startRadioRecording).mockResolvedValueOnce({
-      revision: 1, active: true, status: "recording", sessionId: 91,
-      stationUuid: "st-rec", stationName: "Rec Radio", durationMs: 0, bytes: 0, temporaryLive: true,
+    // User pauses DURING the pre-warm wait: confirmLiveTakeover must receive LIVE paused=true + takeoverRunId!
+    vi.mocked(Service.startRadioRecording).mockImplementationOnce(async () => {
+      useRadio.setState({ playState: "paused" });
+      return {
+        revision: 1, active: true, status: "recording", sessionId: 91,
+        stationUuid: "st-rec", stationName: "Rec Radio", durationMs: 0, bytes: 0,
+        temporaryLive: true, takeoverRunId: 7,
+      };
     });
-    vi.mocked(Service.confirmLiveTakeover).mockImplementationOnce(async (sid, paused) => {
-      callOrder.push(`confirm:${sid}:${paused}`);
+    vi.mocked(Service.confirmLiveTakeover).mockImplementationOnce(async (sid, runId, paused) => {
+      callOrder.push(`confirm:${sid}:${runId}:${paused}`);
       return {
         ...EMPTY_LIVE_STATE, revision: 2, sessionId: sid, active: true, asrEnabled: false, timeshiftEnabled: true,
         pendingTakeover: false, state: paused ? "paused" : "playing", targetDelayMs: 2000,
@@ -1917,8 +1922,20 @@ describe("podcast progress persistence and playback intent races", () => {
     });
 
     await useRadio.getState().startRadioRecording("now", 0);
-    expect(callOrder).toEqual(["webview-stop", "confirm:91:true"]);
+    expect(callOrder).toEqual(["webview-stop", "confirm:91:7:true"]);
     expect(useRadio.getState().playState).toBe("paused");
+
+    // Failed confirmLiveTakeover must stop the orphaned recording and reset sourceId back to WebView.
+    vi.mocked(Service.stopRadioRecording).mockResolvedValueOnce({ durationMs: 0, sizeBytes: 0 });
+    vi.mocked(Service.startRadioRecording).mockResolvedValueOnce({
+      revision: 3, active: true, status: "recording", sessionId: 91,
+      stationUuid: "st-rec", stationName: "Rec Radio", durationMs: 0, bytes: 0,
+      temporaryLive: true, takeoverRunId: 8,
+    });
+    vi.mocked(Service.confirmLiveTakeover).mockRejectedValueOnce(new Error("radio:staleTakeover"));
+    await useRadio.getState().startRadioRecording("now", 0);
+    expect(Service.stopRadioRecording).toHaveBeenCalled();
+    expect(useRadio.getState().sourceId).toBe(0);
 
     // P2-8: Pure timeshift (asrEnabled=false) must NOT open empty Zen Mode.
     useRadio.getState().openZen(true);

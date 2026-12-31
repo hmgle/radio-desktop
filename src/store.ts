@@ -1004,23 +1004,35 @@ export const useRadio = create<RadioState>((set, get) => ({
     const s = get();
     if (s.mediaKind !== "radio" || !s.station || s.sessionId <= 0) return;
     const mySessionId = s.sessionId, myPlaySeq = playSeq;
-    const wasPaused = s.playState === "paused";
     const { volume, muted } = s;
     useLiveSubtitles.getState().setVolume(volume, muted);
     const st = await useRecording.getState().startRecording(mySessionId, mode, preRollSecs);
     if (st?.temporaryLive) {
-      if (get().sessionId !== mySessionId || playSeq !== myPlaySeq || get().mediaKind !== "radio") return;
+      if (get().sessionId !== mySessionId || playSeq !== myPlaySeq || get().mediaKind !== "radio") {
+        void Service.stopRadioRecording?.().catch(() => {});
+        return;
+      }
+      // Read live paused state RIGHT BEFORE stopping WebView (may have changed during pre-warm wait).
+      const wasPaused = get().playState === "paused";
       // Phase 2 of two-phase takeover: stop WebView FIRST (avoiding dual audio), then release Go hold
-      // while preserving whether the user was paused or playing.
+      // while preserving whether the user is currently paused or playing.
       liveEngineOwnsRadio = true;
       player.stop();
       set({ sourceId: 1 });
       try {
-        const confirmed = await Service.confirmLiveTakeover?.(mySessionId, wasPaused);
+        const confirmed = await Service.confirmLiveTakeover?.(mySessionId, st.takeoverRunId ?? 0, wasPaused);
         if (confirmed) useLiveSubtitles.getState().applyStateEvent(confirmed);
-      } catch {
-        const snap = await Service.getLiveSubtitleSnapshot?.().catch(() => null);
-        if (snap) useLiveSubtitles.getState().applySnapshot(snap);
+      } catch (e) {
+        liveEngineOwnsRadio = false;
+        void Service.stopRadioRecording?.().catch(() => {});
+        const cur = get();
+        if (!wasPaused && cur.sessionId === mySessionId && playSeq === myPlaySeq && cur.mediaKind === "radio" && cur.station && lastLivePlayInfo?.sessionId === mySessionId) {
+          set({ sourceId: 0 });
+          player.play({ ...lastLivePlayInfo, station: cur.station });
+        } else {
+          set({ sourceId: 0 });
+        }
+        notifyError(e);
       }
     }
   },

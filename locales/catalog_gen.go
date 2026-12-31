@@ -7473,6 +7473,26 @@ func (msgs Messages) RecordingFinalizeTimeout() string {
 	return Catalog.Format(msgs.locale, "recordingFinalizeTimeout", nil)
 }
 
+// RecordingSavedUnindexed says "Recording saved to disk, but failed to add to library"
+// in the language the app shows.
+func RecordingSavedUnindexed() string { return In(i18n.Locale()).RecordingSavedUnindexed() }
+
+// RecordingSavedUnindexed says "Recording saved to disk, but failed to add to library"
+// in the language of msgs.
+func (msgs Messages) RecordingSavedUnindexed() string {
+	return Catalog.Format(msgs.locale, "recordingSavedUnindexed", nil)
+}
+
+// StaleTakeover says "Playback session changed before recording takeover completed"
+// in the language the app shows.
+func StaleTakeover() string { return In(i18n.Locale()).StaleTakeover() }
+
+// StaleTakeover says "Playback session changed before recording takeover completed"
+// in the language of msgs.
+func (msgs Messages) StaleTakeover() string {
+	return Catalog.Format(msgs.locale, "staleTakeover", nil)
+}
+
 // RecordingRecoveryFailedToast says "{count, number} interrupted recording(s) could not be recovered yet (originals preserved)"
 // in the language the app shows.
 func RecordingRecoveryFailedToast(count int) string {

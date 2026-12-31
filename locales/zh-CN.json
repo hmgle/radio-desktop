@@ -733,6 +733,8 @@
   "recordingNotManaged": "该文件已被重新定位，不再由应用托管，仅支持从列表移除。",
   "recordingWriteFailed": "音频写入失败，录音已停止",
   "recordingFinalizeTimeout": "录音封包超时，已保留临时文件供下次启动恢复",
+  "recordingSavedUnindexed": "录音已保存到磁盘，但写入录音库失败",
+  "staleTakeover": "播放会话已变更，未能完成录音接管",
   "recordingRecoveryFailedToast": "{count, number} 条中断录音暂未恢复成功（原文件已完整保留）",
   "stationSubscriptions": "电台订阅",
   "subscribePlaylist": "订阅 M3U",

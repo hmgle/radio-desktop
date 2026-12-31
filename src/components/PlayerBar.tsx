@@ -83,6 +83,8 @@ function RadioRecordControl({ active, timeshiftActive, bufferedSec, clipAvailSec
   }
 
   const preRollOptions = [15, 30, 60].filter((sec) => bufferedSec >= sec);
+  const clipSecs = Math.min(CLIP_DEFAULT_SEC, Math.max(0, Math.floor(clipAvailSec)));
+  const clipLabelSec = clipSecs >= 2 ? clipSecs : CLIP_DEFAULT_SEC;
 
   return (
     <div ref={rootRef} className="relative flex items-center">
@@ -144,11 +146,11 @@ function RadioRecordControl({ active, timeshiftActive, bufferedSec, clipAvailSec
           <button
             type="button"
             role="menuitem"
-            disabled={clipBusy || clipAvailSec < 2}
-            onClick={() => { setMenuOpen(false); void useRadio.getState().saveRadioClip(CLIP_DEFAULT_SEC); }}
+            disabled={clipBusy || clipSecs < 2}
+            onClick={() => { setMenuOpen(false); void useRadio.getState().saveRadioClip(clipLabelSec); }}
             className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left font-medium text-[var(--accent)] hover:bg-[var(--accent)]/10 disabled:opacity-40"
           >
-            {m.recordingSaveClip(String(CLIP_DEFAULT_SEC))}
+            {m.recordingSaveClip(String(clipLabelSec))}
           </button>
         </div>
       )}

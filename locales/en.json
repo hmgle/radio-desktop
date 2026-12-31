@@ -733,6 +733,8 @@
   "recordingNotManaged": "This file was relocated and is no longer managed by Radio Desktop; remove from list only.",
   "recordingWriteFailed": "Recording stopped because writing audio failed",
   "recordingFinalizeTimeout": "Finalizing recording timed out; partial file preserved for recovery",
+  "recordingSavedUnindexed": "Recording saved to disk, but failed to add to library",
+  "staleTakeover": "Playback session changed before recording takeover completed",
   "recordingRecoveryFailedToast": "{count, number} interrupted recording(s) could not be recovered yet (originals preserved)",
   "stationSubscriptions": "Subscriptions",
   "subscribePlaylist": "Subscribe M3U",

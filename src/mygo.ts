@@ -702,6 +702,7 @@ export interface RecordingState {
   lastItemId?: string;
   lastPath?: string;
   temporaryLive?: boolean;
+  takeoverRunId?: number;
 }
 
 export interface SearchRequest {
@@ -1007,7 +1008,7 @@ export const Service = {
   captionOverlayCommand: bind<[string, number], void>("Service.CaptionOverlayCommand", (cmd: string, arg: number) => [cmd, arg]),
   checkForUpdates: bind<[], void>("Service.CheckForUpdates", () => []),
   clearHistory: bind<[], void>("Service.ClearHistory", () => []),
-  confirmLiveTakeover: bind<[number, boolean], LiveSubtitleState>("Service.ConfirmLiveTakeover", (sessionID: number, paused: boolean) => [sessionID, paused]),
+  confirmLiveTakeover: bind<[number, number, boolean], LiveSubtitleState>("Service.ConfirmLiveTakeover", (sessionID: number, runID: number, paused: boolean) => [sessionID, runID, paused]),
   consumeSleepTimerEnd: bind<[number], SleepTimerConsumeResult>("Service.ConsumeSleepTimerEnd", (sessionID: number) => [sessionID]),
   copyText: bind<[string], void>("Service.CopyText", (text: string) => [text]),
   countries: bind<[string, string], Facet[]>("Service.Countries", (prefix: string, source: string) => [prefix, source]),
