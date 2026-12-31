@@ -124,7 +124,7 @@ export function SettingsPage() {
             <SettingsRow label={m.sleepTimer()} hint={m.sleepHint()}><SleepTimerControl /></SettingsRow>
             <SettingsSelectRow label={m.resume()} hint={m.resumeHint()} value={resume} onChange={(v) => void update({ resume: v })} options={[{ value: "off", label: m.resumeOff() }, { value: "selection", label: m.resumeSelection() }, { value: "play", label: m.resumePlay() }]} />
             <SettingsSelectRow label={m.timeshiftEnable()} hint={m.timeshiftEnableHint()} value={String(timeshiftEnabled)} onChange={(v) => void useRadio.getState().setTimeshiftEnabled(v === "true")} options={[{ value: "false", label: m.disabled() }, { value: "true", label: m.enabled() }]} />
-            <SettingsSelectRow label={m.timeshiftBuffer()} hint={m.timeshiftBufferHint()} value={timeshiftBufferSecs} onChange={(v) => void update({ timeshiftBufferSecs: Number(v) })} options={[30, 60, 120].map((s) => ({ value: s, label: m.liveSubtitleSeconds(String(s)) }))} />
+            <SettingsSelectRow label={m.timeshiftBuffer()} hint={m.timeshiftBufferHint()} value={timeshiftBufferSecs} onChange={(v) => void update({ timeshiftBufferSecs: Number(v) })} options={[30, 60, 90, 120].map((s) => ({ value: s, label: m.liveSubtitleSeconds(String(s)) }))} />
             <SettingsRow label={m.recordingDir()} hint={recordingDir || m.recordingDirHint()}>
               <div className="flex flex-wrap items-center gap-2">
                 <button type="button" onClick={() => void Service.selectRecordingDirDialog?.().catch(() => {})} className={settingsControl}>{m.recordingChooseDir()}</button>

@@ -113,9 +113,11 @@ export function RecordingsView() {
                     <button type="button" onClick={() => void useRecording.getState().removeRecording(item.id, false)} className={CLS.btnSecondary}>
                       {m.recordingRemoveFromList()}
                     </button>
-                    <button type="button" onClick={() => setDeleteTarget(item)} className="rounded-lg border border-neutral-300 px-2.5 py-1 text-red-600 hover:bg-red-50 dark:border-neutral-700 dark:text-red-400 dark:hover:bg-red-950/40">
-                      {m.recordingDeleteFile()}
-                    </button>
+                    {item.managed && (
+                      <button type="button" onClick={() => setDeleteTarget(item)} className="rounded-lg border border-neutral-300 px-2.5 py-1 text-red-600 hover:bg-red-50 dark:border-neutral-700 dark:text-red-400 dark:hover:bg-red-950/40">
+                        {m.recordingDeleteFile()}
+                      </button>
+                    )}
                   </div>
                 </div>
               );

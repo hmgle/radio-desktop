@@ -56,7 +56,8 @@ export const useRecording = create<RecordingStore>((set, get) => ({
 
   applyStateEvent: (next) => {
     const cur = get().state;
-    if (next.revision > 0 && cur.revision > 0 && next.revision < cur.revision) return;
+    if (cur.revision > 0 && next.revision < cur.revision) return;
+    if (cur.revision > 0 && next.revision === 0) return;
     const prevWarning = cur.warning;
     set({ state: next });
     if (next.warning && next.warning !== prevWarning) {
@@ -168,10 +169,14 @@ export const useRecording = create<RecordingStore>((set, get) => ({
   recoverRecordings: async () => {
     if (typeof Service.recoverRecordings !== "function") return;
     try {
-      const items = (await Service.recoverRecordings()) ?? [];
-      if (items.length > 0) {
-        notifyInfo(m.recordingRecoveredToast(items.length));
+      const res = await Service.recoverRecordings();
+      const recovered = res?.recovered ?? [];
+      if (recovered.length > 0) {
+        notifyInfo(m.recordingRecoveredToast(recovered.length));
         void get().loadRecordings();
+      }
+      if ((res?.failedCount ?? 0) > 0) {
+        notifyInfo(m.recordingRecoveryFailedToast(res.failedCount));
       }
     } catch {
       /* best-effort startup recovery */

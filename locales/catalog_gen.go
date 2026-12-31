@@ -7443,6 +7443,48 @@ func (msgs Messages) RecordingNotActive() string {
 	return Catalog.Format(msgs.locale, "recordingNotActive", nil)
 }
 
+// RecordingNotManaged says "This file was relocated and is no longer managed by Radio Desktop; remove from list only."
+// in the language the app shows.
+func RecordingNotManaged() string { return In(i18n.Locale()).RecordingNotManaged() }
+
+// RecordingNotManaged says "This file was relocated and is no longer managed by Radio Desktop; remove from list only."
+// in the language of msgs.
+func (msgs Messages) RecordingNotManaged() string {
+	return Catalog.Format(msgs.locale, "recordingNotManaged", nil)
+}
+
+// RecordingWriteFailed says "Recording stopped because writing audio failed"
+// in the language the app shows.
+func RecordingWriteFailed() string { return In(i18n.Locale()).RecordingWriteFailed() }
+
+// RecordingWriteFailed says "Recording stopped because writing audio failed"
+// in the language of msgs.
+func (msgs Messages) RecordingWriteFailed() string {
+	return Catalog.Format(msgs.locale, "recordingWriteFailed", nil)
+}
+
+// RecordingFinalizeTimeout says "Finalizing recording timed out; partial file preserved for recovery"
+// in the language the app shows.
+func RecordingFinalizeTimeout() string { return In(i18n.Locale()).RecordingFinalizeTimeout() }
+
+// RecordingFinalizeTimeout says "Finalizing recording timed out; partial file preserved for recovery"
+// in the language of msgs.
+func (msgs Messages) RecordingFinalizeTimeout() string {
+	return Catalog.Format(msgs.locale, "recordingFinalizeTimeout", nil)
+}
+
+// RecordingRecoveryFailedToast says "{count, number} interrupted recording(s) could not be recovered yet (originals preserved)"
+// in the language the app shows.
+func RecordingRecoveryFailedToast(count int) string {
+	return In(i18n.Locale()).RecordingRecoveryFailedToast(count)
+}
+
+// RecordingRecoveryFailedToast says "{count, number} interrupted recording(s) could not be recovered yet (originals preserved)"
+// in the language of msgs.
+func (msgs Messages) RecordingRecoveryFailedToast(count int) string {
+	return Catalog.Format(msgs.locale, "recordingRecoveryFailedToast", map[string]any{"count": count})
+}
+
 // StationSubscriptions says "Subscriptions"
 // in the language the app shows.
 func StationSubscriptions() string { return In(i18n.Locale()).StationSubscriptions() }

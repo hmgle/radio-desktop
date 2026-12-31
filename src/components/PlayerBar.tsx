@@ -47,8 +47,8 @@ function LiveRadioSubtitleButton() {
 const TIMESHIFT_STEP_SEC = 15;
 const CLIP_DEFAULT_SEC = 30;
 
-function RadioRecordControl({ active, timeshiftActive, bufferedSec, isBehindLive }: {
-  active: boolean; timeshiftActive: boolean; bufferedSec: number; isBehindLive: boolean;
+function RadioRecordControl({ active, timeshiftActive, bufferedSec, clipAvailSec, isBehindLive }: {
+  active: boolean; timeshiftActive: boolean; bufferedSec: number; clipAvailSec: number; isBehindLive: boolean;
 }) {
   const { recState, clipBusy } = useRecording(useShallow((s) => ({ recState: s.state, clipBusy: s.clipBusy })));
   const [menuOpen, setMenuOpen] = useState(false);
@@ -82,7 +82,7 @@ function RadioRecordControl({ active, timeshiftActive, bufferedSec, isBehindLive
     );
   }
 
-  const preRollOptions = [15, 30, 60].filter((sec) => bufferedSec >= Math.max(5, Math.floor(sec / 2)));
+  const preRollOptions = [15, 30, 60].filter((sec) => bufferedSec >= sec);
 
   return (
     <div ref={rootRef} className="relative flex items-center">
@@ -144,7 +144,7 @@ function RadioRecordControl({ active, timeshiftActive, bufferedSec, isBehindLive
           <button
             type="button"
             role="menuitem"
-            disabled={clipBusy || bufferedSec < 2}
+            disabled={clipBusy || clipAvailSec < 2}
             onClick={() => { setMenuOpen(false); void useRadio.getState().saveRadioClip(CLIP_DEFAULT_SEC); }}
             className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left font-medium text-[var(--accent)] hover:bg-[var(--accent)]/10 disabled:opacity-40"
           >
@@ -166,20 +166,22 @@ export function PlayerBar() {
       toggleFavorite: s.toggleFavorite, skipPodcast: s.skipPodcast, seekPodcast: s.seekPodcast, openNowPlaying: s.openNowPlaying,
     })),
   );
-  const { liveBadgeToken, timeshiftActive, canRewind, isBehindLive, bufferedWindowSec } = useLiveSubtitles(useShallow((s) => {
+  const { liveBadgeToken, timeshiftActive, canRewind, isBehindLive, bufferedWindowSec, clipAvailSec } = useLiveSubtitles(useShallow((s) => {
     const st = s.state;
-    if (!st.active) return { liveBadgeToken: "", timeshiftActive: false, canRewind: false, isBehindLive: false, bufferedWindowSec: 0 };
+    if (!st.active || st.pendingTakeover) return { liveBadgeToken: "", timeshiftActive: false, canRewind: false, isBehindLive: false, bufferedWindowSec: 0, clipAvailSec: 0 };
     const asrOn = isLiveAsrActive(st), tsOn = isLiveTimeshiftActive(st);
     const targetSec = Math.max(1, Math.round(st.targetDelayMs / 1000));
     const lagSec = Math.round(st.lagMs / 1000);
     const behind = st.state !== "connecting" && st.state !== "buffering" && lagSec > targetSec + 2;
-    const rewindable = st.state !== "connecting" && st.state !== "buffering" && (st.positionMs - (st.oldestMs ?? 0) >= 1000);
-    const winSec = Math.max(0, Math.floor(((st.writtenMs ?? 0) - (st.oldestMs ?? 0)) / 1000));
+    const oldest = st.oldestMs ?? 0;
+    const rewindable = st.state !== "connecting" && st.state !== "buffering" && (st.positionMs - oldest >= 1000);
+    const winSec = Math.max(0, Math.floor(((st.writtenMs ?? 0) - oldest) / 1000));
+    const heardSec = Math.max(0, Math.floor((st.positionMs - oldest) / 1000));
     let token = "";
     if (st.state === "buffering") token = `${asrOn ? "b" : "tb"}:${Math.round(st.bufferedMs / 1000)}:${targetSec}`;
     else if (behind) token = `${asrOn ? "l" : "tl"}:${lagSec}`;
     else if (asrOn) token = `d:${targetSec}`;
-    return { liveBadgeToken: token, timeshiftActive: tsOn, canRewind: rewindable, isBehindLive: behind, bufferedWindowSec: winSec };
+    return { liveBadgeToken: token, timeshiftActive: tsOn, canRewind: rewindable, isBehindLive: behind, bufferedWindowSec: winSec, clipAvailSec: heardSec };
   }));
 
   const isPodcast = mediaKind === "podcast" && episode !== null, playing = playState === "playing", active = playing || playState === "connecting", disabled = isPodcast ? !episode : !station;
@@ -247,7 +249,7 @@ export function PlayerBar() {
           )}
           {!isPodcast && station && (
             <>
-              <RadioRecordControl active={active || playState === "paused"} timeshiftActive={timeshiftActive} bufferedSec={bufferedWindowSec} isBehindLive={isBehindLive} />
+              <RadioRecordControl active={active || playState === "paused"} timeshiftActive={timeshiftActive} bufferedSec={bufferedWindowSec} clipAvailSec={clipAvailSec} isBehindLive={isBehindLive} />
               <LiveRadioSubtitleButton />
             </>
           )}

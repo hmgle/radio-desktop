@@ -338,7 +338,8 @@ function applySleepTimer(timer: SleepTimer) {
 
 function applyMetadata(ev: PlaybackMeta) {
   const s = useRadio.getState();
-  if (s.mediaKind !== "radio" || pendingPlayback || ev.sessionId !== s.sessionId || !s.sessionId || ev.sourceId !== s.sourceId || !s.sourceId || ["idle", "failed", "paused", "ready"].includes(s.playState)) return;
+  const allowPausedLive = s.playState === "paused" && liveEngineOwnsRadio && ev.sourceId === 1;
+  if (s.mediaKind !== "radio" || pendingPlayback || ev.sessionId !== s.sessionId || !s.sessionId || ev.sourceId !== s.sourceId || !s.sourceId || (!allowPausedLive && ["idle", "failed", "paused", "ready"].includes(s.playState))) return;
   useRadio.setState({
     title: ev.meta.title, icyName: ev.meta.name, artworkUrl: ev.meta.artworkUrl,
     station: s.station && !s.station.stationuuid && ev.meta.name ? { ...s.station, name: ev.meta.name } : s.station,
@@ -643,7 +644,7 @@ export const useRadio = create<RadioState>((set, get) => ({
 
   openSettings: (settingsOpen) => set({ settingsOpen, nowPlayingOpen: false, zenOpen: false, dialog: null }),
   openZen: (zenOpen) => set((s) => ({
-    zenOpen: zenOpen && ((s.mediaKind === "podcast" && s.episode !== null) || (s.mediaKind === "radio" && s.station !== null && useLiveSubtitles.getState().state.active)),
+    zenOpen: zenOpen && ((s.mediaKind === "podcast" && s.episode !== null) || (s.mediaKind === "radio" && s.station !== null && isLiveAsrActive(useLiveSubtitles.getState().state))),
     nowPlayingOpen: zenOpen ? false : s.nowPlayingOpen, settingsOpen: zenOpen ? false : s.settingsOpen,
   })),
   setSleepTimer: async (minutes) => {
@@ -1002,17 +1003,25 @@ export const useRadio = create<RadioState>((set, get) => ({
   startRadioRecording: async (mode = "now", preRollSecs = 0) => {
     const s = get();
     if (s.mediaKind !== "radio" || !s.station || s.sessionId <= 0) return;
+    const mySessionId = s.sessionId, myPlaySeq = playSeq;
+    const wasPaused = s.playState === "paused";
     const { volume, muted } = s;
     useLiveSubtitles.getState().setVolume(volume, muted);
-    const st = await useRecording.getState().startRecording(s.sessionId, mode, preRollSecs);
-    if (st?.temporaryLive && get().sessionId === s.sessionId) {
+    const st = await useRecording.getState().startRecording(mySessionId, mode, preRollSecs);
+    if (st?.temporaryLive) {
+      if (get().sessionId !== mySessionId || playSeq !== myPlaySeq || get().mediaKind !== "radio") return;
+      // Phase 2 of two-phase takeover: stop WebView FIRST (avoiding dual audio), then release Go hold
+      // while preserving whether the user was paused or playing.
       liveEngineOwnsRadio = true;
       player.stop();
       set({ sourceId: 1 });
       try {
-        const snap = await Service.getLiveSubtitleSnapshot?.();
+        const confirmed = await Service.confirmLiveTakeover?.(mySessionId, wasPaused);
+        if (confirmed) useLiveSubtitles.getState().applyStateEvent(confirmed);
+      } catch {
+        const snap = await Service.getLiveSubtitleSnapshot?.().catch(() => null);
         if (snap) useLiveSubtitles.getState().applySnapshot(snap);
-      } catch { /* snapshot will follow via event */ }
+      }
     }
   },
   stopRadioRecording: async () => {
@@ -1080,6 +1089,7 @@ export const useRadio = create<RadioState>((set, get) => ({
     let prevLiveActive = false, prevLiveState = "", prevOverflowNotice = 0;
     useLiveSubtitles.subscribe((live) => {
       const st = live.state;
+      if (st.pendingTakeover) return;
       if (live.overflowNoticeAt > 0 && live.overflowNoticeAt !== prevOverflowNotice) {
         prevOverflowNotice = live.overflowNoticeAt;
         if (!isLiveAsrActive(st) && st.active) {
@@ -1291,7 +1301,8 @@ export const useRadio = create<RadioState>((set, get) => ({
     } catch (e) { console.error("getStatus failed", e); notifyError(e); }
 
     const activeSource = get().source;
-    if (isPodcastSource(activeSource)) loadPodcastSource(activeSource, true);
+    if (activeSource === "recordings") void useRecording.getState().loadRecordings();
+    else if (isPodcastSource(activeSource)) loadPodcastSource(activeSource, true);
     else void get().refresh();
   },
 }));

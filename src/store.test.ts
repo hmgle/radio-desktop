@@ -77,12 +77,13 @@ vi.mock("./mygo", () => ({
     setLiveASREnabled: vi.fn(),
     seekLivePlaybackByMs: vi.fn(),
     seekLivePlaybackToMs: vi.fn(),
+    confirmLiveTakeover: vi.fn(),
     stopLiveSubtitlePlayback: vi.fn().mockResolvedValue(undefined),
     setLiveSubtitleVolume: vi.fn().mockResolvedValue(undefined),
     toggleLiveSubtitlePause: vi.fn(),
     jumpLiveSubtitleToLive: vi.fn(),
     getRecordingState: vi.fn().mockResolvedValue(null),
-    recoverRecordings: vi.fn().mockResolvedValue([]),
+    recoverRecordings: vi.fn().mockResolvedValue({ recovered: [], failedCount: 0 }),
     startRadioRecording: vi.fn(),
     stopRadioRecording: vi.fn(),
     saveRadioClip: vi.fn(),
@@ -1879,5 +1880,48 @@ describe("podcast progress persistence and playback intent races", () => {
     expect(player.play).toHaveBeenCalledTimes(1);
     expect(useSettings.getState().value.timeshiftEnabled).toBe(true);
     expect(useRadio.getState().playState).toBe("connecting");
+  });
+
+  it("performs two-phase paused takeover without dual audio and blocks Zen Mode during pure timeshift", async () => {
+    const { Service } = await import("./mygo");
+    const { player } = await import("./player");
+    const { useRadio } = await import("./store");
+    const { defaultSettings, useSettings } = await import("./settings");
+    const { EMPTY_LIVE_STATE } = await import("./stores/liveSubtitles");
+
+    vi.mocked(Service.getStatus).mockResolvedValue({
+      volume: 80, lastSource: "all", lastStationUUID: "", lastMediaKind: "radio",
+      lastEpisodeId: "", podcastSpeed: 1, lastSyncAt: 0, catalogSize: 0, syncing: false,
+    });
+    vi.mocked(Service.search).mockResolvedValue({ items: [], total: 0 });
+    vi.mocked(Service.reportPlaybackState).mockResolvedValue(undefined);
+    vi.mocked(Service.getSettings).mockResolvedValue({ ...defaultSettings, timeshiftEnabled: false, liveSubtitleEnabled: false });
+
+    await useRadio.getState().init();
+    const st = { stationuuid: "st-rec", name: "Rec Radio", url: "https://example.test/live.mp3", url_resolved: "https://example.test/live.mp3", homepage: "", favicon: "", country: "", countrycode: "", state: "", language: "", languagecodes: "", tags: "", tagsList: [] as string[], codec: "MP3", bitrate: 128, hls: 0, votes: 0, clickcount: 0, favorite: false, custom: false, inactive: false };
+    useRadio.setState({ mediaKind: "radio", station: st, sessionId: 91, sourceId: 0, playState: "paused" });
+    useSettings.setState({ value: { ...defaultSettings, timeshiftEnabled: false, liveSubtitleEnabled: false }, ready: true });
+
+    const callOrder: string[] = [];
+    vi.mocked(player.stop).mockImplementation(() => { callOrder.push("webview-stop"); });
+    vi.mocked(Service.startRadioRecording).mockResolvedValueOnce({
+      revision: 1, active: true, status: "recording", sessionId: 91,
+      stationUuid: "st-rec", stationName: "Rec Radio", durationMs: 0, bytes: 0, temporaryLive: true,
+    });
+    vi.mocked(Service.confirmLiveTakeover).mockImplementationOnce(async (sid, paused) => {
+      callOrder.push(`confirm:${sid}:${paused}`);
+      return {
+        ...EMPTY_LIVE_STATE, revision: 2, sessionId: sid, active: true, asrEnabled: false, timeshiftEnabled: true,
+        pendingTakeover: false, state: paused ? "paused" : "playing", targetDelayMs: 2000,
+      };
+    });
+
+    await useRadio.getState().startRadioRecording("now", 0);
+    expect(callOrder).toEqual(["webview-stop", "confirm:91:true"]);
+    expect(useRadio.getState().playState).toBe("paused");
+
+    // P2-8: Pure timeshift (asrEnabled=false) must NOT open empty Zen Mode.
+    useRadio.getState().openZen(true);
+    expect(useRadio.getState().zenOpen).toBe(false);
   });
 });

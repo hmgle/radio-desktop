@@ -175,6 +175,32 @@ it("exposes recording menu with pre-roll, playback point, clip action, and activ
   fireEvent.click(screen.getByRole("button", { name: "Stop recording" }));
   expect(stopRadioRecording).toHaveBeenCalledOnce();
 
+  // Verify exact pre-roll and clip thresholds (P2-2): with 30s buffered and rewound to oldestMs (0s heard),
+  // 60s pre-roll is hidden and 30s clip is disabled.
+  act(() => {
+    useRecording.setState({ state: EMPTY_RECORDING_STATE });
+    useLiveSubtitles.setState({
+      state: {
+        ...EMPTY_LIVE_STATE,
+        revision: 4,
+        sessionId: 12,
+        active: true,
+        asrEnabled: false,
+        timeshiftEnabled: true,
+        state: "playing",
+        targetDelayMs: 2000,
+        oldestMs: 10_000,
+        writtenMs: 40_000, // 30s buffered
+        positionMs: 10_000, // 0s heard before current position
+        lagMs: 30_000,
+      },
+    });
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Recording options" }));
+  expect(screen.queryByRole("menuitem", { name: "Record from 60s ago" })).toBeNull();
+  expect(screen.getByRole("menuitem", { name: "Record from 30s ago" })).toBeTruthy();
+  expect((screen.getByRole("menuitem", { name: "Save last 30s clip" }) as HTMLButtonElement).disabled).toBe(true);
+
   useLiveSubtitles.setState({ state: EMPTY_LIVE_STATE });
   useRecording.setState({ state: EMPTY_RECORDING_STATE });
 });

@@ -14,6 +14,7 @@ let trackedCueKeySet = new Set<string>();
 let trackedTranslationsRef: Record<string, string> | null = null;
 let trackedTranslationCount = 0;
 let listenersBound = false;
+let asrToggleOpSeq = 0;
 
 const nowMs = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
 
@@ -265,8 +266,13 @@ export const useLiveSubtitles = create<LiveSubtitlesStore>((set, get) => ({
   setASREnabled: async (enabled) => {
     const sid = get().state.sessionId || get().expectedSessionId;
     if (sid <= 0) return;
+    const opSeq = ++asrToggleOpSeq;
     const st = await Service.setLiveASREnabled(sid, enabled);
-    if (!enabled) set({ cues: [], translations: {}, translationPackId: "" });
+    const cur = get();
+    if (opSeq !== asrToggleOpSeq) return;
+    const activeSid = cur.state.sessionId || cur.expectedSessionId;
+    if (activeSid > 0 && activeSid !== sid) return;
+    if (!enabled && !st.asrEnabled) set({ cues: [], translations: {}, translationPackId: "" });
     get().applyStateEvent(st);
   },
 

@@ -3,7 +3,7 @@ import { currentWindow } from "mygo-runtime";
 import { useLocale } from "./i18n";
 import { isPodcastSource, useRadio } from "./store";
 import { useSettings } from "./settings";
-import { useLiveSubtitles } from "./stores/liveSubtitles";
+import { isLiveAsrActive, useLiveSubtitles } from "./stores/liveSubtitles";
 import { player } from "./player";
 import { Sidebar } from "./components/Sidebar";
 import { FilterBar } from "./components/FilterBar";
@@ -84,7 +84,7 @@ export default function App() {
       const subKey = !interactive && !st.settingsOpen && noMods && !e.shiftKey;
       const podcastSubtitles = hasPod && !st.podcastEphemeral && subKey && (key === "c" || key === "z");
       const liveRadioSubtitles =
-        st.mediaKind === "radio" && st.station !== null && subKey && (key === "c" || (key === "z" && useLiveSubtitles.getState().state.active));
+        st.mediaKind === "radio" && st.station !== null && subKey && (key === "c" || (key === "z" && isLiveAsrActive(useLiveSubtitles.getState().state)));
       const navigation = command && [",", "n", "l", "f"].includes(key);
       const closeSettings = e.key === "Escape" && st.settingsOpen;
       const togglePlayback = e.code === "Space" && !interactive && !st.settingsOpen;
