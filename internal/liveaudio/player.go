@@ -36,16 +36,19 @@ func (b *mygoAudioBackend) Close()                  { b.p.Close() }
 type PlayerState struct {
 	Buffering, Playing, Paused, Closed bool
 	BufferedMs, TargetDelayMs          int64
+	OldestFrame, OldestMs              int64
 	PlaybackFrame, PlaybackMs          int64
-	WrittenFrame, LagMs                int64
+	WrittenFrame, WrittenMs, LagMs     int64
 	OverflowCount                      uint64
 }
 
 type DelayedPlayer struct {
-	ring       *SharedRing
-	tuning     Tuning
-	newBackend func(audio.Decoder) PlaybackBackend
-	onOverflow func(oldestFrame, newCursor int64)
+	ring                 *SharedRing
+	tuning               Tuning
+	newBackend           func(audio.Decoder) PlaybackBackend
+	onOverflow           func(oldestFrame, newCursor int64)
+	overflowToOldest     bool
+	overflowOldestMargin int64
 
 	mu                         sync.Mutex
 	decoder                    *RingDecoder
@@ -54,6 +57,7 @@ type DelayedPlayer struct {
 	volume                     float64
 	muted                      bool
 	originFrame, lastRingFrame int64
+	totalOverflowCount         uint64
 }
 
 type PlayerOption func(*DelayedPlayer)
@@ -84,6 +88,12 @@ func WithInitialVolume(vol float64, muted bool) PlayerOption {
 func WithInitialPaused(paused bool) PlayerOption {
 	return func(p *DelayedPlayer) { p.paused = paused }
 }
+func WithOverflowToOldest(marginFrames int64) PlayerOption {
+	return func(p *DelayedPlayer) {
+		p.overflowToOldest = true
+		p.overflowOldestMargin = max(int64(0), marginFrames)
+	}
+}
 
 func (p *DelayedPlayer) effectiveVolumeLocked() float64 {
 	if p.muted {
@@ -92,21 +102,40 @@ func (p *DelayedPlayer) effectiveVolumeLocked() float64 {
 	return p.volume
 }
 
-func (p *DelayedPlayer) startBackendLocked(startFrame, delayFrames int64) {
-	dec := NewRingDecoder(p.ring, startFrame, delayFrames, p.onOverflow)
+func (p *DelayedPlayer) startBackendLocked(startFrame, delayFrames int64, playNow, fadeIn bool) {
+	opts := RingDecoderOptions{
+		OverflowToOldest:     p.overflowToOldest,
+		OverflowOldestMargin: p.overflowOldestMargin,
+	}
+	if fadeIn {
+		opts.FadeInFrames = seekFadeSamples
+	}
+	dec := NewRingDecoderWithOptions(p.ring, startFrame, delayFrames, p.onOverflow, opts)
 	b := p.newBackend(dec)
 	b.SetVolume(p.effectiveVolumeLocked())
-	b.Play()
+	if playNow {
+		b.Play()
+	}
 	p.decoder, p.backend, p.originFrame, p.lastRingFrame, p.started = dec, b, startFrame, startFrame, true
 }
 
 func closeBackend(dec *RingDecoder, b PlaybackBackend) {
+	if b != nil {
+		b.SetVolume(0)
+		b.Pause()
+	}
 	if dec != nil {
 		_ = dec.Close()
 	}
 	if b != nil {
 		b.Close()
 	}
+}
+
+func (p *DelayedPlayer) SetTargetDelaySecs(secs int) {
+	p.mu.Lock()
+	p.tuning.DelaySecs = ClampPlaybackDelaySecs(secs)
+	p.mu.Unlock()
 }
 
 func (p *DelayedPlayer) SetVolume(vol float64, muted bool) {
@@ -121,15 +150,15 @@ func (p *DelayedPlayer) SetVolume(vol float64, muted bool) {
 
 func (p *DelayedPlayer) Poll() PlayerState {
 	snap := p.ring.Snapshot()
-	targetDelayFrames := p.tuning.DelayFrames()
 	p.mu.Lock()
+	targetDelayFrames := p.tuning.DelayFrames()
 	if !p.closed && !p.started && !p.paused &&
 		(snap.WrittenFrames >= targetDelayFrames || (snap.EOF && snap.WrittenFrames > 0)) {
 		startFrame := snap.OldestFrame
 		if snap.WrittenFrames >= targetDelayFrames {
 			startFrame = max(snap.OldestFrame, snap.WrittenFrames-targetDelayFrames)
 		}
-		p.startBackendLocked(startFrame, targetDelayFrames)
+		p.startBackendLocked(startFrame, targetDelayFrames, true, false)
 	}
 	st := p.stateLocked(snap)
 	p.mu.Unlock()
@@ -157,23 +186,73 @@ func (p *DelayedPlayer) setPaused(pause bool) {
 func (p *DelayedPlayer) Pause()  { p.setPaused(true) }
 func (p *DelayedPlayer) Resume() { p.setPaused(false) }
 
+func (p *DelayedPlayer) seekLocked(snap RingSnapshot, targetFrame int64, resumeIfPaused bool) (oldDec *RingDecoder, oldBackend PlaybackBackend, st PlayerState, err error) {
+	if p.closed {
+		return nil, nil, PlayerState{Closed: true}, errors.New("liveaudio: player closed")
+	}
+	targetDelayFrames := p.tuning.DelayFrames()
+	liveTarget := max(snap.OldestFrame, snap.WrittenFrames-targetDelayFrames)
+	target := min(liveTarget, max(snap.OldestFrame, targetFrame))
+	if resumeIfPaused {
+		p.paused = false
+	}
+	oldDec, oldBackend = p.decoder, p.backend
+	if oldDec != nil {
+		p.totalOverflowCount += oldDec.OverflowCount()
+	}
+	if p.started || snap.WrittenFrames > 0 {
+		if oldBackend != nil {
+			oldBackend.SetVolume(0)
+			oldBackend.Pause()
+		}
+		p.startBackendLocked(target, targetDelayFrames, !p.paused, true)
+	}
+	st = p.stateLocked(snap)
+	return oldDec, oldBackend, st, nil
+}
+
+func (p *DelayedPlayer) SeekToFrame(targetFrame int64) (PlayerState, error) {
+	snap := p.ring.Snapshot()
+	p.mu.Lock()
+	oldDec, oldBackend, st, err := p.seekLocked(snap, targetFrame, false)
+	p.mu.Unlock()
+	closeBackend(oldDec, oldBackend)
+	return st, err
+}
+
+func (p *DelayedPlayer) SeekByMs(deltaMs int64) (PlayerState, error) {
+	snap := p.ring.Snapshot()
+	p.mu.Lock()
+	cur := p.stateLocked(snap)
+	baseFrame := cur.PlaybackFrame
+	if !p.started {
+		baseFrame = max(snap.OldestFrame, snap.WrittenFrames-p.tuning.DelayFrames())
+	}
+	targetFrame := baseFrame + MsToFrames(deltaMs)
+	oldDec, oldBackend, st, err := p.seekLocked(snap, targetFrame, false)
+	p.mu.Unlock()
+	closeBackend(oldDec, oldBackend)
+	return st, err
+}
+
 func (p *DelayedPlayer) JumpToLive() error {
 	snap := p.ring.Snapshot()
+	p.mu.Lock()
 	targetDelayFrames := p.tuning.DelayFrames()
 	target := max(snap.OldestFrame, snap.WrittenFrames-targetDelayFrames)
-	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
 		return errors.New("liveaudio: player closed")
 	}
-	oldDec, oldBackend := p.decoder, p.backend
-	p.paused = false
-	if p.started {
-		p.startBackendLocked(target, targetDelayFrames)
+	if !p.started {
+		p.paused = false
+		p.mu.Unlock()
+		return nil
 	}
+	oldDec, oldBackend, _, err := p.seekLocked(snap, target, true)
 	p.mu.Unlock()
 	closeBackend(oldDec, oldBackend)
-	return nil
+	return err
 }
 
 func (p *DelayedPlayer) Close() {
@@ -193,7 +272,9 @@ func (p *DelayedPlayer) stateLocked(snap RingSnapshot) PlayerState {
 	targetMs := FramesToMs(p.tuning.DelayFrames())
 	st := PlayerState{
 		Buffering: !p.started && !p.closed && !p.paused, Playing: p.started && !p.paused && !p.closed,
-		Paused: p.paused && !p.closed, Closed: p.closed, TargetDelayMs: targetMs, WrittenFrame: snap.WrittenFrames,
+		Paused: p.paused && !p.closed, Closed: p.closed, TargetDelayMs: targetMs,
+		OldestFrame: snap.OldestFrame, OldestMs: FramesToMs(snap.OldestFrame),
+		WrittenFrame: snap.WrittenFrames, WrittenMs: FramesToMs(snap.WrittenFrames),
 	}
 	if !p.started {
 		st.BufferedMs, st.LagMs = min(targetMs, FramesToMs(snap.WrittenFrames)), FramesToMs(snap.WrittenFrames)
@@ -203,7 +284,9 @@ func (p *DelayedPlayer) stateLocked(snap RingSnapshot) PlayerState {
 	if p.decoder != nil && p.backend != nil {
 		decFrame := int64(p.backend.Position().Seconds() * float64(PlaybackRate))
 		p.lastRingFrame = max(p.lastRingFrame, min(snap.WrittenFrames, p.decoder.RingFrameForDecoderFrame(decFrame)))
-		st.OverflowCount = p.decoder.OverflowCount()
+		st.OverflowCount = p.totalOverflowCount + p.decoder.OverflowCount()
+	} else {
+		st.OverflowCount = p.totalOverflowCount
 	}
 	st.PlaybackFrame, st.PlaybackMs = p.lastRingFrame, FramesToMs(p.lastRingFrame)
 	st.LagMs = FramesToMs(snap.WrittenFrames - p.lastRingFrame)

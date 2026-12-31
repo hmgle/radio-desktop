@@ -172,7 +172,9 @@ func StartNativeMP3Ingest(parent context.Context, cfg NativeMP3Config) (*NativeM
 			}
 			return true
 		})
-		if ctx.Err() != nil {
+		if ing.graceful.Load() {
+			ring.Finish("")
+		} else if ctx.Err() != nil {
 			ring.Cancel()
 		} else if readErr != nil {
 			ring.Finish(readErr.Error())

@@ -11,6 +11,7 @@ const (
 	decoderReadWait     = 20 * time.Millisecond
 	maxTimelineAnchors  = 128
 	underrunFadeSamples = 256
+	seekFadeSamples     = 240 // ~5ms fade-in on seek/jump transitions
 )
 
 type timelineAnchor struct {
@@ -19,23 +20,42 @@ type timelineAnchor struct {
 }
 
 type RingDecoder struct {
-	ring        *SharedRing
-	delayFrames int64
-	onOverflow  func(oldestFrame, newCursor int64)
+	ring                 *SharedRing
+	delayFrames          int64
+	overflowToOldest     bool
+	overflowOldestMargin int64
+	onOverflow           func(oldestFrame, newCursor int64)
 
 	mu                        sync.Mutex
 	ringCursor, decoderFrames int64
 	closed, underrun          bool
+	fadeInTotal               int
+	fadeInDone                int
 	overflowCount             uint64
 	lastL, lastR              float32
 	anchors                   []timelineAnchor
 }
 
+type RingDecoderOptions struct {
+	FadeInFrames         int
+	OverflowToOldest     bool
+	OverflowOldestMargin int64
+}
+
 func NewRingDecoder(ring *SharedRing, startFrame, delayFrames int64, onOverflow func(oldestFrame, newCursor int64)) *RingDecoder {
+	return NewRingDecoderWithOptions(ring, startFrame, delayFrames, onOverflow, RingDecoderOptions{})
+}
+
+func NewRingDecoderWithOptions(ring *SharedRing, startFrame, delayFrames int64, onOverflow func(oldestFrame, newCursor int64), opts RingDecoderOptions) *RingDecoder {
 	startFrame = max(int64(0), startFrame)
 	return &RingDecoder{
-		ring: ring, delayFrames: max(int64(0), delayFrames), onOverflow: onOverflow,
-		ringCursor: startFrame, anchors: []timelineAnchor{{ringFrame: startFrame}},
+		ring: ring, delayFrames: max(int64(0), delayFrames),
+		overflowToOldest:     opts.OverflowToOldest,
+		overflowOldestMargin: max(int64(0), opts.OverflowOldestMargin),
+		onOverflow:           onOverflow,
+		ringCursor:           startFrame,
+		fadeInTotal:          max(0, opts.FadeInFrames),
+		anchors:              []timelineAnchor{{ringFrame: startFrame}},
 	}
 }
 
@@ -139,6 +159,13 @@ func (d *RingDecoder) Read(buf []float32) (int, error) {
 					g := float32(i+1) / float32(fade)
 					buf[i*2], buf[i*2+1] = buf[i*2]*g, buf[i*2+1]*g
 				}
+			} else if d.fadeInDone < d.fadeInTotal {
+				rem := min(res.Frames, d.fadeInTotal-d.fadeInDone)
+				for i := range rem {
+					g := float32(d.fadeInDone+i+1) / float32(d.fadeInTotal)
+					buf[i*2], buf[i*2+1] = buf[i*2]*g, buf[i*2+1]*g
+				}
+				d.fadeInDone += rem
 			}
 			samples := res.Frames * PlaybackChannels
 			if samples >= 2 {
@@ -149,7 +176,11 @@ func (d *RingDecoder) Read(buf []float32) (int, error) {
 			d.mu.Unlock()
 			return samples, nil
 		case ReadOverflow:
-			target := max(res.OldestFrame, res.WrittenFrames-d.delayFrames)
+			liveTarget := max(res.OldestFrame, res.WrittenFrames-d.delayFrames)
+			target := liveTarget
+			if d.overflowToOldest {
+				target = min(liveTarget, res.OldestFrame+d.overflowOldestMargin)
+			}
 			d.ringCursor, d.overflowCount, d.underrun = target, d.overflowCount+1, false
 			d.appendAnchorLocked(target, false)
 			cb := d.onOverflow
