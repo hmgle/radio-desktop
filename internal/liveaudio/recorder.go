@@ -456,7 +456,7 @@ const (
 // commitUniqueFileWAL durably persists commit intent + content identity (size + SHA-256)
 // into partPath's manifest BEFORE committing srcPath, then uses kernel-enforced atomic
 // no-overwrite os.Link so an existing or concurrently created file at dest is NEVER overwritten
-// or deleted. Falls back to O_EXCL reservation + Rename only on filesystems lacking hard links.
+// or deleted. Returns any non-EEXIST link error directly while leaving srcPath/partPath and WAL intact.
 func commitUniqueFileWAL(srcPath, partPath, outputDir, stationName, ext string, now time.Time, tryCommit func() bool) (string, RecordingIdentity, error) {
 	if err := os.MkdirAll(outputDir, 0o755); err != nil {
 		return "", RecordingIdentity{}, err

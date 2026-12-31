@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.13.0 — 2026-12-31
+
+### 电台时移回听、电台录音与片段保存、专属录音库与 SQLite schema v10
+
+- **直播电台时移回听（回听前几句）**：
+  - 在「设置 → 播放与窗口」新增可选 **电台时移回听** 开关（默认关闭；关闭时日常听台继续使用系统 WebView 零额外常驻缓冲）及环形缓冲时长选项（`30 / 60 / 90 / 120 秒`，默认 `60 秒`，升级时自动兼容继承原直播暂停缓冲配置）。
+  - 开启后仅在收听电台期间按需建立 Go 音频引擎与环形内存缓冲（默认 `2 秒` 延迟），退出电台或切往播客时立即释放；底栏提供 `-15s`、`+15s`、`回到直播` 与落后时长徽标，支持暂停后回听、拖动定位、同步 ICY 曲目元数据，以及在不中断重连的前提下热开启/热关闭直播实时字幕。
+  - 纯 MP3 流内置原生纯 Go 解码无需 FFmpeg；AAC/HLS/Opus 等需 FFmpeg 的流在缺少 FFmpeg 时自动友好回退至系统 WebView 实时播放并给出提示。
+- **电台节目录音、预录回溯与 30 秒片段保存**：
+  - 播放栏新增录音按钮与下拉菜单：支持一键**从现在开始录音**；启用时移时额外支持**从 15/30/60 秒前开始录音**、**从当前收听位置开始录音**，以及按实际已收听缓冲动态显示的**保存刚听到的最多 30 秒片段**。
+  - 即使未开启全局电台时移，点击录音也会通过两阶段无声预热在本次会话内临时接管至 Go 音频引擎并自动保持暂停/播放意图，绝不修改全局时移设置，也不会产生双轨播放；预热失败或取消时无痕回退，不影响原 WebView 播放与系统媒体状态。
+  - 检测到可用 FFmpeg AAC 编码器时默认录制为分段式 `.m4a`（AAC-LC 128 kbps，2 秒分段刷新，结束时快速封装为 `faststart` 并校验可解码音频），无 FFmpeg 时自动无缝降级为纯 Go `.wav`；支持录制期间防系统休眠、单次最长 4 小时上限、512 MiB 剩余空间保护、30 秒内短暂断流自动重连续录并标记缺口、以及应用退出时的有界封包。
+  - 所有录音写入隔离的 `.radio-desktop-staging/` 暂存目录，采用先写 WAL 提交清单（含目标路径、文件大小与 SHA-256 指纹）再通过内核原子无覆盖 `os.Link` 提交的崩溃安全机制；启动时自动恢复异常中断的录音与未完成入库的已提交文件，严格保护第三方文件并拒绝符号链接与替换文件。
+- **专属「电台录音」视图与数据库 schema v10**：
+  - 侧栏「电台」下新增 **电台录音** 入口，底层复用 `local_audio_items` 并升级 SQLite 至 **schema v10**（新增 `origin` 区分电台录音与手动导入的本地音频，新增 `managed` 标记应用托管所有权），不污染「本地音频」列表，也不参与播客离线下载的自动清理。
+  - 电台录音完整复用续播进度、倍速、书签、离线语音转写与离线双语字幕；移除录音支持「仅从列表移除」与「删除文件（二次确认）」，物理删除前严格核对 `managed` 归属、常规文件身份、大小与修改时间，被重新定位或外部替换的文件绝不误删。
+  - 「设置 → 存储」新增自定义 **电台录音保存目录** 配置（默认 `Music/Radio Desktop/Recordings`），同步更新中英文界面文案与用户/开发文档。
+
+**Summary** — Adds opt-in **live radio timeshift/rewind** (disabled by default, configurable `30/60/90/120 s` memory ring allocated only during radio playback, `2 s` target delay, `-15s`/`+15s`/Back-to-live controls, hot-toggling live ASR without reconnecting, and automatic WebView fallback when FFmpeg is absent for non-MP3 streams), **live radio recording & quick clips** (record from now, pre-roll `15/30/60 s` or current listen position, save up to the last `30 s` heard, two-phase temporary Go takeover when timeshift is off without changing global settings, crash-safe fragmented `.m4a` AAC-LC 128 kbps via FFmpeg with pure-Go `.wav` fallback, WAL-first SHA-256 verified atomic `os.Link` commit, bounded shutdown finalization, and isolated `.radio-desktop-staging/` startup recovery), and a dedicated **Recordings** sidebar view backed by SQLite **schema v10** (`origin` + `managed` file-ownership guard, isolated from imported Local Audio and podcast storage cleanup, reusing playback progress, bookmarks, on-device transcription, and offline bilingual translation).
+
+### 升级前请注意
+
+- **数据库单向升级（schema v10）**：首次启动 `0.13.0` 会自动将 `radio.db` 升级至 **schema v10**（为 `local_audio_items` 新增 `origin` 来源字段与 `managed` 托管归属字段）。**旧版 Radio Desktop（`0.12.2` / schema v8 及更早版本）将拒绝打开已升级的 v10 数据库**。如需保留回退能力，请在升级前完全退出应用，并按[备份说明](https://github.com/hmgle/radio-desktop/blob/v0.13.0/docs/user-guide.zh-CN.md)备份整个数据目录。
+- **录音目录文件系统要求**：为确保内核级原子无覆盖提交，录音保存目录需位于支持硬链接的本地文件系统（常见 Linux ext4/btrfs/xfs、macOS APFS、Windows NTFS 均支持）；不支持硬链接的卷（如部分 FAT32/exFAT 外接盘）在提交时会安全报错并保留原始暂存文件，建议将录音目录设为本机硬盘目录。
+
+**Before upgrading** — First launch of `0.13.0` automatically migrates `radio.db` to **schema v10** (adding `origin` and `managed` columns to `local_audio_items`). This is a **one-way upgrade**: earlier versions (`0.12.2` / schema v8 and older) refuse to open an upgraded schema v10 database. Quit the app and [back up the entire data directory](https://github.com/hmgle/radio-desktop/blob/v0.13.0/docs/user-guide.md) beforehand to preserve downgrade capability. For kernel-enforced atomic no-overwrite commits, keep the recordings folder on a local filesystem that supports hard links (APFS, NTFS, ext4/btrfs/xfs).
+
+### 验证范围
+
+- 本地完成 Go 格式化、`CGO_ENABLED=0 go vet ./...`、`go tool mygo vet .`、Linux 侧 `darwin/arm64`、`darwin/amd64`、`windows/amd64` 跨平台编译及 `GOOS=windows`/`darwin` `go test -exec=true ./...` 校验、全量 Go 单元测试（含 `RADIO_AUDIO_TEST=1`、一致性校验以及 `CGO_ENABLED=1 go test -race ./internal/liveaudio ./internal/app` 竞态与故障注入回归）、Rust 翻译 Worker 测试（`--locked` portable 与 SIMD）、生成代码（`country_names_gen.go`、`src/mygo.ts`、`src/locales.ts`、`locales/catalog_gen.go`）与第三方许可声明校验、发布元数据与说明提取校验（`tools/release`），以及前端 `bun run lint`（0 warning）、`bun run typecheck`、`bun run test`（47 个测试文件、483 项测试）与 `bun run build:web`；四平台（Linux x86_64、macOS arm64/amd64、Windows x64）打包与发布产物由 GitHub Actions `Release draft` 执行，Linux 桌面冒烟测试由 `Desktop smoke test` 执行。Windows 本地控制传输暂未实现，Windows 安装程序未签名，macOS 未配置 Developer ID 签名与公证，实机桌面环境下的长时录音、电台时移试听体感与跨版本应用内更新仍建议升级后实机确认。
+
 ## 0.12.2 — 2026-12-30
 
 ### 修复单集详情与沉浸模式字幕「恢复跟随」失效与按钮跳动
