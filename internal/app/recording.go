@@ -30,11 +30,12 @@ const (
 )
 
 var (
-	EventRecordingState    = mygo.NewEvent[RecordingState]("recordingState")
-	ErrRecordingActive     = errors.New("radio:recordingAlreadyActive")
-	ErrRecordingInactive   = errors.New("radio:recordingNotActive")
-	ErrRecordingNoRadio    = errors.New("radio:noPlayableURL")
-	ErrRecordingNotManaged = errors.New("radio:recordingNotManaged")
+	EventRecordingState        = mygo.NewEvent[RecordingState]("recordingState")
+	ErrRecordingActive         = errors.New("radio:recordingAlreadyActive")
+	ErrRecordingInactive       = errors.New("radio:recordingNotActive")
+	ErrRecordingNoRadio        = errors.New("radio:noPlayableURL")
+	ErrRecordingNotManaged     = errors.New("radio:recordingNotManaged")
+	ErrRecordingSavedUnindexed = errors.New("radio:recordingSavedUnindexed")
 )
 
 type RecordingState struct {
@@ -53,6 +54,7 @@ type RecordingState struct {
 	LastItemID    string `json:"lastItemId,omitempty"`
 	LastPath      string `json:"lastPath,omitempty"`
 	TemporaryLive bool   `json:"temporaryLive,omitempty"`
+	TakeoverRunID uint64 `json:"takeoverRunId,omitempty"`
 }
 
 type RecordingResult struct {
@@ -71,14 +73,15 @@ type RecordingRecoveryResult struct {
 }
 
 type recordingTask struct {
-	gen         uint64
-	sessionID   uint64
-	stationName string
-	tookOver    bool
-	cancelStart context.CancelFunc
-	stopping    atomic.Bool
-	done        chan struct{}
-	doneOnce    sync.Once
+	gen           uint64
+	sessionID     uint64
+	stationName   string
+	tookOver      bool
+	takeoverRunID uint64
+	cancelStart   context.CancelFunc
+	stopping      atomic.Bool
+	done          chan struct{}
+	doneOnce      sync.Once
 
 	mu         sync.Mutex
 	rec        *liveaudio.LiveRecorder
@@ -94,6 +97,10 @@ func (t *recordingTask) finishDone() {
 }
 
 func (t *recordingTask) requestStop() {
+	t.requestStopWithDeadline(time.Time{})
+}
+
+func (t *recordingTask) requestStopWithDeadline(deadline time.Time) {
 	t.stopping.Store(true)
 	if t.cancelStart != nil {
 		t.cancelStart()
@@ -102,7 +109,11 @@ func (t *recordingTask) requestStop() {
 	rec := t.rec
 	t.mu.Unlock()
 	if rec != nil {
-		rec.RequestStop()
+		if !deadline.IsZero() {
+			rec.RequestStopWithDeadline(deadline)
+		} else {
+			rec.RequestStop()
+		}
 	}
 }
 
@@ -356,7 +367,11 @@ func (rc *recordingController) stopForShutdown(timeout time.Duration) {
 	if task == nil {
 		return
 	}
-	task.requestStop()
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
+	task.requestStopWithDeadline(deadline)
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
@@ -367,7 +382,7 @@ func (rc *recordingController) stopForShutdown(timeout time.Duration) {
 		task.forceTerminateKeepPart()
 		select {
 		case <-task.done:
-		case <-time.After(1 * time.Second):
+		case <-time.After(300 * time.Millisecond):
 		}
 	}
 }
@@ -517,15 +532,15 @@ func (rc *recordingController) start(expectedSessionID uint64, mode string, preR
 		st := rc.state
 		rc.emitStateLocked()
 		rc.mu.Unlock()
+		// Clean up only the unconfirmed pending takeover session BEFORE closing task.done
+		// without touching WebView playback state, Now Playing, or re-entering stopRecordingForSession.
+		if task.tookOver {
+			ctrl.abortPendingTakeover(targetSID, task.takeoverRunID)
+		}
 		task.mu.Lock()
 		task.resultErr = err
 		task.mu.Unlock()
 		task.finishDone()
-		// Clean up temporary Go live session AFTER detaching rc.task and closing task.done
-		// so StopLiveSubtitlePlayback cannot re-enter stopRecordingForSession and self-wait.
-		if task.tookOver {
-			_ = rc.svc.StopLiveSubtitlePlayback(targetSID)
-		}
 		rc.notifyPower()
 		return st, err
 	}
@@ -535,15 +550,17 @@ func (rc *recordingController) start(expectedSessionID uint64, mode string, preR
 	// Decision D1 (Two-phase takeover): if Go engine is not active, pre-warm Go ingest with
 	// HoldOutput=true so WebView keeps playing uninterrupted until PCM + writer are both ready.
 	if !liveActive {
-		if _, err := ctrl.startValidated(targetSID, LiveStartOptions{
+		_, runID, err := ctrl.startValidatedWithRunID(targetSID, LiveStartOptions{
 			ASREnabled:       false,
 			TimeshiftEnabled: true,
 			HoldOutput:       true,
 			StartCandidate:   curCandidate,
-		}); err != nil {
+		})
+		if err != nil {
 			return failStart(err, nil)
 		}
 		task.tookOver = true
+		task.takeoverRunID = runID
 		mode = "now"
 		preRollSecs = 0
 	}
@@ -585,38 +602,9 @@ func (rc *recordingController) start(expectedSessionID uint64, mode string, preR
 		return failStart(context.Canceled, nil)
 	}
 
-	dir := rc.svc.effectiveRecordingDir()
-	ffmpegPath := rc.svc.speechConfig().ResolvedFFmpegPath()
-	metaTitle := stationName
-	if meta, ok := ring.MetaAtFrame(ring.WrittenFrames()); ok && strings.TrimSpace(meta.Title) != "" {
-		metaTitle = meta.Title
-	}
-	meta := liveaudio.AudioMetadata{
-		Title:       metaTitle,
-		StationName: stationName,
-		Comment:     "Recorded by Radio Desktop",
-	}
-
-	openWriter := rc.writerFn
-	if openWriter == nil {
-		openWriter = liveaudio.OpenRecordingWriter
-	}
-	writer, err := openWriter(startCtx, dir, stationName, ffmpegPath, meta, time.Now())
-	if err != nil {
-		return failStart(err, nil)
-	}
-
-	// Re-validate session & fetch latest ring in case a reconnect happened during openWriter().
-	if !isTaskStillValid() {
-		return failStart(context.Canceled, writer)
-	}
-	if _, _, _, latestRG, latestRing, latestPlayer, ok := ctrl.activeMediaHandle(targetSID); !ok || latestRing == nil {
-		return failStart(errors.New("radio:errorDisconnected"), writer)
-	} else {
-		ringGen, ring, player = latestRG, latestRing, latestPlayer
-	}
-
-	// Determine start/end frame bounds and immediately snapshot pre-roll from the latest ring.
+	// Anchor start/pre-roll snapshot IMMEDIATELY BEFORE openWriter() so FFmpeg startup/probe latency
+	// cannot drift "now", "preroll", or "playback" boundaries or lose pre-roll on reconnect.
+	startRingGen, startRing := ringGen, ring
 	snap := ring.Snapshot()
 	var startFrame, snapEnd int64
 	var preRoll []float32
@@ -638,6 +626,51 @@ func (rc *recordingController) start(expectedSessionID uint64, mode string, preR
 		startFrame, snapEnd = snap.WrittenFrames, snap.WrittenFrames
 	}
 
+	dir := rc.svc.effectiveRecordingDir()
+	ffmpegPath := rc.svc.speechConfig().ResolvedFFmpegPath()
+	metaTitle := stationName
+	if meta, ok := ring.MetaAtFrame(snap.WrittenFrames); ok && strings.TrimSpace(meta.Title) != "" {
+		metaTitle = meta.Title
+	}
+	meta := liveaudio.AudioMetadata{
+		Title:       metaTitle,
+		StationName: stationName,
+		Comment:     "Recorded by Radio Desktop",
+	}
+
+	openWriter := rc.writerFn
+	if openWriter == nil {
+		openWriter = liveaudio.OpenRecordingWriter
+	}
+	writer, err := openWriter(startCtx, dir, stationName, ffmpegPath, meta, time.Now())
+	if err != nil {
+		return failStart(err, nil)
+	}
+
+	// Re-validate session & check whether a reconnect swapped or is swapping rings during openWriter().
+	if !isTaskStillValid() {
+		return failStart(context.Canceled, writer)
+	}
+	_, _, _, latestRG, latestRing, _, ok := ctrl.activeMediaHandle(targetSID)
+	if !ok {
+		return failStart(errors.New("radio:errorDisconnected"), writer)
+	}
+
+	initialHadGap := false
+	if latestRing == nil {
+		// Reconnect is actively in progress right now: keep click-time startRing/preRoll and let
+		// LiveRecorder's reconnect grace loop + onLiveRingChanged attach the incoming ring seamlessly.
+		ringGen, ring = startRingGen, startRing
+		initialHadGap = true
+	} else if latestRG > startRingGen || latestRing != startRing {
+		// Reconnect already completed during openWriter(): keep our click-time preRoll snapshot intact,
+		// continue from the new ring's oldest available frame, and mark HadGap accurately.
+		ringGen, ring = latestRG, latestRing
+		startFrame = latestRing.OldestFrame()
+		snapEnd = startFrame
+		initialHadGap = true
+	}
+
 	rec, err := liveaudio.StartLiveRecorder(liveaudio.LiveRecorderConfig{
 		Writer:          writer,
 		OutputDir:       dir,
@@ -645,6 +678,7 @@ func (rc *recordingController) start(expectedSessionID uint64, mode string, preR
 		StartFrame:      startFrame,
 		SnapshotEnd:     snapEnd,
 		PreRollSnapshot: preRoll,
+		InitialHadGap:   initialHadGap,
 		DiskSpaceFunc:   rc.diskFn,
 		OnProgress: func(p liveaudio.RecorderProgress) {
 			rc.mu.Lock()
@@ -682,9 +716,13 @@ func (rc *recordingController) start(expectedSessionID uint64, mode string, preR
 		rec.AttachRing(newestRing)
 	}
 
-	// If a stop/shutdown raced right before rec was attached to task, immediately trigger stop now.
+	// If a stop/shutdown raced right before rec was attached to task, immediately trigger stop now
+	// and release any unconfirmed pending takeover so no held Go session can leak.
 	if task.stopping.Load() || rc.shuttingDown.Load() {
 		rec.RequestStop()
+		if task.tookOver {
+			ctrl.abortPendingTakeover(targetSID, task.takeoverRunID)
+		}
 		return rc.snapshot(), context.Canceled
 	}
 
@@ -699,8 +737,10 @@ func (rc *recordingController) start(expectedSessionID uint64, mode string, preR
 			StationUUID:   stationUUID,
 			StationName:   stationName,
 			Format:        writer.Format(),
-			DurationMs:    liveaudio.FramesToMs(int64(len(preRoll) / liveaudio.PlaybackChannels)),
+			DurationMs:    0, // updated from confirmed Writer.FramesWritten() via OnProgress
+			HadGap:        initialHadGap,
 			TemporaryLive: task.tookOver,
+			TakeoverRunID: task.takeoverRunID,
 		}
 		rc.emitStateLocked()
 	}
@@ -711,12 +751,21 @@ func (rc *recordingController) start(expectedSessionID uint64, mode string, preR
 }
 
 func (rc *recordingController) onRecorderFinished(task *recordingTask, res liveaudio.RecorderResult) {
+	// If recording used a temporary takeover that was never confirmed by the frontend, tear it down now.
+	if task.tookOver {
+		rc.svc.ensureLiveSubtitles().abortPendingTakeover(task.sessionID, task.takeoverRunID)
+	}
+
 	var savedItem *model.LocalAudioItem
+	warning := res.Warning
 	if res.Err == nil && res.File.Path != "" {
 		if item, err := rc.registerRecordingItem(res.File.Path, task.stationName); err == nil {
 			savedItem = item
 		} else {
 			log.Printf("register recording item (%s): %v", res.File.Path, err)
+			if warning == "" {
+				warning = ErrRecordingSavedUnindexed.Error()
+			}
 		}
 	}
 
@@ -729,7 +778,7 @@ func (rc *recordingController) onRecorderFinished(task *recordingTask, res livea
 		DurationMs: res.File.DurationMs,
 		SizeBytes:  res.File.SizeBytes,
 		HadGap:     res.HadGap,
-		Warning:    res.Warning,
+		Warning:    warning,
 	}
 	task.finishedOK = res.Err == nil
 	task.mu.Unlock()
@@ -746,7 +795,7 @@ func (rc *recordingController) onRecorderFinished(task *recordingTask, res livea
 				StationUUID: rc.state.StationUUID,
 				StationName: rc.state.StationName,
 				HadGap:      res.HadGap,
-				Warning:     res.Warning,
+				Warning:     warning,
 				Error:       res.Err.Error(),
 			}
 		} else {
@@ -764,7 +813,7 @@ func (rc *recordingController) onRecorderFinished(task *recordingTask, res livea
 				DurationMs:  res.File.DurationMs,
 				Bytes:       res.File.SizeBytes,
 				HadGap:      res.HadGap,
-				Warning:     res.Warning,
+				Warning:     warning,
 				LastItemID:  itemID,
 				LastPath:    res.File.Path,
 			}
@@ -791,10 +840,11 @@ func (rc *recordingController) stopMatchingSession(sessionID uint64, timeout tim
 	}
 	rc.mu.Unlock()
 
-	task.requestStop()
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
+	deadline := time.Now().Add(timeout)
+	task.requestStopWithDeadline(deadline)
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
@@ -803,7 +853,7 @@ func (rc *recordingController) stopMatchingSession(sessionID uint64, timeout tim
 		task.forceTerminateKeepPart()
 		select {
 		case <-task.done:
-		case <-time.After(1 * time.Second):
+		case <-time.After(300 * time.Millisecond):
 		}
 		return RecordingResult{}, liveaudio.ErrRecordingFinalizeSlow
 	}
@@ -818,7 +868,7 @@ func (rc *recordingController) saveClip(expectedSessionID uint64, durationSecs i
 	if durationSecs <= 0 {
 		durationSecs = liveaudio.DefaultClipSecs
 	}
-	durationSecs = min(liveaudio.MaxTimeshiftBufferSecs, max(5, durationSecs))
+	durationSecs = min(liveaudio.MaxTimeshiftBufferSecs, max(2, durationSecs))
 
 	ctrl := rc.svc.ensureLiveSubtitles()
 	_, _, stationName, _, ring, player, ok := ctrl.activeMediaHandle(expectedSessionID)
@@ -875,8 +925,10 @@ func (rc *recordingController) saveClip(expectedSessionID uint64, durationSecs i
 	}
 
 	item, regErr := rc.registerRecordingItem(fileInfo.Path, stationName)
+	warning := ""
 	if regErr != nil {
 		log.Printf("register clip item (%s): %v", fileInfo.Path, regErr)
+		warning = ErrRecordingSavedUnindexed.Error()
 	}
 	return RecordingResult{
 		Item:       item,
@@ -884,6 +936,7 @@ func (rc *recordingController) saveClip(expectedSessionID uint64, durationSecs i
 		Format:     fileInfo.Format,
 		DurationMs: fileInfo.DurationMs,
 		SizeBytes:  fileInfo.SizeBytes,
+		Warning:    warning,
 	}, nil
 }
 
@@ -903,10 +956,14 @@ func (rc *recordingController) recoverInterrupted() (RecordingRecoveryResult, er
 		return RecordingRecoveryResult{Recovered: []model.LocalAudioItem{}}, err
 	}
 	out := make([]model.LocalAudioItem, 0, len(rep.Recovered))
+	failedCount := len(rep.Failed)
 	for _, p := range rep.Recovered {
 		if item, rerr := rc.registerRecordingItem(p, ""); rerr == nil && item != nil {
 			out = append(out, *item)
+		} else {
+			log.Printf("register recovered recording (%s): %v", p, rerr)
+			failedCount++
 		}
 	}
-	return RecordingRecoveryResult{Recovered: out, FailedCount: len(rep.Failed)}, nil
+	return RecordingRecoveryResult{Recovered: out, FailedCount: failedCount}, nil
 }

@@ -1047,7 +1047,8 @@ func TestLiveTimeshiftPurePlaybackSeekHotToggleASRAndResourceLock(t *testing.T) 
 		t.Fatalf("seek while paused should stay paused at 8000ms, got %+v", seekedPaused)
 	}
 
-	// Hot-enable ASR on the same session: must NOT reopen ingest and must start feeding near live head (~18s), not 0s.
+	// Hot-enable ASR on the same session: must NOT reopen ingest and must start feeding
+	// from the listener's current playback frame (8s = 128,000 samples at 16kHz), not 0s and not skipping ahead of playback.
 	hotOn, err := svc.SetLiveASREnabled(info.SessionID, true)
 	if err != nil || !hotOn.ASREnabled {
 		t.Fatalf("SetLiveASREnabled(true): st=%+v err=%v", hotOn, err)
@@ -1058,9 +1059,8 @@ func TestLiveTimeshiftPurePlaybackSeekHotToggleASRAndResourceLock(t *testing.T) 
 		fs := firstFeedSample
 		feedMu.Unlock()
 		if fs > 0 {
-			// 18s at 16kHz = 288,000 samples (near live head, NOT 0).
-			if fs < 15*liveaudio.ASRRate {
-				t.Fatalf("hot-started ASR should start near live head, got startSample16k=%d", fs)
+			if fs < 7*liveaudio.ASRRate || fs > 9*liveaudio.ASRRate {
+				t.Fatalf("hot-started ASR should align with playback frame (~8s = 128000), got startSample16k=%d", fs)
 			}
 			break
 		}

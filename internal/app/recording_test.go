@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -430,7 +431,14 @@ func TestTwoPhaseTakeoverPreservesPausedStateAndValidSourceRecordings(t *testing
 	}
 
 	// Phase 2 of takeover with paused=true: Go engine lifts hold in PAUSED state, never auto-playing!
-	liveSt, err := svc.ConfirmLiveTakeover(info.SessionID, true)
+	if st.TakeoverRunID == 0 {
+		t.Fatalf("expected non-zero TakeoverRunID on temporary takeover, got %+v", st)
+	}
+	// Wrong runID must be rejected explicitly.
+	if _, err := svc.ConfirmLiveTakeover(info.SessionID, st.TakeoverRunID+999, true); err == nil {
+		t.Fatalf("expected staleTakeover error for mismatched runID")
+	}
+	liveSt, err := svc.ConfirmLiveTakeover(info.SessionID, st.TakeoverRunID, true)
 	if err != nil {
 		t.Fatalf("ConfirmLiveTakeover(paused=true): %v", err)
 	}
@@ -538,5 +546,202 @@ func TestHotToggleASREstablishesDelayAndRestoresTimeshiftDelayOnReconnect(t *tes
 			t.Fatalf("timed out waiting for reconnect, len=%d", n)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestFailedTakeoverPreservesWebViewPlaybackAndCleansHeldSession(t *testing.T) {
+	svc := newLiveTestService(t)
+	svc.recordingDirOverride = t.TempDir()
+
+	info, err := svc.PlayURL("https://example.test/webview-playing.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// WebView reports active playback before recording is attempted.
+	svc.ReportPlaybackState("playing", info.SessionID)
+	if !PlayingNow(svc) {
+		t.Fatalf("expected PlayingNow(svc) == true before recording attempt")
+	}
+
+	ctrl := svc.ensureLiveSubtitles()
+	ctrl.ingestFactory = func(_ context.Context, req liveIngestRequest) (liveaudio.Ingest, error) {
+		ring := liveaudio.NewSharedRing(req.Tuning.RingCapacityFrames())
+		ring.PushStereoFloat32(testStereoPCM(3, 0.1))
+		return &fakeLiveIngest{ring: ring, started: time.Now()}, nil
+	}
+	ctrl.backendFactory = func(dec audio.Decoder) liveaudio.PlaybackBackend {
+		return &fakeLiveBackend{dec: dec}
+	}
+
+	rc := svc.ensureRecorder()
+	rc.diskFn = func(string) (uint64, error) { return 10 << 30, nil }
+	// Fail during openWriter AFTER Go pre-warm has already started.
+	rc.writerFn = func(_ context.Context, _, _, _ string, _ liveaudio.AudioMetadata, _ time.Time) (liveaudio.RecordingWriter, error) {
+		return nil, errors.New("simulated writer open failure")
+	}
+
+	if _, err := svc.StartRadioRecording(info.SessionID, "now", 0); err == nil {
+		t.Fatalf("expected StartRadioRecording to fail on writer open error")
+	}
+
+	// WebView playback state & Now Playing MUST remain playing (NOT reset to idle)!
+	if !PlayingNow(svc) {
+		t.Fatalf("PlayingNow(svc) must stay true after failed pending takeover rollback")
+	}
+	svc.mu.Lock()
+	pbState := svc.playbackState
+	svc.mu.Unlock()
+	if pbState != "playing" {
+		t.Fatalf("expected svc.playbackState == playing, got %q", pbState)
+	}
+	// Held Go session must be completely torn down.
+	if ctrl.snapshot().State.Active {
+		t.Fatalf("held Go session leaked after failed takeover: %+v", ctrl.snapshot().State)
+	}
+}
+
+func TestUnconfirmedTakeoverCleanedUpOnStopWithoutTouchingWebView(t *testing.T) {
+	svc := newLiveTestService(t)
+	svc.recordingDirOverride = t.TempDir()
+
+	info, err := svc.PlayURL("https://example.test/unconfirmed-takeover.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.ReportPlaybackState("playing", info.SessionID)
+
+	ctrl := svc.ensureLiveSubtitles()
+	ctrl.ingestFactory = func(_ context.Context, req liveIngestRequest) (liveaudio.Ingest, error) {
+		ring := liveaudio.NewSharedRing(req.Tuning.RingCapacityFrames())
+		ring.PushStereoFloat32(testStereoPCM(3, 0.1))
+		return &fakeLiveIngest{ring: ring, started: time.Now()}, nil
+	}
+	ctrl.backendFactory = func(dec audio.Decoder) liveaudio.PlaybackBackend {
+		return &fakeLiveBackend{dec: dec}
+	}
+
+	rc := svc.ensureRecorder()
+	rc.diskFn = func(string) (uint64, error) { return 10 << 30, nil }
+	rc.writerFn = func(_ context.Context, dir, stationName, _ string, _ liveaudio.AudioMetadata, now time.Time) (liveaudio.RecordingWriter, error) {
+		p, err := liveaudio.BuildRecordingPath(dir, stationName, liveaudio.RecordingFormatWAV, now)
+		if err != nil {
+			return nil, err
+		}
+		return liveaudio.NewWAVWriter(p)
+	}
+
+	st, err := svc.StartRadioRecording(info.SessionID, "now", 0)
+	if err != nil || !st.TemporaryLive || !st.Active {
+		t.Fatalf("StartRadioRecording: st=%+v err=%v", st, err)
+	}
+
+	// Stop recording WITHOUT ever calling ConfirmLiveTakeover (simulating frontend confirm abort/failure).
+	_, _ = svc.StopRadioRecording()
+
+	if ctrl.snapshot().State.Active {
+		t.Fatalf("unconfirmed held Go session must be aborted when recording ends")
+	}
+	if !PlayingNow(svc) {
+		t.Fatalf("WebView playback state must remain playing when unconfirmed takeover is aborted")
+	}
+}
+
+func TestSlowOpenWriterReconnectPreservesClickTimePreRollAndMarksHadGap(t *testing.T) {
+	svc := newLiveTestService(t)
+	svc.recordingDirOverride = t.TempDir()
+
+	info, err := svc.PlayURL("https://example.test/slow-writer-reconnect.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var rings []*liveaudio.SharedRing
+	ctrl := svc.ensureLiveSubtitles()
+	ctrl.retryBackoffs = []time.Duration{10 * time.Millisecond}
+	ctrl.ingestFactory = func(_ context.Context, req liveIngestRequest) (liveaudio.Ingest, error) {
+		ring := liveaudio.NewSharedRing(req.Tuning.RingCapacityFrames())
+		mu.Lock()
+		idx := len(rings)
+		rings = append(rings, ring)
+		mu.Unlock()
+		if idx == 0 {
+			ring.PushStereoFloat32(testStereoPCM(8, 0.2)) // 8s pre-click history
+		} else {
+			ring.PushStereoFloat32(testStereoPCM(2, 0.4)) // 2s on reconnected ring
+		}
+		return &fakeLiveIngest{ring: ring, started: time.Now()}, nil
+	}
+	ctrl.backendFactory = func(dec audio.Decoder) liveaudio.PlaybackBackend {
+		return &fakeLiveBackend{dec: dec}
+	}
+
+	if _, err := svc.StartLiveTimeshiftPlayback(info.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = svc.StopLiveSubtitlePlayback(0) }()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for svc.GetLiveSubtitleSnapshot().State.State != livePlaybackStatePlay {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for timeshift playback")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	// Pause so ring1 EOF triggers immediate reconnect without tail drain wait.
+	if _, err := svc.ToggleLiveSubtitlePause(info.SessionID); err != nil {
+		t.Fatal(err)
+	}
+
+	rc := svc.ensureRecorder()
+	rc.diskFn = func(string) (uint64, error) { return 10 << 30, nil }
+	rc.writerFn = func(_ context.Context, dir, stationName, _ string, _ liveaudio.AudioMetadata, now time.Time) (liveaudio.RecordingWriter, error) {
+		// Force a reconnect WHILE openWriter() is running!
+		mu.Lock()
+		r0 := rings[0]
+		mu.Unlock()
+		r0.Finish("network drop during openWriter")
+		dl := time.Now().Add(3 * time.Second)
+		for {
+			mu.Lock()
+			n := len(rings)
+			mu.Unlock()
+			if n >= 2 {
+				break
+			}
+			if time.Now().After(dl) {
+				return nil, errors.New("timed out waiting for reconnect ring")
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		p, err := liveaudio.BuildRecordingPath(dir, stationName, liveaudio.RecordingFormatWAV, now)
+		if err != nil {
+			return nil, err
+		}
+		return liveaudio.NewWAVWriter(p)
+	}
+
+	st, err := svc.StartRadioRecording(info.SessionID, "preroll", 4)
+	if err != nil {
+		t.Fatalf("StartRadioRecording: %v", err)
+	}
+	if st.DurationMs != 0 {
+		t.Fatalf("initial RecordingState.DurationMs must start at 0 (confirmed written), got %d", st.DurationMs)
+	}
+	if !st.HadGap {
+		t.Fatalf("expected HadGap=true when reconnect occurred during openWriter()")
+	}
+
+	time.Sleep(150 * time.Millisecond)
+	res, err := svc.StopRadioRecording()
+	if err != nil {
+		t.Fatalf("StopRadioRecording: %v", err)
+	}
+	if !res.HadGap {
+		t.Fatalf("expected final RecordingResult.HadGap=true")
+	}
+	// Click-time 4s pre-roll from ring0 + 2s from ring1 = 6000ms!
+	if res.DurationMs != 6000 {
+		t.Fatalf("expected 6000ms (4s pre-roll + 2s post-reconnect), got %dms", res.DurationMs)
 	}
 }
