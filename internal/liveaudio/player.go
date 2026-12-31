@@ -160,12 +160,14 @@ func (p *DelayedPlayer) ReleaseHold(paused bool) PlayerState {
 
 // SetTargetDelaySecs updates playback delay and overflow behavior on an active player.
 // When adjustIfTooClose is true and the player is actively playing closer to live head than
-// the new target delay, it seeks back to establish the requested headroom while preserving
-// paused or already-rewound positions.
-func (p *DelayedPlayer) SetTargetDelaySecs(secs int, overflowToOldest bool, overflowMarginFrames int64, adjustIfTooClose bool) {
+// the new target delay, it seeks back to establish the requested headroom (or re-enters
+// buffering when total captured audio is still shorter than the new delay), while preserving
+// paused or already-rewound positions. Returns the resulting target/current playback frame.
+func (p *DelayedPlayer) SetTargetDelaySecs(secs int, overflowToOldest bool, overflowMarginFrames int64, adjustIfTooClose bool) int64 {
 	snap := p.ring.Snapshot()
 	var oldDec *RingDecoder
 	var oldBackend PlaybackBackend
+	var effectiveFrame int64
 
 	p.mu.Lock()
 	p.tuning.DelaySecs = ClampPlaybackDelaySecs(secs)
@@ -175,15 +177,30 @@ func (p *DelayedPlayer) SetTargetDelaySecs(secs int, overflowToOldest bool, over
 	if p.decoder != nil {
 		p.decoder.UpdateDelayConfig(newDelayFrames, p.overflowToOldest, p.overflowOldestMargin)
 	}
+	cur := p.stateLocked(snap)
+	effectiveFrame = cur.PlaybackFrame
 	if adjustIfTooClose && !p.closed && p.started && !p.paused && !p.holdOutput && snap.WrittenFrames > 0 {
-		cur := p.stateLocked(snap)
 		if snap.WrittenFrames-cur.PlaybackFrame < newDelayFrames-PlaybackRate/2 {
-			target := max(snap.OldestFrame, snap.WrittenFrames-newDelayFrames)
-			oldDec, oldBackend, _, _ = p.seekLocked(snap, target, false)
+			if snap.WrittenFrames < newDelayFrames && !snap.EOF {
+				// Not enough history buffered yet for the new delay: re-enter buffering until headroom builds.
+				oldDec, oldBackend = p.decoder, p.backend
+				if oldBackend != nil {
+					oldBackend.SetVolume(0)
+					oldBackend.Pause()
+				}
+				p.decoder, p.backend, p.started = nil, nil, false
+				p.originFrame, p.lastRingFrame = snap.OldestFrame, snap.OldestFrame
+				effectiveFrame = snap.OldestFrame
+			} else {
+				target := max(snap.OldestFrame, snap.WrittenFrames-newDelayFrames)
+				oldDec, oldBackend, _, _ = p.seekLocked(snap, target, false)
+				effectiveFrame = target
+			}
 		}
 	}
 	p.mu.Unlock()
 	closeBackend(oldDec, oldBackend)
+	return effectiveFrame
 }
 
 func (p *DelayedPlayer) SetVolume(vol float64, muted bool) {

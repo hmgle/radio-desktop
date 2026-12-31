@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/audio"
 )
 
 func makeSineStereo(secs float64, freq float64) []float32 {
@@ -491,5 +493,136 @@ func TestLiveRecorderPreRollReconnectAndDiskGuard(t *testing.T) {
 		DiskSpaceFunc: func(string) (uint64, error) { return 100 << 20, nil },
 	}); err != ErrRecordingDiskFull {
 		t.Fatalf("expected ErrRecordingDiskFull, got %v", err)
+	}
+}
+
+func TestFFmpegForceTerminateUnblocksStuckStdinWriteAndPreservesPart(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script mock uses sh")
+	}
+	dir := t.TempDir()
+	// Create a fake "ffmpeg" script that writes non-empty bytes to the output part file
+	// and then sleeps forever WITHOUT reading stdin, so stdin.Write blocks once pipe buffer fills.
+	script := filepath.Join(dir, "hung-ffmpeg.sh")
+	body := "#!/bin/sh\n" +
+		"eval last=\\$$#\n" +
+		"printf 'PARTIAL-MOOF-DATA' > \"$last\"\n" +
+		"sleep 30\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	w, err := newStagedFFmpegM4AWriter(script, "aac", dir, "Hung FM", "", AudioMetadata{StationName: "Hung FM"}, time.Now(), nil)
+	if err != nil {
+		t.Fatalf("newStagedFFmpegM4AWriter: %v", err)
+	}
+	partPath := w.PartPath()
+	metaPath := manifestPathFor(partPath)
+
+	// Start a LiveRecorder with 5s of pre-roll (>1 MiB s16le PCM, far larger than 64 KiB Linux pipe buffer)
+	// so the writer goroutine blocks inside w.stdin.Write while holding writeMu.
+	ring := NewSharedRing(SecsToFrames(10))
+	ring.PushStereoFloat32(makeSineStereo(5.0, 440))
+	s, e, pre := ring.CopyRange(0, ring.WrittenFrames())
+
+	rec, err := StartLiveRecorder(LiveRecorderConfig{
+		Writer:          w,
+		OutputDir:       dir,
+		InitialRing:     ring,
+		StartFrame:      s,
+		SnapshotEnd:     e,
+		PreRollSnapshot: pre,
+		DiskSpaceFunc:   func(string) (uint64, error) { return 10 << 30, nil },
+	})
+	if err != nil {
+		t.Fatalf("StartLiveRecorder: %v", err)
+	}
+	// Give writer goroutine time to fill the OS pipe buffer and block in stdin.Write.
+	time.Sleep(150 * time.Millisecond)
+
+	start := time.Now()
+	rec.RequestStopWithDeadline(time.Now().Add(350 * time.Millisecond))
+	select {
+	case <-rec.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("RequestStopWithDeadline deadlocked on stuck stdin.Write")
+	}
+	elapsed := time.Since(start)
+	if elapsed > 2*time.Second {
+		t.Fatalf("expected bounded stop within ~350ms, took %v", elapsed)
+	}
+	res := rec.Result()
+	if !errors.Is(res.Err, ErrRecordingFinalizeSlow) {
+		t.Fatalf("expected ErrRecordingFinalizeSlow, got %+v", res)
+	}
+	if _, err := os.Stat(partPath); err != nil {
+		t.Fatalf("expected .part to be preserved for crash recovery: %v", err)
+	}
+	if _, err := os.Stat(metaPath); err != nil {
+		t.Fatalf("expected .meta.json manifest to be preserved for crash recovery: %v", err)
+	}
+}
+
+func TestWAVWriterSyncFailurePreservesPartAndDoesNotCommit(t *testing.T) {
+	dir := t.TempDir()
+	w, err := newStagedWAVWriter(dir, "Sync Fail FM", "", time.Now())
+	if err != nil {
+		t.Fatalf("newStagedWAVWriter: %v", err)
+	}
+	ww := w.(*wavWriter)
+	ww.syncFn = func(*os.File) error { return errors.New("simulated EIO on fsync") }
+
+	if err := w.WriteStereoFloat32(makeSineStereo(0.5, 440)); err != nil {
+		t.Fatalf("WriteStereoFloat32: %v", err)
+	}
+	info, err := w.Finish()
+	if err == nil || !strings.Contains(err.Error(), "EIO") {
+		t.Fatalf("expected sync error from Finish, got info=%+v err=%v", info, err)
+	}
+	// Staging .part + manifest must remain preserved and no final .wav should be committed in outputDir.
+	if _, err := os.Stat(ww.partPath); err != nil {
+		t.Fatalf("expected .part preserved on sync error: %v", err)
+	}
+	if _, err := os.Stat(manifestPathFor(ww.partPath)); err != nil {
+		t.Fatalf("expected .meta.json preserved on sync error: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".wav") {
+			t.Fatalf("final wav must NOT be committed when Sync fails, found %s", e.Name())
+		}
+	}
+}
+
+func TestDelayedPlayerSetTargetDelayReentersBufferingWhenShort(t *testing.T) {
+	ring := NewSharedRing(SecsToFrames(30))
+	ring.PushStereoFloat32(makeSineStereo(3.0, 440)) // 3s buffered
+	tuning := TimeshiftTuning(30)                    // 2s delay
+	p := NewDelayedPlayer(ring, tuning, WithBackendFactory(func(dec audio.Decoder) PlaybackBackend {
+		return &fakeBackend{dec: dec}
+	}))
+	defer p.Close()
+
+	st := p.Poll()
+	if !st.Playing || st.Buffering {
+		t.Fatalf("expected playing at 2s delay with 3s buffered, got %+v", st)
+	}
+	// Hot-enable ASR (8s target delay) when only 3s has been captured: must re-enter buffering.
+	eff := p.SetTargetDelaySecs(8, true, SecsToFrames(2), true)
+	if eff != 0 {
+		t.Fatalf("expected effectiveFrame=0 when re-entering buffering, got %d", eff)
+	}
+	st2 := p.Poll()
+	if !st2.Buffering || st2.Playing {
+		t.Fatalf("expected buffering state until 8s captured, got %+v", st2)
+	}
+	// Once 6 more seconds arrive (total 9s >= 8s), Poll should resume playing automatically.
+	ring.PushStereoFloat32(makeSineStereo(6.0, 440))
+	st3 := p.Poll()
+	if !st3.Playing || st3.Buffering {
+		t.Fatalf("expected playback to start once 8s headroom exists, got %+v", st3)
 	}
 }
