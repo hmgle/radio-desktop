@@ -677,6 +677,7 @@ export interface RecordingRecoveryResult {
 }
 
 export interface RecordingResult {
+  recordingId?: number;
   item?: LocalAudioItem;
   path?: string;
   format?: string;
@@ -684,10 +685,12 @@ export interface RecordingResult {
   sizeBytes: number;
   hadGap?: boolean;
   warning?: string;
+  indexFailed?: boolean;
 }
 
 export interface RecordingState {
   revision: number;
+  recordingId?: number;
   active: boolean;
   status: string;
   sessionId: number;
@@ -698,6 +701,7 @@ export interface RecordingState {
   bytes: number;
   hadGap?: boolean;
   warning?: string;
+  indexFailed?: boolean;
   error?: string;
   lastItemId?: string;
   lastPath?: string;
@@ -1005,6 +1009,12 @@ export interface UpdateState {
 export const Service = {
   addCustomStation: bind<[string, string, string], Station>("Service.AddCustomStation", (name: string, url: string, homepage: string) => [name, url, homepage]),
   addFavorite: bind<[string], void>("Service.AddFavorite", (uuid: string) => [uuid]),
+  /**
+   * CancelPendingTakeoverRecording cancels ONLY the specific temporary takeover recording
+   * matching (sessionID, takeoverRunID), preventing late frontend errors from ever stopping
+   * a newer session's recording.
+   */
+  cancelPendingTakeoverRecording: bind<[number, number], void>("Service.CancelPendingTakeoverRecording", (sessionID: number, takeoverRunID: number) => [sessionID, takeoverRunID]),
   captionOverlayCommand: bind<[string, number], void>("Service.CaptionOverlayCommand", (cmd: string, arg: number) => [cmd, arg]),
   checkForUpdates: bind<[], void>("Service.CheckForUpdates", () => []),
   clearHistory: bind<[], void>("Service.ClearHistory", () => []),

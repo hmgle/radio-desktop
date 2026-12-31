@@ -45,13 +45,30 @@ let recoveryChecked = false;
 let loadSeq = 0;
 let manualStartInFlight = false;
 let manualStopInFlight = false;
+let notifiedFinishId = 0;
 
-function formatRecordingWarning(warning: string, path?: string): string {
-  const base = errorText(warning);
-  if (warning === "radio:recordingSavedUnindexed" && path) {
-    return `${base}: ${path}`;
+function buildFinishedNotice(opts: {
+  durationMs?: number;
+  hadGap?: boolean;
+  warning?: string;
+  indexFailed?: boolean;
+  path?: string;
+  isClip?: boolean;
+}): string {
+  const parts: string[] = [];
+  if (opts.durationMs && opts.durationMs > 0) {
+    parts.push(opts.isClip ? m.recordingClipSavedToast(formatDurationMs(opts.durationMs)) : m.recordingSavedToast(formatDurationMs(opts.durationMs)));
   }
-  return base;
+  if (opts.warning) {
+    parts.push(errorText(opts.warning));
+  }
+  if (opts.hadGap) {
+    parts.push(m.recordingGapWarning());
+  }
+  if (opts.indexFailed) {
+    parts.push(opts.path ? `${m.recordingSavedUnindexed()}: ${opts.path}` : m.recordingSavedUnindexed());
+  }
+  return parts.join(" · ");
 }
 
 export const useRecording = create<RecordingStore>((set, get) => ({
@@ -68,22 +85,30 @@ export const useRecording = create<RecordingStore>((set, get) => ({
     const cur = get().state;
     if (cur.revision > 0 && next.revision <= cur.revision) return;
     const prevWarning = cur.warning;
-    const prevError = cur.error;
     const wasActive = cur.active;
     set({ state: next });
-    if (next.error && next.error !== prevError && next.status === "failed" && !manualStopInFlight && !manualStartInFlight) {
-      notifyError(next.error);
+    if (next.active) {
+      if (next.warning && next.warning !== prevWarning) {
+        notifyInfo(errorText(next.warning));
+      }
+      return;
     }
-    if (next.warning && next.warning !== prevWarning && !manualStopInFlight) {
-      notifyInfo(formatRecordingWarning(next.warning, next.lastPath));
-    }
-    if (!next.active && wasActive) {
-      if (!manualStopInFlight) {
-        if (next.status === "idle" && next.durationMs > 0 && next.lastPath && !next.warning) {
-          notifyInfo(m.recordingSavedToast(formatDurationMs(next.durationMs)));
-        }
-        if (next.hadGap && next.status === "idle") {
-          notifyInfo(m.recordingGapWarning());
+    if (wasActive || next.status === "failed") {
+      const recId = next.recordingId ?? 0;
+      const alreadyNotified = recId > 0 && recId <= notifiedFinishId;
+      if (!alreadyNotified && !manualStopInFlight && !manualStartInFlight) {
+        if (recId > 0) notifiedFinishId = recId;
+        if (next.status === "failed" && next.error) {
+          notifyError(next.error);
+        } else if (next.status === "idle") {
+          const msg = buildFinishedNotice({
+            durationMs: next.durationMs,
+            hadGap: next.hadGap,
+            warning: next.warning,
+            indexFailed: next.indexFailed,
+            path: next.lastPath,
+          });
+          if (msg) notifyInfo(msg);
         }
       }
       if (next.lastItemId) {
@@ -150,15 +175,17 @@ export const useRecording = create<RecordingStore>((set, get) => ({
     manualStopInFlight = true;
     try {
       const res = await Service.stopRadioRecording();
-      if (res.durationMs > 0) {
-        notifyInfo(m.recordingSavedToast(formatDurationMs(res.durationMs)));
+      if (res.recordingId && res.recordingId > notifiedFinishId) {
+        notifiedFinishId = res.recordingId;
       }
-      if (res.hadGap) {
-        notifyInfo(m.recordingGapWarning());
-      }
-      if (res.warning) {
-        notifyInfo(formatRecordingWarning(res.warning, res.path));
-      }
+      const msg = buildFinishedNotice({
+        durationMs: res.durationMs,
+        hadGap: res.hadGap,
+        warning: res.warning,
+        indexFailed: res.indexFailed,
+        path: res.path,
+      });
+      if (msg) notifyInfo(msg);
       void get().loadRecordings();
       return res;
     } catch (e) {
@@ -174,12 +201,14 @@ export const useRecording = create<RecordingStore>((set, get) => ({
     set({ clipBusy: true });
     try {
       const res = await Service.saveRadioClip(sessionId, durationSecs);
-      if (res.durationMs > 0) {
-        notifyInfo(m.recordingClipSavedToast(formatDurationMs(res.durationMs)));
-      }
-      if (res.warning) {
-        notifyInfo(formatRecordingWarning(res.warning, res.path));
-      }
+      const msg = buildFinishedNotice({
+        durationMs: res.durationMs,
+        warning: res.warning,
+        indexFailed: res.indexFailed,
+        path: res.path,
+        isClip: true,
+      });
+      if (msg) notifyInfo(msg);
       void get().loadRecordings();
       return res;
     } catch (e) {
