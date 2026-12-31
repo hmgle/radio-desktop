@@ -982,3 +982,48 @@ func TestWALCrashBeforeRenameAndReplacedFileIdentityRejection(t *testing.T) {
 		t.Fatalf("replaced user file must remain untouched")
 	}
 }
+
+func TestCommitUniqueFileWALDoesNotFallbackOnLinkError(t *testing.T) {
+	dir := t.TempDir()
+	w, err := newStagedWAVWriter(dir, "Link Fail FM", "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ww := w.(*wavWriter)
+	if err := w.WriteStereoFloat32(makeSineStereo(0.5, 440)); err != nil {
+		t.Fatal(err)
+	}
+
+	origLink := linkFileFn
+	linkFileFn = func(oldname, newname string) error {
+		return errors.New("hard link not supported on filesystem")
+	}
+	_, finErr := w.Finish()
+	linkFileFn = origLink
+
+	if finErr == nil || !strings.Contains(finErr.Error(), "hard link not supported") {
+		t.Fatalf("expected link error without unsafe fallback, got %v", finErr)
+	}
+	// No final .wav should exist in dir, and .part + WAL manifest must stay intact.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".wav") {
+			t.Fatalf("unsafe fallback committed file %s on link error", e.Name())
+		}
+	}
+	if _, err := os.Stat(ww.partPath); err != nil {
+		t.Fatalf("staging .part must remain intact on link error: %v", err)
+	}
+	if _, err := os.Stat(manifestPathFor(ww.partPath)); err != nil {
+		t.Fatalf("WAL manifest must remain intact on link error: %v", err)
+	}
+	// Once os.Link is available again, recovery salvages the recording cleanly.
+	rep, err := RecoverInterruptedRecordings(context.Background(), dir, "", "")
+	if err != nil || len(rep.Recovered) != 1 {
+		t.Fatalf("expected recovery after link error, rep=%+v err=%v", rep, err)
+	}
+	MarkRecordingIndexed(rep.ManifestPaths[rep.Recovered[0]])
+}

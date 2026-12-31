@@ -58,9 +58,10 @@ var (
 	stagingTrackerMu   sync.Mutex
 	activeStagingFiles = map[string]struct{}{}
 	commitFileMu       sync.Mutex
-	// Test-only hooks for deterministic fault injection (nil in production).
+	// Test-only hooks for deterministic fault injection (nil/default in production).
 	testCommitHook        func()
 	testManifestWriteHook func(metaPath string) error
+	linkFileFn            = os.Link
 
 	aacProbeCacheMu sync.Mutex
 	aacProbeCache   = map[string]aacProbeEntry{}
@@ -227,49 +228,49 @@ type RecordingIdentity struct {
 
 // VerifyRegularFileIdentity confirms path is a regular file (refusing symlinks), opens it once,
 // verifies os.SameFile + size + SHA-256 against expected on that single file handle, and returns
-// its observed (sizeBytes, mtimeNs).
-func VerifyRegularFileIdentity(path string, expected RecordingIdentity) (int64, int64, error) {
+// the verified os.FileInfo so callers can verify inode continuity (os.SameFile) through probing.
+func VerifyRegularFileIdentity(path string, expected RecordingIdentity) (os.FileInfo, error) {
 	if expected.SizeBytes <= 0 || expected.SHA256 == "" {
-		return 0, 0, errors.New("liveaudio: missing expected recording identity")
+		return nil, errors.New("liveaudio: missing expected recording identity")
 	}
 	linfo, err := os.Lstat(path)
 	if err != nil {
-		return 0, 0, err
+		return nil, err
 	}
 	if !linfo.Mode().IsRegular() {
-		return 0, 0, errors.New("liveaudio: recording path is not a regular file")
+		return nil, errors.New("liveaudio: recording path is not a regular file")
 	}
 	if linfo.Size() != expected.SizeBytes {
-		return 0, 0, errors.New("liveaudio: recording file size mismatch")
+		return nil, errors.New("liveaudio: recording file size mismatch")
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return 0, 0, err
+		return nil, err
 	}
 	defer f.Close()
 	finfo, err := f.Stat()
 	if err != nil {
-		return 0, 0, err
+		return nil, err
 	}
 	if !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) {
-		return 0, 0, errors.New("liveaudio: recording file changed during open")
+		return nil, errors.New("liveaudio: recording file changed during open")
 	}
 	h := sha256.New()
 	n, err := io.Copy(h, f)
 	if err != nil {
-		return 0, 0, err
+		return nil, err
 	}
 	if n != expected.SizeBytes || hex.EncodeToString(h.Sum(nil)) != expected.SHA256 {
-		return 0, 0, errors.New("liveaudio: recording file content mismatch")
+		return nil, errors.New("liveaudio: recording file content mismatch")
 	}
 	finfoAfter, err := f.Stat()
 	if err != nil {
-		return 0, 0, err
+		return nil, err
 	}
 	if finfoAfter.Size() != expected.SizeBytes || !finfoAfter.ModTime().Equal(finfo.ModTime()) {
-		return 0, 0, errors.New("liveaudio: recording file modified during verification")
+		return nil, errors.New("liveaudio: recording file modified during verification")
 	}
-	return finfoAfter.Size(), finfoAfter.ModTime().UnixNano(), nil
+	return finfoAfter, nil
 }
 
 // MarkRecordingIndexed removes a pending-index staging manifest once the committed recording
@@ -494,29 +495,18 @@ func commitUniqueFileWAL(srcPath, partPath, outputDir, stationName, ext string, 
 			}
 		}
 
-		// Kernel-enforced atomic no-overwrite commit via os.Link (never creates or deletes placeholders).
-		if lerr := os.Link(srcPath, dest); lerr == nil {
+		// Kernel-enforced atomic no-overwrite commit via os.Link.
+		// Never fall back to create+close+Rename (which can overwrite concurrent third-party files);
+		// on non-EEXIST errors return directly with srcPath/partPath and WAL preserved for recovery.
+		if lerr := linkFileFn(srcPath, dest); lerr == nil {
 			_ = os.Remove(srcPath)
 			return dest, id, nil
 		} else if os.IsExist(lerr) {
 			// Concurrent writer created dest between Lstat and os.Link: advance to next unique name.
 			continue
+		} else {
+			return "", RecordingIdentity{}, lerr
 		}
-
-		// Fallback for filesystems without hard-link support (e.g. FAT/exFAT):
-		// reserve with O_CREATE|O_EXCL, then rename; never delete dest if another process replaced it.
-		f, cerr := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-		if cerr != nil {
-			if os.IsExist(cerr) {
-				continue
-			}
-			return "", RecordingIdentity{}, cerr
-		}
-		_ = f.Close()
-		if rerr := os.Rename(srcPath, dest); rerr != nil {
-			return "", RecordingIdentity{}, rerr
-		}
-		return dest, id, nil
 	}
 	return "", RecordingIdentity{}, errors.New("liveaudio: unable to commit unique recording filename")
 }
@@ -1527,7 +1517,7 @@ func RecoverInterruptedRecordings(ctx context.Context, dir, ffmpegPath, activePa
 		partExists := partExistsErr == nil
 
 		expected := RecordingIdentity{SizeBytes: manifest.CommittedSize, SHA256: manifest.CommittedSHA}
-		if _, _, verr := VerifyRegularFileIdentity(committed, expected); verr != nil {
+		if _, verr := VerifyRegularFileIdentity(committed, expected); verr != nil {
 			if os.IsNotExist(verr) {
 				if partExists {
 					// Crash happened between WAL persist and os.Link -> let Pass 2 recover .part cleanly.

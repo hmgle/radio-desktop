@@ -160,6 +160,7 @@ type recordingController struct {
 	stateHook       func(RecordingState)
 	diskFn          func(dir string) (uint64, error)
 	writerFn        func(ctx context.Context, dir, stationName, ffmpegPath string, meta liveaudio.AudioMetadata, now time.Time) (liveaudio.RecordingWriter, error)
+	afterVerifyHook func(filePath string)
 }
 
 func newRecordingController(svc *Service) *recordingController {
@@ -419,36 +420,29 @@ func (rc *recordingController) stopForShutdown(timeout time.Duration) {
 }
 
 func (rc *recordingController) registerRecordingItem(filePath, stationName string, expected liveaudio.RecordingIdentity) (*model.LocalAudioItem, error) {
-	// Refuse symlinks and verify immutable content identity (size + SHA-256) on the actual file
-	// before probing or granting Managed=true physical deletion ownership.
-	linfo, lerr := os.Lstat(filePath)
-	if lerr != nil {
-		return nil, lerr
-	}
-	if !linfo.Mode().IsRegular() {
+	// Require verified SHA-256 identity before granting Managed=true physical deletion ownership.
+	if expected.SHA256 == "" || expected.SizeBytes <= 0 {
 		return nil, ErrLocalAudioChanged
 	}
-	var verifiedSize, verifiedMtime int64
-	if expected.SHA256 != "" {
-		sz, mt, verr := liveaudio.VerifyRegularFileIdentity(filePath, expected)
-		if verr != nil {
-			return nil, verr
-		}
-		verifiedSize, verifiedMtime = sz, mt
+	verifiedInfo, verr := liveaudio.VerifyRegularFileIdentity(filePath, expected)
+	if verr != nil {
+		return nil, verr
+	}
+	if hook := rc.afterVerifyHook; hook != nil {
+		hook(filePath)
 	}
 
 	p, err := probeLocalAudioFile(filePath)
 	if err != nil {
 		return nil, err
 	}
-	if expected.SHA256 != "" {
-		// Re-verify the path was not swapped or symlinked during probing.
-		linfoAfter, aerr := os.Lstat(filePath)
-		if aerr != nil || !linfoAfter.Mode().IsRegular() ||
-			linfoAfter.Size() != verifiedSize || linfoAfter.ModTime().UnixNano() != verifiedMtime ||
-			p.sizeBytes != verifiedSize || p.mtimeNs != verifiedMtime {
-			return nil, ErrLocalAudioChanged
-		}
+	// Confirm via os.SameFile that the probed path is still the EXACT same regular file inode
+	// that passed SHA-256 verification (catches same-size + same-mtime replacements and symlinks).
+	linfoAfter, aerr := os.Lstat(filePath)
+	if aerr != nil || !linfoAfter.Mode().IsRegular() || !os.SameFile(verifiedInfo, linfoAfter) ||
+		linfoAfter.Size() != verifiedInfo.Size() || !linfoAfter.ModTime().Equal(verifiedInfo.ModTime()) ||
+		p.sizeBytes != verifiedInfo.Size() || p.mtimeNs != verifiedInfo.ModTime().UnixNano() {
+		return nil, ErrLocalAudioChanged
 	}
 
 	title := strings.TrimSpace(stationName)

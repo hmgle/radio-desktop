@@ -1068,11 +1068,8 @@ func (h *hungTestWriter) WriteStereoFloat32([]float32) error {
 func (h *hungTestWriter) Finish() (liveaudio.RecordingFileInfo, error) {
 	return h.FinishWithTimeout(15 * time.Second)
 }
-func (h *hungTestWriter) FinishWithTimeout(d time.Duration) (liveaudio.RecordingFileInfo, error) {
-	select {
-	case <-h.unblock:
-	case <-time.After(d):
-	}
+func (h *hungTestWriter) FinishWithTimeout(_ time.Duration) (liveaudio.RecordingFileInfo, error) {
+	<-h.unblock
 	return liveaudio.RecordingFileInfo{}, liveaudio.ErrRecordingFinalizeSlow
 }
 func (h *hungTestWriter) ForceTerminateKeepPart() {
@@ -1182,5 +1179,46 @@ func TestRegisterRecordingRejectsReplacedOrSymlinkedFileBeforeDBIndex(t *testing
 		if err != nil || len(recs) != 0 {
 			t.Fatalf("symlinked file must NOT be registered in DB: recs=%+v err=%v", recs, err)
 		}
+	}
+
+	// 3. Same-size AND SAME-MTIME file swapped BETWEEN VerifyRegularFileIdentity and probeLocalAudioFile:
+	// MUST be caught via os.SameFile inode check!
+	recPath3 := filepath.Join(recDir, "swap_mid_probe.wav")
+	w3, err := liveaudio.NewWAVWriter(recPath3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w3.WriteStereoFloat32(testStereoPCM(1, 0.25)); err != nil {
+		t.Fatal(err)
+	}
+	info3, err := w3.Finish()
+	if err != nil {
+		t.Fatal(err)
+	}
+	origStat, err := os.Lstat(recPath3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	swapCandidate := filepath.Join(recDir, "swap_same_mtime.tmp")
+	if err := os.WriteFile(swapCandidate, otherRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(swapCandidate, origStat.ModTime(), origStat.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	rc := svc.ensureRecorder()
+	rc.afterVerifyHook = func(p string) {
+		_ = os.Rename(swapCandidate, p)
+	}
+	defer func() { rc.afterVerifyHook = nil }()
+
+	if item, err := rc.registerRecordingItem(recPath3, "MidSwap FM", info3.Identity); err == nil || item != nil {
+		t.Fatalf("expected os.SameFile to reject same-size+same-mtime swap between verify and probe, got item=%+v err=%v", item, err)
+	}
+	rc.afterVerifyHook = nil
+
+	// 4. Missing expected SHA must NEVER be granted Managed=true.
+	if item, err := rc.registerRecordingItem(otherPath, "NoSHA FM", liveaudio.RecordingIdentity{}); err == nil || item != nil {
+		t.Fatalf("expected missing expected SHA to be rejected, got item=%+v err=%v", item, err)
 	}
 }
