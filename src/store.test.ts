@@ -2016,6 +2016,45 @@ describe("podcast progress persistence and playback intent races", () => {
     await useRadio.getState().startRadioRecording("now", 0);
     expect(player.play).not.toHaveBeenCalled();
 
+    // Same-session fast retry (P1-1): run 12 fails confirm and awaits cancel, while user starts run 13
+    // on the SAME session 95 and run 13 succeeds. When run 12's cancel resolves late with "cancelled",
+    // it MUST NOT reset sourceId or call player.play() (preventing dual audio!).
+    let resolveRun12Cancel!: (status: string) => void;
+    vi.mocked(player.play).mockClear();
+    vi.mocked(Service.startRadioRecording).mockResolvedValueOnce({
+      revision: 7, recordingId: 14, active: true, status: "recording", sessionId: 95,
+      stationUuid: "st-rec", stationName: "Rec Radio", durationMs: 0, bytes: 0,
+      temporaryLive: true, takeoverRunId: 12,
+    });
+    vi.mocked(Service.confirmLiveTakeover).mockRejectedValueOnce(new Error("stale 12"));
+    vi.mocked(Service.getLiveSubtitleSnapshot).mockResolvedValueOnce({
+      state: { ...EMPTY_LIVE_STATE, active: false }, cues: [], translations: {},
+    });
+    vi.mocked(Service.cancelPendingTakeoverRecording).mockImplementationOnce(
+      () => new Promise<string>((resolve) => { resolveRun12Cancel = resolve; }),
+    );
+    const run12Promise = useRadio.getState().startRadioRecording("now", 0);
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+
+    // User retries on the SAME session 95 -> run 13 confirms cleanly on Go engine!
+    vi.mocked(Service.startRadioRecording).mockResolvedValueOnce({
+      revision: 8, recordingId: 15, active: true, status: "recording", sessionId: 95,
+      stationUuid: "st-rec", stationName: "Rec Radio", durationMs: 0, bytes: 0,
+      temporaryLive: true, takeoverRunId: 13,
+    });
+    vi.mocked(Service.confirmLiveTakeover).mockResolvedValueOnce({
+      ...EMPTY_LIVE_STATE, revision: 9, sessionId: 95, active: true, asrEnabled: false,
+      timeshiftEnabled: true, pendingTakeover: false, state: "playing", targetDelayMs: 2000,
+    });
+    await useRadio.getState().startRadioRecording("now", 0);
+    expect(useRadio.getState().sourceId).toBe(1);
+
+    // Run 12's cancel finally returns "cancelled" late: MUST be ignored by takeoverOpSeq!
+    resolveRun12Cancel("cancelled");
+    await run12Promise;
+    expect(useRadio.getState().sourceId).toBe(1);
+    expect(player.play).not.toHaveBeenCalled();
+
     // P2-4: Auto-finish with warning + hadGap + indexFailed merges all details into ONE notice without overwrite,
     // and duplicate finish event with same recordingId does not re-toast.
     useRecording.setState({

@@ -134,7 +134,7 @@ let searchSeq = 0, initialized = false, playSeq = 0, restoreSeq = 0, deepLinkSeq
 let sourceSave = Promise.resolve(), playbackReports = Promise.resolve();
 let playbackQueue: Promise<unknown> | null = null;
 let pendingPlayback = false, activeControlRequestId: string | null = null;
-let liveEngineOwnsRadio = false, liveModeOpSeq = 0, liveExitInFlightOpSeq = 0;
+let liveEngineOwnsRadio = false, liveModeOpSeq = 0, liveExitInFlightOpSeq = 0, takeoverOpSeq = 0;
 let liveExitIntent: LiveExitIntent = "none";
 let lastLivePlayInfo: PlayInfo | null = null;
 let podcastProgressQueue: Promise<void> = Promise.resolve();
@@ -1003,13 +1003,17 @@ export const useRadio = create<RadioState>((set, get) => ({
   startRadioRecording: async (mode = "now", preRollSecs = 0) => {
     const s = get();
     if (s.mediaKind !== "radio" || !s.station || s.sessionId <= 0) return;
-    const mySessionId = s.sessionId, myPlaySeq = playSeq;
+    const mySessionId = s.sessionId, myPlaySeq = playSeq, myTakeoverOp = ++takeoverOpSeq;
+    const isCurrentTakeover = () => {
+      const cur = get();
+      return cur.sessionId === mySessionId && playSeq === myPlaySeq && cur.mediaKind === "radio" && takeoverOpSeq === myTakeoverOp;
+    };
     const { volume, muted } = s;
     useLiveSubtitles.getState().setVolume(volume, muted);
     const st = await useRecording.getState().startRecording(mySessionId, mode, preRollSecs);
     if (st?.temporaryLive) {
       const takeoverRunId = st.takeoverRunId ?? 0;
-      if (get().sessionId !== mySessionId || playSeq !== myPlaySeq || get().mediaKind !== "radio") {
+      if (!isCurrentTakeover()) {
         if (takeoverRunId > 0) void Service.cancelPendingTakeoverRecording?.(mySessionId, takeoverRunId).catch(() => {});
         return;
       }
@@ -1022,21 +1026,18 @@ export const useRadio = create<RadioState>((set, get) => ({
       set({ sourceId: 1 });
       try {
         const confirmed = await Service.confirmLiveTakeover?.(mySessionId, takeoverRunId, wasPaused);
-        if (confirmed && get().sessionId === mySessionId && playSeq === myPlaySeq && get().mediaKind === "radio") {
+        if (confirmed && isCurrentTakeover()) {
           useLiveSubtitles.getState().applyStateEvent(confirmed);
         }
       } catch (e) {
-        // Re-verify session and playSeq before mutating playback ownership or restoring WebView.
-        const cur = get();
-        const stillSame = cur.sessionId === mySessionId && playSeq === myPlaySeq && cur.mediaKind === "radio";
-        if (!stillSame) {
+        // Re-verify session, playSeq, AND takeoverOpSeq before mutating playback ownership or WebView.
+        if (!isCurrentTakeover()) {
           if (takeoverRunId > 0) void Service.cancelPendingTakeoverRecording?.(mySessionId, takeoverRunId).catch(() => {});
           return;
         }
         // Check if backend actually confirmed before IPC failed so we never cause dual audio.
         const snap = await Service.getLiveSubtitleSnapshot?.().catch(() => null);
-        const afterCheck = get();
-        if (afterCheck.sessionId !== mySessionId || playSeq !== myPlaySeq || afterCheck.mediaKind !== "radio") {
+        if (!isCurrentTakeover()) {
           if (takeoverRunId > 0) void Service.cancelPendingTakeoverRecording?.(mySessionId, takeoverRunId).catch(() => {});
           return;
         }
@@ -1044,20 +1045,21 @@ export const useRadio = create<RadioState>((set, get) => ({
           useLiveSubtitles.getState().applySnapshot(snap);
           return;
         }
-        // Only restore WebView after backend positively confirms Go is NOT outputting audio.
+        // Only restore WebView after backend positively confirms Go is NOT outputting audio
+        // AND no newer takeover request on this session has superseded this one.
         const cancelStatus = takeoverRunId > 0
           ? await Service.cancelPendingTakeoverRecording?.(mySessionId, takeoverRunId).catch(() => "unknown")
           : "gone";
-        const afterCancel = get();
-        if (afterCancel.sessionId !== mySessionId || playSeq !== myPlaySeq || afterCancel.mediaKind !== "radio") {
+        if (!isCurrentTakeover()) {
           return;
         }
         if (cancelStatus === "confirmed") {
           const latest = await Service.getLiveSubtitleSnapshot?.().catch(() => null);
-          if (latest) useLiveSubtitles.getState().applySnapshot(latest);
+          if (latest && isCurrentTakeover()) useLiveSubtitles.getState().applySnapshot(latest);
           return;
         }
         if (cancelStatus === "cancelled" || cancelStatus === "gone") {
+          const afterCancel = get();
           liveEngineOwnsRadio = false;
           if (!wasPaused && afterCancel.station && lastLivePlayInfo?.sessionId === mySessionId) {
             set({ sourceId: 0 });

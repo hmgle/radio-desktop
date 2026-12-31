@@ -46,7 +46,7 @@ let loadSeq = 0;
 let manualStartInFlight = false;
 let manualStopInFlight = false;
 let notifiedFinishId = 0;
-let stopInFlightPromise: Promise<RecordingResult | null> | null = null;
+let stopInFlight: { recordingId: number; promise: Promise<RecordingResult | null> } | null = null;
 
 function notifyRecordingFinishedOnce(opts: {
   recordingId?: number;
@@ -195,8 +195,10 @@ export const useRecording = create<RecordingStore>((set, get) => ({
   },
 
   stopRecording: async () => {
-    if (stopInFlightPromise) return stopInFlightPromise;
     const curRecId = get().state.recordingId ?? 0;
+    if (stopInFlight && stopInFlight.recordingId === curRecId) {
+      return stopInFlight.promise;
+    }
     manualStopInFlight = true;
     const run = (async (): Promise<RecordingResult | null> => {
       try {
@@ -218,10 +220,13 @@ export const useRecording = create<RecordingStore>((set, get) => ({
         return null;
       } finally {
         manualStopInFlight = false;
-        stopInFlightPromise = null;
       }
     })();
-    stopInFlightPromise = run;
+    const entry = { recordingId: curRecId, promise: run };
+    stopInFlight = entry;
+    void run.finally(() => {
+      if (stopInFlight === entry) stopInFlight = null;
+    });
     return run;
   },
 
