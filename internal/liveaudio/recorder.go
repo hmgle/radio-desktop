@@ -292,9 +292,16 @@ func BuildRecordingPath(dir, stationName, ext string, now time.Time) (string, er
 	return "", errors.New("liveaudio: unable to allocate unique recording filename")
 }
 
+const (
+	commitStateIdle       int32 = 0
+	commitStateCommitted  int32 = 1
+	commitStateTerminated int32 = 2
+)
+
 // commitUniqueFile atomically moves srcPath into outputDir under a unique non-existing filename
-// without ever overwriting an existing destination file.
-func commitUniqueFile(srcPath, outputDir, stationName, ext string, now time.Time) (string, error) {
+// without ever overwriting an existing destination file. If tryCommit is non-nil, it is invoked
+// AFTER acquiring commitFileMu so a concurrent timeout/termination prevents any late commit.
+func commitUniqueFile(srcPath, outputDir, stationName, ext string, now time.Time, tryCommit func() bool) (string, error) {
 	if err := os.MkdirAll(outputDir, 0o755); err != nil {
 		return "", err
 	}
@@ -303,6 +310,9 @@ func commitUniqueFile(srcPath, outputDir, stationName, ext string, now time.Time
 
 	commitFileMu.Lock()
 	defer commitFileMu.Unlock()
+	if tryCommit != nil && !tryCommit() {
+		return "", ErrRecordingFinalizeSlow
+	}
 
 	for i := 1; i < 10000; i++ {
 		name := base + "." + ext
@@ -336,6 +346,18 @@ func commitUniqueFile(srcPath, outputDir, stationName, ext string, now time.Time
 		return dest, nil
 	}
 	return "", errors.New("liveaudio: unable to commit unique recording filename")
+}
+
+func commitExplicitFile(srcPath, explicitDest string, tryCommit func() bool) (string, error) {
+	commitFileMu.Lock()
+	defer commitFileMu.Unlock()
+	if tryCommit != nil && !tryCommit() {
+		return "", ErrRecordingFinalizeSlow
+	}
+	if err := os.Rename(srcPath, explicitDest); err != nil {
+		return "", err
+	}
+	return explicitDest, nil
 }
 
 // AudioMetadata holds optional tags written to M4A containers.
@@ -415,6 +437,8 @@ type wavWriter struct {
 	framesWritten atomic.Int64
 	dataBytes     atomic.Int64
 	terminated    atomic.Bool
+	finishing     atomic.Bool
+	commitState   atomic.Int32
 	lastFlush     time.Time
 	pcmBuf        []byte
 	mu            sync.Mutex
@@ -568,9 +592,14 @@ func (w *wavWriter) FinishWithTimeout(timeout time.Duration) (RecordingFileInfo,
 	if timeout <= 0 {
 		timeout = defaultFinalizeTimeout
 	}
-	if w.terminated.Load() {
-		untrackStagingPath(w.partPath)
+	if w.terminated.Load() || w.commitState.Load() == commitStateTerminated {
+		if !w.finishing.Load() {
+			untrackStagingPath(w.partPath)
+		}
 		return RecordingFileInfo{}, ErrRecordingFinalizeSlow
+	}
+	if !w.finishing.CompareAndSwap(false, true) {
+		return RecordingFileInfo{}, errors.New("liveaudio: wav writer already finishing")
 	}
 
 	type finResult struct {
@@ -579,15 +608,18 @@ func (w *wavWriter) FinishWithTimeout(timeout time.Duration) (RecordingFileInfo,
 	}
 	done := make(chan finResult, 1)
 	go func() {
+		defer func() {
+			w.finishing.Store(false)
+			untrackStagingPath(w.partPath)
+		}()
 		w.mu.Lock()
 		if w.closed {
 			w.mu.Unlock()
 			done <- finResult{err: errors.New("liveaudio: wav writer already closed")}
 			return
 		}
-		if w.terminated.Load() {
+		if w.terminated.Load() || w.commitState.Load() == commitStateTerminated {
 			w.mu.Unlock()
-			untrackStagingPath(w.partPath)
 			done <- finResult{err: ErrRecordingFinalizeSlow}
 			return
 		}
@@ -597,27 +629,23 @@ func (w *wavWriter) FinishWithTimeout(timeout time.Duration) (RecordingFileInfo,
 			_ = w.closeFile()
 			_ = os.Remove(w.partPath)
 			_ = os.Remove(manifestPathFor(w.partPath))
-			untrackStagingPath(w.partPath)
 			w.mu.Unlock()
 			done <- finResult{err: ErrNoAudioToRecord}
 			return
 		}
 		if err := w.updateHeaderLocked(); err != nil {
 			_ = w.closeFile()
-			untrackStagingPath(w.partPath)
 			w.mu.Unlock()
 			done <- finResult{err: err}
 			return
 		}
 		if err := w.syncFile(); err != nil {
 			_ = w.closeFile()
-			untrackStagingPath(w.partPath)
 			w.mu.Unlock()
 			done <- finResult{err: err}
 			return
 		}
 		if err := w.closeFile(); err != nil {
-			untrackStagingPath(w.partPath)
 			w.mu.Unlock()
 			done <- finResult{err: err}
 			return
@@ -625,19 +653,15 @@ func (w *wavWriter) FinishWithTimeout(timeout time.Duration) (RecordingFileInfo,
 		explicit := w.finalPath
 		w.mu.Unlock()
 
-		defer untrackStagingPath(w.partPath)
-		if w.terminated.Load() {
-			done <- finResult{err: ErrRecordingFinalizeSlow}
-			return
+		tryCommit := func() bool {
+			return !w.terminated.Load() && w.commitState.CompareAndSwap(commitStateIdle, commitStateCommitted)
 		}
 		var dest string
 		var err error
 		if explicit != "" {
-			if err = os.Rename(w.partPath, explicit); err == nil {
-				dest = explicit
-			}
+			dest, err = commitExplicitFile(w.partPath, explicit, tryCommit)
 		} else {
-			dest, err = commitUniqueFile(w.partPath, w.outputDir, w.stationName, RecordingFormatWAV, w.startedAt)
+			dest, err = commitUniqueFile(w.partPath, w.outputDir, w.stationName, RecordingFormatWAV, w.startedAt, tryCommit)
 		}
 		if err != nil {
 			done <- finResult{err: err}
@@ -666,9 +690,18 @@ func (w *wavWriter) FinishWithTimeout(timeout time.Duration) (RecordingFileInfo,
 	case res := <-done:
 		return res.info, res.err
 	case <-timer.C:
-		// Bounded force-stop: never block waiting on hung disk I/O; preserve .part + manifest.
-		w.ForceTerminateKeepPart()
-		return RecordingFileInfo{}, ErrRecordingFinalizeSlow
+		if w.commitState.CompareAndSwap(commitStateIdle, commitStateTerminated) {
+			// Won the atomic race BEFORE commit: late goroutine is guaranteed not to commit or remove .part.
+			w.ForceTerminateKeepPart()
+			return RecordingFileInfo{}, ErrRecordingFinalizeSlow
+		}
+		// Commit already entered irreversible Link/Rename: wait briefly to return the real committed file info.
+		select {
+		case res := <-done:
+			return res.info, res.err
+		case <-time.After(250 * time.Millisecond):
+			return RecordingFileInfo{}, ErrRecordingFinalizeSlow
+		}
 	}
 }
 
@@ -676,7 +709,10 @@ func (w *wavWriter) FinishWithTimeout(timeout time.Duration) (RecordingFileInfo,
 // or waiting on a potentially blocked Write/Sync, preserving .part + manifest for recovery.
 func (w *wavWriter) ForceTerminateKeepPart() {
 	w.terminated.Store(true)
-	untrackStagingPath(w.partPath)
+	w.commitState.CompareAndSwap(commitStateIdle, commitStateTerminated)
+	if !w.finishing.Load() {
+		untrackStagingPath(w.partPath)
+	}
 	go func() {
 		_ = w.closeFile()
 	}()
@@ -684,16 +720,15 @@ func (w *wavWriter) ForceTerminateKeepPart() {
 
 func (w *wavWriter) Abort() {
 	w.terminated.Store(true)
-	untrackStagingPath(w.partPath)
-	if w.mu.TryLock() {
-		w.closed = true
+	w.commitState.CompareAndSwap(commitStateIdle, commitStateTerminated)
+	go func() {
 		_ = w.closeFile()
-		w.mu.Unlock()
-	} else {
-		go func() { _ = w.closeFile() }()
-	}
-	_ = os.Remove(w.partPath)
-	_ = os.Remove(manifestPathFor(w.partPath))
+		_ = os.Remove(w.partPath)
+		_ = os.Remove(manifestPathFor(w.partPath))
+		if !w.finishing.Load() {
+			untrackStagingPath(w.partPath)
+		}
+	}()
 }
 
 // --- FFmpeg M4A (AAC-LC 128 kbps) Writer with 2s fragmented MP4 crash safety ---
@@ -721,6 +756,7 @@ type ffmpegM4AWriter struct {
 	framesWritten  atomic.Int64
 	state          atomic.Int32
 	terminated     atomic.Bool
+	commitState    atomic.Int32
 
 	// writeMu ONLY serializes pcmBuf + stdin.Write. ForceTerminateKeepPart NEVER acquires writeMu.
 	writeMu sync.Mutex
@@ -1011,19 +1047,15 @@ func (w *ffmpegM4AWriter) FinishWithTimeout(timeout time.Duration) (RecordingFil
 		}
 	}
 
-	if w.terminated.Load() {
-		_ = os.Remove(remuxPath)
-		return RecordingFileInfo{}, ErrRecordingFinalizeSlow
+	tryCommit := func() bool {
+		return !w.terminated.Load() && w.commitState.CompareAndSwap(commitStateIdle, commitStateCommitted)
 	}
-
 	var dest string
 	var err error
 	if explicit != "" {
-		if err = os.Rename(srcToCommit, explicit); err == nil {
-			dest = explicit
-		}
+		dest, err = commitExplicitFile(srcToCommit, explicit, tryCommit)
 	} else {
-		dest, err = commitUniqueFile(srcToCommit, w.outputDir, w.stationName, RecordingFormatM4A, w.startedAt)
+		dest, err = commitUniqueFile(srcToCommit, w.outputDir, w.stationName, RecordingFormatM4A, w.startedAt, tryCommit)
 	}
 	if err != nil {
 		_ = os.Remove(remuxPath)
@@ -1052,28 +1084,34 @@ func (w *ffmpegM4AWriter) FinishWithTimeout(timeout time.Duration) (RecordingFil
 // without acquiring writeMu, preserving .part + manifest for recovery even if stdin.Write is blocked.
 func (w *ffmpegM4AWriter) ForceTerminateKeepPart() {
 	w.terminated.Store(true)
+	w.commitState.CompareAndSwap(commitStateIdle, commitStateTerminated)
 	w.killProcess()
 	w.closeStdin()
 	select {
 	case <-w.waitCh:
 	case <-time.After(250 * time.Millisecond):
 	}
-	untrackStagingPath(w.partPath)
+	if w.state.Load() != ffmpegWriterFinishing {
+		untrackStagingPath(w.partPath)
+	}
 }
 
 func (w *ffmpegM4AWriter) Abort() {
 	w.terminated.Store(true)
+	w.commitState.CompareAndSwap(commitStateIdle, commitStateTerminated)
 	w.state.Store(ffmpegWriterClosed)
 	w.killProcess()
 	w.closeStdin()
-	select {
-	case <-w.waitCh:
-	case <-time.After(250 * time.Millisecond):
-	}
-	_ = os.Remove(w.partPath + ".faststart.tmp")
-	_ = os.Remove(w.partPath)
-	_ = os.Remove(manifestPathFor(w.partPath))
-	untrackStagingPath(w.partPath)
+	go func() {
+		select {
+		case <-w.waitCh:
+		case <-time.After(250 * time.Millisecond):
+		}
+		_ = os.Remove(w.partPath + ".faststart.tmp")
+		_ = os.Remove(w.partPath)
+		_ = os.Remove(manifestPathFor(w.partPath))
+		untrackStagingPath(w.partPath)
+	}()
 }
 
 // OpenRecordingWriter chooses M4A when FFmpeg AAC encoding is available, otherwise falls back to pure-Go WAV.
@@ -1142,7 +1180,7 @@ func WriteClipWithWriter(ctx context.Context, w RecordingWriter, samples []float
 		w.Abort()
 		select {
 		case <-done:
-		case <-time.After(300 * time.Millisecond):
+		case <-time.After(150 * time.Millisecond):
 		}
 		if errors.Is(cctx.Err(), context.DeadlineExceeded) {
 			return RecordingFileInfo{}, ErrRecordingFinalizeSlow
@@ -1152,16 +1190,11 @@ func WriteClipWithWriter(ctx context.Context, w RecordingWriter, samples []float
 }
 
 // WriteClipPCM writes a snapshot of stereo float32 PCM directly to a finalized recording file
-// with bounded timeout and cancellation protection.
+// with bounded timeout and cancellation protection covering directory/disk checks, writer open,
+// streaming writes, and finalization.
 func WriteClipPCM(ctx context.Context, dir, stationName, ffmpegPath string, meta AudioMetadata, samples []float32, now time.Time) (RecordingFileInfo, error) {
 	if len(samples) < PlaybackChannels {
 		return RecordingFileInfo{}, ErrNoAudioToRecord
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return RecordingFileInfo{}, err
-	}
-	if avail, err := media.AvailableDiskSpace(dir); err == nil && avail < DefaultMinFreeDiskBytes {
-		return RecordingFileInfo{}, ErrRecordingDiskFull
 	}
 	cctx := ctx
 	var cancel context.CancelFunc
@@ -1169,9 +1202,42 @@ func WriteClipPCM(ctx context.Context, dir, stationName, ffmpegPath string, meta
 		cctx, cancel = context.WithTimeout(ctx, defaultClipTimeout)
 		defer cancel()
 	}
-	w, err := OpenRecordingWriter(cctx, dir, stationName, ffmpegPath, meta, now)
-	if err != nil {
-		return RecordingFileInfo{}, err
+
+	type openRes struct {
+		w   RecordingWriter
+		err error
+	}
+	openCh := make(chan openRes, 1)
+	go func() {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			openCh <- openRes{err: err}
+			return
+		}
+		if avail, err := media.AvailableDiskSpace(dir); err == nil && avail < DefaultMinFreeDiskBytes {
+			openCh <- openRes{err: ErrRecordingDiskFull}
+			return
+		}
+		w, err := OpenRecordingWriter(cctx, dir, stationName, ffmpegPath, meta, now)
+		if err == nil && cctx.Err() != nil {
+			w.Abort()
+			openCh <- openRes{err: cctx.Err()}
+			return
+		}
+		openCh <- openRes{w: w, err: err}
+	}()
+
+	var w RecordingWriter
+	select {
+	case res := <-openCh:
+		if res.err != nil {
+			return RecordingFileInfo{}, res.err
+		}
+		w = res.w
+	case <-cctx.Done():
+		if errors.Is(cctx.Err(), context.DeadlineExceeded) {
+			return RecordingFileInfo{}, ErrRecordingFinalizeSlow
+		}
+		return RecordingFileInfo{}, cctx.Err()
 	}
 	return WriteClipWithWriter(cctx, w, samples)
 }
@@ -1304,7 +1370,7 @@ func recoverWAVPart(partPath, outputDir, stationName string, createdAt time.Time
 	if err := f.Close(); err != nil {
 		return "", err
 	}
-	dest, err := commitUniqueFile(partPath, outputDir, stationName, RecordingFormatWAV, createdAt)
+	dest, err := commitUniqueFile(partPath, outputDir, stationName, RecordingFormatWAV, createdAt, nil)
 	if err != nil {
 		return "", err
 	}
@@ -1339,7 +1405,7 @@ func recoverM4APart(ctx context.Context, ffmpegPath, partPath, outputDir, statio
 		_ = os.Remove(tmpOut)
 		return "", errors.New("recovered m4a contains no decodable audio frames")
 	}
-	dest, err := commitUniqueFile(tmpOut, outputDir, stationName, RecordingFormatM4A, createdAt)
+	dest, err := commitUniqueFile(tmpOut, outputDir, stationName, RecordingFormatM4A, createdAt, nil)
 	if err != nil {
 		_ = os.Remove(tmpOut)
 		return "", err

@@ -697,7 +697,72 @@ func TestWriteClipTimesOutOnHungFFmpeg(t *testing.T) {
 	if elapsed > 2*time.Second {
 		t.Fatalf("WriteClipWithWriter blocked too long on hung ffmpeg: %v", elapsed)
 	}
-	if _, err := os.Stat(partPath); !os.IsNotExist(err) {
-		t.Fatalf("aborted clip staging part should be cleaned up, err=%v", err)
+	dl := time.Now().Add(1 * time.Second)
+	for {
+		if _, err := os.Stat(partPath); os.IsNotExist(err) {
+			break
+		}
+		if time.Now().After(dl) {
+			t.Fatalf("aborted clip staging part should be cleaned up asynchronously")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+}
+
+func TestWAVWriterCommitLockTimeoutNeverCommitsLate(t *testing.T) {
+	dir := t.TempDir()
+	w, err := newStagedWAVWriter(dir, "Commit Lock FM", "", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ww := w.(*wavWriter)
+	if err := w.WriteStereoFloat32(makeSineStereo(0.5, 440)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold commitFileMu so FinishWithTimeout reaches the commit step and blocks until timeout!
+	commitFileMu.Lock()
+	_, finErr := w.FinishWithTimeout(120 * time.Millisecond)
+	if !errors.Is(finErr, ErrRecordingFinalizeSlow) {
+		commitFileMu.Unlock()
+		t.Fatalf("expected ErrRecordingFinalizeSlow while commitFileMu held, got %v", finErr)
+	}
+	// While the background finalize goroutine is still blocked on commitFileMu, staging path stays tracked.
+	if !isStagingPathTracked(ww.partPath) {
+		commitFileMu.Unlock()
+		t.Fatalf("staging path must remain tracked while background finalize goroutine is still alive")
+	}
+	// Release commitFileMu and allow the late goroutine to unwind.
+	commitFileMu.Unlock()
+
+	dl := time.Now().Add(2 * time.Second)
+	for isStagingPathTracked(ww.partPath) {
+		if time.Now().After(dl) {
+			t.Fatalf("staging path should untrack once background finalize goroutine exits")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Verify NO late final .wav was committed AND both .part + .meta.json remain intact for recovery!
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".wav") {
+			t.Fatalf("timed-out WAV writer committed a late unindexed file: %s", e.Name())
+		}
+	}
+	if _, err := os.Stat(ww.partPath); err != nil {
+		t.Fatalf(".part must be preserved after commit timeout: %v", err)
+	}
+	if _, err := os.Stat(manifestPathFor(ww.partPath)); err != nil {
+		t.Fatalf(".meta.json must be preserved after commit timeout: %v", err)
+	}
+
+	// Verify startup recovery can cleanly recover the preserved .part!
+	rep, err := RecoverInterruptedRecordings(context.Background(), dir, "", "")
+	if err != nil || len(rep.Recovered) != 1 {
+		t.Fatalf("expected preserved .part to recover cleanly, rep=%+v err=%v", rep, err)
 	}
 }
