@@ -758,6 +758,40 @@ it("does not trigger finishVod when audio ends during pause fade-out", () => {
   expect(playerApi.state).toBe("paused");
 });
 
+it("emits exact live currentTime when pausing VOD playback so the scrubber never steps backwards", async () => {
+  const ep = {
+    id: "ep-pause-sync", feedId: "f1", title: "Short Rec", description: "", url: "https://example.test/short.m4a",
+    positionMs: 0, durationMs: 12_870, completed: false, sourceOrder: 0,
+    feedTitle: "Recordings", feedAuthor: "", feedImage: "", saved: false, queued: false, inInbox: false, offlineAvailable: true,
+  };
+  const times: number[] = [];
+  playerApi.onTime = (t) => times.push(t.currentTime);
+  playerApi.playVod({ sessionId: 5, episode: ep, candidates: ["https://example.test/short.m4a"], rate: 1, startMs: 0, skipIntroSec: 0, skipOutroSec: 0, completionSec: 0 });
+  audio.duration = 12.87;
+  audio.readyState = 4;
+  audio.dispatch("loadedmetadata");
+  audio.dispatch("playing");
+  audio.currentTime = 4.0;
+  audio.dispatch("timeupdate");
+
+  // Defer rAF to simulate real pause fade-out advancing audio.currentTime from 4.21 to 4.29.
+  const origRaf = globalThis.requestAnimationFrame;
+  (globalThis as Record<string, unknown>).requestAnimationFrame = () => 0;
+  try {
+    audio.currentTime = 4.21;
+    times.length = 0;
+    playerApi.toggle();
+    expect(times.at(-1)).toBe(4.21);
+
+    audio.currentTime = 4.29;
+    await vi.advanceTimersByTimeAsync(150);
+    expect(times.at(-1)).toBe(4.29);
+    expect(playerApi.currentTimeSec()).toBe(4.29);
+  } finally {
+    globalThis.requestAnimationFrame = origRaf;
+  }
+});
+
 it("attributes source teardown to outgoing session when switching radio stations", () => {
   const onSource = vi.fn();
   playerApi.onSource = onSource;

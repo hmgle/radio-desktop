@@ -436,16 +436,20 @@ describe("ZenMode", () => {
     expect(skipSpy).not.toHaveBeenCalled();
     expect(seekSpy.mock.calls).toEqual([[26], [27]]);
 
-    // Dragging or stepping to the rightmost integer step maps to exact fractional duration.
+    // Continuous scrubber (step="any") reaches exact fractional duration without clamping,
+    // snaps float tolerance near EOF to exact duration, and keeps earlier fractional positions exact.
     act(() => {
       usePlaybackTime.setState({ currentTime: 585, duration: 600.4, playbackRate: 1 });
     });
+    expect(slider.step).toBe("any");
     seekSpy.mockClear();
     fireEvent.pointerDown(slider, { pointerId: 3, button: 0 });
-    fireEvent.change(slider, { target: { value: "600" } });
+    fireEvent.change(slider, { target: { value: "600.4" } });
+    expect(slider.value).toBe("600.4");
     fireEvent.pointerUp(slider, { pointerId: 3 });
+    fireEvent.change(slider, { target: { value: "600.3995" } });
     fireEvent.change(slider, { target: { value: "600" } });
-    expect(seekSpy.mock.calls).toEqual([[600.4], [600.4]]);
+    expect(seekSpy.mock.calls).toEqual([[600.4], [600.4], [600]]);
   });
 
   it("toggles full screen on F and leaves full screen before exiting Zen on Esc", () => {

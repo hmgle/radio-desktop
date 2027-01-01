@@ -215,7 +215,7 @@ function ZenModeContent() {
           </div>
         ) : (
           <>
-            <PodcastScrubber key={episode!.id} variant="zen" episodeDurationMs={episode!.durationMs} seekPodcast={seekPodcast} />
+            <PodcastScrubber key={episode!.id} variant="zen" episodeDurationMs={episode!.observedDurationMs || episode!.durationMs} seekPodcast={seekPodcast} />
             <div className="mt-3 flex items-center justify-center gap-4">
               <button type="button" onClick={() => skipPodcast(-skipBack)} className="rounded-full bg-white/10 px-3 py-1.5 text-xs tabular-nums hover:bg-white/20">-{skipBack}s</button>
               <button type="button" onClick={togglePlay} aria-label={playState === "playing" ? m.pause() : m.play()} className="rounded-full bg-[var(--accent)] px-5 py-2 text-sm font-medium text-white hover:opacity-90">{playState === "playing" ? m.pause() : m.play()}</button>

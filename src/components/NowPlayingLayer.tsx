@@ -200,7 +200,7 @@ function EpisodeDetails() {
             <p className={`truncate font-medium ${CLS.muted}`}>{episode.feedTitle}{podcastEphemeral ? ` · ${m.podcastPreviewBadge()}` : podcastOffline ? ` · ${m.podcastOffline()}` : ""}</p>
             {playState === "failed" && <p role="alert" className="mt-1 text-xs text-red-500">{errorText(playbackError) || m.failed()}</p>}
           </div>
-          <PodcastScrubber variant="detail" episodeDurationMs={episode.durationMs} seekPodcast={seekPodcast} />
+          <PodcastScrubber variant="detail" episodeDurationMs={episode.observedDurationMs || episode.durationMs} seekPodcast={seekPodcast} />
           <div className="flex items-center justify-center gap-3">
             <button type="button" onClick={() => skipPodcast(-skipBack)} aria-label={m.podcastSkipBack(skipBack)} className={`${CLS.btnSecondary} py-1.5 tabular-nums`}>-{skipBack}s</button>
             <BigPlayButton active={active} onClick={togglePlay} />

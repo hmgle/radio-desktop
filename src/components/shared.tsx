@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { messages as m } from "../locales";
 import type { StorageCleanupResult } from "../mygo";
+import { player } from "../player";
 import { useSettings } from "../settings";
 import { useRadio } from "../store";
 import { usePlaybackTime } from "../stores/playbackTime";
@@ -129,26 +130,118 @@ export function MediaCover({
 }
 
 export function PodcastScrubber({ variant, episodeDurationMs, seekPodcast }: { variant: "bar" | "detail" | "zen"; episodeDurationMs?: number; seekPodcast: (seconds: number) => void }) {
-  const { currentTime, duration } = usePlaybackTime(useShallow((s) => ({ currentTime: s.currentTime, duration: s.duration })));
+  const { currentTime, duration, playbackRate, seeking, buffering } = usePlaybackTime(
+    useShallow((s) => ({
+      currentTime: s.currentTime,
+      duration: s.duration,
+      playbackRate: s.playbackRate,
+      seeking: s.seeking,
+      buffering: Boolean(s.buffering),
+    })),
+  );
+  const playing = useRadio((s) => s.playState === "playing");
   const [dragging, setDragging] = useState<number | null>(null);
+  const draggingRef = useRef<number | null>(null);
   const pointer = useRef<number | null>(null);
-  const max = duration > 0 ? duration : Math.max(currentTime, (episodeDurationMs || 0) / 1000, 1);
-  const value = dragging !== null ? dragging : Math.min(max, currentTime);
-  const commit = () => { if (dragging !== null) { seekPodcast(resolveScrubberSeekSec(dragging, duration)); setDragging(null); } };
-  const cancelDrag = () => { pointer.current = null; setDragging(null); };
-  const endLabel = duration > 0 ? formatTimeSec(duration) : variant === "detail" ? formatDurationMs(episodeDurationMs) || "--:--" : "--:--";
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
-  const rangeProps = variant === "zen"
-    ? {
-        onPointerDown: (e: React.PointerEvent<HTMLInputElement>) => { if (e.button === 0) { pointer.current = e.pointerId; e.currentTarget.setPointerCapture?.(e.pointerId); } },
-        onChange: (e: React.ChangeEvent<HTMLInputElement>) => { const v = e.currentTarget.valueAsNumber; if (pointer.current === null) seekPodcast(resolveScrubberSeekSec(v, duration)); else setDragging(v); },
-        onPointerUp: (e: React.PointerEvent<HTMLInputElement>) => { if (pointer.current === e.pointerId) { if (dragging !== null) seekPodcast(resolveScrubberSeekSec(dragging, duration)); cancelDrag(); } },
-        onPointerCancel: cancelDrag, onLostPointerCapture: cancelDrag, onBlur: cancelDrag,
+  const effectiveDuration = duration > 0 ? duration : (episodeDurationMs || 0) / 1000;
+  const max = effectiveDuration > 0 ? effectiveDuration : Math.max(currentTime, 1);
+  const liveNow =
+    dragging === null && playing && !seeking && !buffering && typeof player.liveVodTimeSec === "function"
+      ? player.liveVodTimeSec()
+      : null;
+  const value = dragging !== null ? dragging : Math.min(max, liveNow !== null ? liveNow : currentTime);
+
+  const commitValue = (raw: number) => seekPodcast(resolveScrubberSeekSec(raw, effectiveDuration));
+  const cancelDrag = () => {
+    pointer.current = null;
+    draggingRef.current = null;
+    setDragging(null);
+  };
+  const endLabel = duration > 0 ? formatTimeSec(duration) : formatDurationMs(episodeDurationMs) || "--:--";
+
+  // Smoothly advance the range thumb between ~4Hz audio timeupdate events when
+  // playback crosses the track fast enough to look jumpy (short recordings or
+  // high playback speed), without triggering React re-renders or running timers
+  // on long podcasts or while hidden/paused.
+  const isDragging = dragging !== null;
+  useEffect(() => {
+    if (!playing || seeking || buffering || isDragging || max <= 0) return;
+    if (typeof player.liveVodTimeSec !== "function" || player.liveVodTimeSec() === null) return;
+
+    let rafId: number | null = null;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    let active = true;
+
+    const clearScheduled = () => {
+      if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
+      if (timerId !== null) { clearTimeout(timerId); timerId = null; }
+    };
+
+    const schedule = () => {
+      if (!active || (typeof document !== "undefined" && document.hidden)) return;
+      const width = Math.max(inputRef.current?.clientWidth || 0, 320);
+      const rate = Math.max(playbackRate || 1, 0.5);
+      // Target ~0.5 CSS px per update; skip extra polling when 4Hz timeupdate is already <= 0.5px/tick.
+      const stepMs = (max / (width * 2 * rate)) * 1000;
+      if (stepMs >= 200) return;
+      if (stepMs <= 24) rafId = requestAnimationFrame(tick);
+      else timerId = setTimeout(tick, Math.round(stepMs));
+    };
+
+    const tick = () => {
+      rafId = null;
+      timerId = null;
+      if (!active || draggingRef.current !== null || pointer.current !== null) return;
+      const el = inputRef.current;
+      const liveSec = player.liveVodTimeSec?.();
+      if (!el || liveSec === null || liveSec === undefined) return;
+      const next = String(Math.min(max, Math.max(0, liveSec)));
+      if (el.value !== next) el.value = next;
+      schedule();
+    };
+
+    const onVisibility = () => {
+      clearScheduled();
+      if (!document.hidden) tick();
+    };
+
+    schedule();
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      active = false;
+      clearScheduled();
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [playing, seeking, buffering, isDragging, max, playbackRate]);
+
+  const rangeProps = {
+    onPointerDown: (e: React.PointerEvent<HTMLInputElement>) => {
+      if (e.button === 0) {
+        pointer.current = e.pointerId;
+        try { e.currentTarget.setPointerCapture?.(e.pointerId); } catch { /* synthetic event */ }
       }
-    : { onChange: (e: React.ChangeEvent<HTMLInputElement>) => setDragging(Number(e.target.value)), onMouseUp: commit, onKeyUp: commit, onTouchEnd: commit };
+    },
+    onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
+      const v = Number.isFinite(e.currentTarget.valueAsNumber) ? e.currentTarget.valueAsNumber : Number(e.target.value);
+      if (!Number.isFinite(v)) return;
+      if (pointer.current === null) commitValue(v);
+      else { draggingRef.current = v; setDragging(v); }
+    },
+    onPointerUp: (e: React.PointerEvent<HTMLInputElement>) => {
+      if (pointer.current !== e.pointerId) return;
+      const committed = draggingRef.current;
+      cancelDrag();
+      if (committed !== null) commitValue(committed);
+    },
+    onPointerCancel: cancelDrag,
+    onLostPointerCapture: cancelDrag,
+    onBlur: cancelDrag,
+  };
 
   const inputEl = (cls: string) => (
-    <input type="range" aria-label={m.podcastEpisodeDetails()} min={0} max={max} step={1} value={Math.min(max, value)} {...rangeProps} className={cls} />
+    <input ref={inputRef} type="range" aria-label={m.podcastEpisodeDetails()} min={0} max={max} step="any" value={Math.min(max, value)} {...rangeProps} className={cls} />
   );
 
   if (variant === "detail") {

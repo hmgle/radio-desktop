@@ -32,12 +32,13 @@ export function formatDurationMs(ms?: number): string {
 }
 
 /**
- * Maps a step=1 range input value at its rightmost reachable integer step back
- * to the exact fractional duration so dragging to the end reaches true EOF.
+ * Clamps a continuous scrubber value to [0, duration] and snaps values within
+ * floating-point tolerance of the right edge to the exact fractional duration
+ * so dragging to the end always reaches true EOF.
  */
 export function resolveScrubberSeekSec(value: number, duration: number): number {
-  const maxStep = Math.floor(duration);
-  if (Number.isFinite(duration) && duration > 0 && maxStep > 0 && value >= maxStep) {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  if (Number.isFinite(duration) && duration > 0 && (value >= duration || duration - value <= 1e-3)) {
     return duration;
   }
   return value;

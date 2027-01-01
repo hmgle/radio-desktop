@@ -203,7 +203,7 @@ export function PlayerBar() {
 
   return (
     <footer className="flex shrink-0 flex-col border-t border-neutral-200 bg-white/80 backdrop-blur dark:border-neutral-800 dark:bg-neutral-900/70">
-      {isPodcast && <PodcastScrubber variant="bar" seekPodcast={seekPodcast} />}
+      {isPodcast && <PodcastScrubber key={episode.id} variant="bar" episodeDurationMs={episode.observedDurationMs || episode.durationMs} seekPodcast={seekPodcast} />}
       <div className="flex h-16 items-center gap-3 px-4">
         <button type="button" onClick={() => openNowPlaying(true)} disabled={disabled} title={isPodcast ? m.podcastEpisodeDetails() : m.viewArtwork()} className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-xl px-1 py-1 text-left transition-colors hover:bg-neutral-200/40 disabled:cursor-default disabled:hover:bg-transparent dark:hover:bg-neutral-800/40">
           <MediaCover sources={isPodcast ? [episode.feedImage] : [active ? artworkUrl : "", station?.favicon]} isPodcast={isPodcast} playing={playing} className="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-neutral-200 text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400" imgClassName="metadata-in h-11 w-11 object-cover" />

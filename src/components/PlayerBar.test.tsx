@@ -9,7 +9,12 @@ import { EMPTY_RECORDING_STATE, useRecording } from "../stores/recording";
 import { player } from "../player";
 import type { Station } from "../mygo";
 
-vi.mock("../player", () => ({ player: { stop: vi.fn() } }));
+vi.mock("../player", () => ({
+  player: {
+    stop: vi.fn(),
+    liveVodTimeSec: vi.fn(() => null),
+  },
+}));
 vi.mock("../mygo", () => ({ Service: {}, events: {} }));
 afterEach(cleanup);
 
@@ -58,7 +63,7 @@ it("shows Preview label and hides CC subtitle toggle for ephemeral podcast playb
   expect(screen.queryByRole("button", { name: "Toggle live subtitles" })).toBeNull();
 });
 
-it("maps dragging the mini scrubber to the rightmost integer step onto the exact fractional duration", () => {
+it("supports continuous fractional scrubbing to exact EOF without integer clamping", () => {
   const seekPodcast = vi.fn();
   usePlaybackTime.setState({ currentTime: 585, duration: 600.4, playbackRate: 1 });
   useRadio.setState({
@@ -88,10 +93,103 @@ it("maps dragging the mini scrubber to the rightmost integer step onto the exact
     seekPodcast,
   });
   render(<PlayerBar />);
-  const slider = screen.getByRole("slider", { name: "Episode details" });
-  fireEvent.change(slider, { target: { value: "600" } });
-  fireEvent.mouseUp(slider);
+  const slider = screen.getByRole("slider", { name: "Episode details" }) as HTMLInputElement;
+  expect(slider.step).toBe("any");
+  fireEvent.pointerDown(slider, { pointerId: 1, button: 0 });
+  fireEvent.change(slider, { target: { value: "600.4" } });
+  expect(slider.value).toBe("600.4");
+  fireEvent.pointerUp(slider, { pointerId: 1 });
   expect(seekPodcast).toHaveBeenCalledExactlyOnceWith(600.4);
+
+  // Sub-second positions near the end of a short recording do not prematurely snap to EOF,
+  // while dragging to the exact fractional end reaches 100% and cancels cleanly on pointerCancel.
+  seekPodcast.mockClear();
+  act(() => {
+    usePlaybackTime.setState({ currentTime: 4.2, duration: 12.87, playbackRate: 1 });
+  });
+  fireEvent.pointerDown(slider, { pointerId: 2, button: 0 });
+  fireEvent.change(slider, { target: { value: "12.3" } });
+  expect(slider.value).toBe("12.3");
+  fireEvent.pointerUp(slider, { pointerId: 2 });
+  expect(seekPodcast).toHaveBeenCalledExactlyOnceWith(12.3);
+
+  seekPodcast.mockClear();
+  fireEvent.pointerDown(slider, { pointerId: 3, button: 0 });
+  fireEvent.change(slider, { target: { value: "12.87" } });
+  expect(slider.value).toBe("12.87");
+  fireEvent.pointerUp(slider, { pointerId: 3 });
+  expect(seekPodcast).toHaveBeenCalledExactlyOnceWith(12.87);
+
+  seekPodcast.mockClear();
+  fireEvent.pointerDown(slider, { pointerId: 4, button: 0 });
+  fireEvent.change(slider, { target: { value: "9.5" } });
+  expect(slider.value).toBe("9.5");
+  fireEvent.pointerCancel(slider, { pointerId: 4 });
+  expect(slider.value).toBe("4.2");
+  expect(seekPodcast).not.toHaveBeenCalled();
+});
+
+it("smoothly advances short-recording scrubber via rAF without polling long podcasts", () => {
+  const rafQueue: FrameRequestCallback[] = [];
+  const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+    rafQueue.push(cb);
+    return rafQueue.length;
+  });
+  const cancelSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+  let liveSec: number | null = 1.0;
+  const liveMock = vi.mocked((player as { liveVodTimeSec?: () => number | null }).liveVodTimeSec!);
+  liveMock.mockImplementation(() => liveSec);
+
+  try {
+    usePlaybackTime.setState({ currentTime: 1.0, duration: 12.87, playbackRate: 1, seeking: false, buffering: false });
+    useRadio.setState({
+      mediaKind: "podcast",
+      station: null,
+      episode: {
+        id: "rec-short",
+        feedId: "local",
+        title: "Short Clip",
+        description: "",
+        url: "file:///short.m4a",
+        positionMs: 1000,
+        durationMs: 12_870,
+        completed: false,
+        sourceOrder: 0,
+        feedTitle: "Recordings",
+        feedAuthor: "",
+        feedImage: "",
+        saved: false,
+        queued: false,
+        inInbox: false,
+        offlineAvailable: true,
+      },
+      podcastEphemeral: false,
+      playState: "playing",
+      sessionId: 7,
+      seekPodcast: vi.fn(),
+    });
+    render(<PlayerBar />);
+    const slider = screen.getByRole("slider", { name: "Episode details" }) as HTMLInputElement;
+    expect(rafSpy).toHaveBeenCalledTimes(1);
+
+    // Advance live audio clock without emitting a 4Hz timeupdate snapshot.
+    liveSec = 1.18;
+    const cb = rafQueue.shift()!;
+    cb(16);
+    expect(slider.value).toBe("1.18");
+
+    // Switching to a 1-hour podcast skips high-frequency polling completely.
+    rafSpy.mockClear();
+    rafQueue.length = 0;
+    act(() => {
+      usePlaybackTime.setState({ currentTime: 100, duration: 3600, playbackRate: 1 });
+    });
+    expect(rafSpy).not.toHaveBeenCalled();
+  } finally {
+    liveMock.mockImplementation(() => null);
+    rafSpy.mockRestore();
+    cancelSpy.mockRestore();
+  }
 });
 
 it("shows live radio timeshift rewind, forward, and jump-to-live controls when active", () => {

@@ -157,8 +157,15 @@ class RadioPlayer {
     if (this.fadingOut) { this.fadingOut = false; return this.stop(); }
     if (this.state === "playing") {
       this.cancelFallback(); this.emit("paused");
+      if (this.mode === "vod") this.emitTime(true);
       return this.fade(0, this.mode === "vod" ? VOD_FADE_OUT_MS : FADE_OUT_MS, () => {
         this.audio.pause(); this.clearWatchdog();
+        if (this.mode === "vod") {
+          if (this.pendingSeekSec === null && this.attachedGen === this.gen && this.audio.readyState >= 1 && Number.isFinite(this.audio.currentTime)) {
+            this.vodResumeSec = Math.max(0, this.audio.currentTime);
+          }
+          this.emitTime(true);
+        }
         if (this.mode === "live" && this.hls) this.hls.stopLoad?.();
       });
     }
