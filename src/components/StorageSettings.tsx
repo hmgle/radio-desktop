@@ -5,7 +5,7 @@ import { useSettings } from "../settings";
 import { usePodcast } from "../stores/podcast";
 import { formatBytes } from "./podcast/format";
 import { SettingInputForm, SettingsGroup, SettingsRow, settingsControl } from "./SettingsPage";
-import { ConfirmModal, cleanupFeedback } from "./shared";
+import { ConfirmModal, cleanupFeedback, openSettingsSection } from "./shared";
 
 const LIMIT_PRESETS_MB = [0, 512, 1024, 2048, 5120, 10240, 20480] as const;
 const formatLimitPreset = (mb: number) => (mb === 0 ? m.storageLimitUnlimited() : mb >= 1024 && mb % 1024 === 0 ? `${mb / 1024} GB` : `${mb} MB`);
@@ -72,7 +72,7 @@ export function StorageSettings() {
                   {r.meta && (
                     <div className="mt-0.5 flex flex-wrap items-center gap-2 pl-4.5 text-[11px] text-neutral-500 dark:text-neutral-400">
                       <span>{r.meta}</span>
-                      {r.jumpTarget && <button type="button" onClick={() => document.getElementById(r.jumpTarget!)?.scrollIntoView?.({ behavior: "smooth", block: "start" })} className="font-medium text-[var(--accent)] hover:underline">{m.storageManageModels()}</button>}
+                      {r.jumpTarget && <button type="button" onClick={() => openSettingsSection(r.jumpTarget!)} className="font-medium text-[var(--accent)] hover:underline">{m.storageManageModels()}</button>}
                     </div>
                   )}
                 </div>
