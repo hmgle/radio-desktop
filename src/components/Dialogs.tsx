@@ -23,7 +23,7 @@ export function Modal(props: { title: string; onClose: () => void; children: Rea
     const focusable = () => [...(panel.current?.querySelectorAll<HTMLElement>(FOCUSABLE_SEL) ?? [])];
     if (!panel.current?.contains(document.activeElement)) (focusable()[0] ?? panel.current)?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { e.preventDefault(); close.current(); }
+      if (e.key === "Escape") { if (e.defaultPrevented) return; e.preventDefault(); close.current(); }
       if (e.key !== "Tab") return;
       const fields = focusable(), index = fields.indexOf(document.activeElement as HTMLElement);
       if (!fields.length) { e.preventDefault(); panel.current?.focus(); }

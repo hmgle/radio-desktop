@@ -462,12 +462,26 @@ describe("ZenMode", () => {
     fireEvent.keyDown(window, { key: "f" });
     expect(setFullScreenMock).toHaveBeenCalledWith(true);
 
-    // First Esc leaves full screen without closing Zen.
+    // Escape during active scrubber keyboard preview cancels preview without leaving full screen or Zen.
+    const slider = screen.getByRole("slider") as HTMLInputElement;
+    seekSpy.mockClear();
+    setFullScreenMock.mockClear();
+    fireEvent.keyDown(slider, { key: "ArrowRight" });
+    expect(slider.value).toBe("3");
+    fireEvent.keyDown(slider, { key: "Escape" });
+    expect(slider.value).toBe("2");
+    expect(setFullScreenMock).not.toHaveBeenCalled();
+    expect(openZenSpy).not.toHaveBeenCalledWith(false);
+    fireEvent.keyDown(slider, { key: "ArrowRight" });
+    fireEvent.keyUp(slider, { key: "ArrowRight" });
+    expect(seekSpy).not.toHaveBeenCalled();
+
+    // Next Esc (no preview active) leaves full screen without closing Zen.
     fireEvent.keyDown(window, { key: "Escape" });
     expect(setFullScreenMock).toHaveBeenCalledWith(false);
     expect(openZenSpy).not.toHaveBeenCalledWith(false);
 
-    // Second Esc exits Zen mode.
+    // Following Esc exits Zen mode.
     fireEvent.keyDown(window, { key: "Escape" });
     expect(openZenSpy).toHaveBeenCalledWith(false);
   });

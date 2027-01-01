@@ -152,14 +152,36 @@ it("supports continuous fractional scrubbing to exact EOF without integer clampi
   fireEvent.pointerUp(window, { pointerId: 6 });
   expect(seekPodcast).not.toHaveBeenCalled();
 
+  // Multi-touch: a second pointer pressing down cancels the drag and ignores all native input until all pointers release.
+  seekPodcast.mockClear();
+  fireEvent.pointerDown(slider, { pointerId: 7, button: 0, pointerType: "touch" });
+  fireEvent.change(slider, { target: { value: "6.4" } });
+  fireEvent.pointerDown(slider, { pointerId: 8, button: 0, pointerType: "touch" });
+  fireEvent.change(slider, { target: { value: "11.4" } });
+  fireEvent.pointerUp(window, { pointerId: 7, pointerType: "touch" });
+  fireEvent.change(slider, { target: { value: "11.8" } });
+  fireEvent.pointerUp(window, { pointerId: 8, pointerType: "touch" });
+  expect(seekPodcast).not.toHaveBeenCalled();
+
   // Keyboard navigation steps by fixed ±1s (and ±10s PageUp/PageDown, Home/End) regardless of duration,
-  // commits once on keyUp, and leaves Alt+Arrow shortcuts untouched.
+  // commits once on keyUp, and prevents native big-steps on Ctrl/Meta/Alt modified nav keys while keeping bubbling.
   act(() => {
     usePlaybackTime.setState({ currentTime: 100, duration: 3600, playbackRate: 1 });
   });
-  fireEvent.keyDown(slider, { key: "ArrowRight", altKey: true });
-  fireEvent.keyUp(slider, { key: "ArrowRight", altKey: true });
-  expect(seekPodcast).not.toHaveBeenCalled();
+  const winKeyEvents: KeyboardEvent[] = [];
+  const onWinKey = (e: KeyboardEvent) => winKeyEvents.push(e);
+  window.addEventListener("keydown", onWinKey);
+  try {
+    for (const mods of [{ altKey: true }, { ctrlKey: true }, { metaKey: true }]) {
+      const notPrevented = fireEvent.keyDown(slider, { key: "ArrowRight", ...mods });
+      expect(notPrevented).toBe(false);
+      fireEvent.keyUp(slider, { key: "ArrowRight", ...mods });
+    }
+    expect(winKeyEvents).toHaveLength(3);
+    expect(seekPodcast).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener("keydown", onWinKey);
+  }
 
   fireEvent.keyDown(slider, { key: "ArrowRight" });
   fireEvent.keyDown(slider, { key: "ArrowRight" });
@@ -198,6 +220,7 @@ it("smoothly advances short-recording scrubber via rAF, recovers after hold-with
   liveMock.mockImplementation(() => liveSec);
 
   try {
+    const seekPodcast = vi.fn();
     usePlaybackTime.setState({ currentTime: 1.0, duration: 12.87, playbackRate: 1, seeking: false, buffering: false });
     useRadio.setState({
       mediaKind: "podcast",
@@ -223,7 +246,7 @@ it("smoothly advances short-recording scrubber via rAF, recovers after hold-with
       podcastEphemeral: false,
       playState: "playing",
       sessionId: 7,
-      seekPodcast: vi.fn(),
+      seekPodcast,
     });
     render(<PlayerBar />);
     const slider = screen.getByRole("slider", { name: "Episode details" }) as HTMLInputElement;
@@ -234,6 +257,16 @@ it("smoothly advances short-recording scrubber via rAF, recovers after hold-with
     flushRaf();
     expect(slider.value).toBe("1.18");
     expect(activeRafs.size).toBe(1);
+
+    // First keyboard ArrowRight uses live audio clock / DOM value (1.72), not stale store snapshot (1.0).
+    liveSec = 1.72;
+    flushRaf();
+    fireEvent.keyDown(slider, { key: "ArrowRight" });
+    fireEvent.keyUp(slider, { key: "ArrowRight" });
+    expect(seekPodcast).toHaveBeenCalledTimes(1);
+    expect(seekPodcast.mock.calls[0]![0]).toBeCloseTo(2.72, 6);
+    liveSec = 1.18;
+    flushRaf();
 
     // Clicking/holding the thumb without moving pauses rAF and freezes thumb, then resumes rAF on pointerUp.
     fireEvent.pointerDown(slider, { pointerId: 10, button: 0 });
@@ -258,13 +291,17 @@ it("smoothly advances short-recording scrubber via rAF, recovers after hold-with
     vi.advanceTimersByTime(100);
     expect(slider.value).toBe("10.12");
 
-    // Switching to a 1-hour podcast cancels polling completely.
+    // Switching to a 1-hour podcast cancels both rAF and pending timeout polling completely.
     rafSpy.mockClear();
+    liveSec = 100;
     act(() => {
       usePlaybackTime.setState({ currentTime: 100, duration: 3600, playbackRate: 1 });
     });
     expect(activeRafs.size).toBe(0);
     expect(rafSpy).not.toHaveBeenCalled();
+    liveSec = 105;
+    vi.advanceTimersByTime(500);
+    expect(slider.value).toBe("100");
   } finally {
     liveMock.mockImplementation(() => null);
     rafSpy.mockRestore();

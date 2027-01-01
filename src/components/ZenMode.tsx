@@ -145,8 +145,11 @@ function ZenModeContent() {
     if (!zenVisible) return;
     const onKey = (e: KeyboardEvent) => {
       bumpChrome();
-      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); return leaveZen(); }
       const target = e.target as HTMLElement | null;
+      if (e.key === "Escape") {
+        if (target?.dataset?.scrubberKeyPreview === "true") return;
+        e.preventDefault(); e.stopPropagation(); return leaveZen();
+      }
       if (target?.closest?.("input, textarea, select")) return;
       if (e.code === "Space" && !target?.closest?.("button")) { e.preventDefault(); e.stopPropagation(); togglePlay(); }
       else if (!isLiveRadioZen && (e.key === "ArrowLeft" || e.key === "ArrowRight")) { e.preventDefault(); skipPodcast(e.key === "ArrowLeft" ? -skipBack : skipForward); }

@@ -409,6 +409,18 @@ it("hides download/bookmarks/subtitles for ephemeral episodes and allows subscri
   fireEvent.pointerUp(slider, { pointerId: 1 });
   expect(seekPodcast).toHaveBeenLastCalledWith(600.4);
 
+  // Escape during keyboard preview cancels the preview (and ignores repeats until keyUp)
+  // without closing the NowPlaying modal.
+  seekPodcast.mockClear();
+  fireEvent.keyDown(slider, { key: "ArrowRight" });
+  expect(slider.value).toBe("586");
+  fireEvent.keyDown(slider, { key: "Escape" });
+  expect(slider.value).toBe("585");
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  fireEvent.keyDown(slider, { key: "ArrowRight" });
+  fireEvent.keyUp(slider, { key: "ArrowRight" });
+  expect(seekPodcast).not.toHaveBeenCalled();
+
   // Clicking "Subscribe to show" subscribes without stopping playback.
   fireEvent.click(screen.getByRole("button", { name: "Subscribe to show" }));
   await waitFor(() => {
