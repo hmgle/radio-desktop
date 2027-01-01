@@ -496,7 +496,7 @@
   "subtitleWordHighlightHint": "Progressively highlights spoken words or characters on SenseVoice original transcripts. Automatically falls back to full-line captions for Qwen3, imported subtitles, translations, or Reduced Motion.",
   "subtitleVADProfileStandard": "Standard (conservative)",
   "subtitleVADProfileHighRecall": "High recall (default, SenseVoice)",
-  "subtitleAdvanced": "Advanced paths & mirror",
+  "subtitleAdvanced": "Advanced (threads, segment length, paths & mirror)",
   "subtitleModelMirror": "Model download mirror URL",
   "subtitleModelMirrorHint": "Optional HTTP(S) base URL (<base>/<model-id>/<file> and <base>/runtime/<archive>). Falls back to canonical source on error; SHA-256 is always verified.",
   "subtitleFfmpegPath": "ffmpeg executable",
@@ -772,5 +772,17 @@
   "playlistRedirectBlocked": "Redirect to a private or local address was blocked",
   "playlistAlreadySubscribed": "Already subscribed to this playlist URL",
   "playlistNotFound": "Subscription source not found",
-  "playlistFetchFailed": "Failed to fetch playlist"
+  "playlistFetchFailed": "Failed to fetch playlist",
+  "settingsCatSubtitles": "Subtitles",
+  "settingsCatTranslation": "Translation",
+  "settingsCatStorage": "Storage",
+  "settingsCatNetwork": "Network",
+  "settingsCatAbout": "About",
+  "settingsBack": "Back",
+  "settingsSearchPlaceholder": "Search settings…",
+  "settingsSearchEmpty": "No matching settings",
+  "settingsSearchClear": "Clear search",
+  "subtitleStyleGroup": "Subtitle style",
+  "subtitleRecognitionGroup": "Recognition",
+  "desktopCaptionsGroup": "Desktop captions"
 }

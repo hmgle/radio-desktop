@@ -21,7 +21,7 @@ function diagnosticDetail(raw?: string): string {
   return match?.[1] ? match[1].trim() : errorText(trimmed);
 }
 
-function StatusBadge({ ok, neutral, label, title }: { ok: boolean; neutral?: boolean; label: string; title?: string }) {
+export function StatusBadge({ ok, neutral, label, title }: { ok: boolean; neutral?: boolean; label: string; title?: string }) {
   const tone = ok ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400" : neutral ? "bg-neutral-200/80 text-neutral-600 dark:bg-neutral-700/80 dark:text-neutral-300" : "bg-amber-500/15 text-amber-700 dark:text-amber-400";
   return (
     <span title={title || undefined} className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${tone}`}>
@@ -30,7 +30,7 @@ function StatusBadge({ ok, neutral, label, title }: { ok: boolean; neutral?: boo
   );
 }
 
-function ModelPackCard({
+export function ModelPackCard({
   id, sizeLabel, description, license, licenseUrl, present, active, verified, verifying, installing, installDisabled, actionBusy,
   useDisabled, onUse, onInstall, onCancel, onVerify, onRemove, progressLabel, progressPct,
 }: {
@@ -90,7 +90,7 @@ function ModelPackCard({
 export function SubtitleSettings() {
   const value = useSettings(
     useShallow((s) => ({
-      subtitleModel: s.value.subtitleModel, subtitleFfmpegPath: s.value.subtitleFfmpegPath, translationModelMirror: s.value.translationModelMirror,
+      subtitleModel: s.value.subtitleModel, subtitleFfmpegPath: s.value.subtitleFfmpegPath,
       liveSubtitleModel: s.value.liveSubtitleModel, subtitleFontSize: s.value.subtitleFontSize, subtitleFontFamily: s.value.subtitleFontFamily,
       subtitleWordHighlight: s.value.subtitleWordHighlight, subtitleLanguage: s.value.subtitleLanguage, subtitleThreads: s.value.subtitleThreads,
       subtitleMaxSegmentSecs: s.value.subtitleMaxSegmentSecs, subtitleVADProfile: s.value.subtitleVADProfile, subtitleModelMirror: s.value.subtitleModelMirror,
@@ -98,24 +98,20 @@ export function SubtitleSettings() {
       captionOverlayFontSize: s.value.captionOverlayFontSize, captionOverlayLines: s.value.captionOverlayLines,
       captionOverlayEnabled: s.value.captionOverlayEnabled, captionOverlayLocked: s.value.captionOverlayLocked, zenKeepAwake: s.value.zenKeepAwake,
       captionOverlayToggleShortcut: s.value.captionOverlayToggleShortcut, captionOverlayLockShortcut: s.value.captionOverlayLockShortcut,
-      subtitleTranslationMode: s.value.subtitleTranslationMode, subtitleTranslationDirection: s.value.subtitleTranslationDirection,
       liveSubtitleEnabled: s.value.liveSubtitleEnabled, liveSubtitleDelaySecs: s.value.liveSubtitleDelaySecs, liveSubtitlePauseBufferSecs: s.value.liveSubtitlePauseBufferSecs,
     })),
   );
   const update = (patch: Parameters<ReturnType<typeof useSettings.getState>["update"]>[0]) => useSettings.getState().update(patch);
-  const { doctor, doctorLoading, models, task, subtitleJob, translateDoctor, translateDoctorLoading, translateModels, translateTask } = usePodcast(
+  const { doctor, doctorLoading, models, task, subtitleJob } = usePodcast(
     useShallow((s) => ({
       doctor: s.speechDoctor, doctorLoading: s.speechDoctorLoading, models: s.speechModels, task: s.speechTask, subtitleJob: s.subtitleJob,
-      translateDoctor: s.translateDoctor, translateDoctorLoading: s.translateDoctorLoading, translateModels: s.translateModels, translateTask: s.translateTask,
     })),
   );
 
   const [verifiedId, setVerifiedId] = useState(""), [verifyingId, setVerifyingId] = useState("");
-  const [verifiedTrId, setVerifiedTrId] = useState(""), [verifyingTrId, setVerifyingTrId] = useState("");
   const advancedRef = useRef<HTMLDetailsElement>(null), ffmpegInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => { void usePodcast.getState().refreshSpeechStatus(); }, [value.subtitleModel, value.subtitleFfmpegPath]);
-  useEffect(() => { void usePodcast.getState().refreshTranslateStatus(); }, [value.translationModelMirror]);
 
   const taskRunning = Boolean(task?.running);
   useEffect(() => { if (taskRunning || !models.some((it) => it.id === verifiedId && it.present)) setVerifiedId(""); }, [models, taskRunning, verifiedId]);
@@ -161,8 +157,8 @@ export function SubtitleSettings() {
   const accentBtn = "rounded-lg bg-[var(--accent)] px-3 py-2 text-sm font-medium text-white disabled:opacity-40";
 
   return (
-    <div id="subtitle-settings">
-      <SettingsGroup title={m.subtitleGroup()}>
+    <div>
+      <SettingsGroup id="subtitle-settings" title={m.subtitleGroup()}>
         <div className="px-4 py-3">
           <div className="space-y-2.5">
             <div>
@@ -265,7 +261,9 @@ export function SubtitleSettings() {
             ))}
           </div>
         </div>
+      </SettingsGroup>
 
+      <SettingsGroup id="subtitle-style-settings" title={m.subtitleStyleGroup()}>
         <SettingsRow label={m.subtitleFontSize()} hint={m.subtitleFontSizeHint()}>
           <div className="flex items-center gap-2">
             <button type="button" aria-label={m.subtitleFontSizeDecrease()} disabled={clampedFont <= SUBTITLE_FONT_SIZE_MIN} onClick={() => void update({ subtitleFontSize: Math.max(SUBTITLE_FONT_SIZE_MIN, clampedFont - 1) })} className={`${settingsControl} px-2 py-1 text-xs`}>A-</button>
@@ -287,36 +285,44 @@ export function SubtitleSettings() {
         <SettingsRow label={m.subtitleWordHighlight()} hint={m.subtitleWordHighlightHint()}>
           <input type="checkbox" aria-label={m.subtitleWordHighlight()} checked={Boolean(value.subtitleWordHighlight)} onChange={(e) => void update({ subtitleWordHighlight: e.target.checked })} className="h-4 w-4 cursor-pointer accent-[var(--accent)]" />
         </SettingsRow>
+      </SettingsGroup>
 
+      <SettingsGroup id="subtitle-recognition-settings" title={m.subtitleRecognitionGroup()}>
         <SettingsSelectRow label={m.subtitleLanguage()} hint={m.subtitleLanguageHint()} disabled={isQwen3} value={isQwen3 ? "auto" : value.subtitleLanguage} onChange={(v) => void update({ subtitleLanguage: v })} options={[{ value: "auto", label: m.subtitleLangAuto() }, { value: "zh", label: m.subtitleLangZh() }, { value: "yue", label: m.subtitleLangYue() }, { value: "en", label: m.subtitleLangEn() }, { value: "ja", label: m.subtitleLangJa() }, { value: "ko", label: m.subtitleLangKo() }]} />
-
-        <SettingsRow label={m.subtitleThreads()} hint={m.subtitleThreadsHint()}>
-          <SettingInputForm name="subtitleThreads" type="number" required min={0} max={32} step={1} ariaLabel={m.subtitleThreads()} defaultValue={value.subtitleThreads} onSubmitValue={(v) => update({ subtitleThreads: Number(v) })} />
-        </SettingsRow>
-
-        <SettingsRow label={m.subtitleMaxSegmentSecs()} hint={m.subtitleMaxSegmentSecsHint()}>
-          <SettingInputForm name="subtitleMaxSegmentSecs" type="number" required min={2} max={8} step={1} ariaLabel={m.subtitleMaxSegmentSecs()} defaultValue={value.subtitleMaxSegmentSecs} onSubmitValue={(v) => update({ subtitleMaxSegmentSecs: Number(v) })} />
-        </SettingsRow>
 
         <SettingsSelectRow label={m.subtitleVADProfile()} hint={m.subtitleVADProfileHint()} disabled={!vadProfileActive} value={vadProfileActive ? value.subtitleVADProfile : "standard"} onChange={(v) => void update({ subtitleVADProfile: v })} options={[{ value: "high-recall", label: m.subtitleVADProfileHighRecall() }, { value: "standard", label: m.subtitleVADProfileStandard() }]} />
 
         <details ref={advancedRef} className="px-4 py-3 text-sm">
           <summary className="cursor-pointer select-none font-medium text-neutral-600 dark:text-neutral-300">{m.subtitleAdvanced()}</summary>
-          <div className="mt-3 space-y-4">
-            <div>
-              <div className="text-xs font-medium">{m.subtitleModelMirror()}</div>
-              <p className={`mt-0.5 ${CLS.muted}`}>{m.subtitleModelMirrorHint()}</p>
-              <SettingInputForm name="subtitleModelMirror" type="url" placeholder="https://mirror.example.com/radio-models/" ariaLabel={m.subtitleModelMirror()} defaultValue={value.subtitleModelMirror} formClassName="mt-2 flex gap-2" inputClassName="min-w-0 flex-1" onSubmitValue={(v) => update({ subtitleModelMirror: v.trim() })} />
+          <div className="mt-3 divide-y divide-neutral-200 dark:divide-neutral-800">
+            <div className="-mx-4">
+              <SettingsRow label={m.subtitleThreads()} hint={m.subtitleThreadsHint()}>
+                <SettingInputForm name="subtitleThreads" type="number" required min={0} max={32} step={1} ariaLabel={m.subtitleThreads()} defaultValue={value.subtitleThreads} onSubmitValue={(v) => update({ subtitleThreads: Number(v) })} />
+              </SettingsRow>
             </div>
-            <div className="space-y-2">
-              <p className="text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">{m.subtitleToolPathsHint()}</p>
-              <div className="text-xs font-medium">{m.subtitleFfmpegPath()}</div>
-              <SettingInputForm name="subtitleFfmpegPath" ariaLabel={m.subtitleFfmpegPath()} defaultValue={value.subtitleFfmpegPath} formClassName="flex gap-2" inputClassName="min-w-0 flex-1" inputRef={ffmpegInputRef} onSubmitValue={(v) => update({ subtitleFfmpegPath: v.trim() || "ffmpeg" })} />
-              {doctor?.ffmpegOk && doctor.ffmpegDetail && <p className="break-all font-mono text-[11px] text-neutral-500 dark:text-neutral-400">{m.subtitleDetectedTool(doctor.ffmpegDetail)}</p>}
+            <div className="-mx-4">
+              <SettingsRow label={m.subtitleMaxSegmentSecs()} hint={m.subtitleMaxSegmentSecsHint()}>
+                <SettingInputForm name="subtitleMaxSegmentSecs" type="number" required min={2} max={8} step={1} ariaLabel={m.subtitleMaxSegmentSecs()} defaultValue={value.subtitleMaxSegmentSecs} onSubmitValue={(v) => update({ subtitleMaxSegmentSecs: Number(v) })} />
+              </SettingsRow>
+            </div>
+            <div className="space-y-4 pt-3">
+              <div>
+                <div className="text-xs font-medium">{m.subtitleModelMirror()}</div>
+                <p className={`mt-0.5 ${CLS.muted}`}>{m.subtitleModelMirrorHint()}</p>
+                <SettingInputForm name="subtitleModelMirror" type="url" placeholder="https://mirror.example.com/radio-models/" ariaLabel={m.subtitleModelMirror()} defaultValue={value.subtitleModelMirror} formClassName="mt-2 flex gap-2" inputClassName="min-w-0 flex-1" onSubmitValue={(v) => update({ subtitleModelMirror: v.trim() })} />
+              </div>
+              <div className="space-y-2">
+                <p className="text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">{m.subtitleToolPathsHint()}</p>
+                <div className="text-xs font-medium">{m.subtitleFfmpegPath()}</div>
+                <SettingInputForm name="subtitleFfmpegPath" ariaLabel={m.subtitleFfmpegPath()} defaultValue={value.subtitleFfmpegPath} formClassName="flex gap-2" inputClassName="min-w-0 flex-1" inputRef={ffmpegInputRef} onSubmitValue={(v) => update({ subtitleFfmpegPath: v.trim() || "ffmpeg" })} />
+                {doctor?.ffmpegOk && doctor.ffmpegDetail && <p className="break-all font-mono text-[11px] text-neutral-500 dark:text-neutral-400">{m.subtitleDetectedTool(doctor.ffmpegDetail)}</p>}
+              </div>
             </div>
           </div>
         </details>
+      </SettingsGroup>
 
+      <SettingsGroup id="desktop-captions-settings" title={m.desktopCaptionsGroup()}>
         <div className="space-y-3 px-4 py-3">
           <div>
             <div className="text-sm font-medium">{m.desktopCaptionsSettingsTitle()}</div>
@@ -380,74 +386,9 @@ export function SubtitleSettings() {
             </label>
           </form>
         </div>
-
-        <div id="translation-settings" className="space-y-3 px-4 py-3">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div>
-              <div className="text-sm font-medium">{m.translationSectionTitle()}</div>
-              <p className="mt-0.5 text-xs leading-relaxed text-neutral-500 dark:text-neutral-400">{m.translationSectionHint()}</p>
-            </div>
-            <button type="button" disabled={translateDoctorLoading} onClick={() => void usePodcast.getState().refreshTranslateStatus()} className={settingsControl}>{m.refresh()}</button>
-          </div>
-          {translateDoctor && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-neutral-100/80 px-3 py-2 text-xs dark:bg-neutral-800/60">
-              <span className="text-neutral-500 dark:text-neutral-400">{m.translationWorkerStatus()}</span>
-              <StatusBadge ok={translateDoctor.workerOk} label={translateDoctor.workerOk ? `${m.subtitleReady()} (${translateDoctor.workerBackend || "scalar"})` : m.translationStatusMissingWorker()} title={translateDoctor.workerDetail} />
-            </div>
-          )}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <label className="flex items-center justify-between gap-2 text-xs">
-              <span>{m.translationMode()}</span>
-              <select aria-label={m.translationMode()} value={value.subtitleTranslationMode || "off"} onChange={(e) => void update({ subtitleTranslationMode: e.target.value })} className={settingsControl}>
-                <option value="off">{m.translationModeOff()}</option>
-                <option value="bilingual">{m.translationModeBilingual()}</option>
-                <option value="translated">{m.translationModeTranslated()}</option>
-              </select>
-            </label>
-            <label className="flex items-center justify-between gap-2 text-xs">
-              <span>{m.translationDirection()}</span>
-              <select aria-label={m.translationDirection()} value={value.subtitleTranslationDirection || "auto"} onChange={(e) => void update({ subtitleTranslationDirection: e.target.value })} className={settingsControl}>
-                <option value="auto">{m.translationDirAuto()}</option>
-                <option value="en-zh">{m.translationDirEnZh()}</option>
-                <option value="zh-en">{m.translationDirZhEn()}</option>
-              </select>
-            </label>
-          </div>
-          <div>
-            <div className="text-xs font-medium">{m.translationModelsTitle()}</div>
-            <p className={`mt-0.5 ${CLS.muted}`}>{m.translationModelsHint()}</p>
-            <div className="mt-2 space-y-2">
-              {translateModels.map((pack) => {
-                const trBusy = Boolean(translateTask?.running), installing = trBusy && translateTask?.packId === pack.id;
-                const trPct = installing && translateTask?.totalBytes ? Math.min(100, Math.round(((translateTask.doneBytes ?? 0) / translateTask.totalBytes) * 100)) : null;
-                return (
-                  <ModelPackCard
-                    key={pack.id} id={pack.id} sizeLabel={`${formatBytes(pack.downloadBytes)} → ${formatBytes(pack.installedBytes)}`}
-                    description={pack.id === "en-zh" ? m.translationPackEnZh() : pack.id === "zh-en" ? m.translationPackZhEn() : pack.id}
-                    license={pack.license} licenseUrl={pack.licenseUrl} present={pack.present}
-                    verified={verifiedTrId === pack.id} verifying={verifyingTrId === pack.id}
-                    installing={installing} installDisabled={trBusy} actionBusy={trBusy}
-                    onInstall={() => void usePodcast.getState().installTranslateModel(pack.id)}
-                    onCancel={() => usePodcast.getState().cancelTranslateTask()}
-                    onVerify={async () => { setVerifyingTrId(pack.id); setVerifiedTrId(""); const ok = await usePodcast.getState().verifyTranslateModel(pack.id); setVerifyingTrId(""); if (ok) setVerifiedTrId(pack.id); }}
-                    onRemove={() => { setVerifiedTrId(""); void usePodcast.getState().removeTranslateModel(pack.id); }}
-                    progressLabel={installing ? (translateTask?.file ? m.subtitleDownloadingFile(translateTask.file) : translateTask?.stage === "verify" ? m.subtitleVerifying() : m.loading()) : undefined}
-                    progressPct={trPct}
-                  />
-                );
-              })}
-            </div>
-            {!translateTask?.running && translateTask?.stage === "failed" && translateTask.error && <p role="alert" className="mt-2 text-xs text-red-600 dark:text-red-400">{errorText(translateTask.error)}</p>}
-          </div>
-          <div>
-            <div className="text-xs font-medium">{m.translationModelMirror()}</div>
-            <p className={`mt-0.5 ${CLS.muted}`}>{m.translationModelMirrorHint()}</p>
-            <SettingInputForm name="translationModelMirror" type="url" placeholder="https://hf-mirror.com/XXNEO/firefox-translations-models-v2/resolve/cefc51395452c9040c64ac25a9f0e31a2a8719ed/" ariaLabel={m.translationModelMirror()} defaultValue={value.translationModelMirror} formClassName="mt-1.5 flex gap-2" inputClassName="min-w-0 flex-1" onSubmitValue={(v) => update({ translationModelMirror: v.trim() })} />
-          </div>
-        </div>
       </SettingsGroup>
 
-      <SettingsGroup title={m.liveSubtitleGroup()}>
+      <SettingsGroup id="live-subtitle-settings" title={m.liveSubtitleGroup()}>
         <SettingsRow label={m.liveSubtitleEnable()} hint={m.liveSubtitleEnableHint()}>
           <input type="checkbox" aria-label={m.liveSubtitleEnable()} checked={value.liveSubtitleEnabled} onChange={(e) => void useRadio.getState().setLiveSubtitleEnabled(e.target.checked)} className="h-4 w-4 accent-[var(--accent)]" />
         </SettingsRow>

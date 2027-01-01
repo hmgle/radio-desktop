@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import App from "./App";
+import { useSettingsNav } from "./components/settingsNav";
 import { useRadio } from "./store";
 
 vi.mock("./player", () => ({ player: { stop: vi.fn() } }));
@@ -19,6 +20,7 @@ vi.mock("./components/Dialogs", () => ({ AddStationDialog: () => <div role="dial
 
 beforeEach(() => {
   useRadio.setState({ init: vi.fn().mockResolvedValue(undefined), togglePlay: vi.fn(), settingsOpen: false, nowPlayingOpen: false, dialog: null });
+  useSettingsNav.setState({ category: "general", searchQuery: "" });
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { return window.setTimeout(() => callback(0), 0); });
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -172,4 +174,22 @@ it.each(["ctrlKey", "metaKey"])("opens station dialogs with unmodified %s shortc
   act(() => useRadio.getState().openDialog(null));
   fireEvent.keyDown(document.body, { key: "l", [modifier]: true });
   expect(useRadio.getState().dialog).toBe("url");
+});
+
+it("focuses settings search on Cmd/Ctrl+F and clears search before closing settings on Escape", () => {
+  useRadio.setState({ settingsOpen: true });
+  render(<><App /><input data-settings-search="true" aria-label="Search settings" /></>);
+
+  const settingsSearch = screen.getByLabelText("Search settings");
+  fireEvent.keyDown(document.body, { key: "f", ctrlKey: true });
+  expect(useRadio.getState().settingsOpen).toBe(true);
+  expect(document.activeElement).toBe(settingsSearch);
+
+  act(() => useSettingsNav.getState().setSearchQuery("proxy"));
+  fireEvent.keyDown(settingsSearch, { key: "Escape" });
+  expect(useSettingsNav.getState().searchQuery).toBe("");
+  expect(useRadio.getState().settingsOpen).toBe(true);
+
+  fireEvent.keyDown(settingsSearch, { key: "Escape" });
+  expect(useRadio.getState().settingsOpen).toBe(false);
 });

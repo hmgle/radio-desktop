@@ -1988,7 +1988,7 @@ export interface Messages {
    */
   subtitleVADProfileHighRecall(): string;
   /**
-   * `Advanced paths & mirror`
+   * `Advanced (threads, segment length, paths & mirror)`
    */
   subtitleAdvanced(): string;
   /**
@@ -3095,6 +3095,54 @@ export interface Messages {
    * `Failed to fetch playlist`
    */
   playlistFetchFailed(): string;
+  /**
+   * `Subtitles`
+   */
+  settingsCatSubtitles(): string;
+  /**
+   * `Translation`
+   */
+  settingsCatTranslation(): string;
+  /**
+   * `Storage`
+   */
+  settingsCatStorage(): string;
+  /**
+   * `Network`
+   */
+  settingsCatNetwork(): string;
+  /**
+   * `About`
+   */
+  settingsCatAbout(): string;
+  /**
+   * `Back`
+   */
+  settingsBack(): string;
+  /**
+   * `Search settings…`
+   */
+  settingsSearchPlaceholder(): string;
+  /**
+   * `No matching settings`
+   */
+  settingsSearchEmpty(): string;
+  /**
+   * `Clear search`
+   */
+  settingsSearchClear(): string;
+  /**
+   * `Subtitle style`
+   */
+  subtitleStyleGroup(): string;
+  /**
+   * `Recognition`
+   */
+  subtitleRecognitionGroup(): string;
+  /**
+   * `Desktop captions`
+   */
+  desktopCaptionsGroup(): string;
 }
 
 const catalog = createCatalog<Messages>({
@@ -3878,6 +3926,18 @@ const catalog = createCatalog<Messages>({
     "playlistAlreadySubscribed": [],
     "playlistNotFound": [],
     "playlistFetchFailed": [],
+    "settingsCatSubtitles": [],
+    "settingsCatTranslation": [],
+    "settingsCatStorage": [],
+    "settingsCatNetwork": [],
+    "settingsCatAbout": [],
+    "settingsBack": [],
+    "settingsSearchPlaceholder": [],
+    "settingsSearchEmpty": [],
+    "settingsSearchClear": [],
+    "subtitleStyleGroup": [],
+    "subtitleRecognitionGroup": [],
+    "desktopCaptionsGroup": [],
   },
   messages: {
     "en": {
@@ -4377,7 +4437,7 @@ const catalog = createCatalog<Messages>({
       "subtitleWordHighlightHint": "Progressively highlights spoken words or characters on SenseVoice original transcripts. Automatically falls back to full-line captions for Qwen3, imported subtitles, translations, or Reduced Motion.",
       "subtitleVADProfileStandard": "Standard (conservative)",
       "subtitleVADProfileHighRecall": "High recall (default, SenseVoice)",
-      "subtitleAdvanced": "Advanced paths & mirror",
+      "subtitleAdvanced": "Advanced (threads, segment length, paths & mirror)",
       "subtitleModelMirror": "Model download mirror URL",
       "subtitleModelMirrorHint": "Optional HTTP(S) base URL (<base>/<model-id>/<file> and <base>/runtime/<archive>). Falls back to canonical source on error; SHA-256 is always verified.",
       "subtitleFfmpegPath": "ffmpeg executable",
@@ -4654,6 +4714,18 @@ const catalog = createCatalog<Messages>({
       "playlistAlreadySubscribed": "Already subscribed to this playlist URL",
       "playlistNotFound": "Subscription source not found",
       "playlistFetchFailed": "Failed to fetch playlist",
+      "settingsCatSubtitles": "Subtitles",
+      "settingsCatTranslation": "Translation",
+      "settingsCatStorage": "Storage",
+      "settingsCatNetwork": "Network",
+      "settingsCatAbout": "About",
+      "settingsBack": "Back",
+      "settingsSearchPlaceholder": "Search settings…",
+      "settingsSearchEmpty": "No matching settings",
+      "settingsSearchClear": "Clear search",
+      "subtitleStyleGroup": "Subtitle style",
+      "subtitleRecognitionGroup": "Recognition",
+      "desktopCaptionsGroup": "Desktop captions",
     },
     "zh-CN": {
       "errorDetails": "错误详情",
@@ -5152,7 +5224,7 @@ const catalog = createCatalog<Messages>({
       "subtitleWordHighlightHint": "为 SenseVoice 生成的原文字幕开启渐进式逐字/逐词高亮。使用 Qwen3、外部导入字幕、译文或系统开启「减少动态效果」时自动回退为整句高亮。",
       "subtitleVADProfileStandard": "标准（保守）",
       "subtitleVADProfileHighRecall": "高召回（默认，SenseVoice）",
-      "subtitleAdvanced": "高级路径与下载镜像",
+      "subtitleAdvanced": "高级（线程、分段时长、路径与镜像）",
       "subtitleModelMirror": "模型下载镜像地址",
       "subtitleModelMirrorHint": "可选 HTTP(S) 基础地址（模型布局 <base>/<model-id>/<file>，运行时布局 <base>/runtime/<archive>），失败时自动回退官方源，仍强制校验 SHA-256。",
       "subtitleFfmpegPath": "ffmpeg 可执行文件",
@@ -5429,6 +5501,18 @@ const catalog = createCatalog<Messages>({
       "playlistAlreadySubscribed": "已订阅该播放列表地址",
       "playlistNotFound": "未找到该订阅源",
       "playlistFetchFailed": "获取播放列表失败",
+      "settingsCatSubtitles": "字幕",
+      "settingsCatTranslation": "翻译",
+      "settingsCatStorage": "存储",
+      "settingsCatNetwork": "网络",
+      "settingsCatAbout": "关于",
+      "settingsBack": "返回",
+      "settingsSearchPlaceholder": "搜索设置…",
+      "settingsSearchEmpty": "未找到匹配的设置项",
+      "settingsSearchClear": "清除搜索",
+      "subtitleStyleGroup": "字幕样式",
+      "subtitleRecognitionGroup": "识别参数",
+      "desktopCaptionsGroup": "桌面字幕",
     },
   },
 });

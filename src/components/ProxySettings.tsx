@@ -6,7 +6,7 @@ import { SettingsGroup, SettingsRow, settingsControl } from "./SettingsPage";
 
 export function ProxySettings() {
   const value = useSettings((s) => s.value);
-  return <SettingsGroup title={m.networkGroup()}>
+  return <SettingsGroup id="proxy-settings" title={m.networkGroup()}>
     <ProxyForm key={`${value.proxyMode}:${value.proxyURL}`} value={value} />
   </SettingsGroup>;
 }

@@ -5,6 +5,7 @@ import { messages as m } from "../locales";
 import { useRadio, type Source } from "../store";
 import { usePodcast } from "../stores/podcast";
 import { useRecording } from "../stores/recording";
+import { SETTINGS_CATEGORIES, useSettingsNav, type SettingsCategoryId } from "./settingsNav";
 
 function Icon({ children, viewBox = "0 0 20 20", fill = "none", strokeWidth = "1.6", cls = "h-4 w-4" }: { children: ReactNode; viewBox?: string; fill?: string; strokeWidth?: string; cls?: string }) {
   return (
@@ -32,6 +33,24 @@ const ICONS = {
   plus: <Icon strokeWidth="1.8"><path d="M10 4.5v11M4.5 10h11" strokeLinecap="round" /></Icon>,
   play: <Icon fill="currentColor" cls="h-3.5 w-3.5"><path d="M6.5 4.8v10.4a.5.5 0 0 0 .77.42l8.2-5.2a.5.5 0 0 0 0-.84l-8.2-5.2a.5.5 0 0 0-.77.42z" /></Icon>,
   settings: <Icon><circle cx="10" cy="10" r="2.6" /><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4" strokeLinecap="round" /></Icon>,
+  arrowLeft: <Icon><path d="M12.5 4.5 7 10l5.5 5.5" strokeLinecap="round" strokeLinejoin="round" /></Icon>,
+  sliders: <Icon><path d="M3.5 6h13M3.5 10h13M3.5 14h13" strokeLinecap="round" /><circle cx="7" cy="6" r="1.5" fill="currentColor" stroke="none" /><circle cx="13" cy="10" r="1.5" fill="currentColor" stroke="none" /><circle cx="9" cy="14" r="1.5" fill="currentColor" stroke="none" /></Icon>,
+  playback: <Icon><circle cx="10" cy="10" r="7.5" /><path d="M8.5 7.2v5.6l4.5-2.8-4.5-2.8z" fill="currentColor" stroke="none" /></Icon>,
+  subtitles: <Icon><rect x="3" y="4.5" width="14" height="11" rx="2" /><path d="M6.5 10.5h3M11.5 10.5h2M6.5 13h2M10.5 13h3" strokeLinecap="round" /></Icon>,
+  translation: <Icon><path d="M3.5 5.5h7M7 4v1.5M5 5.5c.6 2.5 2.2 4.5 4.2 5.8M9 5.5c-.7 2.5-2.4 4.5-4.8 5.8" strokeLinecap="round" strokeLinejoin="round" /><path d="M11 15.5l2.5-6.5 2.5 6.5M11.8 13.5h3.4" strokeLinecap="round" strokeLinejoin="round" /></Icon>,
+  storage: <Icon><ellipse cx="10" cy="5.5" rx="6" ry="2.2" /><path d="M4 5.5v9c0 1.2 2.7 2.2 6 2.2s6-1 6-2.2v-9M4 10c0 1.2 2.7 2.2 6 2.2s6-1 6-2.2" /></Icon>,
+  info: <Icon><circle cx="10" cy="10" r="7.5" /><path d="M10 9.2v4.3" strokeLinecap="round" /><circle cx="10" cy="6.6" r="0.9" fill="currentColor" stroke="none" /></Icon>,
+};
+
+const SETTINGS_CATEGORY_ICONS: Record<SettingsCategoryId, ReactNode> = {
+  general: ICONS.sliders,
+  playback: ICONS.playback,
+  podcast: ICONS.podcast,
+  subtitles: ICONS.subtitles,
+  translation: ICONS.translation,
+  storage: ICONS.storage,
+  network: ICONS.globe,
+  about: ICONS.info,
 };
 
 export function Sidebar({ onAddStation, onPlayURL, onAddPodcast }: { onAddStation: () => void; onPlayURL: () => void; onAddPodcast?: () => void }) {
@@ -74,6 +93,11 @@ export function Sidebar({ onAddStation, onPlayURL, onAddPodcast }: { onAddStatio
     { key: "podcast-local", label: m.localAudioNav(), icon: ICONS.localAudio },
   ];
 
+  const { category: settingsCategory, searchQuery: settingsSearchQuery, setCategory: setSettingsCategory } = useSettingsNav(
+    useShallow((s) => ({ category: s.category, searchQuery: s.searchQuery, setCategory: s.setCategory })),
+  );
+  const settingsSearching = settingsSearchQuery.trim().length > 0;
+
   const lastSync = status?.lastSyncAt ? new Date(status.lastSyncAt * 1000) : null;
   const syncing = Boolean(syncProgress || status?.syncing);
   const idleRow = "text-neutral-600 hover:bg-neutral-200/60 dark:text-neutral-300 dark:hover:bg-neutral-800";
@@ -106,6 +130,46 @@ export function Sidebar({ onAddStation, onPlayURL, onAddPodcast }: { onAddStatio
       ))}
     </nav>
   );
+
+  if (settingsOpen) {
+    return (
+      <aside className="flex min-h-0 w-44 shrink-0 flex-col border-r border-neutral-200 bg-white/60 dark:border-neutral-800 dark:bg-neutral-900/40">
+        <div className="sidebar-navigation min-h-0 flex-1 overflow-y-auto">
+          <div className="p-2 pt-3">
+            <button
+              type="button"
+              onClick={() => useRadio.getState().openSettings(false)}
+              className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors ${idleRow}`}
+            >
+              {ICONS.arrowLeft}
+              <span className="min-w-0 flex-1 truncate">{m.settingsBack()}</span>
+            </button>
+          </div>
+
+          <nav aria-label={m.settings()} className="flex flex-col gap-0.5 border-t border-neutral-200 p-2 dark:border-neutral-800">
+            <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-neutral-400 dark:text-neutral-500">{m.settings()}</p>
+            {SETTINGS_CATEGORIES.map((item) => {
+              const active = !settingsSearching && settingsCategory === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setSettingsCategory(item.id)}
+                  aria-current={active ? "page" : undefined}
+                  className={`flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors ${
+                    active ? "bg-[var(--accent)]/10 font-medium text-[var(--accent)]" : idleRow
+                  }`}
+                >
+                  {SETTINGS_CATEGORY_ICONS[item.id]}
+                  <span className="min-w-0 flex-1 truncate">{item.label()}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+      </aside>
+    );
+  }
 
   return (
     <aside className="flex min-h-0 w-44 shrink-0 flex-col border-r border-neutral-200 bg-white/60 dark:border-neutral-800 dark:bg-neutral-900/40">

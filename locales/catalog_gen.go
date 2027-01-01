@@ -5027,11 +5027,11 @@ func (msgs Messages) SubtitleVADProfileHighRecall() string {
 	return Catalog.Format(msgs.locale, "subtitleVADProfileHighRecall", nil)
 }
 
-// SubtitleAdvanced says "Advanced paths & mirror"
+// SubtitleAdvanced says "Advanced (threads, segment length, paths & mirror)"
 // in the language the app shows.
 func SubtitleAdvanced() string { return In(i18n.Locale()).SubtitleAdvanced() }
 
-// SubtitleAdvanced says "Advanced paths & mirror"
+// SubtitleAdvanced says "Advanced (threads, segment length, paths & mirror)"
 // in the language of msgs.
 func (msgs Messages) SubtitleAdvanced() string {
 	return Catalog.Format(msgs.locale, "subtitleAdvanced", nil)
@@ -7875,4 +7875,124 @@ func PlaylistFetchFailed() string { return In(i18n.Locale()).PlaylistFetchFailed
 // in the language of msgs.
 func (msgs Messages) PlaylistFetchFailed() string {
 	return Catalog.Format(msgs.locale, "playlistFetchFailed", nil)
+}
+
+// SettingsCatSubtitles says "Subtitles"
+// in the language the app shows.
+func SettingsCatSubtitles() string { return In(i18n.Locale()).SettingsCatSubtitles() }
+
+// SettingsCatSubtitles says "Subtitles"
+// in the language of msgs.
+func (msgs Messages) SettingsCatSubtitles() string {
+	return Catalog.Format(msgs.locale, "settingsCatSubtitles", nil)
+}
+
+// SettingsCatTranslation says "Translation"
+// in the language the app shows.
+func SettingsCatTranslation() string { return In(i18n.Locale()).SettingsCatTranslation() }
+
+// SettingsCatTranslation says "Translation"
+// in the language of msgs.
+func (msgs Messages) SettingsCatTranslation() string {
+	return Catalog.Format(msgs.locale, "settingsCatTranslation", nil)
+}
+
+// SettingsCatStorage says "Storage"
+// in the language the app shows.
+func SettingsCatStorage() string { return In(i18n.Locale()).SettingsCatStorage() }
+
+// SettingsCatStorage says "Storage"
+// in the language of msgs.
+func (msgs Messages) SettingsCatStorage() string {
+	return Catalog.Format(msgs.locale, "settingsCatStorage", nil)
+}
+
+// SettingsCatNetwork says "Network"
+// in the language the app shows.
+func SettingsCatNetwork() string { return In(i18n.Locale()).SettingsCatNetwork() }
+
+// SettingsCatNetwork says "Network"
+// in the language of msgs.
+func (msgs Messages) SettingsCatNetwork() string {
+	return Catalog.Format(msgs.locale, "settingsCatNetwork", nil)
+}
+
+// SettingsCatAbout says "About"
+// in the language the app shows.
+func SettingsCatAbout() string { return In(i18n.Locale()).SettingsCatAbout() }
+
+// SettingsCatAbout says "About"
+// in the language of msgs.
+func (msgs Messages) SettingsCatAbout() string {
+	return Catalog.Format(msgs.locale, "settingsCatAbout", nil)
+}
+
+// SettingsBack says "Back"
+// in the language the app shows.
+func SettingsBack() string { return In(i18n.Locale()).SettingsBack() }
+
+// SettingsBack says "Back"
+// in the language of msgs.
+func (msgs Messages) SettingsBack() string {
+	return Catalog.Format(msgs.locale, "settingsBack", nil)
+}
+
+// SettingsSearchPlaceholder says "Search settings…"
+// in the language the app shows.
+func SettingsSearchPlaceholder() string { return In(i18n.Locale()).SettingsSearchPlaceholder() }
+
+// SettingsSearchPlaceholder says "Search settings…"
+// in the language of msgs.
+func (msgs Messages) SettingsSearchPlaceholder() string {
+	return Catalog.Format(msgs.locale, "settingsSearchPlaceholder", nil)
+}
+
+// SettingsSearchEmpty says "No matching settings"
+// in the language the app shows.
+func SettingsSearchEmpty() string { return In(i18n.Locale()).SettingsSearchEmpty() }
+
+// SettingsSearchEmpty says "No matching settings"
+// in the language of msgs.
+func (msgs Messages) SettingsSearchEmpty() string {
+	return Catalog.Format(msgs.locale, "settingsSearchEmpty", nil)
+}
+
+// SettingsSearchClear says "Clear search"
+// in the language the app shows.
+func SettingsSearchClear() string { return In(i18n.Locale()).SettingsSearchClear() }
+
+// SettingsSearchClear says "Clear search"
+// in the language of msgs.
+func (msgs Messages) SettingsSearchClear() string {
+	return Catalog.Format(msgs.locale, "settingsSearchClear", nil)
+}
+
+// SubtitleStyleGroup says "Subtitle style"
+// in the language the app shows.
+func SubtitleStyleGroup() string { return In(i18n.Locale()).SubtitleStyleGroup() }
+
+// SubtitleStyleGroup says "Subtitle style"
+// in the language of msgs.
+func (msgs Messages) SubtitleStyleGroup() string {
+	return Catalog.Format(msgs.locale, "subtitleStyleGroup", nil)
+}
+
+// SubtitleRecognitionGroup says "Recognition"
+// in the language the app shows.
+func SubtitleRecognitionGroup() string { return In(i18n.Locale()).SubtitleRecognitionGroup() }
+
+// SubtitleRecognitionGroup says "Recognition"
+// in the language of msgs.
+func (msgs Messages) SubtitleRecognitionGroup() string {
+	return Catalog.Format(msgs.locale, "subtitleRecognitionGroup", nil)
+}
+
+// DesktopCaptionsGroup says "Desktop captions"
+// in the language the app shows.
+func DesktopCaptionsGroup() string { return In(i18n.Locale()).DesktopCaptionsGroup() }
+
+// DesktopCaptionsGroup says "Desktop captions"
+// in the language of msgs.
+func (msgs Messages) DesktopCaptionsGroup() string {
+	return Catalog.Format(msgs.locale, "desktopCaptionsGroup", nil)
 }

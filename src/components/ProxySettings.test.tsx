@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SettingsPage } from "./SettingsPage";
+import { useSettingsNav } from "./settingsNav";
 import { Service } from "../mygo";
 import { defaultSettings, useSettings } from "../settings";
 
@@ -10,6 +11,7 @@ vi.mock("../mygo", () => ({ Service: { updateSettings: vi.fn() }, events: {} }))
 beforeEach(() => {
   vi.clearAllMocks();
   useSettings.setState({ value: defaultSettings, ready: true, error: "", saving: false });
+  useSettingsNav.setState({ category: "network", searchQuery: "" });
 });
 afterEach(cleanup);
 
