@@ -15,13 +15,14 @@ import { consumePendingSettingsSection, subscribePendingSettingsSection } from "
 import { SleepTimerControl } from "./SleepTimerControl";
 import { StorageSettings } from "./StorageSettings";
 import { SubtitleSettings } from "./SubtitleSettings";
+import { TranslationSettings } from "./TranslationSettings";
 import { UpdateSettings } from "./UpdateSettings";
 
 export const settingsControl = "max-w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-800";
 
-export const SettingsGroup = ({ title, children }: { title: string; children: ReactNode }) => (
-  <section className="mb-6">
-    <h2 className="mb-2 px-1 text-xs font-semibold text-neutral-500 dark:text-neutral-400">{title}</h2>
+export const SettingsGroup = ({ id, title, children }: { id?: string; title?: string; children: ReactNode }) => (
+  <section id={id} className={`mb-6${id ? " scroll-mt-4" : ""}`}>
+    {title && <h2 className="mb-2 px-1 text-xs font-semibold text-neutral-500 dark:text-neutral-400">{title}</h2>}
     <div className="divide-y divide-neutral-200 overflow-hidden rounded-xl border border-neutral-200 bg-white dark:divide-neutral-800 dark:border-neutral-800 dark:bg-neutral-900">{children}</div>
   </section>
 );
@@ -149,6 +150,7 @@ export function SettingsPage() {
           </SettingsGroup>
 
           <SubtitleSettings />
+          <TranslationSettings />
           <StorageSettings />
           <ProxySettings />
 
