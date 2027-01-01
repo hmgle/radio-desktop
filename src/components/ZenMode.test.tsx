@@ -429,12 +429,15 @@ describe("ZenMode", () => {
     fireEvent.change(slider, { target: { value: "25" } });
     fireEvent.change(slider, { target: { value: "26" } });
     fireEvent.pointerUp(slider, { pointerId: 2 });
+    // Repeating ArrowRight updates preview by +1s per press and commits once on keyUp.
     fireEvent.keyDown(slider, { key: "ArrowRight" });
-    fireEvent.change(slider, { target: { value: "27" } });
+    fireEvent.keyDown(slider, { key: "ArrowRight" });
+    expect(slider.value).toBe("4");
+    expect(seekSpy.mock.calls).toEqual([[26]]);
     fireEvent.keyUp(slider, { key: "ArrowRight" });
     fireEvent.blur(slider);
     expect(skipSpy).not.toHaveBeenCalled();
-    expect(seekSpy.mock.calls).toEqual([[26], [27]]);
+    expect(seekSpy.mock.calls).toEqual([[26], [4]]);
 
     // Continuous scrubber (step="any") reaches exact fractional duration without clamping,
     // snaps float tolerance near EOF to exact duration, and keeps earlier fractional positions exact.
@@ -447,9 +450,11 @@ describe("ZenMode", () => {
     fireEvent.change(slider, { target: { value: "600.4" } });
     expect(slider.value).toBe("600.4");
     fireEvent.pointerUp(slider, { pointerId: 3 });
+    fireEvent.keyDown(slider, { key: "End" });
+    fireEvent.keyUp(slider, { key: "End" });
     fireEvent.change(slider, { target: { value: "600.3995" } });
     fireEvent.change(slider, { target: { value: "600" } });
-    expect(seekSpy.mock.calls).toEqual([[600.4], [600.4], [600]]);
+    expect(seekSpy.mock.calls).toEqual([[600.4], [600.4], [600.4], [600]]);
   });
 
   it("toggles full screen on F and leaves full screen before exiting Zen on Esc", () => {

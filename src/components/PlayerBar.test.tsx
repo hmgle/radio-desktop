@@ -124,18 +124,75 @@ it("supports continuous fractional scrubbing to exact EOF without integer clampi
   fireEvent.pointerDown(slider, { pointerId: 4, button: 0 });
   fireEvent.change(slider, { target: { value: "9.5" } });
   expect(slider.value).toBe("9.5");
-  fireEvent.pointerCancel(slider, { pointerId: 4 });
+  fireEvent.pointerCancel(window, { pointerId: 4 });
   expect(slider.value).toBe("4.2");
   expect(seekPodcast).not.toHaveBeenCalled();
+
+  // Dragging out of the slider and releasing on window commits without needing setPointerCapture.
+  const captureSpy = vi.fn();
+  slider.setPointerCapture = captureSpy;
+  seekPodcast.mockClear();
+  fireEvent.pointerDown(slider, { pointerId: 5, button: 0 });
+  expect(captureSpy).not.toHaveBeenCalled();
+  fireEvent.change(slider, { target: { value: "12.87" } });
+  // Extra pointer cancel/up from an unrelated pointerId must not interrupt the active drag.
+  fireEvent.pointerCancel(window, { pointerId: 99 });
+  fireEvent.pointerUp(window, { pointerId: 99 });
+  expect(seekPodcast).not.toHaveBeenCalled();
+  fireEvent.pointerUp(window, { pointerId: 5 });
+  expect(seekPodcast).toHaveBeenCalledExactlyOnceWith(12.87);
+
+  // Blurring mid-drag cancels the gesture and ignores residual native input moves until release.
+  seekPodcast.mockClear();
+  fireEvent.pointerDown(slider, { pointerId: 6, button: 0 });
+  fireEvent.change(slider, { target: { value: "7.5" } });
+  fireEvent.blur(slider);
+  fireEvent.change(slider, { target: { value: "8.5" } });
+  fireEvent.change(slider, { target: { value: "9.5" } });
+  fireEvent.pointerUp(window, { pointerId: 6 });
+  expect(seekPodcast).not.toHaveBeenCalled();
+
+  // Keyboard navigation steps by fixed ±1s (and ±10s PageUp/PageDown, Home/End) regardless of duration,
+  // commits once on keyUp, and leaves Alt+Arrow shortcuts untouched.
+  act(() => {
+    usePlaybackTime.setState({ currentTime: 100, duration: 3600, playbackRate: 1 });
+  });
+  fireEvent.keyDown(slider, { key: "ArrowRight", altKey: true });
+  fireEvent.keyUp(slider, { key: "ArrowRight", altKey: true });
+  expect(seekPodcast).not.toHaveBeenCalled();
+
+  fireEvent.keyDown(slider, { key: "ArrowRight" });
+  fireEvent.keyDown(slider, { key: "ArrowRight" });
+  expect(slider.value).toBe("102");
+  expect(seekPodcast).not.toHaveBeenCalled();
+  fireEvent.keyUp(slider, { key: "ArrowRight" });
+  expect(seekPodcast).toHaveBeenCalledExactlyOnceWith(102);
+
+  seekPodcast.mockClear();
+  fireEvent.keyDown(slider, { key: "End" });
+  fireEvent.keyUp(slider, { key: "End" });
+  fireEvent.keyDown(slider, { key: "Home" });
+  fireEvent.keyUp(slider, { key: "Home" });
+  expect(seekPodcast.mock.calls).toEqual([[3600], [0]]);
 });
 
-it("smoothly advances short-recording scrubber via rAF without polling long podcasts", () => {
-  const rafQueue: FrameRequestCallback[] = [];
+it("smoothly advances short-recording scrubber via rAF, recovers after hold-without-move, supports timeout branch, and skips polling on long podcasts", () => {
+  vi.useFakeTimers();
+  let nextRafId = 1;
+  const activeRafs = new Map<number, FrameRequestCallback>();
   const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
-    rafQueue.push(cb);
-    return rafQueue.length;
+    const id = nextRafId++;
+    activeRafs.set(id, cb);
+    return id;
   });
-  const cancelSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+  const cancelSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+    activeRafs.delete(id);
+  });
+  const flushRaf = () => {
+    const entries = [...activeRafs.entries()];
+    activeRafs.clear();
+    for (const [, cb] of entries) cb(performance.now());
+  };
   let liveSec: number | null = 1.0;
   const liveMock = vi.mocked((player as { liveVodTimeSec?: () => number | null }).liveVodTimeSec!);
   liveMock.mockImplementation(() => liveSec);
@@ -170,25 +227,49 @@ it("smoothly advances short-recording scrubber via rAF without polling long podc
     });
     render(<PlayerBar />);
     const slider = screen.getByRole("slider", { name: "Episode details" }) as HTMLInputElement;
-    expect(rafSpy).toHaveBeenCalledTimes(1);
+    expect(activeRafs.size).toBe(1);
 
     // Advance live audio clock without emitting a 4Hz timeupdate snapshot.
     liveSec = 1.18;
-    const cb = rafQueue.shift()!;
-    cb(16);
+    flushRaf();
     expect(slider.value).toBe("1.18");
+    expect(activeRafs.size).toBe(1);
 
-    // Switching to a 1-hour podcast skips high-frequency polling completely.
+    // Clicking/holding the thumb without moving pauses rAF and freezes thumb, then resumes rAF on pointerUp.
+    fireEvent.pointerDown(slider, { pointerId: 10, button: 0 });
+    expect(activeRafs.size).toBe(0);
+    liveSec = 1.5;
+    act(() => {
+      usePlaybackTime.setState({ currentTime: 1.5 });
+    });
+    expect(slider.value).toBe("1.18");
+    fireEvent.pointerUp(window, { pointerId: 10 });
+    expect(activeRafs.size).toBe(1);
+    liveSec = 1.62;
+    flushRaf();
+    expect(slider.value).toBe("1.62");
+
+    // Medium duration (~60s at 320px width -> ~94ms step) uses timeout branch instead of rAF.
+    act(() => {
+      usePlaybackTime.setState({ currentTime: 10, duration: 60, playbackRate: 1 });
+    });
+    expect(activeRafs.size).toBe(0);
+    liveSec = 10.12;
+    vi.advanceTimersByTime(100);
+    expect(slider.value).toBe("10.12");
+
+    // Switching to a 1-hour podcast cancels polling completely.
     rafSpy.mockClear();
-    rafQueue.length = 0;
     act(() => {
       usePlaybackTime.setState({ currentTime: 100, duration: 3600, playbackRate: 1 });
     });
+    expect(activeRafs.size).toBe(0);
     expect(rafSpy).not.toHaveBeenCalled();
   } finally {
     liveMock.mockImplementation(() => null);
     rafSpy.mockRestore();
     cancelSpy.mockRestore();
+    vi.useRealTimers();
   }
 });
 

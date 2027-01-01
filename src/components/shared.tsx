@@ -129,6 +129,8 @@ export function MediaCover({
   );
 }
 
+const SCRUBBER_NAV_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]);
+
 export function PodcastScrubber({ variant, episodeDurationMs, seekPodcast }: { variant: "bar" | "detail" | "zen"; episodeDurationMs?: number; seekPodcast: (seconds: number) => void }) {
   const { currentTime, duration, playbackRate, seeking, buffering } = usePlaybackTime(
     useShallow((s) => ({
@@ -141,33 +143,71 @@ export function PodcastScrubber({ variant, episodeDurationMs, seekPodcast }: { v
   );
   const playing = useRadio((s) => s.playState === "playing");
   const [dragging, setDragging] = useState<number | null>(null);
+  const [holdValue, setHoldValue] = useState<number | null>(null);
+  const [pointerActive, setPointerActive] = useState(false);
+  const [trackWidth, setTrackWidth] = useState(320);
+
+  const gestureRef = useRef<"idle" | "pointer" | "cancelled">("idle");
+  const pointerIdRef = useRef<number | null>(null);
   const draggingRef = useRef<number | null>(null);
-  const pointer = useRef<number | null>(null);
+  const keyDragRef = useRef<number | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const detachWindowRef = useRef<(() => void) | null>(null);
 
   const effectiveDuration = duration > 0 ? duration : (episodeDurationMs || 0) / 1000;
   const max = effectiveDuration > 0 ? effectiveDuration : Math.max(currentTime, 1);
+  const interacting = pointerActive || dragging !== null;
   const liveNow =
-    dragging === null && playing && !seeking && !buffering && typeof player.liveVodTimeSec === "function"
+    !interacting && playing && !seeking && !buffering && typeof player.liveVodTimeSec === "function"
       ? player.liveVodTimeSec()
       : null;
-  const value = dragging !== null ? dragging : Math.min(max, liveNow !== null ? liveNow : currentTime);
+  const value = dragging !== null ? dragging : holdValue !== null ? holdValue : Math.min(max, liveNow !== null ? liveNow : currentTime);
 
-  const commitValue = (raw: number) => seekPodcast(resolveScrubberSeekSec(raw, effectiveDuration));
-  const cancelDrag = () => {
-    pointer.current = null;
+  const seekRef = useRef(seekPodcast);
+  seekRef.current = seekPodcast;
+  const effectiveDurationRef = useRef(effectiveDuration);
+  effectiveDurationRef.current = effectiveDuration;
+
+  const commitValue = (raw: number) => seekRef.current(resolveScrubberSeekSec(raw, effectiveDurationRef.current));
+
+  const detachWindowListeners = () => {
+    detachWindowRef.current?.();
+    detachWindowRef.current = null;
+  };
+
+  const resetPointerGesture = () => {
+    detachWindowListeners();
+    gestureRef.current = "idle";
+    pointerIdRef.current = null;
     draggingRef.current = null;
     setDragging(null);
+    setHoldValue(null);
+    setPointerActive(false);
   };
+
+  useEffect(() => detachWindowListeners, []);
+
+  // Cache track width on mount and window resize so smooth scheduling reacts to
+  // layout size changes without reading clientWidth inside rAF ticks.
+  useEffect(() => {
+    const syncWidth = () => {
+      const w = Math.round(inputRef.current?.clientWidth || 0);
+      if (w > 0) setTrackWidth((prev) => (prev === w ? prev : w));
+    };
+    syncWidth();
+    if (typeof window === "undefined") return;
+    window.addEventListener("resize", syncWidth);
+    return () => window.removeEventListener("resize", syncWidth);
+  }, []);
+
   const endLabel = duration > 0 ? formatTimeSec(duration) : formatDurationMs(episodeDurationMs) || "--:--";
 
   // Smoothly advance the range thumb between ~4Hz audio timeupdate events when
   // playback crosses the track fast enough to look jumpy (short recordings or
   // high playback speed), without triggering React re-renders or running timers
-  // on long podcasts or while hidden/paused.
-  const isDragging = dragging !== null;
+  // on long podcasts or while hidden/paused/interacting.
   useEffect(() => {
-    if (!playing || seeking || buffering || isDragging || max <= 0) return;
+    if (!playing || seeking || buffering || interacting || max <= 0) return;
     if (typeof player.liveVodTimeSec !== "function" || player.liveVodTimeSec() === null) return;
 
     let rafId: number | null = null;
@@ -179,13 +219,14 @@ export function PodcastScrubber({ variant, episodeDurationMs, seekPodcast }: { v
       if (timerId !== null) { clearTimeout(timerId); timerId = null; }
     };
 
+    const width = Math.max(trackWidth, 320);
+    const rate = Math.max(playbackRate || 1, 0.5);
+    // Target ~0.5 CSS px per update; skip extra polling when 4Hz timeupdate is already <= 0.5px/tick.
+    const stepMs = (max / (width * 2 * rate)) * 1000;
+    if (stepMs >= 200) return;
+
     const schedule = () => {
       if (!active || (typeof document !== "undefined" && document.hidden)) return;
-      const width = Math.max(inputRef.current?.clientWidth || 0, 320);
-      const rate = Math.max(playbackRate || 1, 0.5);
-      // Target ~0.5 CSS px per update; skip extra polling when 4Hz timeupdate is already <= 0.5px/tick.
-      const stepMs = (max / (width * 2 * rate)) * 1000;
-      if (stepMs >= 200) return;
       if (stepMs <= 24) rafId = requestAnimationFrame(tick);
       else timerId = setTimeout(tick, Math.round(stepMs));
     };
@@ -193,7 +234,7 @@ export function PodcastScrubber({ variant, episodeDurationMs, seekPodcast }: { v
     const tick = () => {
       rafId = null;
       timerId = null;
-      if (!active || draggingRef.current !== null || pointer.current !== null) return;
+      if (!active || gestureRef.current === "pointer" || draggingRef.current !== null || keyDragRef.current !== null) return;
       const el = inputRef.current;
       const liveSec = player.liveVodTimeSec?.();
       if (!el || liveSec === null || liveSec === undefined) return;
@@ -214,30 +255,100 @@ export function PodcastScrubber({ variant, episodeDurationMs, seekPodcast }: { v
       clearScheduled();
       if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [playing, seeking, buffering, isDragging, max, playbackRate]);
+  }, [playing, seeking, buffering, interacting, max, playbackRate, trackWidth]);
 
   const rangeProps = {
     onPointerDown: (e: React.PointerEvent<HTMLInputElement>) => {
-      if (e.button === 0) {
-        pointer.current = e.pointerId;
-        try { e.currentTarget.setPointerCapture?.(e.pointerId); } catch { /* synthetic event */ }
+      if (e.button !== 0 || gestureRef.current === "pointer") return;
+      if (gestureRef.current === "cancelled") resetPointerGesture();
+      const pid = e.pointerId ?? 0;
+      const startVal = Number.isFinite(e.currentTarget.valueAsNumber) ? e.currentTarget.valueAsNumber : value;
+      gestureRef.current = "pointer";
+      pointerIdRef.current = pid;
+      draggingRef.current = null;
+      keyDragRef.current = null;
+      setHoldValue(startVal);
+      setPointerActive(true);
+
+      // Listen on window instead of calling setPointerCapture on the <input>:
+      // WebKit's native SliderThumbElement owns internal drag tracking and
+      // explicit capture on the host <input> suppresses subsequent input events.
+      if (typeof window !== "undefined") {
+        const onWinUp = (we: PointerEvent) => {
+          if ((we.pointerId ?? 0) !== pointerIdRef.current) return;
+          const wasActive = gestureRef.current === "pointer";
+          const committed = draggingRef.current;
+          resetPointerGesture();
+          if (wasActive && committed !== null) commitValue(committed);
+        };
+        const onWinCancel = (we: PointerEvent) => {
+          if ((we.pointerId ?? 0) !== pointerIdRef.current) return;
+          resetPointerGesture();
+        };
+        window.addEventListener("pointerup", onWinUp);
+        window.addEventListener("pointercancel", onWinCancel);
+        detachWindowRef.current = () => {
+          window.removeEventListener("pointerup", onWinUp);
+          window.removeEventListener("pointercancel", onWinCancel);
+        };
       }
     },
     onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
       const v = Number.isFinite(e.currentTarget.valueAsNumber) ? e.currentTarget.valueAsNumber : Number(e.target.value);
       if (!Number.isFinite(v)) return;
-      if (pointer.current === null) commitValue(v);
-      else { draggingRef.current = v; setDragging(v); }
+      if (gestureRef.current === "cancelled") return;
+      if (gestureRef.current === "pointer") {
+        draggingRef.current = v;
+        setDragging(v);
+        return;
+      }
+      if (keyDragRef.current !== null) return;
+      commitValue(v);
     },
-    onPointerUp: (e: React.PointerEvent<HTMLInputElement>) => {
-      if (pointer.current !== e.pointerId) return;
-      const committed = draggingRef.current;
-      cancelDrag();
-      if (committed !== null) commitValue(committed);
+    onKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => {
+      if (e.altKey || e.ctrlKey || e.metaKey || gestureRef.current === "pointer") return;
+      if (gestureRef.current === "cancelled") resetPointerGesture();
+      if (e.key === "Escape" && keyDragRef.current !== null) {
+        e.preventDefault();
+        keyDragRef.current = null;
+        setDragging(null);
+        return;
+      }
+      if (!SCRUBBER_NAV_KEYS.has(e.key)) return;
+      e.preventDefault();
+      const base = keyDragRef.current ?? value;
+      let next = base;
+      if (e.key === "ArrowLeft" || e.key === "ArrowDown") next = Math.max(0, base - 1);
+      else if (e.key === "ArrowRight" || e.key === "ArrowUp") next = Math.min(max, base + 1);
+      else if (e.key === "PageDown") next = Math.max(0, base - 10);
+      else if (e.key === "PageUp") next = Math.min(max, base + 10);
+      else if (e.key === "Home") next = 0;
+      else if (e.key === "End") next = max;
+      keyDragRef.current = next;
+      setDragging(next);
     },
-    onPointerCancel: cancelDrag,
-    onLostPointerCapture: cancelDrag,
-    onBlur: cancelDrag,
+    onKeyUp: (e: React.KeyboardEvent<HTMLInputElement>) => {
+      if (!SCRUBBER_NAV_KEYS.has(e.key) || keyDragRef.current === null) return;
+      const committed = keyDragRef.current;
+      keyDragRef.current = null;
+      setDragging(null);
+      commitValue(committed);
+    },
+    onBlur: () => {
+      if (gestureRef.current === "pointer") {
+        // Keep pointerId and window listeners until pointerup/pointercancel so
+        // any remaining native drag input events are ignored rather than committed.
+        gestureRef.current = "cancelled";
+        draggingRef.current = null;
+        setDragging(null);
+        setHoldValue(null);
+        setPointerActive(false);
+      }
+      if (keyDragRef.current !== null) {
+        keyDragRef.current = null;
+        setDragging(null);
+      }
+    },
   };
 
   const inputEl = (cls: string) => (
