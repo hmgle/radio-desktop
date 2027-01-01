@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Service, type LocalControlSetup } from "../mygo";
 import { SettingsPage } from "./SettingsPage";
 import { LocalControlSettings } from "./LocalControlSettings";
+import { useSettingsNav } from "./settingsNav";
 
 vi.mock("../player", () => ({ player: {} }));
 vi.mock("../mygo", () => ({
@@ -19,6 +20,7 @@ const setup: LocalControlSetup = {
 beforeEach(() => {
   vi.mocked(Service.getLocalControlSetup).mockResolvedValue(setup);
   vi.mocked(Service.copyText).mockResolvedValue(undefined);
+  useSettingsNav.setState({ category: "network", searchQuery: "" });
 });
 afterEach(() => {
   cleanup();

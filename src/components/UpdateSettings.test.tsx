@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SettingsPage } from "./SettingsPage";
+import { useSettingsNav } from "./settingsNav";
 import { Service, type UpdateState } from "../mygo";
 import { defaultSettings, useSettings } from "../settings";
 
@@ -31,6 +32,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   onUpdateState = undefined;
   useSettings.setState({ value: defaultSettings, ready: true, error: "", saving: false });
+  useSettingsNav.setState({ category: "about", searchQuery: "" });
 });
 afterEach(cleanup);
 

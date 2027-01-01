@@ -2,7 +2,9 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StorageSettings } from "./StorageSettings";
+import { useSettingsNav } from "./settingsNav";
 import { defaultSettings, useSettings } from "../settings";
+import { useRadio } from "../store";
 import { usePodcast } from "../stores/podcast";
 import type { StorageSummary } from "../mygo";
 
@@ -74,6 +76,8 @@ describe("StorageSettings", () => {
     const { Service } = await import("../mygo");
     vi.mocked(Service.storageGetSummary).mockResolvedValue({ ...sampleSummary });
     useSettings.setState({ value: { ...defaultSettings, podcastMaxStorageMB: 512 }, ready: true, error: "" });
+    useRadio.setState({ settingsOpen: true });
+    useSettingsNav.setState({ category: "storage", searchQuery: "" });
     usePodcast.setState({
       storageSummary: null,
       storageLoading: false,
@@ -148,5 +152,19 @@ describe("StorageSettings", () => {
     const confirmButtons = screen.getAllByText("Clear subtitle cache");
     fireEvent.click(confirmButtons[confirmButtons.length - 1]!);
     await waitFor(() => expect(Service.storageCleanup).toHaveBeenCalledWith("transcript_cache"));
+  });
+
+  it("jumps to subtitles or translation category via openSettingsSection when clicking Manage models", async () => {
+    render(<StorageSettings />);
+    await waitFor(() => expect(screen.getByText(/854 MB used/)).toBeTruthy());
+
+    const manageButtons = screen.getAllByRole("button", { name: "Manage models" });
+    expect(manageButtons.length).toBe(2);
+
+    fireEvent.click(manageButtons[0]!);
+    expect(useSettingsNav.getState().category).toBe("subtitles");
+
+    fireEvent.click(manageButtons[1]!);
+    expect(useSettingsNav.getState().category).toBe("translation");
   });
 });
