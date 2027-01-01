@@ -7,6 +7,7 @@ import { isLiveAsrActive, useLiveSubtitles } from "./stores/liveSubtitles";
 import { player } from "./player";
 import { Sidebar } from "./components/Sidebar";
 import { FilterBar } from "./components/FilterBar";
+import { useSettingsNav } from "./components/settingsNav";
 import { StationList } from "./components/StationList";
 import { PlayerBar } from "./components/PlayerBar";
 import { PodcastSubtitleBar } from "./components/podcast/PodcastSubtitleBar";
@@ -110,12 +111,24 @@ export default function App() {
         e.preventDefault();
         st.openDialog(key === "n" ? "add" : "url");
       } else if (closeSettings) {
-        st.openSettings(false);
+        if (useSettingsNav.getState().searchQuery) {
+          useSettingsNav.getState().setSearchQuery("");
+        } else {
+          st.openSettings(false);
+        }
       } else if (togglePlayback && !st.nowPlayingOpen) {
         e.preventDefault();
         st.togglePlay();
       } else if (command && key === "f") {
         e.preventDefault();
+        if (st.settingsOpen) {
+          const settingsInput = document.querySelector<HTMLInputElement>('input[data-settings-search="true"]');
+          if (settingsInput) {
+            settingsInput.focus();
+            settingsInput.select();
+            return;
+          }
+        }
         st.openSettings(false);
         requestAnimationFrame(() => {
           const cur = useRadio.getState();

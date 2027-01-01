@@ -29,7 +29,7 @@ export function LocalControlSettings() {
 
   if (failed) {
     return (
-      <SettingsGroup title={m.localControlGroup()}>
+      <SettingsGroup id="local-control-settings" title={m.localControlGroup()}>
         <p role="alert" className="px-4 py-3 text-sm text-red-600 dark:text-red-400">{m.localControlSetupFailed()}</p>
       </SettingsGroup>
     );
@@ -45,7 +45,7 @@ export function LocalControlSettings() {
   };
 
   return (
-    <SettingsGroup title={m.localControlGroup()}>
+    <SettingsGroup id="local-control-settings" title={m.localControlGroup()}>
       <SettingsRow label={m.localControlCLI()} hint={m.localControlCLIHint()}>
         <button type="button" className={settingsControl} disabled={busy} onClick={() => void copy("cliCommand")}>
           {m.copyCLICommand()}

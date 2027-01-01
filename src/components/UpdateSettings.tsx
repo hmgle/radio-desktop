@@ -63,7 +63,7 @@ export function UpdateSettings() {
   ] as const;
 
   return (
-    <SettingsGroup title={m.updatesGroup()}>
+    <SettingsGroup id="updates-settings" title={m.updatesGroup()}>
       <SettingsRow
         label={state.version ? m.appVersion(state.version) : "Radio Desktop"}
         hint={loaded ? statusHint(state) : m.loading()}
