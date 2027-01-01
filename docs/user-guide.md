@@ -22,8 +22,8 @@ Use **Subscriptions** under **Radio** to subscribe to remote extended M3U playli
 
 ### Radio timeshift & recording
 
-- **Timeshift rewind:** Enable **Radio timeshift rewind** in **Settings → Playback & Window** (off by default) and choose a buffer window (`30 / 60 / 90 / 120 s`, default `60 s`). The buffer is allocated only while listening to live radio and released immediately when you stop or switch to podcasts. Use `-15s`, `+15s`, and **Back to live** in the player bar to replay recent audio, or toggle live captions on/off without reconnecting. Pure MP3 streams use the built-in pure-Go decoder; AAC/HLS/Opus streams use optional FFmpeg and automatically fall back to live WebView playback if FFmpeg is unavailable.
-- **Recording & quick clips:** Click the record button in the player bar to record from now; when timeshift is active, open the dropdown menu to start recording from `15 / 30 / 60 s` ago, from your current listen position, or save up to the last `30 s` heard as a quick clip. Recording when timeshift is off temporarily switches the current radio session to buffered playback without changing your global timeshift preference. Recordings save as crash-safe fragmented `.m4a` (AAC-LC 128 kbps) when FFmpeg with AAC encoding is available, or pure-Go `.wav` otherwise, into `Music/Radio Desktop/Recordings` (customizable under **Settings → Storage**). Interrupted recordings recover automatically on next launch.
+- **Timeshift rewind:** Enable **Radio timeshift rewind** in **Settings → Playback** (off by default) and choose a buffer window (`30 / 60 / 90 / 120 s`, default `60 s`). The buffer is allocated only while listening to live radio and released immediately when you stop or switch to podcasts. Use `-15s`, `+15s`, and **Back to live** in the player bar to replay recent audio, or toggle live captions on/off without reconnecting. Pure MP3 streams use the built-in pure-Go decoder; AAC/HLS/Opus streams use optional FFmpeg and automatically fall back to live WebView playback if FFmpeg is unavailable.
+- **Recording & quick clips:** Click the record button in the player bar to record from now; when timeshift is active, open the dropdown menu to start recording from `15 / 30 / 60 s` ago, from your current listen position, or save up to the last `30 s` heard as a quick clip. Recording when timeshift is off temporarily switches the current radio session to buffered playback without changing your global timeshift preference. Recordings save as crash-safe fragmented `.m4a` (AAC-LC 128 kbps) when FFmpeg with AAC encoding is available, or pure-Go `.wav` otherwise, into `Music/Radio Desktop/Recordings` (customizable under **Settings → Playback**). Interrupted recordings recover automatically on next launch.
 - **Recordings library:** Open **Recordings** under **Radio** to play back, bookmark, transcribe, or translate saved radio recordings. Recordings stay separate from imported **Local Audio** and are never removed by podcast download auto-cleanup. You can remove an entry from the list only or permanently delete app-managed recording files after confirmation.
 
 ## Podcasts
@@ -43,7 +43,7 @@ Podcast and local audio captions follow a local-first pipeline supporting RSS `<
 
 Everyday listening and RSS/imported subtitles need no extra downloads. To generate transcripts on-device without Python or `uv`:
 
-1. Open **Settings → Subtitles & Speech Recognition** (if you trigger transcription from the **CC** subtitle bar before the runtime or model is ready, the bar also shows a **Configure speech recognition…** button when a speech setup error occurs).
+1. Open **Settings → Subtitles** (if you trigger transcription from the **CC** subtitle bar before the runtime or model is ready, the bar also shows a **Configure speech recognition…** button when a speech setup error occurs).
 2. Check the environment card: it shows your platform, the native `sherpa-onnx 2.0.1` runtime status, the built-in pure-Go decoder (MP3, AAC-LC/M4A, WAV, Ogg Vorbis, FLAC), and optional FFmpeg status.
 3. Choose a speech model (`sensevoice-small-int8` multilingual default or `qwen3-asr-0.6b-int8` multilingual; `silero-vad` is downloaded automatically alongside the model) and click **Prepare runtime & model** (or install the runtime and model separately). Downloads are resumable, verified with SHA-256, and support a custom mirror URL under **Advanced paths & mirror**.
 4. Return to your podcast episode and start transcription from the **CC** subtitle bar or the episode's **Subtitles** tab. The main Go process decodes audio in 15-second progressive windows (built-in pure-Go decoder or optional FFmpeg fallback) starting from the window containing your current playback position (or jump target) and moving forward to the end before backfilling earlier uncovered gaps, sends PCM chunks to an isolated speech worker for VAD/ASR, and saves `.partial.json` checkpoints so interrupted jobs can resume later.
@@ -55,15 +55,15 @@ Everyday listening works without FFmpeg. Transcription uses a separate audio dec
 **If an episode plays but transcription fails**, look for “Optional FFmpeg fallback is unavailable or failed” in the error message. Two `.m4a` files can use different audio codecs. If the error details include `SBR (HE-AAC)`, the episode uses HE-AAC. Transcribing HE-AAC, Opus, or HLS streams requires FFmpeg. The speech runtime and model downloads do not include FFmpeg. You can keep your installed model.
 
 1. If needed, get FFmpeg for your platform from the [FFmpeg download page](https://ffmpeg.org/download.html). On Windows, choose a build under **Windows EXE Files**, extract it, and locate `ffmpeg.exe` in the `bin` folder.
-2. Open **Settings → Subtitles & Speech Recognition → Advanced paths & mirror**. Enter the full path to the **ffmpeg executable**, such as `C:\ffmpeg\bin\ffmpeg.exe`, and select **Apply**. If the app can already find FFmpeg on your `PATH`, leave the default value `ffmpeg`.
+2. Open **Settings → Subtitles → Recognition → Advanced (threads, segment length, paths & mirror)**. Enter the full path to the **ffmpeg executable**, such as `C:\ffmpeg\bin\ffmpeg.exe`, and select **Apply**. If the app can already find FFmpeg on your `PATH`, leave the default value `ffmpeg`.
 3. Select **Re-check**. Once FFmpeg shows **Optional · Ready**, return to the episode and start transcription again. If you still see `executable file not found`, check that the path includes the executable filename.
 
 ### Live subtitle bar, Zen mode, and desktop captions
 
 - **Live subtitle bar:** Click **CC** in the player bar (or press `C` during non-ephemeral podcast playback, Local Audio, or live radio) to show a live caption strip above the player bar, toggle delayed live radio subtitles (with delay badge and **Jump to live**), start or cancel podcast transcription, or open full subtitles, Zen mode, or desktop captions.
 - **Zen mode (in-app):** Press `Z` during non-ephemeral podcast playback, Local Audio, or active live radio subtitles, use **View → Zen mode**, or click **Zen mode** in the subtitle bar for a distraction-free, large-type auto-following transcript inside the main window. Click any line to seek (for podcasts/Local Audio), press `F` or double-click the background for native full screen, press `Esc` to exit full screen then Zen mode, and optionally toggle **Keep display awake** while playing.
-- **Desktop caption overlay:** Toggle manually from the subtitle bar, tray menu, **View → Desktop captions**, **Settings → Subtitles & Speech Recognition**, or an optional global shortcut. Visibility, lock state, position, font size, opacity, background plate, and line mode are remembered across restarts. Hover when unlocked to drag, resize, adjust typography/opacity, or control playback. Lock the overlay to enable click-through (only the small unlock handle remains interactive, or unlock via tray/menu/shortcut).
-- **Word-level highlight (SenseVoice):** Enable **Word-level highlight (SenseVoice)** under **Settings → Subtitles & Speech Recognition** to progressively highlight spoken characters (CJK) or words (Latin) on SenseVoice original transcripts across the subtitle bar, full transcript (Episode Details), Zen mode, and desktop caption overlay. Qwen3, RSS/imported subtitles, translated-only mode, truncated lines, and Reduced Motion automatically fall back to full-line captions.
+- **Desktop caption overlay:** Toggle manually from the subtitle bar, tray menu, **View → Desktop captions**, **Settings → Subtitles**, or an optional global shortcut. Visibility, lock state, position, font size, opacity, background plate, and line mode are remembered across restarts. Hover when unlocked to drag, resize, adjust typography/opacity, or control playback. Lock the overlay to enable click-through (only the small unlock handle remains interactive, or unlock via tray/menu/shortcut).
+- **Word-level highlight (SenseVoice):** Enable **Word-level highlight (SenseVoice)** under **Settings → Subtitles** to progressively highlight spoken characters (CJK) or words (Latin) on SenseVoice original transcripts across the subtitle bar, full transcript (Episode Details), Zen mode, and desktop caption overlay. Qwen3, RSS/imported subtitles, translated-only mode, truncated lines, and Reduced Motion automatically fall back to full-line captions.
 
 #### Platform notes (Desktop caption overlay)
 
@@ -94,7 +94,7 @@ While Radio Desktop is running (even minimized or hidden in the tray), you can c
 
 > **Platform availability:** Local control IPC (`radio-desktop ctl` / `radioctl` and `radio-desktop mcp`) is supported on **Linux and macOS** over a per-user private Unix domain socket (`0700` directory, `0600` socket). **Windows local control transport is not yet supported** and returns `unsupported`.
 
-On Linux and macOS, open **Settings → Local control and AI access** to copy
+On Linux and macOS, open **Settings → Network → Local control and AI access** to copy
 a playback status command or MCP configuration for this installation.
 If you move the app, copy the updated configuration after reopening it.
 
@@ -311,7 +311,7 @@ Active only while Zen mode is visible for a podcast episode:
 | F or double-click | Toggle native full screen (outside inputs and buttons) |
 | Esc | Exit full screen first, then exit Zen mode |
 
-Filter dropdowns support arrow keys, Home/End, Enter, and Esc. Optional global shortcuts for toggling or locking the desktop caption overlay can be configured in **Settings → Subtitles & Speech Recognition**. Some shortcuts can be intercepted by the OS or desktop environment.
+Filter dropdowns support arrow keys, Home/End, Enter, and Esc. Optional global shortcuts for toggling or locking the desktop caption overlay can be configured in **Settings → Subtitles**. Some shortcuts can be intercepted by the OS or desktop environment.
 
 ## Network and local data
 
@@ -349,7 +349,7 @@ Network connections include Radio Browser server discovery and catalog downloads
 
 Those services can see your IP address and their requested resources. Browsing the cached radio catalog and local podcast library works offline, and downloaded podcast episodes play locally without network access. Some streams use unencrypted HTTP. Station data is maintained by Radio Browser contributors; availability, metadata accuracy, and broadcast rights are controlled by the relevant providers.
 
-Writable installations (macOS `.app` bundles, Windows per-user installs, and Linux `install.sh` user installs under `~/.local/`) can check for and install signed updates directly from the application menu (**Check for Updates…**) or **Settings → Software updates**. Update requests follow your configured network proxy and verify Ed25519 signatures before replacing the app. System package installations (such as Linux `.deb` or `.rpm` in `/opt`) update through your package manager instead, or you can manually quit and install a newer package for the same platform and architecture from [GitHub Releases](https://github.com/hmgle/radio-desktop/releases/latest). Normal upgrades keep the data directory above; back it up first if needed.
+Writable installations (macOS `.app` bundles, Windows per-user installs, and Linux `install.sh` user installs under `~/.local/`) can check for and install signed updates directly from the application menu (**Check for Updates…**) or **Settings → About → Software updates**. Update requests follow your configured network proxy and verify Ed25519 signatures before replacing the app. System package installations (such as Linux `.deb` or `.rpm` in `/opt`) update through your package manager instead, or you can manually quit and install a newer package for the same platform and architecture from [GitHub Releases](https://github.com/hmgle/radio-desktop/releases/latest). Normal upgrades keep the data directory above; back it up first if needed.
 
 ### Network proxies
 
@@ -380,7 +380,7 @@ For full RSS access, configure DNS to return real public addresses for the feed 
 | Many streams fail | Check volume and output device, system WebView codecs, and network access. A web page URL is not an audio stream. |
 | HLS fails | The WebView needs native HLS or MediaSource plus a compatible codec. Bundled hls.js cannot supply missing decoders. |
 | An episode plays but transcription reports FFmpeg unavailable | Check the error details. For `SBR (HE-AAC)`, [configure FFmpeg for transcription](#ffmpeg-for-podcast-transcription). |
-| Downloaded episode will not play offline | Check **Settings → Storage & Cache** to confirm the file was not evicted by a storage cap or moved; re-download it in **Podcasts → Downloads**. |
+| Downloaded episode will not play offline | Check **Settings → Storage** to confirm the file was not evicted by a storage cap or moved; re-download it in **Podcasts → Downloads**. |
 | `C` or `Z` does nothing | Confirm a subscribed/library podcast episode, Local Audio item, or live radio station is loaded (for live radio, `Z` requires live subtitles to be enabled; ephemeral unsubscribed podcast auditions are excluded), focus is outside form inputs, and Settings is closed. |
 | Desktop caption overlay is opaque or cannot stay on top (Linux) | On X11 without a compositor, choose the **Solid** background plate. On GNOME Wayland, Mutter restricts client always-on-top and positioning; wlroots/KDE Wayland requires `libgtk-layer-shell0`. |
 | `ctl` or `mcp` reports `unsupported` on Windows | Local control IPC currently supports Linux and macOS only; Windows local control transport is not yet implemented. |

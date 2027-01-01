@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.13.1 — 2027-01-01
+
+### 设置页分类分页导航与搜索重构、短音频进度条平滑动画与交互修复
+
+- **设置页重构为侧栏分类分页与跨类搜索**：
+  - 打开设置时，左侧栏切换为「返回」与 8 个扁平分类导航（**通用 / 播放 / 播客 / 字幕 / 翻译 / 存储 / 网络 / 关于**），右侧每次按需挂载当前分类页，打开设置不再一次性触发全部语音/翻译环境检测与全盘存储扫描，顶部保存状态与错误提示始终保持可见。
+  - 将「离线双语字幕翻译」拆分为独立分类与组件（`TranslationSettings`），将「字幕」拆分为识别环境与模型、字幕样式、识别参数、桌面字幕、电台直播字幕 5 个清晰卡片（线程数与单段最长时长收纳至「高级」折叠区，语言、VAD 灵敏度与直播字幕配置保持直接可见）；未开启电台时移时隐藏缓冲时长选项；保留并统一所有外部与存储页跨区跳转锚点（`subtitle-settings`、`translation-settings`、`storage-settings`）。
+  - 在设置页顶部新增轻量级跨分类搜索框，支持在设置页内按 `Cmd/Ctrl+F` 直接聚焦搜索而非关闭设置页，搜索状态下按 `Esc` 先清空关键词、再按 `Esc` 关闭设置，点击结果直达目标分类与分组。
+- **播客/录音短音频进度条平滑动画与多端交互完善**：
+  - 优化播客与录音进度条在短音频上的平滑移动（`requestAnimationFrame` 插值推进）与拖至精确结尾（EOF）的体验，并在被全屏浮层遮挡时自动暂停 `rAF` 降低空闲开销。
+  - 移除对 WebKitGTK 不友好的指针捕获（pointer capture），修复失焦取消、`rAF` 恢复、多指触控取消、键盘步进基准与修饰键守卫、跨输入导航键与重叠 `keyup` 处理，以及 `Esc` 取消拖拽预览的优先级。
+
+**Summary** — Reorganizes **Settings** into 8 flat paginated categories (**General / Playback / Podcasts / Subtitles / Translation / Storage / Network / About**) hosted in the left sidebar while settings are open, mounting each category on demand so opening Settings no longer triggers all speech/translation probes and disk scans upfront, splitting offline bilingual **Translation** into its own category, grouping **Subtitles** into 5 clear cards (moving threads and max segment duration under Advanced while keeping language, VAD sensitivity, and live subtitle controls visible), unifying cross-section jumps from Storage and player controls, and adding a lightweight cross-category settings search focused by `Cmd/Ctrl+F` (with `Esc` clearing search before closing Settings). Also improves podcast/recording scrubber smoothness on short audio and exact-EOF dragging, pauses scrubber `rAF` when occluded by full-screen overlays, and hardens pointer, touch, blur, and keyboard stepping behavior across WebKitGTK and desktop platforms.
+
+### 升级前请注意
+
+- **数据库结构不变（schema v10）**：从 `0.13.0` 升级无需数据库迁移；从 `0.12.2`（schema v8）或更早版本升级时仍会单向迁移至 **schema v10**（旧版将拒绝打开已升级的数据库），如需保留回退能力，请在升级前完全退出应用并按[备份说明](https://github.com/hmgle/radio-desktop/blob/v0.13.1/docs/user-guide.zh-CN.md)备份整个数据目录。
+
+**Before upgrading** — The local database remains **schema v10** when upgrading from `0.13.0` (upgrading from `0.12.2` / schema v8 or earlier still performs the one-way migration to schema v10; quit the app and [back up the entire data directory](https://github.com/hmgle/radio-desktop/blob/v0.13.1/docs/user-guide.md) beforehand to preserve downgrade capability).
+
+### 验证范围
+
+- 本地完成 Go 格式化、`CGO_ENABLED=0 go vet ./...`、`go tool mygo vet .`、Linux 侧 `darwin/arm64`、`darwin/amd64`、`windows/amd64` 跨平台编译及 `GOOS=windows`/`darwin` `go test -exec=true ./...` 校验、全量 Go 单元测试（含 `RADIO_AUDIO_TEST=1` 与一致性校验）、Rust 翻译 Worker 测试（`--locked` portable 与 SIMD）、生成代码（`country_names_gen.go`、`src/mygo.ts`、`src/locales.ts`、`locales/catalog_gen.go`）与第三方许可声明校验、发布元数据与说明提取校验（`tools/release`），以及前端 `bun run lint`（0 warning）、`bun run typecheck`、`bun run test`（48 个测试文件、493 项测试）与 `bun run build:web`；四平台（Linux x86_64、macOS arm64/amd64、Windows x64）打包与发布产物由 GitHub Actions `Release draft` 执行，Linux 桌面冒烟测试由 `Desktop smoke test` 执行。Windows 本地控制传输暂未实现，Windows 安装程序未签名，macOS 未配置 Developer ID 签名与公证，实机桌面环境下的设置页视觉适配与短音频进度条拖拽体感仍建议升级后实机确认。
+
 ## 0.13.0 — 2026-12-31
 
 ### 电台时移回听、电台录音与片段保存、专属录音库与 SQLite schema v10

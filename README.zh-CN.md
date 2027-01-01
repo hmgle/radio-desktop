@@ -52,7 +52,7 @@ MP3、AAC、HLS 的支持取决于系统 WebView 和编解码器。HLS 优先使
 - **Windows（x64）**：运行未签名的 `radio-desktop-setup-<版本>-amd64.exe` 安装包（或使用 `install.ps1`）。Windows 图形界面播放和安装仍需实机验证。
   - **运行依赖**：Windows 需要 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Evergreen Runtime）；安装包不内置，若系统缺失请先安装。
 
-**文件校验与更新**　每个版本随附 `SHA256SUMS`、对应源码、签名更新清单（`update-*.json`）与差分包。将校验文件与安装包放到同一目录核对后再安装：Linux 运行 `sha256sum --ignore-missing --check SHA256SUMS`；macOS 使用 `shasum -a 256 <文件>`；Windows 使用 `Get-FileHash <文件> -Algorithm SHA256`。可写目录安装（macOS `.app`、Windows 每用户安装、Linux `install.sh` 用户目录安装）支持通过应用菜单「检查更新…」或「设置 → 软件更新」进行签名应用内自动更新；`.deb` / `.rpm` 继续通过系统包管理器更新。
+**文件校验与更新**　每个版本随附 `SHA256SUMS`、对应源码、签名更新清单（`update-*.json`）与差分包。将校验文件与安装包放到同一目录核对后再安装：Linux 运行 `sha256sum --ignore-missing --check SHA256SUMS`；macOS 使用 `shasum -a 256 <文件>`；Windows 使用 `Get-FileHash <文件> -Algorithm SHA256`。可写目录安装（macOS `.app`、Windows 每用户安装、Linux `install.sh` 用户目录安装）支持通过应用菜单「检查更新…」或「设置 → 关于 → 软件更新」进行签名应用内自动更新；`.deb` / `.rpm` 继续通过系统包管理器更新。
 
 ## 开始收听
 
