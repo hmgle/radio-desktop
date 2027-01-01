@@ -299,6 +299,20 @@ it("smoothly advances short-recording scrubber via rAF, recovers after hold-with
     flushRaf();
     expect(slider.value).toBe("1.62");
 
+    // Opening a full-screen overlay (NowPlaying / Zen) pauses the occluded bar scrubber's rAF and resumes on close.
+    act(() => {
+      useRadio.setState({ nowPlayingOpen: true });
+    });
+    expect(activeRafs.size).toBe(0);
+    act(() => {
+      useRadio.setState({ nowPlayingOpen: false, zenOpen: true });
+    });
+    expect(activeRafs.size).toBe(0);
+    act(() => {
+      useRadio.setState({ zenOpen: false });
+    });
+    expect(activeRafs.size).toBe(1);
+
     // Medium duration (~60s at 320px width -> ~94ms step) uses timeout branch instead of rAF.
     act(() => {
       usePlaybackTime.setState({ currentTime: 10, duration: 60, playbackRate: 1 });

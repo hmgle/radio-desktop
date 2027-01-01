@@ -142,6 +142,9 @@ export function PodcastScrubber({ variant, episodeDurationMs, seekPodcast }: { v
     })),
   );
   const playing = useRadio((s) => s.playState === "playing");
+  const occluded = useRadio((s) =>
+    variant === "bar" ? s.nowPlayingOpen || s.zenOpen : variant === "detail" ? s.zenOpen : false,
+  );
   const [dragging, setDragging] = useState<number | null>(null);
   const [holdValue, setHoldValue] = useState<number | null>(null);
   const [pointerActive, setPointerActive] = useState(false);
@@ -228,7 +231,7 @@ export function PodcastScrubber({ variant, episodeDurationMs, seekPodcast }: { v
   // high playback speed), without triggering React re-renders or running timers
   // on long podcasts or while hidden/paused/interacting.
   useEffect(() => {
-    if (!playing || seeking || buffering || interacting || max <= 0) return;
+    if (!playing || seeking || buffering || interacting || occluded || max <= 0) return;
     if (typeof player.liveVodTimeSec !== "function" || player.liveVodTimeSec() === null) return;
 
     let rafId: number | null = null;
@@ -276,7 +279,7 @@ export function PodcastScrubber({ variant, episodeDurationMs, seekPodcast }: { v
       clearScheduled();
       if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [playing, seeking, buffering, interacting, max, playbackRate, trackWidth]);
+  }, [playing, seeking, buffering, interacting, occluded, max, playbackRate, trackWidth]);
 
   const rangeProps = {
     onPointerDown: (e: React.PointerEvent<HTMLInputElement>) => {
