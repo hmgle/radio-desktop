@@ -138,6 +138,13 @@ class Desktop:
         if actual != theme:
             raise AssertionError(f"Expected {theme} theme, got {actual}")
 
+    def settings_tab(self, nav_label, tab_label):
+        self.eval(
+            f"const btn = [...document.querySelectorAll('nav[aria-label={json.dumps(nav_label)}] button')]"
+            f".find((b) => b.textContent?.trim() === {json.dumps(tab_label)}); "
+            "if (!btn) throw new Error('missing settings tab: ' + " + json.dumps(tab_label) + "); btn.click(); true"
+        )
+
     def choose(self, label, value):
         control = self.control(label)
         self.eval(f"const select = {control}; select.value = {json.dumps(value)}; "
@@ -219,10 +226,14 @@ def exercise(root, proxy_port):
             app.connect()
             if launch == 1:
                 app.settings("Settings", "Color theme", "system")
+                app.settings_tab("Settings", "Network")
+                app.wait(lambda: app.eval(f"!!{app.control('Proxy mode')}"), "network settings tab")
                 app.choose("Proxy mode", "manual")
                 app.fill("Proxy address", f"http://127.0.0.1:{proxy_port}")
                 app.eval("document.querySelector('form[aria-label=\"Network proxy\"]').requestSubmit(); true")
                 app.wait(lambda: persisted().get("proxyMode") == "manual", "proxy settings saved")
+                app.settings_tab("Settings", "General")
+                app.wait(lambda: app.eval(f"!!{app.control('Color theme')}"), "general settings tab")
                 app.choose("Color theme", "dark")
                 app.wait(lambda: persisted()["appearance"] == "dark", "theme saved through native bridge")
                 app.choose("Interface language", "zh-CN")
@@ -234,6 +245,8 @@ def exercise(root, proxy_port):
                 app.settings("设置", "外观模式", "dark")
                 if app.eval(f"{app.control('界面语言')}.value") != "zh-CN":
                     raise AssertionError("Language did not survive restart")
+                app.settings_tab("设置", "网络")
+                app.wait(lambda: app.eval(f"!!{app.control('代理模式')}"), "Chinese network settings tab")
                 if app.eval(f"{app.control('代理模式')}.value") != "manual":
                     raise AssertionError("Proxy mode did not survive restart")
                 if app.eval("document.querySelector('input[aria-label=\"代理地址\"]').value") != f"http://127.0.0.1:{proxy_port}":
