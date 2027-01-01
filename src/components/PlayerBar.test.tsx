@@ -152,15 +152,32 @@ it("supports continuous fractional scrubbing to exact EOF without integer clampi
   fireEvent.pointerUp(window, { pointerId: 6 });
   expect(seekPodcast).not.toHaveBeenCalled();
 
-  // Multi-touch: a second pointer pressing down cancels the drag and ignores all native input until all pointers release.
+  // Multi-touch: a second pointer pressing down cancels the drag and ignores all native input
+  // (even if a key like Shift is pressed mid-cancel) until all pointers release.
   seekPodcast.mockClear();
   fireEvent.pointerDown(slider, { pointerId: 7, button: 0, pointerType: "touch" });
   fireEvent.change(slider, { target: { value: "6.4" } });
   fireEvent.pointerDown(slider, { pointerId: 8, button: 0, pointerType: "touch" });
+  fireEvent.keyDown(slider, { key: "Shift" });
   fireEvent.change(slider, { target: { value: "11.4" } });
   fireEvent.pointerUp(window, { pointerId: 7, pointerType: "touch" });
   fireEvent.change(slider, { target: { value: "11.8" } });
   fireEvent.pointerUp(window, { pointerId: 8, pointerType: "touch" });
+  expect(seekPodcast).not.toHaveBeenCalled();
+
+  // Pressing nav keys while a pointer is held prevents native 1% big-steps without seeking.
+  fireEvent.pointerDown(slider, { pointerId: 9, button: 0 });
+  expect(fireEvent.keyDown(slider, { key: "ArrowRight" })).toBe(false);
+  fireEvent.pointerUp(window, { pointerId: 9 });
+  expect(seekPodcast).not.toHaveBeenCalled();
+
+  // Overlapping nav keys: releasing a superseded key does not prematurely commit the active key's preview.
+  fireEvent.keyDown(slider, { key: "ArrowRight" });
+  fireEvent.keyDown(slider, { key: "End" });
+  fireEvent.keyUp(slider, { key: "ArrowRight" });
+  expect(seekPodcast).not.toHaveBeenCalled();
+  fireEvent.keyDown(slider, { key: "Escape" });
+  fireEvent.keyUp(slider, { key: "End" });
   expect(seekPodcast).not.toHaveBeenCalled();
 
   // Keyboard navigation steps by fixed ±1s (and ±10s PageUp/PageDown, Home/End) regardless of duration,

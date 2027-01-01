@@ -353,8 +353,10 @@ export function PodcastScrubber({ variant, episodeDurationMs, seekPodcast }: { v
         if (SCRUBBER_NAV_KEYS.has(e.key)) e.preventDefault();
         return;
       }
-      if (gestureRef.current === "pointer") return;
-      if (gestureRef.current === "cancelled") resetPointerGesture();
+      if (activePointersRef.current.size > 0 || gestureRef.current !== "idle") {
+        if (SCRUBBER_NAV_KEYS.has(e.key)) e.preventDefault();
+        return;
+      }
       if (e.key === "Escape" && keyDragRef.current !== null) {
         e.preventDefault();
         e.stopPropagation();
@@ -392,7 +394,7 @@ export function PodcastScrubber({ variant, episodeDurationMs, seekPodcast }: { v
         cancelledKeyRef.current = null;
         return;
       }
-      if (keyDragRef.current === null) return;
+      if (keyDragRef.current === null || activeKeyRef.current !== e.key) return;
       const committed = keyDragRef.current;
       clearKeyPreview();
       commitValue(committed);
